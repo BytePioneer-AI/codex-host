@@ -435,8 +435,19 @@ describe("UiCardsService", () => {
       interactionMode: "blocking",
       html: "<p>1</p>",
     });
-    const waitExpired = service.waitForCard(c1.cardId, 60);
+    // The pending read completes one event-loop turn after storage commits the expiry.
+    const pendingRead = Promise.withResolvers<typeof c1>();
+    vi.spyOn(store, "getUiCard").mockReturnValueOnce(pendingRead.promise);
+    const expire = store.expireUiCardsByThread.bind(store);
+    vi.spyOn(store, "expireUiCardsByThread").mockImplementationOnce(async (...args) => {
+      const cards = await expire(...args);
+      setImmediate(() => pendingRead.resolve(c1));
+      return cards;
+    });
+    const controller = new AbortController();
+    const waitExpired = service.waitForCard(c1.cardId, 60, controller.signal);
     const expiredThread = await service.expireForThread("thread-expire", "thread_archived");
+    controller.abort(); // A completed expiry must already have settled the wait.
     expect(expiredThread).toHaveLength(1);
     expect(expiredThread[0]!.expiredReason).toBe("thread_archived");
     expect((await waitExpired).status).toBe("expired");

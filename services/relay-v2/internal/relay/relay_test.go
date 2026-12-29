@@ -102,6 +102,11 @@ func dialWS(t *testing.T, rawURL string) *websocket.Conn {
 
 func registerHost(t *testing.T, env *testRelayEnv, id testHostIdentity, accessKey string) (*websocket.Conn, RegisteredMessage) {
 	t.Helper()
+	return registerHostOptions(t, env, id, accessKey, false)
+}
+
+func registerHostOptions(t *testing.T, env *testRelayEnv, id testHostIdentity, accessKey string, requestClientIP bool) (*websocket.Conn, RegisteredMessage) {
+	t.Helper()
 	conn := dialWS(t, env.baseWS+"/v2/host")
 
 	var challenge ChallengeMessage
@@ -116,12 +121,13 @@ func registerHost(t *testing.T, env *testRelayEnv, id testHostIdentity, accessKe
 
 	sig := ed25519.Sign(id.priv, RegistrationSigningPayload(id.hostID, challenge.Nonce))
 	reg := RegisterMessage{
-		Type:       "register",
-		HostID:     id.hostID,
-		PublicKey:  base64.RawURLEncoding.EncodeToString(id.pub),
-		Signature:  base64.RawURLEncoding.EncodeToString(sig),
-		AccessKey:  accessKey,
-		AppVersion: "1.2.3",
+		Type:             "register",
+		HostID:           id.hostID,
+		PublicKey:        base64.RawURLEncoding.EncodeToString(id.pub),
+		Signature:        base64.RawURLEncoding.EncodeToString(sig),
+		AccessKey:        accessKey,
+		AppVersion:       "1.2.3",
+		SupportsIPLookup: requestClientIP,
 	}
 	if err := conn.WriteJSON(reg); err != nil {
 		_ = conn.Close()
@@ -1288,9 +1294,61 @@ func openStandbySocket(t *testing.T, env *testRelayEnv, id testHostIdentity) *we
 	return conn
 }
 
+func TestIncomingClientIP(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		key     string
+		request bool
+		want    string
+	}{
+		{"private", "test-key", true, "127.0.0.1"},
+		{"legacy host", "test-key", false, ""},
+		{"open relay", "", true, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := startTestRelay(t, Config{Open: tt.key == "", AccessKey: tt.key})
+			id := newTestHostIdentity(t)
+			ctrl, _ := registerHostOptions(t, env, id, tt.key, tt.request)
+			defer ctrl.Close()
+			headers := http.Header{"X-Forwarded-For": {"203.0.113.1"}, "X-Real-Ip": {"203.0.113.2"}}
+			client, _, err := websocket.DefaultDialer.Dial(env.baseWS+"/v2/connect/"+id.hostID, headers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			var incoming IncomingMessage
+			if err := ctrl.ReadJSON(&incoming); err != nil {
+				t.Fatal(err)
+			}
+			if (incoming.ClientIPRef != "") != (tt.want != "") {
+				t.Fatal("unexpected address lookup availability")
+			}
+			if tt.want != "" {
+				checkIPLookup(t, ctrl, incoming.ClientIPRef, tt.want)
+			}
+		})
+	}
+}
+
+func checkIPLookup(t *testing.T, ctrl *websocket.Conn, ref, want string) {
+	t.Helper()
+	_ = ctrl.SetReadDeadline(time.Now().Add(2 * time.Second))
+	defer ctrl.SetReadDeadline(time.Time{})
+	if err := ctrl.WriteJSON(ClientIPMessage{Type: "get_client_ip", Ref: ref}); err != nil {
+		t.Fatal(err)
+	}
+	var reply ClientIPMessage
+	if err := ctrl.ReadJSON(&reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.Type != "client_ip" || reply.Ref != ref || reply.ClientIP != want {
+		t.Fatal("authenticated address lookup did not match the connection")
+	}
+}
+
 func TestStandbyPoolInstantPairingReplenishAndFallback(t *testing.T) {
 	env := startTestRelay(t, Config{
-		Open:              true,
+		AccessKey:         "test-key",
 		CDNBaseURL:        "https://cdn.example.com",
 		MaxStandbyPerHost: 2,
 	})
@@ -1330,7 +1388,7 @@ func TestStandbyPoolInstantPairingReplenishAndFallback(t *testing.T) {
 	defer offlineStandby.Close()
 	expectCloseCode(t, offlineStandby, CloseNotFound)
 
-	hostCtrl, reg := registerHost(t, env, id, "")
+	hostCtrl, reg := registerHostOptions(t, env, id, "test-key", true)
 	defer hostCtrl.Close()
 	if reg.StandbyPoolSize != 2 {
 		t.Fatalf("expected standbyPoolSize=2 in registered message, got %d", reg.StandbyPoolSize)
@@ -1373,7 +1431,7 @@ func TestStandbyPoolInstantPairingReplenishAndFallback(t *testing.T) {
 	}
 	pairLatency := time.Since(pairStart)
 	_ = c1.SetReadDeadline(time.Time{})
-	if clientPaired.Type != "paired" || clientPaired.CDNBaseURL != "https://cdn.example.com" {
+	if clientPaired.Type != "paired" || clientPaired.CDNBaseURL != "https://cdn.example.com" || clientPaired.ClientIPRef != "" {
 		t.Fatalf("unexpected client paired: %+v", clientPaired)
 	}
 
@@ -1383,7 +1441,7 @@ func TestStandbyPoolInstantPairingReplenishAndFallback(t *testing.T) {
 		t.Fatalf("read paired on standby host: %v", err)
 	}
 	_ = sb1.SetReadDeadline(time.Time{})
-	if hostPaired.Type != "paired" {
+	if hostPaired.Type != "paired" || hostPaired.ClientIPRef == "" {
 		t.Fatalf("unexpected standby host paired: %+v", hostPaired)
 	}
 	t.Logf("standby in-memory pair latency: %v", pairLatency)
@@ -1399,6 +1457,7 @@ func TestStandbyPoolInstantPairingReplenishAndFallback(t *testing.T) {
 		t.Fatalf("unexpected replenish_standby: %+v", replenish)
 	}
 
+	checkIPLookup(t, hostCtrl, hostPaired.ClientIPRef, "127.0.0.1")
 	// Bidirectional encrypted binary frames flow seamlessly across standby pair.
 	msgC2H := []byte{0x04, 0xaa, 0xbb, 0xcc}
 	if err := c1.WriteMessage(websocket.BinaryMessage, msgC2H); err != nil {

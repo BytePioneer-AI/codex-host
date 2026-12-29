@@ -119,6 +119,7 @@
   width: 6px;
   height: 6px;
   border-radius: 9999px;
+  corner-shape: round;
   flex: none;
   background: var(--dsw-alias-state-warn-primary);
 }

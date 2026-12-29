@@ -19,6 +19,7 @@ import {
   type VoiceTranscribeResult,
 } from "@codexhost/shared-contracts";
 import { readCodexCredentialFile } from "./account/codex-credential-export.js";
+import { openVoiceConnection, postVoiceAudio } from "./voice-connection.js";
 
 const VOICE_CONFIG_FILENAME = "voice-config.json";
 const DEFAULT_OPENAI_VOICE_MODEL = "whisper-1";
@@ -27,6 +28,7 @@ const VOICE_RESPONSE_MAX_BYTES = 2 * 1024 * 1024;
 const CHAT_AUDIO_PROMPT =
   "Transcribe this audio verbatim. Return only the transcribed text with no extra commentary.";
 
+const CODEX_VOICE_URL = "https://chatgpt.com/backend-api/transcribe";
 const CODEX_VOICE_CLIENT = {
   originator: "Codex Desktop",
   "User-Agent": "Codex Desktop/26.1013.40934 (Mac OS; arm64)",
@@ -726,6 +728,20 @@ async function transcribeWithOpenAiChatAudio(
   }
 }
 
+async function usableCodexLogin(environment: NodeJS.ProcessEnv) {
+  const login = await readLogin(environment);
+  if (!login?.accountId) return voiceFailure("credentials-unavailable");
+  if (login.expires <= Date.now()) return voiceFailure("login-expired");
+  return { ok: true as const, access: login.access, accountId: login.accountId };
+}
+
+/** Open the Codex voice connection while the user speaks; other providers keep their own path. */
+export async function prepareVoice(environment: NodeJS.ProcessEnv): Promise<void> {
+  const config = await readStoredVoiceConfigSafe(environment);
+  if (config?.mode !== "codex" || !(await usableCodexLogin(environment)).ok) return;
+  await openVoiceConnection(CODEX_VOICE_URL, CODEX_VOICE_CLIENT, environment);
+}
+
 /** Account-level input assistance; no Harness or Codex process participates. */
 export async function transcribeVoice(
   input: unknown,
@@ -753,26 +769,25 @@ export async function transcribeVoice(
   if (config.mode === "openai-chat-audio") {
     return transcribeWithOpenAiChatAudio(audio, mimeType, config.providers["openai-chat-audio"]);
   }
-  const login = await readLogin(environment);
-  if (!login?.accountId) return voiceFailure("credentials-unavailable");
-  if (login.expires <= Date.now()) return voiceFailure("login-expired");
-  const form = new FormData();
-  const extension = audioExtensionForMimeType(mimeType);
-  form.append("file", new Blob([new Uint8Array(audio)], { type: mimeType }), `voice.${extension}`);
+  const login = await usableCodexLogin(environment);
+  if (!login.ok) return login;
   const signal = AbortSignal.timeout(90_000);
   try {
-    const response = await fetch("https://chatgpt.com/backend-api/transcribe", {
-      method: "POST",
-      headers: {
-        ...CODEX_VOICE_CLIENT,
-        Authorization: `Bearer ${login.access}`,
-        "ChatGPT-Account-Id": login.accountId,
-        Accept: "application/json",
+    const response = await postVoiceAudio(
+      CODEX_VOICE_URL,
+      new Blob([new Uint8Array(audio)], { type: mimeType }),
+      `voice.${audioExtensionForMimeType(mimeType)}`,
+      {
+        headers: {
+          ...CODEX_VOICE_CLIENT,
+          Authorization: `Bearer ${login.access}`,
+          "ChatGPT-Account-Id": login.accountId,
+          Accept: "application/json",
+        },
+        redirect: "error",
+        signal,
       },
-      body: form,
-      redirect: "error",
-      signal,
-    });
+    );
     if (!response.ok) {
       await response.body?.cancel();
       if (response.status === 401) return voiceFailure("login-expired");

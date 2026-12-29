@@ -54,6 +54,7 @@
   width: 6px;
   height: 6px;
   border-radius: 999px;
+  corner-shape: round;
   flex: none;
 }
 
@@ -276,6 +277,7 @@
   width: 5.5px;
   height: 5.5px;
   border-radius: 999px;
+  corner-shape: round;
   flex: none;
 }
 

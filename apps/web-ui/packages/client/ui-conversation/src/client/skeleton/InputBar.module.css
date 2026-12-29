@@ -2,7 +2,13 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding-inline: var(--dsh-composer-side-clearance);
+  padding-inline: var(--dsh-composer-side-clearance)
+    max(var(--dsh-composer-side-clearance), env(safe-area-inset-right, 0px));
+}
+
+:global([data-phone]) .root,
+:global([data-sidebar-zero]) .root {
+  padding-inline-start: max(var(--dsh-composer-side-clearance), env(safe-area-inset-left, 0px));
 }
 
 /* Keep the dock content-sized for indicator overflow measurement. Its surface
@@ -11,20 +17,18 @@
   display: flex;
   align-self: stretch;
   justify-content: center;
-  padding-bottom: 4px;
+  padding-bottom: max(4px, env(safe-area-inset-bottom, 0px));
 }
 
 .hero .dockSurface {
-  padding-bottom: 0;
-}
-
-:global([data-phone]) .root .dockSurface {
-  padding-bottom: max(4px, calc(env(safe-area-inset-bottom) - 23px));
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 :global([data-phone]) .root:not(.hero) .dockSurface {
-  margin-inline: calc(-1 * var(--dsh-composer-side-clearance));
-  padding-inline: var(--dsh-composer-side-clearance);
+  margin-inline: calc(-1 * max(var(--dsh-composer-side-clearance), env(safe-area-inset-left, 0px)))
+    calc(-1 * max(var(--dsh-composer-side-clearance), env(safe-area-inset-right, 0px)));
+  padding-inline: max(var(--dsh-composer-side-clearance), env(safe-area-inset-left, 0px))
+    max(var(--dsh-composer-side-clearance), env(safe-area-inset-right, 0px));
   background: var(--dsw-alias-bg-base);
 }
 
@@ -85,6 +89,14 @@
   background: var(--composer-tray, var(--dsw-specific-input-tray));
   -webkit-user-select: none;
   user-select: none;
+}
+
+/* Square off top corners when TodoPanel docks directly above .topRail. */
+:global([data-slot="conversation.input.dock"]:has([data-todo-dock]))
+  + :global([data-slot="conversation.composer.bar"])
+  .topRail {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
 }
 
 .card {

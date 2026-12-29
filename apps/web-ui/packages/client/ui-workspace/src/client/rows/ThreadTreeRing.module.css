@@ -66,7 +66,7 @@
 
 .ring[data-thread-ring="running"] .spinner {
   animation: spin 1.8s linear infinite;
-  animation-play-state: var(--dsh-anim-play-state, running);
+  animation-play-state: var(--dsh-status-anim-play-state, running);
 }
 
 .ring[data-thread-ring="running"] circle {

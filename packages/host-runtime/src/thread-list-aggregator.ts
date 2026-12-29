@@ -247,6 +247,7 @@ export async function aggregateThreadList(input: {
   officialImportTimes?: OfficialImportTimes;
   runtimeFor(threadId: string): ExternalThreadListRuntimeState | null;
   placementOf?(threadId: string): StoredSectionPlacementV1 | undefined;
+  isHiddenFromSidebar?(threadId: string): boolean;
   requestOfficialPage(params: JsonObject): Promise<OfficialThreadListPage>;
   timing?: ThreadListTiming;
   officialRemainderCache?: OfficialThreadListRemainderCache;
@@ -279,6 +280,7 @@ export async function aggregateThreadList(input: {
           query,
           runtimeFor: input.runtimeFor,
           ...(input.placementOf ? { placementOf: input.placementOf } : {}),
+          ...(input.isHiddenFromSidebar ? { isHiddenFromSidebar: input.isHiddenFromSidebar } : {}),
           anchor: start.externalAnchor,
           limit: query.limit,
         });

@@ -20,6 +20,15 @@ import type { RendererSettingsPageMountContext } from "./core.js";
 import { createRendererSettingsIcon, type RendererSettingsIconName } from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
 import { createHelpTooltip, createPreferenceGroup, preferenceId } from "./preference-ui.js";
+import {
+  closeDialogModal,
+  copyTextToClipboard,
+  createStorageMeter,
+  makeButton,
+  openDialogModal,
+  setButtonLoading,
+  type ThinkingTone,
+} from "./storage-worktrees-helpers.js";
 
 export interface StorageWorktreesClient {
   getWorktreeStorageSettings?(): Promise<WorktreeStorageSettings>;
@@ -106,203 +115,8 @@ export function formatStorageBytes(bytes: number): string {
   return `${value.toFixed(decimals)} ${units[index]}`;
 }
 
-function makeButton(
-  document: Document,
-  label: string,
-  className: string,
-  icon?: RendererSettingsIconName,
-): HTMLButtonElement {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = className;
-  if (icon) {
-    button.dataset.buttonIcon = icon;
-    button.append(createRendererSettingsIcon(icon, 14));
-  }
-  const span = document.createElement("span");
-  span.dataset.buttonLabel = "true";
-  span.textContent = label;
-  button.append(span);
-  return button;
-}
-
-function setButtonLabel(button: HTMLButtonElement, label: string): void {
-  const span = button.querySelector<HTMLElement>('[data-button-label="true"]');
-  if (span) span.textContent = label;
-  else button.textContent = label;
-}
-
-type ThinkingTone = "accent" | "warning" | "danger" | "primary" | "neutral";
-
-const THINKING_TONE_VARS: Record<ThinkingTone, string> = {
-  accent: "var(--settings-focus)",
-  warning: "var(--settings-warning)",
-  danger: "var(--settings-danger)",
-  primary: "var(--settings-primary-text)",
-  neutral: "var(--settings-muted)",
-};
-
-/**
- * Compact 3x3 diagonal-wave dot indicator adapted from
- * BoardUI AgentThinking (MIT — https://github.com/BoardUI/boardui).
- */
-function createBoardDotsGrid(document: Document): HTMLElement {
-  const grid = document.createElement("span");
-  grid.className = "codexhost-thinking__dots";
-  grid.setAttribute("aria-hidden", "true");
-  grid.dataset.settingsBoardDots = "true";
-  for (let row = 0; row < 3; row += 1) {
-    for (let col = 0; col < 3; col += 1) {
-      const dot = document.createElement("span");
-      dot.className = "codexhost-thinking__dot";
-      dot.style.setProperty("--dot-diag", String(row + col));
-      grid.append(dot);
-    }
-  }
-  return grid;
-}
-
-function setButtonLoading(
-  button: HTMLButtonElement,
-  loading: boolean,
-  label: string,
-  tone: ThinkingTone = "accent",
-): void {
-  const doc = button.ownerDocument;
-  const labelEl = button.querySelector<HTMLElement>('[data-button-label="true"]');
-  setButtonLabel(button, label);
-  const existingDots = button.querySelector<HTMLElement>('[data-settings-board-dots="true"]');
-  const existingIcon = button.querySelector<SVGSVGElement>(":scope > svg");
-  if (loading) {
-    button.setAttribute("aria-busy", "true");
-    button.dataset.loading = "true";
-    button.style.setProperty("--codexhost-thinking-tone", THINKING_TONE_VARS[tone]);
-    labelEl?.classList.add("codexhost-thinking__label");
-    existingIcon?.remove();
-    if (!existingDots) {
-      button.prepend(createBoardDotsGrid(doc));
-    }
-  } else {
-    button.removeAttribute("aria-busy");
-    delete button.dataset.loading;
-    button.style.removeProperty("--codexhost-thinking-tone");
-    labelEl?.classList.remove("codexhost-thinking__label");
-    existingDots?.remove();
-    const iconName = button.dataset.buttonIcon as RendererSettingsIconName | undefined;
-    if (iconName && !existingIcon) {
-      button.prepend(createRendererSettingsIcon(iconName, 14));
-    }
-  }
-}
-
-/**
- * Slim horizontal storage meter visually inspired by PickUI `coss-ui-meter` (MIT):
- * crisp label + tabular-nums percentage above a 6px pill track with smooth fill transition.
- */
-interface StorageMeterHandle {
-  readonly root: HTMLElement;
-  update(opts: {
-    readonly visible: boolean;
-    readonly label: string;
-    readonly value: number;
-    readonly max: number;
-    readonly tone: "accent" | "warning" | "neutral";
-  }): void;
-}
-
-function createStorageMeter(document: Document): StorageMeterHandle {
-  const root = document.createElement("div");
-  root.className = "mt-1.5 flex w-full max-w-[360px] flex-col gap-1";
-  root.hidden = true;
-
-  const meta = document.createElement("div");
-  meta.className =
-    "flex items-center justify-between gap-2 text-[11px] leading-4 text-settings-muted";
-  const labelEl = document.createElement("span");
-  labelEl.className = "min-w-0 truncate tabular-nums";
-  const pctEl = document.createElement("span");
-  pctEl.className = "shrink-0 font-medium text-settings-text tabular-nums";
-  meta.append(labelEl, pctEl);
-
-  const track = document.createElement("div");
-  track.setAttribute("role", "meter");
-  track.setAttribute("aria-valuemin", "0");
-  track.className = "block h-1 w-full overflow-hidden rounded-full bg-settings-surface-hover";
-  const indicator = document.createElement("div");
-  indicator.className = "h-full rounded-full transition-[width] duration-300 ease-out";
-  indicator.style.width = "0%";
-  track.append(indicator);
-  root.append(meta, track);
-
-  const toneClass: Record<"accent" | "warning" | "neutral", string> = {
-    accent: "bg-settings-focus",
-    warning: "bg-settings-warning/80",
-    neutral: "bg-settings-subtle",
-  };
-
-  return {
-    root,
-    update({ visible, label, value, max, tone }) {
-      root.hidden = !visible;
-      if (!visible) return;
-      const safeMax = Math.max(1, max);
-      const clamped = Math.max(0, Math.min(value, safeMax));
-      const pct = Math.round((clamped / safeMax) * 100);
-      labelEl.textContent = label;
-      pctEl.textContent = `${pct}%`;
-      track.setAttribute("aria-valuemax", String(safeMax));
-      track.setAttribute("aria-valuenow", String(clamped));
-      track.setAttribute("aria-label", label);
-      indicator.className = `h-full rounded-full transition-[width] duration-300 ease-out ${toneClass[tone]}`;
-      indicator.style.width = `${clamped > 0 ? Math.max(4, pct) : 0}%`;
-    },
-  };
-}
-
-function openDialogModal(dialog: HTMLDialogElement): void {
-  dialog.tabIndex = -1;
-  if (typeof dialog.showModal === "function") {
-    dialog.showModal();
-  } else {
-    dialog.setAttribute("open", "");
-  }
-  dialog.focus({ preventScroll: true });
-}
-
-function closeDialogModal(dialog: HTMLDialogElement): void {
-  if (typeof dialog.close === "function") {
-    dialog.close();
-  } else {
-    dialog.removeAttribute("open");
-    dialog.dispatchEvent(new Event("close"));
-  }
-}
-
-async function copyTextToClipboard(owner: Window, text: string): Promise<boolean> {
-  try {
-    if (owner.navigator?.clipboard?.writeText) {
-      await owner.navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fall back to execCommand below.
-  }
-  try {
-    const doc = owner.document;
-    const area = doc.createElement("textarea");
-    area.value = text;
-    area.setAttribute("readonly", "");
-    area.style.position = "fixed";
-    area.style.opacity = "0";
-    doc.body.append(area);
-    area.select();
-    const ok = doc.execCommand("copy");
-    area.remove();
-    return ok;
-  } catch {
-    return false;
-  }
-}
+const fmtBytes = (bytes: number, estimated?: boolean): string =>
+  estimated ? `~${formatStorageBytes(bytes)}` : formatStorageBytes(bytes);
 
 export function mountStorageWorktreesControls(
   context: RendererSettingsPageMountContext,
@@ -464,6 +278,7 @@ export function mountStorageWorktreesControls(
   let settings: WorktreeStorageSettings | null = null;
   let worktrees: WorktreeStorageListResult | null = null;
   let summary: StorageSummaryResult | null = null;
+  let worktreesLoadFailed = false;
   let sizingInProgress = false;
   let cleaningSafe = false;
   let cleaningCache = false;
@@ -583,7 +398,7 @@ export function mountStorageWorktreesControls(
     // Header "Measure space" button shows #5 wave dots + shimmer in-place while measuring
     const hasMeasuredSizes = Boolean(worktrees?.sizesIncluded || summary?.sizesIncluded);
     measureSizesButton.disabled =
-      sizingInProgress || cleaningSafe || hasDeleting || (!worktrees && !summary);
+      sizingInProgress || cleaningSafe || hasDeleting || (!worktrees && !worktreesLoadFailed);
     setButtonLoading(
       measureSizesButton,
       sizingInProgress,
@@ -631,11 +446,11 @@ export function mountStorageWorktreesControls(
       } else {
         const totalLabel =
           worktrees.sizesIncluded && worktrees.totalBytes !== null
-            ? formatStorageBytes(worktrees.totalBytes)
+            ? fmtBytes(worktrees.totalBytes, worktrees.sizesEstimated)
             : null;
         const cleanableLabel =
           worktrees.sizesIncluded && worktrees.cleanableBytes !== null
-            ? formatStorageBytes(worktrees.cleanableBytes)
+            ? fmtBytes(worktrees.cleanableBytes, worktrees.sizesEstimated)
             : null;
         const parts = [copy.worktreesSummary(worktrees.totalCount, totalLabel)];
         if (worktrees.cleanableCount > 0) {
@@ -652,8 +467,8 @@ export function mountStorageWorktreesControls(
           visible: showWtMeter,
           label: showWtMeter
             ? copy.meterWorktreesCleanable(
-                formatStorageBytes(worktrees.cleanableBytes!),
-                formatStorageBytes(worktrees.totalBytes!),
+                fmtBytes(worktrees.cleanableBytes!, worktrees.sizesEstimated),
+                fmtBytes(worktrees.totalBytes!, worktrees.sizesEstimated),
               )
             : "",
           value: worktrees.cleanableBytes ?? 0,
@@ -669,10 +484,10 @@ export function mountStorageWorktreesControls(
       openDataButton.disabled = false;
       cleanCacheButton.disabled = cleaningCache || summary.cleanableCacheCount === 0;
       if (summary.sizesIncluded && summary.dataDirBytes !== null) {
-        const dataSize = formatStorageBytes(summary.dataDirBytes);
+        const dataSize = fmtBytes(summary.dataDirBytes, summary.sizesEstimated);
         const cacheSize =
           summary.cleanableCacheCount > 0 && summary.cleanableCacheBytes !== null
-            ? formatStorageBytes(summary.cleanableCacheBytes)
+            ? fmtBytes(summary.cleanableCacheBytes, summary.sizesEstimated)
             : null;
         dataSummaryEl.textContent = cacheSize
           ? copy.dataSummary(dataSize, cacheSize)
@@ -686,8 +501,8 @@ export function mountStorageWorktreesControls(
           visible: showDataMeter,
           label: showDataMeter
             ? copy.meterCacheCleanable(
-                formatStorageBytes(summary.cleanableCacheBytes!),
-                formatStorageBytes(summary.dataDirBytes),
+                fmtBytes(summary.cleanableCacheBytes!, summary.sizesEstimated),
+                fmtBytes(summary.dataDirBytes, summary.sizesEstimated),
               )
             : "",
           value: summary.cleanableCacheBytes ?? 0,
@@ -710,6 +525,7 @@ export function mountStorageWorktreesControls(
     if (!fetchSizes) {
       const fast = await client.listManagedWorktrees({ includeSizes: false });
       if (disposed || signal.aborted || generation !== listGeneration) return;
+      worktreesLoadFailed = false;
       worktrees = rebuildWorktreesSnapshot(fast, recentlyDeletedPaths);
       renderRows();
       return;
@@ -720,6 +536,7 @@ export function mountStorageWorktreesControls(
     try {
       const sized = await client.listManagedWorktrees({ includeSizes: true, forceRefresh });
       if (disposed || signal.aborted || generation !== listGeneration) return;
+      worktreesLoadFailed = false;
       worktrees = rebuildWorktreesSnapshot(sized, recentlyDeletedPaths);
     } finally {
       if (sizingId === sizeGeneration) {
@@ -739,16 +556,20 @@ export function mountStorageWorktreesControls(
     renderRows();
   };
 
+  const formatErr = (error: unknown): string =>
+    `${copy.operationFailed}: ${error instanceof Error ? error.message : String(error)}`;
+
   const measureAllSizes = async (forceRefresh = false): Promise<void> => {
     const client = getClient();
     if (!client || sizingInProgress || cleaningSafe || deletingPaths.size > 0) return;
+    if (!worktrees && !worktreesLoadFailed) return;
     const generation = ++listGeneration;
     const sumGen = ++summaryGeneration;
     const sizingId = ++sizeGeneration;
     sizingInProgress = true;
     renderRows();
     try {
-      const [nextWorktrees, nextSummary] = await Promise.all([
+      const [wtRes, sumRes] = await Promise.allSettled([
         client.listManagedWorktrees
           ? client.listManagedWorktrees({ includeSizes: true, forceRefresh })
           : Promise.resolve(worktrees),
@@ -757,16 +578,27 @@ export function mountStorageWorktreesControls(
           : Promise.resolve(summary),
       ]);
       if (disposed || signal.aborted) return;
-      if (nextWorktrees && generation === listGeneration) {
-        worktrees = rebuildWorktreesSnapshot(nextWorktrees, recentlyDeletedPaths);
+      if (wtRes.status === "fulfilled" && wtRes.value && generation === listGeneration) {
+        worktreesLoadFailed = false;
+        worktrees = rebuildWorktreesSnapshot(wtRes.value, recentlyDeletedPaths);
       }
-      if (nextSummary && sumGen === summaryGeneration) summary = nextSummary;
-    } catch (error) {
-      if (disposed || signal.aborted) return;
-      showFeedback(
-        `${copy.operationFailed}: ${error instanceof Error ? error.message : String(error)}`,
-        "error",
-      );
+      if (sumRes.status === "fulfilled" && sumRes.value && sumGen === summaryGeneration) {
+        summary = sumRes.value;
+      }
+      const failedReason =
+        wtRes.status === "rejected"
+          ? wtRes.reason
+          : sumRes.status === "rejected"
+            ? sumRes.reason
+            : null;
+      if (failedReason !== null) {
+        const msg = formatErr(failedReason);
+        showFeedback(msg, "error");
+        if (!worktrees) {
+          worktreesLoadFailed = true;
+          wtSummaryEl.textContent = msg;
+        }
+      }
     } finally {
       if (sizingId === sizeGeneration) {
         sizingInProgress = false;
@@ -782,23 +614,32 @@ export function mountStorageWorktreesControls(
       dataSummaryEl.textContent = copy.worktreesUnavailable;
       return;
     }
-    try {
-      const [nextSettings] = await Promise.all([
-        client.getWorktreeStorageSettings(),
-        refreshWorktrees(false),
-        refreshSummary(false),
-      ]);
-      if (disposed || signal.aborted) return;
-      settings = nextSettings;
-      renderRows();
-    } catch (error) {
-      if (disposed || signal.aborted) return;
-      const unavailable = error instanceof RendererMethodUnavailableError;
-      wtSummaryEl.textContent = unavailable
-        ? copy.worktreesUnavailable
-        : `${copy.operationFailed}: ${error instanceof Error ? error.message : String(error)}`;
-      dataSummaryEl.textContent = unavailable ? copy.worktreesUnavailable : "—";
+    const [settingsRes, wtRes, sumRes] = await Promise.allSettled([
+      client.getWorktreeStorageSettings(),
+      refreshWorktrees(false),
+      refreshSummary(false),
+    ]);
+    if (disposed || signal.aborted) return;
+    if (settingsRes.status === "fulfilled") settings = settingsRes.value;
+    else if (settingsRes.reason instanceof RendererMethodUnavailableError) {
+      wtSummaryEl.textContent = copy.worktreesUnavailable;
+      dataSummaryEl.textContent = copy.worktreesUnavailable;
+      return;
+    } else {
+      showFeedback(formatErr(settingsRes.reason), "error");
     }
+    if (wtRes.status === "rejected") {
+      worktreesLoadFailed = true;
+      wtSummaryEl.textContent =
+        wtRes.reason instanceof RendererMethodUnavailableError
+          ? copy.worktreesUnavailable
+          : formatErr(wtRes.reason);
+    }
+    if (sumRes.status === "rejected" && !summary) {
+      dataSummaryEl.textContent =
+        sumRes.reason instanceof RendererMethodUnavailableError ? copy.worktreesUnavailable : "—";
+    }
+    renderRows();
   };
 
   // --- Confirmation helper dialog ---
@@ -1237,7 +1078,7 @@ export function mountStorageWorktreesControls(
       }
       const totalLabel =
         worktrees.sizesIncluded && worktrees.totalBytes !== null
-          ? formatStorageBytes(worktrees.totalBytes)
+          ? fmtBytes(worktrees.totalBytes, worktrees.sizesEstimated)
           : null;
       modalSummary.textContent =
         worktrees.totalCount === 0
@@ -1279,7 +1120,7 @@ export function mountStorageWorktreesControls(
         repoMeta.className = "shrink-0 text-[11px] text-settings-muted tabular-nums";
         repoMeta.textContent =
           groupBytes !== null
-            ? `${copy.manageRepoCount(entries.length)} · ${formatStorageBytes(groupBytes)}`
+            ? `${copy.manageRepoCount(entries.length)} · ${fmtBytes(groupBytes, worktrees.sizesEstimated)}`
             : copy.manageRepoCount(entries.length);
         repoHeader.append(repoTitle, repoMeta);
 
@@ -1338,7 +1179,7 @@ export function mountStorageWorktreesControls(
           const sizeSpan = document.createElement("span");
           sizeSpan.className = "shrink-0 tabular-nums";
           sizeSpan.textContent =
-            entry.sizeBytes !== null ? formatStorageBytes(entry.sizeBytes) : "—";
+            entry.sizeBytes !== null ? fmtBytes(entry.sizeBytes, worktrees.sizesEstimated) : "—";
           metaLine.append(pathSpan, sizeSpan);
           left.append(topLine, metaLine);
 

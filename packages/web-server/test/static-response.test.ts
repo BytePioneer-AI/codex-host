@@ -86,6 +86,7 @@ it("serves weak ETag and 304 revalidation for / and /index.html while keeping ?e
     const url = request.url ?? "/";
     void sendShellIndex(request, response, {
       url,
+      builtInOnly: request.headers["x-test-project"] === "1",
       assets: {
         index: () => ({
           contentType: "text/html; charset=utf-8",
@@ -144,6 +145,11 @@ it("serves weak ETag and 304 revalidation for / and /index.html while keeping ?e
   const recoveryBody = await recovery.text();
   assert.match(recoveryBody, /recovery/u);
   assert.doesNotMatch(recoveryBody, /plugin/u);
+  const projectPage = await fetch(`${base}/index.html?extensions=on`, {
+    headers: { "x-test-project": "1", "if-none-match": rootEtag },
+  });
+  assert.equal(projectPage.status, 200);
+  assert.equal(await projectPage.text(), recoveryBody);
 
   const recoveryNotModified = await fetch(`${base}/?extensions=off`, {
     headers: { "if-none-match": recoveryEtag },

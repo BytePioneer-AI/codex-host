@@ -113,6 +113,18 @@ export interface WorkspaceDeleteValue {
   readonly deleted: true;
 }
 
+/** Local Workspace directory requested to open in the Host file manager. */
+export interface WorkspaceOpenDirectoryRequest {
+  readonly workspaceId: WorkspaceId;
+  /** Registered root folder path; omitted opens the primary root. */
+  readonly path?: string;
+}
+
+/** Receipt after opening a registered local Workspace folder. */
+export interface WorkspaceOpenDirectoryValue {
+  readonly opened: true;
+}
+
 /** DOM-insertBefore-like Workspace order mutation. */
 export interface WorkspaceInsertBeforeRequest {
   readonly workspaceId: WorkspaceId;
@@ -299,6 +311,7 @@ export interface WorkspaceThreadSection {
 export interface WorkspaceBaseline {
   /** Shared owner allocates no-project cwd on first submission. */
   readonly canStartProjectless?: boolean;
+  readonly projectAccess?: "owner" | "guest";
   readonly items: readonly WorkspaceView[];
   readonly archivedSessionIds: readonly SessionId[];
   /** Registry-global pin set, most recently pinned first. */
@@ -313,6 +326,7 @@ export interface WorkspaceBaseline {
 
 /** One ordered Workspace change after a generation's baseline. */
 export type WorkspaceFollowIncrement =
+  | { readonly type: "projectSharing"; readonly enabled: boolean }
   | { readonly type: "upsert"; readonly workspace: WorkspaceView }
   | { readonly type: "remove"; readonly workspaceId: WorkspaceId }
   | { readonly type: "order"; readonly workspaceIds: readonly WorkspaceId[] }

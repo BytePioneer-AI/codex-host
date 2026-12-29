@@ -49,6 +49,7 @@ export async function writeClipboard(text: string): Promise<boolean> {
   try {
     document.body.appendChild(el);
     el.select();
+    el.setSelectionRange?.(0, text.length);
     return exec("copy");
   } catch {
     return false;
@@ -57,6 +58,90 @@ export async function writeClipboard(text: string): Promise<boolean> {
     if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
   }
   /* oxlint-enable typescript/no-deprecated */
+}
+
+export type AsyncClipboardResult = "copied" | "failed" | "aborted";
+
+/**
+ * Write asynchronously resolved plain text to the host clipboard while
+ * preserving browser transient user activation via a Promise-backed
+ * `ClipboardItem` created synchronously in the caller's turn.
+ *
+ * When `options.signal` aborts (for example because a newer copy supersedes
+ * this one), any pending `ClipboardItem` blob promise rejects immediately so
+ * stale results cannot overwrite the clipboard, and the fallback writer is
+ * skipped.
+ */
+export async function writeAsyncClipboard(
+  loadText: () => Promise<string | undefined>,
+  options?: {
+    readonly signal?: AbortSignal;
+    readonly fallbackWrite?: (text: string) => Promise<boolean>;
+  },
+): Promise<AsyncClipboardResult> {
+  const signal = options?.signal;
+  if (signal?.aborted) return "aborted";
+
+  const fallbackWrite = options?.fallbackWrite ?? writeClipboard;
+  let rawPromise: Promise<string | undefined>;
+  try {
+    rawPromise = loadText();
+  } catch {
+    rawPromise = Promise.resolve(undefined);
+  }
+  const resolved: Promise<string | undefined> = rawPromise.then(
+    (text) => (typeof text === "string" && text.length > 0 ? text : undefined),
+    () => undefined,
+  );
+
+  const createBlobPromise = (): Promise<Blob> =>
+    new Promise<Blob>((resolve, reject) => {
+      const onAbort = () => reject(new Error("Clipboard write aborted"));
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener("abort", onAbort, { once: true });
+      void resolved.then((text) => {
+        signal?.removeEventListener("abort", onAbort);
+        if (signal?.aborted) {
+          reject(new Error("Clipboard write aborted"));
+          return;
+        }
+        if (text === undefined) {
+          reject(new Error("No clipboard text available"));
+          return;
+        }
+        resolve(new Blob([text], { type: "text/plain" }));
+      });
+    });
+
+  /* oxlint-disable-next-line typescript/no-unnecessary-condition */
+  if (
+    typeof ClipboardItem === "function" &&
+    typeof navigator !== "undefined" &&
+    typeof navigator.clipboard?.write === "function"
+  ) {
+    try {
+      const blobPromise = createBlobPromise();
+      // Prevent unhandled rejections if clipboard.write rejects before consuming the promise.
+      void blobPromise.catch(() => undefined);
+      const item = new ClipboardItem({ "text/plain": blobPromise });
+      await navigator.clipboard.write([item]);
+      if (signal?.aborted) return "aborted";
+      return "copied";
+    } catch {
+      if (signal?.aborted) return "aborted";
+      // Fall through to plain-text write using the same resolved text.
+    }
+  }
+
+  const text = await resolved;
+  if (signal?.aborted) return "aborted";
+  if (text === undefined) return "failed";
+  const copied = await fallbackWrite(text);
+  if (signal?.aborted) return "aborted";
+  return copied ? "copied" : "failed";
 }
 
 /**

@@ -24,6 +24,7 @@ import {
   SettingsPage,
   SettingsRow,
   Skeleton,
+  Switch,
   SlidingTabs,
   relativeTime,
   settingsControlStyles,
@@ -31,7 +32,7 @@ import {
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import type { WebAccessState } from "@codexhost/shared-contracts";
+import type { WebAccessState, WebProjectLink } from "@codexhost/shared-contracts";
 import { ApiError } from "./api.ts";
 import { AutostartControl, useDirectRestart } from "./BackgroundControls.tsx";
 import {
@@ -51,6 +52,7 @@ import {
   setCachedWebAccessState,
 } from "./connect-devices-cache.ts";
 import { ConnectionCard } from "./ConnectionCard.tsx";
+import { ProjectLinkRow } from "./ProjectLinkRow.tsx";
 import { MobileGuideCard } from "./MobileGuideCard.tsx";
 import {
   clearRemotePeersCache,
@@ -74,7 +76,7 @@ export {
 };
 
 type Translate = PropsLocale<"codexhostImport">["t"];
-type ConfirmKind = "regenerate" | "stop" | "signOut";
+type ConfirmKind = "regenerate" | "stop" | "signOut" | WebProjectLink;
 type View =
   | { kind: "loading" }
   | { kind: "ready"; data: WebAccessState }
@@ -485,6 +487,59 @@ function ShareThisComputerPanel({
         </p>
       )}
       <SettingsGroup aria-label={t("connectDevices.manageTitle")}>
+        {data.projectSharing !== undefined && (
+          <SettingsRow
+            title={t("connectDevices.projectSharing")}
+            description={t(
+              !active && !data.projectSharing
+                ? "connectDevices.projectSharingRequiresAccess"
+                : "connectDevices.projectSharingDescription",
+            )}
+            control={
+              <>
+                {!!data.projectLinks?.length && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={working}
+                    onClick={() =>
+                      void run(async () => {
+                        await refresh();
+                      })
+                    }
+                  >
+                    {t("connectDevices.refresh")}
+                  </Button>
+                )}
+                <Switch
+                  label={t("connectDevices.projectSharing")}
+                  checked={data.projectSharing}
+                  disabled={working || (!active && !data.projectSharing)}
+                  onChange={(enabled) => {
+                    void run(async () => {
+                      await adapter.accessToken.setProjectSharing(enabled);
+                      await refresh();
+                    });
+                  }}
+                />
+              </>
+            }
+          />
+        )}
+        {data.projectLinks?.map((link) => (
+          <ProjectLinkRow
+            key={link.id}
+            link={link}
+            t={t}
+            busy={working}
+            canCopy={networkUrls.length > 0}
+            run={run}
+            onRevoke={() => {
+              setError(null);
+              setConfirming(link);
+            }}
+          />
+        ))}
         <SettingsRow
           title={t("connectDevices.tokenTitle")}
           description={
@@ -657,34 +712,45 @@ function ShareThisComputerPanel({
       {confirming !== null &&
         (() => {
           const modal =
-            confirming === "stop"
+            typeof confirming === "object"
               ? {
-                  title: t("connectDevices.stopTitle"),
-                  description: `${t("connectDevices.stopDescription")}${unmanaged ? ` ${t("connectDevices.stopUnmanaged")}` : ""}`,
-                  confirmLabel: t("connectDevices.stopConfirm"),
-                  action: stop,
+                  title: t("connectDevices.projectRevokeTitle", { project: confirming.title }),
+                  description: t("connectDevices.projectRevokeDescription"),
+                  confirmLabel: t("connectDevices.projectRevoke"),
+                  action: async () => {
+                    await adapter.accessToken.revokeProjectLink(confirming.id);
+                    setConfirming(null);
+                    await refresh();
+                  },
                 }
-              : confirming === "signOut"
+              : confirming === "stop"
                 ? {
-                    title: t("connectDevices.signOutTitle"),
-                    description: t("connectDevices.signOutDescription"),
-                    confirmLabel: t("connectDevices.signOutConfirm"),
-                    action: async () => {
-                      clearRemotePeersCache();
-                      await adapter.signOut?.();
-                    },
+                    title: t("connectDevices.stopTitle"),
+                    description: `${t("connectDevices.stopDescription")}${unmanaged ? ` ${t("connectDevices.stopUnmanaged")}` : ""}`,
+                    confirmLabel: t("connectDevices.stopConfirm"),
+                    action: stop,
                   }
-                : {
-                    title: t("connectDevices.regenerateTitle"),
-                    description: t("connectDevices.regenerateDescription"),
-                    confirmLabel: t("connectDevices.regenerateConfirm"),
-                    action: async () => {
-                      await adapter.runTokenRenewal(async () => {
-                        restored(await adapter.accessToken.regenerate());
-                      });
-                      setConfirming(null);
-                    },
-                  };
+                : confirming === "signOut"
+                  ? {
+                      title: t("connectDevices.signOutTitle"),
+                      description: t("connectDevices.signOutDescription"),
+                      confirmLabel: t("connectDevices.signOutConfirm"),
+                      action: async () => {
+                        clearRemotePeersCache();
+                        await adapter.signOut?.();
+                      },
+                    }
+                  : {
+                      title: t("connectDevices.regenerateTitle"),
+                      description: t("connectDevices.regenerateDescription"),
+                      confirmLabel: t("connectDevices.regenerateConfirm"),
+                      action: async () => {
+                        await adapter.runTokenRenewal(async () => {
+                          restored(await adapter.accessToken.regenerate());
+                        });
+                        setConfirming(null);
+                      },
+                    };
           return (
             <Confirm
               t={t}

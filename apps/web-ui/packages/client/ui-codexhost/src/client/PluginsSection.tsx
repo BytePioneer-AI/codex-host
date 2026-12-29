@@ -111,7 +111,7 @@ export function PluginsSection({
           <div className={css.tabBar}>
             <SlidingTabs
               className={css.pageTabs}
-              variant="ghost"
+              variant="underline"
               size="md"
               kind="tabs"
               itemMaxWidth={240}
@@ -127,7 +127,9 @@ export function PluginsSection({
                 navigation.selectPage(target);
               }}
             />
-            {onClose !== undefined && <PanelCloseButton label={t("close")} onClose={onClose} />}
+            {onClose !== undefined && (
+              <PanelCloseButton className={css.closeButton} label={t("close")} onClose={onClose} />
+            )}
           </div>
         )}
       </div>

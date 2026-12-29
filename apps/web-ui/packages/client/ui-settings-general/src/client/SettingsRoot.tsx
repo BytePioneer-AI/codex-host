@@ -441,11 +441,25 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
   const shortcut = useShortcuts((rows) => rows.find((row) => row.id === "settings.open"));
   const { close, openSection } = actions;
   useEffect(() => {
-    if (window.location.hash !== "#connect-devices") return;
-    openSection("codexhost-connect-devices");
-    const url = new URL(window.location.href);
-    url.hash = "";
-    window.history.replaceState(window.history.state, "", url.href);
+    const consumeHashSection = (): void => {
+      const hash = window.location.hash;
+      const targetSection =
+        hash === "#connect-devices"
+          ? "codexhost-connect-devices"
+          : hash === "#updates"
+            ? "codexhost-updates"
+            : null;
+      if (targetSection === null) return;
+      openSection(targetSection);
+      const url = new URL(window.location.href);
+      url.hash = "";
+      window.history.replaceState(window.history.state, "", url.href);
+    };
+    consumeHashSection();
+    window.addEventListener("hashchange", consumeHashSection);
+    return () => {
+      window.removeEventListener("hashchange", consumeHashSection);
+    };
   }, [openSection]);
   const [requestedOnboarding, setRequestedOnboarding] = useState<string | undefined>();
   const [completedOnboarding, setCompletedOnboarding] = useState<ReadonlySet<string>>(

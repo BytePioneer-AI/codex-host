@@ -17,6 +17,7 @@ const SOURCES = [
   "packages/host-runtime/src/runtime-maintenance.ts",
   "packages/host-runtime/src/remote-ssh-setup.ts",
   "packages/host-runtime/src/app-server-host.ts",
+  "packages/host-runtime/src/update-rpc.ts",
   "packages/renderer-extension/src/remote-connections-control.ts",
   "packages/renderer-extension/src/codex-ssh-adapter.ts",
 ];

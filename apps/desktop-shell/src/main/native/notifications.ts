@@ -23,6 +23,7 @@ import {
   DEFAULT_NOTIFICATION_SOUND,
   DEFAULT_NOTIFICATION_SOUND_VOLUME,
   SHELL_BUNDLE_ID,
+  type BadgeSession,
   type BuiltinNotificationSound,
   type NativeNotificationController,
   type NotificationClickPayload,
@@ -541,7 +542,7 @@ export function createUnsupportedNotificationPlatform(): NotificationPlatform {
 export interface NotificationControllerDeps {
   platform: NotificationPlatform;
   /** Shows `count` on the application icon (Dock / taskbar / tray); `0` clears it. */
-  applyBadge(count: number): void;
+  applyBadge(count: number, sessions: readonly BadgeSession[]): void;
   openExternal(url: string): Promise<void>;
   /** Optional media audio player for built-in and custom notification sounds. */
   soundPlayer?: NotificationSoundPlayer;
@@ -556,6 +557,8 @@ export interface NotificationControllerDeps {
 
 export interface NotificationController extends NativeNotificationController {
   readonly effectiveBadgeCount: number;
+  /** Shows the main window and opens a session of this computer, also from a remote host's page. */
+  openSession(sessionId: string): void;
   /** Resolves once every scheduled settings write has finished (for shutdown and tests). */
   whenPersisted(): Promise<void>;
 }
@@ -595,8 +598,10 @@ export function createNotificationController(
   const isAuthorizedCustomPath = (filePath: string): boolean =>
     deps.pickSoundFile === undefined || authorizedCustomPaths.has(filePath);
 
-  const syncBadge = () => {
-    if (platform.badgeSupported) deps.applyBadge(state.effectiveBadgeCount);
+  const syncBadge = (sessions: readonly BadgeSession[] = []) => {
+    if (!platform.badgeSupported) return;
+    const count = state.effectiveBadgeCount;
+    deps.applyBadge(count, count > 0 ? sessions : []);
   };
 
   const settingsChanged = () => {
@@ -754,10 +759,10 @@ export function createNotificationController(
       return validated;
     },
 
-    async setBadgeCount(count) {
+    async setBadgeCount(count, sessions) {
       const active = state.badgeEnabled;
       state.setBadgeCount(count);
-      syncBadge();
+      syncBadge(sessions);
       return active;
     },
 
@@ -805,7 +810,7 @@ export function createNotificationController(
         }
       }
       if (previewBadge && platform.badgeSupported) {
-        deps.applyBadge(1);
+        deps.applyBadge(1, []);
         return true;
       }
       return allowed;
@@ -815,6 +820,12 @@ export function createNotificationController(
       if (!platform.settingsUrl)
         throw new Error("Notification settings are not available on this system");
       await deps.openExternal(platform.settingsUrl);
+    },
+
+    openSession(sessionId) {
+      // A notification click that no local page has taken yet is older than this choice.
+      pendingClick = null;
+      ctx.activateMainWindow({ route: `/?session=${encodeURIComponent(sessionId)}` });
     },
 
     takePendingClick() {

@@ -16,6 +16,7 @@ export const SHELL_ZOOM_FILE = "desktop-shell-zoom-v1.json";
 export const SHELL_MENU_BAR_FILE = "desktop-shell-menu-bar-v1.json";
 export const SHELL_APP_ICON_FILE = "desktop-shell-app-icon-v1.json";
 export const SHELL_WINDOW_STATE_FILE = "main-window-state.json";
+export const SHELL_SESSION_WINDOWS_STATE_FILE = "session-windows-state.json";
 export const WEB_READY_FILE = "web-service-ready.json";
 export const RUNTIME_MANIFEST_RELATIVE = "app/desktop-shell-runtime.json";
 export const RUNTIME_READY_FILE = ".runtime-ready.json";
@@ -220,6 +221,14 @@ export interface WindowVisibilityPayload {
 export interface NotificationClickPayload {
   sessionId?: string;
   roomId?: string;
+}
+
+/** A session behind the application icon badge number; the macOS Dock menu lists it. */
+export interface BadgeSession {
+  sessionId: string;
+  title: string;
+  /** Waits for an answer or approval; otherwise it finished unread. */
+  waiting: boolean;
 }
 
 export type NotificationPermissionState = "granted" | "denied" | "prompt" | "unsupported";
@@ -491,7 +500,7 @@ export interface NativeNotificationController {
   setSound(patch: NotificationSoundPatch): Promise<NotificationSoundConfig>;
   previewSound(override?: NotificationSoundPatch): Promise<boolean>;
   pickSoundFile(): Promise<string | null>;
-  setBadgeCount(count: number): Promise<boolean>;
+  setBadgeCount(count: number, sessions?: readonly BadgeSession[]): Promise<boolean>;
   send(payload: NotificationSendPayload): Promise<boolean>;
   openSettings(): Promise<void>;
   takePendingClick(): NotificationClickPayload | null;
@@ -504,7 +513,7 @@ export interface NativeTrayAndMenuController {
   setTrayVisible(visible: boolean): void;
   setAppIcon?(icon: AppIconPreset, menuBarIcon?: MenuBarIconPreset): void;
   updateTrayMenu(): void;
-  setBadgeCount(count: number): void;
+  setBadgeCount(count: number, sessions?: readonly BadgeSession[]): void;
   setShortcutRecording(windowId: string, active: boolean): void;
   showPageMenu(windowId: string, x?: number, y?: number): void;
   dispose(): void;
@@ -528,6 +537,7 @@ export interface ShellCoreHostContext {
   readonly version: string;
   readonly platform: NodeJS.Platform;
   getHomeOrigin(): string | null;
+  getHomeLogin?(): string | null;
   getLauncherExecutable(): string | null;
   emitToMainRenderer(channel: string, payload: unknown): void;
   dispatchMenuCommand(commandId: string): void;

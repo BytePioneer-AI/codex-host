@@ -36,10 +36,15 @@ import { ClientChannelRequestError } from "./client-channel-error.js";
 import { WebSocketServer } from "ws";
 import { attachRemoteAppServerSession } from "./remote-app-server-session.js";
 import type { RemoteAppServerSessionStreams, RemoteAppServerSession } from "./remote-app-server.js";
+import { isNewTaskAdmissionMethod } from "./update-recovery-manifest.js";
 
 export interface ClientChannelTarget {
   readonly clientEvents: ClientChannelEvents;
-  handleClientRequest(method: string, params: unknown): Promise<unknown>;
+  handleClientRequest(
+    method: string,
+    params: unknown,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<unknown>;
   clientSnapshot(threadId: string, options?: ClientSnapshotOptions): Promise<ClientThreadSnapshot>;
   followNativeThread?(threadId: string): (() => void) | undefined;
   respondClient(input: ClientChannelResponse): Promise<{ resolved: boolean }>;
@@ -69,7 +74,12 @@ export async function startClientChannelServer(options: {
   environment: NodeJS.ProcessEnv;
   directory?: string;
   owner?: "service";
-  shutdown?: { runningTasks(): number; stop(): void; isStopping?(): boolean };
+  shutdown?: {
+    runningTasks(): number;
+    stop(options?: { reason?: string }): void | Promise<void>;
+    beginStop?(): void;
+    isStopping?(): boolean;
+  };
   /** When provided, advertises `capabilities.peerDelegation=1` and routes internal peer delegation exclusively here. */
   peerDelegation?: (params: unknown) => Promise<{ result: JsonValue }>;
   /** When provided, routes internal remote-peer watch nudges from A-side Web server exclusively here. */
@@ -97,6 +107,7 @@ export async function startClientChannelServer(options: {
     { keepAliveTimeout: CLIENT_CHANNEL_KEEP_ALIVE_TIMEOUT_MS },
     (request, response) => {
       const reply = (status: number, value: unknown) => {
+        if (response.writableEnded || response.destroyed) return;
         response.writeHead(status, {
           "content-type": "application/json",
           "cache-control": "no-store",
@@ -207,11 +218,23 @@ export async function startClientChannelServer(options: {
         const shutdown = options.shutdown;
         if (url.pathname === "/v1/shutdown" && shutdown) {
           const runningTasks = shutdown.runningTasks();
-          response.once("finish", () => setImmediate(() => shutdown.stop()));
+          shutdown.beginStop?.();
+          const reason = typeof input.reason === "string" ? input.reason : undefined;
+          response.once("finish", () =>
+            setImmediate(() => {
+              void Promise.resolve(shutdown.stop(reason ? { reason } : undefined)).catch(
+                () => undefined,
+              );
+            }),
+          );
           reply(200, { result: { stopping: true, runningTasks } });
           return;
         }
         if (url.pathname === "/v1/rpc" && typeof input.method === "string") {
+          if (options.shutdown?.isStopping?.() && isNewTaskAdmissionMethod(input.method)) {
+            reply(503, { error: { code: -32090, message: "Host is stopping" } });
+            return;
+          }
           if (input.method === PEER_DELEGATION_CHANNEL_METHOD) {
             if (options.peerDelegation) {
               reply(200, await options.peerDelegation(input.params));
@@ -238,7 +261,21 @@ export async function startClientChannelServer(options: {
               reply(200, { error: { code: -32601, message: "Client method is not available" } });
             }
           } else {
-            reply(200, await options.target.handleClientRequest(input.method, input.params));
+            const requestAbort = new AbortController();
+            const onResponseClose = () => {
+              if (!response.writableEnded) requestAbort.abort();
+            };
+            response.once("close", onResponseClose);
+            try {
+              reply(
+                200,
+                await options.target.handleClientRequest(input.method, input.params, {
+                  signal: requestAbort.signal,
+                }),
+              );
+            } finally {
+              response.off("close", onResponseClose);
+            }
           }
         } else if (url.pathname === "/v1/snapshot" && typeof input.threadId === "string") {
           const { threadId, ...snapshotOptions } = clientSnapshotRequestSchema.parse(input);

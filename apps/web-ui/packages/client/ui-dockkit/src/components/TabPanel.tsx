@@ -437,17 +437,20 @@ export function TabStrip({
     chip.focus();
   };
 
+  // Floating panes render before this row, so its drag box would override their own
+  // subtraction. Windows keeps the claim because TabLayout subtracts each float again
+  // after every strip; macOS withdraws it, as its recall watcher (window-drag/recall.ts)
+  // measures marked rows only and would miss a float moving across one.
+  const claimsWindowDrag =
+    state.floats.length === 0 || document.documentElement.hasAttribute("data-windows-titlebar");
+
   return (
-    // The window drag claim is withdrawn while any pane floats: a floating pane
-    // renders among this surface's cells in tab-id order, so one sorted before this
-    // row would sit earlier in the document, where this row's drag box overrides the
-    // float's own subtraction and swallows the panel's header and controls.
     <div
       ref={stripRef}
       className={css.tabStrip}
       role="tablist"
       data-dockkit-strip={pane.id}
-      data-window-drag={state.floats.length === 0 ? true : undefined}
+      data-window-drag={claimsWindowDrag || undefined}
     >
       <div
         ref={stripTabs}

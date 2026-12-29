@@ -35,6 +35,7 @@ import {
   resolveTrayIconFilename,
 } from "../core/app-icon.js";
 import { resolveIconsDir } from "../core/shell-paths.js";
+import { buildDockMenuTemplate } from "./dock-menu.js";
 import {
   formatBadgeLabel,
   formatTrayTooltip,
@@ -288,6 +289,8 @@ export interface TrayMenuDeps {
   actions: ShellMenuActions;
   getMainWindow(): BrowserWindow | null;
   getWindowById(windowId: string): BrowserWindow | null;
+  /** Opens a session chosen in the macOS Dock menu. */
+  openSession(sessionId: string): void;
   showError?(message: string): void;
   schedule?(callback: () => void, delayMs: number): () => void;
 }
@@ -622,9 +625,19 @@ export function createTrayAndMenuController(
       if (appMenuInstalled && isMac) installApplicationMenu();
     },
 
-    setBadgeCount(count) {
+    setBadgeCount(count, sessions = []) {
       badgeCount = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
       applyBadge();
+      if (isMac) {
+        const template = buildDockMenuTemplate({
+          label: localizer(deps.locale),
+          count: badgeCount,
+          sessions,
+          openSession: deps.openSession,
+          showMain: () => dispatchTray("show"),
+        });
+        electron.app.dock?.setMenu(electron.Menu.buildFromTemplate(template));
+      }
     },
 
     syncBadgeAfterWindowShow(wasVisible) {

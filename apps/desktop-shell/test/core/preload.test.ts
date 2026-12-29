@@ -339,6 +339,7 @@ describe("preload main-world bridge contract", () => {
       setSound: (patch: Record<string, unknown>) => Promise<unknown>;
       previewSound: (override?: Record<string, unknown>) => Promise<boolean>;
       pickSoundFile: () => Promise<string | null>;
+      setBadgeCount: (count: number, sessions?: unknown) => Promise<boolean>;
     };
     notifications.onClick((payload) => replayedClicks.push(payload));
     expect(replayedClicks).toEqual([{ sessionId: "sess-9" }]);
@@ -350,17 +351,21 @@ describe("preload main-world bridge contract", () => {
     await notifications.setSound({ sound: "classic", soundVolume: 60 });
     await notifications.previewSound({ sound: "Ping" });
     await notifications.pickSoundFile();
+    const badgeSessions = [{ sessionId: "s-1", title: "One", waiting: true }];
+    await notifications.setBadgeCount(1, badgeSessions);
     expect(
       fake.invokeCalls.filter(
         (c) =>
           c.command === "notification_set_sound" ||
           c.command === "notification_preview_sound" ||
-          c.command === "notification_pick_sound_file",
+          c.command === "notification_pick_sound_file" ||
+          c.command === "notification_set_badge_count",
       ),
     ).toEqual([
       { command: "notification_set_sound", args: { patch: { sound: "classic", soundVolume: 60 } } },
       { command: "notification_preview_sound", args: { patch: { sound: "Ping" } } },
       { command: "notification_pick_sound_file", args: undefined },
+      { command: "notification_set_badge_count", args: { count: 1, sessions: badgeSessions } },
     ]);
 
     // Verify elevated drag style specificity and reduced-motion zoom toast CSS

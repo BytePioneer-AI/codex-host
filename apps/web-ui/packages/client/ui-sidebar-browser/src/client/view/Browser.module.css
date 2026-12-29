@@ -707,6 +707,7 @@
   height: 6px;
   box-sizing: border-box;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   border: 1.5px solid var(--dsw-alias-bg-base);
   background: var(--dsw-alias-label-secondary);
 }
@@ -760,6 +761,7 @@
   width: 3px;
   height: 3px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--sb-tab-core);
   opacity: 0.34;
   transform: scale(0.76);

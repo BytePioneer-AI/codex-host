@@ -111,7 +111,9 @@ import { registerRealtimeVoice } from "./codex-realtime-voice/register-realtime-
 import { RealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
 import { LazyVoiceInput } from "./voice-input-loader.ts";
 import {
+  canFinishVoiceClip,
   groupVoiceKey,
+  parentIdFromSideChatVoiceKey,
   refreshCachedVoiceStatus,
   roomIdFromGroupVoiceKey,
   watchVoiceStatusLifecycle,
@@ -247,9 +249,11 @@ import {
   getShellNotificationBridge,
   isNativeShell,
   listenServiceWorkerSessionOpen,
+  openMobileNotificationTarget,
   resolveShellHandoffViewingTarget,
   watchShellNotificationHandoff,
-  type AndroidNotificationReceipt,
+  type MobileNotificationClickHandlers,
+  type MobileNotificationReceipt,
   type ShellNotificationClickPayload,
 } from "./shell-notifications.ts";
 import {
@@ -450,10 +454,11 @@ export function apply(ctx: ClientContext): void {
   let activeGroupStore: GroupStoreCore | undefined;
   const realtimeVoice = new RealtimeVoice();
   const voice = new LazyVoiceInput(voiceApi.transcribe, {
+    onRecordingStart: voiceApi.prepare,
     isMicrophoneReserved: realtimeVoice.hasActiveCall,
     retainSession: (sessionId) => {
       if (roomIdFromGroupVoiceKey(sessionId) !== undefined) return undefined;
-      const id = sessionId as SessionId;
+      const id = (parentIdFromSideChatVoiceKey(sessionId) ?? sessionId) as SessionId;
       const target = ctx.sessions.subagentAddress(id) ?? id;
       return ctx.sessions.retain(target, { source: "controllerOperation" });
     },
@@ -467,7 +472,8 @@ export function apply(ctx: ClientContext): void {
         }
         return true;
       }
-      const id = sessionId as SessionId;
+      // A Side Chat recording lives only as long as its parent Session.
+      const id = (parentIdFromSideChatVoiceKey(sessionId) ?? sessionId) as SessionId;
       if (ctx.workspaces.list.getSnapshot().archivedSessionIds.includes(id)) return false;
       const binding = ctx.sessions.binding(id);
       if (binding?.session.getSnapshot().removed) return false;
@@ -478,6 +484,7 @@ export function apply(ctx: ClientContext): void {
       return true;
     },
     isSessionLocked: (sessionId) => {
+      if (parentIdFromSideChatVoiceKey(sessionId) !== undefined) return false;
       if (roomIdFromGroupVoiceKey(sessionId) !== undefined) return false;
       const id = sessionId as SessionId;
       if (ctx.get("conversation")?.blocks.storeFor(id).getSnapshot() !== undefined) return true;
@@ -509,6 +516,11 @@ export function apply(ctx: ClientContext): void {
   );
   ctx.effect(() => () => voice.dispose(), "ui-codexhost: release microphone");
   const activeVoiceSessionId = (): string | undefined => {
+    const focusedVoiceKey =
+      document.activeElement instanceof Element
+        ? document.activeElement.closest<HTMLElement>("[data-voice-key]")?.dataset.voiceKey
+        : undefined;
+    if (focusedVoiceKey) return voice.resolveActiveSessionId(focusedVoiceKey);
     if (ctx.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID) {
       const snap = activeGroupStore?.store.getSnapshot();
       const activeRoomId = snap?.activeRoomId ?? snap?.rooms[0]?.roomId;
@@ -534,7 +546,7 @@ export function apply(ctx: ClientContext): void {
       const sessionId = activeVoiceSessionId();
       if (!sessionId) return;
       const { phase } = voice.getSnapshot(sessionId);
-      if (event.key === "Escape" && (phase === "recording" || phase === "transcribing")) {
+      if (event.key === "Escape" && (canFinishVoiceClip(phase) || phase === "transcribing")) {
         event.preventDefault();
         voice.cancel(sessionId);
       } else if (
@@ -725,7 +737,7 @@ export function apply(ctx: ClientContext): void {
     input: string | RelatedThreadTarget,
     navigation = ctx.layout.beginNavigation(),
     onUnavailable?: (offline?: { message: string }) => void,
-    receipt?: (result: AndroidNotificationReceipt) => void,
+    receipt?: (result: MobileNotificationReceipt) => void,
     retryOffline = true,
   ): void => {
     const signal = AbortSignal.any([navigation, relatedLifetime.signal]);
@@ -807,7 +819,7 @@ export function apply(ctx: ClientContext): void {
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
     scope.effect(() => quotaOrbRightSidebar.bind(scope.sidebarRight.expanded));
     registerGitSidebar(scope, gitStore);
-    relatedController = registerRelatedThreads(scope, relatedStore);
+    relatedController = registerRelatedThreads(scope, relatedStore, { voice, voiceT: t });
     pendingRelatedAside?.(relatedController);
     if (typeof scope.uiWorkspace.setRelatedThreadRedirect === "function") {
       scope.effect(
@@ -2435,6 +2447,14 @@ export function apply(ctx: ClientContext): void {
       }),
     "ui-codexhost: release announcement",
   );
+  const mobileClickHandlers: MobileNotificationClickHandlers = {
+    lifetimeSignal: relatedLifetime.signal,
+    beginNavigation: () => ctx.layout.beginNavigation(),
+    openRoom: openGroupRoom,
+    navigateSession: (sessionId, navigation, receipt) =>
+      navigateRelated(sessionId, navigation, undefined, receipt),
+    openLegacyNotification: openNotification,
+  };
   const mobileNotifications = getMobileNotificationsBridge();
   if (mobileNotifications !== undefined) {
     ctx.inject(["uiSession", "layout"], (scope) => {
@@ -2443,7 +2463,11 @@ export function apply(ctx: ClientContext): void {
           startMobileNotificationsBridge({
             bridge: mobileNotifications,
             connection: (ctx.get("connection") as ConnectionHandle).state,
-            openNotification,
+            openNotification: (payload, receipt) => {
+              if (receipt)
+                openMobileNotificationTarget(mobileClickHandlers, payload, receipt, true);
+              else openNotification(payload);
+            },
             getForegroundCopy: () => ({
               needsYou: t("notifications.mobile.needsAttention"),
               running: t("notifications.mobile.running"),
@@ -2464,14 +2488,7 @@ export function apply(ctx: ClientContext): void {
       );
     });
   }
-  const androidNotifications = createAndroidNotificationBridge({
-    lifetimeSignal: relatedLifetime.signal,
-    beginNavigation: () => ctx.layout.beginNavigation(),
-    openRoom: openGroupRoom,
-    navigateSession: (sessionId, navigation, receipt) =>
-      navigateRelated(sessionId, navigation, undefined, receipt),
-    openLegacyNotification: openNotification,
-  });
+  const androidNotifications = createAndroidNotificationBridge(mobileClickHandlers);
   const openFromUrl = (): void => {
     const url = new URL(window.location.href);
     const parsed = parseRelatedDeepLink(url, isNativeShell());

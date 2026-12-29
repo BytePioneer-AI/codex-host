@@ -39,6 +39,7 @@ export interface SessionSidebarMetadataLike {
         readonly sessionListMetadata?:
           | {
               readonly showInSidebar?: boolean | undefined;
+              readonly scheduleRef?: unknown;
             }
           | undefined;
       }
@@ -58,10 +59,9 @@ export function collectHiddenMetadataSessionIds(
   return hidden;
 }
 
-/** Collect member thread IDs hidden from sidebar lists, preserving threads visible in any room. */
-export function collectHiddenGroupMemberIds(
+function collectGroupMemberVisibilitySets(
   rooms: readonly Pick<RecentSidebarGroupRoom, "memberThreadIds" | "hiddenMemberThreadIds">[],
-): ReadonlySet<string> {
+): { readonly hidden: ReadonlySet<string>; readonly visible: ReadonlySet<string> } {
   const hidden = new Set<string>();
   const visible = new Set<string>();
   for (const room of rooms) {
@@ -72,7 +72,35 @@ export function collectHiddenGroupMemberIds(
     }
   }
   for (const id of visible) hidden.delete(id);
-  return hidden;
+  return { hidden, visible };
+}
+
+/** Collect member thread IDs hidden from sidebar lists, preserving threads visible in any room. */
+export function collectHiddenGroupMemberIds(
+  rooms: readonly Pick<RecentSidebarGroupRoom, "memberThreadIds" | "hiddenMemberThreadIds">[],
+): ReadonlySet<string> {
+  return collectGroupMemberVisibilitySets(rooms).hidden;
+}
+
+function effectiveHiddenMetadataIds(
+  byId: Readonly<Record<string, SessionSidebarMetadataLike | undefined>>,
+  visibleGroupMemberIds: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const raw = collectHiddenMetadataSessionIds(byId);
+  if (raw.size === 0 || visibleGroupMemberIds.size === 0) return raw;
+  const filtered = new Set<string>();
+  for (const id of raw) {
+    // An active visible group seat overrides stale group-derived `showInSidebar: false`
+    // metadata while keeping schedule-owned hidden Threads hidden.
+    if (
+      visibleGroupMemberIds.has(id) &&
+      byId[id]?.projectionValues?.sessionListMetadata?.scheduleRef === undefined
+    ) {
+      continue;
+    }
+    filtered.add(id);
+  }
+  return filtered;
 }
 
 /** Merge hidden group member IDs with sessions flagged `showInSidebar: false`. */
@@ -80,8 +108,9 @@ export function collectHiddenSidebarSessionIds(
   rooms: readonly Pick<RecentSidebarGroupRoom, "memberThreadIds" | "hiddenMemberThreadIds">[],
   byId: Readonly<Record<string, SessionSidebarMetadataLike | undefined>>,
 ): ReadonlySet<string> {
-  const hiddenGroupIds = collectHiddenGroupMemberIds(rooms);
-  const hiddenMetaIds = collectHiddenMetadataSessionIds(byId);
+  const { hidden: hiddenGroupIds, visible: visibleGroupIds } =
+    collectGroupMemberVisibilitySets(rooms);
+  const hiddenMetaIds = effectiveHiddenMetadataIds(byId, visibleGroupIds);
   if (hiddenMetaIds.size === 0) return hiddenGroupIds;
   if (hiddenGroupIds.size === 0) return hiddenMetaIds;
   const merged = new Set<string>(hiddenGroupIds);
@@ -101,8 +130,8 @@ export function collectSidebarHiddenSets(
   readonly metadata: ReadonlySet<string>;
 } {
   if (archivedOnly) return { all: EMPTY_HIDDEN_IDS, metadata: EMPTY_HIDDEN_IDS };
-  const metadata = collectHiddenMetadataSessionIds(byId);
-  const groupHidden = collectHiddenGroupMemberIds(rooms);
+  const { hidden: groupHidden, visible: groupVisible } = collectGroupMemberVisibilitySets(rooms);
+  const metadata = effectiveHiddenMetadataIds(byId, groupVisible);
   if (metadata.size === 0) return { all: groupHidden, metadata };
   if (groupHidden.size === 0) return { all: metadata, metadata };
   const all = new Set<string>(groupHidden);
@@ -203,7 +232,14 @@ function isTargetSession(session: SidebarRow, currentId?: string, revealId?: str
   );
 }
 
-/** Important rows remain reachable without expanding every older conversation. */
+function countsTowardWorkspaceLimit(
+  session: Pick<SidebarRow, "blank" | "pinned">,
+  keepPinned: boolean,
+): boolean {
+  return !session.blank && !(keepPinned && session.pinned);
+}
+
+/** Activity can reveal a row beyond the window, but never frees a slot inside it. */
 export function sidebarWindow<T extends SidebarRow>(
   sessions: readonly T[],
   limit: number,
@@ -212,20 +248,46 @@ export function sidebarWindow<T extends SidebarRow>(
   options?: { readonly keepPinned?: boolean },
 ): { rows: readonly T[]; hiddenCount: number; ordinaryCount: number } {
   const keepPinned = options?.keepPinned ?? true;
+  let position = 0;
   let ordinary = 0;
   const rows = sessions.filter((session) => {
+    if (countsTowardWorkspaceLimit(session, keepPinned)) position += 1;
     if (isAlwaysVisibleSession(session, keepPinned)) return true;
-    return ordinary++ < limit || isTargetSession(session, currentId, revealId);
+    ordinary += 1;
+    return position <= limit || isTargetSession(session, currentId, revealId);
   });
   return { rows, hiddenCount: sessions.length - rows.length, ordinaryCount: ordinary };
 }
 
 /**
- * Whether an expanded local Workspace still has fewer than `limit` loaded
- * non-draft conversations and should auto-fetch one history page. Active
- * states (running, subagents, pending interactions) keep rows visible outside
- * the ordinary display quota, yet still represent loaded conversations here so
- * sending a message does not trigger an unexpected workspace history fetch.
+ * Whether a group still has a useful inline expansion action.
+ *
+ * Recents shares a catalog-wide pagination cursor with Workspace groups. Once
+ * every loaded Recent row is visible, that cursor alone does not prove that
+ * another Recent row exists, so it must not keep a no-op Recent "expand" button
+ * on screen.
+ */
+export function sessionGroupCanExpand(
+  hiddenCount: number,
+  hasMore: boolean | undefined,
+  isRecentGroup: boolean,
+): boolean {
+  return hiddenCount > 0 || (!isRecentGroup && hasMore === true);
+}
+
+/** Request one more catalog page when an expanded Recent window has no hidden row to reveal. */
+export function recentShouldPrefetchPage(
+  hiddenCount: number,
+  hasMore: boolean | undefined,
+  isRecentGroup: boolean,
+  crossesWatermark: boolean,
+): boolean {
+  return isRecentGroup && hiddenCount === 0 && hasMore === true && crossesWatermark;
+}
+
+/**
+ * Auto-fetch one history page only when the loaded conversations cannot fill
+ * the initial workspace window, regardless of their activity.
  */
 export function needsWorkspaceHistoryFill(
   sessions: readonly Pick<SidebarRow, "blank" | "pinned">[],
@@ -236,7 +298,7 @@ export function needsWorkspaceHistoryFill(
   const keepPinned = options?.keepPinned ?? true;
   let loaded = 0;
   for (const session of sessions) {
-    if (session.blank || (keepPinned && session.pinned)) continue;
+    if (!countsTowardWorkspaceLimit(session, keepPinned)) continue;
     loaded += 1;
     if (loaded >= limit) return false;
   }

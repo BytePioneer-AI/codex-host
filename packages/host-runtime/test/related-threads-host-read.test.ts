@@ -116,6 +116,7 @@ describe("Related Threads Host Read-Only RPC", () => {
     const readSnapshot = vi.fn(async ({ parent }: { parent: NativeSessionRef }) => ({
       ok: true as const,
       value: {
+        observedSubagentModel: "fixture-child-model",
         turns: [
           {
             nativeTurnRef: {
@@ -218,6 +219,7 @@ describe("Related Threads Host Read-Only RPC", () => {
       expect(reply.result).toMatchObject({
         owner: "external",
         bodyAvailable: true,
+        observedSubagentModel: "fixture-child-model",
         nextCursor: null,
         data: [
           {

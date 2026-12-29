@@ -93,6 +93,7 @@ export interface ThreadCatalogInput {
   readContinuationImportTimes?(): Promise<OfficialImportTimes>;
   sharedThreads?: Pick<SharedThreadBridge, "list" | "ownership">;
   runtimeFor(threadId: string): ExternalThreadListRuntimeState | null;
+  isHiddenFromSidebar?(threadId: string): boolean;
   /** Lazy admission to the existing managed scope; only unavailable here permits external-only. */
   initializeOfficial?: () => Promise<void>;
   requestOfficialPage(params: JsonObject): Promise<OfficialThreadListPage>;
@@ -250,6 +251,7 @@ export async function readThreadCatalog(
         sharedThreads: sharedPages[index] ?? [],
         runtimeFor: input.runtimeFor,
         placementOf: (id) => placements.get(id),
+        ...(input.isHiddenFromSidebar ? { isHiddenFromSidebar: input.isHiddenFromSidebar } : {}),
         limit: Number.MAX_SAFE_INTEGER,
       });
       for (const entry of page.data) {

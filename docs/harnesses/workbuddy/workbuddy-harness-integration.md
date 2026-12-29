@@ -67,6 +67,8 @@ WorkBuddy AI 5.8.4 的 macOS 安装包仅包含 `dist/codebuddy-lite-wb.mjs`，�
 
 ## 认证与数据隔离
 
+WorkBuddy 与 WorkBuddy CN 内置 CLI 在未登录时仍能完成 ACP `initialize` 握手，仅在 `session/new` 阶段返回 `authenticationRequired`。因此 `WorkBuddyAdapter.inspect({ purpose: "availability" })` 与完整检查共用同一次临时 `--no-session-persistence` ACP 会话探测（不发送 Prompt、不持久化会话），由原生 CLI 直接校验登录态并按 cwd 共享缓存，避免未登录时误报可用。
+
 直接运行内置 CLI 时，其内部默认值可能回退到 `~/.codebuddy`。插件不会沿用这一跨产品默认值：它只把所选发行的数据根覆盖（`WORKBUDDY_CONFIG_DIR` / `WORKBUDDYCN_CONFIG_DIR`）视为用户选择；没有该值时，各平台都使用所选发行的根（国际版 `~/.workbuddy-ai`，国内版 `~/.workbuddy`），随后强制传给子进程的 `WORKBUDDY_CONFIG_DIR` 与 `CODEBUDDY_CONFIG_DIR` 指向同一 WorkBuddy 根。这样即使普通 CodeBuddy 配置了自己的 `CODEBUDDY_CONFIG_DIR`，WorkBuddy 的历史、认证和设置也不会泄漏到该目录。WorkBuddy CLI 负责认证、原生设置、工具和 MCP 配置；codexhost 不保存、复制或推断其凭据。
 
 WorkBuddy CN 5.13.1 将登录文件迁移到国内版数据根下的 `auth/workbuddy-desktop.info`。启动国内版内置 CLI 时，若调用方没有指定 `CODEBUDDY_AUTH_FILE_PATH`，插件按产品快照相同的目录、文件类型和权限规则检查登录文件，仅向子进程传入路径。登录文件缺失但同名的 `.migrated` 或 `.logged-out` 标记通过检查时，仍传入新路径，避免退出登录后重新读取旧目录。没有迁移迹象时保留 CLI 默认行为。国际版和独立 CLI 不自动设置此变量。

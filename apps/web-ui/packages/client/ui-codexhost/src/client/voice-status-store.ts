@@ -19,6 +19,19 @@ export function roomIdFromGroupVoiceKey(key: string): string | undefined {
     : undefined;
 }
 
+export const SIDE_CHAT_VOICE_KEY_PREFIX = "sidechat:";
+
+/** Synthetic voice coordinator key for one Side Chat create or reply composer. */
+export function sideChatVoiceKey(parentId: string, childId?: string): string {
+  const parent = `${SIDE_CHAT_VOICE_KEY_PREFIX}${encodeURIComponent(parentId)}`;
+  return childId === undefined ? parent : `${parent}:${encodeURIComponent(childId)}`;
+}
+
+export function parentIdFromSideChatVoiceKey(key: string): string | undefined {
+  if (!key.startsWith(SIDE_CHAT_VOICE_KEY_PREFIX)) return undefined;
+  return decodeURIComponent(key.slice(SIDE_CHAT_VOICE_KEY_PREFIX.length).split(":", 1)[0]!);
+}
+
 export const IDLE_VOICE_STATE: VoiceInputState = Object.freeze({ phase: "idle", seconds: 0 });
 
 /** Public voice coordinator contract shared by eager `VoiceInput` and lazy `LazyVoiceInput`. */
@@ -310,6 +323,7 @@ export function getCachedVoiceStatusSnapshot(): CachedVoiceStatus {
 const FALLBACK_VOICE_COPY: Partial<Record<ImportLocaleKey, string>> = {
   "voice.label": "Voice input",
   "voice.permission": "Waiting for microphone permission…",
+  "voice.paused": "Stopped",
   "voice.stop": "Stop and insert into draft",
   "voice.send": "Transcribe and send",
   "voice.done": "Done",
@@ -447,8 +461,12 @@ export function useVoiceTray(tray: VoiceTray, sessionId: string): boolean {
   return useSyncExternalStore(subscribe, getSnapshot);
 }
 
+export function canFinishVoiceClip(phase: VoiceInputState["phase"]): boolean {
+  return phase === "recording" || phase === "paused";
+}
+
 export function isVoicePhaseLive(phase: VoiceInputState["phase"]): boolean {
-  return phase === "permission" || phase === "recording" || phase === "transcribing";
+  return phase === "permission" || canFinishVoiceClip(phase) || phase === "transcribing";
 }
 
 export const isVoiceLive = (state: VoiceInputState): boolean => isVoicePhaseLive(state.phase);
@@ -461,7 +479,7 @@ export interface VoicePrimaryAction {
 
 /**
  * Shared primary-action rule for both ordinary and group composers while voice
- * input is live (`permission`, `recording`, or `transcribing`): recording sends
+ * input is live: a recording or paused clip sends
  * after transcription completes; permission and transcribing block premature send.
  */
 export function resolveVoicePrimaryAction(
@@ -471,7 +489,7 @@ export function resolveVoicePrimaryAction(
 ): VoicePrimaryAction | undefined {
   if (voice === undefined || !isVoicePhaseLive(phase)) return undefined;
   return {
-    disabled: phase !== "recording",
+    disabled: !canFinishVoiceClip(phase),
     run: () => {
       voice.send(targetId);
     },

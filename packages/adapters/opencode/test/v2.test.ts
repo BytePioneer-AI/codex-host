@@ -17,6 +17,7 @@ import {
   type HostEvent,
 } from "@codexhost/harness-adapter";
 import { CodexTurnProjector } from "@codexhost/protocol-core";
+import { projectTokenUsage } from "@codexhost/session-runtime/usage-projection";
 import {
   harnessThinkingOptionIdSchema,
   hostTurnIdSchema,
@@ -71,7 +72,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-function fixture() {
+function fixture(sessionInfo: SessionInfo = info) {
   const native = new HarnessOutputChannel<OpenCodeEvent>();
   const messages: SessionMessageInfo[] = [];
   const events: HarnessOutput[] = [];
@@ -92,7 +93,7 @@ function fixture() {
     },
     message: { list: vi.fn(async () => ({ data: structuredClone(messages), cursor: {} })) },
     session: {
-      get: vi.fn(async () => structuredClone(info)),
+      get: vi.fn(async () => structuredClone(sessionInfo)),
       active: vi.fn(async () => ({})),
       prompt,
       compact,
@@ -106,7 +107,7 @@ function fixture() {
   const session = new V2Session(
     client as unknown as OpenCodeClient,
     connection,
-    info,
+    sessionInfo,
     models,
     "default",
     64_000,
@@ -871,13 +872,60 @@ describe("OpenCode v2 Session lifecycle", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(f.events).toHaveLength(length);
   });
+  it("publishes safely representable cumulative counts when their sum overflows", () => {
+    const f = fixture({
+      ...info,
+      tokens: {
+        input: Number.MAX_SAFE_INTEGER,
+        output: 1,
+        reasoning: 0,
+        cache: { read: 0, write: 0 },
+      },
+    });
+    expect(f.session.initialUsage).toMatchObject({
+      inputTokens: Number.MAX_SAFE_INTEGER,
+      outputTokens: 1,
+      reasoningOutputTokens: 0,
+      cachedInputTokens: 0,
+      cacheWriteInputTokens: 0,
+    });
+    expect(f.session.initialUsage?.totalTokens).toBeUndefined();
+
+    const overflowingOutput = fixture({
+      ...info,
+      tokens: {
+        input: 1,
+        output: Number.MAX_SAFE_INTEGER,
+        reasoning: 1,
+        cache: { read: 0, write: 0 },
+      },
+    }).session.initialUsage;
+    expect(overflowingOutput?.outputTokens).toBeUndefined();
+    expect(overflowingOutput?.totalTokens).toBeUndefined();
+    expect(overflowingOutput).toMatchObject({ inputTokens: 1, reasoningOutputTokens: 1 });
+  });
   it("replays metered history on open and meters each finished step once", async () => {
-    const f = fixture();
+    const tokens = { input: 10, output: 4, reasoning: 2, cache: { read: 30, write: 5 } };
+    const f = fixture({ ...info, tokens });
+    expect(projectTokenUsage(f.session.initialUsage)).toEqual({
+      uncachedInputTokens: 10,
+      outputTokens: 6,
+      cacheReadTokens: 30,
+      cacheWriteTokens: 5,
+    });
+    expect(f.session.initialUsage).toMatchObject({
+      inputTokens: 45,
+      outputTokens: 6,
+      reasoningOutputTokens: 2,
+      cachedInputTokens: 30,
+      cacheWriteInputTokens: 5,
+      totalTokens: 51,
+    });
     f.messages.push(user("earlier"), {
       ...assistant("earlier answer"),
       id: "assistant-earlier",
       time: { created: 2, streamed: 3, completed: 9 },
-      tokens: { input: 10, output: 4, reasoning: 2, cache: { read: 30, write: 5 } },
+      tokens,
     });
     // An unfinished step has no Tokens and no usage.
     f.messages.push({ ...assistant("cut off"), id: "assistant-unfinished" });
@@ -919,10 +967,40 @@ describe("OpenCode v2 Session lifecycle", () => {
       time: { created: beforeOutput - 5_000, streamed, completed },
       tokens: { input: 1, output: 8, reasoning: 0, cache: { read: 0, write: 0 } },
     });
+    f.client.session.get.mockResolvedValue({
+      ...info,
+      tokens: { ...tokens, input: 11, output: 12 },
+    });
     f.emit("session.step.ended", { assistantMessageID: "assistant-live" });
     f.messages.push(idle());
     f.emit("session.execution.succeeded");
     await vi.waitFor(() => expect(f.completed()).toHaveLength(1));
+    expect(f.events).toContainEqual(
+      expect.objectContaining({
+        event: expect.objectContaining({
+          type: "session.usage.changed",
+          usage: expect.objectContaining({
+            inputTokens: 46,
+            outputTokens: 14,
+            reasoningOutputTokens: 2,
+            cachedInputTokens: 30,
+            cacheWriteInputTokens: 5,
+            totalTokens: 60,
+          }),
+        }),
+      }),
+    );
+    const updated = f.events
+      .map((entry) => (entry.kind === "event" ? entry.event : null))
+      .findLast((event) => event?.type === "session.usage.changed");
+    expect(
+      projectTokenUsage(updated?.type === "session.usage.changed" ? updated.usage : null),
+    ).toEqual({
+      uncachedInputTokens: 11,
+      outputTokens: 14,
+      cacheReadTokens: 30,
+      cacheWriteTokens: 5,
+    });
     const live = f.usage.filter(
       (event) => event.type === "usage.request" && event.request.requestId === "assistant-live",
     );

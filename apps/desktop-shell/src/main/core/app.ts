@@ -638,6 +638,7 @@ export class ShellApplication {
       this.windowState.flush();
       mainWin.hide();
     }
+    this.sessionWindows?.saveStateOnceBeforeExit(this.canonicalDataDir, this.homeLogin);
     void this.finishQuitAfterStop();
   }
 
@@ -721,6 +722,7 @@ export class ShellApplication {
       version: this.version,
       platform: process.platform,
       getHomeOrigin: () => originString(this.homeLogin),
+      getHomeLogin: () => this.homeLogin,
       getLauncherExecutable: () => this.launcher.executable,
       emitToMainRenderer: (channel, payload) => {
         if (channel === "download" || channel === "codexhost:download-event") {
@@ -1055,6 +1057,7 @@ export class ShellApplication {
         }
       }
       this.navigateMain(target, null, { recoveryReason: "load-failed" });
+      this.sessionWindows?.restoreOnce(this.canonicalDataDir, event.ready.loginUrl);
       return;
     }
 
@@ -1405,6 +1408,7 @@ export class ShellApplication {
   private cleanupSync(): void {
     if (this.cleaningUp) return;
     this.cleaningUp = true;
+    this.sessionWindows?.saveStateOnceBeforeExit(this.canonicalDataDir, this.homeLogin);
     this.launcher.beginStop();
     this.memoryDiagnostics?.dispose();
     this.hibernateCoordinator.dispose();

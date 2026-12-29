@@ -687,6 +687,7 @@ describe("Renderer fixed Model request client", () => {
     if (!client) throw new Error("Synthetic Model client was not created");
     expect(Object.keys(client).sort()).toEqual([
       "acknowledgeReleaseAnnouncement",
+      "cancelRestartWhenIdle",
       "checkUpdate",
       "cleanManagedWorktrees",
       "cleanStorageCache",
@@ -694,6 +695,7 @@ describe("Renderer fixed Model request client", () => {
       "consumeCodexResetCredit",
       "credentialImports",
       "disableHostExtension",
+      "dismissUpdateRecovery",
       "enableHostExtension",
       "executeThreadCommand",
       "forkThread",
@@ -753,10 +755,12 @@ describe("Renderer fixed Model request client", () => {
       "readHostExtensionCatalogScreenshot",
       "readThreadCwd",
       "readUpdatePreferences",
+      "readUpdateRecovery",
       "readUpdateStatus",
       "recoverHostExtensions",
       "refreshCodexAccounts",
       "requestWebConnectDevices",
+      "restartWhenIdle",
       "runtimeStatus",
       "selectThreadModel",
       "selectThreadPermissionMode",

@@ -90,6 +90,9 @@ export interface ConnectDevicesAccessTokenApi {
   get(): Promise<WebAccessState>;
   activeRoutes(signal: AbortSignal): Promise<WebAccessRouteKind[]>;
   regenerate(): Promise<WebAccessState>;
+  setProjectSharing(enabled: boolean): Promise<void>;
+  projectLink(workspaceId: string, id: string): Promise<{ url: string }>;
+  revokeProjectLink(id: string): Promise<void>;
   lan(enabled: boolean): Promise<{ changed: boolean; restarting?: boolean }>;
   autostart(enabled: boolean): Promise<WebAutostartState>;
   serve(enabled: boolean): Promise<WebServeResult>;
@@ -209,6 +212,14 @@ export function createDesktopConnectDevicesHostAdapter(
   return {
     host: "desktop",
     accessToken: {
+      projectLink: (workspaceId, id) =>
+        call<{ url: string }>("codexhost/projectLink", { workspaceId, id }),
+      revokeProjectLink: async (id) => {
+        await call("codexhost/projectLinkRevoke", { id });
+      },
+      setProjectSharing: async (enabled) => {
+        await call("codexhost/projectSharingSet", { enabled });
+      },
       get: async () => webAccessStateSchema.parse(await call("codexhost/accessTokenGet", {})),
       activeRoutes: async (signal) => {
         signal.throwIfAborted();

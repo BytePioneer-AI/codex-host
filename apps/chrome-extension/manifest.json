@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "CodexHost Browser Bridge",
+  "short_name": "CodexHost",
+  "version": "0.1.0",
+  "description": "Chat with CodexHost in Chrome's side panel and share real tabs to CodexHost Agents with live takeover.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw3tQann13EIq+FF6JjP9SC1LiS5dTG1zPtXB+5rdGGEAwPxBahFox5F6aimC99mZaeDmAgPnxWC4fQw4ZV43ZknuDUogYuCpMxo/LXq0cuk9SUw2VCC2eiqRRKQHGnJHWBngnjqIbUzG0PFdu5zyECyyM9Wev0dGoA8lzVAebOY2cq3qOKDRADSQ3VfBMo5bbq98/Ns46mS2wGubZY48iIMhFhwVxIVS0zsegQ44VVK6kwMWbSpVkfnKJz7t/jlk0HMkr5uylaZ62dsJc2GSNck6jTFSeN6/EXndBgnHZ6UKvg7mwS7wVDlcwDE3s21q+d8mCEnYTaC5f9n50jC6RQIDAQAB",
+  "permissions": [
+    "debugger",
+    "tabs",
+    "tabGroups",
+    "nativeMessaging",
+    "storage",
+    "alarms",
+    "activeTab",
+    "sidePanel"
+  ],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "action": {
+    "default_title": "CodexHost",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  }
+}

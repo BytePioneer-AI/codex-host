@@ -468,7 +468,8 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
     notificationPreviewSound: async (override?: NotificationSoundPatch) =>
       ctx.notifications.previewSound(override),
     notificationPickSoundFile: async () => ctx.notifications.pickSoundFile(),
-    notificationSetBadgeCount: async (count: number) => ctx.notifications.setBadgeCount(count),
+    notificationSetBadgeCount: async (count, sessions) =>
+      ctx.notifications.setBadgeCount(count, sessions),
     notificationSend: (payload: NotificationSendPayload) => ctx.notifications.send(payload),
     notificationStreamHandoff: (payload?: NotificationStreamHandoffPayload) => {
       ctx.onNotificationStreamHandoff?.(payload);

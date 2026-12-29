@@ -146,10 +146,11 @@
   width: 7px;
   height: 7px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
 }
 
 .statusDotDone {
-  background: var(--dsw-alias-state-success-primary);
+  background: var(--dsw-alias-state-success-dot);
 }
 
 .statusDotReady {

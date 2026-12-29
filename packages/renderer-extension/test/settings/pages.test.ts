@@ -3508,9 +3508,9 @@ describe("Renderer Updates page", () => {
     if (!secondDialog) throw new Error("Missing second confirmation dialog");
     expect(visibleText(secondDialog)).toContain("4 个会话正在运行");
     const confirmButton = descendants(secondDialog).find(
-      ({ tagName, textContent }) => tagName === "button" && textContent === "确认重启并更新",
+      ({ tagName, textContent }) => tagName === "button" && textContent === "立即重启",
     );
-    if (!confirmButton) throw new Error("Missing Confirm button");
+    if (!confirmButton) throw new Error("Missing Restart now button");
     confirmButton.dispatch("click");
     await vi.waitFor(() => expect(client.startUpdate).toHaveBeenCalledOnce());
 

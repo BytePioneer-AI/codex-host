@@ -21,10 +21,12 @@ export interface DesktopUpdatePresentation {
     | "downloading"
     | "verifying"
     | "installing"
+    | "waiting-for-idle"
     | "ready"
     | "error";
   readonly version?: string;
   readonly percent?: number;
+  readonly waitingCount?: number;
   readonly failure?: DesktopUpdateFailureKind;
 }
 

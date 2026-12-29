@@ -8,6 +8,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { isIP, type Socket } from "node:net";
 import type { IncomingMessage } from "node:http";
+import { CHROME_EXTENSION_ID } from "@codexhost/shared-contracts/chrome-extension-browser";
 
 import { isLocalNetworkAddress, isSharedAddressSpace } from "./network-urls.ts";
 
@@ -103,7 +104,11 @@ export class RequestTrust {
 
   /** Whether this request arrived through a Relay v1 TLS socket or the in-process Relay v2 bridge. */
   isRelay(request: IncomingMessage): boolean {
-    if (this.relaySockets.has(request.socket)) return true;
+    return this.relaySockets.has(request.socket) || this.isRelayV2Bridge(request);
+  }
+
+  isRelayV2Bridge(request: IncomingMessage): boolean {
+    if (this.relaySockets.has(request.socket)) return false;
     const address = normalizedAddress(request.socket.remoteAddress);
     if (!isLoopbackAddress(address)) return false;
     const token = request.headers[RELAY_V2_BRIDGE_HEADER];
@@ -212,6 +217,13 @@ export class RequestTrust {
     return forwarded ?? normalizedAddress(request.socket.remoteAddress);
   }
 
+  /** Relay v2 records activity at the tunnel. Never report the loopback bridge as the user. */
+  connectionIp(request: IncomingMessage): string | null {
+    if (this.isRelayV2Bridge(request)) return null;
+    const address = this.clientAddress(request);
+    return isIP(address) ? address : null;
+  }
+
   /** Whether the browser reached this server over HTTPS, as far as can be trusted. */
   secure(request: IncomingMessage): boolean {
     if (this.isRelay(request)) return true;
@@ -243,5 +255,17 @@ export class RequestTrust {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Content-Security-Policy `frame-ancestors` directive. Allows the local Chrome extension side
+   * panel iframe to embed the Web UI only on direct local (non-relay) requests.
+   */
+  frameAncestorsCsp(request: IncomingMessage): string {
+    return !this.isRelay(request) &&
+      isLocalConnection(request) &&
+      request.headers["sec-fetch-dest"] === "iframe"
+      ? `frame-ancestors 'self' chrome-extension://${CHROME_EXTENSION_ID}`
+      : "frame-ancestors 'self'";
   }
 }

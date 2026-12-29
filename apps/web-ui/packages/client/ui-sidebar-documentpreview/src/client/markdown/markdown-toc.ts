@@ -106,9 +106,16 @@ export function extractMarkdownHeadings(markdown: string): readonly MarkdownHead
     const text = stripInlineMarkdown(rawText);
     if (!text) return;
     const base = slugifyHeading(text);
-    const count = (seenSlugs.get(base) ?? 0) + 1;
-    seenSlugs.set(base, count);
-    const id = count === 1 ? base : `${base}-${count}`;
+    let id = base;
+    let suffix = seenSlugs.get(base);
+    if (suffix !== undefined) {
+      do {
+        id = `${base}-${++suffix}`;
+      } while (seenSlugs.has(id));
+      seenSlugs.set(base, suffix);
+    }
+    // Literal titles such as "Setup-2" share the namespace with generated suffixes.
+    seenSlugs.set(id, 1);
     headings.push({
       id,
       depth,

@@ -415,6 +415,34 @@ describe("CodeBuddy native Adapter", () => {
     expect(native.clients).toMatchObject([{ closed: true }]);
   });
 
+  it("replaces cached availability when a full inspection fails authentication during open", async () => {
+    let signedIn = false;
+    const { adapter, native } = setup({}, (client) => {
+      const open = client.open.bind(client);
+      vi.spyOn(client, "open").mockImplementation(async (...args) => {
+        if (!signedIn) throw Object.assign(new Error("Authentication required"), { code: -32000 });
+        return open(...args);
+      });
+    });
+    const cwd = process.cwd();
+    await expect(adapter.inspect({ cwd })).resolves.toMatchObject({
+      status: "unavailable",
+      error: { code: "authenticationRequired", message: "CodeBuddy: Authentication required" },
+    });
+    await expect(adapter.inspect({ cwd, purpose: "availability" })).resolves.toMatchObject({
+      status: "unavailable",
+      error: { code: "authenticationRequired", message: "CodeBuddy: Authentication required" },
+    });
+    expect(native.clients).toHaveLength(1);
+
+    signedIn = true;
+    await expect(
+      adapter.inspect({ cwd, purpose: "availability", refresh: true }),
+    ).resolves.toMatchObject({ status: "ready" });
+    expect(native.clients).toHaveLength(2);
+    expect(native.clients.every((client) => client.closed && client.context.ephemeral)).toBe(true);
+  });
+
   it("reports missing CLI and caches failure until explicit refresh", async () => {
     const factory = vi.fn(() => {
       throw new CodeBuddyError("notInstalled", "CLI missing");

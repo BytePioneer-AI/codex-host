@@ -14,13 +14,11 @@ import type {
   DshWindow,
 } from "@deepseek-ai/dsh-client-modules/client";
 import type { WebNativeExtensionHostHandle } from "@deepseek-ai/dsh-client-ui-codexhost/src/client/native-extensions/index.ts";
-import { isNativeShell } from "@deepseek-ai/dsh-client-ui-codexhost/src/client/shell-notifications.ts";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
 import {
   clearHighlightResultCaches,
   clearSettledMarkdownAstCache,
   evictUnleasedControlledImageThumbnails,
-  isMobileDevice,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   bootClient,
@@ -38,6 +36,7 @@ import { loadStaticModules } from "./seed.ts";
 import { installWindowDragRecall } from "./window-drag/recall.ts";
 import { installWindowVisibilityGate, onSustainedWindowHidden } from "./window-visibility.ts";
 import { installPostMountRecovery, type PostMountWindowLike } from "./post-mount-recovery.ts";
+import { shouldEnableMobileWebBack } from "./mobile-web-back-policy.ts";
 import "./base.css";
 
 /** One statically bundled built-in plugin entry (already in the ESM graph). */
@@ -203,14 +202,7 @@ export class AppWebEntry {
   }
 
   private provideRuntimeServices(ctx: Context, browser: Window | null): void {
-    if (
-      browser !== null &&
-      !isNativeShell(browser) &&
-      !("dshDesktop" in browser) &&
-      !("dshDesktopBoot" in browser) &&
-      /^https?:$/u.test(browser.location.protocol) &&
-      isMobileDevice()
-    ) {
+    if (shouldEnableMobileWebBack(browser)) {
       ctx.provide("mobileWebBack", true);
     }
     if (this.pwaInstall !== undefined) ctx.provide("pwaInstall", this.pwaInstall);

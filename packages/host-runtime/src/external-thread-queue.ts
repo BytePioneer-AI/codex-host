@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
 
 import type { JsonObject } from "@codexhost/protocol-core";
+import {
+  EXTERNAL_THREAD_QUEUE_STORE_VERSION,
+  FileExternalThreadQueueStore,
+  serializeExternalThreadQueueRecord,
+  type ExternalThreadQueuePersistence,
+  type PersistedExternalThreadQueue,
+} from "./external-thread-queue-store.js";
 import { externalTurnInputText, restoreExternalSkillInput } from "./external-turn-input.js";
 
 export class ExternalQueueError extends Error {
@@ -52,8 +59,27 @@ function sameInput(left: JsonObject[], right: JsonObject[]): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+export interface ExternalThreadQueueOptions {
+  persistence?: ExternalThreadQueuePersistence;
+}
+
+export interface ExternalThreadQueueLoadOptions {
+  autoResume: boolean;
+  /** Threads already scheduled for update auto-resume; their queues advance after that Turn completes. */
+  interruptedThreadIds?: ReadonlySet<string>;
+  /** Threads downgraded to manual recovery (e.g. awaiting user interaction); their queues stay paused. */
+  manualThreadIds?: ReadonlySet<string>;
+}
+
+export interface ExternalThreadQueueLoadResult {
+  loadedThreadIds: string[];
+  /** Idle threads whose persisted queues should be started automatically during smooth update recovery. */
+  autoStartThreadIds: string[];
+}
+
 /** Process-owned queue for external Threads. Desktop and Web mutate this same state. */
 export class ExternalThreadQueue {
+  readonly #persistence: ExternalThreadQueuePersistence | undefined;
   readonly #receipts = new Map<string, ExternalQueuedSubmission>();
   readonly #acceptedSteers = new Map<string, string>();
   readonly #automaticStartBlocked = new Set<string>();
@@ -61,6 +87,52 @@ export class ExternalThreadQueue {
     string,
     { items: ExternalQueuedSubmission[]; pausedReason: ExternalQueuePausedReason | null }
   >();
+
+  constructor(options?: ExternalThreadQueueOptions) {
+    this.#persistence = options?.persistence;
+  }
+
+  /** Loads persisted non-empty queues on Host startup and applies restart pause rules. */
+  async loadFromPersistence(
+    options: ExternalThreadQueueLoadOptions,
+  ): Promise<ExternalThreadQueueLoadResult> {
+    if (!this.#persistence) return { loadedThreadIds: [], autoStartThreadIds: [] };
+    const records = await this.#persistence.loadAll();
+    const loadedThreadIds: string[] = [];
+    const autoStartThreadIds: string[] = [];
+    for (const record of records) {
+      if (record.items.length === 0 || this.#states.has(record.threadId)) continue;
+      const items = record.items.map((item) => structuredClone(item));
+      const itemIds = new Set(items.map((item) => item.id));
+      const blockedIds = (record.blockedItemIds ?? []).filter((id) => itemIds.has(id));
+      for (const id of blockedIds) this.#automaticStartBlocked.add(id);
+      const keepPaused =
+        !options.autoResume || (options.manualThreadIds?.has(record.threadId) ?? false);
+      const pausedReason: ExternalQueuePausedReason | null = keepPaused ? "interrupted" : null;
+      this.#states.set(record.threadId, { items, pausedReason });
+      loadedThreadIds.push(record.threadId);
+      if (pausedReason !== record.pausedReason) {
+        this.#persist(record.threadId);
+      }
+      if (
+        !keepPaused &&
+        !(options.interruptedThreadIds?.has(record.threadId) ?? false) &&
+        !this.isPaused(record.threadId) &&
+        this.canStartAutomatically(record.threadId)
+      ) {
+        autoStartThreadIds.push(record.threadId);
+      }
+    }
+    return { loadedThreadIds, autoStartThreadIds };
+  }
+
+  async flush(): Promise<void> {
+    await this.#persistence?.flush();
+  }
+
+  threadIds(): string[] {
+    return [...this.#states.keys()];
+  }
 
   snapshot(threadId: string): ExternalThreadQueueSnapshot {
     const state = this.#states.get(threadId);
@@ -106,8 +178,8 @@ export class ExternalThreadQueue {
         return structuredClone(existing);
       }
     }
-    const state = this.#state(threadId);
-    if (state.items.length >= MAX_QUEUED_SUBMISSIONS)
+    const existingState = this.#states.get(threadId);
+    if ((existingState?.items.length ?? 0) >= MAX_QUEUED_SUBMISSIONS)
       throw new Error("External Thread queue is full");
     const item: ExternalQueuedSubmission = {
       id: randomUUID(),
@@ -116,6 +188,11 @@ export class ExternalThreadQueue {
       presentationInput: presentationInput ? structuredClone(presentationInput) : null,
       sourceHostId: typeof sourceHostId === "string" ? sourceHostId : null,
     };
+    const nextItems = [...(existingState?.items ?? []), item];
+    serializeExternalThreadQueueRecord(
+      this.#buildPersistedRecord(threadId, nextItems, existingState?.pausedReason ?? null),
+    );
+    const state = this.#state(threadId);
     state.items.push(item);
     if (clientUserMessageId) {
       this.#receipts.set(this.#receiptKey(threadId, clientUserMessageId), item);
@@ -124,6 +201,7 @@ export class ExternalThreadQueue {
         if (!oldest.done) this.#receipts.delete(oldest.value);
       }
     }
+    this.#persist(threadId);
     return structuredClone(item);
   }
 
@@ -137,14 +215,27 @@ export class ExternalThreadQueue {
     if (presentationInput) presentationInput = restoreExternalSkillInput(presentationInput);
     const state = this.#states.get(threadId);
     const item = state?.items.find((candidate) => candidate.id === itemId);
-    if (!item) return null;
-    item.input = structuredClone(input);
-    item.presentationInput = presentationInput ? structuredClone(presentationInput) : null;
+    if (!state || !item) return null;
+    const nextInput = structuredClone(input);
+    const nextPresentationInput = presentationInput ? structuredClone(presentationInput) : null;
+    const nextItems = state.items.map((candidate) =>
+      candidate === item
+        ? { ...candidate, input: nextInput, presentationInput: nextPresentationInput }
+        : candidate,
+    );
+    serializeExternalThreadQueueRecord(
+      this.#buildPersistedRecord(threadId, nextItems, state.pausedReason),
+    );
+    item.input = nextInput;
+    item.presentationInput = nextPresentationInput;
     const receipt = this.#receipts.get(this.#receiptKey(threadId, item.clientUserMessageId));
     if (receipt) {
-      receipt.input = structuredClone(input);
-      receipt.presentationInput = presentationInput ? structuredClone(presentationInput) : null;
+      receipt.input = structuredClone(nextInput);
+      receipt.presentationInput = nextPresentationInput
+        ? structuredClone(nextPresentationInput)
+        : null;
     }
+    this.#persist(threadId);
     return structuredClone(item);
   }
 
@@ -156,6 +247,7 @@ export class ExternalThreadQueue {
     state.items.splice(index, 1);
     this.#automaticStartBlocked.delete(itemId);
     this.#prune(threadId, state);
+    this.#persist(threadId);
     return true;
   }
 
@@ -173,6 +265,7 @@ export class ExternalThreadQueue {
       byId.delete(id);
     }
     state.items = [...reordered, ...byId.values()];
+    this.#persist(threadId);
     return true;
   }
 
@@ -193,8 +286,10 @@ export class ExternalThreadQueue {
 
   /** Unknown delivery stays visible until the user explicitly sends or removes this entry. */
   preventAutomaticStart(threadId: string, itemId: string): void {
-    if (this.#states.get(threadId)?.items.some((item) => item.id === itemId))
+    if (this.#states.get(threadId)?.items.some((item) => item.id === itemId)) {
       this.#automaticStartBlocked.add(itemId);
+      this.#persist(threadId);
+    }
   }
 
   /** Reserve queued input so automatic advancement cannot deliver it during steering. */
@@ -216,6 +311,7 @@ export class ExternalThreadQueue {
     this.#automaticStartBlocked.delete(item.id);
     state.items.splice(index, 1);
     this.#prune(threadId, state);
+    this.#persist(threadId);
     return {
       submission: structuredClone(item),
       sourceHostId: item.sourceHostId ?? undefined,
@@ -246,12 +342,14 @@ export class ExternalThreadQueue {
       0,
       structuredClone(taken.submission),
     );
+    this.#persist(threadId);
   }
 
   pause(threadId: string, reason: ExternalQueuePausedReason): boolean {
     const state = this.#states.get(threadId);
     if (!state?.items.length || state.pausedReason === reason) return false;
     state.pausedReason = reason;
+    this.#persist(threadId);
     return true;
   }
 
@@ -259,6 +357,7 @@ export class ExternalThreadQueue {
     const state = this.#states.get(threadId);
     if (!state || state.pausedReason === null) return false;
     state.pausedReason = null;
+    this.#persist(threadId);
     return true;
   }
 
@@ -279,6 +378,37 @@ export class ExternalThreadQueue {
     for (const [id, owner] of this.#acceptedSteers) {
       if (owner === threadId) this.#acceptedSteers.delete(id);
     }
+    this.#persist(threadId);
+  }
+
+  #buildPersistedRecord(
+    threadId: string,
+    items: ExternalQueuedSubmission[],
+    pausedReason: ExternalQueuePausedReason | null,
+  ): PersistedExternalThreadQueue {
+    const blockedItemIds = items
+      .map((item) => item.id)
+      .filter((id) => this.#automaticStartBlocked.has(id));
+    return {
+      version: EXTERNAL_THREAD_QUEUE_STORE_VERSION,
+      threadId,
+      items,
+      pausedReason,
+      ...(blockedItemIds.length > 0 ? { blockedItemIds } : {}),
+    };
+  }
+
+  #persist(threadId: string): void {
+    if (!this.#persistence) return;
+    const state = this.#states.get(threadId);
+    if (!state || state.items.length === 0) {
+      this.#persistence.save(threadId, null);
+      return;
+    }
+    this.#persistence.save(
+      threadId,
+      this.#buildPersistedRecord(threadId, state.items, state.pausedReason),
+    );
   }
 
   /** Resuming other entries cannot clear an unknown-delivery pause at the queue head. */
@@ -310,4 +440,18 @@ export class ExternalThreadQueue {
   ): void {
     if (state.items.length === 0) this.#states.delete(threadId);
   }
+}
+
+export function createHostExternalThreadQueue(options: {
+  isPrimaryQueueOwner: boolean;
+  dataDirectory?: string;
+  persistence?: ExternalThreadQueuePersistence;
+  diagnose?: (error: unknown) => void;
+}): ExternalThreadQueue {
+  const persistence =
+    options.persistence ??
+    (options.isPrimaryQueueOwner && options.dataDirectory
+      ? new FileExternalThreadQueueStore(options.dataDirectory, options.diagnose)
+      : undefined);
+  return new ExternalThreadQueue(persistence ? { persistence } : undefined);
 }

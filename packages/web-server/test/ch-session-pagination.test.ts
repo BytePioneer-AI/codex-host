@@ -5,9 +5,12 @@ import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { DataDir } from "../src/store.ts";
-import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
+import { EventHub, RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
+import { WebFiles } from "../src/web-files.ts";
+import { WebImages } from "../src/web-images.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import { FakeChHost } from "./support/ch-host.ts";
+import { PNG } from "./support/image.ts";
 import { nativeCodex } from "./support/native-codex.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
 
@@ -63,8 +66,11 @@ function fixture(t: TestContext, host: FakeChHost = nativeCodex(new FakeChHost()
   const events = new EventHub(root);
   const emitted: Array<{ event: string; args: unknown[] }> = [];
   events.emit = (event, ...args) => emitted.push({ event, args });
-  const workspaces = new Workspaces(new DataDir(root), root, true);
-  const sessions = new ChSessions(host, workspaces, events);
+  const data = new DataDir(root);
+  const images = new WebImages(data);
+  const files = new WebFiles(data, images);
+  const workspaces = new Workspaces(data, root, true);
+  const sessions = new ChSessions(host, workspaces, events, images, files);
   const rpc = new RpcRegistry();
   sessions.register(rpc, new StreamRegistry());
   t.after(async () => {
@@ -76,7 +82,7 @@ function fixture(t: TestContext, host: FakeChHost = nativeCodex(new FakeChHost()
     assert.ok(result.ok, result.ok ? undefined : result.error.message);
     return result.value as List;
   };
-  return { host, root, list, cursors, workspaces, emitted, rpc, events };
+  return { host, root, list, cursors, workspaces, emitted, rpc, events, sessions };
 }
 
 it("returns 20 latest official rows, all external rows and old native pins in canonical pin order", async (t) => {
@@ -469,4 +475,49 @@ it("rejects expired local draft direct-link reads as session/not-found without q
     live.items.map((row) => row.sessionId),
     [draftId],
   );
+});
+
+it("resolves off-page native thread ownership for image uploads while rejecting missing and subagent threads", async (t) => {
+  const f = fixture(t);
+  const subagent = f.host.add("native-subagent", f.root, "Subagent", false);
+  subagent.modelProvider = "openai";
+  subagent.updatedAt = 1;
+  subagent.parentThreadId = "native-20";
+  const uploadPng = (sessionId: string) =>
+    f.sessions.uploadFile(
+      sessionId,
+      (async function* () {
+        yield Buffer.from(PNG, "base64");
+      })(),
+      "photo.png",
+      "image/png",
+    );
+
+  // Only load the first catalog page (native-0..native-19).
+  const first = await f.list();
+  assert.ok(first.items.some((row) => row.sessionId === "native-19"));
+  assert.ok(!first.items.some((row) => row.sessionId === "native-20"));
+  const catalogCallsBefore = f.cursors.length;
+
+  // 1. Existing unarchived off-page native thread accepts image uploads without re-listing catalog.
+  const uploaded = await uploadPng("native-20");
+  assert.ok(uploaded.receiptId);
+  assert.equal(f.cursors.length, catalogCallsBefore);
+  assert.deepEqual(
+    f.host.requests.filter((r) => r.method === "thread/read").map((r) => r.params),
+    [{ threadId: "native-20", includeTurns: false }],
+  );
+
+  // 2. Truly missing thread still fails with session/not-found.
+  await assert.rejects(
+    () => uploadPng("missing-thread"),
+    (error: unknown) => error instanceof RpcError && error.code === "session/not-found",
+  );
+
+  // 3. Off-page subagent thread still fails with subagent/attachment-invalid.
+  await assert.rejects(
+    () => uploadPng("native-subagent"),
+    (error: unknown) => error instanceof RpcError && error.code === "subagent/attachment-invalid",
+  );
+  assert.equal(f.cursors.length, catalogCallsBefore);
 });

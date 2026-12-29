@@ -85,6 +85,14 @@ export interface ShellNotificationHandoffPayload {
   readonly viewingRoomId?: string | null;
 }
 
+/** A session behind the application icon badge number; the macOS Dock menu lists it. */
+export interface ShellBadgeSession {
+  readonly sessionId: string;
+  readonly title: string;
+  /** Waits for an answer or approval; otherwise it finished unread. */
+  readonly waiting: boolean;
+}
+
 export interface ShellNotificationBridge {
   getState(includeSounds?: boolean): Promise<ShellNotificationState>;
   requestPermission(): Promise<ShellNotificationPermission>;
@@ -99,7 +107,7 @@ export interface ShellNotificationBridge {
   /** Opens the native file picker for selecting a custom notification audio file. */
   pickSoundFile?(): Promise<string | null>;
   /** Shows the unread session count on the application icon; `0` clears it. */
-  setBadgeCount?(count: number): Promise<boolean>;
+  setBadgeCount?(count: number, sessions?: readonly ShellBadgeSession[]): Promise<boolean>;
   /** Signals the desktop shell that live Web notification delivery is connected and ready for handoff. */
   notifyReady?(handoff?: ShellNotificationHandoffPayload): Promise<void>;
   onClick(listener: (payload: ShellNotificationClickPayload) => void): () => void;
@@ -111,18 +119,43 @@ interface AndroidNotificationPort {
   onmessage: ((event: MessageEvent<string>) => void) | null;
 }
 
-export type AndroidNotificationReceipt = "received" | "opened" | "cancelled" | "retry";
+export type MobileNotificationReceipt = "received" | "opened" | "cancelled" | "retry";
 
-export interface AndroidNotificationClickHandlers {
+export interface MobileNotificationClickHandlers {
   readonly lifetimeSignal: AbortSignal;
   readonly beginNavigation: () => AbortSignal;
   readonly openRoom: (roomId: string, onSuperseded?: () => void) => void;
   readonly navigateSession: (
     sessionId: string,
     navigation: AbortSignal,
-    receipt: (result: AndroidNotificationReceipt) => void,
+    receipt: (result: MobileNotificationReceipt) => void,
   ) => void;
   readonly openLegacyNotification: (payload: ShellNotificationClickPayload) => void;
+}
+
+/** iOS and Android Relay taps follow the same navigation and supersession rules. */
+export function openMobileNotificationTarget(
+  handlers: MobileNotificationClickHandlers,
+  { roomId, sessionId }: ShellNotificationClickPayload,
+  receipt: (result: MobileNotificationReceipt) => void,
+  trackSupersession: boolean,
+): void {
+  const cancel = (): void => receipt("cancelled");
+  if (roomId) {
+    handlers.openRoom(roomId, trackSupersession ? cancel : undefined);
+    receipt("received");
+  } else if (sessionId) {
+    const navigation = handlers.beginNavigation();
+    handlers.navigateSession(sessionId, navigation, (result) => {
+      receipt(result);
+      if (trackSupersession && (result === "received" || result === "retry")) {
+        if (navigation.aborted) cancel();
+        else navigation.addEventListener("abort", cancel, { once: true });
+      }
+    });
+  } else {
+    cancel();
+  }
 }
 
 export interface AndroidNotificationBridge {
@@ -131,30 +164,22 @@ export interface AndroidNotificationBridge {
 }
 
 export function createAndroidNotificationBridge(
-  handlers: AndroidNotificationClickHandlers,
+  handlers: MobileNotificationClickHandlers,
 ): AndroidNotificationBridge | undefined {
   const port = getAndroidNotificationPort();
   if (port === undefined) return undefined;
   port.postMessage("receipts:v2");
   const openTarget = (target: string, deliveryId: string): void => {
     const relay = deliveryId.startsWith("relay-");
-    const receipt = (result: AndroidNotificationReceipt): void => {
+    const receipt = (result: MobileNotificationReceipt): void => {
       if (handlers.lifetimeSignal.aborted) return;
       const legacy = !relay && (result === "opened" || result === "retry");
       port.postMessage((legacy ? "received" : result) + ":" + deliveryId);
     };
-    const cancel = (): void => receipt("cancelled");
     if (target.startsWith("room:") && target.length > 5) {
-      handlers.openRoom(target.slice(5), relay ? cancel : undefined);
-      receipt("received");
+      openMobileNotificationTarget(handlers, { roomId: target.slice(5) }, receipt, relay);
     } else if (target.startsWith("session:") && target.length > 8) {
-      const navigation = handlers.beginNavigation();
-      handlers.navigateSession(target.slice(8), navigation, (result) => {
-        receipt(result);
-        if (relay && (result === "received" || result === "retry")) {
-          navigation.addEventListener("abort", cancel, { once: true });
-        }
-      });
+      openMobileNotificationTarget(handlers, { sessionId: target.slice(8) }, receipt, relay);
     }
   };
   return {
@@ -226,7 +251,11 @@ export interface MobileNotificationsBridge {
     requestId?: string;
   }): void;
   onNotificationClick(
-    listener: (payload: { sessionId?: string; roomId?: string }) => void,
+    listener: (
+      payload: ShellNotificationClickPayload,
+      confirm?: (result: "opened" | "cancelled") => void,
+    ) => void,
+    protocol?: "receipts:v2",
   ): () => void;
   updateForegroundState?(state: MobileForegroundState): void;
 }

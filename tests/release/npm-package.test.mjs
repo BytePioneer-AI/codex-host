@@ -300,7 +300,18 @@ async function runLauncherLifecycle(
   }
 }
 
-async function runGeneratedWrapperLifecycle(platform, userArguments, exitCodes) {
+const managedSshEnvironment = {
+  CODEX_INSTALL_DIR: "/remote/codex",
+  CODEXHOST_DATA_DIR: "/remote/host-data",
+  CODEXHOST_DEFAULT_AGENT: "legacy",
+  CODEXHOST_HOST_NODE_PATH: "/remote/node",
+  CODEXHOST_HOST_RUNTIME_PATH: "/remote/host-runtime.mjs",
+  CODEXHOST_REMOTE_SSH_MANAGED: "1",
+  CODEXHOST_STOCK_CODEX_PATH: "/remote/codex/bin/codex",
+  CODEXHOST_CLAUDE_COMMAND: "/shared/claude",
+};
+
+async function runGeneratedWrapperLifecycle(platform, userArguments, exitCodes, environment = {}) {
   const root = await temporaryDirectory();
   try {
     const { launcherPath, npmCliPath } = await createLauncherLifecycleFixture(root, platform);
@@ -322,6 +333,9 @@ childProcess.spawn = (command, args, options) => {
   appendFileSync(process.env.CODEXHOST_TEST_CALLS, JSON.stringify({
     command,
     args,
+    env: Object.fromEntries(
+      ${JSON.stringify(Object.keys(environment))}.map((key) => [key, options?.env?.[key]]),
+    ),
     npmNodePath: options?.env?.CODEXHOST_NPM_NODE_PATH,
     npmWrapperPath: options?.env?.CODEXHOST_NPM_LAUNCHER_PATH,
     stdoutFd: Array.isArray(options?.stdio) ? options.stdio[1]?.fd : null,
@@ -342,6 +356,7 @@ syncBuiltinESMExports();
         encoding: "utf8",
         env: {
           ...process.env,
+          ...environment,
           CODEXHOST_TEST_PLATFORM: platform,
           CODEXHOST_TEST_CALLS: callsPath,
           CODEXHOST_TEST_EXIT_CODES: JSON.stringify(exitCodes),
@@ -351,7 +366,12 @@ syncBuiltinESMExports();
         windowsHide: true,
       },
     );
-    const calls = (await readFile(callsPath, "utf8"))
+    const calls = (
+      await readFile(callsPath, "utf8").catch((error) => {
+        if (error?.code === "ENOENT") return "";
+        throw error;
+      })
+    )
       .trim()
       .split("\n")
       .filter(Boolean)
@@ -713,6 +733,7 @@ describe("npm package release", () => {
 
   it.each([
     ["host", "info", "--refresh", "true"],
+    ["host", "list", "--format", "json"],
     ["host", "--help"],
     ["host", "-h"],
     ["host", "help"],
@@ -721,6 +742,9 @@ describe("npm package release", () => {
     ["role", "check", "architect"],
     ["thread", "file", "thread-id", "--path", "outputs/result.png"],
     ["group", "post", "room-id", "--to", "@reviewer", "--message", "Review"],
+    ["schedule", "create", "--name", "Review", "--prompt", "Review changes", "--in", "10m"],
+    ["browser", "tabs", "--format", "json"],
+    ["ui", "decide", "--file", "-"],
   ])("routes discovery, file reads and help through the npm CLI: %j", async (...args) => {
     const { result, calls } = await runGeneratedWrapperLifecycle("darwin", args, [0]);
     expect(result.status, result.stderr).toBe(0);
@@ -752,6 +776,7 @@ describe("npm package release", () => {
         "darwin",
         ["host", command, "--data", data],
         [0],
+        managedSshEnvironment,
       );
       expect(result.status, result.stderr).toBe(0);
       expect(calls).toHaveLength(1);
@@ -763,7 +788,7 @@ describe("npm package release", () => {
         "--host-runtime",
         expect.stringMatching(/host-runtime\.mjs$/u),
         "--data",
-        expect.any(String),
+        path.join(os.homedir(), ".codexhost"),
         "--data",
         data,
       ]);
@@ -1030,31 +1055,29 @@ describe("npm package release", () => {
     );
   });
 
-  it("does not forward remote SSH bootstrap variables into a local Desktop launch", () => {
-    const source = createNpmBinLauncherSource({ version: "0.1.0" });
-    expect(source).toContain('import { homedir } from "node:os"');
-    expect(source).toContain('if (updateEnvironment.CODEXHOST_REMOTE_SSH_MANAGED === "1")');
-    expect(source).toContain("delete updateEnvironment[name]");
-    expect(source).toContain(
-      'updateEnvironment.CODEXHOST_DATA_DIR = path.join(homedir(), ".codexhost")',
+  const defaultDataDir = path.join(os.homedir(), ".codexhost");
+  it.each([
+    { args: ["schedule", "list"], dataDir: managedSshEnvironment.CODEXHOST_DATA_DIR },
+    { args: ["browser", "tabs"], dataDir: defaultDataDir },
+    { args: ["ui", "decide", "--file", "-"], dataDir: defaultDataDir },
+    { args: ["host", "list"], dataDir: defaultDataDir },
+    { args: ["role", "list"], dataDir: defaultDataDir },
+    { args: ["client", "set", "reviewer", "--scope", "read"], dataDir: defaultDataDir },
+    { args: ["client", "remove", "reviewer"], dataDir: defaultDataDir },
+    { args: ["launch"], dataDir: defaultDataDir },
+  ])("isolates managed SSH bootstrap variables for $args", async ({ args, dataDir }) => {
+    const { result, calls } = await runGeneratedWrapperLifecycle(
+      "darwin",
+      args,
+      [0],
+      managedSshEnvironment,
     );
-    const listStart = source.indexOf("const remoteSshBootstrapEnvironment = [");
-    const listEnd = source.indexOf("];", listStart);
-    expect(listStart).toBeGreaterThanOrEqual(0);
-    expect(listEnd).toBeGreaterThan(listStart);
-    const sanitizationSource = source.slice(listStart, listEnd);
-    for (const name of [
-      "CODEX_INSTALL_DIR",
-      "CODEXHOST_DATA_DIR",
-      "CODEXHOST_DEFAULT_AGENT",
-      "CODEXHOST_HOST_NODE_PATH",
-      "CODEXHOST_HOST_RUNTIME_PATH",
-      "CODEXHOST_REMOTE_SSH_MANAGED",
-      "CODEXHOST_STOCK_CODEX_PATH",
-    ]) {
-      expect(sanitizationSource).toContain(JSON.stringify(name));
-    }
-    expect(sanitizationSource).not.toContain("CODEXHOST_CLAUDE_COMMAND");
+    expect(result.status, result.stderr).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].env).toEqual({
+      CODEXHOST_DATA_DIR: dataDir,
+      CODEXHOST_CLAUDE_COMMAND: managedSshEnvironment.CODEXHOST_CLAUDE_COMMAND,
+    });
   });
 
   it.runIf(process.platform === "darwin")(
@@ -1125,7 +1148,188 @@ describe("npm package release", () => {
     },
   );
 
-  it.each(["--version", "-v"])("prints the npm package version for %s", async (option) => {
+  it("rejects unknown host subcommands with updated usage", async () => {
+    const { result, calls } = await runGeneratedWrapperLifecycle("darwin", ["host", "bogus"], [0]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("host expects info, list, ensure or stop");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("handles top-level help alias and console/update help flags", async () => {
+    const helpOutputs = await Promise.all(
+      ["--help", "-h", "help"].map((arg) => runGeneratedWrapperLifecycle("darwin", [arg], [0])),
+    );
+    for (const { result, calls } of helpOutputs) {
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toBe("");
+      expect(result.stdout).toBe(helpOutputs[0].result.stdout);
+      expect(calls).toHaveLength(0);
+    }
+    expect(helpOutputs[0].result.stdout).toContain("codexhost browser ");
+    expect(helpOutputs[0].result.stdout).toContain("codexhost ui ");
+    expect(helpOutputs[0].result.stdout).toContain("codexhost host list");
+    expect(helpOutputs[0].result.stdout).toContain(
+      "codexhost launch-prefs get --json | set --surface <native-shell|codex-desktop>",
+    );
+
+    for (const command of ["console", "update"]) {
+      for (const flag of ["--help", "-h"]) {
+        const { result, calls } = await runGeneratedWrapperLifecycle(
+          "darwin",
+          [command, flag],
+          [0],
+        );
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toBe(`usage: codexhost ${command}\n`);
+        expect(result.stderr).toBe("");
+        expect(calls).toHaveLength(0);
+      }
+    }
+  });
+
+  it("keeps the npm wrapper in sync with public delegation and launcher CLI commands", async () => {
+    const repoRoot = path.resolve(import.meta.dirname, "../..");
+    const delegationSource = await readFile(
+      path.join(repoRoot, "packages/host-runtime/src/delegation-cli.ts"),
+      "utf8",
+    );
+    const launcherHelpSource = await readFile(
+      path.join(repoRoot, "crates/launcher/src/cli_help.rs"),
+      "utf8",
+    );
+
+    const delegationGroups = [
+      ...new Set(
+        [...delegationSource.matchAll(/\bgroup\s*===\s*"([a-z][a-z0-9-]*)"/gu)].map((m) => m[1]),
+      ),
+    ].sort();
+    const hostSubcommands = [
+      ...new Set(
+        [
+          ...delegationSource.matchAll(
+            /\bgroup\s*===\s*"host"\s*&&\s*command\s*===\s*"([a-z][a-z0-9-]*)"/gu,
+          ),
+        ].map((m) => m[1]),
+      ),
+    ].sort();
+
+    // Commands exposed by crates/launcher/src/cli_help.rs that are internal or Desktop-shell-only.
+    const launcherInternalOnly = new Set([
+      "stop-for-update", // Internal updater stop hook
+      "desktop-screenshot", // Desktop shell native screenshot helper
+      "open-file", // Desktop shell file opener helper
+      "reveal-file", // Desktop shell reveal-in-finder/explorer helper
+      "file-applications", // Desktop shell open-with query helper
+      "open-file-with", // Desktop shell open-with helper
+      "open-loopback-url", // Internal loopback URL opener
+      "proxy-environment", // Internal system proxy probe helper
+      "web-service", // Internal background web service supervisor
+    ]);
+    const launcherPublicCommands = [
+      ...new Set(
+        [...launcherHelpSource.matchAll(/^\s*"([a-z][a-z0-9-]*)"(?:\s+if\b[^=]*)?\s*=>/gmu)].map(
+          (m) => m[1],
+        ),
+      ),
+    ]
+      .filter((command) => !launcherInternalOnly.has(command))
+      .sort();
+
+    // Guard against parser regressions silently turning this gate into a no-op.
+    expect(delegationGroups.length).toBeGreaterThanOrEqual(10);
+    expect(hostSubcommands).toEqual(expect.arrayContaining(["info", "list"]));
+    expect(launcherPublicCommands.length).toBeGreaterThanOrEqual(10);
+
+    const root = await temporaryDirectory();
+    try {
+      const { launcherPath, npmCliPath, platformRoot } = await createLauncherLifecycleFixture(
+        root,
+        "darwin",
+      );
+      await writeExecutable(path.join(platformRoot, "app", "console-server.mjs"), "// fixture\n");
+      const preloadPath = path.join(root, "parity-preload.mjs");
+      const callsPath = path.join(root, "parity-calls.jsonl");
+      await writeFile(
+        preloadPath,
+        `import childProcess from "node:child_process";
+import { appendFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { syncBuiltinESMExports } from "node:module";
+import { PassThrough } from "node:stream";
+
+Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
+Object.defineProperty(process, "arch", { configurable: true, value: "x64" });
+childProcess.spawn = (command, args) => {
+  appendFileSync(process.env.CODEXHOST_TEST_CALLS, JSON.stringify({ command, args }) + "\\n");
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  setTimeout(() => child.emit("exit", 0, null), 1);
+  return child;
+};
+syncBuiltinESMExports();
+`,
+      );
+      const env = {
+        ...process.env,
+        CODEXHOST_TEST_CALLS: callsPath,
+        npm_execpath: npmCliPath,
+      };
+      const runWrapper = async (args) => {
+        await writeFile(callsPath, "");
+        const result = spawnSync(
+          process.execPath,
+          ["--import", pathToFileURL(preloadPath).href, launcherPath, ...args],
+          { encoding: "utf8", env, timeout: 2_000, windowsHide: true },
+        );
+        const calls = (await readFile(callsPath, "utf8"))
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line));
+        return { result, calls };
+      };
+
+      const helpResult = await runWrapper(["--help"]);
+      expect(helpResult.result.status, helpResult.result.stderr).toBe(0);
+      const helpText = helpResult.result.stdout;
+
+      for (const group of delegationGroups) {
+        expect(helpText, `--help missing delegation group '${group}'`).toContain(
+          `  codexhost ${group}`,
+        );
+        const subcommands = group === "host" ? hostSubcommands : ["--help"];
+        for (const sub of subcommands) {
+          if (group === "host") {
+            expect(helpText, `--help missing 'host ${sub}'`).toContain(`  codexhost host ${sub}`);
+          }
+          const { result, calls } = await runWrapper([group, sub]);
+          expect(result.status, `${group} ${sub}: ${result.stderr}`).toBe(0);
+          expect(result.stderr).not.toContain("unknown command");
+          expect(calls).toHaveLength(1);
+          expect(calls[0].args).toEqual([
+            expect.stringMatching(/host-runtime\.mjs$/u),
+            "--codexhost-delegation-cli",
+            group,
+            sub,
+          ]);
+        }
+      }
+
+      for (const command of launcherPublicCommands) {
+        expect(helpText, `--help missing launcher command '${command}'`).toContain(
+          `  codexhost ${command}`,
+        );
+        const { result, calls } = await runWrapper([command]);
+        expect(result.status, `${command}: ${result.stderr}`).toBe(0);
+        expect(result.stderr).not.toContain("unknown command");
+        expect(calls).toHaveLength(1);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["--version", "-v", "-V"])("prints the npm package version for %s", async (option) => {
     const root = await temporaryDirectory();
     const launcherPath = path.join(root, "codexhost.mjs");
     try {

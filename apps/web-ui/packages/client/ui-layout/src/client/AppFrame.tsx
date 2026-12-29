@@ -82,6 +82,12 @@ function CenterColumn(props: { children?: ReactNode }) {
   );
 }
 
+/** Expand the collapsed icon rail track by horizontal safe-area clearance so controls stay unclipped. */
+function sidebarTrackWidth(width: number, collapsed: boolean): string {
+  if (width === 0) return "0px";
+  return collapsed ? `calc(${width}px + env(safe-area-inset-left, 0px))` : `${width}px`;
+}
+
 /** Subscribe to the main key without subscribing the column frame to each panel id. */
 function MainPanel({
   usePanelInfo,
@@ -264,6 +270,7 @@ export function AppFrame({
   const sidebarCollapsed = resolveEffectiveSidebarCollapsed(layoutInfo);
   const drawerRef = useRef<HTMLDivElement>(null);
   const drawerBodyRef = useRef<HTMLDivElement>(null);
+  const drawerContentRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLButtonElement>(null);
   const stageCoordinatorRef = useRef<PhoneStageCoordinator | null>(null);
@@ -313,7 +320,8 @@ export function AppFrame({
   );
   const leftDrawerOpen = phone && !sidebarCollapsed;
   useLayoutEffect(() => {
-    if (drawerBodyRef.current) drawerBodyRef.current.inert = !leftDrawerOpen;
+    if (drawerBodyRef.current) drawerBodyRef.current.inert = phone && !leftDrawerOpen;
+    if (!phone && drawerContentRef.current) drawerContentRef.current.inert = false;
   }, [leftDrawerOpen, phone]);
   useModalLayer(drawerRef, leftDrawerOpen && phoneViewCount === 0, closePhoneSidebar, false);
   const activeMainPanelId = usePanelInfo((info) => info.activePanelId);
@@ -522,7 +530,7 @@ export function AppFrame({
     rightbarWidth.current = liveNormal.rightbar;
     const liveGridSidebar = env.phone ? 0 : liveCols.sidebar;
     const liveGridRightbar = env.phone ? 0 : liveCols.rightbar;
-    const nextGridTemplate = `${liveGridSidebar}px minmax(0, 1fr) ${liveGridRightbar}px`;
+    const nextGridTemplate = `${sidebarTrackWidth(liveGridSidebar, env.sidebarCollapsed)} minmax(0, 1fr) ${liveGridRightbar}px`;
     if (lastLiveGridTemplate.current !== nextGridTemplate) {
       lastLiveGridTemplate.current = nextGridTemplate;
       frame.style.gridTemplateColumns = nextGridTemplate;
@@ -598,7 +606,7 @@ export function AppFrame({
         ? 0
         : clampWidth(env.rightbarPreference, RIGHTBAR_MIN, env.viewport * RIGHTBAR_MAX_RATIO);
     const restoredGridSidebar = env.phone ? 0 : restoredCols.sidebar;
-    frame.style.gridTemplateColumns = `${restoredGridSidebar}px minmax(${restoredCols.rightbar === 0 || env.phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${env.phone ? 0 : restoredRightbarMax}px)`;
+    frame.style.gridTemplateColumns = `${sidebarTrackWidth(restoredGridSidebar, env.sidebarCollapsed)} minmax(${restoredCols.rightbar === 0 || env.phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${env.phone ? 0 : restoredRightbarMax}px)`;
     frame.toggleAttribute(
       "data-sidebar-compact",
       !env.phone && !env.sidebarCollapsed && restoredCols.sidebar < 180,
@@ -653,7 +661,7 @@ export function AppFrame({
           ? 0
           : clampWidth(env.rightbarPreference, RIGHTBAR_MIN, env.viewport * RIGHTBAR_MAX_RATIO);
       if (frameRef.current !== null) {
-        frameRef.current.style.gridTemplateColumns = `${env.phone ? 0 : finalCols.sidebar}px minmax(${finalCols.rightbar === 0 || env.phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${env.phone ? 0 : finalRightbarMax}px)`;
+        frameRef.current.style.gridTemplateColumns = `${sidebarTrackWidth(env.phone ? 0 : finalCols.sidebar, env.sidebarCollapsed)} minmax(${finalCols.rightbar === 0 || env.phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${env.phone ? 0 : finalRightbarMax}px)`;
       }
       clearLiveDragStyles(false);
       actions.setSidebar(width);
@@ -691,7 +699,7 @@ export function AppFrame({
           ? 0
           : clampWidth(width, RIGHTBAR_MIN, env.viewport * RIGHTBAR_MAX_RATIO);
       if (frameRef.current !== null) {
-        frameRef.current.style.gridTemplateColumns = `${env.phone ? 0 : finalCols.sidebar}px minmax(${finalCols.rightbar === 0 || env.phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${env.phone ? 0 : finalRightbarMax}px)`;
+        frameRef.current.style.gridTemplateColumns = `${sidebarTrackWidth(env.phone ? 0 : finalCols.sidebar, env.sidebarCollapsed)} minmax(${finalCols.rightbar === 0 || env.phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${env.phone ? 0 : finalRightbarMax}px)`;
       }
       clearLiveDragStyles(false);
       actions.setRightbar(width, rightbarDragSlot.current);
@@ -774,7 +782,7 @@ export function AppFrame({
       ref={frameRef}
       className={css.frame}
       style={{
-        gridTemplateColumns: `${gridSidebar}px minmax(${cols.rightbar === 0 || phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${phone ? 0 : rightbarMax}px)`,
+        gridTemplateColumns: `${sidebarTrackWidth(gridSidebar, sidebarCollapsed)} minmax(${cols.rightbar === 0 || phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${phone ? 0 : rightbarMax}px)`,
       }}
       data-phone={phone || undefined}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
@@ -788,41 +796,41 @@ export function AppFrame({
       data-cx-region="app"
     >
       <DocumentTitle productTitle={productTitle} />
-      {phone ? (
-        <>
-          <div className={css.phoneSidebarTrack} />
+      {phone && <div className={css.phoneSidebarTrack} />}
+      <div
+        ref={drawerRef}
+        className={phone ? css.phoneDrawer : css.sidebarCol}
+        data-phone-drawer={phone || undefined}
+        data-open={(phone && drawerPresent) || undefined}
+        role={phone && phoneViewCount === 0 ? "dialog" : undefined}
+        aria-modal={phone && drawerPresent && phoneViewCount === 0 ? true : undefined}
+        aria-label={phone ? productTitle : undefined}
+        aria-hidden={(phone && !drawerPresent) || undefined}
+        tabIndex={phone ? -1 : undefined}
+        style={phone ? { width: drawerWidth } : undefined}
+      >
+        <div ref={drawerBodyRef} className={css.phoneDrawerBody}>
           <div
-            ref={drawerRef}
-            className={css.phoneDrawer}
-            data-phone-drawer
-            data-open={drawerPresent || undefined}
-            role={phoneViewCount === 0 ? "dialog" : undefined}
-            aria-modal={drawerPresent && phoneViewCount === 0 ? true : undefined}
-            aria-label={productTitle}
-            aria-hidden={!drawerPresent || undefined}
-            tabIndex={-1}
-            style={{ width: drawerWidth }}
+            ref={drawerContentRef}
+            className={css.phoneDrawerContent}
+            data-phone-sidebar-content={phone || undefined}
           >
-            <div ref={drawerBodyRef} className={css.phoneDrawerBody}>
-              <div className={css.phoneDrawerContent} data-phone-sidebar-content>
-                {sidebar}
-              </div>
-              <div ref={setPhoneViewTarget} className={css.phoneViews} />
-            </div>
-            <div
-              className={css.phoneDrawerEdge}
-              data-phone-drawer-edge
-              aria-hidden="true"
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-              }}
-            />
+            {sidebar}
           </div>
-        </>
-      ) : (
-        <div className={css.sidebarCol}>{sidebar}</div>
-      )}
+          {phone && <div ref={setPhoneViewTarget} className={css.phoneViews} />}
+        </div>
+        {phone && (
+          <div
+            className={css.phoneDrawerEdge}
+            data-phone-drawer-edge
+            aria-hidden="true"
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+            }}
+          />
+        )}
+      </div>
       <div ref={stageRef} className={css.phoneStage} data-phone-stage>
         <CenterColumn>{main}</CenterColumn>
         {leadingMounted && (

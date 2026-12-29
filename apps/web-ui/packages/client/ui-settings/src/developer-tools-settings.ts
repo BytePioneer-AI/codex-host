@@ -1,12 +1,12 @@
 /** Shared Web and desktop developer-tool preference stored by the Host. */
 import z from "@deepseek-ai/schemastery";
 
-/** Namespace for developer UI and HTML preview capabilities. */
+/** Namespace for developer UI preferences. */
 export const DEVELOPER_TOOLS_NAMESPACE = "ui-settings";
 
 /** Persisted developer-tool choice. */
 export interface DeveloperToolsSettings {
-  /** Enable diagnostic views, preset selection, change summaries and scripted HTML previews. */
+  /** Enable diagnostic views, preset selection and change summaries. */
   enabled: boolean;
 }
 

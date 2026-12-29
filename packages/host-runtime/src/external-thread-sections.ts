@@ -386,6 +386,7 @@ export async function listSectionThreads(input: {
   query: DecodedThreadListRequest;
   placements: readonly StoredSectionPlacementV1[];
   externalRows: ReadonlyMap<string, JsonObject>;
+  attachOfficialRows?: (rows: readonly JsonObject[]) => JsonObject[];
   requestOfficial: OfficialRequest;
 }): Promise<SectionThreadListPage | null> {
   const { query } = input;
@@ -402,7 +403,10 @@ export async function listSectionThreads(input: {
   const params: JsonObject = { ...query.params, sortDirection: "asc" };
   delete params.cursor;
   delete params.limit;
-  const officialRows = await listAllOfficialRows(input.requestOfficial, params);
+  const rawOfficialRows = await listAllOfficialRows(input.requestOfficial, params);
+  const officialRows = input.attachOfficialRows
+    ? input.attachOfficialRows(rawOfficialRows)
+    : rawOfficialRows;
   const rows = new Map<string, JsonObject>(input.externalRows);
   for (const row of officialRows) rows.set(String(row.id), row);
   const order = mergeSectionOrder(

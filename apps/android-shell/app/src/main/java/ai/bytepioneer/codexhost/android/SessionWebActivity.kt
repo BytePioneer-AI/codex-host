@@ -717,9 +717,10 @@ internal class SessionWebActivity : NativeActivity() {
         switchToHost(targetId)
     }
 
-    private val notifications = NotificationBridge(this) {
+    private fun isSessionVisible() =
         !coverActive && !failed && !revoked && web?.isVisible == true
-    }
+
+    private val notifications = NotificationBridge(this, ::isSessionVisible)
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -1099,6 +1100,7 @@ internal class SessionWebActivity : NativeActivity() {
             ::clearNotificationTarget,
             onListen = { deliverPendingRelayNotification() },
         )
+        launcherIconPicker.install(view, selected) { web === view && isSessionVisible() }
         val hostSwitcherBridge = AndroidHostSwitcherBridge(view, themeGeneration, id, stagedAttemptId)
         view.addJavascriptInterface(hostSwitcherBridge, NativeBridgeScript.HOST_SWITCHER_BRIDGE_NAME)
         if (!mobileBridgeShimInstalled) {
@@ -1372,6 +1374,7 @@ internal class SessionWebActivity : NativeActivity() {
 
         override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
             if (view === web) {
+                launcherIconPicker.dismiss()
                 committedRelayPath = null
                 val navigationId = if (relayV2 == null) {
                     url.toHttpUrlOrNull()?.queryParameter("notificationClick")
@@ -1892,6 +1895,7 @@ internal class SessionWebActivity : NativeActivity() {
     }
 
     private fun closeWebView() {
+        launcherIconPicker.dismiss()
         clientCertJob?.cancel()
         clientCertJob = null
         committedRelayPath = null

@@ -2,6 +2,7 @@
 import { commandItem } from "./ch-command-actions.ts";
 import { hasBrowserSurface, mcpResultText } from "./ch-mcp-result.ts";
 import { createHash } from "node:crypto";
+import { markdownImagePaths, markdownImages } from "./markdown-images.ts";
 import {
   REASONING_TRANSCRIPT_COMMAND,
   WEB_ACTIVE_TURN_PROJECTION,
@@ -389,8 +390,9 @@ export interface ChRewindCapabilities {
 export interface ChRewindableMessage {
   readonly seq: number;
   readonly turnId: string;
+  readonly rangeId: string;
   readonly turnsToDrop: number;
-  readonly active: boolean;
+  readonly activeTurnId: string | undefined;
   readonly text: string;
   readonly rpcId?: string | undefined;
 }
@@ -849,16 +851,18 @@ export class ChThreadView {
       }
     }
     const turns = this.thread.turns;
-    const total = turns.length;
-    const threadActive =
-      this.thread.status.type === "active" || turns.some((item) => !finished(item.status));
+    const activeTurnId = turns.findLast((turn) => !finished(turn.status))?.id;
+    if (this.thread.status.type === "active" && !activeTurnId) return [];
+    // Hash each suffix in one backward pass. Streaming text and older pages leave it intact.
+    const range = createHash("sha256").update(
+      JSON.stringify([this.thread.id, this.log.epoch, activeTurnId]),
+    );
     const targets: ChRewindableMessage[] = [];
-    for (let index = 0; index < total; index += 1) {
+    for (let index = turns.length - 1; index >= 0; index -= 1) {
       const turn = turns[index]!;
-      const turnsToDrop = total - index;
-      const supported =
-        turnsToDrop === 1 ? capabilities.rollbackLastTurn || capabilities.fork : capabilities.fork;
-      if (!supported) continue;
+      range.update(JSON.stringify(turn.id));
+      const turnsToDrop = turns.length - index;
+      if (turnsToDrop > 1 && !capabilities.fork) break;
       const items = displayItems(turn, this.harnessId);
       const opening = items[0]?.type === "userMessage" ? items[0] : undefined;
       if (
@@ -876,13 +880,14 @@ export class ChThreadView {
       targets.push({
         seq,
         turnId: turn.id,
+        rangeId: range.copy().update(String(seq)).digest("base64url"),
         turnsToDrop,
-        active: threadActive,
+        activeTurnId,
         text,
         ...(rpcId ? { rpcId } : {}),
       });
     }
-    return targets;
+    return targets.reverse();
   }
 
   /** Resolve one displayed opening user message coordinate for in-place rewind. */
@@ -898,11 +903,14 @@ export class ChThreadView {
     const targets =
       this.rewindCapabilities === null
         ? []
-        : this.rewindableMessages(this.rewindCapabilities).map(({ seq, turnsToDrop, active }) => ({
-            seq,
-            turnsToDrop,
-            active,
-          }));
+        : this.rewindableMessages(this.rewindCapabilities).map(
+            ({ seq, rangeId, turnsToDrop, activeTurnId }) => ({
+              seq,
+              rangeId,
+              turnsToDrop,
+              active: !!activeTurnId,
+            }),
+          );
     this.log.setProjection("messageRewind", { targets });
   }
 
@@ -1127,20 +1135,16 @@ export class ChThreadView {
     }
   }
 
-  /** Match explicit local Markdown destinations in the loaded native assistant history. */
+  /** Match explicit local Markdown destinations in the loaded assistant history. */
   markdownImageCwd(path: string): string | undefined {
-    const forward = path.replaceAll("\\", "/");
-    const spellings = new Set([
-      forward,
-      forward.replaceAll("/", "\\"),
-      markdownImageDestination(forward),
-    ]);
-    const destinations = Array.from(spellings).flatMap((file) => [`](<${file}>)`, `](${file})`]);
+    const paths = markdownImagePaths(path, this.thread.cwd);
     const referenced = this.thread.turns.findLast((turn) =>
       turn.items.some((item) => {
         if (item.type !== "agentMessage") return false;
         const text = agentItemText(item);
-        return destinations.some((destination) => text.includes(destination));
+        if (!text.includes("![")) return false;
+        const images = markdownImages(item, text);
+        return paths.some((path) => images.has(path));
       }),
     );
     return referenced ? this.thread.cwd : undefined;

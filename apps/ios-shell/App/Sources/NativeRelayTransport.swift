@@ -192,7 +192,7 @@ final class NativeRelayTransport: @unchecked Sendable {
 
     /// Cancels sockets that may have become half-open while suspended in the background and
     /// notifies JS with close code 1006 (`app_resumed`) so the relay mux reconnects immediately.
-    func handleDidBecomeActiveAfterBackground() {
+    func handleDidBecomeActiveAfterBackground(completion: @escaping @MainActor @Sendable () -> Void) {
         queue.async { [weak self] in
             guard let self, !self.invalidated else { return }
             let socketIDs = Array(self.webSocketSessions.keys)
@@ -203,6 +203,8 @@ final class NativeRelayTransport: @unchecked Sendable {
             for id in fetchIDs {
                 self.finishFetchWithError(id: id, message: "app_resumed")
             }
+            // The close events and this barrier travel on the same serial queues.
+            DispatchQueue.main.async(execute: completion)
         }
     }
 

@@ -204,6 +204,16 @@ export class OfficialRuntimeOwner {
     return [...this.#activeTurns.keys()];
   }
 
+  get pendingTurnStartThreadIds(): readonly string[] {
+    const ids = new Set<string>();
+    for (const client of this.#clients) {
+      for (const pending of client.pendingTurnStarts) {
+        ids.add(pending.threadId);
+      }
+    }
+    return [...ids];
+  }
+
   get hasActiveWork(): boolean {
     return this.gate.busy || this.#activeTurns.size > 0;
   }

@@ -36,6 +36,7 @@ import {
   useRetainedKeySequence,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TurnNavigationItem } from "../contract/snapshot.ts";
+import { shouldAdjustForRowResize } from "./follow-policy.ts";
 import {
   captureReadingAnchor,
   createWidthResizeSettler,
@@ -143,6 +144,18 @@ export interface UseReadOnlyVirtualizerInput {
   readonly onProgrammaticScrollStart?: (() => void) | undefined;
   /** Optional callback invoked after post-mount alignment for a programmatic jump completes. */
   readonly onProgrammaticScrollEnd?: (() => void) | undefined;
+  /** Optional callback invoked whenever the virtualizer writes `scrollTop` programmatically. */
+  readonly onScrollWrite?:
+    ((target: number, cause: "follow" | "navigate" | "reflow") => void) | undefined;
+}
+
+export function resolveReadOnlyScrollWriteCause(
+  options: { readonly adjustments?: number; readonly behavior?: "auto" | "smooth" | "instant" },
+  activeCause: "follow" | "navigate" | null,
+  isFollowing: boolean | undefined,
+): "follow" | "navigate" | "reflow" {
+  if (options.adjustments !== undefined) return "reflow";
+  return activeCause ?? (isFollowing ? "follow" : "navigate");
 }
 
 export function useReadOnlyVirtualizer({
@@ -156,6 +169,7 @@ export function useReadOnlyVirtualizer({
   onWidthResize,
   onProgrammaticScrollStart,
   onProgrammaticScrollEnd,
+  onScrollWrite,
 }: UseReadOnlyVirtualizerInput): ReadOnlyScrollController {
   const [boundedScrollHost, setBoundedScrollHost] = useState(true);
   const [topChromeHeight, setTopChromeHeight] = useState(0);
@@ -172,6 +186,8 @@ export function useReadOnlyVirtualizer({
   const onWidthResizeRef = useRef(onWidthResize);
   const onProgrammaticScrollStartRef = useRef(onProgrammaticScrollStart);
   const onProgrammaticScrollEndRef = useRef(onProgrammaticScrollEnd);
+  const onScrollWriteRef = useRef(onScrollWrite);
+  const activeWriteCauseRef = useRef<"follow" | "navigate" | null>(null);
   const pinnedSelectionRef = useRef<ReadOnlySelectionRange | null>(pinnedSelection);
   rowsRef.current = rows;
   rowIndexRef.current = rowIndex;
@@ -180,6 +196,7 @@ export function useReadOnlyVirtualizer({
   onWidthResizeRef.current = onWidthResize;
   onProgrammaticScrollStartRef.current = onProgrammaticScrollStart;
   onProgrammaticScrollEndRef.current = onProgrammaticScrollEnd;
+  onScrollWriteRef.current = onScrollWrite;
   pinnedSelectionRef.current = pinnedSelection;
 
   const deferredMeasureKeysRef = useRef<Set<string | number | bigint>>(new Set());
@@ -231,6 +248,41 @@ export function useReadOnlyVirtualizer({
     [pinnedSelection],
   );
 
+  const writeDirectScrollTop = useCallback(
+    (el: HTMLDivElement, target: number, cause: "follow" | "navigate" | "reflow"): void => {
+      const safeTarget = Math.max(0, target);
+      onScrollWriteRef.current?.(safeTarget, cause);
+      el.scrollTop = safeTarget;
+      const landedTop = Math.max(0, el.scrollTop);
+      if (Math.abs(landedTop - safeTarget) > 0.5) {
+        onScrollWriteRef.current?.(landedTop, cause);
+      }
+    },
+    [],
+  );
+
+  const markedElementScroll = useCallback(
+    (
+      offset: number,
+      options: { adjustments?: number; behavior?: "auto" | "smooth" | "instant" },
+      instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
+    ): void => {
+      const target = Math.max(0, offset + (options.adjustments ?? 0));
+      const cause = resolveReadOnlyScrollWriteCause(
+        options,
+        activeWriteCauseRef.current,
+        isFollowingTailRef?.current,
+      );
+      onScrollWriteRef.current?.(target, cause);
+      elementScroll(offset, options, instance);
+      const landedTop = instance.scrollElement?.scrollTop ?? target;
+      if (Math.abs(landedTop - target) > 0.5) {
+        onScrollWriteRef.current?.(landedTop, cause);
+      }
+    },
+    [isFollowingTailRef],
+  );
+
   const paddingStart = topChromeHeight > 0 ? 6 : READ_ONLY_PADDING_START_PX;
 
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
@@ -252,7 +304,7 @@ export function useReadOnlyVirtualizer({
     anchorTo: "end",
     followOnAppend: false,
     scrollEndThreshold: -1,
-    scrollToFn: elementScroll,
+    scrollToFn: markedElementScroll,
     observeElementRect: observeVerticalScrollRect,
     useCachedMeasurements: false,
     useAnimationFrameWithResizeObserver: false,
@@ -266,7 +318,14 @@ export function useReadOnlyVirtualizer({
     if (isFollowingTailRef?.current) return false;
     const offset = instance.scrollOffset ?? 0;
     if (offset <= 0) return false;
-    if (item.start >= offset) return false;
+    if (
+      !shouldAdjustForRowResize({ mode: "released", navigationOwnsPosition: false }, item, offset, {
+        isFirstMeasure: !instance.itemSizeCache.has(item.key),
+        scrollDirection: instance.scrollDirection,
+      })
+    ) {
+      return false;
+    }
     const el = listRef.current;
     const iosHoldingGesture = isIOSWebKitBrowser() && instance.isScrolling;
     if (!iosHoldingGesture) {
@@ -369,6 +428,7 @@ export function useReadOnlyVirtualizer({
     if (el === null) return;
     const onUserInput = (): void => {
       cancelPendingAlign();
+      virtualizerRef.current?.cancelScroll();
       widthResizeAnchorRef.current = null;
     };
     el.addEventListener("wheel", onUserInput, { passive: true });
@@ -466,14 +526,19 @@ export function useReadOnlyVirtualizer({
       const anchor = widthResizeAnchorRef.current;
       if (isFollowingTailRef?.current) {
         if (virtualizedRef.current && virtualizerRef.current?.scrollElement) {
-          virtualizerRef.current.scrollToEnd({ behavior: "auto" });
+          activeWriteCauseRef.current = "follow";
+          try {
+            virtualizerRef.current.scrollToEnd({ behavior: "auto" });
+          } finally {
+            activeWriteCauseRef.current = null;
+          }
         } else {
-          el.scrollTop = el.scrollHeight;
+          writeDirectScrollTop(el, Math.max(0, el.scrollHeight - el.clientHeight), "follow");
         }
       } else if (anchor && el.scrollTop > 0) {
         const delta = readingAnchorDelta(anchor, el.getBoundingClientRect().top);
         if (delta !== null && Math.abs(delta) > 0.5) {
-          el.scrollTop = clampReadOnlyScrollTop(el, el.scrollTop + delta);
+          writeDirectScrollTop(el, clampReadOnlyScrollTop(el, el.scrollTop + delta), "reflow");
         }
       }
 
@@ -485,13 +550,14 @@ export function useReadOnlyVirtualizer({
       settler.dispose();
       observer.disconnect();
     };
-  }, [listRef, columnRef, isFollowingTailRef]);
+  }, [listRef, columnRef, isFollowingTailRef, writeDirectScrollTop]);
 
   // Persist measured row heights on unmount and tear down any pending frame/timers.
   useLayoutEffect(() => {
     const id = readOnlyId;
     return () => {
       cancelPendingAlign();
+      virtualizerRef.current?.cancelScroll();
       if (widthResizeSettleTimerRef.current !== null) {
         clearTimeout(widthResizeSettleTimerRef.current);
         widthResizeSettleTimerRef.current = null;
@@ -721,11 +787,16 @@ export function useReadOnlyVirtualizer({
       v.scrollElement !== null &&
       rowsRef.current.length > 0
     ) {
-      v.scrollToEnd({ behavior: "auto" });
+      activeWriteCauseRef.current = "follow";
+      try {
+        v.scrollToEnd({ behavior: "auto" });
+      } finally {
+        activeWriteCauseRef.current = null;
+      }
       return;
     }
-    list.scrollTop = list.scrollHeight;
-  }, [cancelPendingAlign, listRef]);
+    writeDirectScrollTop(list, Math.max(0, list.scrollHeight - list.clientHeight), "follow");
+  }, [cancelPendingAlign, listRef, writeDirectScrollTop]);
 
   const remeasure = useCallback((): void => {
     const v = virtualizerRef.current;

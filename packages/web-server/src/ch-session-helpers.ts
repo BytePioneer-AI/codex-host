@@ -1,6 +1,7 @@
 /** Pure data-shaping helpers and internal types extracted from `ch-sessions.ts`. */
 import {
   WEB_FOLLOW_PROJECTION_KEYS,
+  harnessModelRefKey,
   type DraftWorktreeSelection,
   type HarnessModelRef,
   type ThreadCatalogReadParams,
@@ -50,6 +51,20 @@ export interface OwnerConfigurationSnapshot {
   effectiveModel?: HarnessModelRef | undefined;
   effectiveThinkingOptionId?: string | undefined;
   effectivePermissionModeId?: string | undefined;
+}
+
+/** Canonical selection shared by the confirmed RPC reply and its Session projection. */
+export function ownerModelSelection(
+  provider: string,
+  owner: OwnerConfigurationSnapshot,
+): ModelSelection {
+  return {
+    provider,
+    model: owner.effectiveModel ? harnessModelRefKey(owner.effectiveModel) : "harness",
+    ...(owner.effectiveThinkingOptionId
+      ? { reasoningEffort: owner.effectiveThinkingOptionId }
+      : {}),
+  };
 }
 
 export function catalogOwnership(page: CatalogPage, rows: ReadonlyMap<string, ChThread>) {

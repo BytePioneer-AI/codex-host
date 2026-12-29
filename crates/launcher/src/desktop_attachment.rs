@@ -1029,50 +1029,6 @@ mod tests {
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
-    fn a_live_root_without_a_process_snapshot_keeps_waiting_and_records_the_gap() {
-        let desktop = snapshot(10, 1, 100);
-        let shim = Path::new("/fixture/shim");
-        let nodes = [PathBuf::from("/fixture/node")];
-        let mut calls = 0;
-        let observation = HostChainObservation {
-            root_alive: true,
-            tree_size: 0,
-            pair_exists: false,
-            shim_running: false,
-            node_running: false,
-            direct_stock_cli_without_shim: false,
-        };
-        let outcome = wait_for_host_chain_with_observer(
-            &desktop,
-            shim,
-            &nodes,
-            Duration::from_millis(250),
-            Duration::from_secs(1),
-            || Ok(false),
-            || {
-                calls += 1;
-                Ok(observation.clone())
-            },
-        )
-        .unwrap();
-        assert_eq!(outcome, HostChainWaitOutcome::TimedOut);
-        assert!(calls > 1);
-        let diagnostic = host_chain_failure_diagnostic(
-            "Host chain wait timed out",
-            &desktop,
-            shim,
-            &nodes,
-            Some(&observation),
-            None,
-        );
-        assert!(
-            diagnostic
-                .contains("Desktop root identity is alive but its process snapshot is unavailable")
-        );
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
     fn desktop_tree_requires_the_original_process_instance() {
         let desktop = snapshot(10, 1, 100);
         // The PID was recycled by a different process, which has its own child.

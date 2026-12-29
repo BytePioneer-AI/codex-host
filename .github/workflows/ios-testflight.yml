@@ -27,10 +27,11 @@ on:
           - package
           - reuse_live
       runner:
-        description: "macOS runner label (fallback to macos-15-intel during arm64 capacity crunches)"
+        description: "macOS runner label (defaults to xcode-27 for iOS 27 SDK; fallback to macos-26 or macos-15-intel during capacity crunches)"
         type: choice
-        default: macos-26
+        default: xcode-27
         options:
+          - xcode-27
           - macos-26
           - macos-15-intel
           - macos-15
@@ -153,7 +154,7 @@ jobs:
   ios-shell:
     needs: plan
     if: needs.plan.outputs.should_run_macos == 'true'
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4

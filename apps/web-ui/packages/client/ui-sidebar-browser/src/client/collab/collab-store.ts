@@ -218,7 +218,7 @@ export function parseSidebarBrowserCollabTabsPayload(
   return parsed;
 }
 
-async function callSidebarBrowserRpc<T>(
+export async function callSidebarBrowserRpc<T>(
   method: string,
   args: Record<string, unknown>,
   signal?: AbortSignal,

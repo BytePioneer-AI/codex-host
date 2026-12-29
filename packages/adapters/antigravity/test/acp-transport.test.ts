@@ -388,9 +388,14 @@ describe("native ACP stdio transport", () => {
     expect(fixture.children.length).toBe(spawnsBefore);
 
     const seenAppDataDirs: Array<string | undefined> = [];
+    const home = await mkdtemp(path.join(tmpdir(), "agy-acp-app-data-"));
     const adapter = new AntigravityAdapter({
       command: process.execPath,
-      environment: process.env,
+      environment: { ...process.env, HOME: home, USERPROFILE: home },
+      authSlotsDir: path.join(home, "auth-slots"),
+      authDependencies: {
+        storage: { platform: "linux", homeDirectory: home, isWsl: async () => true },
+      },
       createTransport: (options) => {
         seenAppDataDirs.push(options.appDataDir);
         return new AntigravityAcpTransport(options);
@@ -427,6 +432,7 @@ describe("native ACP stdio transport", () => {
       expect(seenAppDataDirs).toEqual(["antigravity"]);
     } finally {
       await adapter.close();
+      await rm(home, { recursive: true, force: true });
     }
   });
   it("creates sessions with roots, tier and queued commands without custom agent systemPrompt metadata", async () => {

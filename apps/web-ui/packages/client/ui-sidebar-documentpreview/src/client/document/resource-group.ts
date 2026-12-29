@@ -13,13 +13,19 @@ export class ResourceGroup {
   ) {}
 
   /**
-   * Subscribe once; initial metadata establishes the baseline for later changes.
+   * Subscribe once, comparing the first snapshot to a preceding read when available.
    * @param address - complete resource address.
+   * @param version - version read, null for a missing file, omitted for an unknown baseline.
    */
-  add(address: string): void {
+  add(address: string, version?: string | null): void {
     if (this.members.has(address)) return;
     const source = this.resources.source(address);
-    let previous: string | undefined;
+    let previous =
+      version === undefined
+        ? undefined
+        : version === null
+          ? "failed:workspace-file/not-found"
+          : `live:${version}`;
     const observe = (): void => {
       const next = source.getSnapshot() as ResourceSnapshot<WorkspaceFileStat>;
       if (next.status !== "live" && next.status !== "failed") return;

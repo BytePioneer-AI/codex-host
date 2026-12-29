@@ -452,4 +452,45 @@ describe("application links in sent user text", () => {
       { start: 0, end: text.length, label: text, kind: "web", href },
     ]);
   });
+
+  it("attaches href to [@title](thread://...) session chips only when webLinks is enabled", () => {
+    const localChip =
+      "[@修正问题并复验 1% 测试](thread://01a2bcc4-cfcc-7960-80f4-a7be372fb31e?hostId=local)";
+    const bareChip = "[@Child](thread://child-1)";
+    const text = `${localChip} 以及 ${bareChip}`;
+    expect(planUserTextRanges(text, [], [], true, resolverFor("remote-peer:b"))).toEqual([
+      {
+        start: 0,
+        end: localChip.length,
+        label: localChip,
+        kind: "session",
+        display: "修正问题并复验 1% 测试",
+        href: "thread://01a2bcc4-cfcc-7960-80f4-a7be372fb31e?hostId=local",
+      },
+      {
+        start: localChip.length + 4,
+        end: text.length,
+        label: bareChip,
+        kind: "session",
+        display: "Child",
+        href: "thread://child-1",
+      },
+    ]);
+    expect(planUserTextRanges(text, [], [], false, resolverFor("remote-peer:b"))).toEqual([
+      {
+        start: 0,
+        end: localChip.length,
+        label: localChip,
+        kind: "session",
+        display: "修正问题并复验 1% 测试",
+      },
+      {
+        start: localChip.length + 4,
+        end: text.length,
+        label: bareChip,
+        kind: "session",
+        display: "Child",
+      },
+    ]);
+  });
 });

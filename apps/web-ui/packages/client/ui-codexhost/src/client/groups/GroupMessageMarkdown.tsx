@@ -9,8 +9,10 @@ import {
 } from "@deepseek-ai/dsh-util-workspace-path";
 import {
   THREAD_LINK_PATTERN,
-  resolveThreadLinkSessionId,
+  orderThreadLinkTargets,
+  resolveThreadLinkTargets,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
+import { sessionUrlFor, type SessionCatalogLookup } from "../chat-links.ts";
 import { composeArtifactLinkResolver } from "../artifacts/artifact-link-resolver.ts";
 import {
   classifyLinkPath,
@@ -159,6 +161,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   onOpenFileLink,
   onOpenContextMenu,
   onJumpThread,
+  sessionCatalog,
 }: {
   readonly content: string;
   readonly streaming?: boolean | undefined;
@@ -189,7 +192,8 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
     },
   ) => void;
   readonly onOpenContextMenu: (state: GroupLinkMenuState) => void;
-  readonly onJumpThread?: ((threadId: string) => void) | undefined;
+  readonly onJumpThread?: ((threadId: string, fallbackThreadId?: string) => void) | undefined;
+  readonly sessionCatalog?: SessionCatalogLookup | undefined;
 }): ReactNode {
   const useRpcLocalImages = hasCustomGroupRpcTransport() && !isRemoteRoom && roomId !== undefined;
   const resolveRpcLocalImage = useGroupMarkdownRpcImages(roomId, useRpcLocalImages);
@@ -338,27 +342,27 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
         ? undefined
         : Object.assign(
             (href: string) => {
-              const targetSessionId = resolveThreadLinkSessionId(href, senderHostId);
-              if (targetSessionId === undefined) return undefined;
-              const safeUrl =
-                typeof window !== "undefined"
-                  ? (() => {
-                      const url = new URL(window.location.href);
-                      url.searchParams.set("session", targetSessionId);
-                      return url.href;
-                    })()
-                  : `https://codexhost.local/threads/${encodeURIComponent(targetSessionId)}`;
+              const rawTargets = resolveThreadLinkTargets(href, senderHostId);
+              if (rawTargets === undefined) return undefined;
+              const targets =
+                sessionCatalog === undefined
+                  ? rawTargets
+                  : orderThreadLinkTargets(rawTargets, sessionCatalog.isKnown);
+              const targetSessionId = targets.sessionId;
               return {
-                href: safeUrl,
+                href: sessionUrlFor(targetSessionId),
                 open: () => {
-                  onJumpThread(targetSessionId);
+                  onJumpThread(targetSessionId, targets.fallbackSessionId);
                 },
               };
             },
-            { autoLinkPattern: THREAD_LINK_PATTERN },
+            {
+              autoLinkPattern: THREAD_LINK_PATTERN,
+              ...(sessionCatalog === undefined ? {} : { subscribe: sessionCatalog.subscribe }),
+            },
           );
     return composeArtifactLinkResolver(baseResolver, { hostId: senderHostId });
-  }, [onJumpThread, senderHostId]);
+  }, [onJumpThread, senderHostId, sessionCatalog]);
 
   return (
     <MarkdownDelegateProvider

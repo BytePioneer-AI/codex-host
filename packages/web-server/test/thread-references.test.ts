@@ -3,8 +3,10 @@ import { it } from "node:test";
 import {
   THREAD_LINK_PATTERN,
   localThreadId,
+  orderThreadLinkTargets,
   parseThreadReferenceDrag,
   resolveThreadLinkSessionId,
+  resolveThreadLinkTargets,
   threadReferenceInsert,
   threadReferenceOf,
   threadReferenceUri,
@@ -242,5 +244,33 @@ it("resolves host-relative codex://threads and bare thread:// links on remote Se
     "thread://t-1?hostId=evil",
   ]) {
     assert.equal(resolveThreadLinkSessionId(badHref, peerC), undefined, badHref);
+    assert.equal(resolveThreadLinkTargets(badHref, peerC), undefined, badHref);
   }
+
+  // Explicit ?hostId=local inside a remote session prefers that remote host with a local fallback,
+  // while catalog knowledge narrows directly to whichever host owns the Thread.
+  const ambiguous = resolveThreadLinkTargets(`thread://${childId}?hostId=local`, peerC);
+  assert.deepEqual(ambiguous, {
+    sessionId: remoteSessionId(peerC, childId),
+    fallbackSessionId: childId,
+  });
+  assert.deepEqual(
+    orderThreadLinkTargets(ambiguous, (id) => id === remoteSessionId(peerC, childId)),
+    { sessionId: remoteSessionId(peerC, childId) },
+  );
+  assert.deepEqual(
+    orderThreadLinkTargets(ambiguous, (id) => id === childId),
+    { sessionId: childId },
+  );
+  assert.deepEqual(
+    orderThreadLinkTargets(ambiguous, () => false),
+    ambiguous,
+  );
+  assert.deepEqual(resolveThreadLinkTargets(`thread://${childId}?hostId=local`, "local"), {
+    sessionId: childId,
+  });
+  assert.deepEqual(
+    resolveThreadLinkTargets(`thread://d-1?hostId=${encodeURIComponent(peerD)}`, peerC),
+    { sessionId: remoteSessionId(peerD, "d-1") },
+  );
 });

@@ -16,6 +16,60 @@ import {
 } from "../src/history.js";
 
 describe("kiro native history", () => {
+  it("keeps steering notifications inside a running tool and restores idle wakes without input", async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "kiro-jobs-"));
+    const content = "[JOB NOTIFICATION]\nA background job finished";
+    const notice = (id: string, bufferOnly = false) => ({
+      id,
+      payload: {
+        type: "user",
+        source: "steer",
+        content,
+        _meta: {
+          kiro: {
+            notification: { kind: "system-notification", notifyId: id, jobId: id, bufferOnly },
+          },
+        },
+      },
+    });
+    const rows = [
+      { id: "user", payload: { type: "user", source: "steer", content } },
+      { id: "t", payload: { type: "tool_call", toolCallId: "tool", toolName: "read" } },
+      notice("buffered", true),
+      {
+        id: "r",
+        payload: { type: "tool_result", toolCallId: "tool", success: true, content: "result" },
+      },
+      { id: "e1", payload: { type: "turn_end", stopReason: "end_turn" } },
+      notice("wake"),
+      { id: "a", payload: { type: "assistant", content: "Follow-up" } },
+      { id: "e2", payload: { type: "turn_end", stopReason: "end_turn" } },
+    ];
+    try {
+      await fs.writeFile(
+        path.join(directory, "messages.jsonl"),
+        rows.map((row) => JSON.stringify(row)).join("\n"),
+      );
+      const { turns } = await readKiroSnapshot({
+        sessionDirectory: directory,
+        cwd: directory,
+        sessionMeta: { id: "session", workspacePaths: [directory] },
+      });
+      expect(turns.map((turn) => turn.input)).toEqual([[{ type: "text", text: content }], []]);
+      expect(turns[0]?.items[0]?.item).toMatchObject({ output: { content: [{ text: "result" }] } });
+      expect(turns[1]).toMatchObject({
+        nativeTurnRef: { nativeTurnKey: "wake" },
+        checkpoint: { checkpointId: "e2" },
+        items: [{ item: { type: "agentMessage", text: "Follow-up" } }],
+      });
+      const summary = parseKiroHistory(rows);
+      expect(findForkBoundary(summary, "wake")).toBe("e2");
+      expect(findRollbackBoundary(summary)).toBe("e1");
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("hides leaked preambles in restored answers without changing user or tool content", async () => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "kiro-dsml-"));
     const marker = "<\uff5cDSML\uff5cfunction_calls";

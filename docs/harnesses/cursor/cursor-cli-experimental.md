@@ -130,8 +130,10 @@ projection and Fork validation. Missing rewind roots do not invalidate the Turn'
 successful outcome or native identity.
 In the observed Cursor CLI `2026.10.22-27dcf5f` store, background task completion
 records carry field 15 (`simulated_message_metadata`). Records with this field are
-treated as Cursor-generated notifications for live prompt identity verification;
-they remain in the native history for replay and Fork boundaries. This field is not
+treated as Cursor-generated notifications for live prompt identity verification.
+Replay validates their full text and keeps their native ID, Tools, replies and Fork
+boundaries with `input: []`. Identical text without the marker remains visible as
+user input. This field is not
 a dedicated notification flag, and other native versions or simulated message types
 are not established by this compatibility rule.
 Missing/ambiguous history is an error; generated UUIDs, array positions and text

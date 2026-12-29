@@ -176,13 +176,15 @@ WorkBuddy 内置 CLI 支持 unsolicited drain：原生空闲时因后台任务�
 
 `session_end` 发出唯一实时终态：已请求取消则为 cancelled，否则以 succeeded 表示区间完成，不证明原生业务成功。自主 Turn 不读取历史来推断成功、身份或分组，也不分配 `nativeTurnRef`。这些终态带 `ephemeral: true`，由 Host 临时投影完成实时收尾和队列推进，不写入 Host Turn 身份映射；原生 Session 记录仍由原生存储保留。发送仅带 Session ID 的原生 `session/cancel` 前先验证目标 Turn 仍拥有原生执行权；已结算或已让位给自主区间的前台 Turn 返回 `invalidState`，不误取消下一自主轮。取消等待 `session_end` 以及取消后的连接重建均受 30 秒上限约束，超时或失败时按故障释放 Session，不长期停留在 `sessionBusy`。close/fault 沿用共享生命周期。已公告未结束的区间拥有 permission/question，等待自身公共 turnId 后发出交互；旧 Host prompt 的 finally 是否执行不改变归属。取消后到达的请求，以及等待公共身份时被取消的请求，都返回原生 cancelled，不重新发布交互。全部未释放区间、帧和等待交互元数据共享 2048 帧 / 4 MiB UTF-8 总额度，空区间也占额度。
 
-只读历史保持原生行投影规则，不保存或恢复实时区间；重开会话后，自主输出按原生落盘展示，分组和终态可能与实时不同。前台 Turn 在观察到 drain 交叠时禁用无 `userMessageId` 的单轮回退，压缩确认也只消费可归属该前台 Turn 自身（含其前置压缩边、排除 drain 压缩）的落盘证据。
+只读历史按原生记录展示自主输出，不恢复实时区间，分组和终态可能与实时不同。只有含输入的新增 Turn 才能匹配前台请求。观察到 drain 交叠时，前台 Turn 禁用无 `userMessageId` 的单轮回退，压缩确认也只使用可归属该前台 Turn 自身的落盘证据（含其前置压缩边、排除 drain 压缩）。
 
 静态证据覆盖 WorkBuddy AI App 5.7.6（完整 bundle SHA-256 `76b75e8513c70f696148278cf5621cd0a9bc9a8105318a451fbed7e63bae38c5`）和 WorkBuddy App 5.11.3（`c4f1e9d05a51e1bc2e7db20cdcfb4b42875676dd5f8f9a701b4c40e8d458f5cf`）：均有公告/drain/终态路径，但隐藏通知复用 conversationRequestId、输入帧被省略，不足以可靠恢复每轮身份。没有启动 WorkBuddy 或真实触发后台任务、cron、取消；在线表现尚未验证。
 
 ### 原生历史续行
 
-共享历史投影在普通消息路径中将 `startsNewUserRequest: false` 视为当前 Turn 的续行，而非新的用户请求。`isMeta: true` 的内部行，以及正文完全由 `<system-reminder data-role="user-context">…</system-reminder>` 包装块和空白组成的行不进入用户输入；包装内引用 `<user_query>` 不改变这一判断。其他续行文本（包括原生 steer 的真实用户追加）保留在当前 Turn 的 input 中，不改变原生 Turn ID、checkpoint 或待完成工具的关联。`startsNewUserRequest: true` 仍创建新 Turn，即使同时带有 `isMeta: true`；正文中的 `<user_query>` 不覆盖续行元数据。未显式标记续行的 `isMeta` 用户行沿用普通历史用户行的开轮与文本展示规则，不推断它是否对应某个实时 drain 区间。本地命令与压缩记录继续使用各自的专用投影。这一历史读取行为不表示 Host 已支持发送 `turn.steer`。
+共享历史投影以 `providerData.__codebuddyInteractionType: "notification"` 识别原生通知。独立通知以 `input: []` 开轮，保留原生 Turn ID、checkpoint、工具和后续回复。用户粘贴相同的 `<task-notification>` 文本仍按普通输入展示。仅有 `isMeta: true` 的独立用户行也保留原文。
+
+普通消息中，`startsNewUserRequest: false` 表示当前 Turn 的续行。通知、`isMeta: true` 的内部续行，以及仅含 `<system-reminder data-role="user-context">…</system-reminder>` 包装块和空白的续行不进入用户输入。其他续行文本（包括原生 steer 追加）保留在当前 Turn 的 input 中，不改变原生 Turn ID、checkpoint 或待完成工具的关联。`startsNewUserRequest: true` 仍创建新 Turn，正文中的 `<user_query>` 不覆盖续行元数据。本地命令与压缩记录继续使用各自的专用投影。这一历史读取行为不表示 Host 已支持发送 `turn.steer`。
 
 取消生成可能留下参数尚未闭合的 `function_call`。同时标记 `status: incomplete`、`providerData.isPartialAborted: true` 和 `providerData.discard: true` 的调用仅作为原生父链节点保留，不解析参数，也不投影为已启动的工具；后续 Turn 仍可读取。缺少上述丢弃证据的无效参数仍按协议错误处理，不将损坏历史伪装为成功。
 

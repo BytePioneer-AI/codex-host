@@ -438,6 +438,49 @@ describe("CodeBuddy native history and output projection", () => {
     },
   );
 
+  it("keeps notification boundaries and follow-up output without hiding pasted task XML", () => {
+    const text =
+      "<task-notification><task-id>job</task-id><summary>done</summary></task-notification>\n" +
+      "Use the TaskOutput tool to retrieve unread output.";
+    const content = [{ type: "input_text", text }];
+    const notice = {
+      ...user,
+      content,
+      providerData: { isMeta: true, __codebuddyInteractionType: "notification" },
+    };
+    const snapshot = snapshotFromHistory(
+      lines([
+        { ...user, content },
+        assistant,
+        { ...notice, id: "notice", parentId: "answer" },
+        {
+          type: "function_call",
+          id: "call",
+          parentId: "notice",
+          callId: "read",
+          name: "TaskOutput",
+          arguments: { task_id: "job" },
+        },
+        { ...assistant, id: "follow-up", parentId: "call" },
+      ]),
+      ref,
+      process.cwd(),
+    );
+    expect(snapshot.turns).toMatchObject([
+      { input: [{ type: "text", text }] },
+      {
+        nativeTurnRef: { nativeTurnKey: "notice" },
+        checkpoint: { checkpointId: "notice" },
+        input: [],
+        items: [
+          { item: { type: "toolExecution", toolName: "TaskOutput" } },
+          { item: { type: "agentMessage", text: "ok" } },
+        ],
+        outcome: { status: "succeeded" },
+      },
+    ]);
+  });
+
   it("preserves a meta row input without inferring a live autonomous identity", () => {
     const snapshot = snapshotFromHistory(
       lines([

@@ -829,6 +829,21 @@ describe("CodeBuddy limited live autonomous Turns", () => {
     },
   );
 
+  it("never takes a persisted notification as the foreground prompt without a drain announcement", async () => {
+    const f = await setup();
+    f.client.prompt = async () => {
+      persist(f.native, "notice", { __codebuddyInteractionType: "notification" });
+      return { stopReason: "end_turn" };
+    };
+    await f.session.execute(host("foreground"));
+    const [terminal] = await f.completed();
+    expect(terminal).toMatchObject({
+      turnId: "foreground",
+      outcome: { status: "failed", error: { code: "protocolError" } },
+    });
+    expect(terminal?.nativeTurnRef).toBeUndefined();
+  });
+
   it.each(["prompt", "command"] as const)(
     "does not attribute an overlapping drain Turn to a %s response without userMessageId",
     async (kind) => {

@@ -101,6 +101,32 @@ describe("ExternalThreadQueue persistence and restart recovery", () => {
     await accepted.flush();
   });
 
+  it("keeps unresolved steering ahead of later work when an earlier item is deleted", async () => {
+    const dataDir = await makeTempDir();
+    const open = () =>
+      new ExternalThreadQueue({ persistence: new FileExternalThreadQueueStore(dataDir) });
+    const queue = open();
+    const add = (text: string) => queue.add("t", [{ type: "text", text }], text);
+    const first = add("a");
+    const middle = add("b");
+    const last = add("c");
+    const taken = queue.takeSteered("t", "b", middle.input);
+    if (!taken) throw new Error("Missing reservation");
+    expect(queue.delete("t", first.id)).toBe(true);
+    expect(queue.snapshot("t").items).toEqual([last]);
+    await queue.flush();
+
+    const restarted = open();
+    expect((await restarted.loadFromPersistence({ autoResume: true })).autoStartThreadIds).toEqual(
+      [],
+    );
+    expect(restarted.snapshot("t").items).toEqual([middle, last]);
+    await restarted.flush();
+    queue.restore("t", taken);
+    expect(queue.snapshot("t").items).toEqual([middle, last]);
+    await queue.flush();
+  });
+
   it("distinguishes autoResume true vs false and respects interrupted/manual thread sets", async () => {
     const dataDir = await makeTempDir();
     const queue = new ExternalThreadQueue({

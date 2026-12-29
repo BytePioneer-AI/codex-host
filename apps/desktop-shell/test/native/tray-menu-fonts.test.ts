@@ -363,7 +363,7 @@ describe("tray and menu controller", () => {
         "Windows",
         "Start Menu",
         "Programs",
-        "codexhost.lnk",
+        "CodexHost.lnk",
       );
       fs.mkdirSync(path.dirname(link), { recursive: true });
       fs.mkdirSync(icons, { recursive: true });

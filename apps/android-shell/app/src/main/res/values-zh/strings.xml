@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">codexhost</string>
+    <string name="app_name">CodexHost</string>
     <string name="host_list">我的电脑</string>
     <string name="host_list_subtitle">点按电脑卡片即可进入工作区</string>
-    <string name="host_list_empty">还没有添加电脑。请扫描电脑端 codexhost 的连接二维码。</string>
+    <string name="host_list_empty">还没有添加电脑。请扫描电脑端 CodexHost 的连接二维码。</string>
     <string name="host_list_empty_title">还没有添加电脑</string>
     <string name="host_list_empty_body">登录账号自动发现名下全部电脑，也可暂不登录直接扫码或粘贴链接连接。</string>
     <string name="add_host">扫码添加电脑</string>
@@ -33,7 +33,7 @@
     <string name="update_download_failed">下载更新失败，请重试或改用浏览器下载。</string>
     <string name="update_verify_failed">安装包完整性校验失败，已中止安装。</string>
     <string name="update_install_permission_title">需要允许安装更新</string>
-    <string name="update_install_permission_message">请在系统设置中允许 codexhost 安装未知应用，返回后将自动继续安装 %1$s。</string>
+    <string name="update_install_permission_message">请在系统设置中允许 CodexHost 安装未知应用，返回后将自动继续安装 %1$s。</string>
     <string name="update_open_settings">前往设置</string>
     <string name="update_open_browser">浏览器下载</string>
     <string name="download_apk">下载 APK</string>
@@ -51,7 +51,7 @@
     <string name="pair_title">添加电脑</string>
     <string name="scan_tab">扫码</string>
     <string name="manual_tab">手动输入</string>
-    <string name="scan_description">将摄像头对准电脑端 codexhost 的连接二维码。</string>
+    <string name="scan_description">将摄像头对准电脑端 CodexHost 的连接二维码。</string>
     <string name="camera_unavailable">相机不可用，请手动输入连接链接。</string>
     <string name="camera_permission">授权使用相机</string>
     <string name="switch_to_manual">改为手动输入</string>
@@ -64,8 +64,8 @@
     <string name="token_invalid">访问令牌已失效，请重新扫码。</string>
     <string name="scan_again">重新扫码</string>
     <string name="rate_limited">登录尝试过多，请稍后再试。</string>
-    <string name="host_unreachable">无法连接电脑，请检查网络和电脑上的 codexhost 是否正在运行。</string>
-    <string name="host_rejected">电脑未返回有效的 codexhost 登录响应。</string>
+    <string name="host_unreachable">无法连接电脑，请检查网络和电脑上的 CodexHost 是否正在运行。</string>
+    <string name="host_rejected">电脑未返回有效的 CodexHost 登录响应。</string>
     <string name="storage_error">无法读取或更新安全存储中的电脑列表。</string>
     <string name="webview_unsupported">请更新或启用 Android 系统 WebView，以打开受保护的会话。</string>
     <string name="webview_pinned_relay_unsupported">请更新 Android 系统 WebView，以连接使用自签证书的自建中继服务。</string>

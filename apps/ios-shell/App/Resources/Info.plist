@@ -10,7 +10,7 @@
 		<string>zh-Hans</string>
 	</array>
 	<key>CFBundleDisplayName</key>
-	<string>codexhost</string>
+	<string>CodexHost</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -48,13 +48,13 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Scan pairing QR codes shown by your codexhost computer.</string>
+	<string>Scan pairing QR codes shown by your CodexHost computer.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Connect to codexhost computers on your local network or VPN.</string>
+	<string>Connect to CodexHost computers on your local network or VPN.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Use the microphone for voice input and live conversations with your paired computer. An ongoing call can continue in the background or with the screen locked.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Attach images and files from your photo library to your codexhost session.</string>
+	<string>Attach images and files from your photo library to your CodexHost session.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

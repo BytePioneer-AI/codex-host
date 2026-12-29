@@ -1420,6 +1420,74 @@ describe("OpenCode v2 Session lifecycle", () => {
     ]);
   });
 
+  it("waits for structured tool arguments and completes the tool before the turn goes idle", async () => {
+    const f = fixture();
+    await f.start();
+    expect((await f.turn()).ok).toBe(true);
+    const message = assistant("Checking");
+    const tool = { type: "tool" as const, name: "webfetch", id: "fetch", time: { created: 2 } };
+    const input = { url: "https://example.org/" };
+    message.content.push({ ...tool, state: { status: "streaming", input: "" } });
+    f.messages.push(message);
+    f.emit("session.tool.input.started");
+    const starts = () =>
+      f.events.flatMap((o) =>
+        o.kind === "event" && o.event.type === "item.started" ? [o.event.item] : [],
+      );
+    const ends = () =>
+      f.events.flatMap((o) =>
+        o.kind === "event" && o.event.type === "item.completed" ? [o.event.snapshot] : [],
+      );
+    await vi.waitFor(() => expect(starts()).toMatchObject([{ type: "agentMessage" }]));
+
+    message.content[1] = { ...tool, state: { status: "running", input, metadata: {} } };
+    f.emit("session.tool.called");
+    await vi.waitFor(() =>
+      expect(starts()[1]).toMatchObject({
+        type: "toolExecution",
+        toolName: "webfetch",
+        arguments: input,
+      }),
+    );
+    expect(ends()).toHaveLength(0);
+
+    const result = { type: "text" as const, text: "response" };
+    message.content[1] = { ...tool, state: { status: "completed", input, content: [result] } };
+    f.emit("session.tool.success");
+    await vi.waitFor(() =>
+      expect(ends()).toMatchObject([
+        {
+          item: { itemId: "assistant:tool:fetch", arguments: input, output: { content: [result] } },
+          outcome: { status: "succeeded" },
+        },
+      ]),
+    );
+    // A fast parallel tool can already be terminal on its first observation.
+    message.content.push({
+      ...tool,
+      name: "shell",
+      id: "cmd",
+      state: {
+        status: "error",
+        input: { command: "false" },
+        error: { type: "tool", message: "exit 1" },
+      },
+    });
+    f.emit("session.tool.failed");
+    await vi.waitFor(() =>
+      expect(ends()[1]).toMatchObject({
+        item: { itemId: "assistant:tool:cmd" },
+        outcome: { status: "failed", error: { message: "exit 1" } },
+      }),
+    );
+    expect(starts()[2]).toMatchObject({ toolName: "shell", arguments: { command: "false" } });
+    expect(f.completed()).toHaveLength(0);
+    f.messages.push(idle());
+    f.emit("session.execution.succeeded");
+    await vi.waitFor(() => expect(f.completed()).toHaveLength(1));
+    expect(ends().filter(({ item }) => item.type === "toolExecution")).toHaveLength(2);
+  });
+
   it("completes contextCompaction live once completed or failed while keeping running compactions open", async () => {
     const f = fixture();
     await f.start();

@@ -21,12 +21,13 @@ import {
   createRobotSvg,
 } from "./illustrations.js";
 import {
-  OTTO_MEDAL_DAY_URI,
-  OTTO_MEDAL_NIGHT_URI,
   OTTO_POLAROID_NIGHT_URI,
-  OTTO_POSTMARK_DAY_URI,
+  OTTO_POSTER_DAY_URI,
+  OTTO_POSTER_NIGHT_URI,
   OTTO_ROUNDTABLE_URI,
   OTTO_STAMP_URI,
+  WOODBLOCK_BRAIN_STAMP_URI,
+  WOODBLOCK_ROBOT_URIS,
   createOttoImage,
 } from "./otto-assets.js";
 import {
@@ -335,7 +336,15 @@ export function renderReasoningPage(document: Document, opts: RenderPageOptions)
             document,
             "div",
             { className: "ar-brain-stamp", "aria-hidden": "true" },
-            createBrainBulbStampSvg(document),
+            WOODBLOCK_BRAIN_STAMP_URI
+              ? createOttoImage(
+                  document,
+                  WOODBLOCK_BRAIN_STAMP_URI,
+                  "ar-brain-stamp__img",
+                  180,
+                  200,
+                )
+              : createBrainBulbStampSvg(document),
           ),
         )
       : null;
@@ -562,7 +571,15 @@ export function renderGroupChatPage(document: Document, opts: RenderPageOptions)
       document,
       "div",
       { className: "ar-gc-speaker__row" },
-      createRobotSvg(document, speakerVariant),
+      WOODBLOCK_ROBOT_URIS[speakerVariant]
+        ? createOttoImage(
+            document,
+            WOODBLOCK_ROBOT_URIS[speakerVariant],
+            "ar-robot-img ar-robot-img--speaker",
+            192,
+            198,
+          )
+        : createRobotSvg(document, speakerVariant),
       h(
         document,
         "div",
@@ -897,7 +914,13 @@ export function renderCollaborationPage(document: Document, opts: RenderPageOpti
         document,
         "div",
         { className: "ar-polaroid__photo" },
-        createOttoImage(document, OTTO_POLAROID_NIGHT_URI, "ar-otto-polaroid", 360, 360),
+        createOttoImage(
+          document,
+          OTTO_POLAROID_NIGHT_URI,
+          "ar-otto-polaroid ar-otto-polaroid--wide",
+          640,
+          324,
+        ),
       ),
       h(
         document,
@@ -954,21 +977,20 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
     resolveArchetypeDisplay(id, report, classification, ctx),
   );
 
-  // Hero medal card (Laurel smiling Otto medal + serrated Otto stamp + postmark)
+  // Compact 3:1 hero ticket (full-width artwork banner + crisp corner stamp, zero scroll overflow)
   const heroTicket = h(
     document,
     "div",
     { className: "ar-ticket-wrap ar-ticket-wrap--tilted ar-ticket-wrap--poster" },
     createWashiTape(document, isNight ? "mint" : "blue", "ar-tape--ticket-tl"),
     createWashiTape(document, "gold", "ar-tape--ticket-br"),
-    createOttoImage(document, OTTO_STAMP_URI, "ar-otto-poster-stamp", 260, 275),
-    createOttoImage(
-      document,
-      OTTO_POSTMARK_DAY_URI,
-      "ar-otto-postmark ar-otto-postmark--poster",
-      380,
-      240,
-    ),
+    OTTO_STAMP_URI
+      ? createOttoImage(document, OTTO_STAMP_URI, "ar-otto-poster-stamp", 240, 228)
+      : createPostageStamp(
+          document,
+          isNight ? "night-mountain" : "mountain-blue",
+          "ar-stamp-tile--ticket-right",
+        ),
     h(
       document,
       "div",
@@ -976,7 +998,7 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
       h(
         document,
         "div",
-        { className: "ar-ticket__inner ar-ticket__inner--poster-medal" },
+        { className: "ar-ticket__inner" },
         h(document, "div", { className: "ar-ticket__hero" }, hero.primary),
         hero.secondary
           ? h(document, "div", { className: "ar-ticket__rule", "aria-hidden": "true" })
@@ -992,13 +1014,13 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
         h(
           document,
           "div",
-          { className: "ar-poster-medal-wrap" },
+          { className: "ar-ticket__art" },
           createOttoImage(
             document,
-            isNight ? OTTO_MEDAL_NIGHT_URI : OTTO_MEDAL_DAY_URI,
-            "ar-otto-medal",
-            384,
-            370,
+            isNight ? OTTO_POSTER_NIGHT_URI : OTTO_POSTER_DAY_URI,
+            "ar-otto-train",
+            720,
+            240,
           ),
         ),
       ),

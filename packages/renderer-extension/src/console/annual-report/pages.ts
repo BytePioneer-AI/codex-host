@@ -15,6 +15,7 @@ import {
   OTTO_POSTMARK_DAY_URI,
   OTTO_TRAIN_DAY_URI,
   OTTO_TRAIN_NIGHT_URI,
+  WOODBLOCK_ROBOT_URIS,
   createOttoImage,
 } from "./otto-assets.js";
 import { createPadlockSvg, createPaperclipSvg, createRobotSvg } from "./illustrations.js";
@@ -150,13 +151,15 @@ function renderTicketPage(document: Document, opts: RenderPageOptions): HTMLElem
             213,
           ),
         ),
-        createOttoImage(
-          document,
-          OTTO_POSTMARK_DAY_URI,
-          "ar-otto-postmark ar-otto-postmark--ticket",
-          380,
-          240,
-        ),
+        OTTO_POSTMARK_DAY_URI
+          ? createOttoImage(
+              document,
+              OTTO_POSTMARK_DAY_URI,
+              "ar-otto-postmark ar-otto-postmark--ticket",
+              380,
+              240,
+            )
+          : null,
       ),
     ),
   );
@@ -294,7 +297,15 @@ function renderPartnersPage(document: Document, opts: RenderPageOptions): HTMLEl
             document,
             "div",
             { className: "ar-robot-card__art" },
-            createRobotSvg(document, item.variant),
+            WOODBLOCK_ROBOT_URIS[item.variant]
+              ? createOttoImage(
+                  document,
+                  WOODBLOCK_ROBOT_URIS[item.variant],
+                  "ar-robot-img",
+                  192,
+                  198,
+                )
+              : createRobotSvg(document, item.variant),
           ),
           h(
             document,

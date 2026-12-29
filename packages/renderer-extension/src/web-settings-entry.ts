@@ -170,10 +170,13 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
     listReleaseHistory: (params?: { force?: boolean; limit?: number }) =>
       modelClient.listReleaseHistory?.(params) ??
       Promise.resolve({ releases: [], fetchedAt: null, degraded: true }),
-    startUpdate: (params?: { autoResume?: boolean }) => modelClient.startUpdate(params),
+    startUpdate: (params?: Parameters<RendererModelClient["startUpdate"]>[0]) =>
+      modelClient.startUpdate({ ...params, restartTarget: "web" }),
     readUpdateStatus: () => modelClient.readUpdateStatus(),
     ...(modelClient.restartWhenIdle && {
-      restartWhenIdle: (params?: { autoResume?: boolean }) => modelClient.restartWhenIdle!(params),
+      restartWhenIdle: (
+        params?: Parameters<NonNullable<RendererModelClient["restartWhenIdle"]>>[0],
+      ) => modelClient.restartWhenIdle!({ ...params, restartTarget: "web" }),
     }),
     ...(modelClient.cancelRestartWhenIdle && {
       cancelRestartWhenIdle: () => modelClient.cancelRestartWhenIdle!(),

@@ -1,4 +1,8 @@
-import type { UpdateRestartWhenIdleState } from "@codexhost/shared-contracts";
+import type {
+  UpdateRestartTarget,
+  UpdateRestartWhenIdleParams,
+  UpdateRestartWhenIdleState,
+} from "@codexhost/shared-contracts";
 
 export const DEFAULT_RESTART_WHEN_IDLE_POLL_MS = 3_000;
 const REQUIRED_CONSECUTIVE_IDLE_CHECKS = 2;
@@ -7,7 +11,7 @@ export interface RestartWhenIdleControllerOptions {
   readWaitableCount(): number;
   isBusySync(): boolean;
   isBusyAsync(): Promise<boolean>;
-  onTrigger(options: { autoResume: boolean }): Promise<void>;
+  onTrigger(options: { autoResume: boolean; restartTarget?: UpdateRestartTarget }): Promise<void>;
   onTriggerError?(error: unknown): void;
   subscribeActiveWorkChanged?(listener: () => void): () => void;
   refreshWaitableState?(): void | Promise<void>;
@@ -17,6 +21,7 @@ export interface RestartWhenIdleControllerOptions {
 
 interface ArmedState {
   autoResume: boolean;
+  restartTarget?: UpdateRestartTarget | undefined;
   requestedAt: string;
   waitingCount: number;
   consecutiveIdleChecks: number;
@@ -49,7 +54,7 @@ export class RestartWhenIdleController {
     this.#pollIntervalMs = Math.max(1, options.pollIntervalMs ?? DEFAULT_RESTART_WHEN_IDLE_POLL_MS);
   }
 
-  arm(options?: { autoResume?: boolean | undefined }): UpdateRestartWhenIdleState {
+  arm(options?: UpdateRestartWhenIdleParams): UpdateRestartWhenIdleState {
     if (this.#disposed) {
       throw new Error("Update coordinator has been disposed");
     }
@@ -60,6 +65,7 @@ export class RestartWhenIdleController {
     const idleNow = waitingCount === 0 && !this.#options.isBusySync();
     const state: ArmedState = {
       autoResume,
+      restartTarget: options?.restartTarget,
       requestedAt: new Date(nowMs).toISOString(),
       waitingCount,
       consecutiveIdleChecks: idleNow ? 1 : 0,
@@ -232,9 +238,13 @@ export class RestartWhenIdleController {
       return;
     }
     const autoResume = state.autoResume;
+    const restartTarget = state.restartTarget;
     this.#clearState();
     try {
-      await this.#options.onTrigger({ autoResume });
+      await this.#options.onTrigger({
+        autoResume,
+        ...(restartTarget !== undefined ? { restartTarget } : {}),
+      });
     } catch (error) {
       this.#options.onTriggerError?.(error);
     }

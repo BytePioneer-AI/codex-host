@@ -220,7 +220,11 @@ export function createPeerUpdateController(
         return;
       }
 
-      const rawStart = await realtime.request("codexhost/update/start", {}, 60_000);
+      const rawStart = await realtime.request(
+        "codexhost/update/start",
+        { restartTarget: "web" },
+        60_000,
+      );
       const started = c.updateStartResultSchema.parse(rawStart);
       sendJson(
         response,

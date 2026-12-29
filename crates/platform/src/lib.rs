@@ -104,6 +104,8 @@ mod windows_desktop;
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod windows_installer;
+#[cfg(all(not(target_os = "windows"), test))]
+mod windows_installer;
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod windows_process;

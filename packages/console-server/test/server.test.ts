@@ -87,6 +87,7 @@ function fakeHarnesses(): ConsoleHarnesses {
 async function start(
   options: {
     codexRunning?: boolean;
+    inspectOverrides?: Partial<InspectDocument>;
     launch?: () => void;
     defaultLaunch?: boolean;
     launcherExecutable?: string;
@@ -116,7 +117,10 @@ async function start(
       }),
     },
     ...(options.environment ? { environment: options.environment } : {}),
-    inspect: async () => inspectDocument(options.codexRunning ?? false),
+    inspect: async () => ({
+      ...inspectDocument(options.codexRunning ?? false),
+      ...options.inspectOverrides,
+    }),
     ...(options.defaultLaunch ? {} : { launch: options.launch ?? vi.fn() }),
     service: options.service ?? vi.fn(async () => {}),
     onExit,
@@ -416,6 +420,23 @@ describe("console server", () => {
     expect(response.status).toBe(409);
   });
 
+  it("targets web and desktop shell rather than official Codex Desktop on standalone console updates", async () => {
+    const { base, updates } = await start({
+      inspectOverrides: { desktopShell: { available: true, running: false } },
+    });
+    const response = await fetch(`${base}/api/update/start`, {
+      method: "POST",
+      headers: { origin: base, ...CHANGE },
+    });
+    expect(response.status).toBe(200);
+    expect(updates.start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        restartTarget: "web",
+        restartDesktopShell: true,
+      }),
+    );
+  });
+
   it("serves the page bundle under a strict CSP", async () => {
     const { base } = await start();
     const page = await fetch(`${base}/`);
@@ -697,7 +718,7 @@ describe("console server", () => {
         headers: { origin: base, ...CHANGE },
       });
       expect(response.status).toBe(200);
-      expect(request).toHaveBeenCalledWith("codexhost/update/start", {});
+      expect(request).toHaveBeenCalledWith("codexhost/update/start", { restartTarget: "web" });
       expect(updates.start).not.toHaveBeenCalled();
     },
   );
@@ -931,7 +952,10 @@ it("validates and proxies restart-when-idle and cancel-restart-when-idle routes"
     body: JSON.stringify({ autoResume: false }),
   });
   expect(restartActionRes.status).toBe(200);
-  expect(request).toHaveBeenCalledWith("codexhost/update/restartWhenIdle", { autoResume: false });
+  expect(request).toHaveBeenCalledWith("codexhost/update/restartWhenIdle", {
+    autoResume: false,
+    restartTarget: "web",
+  });
 
   const cancelRes = await fetch(`${onlineActions.base}/api/update/cancel-restart-when-idle`, {
     method: "POST",

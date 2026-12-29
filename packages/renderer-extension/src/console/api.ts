@@ -155,10 +155,13 @@ export function consoleUpdateClient(): RendererUpdateClient {
     listReleaseHistory: (params?: UpdateReleaseHistoryParams) =>
       consolePost<UpdateReleaseHistoryResult>("/api/update/releases", params ?? {}),
     startUpdate: (params?: UpdateStartParams) =>
-      consolePost<UpdateStartResult>("/api/update/start", params ?? {}),
+      consolePost<UpdateStartResult>("/api/update/start", { ...params, restartTarget: "web" }),
     readUpdateStatus: () => consoleGet<UpdateStatusResult>("/api/update/status"),
     restartWhenIdle: (params?: UpdateRestartWhenIdleParams) =>
-      consolePost<UpdateRestartWhenIdleResult>("/api/update/restart-when-idle", params ?? {}),
+      consolePost<UpdateRestartWhenIdleResult>("/api/update/restart-when-idle", {
+        ...params,
+        restartTarget: "web",
+      }),
     cancelRestartWhenIdle: () =>
       consolePost<UpdateCancelRestartWhenIdleResult>("/api/update/cancel-restart-when-idle", {}),
     readUpdateRecovery: async (): Promise<UpdateRecoverySnapshot | null> => {

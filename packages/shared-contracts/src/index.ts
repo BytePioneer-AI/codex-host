@@ -645,6 +645,7 @@ export {
   RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD,
   RELEASE_ANNOUNCEMENT_GET_METHOD,
   RELEASE_ANNOUNCEMENT_MAX_THEMES,
+  RELEASE_ANNOUNCEMENT_MAX_VISUAL_SVG_LENGTH,
   releaseAnnouncementAcknowledgeParamsSchema,
   releaseAnnouncementContentSchema,
   releaseAnnouncementGetParamsSchema,

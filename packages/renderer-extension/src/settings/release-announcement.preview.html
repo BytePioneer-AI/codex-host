@@ -172,7 +172,49 @@
 
     <script src="../../dist/web-settings.js"></script>
     <script>
-      /** Hand-authored ReleaseAnnouncement fixture from `gh release view v0.24.0`. */
+      const SAMPLE_VISUAL_PLUGINS_ZH = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 164 88">
+        <rect x="4" y="10" width="70" height="68" rx="9" fill="var(--announcement-mini-surface)" stroke="var(--announcement-mini-border)" stroke-width="1"/>
+        <rect x="90" y="10" width="70" height="68" rx="9" fill="var(--announcement-mini-surface)" stroke="var(--announcement-mini-border)" stroke-width="1"/>
+        <circle cx="14" cy="20" r="2.2" fill="var(--settings-divider)"/>
+        <circle cx="21" cy="20" r="2.2" fill="var(--settings-divider)"/>
+        <text x="14" y="34" font-size="7.5" font-weight="600" fill="var(--settings-muted)">Desktop</text>
+        <rect x="12" y="42" width="54" height="24" rx="6" fill="var(--announcement-state-green-soft)" stroke="var(--announcement-state-green)" stroke-width="0.9" stroke-opacity="0.45"/>
+        <circle cx="21" cy="54" r="3" fill="var(--announcement-state-green)"/>
+        <rect x="28" y="51.5" width="28" height="5" rx="2.5" fill="var(--settings-text)" opacity="0.75"/>
+        <rect x="98" y="18" width="32" height="5" rx="2.5" fill="var(--settings-surface)"/>
+        <text x="98" y="34" font-size="7.5" font-weight="600" fill="var(--settings-muted)">Web</text>
+        <rect x="98" y="42" width="54" height="24" rx="6" fill="var(--announcement-state-green-soft)" stroke="var(--announcement-state-green)" stroke-width="0.9" stroke-opacity="0.45"/>
+        <circle cx="107" cy="54" r="3" fill="var(--announcement-state-green)"/>
+        <rect x="114" y="51.5" width="28" height="5" rx="2.5" fill="var(--settings-text)" opacity="0.75"/>
+        <path d="M74 54 H90" stroke="var(--settings-subtle)" stroke-width="1.3" stroke-dasharray="2.5 2.5" stroke-linecap="round"/>
+      </svg>`;
+
+      const SAMPLE_VISUAL_MULTI_AGENT = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 164 88">
+        <rect x="8" y="8" width="148" height="72" rx="10" fill="var(--announcement-mini-surface)" stroke="var(--announcement-mini-border)" stroke-width="1"/>
+        <rect x="18" y="18" width="52" height="16" rx="8" fill="var(--announcement-mini-solid-bg)"/>
+        <text x="44" y="28.5" text-anchor="middle" font-size="7.5" font-weight="600" fill="var(--announcement-mini-solid-text)">Claude ~fast</text>
+        <rect x="76" y="18" width="44" height="16" rx="8" fill="var(--announcement-state-amber-soft)"/>
+        <text x="98" y="28.5" text-anchor="middle" font-size="7.5" font-weight="600" fill="var(--announcement-state-amber)">Thinking</text>
+        <circle cx="136" cy="26" r="4" fill="var(--announcement-state-green)"/>
+        <line x1="18" y1="43" x2="146" y2="43" stroke="var(--settings-divider)" stroke-width="1"/>
+        <rect x="18" y="51" width="76" height="6" rx="3" fill="var(--settings-text)" opacity="0.7"/>
+        <rect x="18" y="63" width="54" height="5" rx="2.5" fill="var(--settings-subtle)" opacity="0.5"/>
+        <rect x="114" y="53" width="32" height="14" rx="7" fill="var(--announcement-state-green-soft)"/>
+        <text x="130" y="62.5" text-anchor="middle" font-size="7" font-weight="600" fill="var(--announcement-state-green)">Live</text>
+      </svg>`;
+
+      const SAMPLE_VISUAL_DESKTOP_COMPAT = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 164 88">
+        <rect x="8" y="12" width="148" height="64" rx="11" fill="var(--announcement-mini-surface)" stroke="var(--announcement-mini-border)" stroke-width="1"/>
+        <rect x="18" y="22" width="84" height="6" rx="3" fill="var(--settings-text)" opacity="0.65"/>
+        <rect x="18" y="33" width="56" height="5" rx="2.5" fill="var(--settings-subtle)" opacity="0.45"/>
+        <rect x="18" y="48" width="54" height="18" rx="9" fill="var(--settings-surface)" stroke="var(--announcement-mini-border)" stroke-width="0.9"/>
+        <circle cx="29" cy="57" r="3.2" fill="var(--announcement-state-green)"/>
+        <text x="37" y="59.8" font-size="7.5" font-weight="600" fill="var(--settings-text)">Harness</text>
+        <rect x="112" y="48" width="34" height="18" rx="9" fill="var(--announcement-mini-solid-bg)"/>
+        <path d="M124 57 H134 M130 53 L134 57 L130 61" fill="none" stroke="var(--announcement-mini-solid-text)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>`;
+
+      /** Hand-authored ReleaseAnnouncement fixture from `gh release view v0.24.0` with sample token-driven SVG visuals. */
       const V0240_ANNOUNCEMENT = {
         version: "0.24.0",
         publishedAt: "2026-11-22T09:30:03Z",
@@ -186,18 +228,21 @@
               title: "插件两端通用",
               body: "Desktop 和 Web 共用一套插件，挂件和独立页面两端都能用；已装的 Desktop 插件升级后自动迁移，Windows 上保存插件设置不再冲突。",
               contributors: ["BytePioneer-AI", "mouzhi", "MGHus4473"],
+              visualSvg: SAMPLE_VISUAL_PLUGINS_ZH,
             },
             {
               icon: "🤝",
               title: "多 Agent 协作更顺手",
               body: "新增设置页，可以给每个 Harness 设置默认的委派 Model 和 Thinking；所有 Harness 的 Model ID 都能直接书写，CLI 委派支持 `~fast`；Claude Code 的任务实时显示在计划面板，子代理不再让父 Thread 一直忙碌。",
               contributors: ["BytePioneer-AI", "ump45nose", "qbnmmm"],
+              visualSvg: SAMPLE_VISUAL_MULTI_AGENT,
             },
             {
               icon: "🖥",
               title: "适配 Codex Desktop 26.1117",
               body: "修好了配置 MCP 时启动超时、新对话里点 Harness 没反应、Codex 额度用完后外部 Harness 发不了消息等问题；Harness 切换改为自动识别，以后 Desktop 更新也不容易再失效。",
               contributors: ["BytePioneer-AI", "YanYunCY", "lpmasser"],
+              visualSvg: SAMPLE_VISUAL_DESKTOP_COMPAT,
             },
             {
               icon: "🌀",
@@ -241,18 +286,21 @@
               title: "Plugins on both Desktop and Web",
               body: "Desktop and Web share one set of plugins, and Widgets and Pages work on both; installed Desktop plugins migrate automatically, and saving plugin settings on Windows no longer conflicts.",
               contributors: ["BytePioneer-AI", "mouzhi", "MGHus4473"],
+              visualSvg: SAMPLE_VISUAL_PLUGINS_ZH,
             },
             {
               icon: "🤝",
               title: "Smoother Multi-Agent work",
               body: "A new settings page sets the default delegation Model and Thinking for each Harness; every Harness accepts writable Model IDs, and CLI delegation supports `~fast`; Claude Code tasks update the plan panel live, and stuck subagents no longer keep the parent Thread busy.",
               contributors: ["BytePioneer-AI", "ump45nose", "qbnmmm"],
+              visualSvg: SAMPLE_VISUAL_MULTI_AGENT,
             },
             {
               icon: "🖥",
               title: "Codex Desktop 26.1117 support",
               body: "Fixed startup timeouts with MCP servers configured, Harness clicks doing nothing in a new chat, and external Harnesses failing once the Codex usage limit was reached; Harness switching now adapts automatically, so future Desktop updates are less likely to break it.",
               contributors: ["BytePioneer-AI", "YanYunCY", "lpmasser"],
+              visualSvg: SAMPLE_VISUAL_DESKTOP_COMPAT,
             },
             {
               icon: "🌀",

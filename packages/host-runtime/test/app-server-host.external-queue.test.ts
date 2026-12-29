@@ -14,6 +14,7 @@ import { harnessCommandDescriptorSchema, harnessIdSchema } from "@codexhost/shar
 import { ExternalThreadQueue } from "../src/external-thread-queue.js";
 import {
   FileExternalThreadQueueStore,
+  type PersistedExternalThreadQueue,
   externalThreadQueuePath,
 } from "../src/external-thread-queue-store.js";
 import { formatUiCardsFirstTurnPrompt } from "../src/ui-cards-prompt.js";
@@ -128,20 +129,33 @@ describe("External Thread follow-up queue", () => {
   );
 
   it("waits for the refusal to persist and surfaces a failed retry", async () => {
-    const flush = vi.fn(async (_threadId?: string) => {});
-    const save = vi.fn();
+    const failedWrites: (PersistedExternalThreadQueue | null | undefined)[] = [];
+    let pending: PersistedExternalThreadQueue | null | undefined;
+    let full = false;
     const queue = new ExternalThreadQueue({
-      persistence: { loadAll: async () => [], save, flush },
+      persistence: {
+        loadAll: async () => [],
+        save: (_, record) => {
+          pending = structuredClone(record);
+        },
+        flush: async (threadId) => {
+          const record = pending;
+          pending = undefined;
+          if (full) {
+            failedWrites.push(threadId === "thread" ? record : undefined);
+            throw new Error("Disk full");
+          }
+        },
+      },
     });
     const item = queue.add("thread", text("send once"));
     const guard = queue.guardStart("thread", item.id);
     await guard.prepare();
     guard.dispatch();
-    save.mockClear();
-    flush.mockClear().mockRejectedValue(new Error("Disk full"));
+    full = true;
     await expect(Promise.resolve(guard.failed(true))).rejects.toMatchObject({ code: -32072 });
-    expect(save).toHaveBeenCalledTimes(2);
-    expect(flush.mock.calls).toEqual([["thread"], ["thread"]]);
+    const released = { version: 1, threadId: "thread", items: [item], pausedReason: null };
+    expect(failedWrites).toEqual([released, released]);
     expect(queue.head("thread")).toEqual(item);
   });
 

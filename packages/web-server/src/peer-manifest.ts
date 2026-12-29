@@ -6,6 +6,7 @@ import { ZodError } from "zod";
 import * as c from "@codexhost/shared-contracts";
 import type { Workspaces } from "./workspaces.ts";
 import type { RpcRegistry } from "./transport.ts";
+import { listWindowsDrives } from "./windows-drives.ts";
 
 /** Structured client-safe error raised by `/api/peer/v1/*` handlers. */
 export class PeerEndpointError extends Error {
@@ -73,6 +74,7 @@ export interface PeerEndpointOptions {
   terminals?: boolean;
   delegation?: boolean;
   peerPairing?: boolean;
+  sshAccountBinding?: boolean;
   extensionUpdateTracking?: boolean;
   groupMemberSidebarVisibility?: boolean;
   groupSharedMemory?: boolean;
@@ -84,6 +86,7 @@ export interface PeerEndpointOptions {
   selfUpdate?: boolean;
   projectlessWorkspaces?: boolean;
   portForward?: boolean;
+  sidebarBrowser?: boolean;
   relayV2?: boolean;
   nodeId?: string | undefined;
   /** Effective local computer display name (falls back to OS hostname when unset). */
@@ -127,8 +130,10 @@ export async function peerEndpoint(
       ...(options?.schedules ? { schedules: 1 } : {}),
       ...(options?.selfUpdate ? { selfUpdate: 1 } : {}),
       ...(options?.projectlessWorkspaces ? { projectlessWorkspaces: 1 } : {}),
-      ...(options?.portForward ? { portForward: 1, sidebarBrowser: 1 } : {}),
+      ...(options?.portForward ? { portForward: 1 } : {}),
+      ...(options?.sidebarBrowser ? { sidebarBrowser: 1 } : {}),
       ...(advertiseRelayV2 ? { relayV2: 1 } : {}),
+      ...(options?.sshAccountBinding ? { sshAccountBinding: 1 } : {}),
     };
     const osHostname = hostname();
     const effectiveHostname = options?.hostname?.trim().slice(0, 255) || osHostname;
@@ -176,11 +181,13 @@ export async function peerEndpoint(
       entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
       const candidateParent = dirname(path);
       const parentPath = candidateParent !== path ? candidateParent : null;
+      const drives = await listWindowsDrives();
       return {
         path,
         parentPath,
         homeDir: homedir(),
         entries,
+        ...(drives !== undefined ? { drives } : {}),
       };
     } catch (error) {
       throw mapFsError(error, "Unable to list directory");

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { roleSlugSchema } from "./agent-role.js";
 import { harnessModelServiceTierSchema } from "./harness-models.js";
+import { peerIdFromRemoteHostId } from "./remote-peers-pure.js";
 
 export const REMOTE_CONTROLLER_REQUEST_MAX_BYTES = 16 * 1024;
 /** Only the leading words name the Host-allocated directory; keep the hint well under the request cap. */
@@ -16,9 +17,14 @@ export function remoteSessionRequestBytes(operation: RemoteSessionOperation): nu
 }
 
 export const REMOTE_IDENTITY_MAX_LENGTH = 1024;
+/** Desktop-owned connections only. Web Peers never route through a Desktop manager. */
+export const DESKTOP_REMOTE_SESSION_HOST_ID =
+  /^remote-(?:ssh(?:-|:)|control:|wsl:[^\x00-\x20\x7f]+$)/u;
 const identity = z.string().min(1).max(REMOTE_IDENTITY_MAX_LENGTH);
 const target = {
-  hostId: identity.regex(/^(?:remote-(?:ssh(?:-|:)|control:)|remote-peer:[a-zA-Z0-9_-]{1,64}$)/u),
+  hostId: identity.refine(
+    (id) => DESKTOP_REMOTE_SESSION_HOST_ID.test(id) || peerIdFromRemoteHostId(id) !== undefined,
+  ),
 };
 const thread = { ...target, threadId: identity };
 const text = z.string().min(1).max(8000);

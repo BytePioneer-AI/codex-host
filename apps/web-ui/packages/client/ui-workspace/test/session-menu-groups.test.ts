@@ -27,6 +27,7 @@ describe("session menu grouping", () => {
       "pin",
       "rename",
       "fork",
+      "codexhost.handoff-session",
       "mark-as-unread",
       "mark-children-as-read",
     ]);

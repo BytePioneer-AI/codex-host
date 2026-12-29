@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { ReactNode } from "react";
-import { PencilEdit01Icon } from "@hugeicons/core-free-icons";
+import { Pen2Icon } from "@solar-icons/react/linear";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   responseAnnotationsOf,
@@ -628,7 +628,11 @@ function UserStyleBubble({
                         references,
                         true,
                         unresolvedDelegationLabels(content),
-                        resolveLink ?? links?.resolve,
+                        resolveLink ??
+                          (sessionId !== undefined
+                            ? links?.resolveForSession?.(sessionId)
+                            : undefined) ??
+                          links?.resolve,
                       )}
                   {rest.map((block, i) => (
                     <JsonBlock
@@ -870,7 +874,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
                         )
                       }
                     >
-                      <UiIcon icon={PencilEdit01Icon} />
+                      <UiIcon icon={Pen2Icon} />
                     </button>
                   )}
               </>

@@ -3,8 +3,10 @@ import path from "node:path";
 import { resolveHarnessExecutable } from "./resolve.js";
 import { withNodeRuntimeOnPath } from "./node-runtime.js";
 import {
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
   fetchInstallationText,
   installationVersion,
+  quoteManualCommandArg,
   runInstallationCommand,
 } from "./installation.js";
 
@@ -119,10 +121,20 @@ export async function npmInstallation(
         globalInstall = globalInstall && !project && launchers.some(Boolean);
       }
       const canUpdate = globalInstall && !!npm;
+      const migrating = tracked !== name;
+      const prefixFlag = /[\r\n]/u.test(prefix)
+        ? undefined
+        : `--prefix ${quoteManualCommandArg(prefix)}`;
+      const manualUpdateCommand = prefixFlag
+        ? migrating
+          ? `npm uninstall -g ${prefixFlag} ${name} && npm install -g ${prefixFlag} ${tracked}@latest`
+          : `npm install -g ${prefixFlag} ${tracked}@latest`
+        : undefined;
       return {
         prefix,
         currentVersion,
         canUpdate,
+        manualUpdateCommand,
         latest: async () => {
           const data = JSON.parse(
             await fetchInstallationText(
@@ -135,7 +147,6 @@ export async function npmInstallation(
           if (!canUpdate || !npm)
             throw new Error("Use the original package manager to update this installation");
           const targetVersion = installationVersion(version);
-          const migrating = tracked !== name;
           // Two global packages claiming the same bin collide with EEXIST, and removing
           // the predecessor afterward unlinks the successor's bin in the same prefix.
           if (migrating)
@@ -143,14 +154,18 @@ export async function npmInstallation(
               npm.executable,
               ["uninstall", "--global", "--prefix", prefix, name],
               env,
-              300_000,
+              DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+              undefined,
+              { displayCommand: manualUpdateCommand ?? null },
             );
           try {
             await runInstallationCommand(
               npm.executable,
               ["install", "--global", "--prefix", prefix, `${tracked}@${targetVersion}`],
               withAllowedScripts(env, options.allowScripts),
-              300_000,
+              DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+              undefined,
+              { displayCommand: manualUpdateCommand ?? null },
             );
           } catch (error) {
             if (migrating)
@@ -158,7 +173,9 @@ export async function npmInstallation(
                 npm.executable,
                 ["install", "--global", "--prefix", prefix, `${name}@${currentVersion}`],
                 env,
-                300_000,
+                DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+                undefined,
+                { displayCommand: manualUpdateCommand ?? null },
               ).catch(() => undefined);
             throw error;
           }

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 
-import { app, dialog, nativeImage, shell, type BrowserWindow, type WebContents } from "electron";
+import { app, nativeImage, shell, type BrowserWindow, type WebContents } from "electron";
 
 import {
   DEFAULT_APP_ICON,
@@ -39,6 +39,7 @@ import {
 } from "./hibernate-coordinator.js";
 import {
   InstanceServer,
+  acquireSingleInstanceLockOrForward,
   forwardActivationToExistingInstance,
   getUserDataPath,
 } from "./instance.js";
@@ -95,6 +96,7 @@ import {
   recordChildProcessGoneDiagnostic,
   recordMemoryDiagnosticEvent,
   recordRenderProcessGoneDiagnostic,
+  reportQuitStopFailure,
   sanitizeDiagnosticToken,
   sanitizeDiagnosticUrl,
 } from "./startup-log.js";
@@ -266,12 +268,14 @@ export class ShellApplication {
       return;
     }
 
-    if (!app.requestSingleInstanceLock()) {
-      await forwardActivationToExistingInstance(
-        this.canonicalDataDir,
-        initialActivation,
-        this.processIdentity,
-      );
+    if (
+      !(await acquireSingleInstanceLockOrForward({
+        dataDir: this.canonicalDataDir,
+        action: initialActivation,
+        processIdentity: this.processIdentity,
+        requestLock: () => app.requestSingleInstanceLock(),
+      }))
+    ) {
       app.exit(0);
       return;
     }
@@ -525,6 +529,7 @@ export class ShellApplication {
       dataDir: this.canonicalDataDir,
       processIdentity: this.processIdentity,
       onActivation: (action) => this.handleActivation(action),
+      canAcceptActivation: () => !this.launcher.isStopping() && !this.cleaningUp,
       extensionWindows: this.extensionWindows,
     });
     await this.instanceServer.start();
@@ -626,9 +631,11 @@ export class ShellApplication {
     if (!this.launcher.beginStop()) {
       return;
     }
-    // Unpublish the ready file before invoking `codexhost stop` so the launcher can stop
-    // background services and return its result instead of terminating this shell early.
+    this.trayAndMenu.dismissQuitConfirm?.();
+    // Unpublish the ready file and close InstanceServer before invoking `codexhost stop` so the
+    // launcher stops background services cleanly and relaunch attempts are never swallowed as "ok".
     this.readyFile?.removeIfOwned();
+    this.instanceServer?.shutdownSync();
     this.memoryDiagnostics?.stop();
     this.hibernateCoordinator.dispose();
     this.watcher?.stop();
@@ -648,21 +655,12 @@ export class ShellApplication {
       this.cleanupSync();
       app.exit(0);
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      const zh = (app.getLocale() || "en").toLowerCase().startsWith("zh");
-      try {
-        await dialog.showMessageBox({
-          type: "error",
-          title: "CodexHost",
-          message: zh
-            ? "停止 CodexHost 后台服务失败"
-            : "Failed to stop CodexHost background services",
-          detail,
-          buttons: [zh ? "确定" : "OK"],
-        });
-      } catch {
-        // Ignore dialog failures in headless environments.
-      }
+      reportQuitStopFailure({
+        dataDir: this.canonicalDataDir,
+        error,
+        locale: app.getLocale() || "en",
+        sendNotification: (payload) => this.notifications.send(payload),
+      });
       this.cleanupSync();
       app.exit(1);
     }
@@ -904,14 +902,16 @@ export class ShellApplication {
     }
   }
 
-  private handleActivation(action: TraditionalActivationAction): void {
-    if (action === "tray" || this.launcher.isStopping()) return;
+  private handleActivation(action: TraditionalActivationAction): boolean {
+    if (this.launcher.isStopping() || this.cleaningUp) return false;
+    if (action === "tray") return true;
     if (action === "onboarding") {
       if (pageRelaunchShowsChooser(this.page)) this.showOnboarding();
       else this.showMain(null);
-      return;
+      return true;
     }
     this.showMain(action === "show" ? null : action.route);
+    return true;
   }
 
   private setMainVisible(visible: boolean): void {
@@ -981,6 +981,9 @@ export class ShellApplication {
     }
     this.beginWeb(Boolean(existingWin));
     this.mainWindow.syncVisibilityExplicit(true, false);
+    if (!this.mainWindow.getWindow()?.isVisible()) {
+      this.hibernateCoordinator.onMainWindowHidden(pageAcceptsWebEvents(this.page));
+    }
     this.memoryDiagnostics?.syncActiveState();
   }
 
@@ -1445,6 +1448,11 @@ export class ShellApplication {
     this.trayAndMenu.dispose();
     this.readyFile?.removeIfOwned();
     this.instanceServer?.shutdownSync();
+    try {
+      app.releaseSingleInstanceLock?.();
+    } catch {
+      // Ignore in mocked/headless environments.
+    }
   }
 
   private resolveDownloadDocumentOrigin(webContents?: WebContents): string | null {

@@ -1,6 +1,8 @@
 import {
   createInstallationManager,
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
   fetchInstallationText,
+  formatManualUpdateCommand,
   installationVersion,
   newerInstallationVersion,
   runInstallationCommand,
@@ -12,13 +14,13 @@ import { resolvePiExecutable } from "./command.js";
 const PI_LATEST_VERSION_URL = "https://pi.dev/api/latest-version";
 
 export function createPiInstallation(environment: NodeJS.ProcessEnv, command?: string) {
-  const run = (args: string[], timeout?: number) =>
-    runInstallationCommand(
-      resolvePiExecutable({ environment, ...(command ? { command } : {}) }),
-      args,
-      environment,
-      timeout,
-    );
+  let selectedExecutable: string | undefined;
+  const resolveExec = () => resolvePiExecutable({ environment, ...(command ? { command } : {}) });
+  const run = (args: string[], timeout?: number) => {
+    const executable = resolveExec();
+    selectedExecutable = executable;
+    return runInstallationCommand(executable, args, environment, timeout);
+  };
   return createInstallationManager({
     async check() {
       const currentVersion = versionFromOutput(await run(["--version"]));
@@ -33,8 +35,10 @@ export function createPiInstallation(environment: NodeJS.ProcessEnv, command?: s
         canUpdate: true,
       };
     },
+    manualUpdateCommand: () =>
+      formatManualUpdateCommand(selectedExecutable ?? resolveExec(), ["update"]),
     async update() {
-      await run(["update"], 300_000);
+      await run(["update"], DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS);
     },
   });
 }

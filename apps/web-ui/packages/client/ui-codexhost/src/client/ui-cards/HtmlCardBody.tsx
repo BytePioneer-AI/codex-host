@@ -6,7 +6,7 @@
  */
 import { useCallback, useRef, type ReactNode } from "react";
 import clsx from "clsx";
-import { ArrowExpand01Icon } from "@hugeicons/core-free-icons";
+import { MaximizeIcon } from "@solar-icons/react/linear";
 import type {
   UiCardHtmlPayload,
   UiCardHtmlSubmission,
@@ -104,7 +104,7 @@ export function HtmlCardBody({
     return (
       <div className={css.root}>
         <div className={css.suspendedNotice} role="status">
-          <UiIcon icon={ArrowExpand01Icon} size={15} className={css.suspendedIcon} />
+          <UiIcon icon={MaximizeIcon} size={15} className={css.suspendedIcon} />
           <span>{labels.openInStageNotice}</span>
         </div>
       </div>

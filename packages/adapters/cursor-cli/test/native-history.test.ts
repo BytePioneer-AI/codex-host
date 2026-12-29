@@ -9,6 +9,7 @@ import {
   protobufBytes,
   readCursorNativeTurns,
 } from "../src/native-history.js";
+import { cursorSnapshot } from "../src/projection.js";
 
 const temporary: string[] = [];
 afterEach(() => {
@@ -109,12 +110,37 @@ describe("Cursor read-only native identity", () => {
     );
     expect(readCursorNativeTurns(f.sessionId, requested, { HOME: f.home })).toEqual(f.turns);
   });
-  it("marks user records Cursor wrote for finished background tasks", () => {
-    const f = fixture(["prompt", "<system_notification>task finished</system_notification>"], [1]);
+  it("replays only Cursor-generated background notifications without user input", () => {
+    const text = "<system_notification>task finished</system_notification>";
+    const f = fixture([text, text], [1]);
     const turns = readCursorNativeTurns(f.sessionId, f.home, { HOME: f.home });
     expect(turns).toEqual(f.turns);
     expect(turns[0]).not.toHaveProperty("notification");
     expect(turns[1]).toMatchObject({ notification: true });
+    const snapshot = cursorSnapshot(f.sessionId, turns, [
+      ...turns.map((turn) => ({
+        sessionId: f.sessionId,
+        update: {
+          sessionUpdate: "user_message_chunk" as const,
+          content: { type: "text" as const, text: turn.text },
+        },
+      })),
+      {
+        sessionId: f.sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "handled" },
+        },
+      },
+    ]);
+    expect(snapshot.turns).toMatchObject([
+      { input: [{ type: "text", text }] },
+      {
+        nativeTurnRef: { nativeTurnKey: turns[1]?.id },
+        input: [],
+        items: [{ item: { type: "agentMessage", text: "handled" } }],
+      },
+    ]);
   });
   it("allows a new empty history without inventing IDs", () => {
     const f = fixture([]);

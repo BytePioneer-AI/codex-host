@@ -1,7 +1,7 @@
 /** Global Back/Forward buttons beside the sidebar toggle. */
 import type { ReactNode } from "react";
 import clsx from "clsx";
-import { ArrowLeft01Icon, ArrowRight01Icon } from "@hugeicons/core-free-icons";
+import { AltArrowLeftIcon, AltArrowRightIcon } from "@solar-icons/react/linear";
 import { Tooltip, type TooltipSide, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { InjectFace, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SidebarRootInjected } from "./contract/slots.ts";
@@ -68,14 +68,14 @@ export function HistoryNavigation({
         backShortcut,
         canGoBack,
         goBack,
-        <UiIcon icon={ArrowLeft01Icon} size={15} />,
+        <UiIcon icon={AltArrowLeftIcon} size={15} />,
       )}
       {button(
         t("history.forward"),
         forwardShortcut,
         canGoForward,
         goForward,
-        <UiIcon icon={ArrowRight01Icon} size={15} />,
+        <UiIcon icon={AltArrowRightIcon} size={15} />,
       )}
     </div>
   );

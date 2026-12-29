@@ -33,6 +33,14 @@ import {
   spawnOfficialAppServerConnection,
   type OfficialAppServerConnection,
 } from "../official-app-server-connection.js";
+import { sanitizeAuthErrorText } from "./auth-error-sanitize.js";
+import {
+  assertCodexSlotAuthCompleteForSwitch,
+  resolveEffectiveCodexCredentialStoreMode,
+  rollbackCodexAccountSwitch,
+  unsupportedCodexStoreErrorMessage,
+  verifyOfficialCodexAccountResponse,
+} from "./codex-auth-verification.js";
 import { parseCodexCredentialPayload } from "./codex-credential-export.js";
 import {
   CODEX_WHAM_RESET_CREDITS_TIMEOUT_MS,
@@ -140,7 +148,8 @@ export interface CodexAuthRuntimeOwner {
 }
 
 export interface CodexAuthMaintenanceControl {
-  start(): Promise<void>;
+  start(options?: { readonly publishReady?: boolean }): Promise<void>;
+  publishReady?(): void;
   stop(): Promise<void>;
 }
 
@@ -187,6 +196,8 @@ export interface CodexAuthControllerOptions {
   readonly standbyRefreshTimeoutMs?: number;
   readonly standbyResetCreditsTimeoutMs?: number;
   readonly standbyRefreshRetryDelayMs?: number;
+  readonly configReadTimeoutMs?: number;
+  readonly diagnosticOutput?: Writable;
 }
 
 export type ParsedCodexAuth =
@@ -366,13 +377,6 @@ function createExternalConflictError(message: string): Error & { code: number } 
   });
 }
 
-function unsupportedStoreErrorMessage(storeMode: string): string {
-  return (
-    `Codex credential storage is configured as "${storeMode}" in config.toml. ` +
-    `Set cli_auth_credentials_store = "file" in config.toml to enable multi-account switching.`
-  );
-}
-
 function conflictingEnvErrorMessage(vars: readonly string[]): string {
   return `Cannot modify live Codex credentials while environment variable override (${vars.join(", ")}) is set.`;
 }
@@ -448,12 +452,15 @@ export function parseCodexAuthBytes(raw: Buffer): ParsedCodexAuth | null {
     };
   }
 
+  const authMode = nonEmptyString(parsed.auth_mode)?.toLowerCase();
+  if (authMode && authMode !== "chatgpt") return null;
+
   const tokens = isRecord(parsed.tokens) ? parsed.tokens : null;
   if (!tokens) return null;
   const accessToken = nonEmptyString(tokens.access_token);
   const idToken = nonEmptyString(tokens.id_token);
   const refreshToken = nonEmptyString(tokens.refresh_token);
-  if (!accessToken && !idToken && !refreshToken) return null;
+  if (!accessToken || (!refreshToken && !idToken)) return null;
 
   const idClaims = decodeJwtPayload(idToken);
   const accessClaims = decodeJwtPayload(accessToken);
@@ -596,9 +603,7 @@ async function atomicWritePrivateFile(filePath: string, content: Buffer | string
 }
 
 function sanitizeLoginFailureMessage(raw: unknown, fallback: string): string {
-  const text = typeof raw === "string" ? raw : raw instanceof Error ? raw.message : "";
-  const cleaned = text.replace(/[\r\n\t]+/gu, " ").trim();
-  return cleaned ? cleaned.slice(0, 512) : fallback;
+  return sanitizeAuthErrorText(raw, { fallback });
 }
 
 function standbyQuotaMetadataEquals(a: AuthSlotMetadata, b: AuthSlotMetadata): boolean {
@@ -642,6 +647,8 @@ export class CodexAuthController implements CodexAuthCapability {
   readonly #standbyRefreshTimeoutMs: number;
   readonly #standbyResetCreditsTimeoutMs: number;
   readonly #standbyRefreshRetryDelayMs: number | undefined;
+  readonly #configReadTimeoutMs: number | undefined;
+  readonly #diagnosticOutput: Writable | undefined;
   readonly #standbySlotGeneration = new Map<string, number>();
   readonly #standbyRefreshInFlight = new Map<
     string,
@@ -695,6 +702,16 @@ export class CodexAuthController implements CodexAuthCapability {
     this.#standbyResetCreditsTimeoutMs =
       options.standbyResetCreditsTimeoutMs ?? CODEX_WHAM_RESET_CREDITS_TIMEOUT_MS;
     this.#standbyRefreshRetryDelayMs = options.standbyRefreshRetryDelayMs;
+    this.#configReadTimeoutMs = options.configReadTimeoutMs;
+    this.#diagnosticOutput = options.diagnosticOutput;
+  }
+
+  #resolveCredentialStoreMode() {
+    return resolveEffectiveCodexCredentialStoreMode({
+      owner: this.#scope.owner,
+      readConfigTomlMode: () => readCodexCredentialStoreMode(this.#codexHome),
+      ...(this.#configReadTimeoutMs !== undefined ? { timeoutMs: this.#configReadTimeoutMs } : {}),
+    });
   }
 
   async preflightMutation(params: HarnessAuthParams): Promise<HarnessAuthPreflightResult | void> {
@@ -706,9 +723,9 @@ export class CodexAuthController implements CodexAuthCapability {
       return undefined;
     }
 
-    const storeMode = await readCodexCredentialStoreMode(this.#codexHome);
-    if (storeMode !== "file") {
-      throw new Error(unsupportedStoreErrorMessage(storeMode));
+    const store = await this.#resolveCredentialStoreMode();
+    if (store.mode !== "file") {
+      throw new Error(unsupportedCodexStoreErrorMessage(store.mode, store.source));
     }
 
     const index = await this.#store.readIndex();
@@ -944,7 +961,8 @@ export class CodexAuthController implements CodexAuthCapability {
     readonly interruptedTurnCount?: number;
     readonly activeLoginOverride?: HarnessAuthActiveLogin;
   }): Promise<HarnessAuthStatus> {
-    const storeMode = await readCodexCredentialStoreMode(this.#codexHome);
+    const store = await this.#resolveCredentialStoreMode();
+    const storeMode = store.mode;
     const envVars = detectConflictingEnvVars(this.#environment());
 
     let index: AuthSlotIndex;
@@ -952,7 +970,7 @@ export class CodexAuthController implements CodexAuthCapability {
     let liveAuthenticated = false;
 
     if (storeMode !== "file") {
-      statusError = unsupportedStoreErrorMessage(storeMode);
+      statusError = unsupportedCodexStoreErrorMessage(storeMode, store.source);
       index = await this.#store.readIndex();
       // Never touch Keychain. If official runtime is already running, check live identity read-only.
       if (this.#scope.owner.running) {
@@ -1081,45 +1099,6 @@ export class CodexAuthController implements CodexAuthCapability {
     return interruptedCount;
   }
 
-  #verifyOfficialAccountMatchesTarget(
-    response: JsonObject,
-    targetAuth: ParsedCodexAuth,
-  ): { readonly email?: string; readonly plan?: string } {
-    if (response.error || !isRecord(response.result)) {
-      throw new Error("Official Codex account verification failed");
-    }
-    const account = response.result.account;
-    if (!isRecord(account)) {
-      throw new Error("Official Codex did not activate the target account");
-    }
-    if (targetAuth.kind === "api-key") {
-      if (account.type !== "apiKey" && account.type !== "apikey") {
-        throw new Error("Official Codex active account mode does not match target API key slot");
-      }
-      return {};
-    }
-    if (account.type !== "chatgpt") {
-      throw new Error("Official Codex active account mode does not match target ChatGPT slot");
-    }
-    const liveEmail = nonEmptyString(account.email);
-    if (
-      liveEmail &&
-      targetAuth.email &&
-      liveEmail.toLowerCase() !== targetAuth.email.toLowerCase()
-    ) {
-      throw new Error("Official Codex active account email does not match target slot");
-    }
-    const liveAccountId = nonEmptyString(account.accountId);
-    if (liveAccountId && targetAuth.accountId && liveAccountId !== targetAuth.accountId) {
-      throw new Error("Official Codex active account workspace does not match target slot");
-    }
-    const livePlan = nonEmptyString(account.planType)?.toLowerCase();
-    return {
-      ...(liveEmail ? { email: liveEmail } : {}),
-      ...(livePlan ? { plan: livePlan } : {}),
-    };
-  }
-
   async #persistSlotSnapshotLocked(
     index: AuthSlotIndex,
     raw: Buffer,
@@ -1156,6 +1135,7 @@ export class CodexAuthController implements CodexAuthCapability {
     }
     return operation({
       start: () => this.#scope.start(),
+      publishReady: () => undefined,
       stop: () => this.#scope.stop(),
     });
   }
@@ -1182,9 +1162,9 @@ export class CodexAuthController implements CodexAuthCapability {
     options?: { readonly allowNoOp?: boolean },
   ): Promise<{ readonly interruptedTurnCount: number; readonly mutatedLive: boolean }> {
     // Step 1: Precondition guards + external conflict check.
-    const storeMode = await readCodexCredentialStoreMode(this.#codexHome);
-    if (storeMode !== "file") {
-      throw new Error(unsupportedStoreErrorMessage(storeMode));
+    const store = await this.#resolveCredentialStoreMode();
+    if (store.mode !== "file") {
+      throw new Error(unsupportedCodexStoreErrorMessage(store.mode, store.source));
     }
     this.#assertNoEnvOverride();
 
@@ -1199,6 +1179,7 @@ export class CodexAuthController implements CodexAuthCapability {
     if (!targetRaw) {
       throw new Error("Target Codex account slot is missing auth.json");
     }
+    assertCodexSlotAuthCompleteForSwitch(targetRaw);
     const targetAuth = parseCodexAuthBytes(targetRaw);
     if (!targetAuth) {
       throw new Error("Target Codex account slot does not contain valid credentials");
@@ -1247,26 +1228,41 @@ export class CodexAuthController implements CodexAuthCapability {
           }
         }
 
-        // Step 4: Atomically write target auth.json, restart scope, verify with account/read.
+        // Step 4: Atomically write target auth.json, restart under barrier, verify via account/read.
         await atomicWritePrivateFile(this.#authJsonPath, targetRaw);
         wroteLiveAuth = true;
-        await control.start();
-        const readResponse = await this.#scope.owner.controlRequest("account/read", {
-          refreshToken: false,
-        });
-        return this.#verifyOfficialAccountMatchesTarget(readResponse, targetAuth);
-      } catch (error) {
-        // Step 5: Restore runtime before throwing; roll back live auth.json only if overwritten.
-        if (wroteLiveAuth) {
-          await control.stop().catch(() => undefined);
-          if (backupRaw !== null) {
-            await atomicWritePrivateFile(this.#authJsonPath, backupRaw).catch(() => undefined);
-          } else {
-            await rm(this.#authJsonPath, { force: true }).catch(() => undefined);
-          }
+        await control.start({ publishReady: false });
+        let readResponse: JsonObject;
+        try {
+          readResponse = await this.#scope.owner.controlRequest("account/read", {
+            refreshToken: false,
+          });
+        } catch (readError) {
+          const detail = sanitizeLoginFailureMessage(readError, "account/read request failed");
+          throw new Error(`Official Codex account verification failed at account/read (${detail})`);
         }
-        await control.start().catch(() => undefined);
-        throw new Error(sanitizeLoginFailureMessage(error, "Failed to switch Codex account"));
+        const matched = verifyOfficialCodexAccountResponse(readResponse, targetAuth);
+        control.publishReady?.();
+        return matched;
+      } catch (error) {
+        // Step 5: Roll back live auth.json (if overwritten), verify restored account, then release barrier.
+        return rollbackCodexAccountSwitch({
+          primaryError: error,
+          wroteLiveAuth,
+          backupRaw,
+          control,
+          owner: this.#scope.owner,
+          parseBackupAuth: parseCodexAuthBytes,
+          restoreBackupAuthFile: (raw) => atomicWritePrivateFile(this.#authJsonPath, raw),
+          clearLiveAuthAndActiveSlot: async () => {
+            await rm(this.#authJsonPath, { force: true });
+            if (index.activeSlotId !== undefined) {
+              delete index.activeSlotId;
+              await this.#store.writeIndex(index);
+            }
+          },
+          ...(this.#diagnosticOutput ? { diagnosticOutput: this.#diagnosticOutput } : {}),
+        });
       }
     });
 
@@ -1541,9 +1537,9 @@ export class CodexAuthController implements CodexAuthCapability {
     accountId: string | undefined,
     force: boolean,
   ): Promise<CodexAuthHandleOutcome> {
-    const storeMode = await readCodexCredentialStoreMode(this.#codexHome);
-    if (storeMode !== "file") {
-      throw new Error(unsupportedStoreErrorMessage(storeMode));
+    const store = await this.#resolveCredentialStoreMode();
+    if (store.mode !== "file") {
+      throw new Error(unsupportedCodexStoreErrorMessage(store.mode, store.source));
     }
 
     const index = await this.#store.readIndex();
@@ -1618,9 +1614,9 @@ export class CodexAuthController implements CodexAuthCapability {
   async #handleLoginStart(
     params: Extract<HarnessAuthParams, { action: "loginStart" }>,
   ): Promise<CodexAuthHandleOutcome> {
-    const storeMode = await readCodexCredentialStoreMode(this.#codexHome);
-    if (storeMode !== "file") {
-      throw new Error(unsupportedStoreErrorMessage(storeMode));
+    const store = await this.#resolveCredentialStoreMode();
+    if (store.mode !== "file") {
+      throw new Error(unsupportedCodexStoreErrorMessage(store.mode, store.source));
     }
 
     if (params.methodId === CODEX_API_KEY_METHOD_ID) {
@@ -1689,9 +1685,9 @@ export class CodexAuthController implements CodexAuthCapability {
   ): Promise<CodexAuthHandleOutcome> {
     // Validate preflight guards before spawning subprocess when activation will mutate live auth.
     await this.#store.withLock(async () => {
-      const storeMode = await readCodexCredentialStoreMode(this.#codexHome);
-      if (storeMode !== "file") {
-        throw new Error(unsupportedStoreErrorMessage(storeMode));
+      const store = await this.#resolveCredentialStoreMode();
+      if (store.mode !== "file") {
+        throw new Error(unsupportedCodexStoreErrorMessage(store.mode, store.source));
       }
       const index = await this.#store.readIndex();
       const liveRaw = await this.#readLiveAuthRaw();

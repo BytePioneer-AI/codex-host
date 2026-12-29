@@ -52,6 +52,8 @@ export interface NativeHeaderChromeBridge {
   readonly hideSafe?: boolean;
   update(state: NativeHeaderChromeState): void;
   onAction(listener: (action: { readonly id: NativeHeaderChromeActionId }) => void): () => void;
+  /** Optional transition suspension signal from iOS shell around fold/rotation animations. */
+  onTransitionState?: (listener: (state: { readonly suspended: boolean }) => void) => () => void;
 }
 
 export interface NativeHeaderChromePanelInfo {
@@ -71,6 +73,8 @@ type NativeHeaderChromeWindow = Window & {
 };
 
 const ACTIVE_ATTR = "data-native-header-chrome";
+/** Window event requesting an unconditional re-measurement and re-emission to the native shell. */
+export const NATIVE_HEADER_CHROME_RESYNC_EVENT = "codexhost:native-header-chrome-resync";
 const MIN_CONTROL_SIZE = 24;
 const MIN_HIT_TARGET_SIZE = 44;
 const OCCLUSION_HALO_PX = 6;
@@ -658,11 +662,13 @@ export function startNativeHeaderChromeBridge(
   let disposed = false;
   let rafId: number | null = null;
   let lastSerialized: string | undefined;
+  let nativeSuspended = false;
+  let forceNextEmit = false;
   const observedResizeTargets = new Set<Element>();
 
-  const emitState = (state: NativeHeaderChromeState): void => {
+  const emitState = (state: NativeHeaderChromeState, force = false): void => {
     const serialized = JSON.stringify(state);
-    if (serialized === lastSerialized) return;
+    if (!force && serialized === lastSerialized) return;
     lastSerialized = serialized;
     bridge.update(state);
   };
@@ -766,11 +772,17 @@ export function startNativeHeaderChromeBridge(
 
   const sync = (): void => {
     if (disposed) return;
+    const force = forceNextEmit;
+    forceNextEmit = false;
     const phone = doc.querySelector<HTMLElement>("[data-phone]");
     const next = computeState(phone);
     refreshResizeTargets(phone, next.visible);
+    if (nativeSuspended) {
+      syncHtmlActiveAttribute(false);
+      return;
+    }
     syncHtmlActiveAttribute(next.visible);
-    emitState(next);
+    emitState(next, force);
   };
 
   const scheduleSync = (): void => {
@@ -783,6 +795,12 @@ export function startNativeHeaderChromeBridge(
       rafId = null;
       sync();
     });
+  };
+
+  const scheduleForceResync = (): void => {
+    lastSerialized = undefined;
+    forceNextEmit = true;
+    scheduleSync();
   };
 
   const mutationObserver =
@@ -807,15 +825,40 @@ export function startNativeHeaderChromeBridge(
     });
   }
 
-  const onResize = (): void => {
+  const onResize = (event?: Event): void => {
+    // Synthetic resize events dispatched by iOS shell after fold/rotation transitions
+    // must bypass payload deduplication so native chrome never stays stuck hidden.
+    if (event !== undefined && event.type === "resize" && event.isTrusted === false) {
+      scheduleForceResync();
+      return;
+    }
     scheduleSync();
   };
+  const onForceResync = (): void => {
+    scheduleForceResync();
+  };
   win.addEventListener("resize", onResize);
-  win.addEventListener("orientationchange", onResize);
+  win.addEventListener("orientationchange", onForceResync);
+  win.addEventListener("pageshow", onForceResync);
+  win.addEventListener(NATIVE_HEADER_CHROME_RESYNC_EVENT, onForceResync);
   win.visualViewport?.addEventListener("resize", onResize);
   win.visualViewport?.addEventListener("scroll", onResize);
 
   const unsubscribePanel = options.panelInfo.subscribe(scheduleSync);
+  const unsubscribeTransition =
+    typeof bridge.onTransitionState === "function"
+      ? bridge.onTransitionState(({ suspended }) => {
+          if (disposed) return;
+          if (suspended) {
+            nativeSuspended = true;
+            lastSerialized = undefined;
+            syncHtmlActiveAttribute(false);
+            return;
+          }
+          nativeSuspended = false;
+          scheduleForceResync();
+        })
+      : () => {};
 
   const unsubscribeAction = bridge.onAction(({ id }) => {
     if (disposed) return;
@@ -861,10 +904,13 @@ export function startNativeHeaderChromeBridge(
     resizeObserver?.disconnect();
     observedResizeTargets.clear();
     win.removeEventListener("resize", onResize);
-    win.removeEventListener("orientationchange", onResize);
+    win.removeEventListener("orientationchange", onForceResync);
+    win.removeEventListener("pageshow", onForceResync);
+    win.removeEventListener(NATIVE_HEADER_CHROME_RESYNC_EVENT, onForceResync);
     win.visualViewport?.removeEventListener("resize", onResize);
     win.visualViewport?.removeEventListener("scroll", onResize);
     unsubscribePanel();
+    unsubscribeTransition();
     unsubscribeAction();
     syncHtmlActiveAttribute(false);
     lastSerialized = JSON.stringify(HIDDEN_STATE);

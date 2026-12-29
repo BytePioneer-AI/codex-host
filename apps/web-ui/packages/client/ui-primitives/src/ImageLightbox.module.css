@@ -1,10 +1,14 @@
 .backdrop {
+  --lightbox-titlebar-offset: var(--dsh-windows-titlebar-height, 0px);
+  --lightbox-top-inset: calc(
+    var(--lightbox-titlebar-offset) + max(20px, env(safe-area-inset-top, 20px))
+  );
   position: fixed;
   inset: 0;
   z-index: 1020;
   display: grid;
   place-items: center;
-  padding: 40px;
+  padding: calc(40px + var(--lightbox-titlebar-offset)) 40px 40px;
   overflow: hidden;
   touch-action: none;
 }
@@ -15,11 +19,15 @@
 
 .backdropAnnotatable {
   padding-bottom: var(--dsh-annotator-clearance, 92px);
+  /* Resolved length the annotator reads to fit the image below the title bar. */
+  scroll-padding-top: var(--lightbox-titlebar-offset);
   overscroll-behavior: contain;
 }
 
 .backdropAnnotatable .image {
-  max-height: calc(100vh - var(--dsh-annotator-clearance, 92px) - 52px);
+  max-height: calc(
+    100vh - var(--dsh-annotator-clearance, 92px) - 52px - var(--lightbox-titlebar-offset)
+  );
   user-select: none;
   -webkit-user-drag: none;
 }
@@ -45,7 +53,7 @@
 }
 
 .backdropAnnotatable .counter {
-  top: max(20px, env(safe-area-inset-top, 20px));
+  top: var(--lightbox-top-inset);
   left: 20px;
   bottom: auto;
   transform: none;
@@ -53,7 +61,7 @@
 
 @media (max-width: 640px) {
   .backdropAnnotatable .counter {
-    top: calc(max(16px, env(safe-area-inset-top, 16px)) + 48px);
+    top: calc(var(--lightbox-titlebar-offset) + max(16px, env(safe-area-inset-top, 16px)) + 48px);
     left: 50%;
     transform: translateX(-50%);
   }
@@ -75,13 +83,24 @@
 .image {
   position: relative;
   max-width: min(100%, 1600px);
-  max-height: calc(100vh - 80px);
+  max-height: calc(100vh - 80px - var(--lightbox-titlebar-offset));
   object-fit: contain;
   border-radius: var(--dsw-radius-lg);
   background: var(--dsw-specific-input-major);
   border: 0;
   box-shadow: var(--dsw-elevation-prominent);
   animation: lightbox-zoom 220ms var(--dsw-ease-out) backwards;
+}
+
+.image[data-zoomed="true"] {
+  cursor: grab;
+  user-select: none;
+  will-change: transform;
+  animation: none;
+}
+
+.image[data-panning="true"] {
+  cursor: grabbing;
 }
 
 .fallback {
@@ -136,13 +155,13 @@
 }
 
 .close {
-  top: max(20px, env(safe-area-inset-top, 20px));
+  top: var(--lightbox-top-inset);
   right: 20px;
 }
 
 .annotateButton {
   position: fixed;
-  top: max(20px, env(safe-area-inset-top, 20px));
+  top: var(--lightbox-top-inset);
   right: 66px;
   z-index: 6;
   display: inline-flex;

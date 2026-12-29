@@ -1,6 +1,7 @@
 import CodexHostCore
 import Foundation
 import Network
+import OSLog
 import Security
 
 /// Native Relay v2 transport backed exclusively by Apple `Network.framework` (`NWConnection` +
@@ -8,9 +9,11 @@ import Security
 /// certificate SPKI during the TLS handshake before sending any HTTP/WebSocket bytes and bypass
 /// `WKWebView` / `URLSession` ATS restrictions cleanly.
 final class NativeRelayTransport: @unchecked Sendable {
+    private static let logger = Logger(subsystem: "ai.bytepioneer.codexhost.ios", category: "NativeRelayTransport")
     private static let defaultTimeoutMs = 10_000
     private static let minTimeoutMs = 1_000
     private static let maxTimeoutMs = 30_000
+    private static let webSocketConnectTimeoutSeconds = 15
     private static let maxWebSocketMessageBytes = 16 * 1024 * 1024
     private static let maxRawHttpResponseBytes = RelayHTTPResponseParser.maxBodyBytes + RelayHTTPResponseParser.maxHeaderBytes
 
@@ -44,6 +47,7 @@ final class NativeRelayTransport: @unchecked Sendable {
     private final class WebSocketSession {
         let id: SessionID
         let connection: NWConnection
+        var connectTimeoutItem: DispatchWorkItem?
         var opened = false
         var closed = false
 
@@ -166,6 +170,17 @@ final class NativeRelayTransport: @unchecked Sendable {
             let normalizedCode = (rawCode == 1000 || (3000...4999).contains(rawCode)) ? rawCode : 1000
             let closeCodeValue = UInt16(normalizedCode)
             let closeReason = Self.truncateCloseReason(reason ?? "")
+            if !session.opened {
+                self.finishWebSocket(
+                    id: id,
+                    code: Int(closeCodeValue),
+                    reason: closeReason,
+                    wasClean: true,
+                    cancelImmediately: true
+                )
+                return
+            }
+
             let metadata = NWProtocolWebSocket.Metadata(opcode: .close)
             metadata.closeCode = (try? NWProtocolWebSocket.CloseCode(rawValue: closeCodeValue))
                 ?? .protocolCode(.normalClosure)
@@ -220,6 +235,8 @@ final class NativeRelayTransport: @unchecked Sendable {
 
             for session in self.webSocketSessions.values {
                 session.closed = true
+                session.connectTimeoutItem?.cancel()
+                session.connectTimeoutItem = nil
                 session.connection.cancel()
             }
             self.webSocketSessions.removeAll()
@@ -257,7 +274,11 @@ final class NativeRelayTransport: @unchecked Sendable {
             case .ready:
                 self.sendHttpGetRequest(for: session)
             case .waiting(let error):
-                self.finishFetchWithError(id: id, message: error.localizedDescription)
+                if Self.isTerminalWaitingError(error) {
+                    self.finishFetchWithError(id: id, message: error.localizedDescription)
+                } else {
+                    Self.logger.debug("Fetch connection waiting (transient): \(error.localizedDescription, privacy: .public)")
+                }
             case .failed(let error):
                 self.finishFetchWithError(id: id, message: error.localizedDescription)
             case .cancelled:
@@ -381,13 +402,25 @@ final class NativeRelayTransport: @unchecked Sendable {
         }
 
         let tcpOptions = NWProtocolTCP.Options()
-        tcpOptions.connectionTimeout = 15
+        tcpOptions.connectionTimeout = Self.webSocketConnectTimeoutSeconds
         let parameters = NWParameters(tls: tlsOptions, tcp: tcpOptions)
         parameters.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
 
         let connection = NWConnection(to: .url(request.url), using: parameters)
         let session = WebSocketSession(id: id, connection: connection)
         webSocketSessions[id] = session
+
+        let connectTimeoutItem = DispatchWorkItem { [weak self] in
+            guard let self, let current = self.webSocketSessions[id], !current.opened, !current.closed else {
+                return
+            }
+            self.failWebSocket(id: id, errorMessage: "timeout", reason: "connect_timeout")
+        }
+        session.connectTimeoutItem = connectTimeoutItem
+        queue.asyncAfter(
+            deadline: .now() + .seconds(Self.webSocketConnectTimeoutSeconds),
+            execute: connectTimeoutItem
+        )
 
         connection.stateUpdateHandler = { [weak self] state in
             guard let self else {
@@ -398,6 +431,8 @@ final class NativeRelayTransport: @unchecked Sendable {
             switch state {
             case .ready:
                 guard !session.closed, !session.opened else { return }
+                session.connectTimeoutItem?.cancel()
+                session.connectTimeoutItem = nil
                 session.opened = true
                 let wsMeta = connection.metadata(definition: NWProtocolWebSocket.definition)
                     as? NWProtocolWebSocket.Metadata
@@ -408,7 +443,11 @@ final class NativeRelayTransport: @unchecked Sendable {
                 ])
                 self.receiveWebSocketMessage(for: session)
             case .waiting(let error):
-                self.failWebSocket(id: id, errorMessage: error.localizedDescription, reason: "network_error")
+                if Self.isTerminalWaitingError(error) {
+                    self.failWebSocket(id: id, errorMessage: error.localizedDescription, reason: "network_error")
+                } else {
+                    Self.logger.debug("WebSocket connection waiting (transient): \(error.localizedDescription, privacy: .public)")
+                }
             case .failed(let error):
                 self.failWebSocket(id: id, errorMessage: error.localizedDescription, reason: "network_error")
             case .cancelled:
@@ -488,10 +527,19 @@ final class NativeRelayTransport: @unchecked Sendable {
     ) {
         guard let session = webSocketSessions.removeValue(forKey: id), !session.closed else { return }
         session.closed = true
+        session.connectTimeoutItem?.cancel()
+        session.connectTimeoutItem = nil
         if cancelImmediately {
             session.connection.cancel()
         }
         emitWsClose(id: id, code: code, reason: reason, wasClean: wasClean)
+    }
+
+    private static func isTerminalWaitingError(_ error: NWError) -> Bool {
+        if case .tls = error {
+            return true
+        }
+        return false
     }
 
     // MARK: - TLS Pinning & JSON Dispatch Helpers

@@ -87,8 +87,7 @@ describe("UI style scanning", () => {
     expect(
       findOverlappingDependencies({
         dependencies: {
-          "@hugeicons/react": "^1.0.0",
-          "@hugeicons/core-free-icons": "^4.0.0",
+          "@solar-icons/react": "^2.8.0",
           "lucide-react": "^1.0.0",
           "framer-motion": "^12.0.0",
         },

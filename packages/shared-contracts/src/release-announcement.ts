@@ -5,12 +5,14 @@ import { updateSemanticVersionSchema } from "./updates.js";
 export const RELEASE_ANNOUNCEMENT_GET_METHOD = "codexhost/announcement/get";
 export const RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD = "codexhost/announcement/acknowledge";
 export const RELEASE_ANNOUNCEMENT_MAX_THEMES = 12;
+export const RELEASE_ANNOUNCEMENT_MAX_VISUAL_SVG_LENGTH = 8_192;
 
 export const releaseAnnouncementThemeSchema = z.strictObject({
   icon: z.string().min(1).max(16).optional(),
   title: z.string().min(1).max(120),
   body: z.string().min(1).max(1_200),
   contributors: z.array(z.string().min(1).max(39)).max(30),
+  visualSvg: z.string().min(1).max(RELEASE_ANNOUNCEMENT_MAX_VISUAL_SVG_LENGTH).optional(),
 });
 
 /** One language of a release announcement: a summary sentence and its themes. */

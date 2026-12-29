@@ -4,7 +4,7 @@
  * repository isn't already starred.
  */
 import { useEffect, useState, type ReactNode } from "react";
-import { StarIcon } from "@hugeicons/core-free-icons";
+import { StarIcon } from "@solar-icons/react/linear";
 import {
   Button,
   Checkbox,

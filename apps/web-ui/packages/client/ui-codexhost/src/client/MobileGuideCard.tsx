@@ -1,6 +1,10 @@
 /** Collapsible native iOS & Android app download guidance for mobile access. */
 import { useId, useState, type ReactNode } from "react";
-import { ArrowDown01Icon, Download04Icon, LinkSquare02Icon } from "@hugeicons/core-free-icons";
+import {
+  AltArrowDownIcon,
+  DownloadMinimalisticIcon,
+  LinkSquareIcon,
+} from "@solar-icons/react/linear";
 import {
   Button,
   SettingsRow,
@@ -41,7 +45,7 @@ export function MobileGuideCard({ t }: { t: PropsLocale<"codexhostImport">["t"] 
           onClick={() => setOpen((prev) => !prev)}
         >
           <UiIcon
-            icon={ArrowDown01Icon}
+            icon={AltArrowDownIcon}
             size={15}
             className={open ? settingsControlStyles.chevronOpen : settingsControlStyles.chevron}
           />
@@ -80,7 +84,7 @@ export function MobileGuideCard({ t }: { t: PropsLocale<"codexhostImport">["t"] 
                     rel="noreferrer"
                   >
                     <span>{t("connectDevices.mobile.iosDownload")}</span>
-                    <UiIcon icon={LinkSquare02Icon} size={13} />
+                    <UiIcon icon={LinkSquareIcon} size={13} />
                   </a>
                 </div>
               </div>
@@ -99,9 +103,9 @@ export function MobileGuideCard({ t }: { t: PropsLocale<"codexhostImport">["t"] 
                     target="_blank"
                     rel="noreferrer"
                   >
-                    <UiIcon icon={Download04Icon} size={14} />
+                    <UiIcon icon={DownloadMinimalisticIcon} size={14} />
                     <span>{t("connectDevices.mobile.androidDownload")}</span>
-                    <UiIcon icon={LinkSquare02Icon} size={13} />
+                    <UiIcon icon={LinkSquareIcon} size={13} />
                   </a>
                 </div>
               </div>

@@ -66,6 +66,40 @@ fn publish_ready(data: &Path, pid: u32, runtime: &Path) -> Result<(), Box<dyn Er
     Ok(())
 }
 
+#[derive(Deserialize, Serialize)]
+struct CleanupErrorRecord {
+    pid: u32,
+    started_at_micros: u64,
+    message: String,
+}
+
+const CLEANUP_ERROR_FILE: &str = "shared-host-cleanup-error.json";
+
+fn publish_cleanup_error(data: &Path, pid: u32, started_at_micros: u64, message: &str) {
+    let Ok(bytes) = serde_json::to_string(&CleanupErrorRecord {
+        pid,
+        started_at_micros,
+        message: message.to_owned(),
+    }) else {
+        return;
+    };
+    let _ = publish_status(&data.join(CLEANUP_ERROR_FILE), &bytes);
+}
+
+fn take_cleanup_error(
+    data: &Path,
+    supervisor: Option<&codexhost_platform::ProcessIdentity>,
+) -> Option<String> {
+    let supervisor = supervisor?;
+    let file = data.join(CLEANUP_ERROR_FILE);
+    let record: CleanupErrorRecord = serde_json::from_slice(&fs::read(&file).ok()?).ok()?;
+    if record.pid != supervisor.id || record.started_at_micros != supervisor.started_at_micros {
+        return None;
+    }
+    let _ = fs::remove_file(file);
+    Some(record.message)
+}
+
 fn remove_ready(data: &Path, pid: u32) {
     let file = data.join("shared-host-ready.json");
     if fs::read(&file)
@@ -161,6 +195,7 @@ pub(super) fn clean(command: &mut Command) {
             || upper == "CODEXHOST_TRACE_SESSION_LIST"
             || upper == "CODEXHOST_EXTERNAL_CLIENT_PORT"
             || upper == "CODEXHOST_CLAUDE_CODE_ENTRYPOINT"
+            || upper == "CODEXHOST_ARTIFACTS_SHARE_API_URL"
         {
             continue;
         }
@@ -373,22 +408,80 @@ fn serve(mut options: Options) -> Result<(), Box<dyn Error>> {
     })();
     let _ = fs::remove_file(&node_ready);
     let _ = child.terminate();
-    // Finish normal process-tree cleanup before the supervisor exits.
-    while child
-        .wait_for_tree_exit(SHUTDOWN_TREE_CLEANUP_TIMEOUT)
-        .is_err()
+    // Finish normal process-tree cleanup within a bounded window so the supervisor never hangs indefinitely.
+    let cleanup_result = wait_for_tree_cleanup_bounded(
+        &mut child,
+        SHUTDOWN_TREE_CLEANUP_MAX_WAIT,
+        SHUTDOWN_TREE_CLEANUP_TIMEOUT,
+        |child, timeout| {
+            child
+                .wait_for_tree_exit(timeout)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        },
+        |child| {
+            let _ = child.force_terminate();
+        },
+    );
+    if let Err(error) = &cleanup_result
+        && let Ok(identity) = process_identity(std::process::id())
     {
-        let _ = child.force_terminate();
-        thread::sleep(Duration::from_millis(100));
+        publish_cleanup_error(
+            &options.data,
+            identity.id,
+            identity.started_at_micros,
+            &error.to_string(),
+        );
     }
     remove_ready(&options.data, child.id());
-    result
+    result.and(cleanup_result)
 }
 
 pub(super) const SHUTDOWN_ESCALATION_DELAY: Duration = Duration::from_secs(8);
 pub(super) const SHUTDOWN_TREE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
-// Cover the escalation delay, supervisor tree cleanup window, and polling/termination overhead.
-pub(super) const SHUTDOWN_STOP_TIMEOUT: Duration = Duration::from_secs(14);
+pub(super) const SHUTDOWN_TREE_CLEANUP_MAX_WAIT: Duration = Duration::from_secs(10);
+// Cover the escalation delay, bounded supervisor tree cleanup window, and polling/termination overhead.
+pub(super) const SHUTDOWN_STOP_TIMEOUT: Duration = Duration::from_secs(20);
+
+fn wait_for_tree_cleanup_bounded<T, W, F>(
+    target: &mut T,
+    max_wait: Duration,
+    step_timeout: Duration,
+    mut wait_once: W,
+    mut force_terminate: F,
+) -> Result<(), Box<dyn Error>>
+where
+    W: FnMut(&mut T, Duration) -> Result<(), String>,
+    F: FnMut(&mut T),
+{
+    let started = Instant::now();
+    loop {
+        let remaining = max_wait.saturating_sub(started.elapsed());
+        let step = remaining.min(step_timeout);
+        match wait_once(target, step) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                if started.elapsed() >= max_wait {
+                    eprintln!(
+                        "codexhost host supervisor: process-tree cleanup timed out after {}ms ({error}); continuing shutdown",
+                        max_wait.as_millis()
+                    );
+                    return Err(format!(
+                        "Shared Host process-tree cleanup timed out after {}ms: {error}",
+                        max_wait.as_millis()
+                    )
+                    .into());
+                }
+                force_terminate(target);
+                let remaining_after_force = max_wait.saturating_sub(started.elapsed());
+                if remaining_after_force.is_zero() {
+                    continue;
+                }
+                thread::sleep(Duration::from_millis(100).min(remaining_after_force));
+            }
+        }
+    }
+}
 
 // The supervisor exits after cleaning its managed children. This wait is only
 // for normal shutdown; it is not a startup lock or a crash-recovery proof.
@@ -464,7 +557,11 @@ fn stop(options: &Options) -> Result<(), Box<dyn Error>> {
         .stderr(Stdio::inherit())
         .status()?;
     if status.success() {
-        wait_for_shutdown(owner.as_ref(), supervisor.as_ref(), SHUTDOWN_STOP_TIMEOUT)
+        wait_for_shutdown(owner.as_ref(), supervisor.as_ref(), SHUTDOWN_STOP_TIMEOUT)?;
+        if let Some(error) = take_cleanup_error(&options.data, supervisor.as_ref()) {
+            return Err(error.into());
+        }
+        Ok(())
     } else {
         Err("Shared Host shutdown was not confirmed".into())
     }

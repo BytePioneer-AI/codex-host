@@ -2251,5 +2251,86 @@ describe("KiroAdapter", () => {
       expect(capturedInteraction).toBeDefined();
       expect(capturedInteraction?.type).toBe("approval");
     });
+
+    it("preserves config_option_update delivered during open before KiroSession construction and ignores placeholder downgrades", async () => {
+      const fakeTransport = new FakeKiroTransport();
+      fakeTransport.openResult.configOptions = [{ id: "autopilot", currentValue: "on" }];
+      let capturedOnConfigOptions: ((options: unknown[]) => void) | undefined;
+      const fullCatalogOptions = [
+        {
+          id: "model",
+          currentValue: "claude-sonnet-5.6",
+          options: [
+            {
+              value: "auto",
+              name: "auto",
+              _meta: { kiro: { hasEffort: false } },
+            },
+            {
+              value: "claude-sonnet-5.6",
+              name: "claude-sonnet-5.6",
+              _meta: { kiro: { hasEffort: true, effortLevels: ["low", "medium", "high"] } },
+            },
+          ],
+        },
+        {
+          id: "effortLevel",
+          currentValue: "medium",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+          ],
+        },
+        { id: "autopilot", currentValue: "on" },
+      ];
+
+      const adapter = new KiroAdapter(
+        { command: dummyBin },
+        {
+          createTransport: (options) => {
+            capturedOnConfigOptions = options.onConfigOptions;
+            return fakeTransport;
+          },
+          locateSession: async () => {
+            // Simulate Kiro finishing listAvailableModels while open() is still reading disk state.
+            capturedOnConfigOptions?.(fullCatalogOptions);
+            return null;
+          },
+        },
+      );
+
+      const opened = await adapter.open({ kind: "create", cwd: "/workspace" });
+      if (!opened.ok) throw new Error(opened.error.message);
+      try {
+        expect(opened.value.initialState.effectiveModel).toEqual({ id: "claude-sonnet-5.6" });
+        expect(opened.value.initialState.effectiveThinkingOptionId).toBe("medium");
+        expect(opened.value.initialState.availableThinkingOptions?.map((o) => o.id)).toEqual([
+          "low",
+          "medium",
+          "high",
+        ]);
+        expect(opened.value.modelCatalog?.()?.models.map((m) => m.ref.id)).toEqual([
+          "auto",
+          "claude-sonnet-5.6",
+        ]);
+
+        // A transient placeholder update must not wipe out the loaded model catalog or thinking options.
+        capturedOnConfigOptions?.([
+          {
+            id: "model",
+            currentValue: "claude-sonnet-5.6",
+            options: [{ value: "claude-sonnet-5.6", name: "claude-sonnet-5.6" }],
+          },
+          { id: "autopilot", currentValue: "on" },
+        ]);
+        expect(opened.value.modelCatalog?.()?.models.map((m) => m.ref.id)).toEqual([
+          "auto",
+          "claude-sonnet-5.6",
+        ]);
+      } finally {
+        await adapter.close();
+      }
+    });
   });
 });

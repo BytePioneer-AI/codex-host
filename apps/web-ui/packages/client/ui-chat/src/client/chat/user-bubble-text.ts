@@ -25,6 +25,14 @@ import {
   type ParsedScheduleDeliveryMessage,
 } from "@codexhost/shared-contracts/schedules";
 
+const ARTIFACT_ANNOTATIONS_BLOCK_RE =
+  /(?:\r?\n)*<artifact-annotations>[\s\S]*?<\/artifact-annotations>(?:\r?\n)*/gu;
+
+function stripArtifactAnnotationsBlock(input: string): string {
+  if (!input.includes("<artifact-annotations>")) return input;
+  return input.replace(ARTIFACT_ANNOTATIONS_BLOCK_RE, "\n\n").trim();
+}
+
 export interface ResolvedUserBubbleEnvelope {
   readonly text: string;
   readonly browserAnnotations: readonly BrowserElementAnnotation[];
@@ -75,24 +83,13 @@ export function resolveUserBubbleEnvelope(rawTexts: readonly string[]): Resolved
       uiCardReceipts: rawUiCardReceipts,
     };
   }
-  const browserAnnotations: BrowserElementAnnotation[] = [];
-  const strippedParts = rawTexts.map((part) => {
-    const split = splitBrowserAnnotationsPrompt(part);
-    if (split !== null) {
-      browserAnnotations.push(...split.annotations);
-      return split.text;
-    }
-    return part;
-  });
-  let partsForResponse = strippedParts;
-  if (browserAnnotations.length === 0 && rawTexts.length > 1) {
-    const joinedSplit = splitBrowserAnnotationsPrompt(rawText);
-    if (joinedSplit !== null) {
-      browserAnnotations.push(...joinedSplit.annotations);
-      partsForResponse = [joinedSplit.text];
-    }
-  }
-  const text = partsForResponse.map((part) => parseAnnotatedMessage(part).body).join("");
+  // A transport chunk boundary isn't the end of a message.
+  const tail = splitBrowserAnnotationsPrompt(rawText);
+  const browserAnnotations = tail?.annotations ?? [];
+  const partsForResponse = tail ? [tail.text] : rawTexts;
+  const text = stripArtifactAnnotationsBlock(
+    partsForResponse.map((part) => parseAnnotatedMessage(part).body).join(""),
+  );
   const notice = parseThreadWatchNoticeSections(text);
   const browserHandback = notice ? undefined : parseBrowserHandbackNotice(text);
   const groupContext = notice || browserHandback ? null : parseGroupContextMessage(text);

@@ -295,6 +295,7 @@ function createHarness(options: {
     useHostScopeFilter: makeHook(
       createSnapshotStore({ selectedHost: "all", perHost: {} } as never),
     ),
+    useSessionOpening: makeHook(createSnapshotStore({ state: "idle" as const })),
     setHostScopeFilter: noop,
     requestSearch: noop,
     requestAddWorkspace: noop,

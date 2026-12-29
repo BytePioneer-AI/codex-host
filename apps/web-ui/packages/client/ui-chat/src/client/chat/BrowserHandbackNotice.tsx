@@ -1,6 +1,6 @@
 /** Compact system event card rendered for `[codexhost browser handback]` wake-up notices. */
 import type { ReactNode } from "react";
-import { Globe02Icon } from "@hugeicons/core-free-icons";
+import { GlobalIcon } from "@solar-icons/react/linear";
 import type { BrowserHandbackNotice as ParsedBrowserHandbackNotice } from "@codexhost/shared-contracts/constants";
 import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewSlotProps } from "../contract/slots.ts";
@@ -36,7 +36,7 @@ export function BrowserHandbackNotice({
       role="status"
     >
       <span className={css.iconWrap} aria-hidden="true">
-        <UiIcon icon={Globe02Icon} size={14} strokeWidth={1.65} />
+        <UiIcon icon={GlobalIcon} size={14} />
       </span>
       <span className={css.body}>
         <span className={css.titleRow}>

@@ -10,6 +10,7 @@ import { codeBuddyDiscoverySpec } from "./command.js";
 
 export function createCodeBuddyInstallation(environment: NodeJS.ProcessEnv) {
   let update: ((version: string) => Promise<void>) | undefined;
+  let manualUpdateCommand: string | undefined;
   return createInstallationManager({
     async check() {
       const resolved = resolveHarnessExecutable(codeBuddyDiscoverySpec, { environment });
@@ -23,6 +24,7 @@ export function createCodeBuddyInstallation(environment: NodeJS.ProcessEnv) {
         environment,
       );
       update = npm?.update;
+      manualUpdateCommand = npm?.manualUpdateCommand;
       const latestVersion = npm ? await npm.latest() : "Unknown";
       const canUpdate = npm?.canUpdate ?? false;
       return {
@@ -44,6 +46,7 @@ export function createCodeBuddyInstallation(environment: NodeJS.ProcessEnv) {
           : {}),
       };
     },
+    manualUpdateCommand: () => manualUpdateCommand,
     async update(state) {
       if (!update) throw new Error("This CodeBuddy installation requires a manual update");
       await update(state.latestVersion);

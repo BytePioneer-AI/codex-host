@@ -41,7 +41,7 @@ describe("OMP native installation", () => {
       "/chosen/omp",
       ["update"],
       { PATH: `/chosen${path.delimiter}/other` },
-      300_000,
+      1_800_000,
     );
   });
 

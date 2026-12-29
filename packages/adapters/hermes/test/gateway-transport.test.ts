@@ -2,14 +2,22 @@ import { EventEmitter } from "node:events";
 import type * as HermesRuntime from "../src/hermes-runtime.js";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-const processMocks = vi.hoisted(() => ({ spawn: vi.fn(), spawnSync: vi.fn() }));
+const processMocks = vi.hoisted(() => ({
+  spawn: vi.fn(),
+  spawnSync: vi.fn(),
+  execFile: vi.fn(
+    (_cmd: unknown, _args: unknown, _opts: unknown, cb?: (err: Error | null) => void) => {
+      cb?.(null);
+    },
+  ),
+}));
 const runtimeMocks = vi.hoisted(() => ({ native: vi.fn(), command: vi.fn() }));
 vi.mock("../src/hermes-runtime.js", async (original) => ({
   ...(await original<typeof HermesRuntime>()),
   nativeHermesPythonCommand: runtimeMocks.native,
   hermesPythonCommand: runtimeMocks.command,
 }));
-vi.mock("node:child_process", () => ({ ...processMocks, execFile: vi.fn() }));
+vi.mock("node:child_process", () => ({ ...processMocks }));
 import { HermesGatewayTransport } from "../src/gateway-transport.js";
 
 function childFixture() {
@@ -180,10 +188,11 @@ describe("Hermes gateway process ownership", () => {
     expect(fault).toHaveBeenCalledOnce();
     if (process.platform !== "win32") expect(f.kill).toHaveBeenCalledWith(-678901, "SIGKILL");
     else
-      expect(processMocks.spawnSync).toHaveBeenCalledWith(
-        "taskkill.exe",
-        expect.any(Array),
-        expect.any(Object),
+      expect(processMocks.execFile).toHaveBeenCalledWith(
+        expect.stringMatching(/taskkill\.exe$/iu),
+        ["/PID", "678901", "/T", "/F"],
+        expect.objectContaining({ windowsHide: true }),
+        expect.any(Function),
       );
     await expect(f.transport.request("later", {})).rejects.toThrow("closed");
   });

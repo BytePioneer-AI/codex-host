@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { remoteWorkspaceGroups } from "../src/remote-workspaces.ts";
+import { remoteHostDisplayName, remoteWorkspaceGroups } from "../src/remote-workspaces.ts";
 import {
   RemoteSessions,
   remoteSessionId,
@@ -28,6 +28,18 @@ import { PeerHostManager } from "../src/peer-host-manager.ts";
 import { PeerHostStore } from "../src/peer-host-store.ts";
 import { REMOTE_PEERS_METHODS, remotePeerHostId } from "@codexhost/shared-contracts";
 import { remoteWorkspaceId } from "../src/remote-workspaces.ts";
+
+it("starts a WSL project with its native defaults without requiring Harness discovery", async () => {
+  const target = { hostId: "remote-wsl:Ubuntu-24.04", cwd: "/home/dev/project", epoch: "one" };
+  const draft = new RemoteProjectDraft("workspace", "project", target, "WSL: Ubuntu");
+  const call = async (op: RemoteSessionOperation): Promise<never> => {
+    throw new Error(`Unexpected request: ${op.kind}`);
+  };
+  assert.deepEqual((await draft.catalog(call)).groups, []);
+  assert.deepEqual(await draft.startOperation(call), { kind: "create", ...target });
+  assert.equal(remoteHostDisplayName({ hostId: "remote-wsl:Ubuntu%2024.04" }), "WSL: Ubuntu 24.04");
+  assert.equal(remoteHostDisplayName({ hostId: "remote-wsl:%E0%A4%A" }), "WSL: %E0%A4%A");
+});
 
 it("preserves default and explicitly selected native service tiers on the first remote turn", async () => {
   const target = { hostId: "host", cwd: "/project", epoch: "one" };

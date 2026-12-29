@@ -166,6 +166,15 @@ describe("image-viewport-math", () => {
     expect(computeWheelZoom(maxZoom, -1000, 0, true, minZoom, maxZoom)).toBe(maxZoom);
   });
 
+  it("moves the stage below a desktop title bar without touching its bottom edge", () => {
+    const inset = computeStageBounds(1440, 900, undefined, 36);
+    expect(inset.top).toBe(DESKTOP_STAGE.top + 36);
+    expect(inset.bottom).toBe(DESKTOP_STAGE.bottom);
+    expect(inset.height).toBe(DESKTOP_STAGE.height - 36);
+    expect(inset.cy).toBe(DESKTOP_STAGE.cy + 18);
+    expect(computeStageBounds(1440, 900, undefined, Number.NaN)).toEqual(DESKTOP_STAGE);
+  });
+
   it("handles hit testing, image coordinate conversion, and custom dock bottom insets", () => {
     const rect = getImageVisualRect(4, 100, -50, 200, 100, DESKTOP_STAGE);
     expect(isPointInRect(rect.left + 10, rect.top + 10, rect)).toBe(true);

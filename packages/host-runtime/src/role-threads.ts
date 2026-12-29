@@ -14,6 +14,8 @@ import {
   type JsonRpcRequest,
 } from "@codexhost/protocol-core";
 
+import { roleInsertion, type RoleInsertion } from "./codex-runtime/official-role-replay.js";
+
 export class RoleCompactionTracker {
   readonly #tokens = new Map<string, number>();
   readonly #maxEntries: number;
@@ -126,10 +128,10 @@ export function prependRoleToTurnText(text: string, envelope: string): string {
   return `${envelope}\n\n${text}`;
 }
 
-export function prependRoleToTurnStartParams(
+function prependRoleToTurnStartParams(
   params: JsonObject,
   envelope: string,
-): JsonObject | null {
+): { params: JsonObject; receipt: RoleInsertion } | null {
   if (!Array.isArray(params.input)) return null;
   const input = [...params.input];
   const textIndex = input.findIndex(
@@ -141,13 +143,16 @@ export function prependRoleToTurnStartParams(
       typeof part.text === "string",
   );
   if (textIndex === -1) {
-    return { ...params, input: [{ type: "text", text: envelope }, ...input] };
+    return {
+      params: { ...params, input: [{ type: "text", text: envelope }, ...input] },
+      receipt: roleInsertion(envelope),
+    };
   }
   const part = input[textIndex] as JsonObject;
   const updatedText = prependRoleToTurnText(part.text as string, envelope);
   if (updatedText === part.text) return null;
   input[textIndex] = { ...part, text: updatedText };
-  return { ...params, input };
+  return { params: { ...params, input }, receipt: roleInsertion(updatedText, part.text as string) };
 }
 
 export async function resolveCompactedRoleEnvelope(
@@ -161,6 +166,7 @@ export async function resolveCompactedRoleEnvelope(
 }
 
 export interface PreparedOfficialRoleTurnStart {
+  readonly receipt?: RoleInsertion;
   readonly threadId: string;
   readonly token: number;
   readonly params?: JsonObject | undefined;
@@ -188,8 +194,8 @@ export async function prepareOfficialRoleTurnStart(input: {
     return undefined;
   }
   if (!Array.isArray(input.params.input)) return undefined;
-  const params = prependRoleToTurnStartParams(input.params, envelope);
-  return params ? { threadId, token, params } : { threadId, token };
+  const injection = prependRoleToTurnStartParams(input.params, envelope);
+  return { threadId, token, ...injection };
 }
 
 export async function saveOfficialGroupRole(

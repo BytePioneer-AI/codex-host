@@ -1,35 +1,35 @@
-import { forwardRef } from "react";
-import { HugeiconsIcon, type HugeiconsIconProps, type IconSvgElement } from "@hugeicons/react";
+import { forwardRef, type ComponentPropsWithoutRef, type RefAttributes } from "react";
+import type { DynamicIconProps, Icon } from "@solar-icons/react/lib/index";
 
-/** Static SVG data exported by `@hugeicons/core-free-icons`. */
-export type UiIconData = IconSvgElement;
+/** React 19 forwards refs through Solar's dynamic function components. */
+type DynamicIcon = (props: DynamicIconProps & RefAttributes<SVGSVGElement>) => React.JSX.Element;
+export type UiIconData = Icon | DynamicIcon;
 
-/** Props for {@link UiIcon}, inheriting all Hugeicons and SVG attributes. */
-export type UiIconProps = HugeiconsIconProps;
+/** Import from @solar-icons/react/dynamic/<name> only when switching weights. */
+export type UiIconProps = ComponentPropsWithoutRef<"svg"> &
+  ({ icon: UiIconData; weight?: never } | { icon: DynamicIcon }) &
+  DynamicIconProps;
 
-/** Default stroke width shared across `apps/web-ui` UI icons. */
-export const DEFAULT_UI_ICON_STROKE_WIDTH = 1.65;
+export const DEFAULT_UI_ICON_STROKE_WIDTH = 1.5;
 
-/**
- * Thin wrapper around Hugeicons Free locking repository icon defaults
- * (`size = 16`, `strokeWidth = 1.65`, `color = "currentColor"`, `aria-hidden = true`).
- */
 export const UiIcon = forwardRef<SVGSVGElement, UiIconProps>(function UiIcon(
   {
+    icon: Glyph,
     size = 16,
     strokeWidth = DEFAULT_UI_ICON_STROKE_WIDTH,
-    color = "currentColor",
+    color,
     "aria-hidden": ariaHidden = true,
     ...rest
   },
   ref,
 ) {
   return (
-    <HugeiconsIcon
+    <Glyph
       ref={ref}
+      isolated
+      {...(color !== undefined ? { color } : {})}
       size={size}
       strokeWidth={strokeWidth}
-      color={color}
       aria-hidden={ariaHidden}
       {...rest}
     />

@@ -165,7 +165,6 @@ describe("Kimi Code History & Diff", () => {
           turnId: 1,
           promptId: "notification",
           trigger: "notify",
-          origin: { kind: "task", taskId: "background-1" },
           input: [{ type: "text", text: "Background task finished" }],
         },
         { type: "turn.cancel", turnId: 1 },
@@ -184,6 +183,7 @@ describe("Kimi Code History & Diff", () => {
       );
       expect(completed.at(-1)).toMatchObject({
         nativeTurnRef: { nativeTurnKey: "turn:1" },
+        input: [],
         items: [{ item: { type: "agentMessage", text: "The task is done." } }],
         outcome: { status: "succeeded" },
       });
@@ -331,6 +331,38 @@ describe("Kimi Code History & Diff", () => {
       if (turn.outcome.status === "cancelled") {
         expect(turn.outcome.reason).toContain("cancelled");
       }
+    });
+
+    it("preserves pasted notification text and replays a task wake without user input", async () => {
+      const input = [
+        { type: "text", text: '<notification type="task.completed">done</notification>' },
+      ];
+      const prompt = { type: "turn.prompt", agentId: "main", input };
+      const records = [
+        { ...prompt, turnId: 1, origin: { kind: "user" } },
+        { type: "turn.ended", turnId: 1, reason: "completed" },
+        {
+          ...prompt,
+          turnId: 2,
+          origin: { kind: "task", taskId: "job", status: "completed", notificationId: "n1" },
+        },
+        {
+          type: "context.append_loop_event",
+          event: { type: "content.part", turnId: 2, part: { type: "text", text: "handled" } },
+        },
+        { type: "turn.ended", turnId: 2, reason: "completed" },
+      ];
+      const wire = records.map((record) => JSON.stringify(record)).join("\n");
+      expect(await parseKimiWireLog(wire, "session-task")).toMatchObject([
+        { input },
+        {
+          nativeTurnRef: { nativeTurnKey: "turn:2" },
+          checkpoint: { checkpointId: "turn:2" },
+          input: [],
+          items: [{ item: { type: "agentMessage", text: "handled" } }],
+          outcome: { status: "succeeded" },
+        },
+      ]);
     });
 
     it("handles multiple turns in sequence", async () => {

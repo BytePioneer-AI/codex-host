@@ -314,6 +314,7 @@
   opacity: 0.96;
   transition: opacity var(--dsw-duration-slow) var(--dsw-ease-out);
   animation: auraBreath 4s ease-in-out infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .auraBloom[data-active="true"]::before {
@@ -1056,6 +1057,7 @@
     transparent
   );
   animation: degradedBeamSlide 2.2s linear infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .degradedRow {

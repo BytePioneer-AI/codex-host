@@ -242,15 +242,33 @@ impl Drop for WindowsDesktopProcess {
     }
 }
 
+fn before_activation() -> Result<Vec<u32>, PlatformError> {
+    Ok(super::windows_process::process_entries()?
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect())
+}
+
 struct ActivatedProcessGuard {
     process: Option<WindowsDesktopProcess>,
+    terminate_on_error: bool,
 }
 
 impl ActivatedProcessGuard {
-    fn new(process: WindowsDesktopProcess) -> Self {
-        Self {
-            process: Some(process),
+    fn new(process_id: u32, previous: &[u32], managed: bool) -> Result<Self, PlatformError> {
+        // ActivateApplication can point at an existing instance. It cannot
+        // inherit the managed environment and is never ours to tear down.
+        let existing = previous.contains(&process_id);
+        if existing && managed {
+            return Err(PlatformError::Invalid(
+                "AppX activated an existing Codex Desktop. Quit it before starting codexhost."
+                    .into(),
+            ));
         }
+        Ok(Self {
+            process: Some(supervise_desktop(process_id)?),
+            terminate_on_error: !existing,
+        })
     }
 
     fn disarm(mut self) -> WindowsDesktopProcess {
@@ -260,6 +278,9 @@ impl ActivatedProcessGuard {
 
 impl Drop for ActivatedProcessGuard {
     fn drop(&mut self) {
+        if !self.terminate_on_error {
+            return;
+        }
         let Some(process) = &mut self.process else {
             return;
         };
@@ -413,6 +434,7 @@ pub fn activate_packaged_desktop(
         )
     }
     .map_err(|error| activation_error("cannot initialize AppX activation manager", error))?;
+    let previous = before_activation()?;
     let activation_process_id = unsafe {
         manager.ActivateApplication(
             &HSTRING::from(&activation.app_user_model_id),
@@ -421,7 +443,7 @@ pub fn activate_packaged_desktop(
         )
     }
     .map_err(|error| activation_error("cannot activate Codex Desktop AppX package", error))?;
-    let desktop = ActivatedProcessGuard::new(supervise_desktop(activation_process_id)?);
+    let desktop = ActivatedProcessGuard::new(activation_process_id, &previous, true)?;
     wait_for_desktop_root(
         activation_process_id,
         desktop_executable,
@@ -484,6 +506,7 @@ pub fn activate_stock_desktop(
         )
     }
     .map_err(|error| windows_error("cannot initialize AppX activation manager", error))?;
+    let previous = before_activation()?;
     let activation_process_id = unsafe {
         manager.ActivateApplication(
             &HSTRING::from(app_user_model_id),
@@ -492,7 +515,7 @@ pub fn activate_stock_desktop(
         )
     }
     .map_err(|error| windows_error("cannot activate stock Codex Desktop", error))?;
-    let desktop = ActivatedProcessGuard::new(supervise_desktop(activation_process_id)?);
+    let desktop = ActivatedProcessGuard::new(activation_process_id, &previous, false)?;
     wait_for_desktop_root(
         activation_process_id,
         desktop_executable,
@@ -563,6 +586,26 @@ mod tests {
         assert!(
             windows_environment_block(&[(OsString::from("bad=name"), OsString::new())]).is_err()
         );
+    }
+
+    #[test]
+    fn activation_does_not_take_ownership_of_a_preexisting_process() {
+        let mut child = Command::new("cmd.exe")
+            .args(["/d", "/q"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("start activation fixture");
+        let pid = child.id();
+        let managed = super::ActivatedProcessGuard::new(pid, &[pid], true);
+        let stock = super::ActivatedProcessGuard::new(pid, &[pid], false);
+        let accepted = stock.is_ok();
+        drop(stock);
+        let alive = child.try_wait().expect("check fixture").is_none();
+        drop(child.stdin.take());
+        child.wait().expect("reap activation fixture");
+        assert!(matches!(managed, Err(super::PlatformError::Invalid(_))));
+        assert!(accepted && alive);
     }
 
     #[test]

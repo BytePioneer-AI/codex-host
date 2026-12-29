@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  InstallationCommandError,
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+} from "@codexhost/harness-discovery";
+import {
   HARNESS_INSTALLATION_METHOD,
   HARNESS_INSTALLATION_START_METHOD,
   HARNESS_INSTALLATION_STATUS_METHOD,
@@ -192,6 +196,34 @@ describe("Host Harness CLI installation routing", () => {
       Object.assign(fixture.adapter, { installation: async () => ({ ...state, token: "secret" }) });
       expect(await send(4, { harnessId: "pi", action: "check" })).toMatchObject({
         error: { code: -32077 },
+      });
+      Object.assign(fixture.adapter, {
+        installation: vi.fn(async () => {
+          throw new InstallationCommandError("Harness command failed", {
+            timedOut: false,
+            timeoutMs: DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+            durationMs: 1_200,
+            exitCode: 1,
+            signal: null,
+            commandText: "/opt/homebrew/bin/pi update",
+            stderrSummary: "permission denied",
+          });
+        }),
+      });
+      expect(
+        await fixture.host.handleConsoleRequest(HARNESS_INSTALLATION_METHOD, {
+          harnessId: "pi",
+          action: "update",
+        }),
+      ).toMatchObject({
+        error: {
+          code: -32077,
+          data: {
+            reason: "command_failed",
+            detail: "Exit code 1: permission denied",
+            manualUpdateCommand: "/opt/homebrew/bin/pi update",
+          },
+        },
       });
     } finally {
       await stopFixture(fixture);

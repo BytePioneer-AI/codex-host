@@ -7,7 +7,7 @@ import {
   useSortable,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { DragDropVerticalIcon } from "@hugeicons/core-free-icons";
+import { GripVerticalIcon } from "@solar-icons/react/linear";
 import {
   IconCheckOutlineMedium,
   settingsControlStyles,
@@ -66,7 +66,7 @@ function Entry({
         {...attributes}
         {...listeners}
       >
-        <UiIcon icon={DragDropVerticalIcon} size={14} />
+        <UiIcon icon={GripVerticalIcon} size={14} />
       </button>
       <button
         type="button"

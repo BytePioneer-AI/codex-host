@@ -484,6 +484,47 @@ export class SidebarBrowser {
     return this.createTab(key, init, hostId);
   }
 
+  /** Attach an externally owned Playwright page (e.g. a shared Chrome extension tab). */
+  async attachExternalPage(
+    key: string,
+    page: Page,
+    tabInit?: Pick<
+      SidebarBrowserTabOptions,
+      | "collabTab"
+      | "createdByAgent"
+      | "boundThreadId"
+      | "boundAgentLabel"
+      | "originHostId"
+      | "closeExternalPageOnClose"
+      | "onControlStateChange"
+    >,
+  ): Promise<SidebarBrowserTab | undefined> {
+    const existing = this.tabs.get(key);
+    if (existing?.hasPage) return existing;
+    if (existing !== undefined) {
+      this.tabs.delete(key);
+      await existing.close().catch(() => undefined);
+    }
+    const tab = this.createTab(key, {
+      collabTab: true,
+      ...tabInit,
+      externalPage: true,
+    });
+    if (tab === undefined) return undefined;
+    try {
+      await tab.adoptPage(page);
+      if (tab.isCollabTab) this.emitCollabChanged();
+      return tab;
+    } catch {
+      if (this.tabs.get(key) === tab) {
+        this.tabs.delete(key);
+        await tab.close().catch(() => undefined);
+        if (tab.isCollabTab) this.emitCollabChanged();
+      }
+      return undefined;
+    }
+  }
+
   /** Create or fetch a collaborative tab while enforcing MAX_TABS protection invariants. */
   createOrGetTab(
     key: string,
@@ -626,6 +667,21 @@ export class SidebarBrowser {
     });
   }
 
+  /** Attach an authenticated Peer WebSocket to a credential-scoped tab without WebRTC direct binding. */
+  attachPeerTabSocket(ws: WebSocket, key: string): boolean {
+    if (this.closed || !isSidebarBrowserTabKey(key)) {
+      ws.close(1008, "Invalid tab key");
+      return false;
+    }
+    const tab = this.tab(key);
+    if (tab === undefined) {
+      ws.close(1013, `At most ${String(MAX_TABS)} browser tabs can be open; close one and retry.`);
+      return false;
+    }
+    tab.attach(ws, () => undefined);
+    return true;
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     clearInterval(this.sweeper);
@@ -656,6 +712,9 @@ export class SidebarBrowser {
       | "initialDevicePreset"
       | "initialViewportMode"
       | "initialForwardMapping"
+      | "externalPage"
+      | "closeExternalPageOnClose"
+      | "onControlStateChange"
     >,
     peerOwner?: string,
   ): SidebarBrowserTab | undefined {

@@ -4,7 +4,7 @@
  * Binds exclusive `127.0.0.1` listeners per `(hostId, remoteHost, remotePort)` for both remote Peer
  * sessions (with dual-stack shadow-prevention probing and remote WS tunneling) and local sessions
  * (ephemeral `127.0.0.1:0` transparent proxy dialing local loopback while blocking CodexHost's own
- * internal ports), streaming traffic through `PeerHttpForwardRewriter`.
+ * internal ports), filtering HTTP headers independently on each connection.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
@@ -21,7 +21,7 @@ import {
 } from "@codexhost/shared-contracts/sidebar-browser";
 import type { PeerHostClient } from "./peer-host-client.ts";
 import { resolvePeerWebSocketDial } from "./peer-outbound-proxy.ts";
-import { PeerHttpForwardRewriter, type PortMapEntry } from "./peer-port-forward-http.ts";
+import { createForwardFilter, type PortMapEntry } from "./peer-port-forward-http.ts";
 import { PEER_PORT_FORWARD_PATH } from "./peer-port-forward-server.ts";
 import { remoteSessionIdentity } from "./remote-sessions.ts";
 import { isLocalConnection } from "./request-trust.ts";
@@ -451,12 +451,9 @@ export class PeerPortForwardClient {
     entry.lastActivityAt = Date.now();
     socket.pause();
 
-    const localPort = entry.localPort;
-    const rewriter = new PeerHttpForwardRewriter(
-      localPort,
-      entry.remotePort,
+    const rewriter = createForwardFilter(
+      { localPort: entry.localPort, remotePort: entry.remotePort, remoteHost: entry.remoteHost },
       () => this.portMappingsForHost(entry.hostId),
-      entry.remoteHost,
     );
     const candidates = resolveLoopbackCandidates(entry.remoteHost);
     let upstream: TcpSocket | undefined;
@@ -545,6 +542,9 @@ export class PeerPortForwardClient {
             });
           }
         }
+        for (const chunk of rewriter.drainClientToRemote()) {
+          if (!writeToUpstream(chunk)) return;
+        }
       });
       remoteSocket.on("end", () => {
         if (cleanedUp) return;
@@ -621,12 +621,9 @@ export class PeerPortForwardClient {
     entry.lastActivityAt = Date.now();
     socket.pause();
 
-    const localPort = entry.localPort;
-    const rewriter = new PeerHttpForwardRewriter(
-      localPort,
-      entry.remotePort,
+    const rewriter = createForwardFilter(
+      { localPort: entry.localPort, remotePort: entry.remotePort, remoteHost: entry.remoteHost },
       () => this.portMappingsForHost(entry.hostId),
-      entry.remoteHost,
     );
     const dialAbort = new AbortController();
     let ws: WebSocket | undefined;
@@ -794,6 +791,9 @@ export class PeerPortForwardClient {
               });
             }
           }
+          for (const chunk of rewriter.drainClientToRemote()) {
+            if (!sendUpstreamChunk(chunk)) return;
+          }
         });
 
         upstream.on("error", cleanup);
@@ -895,6 +895,7 @@ function buildForwardedResponse(
   target: ParsedLoopbackBrowserUrl,
   binding: ForwardBindingResult,
   scope: "local" | "remote",
+  hostName?: string,
 ): SidebarBrowserForwardResponse {
   const local = new URL(target.parsed.href);
   // Preserve `localhost` for same-port HTTPS remote forwards so localhost-only TLS certs validate.
@@ -914,7 +915,16 @@ function buildForwardedResponse(
     remotePort: binding.remotePort,
     remapped: binding.remapped,
     scope,
+    ...(hostName === undefined ? {} : { hostName }),
   };
+}
+
+function peerForwardHostName(peer: PeerPortForwardEndpoint | undefined): string | undefined {
+  if (!peer) return undefined;
+  const name = peer.record.name.trim();
+  if (name.length > 0) return name;
+  const hostname = peer.manifest?.hostname?.trim();
+  return hostname && hostname.length > 0 ? hostname : undefined;
 }
 
 export async function resolveSidebarBrowserForward(
@@ -949,11 +959,20 @@ export async function resolveSidebarBrowserForward(
   }
 
   const peer = deps.getPeerClient(sessionScope.hostId);
-  if (!peer || peer.state !== "connected") {
-    return { mode: "stream", reason: "peer-offline" };
+  const hostName = peerForwardHostName(peer);
+  if (!peer?.record.enabled || peer.state !== "connected") {
+    return {
+      mode: "stream",
+      reason: "peer-offline",
+      ...(hostName === undefined ? {} : { hostName }),
+    };
   }
   if (peer.manifest?.capabilities?.portForward !== 1) {
-    return { mode: "stream", reason: "peer-unsupported" };
+    return {
+      mode: "stream",
+      reason: "peer-unsupported",
+      ...(hostName === undefined ? {} : { hostName }),
+    };
   }
 
   try {
@@ -962,9 +981,13 @@ export async function resolveSidebarBrowserForward(
       target.remoteHost,
       target.remotePort,
     );
-    return buildForwardedResponse(target, binding, "remote");
+    return buildForwardedResponse(target, binding, "remote", hostName);
   } catch {
-    return { mode: "stream", reason: "forward-failed" };
+    return {
+      mode: "stream",
+      reason: "forward-failed",
+      ...(hostName === undefined ? {} : { hostName }),
+    };
   }
 }
 

@@ -8,11 +8,6 @@ import { RpcError } from "./transport.ts";
 
 export const REMOTE_SESSION_PREFIX = "web-remote:";
 
-/** The Host reports an `expectedRevision` mismatch for Harness preferences with this JSON-RPC code. */
-export const PREFERENCE_REVISION_CONFLICT_CODE = -32091;
-/** A Peer preference write is retried once past the edit that invalidated the read revision. */
-export const PEER_PREFERENCE_WRITE_ATTEMPTS = 2;
-
 export function assertLocalRelatedRoute(args: Record<string, unknown>): void {
   const { hostId, parentId, childId } = relatedThreadRequestOf(args);
   if (
@@ -111,12 +106,39 @@ export function hasNonTextContentPart(content: unknown): boolean {
   );
 }
 
-/** A Peer rejected the write because another edit advanced the revision read for it. */
-export function isPreferenceRevisionConflict(error: unknown): boolean {
-  return (
-    error instanceof RpcError &&
-    (error.details as { hostCode?: unknown }).hostCode === PREFERENCE_REVISION_CONFLICT_CODE
-  );
+export interface RemoteUsageRequestState {
+  view: unknown;
+  updatedAt: number;
+  lastTurnId: string | undefined;
+  retryAt: number;
+  pending: boolean;
+  dirty?: boolean;
+}
+
+export function shouldFetchRemoteUsage(
+  entry: {
+    readonly identity: { readonly hostId: string };
+    readonly usageRequest?: RemoteUsageRequestState;
+  },
+  view: unknown,
+  updatedAt: number,
+  lastTurnId: string | undefined,
+  force: boolean,
+  now = Date.now(),
+): "fetch" | "defer" | "skip" {
+  if (entry.identity.hostId.startsWith("remote-wsl:")) return "skip";
+  const previous = entry.usageRequest;
+  if (!previous || previous.view !== view) return "fetch";
+  if (previous.pending) return force ? "defer" : "skip";
+  if (
+    !force &&
+    previous.updatedAt === updatedAt &&
+    previous.lastTurnId === lastTurnId &&
+    now < previous.retryAt
+  ) {
+    return "skip";
+  }
+  return "fetch";
 }
 
 export function peerThreadRow(

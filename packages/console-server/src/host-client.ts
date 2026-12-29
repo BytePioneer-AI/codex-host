@@ -185,7 +185,10 @@ export function createHostUpdates(host: ConsoleHostClient): ConsoleUpdates {
           ...(options?.limit !== undefined ? { limit: options.limit } : {}),
         }),
       ),
-    start: async () => updateStartResultSchema.parse(await request("codexhost/update/start")),
+    start: async () =>
+      updateStartResultSchema.parse(
+        await request("codexhost/update/start", { restartTarget: "web" }),
+      ),
     status: async () => updateStatusResultSchema.parse(await request("codexhost/update/status")),
   };
 }

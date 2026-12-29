@@ -7,6 +7,7 @@
  */
 import { randomUUID } from "node:crypto";
 import {
+  ARTIFACT_EVENT_SOURCE_KIND,
   UI_CARDS_LIST_METHOD,
   UI_CARDS_RPC_METHODS,
   UI_CARD_NODE_SOURCE_KIND,
@@ -68,6 +69,12 @@ export function isUiCardWireEvent(event: WireEvent): boolean {
   if (event.type !== "user/message" || !isRecord(event.data)) return false;
   const source = event.data.source;
   return isRecord(source) && source.kind === UI_CARD_NODE_SOURCE_KIND;
+}
+
+function isArtifactOverlayWireEvent(event: WireEvent): boolean {
+  if (event.type !== "user/message" || !isRecord(event.data)) return false;
+  const source = event.data.source;
+  return isRecord(source) && source.kind === ARTIFACT_EVENT_SOURCE_KIND;
 }
 
 export function extractUiCardIdFromEvent(event: WireEvent): string | undefined {
@@ -494,7 +501,11 @@ function resolveInsertionSlot(
   if (toolSlot !== undefined) return toolSlot;
 
   if (turnRange !== undefined) {
-    return findPreFinalAssistantSlot(baseEvents, turnRange);
+    let slot = findPreFinalAssistantSlot(baseEvents, turnRange);
+    while (slot > turnRange.startIdx && isArtifactOverlayWireEvent(baseEvents[slot - 1]!)) {
+      slot -= 1;
+    }
+    return slot;
   }
 
   if (index?.deferUnmatchedTurns === true) {
@@ -503,7 +514,11 @@ function resolveInsertionSlot(
     }
   }
 
-  return baseEvents.length;
+  let tailSlot = baseEvents.length;
+  while (tailSlot > 0 && isArtifactOverlayWireEvent(baseEvents[tailSlot - 1]!)) {
+    tailSlot -= 1;
+  }
+  return tailSlot;
 }
 
 function remapEventReferences(

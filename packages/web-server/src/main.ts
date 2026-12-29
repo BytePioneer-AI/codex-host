@@ -12,6 +12,7 @@
 import { randomUUID } from "node:crypto";
 import { requestRemoteSession } from "@codexhost/desktop-control";
 import { PeerHostManager, createCompositeRemoteCall } from "./peer-host-manager.ts";
+import { registerWebArtifactsAndSharing } from "./artifacts/index.ts";
 import { createWebSchedules } from "./schedules.ts";
 import { createWebUiCards } from "./ui-cards-rpc.ts";
 import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
@@ -47,17 +48,15 @@ import {
   listenWithPortFallback,
   type ListenWithPortFallbackResult,
 } from "./listen-port.ts";
-import { createWebServer } from "./http-server.ts";
+import { createWebServer, rejectUpgrade } from "./http-server.ts";
 import { compressResponse } from "./compression.ts";
 import { IMMUTABLE_CACHE, sendAsset as send, sendShellIndex } from "./static-response.ts";
 
 import { registerAccessTokenRpc } from "./access-token-rpc.ts";
 import {
   createPeerPairingBridgeOptions,
-  createRelayAccountOptions,
   createRelayDirectoryEntryGetters,
   createWebAccountServices,
-  registerAccountAndSyncRpc,
   tryServeAccountConnectPair,
 } from "./account-rpc.ts";
 import {
@@ -101,7 +100,6 @@ import {
   updateCheckResultSchema,
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
-import { WEB_RELAY_STATE_CHANGED_EVENT } from "@codexhost/shared-contracts/constants";
 import { INTERNET_PEER_REFUSED, isLocalConnection, RequestTrust } from "./request-trust.ts";
 import {
   createLocalTerminalWorkspaceResolver,
@@ -111,8 +109,8 @@ import {
 import { RemotePeerTerminals } from "./remote-peer-terminals.ts";
 import { WebProductTelemetry } from "./web-telemetry.ts";
 import { createNetworkAccessMonitor } from "./network-access.ts";
-import { RemoteRelay } from "./remote-relay/state.ts";
-import { registerRelayPairRpc, registerRelayRpc } from "./remote-relay/rpc.ts";
+import type { RemoteRelay } from "./remote-relay/state.ts";
+import { initializeAccountRelay } from "./account-relay.ts";
 import {
   PairingCancelledError,
   detectPairLocale,
@@ -131,12 +129,12 @@ import {
   SIDEBAR_BROWSER_PATH,
 } from "@codexhost/shared-contracts/sidebar-browser";
 import { PeerPortForwardClient } from "./peer-port-forward-client.ts";
+import { createSidebarBrowserEndpoints } from "./remote-peer-sidebar-browser.ts";
 import {
   createCodexHostInternalPortsCollector,
   PEER_PORT_FORWARD_PATH,
   PeerPortForwardServer,
 } from "./peer-port-forward-server.ts";
-import { createSidebarBrowserMainStack } from "./sidebar-browser-bridge.ts";
 import { registerMisc } from "./misc.ts";
 import { createWebNotificationStack } from "./apns-push.ts";
 import { SHELL_NOTIFICATION_STREAM_PATH } from "./shell-notification-stream.ts";
@@ -831,6 +829,7 @@ const peerManager: PeerHostManager = new PeerHostManager(
   },
 );
 peerManager.register(rpc, {
+  accountServices: () => accountServices,
   localNameStore: localComputerNameStore,
   localDelegationAvailable: () =>
     process.env.CODEXHOST_DISABLE_PEER_DELEGATION !== "1" &&
@@ -897,6 +896,7 @@ peerManager.onChange = (hostId) => {
       peerPortForwardClient.closePeer(hostId);
     }
     remoteTerminals.syncPeer(hostId);
+    remoteSidebarBrowser.syncPeer(hostId);
   }
   stateVector.bumpMany(["catalogRev", "workspaceRev"]);
   remoteSessions.hostsChanged(hostId);
@@ -908,6 +908,7 @@ peerManager.onConnection = (hostId, online) => {
     const client = peerManager.client(hostId);
     if (client?.state !== "connected") {
       remoteTerminals.dropPeer(hostId);
+      remoteSidebarBrowser.dropPeer(hostId);
     }
     const nodeId = client?.manifest?.nodeId ?? client?.record.nodeId;
     if (nodeId && client?.record.enabled) {
@@ -922,6 +923,7 @@ peerManager.onPeerRemoved = (hostId) => {
   } finally {
     peerPortForwardClient.closePeer(hostId);
     remoteTerminals.dropPeer(hostId);
+    remoteSidebarBrowser.dropPeer(hostId, "peer-disabled", false);
     stateVector.bumpMany(["catalogRev", "workspaceRev"]);
     accountServices.devicePairing?.syncPairedPeersState();
   }
@@ -929,6 +931,7 @@ peerManager.onPeerRemoved = (hostId) => {
 remoteSessions.install(rpc, streams);
 const remoteWorkspaceFiles = new RemotePeerWorkspaceFiles(remoteSessions);
 const remoteTerminals = new RemotePeerTerminals(remoteSessions);
+const remoteSidebarBrowser = createSidebarBrowserEndpoints(remoteSessions);
 sessions.setRemoteFileSearch((sessionId, query, signal) =>
   remoteWorkspaceFiles.searchFiles(sessionId, query, signal),
 );
@@ -1000,14 +1003,10 @@ sessions.setHiddenGroupVisibilityProvider(
   () => groups.ensureSidebarVisibility(),
 );
 remoteSessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility());
-groups.register(rpc);
 const schedules = createWebSchedules(chHost, events, peerManager);
-schedules.register(rpc);
 const uiCards = createWebUiCards(chHost, events, peerManager);
-uiCards.register(rpc);
-displaySettings.register(rpc);
-settings.register(rpc);
-notifications.register(rpc);
+for (const r of [groups, schedules, uiCards, displaySettings, settings, notifications])
+  r.register(rpc);
 const webTelemetry = new WebProductTelemetry({
   send: (signal) =>
     chHost.realtime?.request(PRODUCT_TELEMETRY_SIGNAL_METHOD, signal as Record<string, unknown>),
@@ -1077,7 +1076,7 @@ const server = createWebServer((request, response) => {
   const pathname = url.split("?")[0] ?? "/";
   void (async () => {
     response.setHeader("X-Content-Type-Options", "nosniff");
-    response.setHeader("Content-Security-Policy", "frame-ancestors 'self'");
+    response.setHeader("Content-Security-Policy", trust.frameAncestorsCsp(request));
     if (!trust.admitsPeer(request)) {
       response
         .writeHead(403, {
@@ -1197,6 +1196,7 @@ const server = createWebServer((request, response) => {
         serverVersion: SERVER_VERSION,
         localHostname: () => localComputerNameStore.get().localHostname,
         peerManager,
+        accountTarget: trust.isRelay(request) ? undefined : peerAccountTarget,
         peerUpdateController,
         peerPairingEnabled: peerPairingEnabled(),
         peerDelegationSupported: chHost.realtime?.peerDelegationSupported?.() === true,
@@ -1556,23 +1556,32 @@ const accountServices = createWebAccountServices({
     ...createPeerPairingBridgeOptions(peerManager, events, REMOTE_PEERS_CHANGED_EVENT),
   },
 });
-registerAccountAndSyncRpc(rpc, accountServices);
-const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust, undefined, {
+const { relay, peerAccountTarget } = initializeAccountRelay({
+  rpc,
+  accountServices,
+  data,
+  accessTokens,
+  server,
+  trust,
   localPort: () => listeningPort,
   appVersion: SERVER_VERSION,
-  peerId: localPeerNodeId,
-  accessTokens,
-  ...createRelayAccountOptions(accountServices, () => events.emit(WEB_RELAY_STATE_CHANGED_EVENT)),
+  localPeerNodeId,
+  events,
+  relayRef,
+  background: !!background,
 });
-relayRef.current = relay;
-accountServices.accountClient.onRelayTokenChange((token) => relay.refreshRelayAuth(token));
-accountServices.accountClient.start();
-registerRelayRpc(rpc, accessTokens, relay);
-if (background) registerRelayPairRpc(rpc, accessTokens, relay);
+const artifacts = registerWebArtifactsAndSharing(rpc, {
+  host: chHost,
+  events,
+  data,
+  accountClient: accountServices.accountClient,
+  peers: peerManager,
+  assetRoots: assetOptions,
+});
 if (serviceOptions.relayEnabled) relay.start();
 
 const wss = createBrowserWebSocketServer();
-const sidebarBrowserStack = await createSidebarBrowserMainStack(
+const sidebarBrowserStack = await remoteSidebarBrowser.attachMainStack(
   dataRoot,
   displayDirectory,
   rpc,
@@ -1581,23 +1590,16 @@ const sidebarBrowserStack = await createSidebarBrowserMainStack(
   peerPortForwardClient,
   (id) => remoteSessions.resolveDraftCanonicalId(id).hostId,
   auth ? { data, connections } : undefined,
-  { deferBridgeStart: true, realtime: chHost.realtime, chHost },
+  { deferBridgeStart: true, realtime: chHost.realtime, chHost, launcherExecutable: launcher },
 );
 server.on("upgrade", (request, socket, head) => {
   const path = (request.url ?? "").split("?")[0];
-  if (!trust.admitsPeer(request))
-    return socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
-  if (!trust.sameOrigin(request))
-    return socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
-  if (path === SIDEBAR_BROWSER_PATH) {
-    sidebarBrowserStack.browser.upgrade(request, socket, head, trust, auth);
-    return;
-  }
-  if (path === PEER_PORT_FORWARD_PATH || path === PEER_BROWSER_PATH) {
-    const handler = path === PEER_BROWSER_PATH ? peerBrowser : peerPortForwardServer;
-    handler.upgrade(request, socket, head, auth);
-    return;
-  }
+  if (!trust.admitsPeer(request)) return rejectUpgrade(socket, 403, "Forbidden");
+  if (!trust.sameOrigin(request)) return rejectUpgrade(socket, 401, "Unauthorized");
+  if (remoteSidebarBrowser.tryUpgrade(path, request, socket, head, trust, auth)) return;
+  if (path === PEER_BROWSER_PATH) return peerBrowser.upgrade(request, socket, head, auth);
+  if (path === PEER_PORT_FORWARD_PATH)
+    return peerPortForwardServer.upgrade(request, socket, head, auth);
   const upgradeCredential = auth?.admitUpgrade(request, socket);
   if (auth !== undefined && upgradeCredential === undefined) return;
   const upgradeLocal =
@@ -1714,9 +1716,7 @@ function shutdown(exitCode = 0): Promise<void> {
       webTelemetry.close();
       await peerDelegationBridge?.close();
       peerPortForwardClient.close();
-      peerBrowser.close();
-      peerPortForwardServer.close();
-      peerManager.close();
+      for (const s of [peerBrowser, peerPortForwardServer, peerManager]) s.close();
       accountServices.devicePairing?.stop();
       accountServices.syncEngine.stop();
       await accountServices.accountClient.close();
@@ -1725,7 +1725,7 @@ function shutdown(exitCode = 0): Promise<void> {
       accessTokens?.close();
       listener.close();
       desktopScreenshots.close();
-      await sidebarBrowserStack.close();
+      await remoteSidebarBrowser.close();
       await dsh?.close();
       await extensions.cleanup(true);
       notifications.close();
@@ -1736,11 +1736,7 @@ function shutdown(exitCode = 0): Promise<void> {
       remoteTerminals.close();
       remoteSessions.close();
       await preferences?.close();
-      roles.close();
-      groups.close();
-      schedules.close();
-      uiCards.close();
-      displaySettings.close();
+      for (const s of [roles, groups, schedules, uiCards, artifacts, displaySettings]) s.close();
     } catch (error) {
       console.error("[web] shutdown failed", error);
       exitCode ||= 1;
@@ -1802,6 +1798,7 @@ const local = wildcard || isLoopbackHost(host);
 const query = accessTokens !== undefined && local ? `?token=${accessTokens.localToken}` : "";
 const urlHost = wildcard ? "127.0.0.1" : host.includes(":") ? `[${host}]` : host;
 const localUrl = `http://${urlHost}:${String(port)}/${query}`;
+sidebarBrowserStack.chromeExtension?.setWebAppUrl(localUrl);
 if (background) {
   const readyFile = values["ready-file"];
   if (readyFile !== undefined) {

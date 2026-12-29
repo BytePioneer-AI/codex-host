@@ -34,6 +34,7 @@ export interface PackGroupContextOptions {
   readonly activities?: readonly GroupMemberActivity[] | undefined;
   readonly supersededBySelfSeq?: number | undefined;
   readonly sidebarBrowserPrompt?: string | undefined;
+  readonly artifactsPrompt?: string | undefined;
 }
 
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
@@ -161,6 +162,7 @@ function rulesBlock(
   },
   includeOptionalHints = true,
   sidebarBrowserPrompt?: string | undefined,
+  artifactsPrompt?: string | undefined,
 ): string {
   const leaderRule = leaderRuleSentence(room, self, includeOptionalHints);
   if (self.hostId !== undefined) {
@@ -174,6 +176,7 @@ function rulesBlock(
     );
   }
   const browserRule = sidebarBrowserPrompt?.trim() ? `${sidebarBrowserPrompt.trim()} ` : "";
+  const artifactsRule = artifactsPrompt?.trim() ? `${artifactsPrompt.trim()} ` : "";
   return (
     `Public group chat: reply directly to the group. Write plain @Name (no backticks) ONLY when they must act next; drop @ when quoting, thanking, or reporting. ` +
     `Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget). For ordered steps, only @mention who acts now. Use @!Name for urgent same-turn corrections. ` +
@@ -184,6 +187,7 @@ function rulesBlock(
     `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync durable decisions, goals, or handoff state across all harnesses (keep concise). ` +
     `${formatGroupUiCardsRule()} ` +
     `${browserRule}` +
+    `${artifactsRule}` +
     `For recurring checks or background monitoring, use a non-blocking/daemon schedule and finish this turn so new group messages stay unblocked; background wake replies automatically post back to this group (output only ${GROUP_NO_REPLY_MARKER} to stay silent, or use "$CODEXHOST_CLI_PATH" group post ${room.roomId} --message "..." for mid-turn updates or targeting a specific room).\n`
   );
 }
@@ -253,10 +257,11 @@ function header(
   activities?: readonly GroupMemberActivity[],
   includeOptionalHints = true,
   sidebarBrowserPrompt?: string | undefined,
+  artifactsPrompt?: string | undefined,
 ): string {
   let result = `<codexhost_group${attribute("room", room.title)}${attribute("you", self.displayName)}>\n`;
   if (includeRules) {
-    result += rulesBlock(room, self, includeOptionalHints, sidebarBrowserPrompt);
+    result += rulesBlock(room, self, includeOptionalHints, sidebarBrowserPrompt, artifactsPrompt);
   }
   result += activityBlock(room, self.memberId, activities);
   if (!includeRoster) return result;
@@ -929,10 +934,16 @@ export function packGroupContextWithImages(
   // the privacy note for private messages outranks optional hints.
   const basePrefixCandidates: string[] = [];
   const browserPromptChoices =
-    isFirstWake && !isRemoteMember && options?.sidebarBrowserPrompt
-      ? [options.sidebarBrowserPrompt, undefined]
-      : [undefined];
-  for (const browserPrompt of browserPromptChoices) {
+    isFirstWake && !isRemoteMember && (options?.sidebarBrowserPrompt || options?.artifactsPrompt)
+      ? [
+          {
+            browser: options.sidebarBrowserPrompt,
+            artifacts: options.artifactsPrompt,
+          },
+          { browser: undefined, artifacts: undefined },
+        ]
+      : [{ browser: undefined, artifacts: undefined }];
+  for (const extraPrompt of browserPromptChoices) {
     for (const includeOptionalHints of [true, false]) {
       if (options?.activities?.length) {
         basePrefixCandidates.push(
@@ -943,7 +954,8 @@ export function packGroupContextWithImages(
             rosterChanged,
             options.activities,
             includeOptionalHints,
-            browserPrompt,
+            extraPrompt.browser,
+            extraPrompt.artifacts,
           ),
         );
       }
@@ -955,7 +967,8 @@ export function packGroupContextWithImages(
           rosterChanged,
           undefined,
           includeOptionalHints,
-          browserPrompt,
+          extraPrompt.browser,
+          extraPrompt.artifacts,
         ),
       );
     }

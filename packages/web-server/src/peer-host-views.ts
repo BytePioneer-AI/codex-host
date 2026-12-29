@@ -1,8 +1,10 @@
 import * as c from "@codexhost/shared-contracts";
+import type { ArtifactsPeerChangeEvent } from "./artifacts/rpc.ts";
 import type { RemoteGroupPeer } from "./groups.ts";
 import type { PeerChHostClient } from "./peer-ch-host-client.ts";
 import type { PeerHostClient } from "./peer-host-client.ts";
 import type { RemoteSchedulePeer } from "./schedules.ts";
+import type { UiCardsPeerChangeEvent } from "./ui-cards-rpc.ts";
 
 export function buildPeerEventStreamQuery(
   cursor?: { readonly epoch: string; readonly sequence: number } | undefined,
@@ -12,6 +14,7 @@ export function buildPeerEventStreamQuery(
     [c.GROUP_ROOMS_CAPABILITY]: "1",
     [c.SCHEDULES_CAPABILITY]: "1",
     [c.UI_CARDS_CAPABILITY]: "1",
+    [c.ARTIFACTS_CAPABILITY]: "1",
     [c.AGENT_ROLES_CAPABILITY]: "1",
     [c.GROUP_TURN_NOTIFICATIONS_CAPABILITY]: "1",
     [c.HARNESS_ACCOUNTS_CHANGED_CAPABILITY]: "1",
@@ -37,6 +40,50 @@ export class PeerEventChannel<T> {
   }
   clear(): void {
     this.listeners.clear();
+  }
+}
+
+export class PeerAuxiliaryChangeChannels {
+  readonly groups = new PeerEventChannel<{ hostId: string; roomId?: string }>();
+  readonly schedules = new PeerEventChannel<{ hostId: string; scheduleId?: string }>();
+  readonly uiCards = new PeerEventChannel<UiCardsPeerChangeEvent>();
+  readonly artifacts = new PeerEventChannel<ArtifactsPeerChangeEvent>();
+  readonly roles = new PeerEventChannel<{ hostId: string }>();
+
+  dispatch(
+    hostId: string,
+    event: c.ClientChannelEvent | { type: "connection"; online: boolean },
+  ): void {
+    if (event.type === "groups-changed") {
+      this.groups.emit({ hostId, ...(event.roomId !== undefined ? { roomId: event.roomId } : {}) });
+    } else if (event.type === "schedules-changed") {
+      this.schedules.emit({
+        hostId,
+        ...(event.scheduleId !== undefined ? { scheduleId: event.scheduleId } : {}),
+      });
+    } else if (event.type === "ui-cards-changed") {
+      const { cardId, threadId, roomId } = event;
+      this.uiCards.emit({ hostId, cardId, threadId, roomId });
+    } else if (event.type === "artifacts-changed") {
+      const { artifactId, threadId, roomId } = event;
+      this.artifacts.emit({ hostId, artifactId, threadId, roomId });
+    } else if (event.type === "roles-changed") {
+      this.roles.emit({ hostId });
+    } else if (event.type === "hello") {
+      this.groups.emit({ hostId });
+      this.schedules.emit({ hostId });
+      this.uiCards.emit({ hostId });
+      this.artifacts.emit({ hostId });
+      this.roles.emit({ hostId });
+    }
+  }
+
+  clear(): void {
+    this.groups.clear();
+    this.schedules.clear();
+    this.uiCards.clear();
+    this.artifacts.clear();
+    this.roles.clear();
   }
 }
 

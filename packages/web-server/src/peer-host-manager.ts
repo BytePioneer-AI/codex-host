@@ -1,18 +1,20 @@
 import { randomUUID } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
 import * as c from "@codexhost/shared-contracts";
+import type { ArtifactsPeerChangeEvent } from "./artifacts/rpc.ts";
 import type { UiCardsPeerChangeEvent } from "./ui-cards-rpc.ts";
 import type { RemoteGroupPeer } from "./groups.ts";
 import {
   buildGroupPeer,
   buildMemberHostMeta,
   buildSchedulePeer,
-  PeerEventChannel,
+  PeerAuxiliaryChangeChannels,
 } from "./peer-host-views.ts";
 import type { RemoteSchedulePeer } from "./schedules.ts";
 import { PeerChHostClient } from "./peer-ch-host-client.ts";
 import { executeSshPeerUpdate, getEditablePeer } from "./peer-host-editable.ts";
 import { PeerHostClient } from "./peer-host-client.ts";
+import { createPeerAccountBinding } from "./peer-account-binding.ts";
+import { enablePeerRelay } from "./peer-relay-enable.ts";
 import { PeerNameSyncTracker } from "./peer-name-sync.ts";
 import type {
   PeerHostManagerOptions,
@@ -111,10 +113,7 @@ export class PeerHostManager {
   private peerHosts = new Map<string, PeerChHostClient>();
   private peerRealtimeCleanups = new Map<string, () => void>();
   private peerGroupCleanups = new Map<string, () => void>();
-  private groupChangeListeners = new PeerEventChannel<{ hostId: string; roomId?: string }>();
-  private scheduleChangeListeners = new PeerEventChannel<{ hostId: string; scheduleId?: string }>();
-  private uiCardChangeListeners = new PeerEventChannel<UiCardsPeerChangeEvent>();
-  private roleChangeListeners = new PeerEventChannel<{ hostId: string }>();
+  private auxChanges = new PeerAuxiliaryChangeChannels();
   private readonly allowLoopback: boolean;
   private readonly localNodeId: string | undefined;
   private readonly streamIdleTimeoutMs: number | undefined;
@@ -510,8 +509,8 @@ export class PeerHostManager {
         onCatalogInspectionChanged: () => this.onCatalogInspectionChanged?.(next.hostId),
         onSkillsChanged: () => this.onSkillsChanged?.(next.hostId),
         onConnection: (online) => {
-          this.groupChangeListeners.emit({ hostId: next.hostId });
-          this.scheduleChangeListeners.emit({ hostId: next.hostId });
+          this.auxChanges.groups.emit({ hostId: next.hostId });
+          this.auxChanges.schedules.emit({ hostId: next.hostId });
           this.onConnection?.(next.hostId, online);
         },
         onReset: (epoch, full) => this.onReset?.(next.hostId, epoch, full),
@@ -533,29 +532,7 @@ export class PeerHostManager {
       this.sources.set(record.peerId, source);
       this.peerGroupCleanups.set(
         record.peerId,
-        host.realtime.subscribe((event) => {
-          if (event.type === "groups-changed") {
-            this.groupChangeListeners.emit({
-              hostId: next.hostId,
-              ...(event.roomId !== undefined ? { roomId: event.roomId } : {}),
-            });
-          } else if (event.type === "schedules-changed") {
-            this.scheduleChangeListeners.emit({
-              hostId: next.hostId,
-              ...(event.scheduleId !== undefined ? { scheduleId: event.scheduleId } : {}),
-            });
-          } else if (event.type === "ui-cards-changed") {
-            const { cardId, threadId, roomId } = event;
-            this.uiCardChangeListeners.emit({ hostId: next.hostId, cardId, threadId, roomId });
-          } else if (event.type === "roles-changed") {
-            this.roleChangeListeners.emit({ hostId: next.hostId });
-          } else if (event.type === "hello") {
-            this.groupChangeListeners.emit({ hostId: next.hostId });
-            this.scheduleChangeListeners.emit({ hostId: next.hostId });
-            this.uiCardChangeListeners.emit({ hostId: next.hostId });
-            this.roleChangeListeners.emit({ hostId: next.hostId });
-          }
-        }),
+        host.realtime.subscribe((event) => this.auxChanges.dispatch(next.hostId, event)),
       );
       if (this.onPeerRealtime) {
         this.peerRealtimeCleanups.set(
@@ -564,23 +541,26 @@ export class PeerHostManager {
         );
       }
     }
-    this.groupChangeListeners.emit({ hostId: next.hostId });
-    this.scheduleChangeListeners.emit({ hostId: next.hostId });
+    this.auxChanges.groups.emit({ hostId: next.hostId });
+    this.auxChanges.schedules.emit({ hostId: next.hostId });
     void next.start();
     return next;
   }
 
   onGroupChange(listener: (event: { hostId: string; roomId?: string }) => void): () => void {
-    return this.groupChangeListeners.subscribe(listener);
+    return this.auxChanges.groups.subscribe(listener);
   }
   onScheduleChange(listener: (event: { hostId: string; scheduleId?: string }) => void): () => void {
-    return this.scheduleChangeListeners.subscribe(listener);
+    return this.auxChanges.schedules.subscribe(listener);
   }
   onUiCardChange(listener: (event: UiCardsPeerChangeEvent) => void): () => void {
-    return this.uiCardChangeListeners.subscribe(listener);
+    return this.auxChanges.uiCards.subscribe(listener);
+  }
+  onArtifactsChange(listener: (event: ArtifactsPeerChangeEvent) => void): () => void {
+    return this.auxChanges.artifacts.subscribe(listener);
   }
   onRolesChange(listener: (event: { hostId: string }) => void): () => void {
-    return this.roleChangeListeners.subscribe(listener);
+    return this.auxChanges.roles.subscribe(listener);
   }
 
   private collectViews<T>(
@@ -1346,6 +1326,7 @@ export class PeerHostManager {
   private async enableRelay(
     peerId: string,
     signal?: AbortSignal,
+    activate?: (signal: AbortSignal) => Promise<void>,
   ): Promise<c.RemotePeerEnableRelayResult> {
     const client = this.get(peerId);
     const timeout = AbortSignal.timeout(this.relayPoll.timeoutMs);
@@ -1355,28 +1336,15 @@ export class PeerHostManager {
       ...(signal ? [signal] : []),
     ]);
     try {
-      if (!client.record.enabled || client.state !== "connected")
-        throw new Error("Remote peer is not connected");
-      if (client.manifest?.shareOrigins === undefined)
-        throw new Error("Remote peer needs an update to advertise Relay addresses automatically.");
-      await client.enableRemoteRelay(operation);
-      for (;;) {
-        operation.throwIfAborted();
-        if (this.clients.get(peerId) !== client)
-          throw new Error("Remote peer is no longer available");
-        await client.probe(operation).catch(() => undefined);
-        operation.throwIfAborted();
-        if (this.clients.get(peerId) !== client)
-          throw new Error("Remote peer is no longer available");
-        const relayOrigin = client.isHttpReady
-          ? client.manifest?.shareOrigins?.find(({ kind }) => kind === "relay")?.origin
-          : undefined;
-        if (relayOrigin !== undefined) {
-          this.changed(client.hostId);
-          return { ok: true, peer: this.summarize(client), relayOrigin };
-        }
-        await delay(this.relayPoll.intervalMs, undefined, { signal: operation });
-      }
+      const relayOrigin = await enablePeerRelay(
+        client,
+        () => this.clients.get(peerId) === client,
+        operation,
+        this.relayPoll.intervalMs,
+        activate,
+      );
+      this.changed(client.hostId);
+      return { ok: true, peer: this.summarize(client), relayOrigin };
     } catch (error) {
       const message = signal?.aborted
         ? "Relay setup was canceled"
@@ -1579,8 +1547,8 @@ export class PeerHostManager {
     removeSshKeyFiles(client.record.sshKeyPath);
     this.nameSync.forgetPeer(peerId);
     this.clients.delete(peerId);
-    this.groupChangeListeners.emit({ hostId: client.hostId });
-    this.scheduleChangeListeners.emit({ hostId: client.hostId });
+    this.auxChanges.groups.emit({ hostId: client.hostId });
+    this.auxChanges.schedules.emit({ hostId: client.hostId });
     this.onPeerRemoved?.(client.hostId);
     this.changed(client.hostId);
     return true;
@@ -1619,10 +1587,16 @@ export class PeerHostManager {
       });
     });
     const linkOptions = { allowLoopback: this.allowLoopback };
+    const bindAccount = createPeerAccountBinding(
+      options.accountServices,
+      (id) => ({ client: this.clients.get(id), ssh: this.tunnels.get(id)?.liveSignal() }),
+      (id, signal, activate) => this.enableRelay(id, signal, activate),
+    );
     for (const [action, method] of Object.entries(c.REMOTE_PEERS_METHODS))
       rpc.register(method, async (args, ctx) => {
         if (!ctx.auth) throw new RpcError("auth/required", "Authentication required");
         const input = requestOf(args);
+        if (action === "bindAccount") return bindAccount(input, ctx);
         if (action === "list") {
           const forceLatest =
             input !== null &&
@@ -2029,8 +2003,8 @@ export class PeerHostManager {
                 },
                 clearUpgrade: (id) => this.upgrades.clearPeer(id),
                 emitMetadataChanged: (hostId) => {
-                  this.groupChangeListeners.emit({ hostId });
-                  this.scheduleChangeListeners.emit({ hostId });
+                  this.auxChanges.groups.emit({ hostId });
+                  this.auxChanges.schedules.emit({ hostId });
                 },
                 changed: (hostId) => this.changed(hostId),
                 summarize: (nextClient) => this.summarize(nextClient),
@@ -2130,8 +2104,8 @@ export class PeerHostManager {
               record.token === old.token
             ) {
               client.record = record;
-              this.groupChangeListeners.emit({ hostId: client.hostId });
-              this.scheduleChangeListeners.emit({ hostId: client.hostId });
+              this.auxChanges.groups.emit({ hostId: client.hostId });
+              this.auxChanges.schedules.emit({ hostId: client.hostId });
               this.changed(client.hostId);
               return { peer: this.summarize(client) };
             }
@@ -2207,10 +2181,7 @@ export class PeerHostManager {
     for (const peerId of [...this.clients.keys()]) {
       this.resetPeerChannels(peerId, true);
     }
-    this.groupChangeListeners.clear();
-    this.scheduleChangeListeners.clear();
-    this.uiCardChangeListeners.clear();
-    this.roleChangeListeners.clear();
+    this.auxChanges.clear();
     for (const p of this.clients.values()) p.close();
     this.askpass.close();
   }

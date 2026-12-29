@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { ArrowDown01Icon, SlidersHorizontalIcon } from "@hugeicons/core-free-icons";
+import { AltArrowDownIcon, Tuning2Icon } from "@solar-icons/react/linear";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { GroupMember, GroupMemberUsageSnapshot, GroupRoom } from "@codexhost/shared-contracts";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
@@ -918,7 +918,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                     <h1 className={css.mobileRoomTitle} title={room.title}>
                       {room.title}
                     </h1>
-                    <UiIcon icon={ArrowDown01Icon} size={13} className={css.mobileTitleChevron} />
+                    <UiIcon icon={AltArrowDownIcon} size={13} className={css.mobileTitleChevron} />
                   </span>
                   <span className={css.mobileSubtitle} data-group-mobile-subtitle="">
                     <span className={css.mobileSubBase}>{mobileMemberCountText}</span>
@@ -1011,7 +1011,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 data-group-mobile-controls-btn=""
                 onClick={() => openMobileSheet("home")}
               >
-                <UiIcon icon={SlidersHorizontalIcon} size={17} />
+                <UiIcon icon={Tuning2Icon} size={17} />
                 {mobileSummary.showControlsAlertDot && (
                   <span
                     className={css.mobileControlsAlertDot}

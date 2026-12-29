@@ -231,9 +231,15 @@ describe("settings navigation search", () => {
     ["额度", "codexhost-accounts"],
     ["更新", "codexhost-updates"],
     ["关于", "codexhost-about"],
-    ["赞助", "codexhost-sponsor"],
+    ["赞助", "codexhost-about"],
   ])("matches Chinese keyword %s to section %s", (query, expectedId) => {
     expect(matchedRowIds(zhGroups, query)).toContain(expectedId);
+  });
+
+  it("omits a standalone sponsor entry in the system group", () => {
+    const allIds = zhGroups.flatMap((group) => group.rows.map((row) => row.id));
+    expect(allIds).not.toContain("codexhost-sponsor");
+    expect(allIds).toContain("codexhost-about");
   });
 
   it.each([
@@ -252,6 +258,8 @@ describe("settings navigation search", () => {
     ["sync", "codexhost-account-sync"],
     ["remote", "codexhost-connect-devices"],
     ["update", "codexhost-updates"],
+    ["sponsor", "codexhost-about"],
+    ["donate", "codexhost-about"],
   ])("matches English keyword %s to section %s under Chinese locale", (query, expectedId) => {
     expect(matchedRowIds(zhGroups, query)).toContain(expectedId);
   });

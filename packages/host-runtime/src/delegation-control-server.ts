@@ -61,6 +61,10 @@ import {
   routeSidebarBrowserControlRequest,
 } from "./sidebar-browser-bridge-client.js";
 import {
+  isArtifactsControlPostRoute,
+  routeArtifactsPostRequest,
+} from "./artifacts/control-routes.js";
+import {
   isUiCardsControlPostRoute,
   parseUiCardsGetRoute,
   routeUiCardsGetRequest,
@@ -596,6 +600,9 @@ export async function routeDelegationRequest(
     default:
       if (isUiCardsControlPostRoute(route)) {
         return routeUiCardsPostRequest(handlers.api.uiCards, route!, body, callerAuth, signal);
+      }
+      if (isArtifactsControlPostRoute(route)) {
+        return routeArtifactsPostRequest(handlers.api.artifacts, route!, body, callerAuth);
       }
       throw new DelegationControlError("INVALID_ARGUMENT", "Unknown Runtime control route");
   }

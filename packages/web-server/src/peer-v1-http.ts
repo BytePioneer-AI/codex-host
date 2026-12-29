@@ -1,6 +1,13 @@
 /** `/api/peer/v1/*` HTTP route dispatcher extracted from `main.ts`. */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { WebNetworkAccessUrl } from "@codexhost/shared-contracts";
+import { LOCAL_CREDENTIAL } from "./auth.ts";
+import {
+  bindingRequest,
+  summarizeBindingError,
+  type PeerAccountTarget,
+} from "./peer-account-target.ts";
+import { isDirectLoopbackSocket } from "./request-trust.ts";
 import { compressResponse } from "./compression.ts";
 import { servePeerAttachments, type PeerAttachmentsDeps } from "./peer-attachments-http.ts";
 import { servePeerDelegation, type PeerDelegationHttpDeps } from "./peer-delegation-http.ts";
@@ -8,6 +15,7 @@ import { DEFAULT_PEER_CAPABILITIES, peerEndpoint, PeerEndpointError } from "./pe
 import { servePeerPairing } from "./peer-pairing-http.ts";
 import { collectPeerShareOrigins } from "./peer-pairing.ts";
 import type { PeerHostManager } from "./peer-host-manager.ts";
+import { isPeerSidebarBrowserEnabled } from "./peer-sidebar-browser-server.ts";
 import {
   isPeerTerminalsEnabled,
   servePeerTerminalsRpc,
@@ -33,6 +41,7 @@ export interface PeerV1HandlerDeps {
   readonly serverVersion: string;
   readonly localHostname?: (() => string) | undefined;
   readonly peerManager: PeerHostManager;
+  readonly accountTarget?: PeerAccountTarget | undefined;
   readonly peerUpdateController: ReturnType<typeof createPeerUpdateController>;
   readonly peerPairingEnabled: boolean;
   readonly peerDelegationSupported: boolean;
@@ -173,6 +182,35 @@ export async function servePeerV1Request(deps: PeerV1HandlerDeps): Promise<void>
     } catch {
       throw new PeerEndpointError(400, "Invalid JSON request body");
     }
+    if (peerRoute === "account/bind") {
+      if (!deps.accountTarget) throw new PeerEndpointError(404, "Unsupported account binding");
+      if (
+        request.method !== "POST" ||
+        !deps.hasAuth ||
+        deps.credential === LOCAL_CREDENTIAL ||
+        !request.headers.authorization?.startsWith("Bearer ") ||
+        !isDirectLoopbackSocket(request)
+      )
+        throw new PeerEndpointError(403, "SSH peer authentication required");
+      const parsed = bindingRequest.safeParse(parsedBody);
+      if (!parsed.success) throw new PeerEndpointError(400, "Invalid account binding request");
+      const controller = new AbortController();
+      response.once("close", () => {
+        if (!response.writableFinished) controller.abort();
+      });
+      if (response.destroyed) return;
+      const result = await deps
+        .accountTarget(parsed.data, deps.credential, controller.signal)
+        .catch((error: unknown) => {
+          console.warn(
+            "[remote-peers] /api/peer/v1/account/bind failed:",
+            summarizeBindingError(error),
+          );
+          return { state: "error", code: "failed" };
+        });
+      await sendPeerJson(200, result);
+      return;
+    }
     const result = await peerEndpoint(
       request.method ?? "",
       new URL(url, "http://localhost"),
@@ -190,9 +228,11 @@ export async function servePeerV1Request(deps: PeerV1HandlerDeps): Promise<void>
         terminals: peerTerminalsAvailable,
         delegation: peerDelegationAvailable,
         peerPairing: deps.peerPairingEnabled,
+        sshAccountBinding: deps.accountTarget !== undefined,
         ...DEFAULT_PEER_CAPABILITIES,
         selfUpdate: Boolean(deps.chHost.realtime),
         portForward: deps.hasAuth,
+        sidebarBrowser: isPeerSidebarBrowserEnabled(deps.hasAuth),
         hostname: deps.localHostname?.(),
         nodeId: peerManager.selfNodeId(),
         peerNodes: peerManager.peerNodes(),

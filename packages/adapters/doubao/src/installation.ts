@@ -10,6 +10,7 @@ import { DOUBAO_NPM_PACKAGE, doubaoEnvironment, resolveDoubaoExecutable } from "
 /** Version check and update for the official npm distribution `@bytedance/doubao-cli`. */
 export function createDoubaoInstallation(environment: NodeJS.ProcessEnv, command?: string) {
   let update: ((version: string) => Promise<void>) | undefined;
+  let manualUpdateCommand: string | undefined;
   return createInstallationManager({
     async check() {
       const executable = resolveDoubaoExecutable(environment, command);
@@ -21,6 +22,7 @@ export function createDoubaoInstallation(environment: NodeJS.ProcessEnv, command
         allowScripts: DOUBAO_NPM_PACKAGE,
       });
       update = npm?.canUpdate ? npm.update : undefined;
+      manualUpdateCommand = npm?.manualUpdateCommand;
       const latestVersion = npm ? await npm.latest().catch(() => "Unknown") : "Unknown";
       const known = latestVersion !== "Unknown";
       const canUpdate = Boolean(npm?.canUpdate);
@@ -44,6 +46,7 @@ export function createDoubaoInstallation(environment: NodeJS.ProcessEnv, command
             }),
       };
     },
+    manualUpdateCommand: () => manualUpdateCommand,
     async update(state) {
       if (!update) throw new Error("This Doubao CLI installation requires a manual update");
       await update(state.latestVersion);

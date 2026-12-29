@@ -11,7 +11,7 @@ import type {
   PropsRuntime,
 } from "@deepseek-ai/dsh-client-ui-slots";
 import {
-  createShellResizeDeferrer,
+  createLayoutTask,
   IconChevronDownOutlineRegular,
   Toast,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -115,14 +115,14 @@ export function RecentShortcuts(
       width = node.clientWidth;
       node.scrollLeft = viewport.scrollLeft;
     };
-    const deferrer = createShellResizeDeferrer(node, syncScroll);
+    const layoutTask = createLayoutTask(node, syncScroll);
     const observer = new ResizeObserver(() => {
-      if (deferrer.defer()) return;
+      if (layoutTask.deferIfMoving()) return;
       syncScroll();
     });
     observer.observe(node);
     return () => {
-      deferrer.dispose();
+      layoutTask.dispose();
       rememberScroll(node);
       observer.disconnect();
     };

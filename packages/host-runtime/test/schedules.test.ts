@@ -679,7 +679,6 @@ describe("ScheduleEngine & delivery integration", () => {
     const store = await createStore();
     const nowMs = Date.parse("2026-06-15T10:00:00Z");
     const waitingThreads = new Set<string>(["t-wait"]);
-    const releaseWait = Promise.withResolvers<void>();
     const startedThreads: string[] = [];
 
     const engine = new ScheduleEngine({
@@ -727,23 +726,25 @@ describe("ScheduleEngine & delivery integration", () => {
       });
 
       await engine.runNow({ id: s1.id });
-      // Give s1 one poll cycle to detect waiting and release its concurrency slot
-      await new Promise((r) => setTimeout(r, 35));
-      expect(engine.isScheduleOriginatedTurn("t-wait")).toBe(true);
-      expect(engine.occupiedConcurrencySlots).toBe(0);
+      await vi.waitFor(() => {
+        expect(engine.isScheduleOriginatedTurn("t-wait")).toBe(true);
+        expect(engine.occupiedConcurrencySlots).toBe(0);
+      });
 
-      // Even though maxConcurrency=1 and s1 is still active/waiting, s2 starts and finishes immediately!
+      // runNow acknowledges the queued run, not its persisted completion.
       await engine.runNow({ id: s2.id });
-      await new Promise((r) => setTimeout(r, 50));
+      await vi.waitFor(async () => {
+        expect((await engine.get({ id: s2.id })).schedule?.completedRuns).toBe(1);
+      });
       expect(startedThreads).toEqual(["t-wait", "t-fast"]);
-      expect((await engine.get({ id: s2.id })).schedule?.completedRuns).toBe(1);
+      expect(engine.isScheduleOriginatedTurn("t-wait")).toBe(true);
 
       waitingThreads.delete("t-wait");
-      releaseWait.resolve();
       await engine.waitForIdle();
       expect(engine.isScheduleOriginatedTurn("t-wait")).toBe(false);
     } finally {
       engine.close();
+      await engine.waitForIdle();
       await store.close();
     }
   });

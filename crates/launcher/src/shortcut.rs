@@ -423,7 +423,7 @@ fn macos_shortcut_info_plist(version: &str, has_icon: bool) -> String {
 <plist version="1.0">
 <dict>
   <key>CFBundleDisplayName</key>
-  <string>codexhost</string>
+  <string>CodexHost</string>
   <key>CFBundleExecutable</key>
   <string>codexhost</string>
 {icon_entry}  <key>CFBundleIdentifier</key>
@@ -431,7 +431,7 @@ fn macos_shortcut_info_plist(version: &str, has_icon: bool) -> String {
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>codexhost</string>
+  <string>CodexHost</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -659,8 +659,8 @@ fn windows_shortcut_paths() -> Result<Vec<PathBuf>, Box<dyn Error>> {
         PathBuf::from(profile).join("Desktop")
     };
     Ok(vec![
-        desktop.join("codexhost.lnk"),
-        windows_start_menu_dir()?.join("codexhost.lnk"),
+        desktop.join("CodexHost.lnk"),
+        windows_start_menu_dir()?.join("CodexHost.lnk"),
     ])
 }
 
@@ -888,6 +888,9 @@ mod tests {
 
         assert!(is_managed_macos_shortcut(&bundle));
         let plist = fs::read_to_string(bundle.join("Contents/Info.plist")).unwrap();
+        assert!(plist.contains("<key>CFBundleDisplayName</key>\n  <string>CodexHost</string>"));
+        assert!(plist.contains("<key>CFBundleName</key>\n  <string>CodexHost</string>"));
+        assert!(plist.contains("<key>CFBundleExecutable</key>\n  <string>codexhost</string>"));
         assert!(plist.contains("com.codexhost.npm-shortcut"));
         assert!(plist.contains("<string>codexhost.icns</string>"));
         assert!(plist.contains("<key>LSMinimumSystemVersion</key>\n  <string>13.0</string>"));

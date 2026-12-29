@@ -1,8 +1,19 @@
-import type { ChildProcess, ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import {
+  execFile,
+  type ChildProcess,
+  type ChildProcessWithoutNullStreams,
+  type spawn,
+} from "node:child_process";
+import type * as childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof childProcess>()),
+  execFile: vi.fn(),
+}));
 
 import { spawnOfficialAppServerConnection } from "../src/official-app-server-connection.js";
 import {
@@ -12,11 +23,15 @@ import {
 
 class FakeProcess extends EventEmitter {
   pid: number | undefined = 123;
+  exitCode: number | null = null;
+  signalCode: NodeJS.Signals | null = null;
   readonly stdin = new PassThrough();
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
   readonly kill = vi.fn<(signal?: NodeJS.Signals) => boolean>(() => true);
 }
+
+const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
 
 function lifecycle(child: FakeProcess, endInput?: () => void) {
   return new OfficialProcessLifecycle(child as unknown as ChildProcess, {
@@ -25,7 +40,12 @@ function lifecycle(child: FakeProcess, endInput?: () => void) {
   });
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.mocked(execFile).mockReset();
+  if (platformDescriptor) Object.defineProperty(process, "platform", platformDescriptor);
+});
 
 describe("official process ownership", () => {
   it("waits for actual exit after stdout closes", async () => {
@@ -134,6 +154,47 @@ describe("official process ownership", () => {
     await failure;
     child.emit("exit", 0, null);
     await expect(process.closed).resolves.toMatchObject({ code: 0 });
+  });
+
+  it("terminates the entire Windows process tree with taskkill /T /F on stop and requestClose", async () => {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    vi.spyOn(process, "kill").mockImplementation(() => true);
+    const child = new FakeProcess();
+    child.pid = 4567;
+    const calls: string[][] = [];
+    vi.mocked(execFile).mockImplementation(((
+      _command: string,
+      args: string[],
+      options: { windowsHide?: boolean },
+      callback: (error: Error | null, stdout: string, stderr: string) => void,
+    ) => {
+      expect(options.windowsHide).toBe(true);
+      calls.push(args);
+      if (args[1] === "4567") {
+        child.exitCode = 1;
+        child.emit("exit", 1, null);
+      }
+      callback(null, "", "");
+    }) as typeof execFile);
+
+    const owner = lifecycle(child, () => {
+      // Simulate unresponsive codex.exe that ignores stdin EOF.
+    });
+    await expect(owner.stop()).resolves.toEqual({ code: 1, signal: null });
+    expect(calls).toEqual([["/PID", "4567", "/T", "/F"]]);
+    expect(child.kill).not.toHaveBeenCalled();
+
+    const child2 = new FakeProcess();
+    child2.pid = 4568;
+    const owner2 = lifecycle(child2);
+    owner2.requestClose();
+    await vi.waitFor(() =>
+      expect(calls).toEqual([
+        ["/PID", "4567", "/T", "/F"],
+        ["/PID", "4568", "/T", "/F"],
+      ]),
+    );
+    expect(child2.kill).not.toHaveBeenCalled();
   });
 });
 

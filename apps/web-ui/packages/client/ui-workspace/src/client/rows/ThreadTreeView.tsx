@@ -11,6 +11,7 @@ import {
 } from "react";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceBrowserProps } from "../contract/slots.ts";
+import type { SessionOpeningState } from "../navigation.ts";
 import { deriveThreadForest, type SessionNode } from "../tree.ts";
 import {
   THREAD_CHILDREN_INITIAL_LIMIT,
@@ -29,6 +30,12 @@ const EMPTY_EXPANSION: Readonly<Record<string, boolean>> = {};
 const EMPTY_FOREST: readonly SessionNode[] = [];
 const EMPTY_HIDDEN_MEMBER_IDS: ReadonlySet<string> = new Set();
 const DEFAULT_ROW_KEY_OF = (id: string): string => `session:${id}`;
+const IDLE_SESSION_OPENING: SessionOpeningState = { state: "idle" };
+const EMPTY_PANEL_INFO = { activePanelId: null as string | null };
+const useNoSessionOpening = <R,>(selector: (state: SessionOpeningState) => R): R =>
+  selector(IDLE_SESSION_OPENING);
+const useNoPanelInfo = <R,>(selector: (info: { readonly activePanelId: string | null }) => R): R =>
+  selector(EMPTY_PANEL_INFO);
 
 const ThreadTreeContext = createContext<{
   t: WorkspaceBrowserProps["t"];
@@ -58,7 +65,6 @@ const ThreadTreeContext = createContext<{
   rootId: (id: SessionId) => SessionId;
   reveal: (id: SessionId) => void;
   selectSidebarRow: (id: SessionId) => void;
-  isSidebarSelection: (id: SessionId) => boolean;
   prewarmSession: (id: SessionId) => void;
   cancelPrewarmSession: () => void;
 }>({
@@ -80,7 +86,6 @@ const ThreadTreeContext = createContext<{
   rootId: (id) => id,
   reveal: () => {},
   selectSidebarRow: () => {},
-  isSidebarSelection: () => false,
   prewarmSession: () => {},
   cancelPrewarmSession: () => {},
 });
@@ -199,44 +204,80 @@ export function ThreadTreeViewProvider({
     if (rawForest !== forest) addForest(rawForest);
     return result;
   }, [forest, rawForest]);
-  // A row selection remains local to this browser until navigation leaves it.
-  // Both reveal effects consult it, including when the current row is clicked again.
-  const sidebarSelection = useRef<SessionId | undefined>(undefined);
-  const isSidebarSelection = useCallback((id: SessionId) => sidebarSelection.current === id, []);
-  const selectSidebarRow = useCallback(
-    (id: SessionId) => {
-      sidebarSelection.current = id;
-      setRevealedId(undefined);
-      actions.setThreadsExpanded(targets.get(id)?.ancestors ?? [], true);
-    },
-    [actions, targets],
-  );
+  // Clicking a visible sidebar row or switching the active Thread preserves existing
+  // Thread folds; only explicit reveal() requests (e.g. search results) expand ancestors.
+  const useSessionOpening = browser.useSessionOpening ?? useNoSessionOpening;
+  const usePanelInfo = browser.usePanelInfo ?? useNoPanelInfo;
+  const opening = useSessionOpening((state) => state);
+  const activePanelId = usePanelInfo((info) => info.activePanelId);
+  const pendingRevealExpandRef = useRef<SessionId | undefined>(undefined);
+  const sawRevealOpeningRef = useRef<SessionId | undefined>(undefined);
+  const clearPendingReveal = useCallback(() => {
+    pendingRevealExpandRef.current = undefined;
+    sawRevealOpeningRef.current = undefined;
+    setRevealedId(undefined);
+  }, []);
+  const selectSidebarRow = useCallback(() => {
+    clearPendingReveal();
+  }, [clearPendingReveal]);
   const reveal = useCallback(
     (id: SessionId) => {
-      sidebarSelection.current = undefined;
       setRevealedId(id);
       const target = targets.get(id);
-      if (target === undefined) return;
-      actions.setThreadsExpanded(target.ancestors, true);
+      if (target === undefined) {
+        pendingRevealExpandRef.current = id;
+        sawRevealOpeningRef.current =
+          opening.state === "loading" && opening.sessionId === id ? id : undefined;
+        return;
+      }
+      pendingRevealExpandRef.current = undefined;
+      sawRevealOpeningRef.current = undefined;
+      if (target.ancestors.length > 0) {
+        actions.setThreadsExpanded(target.ancestors, true);
+      }
     },
-    [actions, targets],
+    [actions, opening, targets],
   );
   const current = Object.values(list.byId).find((row) => (row.retainedBy.mainView ?? 0) > 0)?.id;
-  const navigationSeen = useRef("");
+  const prevCurrentRef = useRef<SessionId | undefined>(current);
+  const prevPanelIdRef = useRef<string | null>(activePanelId);
   useEffect(() => {
-    if (current === undefined) {
-      navigationSeen.current = "";
+    const prevCurrent = prevCurrentRef.current;
+    prevCurrentRef.current = current;
+    const currentChanged = prevCurrent !== current;
+    const prevPanelId = prevPanelIdRef.current;
+    prevPanelIdRef.current = activePanelId;
+    const panelOpened = activePanelId !== null && activePanelId !== prevPanelId;
+    if (revealedId === undefined) return;
+    if (opening.state === "loading" && opening.sessionId === revealedId) {
+      sawRevealOpeningRef.current = revealedId;
+    }
+    const supersededByOpening =
+      (opening.state === "loading" && opening.sessionId !== revealedId) ||
+      (opening.state === "error" && opening.sessionId === revealedId);
+    const abortedAfterLoading =
+      sawRevealOpeningRef.current === revealedId &&
+      opening.state === "idle" &&
+      current !== revealedId;
+    const supersededByNavigation =
+      (currentChanged && current !== undefined && current !== revealedId) || panelOpened;
+    if (supersededByOpening || abortedAfterLoading || supersededByNavigation) {
+      clearPendingReveal();
       return;
     }
-    if (revealedId !== undefined && current === revealedId) setRevealedId(undefined);
-    const target = targets.get(current);
-    if (target === undefined) return;
-    // Only a change of the open Thread counts as navigation; tree or group
-    // changes and live activity must not reopen what the user folded.
-    if (navigationSeen.current === current) return;
-    navigationSeen.current = current;
-    if (!isSidebarSelection(current)) reveal(current);
-  }, [current, isSidebarSelection, reveal, revealedId, targets]);
+    if (pendingRevealExpandRef.current === revealedId) {
+      const target = targets.get(revealedId);
+      if (target !== undefined) {
+        pendingRevealExpandRef.current = undefined;
+        if (target.ancestors.length > 0) {
+          actions.setThreadsExpanded(target.ancestors, true);
+        }
+      }
+    }
+    if (current === revealedId && pendingRevealExpandRef.current !== revealedId) {
+      clearPendingReveal();
+    }
+  }, [actions, activePanelId, clearPendingReveal, current, opening, revealedId, targets]);
   const childrenLoadState = useCallback(
     (parentId: string): ThreadChildrenLoadState =>
       list.parentChildrenHistory?.[parentId as SessionId] ?? "idle",
@@ -351,7 +392,6 @@ export function ThreadTreeViewProvider({
       rootId: (id: SessionId) => targets.get(id)?.root.id ?? id,
       reveal,
       selectSidebarRow,
-      isSidebarSelection,
       prewarmSession: browser.prewarmSession ?? (() => {}),
       cancelPrewarmSession: browser.cancelPrewarmSession ?? (() => {}),
     }),
@@ -372,7 +412,6 @@ export function ThreadTreeViewProvider({
       targets,
       reveal,
       selectSidebarRow,
-      isSidebarSelection,
       collapseStyle,
       explicitlyChosen,
       promptOccurrence,

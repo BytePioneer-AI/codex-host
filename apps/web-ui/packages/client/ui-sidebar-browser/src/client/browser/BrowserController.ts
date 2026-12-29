@@ -45,7 +45,6 @@ export interface BrowserControllerState {
 export interface BrowserControllerOptions {
   readonly tabId: TabId;
   readonly signal: AbortSignal;
-  readonly applicationOrigin: string;
   readonly initial: BrowserTabState | undefined;
   readonly actions: BoundActions<BrowserStore>;
   readonly createPage: BrowserPageFactory;
@@ -385,11 +384,7 @@ export class BrowserController implements HostObservable<BrowserControllerState>
   }
 
   private parse(value: string): BrowserAddressResult {
-    return parseBrowserAddress(
-      value,
-      this.options.applicationOrigin,
-      this.options.preferences.searchEngine(),
-    );
+    return parseBrowserAddress(value, this.options.preferences.searchEngine());
   }
 
   private addressFailed(reason: BrowserAddressFailure): void {
@@ -414,7 +409,6 @@ export interface BrowserMountRequest {
   readonly tabId: TabId;
   readonly signal: AbortSignal;
   readonly viewportId: string;
-  readonly applicationOrigin: string;
   readonly initial: BrowserTabState | undefined;
   readonly initialUrl: string | undefined;
   readonly openTab: (request: BrowserOpenTabRequest) => void;

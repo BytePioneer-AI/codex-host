@@ -8,6 +8,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { isIP, type Socket } from "node:net";
 import type { IncomingMessage } from "node:http";
+import { CHROME_EXTENSION_ID } from "@codexhost/shared-contracts/chrome-extension-browser";
 
 import { isLocalNetworkAddress, isSharedAddressSpace } from "./network-urls.ts";
 
@@ -63,18 +64,19 @@ function lastHeaderValue(value: string | string[] | undefined): string | undefin
   return last === undefined || last === "" ? undefined : last;
 }
 
-/**
- * Whether this request reached the server directly from this computer through a local address.
- * @param request - the request; its socket's local port is the listening port.
- */
-export function isLocalConnection(request: IncomingMessage): boolean {
+/** SSH forwards the Hub's loopback port, so this check alone never grants local privileges. */
+export function isDirectLoopbackSocket(request: IncomingMessage): boolean {
   const address = normalizedAddress(request.socket.remoteAddress);
   if (!isLoopbackAddress(address)) return false;
-  const forwarded = Object.keys(request.headers).some(
+  return !Object.keys(request.headers).some(
     (name) =>
       name === "forwarded" || name.startsWith("x-forwarded-") || name === RELAY_V2_BRIDGE_HEADER,
   );
-  if (forwarded) return false;
+}
+
+/** Whether this request reached the server directly through its own local address and port. */
+export function isLocalConnection(request: IncomingMessage): boolean {
+  if (!isDirectLoopbackSocket(request)) return false;
   try {
     const { hostname, port } = new URL(`http://${request.headers.host ?? ""}`);
     return (
@@ -253,5 +255,17 @@ export class RequestTrust {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Content-Security-Policy `frame-ancestors` directive. Allows the local Chrome extension side
+   * panel iframe to embed the Web UI only on direct local (non-relay) requests.
+   */
+  frameAncestorsCsp(request: IncomingMessage): string {
+    return !this.isRelay(request) &&
+      isLocalConnection(request) &&
+      request.headers["sec-fetch-dest"] === "iframe"
+      ? `frame-ancestors 'self' chrome-extension://${CHROME_EXTENSION_ID}`
+      : "frame-ancestors 'self'";
   }
 }

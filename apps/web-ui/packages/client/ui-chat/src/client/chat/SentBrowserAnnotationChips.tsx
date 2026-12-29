@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { CursorRectangleSelection01Icon, Globe02Icon } from "@hugeicons/core-free-icons";
+import { GlobalIcon, SelectionIcon } from "@solar-icons/react/linear";
 import {
   browserAnnotationHost,
   browserAnnotationLabel,
@@ -140,13 +140,7 @@ function SentBrowserAnnotationPopover({
       }}
     >
       <div className={css.previewPage}>
-        <UiIcon
-          icon={Globe02Icon}
-          size={12}
-          strokeWidth={1.65}
-          className={css.previewGlobe}
-          aria-hidden="true"
-        />
+        <UiIcon icon={GlobalIcon} size={12} className={css.previewGlobe} aria-hidden="true" />
         <div className={css.previewPageMeta}>
           {item.pageTitle && <div className={css.previewPageTitle}>{item.pageTitle}</div>}
           <div className={css.previewUrl}>{item.url}</div>
@@ -278,13 +272,7 @@ export function SentBrowserAnnotationChips({
               );
             }}
           >
-            <UiIcon
-              icon={CursorRectangleSelection01Icon}
-              size={12}
-              strokeWidth={1.65}
-              className={css.chipIcon}
-              aria-hidden="true"
-            />
+            <UiIcon icon={SelectionIcon} size={12} className={css.chipIcon} aria-hidden="true" />
             <span className={css.chipLabel}>{label}</span>
             {host !== "" && <span className={css.chipHost}>{host}</span>}
             {hasNote && (

@@ -228,6 +228,13 @@ export class AccessAuth {
     maxAge: number,
     name = this.cookieNames(request).primary,
   ): string {
+    const isExtensionIframe =
+      !this.trust.isRelay(request) &&
+      isLocalConnection(request) &&
+      request.headers["sec-fetch-dest"] === "iframe";
+    if (isExtensionIframe) {
+      return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=None; Secure; Partitioned; Max-Age=${String(maxAge)}`;
+    }
     const secure = this.trust.secure(request) ? "; Secure" : "";
     return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${String(maxAge)}${secure}`;
   }

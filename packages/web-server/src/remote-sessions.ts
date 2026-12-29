@@ -22,7 +22,6 @@ import {
   DROPPED_FOLDER_RESOLVE_METHOD,
   harnessConfigurationStateSchema,
   harnessInspectParamsSchema,
-  harnessModelRefFromKey,
   hostThreadIdSchema,
   REMOTE_PEER_HOST_ID_PREFIX,
   RELATED_THREADS_FOLLOW_METHOD,
@@ -50,7 +49,6 @@ import {
   type SkillsListResult,
 } from "@codexhost/shared-contracts";
 import { permissionCommand } from "./ch-harness-commands.ts";
-import type { ModelSelection } from "./ch-harness-catalog.ts";
 import { ChInteractions, type ChInteractionsQuestionAnsweredEvent } from "./ch-interactions.ts";
 import { ChThreadHistory } from "./ch-thread-history.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
@@ -151,18 +149,17 @@ import {
 import type { WebGroupsSidebarVisibility } from "./group-sidebar-visibility.ts";
 
 import {
-  PEER_PREFERENCE_WRITE_ATTEMPTS,
   PROXY_NOT_FOUND_HEADERS,
   REMOTE_SESSION_PREFIX as PREFIX,
   assertLocalRelatedRoute,
   hasContentPartType,
   hasNonTextContentPart,
   hostsSchema,
-  isPreferenceRevisionConflict,
   pageSchema,
   peerThreadRow,
   remoteSessionId,
   remoteSessionIdentity,
+  shouldFetchRemoteUsage,
 } from "./remote-session-helpers.ts";
 
 export { remoteSessionId, remoteSessionIdentity };
@@ -1095,40 +1092,11 @@ export class RemoteSessions {
       return baseline;
     };
   }
-  /** Peer preferences replace the whole per-Harness entry. Keep the saved mode on Model
-   * changes and retry from the latest revision if another client saves first. */
-  private async rememberPeerSelection(
-    peerSource: PeerThreadSource,
-    selection: ModelSelection,
-    permissionModeId?: string,
-  ): Promise<void> {
-    const { provider, model, reasoningEffort } = selection;
-    const preferences = peerSource.preferences;
-    for (let attempt = 0; ; attempt++) {
-      const { revision, configuration } = await preferences.readForWrite(provider, attempt > 0);
-      try {
-        const mode = permissionModeId ?? configuration?.permissionModeId;
-        await preferences.remember(
-          provider,
-          {
-            model: harnessModelRefFromKey(model),
-            thinkingOptionId: reasoningEffort,
-            ...(mode ? { permissionModeId: mode } : {}),
-          },
-          revision,
-        );
-        return;
-      } catch (error) {
-        if (attempt + 1 >= PEER_PREFERENCE_WRITE_ATTEMPTS || !isPreferenceRevisionConflict(error))
-          throw error;
-      }
-    }
-  }
   private async rememberDraftSelection(draft: RemoteProjectDraft, permissionModeId?: string) {
     const peer = this.peers?.source(draft.target.hostId);
     if (!peer || !draft.selection) return;
     try {
-      await this.rememberPeerSelection(peer, draft.selection, permissionModeId);
+      await peer.preferences.rememberSelection(draft.selection, permissionModeId);
       // The Peer's preference events stay on its own hub.
       for (const candidate of this.drafts.values()) {
         if (candidate.target.hostId === draft.target.hostId) candidate.invalidateCatalog();
@@ -3965,16 +3933,9 @@ export class RemoteSessions {
   ): void {
     const updatedAt = view.thread.updatedAt;
     const lastTurnId = view.thread.turns.at(-1)?.id;
-    const previous = entry.usageRequest;
-    if (
-      previous?.view === view &&
-      (previous.pending ||
-        (!force &&
-          previous.updatedAt === updatedAt &&
-          previous.lastTurnId === lastTurnId &&
-          Date.now() < previous.retryAt))
-    ) {
-      if (force && previous.pending) previous.dirty = true;
+    const decision = shouldFetchRemoteUsage(entry, view, updatedAt, lastTurnId, force);
+    if (decision !== "fetch") {
+      if (decision === "defer" && entry.usageRequest) entry.usageRequest.dirty = true;
       return;
     }
     const request: NonNullable<Entry["usageRequest"]> = {

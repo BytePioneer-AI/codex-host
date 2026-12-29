@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { PuzzleIcon } from "@hugeicons/core-free-icons";
+import { Widget2Icon } from "@solar-icons/react/linear";
 import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { SidebarPanelIconOwnerProps } from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
@@ -13,7 +13,7 @@ export function PluginsIcon({
 }: Pick<SidebarPanelIconOwnerProps, "size"> & { updateAvailable?: boolean }) {
   return (
     <span className={css.icon} data-update-available={updateAvailable || undefined}>
-      <UiIcon icon={PuzzleIcon} size={size <= 16 ? 16 : 17} />
+      <UiIcon icon={Widget2Icon} size={size <= 16 ? 16 : 17} />
       {updateAvailable ? <span className={css.badge} aria-hidden="true" /> : null}
     </span>
   );

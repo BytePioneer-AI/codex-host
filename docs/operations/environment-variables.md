@@ -54,6 +54,7 @@
 | `CODEXHOST_WEB_PUBLIC_URL` | 指定远程访问链接与二维码首选的公开 HTTP(S) 根地址（不含路径、查询串与用户信息）。 | 未设置 | 支持持久化（`service.json` / `codexhost web --public-url`） |
 | `CODEXHOST_WEB_TRUSTED_PROXIES` | 逗号分隔的可信反向代理 IP 列表，仅匹配来源才采信 `x-forwarded-*` 请求头。 | 未设置（忽略转发头） | 支持持久化（`service.json` / `codexhost web --trusted-proxy`） |
 | `CODEXHOST_WEB_STUN_URLS` | 覆盖侧栏浏览器 WebRTC 直连使用的逗号分隔 `stun:` 服务器列表；设为空字符串禁用 STUN。 | 内置默认 STUN 列表 | 无 |
+| `CODEXHOST_ARTIFACTS_SHARE_API_URL` | 覆盖 Artifacts 官方公网在线分享 API 端点（面向自托管或测试环境）。 | `https://share-api.chost.dev` | 无 |
 | `CODEXHOST_DEFAULT_WORKSPACE` | 前台 `web-server` 默认工作区根目录。 | `~/codexhost-workspace` | CLI `--workspace` |
 | `CODEXHOST_HARNESSES` | 逗号分隔的前台 Web 启用 Harness 列表（`all` 表示全部）。 | 启用全部已打包会话 Harness | CLI `--harness` |
 | `CODEXHOST_IMPORT_RECENT` | 启动前台 `web-server` 时自动导入最近原生会话的条数上限。 | 未设置（不自动导入） | CLI `--import-recent` |
@@ -67,6 +68,7 @@
 | `CODEXHOST_DISABLE_PEER_PAIRING` | 禁用 `/api/peer/v1/peers` 与 SSH 互配引入端点。 | 默认开启；设为 `1` 禁用 | 无 |
 | `CODEXHOST_DISABLE_PEER_DELEGATION` | 禁用 `/api/peer/v1/delegation` 跨机委派端点。 | 默认开启；设为 `1` 禁用 | 无 |
 | `CODEXHOST_DISABLE_PEER_TERMINALS` | 禁用 `/api/peer/v1/terminals/*` 远端侧栏终端端点及相关能力声明。 | 默认开启；设为 `1` 禁用 | 无 |
+| `CODEXHOST_DISABLE_PEER_SIDEBAR_BROWSER` | 禁用 `/api/peer/v1/sidebar-browser` 远端侧栏浏览器串流端点及相关能力声明。 | 默认开启；设为 `1` 禁用 | 无 |
 | `CODEXHOST_RELAY_DATA_DIR` | 自建 `remote-relay` 服务端保存证书与注册名称的数据目录。 | `./data`（Docker 镜像默认 `/data`） | CLI `--data-dir` |
 | `CODEXHOST_RELAY_ACME_DIRECTORY` | 覆盖 `remote-relay` 与 Web 端自动申请证书使用的 ACME 目录 URL（如 Let's Encrypt staging 或自建 CA）。 | 默认生产 ACME 目录 | 无 |
 | `CODEXHOST_SSH_ASKPASS_TIMEOUT_MS` | 覆盖内置跨平台 OpenSSH `SSH_ASKPASS` 交互回调超时时间（毫秒）。 | `120000`（正整数） | 无 |

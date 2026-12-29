@@ -162,6 +162,8 @@ export interface RightbarOwnerProps {
    * Independent of whether a track is currently reserved, preventing push/overlay oscillation.
    */
   trackedCenterWidth?: number;
+  /** Whether the frame is currently in phone/foldable overlay-drawer presentation. */
+  phone?: boolean;
 }
 
 /** Required services (cordis fiber inject — the loader passes all module exports as an object plugin). */

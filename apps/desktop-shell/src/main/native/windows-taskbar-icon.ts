@@ -52,7 +52,7 @@ export function syncWindowsTaskbarIcon(
       "Windows",
       "Start Menu",
       "Programs",
-      "codexhost.lnk",
+      "CodexHost.lnk",
     );
     const stat = fs.lstatSync(link, { bigint: true, throwIfNoEntry: false });
     if (!stat?.isFile() || stat.ino === 0n || stat.nlink > 2n) return false;

@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { Readable, Writable } from "node:stream";
 
 import { sanitizeDiagnosticTail } from "@codexhost/harness-adapter";
+import { terminateWindowsProcessTree } from "@codexhost/harness-discovery";
 import {
   ClientSideConnection,
   ndJsonStream,
@@ -486,12 +487,19 @@ export class KimiAcpTransport {
         gracefulMs > 0 ? await waitForChildExit(child, gracefulMs) : hasChildExited(child);
 
       if (!exitedGracefully && !hasChildExited(child)) {
-        try {
-          child.kill("SIGTERM");
-        } catch {
-          // Ignore
-        }
         const termMs = Math.max(1, this.#closeTimeoutMs - gracefulMs);
+        if (process.platform === "win32") {
+          await terminateWindowsProcessTree(child.pid, {
+            hasExited: () => hasChildExited(child),
+            timeoutMs: Math.max(termMs, 5_000),
+          });
+        } else {
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // Ignore
+          }
+        }
         await waitForChildExit(child, termMs);
       }
 

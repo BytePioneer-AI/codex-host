@@ -13,11 +13,11 @@ import {
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
-  Clock04Icon,
-  CursorRectangleSelection01Icon,
-  Globe02Icon,
-  TaskDone01Icon,
-} from "@hugeicons/core-free-icons";
+  ClipboardCheckIcon,
+  ClockCircleIcon,
+  GlobalIcon,
+  SelectionIcon,
+} from "@solar-icons/react/linear";
 import {
   browserAnnotationHost,
   browserAnnotationLabel,
@@ -58,6 +58,8 @@ import {
 import { startUnifiedUrlDownload } from "../download-dispatch.ts";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import { UiCardView } from "../ui-cards/UiCardView.tsx";
+import type { ArtifactStreamEvent } from "@codexhost/shared-contracts/artifacts";
+import { GroupArtifactEventCards } from "../artifacts/entry/GroupArtifactEvents.tsx";
 import {
   formatAttachmentBytes,
   groupAttachmentDownloadUrl,
@@ -83,6 +85,7 @@ import {
   type GroupMarkdownImageLabels,
   type GroupOpenFileOptions,
 } from "./GroupMessageMarkdown.tsx";
+import type { SessionCatalogLookup } from "../chat-links.ts";
 import { formatWorkDuration } from "./live-activity.ts";
 import {
   EMPTY_GROUP_ANNOTATIONS,
@@ -237,7 +240,7 @@ function GroupBrowserAnnotationChips({
             }}
           >
             <UiIcon
-              icon={CursorRectangleSelection01Icon}
+              icon={SelectionIcon}
               size={12}
               strokeWidth={1.65}
               className={browserChipCss.chipIcon}
@@ -279,7 +282,7 @@ function GroupBrowserAnnotationChips({
           >
             <div className={browserChipCss.previewPage}>
               <UiIcon
-                icon={Globe02Icon}
+                icon={GlobalIcon}
                 size={12}
                 strokeWidth={1.65}
                 className={browserChipCss.previewGlobe}
@@ -578,6 +581,7 @@ export function formatGroupPrivateVisibilityLabel(
 
 export interface GroupTimelineRowProps {
   readonly msg: GroupMessage;
+  readonly artifactEvents?: readonly ArtifactStreamEvent[] | undefined;
   readonly deliveryReceipt?: InlineSteerReceiptSummary | undefined;
   readonly privateVisibilityLabel?: string | undefined;
   readonly interactionAnswerMemberName?: string | undefined;
@@ -606,7 +610,8 @@ export interface GroupTimelineRowProps {
   readonly onInsertAnnotatedImage?: ((file: File) => boolean | void) | undefined;
   readonly expandCodeLabel: (count: number) => string;
   readonly collapseCodeLabel: string;
-  readonly onJumpThread: (threadId: string) => void;
+  readonly onJumpThread: (threadId: string, fallbackThreadId?: string) => void;
+  readonly sessionCatalog?: SessionCatalogLookup | undefined;
   readonly onReply: (message: GroupMessage) => void;
   readonly onCopyMessage?: ((text: string) => boolean | Promise<boolean> | void) | undefined;
   readonly onOpenExternalLink: (href: string) => void;
@@ -624,6 +629,7 @@ export interface GroupTimelineRowProps {
 
 export const GroupTimelineRow = memo(function GroupTimelineRow({
   msg,
+  artifactEvents,
   deliveryReceipt,
   privateVisibilityLabel,
   interactionAnswerMemberName,
@@ -653,6 +659,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   expandCodeLabel,
   collapseCodeLabel,
   onJumpThread,
+  sessionCatalog,
   onReply,
   onCopyMessage,
   onOpenExternalLink,
@@ -786,6 +793,13 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             </button>
           )}
         </span>
+        {artifactEvents !== undefined && artifactEvents.length > 0 && (
+          <GroupArtifactEventCards
+            events={artifactEvents}
+            hostId={roomHostId}
+            className={css.groupUiCard}
+          />
+        )}
       </div>
     );
   }
@@ -930,7 +944,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             title={t("timeline.scheduleBadge", { name: msg.schedule.name })}
             data-group-msg-schedule={msg.schedule.id}
           >
-            <UiIcon icon={Clock04Icon} size={11} />
+            <UiIcon icon={ClockCircleIcon} size={11} />
             <span className={css.scheduleBadgeText}>
               {t("timeline.scheduleBadge", { name: msg.schedule.name })}
             </span>
@@ -1018,7 +1032,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           >
             {replyQuoteNode}
             <div className={css.interactionAnswerHeader}>
-              <UiIcon icon={TaskDone01Icon} size={12} className={css.interactionAnswerIcon} />
+              <UiIcon icon={ClipboardCheckIcon} size={12} className={css.interactionAnswerIcon} />
               <span className={css.interactionAnswerTitle}>
                 {t("timeline.interactionAnswerTitle", { name: receiptMemberName })}
               </span>
@@ -1084,6 +1098,13 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           <UiCardView
             cardId={msg.uiCardId}
             roomId={msg.roomId}
+            hostId={roomHostId}
+            className={hasText ? css.groupUiCardSpaced : css.groupUiCard}
+          />
+        )}
+        {artifactEvents !== undefined && artifactEvents.length > 0 && (
+          <GroupArtifactEventCards
+            events={artifactEvents}
             hostId={roomHostId}
             className={hasText ? css.groupUiCardSpaced : css.groupUiCard}
           />
@@ -1164,7 +1185,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
               title={t("timeline.scheduleBadge", { name: msg.schedule.name })}
               data-group-msg-schedule={msg.schedule.id}
             >
-              <UiIcon icon={Clock04Icon} size={11} />
+              <UiIcon icon={ClockCircleIcon} size={11} />
               <span className={css.scheduleBadgeText}>
                 {t("timeline.scheduleBadge", { name: msg.schedule.name })}
               </span>
@@ -1250,6 +1271,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
               onOpenFileLink={onOpenFileLink}
               onOpenContextMenu={onOpenContextMenu}
               onJumpThread={onJumpThread}
+              sessionCatalog={sessionCatalog}
             />
           )}
           {msg.uiCardId !== undefined && msg.uiCardId.length > 0 && (
@@ -1258,6 +1280,13 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
               roomId={msg.roomId}
               hostId={senderHostId ?? roomHostId}
               recipientName={displayName}
+              className={css.groupUiCard}
+            />
+          )}
+          {artifactEvents !== undefined && artifactEvents.length > 0 && (
+            <GroupArtifactEventCards
+              events={artifactEvents}
+              hostId={senderHostId ?? roomHostId}
               className={css.groupUiCard}
             />
           )}

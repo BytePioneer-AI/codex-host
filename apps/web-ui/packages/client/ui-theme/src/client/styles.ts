@@ -1,7 +1,6 @@
 import type { Context } from "@deepseek-ai/cordis";
 import "../styles/fonts.css";
 import "../styles/base.css";
-import "../styles/corner-shape.css";
 import "../styles/design-platform.css";
 import "../styles/focus.css";
 import "../styles/onboarding.css";

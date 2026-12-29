@@ -34,11 +34,27 @@ fn bind_request(
     let object = request
         .as_object_mut()
         .ok_or_else(|| invalid("The update request must be a JSON object"))?;
+    let requested_target = match object.get("restart_target") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if value == "desktop" || value == "web" => Some(value.as_str()),
+        Some(_) => return Err(invalid("The update restart target must be desktop or web")),
+    };
+    let restart_desktop = match requested_target {
+        Some("desktop") => desktop_running,
+        Some("web") => false,
+        None => desktop_running && !desktop_shell_running,
+        Some(_) => unreachable!(),
+    };
+    let restart_desktop_shell = desktop_shell_running
+        || object
+            .get("restart_desktop_shell")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
     object.insert(
         "restart_target".into(),
-        Value::String(if desktop_running { "desktop" } else { "web" }.into()),
+        Value::String(if restart_desktop { "desktop" } else { "web" }.into()),
     );
-    if desktop_shell_running {
+    if restart_desktop_shell {
         object.insert("restart_desktop_shell".into(), Value::Bool(true));
     } else {
         object.remove("restart_desktop_shell");
@@ -166,30 +182,67 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn service_request_keeps_its_operation_and_uses_the_actual_desktop_and_shell_state() {
+    fn service_request_respects_originating_restart_target_and_shell_state() {
         let data = std::env::temp_dir().canonicalize().unwrap();
-        for (desktop_running, shell_running, target) in [
-            (true, false, "desktop"),
-            (false, false, "web"),
-            (false, true, "web"),
-            (true, true, "desktop"),
+        for (
+            requested_target,
+            requested_shell,
+            desktop_running,
+            shell_running,
+            target,
+            expect_shell,
+        ) in [
+            // Official Codex Desktop entrypoint keeps "desktop" when Codex Desktop is running.
+            (Some("desktop"), false, true, false, "desktop", false),
+            (Some("desktop"), false, true, true, "desktop", true),
+            (Some("desktop"), false, false, false, "web", false),
+            (Some("desktop"), false, false, true, "web", true),
+            // CodexHost Web / Desktop Shell / Console entrypoints never force official Codex Desktop.
+            (Some("web"), false, true, false, "web", false),
+            (Some("web"), false, true, true, "web", true),
+            (Some("web"), true, true, false, "web", true),
+            (Some("web"), false, false, false, "web", false),
+            (Some("web"), false, false, true, "web", true),
+            // Legacy request without restart_target only restarts Codex Desktop when shell is not running.
+            (None, false, true, false, "desktop", false),
+            (None, false, true, true, "web", true),
+            (None, false, false, false, "web", false),
+            (None, false, false, true, "web", true),
         ] {
             let mut request = json!({
                 "service_managed": true,
                 "data_directory": data,
-                "restart_target": "desktop",
-                "restart_desktop_shell": true,
                 "status_path": "original-status",
             });
+            if let Some(requested) = requested_target {
+                request["restart_target"] = Value::String(requested.into());
+            }
+            if requested_shell {
+                request["restart_desktop_shell"] = Value::Bool(true);
+            }
             bind_request(&mut request, &data, desktop_running, shell_running).unwrap();
-            assert_eq!(request["restart_target"], target);
-            if shell_running {
+            assert_eq!(
+                request["restart_target"], target,
+                "requested_target={requested_target:?}, requested_shell={requested_shell}, desktop_running={desktop_running}, shell_running={shell_running}"
+            );
+            if expect_shell {
                 assert_eq!(request["restart_desktop_shell"], true);
             } else {
                 assert!(request.get("restart_desktop_shell").is_none());
             }
             assert_eq!(request["status_path"], "original-status");
         }
+    }
+
+    #[test]
+    fn service_request_rejects_invalid_restart_target_values() {
+        let data = std::env::temp_dir().canonicalize().unwrap();
+        let mut request = json!({
+            "service_managed": true,
+            "data_directory": data,
+            "restart_target": "other",
+        });
+        assert!(bind_request(&mut request, &data, true, false).is_err());
     }
 
     #[test]

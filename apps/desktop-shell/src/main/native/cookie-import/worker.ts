@@ -20,6 +20,10 @@ import {
   resolveBrowserProfile,
   type SourceDiscoveryEnv,
 } from "./sources.js";
+import {
+  captureSiteIndexFingerprint,
+  type SiteIndexFingerprint,
+} from "./site-index-fingerprint.js";
 import type { ExtractedCookie } from "./types.js";
 
 export type CookieImportWorkerTask = (
@@ -58,6 +62,8 @@ export interface SiteIndexEntry extends SidebarBrowserCookieOffer {
 
 export interface BuildSiteIndexTaskData {
   readonly entries: readonly SiteIndexEntry[];
+  readonly fingerprint: SiteIndexFingerprint;
+  readonly failedProfiles: readonly Pick<SiteIndexEntry, "browserId" | "profileId">[];
 }
 
 export interface ExtractCookiesTaskData {
@@ -157,7 +163,11 @@ export async function executeCookieImportTask(
 
     if (task.kind === "buildSiteIndex") {
       const nowMs = task.nowMs ?? Date.now();
-      const detailed = discoverBrowserSourcesDetailed(task.env);
+      const paths = new Set<string>();
+      const detailed = discoverBrowserSourcesDetailed(task.env, paths);
+      // Stamp before copying so writes during a scan invalidate its result on the next lookup.
+      const fingerprint = await captureSiteIndexFingerprint(paths, detailed);
+      const failedProfiles: Pick<SiteIndexEntry, "browserId" | "profileId">[] = [];
       const bestBySite = new Map<string, SiteIndexEntry>();
 
       for (const source of detailed.sources) {
@@ -174,6 +184,7 @@ export async function executeCookieImportTask(
                 ? scanChromiumSites(profile.cookieDbPath, nowMs, undefined, task.tempDir)
                 : scanFirefoxSites(profile.cookieDbPath, nowMs, undefined, task.tempDir);
             for (const summary of scan.sites) {
+              if (summary.group === "sensitive") continue;
               const existing = bestBySite.get(summary.site);
               if (!existing || summary.lastUsedAt > existing.lastUsedAt) {
                 bestBySite.set(summary.site, {
@@ -190,13 +201,15 @@ export async function executeCookieImportTask(
               }
             }
           } catch {
-            // Skip unreadable profiles without failing the cross-browser scan.
+            failedProfiles.push({ browserId: source.browserId, profileId: profile.id });
           }
         }
       }
 
       const data: BuildSiteIndexTaskData = {
         entries: [...bestBySite.values()],
+        fingerprint,
+        failedProfiles,
       };
       return { ok: true, data };
     }

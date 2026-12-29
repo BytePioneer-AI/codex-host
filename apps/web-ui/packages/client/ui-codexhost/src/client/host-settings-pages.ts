@@ -283,7 +283,7 @@ export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
     order: 31,
     group: "system",
     icon: "about",
-    keywordKeys: ["settings.searchKeywords.about"],
+    keywordKeys: ["settings.searchKeywords.about", "settings.searchKeywords.sponsor"],
     englishKeywords: [
       "about",
       "version",
@@ -298,16 +298,14 @@ export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
       "feedback",
       "help",
       "console",
+      "sponsor",
+      "donate",
+      "donation",
+      "support",
+      "tip",
+      "coffee",
+      "funding",
     ],
-  },
-  {
-    pageId: "sponsor",
-    label: "settings.sponsor",
-    order: 32,
-    group: "system",
-    icon: "sponsor",
-    keywordKeys: ["settings.searchKeywords.sponsor"],
-    englishKeywords: ["sponsor", "donate", "donation", "support", "tip", "coffee", "funding"],
   },
 ];
 

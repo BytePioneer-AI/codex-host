@@ -1,3 +1,4 @@
+import { createAdminCfUsageMonitor } from "./admin-cf-usage.mjs";
 import { handleAdminRoute } from "./admin-routes.mjs";
 import { createSigningKeyCache, sha256Hex, signEd25519Jwt, verifyEd25519Jwt } from "./crypto.mjs";
 import {
@@ -45,6 +46,8 @@ const SERVICE_VERSION = "0.1.0";
 const ACCESS_TOKEN_AUD = "codexhost-account";
 const ACCESS_TOKEN_TTL_SEC = 900;
 const RELAY_TOKEN_TTL_SEC = 3600;
+const SHARE_TOKEN_AUD = "codexhost-artifacts-share";
+const SHARE_TOKEN_TTL_SEC = 900;
 
 const IP_BURST = 60;
 const IP_RATE_PER_SEC = 5;
@@ -60,6 +63,7 @@ function isBearerCorsPath(pathname) {
     pathname === "/v1/auth/logout" ||
     pathname === "/v1/me" ||
     pathname === "/v1/relay-token" ||
+    pathname === "/v1/share-token" ||
     pathname === "/v1/devices" ||
     pathname.startsWith("/v1/devices/")
   );
@@ -200,6 +204,7 @@ export function createAccountWorkerHandler(options = {}) {
   const fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
   const now = options.now ?? (() => Date.now());
   const getSigningKeyInfo = createSigningKeyCache(options.signingKeyPair ?? null);
+  const cfUsageMonitor = createAdminCfUsageMonitor();
   const ipLimiter = new KeyedRateLimiter(IP_BURST, IP_RATE_PER_SEC);
   const devicePollLastSeen = new Map();
 
@@ -299,6 +304,8 @@ export function createAccountWorkerHandler(options = {}) {
       db,
       bucket,
       keyInfo,
+      fetchImpl,
+      cfUsageMonitor,
       nowMs,
     });
     if (adminResponse) return adminResponse;
@@ -504,6 +511,7 @@ export function createAccountWorkerHandler(options = {}) {
     if (
       pathname === "/v1/me" ||
       pathname === "/v1/relay-token" ||
+      pathname === "/v1/share-token" ||
       pathname === "/v1/sync/list" ||
       pathname === "/v1/sync/object" ||
       pathname === "/v1/devices" ||
@@ -570,6 +578,30 @@ export function createAccountWorkerHandler(options = {}) {
         return jsonResponse(200, {
           relayToken: tokens.relayToken,
           expiresAt: tokens.relayExpiresAt,
+        });
+      }
+
+      if (pathname === "/v1/share-token") {
+        if (request.method !== "POST") {
+          return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "POST" });
+        }
+        const iat = Math.floor(nowMs / 1000);
+        const exp = iat + SHARE_TOKEN_TTL_SEC;
+        const sharePayload = {
+          iss: getIssuer(env),
+          aud: SHARE_TOKEN_AUD,
+          sub: auth.userId,
+          iat,
+          exp,
+        };
+        if (typeof auth.sessionId === "string" && auth.sessionId.length > 0) {
+          sharePayload.sid = auth.sessionId;
+        }
+        const shareToken = await signEd25519Jwt(sharePayload, keyInfo);
+        return jsonResponse(200, {
+          ok: true,
+          shareToken,
+          expiresAt: exp * 1000,
         });
       }
 

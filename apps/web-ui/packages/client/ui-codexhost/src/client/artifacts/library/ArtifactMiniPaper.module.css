@@ -1,0 +1,565 @@
+/* Scaled real-content thumbnail viewport for gallery cards (document Markdown, diagram SVG/Mermaid, offline web iframe). */
+
+.preview {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  user-select: none;
+  pointer-events: none;
+}
+
+/* ---- Document scaled real Markdown page ---- */
+
+.docViewport {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  mask-image: linear-gradient(currentColor 78%, transparent 100%);
+  animation: thumbReveal var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.docCanvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 660px;
+  padding: 24px 28px 40px;
+  box-sizing: border-box;
+  transform-origin: top left;
+  transform: scale(var(--artifact-thumb-scale, 0.5));
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-s-14);
+}
+
+.docCanvas :global(h1:first-child),
+.docCanvas :global(h2:first-child),
+.docCanvas :global(p:first-child) {
+  margin-top: 0;
+}
+
+.docViewport .docCanvas :global(.md-table-wide) {
+  overflow-x: hidden;
+  padding-bottom: 0;
+}
+
+.docViewport .docCanvas :global(table) {
+  width: 100%;
+  max-width: 100%;
+  table-layout: auto;
+  border-collapse: collapse;
+}
+
+.docViewport .docCanvas :global(th),
+.docViewport .docCanvas :global(td) {
+  min-width: 0;
+  max-width: none;
+  padding: 6px 8px;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.docViewport .docCanvas :global(th:first-child),
+.docViewport .docCanvas :global(td:first-child) {
+  padding-left: 0;
+}
+
+.docViewport .docCanvas :global(th:last-child),
+.docViewport .docCanvas :global(td:last-child) {
+  padding-right: 0;
+}
+
+.docViewport .docCanvas :global(table code) {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+/* ---- Diagram real Mermaid / SVG render ---- */
+
+.diagramSurface {
+  background-image: radial-gradient(circle, var(--dsw-alias-border-l2) 0.85px, transparent 0.85px);
+  background-size: 14px 14px;
+}
+
+.diagramViewport {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 12px;
+  box-sizing: border-box;
+  animation: thumbReveal var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.diagramImage {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  display: block;
+}
+
+/* ---- Web real sandboxed iframe preview ---- */
+
+.webViewport {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  animation: thumbReveal var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.webFrame {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1280px;
+  height: 800px;
+  border: 0;
+  background: var(--dsw-alias-bg-base);
+  transform-origin: top left;
+  transform: scale(var(--artifact-thumb-scale, 0.25));
+  pointer-events: none;
+}
+
+/* ---- Image real full-bleed photo preview ---- */
+
+.imageSurface {
+  background: var(--dsw-specific-sidebar-fill);
+}
+
+:global(body[data-ds-dark-theme]) .imageSurface {
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.imageViewport {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  animation: thumbReveal var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.imagePhoto {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+
+.imagePlaceholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--dsw-alias-label-caption);
+}
+
+/* ---- Binary Document (PDF / DOCX / PPTX) editorial card ---- */
+
+.binaryDocViewport {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 12px 14px;
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 65%, var(--dsw-alias-bg-base));
+}
+
+:global(body[data-ds-dark-theme]) .binaryDocViewport {
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 80%, var(--dsw-alias-bg-base));
+}
+
+.pageMock,
+.slideMock {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 100%;
+  height: 100%;
+  padding: 10px 12px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-base);
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l2),
+    var(--dsw-shadow-lv1);
+  overflow: hidden;
+}
+
+:global(body[data-ds-dark-theme]) .pageMock,
+:global(body[data-ds-dark-theme]) .slideMock {
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.pageMockHeader,
+.slideMockHeader,
+.dataMiniHeader {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  padding-right: 72px;
+  flex: none;
+  min-width: 0;
+}
+
+.formatPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--dsw-radius-xs);
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-weight: 600;
+  line-height: 1;
+}
+
+.formatPillPdf {
+  background: color-mix(in srgb, var(--dsw-static-red-500) 12%, transparent);
+  color: var(--dsw-static-red-600);
+}
+
+:global(body[data-ds-dark-theme]) .formatPillPdf {
+  color: var(--dsw-static-red-400);
+}
+
+.formatPillDocx {
+  background: color-mix(in srgb, var(--dsw-static-blue-500) 12%, transparent);
+  color: var(--dsw-static-blue-600);
+}
+
+:global(body[data-ds-dark-theme]) .formatPillDocx {
+  color: var(--dsw-static-blue-400);
+}
+
+.formatPillPptx {
+  background: var(--dsw-alias-state-warn-tertiary);
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.formatPillData {
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-green-500) 55%, var(--dsw-static-blue-500)) 12%,
+    transparent
+  );
+  color: color-mix(in srgb, var(--dsw-static-green-600) 56%, var(--dsw-static-blue-600));
+}
+
+:global(body[data-ds-dark-theme]) .formatPillData {
+  color: color-mix(in srgb, var(--dsw-static-green-400) 58%, var(--dsw-static-blue-400));
+}
+
+.metaSize {
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
+.pageMockTitle,
+.slideMockTitle {
+  font: var(--dsw-font-xs-strong-13);
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: none;
+}
+
+.pageMockLines {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
+.slideMockGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+  align-items: center;
+}
+
+.slideMockLines {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.slideMockVisual {
+  height: 100%;
+  min-height: 36px;
+  border-radius: var(--dsw-radius-xs);
+  background: color-mix(in srgb, var(--dsw-static-amber-400) 16%, var(--dsw-specific-sidebar-fill));
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l1);
+}
+
+.mockLineFull,
+.mockLineLg,
+.mockLineMd,
+.mockLineSm {
+  display: block;
+  height: 5px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
+}
+
+.mockLineFull {
+  width: 100%;
+}
+
+.mockLineLg {
+  width: 84%;
+}
+
+.mockLineMd {
+  width: 68%;
+}
+
+.mockLineSm {
+  width: 48%;
+}
+
+.binaryFooter {
+  margin-top: auto;
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: none;
+}
+
+/* ---- Structured Data (CSV / TSV / JSON / YAML / TOML / XML / XLSX) preview ---- */
+
+.dataTableViewport,
+.dataTreeViewport,
+.spreadsheetViewport {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 100%;
+  height: 100%;
+  padding: 10px 12px;
+  box-sizing: border-box;
+  overflow: hidden;
+  animation: thumbReveal var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.miniTable {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  border-radius: var(--dsw-radius-xs);
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l2);
+  overflow: hidden;
+}
+
+.miniTableHead,
+.miniTableRow {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 4px 7px;
+  font: var(--dsw-font-xxxs-11);
+  line-height: 1.3;
+}
+
+.miniTableHead {
+  background: var(--dsw-specific-sidebar-fill);
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+}
+
+:global(body[data-ds-dark-theme]) .miniTableHead {
+  background: var(--dsw-alias-bg-layer-3);
+}
+
+.miniTableRow {
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.miniTableRow:last-child {
+  border-bottom: none;
+}
+
+.miniTableHeadCell,
+.miniTableCell {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.miniKvList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.miniKvRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 6px;
+  border-radius: var(--dsw-radius-xs);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent);
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: 1.35;
+}
+
+.miniKvKey {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.miniKvVal {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-primary);
+}
+
+.miniKvNumber {
+  color: var(--dsw-alias-brand-primary);
+}
+
+.miniKvBool {
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.miniKvContainer {
+  color: color-mix(in srgb, var(--dsw-static-green-600) 56%, var(--dsw-static-blue-600));
+}
+
+:global(body[data-ds-dark-theme]) .miniKvContainer {
+  color: color-mix(in srgb, var(--dsw-static-green-400) 58%, var(--dsw-static-blue-400));
+}
+
+.spreadsheetSheet {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+}
+
+.spreadsheetGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.sheetHeadCell,
+.sheetCell,
+.sheetCellAccent {
+  border-radius: var(--dsw-radius-xs);
+}
+
+.sheetHeadCell {
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-green-500) 55%, var(--dsw-static-blue-500)) 18%,
+    var(--dsw-specific-sidebar-fill)
+  );
+}
+
+.sheetCell {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
+}
+
+.sheetCellAccent {
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-green-500) 55%, var(--dsw-static-blue-500)) 12%,
+    transparent
+  );
+}
+
+/* ---- Calm typographic fallback while loading or when off-screen ---- */
+
+.fallbackSheet {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  padding: 16px 18px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.fallbackTitle {
+  font: var(--dsw-font-xs-strong-13);
+  letter-spacing: var(--dsw-tracking-heading);
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fallbackExcerpt {
+  margin: 0;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+@keyframes thumbReveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .docViewport,
+  .diagramViewport,
+  .webViewport,
+  .imageViewport,
+  .dataTableViewport,
+  .dataTreeViewport,
+  .spreadsheetViewport {
+    animation: none;
+  }
+}

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   ENV_LAUNCHER_EXECUTABLE,
+  SHELL_INSTANCE_FILE,
   SHELL_MENU_BAR_FILE,
   SHELL_READY_FILE,
   WEB_READY_FILE,
@@ -507,7 +508,9 @@ vi.mock("../../src/main/core/process-identity.js", async (importOriginal) => {
 });
 
 import { IPC_CMD_PREFIX } from "../../src/main/core/ipc-router.js";
-import { LauncherBridge } from "../../src/main/core/launcher-bridge.js";
+import { LAUNCHER_STOP_TIMEOUT_MS, LauncherBridge } from "../../src/main/core/launcher-bridge.js";
+import { forwardActivationToExistingInstance } from "../../src/main/core/instance.js";
+import { startupLogPath } from "../../src/main/core/startup-log.js";
 import { PreviewWindowManager } from "../../src/main/core/preview-window.js";
 import { STEADY_POLL_INTERVAL_MS } from "../../src/main/core/readiness.js";
 import { startDesktopShell } from "../../src/main/index.js";
@@ -806,7 +809,7 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     }
   });
 
-  it("quitApp unpublishes readyFile BEFORE running `codexhost stop`, is idempotent, and handles stop errors", async () => {
+  it("quitApp unpublishes readyFile and shuts down InstanceServer BEFORE running `codexhost stop`, is idempotent, and exits without blocking on modal dialog on stop errors", async () => {
     const dataDir = makeTempDir();
     const fakeLauncher = path.join(dataDir, "codexhost");
     fs.writeFileSync(fakeLauncher, "#!/bin/sh\n", { mode: 0o755 });
@@ -814,16 +817,39 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     process.argv = [process.execPath, "--data-dir", dataDir, "--tray"];
 
     const readyFilePath = path.join(dataDir, SHELL_READY_FILE);
+    const instanceFilePath = path.join(dataDir, SHELL_INSTANCE_FILE);
     let readyFileExistedDuringStop: boolean | null = null;
+    let instanceFileExistedDuringStop: boolean | null = null;
+    let activationForwardedDuringStop: boolean | null = null;
+    const fakeIdentity = {
+      async getIdentity(pid: number) {
+        return {
+          pid,
+          parentPid: 0,
+          startedAtMicros: "1234567890123456",
+          executable: process.execPath,
+        };
+      },
+      async isSameInstance(pid: number, startedAtMicros: string) {
+        return pid === process.pid && startedAtMicros === "1234567890123456";
+      },
+    };
     const runSpy = vi.spyOn(LauncherBridge.prototype, "run").mockImplementation(async (args) => {
       if (args.length === 1 && args[0] === "stop") {
         readyFileExistedDuringStop = fs.existsSync(readyFilePath);
+        instanceFileExistedDuringStop = fs.existsSync(instanceFilePath);
+        activationForwardedDuringStop = await forwardActivationToExistingInstance(
+          dataDir,
+          "show",
+          fakeIdentity,
+        );
       }
     });
 
     const application = await startDesktopShell({ version: "0.57.0" });
     startedApps.push(application as unknown as { cleanupSync(): void });
     expect(fs.existsSync(readyFilePath)).toBe(true);
+    expect(fs.existsSync(instanceFilePath)).toBe(true);
 
     const host = mockEnv.getCapturedNativeHost()!;
     host.quitApp();
@@ -836,10 +862,19 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     expect(runSpy).toHaveBeenCalledTimes(1);
     expect(runSpy).toHaveBeenCalledWith(["stop"]);
     expect(readyFileExistedDuringStop).toBe(false);
+    expect(instanceFileExistedDuringStop).toBe(false);
+    expect(activationForwardedDuringStop).toBe(false);
+    expect(
+      (application as unknown as { handleActivation(action: "show"): boolean }).handleActivation(
+        "show",
+      ),
+    ).toBe(false);
     expect(mockEnv.quitSpy).not.toHaveBeenCalled();
 
-    // Error case: `codexhost stop` failure shows localized error dialog and exits with code 1
+    // Error case: `codexhost stop` failure must NOT hang on a parentless showMessageBox while hidden;
+    // it must record diagnostics, run cleanupSync(), and exit with code 1 immediately.
     mockEnv.reset();
+    mockEnv.showMessageBoxSpy.mockImplementation(() => new Promise(() => {}));
     vi.spyOn(LauncherBridge.prototype, "getProcessIdentity").mockResolvedValue({
       pid: process.pid,
       parentPid: process.ppid,
@@ -855,13 +890,13 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     await vi.waitFor(() => {
       expect(mockEnv.exitSpy).toHaveBeenCalledWith(1);
     });
-    expect(mockEnv.showMessageBoxSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "error",
-        title: "CodexHost",
-        detail: "stop exploded",
-      }),
-    );
+    expect(mockEnv.showMessageBoxSpy).not.toHaveBeenCalled();
+    expect(fs.existsSync(readyFilePath)).toBe(false);
+    expect(fs.existsSync(instanceFilePath)).toBe(false);
+    const diagLog = fs.readFileSync(startupLogPath(dataDir), "utf8");
+    expect(diagLog).toContain('"kind":"quit-stop-failed"');
+    expect(diagLog).toContain("stop exploded");
+    expect(LAUNCHER_STOP_TIMEOUT_MS).toBeGreaterThanOrEqual(90_000);
   });
 
   it("resolves will-download origin & isMainHomeWeb across home/remote main, session, preview, and onboarding, and preserves ?token= in download_start", async () => {

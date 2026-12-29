@@ -11,7 +11,7 @@ mod restart;
 mod services;
 mod ssh;
 mod status;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 mod windows_install;
 
 use std::env;

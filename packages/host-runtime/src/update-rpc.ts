@@ -213,7 +213,16 @@ export async function handleHostUpdateRequest(
     if (!coordinator) return rpcError(request, -32090, "Application updates are unavailable");
     try {
       const startArgs =
-        params.data.autoResume === undefined ? undefined : { autoResume: params.data.autoResume };
+        params.data.autoResume === undefined && params.data.restartTarget === undefined
+          ? undefined
+          : {
+              ...(params.data.autoResume !== undefined
+                ? { autoResume: params.data.autoResume }
+                : {}),
+              ...(params.data.restartTarget !== undefined
+                ? { restartTarget: params.data.restartTarget }
+                : {}),
+            };
       const result = updateStartResultSchema.parse(await coordinator.start(startArgs));
       return rpcEnvelope(request, { result: jsonValueSchema.parse(result) });
     } catch (error) {

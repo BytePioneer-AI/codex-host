@@ -10,7 +10,11 @@ import {
   type JsonRpcId,
 } from "@agentclientprotocol/sdk";
 import { sanitizeDiagnosticTail } from "@codexhost/harness-adapter";
-import { commandInvocation as antigravityInvocation } from "@codexhost/harness-discovery";
+import {
+  commandInvocation as antigravityInvocation,
+  terminateWindowsProcessTree,
+  terminateWindowsProcessTreeSync,
+} from "@codexhost/harness-discovery";
 
 import { projectAcpSessionUpdate } from "./acp-projection.js";
 import { resolveAntigravityExecutable } from "./command.js";
@@ -118,7 +122,8 @@ function cleanupActiveAcpChildrenOnParentExit(): void {
   for (const child of ACTIVE_ACP_CHILDREN) {
     if (child.exitCode === null && child.signalCode === null) {
       try {
-        signalProcessGroup(child, "SIGTERM");
+        if (process.platform === "win32") terminateWindowsProcessTreeSync(child.pid);
+        else signalProcessGroup(child, "SIGTERM");
       } catch {
         // Best-effort orphan prevention during synchronous process exit.
       }
@@ -695,14 +700,42 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
             // Shutdown timers must not throw uncaught exceptions if signaling fails.
           }
         };
-        const term = setTimeout(() => signalSafely("SIGTERM"), Math.max(1, timeout / 2));
-        const kill = setTimeout(() => signalSafely("SIGKILL"), Math.max(2, timeout));
-        child.stdin.end();
-        try {
-          await exited;
-        } finally {
-          clearTimeout(term);
-          clearTimeout(kill);
+        if (process.platform === "win32") {
+          child.stdin.end();
+          let graceTimer: ReturnType<typeof setTimeout> | undefined;
+          const exitedGracefully = await Promise.race([
+            exited.then(() => true),
+            new Promise<boolean>((resolve) => {
+              graceTimer = setTimeout(() => resolve(false), Math.max(1, Math.floor(timeout / 2)));
+            }),
+          ]).finally(() => clearTimeout(graceTimer));
+          if (!exitedGracefully && child.exitCode === null && child.signalCode === null) {
+            await terminateWindowsProcessTree(pid, {
+              exited,
+              hasExited: () => child.exitCode !== null || child.signalCode !== null,
+              timeoutMs: Math.max(timeout, 5_000),
+            });
+            if (child.exitCode === null && child.signalCode === null) {
+              signalSafely("SIGKILL");
+              let killTimer: ReturnType<typeof setTimeout> | undefined;
+              await Promise.race([
+                exited,
+                new Promise<void>((resolve) => {
+                  killTimer = setTimeout(resolve, Math.max(1, timeout));
+                }),
+              ]).finally(() => clearTimeout(killTimer));
+            }
+          }
+        } else {
+          const term = setTimeout(() => signalSafely("SIGTERM"), Math.max(1, timeout / 2));
+          const kill = setTimeout(() => signalSafely("SIGKILL"), Math.max(2, timeout));
+          child.stdin.end();
+          try {
+            await exited;
+          } finally {
+            clearTimeout(term);
+            clearTimeout(kill);
+          }
         }
       }
       await this.#sweepProcessGroupOnce(pid, timeout);

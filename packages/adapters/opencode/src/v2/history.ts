@@ -51,7 +51,7 @@ export function assistantItems(
 ): HostItemSnapshot[] {
   // Native stream ordinals count each content type separately, not array positions.
   const ordinals = { text: 0, reasoning: 0 };
-  return message.content.map((part): HostItemSnapshot => {
+  return message.content.flatMap<HostItemSnapshot>((part) => {
     if (part.type === "text" || part.type === "reasoning") {
       const itemId = contentId(message.id, part.type, ordinals[part.type]++);
       return {
@@ -66,6 +66,9 @@ export function assistantItems(
       };
     }
     const state = part.state;
+    // A streaming input is an argument fragment. The Host fixes the call's
+    // arguments at item.started, so wait for the native structured input.
+    if (state.status === "streaming") return [];
     const text =
       "content" in state
         ? state.content?.map((p) => (p.type === "text" ? p.text : `[File: ${p.uri}]`)).join("\n")
@@ -76,7 +79,7 @@ export function assistantItems(
         itemId: hostItemIdSchema.parse(`${message.id}:tool:${part.id}`),
         toolName: part.name,
         namespace: "opencode",
-        arguments: typeof state.input === "string" ? state.input : state.input,
+        arguments: state.input,
         ...(text
           ? {
               output: {
@@ -129,6 +132,8 @@ export function projectHistory(
       turn.input.push({ type: "text", text: message.text });
     } else if (
       message.type === "user" ||
+      // A synthetic input can resume an idle Session or join an execution already in progress.
+      (message.type === "synthetic" && !turn) ||
       (message.type === "compaction" && message.reason === "manual")
     ) {
       turn = {

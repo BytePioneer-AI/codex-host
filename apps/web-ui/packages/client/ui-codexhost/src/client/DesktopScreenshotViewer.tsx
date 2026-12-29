@@ -182,6 +182,7 @@ export function DesktopScreenshotViewer({
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
+      exportOp.current++;
       document.body.style.overflow = previous;
       clearTimeout(blurTimer.current);
     };
@@ -280,8 +281,9 @@ export function DesktopScreenshotViewer({
     const node = canvas.current;
     const context = node?.getContext("2d");
     if (node === null || !context || bitmap === undefined) return;
-    node.width = bitmap.naturalWidth;
-    node.height = bitmap.naturalHeight;
+    if (node.width !== bitmap.naturalWidth) node.width = bitmap.naturalWidth;
+    if (node.height !== bitmap.naturalHeight) node.height = bitmap.naturalHeight;
+    context.clearRect(0, 0, node.width, node.height);
     context.drawImage(bitmap, 0, 0);
     for (const mark of draft === undefined ? marks : [...marks, draft])
       drawAnnotation(context, mark, strokeWidth);
@@ -633,12 +635,14 @@ export function DesktopScreenshotViewer({
     display === undefined
       ? t("desktop.primary")
       : `${display.name} · ${t(display.isPrimary ? "desktop.display.primary" : "desktop.display.external")}`;
-  // Centered on the rectangle the viewer fills; rotated as a whole for landscape.
+  // Centered on the rectangle the viewer fills, below any desktop title bar;
+  // rotated as a whole for landscape.
+  const visibleHeight = `calc(${String(view.height)}px - var(--screenshot-chrome-top))`;
   const stage = {
     left: view.x + view.width / 2,
-    top: view.y + view.height / 2,
-    width: turned ? view.height : view.width,
-    height: turned ? view.width : view.height,
+    top: `calc(${String(view.y + view.height / 2)}px + var(--screenshot-chrome-top) / 2)`,
+    width: turned ? visibleHeight : view.width,
+    height: turned ? view.width : visibleHeight,
     transform: turned
       ? `translate(-50%, -50%) rotate(${String(rotation)}deg)`
       : "translate(-50%, -50%)",

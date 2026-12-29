@@ -482,6 +482,7 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       "calendar",
       "migration",
       "reasoning",
+      "group-chat",
       "collaboration",
       "poster",
     ]);
@@ -489,6 +490,7 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     const u3 = makeCreditsU3Report();
     const u3Class = classifyAnnualReport(u3);
     expect(u3Class.profile).toBe("U3_credits_unpriced");
+    expect(buildAnnualPagePlan(u3, u3Class)).not.toContain("group-chat");
     expect(buildAnnualPagePlan(u3, u3Class)).not.toContain("collaboration");
     expect(buildAnnualPagePlan(u3, u3Class)).toContain("compute");
 
@@ -568,7 +570,7 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
 
     const dots = [...dialog.element.querySelectorAll<HTMLButtonElement>("[data-annual-dot]")];
-    expect(dots.length).toBe(8);
+    expect(dots.length).toBe(9);
 
     let sawMaskedProject = false;
     let sawMaskedSession = false;
@@ -913,6 +915,41 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       ?.querySelector<HTMLButtonElement>('[data-annual-invite-later="true"]')
       ?.click();
     prompt2?.dispose();
+    expect(prompt2).not.toBeNull();
     expect(dismissed2).toBe(1);
+  });
+
+  it("renders the dedicated Group Chat spotlight page with MVP speaker and max auto-relay", async () => {
+    const controller = new AbortController();
+    const u1 = makeBaseReport();
+    const dialog = createAnnualReportDialog({
+      document,
+      messages: consoleMessages("zh-CN").usageStatistics,
+      locale: "zh-CN",
+      timeZone: "Asia/Shanghai",
+      signal: controller.signal,
+      request: async () => u1,
+      getTargets: () => [{ hostId: "local", label: "本机" }],
+      harnessName: (id) => (id === "codex" ? "Codex" : id),
+    });
+    document.body.append(dialog.element);
+    dialog.open(2026);
+    await flushMicrotasks();
+
+    // Index 6 is the dedicated group-chat spotlight page in U1 (9 pages total)
+    const dots = [...dialog.element.querySelectorAll<HTMLButtonElement>("[data-annual-dot]")];
+    expect(dots).toHaveLength(9);
+    dots[6]?.click();
+    const pageEl = dialog.element.querySelector('[data-annual-page="group-chat"]');
+    expect(pageEl).not.toBeNull();
+    const text = pageEl?.textContent ?? "";
+    expect(text).toContain("多模型群聊名场面");
+    expect(text).toContain("Codex");
+    expect(text).toContain("全年发言 280 次");
+    expect(text).toContain("群聊总导演");
+    expect(pageEl?.querySelector(".ar-gc-roundtable-svg")).not.toBeNull();
+
+    controller.abort();
+    dialog.close();
   });
 });

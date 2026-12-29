@@ -34,6 +34,7 @@ import {
 } from "./model.js";
 import {
   renderCollaborationPage,
+  renderGroupChatPage,
   renderMigrationPage,
   renderPosterPage,
   renderReasoningPage,
@@ -1118,6 +1119,8 @@ export function renderAnnualReportStoryPage(
       return renderMigrationPage(document, opts);
     case "reasoning":
       return renderReasoningPage(document, opts);
+    case "group-chat":
+      return renderGroupChatPage(document, opts);
     case "collaboration":
       return renderCollaborationPage(document, opts);
     case "poster":

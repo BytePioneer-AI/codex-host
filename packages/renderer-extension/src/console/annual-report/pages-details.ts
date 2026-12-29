@@ -14,12 +14,14 @@ import {
 } from "./charts.js";
 import {
   createBrainBulbStampSvg,
+  createGroupChatRoundtableSvg,
   createLateNightPolaroidSvg,
   createMapTrailSvg,
   createNightSkyOrnaments,
   createPadlockSvg,
   createPaperclipSvg,
   createPostalWavesSvg,
+  createRobotSvg,
 } from "./illustrations.js";
 import {
   SCRAPBOOK_HARNESS_COLORS,
@@ -476,6 +478,205 @@ export function renderReasoningPage(document: Document, opts: RenderPageOptions)
   );
 }
 
+/** Dedicated Group Chat Spotlight Page: Multi-Agent Roundtable, MVP Speaker & Max Auto-Relay. */
+export function renderGroupChatPage(document: Document, opts: RenderPageOptions): HTMLElement {
+  const { report, classification, ctx, theme, privacy, pageNumber } = opts;
+  const isNight = theme === "night";
+  const privacyActive = privacy.hideCost || privacy.maskNames;
+  const c = report.collaboration;
+  const v = classification.visibility;
+
+  const avgPerRoom =
+    c.groupRoomsActive > 0 ? Math.max(1, Math.round(c.groupAgentMessages / c.groupRoomsActive)) : 0;
+  const isDirector = c.groupAgentMessages >= 30 && c.groupMaxHops >= 4;
+
+  // Hero serrated roundtable ticket (teal frame in Day, warm cream in Night)
+  const ticketWrap = h(
+    document,
+    "div",
+    { className: "ar-ticket-wrap ar-ticket-wrap--tilted" },
+    createWashiTape(document, isNight ? "mint" : "blue", "ar-tape--ticket-tl"),
+    createWashiTape(document, "gold", "ar-tape--ticket-br"),
+    isNight ? createPostageStamp(document, "night-mountain", "ar-stamp-tile--ticket-right") : null,
+    h(
+      document,
+      "div",
+      { className: isNight ? "ar-ticket ar-ticket--night-cream" : "ar-ticket ar-ticket--teal" },
+      h(
+        document,
+        "div",
+        { className: "ar-ticket__inner" },
+        h(document, "div", { className: "ar-ticket__kicker" }, ctx.messages.groupTicketKicker),
+        h(
+          document,
+          "div",
+          { className: "ar-gc-hero" },
+          fill(ctx.messages.groupHeroSummary, {
+            rooms: formatAnnualInteger(c.groupRoomsActive, ctx.locale),
+            messages: formatAnnualInteger(c.groupAgentMessages, ctx.locale),
+          }),
+        ),
+        c.groupMaxHops > 0
+          ? h(
+              document,
+              "div",
+              { className: "ar-ticket__sub" },
+              fill(ctx.messages.groupMaxHops, { count: c.groupMaxHops }),
+            )
+          : null,
+        h(
+          document,
+          "div",
+          { className: "ar-gc-art-wrap" },
+          createGroupChatRoundtableSvg(document, isNight),
+        ),
+      ),
+    ),
+  );
+
+  // Left card: Yellow tilted sticky note for MVP Speaker (groupTopSpeaker)
+  const speaker = c.groupTopSpeaker;
+  const speakerLabel = speaker
+    ? speaker.harness
+      ? ctx.harnessName(speaker.harness)
+      : privacy.maskNames
+        ? `${ctx.messages.maskedSessionPrefix} #1`
+        : speaker.name
+    : ctx.harnessName(report.byHarness[0]?.harness ?? "codex");
+  const speakerVariant = speaker?.harness
+    ? ((Math.max(
+        0,
+        report.byHarness.findIndex((row) => row.harness === speaker.harness),
+      ) % 4) as 0 | 1 | 2 | 3)
+    : 1;
+
+  const speakerCard = h(
+    document,
+    "div",
+    { className: "ar-gc-speaker" },
+    createWashiTape(document, "gold", "ar-tape--top-center"),
+    h(document, "div", { className: "ar-gc-speaker__kicker" }, ctx.messages.groupSpeakerKicker),
+    h(
+      document,
+      "div",
+      { className: "ar-gc-speaker__row" },
+      createRobotSvg(document, speakerVariant),
+      h(
+        document,
+        "div",
+        { className: "ar-gc-speaker__meta" },
+        h(document, "strong", { className: "ar-gc-speaker__name" }, speakerLabel),
+        speaker && speaker.messages > 0
+          ? h(
+              document,
+              "span",
+              { className: "ar-gc-speaker__count" },
+              fill(ctx.messages.groupSpeakerCount, {
+                count: formatAnnualInteger(speaker.messages, ctx.locale),
+              }),
+            )
+          : null,
+      ),
+    ),
+  );
+
+  // Right card: Mint/Blue perforated stub for Max Auto-Relay hops
+  const relayStub = h(
+    document,
+    "div",
+    { className: "ar-gc-relay" },
+    createWashiTape(document, isNight ? "mint" : "blue", "ar-tape--top-center"),
+    h(
+      document,
+      "div",
+      { className: "ar-gc-relay__inner" },
+      h(document, "div", { className: "ar-gc-relay__kicker" }, ctx.messages.groupRelayKicker),
+      h(
+        document,
+        "strong",
+        { className: "ar-gc-relay__val" },
+        fill(ctx.messages.groupRelayValue, { count: Math.max(1, c.groupMaxHops) }),
+      ),
+      h(
+        document,
+        "span",
+        { className: isDirector ? "ar-gc-relay__badge is-director" : "ar-gc-relay__badge" },
+        isDirector ? ctx.messages.groupRelayDirectorBadge : ctx.messages.groupRelayActiveBadge,
+      ),
+    ),
+  );
+
+  // Bottom kraft memo card with paperclip, avg turns/room & stamp pair
+  const metaPills: HTMLElement[] = [];
+  if (avgPerRoom > 0) {
+    metaPills.push(
+      h(
+        document,
+        "span",
+        { className: "ar-relay-chip" },
+        fill(ctx.messages.groupAvgPerRoom, { avg: formatAnnualInteger(avgPerRoom, ctx.locale) }),
+      ),
+    );
+  }
+  if (v.showHandoffs && c.handoffsTotal > 0) {
+    metaPills.push(
+      h(
+        document,
+        "span",
+        { className: "ar-relay-chip is-accent" },
+        fill(ctx.messages.handoffsTitle, {
+          count: formatAnnualInteger(c.handoffsTotal, ctx.locale),
+        }),
+      ),
+    );
+  }
+
+  const memoCard = h(
+    document,
+    "div",
+    { className: "ar-gc-memo" },
+    h(
+      document,
+      "span",
+      { className: "ar-gc-memo__clip", "aria-hidden": "true" },
+      createPaperclipSvg(document),
+    ),
+    h(
+      document,
+      "div",
+      { className: "ar-gc-memo__body" },
+      h(document, "p", { className: "ar-gc-memo__quote" }, ctx.messages.groupRelayFlowNote),
+      metaPills.length > 0
+        ? h(document, "div", { className: "ar-gc-memo__pills" }, ...metaPills)
+        : null,
+    ),
+    createCornerStampPair(
+      document,
+      isNight ? "night-mountain" : "moon-mountain",
+      "pines-orange",
+      "ar-stamp-pair--inline",
+    ),
+  );
+
+  return h(
+    document,
+    "section",
+    { className: "ar-page ar-page--group-chat", "data-annual-page": "group-chat" },
+    renderScrapbookPageHeader(
+      document,
+      ctx.messages.eyebrow,
+      ctx.messages.groupPageTitle,
+      String(pageNumber).padStart(2, "0"),
+      privacyActive,
+      ctx.messages.privacyOnBadge,
+      theme,
+    ),
+    ticketWrap,
+    h(document, "div", { className: "ar-gc-pair" }, speakerCard, relayStub),
+    memoCard,
+  );
+}
+
 /** Page 07: Our Relay Diary / Collaboration HQ (1:1 03-relay.png + high-density collab details). */
 export function renderCollaborationPage(document: Document, opts: RenderPageOptions): HTMLElement {
   const { report, classification, ctx, theme, privacy, pageNumber } = opts;
@@ -630,6 +831,18 @@ export function renderCollaborationPage(document: Document, opts: RenderPageOpti
 
   // Compact high-density capsules for remaining collaboration metrics & multi-machine Peer Hub
   const chips: HTMLElement[] = [];
+  if (v.showGroupChats && c.groupAgentMessages > 0 && c.handoffsTotal > 0) {
+    chips.push(
+      h(
+        document,
+        "span",
+        { className: "ar-relay-chip" },
+        fill(ctx.messages.groupMessages, {
+          count: formatAnnualInteger(c.groupAgentMessages, ctx.locale),
+        }),
+      ),
+    );
+  }
   const spawned = c.delegationsTotal + c.subagentsTotal;
   if (spawned > 0) {
     chips.push(

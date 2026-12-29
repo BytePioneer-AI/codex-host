@@ -2955,6 +2955,225 @@ dialog.console-annual-dialog[open] {
   .ar-crest__title {
     font-size: 22px;
   }
+
+  .ar-gc-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ar-gc-hero {
+    font-size: 18px;
+  }
+}
+
+/* Dedicated Group Chat Spotlight Page */
+.ar-gc-hero {
+  color: var(--ar-ticket-ink);
+  font-size: 21px;
+  font-weight: 900;
+  line-height: 1.24;
+  letter-spacing: -0.015em;
+}
+
+.ar-gc-art-wrap {
+  width: 100%;
+  margin-top: 6px;
+}
+
+.ar-gc-roundtable-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.ar-gc-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 11px;
+  align-items: stretch;
+}
+
+.ar-gc-speaker {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 13px 12px 11px;
+  color: #1a2d44;
+  background: #fceea8;
+  border: 1px solid rgb(186 154 74 / 42%);
+  border-radius: 4px;
+  box-shadow: var(--ar-shadow);
+  transform: rotate(-1.3deg);
+}
+
+.ar-shell[data-ar-theme="night"] .ar-gc-speaker {
+  color: #f6efe0;
+  background: #223855;
+  border-color: rgb(146 184 226 / 34%);
+}
+
+.ar-gc-speaker__kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  opacity: 0.78;
+}
+
+.ar-gc-speaker__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ar-gc-speaker__row svg {
+  width: 50px;
+  height: 50px;
+  flex: none;
+}
+
+.ar-gc-speaker__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ar-gc-speaker__name {
+  font-size: 15px;
+  font-weight: 900;
+  line-height: 1.2;
+  word-break: break-word;
+}
+
+.ar-gc-speaker__count {
+  font-size: 11.5px;
+  font-weight: 700;
+  opacity: 0.82;
+}
+
+.ar-gc-relay {
+  position: relative;
+  display: flex;
+  padding: 5px;
+  color: #1a2d44;
+  background: #d8ecf9;
+  border-radius: 4px;
+  box-shadow: var(--ar-shadow);
+  transform: rotate(1.3deg);
+}
+
+.ar-shell[data-ar-theme="night"] .ar-gc-relay {
+  color: #f6efe0;
+  background: #173a48;
+}
+
+.ar-gc-relay__inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  padding: 10px 8px;
+  text-align: center;
+  border: 1.5px solid rgb(52 120 176 / 44%);
+  border-radius: 2px;
+}
+
+.ar-shell[data-ar-theme="night"] .ar-gc-relay__inner {
+  border-color: rgb(120 202 190 / 42%);
+}
+
+.ar-gc-relay__kicker {
+  font-size: 11px;
+  font-weight: 800;
+  opacity: 0.8;
+}
+
+.ar-gc-relay__val {
+  font-size: 24px;
+  font-weight: 900;
+  line-height: 1.1;
+}
+
+.ar-gc-relay__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  color: #1f5c52;
+  font-size: 10.5px;
+  font-weight: 800;
+  background: rgb(255 255 255 / 72%);
+  border: 1px solid rgb(46 132 118 / 42%);
+  border-radius: 999px;
+}
+
+.ar-gc-relay__badge.is-director {
+  color: #a93226;
+  background: rgb(255 244 236 / 90%);
+  border-color: rgb(184 55 44 / 48%);
+}
+
+.ar-shell[data-ar-theme="night"] .ar-gc-relay__badge {
+  color: #8ee6d5;
+  background: rgb(20 42 66 / 75%);
+  border-color: rgb(118 214 196 / 45%);
+}
+
+.ar-shell[data-ar-theme="night"] .ar-gc-relay__badge.is-director {
+  color: #f4d38c;
+  background: rgb(56 42 20 / 70%);
+  border-color: rgb(244 211 140 / 50%);
+}
+
+.ar-gc-memo {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 13px;
+  color: #2b241b;
+  background: #ead9bc;
+  border: 1px solid #c6ab83;
+  border-radius: 6px;
+  box-shadow: var(--ar-shadow);
+}
+
+.ar-shell[data-ar-theme="night"] .ar-gc-memo {
+  color: #f4ead6;
+  background: #1b314d;
+  border-color: rgb(138 182 224 / 30%);
+}
+
+.ar-gc-memo__clip {
+  position: absolute;
+  top: -15px;
+  right: 14px;
+  transform: rotate(16deg);
+  pointer-events: none;
+}
+
+.ar-gc-memo__body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ar-gc-memo__quote {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.ar-gc-memo__pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
 }
 
 @media (pointer: coarse) {

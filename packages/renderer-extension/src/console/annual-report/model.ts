@@ -27,6 +27,7 @@ export type AnnualReportPageId =
   | "calendar"
   | "migration"
   | "reasoning"
+  | "group-chat"
   | "collaboration"
   | "poster";
 
@@ -411,7 +412,18 @@ export function buildAnnualPagePlan(
   ) {
     pages.push("reasoning");
   }
-  if (visibility.showCollaborationPage) pages.push("collaboration");
+  if (visibility.showGroupChats) pages.push("group-chat");
+  if (
+    visibility.showCollaborationPage &&
+    (visibility.showHandoffs ||
+      visibility.showDelegations ||
+      visibility.showSchedules ||
+      visibility.showTopRole ||
+      visibility.showUiCards ||
+      visibility.showMachines)
+  ) {
+    pages.push("collaboration");
+  }
   pages.push("poster");
   return pages;
 }

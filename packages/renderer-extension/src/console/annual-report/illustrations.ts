@@ -442,7 +442,7 @@ export function createTrainTicketIllustration(
   return svg;
 }
 
-export { createRobotSvg } from "./illustrations-robots.js";
+export { createGroupChatRoundtableSvg, createRobotSvg } from "./illustrations-robots.js";
 
 /**
  * Brain-circuit glowing lightbulb postage stamp art matching 05-reasoning.png.

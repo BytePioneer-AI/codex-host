@@ -139,7 +139,6 @@
   "cookieImport.usage.weeks": "{n} 周前",
   "cookieImport.usage.years": "{n} 年前",
   "cookieImport.usage.yesterday": "昨天用过",
-  "error.application-origin": "不能在嵌入浏览器中打开 DSH 应用自身。",
   "error.credentials": "地址不能包含用户名或密码。",
   "error.empty": "请输入地址。",
   "error.invalid": "这个地址无效或过长。",

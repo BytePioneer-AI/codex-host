@@ -214,7 +214,6 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       tabId: tab.id,
       signal: tab.signal,
       viewportId,
-      applicationOrigin: window.location.origin,
       initial: initial.current,
       initialUrl: initialUrl.current,
       ...(remoteTabKey.current === undefined ? {} : { remoteTabKey: remoteTabKey.current }),

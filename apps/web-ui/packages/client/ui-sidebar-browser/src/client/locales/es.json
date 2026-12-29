@@ -3,7 +3,6 @@
   "address.placeholder": "Buscar o ingresar una dirección",
   "address.unknown": "La página navegó; este contenedor no puede leer su nueva URL.",
   "back": "Atrás",
-  "error.application-origin": "El navegador integrado no puede abrir la propia aplicación DSH.",
   "error.credentials": "Las direcciones no pueden contener un nombre de usuario ni contraseña.",
   "error.empty": "Ingresa una dirección.",
   "error.invalid": "Esa dirección no es válida o es demasiado larga.",

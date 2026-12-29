@@ -139,7 +139,6 @@
   "cookieImport.usage.weeks": "{n}w ago",
   "cookieImport.usage.years": "{n}y ago",
   "cookieImport.usage.yesterday": "Used yesterday",
-  "error.application-origin": "The embedded browser cannot open the DSH application itself.",
   "error.credentials": "Addresses cannot contain a username or password.",
   "error.empty": "Enter an address.",
   "error.invalid": "That address is invalid or too long.",

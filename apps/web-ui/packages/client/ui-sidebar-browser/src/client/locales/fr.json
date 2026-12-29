@@ -3,7 +3,6 @@
   "address.placeholder": "Rechercher ou saisir une adresse",
   "address.unknown": "La page a changé ; ce support ne peut pas lire sa nouvelle URL.",
   "back": "Précédent",
-  "error.application-origin": "Le navigateur intégré ne peut pas ouvrir l'application DSH elle-même.",
   "error.credentials": "Les adresses ne peuvent pas contenir de nom d'utilisateur ni de mot de passe.",
   "error.empty": "Saisissez une adresse.",
   "error.invalid": "Cette adresse est invalide ou trop longue.",

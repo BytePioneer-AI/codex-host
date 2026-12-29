@@ -207,6 +207,7 @@ export interface AntigravityAdapterOptions {
   backgroundWaitSettleMs?: number;
   backgroundWaitFallbackMs?: number;
   backgroundWaitRetryDelaysMs?: readonly number[];
+  replyBoundarySyncDelaysMs?: readonly number[];
   createTransport?: (options: AntigravityAcpTransportOptions) => AntigravityAcpTransportLike;
 }
 function emptyModelCatalogError(): AntigravityTransportError {
@@ -1598,8 +1599,10 @@ export class AntigravitySession implements HarnessSession {
     turn.lastSubmittedAtMs = submittedAtMs;
     turn.expectedInputs = (turn.expectedInputs ?? 0) + 1;
     this.#closeInteractions("cancelled", turn);
+    turn.replyBoundaries?.clearSync();
     this.#syncReplyBoundaries(turn);
     this.#completeText(turn, { status: "succeeded" }, true);
+    this.#scheduleReplyBoundarySync(turn);
     turn.backgroundWait?.startTurn();
     if (receipt)
       await receipt(steered, AbortSignal.any([turn.accounting.signal, this.#abort.signal]));
@@ -1836,6 +1839,7 @@ export class AntigravitySession implements HarnessSession {
   }
   #resetSettlement(): void {
     this.#active?.backgroundWait?.stop();
+    this.#active?.replyBoundaries?.clearSync();
     this.#ledger?.close();
     this.#ledger = undefined;
     this.#schedules.clearAll();
@@ -1945,6 +1949,7 @@ export class AntigravitySession implements HarnessSession {
         file,
         turn.compactionAfterStep,
         this.#options.cwd,
+        this.#options.adapter.replyBoundarySyncDelaysMs,
       );
       turn.submittedAtMs = Date.now();
       turn.lastSubmittedAtMs = turn.submittedAtMs;
@@ -1968,7 +1973,10 @@ export class AntigravitySession implements HarnessSession {
       });
       turn.backgroundWait = new TurnSettlement({
         sync: () => ledger.sync(),
-        reconcile: (ids) => this.#schedules.reconcileCompletedTaskIds(ids),
+        reconcile: (ids) => {
+          this.#schedules.reconcileCompletedTaskIds(ids);
+          if (this.#isCurrent(turn) && turn.openReplies.size > 0) this.#syncReplyBoundaries(turn);
+        },
         canSettle: () =>
           this.#isCurrent(turn) &&
           !turn.cancelled &&
@@ -2007,11 +2015,14 @@ export class AntigravitySession implements HarnessSession {
               event.type === "agent.text" ? "agentMessage" : "reasoning",
               event.text,
             );
+            if (event.type === "agent.text") this.#scheduleReplyBoundarySync(turn);
+            else turn.replyBoundaries?.clearSync();
             turn.backgroundWait?.onEvent(event);
           } else if (event.type === "tool.call" || event.type === "tool.update") {
             this.#schedules.observeToolEvent(event);
             if (this.#routeOwnedToolEvent(event, turn)) return;
             if (!this.#isCurrent(turn) || turn.cancelled) return;
+            if (event.type === "tool.call") turn.replyBoundaries?.clearSync();
             turn.hasToolCalls = true;
             turn.firstOutputAtMs ??= Date.now();
             this.#handleToolEvent(turn, event);
@@ -2359,32 +2370,18 @@ export class AntigravitySession implements HarnessSession {
     });
     if (turn.textItem === item) turn.textItem = undefined;
   }
+  #scheduleReplyBoundarySync(turn: ActiveTurn): void {
+    turn.replyBoundaries?.scheduleSync(
+      turn,
+      () => this.#isCurrent(turn) && !this.#abort.signal.aborted,
+      () => this.#syncReplyBoundaries(turn),
+    );
+  }
   #syncReplyBoundaries(turn: ActiveTurn): void {
     if (turn.cancelled || !turn.replyBoundaries) return;
-    const messages = turn.replyBoundaries.read(this.currentPromptWindows());
-    while (turn.nativeReplyCursor < messages.length) {
-      const native = messages[turn.nativeReplyCursor];
-      const live = turn.replyItems[turn.replyCursor];
-      if (!native || !live) return;
-      if (!native.text.trim()) {
-        // A whitespace-only planner response still pairs with its live Item. Once a tool boundary
-        // completed that Item it can never match text, so stepping past it keeps later replies
-        // from merging into one Item. An Item still streaming waits for its own text.
-        if (live.text.trim() || turn.openReplies.has(live)) return;
-        turn.replyCursor++;
-        turn.nativeReplyCursor++;
-        continue;
-      }
-      const raw = turn.openReplies.get(live)?.raw ?? live.text;
-      if (raw !== native.text && raw.trim() !== native.text.trim()) {
-        // Already appended text cannot be shortened by item.completed. Preserve it until
-        // the native boundary matches; late-commit correction needs an explicit protocol operation.
-        return;
-      }
-      this.#completeReply(turn, live, { status: "succeeded" }, native.final);
-      turn.replyCursor++;
-      turn.nativeReplyCursor++;
-    }
+    turn.replyBoundaries.sync(this.currentPromptWindows(), turn, (live, final) =>
+      this.#completeReply(turn, live, { status: "succeeded" }, final),
+    );
   }
   #scheduleTurnCompactionSync(turn: ActiveTurn): void {
     if (!this.#isCurrent(turn) || turn.cancelled || this.#abort.signal.aborted) return;
@@ -2478,6 +2475,7 @@ export class AntigravitySession implements HarnessSession {
   ): void {
     if (!this.#isCurrent(turn)) return;
     turn.backgroundWait?.stop();
+    turn.replyBoundaries?.clearSync();
     if (turn.compactionTimer) {
       clearTimeout(turn.compactionTimer);
       turn.compactionTimer = undefined;

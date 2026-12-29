@@ -179,7 +179,22 @@ import {
 } from "./group-wakes.js";
 import { INTERRUPT_STOP_TIMEOUT_MS } from "./delegation-interrupt-send.js";
 import { GroupWakeSuperseded } from "./group-native-turns.js";
-import type { GroupTurnFinalResult } from "./group-turn-text.js";
+import type { GroupTurnCompletionDetails, GroupTurnFinalResult } from "./group-turn-text.js";
+export {
+  extractGroupTurnCompletion,
+  extractGroupTurnErrorMessage,
+  type GroupTurnCompletionDetails,
+} from "./group-turn-text.js";
+import {
+  drainEarlyMidTurnFinals,
+  hasFlightPosted,
+  publishMidTurnGroupFinal,
+  resolveCompletedFlightReply,
+  waitForMidTurnPublishes,
+  type EarlyMidTurnFinal,
+  type PublishedMidTurnFinal,
+  type PublishMidTurnFinalContext,
+} from "./group-mid-turn-finals.js";
 import {
   planGroupMember,
   validateGroupRoster,
@@ -295,10 +310,6 @@ interface GroupRoomHostOptions extends GroupMemberThreads, ThreadSummaryReader {
 }
 type FinalTextValue = string | GroupTurnFinalResult | undefined;
 type FinalText = (groupSteers?: readonly string[]) => FinalTextValue | Promise<FinalTextValue>;
-export interface GroupTurnCompletionDetails {
-  readonly status?: string | undefined;
-  readonly errorMessage?: string | undefined;
-}
 interface EarlyTurnCompletion {
   readonly finalText: FinalText;
   readonly details?: GroupTurnCompletionDetails | undefined;
@@ -318,10 +329,13 @@ interface Flight {
   pendingSteerTurnIds?: Set<string>;
   lastSteerSeq?: number;
   early: Map<string, EarlyTurnCompletion>;
+  earlyMidTurnFinals?: EarlyMidTurnFinal[];
+  midTurnPublishChain?: Promise<void>;
   completing?: boolean;
   cliAppended?: boolean;
   cliPostedContents: string[];
   cliAwakenedMembers: Map<string, CliAwakenedMember>;
+  publishedFinals: PublishedMidTurnFinal[];
   isPrivate?: boolean;
   scheduleOriginated?: boolean;
 }
@@ -409,37 +423,6 @@ const rawErrorMessage = (error: unknown): string | undefined => {
   if (isPlainRecord(error) && typeof error.message === "string") return error.message;
   return undefined;
 };
-
-export function extractGroupTurnErrorMessage(error: unknown): string | undefined {
-  if (typeof error === "string") return error.trim() ? error : undefined;
-  if (!isPlainRecord(error)) return undefined;
-  const message = typeof error.message === "string" ? error.message.trim() : "";
-  const additionalDetails =
-    typeof error.additionalDetails === "string" ? error.additionalDetails.trim() : "";
-  if (message && additionalDetails) {
-    return message.includes(additionalDetails) ? message : `${message}: ${additionalDetails}`;
-  }
-  if (message) return message;
-  if (additionalDetails) return additionalDetails;
-  if (typeof error.codexErrorInfo === "string" && error.codexErrorInfo.trim()) {
-    return error.codexErrorInfo;
-  }
-  if (typeof error.code === "string" && error.code.trim()) {
-    return error.code;
-  }
-  return undefined;
-}
-
-export function extractGroupTurnCompletion(
-  turn: Record<string, unknown>,
-): GroupTurnCompletionDetails {
-  const status = typeof turn.status === "string" ? turn.status : undefined;
-  const errorMessage = status === "failed" ? extractGroupTurnErrorMessage(turn.error) : undefined;
-  return {
-    ...(status !== undefined ? { status } : {}),
-    ...(errorMessage !== undefined ? { errorMessage } : {}),
-  };
-}
 
 function replaceSeatThread(
   member: GroupMember,
@@ -4419,6 +4402,7 @@ export class GroupRoomHost {
         early: new Map(),
         cliPostedContents: [],
         cliAwakenedMembers: new Map(),
+        publishedFinals: [],
         ...(prepared.isPrivate ? { isPrivate: true } : {}),
         ...(wakeIsScheduleOriginated ? { scheduleOriginated: true } : {}),
       };
@@ -4637,6 +4621,7 @@ export class GroupRoomHost {
         }
       }
       if (flight.turnId) {
+        drainEarlyMidTurnFinals(this.#midTurnFinalCtx, threadId, flight);
         const early = flight.early.get(flight.turnId);
         this.#drainEarlyTurnNotifications(threadId, flight.early, flight.turnId, priorStickyTarget);
         if (early) {
@@ -4817,6 +4802,61 @@ export class GroupRoomHost {
     }
   }
 
+  publishMidTurnFinal(
+    threadId: string,
+    turnId: string,
+    itemId: string | undefined,
+    text: string,
+    checkPrivateInput?: (groupSteers?: readonly string[]) => boolean,
+  ): void {
+    publishMidTurnGroupFinal(
+      this.#midTurnFinalCtx,
+      threadId,
+      turnId,
+      itemId,
+      text,
+      checkPrivateInput,
+    );
+  }
+
+  async #publishFlightReply(
+    room: GroupRoom,
+    content: string,
+    sender: GroupMember,
+    flight: Flight,
+    turnId: string,
+    onAppended: () => void,
+    attachments?: GroupsPostMessageParams["attachments"],
+  ): Promise<void> {
+    const suppressMemberIds = resolveCliSuppressedMemberIds(
+      room,
+      flight,
+      this.#nowMs(),
+      this.#flights,
+      this.#pending,
+    );
+    const reply = { roomId: room.roomId, content, ...(attachments?.length ? { attachments } : {}) };
+    await this.#publish(room, reply, sender, flight, turnId, {
+      ...(flight.isPrivate ? { privateReply: true } : {}),
+      ...(suppressMemberIds.size > 0 ? { suppressMemberIds } : {}),
+      onAppended,
+    });
+  }
+
+  readonly #midTurnFinalCtx: PublishMidTurnFinalContext<Flight> = {
+    isClosed: () => this.#closed,
+    currentFlight: (id) => this.#flights.get(id),
+    isStopping: (roomId) => this.#stoppingRooms.has(roomId),
+    stopGeneration: (roomId) => this.#stopGeneration(roomId),
+    memberBindingGeneration: (roomId, memberId) => this.#memberBindingGeneration(roomId, memberId),
+    lockRoom: (roomId, fn) => this.#lock(roomId, fn),
+    getRoom: (roomId) => this.options.store.getGroupRoom(roomId),
+    memberThreadKey,
+    publish: (room, content, sender, flight, tid, onAppended) =>
+      this.#publishFlightReply(room, content, sender, flight, tid, onAppended),
+    diagnose: (error) => this.options.diagnose(error),
+  };
+
   turnCompleted(
     threadId: string,
     turnId: string,
@@ -4859,8 +4899,7 @@ export class GroupRoomHost {
           await this.#lock(flight.wake.roomId, async () => {});
           if (notified || this.#closed) return;
           const isFailed = details?.status === "failed";
-          const hasPublished =
-            published || Boolean(flight.cliAppended) || flight.cliPostedContents.length > 0;
+          const hasPublished = published || hasFlightPosted(flight);
           const silent = isFailed ? Boolean(flight.interrupted) : !hasPublished;
           this.#recordTurnNotification(
             threadId,
@@ -5256,6 +5295,11 @@ export class GroupRoomHost {
         emit(true);
         return;
       }
+      await waitForMidTurnPublishes(flight);
+      if (flight.interrupted || flight.steered) {
+        emit(true);
+        return;
+      }
       const appended = await this.#appendFailureNotice(threadId, flight, details.errorMessage);
       if (flight.interrupted || flight.steered || !appended) {
         emit(true);
@@ -5265,9 +5309,8 @@ export class GroupRoomHost {
       return;
     }
     if (details?.status === "interrupted" || details?.status === "cancelled") return emit(true);
-    if (flight.interrupted || flight.steered) {
-      return emit(!flight.cliAppended && flight.cliPostedContents.length === 0);
-    }
+    if (flight.interrupted || flight.steered) return emit(!hasFlightPosted(flight));
+    await waitForMidTurnPublishes(flight);
     const raw = await finalText(await flight.steering?.confirmed());
     const { text, commentaryFallback, trailingNoReply, generatedImages }: GroupTurnFinalResult =
       typeof raw === "string" ? { text: raw } : (raw ?? {});
@@ -5275,82 +5318,48 @@ export class GroupRoomHost {
     const posted = await this.#lock(roomId, async () => {
       this.#cliPostedWithoutTurn.delete(roomThreadKey(roomId, threadId));
       const hasCliPost = Boolean(flight.cliAppended) || flight.cliPostedContents.length > 0;
-      if (flight.interrupted || flight.steered) return hasCliPost;
-      if (text && (isGroupNoReply(text) || (hasCliPost && trailingNoReply))) return hasCliPost;
-      if (!text?.trim() && commentaryFallback && hasGroupNoReplyDirective(commentaryFallback))
-        return hasCliPost;
-      if (!text?.trim() && !commentaryFallback?.trim() && !generatedImages?.length)
-        return hasCliPost;
-      if (this.#memberBindingGeneration(roomId, memberId) !== flight.bindingGeneration)
-        return hasCliPost;
+      const hasAlreadyPosted = hasFlightPosted(flight);
+      if (
+        flight.interrupted ||
+        flight.steered ||
+        (text && (isGroupNoReply(text) || (hasCliPost && trailingNoReply))) ||
+        (!text?.trim() && commentaryFallback && hasGroupNoReplyDirective(commentaryFallback)) ||
+        (!text?.trim() && !commentaryFallback?.trim() && !generatedImages?.length) ||
+        this.#memberBindingGeneration(roomId, memberId) !== flight.bindingGeneration
+      ) {
+        return hasAlreadyPosted;
+      }
       const room = await this.options.store.getGroupRoom(roomId);
       const sender = room?.members.find(
         (m) => m.memberId === memberId && memberThreadKey(m) === threadId && m.status !== "removed",
       );
-      if (!room || !sender) return hasCliPost;
+      if (!room || !sender) return hasAlreadyPosted;
       const attachments =
         !trailingNoReply && generatedImages?.length
           ? await storeGroupGeneratedImages(this.#dataDir(), generatedImages)
           : [];
-      if (flight.interrupted || flight.steered || this.#closed) return hasCliPost;
-      let content = text?.trim() ? text : "";
-      // An image may accompany an eligible handoff. Never expose unrelated progress text.
-      if (
-        !content &&
-        !flight.isPrivate &&
-        !hasCliPost &&
-        commentaryFallback?.trim() &&
-        room.allowAgentMentions &&
-        !room.relayPaused &&
-        this.#relayValid(room.roomId, flight.wake.relayGeneration)
-      ) {
-        const canonical = canonicalizeAgentGroupMentions(
-          commentaryFallback,
-          room.members,
-          sender.memberId,
-        );
-        const parsed = parseGroupMentions({
-          content: canonical,
-          senderType: "agent",
-          members: room.members,
-          senderMemberId: sender.memberId,
-        });
-        const relayTargets = parsed.memberIds.filter((id) => {
-          if (room.leaderMemberId !== undefined && sender.memberId !== room.leaderMemberId) {
-            if (id !== room.leaderMemberId) return false;
-          }
-          const target = room.members.find((m) => m.memberId === id);
-          return (
-            target !== undefined &&
-            (parsed.steerMemberIds?.includes(id) ||
-              !this.options.isBlocked?.(memberThreadKey(target)))
-          );
-        });
-        if (relayTargets.length > 0) content = commentaryFallback;
-      }
-      if (!content && !attachments.length) return hasCliPost;
-      if (
-        hasCliPost &&
-        flight.cliPostedContents.includes(
-          normalizeComparableGroupText(content, room.members, sender.memberId),
-        )
-      ) {
-        if (!attachments.length) return true;
-        content = "";
-      }
-      const suppressMemberIds = resolveCliSuppressedMemberIds(
+      if (flight.interrupted || flight.steered || this.#closed) return hasAlreadyPosted;
+      const decision = resolveCompletedFlightReply({
         room,
+        sender,
         flight,
-        this.#nowMs(),
-        this.#flights,
-        this.#pending,
-      );
-      const reply = { roomId, content, attachments };
-      await this.#publish(room, reply, sender, flight, turnId, {
-        ...(flight.isPrivate ? { privateReply: true } : {}),
-        ...(suppressMemberIds.size > 0 ? { suppressMemberIds } : {}),
-        onAppended: markPublished,
+        primary: text,
+        commentaryFallback,
+        finalItemId: details?.finalItemId,
+        hasAttachments: attachments.length > 0,
+        relayValid: this.#relayValid(room.roomId, flight.wake.relayGeneration),
+        isBlocked: this.options.isBlocked,
       });
+      if (decision.action === "skip") return decision.posted;
+      await this.#publishFlightReply(
+        room,
+        decision.content,
+        sender,
+        flight,
+        turnId,
+        markPublished,
+        attachments,
+      );
       return true;
     });
     emit(!posted);

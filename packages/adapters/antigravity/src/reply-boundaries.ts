@@ -10,6 +10,16 @@ interface ReplyMessage {
   final: boolean;
 }
 
+export interface ReplyBoundaryCursorState<TItem extends { readonly text: string }> {
+  readonly cancelled?: boolean | undefined;
+  readonly replyItems: readonly TItem[];
+  readonly openReplies: ReadonlyMap<TItem, { readonly raw: string }>;
+  replyCursor: number;
+  nativeReplyCursor: number;
+}
+
+const DEFAULT_REPLY_BOUNDARY_SYNC_DELAYS_MS = [350, 750, 1_500, 2_500] as const;
+
 /**
  * ACP text deltas have no reply identity. Use committed native responses, never an idle timer.
  * Each read opens and closes a short-lived `DatabaseSync` only when the on-disk fingerprint
@@ -20,12 +30,80 @@ export class AntigravityReplyBoundaries {
   #cacheKey: string | undefined;
   #messages: ReplyMessage[] = [];
   #warned = false;
+  #syncTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly dbPath: string,
     private readonly afterStepIndex: number,
     private readonly cwd: string,
+    private readonly syncDelaysMs: readonly number[] = DEFAULT_REPLY_BOUNDARY_SYNC_DELAYS_MS,
   ) {}
+
+  /**
+   * Schedule bounded, fingerprint-cached re-checks after `agent.text` pauses so an already
+   * committed, text-only native reply (`final: true`) is promoted promptly even when a background
+   * command keeps `session/prompt` open with no subsequent ACP events. Replies are never promoted
+   * by timeout alone; SQLite confirmation remains authoritative.
+   */
+  scheduleSync(
+    state: Pick<ReplyBoundaryCursorState<never>, "cancelled"> & {
+      readonly openReplies: { readonly size: number };
+    },
+    isActive: () => boolean,
+    onSync: () => void,
+    attempt = 0,
+  ): void {
+    this.clearSync();
+    const canSync = () => !state.cancelled && state.openReplies.size > 0 && isActive();
+    if (!canSync()) return;
+    const delayMs = this.syncDelaysMs[attempt];
+    if (delayMs === undefined) return;
+    const timer = setTimeout(() => {
+      if (this.#syncTimer === timer) this.#syncTimer = undefined;
+      if (!canSync()) return;
+      onSync();
+      if (canSync()) this.scheduleSync(state, isActive, onSync, attempt + 1);
+    }, delayMs);
+    timer.unref?.();
+    this.#syncTimer = timer;
+  }
+
+  clearSync(): void {
+    if (!this.#syncTimer) return;
+    clearTimeout(this.#syncTimer);
+    this.#syncTimer = undefined;
+  }
+
+  sync<TItem extends { readonly text: string }>(
+    promptWindows: readonly AntigravityPromptWindow[],
+    state: ReplyBoundaryCursorState<TItem>,
+    complete: (item: TItem, final: boolean) => void,
+  ): void {
+    const messages = this.read(promptWindows);
+    while (state.nativeReplyCursor < messages.length) {
+      const native = messages[state.nativeReplyCursor];
+      const live = state.replyItems[state.replyCursor];
+      if (!native || !live) return;
+      if (!native.text.trim()) {
+        // A whitespace-only planner response still pairs with its live Item. Once a tool boundary
+        // completed that Item it can never match text, so stepping past it keeps later replies
+        // from merging into one Item. An Item still streaming waits for its own text.
+        if (live.text.trim() || state.openReplies.has(live)) return;
+        state.replyCursor++;
+        state.nativeReplyCursor++;
+        continue;
+      }
+      const raw = state.openReplies.get(live)?.raw ?? live.text;
+      if (raw !== native.text && raw.trim() !== native.text.trim()) {
+        // Already appended text cannot be shortened by item.completed. Preserve it until
+        // the native boundary matches; late-commit correction needs an explicit protocol operation.
+        return;
+      }
+      complete(live, native.final);
+      state.replyCursor++;
+      state.nativeReplyCursor++;
+    }
+  }
 
   read(promptWindows: readonly AntigravityPromptWindow[]): readonly ReplyMessage[] {
     try {

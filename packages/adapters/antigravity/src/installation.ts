@@ -1,6 +1,8 @@
 import {
   createInstallationManager,
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
   fetchInstallationText,
+  formatManualUpdateCommand,
   installationVersion,
   newerInstallationVersion,
   runInstallationCommand,
@@ -42,15 +44,15 @@ export function createAntigravityInstallation(
   command?: string,
   dependencies: AntigravityInstallationDependencies = {},
 ) {
+  let resolvedExecutable: string | undefined;
   const run =
     dependencies.run ??
-    ((args: readonly string[], timeout?: number) =>
-      runInstallationCommand(
-        resolveAntigravityExecutable({ environment, ...(command ? { command } : {}) }) ?? "agy",
-        args,
-        environment,
-        timeout,
-      ));
+    ((args: readonly string[], timeout?: number) => {
+      const executable =
+        resolveAntigravityExecutable({ environment, ...(command ? { command } : {}) }) ?? "agy";
+      resolvedExecutable = executable;
+      return runInstallationCommand(executable, args, environment, timeout);
+    });
   const fetchText = dependencies.fetchText ?? fetchInstallationText;
   const platform = dependencies.platform ?? process.platform;
   const arch = dependencies.arch ?? process.arch;
@@ -74,8 +76,15 @@ export function createAntigravityInstallation(
         canUpdate: true,
       };
     },
+    manualUpdateCommand: () =>
+      formatManualUpdateCommand(
+        resolvedExecutable ??
+          resolveAntigravityExecutable({ environment, ...(command ? { command } : {}) }) ??
+          "agy",
+        ["update"],
+      ),
     async update() {
-      await run(["update"], 300_000);
+      await run(["update"], DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS);
     },
   });
 }

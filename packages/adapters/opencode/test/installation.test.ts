@@ -125,7 +125,7 @@ describe("OpenCode installation", () => {
       path.join(environment.HOME, ".opencode/bin/opencode"),
       ["upgrade", "1.1.0", "--method", "curl"],
       environment,
-      300_000,
+      1_800_000,
     );
 
     let v2Version = "opencode v2.4.1";
@@ -148,7 +148,7 @@ describe("OpenCode installation", () => {
       path.join(environment.HOME, ".opencode/bin/opencode"),
       ["upgrade", "2.5.0", "--method", "curl"],
       environment,
-      300_000,
+      1_800_000,
     );
   });
 

@@ -156,6 +156,10 @@ import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   HARNESS_DISPLAY_CHANGED_METHOD,
   HARNESS_INSPECTION_CHANGED_METHOD,
+  HARNESS_INSTALLATION_METHOD,
+  HARNESS_INSTALLATION_START_METHOD,
+  HARNESS_INSTALLATION_STATUS_METHOD,
+  harnessInstallationErrorDetailsSchema,
   ROLES_CHANGED_EVENT,
   RELATED_THREADS_HOST_READ_METHOD,
   isArchivedOfficialThread,
@@ -3645,7 +3649,40 @@ export class AppServerHost {
           : handle(),
     );
     try {
-      return toConsoleHostReply(await reply, { includeErrorData: isArtifactsMethod(method) });
+      const isInstallationMethod =
+        method === HARNESS_INSTALLATION_METHOD ||
+        method === HARNESS_INSTALLATION_START_METHOD ||
+        method === HARNESS_INSTALLATION_STATUS_METHOD;
+      const consoleReply = toConsoleHostReply(await reply, {
+        includeErrorData: isArtifactsMethod(method) || isInstallationMethod,
+      });
+      if (
+        isInstallationMethod &&
+        "error" in consoleReply &&
+        consoleReply.error.data !== undefined
+      ) {
+        const parsedErrorData = harnessInstallationErrorDetailsSchema.safeParse(
+          consoleReply.error.data,
+        );
+        if (parsedErrorData.success) {
+          const details: Record<string, JsonValue> = {};
+          if (parsedErrorData.data.reason !== undefined) {
+            details.reason = parsedErrorData.data.reason;
+          }
+          if (parsedErrorData.data.detail !== undefined) {
+            details.detail = parsedErrorData.data.detail;
+          }
+          if (parsedErrorData.data.manualUpdateCommand !== undefined) {
+            details.manualUpdateCommand = parsedErrorData.data.manualUpdateCommand;
+          }
+          if (Object.keys(details).length > 0) {
+            return { error: { ...consoleReply.error, data: details } };
+          }
+        }
+        const { data: _discarded, ...rest } = consoleReply.error;
+        return { error: rest };
+      }
+      return consoleReply;
     } finally {
       abort.dispose();
       this.#consoleReplies.delete(id);

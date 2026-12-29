@@ -16,6 +16,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.popover[data-has-errors="true"] {
+  width: min(356px, calc(100vw - 24px));
+}
+
 .header {
   position: relative;
   display: flex;
@@ -184,7 +188,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 248px;
+  max-height: min(380px, calc(100vh - 140px));
   margin: 0;
   padding: 6px;
   list-style: none;
@@ -196,12 +200,19 @@
 
 .item {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
   padding: 6px;
   border-radius: 8px;
   transition: background-color 140ms ease;
+}
+
+.itemMain {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
 }
 
 .item:hover {
@@ -291,6 +302,112 @@
 
 .itemSubline[data-tone="error"] {
   color: var(--dsw-alias-state-error-primary);
+}
+
+.errorBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  margin-left: 20px;
+  padding-left: 8px;
+  border-left: 2px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 42%, transparent);
+}
+
+.errorSummary {
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: 1.4;
+  font-weight: 500;
+  color: var(--dsw-alias-state-error-primary);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.errorDetail {
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: 1.42;
+  color: var(--dsw-alias-label-secondary);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  max-height: 64px;
+  overflow-y: auto;
+}
+
+.manualUpdate {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding-top: 2px;
+}
+
+.manualHint {
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: 1.38;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.commandBar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 6px 5px 8px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.commandCode {
+  flex: 1;
+  min-width: 0;
+  padding-top: 2px;
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: 1.45;
+  font-variant-ligatures: none;
+  color: var(--dsw-alias-label-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: all;
+}
+
+.copyButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  flex: none;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) ease,
+    border-color var(--dsw-duration-fast) ease,
+    color var(--dsw-duration-fast) ease;
+}
+
+.copyButton:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.copyButton[data-copied="true"] {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 35%, transparent);
+  color: var(--dsw-alias-state-success-primary);
 }
 
 .itemAction {
@@ -458,6 +575,7 @@
 .bulkButton:focus-visible,
 .rowButton:focus-visible,
 .rowGhostButton:focus-visible,
+.copyButton:focus-visible,
 .footerLink:focus-visible,
 .footerMute:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid
@@ -502,11 +620,16 @@
   }
 
   .rowButton,
-  .rowGhostButton {
+  .rowGhostButton,
+  .copyButton {
     min-height: 44px;
     padding: 0 14px;
     border-radius: 9px;
     font-size: 12.5px;
+  }
+
+  .errorBlock {
+    margin-left: 0;
   }
 
   .footer {
@@ -529,6 +652,7 @@
   .item,
   .rowButton,
   .rowGhostButton,
+  .copyButton,
   .footerLink,
   .footerMute {
     transition: none;

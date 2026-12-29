@@ -1,14 +1,16 @@
-import { useRef, type CSSProperties, type Ref } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type Ref } from "react";
 import { createPortal } from "react-dom";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   IconCheckOutlineMedium,
   IconChevronRightOutlineRegular,
+  IconCopyOutlineRegular,
   IconRefreshOutlineRegular,
   MenuSurface,
   StateDot,
   usePresenceExit,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { copyText } from "./api.ts";
 import type {
   CliUpdateErrorKind,
   CliUpdateRow,
@@ -19,6 +21,7 @@ import css from "./CliUpdatesPopover.module.css";
 
 const MEASURE_STYLE: CSSProperties = { visibility: "hidden", left: 0, top: 0 };
 const POPOVER_EXIT_MS = 140;
+const COPIED_RESET_MS = 1_800;
 
 type Translate = PropsLocale<"codexhostImport">["t"];
 
@@ -42,22 +45,37 @@ export interface CliUpdatesPopoverProps {
 function errorLabelForRow(row: CliUpdateRow, t: Translate): string {
   const kind: CliUpdateErrorKind = row.errorKind ?? "failed";
   switch (kind) {
+    case "timeout":
+      return t("opsStrip.cliError.timeout");
+    case "command_failed":
+      return t("opsStrip.cliError.commandFailed");
+    case "not_installed":
+    case "notInstalled":
+      return t("opsStrip.cliError.notInstalled");
+    case "version_unconfirmed":
+      return t("opsStrip.cliError.versionUnconfirmed");
     case "activeWork":
       return t("opsStrip.cliError.activeWork");
     case "desktopBundled":
       return t("opsStrip.cliError.desktopBundled");
     case "manualChannel":
       return t("opsStrip.cliError.manualChannel");
-    case "notInstalled":
-      return t("opsStrip.cliError.notInstalled");
     case "npmUnavailable":
       return t("opsStrip.cliError.npmUnavailable");
     case "unsupported":
       return t("opsStrip.cliError.unsupported");
     case "failed":
     default:
-      return row.errorMessage ?? t("opsStrip.cliError.failed");
+      return t("opsStrip.cliError.failed");
   }
+}
+
+function errorDetailForRow(row: CliUpdateRow, title: string): string | null {
+  const detail = row.errorDetail?.trim();
+  if (detail && detail !== title) return detail;
+  const message = row.errorMessage?.trim();
+  if (!message || message === title) return null;
+  return message;
 }
 
 export function CliUpdatesPopover({
@@ -79,6 +97,17 @@ export function CliUpdatesPopover({
   const shouldOpen = open && snapshot.rows.length > 0;
   const { mounted, leaving } = usePresenceExit(shouldOpen, POPOVER_EXIT_MS);
   const lastPositionRef = useRef<CSSProperties | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   if (shouldOpen && position !== null) {
     lastPositionRef.current = position;
   }
@@ -98,6 +127,22 @@ export function CliUpdatesPopover({
   const headerCount = allDone ? updatedCount : pendingCount + updatingCount;
   const canIgnore = updatingCount === 0 && pendingCount > 0;
 
+  const handleCopyCommand = (harnessId: string, command: string): void => {
+    void copyText(command).then(
+      () => {
+        setCopiedId(harnessId);
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopiedId((current) => (current === harnessId ? null : current));
+        }, COPIED_RESET_MS);
+      },
+      () => undefined,
+    );
+  };
+
   return createPortal(
     <MenuSurface
       ref={popoverRef}
@@ -107,6 +152,7 @@ export function CliUpdatesPopover({
       leaving={leaving}
       className={css.popover}
       data-cli-updates-popover=""
+      data-has-errors={failedCount > 0 || undefined}
       role="dialog"
       aria-hidden={leaving || undefined}
       inert={leaving || undefined}
@@ -190,6 +236,11 @@ export function CliUpdatesPopover({
       <ul className={css.list}>
         {rows.map((row) => {
           const errorSummary = row.status === "failed" ? errorLabelForRow(row, t) : null;
+          const errorDetail =
+            row.status === "failed" && errorSummary ? errorDetailForRow(row, errorSummary) : null;
+          const manualCommand =
+            row.status === "failed" ? row.manualUpdateCommand?.trim() || null : null;
+          const isCopied = copiedId === row.harnessId;
           const confirmSummary =
             row.status === "confirming"
               ? row.verifiedVersion
@@ -209,104 +260,143 @@ export function CliUpdatesPopover({
               data-cli-update-row={row.harnessId}
               data-status={row.status}
             >
-              <div className={css.itemInfo}>
-                <div className={css.itemTitleRow}>
-                  <span className={css.itemIcon}>
-                    <RoleHarnessIcon harnessId={row.harnessId} size={14} />
-                  </span>
-                  <span className={css.itemName} title={row.harnessName}>
-                    {row.harnessName}
-                  </span>
+              <div className={css.itemMain}>
+                <div className={css.itemInfo}>
+                  <div className={css.itemTitleRow}>
+                    <span className={css.itemIcon}>
+                      <RoleHarnessIcon harnessId={row.harnessId} size={14} />
+                    </span>
+                    <span className={css.itemName} title={row.harnessName}>
+                      {row.harnessName}
+                    </span>
+                  </div>
+
+                  {row.status === "confirming" ? (
+                    <div
+                      className={css.itemSubline}
+                      data-tone="warn"
+                      title={confirmSummary ?? undefined}
+                    >
+                      {confirmSummary}
+                    </div>
+                  ) : row.status === "updated" ? (
+                    <div className={css.itemSubline} data-tone="success">
+                      {t("opsStrip.cliUpdatedTo", {
+                        version: row.toVersion ?? row.latestVersion,
+                      })}
+                    </div>
+                  ) : (
+                    <div className={css.itemSubline} data-tone="version">
+                      <span className={css.versionCurrent}>{row.currentVersion}</span>
+                      <span className={css.versionArrow} aria-hidden="true">
+                        →
+                      </span>
+                      <span className={css.versionLatest}>{row.latestVersion}</span>
+                    </div>
+                  )}
                 </div>
 
-                {row.status === "failed" ? (
-                  <div
-                    className={css.itemSubline}
-                    data-tone="error"
-                    title={errorSummary ?? undefined}
-                  >
-                    {errorSummary}
-                  </div>
-                ) : row.status === "confirming" ? (
-                  <div
-                    className={css.itemSubline}
-                    data-tone="warn"
-                    title={confirmSummary ?? undefined}
-                  >
-                    {confirmSummary}
-                  </div>
-                ) : row.status === "updated" ? (
-                  <div className={css.itemSubline} data-tone="success">
-                    {t("opsStrip.cliUpdatedTo", {
-                      version: row.toVersion ?? row.latestVersion,
-                    })}
-                  </div>
-                ) : (
-                  <div className={css.itemSubline} data-tone="version">
-                    <span className={css.versionCurrent}>{row.currentVersion}</span>
-                    <span className={css.versionArrow} aria-hidden="true">
-                      →
-                    </span>
-                    <span className={css.versionLatest}>{row.latestVersion}</span>
-                  </div>
-                )}
-              </div>
-
-              <div className={css.itemAction}>
-                {row.status === "idle" ? (
-                  <button
-                    type="button"
-                    className={css.rowButton}
-                    data-cli-update-one={row.harnessId}
-                    onClick={() => onUpdateOne(row.harnessId)}
-                  >
-                    {t("opsStrip.cliUpdateOne")}
-                  </button>
-                ) : row.status === "updating" ? (
-                  <span className={css.updatingStatus} role="status">
-                    <StateDot state="ongoing" size={13} inheritColor />
-                    <span>{t("opsStrip.cliUpdating")}</span>
-                  </span>
-                ) : row.status === "updated" ? (
-                  <span
-                    className={css.updatedCheck}
-                    role="status"
-                    aria-label={t("opsStrip.cliUpdatedAria")}
-                  >
-                    <IconCheckOutlineMedium size={13} />
-                  </span>
-                ) : row.status === "confirming" ? (
-                  <div className={css.confirmActions}>
+                <div className={css.itemAction}>
+                  {row.status === "idle" ? (
                     <button
                       type="button"
                       className={css.rowButton}
-                      data-variant="warn"
-                      data-cli-update-confirm={row.harnessId}
-                      onClick={() => onConfirmUpdate(row.harnessId)}
+                      data-cli-update-one={row.harnessId}
+                      onClick={() => onUpdateOne(row.harnessId)}
                     >
-                      {t("opsStrip.cliConfirm")}
+                      {t("opsStrip.cliUpdateOne")}
                     </button>
+                  ) : row.status === "updating" ? (
+                    <span className={css.updatingStatus} role="status">
+                      <StateDot state="ongoing" size={13} inheritColor />
+                      <span>{t("opsStrip.cliUpdating")}</span>
+                    </span>
+                  ) : row.status === "updated" ? (
+                    <span
+                      className={css.updatedCheck}
+                      role="status"
+                      aria-label={t("opsStrip.cliUpdatedAria")}
+                    >
+                      <IconCheckOutlineMedium size={13} />
+                    </span>
+                  ) : row.status === "confirming" ? (
+                    <div className={css.confirmActions}>
+                      <button
+                        type="button"
+                        className={css.rowButton}
+                        data-variant="warn"
+                        data-cli-update-confirm={row.harnessId}
+                        onClick={() => onConfirmUpdate(row.harnessId)}
+                      >
+                        {t("opsStrip.cliConfirm")}
+                      </button>
+                      <button
+                        type="button"
+                        className={css.rowGhostButton}
+                        data-cli-update-skip={row.harnessId}
+                        onClick={() => onSkipConfirmation(row.harnessId)}
+                      >
+                        {t("opsStrip.cliSkip")}
+                      </button>
+                    </div>
+                  ) : (
                     <button
                       type="button"
-                      className={css.rowGhostButton}
-                      data-cli-update-skip={row.harnessId}
-                      onClick={() => onSkipConfirmation(row.harnessId)}
+                      className={css.rowButton}
+                      data-variant="retry"
+                      data-cli-update-retry={row.harnessId}
+                      onClick={() => onUpdateOne(row.harnessId)}
                     >
-                      {t("opsStrip.cliSkip")}
+                      {t("opsStrip.cliRetry")}
                     </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    className={css.rowButton}
-                    data-variant="retry"
-                    data-cli-update-retry={row.harnessId}
-                    onClick={() => onUpdateOne(row.harnessId)}
-                  >
-                    {t("opsStrip.cliRetry")}
-                  </button>
-                )}
+                  )}
+                </div>
               </div>
+
+              {row.status === "failed" && errorSummary ? (
+                <div className={css.errorBlock} data-cli-update-error={row.harnessId}>
+                  <div className={css.errorSummary}>{errorSummary}</div>
+                  {errorDetail ? <div className={css.errorDetail}>{errorDetail}</div> : null}
+                  {manualCommand ? (
+                    <div className={css.manualUpdate}>
+                      <div className={css.manualHint}>{t("opsStrip.cliManualUpdateHint")}</div>
+                      <div className={css.commandBar}>
+                        <code className={css.commandCode} data-cli-update-command={row.harnessId}>
+                          {manualCommand}
+                        </code>
+                        <button
+                          type="button"
+                          className={css.copyButton}
+                          data-cli-update-copy={row.harnessId}
+                          data-copied={isCopied || undefined}
+                          aria-label={
+                            isCopied
+                              ? t("opsStrip.cliCopyCommandCopied")
+                              : t("opsStrip.cliCopyCommand")
+                          }
+                          title={
+                            isCopied
+                              ? t("opsStrip.cliCopyCommandCopied")
+                              : t("opsStrip.cliCopyCommand")
+                          }
+                          onClick={() => handleCopyCommand(row.harnessId, manualCommand)}
+                        >
+                          {isCopied ? (
+                            <IconCheckOutlineMedium size={12} />
+                          ) : (
+                            <IconCopyOutlineRegular size={12} />
+                          )}
+                          <span>
+                            {isCopied
+                              ? t("opsStrip.cliCopyCommandCopied")
+                              : t("opsStrip.cliCopyCommand")}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </li>
           );
         })}

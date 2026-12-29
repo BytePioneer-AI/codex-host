@@ -4,7 +4,10 @@ import {
   fetchInstallationText,
   installationVersion,
   newerInstallationVersion,
+  readInstallationCommandError,
+  readInstallationDiagnosticError,
   resolveHarnessExecutable,
+  sanitizeInstallationOutput,
   VERSION_MANAGER_ROOTS,
   withNodeRuntimeOnPath,
 } from "@codexhost/harness-discovery";
@@ -19,6 +22,7 @@ import {
   type CodexInstallationState,
   type CodexInstallationTask,
   type CodexStatusResult,
+  type HarnessInstallationErrorKind,
 } from "@codexhost/shared-contracts";
 import {
   discoverOfficialCodexExecutable,
@@ -98,6 +102,89 @@ async function defaultInstallNpmCodex(environment: NodeJS.ProcessEnv): Promise<v
   await installer();
 }
 
+const DEFAULT_CODEX_MANUAL_UPDATE_COMMAND = `npm install -g ${OFFICIAL_CODEX_NPM_PACKAGE}@latest`;
+
+function classifyCodexMutationError(
+  error: unknown,
+  action: "install" | "update",
+  fallbackCommand: string,
+): {
+  readonly errorReason?: HarnessInstallationErrorKind;
+  readonly errorDetail?: string;
+  readonly manualUpdateCommand: string;
+  readonly logPayload: Record<string, unknown>;
+} {
+  const commandError = readInstallationCommandError(error);
+  if (commandError) {
+    const errorReason: HarnessInstallationErrorKind = commandError.timedOut
+      ? "timeout"
+      : commandError.spawnErrorCode === "ENOENT"
+        ? "not_installed"
+        : "command_failed";
+    const parts: string[] = [];
+    if (commandError.timedOut) {
+      const duration =
+        commandError.timeoutMs >= 60_000 && commandError.timeoutMs % 60_000 === 0
+          ? `${String(commandError.timeoutMs / 60_000)}m`
+          : `${String(Math.max(1, Math.round(commandError.timeoutMs / 1_000)))}s`;
+      parts.push(
+        `Timed out after ${duration}${commandError.signal ? ` (${commandError.signal})` : ""}`,
+      );
+    } else if (commandError.spawnErrorCode === "ENOENT") {
+      parts.push("Executable not found (ENOENT)");
+    } else if (commandError.exitCode !== null) {
+      parts.push(`Exit code ${String(commandError.exitCode)}`);
+    } else if (commandError.signal) {
+      parts.push(`Terminated by ${commandError.signal}`);
+    }
+    const snippet = commandError.stderrSummary ?? commandError.stdoutSummary;
+    if (snippet) parts.push(snippet);
+    return {
+      errorReason,
+      ...(parts.length > 0 ? { errorDetail: parts.join(": ").slice(0, 1024) } : {}),
+      manualUpdateCommand: commandError.commandText ?? fallbackCommand,
+      logPayload: {
+        action,
+        reason: errorReason,
+        durationMs: commandError.durationMs,
+        exitCode: commandError.exitCode,
+        signal: commandError.signal,
+        command: commandError.commandText ?? fallbackCommand,
+        ...(commandError.stderrLog ? { stderr: commandError.stderrLog } : {}),
+      },
+    };
+  }
+  const diagnosticError = readInstallationDiagnosticError(error);
+  if (diagnosticError) {
+    const errorDetail = diagnosticError.detail
+      ? sanitizeInstallationOutput(diagnosticError.detail)
+      : undefined;
+    return {
+      errorReason: diagnosticError.reason,
+      ...(errorDetail ? { errorDetail } : {}),
+      manualUpdateCommand: diagnosticError.manualUpdateCommand ?? fallbackCommand,
+      logPayload: {
+        action,
+        reason: diagnosticError.reason,
+        command: diagnosticError.manualUpdateCommand ?? fallbackCommand,
+      },
+    };
+  }
+  const sanitized = sanitizeInstallationOutput(
+    error instanceof Error ? error.message : String(error ?? ""),
+  );
+  return {
+    errorReason: "command_failed",
+    manualUpdateCommand: fallbackCommand,
+    logPayload: {
+      action,
+      reason: "command_failed",
+      command: fallbackCommand,
+      ...(sanitized ? { message: sanitized } : {}),
+    },
+  };
+}
+
 export interface CodexEngineControllerOptions {
   readonly officialRuntimeScope: OfficialRuntimeScope;
   readonly environment: () => NodeJS.ProcessEnv;
@@ -108,6 +195,7 @@ export interface CodexEngineControllerOptions {
   readonly fetchLatestVersion?: () => Promise<string>;
   readonly installNpmCodex?: (environment: NodeJS.ProcessEnv) => Promise<void>;
   readonly hasNpm?: (environment: NodeJS.ProcessEnv) => boolean;
+  readonly log?: (line: string) => void;
 }
 
 type CodexStartup = ReturnType<OfficialCodexRuntimeControl["currentStartup"]>;
@@ -328,6 +416,9 @@ export class CodexEngineController {
     override?: {
       reasonCode?: CodexInstallationState["reasonCode"];
       message?: string;
+      errorReason?: HarnessInstallationErrorKind;
+      errorDetail?: string;
+      manualUpdateCommand?: string;
     },
   ): Promise<CodexInstallationState> {
     const environment = this.#currentStartup().environment;
@@ -365,6 +456,11 @@ export class CodexEngineController {
         ? { reasonCode: override?.reasonCode ?? defaultReasonCode }
         : {}),
       ...(override?.message ? { message: override.message.slice(0, 2048) } : {}),
+      ...(override?.errorReason ? { errorReason: override.errorReason } : {}),
+      ...(override?.errorDetail ? { errorDetail: override.errorDetail.slice(0, 1024) } : {}),
+      ...(override?.manualUpdateCommand
+        ? { manualUpdateCommand: override.manualUpdateCommand.slice(0, 512) }
+        : {}),
     });
   }
 
@@ -404,6 +500,14 @@ export class CodexEngineController {
     try {
       await this.#installNpmCodex(environment);
     } catch (error) {
+      const classified = classifyCodexMutationError(
+        error,
+        "install",
+        DEFAULT_CODEX_MANUAL_UPDATE_COMMAND,
+      );
+      (this.#options.log ?? ((line) => process.stderr.write(`${line}\n`)))(
+        `codexhost codex install failed: ${JSON.stringify(classified.logPayload)}`,
+      );
       this.invalidate();
       const { result: afterErrorStatus, discovery: afterErrorDiscovery } =
         await this.#inspectStatus(true);
@@ -413,6 +517,9 @@ export class CodexEngineController {
           error,
           "Could not install @openai/codex via npm. Check network access and npm permissions.",
         ),
+        ...(classified.errorReason ? { errorReason: classified.errorReason } : {}),
+        ...(classified.errorDetail ? { errorDetail: classified.errorDetail } : {}),
+        manualUpdateCommand: classified.manualUpdateCommand,
       });
     }
     this.invalidate();
@@ -468,6 +575,10 @@ export class CodexEngineController {
       return this.#buildInstallationState(beforeStatus, beforeDiscovery, latest, {
         reasonCode: "manualChannel",
         message: "Use the original package manager to update this Codex CLI installation.",
+        manualUpdateCommand:
+          beforeStatus.installChannel === "homebrew"
+            ? "brew upgrade --cask codex"
+            : DEFAULT_CODEX_MANUAL_UPDATE_COMMAND,
       });
     }
 
@@ -511,6 +622,14 @@ export class CodexEngineController {
     try {
       await npmInfo.update(targetVersion);
     } catch (error) {
+      const classified = classifyCodexMutationError(
+        error,
+        "update",
+        npmInfo.manualUpdateCommand ?? DEFAULT_CODEX_MANUAL_UPDATE_COMMAND,
+      );
+      (this.#options.log ?? ((line) => process.stderr.write(`${line}\n`)))(
+        `codexhost codex update failed: ${JSON.stringify(classified.logPayload)}`,
+      );
       this.invalidate();
       const { result: afterErrorStatus, discovery: afterErrorDiscovery } =
         await this.#inspectStatus(true);
@@ -520,6 +639,9 @@ export class CodexEngineController {
           error,
           "Could not update @openai/codex via npm. Check network access and npm permissions.",
         ),
+        ...(classified.errorReason ? { errorReason: classified.errorReason } : {}),
+        ...(classified.errorDetail ? { errorDetail: classified.errorDetail } : {}),
+        manualUpdateCommand: classified.manualUpdateCommand,
       });
     }
 

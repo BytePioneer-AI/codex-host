@@ -3,7 +3,9 @@ import { homedir } from "node:os";
 import path from "node:path";
 import {
   createInstallationManager,
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
   fetchInstallationText,
+  formatManualUpdateCommand,
   installationVersion,
   newerInstallationVersion,
   npmInstallation,
@@ -32,12 +34,15 @@ async function readSettings(file: string): Promise<UpdateSettings> {
 
 export function createClaudeInstallation(environment: NodeJS.ProcessEnv, command?: string) {
   let update: () => Promise<void>;
+  let selectedExecutable: string | undefined;
+  let selectedNpmPrefix: string | undefined;
   return createInstallationManager({
     async check() {
       const executable = resolveClaudeCodeExecutable({
         environment,
         ...(command ? { command } : {}),
       });
+      selectedExecutable = executable;
       const home = environment.HOME ?? environment.USERPROFILE ?? homedir();
       const config = environment.CLAUDE_CONFIG_DIR
         ? path.resolve(home, environment.CLAUDE_CONFIG_DIR)
@@ -69,6 +74,7 @@ export function createClaudeInstallation(environment: NodeJS.ProcessEnv, command
         await fetchInstallationText(`https://downloads.claude.ai/claude-code-releases/${channel}`),
       );
       const npm = await npmInstallation(executable, ["@anthropic-ai/claude-code"], env);
+      selectedNpmPrefix = npm?.prefix;
       const launcher = path.join(
         home,
         ".local",
@@ -95,7 +101,12 @@ export function createClaudeInstallation(environment: NodeJS.ProcessEnv, command
         const updateEnv = npm
           ? { ...env, npm_config_prefix: npm.prefix, NPM_CONFIG_PREFIX: npm.prefix }
           : env;
-        await runInstallationCommand(executable, ["update"], updateEnv, 300_000);
+        await runInstallationCommand(
+          executable,
+          ["update"],
+          updateEnv,
+          DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+        );
       };
       return {
         currentVersion,
@@ -120,6 +131,16 @@ export function createClaudeInstallation(environment: NodeJS.ProcessEnv, command
           : {}),
       };
     },
+    manualUpdateCommand: () =>
+      selectedExecutable
+        ? formatManualUpdateCommand(
+            selectedExecutable,
+            ["update"],
+            selectedNpmPrefix
+              ? { npm_config_prefix: selectedNpmPrefix, NPM_CONFIG_PREFIX: selectedNpmPrefix }
+              : undefined,
+          )
+        : undefined,
     async update() {
       await update();
     },

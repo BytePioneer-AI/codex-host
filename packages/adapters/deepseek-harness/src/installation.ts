@@ -3,6 +3,7 @@ import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   createInstallationManager,
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
   fetchInstallationText,
   installationVersion,
   newerInstallationVersion,
@@ -82,6 +83,7 @@ export function createDeepSeekInstallation(
   command?: string,
 ): (action: "check" | "update", confirmedVersion?: string) => Promise<HarnessInstallationState> {
   let update: ((version: string) => Promise<void>) | undefined;
+  let manualUpdateCommand: string | undefined;
   let desktopChecking: Promise<HarnessInstallationState> | undefined;
   const manager = createInstallationManager({
     async check() {
@@ -104,6 +106,9 @@ export function createDeepSeekInstallation(
       const npm = isNpx
         ? null
         : await npmInstallation(invocation.command, ["@deepseek-ai/dsh"], commandEnvironment);
+      manualUpdateCommand = isNpx
+        ? "npx --yes --prefer-online @deepseek-ai/dsh@latest --version"
+        : npm?.manualUpdateCommand;
       update = isNpx
         ? async (version) => {
             const specifier = `@deepseek-ai/dsh@${version}`;
@@ -111,7 +116,7 @@ export function createDeepSeekInstallation(
               invocation.command,
               ["--yes", "--prefer-online", specifier, "--version"],
               commandEnvironment,
-              600_000,
+              DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
             );
             if (versionFromOutput(output) !== version)
               throw new Error("DSH npx update did not select the requested version");
@@ -155,6 +160,7 @@ export function createDeepSeekInstallation(
           : {}),
       };
     },
+    manualUpdateCommand: () => manualUpdateCommand,
     async update(state) {
       if (!update) throw new Error("This DeepSeek installation requires a manual update");
       await update(state.latestVersion);

@@ -24,6 +24,6 @@ describe("Pi native version maintenance", () => {
       updateAvailable: false,
     });
     expect(mocks.fetch).toHaveBeenCalledWith("https://pi.dev/api/latest-version");
-    expect(mocks.run).toHaveBeenCalledWith("/chosen/pi", ["update"], environment, 300_000);
+    expect(mocks.run).toHaveBeenCalledWith("/chosen/pi", ["update"], environment, 1_800_000);
   });
 });

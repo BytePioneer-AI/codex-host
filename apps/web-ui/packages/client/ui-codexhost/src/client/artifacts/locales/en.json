@@ -382,7 +382,7 @@
   "shareSettings.officialGroupDesc": "Publish hosted links under your personal domain with built-in access control and expiration.",
   "shareSettings.officialLoadFailed": "Unable to load official sharing profile.",
   "shareSettings.officialProfileUnavailable": "Official sharing profile is unavailable right now.",
-  "shareSettings.officialQuotaSummary": "Active shares {active} / {maxShares} · Used {used} / {quota}",
+  "shareSettings.officialQuotaSummary": "Active shares {active} · Used {used}",
   "shareSettings.officialSignedIn": "Signed in",
   "shareSettings.officialSignedOutDesc": "Sign in to your CodexHost account to claim personal domains and publish hosted links.",
   "shareSettings.officialSignedOutTitle": "Not signed in",

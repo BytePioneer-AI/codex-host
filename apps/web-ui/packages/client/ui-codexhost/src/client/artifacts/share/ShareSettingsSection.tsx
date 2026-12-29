@@ -340,9 +340,7 @@ export function ShareSettingsSection({ t }: PropsLocale<"codexhostArtifacts">): 
                         <span className={css.quotaText}>
                           {t("shareSettings.officialQuotaSummary", {
                             active: officialProfile.activeShares,
-                            maxShares: officialProfile.maxShares,
                             used: formatArtifactBytes(officialProfile.usedBytes),
-                            quota: formatArtifactBytes(officialProfile.quotaBytes),
                           })}
                         </span>
                       ) : (

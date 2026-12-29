@@ -10,6 +10,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
+  ArrowUp02Icon,
   CheckmarkCircle02Icon,
   Comment01Icon,
   Delete02Icon,
@@ -22,11 +23,10 @@ import type {
   ArtifactCommentRecord,
 } from "@codexhost/shared-contracts/artifacts";
 import {
-  Button,
   IconCloseOutlineRegular,
   Skeleton,
-  Tag,
   UiIcon,
+  observeComposition,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { formatArtifactRelativeTime } from "../artifact-format.ts";
 import {
@@ -105,6 +105,8 @@ export function ArtifactCommentsDrawer({
   const [localSending, setLocalSending] = useState(false);
   const manualTargetRef = useRef(false);
   const mountedRef = useRef(true);
+  const generalInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
 
   useSyncExternalStore(
     artifactsStore.subscribe,
@@ -144,6 +146,17 @@ export function ArtifactCommentsDrawer({
     }
   }, [defaultTarget]);
 
+  useEffect(() => {
+    const textarea = generalInputRef.current;
+    if (textarea === null) return;
+    const guard = observeComposition(textarea.ownerDocument);
+    compositionRef.current = guard;
+    return () => {
+      guard.dispose();
+      if (compositionRef.current === guard) compositionRef.current = null;
+    };
+  }, [isDeleted]);
+
   const drafts = comments.filter((c) => c.status === "draft");
   const sent = comments.filter((c) => c.status === "sent");
   const resolved = comments.filter((c) => c.status === "resolved");
@@ -151,6 +164,7 @@ export function ArtifactCommentsDrawer({
 
   const isSendingDrafts = sendingDrafts === true || localSending;
   const canCreateAndSend = onCreateAndSendGeneral !== undefined || onSendDrafts !== undefined;
+  const canSubmitGeneral = !submittingNew && !isSendingDrafts && newBody.trim().length > 0;
 
   const handleSelectTarget = useCallback((target: ArtifactAskTarget) => {
     manualTargetRef.current = true;
@@ -204,6 +218,31 @@ export function ArtifactCommentsDrawer({
     }
   };
 
+  const handleSaveEdit = (commentId: string): void => {
+    const trimmed = editDraft.trim();
+    if (trimmed.length === 0 || busyId === commentId) return;
+    setBusyId(commentId);
+    void onUpdateDraft(commentId, trimmed).finally(() => {
+      if (mountedRef.current) {
+        setBusyId(null);
+        setEditingId(null);
+      }
+    });
+  };
+
+  const handleSubmitReply = (commentId: string): void => {
+    const trimmed = replyDraft.trim();
+    if (trimmed.length === 0 || busyId === commentId) return;
+    setBusyId(commentId);
+    void onReply(commentId, trimmed).finally(() => {
+      if (mountedRef.current) {
+        setBusyId(null);
+        setReplyDraft("");
+        setReplyingId(null);
+      }
+    });
+  };
+
   const renderCard = (comment: ArtifactCommentRecord): ReactNode => {
     const anchorSummary = summarizeCommentAnchor(comment.anchor);
     const annotationIndex = annotationIndexMap.get(comment.id);
@@ -212,6 +251,8 @@ export function ArtifactCommentsDrawer({
     const isBusy = busyId === comment.id;
     const isSelected = selectedCommentId === comment.id;
     const canLocate = onSelectComment !== undefined && !isEditing && !isReplying;
+    const resolveLabel =
+      comment.status === "resolved" ? t("annotations.reopen") : t("annotations.resolve");
 
     return (
       <div
@@ -244,17 +285,94 @@ export function ArtifactCommentsDrawer({
                 {`#${annotationIndex}`}
               </span>
             )}
-            <span>
+            <span className={css.metaStamp}>
               {t("version.label", { version: comment.anchorVersion })} ·{" "}
               {formatArtifactRelativeTime(comment.createdAt, t)}
             </span>
-          </span>
-          <span className={css.itemMetaBadges}>
             {comment.status === "resolved" && (
-              <Tag tone="success">{t("annotations.groupResolved")}</Tag>
+              <span className={clsx(css.statusPill, css.statusPillResolved)}>
+                {t("annotations.groupResolved")}
+              </span>
             )}
-            {comment.anchorStatus === "stale" && <Tag tone="warning">{t("annotations.stale")}</Tag>}
+            {comment.anchorStatus === "stale" && (
+              <span className={clsx(css.statusPill, css.statusPillWarn)}>
+                {t("annotations.stale")}
+              </span>
+            )}
           </span>
+
+          {!isDeleted && !isEditing && (
+            <div className={css.itemHeaderActions}>
+              {comment.status === "draft" ? (
+                <>
+                  <button
+                    type="button"
+                    className={css.iconActionBtn}
+                    disabled={isBusy}
+                    aria-label={t("action.edit")}
+                    title={t("action.edit")}
+                    onClick={() => {
+                      setEditingId(comment.id);
+                      setEditDraft(comment.body);
+                    }}
+                  >
+                    <UiIcon icon={PencilEdit01Icon} size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className={css.iconActionBtn}
+                    disabled={isBusy}
+                    aria-label={t("annotations.deleteDraft")}
+                    title={t("annotations.deleteDraft")}
+                    onClick={() => {
+                      setBusyId(comment.id);
+                      void onDeleteDraft(comment.id).finally(() => {
+                        if (mountedRef.current) setBusyId(null);
+                      });
+                    }}
+                  >
+                    <UiIcon icon={Delete02Icon} size={13} />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className={css.iconActionBtn}
+                    disabled={isBusy}
+                    aria-label={t("annotations.reply")}
+                    title={t("annotations.reply")}
+                    onClick={() => {
+                      setReplyingId(comment.id);
+                      setReplyDraft("");
+                    }}
+                  >
+                    <UiIcon icon={Message01Icon} size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className={clsx(
+                      css.iconActionBtn,
+                      comment.status === "resolved" && css.iconActionBtnActive,
+                    )}
+                    disabled={isBusy}
+                    aria-label={resolveLabel}
+                    title={resolveLabel}
+                    onClick={() => {
+                      setBusyId(comment.id);
+                      void onToggleResolve(comment.id, comment.status !== "resolved").finally(
+                        () => {
+                          if (mountedRef.current) setBusyId(null);
+                        },
+                      );
+                    }}
+                  >
+                    <UiIcon icon={CheckmarkCircle02Icon} size={13} />
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </div>
 
         {anchorSummary.length > 0 && (
@@ -264,31 +382,45 @@ export function ArtifactCommentsDrawer({
         )}
 
         {isEditing ? (
-          <div className={css.inlineForm}>
+          <div className={css.inlineBox}>
             <textarea
-              className={css.textarea}
+              className={css.inlineTextarea}
+              rows={2}
               value={editDraft}
               disabled={isBusy}
               onChange={(e) => setEditDraft(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setEditingId(null);
+                } else if (
+                  !compositionRef.current?.guards(e.nativeEvent) &&
+                  !e.nativeEvent.isComposing &&
+                  e.key === "Enter" &&
+                  (e.metaKey || e.ctrlKey)
+                ) {
+                  e.preventDefault();
+                  handleSaveEdit(comment.id);
+                }
+              }}
             />
-            <div className={css.composerRow}>
-              <Button variant="ghost" size="sm" onClick={() => setEditingId(null)}>
+            <div className={css.inlineBar}>
+              <button
+                type="button"
+                className={css.ghostBtn}
+                disabled={isBusy}
+                onClick={() => setEditingId(null)}
+              >
                 {t("action.cancel")}
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
+              </button>
+              <button
+                type="button"
+                className={css.inkCompactBtn}
                 disabled={isBusy || editDraft.trim().length === 0}
-                onClick={() => {
-                  setBusyId(comment.id);
-                  void onUpdateDraft(comment.id, editDraft.trim()).finally(() => {
-                    setBusyId(null);
-                    setEditingId(null);
-                  });
-                }}
+                onClick={() => handleSaveEdit(comment.id)}
               >
                 {t("action.save")}
-              </Button>
+              </button>
             </div>
           </div>
         ) : (
@@ -313,98 +445,47 @@ export function ArtifactCommentsDrawer({
         )}
 
         {isReplying && (
-          <div className={css.inlineForm}>
+          <div className={css.inlineBox}>
             <textarea
-              className={css.textarea}
+              className={css.inlineTextarea}
+              rows={2}
               value={replyDraft}
               placeholder={t("annotations.replyPlaceholder")}
               disabled={isBusy}
               onChange={(e) => setReplyDraft(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setReplyingId(null);
+                } else if (
+                  !compositionRef.current?.guards(e.nativeEvent) &&
+                  !e.nativeEvent.isComposing &&
+                  e.key === "Enter" &&
+                  (e.metaKey || e.ctrlKey)
+                ) {
+                  e.preventDefault();
+                  handleSubmitReply(comment.id);
+                }
+              }}
             />
-            <div className={css.composerRow}>
-              <Button variant="ghost" size="sm" onClick={() => setReplyingId(null)}>
+            <div className={css.inlineBar}>
+              <button
+                type="button"
+                className={css.ghostBtn}
+                disabled={isBusy}
+                onClick={() => setReplyingId(null)}
+              >
                 {t("action.cancel")}
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
+              </button>
+              <button
+                type="button"
+                className={css.inkCompactBtn}
                 disabled={isBusy || replyDraft.trim().length === 0}
-                onClick={() => {
-                  setBusyId(comment.id);
-                  void onReply(comment.id, replyDraft.trim()).finally(() => {
-                    setBusyId(null);
-                    setReplyDraft("");
-                    setReplyingId(null);
-                  });
-                }}
+                onClick={() => handleSubmitReply(comment.id)}
               >
                 {t("annotations.reply")}
-              </Button>
+              </button>
             </div>
-          </div>
-        )}
-
-        {!isDeleted && !isEditing && (
-          <div className={css.itemActions}>
-            {comment.status === "draft" ? (
-              <>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={isBusy}
-                  icon={<UiIcon icon={PencilEdit01Icon} size={13} />}
-                  onClick={() => {
-                    setEditingId(comment.id);
-                    setEditDraft(comment.body);
-                  }}
-                >
-                  {t("action.edit")}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={isBusy}
-                  icon={<UiIcon icon={Delete02Icon} size={13} />}
-                  onClick={() => {
-                    setBusyId(comment.id);
-                    void onDeleteDraft(comment.id).finally(() => setBusyId(null));
-                  }}
-                >
-                  {t("annotations.deleteDraft")}
-                </Button>
-              </>
-            ) : (
-              <>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={isBusy}
-                  icon={<UiIcon icon={Message01Icon} size={13} />}
-                  onClick={() => {
-                    setReplyingId(comment.id);
-                    setReplyDraft("");
-                  }}
-                >
-                  {t("annotations.reply")}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={isBusy}
-                  icon={<UiIcon icon={CheckmarkCircle02Icon} size={13} />}
-                  onClick={() => {
-                    setBusyId(comment.id);
-                    void onToggleResolve(comment.id, comment.status !== "resolved").finally(() =>
-                      setBusyId(null),
-                    );
-                  }}
-                >
-                  {comment.status === "resolved"
-                    ? t("annotations.reopen")
-                    : t("annotations.resolve")}
-                </Button>
-              </>
-            )}
           </div>
         )}
       </div>
@@ -425,20 +506,24 @@ export function ArtifactCommentsDrawer({
             <h2 className={css.title}>{t("annotations.title")}</h2>
             {comments.length > 0 && <span className={css.count}>{comments.length}</span>}
           </div>
-          <Button
-            variant="ghost"
-            size="sm"
+          <button
+            type="button"
             className={css.closeBtn}
             aria-label={t("action.close")}
-            icon={<IconCloseOutlineRegular size={14} />}
+            title={t("action.close")}
             onClick={onClose}
-          />
+          >
+            <IconCloseOutlineRegular size={14} />
+          </button>
         </div>
       )}
 
       <div className={css.scroll}>
         {loading && comments.length === 0 ? (
-          <Skeleton height={84} />
+          <div className={css.skeletonWrap}>
+            <Skeleton height={64} />
+            <Skeleton height={52} />
+          </div>
         ) : comments.length === 0 ? (
           <div className={css.emptyBox}>
             <span className={css.emptyIcon} aria-hidden="true">
@@ -452,27 +537,27 @@ export function ArtifactCommentsDrawer({
               <section className={css.group}>
                 <div className={css.groupHeading}>
                   <span>{t("annotations.groupDraft")}</span>
-                  <span>{drafts.length}</span>
+                  <span className={css.groupCount}>{drafts.length}</span>
                 </div>
-                {drafts.map(renderCard)}
+                <div className={css.groupList}>{drafts.map(renderCard)}</div>
               </section>
             )}
             {sent.length > 0 && (
               <section className={css.group}>
                 <div className={css.groupHeading}>
                   <span>{t("annotations.groupSent")}</span>
-                  <span>{sent.length}</span>
+                  <span className={css.groupCount}>{sent.length}</span>
                 </div>
-                {sent.map(renderCard)}
+                <div className={css.groupList}>{sent.map(renderCard)}</div>
               </section>
             )}
             {resolved.length > 0 && (
               <section className={css.group}>
                 <div className={css.groupHeading}>
                   <span>{t("annotations.groupResolved")}</span>
-                  <span>{resolved.length}</span>
+                  <span className={css.groupCount}>{resolved.length}</span>
                 </div>
-                {resolved.map(renderCard)}
+                <div className={css.groupList}>{resolved.map(renderCard)}</div>
               </section>
             )}
           </>
@@ -482,7 +567,7 @@ export function ArtifactCommentsDrawer({
       {showSendBar && (
         <div className={css.sendBar} data-artifact-comments-send-bar="">
           <div
-            className={css.targetRow}
+            className={css.targetTrack}
             role="radiogroup"
             aria-label={t("annotations.sendTargetAria")}
             data-artifact-comments-send-targets=""
@@ -519,75 +604,84 @@ export function ArtifactCommentsDrawer({
               );
             })}
           </div>
-          <Button
-            variant="primary"
-            size="sm"
+          <button
+            type="button"
             className={css.sendDraftsBtn}
             disabled={isSendingDrafts}
             aria-busy={isSendingDrafts || undefined}
             data-artifact-comments-send-btn=""
-            icon={<UiIcon icon={SentIcon} size={13} />}
             onClick={() => void handleSendDrafts()}
           >
-            {t("annotations.sendDrafts", { count: drafts.length })}
-          </Button>
+            <UiIcon icon={SentIcon} size={12} />
+            <span>{t("annotations.sendDrafts", { count: drafts.length })}</span>
+          </button>
         </div>
       )}
 
       {!isDeleted && (
         <div className={css.composerFooter}>
-          <textarea
-            className={css.textarea}
-            value={newBody}
-            placeholder={t("annotations.generalPlaceholder")}
-            disabled={submittingNew || isSendingDrafts}
-            data-artifact-comments-general-input=""
-            onChange={(e) => setNewBody(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (!e.nativeEvent.isComposing && e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                e.preventDefault();
-                if (canCreateAndSend) {
-                  void handleSubmitAndSendGeneral();
-                } else {
-                  void handleSubmitGeneral();
+          <div className={css.composerBox}>
+            <textarea
+              ref={generalInputRef}
+              rows={2}
+              className={css.composerTextarea}
+              value={newBody}
+              placeholder={t("annotations.generalPlaceholder")}
+              disabled={submittingNew || isSendingDrafts}
+              data-artifact-comments-general-input=""
+              onChange={(e) => setNewBody(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (
+                  !compositionRef.current?.guards(e.nativeEvent) &&
+                  !e.nativeEvent.isComposing &&
+                  e.key === "Enter" &&
+                  (e.metaKey || e.ctrlKey)
+                ) {
+                  e.preventDefault();
+                  if (canCreateAndSend) {
+                    void handleSubmitAndSendGeneral();
+                  } else {
+                    void handleSubmitGeneral();
+                  }
                 }
-              }
-            }}
-          />
-          <div className={css.composerRow}>
-            {canCreateAndSend ? (
-              <>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={submittingNew || isSendingDrafts || newBody.trim().length === 0}
+              }}
+            />
+            <div className={css.composerBar}>
+              {canCreateAndSend ? (
+                <>
+                  <button
+                    type="button"
+                    className={css.saveDraftBtn}
+                    disabled={!canSubmitGeneral}
+                    data-artifact-comments-save-draft=""
+                    onClick={() => void handleSubmitGeneral()}
+                  >
+                    {t("annotations.saveDraft")}
+                  </button>
+                  <button
+                    type="button"
+                    className={css.addAndSendBtn}
+                    disabled={!canSubmitGeneral}
+                    aria-label={t("annotations.addAndSend")}
+                    title={t("annotations.addAndSend")}
+                    data-artifact-comments-add-and-send=""
+                    onClick={() => void handleSubmitAndSendGeneral()}
+                  >
+                    <UiIcon icon={ArrowUp02Icon} size={14} />
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className={clsx(css.inkCompactBtn, css.addDraftOnlyBtn)}
+                  disabled={!canSubmitGeneral}
                   data-artifact-comments-save-draft=""
                   onClick={() => void handleSubmitGeneral()}
                 >
-                  {t("annotations.saveDraft")}
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={submittingNew || isSendingDrafts || newBody.trim().length === 0}
-                  data-artifact-comments-add-and-send=""
-                  icon={<UiIcon icon={SentIcon} size={13} />}
-                  onClick={() => void handleSubmitAndSendGeneral()}
-                >
-                  {t("annotations.addAndSend")}
-                </Button>
-              </>
-            ) : (
-              <Button
-                variant="tinted"
-                size="sm"
-                disabled={submittingNew || isSendingDrafts || newBody.trim().length === 0}
-                data-artifact-comments-save-draft=""
-                onClick={() => void handleSubmitGeneral()}
-              >
-                {t("annotations.addDraft")}
-              </Button>
-            )}
+                  {t("annotations.addDraft")}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}

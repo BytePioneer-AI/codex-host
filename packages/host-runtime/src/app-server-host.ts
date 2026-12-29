@@ -13557,6 +13557,7 @@ export class AppServerHost {
               };
             })()
           : undefined,
+        queued ? () => this.#externalQueue.flush(thread.id) : undefined,
       );
       accepted = true;
       if (queued) {

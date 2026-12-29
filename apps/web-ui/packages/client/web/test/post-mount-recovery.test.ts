@@ -516,6 +516,15 @@ describe("installPostMountRecovery", () => {
         document: second.doc,
         window: second.win,
       });
+      // After the automatic reload, a handled import must not cover the restored chat.
+      const handled = new TypeError(payload.message);
+      second.emitWindowEvent("vite:preloadError", { payload: handled });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(findById(second.documentElement, POST_MOUNT_RECOVERY_OVERLAY_ID)).toBeNull();
+      expect(sharedSession.get(PRELOAD_RECOVERY_STORAGE_KEY)).toBe("1");
+      expect(second.deletedCaches).toEqual([]);
+      expect(mobileHardReload).toHaveBeenCalledTimes(1);
+
       second.emitWindowEvent("vite:preloadError", { payload });
       second.emitWindowEvent("error", { error: payload });
       await vi.runAllTimersAsync();

@@ -558,13 +558,18 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
     expect(staticRes.isOriginal).toBe(false);
     expect(createImageBitmapMock).toHaveBeenCalledTimes(1);
 
-    // Alpha-capable sources (PNG / WebP / AVIF) MUST preserve original Blob when WebP + PNG fail, NEVER outputting JPEG.
+    // Alpha-capable sources (PNG / WebP / AVIF) MUST preserve original Blob when WebP + PNG fail, NEVER outputting JPEG,
+    // and still zero the OffscreenCanvas backing store in finally.
     const attemptedEncodings: string[] = [];
+    const failedCanvases: AlphaFailCanvas[] = [];
     class AlphaFailCanvas {
-      constructor(
-        readonly width: number,
-        readonly height: number,
-      ) {}
+      width: number;
+      height: number;
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+        failedCanvases.push(this);
+      }
       getContext(kind: string) {
         return kind === "2d" ? { drawImage: vi.fn() } : null;
       }
@@ -588,6 +593,9 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
     expect(alphaRes.blob).toBe(alphaPng);
     expect(attemptedEncodings).toEqual(["image/webp", "image/png"]);
     expect(attemptedEncodings).not.toContain("image/jpeg");
+    expect(failedCanvases).toHaveLength(1);
+    expect(failedCanvases[0]?.width).toBe(0);
+    expect(failedCanvases[0]?.height).toBe(0);
   });
 
   it("protects active thumbnail ObjectURL leases from premature LRU or host-switch revocation and deduplicates in-flight fetches", async () => {

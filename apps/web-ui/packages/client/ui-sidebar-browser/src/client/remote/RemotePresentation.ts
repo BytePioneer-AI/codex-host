@@ -386,8 +386,9 @@ export class RemotePresentation implements BrowserPresentation {
   ): Promise<void> {
     const canvas = this.canvas;
     if (canvas === undefined) return;
+    const payloadOffset = Math.min(SIDEBAR_BROWSER_FRAME_HEADER_BYTES, frame.byteLength);
     const image = await createImageBitmap(
-      new Blob([frame.slice(SIDEBAR_BROWSER_FRAME_HEADER_BYTES)], {
+      new Blob([new Uint8Array(frame, payloadOffset)], {
         type: header.format === "png" ? "image/png" : "image/jpeg",
       }),
     );

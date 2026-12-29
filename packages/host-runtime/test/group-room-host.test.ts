@@ -99,6 +99,12 @@ import {
   groupTurnFinal,
   readExternalGroupFinalResult,
 } from "../src/group-turn-text.js";
+import {
+  memberThreadKey,
+  resolveCliSuppressedMemberIds,
+  wakeKey,
+  type Wake,
+} from "../src/group-wakes.js";
 import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import {
   closeFixture,
@@ -4473,7 +4479,7 @@ it("does not suppress a later final @mention after a CLI progress post once the 
     host.turnCompleted(b!.threadId, bTurn4.turnId, () => GROUP_NO_REPLY_MARKER);
     await new Promise((resolve) => setTimeout(resolve, 40));
 
-    // Sub-case C: Echo window (>15s) expires after CLI post while Beta is still busy ->
+    // Sub-case C: Echo window (>5s) expires after CLI post while Beta is still busy ->
     // Alpha's later final @Beta queues Beta cleanly instead of dropping the wake.
     await host.post({
       roomId: room.roomId,
@@ -4492,7 +4498,7 @@ it("does not suppress a later final @mention after a CLI progress post once the 
       expect(delivered.filter((d) => d.threadId === b!.threadId)).toHaveLength(5),
     );
     const bTurn5 = delivered.filter((d) => d.threadId === b!.threadId)[4]!;
-    fakeNow += 20_000;
+    fakeNow += 6_000;
     activeTurns.delete(a!.threadId);
     host.turnCompleted(a!.threadId, aTurn3.turnId, () => "Phase 2 ready for @Beta");
     await vi.waitFor(async () =>
@@ -4508,6 +4514,59 @@ it("does not suppress a later final @mention after a CLI progress post once the 
   } finally {
     host.close();
   }
+});
+
+it("resolveCliSuppressedMemberIds skips completing flights, matches priority pending wakes, and honors the 5s window", () => {
+  const betaMember = {
+    memberId: "m-beta",
+    threadId: hostThreadIdSchema.parse("thread-beta"),
+    status: "active" as const,
+    lastDeliveredSeq: 3,
+  };
+  const room = {
+    roomId: "room-1",
+    members: [betaMember],
+  } as unknown as Parameters<typeof resolveCliSuppressedMemberIds>[0];
+  const betaThreadKey = memberThreadKey(betaMember);
+  const senderFlight = {
+    cliAwakenedMembers: new Map([["m-beta", { seq: 3, atMs: 1_000 }]]),
+    lastSteerSeq: 0,
+  };
+  const baseWake: Wake = {
+    roomId: "room-1",
+    memberId: "m-beta",
+    epoch: 1,
+    hop: 1,
+    relayGeneration: 1,
+    triggerSeq: 3,
+  };
+  const activeFlights = new Map([
+    [betaThreadKey, { wake: baseWake, previousDeliveredSeq: 2, completing: false }],
+  ]);
+  const completingFlights = new Map([
+    [betaThreadKey, { wake: baseWake, previousDeliveredSeq: 2, completing: true }],
+  ]);
+  const emptyPending = new Map<string, ReadonlyMap<string, Wake>>();
+
+  // Active flight within 5s suppresses, but 5s+ or completing flight does NOT suppress.
+  expect([
+    ...resolveCliSuppressedMemberIds(room, senderFlight, 5_999, activeFlights, emptyPending),
+  ]).toEqual(["m-beta"]);
+  expect([
+    ...resolveCliSuppressedMemberIds(room, senderFlight, 6_000, activeFlights, emptyPending),
+  ]).toEqual([]);
+  expect([
+    ...resolveCliSuppressedMemberIds(room, senderFlight, 2_000, completingFlights, emptyPending),
+  ]).toEqual([]);
+
+  // Priority pending wake from queued CLI @!Beta steer (keyed with :triggerSeq) suppresses within 5s.
+  const priorityWake: Wake = { ...baseWake, priority: true };
+  const priorityPending = new Map<string, ReadonlyMap<string, Wake>>([
+    [betaThreadKey, new Map([[wakeKey(priorityWake), priorityWake]])],
+  ]);
+  expect([
+    ...resolveCliSuppressedMemberIds(room, senderFlight, 2_000, new Map(), priorityPending),
+  ]).toEqual(["m-beta"]);
 });
 
 it("refreshes relay epoch, hop, and generation when a human steers an active agent flight", async () => {

@@ -29,7 +29,7 @@ export interface CliWakeSuppressionFlight {
   readonly cliAwakenedMembers: ReadonlyMap<string, CliAwakenedMember>;
 }
 
-export const CLI_WAKE_SUPPRESS_WINDOW_MS = 15_000;
+export const CLI_WAKE_SUPPRESS_WINDOW_MS = 5_000;
 
 export const memberThreadKey = (member: Pick<GroupMember, "hostId" | "threadId">): string =>
   groupMemberThreadKey(member.hostId, member.threadId);
@@ -109,7 +109,7 @@ export function applyConfirmedSteerToFlight(
 /**
  * Determine which teammates previously woken by a mid-turn CLI post should be suppressed from
  * duplicate waking on the Flight's final completion message. Suppression applies only to an
- * immediate wrap-up echo (< 15s, no intervening steer) while the target is still running or queued
+ * immediate wrap-up echo (< 5s, no intervening steer) while the target is still running or queued
  * for that same CLI message sequence.
  */
 export function resolveCliSuppressedMemberIds(
@@ -118,7 +118,9 @@ export function resolveCliSuppressedMemberIds(
   nowMs: number,
   flights: ReadonlyMap<
     string,
-    Pick<CliWakeSuppressionFlight, "wake" | "previousDeliveredSeq" | "lastSteerSeq">
+    Pick<CliWakeSuppressionFlight, "wake" | "previousDeliveredSeq" | "lastSteerSeq"> & {
+      readonly completing?: boolean | undefined;
+    }
   >,
   pending: ReadonlyMap<string, ReadonlyMap<string, Wake>>,
 ): Set<string> {
@@ -134,6 +136,7 @@ export function resolveCliSuppressedMemberIds(
     const targetFlight = flights.get(targetThreadId);
     if (
       targetFlight &&
+      !targetFlight.completing &&
       targetFlight.wake.roomId === room.roomId &&
       targetFlight.wake.memberId === targetId &&
       (targetFlight.wake.triggerSeq === entry.seq ||
@@ -143,10 +146,15 @@ export function resolveCliSuppressedMemberIds(
       suppressed.add(targetId);
       continue;
     }
-    const pendingWake = pending.get(targetThreadId)?.get(roomMemberKey(room.roomId, targetId));
+    const threadPending = pending.get(targetThreadId);
     if (
-      pendingWake &&
-      [...wakeTriggers(pendingWake)].some((trigger) => trigger.triggerSeq === entry.seq)
+      threadPending &&
+      [...threadPending.values()].some(
+        (pendingWake) =>
+          pendingWake.roomId === room.roomId &&
+          pendingWake.memberId === targetId &&
+          [...wakeTriggers(pendingWake)].some((trigger) => trigger.triggerSeq === entry.seq),
+      )
     ) {
       suppressed.add(targetId);
     }

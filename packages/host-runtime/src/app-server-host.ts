@@ -13043,7 +13043,7 @@ export class AppServerHost {
     thread: ExternalThread,
     autonomousBefore: number,
     error: unknown,
-    source: "automatic" | "manual",
+    source: "automatic" | "manual" | "send-now",
   ): Promise<void> {
     if (
       isUnacceptedSessionBusyError(error) &&
@@ -13056,13 +13056,14 @@ export class AppServerHost {
       void this.#startNextQueuedExternalTurn(thread);
       return;
     }
-    // Only take over failure handling for a manual start if an intervening autonomous
-    // Turn ended without pausing the queue while that start was in flight.
+    // Manual starts take over a skipped advance only after an autonomous Turn ends.
+    // Send-now also pauses ordinary dispatch failures, but not queue validation errors.
     if (
-      source === "manual" &&
-      (thread.autonomousTurnSequence === autonomousBefore ||
-        this.#externalThreadBusy(thread) ||
-        this.#externalQueue.isPaused(thread.id))
+      source !== "automatic" &&
+      (this.#externalThreadBusy(thread) ||
+        this.#externalQueue.isPaused(thread.id) ||
+        (thread.autonomousTurnSequence === autonomousBefore &&
+          (source === "manual" || error instanceof ExternalQueueError)))
     )
       return;
     this.#diagnose(error, "Queued External Turn failed to start");
@@ -13340,6 +13341,7 @@ export class AppServerHost {
       return;
     }
     let queued: ReturnType<ExternalThreadQueue["takeSteered"]>;
+    let idleStartSequence: number | undefined;
     const restore = () => {
       if (!queued) return false;
       this.#externalQueue.restore(thread.id, queued);
@@ -13354,6 +13356,8 @@ export class AppServerHost {
       if (this.#externalThreadBusy(thread)) {
         queued = this.#externalQueue.takeSteered(thread.id, item.clientUserMessageId, item.input);
         if (!queued) throw new ExternalQueueError(-32072, "Queued message not found");
+      } else {
+        idleStartSequence = thread.autonomousTurnSequence;
       }
       const started = queued
         ? await this.#externalSteering.run(
@@ -13380,6 +13384,7 @@ export class AppServerHost {
             () => this.#externalQueue.flush(thread.id),
           )
         : await this.#startQueuedExternalTurn(thread, item.id);
+      idleStartSequence = undefined;
       if (queued) {
         this.#externalQueue.acceptSteered(thread.id, queued);
         queued = undefined;
@@ -13398,17 +13403,21 @@ export class AppServerHost {
         if (queued) queued.automaticStartAllowed = false;
         else this.#externalQueue.preventAutomaticStart(thread.id, item.id);
       }
-      const restored = restore();
-      const paused =
-        error instanceof ExternalSteerOutcomeUnknownError
-          ? this.#externalQueue.pause(thread.id, "outcome-unknown")
-          : !(error instanceof ExternalQueueError) &&
-            !thread.running &&
-            !thread.activeTurnId &&
-            !thread.admittingTurnId &&
-            this.#externalQueue.pause(thread.id, "failed");
-      if (restored || paused)
-        await this.#publishExternalQueue(thread.id).catch((failure) => this.#diagnose(failure));
+      if (idleStartSequence !== undefined) {
+        await this.#handleQueuedStartFailure(thread, idleStartSequence, error, "send-now");
+      } else {
+        const restored = restore();
+        const paused =
+          error instanceof ExternalSteerOutcomeUnknownError
+            ? this.#externalQueue.pause(thread.id, "outcome-unknown")
+            : !(error instanceof ExternalQueueError) &&
+              !thread.running &&
+              !thread.activeTurnId &&
+              !thread.admittingTurnId &&
+              this.#externalQueue.pause(thread.id, "failed");
+        if (restored || paused)
+          await this.#publishExternalQueue(thread.id).catch((failure) => this.#diagnose(failure));
+      }
       await this.#writer.json(
         rpcError(
           request,

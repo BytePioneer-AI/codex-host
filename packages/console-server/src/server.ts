@@ -31,6 +31,7 @@ import {
 import {
   inspectInstallation,
   launchCommand,
+  resolveConsoleRestartTarget,
   type ConsoleInstallation,
   type InspectDocument,
 } from "./installation.js";
@@ -215,7 +216,7 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
       runtimeDescriptorPath: document?.runtime.descriptorPath ?? null,
       codexhostRunning: document?.runtime.running ?? false,
       dataDirectory: options.paths.dataDirectory,
-      restartTarget: document?.desktop === null ? ("web" as const) : ("desktop" as const),
+      ...resolveConsoleRestartTarget(document),
     };
   };
 
@@ -558,13 +559,19 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
                   ...(typeof body.limit === "number" ? { limit: body.limit } : {}),
                 }
               : method === "codexhost/update/start"
-                ? validatedStartParams?.autoResume !== undefined
-                  ? { autoResume: validatedStartParams.autoResume }
-                  : {}
+                ? {
+                    ...(validatedStartParams?.autoResume !== undefined
+                      ? { autoResume: validatedStartParams.autoResume }
+                      : {}),
+                    restartTarget: "web" as const,
+                  }
                 : method === UPDATE_RESTART_WHEN_IDLE_METHOD
-                  ? validatedRestartWhenIdleParams?.autoResume !== undefined
-                    ? { autoResume: validatedRestartWhenIdleParams.autoResume }
-                    : {}
+                  ? {
+                      ...(validatedRestartWhenIdleParams?.autoResume !== undefined
+                        ? { autoResume: validatedRestartWhenIdleParams.autoResume }
+                        : {}),
+                      restartTarget: "web" as const,
+                    }
                   : method === UPDATE_PREFERENCES_SET_METHOD
                     ? { backgroundStagingEnabled: body.backgroundStagingEnabled }
                     : {};

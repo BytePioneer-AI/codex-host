@@ -594,6 +594,7 @@ export function ArtifactProjectBookView({
             <ArtifactViewer
               artifactId={resolvedActiveId}
               surface="main"
+              disableWindowDrag={narrowLayout && drawerMounted}
               sessionsById={sessionsById}
               onOpenOriginSession={onOpenOriginSession}
               switcherItems={tree.flatOrder}

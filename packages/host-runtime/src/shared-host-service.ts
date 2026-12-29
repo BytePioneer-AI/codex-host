@@ -22,6 +22,7 @@ import { sharedHostDesktop } from "./shared-host-desktop.js";
 import type { DelegationControlRegistration } from "./delegation-types.js";
 import { watchRemoteListenerSupervisor } from "./remote-listener-supervisor.js";
 import { ModelPriceCatalog, defaultModelPriceDirectory } from "./model-prices.js";
+import { AnnualReportService } from "./annual-report.js";
 import { UsageStatistics } from "./usage-statistics.js";
 import {
   createRemoteControlAppServerPlan,
@@ -117,6 +118,11 @@ export async function runSharedHostService(
     prices,
     diagnose: (message) => process.stderr.write(`${message}\n`),
   });
+  const annualReport = new AnnualReportService({
+    usageStatistics,
+    dataDirectory: defaultModelPriceDirectory(env),
+    diagnose: (message) => process.stderr.write(`${message}\n`),
+  });
   try {
     return await prepareDelegationRuntime({
       environment: env,
@@ -195,6 +201,7 @@ export async function runSharedHostService(
           broadcastCodexAuthChanged: official.broadcastCodexAuthChanged,
           modelPrices: prices,
           usageStatistics,
+          annualReport,
           releaseAnnouncement,
           productTelemetry,
           availabilityCache,

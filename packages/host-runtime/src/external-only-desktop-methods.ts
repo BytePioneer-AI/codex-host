@@ -1,5 +1,6 @@
 /** Shared-service (`externalOnly`) Desktop RPC allowlist and worktree method guard. */
 import {
+  ANNUAL_REPORT_METHOD,
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
   EXTENSION_STAR_BACKFILL_GET_METHOD,
@@ -47,6 +48,7 @@ export function isExternalOnlyDesktopMethod(method: string): boolean {
     method === SESSIONS_RECYCLE_METHOD ||
     method === IDLE_RELEASE_SETTINGS_METHOD ||
     method === USAGE_STATISTICS_METHOD ||
+    method === ANNUAL_REPORT_METHOD ||
     // Settings requests from Web clients; the shared service owns these handlers too.
     method.startsWith("codexhost/codex/") ||
     method.startsWith("codexhost/account/") ||

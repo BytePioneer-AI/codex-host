@@ -66,6 +66,29 @@ export interface UsageStatisticsOptions {
   diagnose?: (message: string) => void;
 }
 
+export interface UsageStatisticsSnapshot {
+  readonly now: number;
+  readonly lookup: ModelPriceLookup;
+  readonly reading: {
+    readonly refreshed: boolean;
+    readonly refreshing: boolean;
+    readonly sources: number;
+    readonly read: number;
+  };
+  readonly failures: readonly { readonly harness: string; readonly message: string }[];
+  readonly caches: ReadonlyMap<
+    string,
+    {
+      readonly filePath: string;
+      readonly cache: HarnessUsageCache;
+      readonly modelLabels: Readonly<Record<string, string>> | undefined;
+    }
+  >;
+  readThreadTitles(): Promise<readonly UsageSessionTitleRecord[]>;
+  reportUnlistedModel(): void;
+  reportCorruptCache(): void;
+}
+
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -326,46 +349,9 @@ export class UsageStatistics {
    * first request, and the first after an idle release, waits for the disk cache metadata.
    */
   async get(params: UsageStatisticsParams | UsageStatisticsRange): Promise<UsageStatisticsResult> {
-    this.#requestedAtMs = this.#now();
-    if (!this.#releaseTimer) this.#scheduleRelease(IDLE_RELEASE_MS);
-    // Only follow-up reads wait. Check disk state, enabled plugins, prices and midnight after waiting.
-    if (typeof params !== "string" && params.waitForRefresh && this.#refreshing) {
-      // Detach timed-out callers even if a reader never settles.
-      await new Promise<void>((resolve) => {
-        const finish = () => {
-          clearTimeout(timer);
-          this.#refreshWaiters.delete(finish);
-          resolve();
-        };
-        const timer = setTimeout(finish, REFRESH_WAIT_MS);
-        this.#refreshWaiters.add(finish);
-      });
-    }
-    await this.#load();
-    if (this.#sources) {
-      const enabled = new Set(this.#sources().map(({ harness }) => harness));
-      for (const harness of this.#caches.keys()) {
-        if (enabled.has(harness)) continue;
-        this.#caches.delete(harness);
-        this.#failures.delete(harness);
-        if (this.#modelLabels.delete(harness)) {
-          this.#modelLabelsRevision += 1;
-        }
-      }
-    }
-    const invalidated = await this.#verifyPersistedCaches();
-    if (invalidated) {
-      this.#invalidateCacheEpoch();
-    }
-    const now = this.#now();
-    if (
-      !this.#refreshing &&
-      (this.#refreshedAtMs === 0 || now - this.#refreshedAtMs > STALE_AFTER_MS)
-    ) {
-      this.#startRefresh();
-    }
+    const waitForRefresh = typeof params !== "string" && Boolean(params.waitForRefresh);
+    const { now, lookup } = await this.#prepareRead(waitForRefresh);
     const normalizedParams = typeof params === "string" ? { range: params } : params;
-    const lookup = await this.#options.prices.lookup();
     const aggregated = await this.#resolveAggregation(normalizedParams, now, lookup);
     if (aggregated.unlistedModel) this.#options.prices.missing();
     const pure = aggregated.result;
@@ -403,6 +389,105 @@ export class UsageStatistics {
       }
     }
     return result;
+  }
+
+  /**
+   * Read-only access to the verified SQLite caches, refresh progress, and price lookup so sibling
+   * aggregators (such as AnnualReportService) share cache state without rescanning native storage.
+   */
+  async prepareSnapshot(options?: {
+    readonly waitForRefresh?: boolean | undefined;
+  }): Promise<UsageStatisticsSnapshot> {
+    const { now, lookup } = await this.#prepareRead(Boolean(options?.waitForRefresh));
+    const caches = new Map<
+      string,
+      {
+        readonly filePath: string;
+        readonly cache: HarnessUsageCache;
+        readonly modelLabels: Readonly<Record<string, string>> | undefined;
+      }
+    >();
+    for (const [harness, cache] of this.#caches) {
+      caches.set(harness, {
+        filePath: this.#file(harness),
+        cache,
+        modelLabels: this.#modelLabels.get(harness),
+      });
+    }
+    return {
+      now,
+      lookup,
+      reading: {
+        refreshed: this.#refreshedAtMs > 0,
+        refreshing: this.#refreshing !== null,
+        sources: this.#progress.sources,
+        read: this.#progress.read,
+      },
+      failures: [...this.#failures].map(([name, text]) => ({
+        harness: name,
+        message: text.slice(0, 2048),
+      })),
+      caches,
+      readThreadTitles: async () => {
+        if (!this.#readThreadTitles) return [];
+        try {
+          return await this.#readThreadTitles();
+        } catch (error) {
+          this.#options.diagnose?.(`Usage statistics Thread titles unavailable: ${message(error)}`);
+          return [];
+        }
+      },
+      reportUnlistedModel: () => {
+        this.#options.prices.missing();
+      },
+      reportCorruptCache: () => {
+        this.#invalidateCacheEpoch();
+        if (!this.#refreshing) this.#startRefresh();
+      },
+    };
+  }
+
+  async #prepareRead(waitForRefresh: boolean): Promise<{ now: number; lookup: ModelPriceLookup }> {
+    this.#requestedAtMs = this.#now();
+    if (!this.#releaseTimer) this.#scheduleRelease(IDLE_RELEASE_MS);
+    // Only follow-up reads wait. Check disk state, enabled plugins, prices and midnight after waiting.
+    if (waitForRefresh && this.#refreshing) {
+      // Detach timed-out callers even if a reader never settles.
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          this.#refreshWaiters.delete(finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, REFRESH_WAIT_MS);
+        this.#refreshWaiters.add(finish);
+      });
+    }
+    await this.#load();
+    if (this.#sources) {
+      const enabled = new Set(this.#sources().map(({ harness }) => harness));
+      for (const harness of this.#caches.keys()) {
+        if (enabled.has(harness)) continue;
+        this.#caches.delete(harness);
+        this.#failures.delete(harness);
+        if (this.#modelLabels.delete(harness)) {
+          this.#modelLabelsRevision += 1;
+        }
+      }
+    }
+    const invalidated = await this.#verifyPersistedCaches();
+    if (invalidated) {
+      this.#invalidateCacheEpoch();
+    }
+    const now = this.#now();
+    if (
+      !this.#refreshing &&
+      (this.#refreshedAtMs === 0 || now - this.#refreshedAtMs > STALE_AFTER_MS)
+    ) {
+      this.#startRefresh();
+    }
+    const lookup = await this.#options.prices.lookup();
+    return { now, lookup };
   }
 
   /** Completes the current refresh (including any recovery pass), for tests and settled callers. */

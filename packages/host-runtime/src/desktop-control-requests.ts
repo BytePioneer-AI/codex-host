@@ -98,6 +98,8 @@ import {
   worktreeStorageSettingsGetParamsSchema,
   WORKTREE_STORAGE_SETTINGS_SET_METHOD,
   worktreeStorageSettingsSetParamsSchema,
+  ANNUAL_REPORT_METHOD,
+  annualReportParamsSchema,
   USAGE_STATISTICS_METHOD,
   usageStatisticsParamsSchema,
   type HarnessAuthParams,
@@ -144,13 +146,14 @@ import {
   isModelPriceOverridesMethod,
   ModelPriceOverridesError,
 } from "./model-price-overrides-file.js";
-import type { ModelPriceCatalog } from "./model-prices.js";
+import { defaultModelPriceDirectory, type ModelPriceCatalog } from "./model-prices.js";
 import { isSessionImportRequest } from "./session-import-requests.js";
 import {
   handleReleaseAnnouncementRequest,
   type HostReleaseAnnouncement,
 } from "./release-announcement.js";
 import { handleProductTelemetryRequest, type HostProductTelemetry } from "./product-telemetry.js";
+import { AnnualReportService } from "./annual-report.js";
 import type { UsageStatistics } from "./usage-statistics.js";
 import { handleWebConnectDevicesRequest } from "./web-connect-devices.js";
 import { readFile } from "node:fs/promises";
@@ -204,6 +207,7 @@ export interface DesktopControlRequestHost {
   readonly enablement: HarnessEnablement;
   readonly modelPrices: ModelPriceCatalog;
   readonly usageStatistics: UsageStatistics | undefined;
+  readonly annualReport?: AnnualReportService | undefined;
   readonly externalAdapters: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
   readonly codexAuth?: CodexAuthCapability;
   readonly codexEngine?: CodexEngineController;
@@ -656,6 +660,37 @@ export class DesktopControlRequests {
         await this.#host.waitForPlugins();
         this.#host.attachUsageStatistics();
         const result = await statistics.get(parsed.data);
+        await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+      } catch (error) {
+        this.#host.diagnose(error);
+        await this.#host.writeJson(rpcError(request, -32000, errorMessage(error)));
+      }
+      return true;
+    }
+    if (request.method === ANNUAL_REPORT_METHOD) {
+      const parsed = annualReportParamsSchema.safeParse(request.params ?? {});
+      const statistics = this.#host.usageStatistics;
+      const service =
+        this.#host.annualReport ??
+        (statistics
+          ? new AnnualReportService({
+              usageStatistics: statistics,
+              dataDirectory: defaultModelPriceDirectory(this.#host.environment),
+              diagnose: (message) => this.#host.diagnose(message),
+            })
+          : undefined);
+      if (!parsed.success || !service) {
+        await this.#host.writeJson(
+          parsed.success
+            ? rpcError(request, -32000, "Annual report is unavailable on this Host")
+            : rpcError(request, -32602, "Invalid annual report request"),
+        );
+        return true;
+      }
+      try {
+        await this.#host.waitForPlugins();
+        this.#host.attachUsageStatistics();
+        const result = await service.get(parsed.data);
         await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
       } catch (error) {
         this.#host.diagnose(error);

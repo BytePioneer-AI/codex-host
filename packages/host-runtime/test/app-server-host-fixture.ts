@@ -310,6 +310,7 @@ export function createFixture(
     onCreateRequestRoute?: AppServerHostOptions["onCreateRequestRoute"];
     modelPrices?: AppServerHostOptions["modelPrices"];
     usageStatistics?: AppServerHostOptions["usageStatistics"];
+    annualReport?: AppServerHostOptions["annualReport"];
     codexResetCreditsFetch?: AppServerHostOptions["codexResetCreditsFetch"];
   } = {},
 ) {
@@ -404,6 +405,7 @@ export function createFixture(
     ...(options.webOpener ? { webOpener: options.webOpener } : {}),
     ...(options.modelPrices ? { modelPrices: options.modelPrices } : {}),
     ...(options.usageStatistics ? { usageStatistics: options.usageStatistics } : {}),
+    ...(options.annualReport ? { annualReport: options.annualReport } : {}),
     ...(options.accountControl ? { accountControl: options.accountControl } : {}),
     ...(options.codexAuth ? { codexAuth: options.codexAuth } : {}),
     ...(options.officialRuntimeScope ? { officialRuntimeScope: options.officialRuntimeScope } : {}),

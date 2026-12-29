@@ -43,6 +43,7 @@ export interface StandaloneAnnualReportOptions {
   readonly colorScheme?: "light" | "dark" | "inherit";
   readonly request: AnnualReportRequestFn;
   readonly getTargets: () => readonly AnnualReportHostTarget[];
+  readonly discoverTargets?: (signal: AbortSignal) => Promise<readonly AnnualReportHostTarget[]>;
   readonly harnessName?: (id: string) => string;
   readonly fallbackModelName?: (model: string, harness?: string) => string;
   readonly onClose?: () => void;
@@ -336,6 +337,7 @@ export function openStandaloneAnnualReportDialog(
     signal: controller.signal,
     request: options.request,
     getTargets: options.getTargets,
+    ...(options.discoverTargets ? { discoverTargets: options.discoverTargets } : {}),
     harnessName: options.harnessName ?? ((id) => id),
     ...(options.fallbackModelName ? { fallbackModelName: options.fallbackModelName } : {}),
   });

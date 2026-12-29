@@ -3203,6 +3203,142 @@ dialog.console-annual-dialog[open] {
   display: block;
 }
 
+/* Multi-machine toolbar stack & background remote scan indicators */
+.ar-toolbar-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.ar-machine-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 3px 4px;
+  background: rgb(255 253 247 / 90%);
+  border: 1px solid rgb(132 114 90 / 26%);
+  border-radius: 999px;
+  box-shadow: 0 6px 18px rgb(20 14 8 / 12%);
+}
+
+.ar-shell[data-ar-theme="night"] .ar-machine-bar {
+  background: rgb(16 32 54 / 90%);
+  border-color: rgb(138 182 224 / 26%);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 34%);
+}
+
+.ar-host-pill {
+  gap: 5px;
+  max-width: 164px;
+}
+
+.ar-host-pill > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ar-host-dot {
+  flex: none;
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+}
+
+.ar-host-dot.is-ready {
+  background: #2f9e6f;
+  box-shadow: 0 0 0 2px rgb(47 158 111 / 20%);
+}
+
+.ar-host-dot.is-scanning {
+  background: #d88b2c;
+  animation: ar-pulse 1.2s ease-in-out infinite;
+}
+
+.ar-host-dot.is-error {
+  background: #c8524a;
+  opacity: 0.85;
+}
+
+.ar-pill-btn[aria-pressed="true"] .ar-host-dot.is-ready {
+  background: #229666;
+  box-shadow: 0 0 0 2px rgb(34 150 102 / 24%);
+}
+
+.ar-pill-btn[aria-pressed="true"] .ar-host-dot.is-scanning {
+  background: #d97706;
+}
+
+.ar-pill-btn[aria-pressed="true"] .ar-host-dot.is-error {
+  background: #c8453d;
+}
+
+.ar-shell[data-ar-theme="night"] .ar-pill-btn[aria-pressed="true"] .ar-host-dot.is-ready {
+  background: #7cf2bd;
+}
+
+.ar-shell[data-ar-theme="night"] .ar-pill-btn[aria-pressed="true"] .ar-host-dot.is-scanning {
+  background: #fbbf24;
+}
+
+.ar-shell[data-ar-theme="night"] .ar-pill-btn[aria-pressed="true"] .ar-host-dot.is-error {
+  background: #fda4af;
+}
+
+.ar-stage.ar-stage--state {
+  width: 100%;
+  max-width: 452px;
+  max-height: min(560px, calc(100dvh - 180px));
+  overflow: auto;
+  border-radius: 18px;
+  box-shadow: var(--ar-frame-shadow);
+}
+
+.ar-error-detail {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.ar-state-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ar-ink);
+}
+
+.ar-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.ar-scanning--partial {
+  gap: 8px;
+}
+
+.ar-scanning__retry {
+  padding: 2px 9px;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgb(255 255 255 / 16%);
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.ar-scanning__retry:hover {
+  background: rgb(255 255 255 / 26%);
+}
+
 @media (pointer: coarse) {
   .ar-pill-btn {
     min-height: 34px;

@@ -869,12 +869,12 @@
 
 .frame[data-phone] .leadingSeat {
   top: calc(env(safe-area-inset-top) + 4px);
-  left: calc(var(--dsh-mac-lights-end, -8px) + 20px);
+  left: calc(var(--dsh-mac-lights-end, -8px) + 20px + env(safe-area-inset-left, 0px));
 }
 
 .frame[data-phone]:has([data-group-chat-page]) .leadingSeat {
   top: calc(env(safe-area-inset-top) + 10px);
-  left: calc(var(--dsh-mac-lights-end, 0px) + 8px);
+  left: calc(var(--dsh-mac-lights-end, 0px) + 8px + env(safe-area-inset-left, 0px));
 }
 
 :global([data-windows-titlebar]) .frame[data-phone] .leadingSeat {
@@ -889,5 +889,7 @@
    Keep --dsh-frame-leading-clearance constant on phone so opening/closing the drawer never
    triggers a full-subtree inherited custom-property style recalc. */
 .frame[data-phone] {
-  --dsh-frame-leading-clearance: calc(var(--dsh-mac-lights-end, 0px) + 58px);
+  --dsh-frame-leading-clearance: calc(
+    var(--dsh-mac-lights-end, 0px) + env(safe-area-inset-left, 0px) + 58px
+  );
 }

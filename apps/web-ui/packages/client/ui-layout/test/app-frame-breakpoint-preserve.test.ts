@@ -445,4 +445,78 @@ describe("AppFrame cross-breakpoint zero-remount", () => {
     expect(counters.sidebarMounts).toBe(1);
     expect(counters.sidebarUnmounts).toBe(0);
   });
+
+  it("keeps drawer mode across 466px, 626px, and 890px on touch devices while preserving the 56px desktop rail at 890px", () => {
+    let coarseTouch = false;
+    const changeListeners = new Set<() => void>();
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        get matches() {
+          return query === "(pointer: coarse) and (hover: none)" ? coarseTouch : false;
+        },
+        media: query,
+        addEventListener: (type: string, listener: () => void) => {
+          if (type === "change") changeListeners.add(listener);
+        },
+        removeEventListener: (type: string, listener: () => void) => {
+          if (type === "change") changeListeners.delete(listener);
+        },
+      })),
+    });
+
+    const { store, counters, resize } = mountFrame(890);
+    const frameEl = host.querySelector<HTMLElement>('[data-cx-region="app"]')!;
+
+    // Desktop fine-pointer at 890px stays in desktop 56px collapsed rail mode.
+    expect(frameEl.hasAttribute("data-phone")).toBe(false);
+    expect(host.querySelector("[data-phone-drawer]")).toBeNull();
+    expect(host.querySelector("[data-shell-leading]")).toBeNull();
+    expect(host.querySelector<HTMLElement>('[data-testid="sidebar-probe"]')?.dataset.width).toBe(
+      "56",
+    );
+
+    // Switching to coarse touch flips 890px into foldable drawer mode with leading control mounted.
+    coarseTouch = true;
+    act(() => {
+      for (const listener of changeListeners) listener();
+    });
+    expect(frameEl.hasAttribute("data-phone")).toBe(true);
+    expect(host.querySelector("[data-phone-drawer]")).not.toBeNull();
+    expect(host.querySelector("[data-shell-leading]")).not.toBeNull();
+
+    // Opening drawer at 890px works, and transitioning 890 -> 626 -> 466 -> 890 -> 1180 -> 890 stays mounted and un-deadlocked.
+    act(() => {
+      store.actions.toggleSidebar();
+    });
+    expect(store.getSnapshot().layoutInfo.narrowExpanded).toBe(true);
+    expect(host.querySelector("[data-phone-drawer]")?.hasAttribute("data-open")).toBe(true);
+
+    resize.setWidth(626);
+    expect(frameEl.hasAttribute("data-phone")).toBe(true);
+    expect(host.querySelector("[data-shell-leading]")).not.toBeNull();
+
+    resize.setWidth(466);
+    expect(frameEl.hasAttribute("data-phone")).toBe(true);
+    expect(host.querySelector("[data-shell-leading]")).not.toBeNull();
+
+    resize.setWidth(890);
+    expect(frameEl.hasAttribute("data-phone")).toBe(true);
+    expect(host.querySelector("[data-shell-leading]")).not.toBeNull();
+
+    // Unfolding/widening to >= 1024px smoothly exits drawer mode into desktop dual-pane.
+    resize.setWidth(1180);
+    expect(frameEl.hasAttribute("data-phone")).toBe(false);
+    expect(host.querySelector("[data-phone-drawer]")).toBeNull();
+    expect(host.querySelector("[data-shell-leading]")).toBeNull();
+
+    // Returning to 890px re-enters drawer mode cleanly.
+    resize.setWidth(890);
+    expect(frameEl.hasAttribute("data-phone")).toBe(true);
+    expect(host.querySelector("[data-phone-drawer]")).not.toBeNull();
+    expect(host.querySelector("[data-shell-leading]")).not.toBeNull();
+    expect(counters.sidebarMounts).toBe(1);
+    expect(counters.sidebarUnmounts).toBe(0);
+  });
 });

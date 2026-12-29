@@ -220,12 +220,25 @@ struct NativeHeaderChromeTests {
         #expect(script.contains("hideSafe: true"))
         #expect(script.contains("action: \"updateHeaderChrome\""))
         #expect(script.contains("__codexhostDispatchHeaderChromeAction"))
+        #expect(script.contains("__codexhostDispatchHeaderChromeTransition"))
+        #expect(script.contains("onTransitionState"))
 
         let dispatch = NativeBridgeScript.makeHeaderChromeActionDispatchScript(actionId: "newSession")
         #expect(
             dispatch
                 == "window.__codexhostDispatchHeaderChromeAction && window.__codexhostDispatchHeaderChromeAction({id:\"newSession\"});"
         )
+        #expect(
+            NativeBridgeScript.makeHeaderChromeTransitionStateScript(suspended: true)
+                == "window.__codexhostDispatchHeaderChromeTransition && window.__codexhostDispatchHeaderChromeTransition({suspended:true});"
+        )
+        #expect(
+            NativeBridgeScript.makeHeaderChromeTransitionStateScript(suspended: false)
+                == "window.__codexhostDispatchHeaderChromeTransition && window.__codexhostDispatchHeaderChromeTransition({suspended:false});"
+        )
+        let resync = NativeBridgeScript.makeHeaderChromeResyncScript()
+        #expect(resync.contains("codexhost:native-header-chrome-resync"))
+        #expect(resync.contains("new Event(\"resize\")"))
         #expect(NativeHeaderChromeAction.leftSidebar.rawValue == "toggleLeftSidebar")
         #expect(NativeHeaderChromeAction.newSession.rawValue == "newSession")
         #expect(NativeHeaderChromeAction.rightSidebar.rawValue == "rightSidebar")

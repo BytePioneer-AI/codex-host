@@ -4,14 +4,13 @@ import {
   isValidDelegationThinking,
 } from "@codexhost/shared-contracts/mentions";
 import { skillReferences } from "@codexhost/shared-contracts/skill-reference";
+import { unquotedFilePath } from "@deepseek-ai/dsh-file-reference/grammar";
 import type { Root, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
+import { isKnownCodeFileName } from "./code-file-types.ts";
 import type { MarkdownLinkResolver } from "./markdown/MarkdownDelegate.tsx";
-
-/** Sentence punctuation a bare `@name` token may carry without being part of the reference. */
-const TRAILING_PUNCTUATION_RE = /[.,;:!?，。；：！？]+$/u;
 
 const HARNESS_URI_PREFIX = "subagent://codexhost.";
 const REMOTE_URI_PREFIX = "subagent://codexhost-remote/";
@@ -549,7 +548,7 @@ export function planUserTextRanges(
   // Scan plain `/` and `@` tokens only within slices not owned by explicit
   // references; `/` tokens stay whitespace-bounded against the full text.
   const plainRanges: UserTextRange[] = [];
-  const plainTokenRe = /(^|\s)(\/[\w-]+(?=\s|$)|@"[^"\n]+"|@[^\s]+)/gu;
+  const plainTokenRe = /(^|\s)(\/[\w-]+(?=\s|$)|@"[^"\n]+"|@[^\s"]+)/gu;
   for (const gap of gaps) {
     const slice = text.slice(gap.start, gap.end);
     plainTokenRe.lastIndex = 0;
@@ -560,11 +559,14 @@ export function planUserTextRanges(
       // When the token sits at the start of a slice immediately after an
       // explicit reference, require whitespace in the full text before it.
       if (prefix === "" && tokenStart > 0 && !/\s/u.test(text[tokenStart - 1] ?? "")) continue;
-      const rawLabel = m[2] as string;
-      const label = rawLabel.startsWith('@"')
-        ? rawLabel
-        : rawLabel.replace(TRAILING_PUNCTUATION_RE, "");
-      if (label.length <= 1) continue;
+      let label = m[2] as string;
+      if (label.startsWith("@") && !label.startsWith('@"')) {
+        const path = unquotedFilePath(label.slice(1), isKnownCodeFileName);
+        if (path === undefined) {
+          continue;
+        }
+        label = `@${path}`;
+      }
       const tokenEnd = tokenStart + label.length;
       if (label.startsWith("/")) {
         if (!slashNames.includes(label.slice(1))) continue;

@@ -7,6 +7,12 @@
  * match shape simply drops the range next scan.
  */
 
+import { isKnownCodeFileName } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  FILE_MENTION_PUNCTUATION,
+  unquotedFilePath,
+} from "@deepseek-ai/dsh-file-reference/grammar";
+
 /**
  * One plain-text reference range (the plain-text-reference decision;
  * see .agents/notes/archived/architecture/2026-07-25-web-input-machine-and-slash-pipeline.md):
@@ -24,19 +30,11 @@ export interface TextRefRange {
 const TEXT_REF_RE = /(^|\s)([/@])([\w-]+)/g;
 /** One `@` path token: a quoted path through its closing quote or line end, or an unquoted run. */
 const PATH_TOKEN_RE = /(^|\s)(@(?:"[^"\n]*"?|[^\s"]\S*))/g;
-/**
- * Punctuation that ends prose rather than a path: the characters the
- * sent-message file and folder rules in ui-reference strip from the end of an
- * unquoted token.
- */
-const TRAILING_PUNCTUATION = new Set(".,;:!?，。；：！？");
-/** An unquoted token names a path only with a separator or an extension; a bare `@name` stays plain until a lexicon claims it. */
-const PATH_LIKE_RE = /^@.*[/\\.]/u;
 
 /**
  * End of the whole `@path` file or folder token at `start`, so a path is never
  * cut at its directory prefix. A closed quote ends at its quote and an
- * unquoted token with a separator or extension drops trailing punctuation,
+ * unquoted path or known filename drops trailing punctuation,
  * the spans the sent-message rules render. An open quote (a folder drill in
  * progress) ends at its last slash when only trailing punctuation and
  * whitespace or the draft end follow it.
@@ -47,15 +45,16 @@ const PATH_LIKE_RE = /^@.*[/\\.]/u;
  */
 function pathEnd(draft: string, start: number, token: string): number | undefined {
   if (!token.startsWith('@"')) {
-    let length = token.length;
-    while (TRAILING_PUNCTUATION.has(token.charAt(length - 1))) length -= 1;
-    return PATH_LIKE_RE.test(token.slice(0, length)) ? start + length : undefined;
+    const path = unquotedFilePath(token.slice(1), isKnownCodeFileName);
+    return path === undefined ? undefined : start + 1 + path.length;
   }
   if (token.length > 3 && token.endsWith('"')) return start + token.length;
   const slash = token.lastIndexOf("/");
   if (slash < 0) return undefined;
   let next = start + slash + 1;
-  while (TRAILING_PUNCTUATION.has(draft.charAt(next))) next += 1;
+  while (FILE_MENTION_PUNCTUATION.has(draft.charAt(next))) {
+    next += 1;
+  }
   return next === draft.length || /\s/u.test(draft.charAt(next)) ? start + slash + 1 : undefined;
 }
 /**

@@ -310,6 +310,11 @@ export function isLinkCodeExtension(extension: string): boolean {
   return LINK_CODE_EXTENSIONS.has(extension.toLowerCase());
 }
 
+/** Match complete code filenames such as Makefile, never a prefix or a bare extension. */
+export function isKnownCodeFileName(name: string): boolean {
+  return Object.hasOwn(FILE_NAME_TYPES, name.toLowerCase());
+}
+
 /**
  * Resolve the most specific code/configuration icon according to the supplied map priority.
  * @param name - Lowercase basename.

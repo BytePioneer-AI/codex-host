@@ -39,6 +39,7 @@
     "@deepseek-ai/dsh-util-code-language": "*",
     "anser": "^2.3.5",
     "@deepseek-ai/dsh-client-store": "*",
+    "@deepseek-ai/dsh-file-reference": "*",
     "@deepseek-ai/dsh-util-workspace-path": "*"
   }
 }

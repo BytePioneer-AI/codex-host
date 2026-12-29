@@ -43,8 +43,29 @@ export function activeAtToken(
   return { prefix: plain[1], query: plain[2], quoted: false };
 }
 
+export const FILE_MENTION_PUNCTUATION: ReadonlySet<string> = new Set(".,;:!?，。；：！？");
+
+/** Display may recognize legacy bare filenames. New selections still quote them explicitly. */
+export function unquotedFilePath(
+  value: string,
+  isKnownFileName?: (name: string) => boolean,
+): string | undefined {
+  let end = value.length;
+  while (end > 0 && FILE_MENTION_PUNCTUATION.has(value.charAt(end - 1))) {
+    end--;
+  }
+  const path = value.slice(0, end);
+  if (path.includes("://") || path.includes('"')) {
+    return undefined;
+  }
+  if (/[/\\]/u.test(path) || (path.includes(".") && !path.includes("@"))) {
+    return path;
+  }
+  return isKnownFileName?.(path) ? path : undefined;
+}
+
 /**
- * Format a selected path as prompt text. Whitespace uses the quoted
+ * Format a selected path as prompt text. Whitespace and bare names use the quoted
  * `@"path"` grammar; a quoted directory keeps that quote open after its
  * trailing slash so completion can descend another level.
  * @param candidate - selected file or directory.
@@ -55,9 +76,11 @@ export function formatFileMention(
   candidate: FileReferenceCandidate,
   preserveQuote: boolean,
 ): string | undefined {
-  const path = candidate.kind === "directory" ? `${candidate.path}/` : candidate.path;
+  const selected = candidate.kind === "directory" ? `${candidate.path}/` : candidate.path;
+  // A selected "~" directory is relative to the workspace, even when chat expands authored ~/ paths.
+  const path = /^~[/\\]/u.test(selected) ? `./${selected}` : selected;
   if (/[\u0000-\u001f\u007f-\u009f"]/u.test(path)) return undefined;
-  const quoted = preserveQuote || /\s/u.test(path);
+  const quoted = preserveQuote || /\s/u.test(path) || unquotedFilePath(path) !== path;
   if (!quoted) return `@${path}`;
   if (candidate.kind === "directory") return `@"${path}`;
   return `@"${path}"`;

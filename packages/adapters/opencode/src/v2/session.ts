@@ -125,6 +125,7 @@ export class V2Session implements HarnessSession {
   readonly outputs = this.#channel.outputs;
   readonly #abort = new AbortController();
   #active: ActiveTurn | undefined;
+  #backgroundRunning = false;
   #closed = false;
   #closePromise: Promise<void> | undefined;
   #pump: Promise<void> | undefined;
@@ -189,6 +190,15 @@ export class V2Session implements HarnessSession {
     this.#timer = setInterval(() => {
       void this.#refresh();
     }, 400);
+  }
+
+  hasBackgroundWork(): boolean {
+    return !this.#closed && this.#backgroundRunning;
+  }
+
+  async readBackgroundWork(): Promise<boolean> {
+    // Native execution can start before its event reaches the idle-release check.
+    return !this.#closed && Boolean((await this.client.session.active())[this.info.id]);
   }
 
   async readSnapshot() {
@@ -428,17 +438,21 @@ export class V2Session implements HarnessSession {
       return;
     if (event.type === "session.renamed") this.#publishTitle(event.data.title);
     const active = this.#active;
-    if (!active) return;
     // A wake can start streaming before reconciliation reads the previous durable idle.
-    if (
+    if (event.type === "session.execution.started") {
+      this.#backgroundRunning = !active || active.executionEnded === true;
+    } else if (
       event.type === "session.execution.succeeded" ||
       event.type === "session.execution.failed" ||
       event.type === "session.execution.interrupted"
     ) {
-      active.executionEnded = true;
-      void this.#refresh();
+      this.#backgroundRunning = false;
+      if (active) {
+        active.executionEnded = true;
+        void this.#refresh();
+      }
     }
-    if (active.executionEnded) {
+    if (!active || active.executionEnded) {
       return;
     }
     if (

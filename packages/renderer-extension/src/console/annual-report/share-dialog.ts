@@ -737,8 +737,8 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
                 ? "互动网页产物 · Cloudflare 托管"
                 : "Interactive Web Artifact · Cloudflare"
               : zh
-                ? "互动网页产物 · 30 天有效"
-                : "Interactive Web Artifact · 30 Days",
+                ? "互动网页产物"
+                : "Interactive Web Artifact",
           ),
         ),
         h(
@@ -896,8 +896,8 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
                   ? "托管于你的 Cloudflare"
                   : "Hosted on Cloudflare"
                 : zh
-                  ? "默认 30 天有效"
-                  : "30-day share link",
+                  ? "专属公开链接"
+                  : "Public share link",
             ),
           ),
           h(
@@ -1046,7 +1046,7 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
                 document,
                 "span",
                 { className: "ar-share-field__ttl" },
-                zh ? "专属域名已就绪 · 30 天" : "Domain ready · 30d",
+                zh ? "专属域名已就绪" : "Domain ready",
               ),
             ),
             h(
@@ -1134,12 +1134,7 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
                 { className: "ar-share-field__label" },
                 zh ? "为自己命名一个专属地址" : "Claim your personal share address",
               ),
-              h(
-                document,
-                "span",
-                { className: "ar-share-field__ttl" },
-                zh ? "免费认领 · 默认 30 天" : "Free · 30 days",
-              ),
+              h(document, "span", { className: "ar-share-field__ttl" }, zh ? "免费认领" : "Free"),
             ),
             h(
               document,

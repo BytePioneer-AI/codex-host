@@ -247,12 +247,7 @@ export function renderInlineLoginSetupCard(options: RenderInlineLoginSetupOption
       "div",
       { className: "ar-domain-preview__kicker" },
       h(document, "span", {}, zh ? "免费解锁个人专属地址" : "Unlock your personal share link"),
-      h(
-        document,
-        "span",
-        { className: "ar-domain-preview__tag" },
-        zh ? "免费 · 30 天" : "Free · 30d",
-      ),
+      h(document, "span", { className: "ar-domain-preview__tag" }, zh ? "免费" : "Free"),
     ),
     h(
       document,

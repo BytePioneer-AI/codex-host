@@ -53,6 +53,7 @@ import {
   webToolOutputReferenceSchema,
   encodeHarnessPluginRoute,
   harnessPluginRouteSchema,
+  isArchivedOfficialThread,
   harnessModelSelectionStateSchema,
   harnessInspectParamsSchema,
   harnessModelRefFromKey,
@@ -3093,6 +3094,14 @@ export class ChSessions {
     ]);
     if (thread.id !== id || (owner.owner === "external" && thread.modelProvider !== "codexhost"))
       throw new RpcError("session/ownership-unconfirmed", "Thread identity was not confirmed.");
+    // Native thread/read can report archive state only through the rollout path.
+    if (
+      owner.owner === "codex" &&
+      thread.archived === undefined &&
+      isArchivedOfficialThread(thread)
+    ) {
+      return { thread: { ...thread, archived: true }, harnessId: owner.harnessId };
+    }
     return { thread, harnessId: owner.harnessId };
   }
 

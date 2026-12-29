@@ -10,9 +10,11 @@ import {
   createAnnualReportDialog,
   type AnnualReportHostTarget,
   type AnnualReportRequestFn,
+  type AnnualReportShareTransport,
 } from "./dialog.js";
 import annualReportCss from "./annual-report.css";
 import promptDialogCss from "./prompt-dialog.css";
+import shareDialogCss from "./share-dialog.css";
 
 export const ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE = "data-codexhost-annual-report-prompt-dialog";
 export const ANNUAL_REPORT_STANDALONE_ATTRIBUTE = "data-codexhost-annual-report-standalone";
@@ -44,6 +46,7 @@ export interface StandaloneAnnualReportOptions {
   readonly request: AnnualReportRequestFn;
   readonly getTargets: () => readonly AnnualReportHostTarget[];
   readonly discoverTargets?: (signal: AbortSignal) => Promise<readonly AnnualReportHostTarget[]>;
+  readonly shareTransport?: AnnualReportShareTransport;
   readonly harnessName?: (id: string) => string;
   readonly fallbackModelName?: (model: string, harness?: string) => string;
   readonly onClose?: () => void;
@@ -316,7 +319,7 @@ export function openStandaloneAnnualReportDialog(
   const mounted = mountShadowHost(
     ownerDocument,
     ANNUAL_REPORT_STANDALONE_ATTRIBUTE,
-    annualReportCss,
+    `${annualReportCss}\n${shareDialogCss}`,
     options.colorScheme,
   );
   if (!mounted) return null;
@@ -338,6 +341,7 @@ export function openStandaloneAnnualReportDialog(
     request: options.request,
     getTargets: options.getTargets,
     ...(options.discoverTargets ? { discoverTargets: options.discoverTargets } : {}),
+    ...(options.shareTransport ? { shareTransport: options.shareTransport } : {}),
     harnessName: options.harnessName ?? ((id) => id),
     ...(options.fallbackModelName ? { fallbackModelName: options.fallbackModelName } : {}),
   });

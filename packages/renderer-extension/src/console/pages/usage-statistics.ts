@@ -50,7 +50,10 @@ import { renderSessionsPanelView } from "../usage/sessions-panel.js";
 import type { ConsoleMessages } from "../messages.js";
 import { createModelPricesDialog } from "../model-prices.js";
 import { createUsageReceiptDialog } from "../receipt.js";
-import { createAnnualReportEntry } from "../annual-report/dialog.js";
+import {
+  createAnnualReportEntry,
+  type AnnualReportShareTransport,
+} from "../annual-report/dialog.js";
 import { createRendererSettingsIcon } from "../../settings/icons.js";
 import type {
   RendererSettingsPageDefinition,
@@ -201,6 +204,7 @@ export function createUsageStatisticsPage(
   request: RendererUsageStatisticsRequest,
   pageLocale?: string,
   usageHosts?: RendererUsageStatisticsHostsProvider,
+  annualReportShareTransport?: AnnualReportShareTransport,
 ): RendererSettingsPageDefinition {
   const messages = consoleMessages.usageStatistics;
   return Object.freeze({
@@ -558,6 +562,7 @@ export function createUsageStatisticsPage(
               },
             }
           : {}),
+        ...(annualReportShareTransport ? { shareTransport: annualReportShareTransport } : {}),
         harnessName,
         fallbackModelName: modelName,
       });

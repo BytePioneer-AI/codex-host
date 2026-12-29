@@ -2851,6 +2851,26 @@ dialog.console-annual-dialog[open] {
   background: #225080;
 }
 
+.ar-action-btn.ar-action-btn--share {
+  color: #5c3a0a;
+  background: #fdf2d4;
+  border-color: rgb(206 154 46 / 52%);
+}
+
+.ar-action-btn.ar-action-btn--share:hover {
+  background: #fae6b4;
+}
+
+.ar-shell[data-ar-theme="night"] .ar-action-btn.ar-action-btn--share {
+  color: #f6d57e;
+  background: rgb(240 202 114 / 14%);
+  border-color: rgb(240 202 114 / 38%);
+}
+
+.ar-shell[data-ar-theme="night"] .ar-action-btn.ar-action-btn--share:hover {
+  background: rgb(240 202 114 / 22%);
+}
+
 .ar-action-btn:focus-visible,
 .ar-pill-btn:focus-visible,
 .ar-dismiss-btn:focus-visible,

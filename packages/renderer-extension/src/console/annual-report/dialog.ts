@@ -8,6 +8,7 @@ import { baseName, fill, projectNames } from "../usage/format.js";
 import { createRendererSettingsIcon } from "../../settings/icons.js";
 import { annualReportFileName, renderAnnualReportPngBlob } from "./export-image.js";
 import { annualReportPageFileName, captureAnnualPagePngBlob } from "./export-page-image.js";
+import { openAnnualReportShareOverlay, type AnnualReportShareTransport } from "./share-dialog.js";
 import {
   ALL_ANNUAL_HOSTS_SCOPE,
   LOCAL_ANNUAL_HOST_ID,
@@ -22,6 +23,7 @@ import type { AnnualReportFormatContext, AnnualReportPrivacy, AnnualReportTheme 
 import { renderAnnualReportStoryPage } from "./pages.js";
 
 export type { AnnualReportHostTarget, AnnualReportRequestFn } from "./multi-host.js";
+export type { AnnualReportShareTransport } from "./share-dialog.js";
 
 export interface AnnualReportDialogOptions {
   readonly document: Document;
@@ -33,6 +35,8 @@ export interface AnnualReportDialogOptions {
   readonly getTargets: () => readonly AnnualReportHostTarget[];
   /** Optional async discovery for remote peers (SSH / Official Relay / Tailscale / LAN). */
   readonly discoverTargets?: (signal: AbortSignal) => Promise<readonly AnnualReportHostTarget[]>;
+  /** Optional Artifacts share transport for publishing an interactive `web` Artifact link. */
+  readonly shareTransport?: AnnualReportShareTransport;
   readonly harnessName: (id: string) => string;
   readonly fallbackModelName?: (model: string, harness?: string) => string;
 }
@@ -87,8 +91,17 @@ function currentYearInTimeZone(timeZone: string): number {
 export function createAnnualReportDialog(
   options: AnnualReportDialogOptions,
 ): AnnualReportDialogHandle {
-  const { document, locale, timeZone, signal, request, getTargets, discoverTargets, harnessName } =
-    options;
+  const {
+    document,
+    locale,
+    timeZone,
+    signal,
+    request,
+    getTargets,
+    discoverTargets,
+    shareTransport,
+    harnessName,
+  } = options;
   const messages = options.messages.annualReport;
 
   const dialog = h(document, "dialog", {
@@ -104,6 +117,7 @@ export function createAnnualReportDialog(
 
   let sessionAbort: AbortController | null = null;
   let coordinator: AnnualReportMultiHostController | null = null;
+  let activeShareOverlay: { dispose(): void } | null = null;
   let feedbackTimer: number | undefined;
 
   const clearFeedbackTimer = (): void => {
@@ -115,6 +129,8 @@ export function createAnnualReportDialog(
 
   const stopSession = (): void => {
     clearFeedbackTimer();
+    activeShareOverlay?.dispose();
+    activeShareOverlay = null;
     coordinator?.dispose();
     coordinator = null;
     sessionAbort?.abort();
@@ -873,7 +889,51 @@ export function createAnnualReportDialog(
       });
     }
 
-    return h(document, "div", { className: "ar-footer-actions" }, savePosterBtn, copyBtn);
+    let shareBtn: HTMLButtonElement | null = null;
+    if (shareTransport && sessionAbort) {
+      const currentSessionSignal = sessionAbort.signal;
+      shareBtn = h(
+        document,
+        "button",
+        {
+          type: "button",
+          className: "ar-action-btn ar-action-btn--share",
+          "data-annual-share-trigger": "true",
+        },
+        createRendererSettingsIcon("sparkles", 14),
+        h(document, "span", {}, messages.shareLink),
+      );
+      shareBtn.addEventListener("click", () => {
+        const latest = currentView();
+        if (!latest?.report || !latest.classification) return;
+        activeShareOverlay?.dispose();
+        const scopeLabel =
+          latest.remoteCount > 0
+            ? latest.selectedScope === ALL_ANNUAL_HOSTS_SCOPE
+              ? fill(messages.hostAllCount, {
+                  count: latest.mergedReadyCount || latest.hosts.length,
+                })
+              : latest.activeHostLabel
+            : undefined;
+        activeShareOverlay = openAnnualReportShareOverlay({
+          document,
+          container: dialog,
+          report: latest.report,
+          classification: latest.classification,
+          ctx: buildFormatContext(latest.report),
+          theme,
+          initialPrivacy: privacy,
+          ...(scopeLabel ? { scopeLabel } : {}),
+          transport: shareTransport,
+          signal: currentSessionSignal,
+          onClose: () => {
+            activeShareOverlay = null;
+          },
+        });
+      });
+    }
+
+    return h(document, "div", { className: "ar-footer-actions" }, savePosterBtn, copyBtn, shareBtn);
   }
 
   function render(): void {

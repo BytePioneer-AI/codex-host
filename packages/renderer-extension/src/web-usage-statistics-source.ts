@@ -1,7 +1,19 @@
 import {
+  ARTIFACTS_CREATE_USER_METHOD,
+  ARTIFACTS_GET_METHOD,
+  ARTIFACTS_SHARE_PUBLISH_METHOD,
+  ARTIFACTS_SHARE_REVOKE_METHOD,
+  ARTIFACTS_SHARE_STATUS_METHOD,
+  ARTIFACTS_SHARE_SUBDOMAIN_CLAIM_METHOD,
+  ARTIFACTS_SHARE_UPDATE_METHOD,
+  ARTIFACTS_UPDATE_USER_EDIT_METHOD,
   REMOTE_PEERS_METHODS,
   REMOTE_PEER_USAGE_FORWARDED_METHODS,
   peerIdFromRemoteHostId,
+  type ArtifactDetail,
+  type ArtifactShareOfficialProfile,
+  type ArtifactSharePublishResult,
+  type ArtifactShareStatusResult,
 } from "@codexhost/shared-contracts";
 
 import type {
@@ -9,6 +21,7 @@ import type {
   RendererUsageStatisticsHostsProvider,
 } from "./console/usage/usage-hosts.js";
 import type { RendererUsageStatisticsRequest } from "./console/pages/usage-statistics.js";
+import type { AnnualReportShareTransport } from "./console/annual-report/share-dialog.js";
 
 /** Calls one Web server RPC (`api/<method>`), as the Web UI's own client does. */
 export type WebServerCall = (
@@ -86,6 +99,128 @@ export function createWebUsageStatisticsSource(options: {
         );
       }
       return hosts;
+    },
+  };
+}
+
+function unwrapOfficialProfile(raw: unknown): ArtifactShareOfficialProfile | null {
+  const candidate =
+    typeof raw === "object" && raw !== null && "profile" in raw
+      ? (raw as { profile?: unknown }).profile
+      : raw;
+  if (typeof candidate !== "object" || candidate === null) return null;
+  const record = candidate as Record<string, unknown>;
+  if (!Array.isArray(record.subdomains) || typeof record.baseDomain !== "string") return null;
+  return candidate as ArtifactShareOfficialProfile;
+}
+
+/**
+ * Web-server Artifact & public sharing transport for the Annual Journal Share Modal.
+ * Registers the interactive HTML journal as a persistent `web` Artifact and publishes via
+ * `*.chost.page` (or configured Cloudflare BYO).
+ */
+export function createWebAnnualReportShareTransport(
+  call: WebServerCall,
+): AnnualReportShareTransport {
+  return {
+    async getShareStatus(artifactId, signal) {
+      const raw = await call(
+        ARTIFACTS_SHARE_STATUS_METHOD,
+        artifactId ? { artifactId } : {},
+        signal,
+      );
+      return raw as ArtifactShareStatusResult;
+    },
+    async claimSubdomain(subdomain, signal) {
+      const raw = await call(
+        ARTIFACTS_SHARE_SUBDOMAIN_CLAIM_METHOD,
+        { subdomain: subdomain.trim().toLowerCase() },
+        signal,
+      );
+      return unwrapOfficialProfile(raw);
+    },
+    async createWebArtifact(params, signal) {
+      const raw = await call(
+        ARTIFACTS_CREATE_USER_METHOD,
+        {
+          kind: "web",
+          title: params.title,
+          entryPath: "index.html",
+          content: params.content,
+          ...(params.note ? { note: params.note } : {}),
+        },
+        signal,
+      );
+      return raw as ArtifactDetail;
+    },
+    async updateWebArtifact(params, signal) {
+      const raw = await call(
+        ARTIFACTS_UPDATE_USER_EDIT_METHOD,
+        {
+          artifactId: params.artifactId,
+          baseVersion: params.baseVersion,
+          content: params.content,
+          ...(params.note ? { note: params.note } : {}),
+        },
+        signal,
+      );
+      return raw as ArtifactDetail;
+    },
+    async getArtifact(artifactId, signal) {
+      const raw = await call(ARTIFACTS_GET_METHOD, { artifactId }, signal);
+      return (raw as ArtifactDetail | null) ?? null;
+    },
+    async publishShare(params, signal) {
+      const raw = await call(
+        ARTIFACTS_SHARE_PUBLISH_METHOD,
+        {
+          artifactId: params.artifactId,
+          version: params.version,
+          provider: params.provider,
+          accessMode: params.accessMode,
+          ttlDays: params.ttlDays,
+          ...(params.customSubdomain !== undefined
+            ? { customSubdomain: params.customSubdomain }
+            : {}),
+          ...(params.customPath !== undefined ? { customPath: params.customPath } : {}),
+        },
+        signal,
+      );
+      return raw as ArtifactSharePublishResult;
+    },
+    async updateShare(params, signal) {
+      const raw = await call(
+        ARTIFACTS_SHARE_UPDATE_METHOD,
+        {
+          artifactId: params.artifactId,
+          version: params.version,
+          provider: params.provider,
+          remoteRef: params.remoteRef,
+          ...(params.accessMode !== undefined ? { accessMode: params.accessMode } : {}),
+          ...(params.ttlDays !== undefined ? { ttlDays: params.ttlDays } : {}),
+          ...(params.resetAccessCode !== undefined
+            ? { resetAccessCode: params.resetAccessCode }
+            : {}),
+          ...(params.customSubdomain !== undefined
+            ? { customSubdomain: params.customSubdomain }
+            : {}),
+          ...(params.customPath !== undefined ? { customPath: params.customPath } : {}),
+        },
+        signal,
+      );
+      return raw as ArtifactSharePublishResult;
+    },
+    async revokeShare(params, signal) {
+      const raw = await call(
+        ARTIFACTS_SHARE_REVOKE_METHOD,
+        {
+          artifactId: params.artifactId,
+          provider: params.provider,
+          remoteRef: params.remoteRef,
+        },
+        signal,
+      );
+      return raw as { readonly revoked: boolean };
     },
   };
 }

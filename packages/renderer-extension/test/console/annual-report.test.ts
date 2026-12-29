@@ -6,7 +6,11 @@ import {
 } from "@codexhost/shared-contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createAnnualReportDialog } from "../../src/console/annual-report/dialog.js";
+import {
+  createAnnualReportDialog,
+  type AnnualReportShareTransport,
+} from "../../src/console/annual-report/dialog.js";
+import { buildAnnualReportShareHtml } from "../../src/console/annual-report/export-share-html.js";
 import {
   ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE,
   openAnnualReportPromptDialog,
@@ -1125,5 +1129,263 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
 
     controller.abort();
     dialog.close();
+  });
+
+  it("generates self-contained interactive share HTML and claims personal subdomain with fixed /2026 path and 30d TTL", async () => {
+    const controller = new AbortController();
+    const report = makeBaseReport();
+    const classification = classifyAnnualReport(report);
+    const messages = consoleMessages("zh-CN").usageStatistics.annualReport;
+    const html = buildAnnualReportShareHtml({
+      document,
+      report,
+      classification,
+      ctx: {
+        locale: "zh-CN",
+        timeZone: "Asia/Shanghai",
+        messages,
+        harnessName: (id) => id,
+        modelName: (m) => m,
+        projectName: (p) => p,
+      },
+      theme: "day",
+      // Default public share privacy: show $ spend, mask private repo names
+      privacy: { hideCost: false, maskNames: true },
+    });
+
+    expect(html).toContain("<!doctype html>");
+    expect(html).toContain("ars-curtain");
+    expect(html).toContain('data-ars-mode="scroll"');
+    expect(html).toContain("github.com/BytePioneer-AI/codex-host");
+    // Shows $ spend flex while masking private repo names
+    expect(html).toContain("$1,842");
+    expect(html).not.toContain("secret-alpha-repo");
+
+    const claimedSubdomains: string[] = [];
+    const publishedPayloads: unknown[] = [];
+    let currentAccessMode: "public" | "code" = "public";
+    let revokedCount = 0;
+
+    const shareTransport: AnnualReportShareTransport = {
+      getShareStatus: async () => ({
+        authAvailable: true,
+        officialLoggedIn: true,
+        officialAccountEmail: "alice@example.com",
+        officialProfile: {
+          subdomains: claimedSubdomains,
+          maxSubdomains: 1,
+          activeShares: 0,
+          maxShares: 50,
+          usedBytes: 0,
+          quotaBytes: 100 * 1024 * 1024,
+          baseDomain: "chost.page",
+        },
+        cloudflareConfigured: false,
+        cloudflareConfig: { configured: false, accountIdMasked: null, subdomain: null },
+        shares: [],
+      }),
+      claimSubdomain: async (sub) => {
+        claimedSubdomains.push(sub);
+        return {
+          subdomains: [...claimedSubdomains],
+          maxSubdomains: 1,
+          activeShares: 0,
+          maxShares: 50,
+          usedBytes: 0,
+          quotaBytes: 100 * 1024 * 1024,
+          baseDomain: "chost.page",
+        };
+      },
+      createWebArtifact: async ({ title }) => ({
+        artifact: {
+          id: "art_01JANNUALSHARE000000000001",
+          kind: "web",
+          title,
+          excerpt: "",
+          entryPath: "index.html",
+          headVersion: 1,
+          fileCount: 1,
+          totalBytes: 120_000,
+          projectPath: null,
+          originThreadId: null,
+          originRoomId: null,
+          sourceUiCardId: null,
+          workspaceSyncPath: null,
+          deletedAt: null,
+          createdAt: "2026-12-29T12:00:00.000Z",
+          updatedAt: "2026-12-29T12:00:00.000Z",
+        },
+        version: {
+          version: 1,
+          authorKind: "user",
+          note: null,
+          fileCount: 1,
+          totalBytes: 120_000,
+          createdAt: "2026-12-29T12:00:00.000Z",
+        },
+        files: [
+          {
+            path: "index.html",
+            mediaType: "text/html",
+            sha256: "a".repeat(64),
+            byteLength: 120_000,
+          },
+        ],
+      }),
+      updateWebArtifact: async ({ artifactId, baseVersion }) => ({
+        artifact: {
+          id: artifactId,
+          kind: "web",
+          title: "2026 CodexHost 年度手账",
+          excerpt: "",
+          entryPath: "index.html",
+          headVersion: baseVersion + 1,
+          fileCount: 1,
+          totalBytes: 120_000,
+          projectPath: null,
+          originThreadId: null,
+          originRoomId: null,
+          sourceUiCardId: null,
+          workspaceSyncPath: null,
+          deletedAt: null,
+          createdAt: "2026-12-29T12:00:00.000Z",
+          updatedAt: "2026-12-29T12:05:00.000Z",
+        },
+        version: {
+          version: baseVersion + 1,
+          authorKind: "user",
+          note: null,
+          fileCount: 1,
+          totalBytes: 120_000,
+          createdAt: "2026-12-29T12:05:00.000Z",
+        },
+        files: [
+          {
+            path: "index.html",
+            mediaType: "text/html",
+            sha256: "b".repeat(64),
+            byteLength: 120_000,
+          },
+        ],
+      }),
+      getArtifact: async () => null,
+      publishShare: async (params) => {
+        publishedPayloads.push(params);
+        return {
+          share: {
+            artifactId: params.artifactId,
+            provider: "official",
+            remoteRef: "ref_annual_2026",
+            shareUrl: `https://${params.customSubdomain}.chost.page/${params.customPath}/`,
+            accountId: "acc_1",
+            titleSnapshot: "2026 CodexHost 年度手账",
+            accessMode: params.accessMode,
+            publishedVersion: params.version,
+            revision: 1,
+            expiresAt: "2027-01-28T12:00:00.000Z",
+            publishedAt: "2026-12-29T12:00:00.000Z",
+            updatedAt: "2026-12-29T12:00:00.000Z",
+          },
+        };
+      },
+      updateShare: async (params) => {
+        currentAccessMode = params.accessMode ?? currentAccessMode;
+        return {
+          share: {
+            artifactId: params.artifactId,
+            provider: "official",
+            remoteRef: params.remoteRef,
+            shareUrl: `https://${params.customSubdomain}.chost.page/${params.customPath}/`,
+            accountId: "acc_1",
+            titleSnapshot: "2026 CodexHost 年度手账",
+            accessMode: currentAccessMode,
+            publishedVersion: params.version,
+            revision: 2,
+            expiresAt: "2027-01-28T12:00:00.000Z",
+            publishedAt: "2026-12-29T12:00:00.000Z",
+            updatedAt: "2026-12-29T12:06:00.000Z",
+          },
+          ...(currentAccessMode === "code" ? { accessCode: "k7m4" } : {}),
+        };
+      },
+      revokeShare: async () => {
+        revokedCount += 1;
+        return { revoked: true };
+      },
+    };
+
+    const dialog = createAnnualReportDialog({
+      document,
+      messages: consoleMessages("zh-CN").usageStatistics,
+      locale: "zh-CN",
+      timeZone: "Asia/Shanghai",
+      signal: controller.signal,
+      request: async () => report,
+      getTargets: () => [{ hostId: "local", label: "本机" }],
+      shareTransport,
+      harnessName: (id) => id,
+    });
+
+    document.body.append(dialog.element);
+    try {
+      dialog.open(2026);
+      await flushMicrotasks();
+
+      const shareTrigger = dialog.element.querySelector<HTMLButtonElement>(
+        '[data-annual-share-trigger="true"]',
+      );
+      expect(shareTrigger).not.toBeNull();
+      shareTrigger?.click();
+      await flushMicrotasks();
+
+      // Prefilled email prefix "alice", privacy defaults: maskNames=true, hideCost=false
+      const input = dialog.element.querySelector<HTMLInputElement>(
+        '[data-annual-share-subdomain-input="true"]',
+      );
+      expect(input?.value).toBe("alice");
+      expect(
+        dialog.element
+          .querySelector('[data-annual-share-switch="maskNames"]')
+          ?.getAttribute("aria-checked"),
+      ).toBe("true");
+      expect(
+        dialog.element
+          .querySelector('[data-annual-share-switch="hideCost"]')
+          ?.getAttribute("aria-checked"),
+      ).toBe("false");
+
+      // 1-click claim + create web artifact + publish on /2026/ for 30 days
+      dialog.element
+        .querySelector<HTMLButtonElement>('[data-annual-share-publish="true"]')
+        ?.click();
+      await flushMicrotasks();
+
+      expect(claimedSubdomains).toEqual(["alice"]);
+      expect(publishedPayloads).toEqual([
+        expect.objectContaining({
+          provider: "official",
+          accessMode: "public",
+          ttlDays: 30,
+          customSubdomain: "alice",
+          customPath: "2026",
+        }),
+      ]);
+      expect(dialog.element.textContent).toContain("https://alice.chost.page/2026/");
+
+      // Toggle 4-char access code post-publish
+      dialog.element
+        .querySelector<HTMLButtonElement>('[data-annual-share-toggle-code="true"]')
+        ?.click();
+      await flushMicrotasks();
+      expect(dialog.element.textContent).toContain("k7m4");
+
+      // Revoke share cleanly
+      dialog.element.querySelector<HTMLButtonElement>('[data-annual-share-revoke="true"]')?.click();
+      await flushMicrotasks();
+      expect(revokedCount).toBe(1);
+    } finally {
+      controller.abort();
+      dialog.close();
+    }
   });
 });

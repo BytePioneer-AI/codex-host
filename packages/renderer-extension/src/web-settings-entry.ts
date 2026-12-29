@@ -8,6 +8,7 @@ import { createConsoleConnectionDiagnostics } from "./console/connection-diagnos
 import consoleComponentsCss from "./console/components.css";
 import receiptCss from "./console/receipt.css";
 import annualReportCss from "./console/annual-report/annual-report.css";
+import shareDialogCss from "./console/annual-report/share-dialog.css";
 import usageCss from "./console/usage/usage.css";
 import { startAgentGroupSync } from "./agent-group-sync.js";
 import { getAgentGroupPreferenceStore } from "./agent-group-preference.js";
@@ -50,7 +51,11 @@ import type { CliInstallationCache } from "./settings/cli-installation-cache.js"
 import settingsCss from "./settings/shell.css";
 import tailwindCss from "./settings/tailwind.css";
 import { webRequestManager } from "./web-request-manager.js";
-import { createWebUsageStatisticsSource, webServerCall } from "./web-usage-statistics-source.js";
+import {
+  createWebAnnualReportShareTransport,
+  createWebUsageStatisticsSource,
+  webServerCall,
+} from "./web-usage-statistics-source.js";
 
 /** The Web settings modal supplies padding and width; compact layout follows the page width. */
 const WEB_LAYOUT_CSS = `.settings-page { background: transparent; overflow: visible; container: codexhost-settings-page / inline-size; }
@@ -128,7 +133,7 @@ function getWebSettingsStyleSheet(): CSSStyleSheet {
   if (!cachedSettingsSheet) {
     cachedSettingsSheet = new CSSStyleSheet();
     cachedSettingsSheet.replaceSync(
-      `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${delegationCss}\n${sponsorEffectsCss}\n${aboutPageCss}\n${updatesPageCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${annualReportCss}\n${coloredBrandCss}\n${WEB_LAYOUT_CSS}`,
+      `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${delegationCss}\n${sponsorEffectsCss}\n${aboutPageCss}\n${updatesPageCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${annualReportCss}\n${shareDialogCss}\n${coloredBrandCss}\n${WEB_LAYOUT_CSS}`,
     );
   }
   return cachedSettingsSheet;
@@ -212,6 +217,7 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
       undefined,
       undefined,
       sharedUpdatePageCache,
+      createWebAnnualReportShareTransport(webServerCall),
     ),
     resourcesPage(messages, modelClient),
   ].find((candidate) => candidate.id === resolvedPageId);
@@ -376,6 +382,7 @@ function openAnnualReport(
         label: host.label ?? host.hostId,
       }));
     },
+    shareTransport: createWebAnnualReportShareTransport(webServerCall),
     harnessName: (id) => harnessNames.get(id) ?? id,
     ...(options.onClose ? { onClose: options.onClose } : {}),
   });

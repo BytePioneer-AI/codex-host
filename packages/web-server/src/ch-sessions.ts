@@ -349,7 +349,7 @@ export class ChSessions {
       ? new ChRealtime(host.realtime, {
           thread: (id, trigger) => this.view(id, false, { trigger }),
           turnSeen: (id) => this.noteTurnSeen(id),
-          delta: (event) => this.applyRealtimeDelta(event),
+          delta: (event, options) => this.applyRealtimeDelta(event, options),
           interaction: (id) => this.reconcileBackgroundInteractions(id),
           status: (id) => this.reconcileBackgroundStatus(id),
           usage: (id) => {
@@ -454,12 +454,15 @@ export class ChSessions {
     state.view?.log.invalidate(String(error.code), error.message);
   }
 
-  private applyRealtimeDelta(event: ChItemDeltaEvent): boolean {
+  private applyRealtimeDelta(
+    event: ChItemDeltaEvent,
+    options?: { readonly allowStart?: boolean; readonly allowOverlap?: boolean },
+  ): boolean {
     if (this.closed || !this.hostOnline) return false;
     if (this.hostEpoch && event.cursor.epoch !== this.hostEpoch) return false;
     const state = this.threads.get(event.threadId);
     if (!state?.view || !state.view.isLoaded || state.reading) return false;
-    return state.view.applyItemDelta(event);
+    return state.view.applyItemDelta(event, options);
   }
 
   setHiddenGroupVisibilityProvider(

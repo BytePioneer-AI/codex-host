@@ -331,6 +331,41 @@ export function shouldAdjustForRowResize(
   return item.end <= offset + 0.5;
 }
 
+/**
+ * While tail-follow owns the scrollport, suppress implicit TanStack Virtual anchor/adjustment
+ * writes (`anchorTo: "end"` with `followOnAppend: false`) so folding process rows or replacing
+ * tail rows cannot yank `scrollTop` upward ahead of the follow layout effect.
+ */
+export function shouldSuppressVirtualizerAnchorWrite(
+  policy: Pick<FollowPolicyState, "mode">,
+  activeWriteCause: Exclude<ScrollCause, "reader"> | null,
+  options: { readonly adjustments?: number | undefined; readonly behavior?: string | undefined },
+): boolean {
+  return (
+    policy.mode === "following" &&
+    activeWriteCause === null &&
+    (options.adjustments !== undefined || options.behavior === undefined)
+  );
+}
+
+/**
+ * Record a `reflow` mark when a passive browser floor shrink (e.g. process folding) clamped
+ * `scrollTop` below `lastObservedTop`. Prevents a delayed async `scroll` event from being
+ * misclassified as upward reader input if `floor` grows before that event fires.
+ */
+export function recordPassiveClampReflow(
+  marks: ProgrammaticScrollMarks,
+  lastObservedTop: number | null,
+  currentTop: number,
+  generation: number,
+): boolean {
+  if (lastObservedTop !== null && Math.abs(currentTop - lastObservedTop) > 0.5) {
+    marks.record(currentTop, "reflow", generation);
+    return true;
+  }
+  return false;
+}
+
 export interface ProgrammaticScrollMark {
   readonly target: number;
   readonly cause: Exclude<ScrollCause, "reader">;

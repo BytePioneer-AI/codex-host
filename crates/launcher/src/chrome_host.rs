@@ -19,22 +19,37 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_NATIVE_FRAME_BYTES: usize = 1024 * 1024;
-const CONNECT_FILE_HEADER: &str = "codexhost-chrome-host 1";
+const ENDPOINT_FILE: &str = "endpoint.json";
 const DATA_DIR_ENV: &str = "CODEXHOST_DATA_DIR";
 const CONNECT_FILE_ENV: &str = "CODEXHOST_CHROME_CONNECT_FILE";
 const SOCKET_ENV: &str = "CODEXHOST_CHROME_SOCKET";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EndpointFile {
+    schema_version: u32,
+    pid: u32,
+    #[serde(flatten)]
+    endpoint: Endpoint,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(tag = "transport", rename_all = "lowercase")]
 enum Endpoint {
     #[cfg(unix)]
-    Unix(PathBuf),
+    Unix {
+        #[serde(rename = "socketPath")]
+        path: PathBuf,
+    },
     Tcp {
+        host: String,
         port: u16,
-        token: String,
+        secret: String,
     },
 }
 
@@ -63,7 +78,7 @@ fn default_data_directory() -> Option<PathBuf> {
     }
 }
 
-fn default_connect_file_path() -> Option<PathBuf> {
+fn default_endpoint_file_path() -> Option<PathBuf> {
     if let Ok(explicit) = env::var(CONNECT_FILE_ENV) {
         let trimmed = explicit.trim();
         if !trimmed.is_empty() {
@@ -76,68 +91,37 @@ fn default_connect_file_path() -> Option<PathBuf> {
             return Some(
                 PathBuf::from(trimmed)
                     .join("chrome-extension-host")
-                    .join("connect.txt"),
+                    .join(ENDPOINT_FILE),
             );
         }
     }
     if let Ok(exe_path) = env::current_exe()
         && let Some(dir) = exe_path.parent()
     {
-        let sibling = dir.join("connect.txt");
+        let sibling = dir.join(ENDPOINT_FILE);
         if sibling.is_file() {
             return Some(sibling);
         }
     }
-    default_data_directory().map(|dir| dir.join("chrome-extension-host").join("connect.txt"))
+    default_data_directory().map(|dir| dir.join("chrome-extension-host").join(ENDPOINT_FILE))
 }
 
-fn parse_connect_file(raw: &str) -> Result<Endpoint, String> {
-    let mut lines = raw.lines().map(str::trim).filter(|line| !line.is_empty());
-    let Some(header) = lines.next() else {
-        return Err("empty connect descriptor".into());
-    };
-    if header != CONNECT_FILE_HEADER {
-        return Err(format!("unexpected connect descriptor header: {header}"));
+fn parse_endpoint_file(raw: &str) -> Result<Endpoint, String> {
+    let file: EndpointFile =
+        serde_json::from_str(raw).map_err(|_| "Invalid Chrome bridge endpoint descriptor")?;
+    if file.schema_version != 1 || file.pid == 0 {
+        return Err("Invalid Chrome bridge endpoint version or pid".into());
     }
-
-    let mut socket_path: Option<String> = None;
-    let mut port: Option<u16> = None;
-    let mut token: Option<String> = None;
-
-    for line in lines {
-        if let Some((key, value)) = line.split_once('=') {
-            match key.trim() {
-                "socket" => socket_path = Some(value.trim().to_string()),
-                "port" => {
-                    port = value
-                        .trim()
-                        .parse::<u16>()
-                        .ok()
-                        .filter(|parsed| *parsed > 0);
-                }
-                "token" => {
-                    let trimmed = value.trim();
-                    if !trimmed.is_empty() {
-                        token = Some(trimmed.to_string());
-                    }
-                }
-                _ => {}
-            }
+    match &file.endpoint {
+        #[cfg(unix)]
+        Endpoint::Unix { path } if !path.as_os_str().is_empty() => Ok(file.endpoint),
+        Endpoint::Tcp { host, port, secret }
+            if host == "127.0.0.1" && *port > 0 && !secret.trim().is_empty() =>
+        {
+            Ok(file.endpoint)
         }
+        _ => Err("Invalid Chrome bridge endpoint address or secret".into()),
     }
-
-    #[cfg(unix)]
-    if let Some(path) = socket_path.filter(|p| !p.is_empty()) {
-        return Ok(Endpoint::Unix(PathBuf::from(path)));
-    }
-    #[cfg(not(unix))]
-    let _ = socket_path;
-
-    if let (Some(port), Some(token)) = (port, token) {
-        return Ok(Endpoint::Tcp { port, token });
-    }
-
-    Err("connect descriptor did not contain a valid endpoint".into())
 }
 
 fn resolve_endpoint() -> Result<Endpoint, String> {
@@ -145,23 +129,27 @@ fn resolve_endpoint() -> Result<Endpoint, String> {
     if let Ok(explicit_socket) = env::var(SOCKET_ENV) {
         let trimmed = explicit_socket.trim();
         if !trimmed.is_empty() {
-            return Ok(Endpoint::Unix(PathBuf::from(trimmed)));
+            return Ok(Endpoint::Unix {
+                path: trimmed.into(),
+            });
         }
     }
     #[cfg(not(unix))]
     let _ = SOCKET_ENV;
 
-    if let Some(connect_path) = default_connect_file_path()
-        && let Ok(content) = fs::read_to_string(&connect_path)
+    if let Some(path) = default_endpoint_file_path()
+        && let Ok(content) = fs::read_to_string(path)
     {
-        return parse_connect_file(&content);
+        return parse_endpoint_file(&content);
     }
 
     #[cfg(unix)]
     if let Some(data_dir) = default_data_directory() {
         let fallback_socket = data_dir.join("chrome-extension-host").join("browser.sock");
         if fallback_socket.exists() {
-            return Ok(Endpoint::Unix(fallback_socket));
+            return Ok(Endpoint::Unix {
+                path: fallback_socket,
+            });
         }
     }
 
@@ -212,36 +200,29 @@ fn write_json_frame<W: Write>(writer: &mut W, value: &Value) -> io::Result<()> {
     write_frame(writer, &bytes)
 }
 
+const BROWSER_MATCHERS: &[(&str, &[&str])] = &[
+    ("chrome-canary", &["chrome canary", "chrome-canary", "sxs"]),
+    ("chrome-beta", &["chrome beta", "chrome-beta"]),
+    ("chrome-dev", &["chrome dev", "chrome-dev"]),
+    ("edge", &["microsoft edge", "msedge", "microsoft-edge"]),
+    ("brave", &["brave"]),
+    ("arc", &["/arc.app", "\\arc\\"]),
+    ("dia", &["/dia.app", "\\dia\\"]),
+    ("vivaldi", &["vivaldi"]),
+    ("opera", &["opera"]),
+    ("chromium", &["chromium"]),
+    ("chrome", &["chrome"]),
+];
+
 fn classify_browser_executable(path: &Path) -> &'static str {
     let lower = path.to_string_lossy().to_ascii_lowercase();
-    if lower.contains("chrome canary") || lower.contains("chrome-canary") || lower.contains("sxs") {
-        "chrome-canary"
-    } else if lower.contains("chrome beta") || lower.contains("chrome-beta") {
-        "chrome-beta"
-    } else if lower.contains("chrome dev") || lower.contains("chrome-dev") {
-        "chrome-dev"
-    } else if lower.contains("microsoft edge")
-        || lower.contains("msedge")
-        || lower.contains("microsoft-edge")
-    {
-        "edge"
-    } else if lower.contains("brave") {
-        "brave"
-    } else if lower.contains("/arc.app") || lower.contains("\\arc\\") || lower.ends_with("/arc") {
-        "arc"
-    } else if lower.contains("/dia.app") || lower.contains("\\dia\\") || lower.ends_with("/dia") {
-        "dia"
-    } else if lower.contains("vivaldi") {
-        "vivaldi"
-    } else if lower.contains("opera") {
-        "opera"
-    } else if lower.contains("chromium") {
-        "chromium"
-    } else if lower.contains("chrome") {
-        "chrome"
-    } else {
-        "unknown"
+    let executable = lower.rsplit('/').next();
+    for &(id, patterns) in BROWSER_MATCHERS {
+        if executable == Some(id) || patterns.iter().any(|pattern| lower.contains(pattern)) {
+            return id;
+        }
     }
+    "unknown"
 }
 
 fn detect_host_browser_id() -> &'static str {
@@ -371,7 +352,7 @@ fn run() -> Result<(), String> {
     let endpoint = resolve_endpoint()?;
     match endpoint {
         #[cfg(unix)]
-        Endpoint::Unix(path) => {
+        Endpoint::Unix { path } => {
             let stream = UnixStream::connect(&path)
                 .map_err(|err| format!("failed to connect to {}: {err}", path.display()))?;
             let reader = stream
@@ -379,7 +360,7 @@ fn run() -> Result<(), String> {
                 .map_err(|err| format!("clone unix stream failed: {err}"))?;
             relay_streams(reader, stream, None)
         }
-        Endpoint::Tcp { port, token } => {
+        Endpoint::Tcp { port, secret, .. } => {
             let stream = TcpStream::connect(("127.0.0.1", port))
                 .map_err(|err| format!("failed to connect to 127.0.0.1:{port}: {err}"))?;
             let _ = stream.set_nodelay(true);
@@ -388,7 +369,7 @@ fn run() -> Result<(), String> {
             let reader = stream
                 .try_clone()
                 .map_err(|err| format!("clone tcp stream failed: {err}"))?;
-            relay_streams(reader, stream, Some(&token))
+            relay_streams(reader, stream, Some(&secret))
         }
     }
 }
@@ -405,33 +386,48 @@ mod chrome_host_tests {
     use std::io::Cursor;
 
     #[test]
-    fn parses_tcp_connect_file() {
-        let raw = "codexhost-chrome-host 1\nport=43210\ntoken=abcdef0123456789\n";
-        let endpoint = parse_connect_file(raw).expect("should parse tcp endpoint");
+    fn parses_tcp_endpoint() {
+        let raw = r#"{"schemaVersion":1,"pid":42,"transport":"tcp","host":"127.0.0.1","port":43210,"secret":"abcdef0123456789"}"#;
+        let endpoint = parse_endpoint_file(raw).expect("should parse tcp endpoint");
         assert_eq!(
             endpoint,
             Endpoint::Tcp {
                 port: 43210,
-                token: "abcdef0123456789".to_string(),
+                host: "127.0.0.1".into(),
+                secret: "abcdef0123456789".into(),
             }
         );
     }
 
     #[cfg(unix)]
     #[test]
-    fn parses_unix_connect_file() {
-        let raw = "codexhost-chrome-host 1\nsocket=/tmp/codexhost-test.sock\n";
-        let endpoint = parse_connect_file(raw).expect("should parse unix endpoint");
+    fn parses_unix_endpoint() {
+        let raw =
+            r#"{"schemaVersion":1,"pid":42,"transport":"unix","socketPath":"/tmp/test=a.sock"}"#;
         assert_eq!(
-            endpoint,
-            Endpoint::Unix(PathBuf::from("/tmp/codexhost-test.sock"))
+            parse_endpoint_file(raw).unwrap(),
+            Endpoint::Unix {
+                path: "/tmp/test=a.sock".into()
+            }
         );
     }
 
     #[test]
-    fn rejects_invalid_connect_file_header() {
-        assert!(parse_connect_file("wrong-header 1\nport=1234\ntoken=abc\n").is_err());
-        assert!(parse_connect_file("").is_err());
+    fn rejects_invalid_endpoint() {
+        assert!(parse_endpoint_file("").is_err());
+        for (field, value) in [
+            ("schemaVersion", json!(2)),
+            ("host", json!("192.0.2.1")),
+            ("port", json!(0)),
+            ("port", json!(65536)),
+            ("secret", json!("")),
+            ("transport", json!("unknown")),
+        ] {
+            let mut file = json!({"schemaVersion":1,"pid":42,"transport":"tcp",
+                "host":"127.0.0.1","port":1234,"secret":"abcd"});
+            file[field] = value;
+            assert!(parse_endpoint_file(&file.to_string()).is_err(), "{field}");
+        }
     }
 
     #[test]

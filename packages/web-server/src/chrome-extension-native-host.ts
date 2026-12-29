@@ -21,6 +21,8 @@ import {
   type ChromeExtensionSetupResult,
 } from "@codexhost/shared-contracts/chrome-extension-browser";
 
+import { chromeBrowserCatalog } from "./chrome-browser-catalog.ts";
+
 const execFileAsync = promisify(execFile);
 
 export interface NativeHostEnvironment {
@@ -30,7 +32,7 @@ export interface NativeHostEnvironment {
   readonly env: NodeJS.ProcessEnv;
 }
 
-export interface BrowserManifestTarget {
+export interface NativeHostRegistrationTarget {
   readonly browserId: string;
   readonly browserName: string;
   readonly probeDir: string;
@@ -46,8 +48,8 @@ export function chromeExtensionHostDir(dataDirectory: string): string {
   return join(dataDirectory, "chrome-extension-host");
 }
 
-export function chromeExtensionConnectFilePath(dataDirectory: string): string {
-  return join(chromeExtensionHostDir(dataDirectory), "connect.txt");
+export function chromeExtensionEndpointFilePath(dataDirectory: string): string {
+  return join(chromeExtensionHostDir(dataDirectory), "endpoint.json");
 }
 
 export function chromeExtensionUnixSocketPath(dataDirectory: string): string {
@@ -123,94 +125,48 @@ export async function resolveChromeExtensionDirectory(
   return null;
 }
 
-export function nativeMessagingTargets(
-  env: Pick<NativeHostEnvironment, "platform" | "home" | "env">,
-): BrowserManifestTarget[] {
+export function listNativeHostRegistrations({
+  platform,
+  home,
+  env,
+}: Pick<NativeHostEnvironment, "platform" | "home" | "env">): NativeHostRegistrationTarget[] {
   const fileName = `${CHROME_EXTENSION_NATIVE_HOST_NAME}.json`;
-  if (env.platform === "darwin") {
-    const appSupport = join(env.home, "Library", "Application Support");
-    const specs: ReadonlyArray<readonly [string, string, string]> = [
-      ["chrome", "Google Chrome", join(appSupport, "Google", "Chrome")],
-      ["chrome-beta", "Google Chrome Beta", join(appSupport, "Google", "Chrome Beta")],
-      ["chrome-canary", "Google Chrome Canary", join(appSupport, "Google", "Chrome Canary")],
-      ["edge", "Microsoft Edge", join(appSupport, "Microsoft Edge")],
-      ["brave", "Brave", join(appSupport, "BraveSoftware", "Brave-Browser")],
-      ["arc", "Arc", join(appSupport, "Arc", "User Data")],
-      ["dia", "Dia", join(appSupport, "Dia", "User Data")],
-      ["vivaldi", "Vivaldi", join(appSupport, "Vivaldi")],
-      ["chromium", "Chromium", join(appSupport, "Chromium")],
-    ];
-    return specs.map(([browserId, browserName, base]) => ({
+  const targets: NativeHostRegistrationTarget[] = [];
+  for (const {
+    id: browserId,
+    displayName: browserName,
+    darwin,
+    linux,
+    win32,
+  } of chromeBrowserCatalog) {
+    let probeDir: string;
+    if (platform === "darwin" && darwin) {
+      probeDir = join(home, "Library", "Application Support", ...darwin.relativeAppSupportDir);
+    } else if (platform === "linux" && linux) {
+      const config = env.XDG_CONFIG_HOME?.startsWith("/")
+        ? env.XDG_CONFIG_HOME
+        : join(home, ".config");
+      probeDir = join(config, ...linux.relativeConfigDir);
+    } else if (platform === "win32" && win32) {
+      const local =
+        env.LOCALAPPDATA?.trim() || env.APPDATA?.trim() || join(home, "AppData", "Local");
+      targets.push({
+        browserId,
+        browserName,
+        probeDir: join(local, ...win32.relativeLocalAppDataDir),
+        manifestPath: join(local, "CodexHost", "native-host", fileName),
+        registryKey: `HKCU\\Software\\${win32.registryVendorPath}\\NativeMessagingHosts\\${CHROME_EXTENSION_NATIVE_HOST_NAME}`,
+      });
+      continue;
+    } else continue;
+    targets.push({
       browserId,
       browserName,
-      probeDir: base,
-      manifestPath: join(base, "NativeMessagingHosts", fileName),
-    }));
+      probeDir,
+      manifestPath: join(probeDir, "NativeMessagingHosts", fileName),
+    });
   }
-
-  if (env.platform === "linux") {
-    const configHome = env.env.XDG_CONFIG_HOME?.startsWith("/")
-      ? env.env.XDG_CONFIG_HOME
-      : join(env.home, ".config");
-    const specs: ReadonlyArray<readonly [string, string, string]> = [
-      ["chrome", "Google Chrome", join(configHome, "google-chrome")],
-      ["chrome-beta", "Google Chrome Beta", join(configHome, "google-chrome-beta")],
-      ["edge", "Microsoft Edge", join(configHome, "microsoft-edge")],
-      ["brave", "Brave", join(configHome, "BraveSoftware", "Brave-Browser")],
-      ["vivaldi", "Vivaldi", join(configHome, "vivaldi")],
-      ["chromium", "Chromium", join(configHome, "chromium")],
-    ];
-    return specs.map(([browserId, browserName, base]) => ({
-      browserId,
-      browserName,
-      probeDir: base,
-      manifestPath: join(base, "NativeMessagingHosts", fileName),
-    }));
-  }
-
-  const localAppData =
-    env.env.LOCALAPPDATA?.trim() || env.env.APPDATA?.trim() || join(env.home, "AppData", "Local");
-  const manifestDir = join(localAppData, "CodexHost", "native-host");
-  const manifestPath = join(manifestDir, fileName);
-  const winSpecs: ReadonlyArray<readonly [string, string, string, string]> = [
-    [
-      "chrome",
-      "Google Chrome",
-      join(localAppData, "Google", "Chrome", "User Data"),
-      `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${CHROME_EXTENSION_NATIVE_HOST_NAME}`,
-    ],
-    [
-      "edge",
-      "Microsoft Edge",
-      join(localAppData, "Microsoft", "Edge", "User Data"),
-      `HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\${CHROME_EXTENSION_NATIVE_HOST_NAME}`,
-    ],
-    [
-      "brave",
-      "Brave",
-      join(localAppData, "BraveSoftware", "Brave-Browser", "User Data"),
-      `HKCU\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\${CHROME_EXTENSION_NATIVE_HOST_NAME}`,
-    ],
-    [
-      "vivaldi",
-      "Vivaldi",
-      join(localAppData, "Vivaldi", "User Data"),
-      `HKCU\\Software\\Vivaldi\\NativeMessagingHosts\\${CHROME_EXTENSION_NATIVE_HOST_NAME}`,
-    ],
-    [
-      "chromium",
-      "Chromium",
-      join(localAppData, "Chromium", "User Data"),
-      `HKCU\\Software\\Chromium\\NativeMessagingHosts\\${CHROME_EXTENSION_NATIVE_HOST_NAME}`,
-    ],
-  ];
-  return winSpecs.map(([browserId, browserName, probeDir, registryKey]) => ({
-    browserId,
-    browserName,
-    probeDir,
-    manifestPath,
-    registryKey,
-  }));
+  return targets;
 }
 
 async function isFile(filePath: string): Promise<boolean> {
@@ -328,7 +284,7 @@ export async function registerChromeNativeMessagingHost(options: {
     env: options.env ?? process.env,
   };
 
-  const targets = nativeMessagingTargets(nativeEnv);
+  const targets = listNativeHostRegistrations(nativeEnv);
   const sourceBinary = await findSourceChromeHostBinary(nativeEnv, {
     explicitSourcePath: options.sourceBinaryPath,
     launcherExecutable: options.launcherExecutable,

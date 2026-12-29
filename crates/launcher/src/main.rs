@@ -293,7 +293,7 @@ const USAGE: &str = "usage:
   codexhost inspect [--json] [--custom-install <absolute-directory>]
   codexhost app [--onboarding | --install-runtime [--force]]
   codexhost launch-prefs get --json
-  codexhost launch-prefs set --surface <native-shell|codex-desktop> [--onboarding-completed true|false]
+  codexhost launch-prefs set --surface <native-shell|codex-desktop> [--onboarding-completed true|false] [--preserve-running-codex true|false]
   codexhost web [--background] [--connect-devices] [--host <address>] [--port <port>] [--public-url <url>] [--trusted-proxy <addresses>] [--relay <control-host>]
   codexhost web pair [--lang <zh|en>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive]
   codexhost web ssh-handshake [--data <dir>] [--json]
@@ -1752,6 +1752,9 @@ fn launch_gui(
                 }
             }
             StartupState::Attach => {
+                let data =
+                    startup_record::data_directory().ok_or("User data directory is unavailable")?;
+                launch_preferences::check_desktop_restart(&data)?;
                 if interactive {
                     match prompt_running_desktop() {
                         RunningDesktopChoice::Restart => {

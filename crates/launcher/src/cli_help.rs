@@ -74,7 +74,8 @@ pub(crate) fn subcommand_usage(arguments: &[String]) -> Option<&'static str> {
         "launch-prefs" => (
             "codexhost launch-prefs get --json\n  \
              codexhost launch-prefs set --surface <native-shell|codex-desktop>\n    \
-             [--onboarding-completed true|false]",
+             [--onboarding-completed true|false] [--preserve-running-codex true|false]\n\
+             --preserve-running-codex is Windows-only. When enabled, quit an independent Codex Desktop manually before launching.",
             None,
         ),
         "desktop-screenshot" => (

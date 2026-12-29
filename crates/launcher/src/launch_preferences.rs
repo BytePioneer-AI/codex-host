@@ -26,6 +26,8 @@ pub struct Preferences {
     version: u8,
     pub default_desktop_surface: Surface,
     pub onboarding_completed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preserve_running_codex: Option<bool>,
 }
 
 impl Preferences {
@@ -34,6 +36,7 @@ impl Preferences {
             version: VERSION,
             default_desktop_surface: surface,
             onboarding_completed,
+            preserve_running_codex: None,
         }
     }
 
@@ -52,9 +55,24 @@ impl Preferences {
     }
 
     pub fn save(&self, data: &Path) -> Result<(), Box<dyn Error>> {
+        let mut next = *self;
+        // The onboarding and tray clients only update the surface.
+        if cfg!(target_os = "windows") && next.preserve_running_codex.is_none() {
+            next.preserve_running_codex =
+                Self::read(data)?.and_then(|current| current.preserve_running_codex);
+        }
         fs::create_dir_all(data)?;
-        host_service::publish_status(&data.join(FILE), &serde_json::to_string(self)?)
+        host_service::publish_status(&data.join(FILE), &serde_json::to_string(&next)?)
     }
+}
+
+/// Managed windows have already been activated before reaching this conflict.
+#[cfg(target_os = "windows")]
+pub(super) fn check_desktop_restart(data: &Path) -> Result<(), Box<dyn Error>> {
+    if Preferences::read(data)?.is_some_and(|prefs| prefs.preserve_running_codex == Some(true)) {
+        return Err(Box::new(crate::UnmanagedDesktopConflict));
+    }
+    Ok(())
 }
 
 fn status(
@@ -62,13 +80,17 @@ fn status(
     codex_desktop_installed: bool,
     desktop_shell_available: bool,
 ) -> Value {
-    json!({
+    let mut result = json!({
         "version": VERSION,
         "defaultDesktopSurface": preferences.map(|prefs| prefs.default_desktop_surface),
         "onboardingCompleted": preferences.is_some_and(|prefs| prefs.onboarding_completed),
         "codexDesktopInstalled": codex_desktop_installed,
         "desktopShellAvailable": desktop_shell_available,
-    })
+    });
+    if let Some(preserve) = preferences.and_then(|prefs| prefs.preserve_running_codex) {
+        result["preserveRunningCodex"] = json!(preserve);
+    }
+    result
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -89,6 +111,7 @@ fn parse(arguments: &[String]) -> Result<Action, Box<dyn Error>> {
     }
     let mut surface = None;
     let mut onboarding_completed = None;
+    let mut preserve_running_codex = None;
     for option in options.chunks(2) {
         let [flag, value] = option else {
             return Err(format!("{} requires a value", option[0]).into());
@@ -108,13 +131,25 @@ fn parse(arguments: &[String]) -> Result<Action, Box<dyn Error>> {
                         .map_err(|_| "--onboarding-completed must be true or false")?,
                 );
             }
+            "--preserve-running-codex" if preserve_running_codex.is_none() => {
+                if !cfg!(target_os = "windows") {
+                    return Err("--preserve-running-codex is supported on Windows only".into());
+                }
+                preserve_running_codex = Some(
+                    value
+                        .parse::<bool>()
+                        .map_err(|_| "--preserve-running-codex must be true or false")?,
+                );
+            }
             _ => return Err(format!("Unknown or repeated launch-prefs option: {flag}").into()),
         }
     }
-    Ok(Action::Set(Preferences::new(
+    let mut preferences = Preferences::new(
         surface.ok_or("--surface is required")?,
         onboarding_completed.unwrap_or(true),
-    )))
+    );
+    preferences.preserve_running_codex = preserve_running_codex;
+    Ok(Action::Set(preferences))
 }
 
 pub fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
@@ -187,6 +222,48 @@ mod tests {
         fs::remove_dir_all(&data).unwrap();
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn preserve_running_codex_survives_surface_changes_until_disabled() {
+        let data = std::env::temp_dir().join(format!("codexhost-protect-{}", std::process::id()));
+        let set = |value: &str| {
+            let Action::Set(prefs) = parse(&[
+                "set".into(),
+                "--surface".into(),
+                "codex-desktop".into(),
+                "--preserve-running-codex".into(),
+                value.into(),
+            ])
+            .unwrap() else {
+                panic!("expected launch preferences");
+            };
+            prefs.save(&data).unwrap();
+        };
+        check_desktop_restart(&data).unwrap();
+        set("true");
+        Preferences::new(Surface::NativeShell, false)
+            .save(&data)
+            .unwrap();
+        let current = Preferences::read(&data).unwrap();
+        assert_eq!(status(current, true, true)["preserveRunningCodex"], true);
+        assert!(
+            check_desktop_restart(&data)
+                .unwrap_err()
+                .is::<crate::UnmanagedDesktopConflict>()
+        );
+        fs::write(data.join(FILE), b"{").unwrap();
+        assert!(check_desktop_restart(&data).is_err());
+        assert!(
+            Preferences::new(Surface::NativeShell, true)
+                .save(&data)
+                .is_err()
+        );
+        assert_eq!(fs::read(data.join(FILE)).unwrap(), b"{");
+        set("false");
+        check_desktop_restart(&data).unwrap();
+        fs::remove_dir_all(data).unwrap();
+    }
+
     #[test]
     fn cli_accepts_only_valid_options_and_defaults_to_completed_onboarding() {
         let action =
@@ -225,6 +302,13 @@ mod tests {
                 "codex-desktop",
             ],
             &["set", "--surface"],
+            &[
+                "set",
+                "--surface",
+                "native-shell",
+                "--preserve-running-codex",
+                "1",
+            ],
         ] {
             assert!(action(args).is_err(), "{args:?}");
         }

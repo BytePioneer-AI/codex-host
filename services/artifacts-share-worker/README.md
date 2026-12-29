@@ -52,6 +52,7 @@ wrangler deploy
 | `SHARE_COOKIE_SECRET` | Secret | HMAC-SHA256 secret signing `__Host-chost_share` unlock cookies |
 | `SHARE_ACCOUNT_QUOTA_BYTES` | Var (optional) | Per-account total byte quota (default `104857600`, 100 MiB) |
 | `SHARE_ACCOUNT_MAX_SHARES` | Var (optional) | Per-account active share count limit (default `50`) |
+| `SHARE_ACCOUNT_MAX_SUBDOMAINS` | Var (optional) | Per-account personal domain limit (default `1`) |
 
 ## Local Tests
 

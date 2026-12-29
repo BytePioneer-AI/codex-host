@@ -549,7 +549,7 @@ test("enforces cross-account ownership isolation, JWT audience checks, and Cron 
   assert.equal(h.bucket.store.has(`shares/${share2.slug}/r1/index.html`), false);
 });
 
-test("manages custom subdomains with reserved words, 3-subdomain quota, cross-user isolation, and release guards", async () => {
+test("manages custom subdomains with reserved words, 1-subdomain default quota, cross-user isolation, and release guards", async () => {
   const h = await createTestHarness();
   const aliceToken = await h.issueToken("user_alice");
   const bobToken = await h.issueToken("user_bob");
@@ -559,7 +559,7 @@ test("manages custom subdomains with reserved words, 3-subdomain quota, cross-us
   assert.equal(profile0Res.status, 200);
   const profile0 = await profile0Res.json();
   assert.deepEqual(profile0.subdomains, []);
-  assert.equal(profile0.maxSubdomains, 3);
+  assert.equal(profile0.maxSubdomains, 1);
   assert.equal(profile0.activeShares, 0);
   assert.equal(profile0.baseDomain, "chost.page");
 
@@ -622,34 +622,14 @@ test("manages custom subdomains with reserved words, 3-subdomain quota, cross-us
   assert.equal(aliceSquatSlug.status, 409);
   assert.equal((await aliceSquatSlug.json()).error, "subdomain_taken");
 
-  // Alice hits the 3-subdomain limit
-  assert.equal(
-    (
-      await h.apiReq("/v1/subdomains", {
-        method: "POST",
-        token: aliceToken,
-        body: { subdomain: "lab-two" },
-      })
-    ).status,
-    201,
-  );
-  assert.equal(
-    (
-      await h.apiReq("/v1/subdomains", {
-        method: "POST",
-        token: aliceToken,
-        body: { subdomain: "lab-three" },
-      })
-    ).status,
-    201,
-  );
-  const fourth = await h.apiReq("/v1/subdomains", {
+  // Alice hits the default 1-subdomain limit on a second claim
+  const second = await h.apiReq("/v1/subdomains", {
     method: "POST",
     token: aliceToken,
-    body: { subdomain: "lab-four" },
+    body: { subdomain: "lab-two" },
   });
-  assert.equal(fourth.status, 429);
-  assert.equal((await fourth.json()).error, "too_many_subdomains");
+  assert.equal(second.status, 429);
+  assert.equal((await second.json()).error, "too_many_subdomains");
 
   // Publish on chongwen blocks release until revoked
   const pubRes = await h.apiReq("/v1/shares", {
@@ -689,7 +669,7 @@ test("manages custom subdomains with reserved words, 3-subdomain quota, cross-us
     token: aliceToken,
   });
   assert.equal(releaseRes.status, 200);
-  assert.deepEqual((await releaseRes.json()).subdomains, ["lab-two", "lab-three"]);
+  assert.deepEqual((await releaseRes.json()).subdomains, []);
 
   const bobClaimFreed = await h.apiReq("/v1/subdomains", {
     method: "POST",

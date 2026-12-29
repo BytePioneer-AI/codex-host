@@ -1,4 +1,4 @@
-export const DEFAULT_ACCOUNT_MAX_SUBDOMAINS = 3;
+export const DEFAULT_ACCOUNT_MAX_SUBDOMAINS = 1;
 export const CUSTOM_SUBDOMAIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/;
 export const CUSTOM_PATH_SEGMENT_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 export const CUSTOM_PATH_MAX_CHARS = 64;

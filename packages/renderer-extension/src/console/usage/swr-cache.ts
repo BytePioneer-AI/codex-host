@@ -9,8 +9,8 @@ import { MEASURES, type Measure } from "./format.js";
 import { LOCAL_USAGE_HOST_ID } from "./usage-hosts.js";
 import {
   activeCodexHomeScope,
+  codexHomeConnectionKey,
   onCodexHomeScopeChanged,
-  relayScope,
   scopedStorageKey,
 } from "../../renderer-codex-isolation-client.js";
 import type { RendererSettingsPageMountContext } from "../../settings/core.js";
@@ -63,8 +63,10 @@ const PERSISTED_SNAPSHOT_TTL_MS = 24 * 60 * 60_000;
 const MAX_PERSISTED_SNAPSHOT_BYTES = 64 * 1024;
 
 interface DocumentSwrStore {
+  readonly connection: string;
   readonly snapshots: Map<string, CachedUsageStatisticsSnapshot>;
   readonly hostPlugins: Map<string, readonly CachedHostPluginEntry[]>;
+  pendingView?: { view: UsageViewState; unsubscribe: () => void };
 }
 
 const documentSwrStores = new WeakMap<Document, DocumentSwrStore>();
@@ -137,6 +139,21 @@ function initialUsageView(): UsageViewState {
   };
 }
 
+/** Keep only the edits, never the unmounted page, while waiting for this Host to confirm. */
+function deferUsageView(store: DocumentSwrStore, view: UsageViewState): void {
+  store.pendingView?.unsubscribe();
+  const unsubscribe = onCodexHomeScopeChanged(() => {
+    if (store.pendingView?.unsubscribe !== unsubscribe) return;
+    if (store.connection === codexHomeConnectionKey()) {
+      if (activeCodexHomeScope() === null) return;
+      writeUsageView(view);
+    }
+    unsubscribe();
+    delete store.pendingView;
+  });
+  store.pendingView = { view, unsubscribe };
+}
+
 /** Retire in-flight queries and controls together when the Host confirms a different profile. */
 export function withScopedUsageView(
   mount: (
@@ -146,37 +163,54 @@ export function withScopedUsageView(
   ) => () => void,
 ) {
   return (context: RendererSettingsPageMountContext): (() => void) => {
+    const doc = context.content.ownerDocument;
+    let store = getStore(doc);
+    const pending = store.pendingView;
+    pending?.unsubscribe();
+    delete store.pendingView;
     let scope = activeCodexHomeScope();
-    let view = initialUsageView();
-    let edited = false;
+    let draft = scope === null ? pending?.view : undefined;
+    let view = draft ?? initialUsageView();
     const save = (): void => {
-      edited = true;
-      writeUsageView(view);
+      if (context.signal.aborted || store.connection !== codexHomeConnectionKey()) return;
+      if (scope === null) draft = view;
+      else writeUsageView(view);
     };
     let dispose = mount(context, view, save);
     const unsubscribe = onCodexHomeScopeChanged(() => {
       const next = activeCodexHomeScope();
-      if (context.signal.aborted || next === scope) return;
+      const nextStore = getStore(doc);
+      if (context.signal.aborted || (next === scope && nextStore === store)) return;
       dispose();
-      if (scope === null && edited) writeUsageView(view);
+      if (draft && nextStore === store) writeUsageView(draft);
       else view = initialUsageView();
+      store = nextStore;
       scope = next;
-      edited = false;
+      draft = undefined;
       dispose = mount(context, view, save);
     });
-    context.signal.addEventListener("abort", unsubscribe, { once: true });
-    return () => {
-      context.signal.removeEventListener("abort", unsubscribe);
+    const leave = (): void => {
       unsubscribe();
+      if (draft && store.connection === codexHomeConnectionKey()) {
+        deferUsageView(store, { ...draft });
+        draft = undefined;
+      }
+    };
+    context.signal.addEventListener("abort", leave, { once: true });
+    return () => {
+      context.signal.removeEventListener("abort", leave);
+      leave();
       dispose();
     };
   };
 }
 
 function getStore(doc: Document): DocumentSwrStore {
+  const connection = codexHomeConnectionKey();
   let store = documentSwrStores.get(doc);
-  if (!store) {
-    store = { snapshots: new Map(), hostPlugins: new Map() };
+  if (!store || store.connection !== connection) {
+    store?.pendingView?.unsubscribe();
+    store = { connection, snapshots: new Map(), hostPlugins: new Map() };
     documentSwrStores.set(doc, store);
   }
   return store;
@@ -184,7 +218,6 @@ function getStore(doc: Document): DocumentSwrStore {
 
 function serializeSwrKey(key: UsageStatisticsSwrKey): string {
   return JSON.stringify([
-    relayScope(),
     activeCodexHomeScope(key.codexHomeScope) ?? "__unconfirmed__",
     key.hostId,
     key.range,
@@ -331,7 +364,7 @@ export function writeUsageSwrSnapshot(
 }
 
 function hostPluginKey(hostId: string, codexHomeScope?: string | null): string {
-  return `${relayScope()}\u0000${activeCodexHomeScope(codexHomeScope) ?? "__unconfirmed__"}\u0000${hostId}`;
+  return `${activeCodexHomeScope(codexHomeScope) ?? "__unconfirmed__"}\u0000${hostId}`;
 }
 
 export function readCachedHostPlugins(
@@ -351,6 +384,7 @@ export function writeCachedHostPlugins(
 
 export function clearUsageStatisticsSwrCache(doc?: Document): void {
   if (doc) {
+    documentSwrStores.get(doc)?.pendingView?.unsubscribe();
     documentSwrStores.delete(doc);
   }
   try {

@@ -182,12 +182,51 @@ describe("usage statistics page performance & lifecycle", () => {
     expect(usageViewStorageKey()).toBe(usageViewStorageKey("shared"));
     syncCodexHomeScopeFromClient({ getCodexIsolationSettings: () => pending.promise });
     expect(usageViewStorageKey()).toBeNull();
-    syncCodexHomeScopeFromClient(shared);
-    pending.resolve({ scopeKey: "b".repeat(32) });
-    await flushMicrotasks();
-    expect(usageViewStorageKey()).toBe(usageViewStorageKey("shared"));
-    syncCodexHomeScopeFromClient(null);
+    const sharedKey = usageViewStorageKey("shared")!;
+    const saved = JSON.stringify({ range: "90d" });
+    window.localStorage.setItem(sharedKey, saved);
+    const page = mountPage(async (method) =>
+      method === "codexhost/harness/plugins/list" ? { plugins: [] } : makeResult(),
+    );
+    try {
+      page.content.querySelector<HTMLButtonElement>('[data-focus-key="range:7d"]')!.click();
+      syncCodexHomeScopeFromClient(shared);
+      pending.resolve({ scopeKey: "b".repeat(32) });
+      await flushMicrotasks();
+      expect(usageViewStorageKey()).toBe(sharedKey);
+      expect(window.localStorage.getItem(sharedKey)).toBe(saved);
+    } finally {
+      page.dispose();
+      syncCodexHomeScopeFromClient(null);
+    }
     expect(usageViewStorageKey()).toBeNull();
+  });
+
+  it("keeps early usage filters across navigation and saves them even while away", async () => {
+    vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", "unknown");
+    const queries: unknown[] = [];
+    const request: RendererUsageStatisticsRequest = async (method, params) => {
+      if (method === "codexhost/harness/plugins/list") return { plugins: [] };
+      queries.push(params);
+      return makeResult();
+    };
+    let page = mountPage(request);
+    page.content.querySelector<HTMLButtonElement>('[data-focus-key="range:7d"]')!.click();
+    page.dispose();
+    page = mountPage(request);
+    try {
+      await flushMicrotasks();
+      expect(queries.at(-1)).toMatchObject({ range: "7d" });
+      page.content.querySelector<HTMLButtonElement>('[data-focus-key="range:90d"]')!.click();
+    } finally {
+      page.dispose();
+    }
+    const isolated = "b".repeat(32);
+    const key = usageViewStorageKey(isolated)!;
+    expect(window.localStorage.getItem(key)).toBeNull();
+    publishCodexHomeScope(isolated);
+    expect(JSON.parse(window.localStorage.getItem(key)!)).toMatchObject({ range: "90d" });
+    expect(window.localStorage.getItem(usageViewStorageKey("shared")!)).toBeNull();
   });
 
   it.each([false, true])(

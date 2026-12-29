@@ -11,8 +11,10 @@ import {
 import { emptyTotals } from "../src/console/usage/format.js";
 import {
   clearUsageStatisticsSwrCache,
+  readCachedHostPlugins,
   readUsageSwrSnapshot,
   usageViewStorageKey,
+  writeCachedHostPlugins,
   writeUsageSwrSnapshot,
   type UsageStatisticsSwrKey,
 } from "../src/console/usage/swr-cache.js";
@@ -291,6 +293,15 @@ describe("usage statistics SWR cache codexHomeScope isolation", () => {
     const unknownDoc = document.implementation.createHTMLDocument("unknown");
     expect(readUsageSwrSnapshot(unknownDoc, baseKey, 2_800)).toBeNull();
     writeUsageSwrSnapshot(unknownDoc, baseKey, makeUsageResult(9), 2_900);
+    writeCachedHostPlugins(unknownDoc, "local", [{ id: "one", name: "First Host" }]);
+    expect(readUsageSwrSnapshot(unknownDoc, baseKey, 3_000)?.result.totals.requests).toBe(9);
+    syncCodexHomeScopeFromClient({});
+    try {
+      expect(readUsageSwrSnapshot(unknownDoc, baseKey, 3_000)).toBeNull();
+      expect(readCachedHostPlugins(unknownDoc, "local")).toBeUndefined();
+    } finally {
+      syncCodexHomeScopeFromClient(null);
+    }
 
     // Restoring confirmed shared scope proves original persisted shared snapshot (100) is intact.
     g.__CODEXHOST_CODEX_HOME_SCOPE__ = "shared";

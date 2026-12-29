@@ -1,4 +1,8 @@
-import { activeCodexHomeScope, publishCodexHomeScope } from "../renderer-codex-isolation-client.js";
+import {
+  activeCodexHomeScope,
+  publishCodexHomeScope,
+  retireCodexHomeConnection,
+} from "../renderer-codex-isolation-client.js";
 import { consoleGet, consolePost } from "./api.js";
 
 export interface StartupStage {
@@ -112,6 +116,7 @@ export class ConsoleState {
     this.#clearTimer();
     const operation = (async () => {
       const previousScope = activeCodexHomeScope();
+      const wasAvailable = !this.offline && this.overview?.hostAvailable;
       try {
         const overview = await consoleGet<ConsoleOverview>(
           "/api/overview",
@@ -120,15 +125,17 @@ export class ConsoleState {
         if (generation !== this.#generation) return;
         this.overview = overview;
         this.offline = false;
-        // A profile mismatch reported by a concurrent Host request is newer
-        // than this poll. The next poll will confirm the replacement.
-        if (activeCodexHomeScope() === previousScope) {
-          publishCodexHomeScope(overview.hostAvailable ? (overview.codexHomeScope ?? null) : null);
-        }
       } catch {
         if (generation !== this.#generation) return;
         this.offline = true;
-        if (activeCodexHomeScope() === previousScope) publishCodexHomeScope(null);
+      }
+      // A profile mismatch reported by a concurrent Host request is newer
+      // than this poll. The next poll will confirm the replacement.
+      if (activeCodexHomeScope() === previousScope) {
+        const host = !this.offline && this.overview?.hostAvailable ? this.overview : null;
+        // An available legacy Host can stay unconfirmed across many polls.
+        if (wasAvailable && !host) retireCodexHomeConnection();
+        else publishCodexHomeScope(host?.codexHomeScope ?? null);
       }
       this.#emit();
     })().finally(() => {

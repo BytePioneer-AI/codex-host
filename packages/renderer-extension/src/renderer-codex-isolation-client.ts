@@ -21,6 +21,7 @@ const scopeHost = globalThis as typeof globalThis & {
   [scopeListeners]?: Set<(scope: string) => void>;
 };
 let scopeGeneration = 0;
+let connectionGeneration = 0;
 
 export function onCodexHomeScopeChanged(listener: () => void): () => void {
   const listeners = (scopeHost[scopeListeners] ??= new Set());
@@ -52,6 +53,18 @@ export function relayScope(): string {
     }
   }
   return hostId ? encodeURIComponent(hostId) : "";
+}
+
+/** A retry can confirm the same connection. A replacement must discard its predecessor's edits. */
+export function codexHomeConnectionKey(): string {
+  return `${connectionGeneration}:${relayScope()}`;
+}
+
+export function retireCodexHomeConnection(): void {
+  connectionGeneration++;
+  const unconfirmed = activeCodexHomeScope() === null;
+  publishCodexHomeScope(null);
+  if (unconfirmed) notifyScopeListeners(null);
 }
 
 export function scopedStorageKey(baseKey: string, codexScope: string): string {
@@ -113,16 +126,15 @@ export function syncCodexHomeScopeFromClient(
 ): void {
   const accountChanged = accountClient !== settingsClient;
   accountClient = settingsClient;
-  const previousScope = activeCodexHomeScope();
   if ((client ?? null) !== desktopClient) {
     desktopClient = client ?? null;
     nextScopeProbeAt = 0;
     // A replacement may be offline or legacy. Retire the old binding before any
     // subscriber can issue a request or persist a filter for the new connection.
-    publishCodexHomeScope(null);
+    retireCodexHomeConnection();
+  } else if (accountChanged) {
+    notifyScopeListeners(activeCodexHomeScope());
   }
-  if (accountChanged && activeCodexHomeScope() === previousScope)
-    notifyScopeListeners(previousScope);
   if (
     !client?.getCodexIsolationSettings ||
     client !== desktopClient ||

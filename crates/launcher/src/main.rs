@@ -1752,9 +1752,8 @@ fn launch_gui(
                 }
             }
             StartupState::Attach => {
-                let data =
-                    startup_record::data_directory().ok_or("User data directory is unavailable")?;
-                launch_preferences::check_desktop_restart(&data)?;
+                let data = startup_record::data_directory();
+                launch_preferences::check_desktop_restart(data.as_deref())?;
                 if interactive {
                     match prompt_running_desktop() {
                         RunningDesktopChoice::Restart => {

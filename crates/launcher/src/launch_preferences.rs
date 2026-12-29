@@ -55,20 +55,57 @@ impl Preferences {
     }
 
     pub fn save(&self, data: &Path) -> Result<(), Box<dyn Error>> {
+        fs::create_dir_all(data)?;
+        #[cfg(target_os = "windows")]
+        let _writer = lock_writer(data)?;
         let mut next = *self;
         // The onboarding and tray clients only update the surface.
         if cfg!(target_os = "windows") && next.preserve_running_codex.is_none() {
             next.preserve_running_codex =
                 Self::read(data)?.and_then(|current| current.preserve_running_codex);
         }
-        fs::create_dir_all(data)?;
         host_service::publish_status(&data.join(FILE), &serde_json::to_string(&next)?)
+    }
+}
+
+// Hold a stable sidecar across the read, merge and atomic replacement. Locking the
+// preferences file itself would only protect the previous file after replacement.
+#[cfg(target_os = "windows")]
+fn lock_writer(data: &Path) -> std::io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    let path = data.join("launch-preferences-v1.lock");
+    let start = Instant::now();
+    loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+            .open(&path)
+        {
+            Err(error)
+                if (matches!(
+                    error.kind(),
+                    ErrorKind::AlreadyExists | ErrorKind::PermissionDenied
+                ) || error.raw_os_error() == Some(32))
+                    && start.elapsed() < Duration::from_secs(2) =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
     }
 }
 
 /// Managed windows have already been activated before reaching this conflict.
 #[cfg(target_os = "windows")]
-pub(super) fn check_desktop_restart(data: &Path) -> Result<(), Box<dyn Error>> {
+pub(super) fn check_desktop_restart(data: Option<&Path>) -> Result<(), Box<dyn Error>> {
+    let data = data.ok_or(
+        "Cannot verify launch preferences. Set CODEXHOST_DATA_DIR to an absolute path and retry.",
+    )?;
     if Preferences::read(data)?.is_some_and(|prefs| prefs.preserve_running_codex == Some(true)) {
         return Err(Box::new(crate::UnmanagedDesktopConflict));
     }
@@ -239,7 +276,13 @@ mod tests {
             };
             prefs.save(&data).unwrap();
         };
-        check_desktop_restart(&data).unwrap();
+        assert!(
+            check_desktop_restart(None)
+                .unwrap_err()
+                .to_string()
+                .contains("CODEXHOST_DATA_DIR")
+        );
+        check_desktop_restart(Some(&data)).unwrap();
         set("true");
         Preferences::new(Surface::NativeShell, false)
             .save(&data)
@@ -247,12 +290,12 @@ mod tests {
         let current = Preferences::read(&data).unwrap();
         assert_eq!(status(current, true, true)["preserveRunningCodex"], true);
         assert!(
-            check_desktop_restart(&data)
+            check_desktop_restart(Some(&data))
                 .unwrap_err()
                 .is::<crate::UnmanagedDesktopConflict>()
         );
         fs::write(data.join(FILE), b"{").unwrap();
-        assert!(check_desktop_restart(&data).is_err());
+        assert!(check_desktop_restart(Some(&data)).is_err());
         assert!(
             Preferences::new(Surface::NativeShell, true)
                 .save(&data)
@@ -260,7 +303,36 @@ mod tests {
         );
         assert_eq!(fs::read(data.join(FILE)).unwrap(), b"{");
         set("false");
-        check_desktop_restart(&data).unwrap();
+        check_desktop_restart(Some(&data)).unwrap();
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn concurrent_surface_saves_preserve_an_explicit_protection_choice() {
+        let data = std::env::temp_dir().join(format!("codexhost-writers-{}", std::process::id()));
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for i in 0..4 {
+                let (data, start) = (&data, &start);
+                scope.spawn(move || {
+                    let mut prefs = Preferences::new(Surface::NativeShell, true);
+                    if i == 1 {
+                        prefs.preserve_running_codex = Some(true);
+                    }
+                    start.wait();
+                    prefs.save(data).unwrap();
+                });
+            }
+        });
+        assert_eq!(
+            Preferences::read(&data)
+                .unwrap()
+                .unwrap()
+                .preserve_running_codex,
+            Some(true)
+        );
+        assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
         fs::remove_dir_all(data).unwrap();
     }
 

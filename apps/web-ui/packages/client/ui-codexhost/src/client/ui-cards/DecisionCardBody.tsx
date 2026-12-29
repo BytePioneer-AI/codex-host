@@ -15,7 +15,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { ArrowExpand01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import { CheckIcon, MaximizeIcon } from "@solar-icons/react/linear";
 import {
   UI_CARD_MAX_NOTE_LENGTH,
   type UiCardCompareMode,
@@ -721,7 +721,7 @@ export function DecisionCardBody({
             title={labels.stage.zoomAriaLabel}
             onClick={() => setZoomedItemId(toolbarZoomTargetId)}
           >
-            <UiIcon icon={ArrowExpand01Icon} size={14} />
+            <UiIcon icon={MaximizeIcon} size={14} />
           </button>
         )}
       </div>
@@ -792,7 +792,7 @@ export function DecisionCardBody({
                       {badge}
                     </span>
                     <span className={css.badgeCheck} aria-hidden={!showBadgeCheck}>
-                      <UiIcon icon={Tick02Icon} size={13} strokeWidth={2.2} />
+                      <UiIcon icon={CheckIcon} size={13} strokeWidth={2.2} />
                     </span>
                   </span>
 

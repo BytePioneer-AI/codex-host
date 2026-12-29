@@ -1,6 +1,6 @@
 /** Unified full-bleed ArtifactViewer shell for document, diagram, and web artifacts. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowTurnBackwardIcon } from "@hugeicons/core-free-icons";
+import { UndoLeftIcon } from "@solar-icons/react/linear";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import {
   formatArtifactAnnotationsBlock,
@@ -657,7 +657,7 @@ export function ArtifactViewer({
                   variant="tinted"
                   size="sm"
                   disabled={state.restoringVersion !== null}
-                  icon={<UiIcon icon={ArrowTurnBackwardIcon} size={13} />}
+                  icon={<UiIcon icon={UndoLeftIcon} size={13} />}
                   onClick={() => void state.handleRestoreVersion(activeVersion)}
                 >
                   {t("action.restoreAsNew")}

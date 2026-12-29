@@ -1,6 +1,6 @@
 /** Dialogs and menu for creating, renaming, and deleting custom Thread sections. */
 import { useRef, useState } from "react";
-import { MoreHorizontalIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import { MenuDotsIcon, PenNewSquareIcon } from "@solar-icons/react/linear";
 import {
   Button,
   IconEditOutlineRegular,
@@ -94,7 +94,7 @@ export function ThreadSectionActions({
           aria-expanded={open}
           onClick={() => setOpen(!open)}
         >
-          <UiIcon icon={MoreHorizontalIcon} size={14} />
+          <UiIcon icon={MenuDotsIcon} size={14} />
         </button>
       }
     />
@@ -123,7 +123,7 @@ export function ThreadSectionNewSessionButton({
         aria-label={ariaLabel}
         onClick={() => onStart(section.id)}
       >
-        <UiIcon icon={PencilEdit02Icon} size={14} />
+        <UiIcon icon={PenNewSquareIcon} size={14} />
       </button>
     </Tooltip>
   );

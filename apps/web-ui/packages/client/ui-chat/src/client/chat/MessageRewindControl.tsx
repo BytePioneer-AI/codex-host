@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Undo02Icon } from "@hugeicons/core-free-icons";
+import { UndoLeftIcon } from "@solar-icons/react/linear";
 import { Button, Tooltip, usePortalContainer, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   ChatViewInjected,
@@ -431,7 +431,7 @@ export function MessageRewindControl({
           data-open={isOpen || undefined}
           onClick={disabled ? undefined : () => rewind.open(seq)}
         >
-          <UiIcon icon={Undo02Icon} />
+          <UiIcon icon={UndoLeftIcon} />
         </button>
       </Tooltip>
       {popover}

@@ -1,14 +1,9 @@
 /** Shared formatting, icon lookup, and primitive label builders for Artifacts UI. */
 import { createElement, type ReactNode } from "react";
-import {
-  BrowserIcon,
-  File02Icon,
-  Image01Icon,
-  Table01Icon,
-  WorkflowSquare01Icon,
-} from "@hugeicons/core-free-icons";
+import { FileIcon, GalleryIcon, TableIcon, WorkflowIcon } from "@solar-icons/react/linear";
 import type { ArtifactAuthorKind, ArtifactKind } from "@codexhost/shared-contracts/artifacts";
 import {
+  BrowserWindowIcon,
   fileSizeText,
   UiIcon,
   type DiffBlockLabels,
@@ -20,16 +15,16 @@ import type { ArtifactsTranslate } from "./locales.ts";
 export function artifactKindIconData(kind: ArtifactKind): UiIconData {
   switch (kind) {
     case "diagram":
-      return WorkflowSquare01Icon;
+      return WorkflowIcon;
     case "web":
-      return BrowserIcon;
+      return BrowserWindowIcon;
     case "data":
-      return Table01Icon;
+      return TableIcon;
     case "image":
-      return Image01Icon;
+      return GalleryIcon;
     case "document":
     default:
-      return File02Icon;
+      return FileIcon;
   }
 }
 

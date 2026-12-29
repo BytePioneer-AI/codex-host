@@ -1,12 +1,12 @@
 /** Right-sidebar session artifacts list pane shown when no specific artifact is selected. */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
-  ArrowRight01Icon,
-  ArrowUpRight01Icon,
-  Comment01Icon,
-  Layers01Icon,
-  Share01Icon,
-} from "@hugeicons/core-free-icons";
+  AltArrowRightIcon,
+  ArrowRightUpIcon,
+  ChatRoundIcon,
+  LayersIcon,
+  ShareIcon,
+} from "@solar-icons/react/linear";
 import type { ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
 import {
   Button,
@@ -146,7 +146,7 @@ export function SessionArtifactsPane({
         ) : filteredItems.length === 0 ? (
           <div className={css.emptyBox}>
             <span className={css.emptyIcon} aria-hidden="true">
-              <UiIcon icon={Layers01Icon} size={18} />
+              <UiIcon icon={LayersIcon} size={18} />
             </span>
             <p className={css.emptyTitle}>{emptyTitle}</p>
             <p className={css.emptyHint}>{emptyHint}</p>
@@ -207,12 +207,12 @@ export function SessionArtifactsPane({
                         <span className={css.rowBadges}>
                           {activeShareCount > 0 && (
                             <span className={css.statusBadge} title={t("share.title")}>
-                              <UiIcon icon={Share01Icon} size={10} />
+                              <UiIcon icon={ShareIcon} size={10} />
                             </span>
                           )}
                           {sentCommentCount > 0 && (
                             <span className={css.commentBadge} title={t("annotations.title")}>
-                              <UiIcon icon={Comment01Icon} size={10} />
+                              <UiIcon icon={ChatRoundIcon} size={10} />
                               <span>{sentCommentCount}</span>
                             </span>
                           )}
@@ -226,7 +226,7 @@ export function SessionArtifactsPane({
                     )}
                   </span>
                   <span className={css.rowChevron} aria-hidden="true">
-                    <UiIcon icon={ArrowRight01Icon} size={14} />
+                    <UiIcon icon={AltArrowRightIcon} size={14} />
                   </span>
                 </button>
               );
@@ -238,7 +238,7 @@ export function SessionArtifactsPane({
       <footer className={css.footer}>
         <Button variant="ghost" size="sm" className={css.libraryBtn} onClick={onOpenLibrary}>
           <span>{t("session.openLibrary")}</span>
-          <UiIcon icon={ArrowUpRight01Icon} size={13} />
+          <UiIcon icon={ArrowRightUpIcon} size={13} />
         </Button>
       </footer>
     </div>

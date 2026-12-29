@@ -2,12 +2,12 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import {
-  ArrowExpand01Icon,
-  ArrowShrink01Icon,
-  CursorRectangleSelection01Icon,
-  Globe02Icon,
-  Key01Icon,
-} from "@hugeicons/core-free-icons";
+  GlobeIcon,
+  KeyIcon,
+  MaximizeIcon,
+  MinimizeIcon,
+  SelectionIcon,
+} from "@solar-icons/react/linear";
 import { isAnnotatableBrowserUrl } from "@codexhost/shared-contracts/browser-annotation";
 import {
   Button,
@@ -457,12 +457,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
                 setAnnotate(tab.id, !annotating);
               }}
             >
-              <UiIcon
-                icon={CursorRectangleSelection01Icon}
-                size={14}
-                strokeWidth={1.65}
-                aria-hidden="true"
-              />
+              <UiIcon icon={SelectionIcon} size={14} strokeWidth={1.65} aria-hidden="true" />
             </button>
           </span>
         </Tooltip>
@@ -492,7 +487,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
               disabled={chromeActionBusy}
               onClick={handleChromeToolbarAction}
             >
-              <UiIcon icon={Globe02Icon} size={14} strokeWidth={1.65} aria-hidden="true" />
+              <UiIcon icon={GlobeIcon} size={14} strokeWidth={1.65} aria-hidden="true" />
             </button>
           </Tooltip>
         )}
@@ -532,7 +527,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
                 );
               }}
             >
-              <UiIcon icon={Key01Icon} size={14} strokeWidth={1.7} aria-hidden="true" />
+              <UiIcon icon={KeyIcon} size={14} strokeWidth={1.7} aria-hidden="true" />
             </button>
           </Tooltip>
         )}
@@ -563,7 +558,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
               }}
             >
               <UiIcon
-                icon={isFullscreen ? ArrowShrink01Icon : ArrowExpand01Icon}
+                icon={isFullscreen ? MinimizeIcon : MaximizeIcon}
                 size={14}
                 strokeWidth={1.7}
                 aria-hidden="true"
@@ -576,7 +571,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
         <div className={css.annotateBar} role="status" data-browser-annotate-bar="">
           <span className={css.annotateBarText}>
             <UiIcon
-              icon={CursorRectangleSelection01Icon}
+              icon={SelectionIcon}
               size={13}
               strokeWidth={1.65}
               className={css.annotateBarIcon}
@@ -726,7 +721,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
                 {target === undefined && !attachOnlyParam.current ? (
                   <>
                     <UiIcon
-                      icon={Globe02Icon}
+                      icon={GlobeIcon}
                       size={28}
                       strokeWidth={1.5}
                       className={css.startHeroIcon}

@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { InformationCircleIcon } from "@hugeicons/core-free-icons";
+import { InfoCircleIcon } from "@solar-icons/react/linear";
 import { DisclosureRow, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { WebRelayProtocol } from "@codexhost/shared-contracts";
@@ -17,7 +17,7 @@ export function SelfHostedRelayHelp({
   return (
     <div className={css.other} data-self-relay-help>
       <DisclosureRow
-        icon={<UiIcon icon={InformationCircleIcon} size={14} />}
+        icon={<UiIcon icon={InfoCircleIcon} size={14} />}
         title={t("connectDevices.selfRelay.helpTitle")}
         open={open}
         expandable

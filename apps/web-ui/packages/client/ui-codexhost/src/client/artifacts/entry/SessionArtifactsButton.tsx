@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { ArrowRight01Icon, ArrowUpRight01Icon, Layers01Icon } from "@hugeicons/core-free-icons";
+import { AltArrowRightIcon, ArrowRightUpIcon, LayersIcon } from "@solar-icons/react/linear";
 import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -176,7 +176,7 @@ export function SessionArtifactsButton({
                 </span>
               </span>
               <span className={css.rowChevron} aria-hidden="true">
-                <UiIcon icon={ArrowRight01Icon} size={14} />
+                <UiIcon icon={AltArrowRightIcon} size={14} />
               </span>
             </button>
           );
@@ -186,7 +186,7 @@ export function SessionArtifactsButton({
       <div className={css.footer}>
         <Button variant="ghost" size="sm" className={css.libraryBtn} onClick={handleOpenLibrary}>
           <span>{t("session.openLibrary")}</span>
-          <UiIcon icon={ArrowUpRight01Icon} size={13} />
+          <UiIcon icon={ArrowRightUpIcon} size={13} />
         </Button>
       </div>
     </div>
@@ -208,7 +208,7 @@ export function SessionArtifactsButton({
             setOpen((prev) => !prev);
           }}
         >
-          <UiIcon icon={Layers01Icon} size={15} />
+          <UiIcon icon={LayersIcon} size={15} />
           <span className={css.countPill} data-session-artifacts-count={String(count)}>
             {String(count)}
           </span>

@@ -10,13 +10,13 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
-  Copy01Icon,
-  Delete02Icon,
-  LinkSquare02Icon,
+  CopyIcon,
+  LinkSquareIcon,
   RefreshIcon,
-  Settings02Icon,
-  Share01Icon,
-} from "@hugeicons/core-free-icons";
+  SettingsIcon,
+  ShareIcon,
+  TrashBinTrashIcon,
+} from "@solar-icons/react/linear";
 import {
   ARTIFACT_SHARE_TTL_OPTIONS,
   type ArtifactShareAccessMode,
@@ -284,7 +284,7 @@ export function ShareArtifactPopover({
             variant="tinted"
             size="sm"
             className={css.fullButton}
-            icon={<UiIcon icon={Settings02Icon} size={14} />}
+            icon={<UiIcon icon={SettingsIcon} size={14} />}
             onClick={() => {
               onClose();
               artifactsStore.openSettingsSection(ACCOUNT_SETTINGS_SECTION_ID);
@@ -302,7 +302,7 @@ export function ShareArtifactPopover({
             variant="tinted"
             size="sm"
             className={css.fullButton}
-            icon={<UiIcon icon={Settings02Icon} size={14} />}
+            icon={<UiIcon icon={SettingsIcon} size={14} />}
             onClick={openShareSettings}
           >
             {t("share.goToCloudflareSettings")}
@@ -318,14 +318,14 @@ export function ShareArtifactPopover({
               variant="ghost"
               size="sm"
               aria-label={t("share.copyLink")}
-              icon={<UiIcon icon={Copy01Icon} size={13} />}
+              icon={<UiIcon icon={CopyIcon} size={13} />}
               onClick={() => copyValue(share.activeShare!.shareUrl, t("share.copiedLink"))}
             />
             <Button
               variant="ghost"
               size="sm"
               aria-label={t("share.openLink")}
-              icon={<UiIcon icon={LinkSquare02Icon} size={13} />}
+              icon={<UiIcon icon={LinkSquareIcon} size={13} />}
               onClick={() =>
                 window.open(share.activeShare!.shareUrl, "_blank", "noopener,noreferrer")
               }
@@ -339,7 +339,7 @@ export function ShareArtifactPopover({
                 <Button
                   variant="ghost"
                   size="sm"
-                  icon={<UiIcon icon={Copy01Icon} size={13} />}
+                  icon={<UiIcon icon={CopyIcon} size={13} />}
                   onClick={() => copyValue(share.oneTimeCode!, t("share.copiedCode"))}
                 >
                   {t("diff.copy")}
@@ -439,7 +439,7 @@ export function ShareArtifactPopover({
               size="sm"
               className={css.fullButton}
               disabled={share.busy}
-              icon={<UiIcon icon={Delete02Icon} size={13} />}
+              icon={<UiIcon icon={TrashBinTrashIcon} size={13} />}
               onClick={() => {
                 setRevokeAck(false);
                 setRevokeConfirmOpen(true);
@@ -641,7 +641,7 @@ export function ShareArtifactPopover({
               isInitialLoading ||
               (share.provider === "official" && !canPublishOfficial)
             }
-            icon={<UiIcon icon={Share01Icon} size={14} />}
+            icon={<UiIcon icon={ShareIcon} size={14} />}
             onClick={() => void share.handlePublish()}
           >
             {share.busy ? t("share.publishing") : t("share.publishLink")}
@@ -652,7 +652,7 @@ export function ShareArtifactPopover({
               variant="ghost"
               size="sm"
               className={css.manageLink}
-              icon={<UiIcon icon={Settings02Icon} size={13} />}
+              icon={<UiIcon icon={SettingsIcon} size={13} />}
               onClick={openShareSettings}
             >
               {t("share.manageSubdomains")}

@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { CloseIcon } from "@solar-icons/react/linear";
 import {
   MAX_GROUP_AGENT_HOPS,
   resolveGroupMaxAgentHops,
@@ -138,7 +138,7 @@ export function GroupRelayLimitCard({
               data-group-relay-limit-close=""
               onClick={onClose}
             >
-              <UiIcon icon={Cancel01Icon} size={14} />
+              <UiIcon icon={CloseIcon} size={14} />
             </button>
           </div>
 

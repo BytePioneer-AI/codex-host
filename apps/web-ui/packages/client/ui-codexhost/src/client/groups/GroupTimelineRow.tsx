@@ -13,11 +13,11 @@ import {
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
-  Clock04Icon,
-  CursorRectangleSelection01Icon,
-  Globe02Icon,
-  TaskDone01Icon,
-} from "@hugeicons/core-free-icons";
+  ClipboardCheckIcon,
+  ClockCircleIcon,
+  GlobeIcon,
+  SelectionIcon,
+} from "@solar-icons/react/linear";
 import {
   browserAnnotationHost,
   browserAnnotationLabel,
@@ -240,7 +240,7 @@ function GroupBrowserAnnotationChips({
             }}
           >
             <UiIcon
-              icon={CursorRectangleSelection01Icon}
+              icon={SelectionIcon}
               size={12}
               strokeWidth={1.65}
               className={browserChipCss.chipIcon}
@@ -282,7 +282,7 @@ function GroupBrowserAnnotationChips({
           >
             <div className={browserChipCss.previewPage}>
               <UiIcon
-                icon={Globe02Icon}
+                icon={GlobeIcon}
                 size={12}
                 strokeWidth={1.65}
                 className={browserChipCss.previewGlobe}
@@ -944,7 +944,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             title={t("timeline.scheduleBadge", { name: msg.schedule.name })}
             data-group-msg-schedule={msg.schedule.id}
           >
-            <UiIcon icon={Clock04Icon} size={11} />
+            <UiIcon icon={ClockCircleIcon} size={11} />
             <span className={css.scheduleBadgeText}>
               {t("timeline.scheduleBadge", { name: msg.schedule.name })}
             </span>
@@ -1032,7 +1032,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           >
             {replyQuoteNode}
             <div className={css.interactionAnswerHeader}>
-              <UiIcon icon={TaskDone01Icon} size={12} className={css.interactionAnswerIcon} />
+              <UiIcon icon={ClipboardCheckIcon} size={12} className={css.interactionAnswerIcon} />
               <span className={css.interactionAnswerTitle}>
                 {t("timeline.interactionAnswerTitle", { name: receiptMemberName })}
               </span>
@@ -1185,7 +1185,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
               title={t("timeline.scheduleBadge", { name: msg.schedule.name })}
               data-group-msg-schedule={msg.schedule.id}
             >
-              <UiIcon icon={Clock04Icon} size={11} />
+              <UiIcon icon={ClockCircleIcon} size={11} />
               <span className={css.scheduleBadgeText}>
                 {t("timeline.scheduleBadge", { name: msg.schedule.name })}
               </span>

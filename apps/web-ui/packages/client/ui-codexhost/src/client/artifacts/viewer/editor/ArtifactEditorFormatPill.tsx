@@ -10,26 +10,28 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  Add01Icon,
-  ArrowDown01Icon,
+  AddIcon,
+  AltArrowDownIcon,
   CodeIcon,
-  GridTableIcon,
-  Heading01Icon,
-  Heading02Icon,
-  Heading03Icon,
-  HeadingIcon,
-  LeftToRightBlockQuoteIcon,
-  LeftToRightListBulletIcon,
-  LeftToRightListNumberIcon,
-  Redo02Icon,
+  CodeSquareIcon,
+  ListOrderedIcon,
+  ListUnorderedIcon,
+  QuoteIcon,
   SeparatorHorizontalIcon,
-  SourceCodeSquareIcon,
+  TableIcon,
   TextBoldIcon,
+  TextCrossIcon,
+  TextHeadingIcon,
   TextItalicIcon,
-  TextStrikethroughIcon,
-  Undo02Icon,
-} from "@hugeicons/core-free-icons";
-import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
+  UndoLeftIcon,
+  UndoRightIcon,
+} from "@solar-icons/react/linear";
+import {
+  Heading1Icon,
+  Heading2Icon,
+  Heading3Icon,
+  UiIcon,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArtifactsTranslate } from "../../locales.ts";
 import css from "./ArtifactEditorFormatPill.module.css";
 
@@ -107,13 +109,13 @@ function preventFocusSteal(event: MouseEvent<HTMLElement>): void {
 function headingTriggerIcon(level: 1 | 2 | 3 | null): ComponentProps<typeof UiIcon>["icon"] {
   switch (level) {
     case 1:
-      return Heading01Icon;
+      return Heading1Icon;
     case 2:
-      return Heading02Icon;
+      return Heading2Icon;
     case 3:
-      return Heading03Icon;
+      return Heading3Icon;
     default:
-      return HeadingIcon;
+      return TextHeadingIcon;
   }
 }
 
@@ -192,13 +194,13 @@ export function ArtifactEditorFormatPill({
   const historyButtons: readonly PillButtonDef[] = [
     {
       command: "undo",
-      icon: Undo02Icon,
+      icon: UndoLeftIcon,
       label: t("editor.toolbar.undo"),
       disabled: disabled || !isRich || !formatState.canUndo,
     },
     {
       command: "redo",
-      icon: Redo02Icon,
+      icon: UndoRightIcon,
       label: t("editor.toolbar.redo"),
       disabled: disabled || !isRich || !formatState.canRedo,
     },
@@ -207,7 +209,7 @@ export function ArtifactEditorFormatPill({
   const headingItems: readonly PillButtonDef[] = [
     {
       command: "heading1",
-      icon: Heading01Icon,
+      icon: Heading1Icon,
       label: t("editor.toolbar.heading1"),
       toggleable: isRich,
       active: activeHeadingLevel === 1,
@@ -215,7 +217,7 @@ export function ArtifactEditorFormatPill({
     },
     {
       command: "heading2",
-      icon: Heading02Icon,
+      icon: Heading2Icon,
       label: t("editor.toolbar.heading2"),
       toggleable: isRich,
       active: activeHeadingLevel === 2,
@@ -223,7 +225,7 @@ export function ArtifactEditorFormatPill({
     },
     {
       command: "heading3",
-      icon: Heading03Icon,
+      icon: Heading3Icon,
       label: t("editor.toolbar.heading3"),
       toggleable: isRich,
       active: activeHeadingLevel === 3,
@@ -250,7 +252,7 @@ export function ArtifactEditorFormatPill({
     },
     {
       command: "strike",
-      icon: TextStrikethroughIcon,
+      icon: TextCrossIcon,
       label: t("editor.toolbar.strike"),
       toggleable: isRich,
       active: isRich && formatState.strike,
@@ -269,7 +271,7 @@ export function ArtifactEditorFormatPill({
   const listButtons: readonly PillButtonDef[] = [
     {
       command: "bulletList",
-      icon: LeftToRightListBulletIcon,
+      icon: ListUnorderedIcon,
       label: t("editor.toolbar.bulletList"),
       toggleable: isRich,
       active: isRich && formatState.bulletList,
@@ -277,7 +279,7 @@ export function ArtifactEditorFormatPill({
     },
     {
       command: "orderedList",
-      icon: LeftToRightListNumberIcon,
+      icon: ListOrderedIcon,
       label: t("editor.toolbar.orderedList"),
       toggleable: isRich,
       active: isRich && formatState.orderedList,
@@ -288,7 +290,7 @@ export function ArtifactEditorFormatPill({
   const insertItems: readonly PillButtonDef[] = [
     {
       command: "blockquote",
-      icon: LeftToRightBlockQuoteIcon,
+      icon: QuoteIcon,
       label: t("editor.toolbar.blockquote"),
       toggleable: isRich,
       active: isRich && formatState.blockquote,
@@ -296,7 +298,7 @@ export function ArtifactEditorFormatPill({
     },
     {
       command: "codeBlock",
-      icon: SourceCodeSquareIcon,
+      icon: CodeSquareIcon,
       label: t("editor.toolbar.codeBlock"),
       toggleable: isRich,
       active: isRich && formatState.codeBlock,
@@ -304,7 +306,7 @@ export function ArtifactEditorFormatPill({
     },
     {
       command: "table",
-      icon: GridTableIcon,
+      icon: TableIcon,
       label: t("editor.toolbar.table"),
       disabled: insertDisabled,
     },
@@ -434,7 +436,7 @@ export function ArtifactEditorFormatPill({
               className={clsx(css.chevron, openMenu === "heading" && css.chevronOpen)}
               aria-hidden="true"
             >
-              <UiIcon icon={ArrowDown01Icon} size={11} />
+              <UiIcon icon={AltArrowDownIcon} size={11} />
             </span>
           </button>
         </div>
@@ -493,7 +495,7 @@ export function ArtifactEditorFormatPill({
             onMouseDown={preventFocusSteal}
             onClick={toggleInsertMenu}
           >
-            <UiIcon icon={Add01Icon} size={15} />
+            <UiIcon icon={AddIcon} size={15} />
           </button>
         </div>
       </div>

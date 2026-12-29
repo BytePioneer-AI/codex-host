@@ -1,14 +1,14 @@
 /** Project file bind/status/diff/pull/push/auto-sync controller and restrained bound strip for all artifact kinds. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  ArrowDataTransferHorizontalIcon,
-  Download01Icon,
-  GitCompareIcon,
+  DownloadIcon,
+  GitDiffIcon,
   RefreshIcon,
   SparklesIcon,
-  Unlink01Icon,
-  Upload01Icon,
-} from "@hugeicons/core-free-icons";
+  TransferHorizontalIcon,
+  UnlinkIcon,
+  UploadIcon,
+} from "@solar-icons/react/linear";
 import {
   ARTIFACT_ERROR_CODES,
   normalizeArtifactRelPath,
@@ -617,7 +617,7 @@ export function WorkspaceSyncBar({
         >
           <div className={css.lead}>
             <span className={css.leadIcon} aria-hidden="true">
-              <UiIcon icon={ArrowDataTransferHorizontalIcon} size={12} />
+              <UiIcon icon={TransferHorizontalIcon} size={12} />
             </span>
             <span className={css.pathText} title={boundPath}>
               {boundPath}
@@ -631,7 +631,7 @@ export function WorkspaceSyncBar({
               size="sm"
               className={isDiverged || needsSync ? undefined : css.actionBtn}
               disabled={busy || loading}
-              icon={<UiIcon icon={GitCompareIcon} size={12} />}
+              icon={<UiIcon icon={GitDiffIcon} size={12} />}
               onClick={() => void handleOpenDiff()}
             >
               {t("sync.compareAndSync")}
@@ -642,7 +642,7 @@ export function WorkspaceSyncBar({
                   variant="outline"
                   size="sm"
                   disabled={busy || loading}
-                  icon={<UiIcon icon={Download01Icon} size={12} />}
+                  icon={<UiIcon icon={DownloadIcon} size={12} />}
                   onClick={() => void handleTransfer("pull")}
                 >
                   {t("sync.pullFromDisk")}
@@ -651,7 +651,7 @@ export function WorkspaceSyncBar({
                   variant="outline"
                   size="sm"
                   disabled={busy || loading}
-                  icon={<UiIcon icon={Upload01Icon} size={12} />}
+                  icon={<UiIcon icon={UploadIcon} size={12} />}
                   onClick={() => void handleTransfer("push")}
                 >
                   {t("sync.pushToDisk")}
@@ -682,7 +682,7 @@ export function WorkspaceSyncBar({
               className={css.actionBtn}
               disabled={busy}
               aria-label={t("sync.unbind")}
-              icon={<UiIcon icon={Unlink01Icon} size={12} />}
+              icon={<UiIcon icon={UnlinkIcon} size={12} />}
               onClick={() => void handleUnbind()}
             />
           </div>
@@ -744,7 +744,7 @@ export function WorkspaceSyncBar({
               <Button
                 variant="outline"
                 disabled={busy}
-                icon={<UiIcon icon={Download01Icon} size={14} />}
+                icon={<UiIcon icon={DownloadIcon} size={14} />}
                 onClick={() => void handleTransfer("pull")}
               >
                 {t("sync.pullFromDisk")}
@@ -763,7 +763,7 @@ export function WorkspaceSyncBar({
             <Button
               variant="primary"
               disabled={busy}
-              icon={<UiIcon icon={Upload01Icon} size={14} />}
+              icon={<UiIcon icon={UploadIcon} size={14} />}
               onClick={() => void handleTransfer("push")}
             >
               {t("sync.pushToDisk")}

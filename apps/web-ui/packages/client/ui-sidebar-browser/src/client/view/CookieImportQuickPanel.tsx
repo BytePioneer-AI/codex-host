@@ -1,6 +1,6 @@
 /** Step-3 import execution/result view, single-site quick import view, and modal footer. */
 import type { ReactNode } from "react";
-import { SquareLock02Icon } from "@hugeicons/core-free-icons";
+import { LockIcon } from "@solar-icons/react/linear";
 import { Button, StateDot, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   SidebarBrowserCookieOffer,
@@ -343,7 +343,7 @@ export function CookieImportFooter({
       <div className={css.footer}>
         <span className={css.footNote}>
           <UiIcon
-            icon={SquareLock02Icon}
+            icon={LockIcon}
             size={13}
             strokeWidth={ICON_STROKE}
             className={css.footIcon}

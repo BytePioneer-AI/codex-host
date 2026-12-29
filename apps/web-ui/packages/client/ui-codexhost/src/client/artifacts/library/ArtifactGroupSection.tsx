@@ -2,12 +2,12 @@
 import { memo, type ReactNode } from "react";
 import clsx from "clsx";
 import {
-  ArrowDown01Icon,
-  ArrowUpRight01Icon,
-  BookOpen01Icon,
-  Folder01Icon,
-  MessageMultiple02Icon,
-} from "@hugeicons/core-free-icons";
+  AltArrowDownIcon,
+  ArrowRightUpIcon,
+  BookIcon,
+  Dialog2Icon,
+  FolderIcon,
+} from "@solar-icons/react/linear";
 import type { ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
 import { Button, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArtifactsTranslate } from "../locales.ts";
@@ -56,13 +56,10 @@ export const ArtifactGroupSection = memo(function ArtifactGroupSection({
           onClick={() => onToggleCollapse(group.key)}
         >
           <span className={clsx(css.groupChevron, collapsed && css.groupChevronCollapsed)}>
-            <UiIcon icon={ArrowDown01Icon} size={13} />
+            <UiIcon icon={AltArrowDownIcon} size={13} />
           </span>
           <span className={css.groupIcon} aria-hidden="true">
-            <UiIcon
-              icon={group.kind === "session" ? MessageMultiple02Icon : Folder01Icon}
-              size={14}
-            />
+            <UiIcon icon={group.kind === "session" ? Dialog2Icon : FolderIcon} size={14} />
           </span>
           <span
             className={clsx(
@@ -93,7 +90,7 @@ export const ArtifactGroupSection = memo(function ArtifactGroupSection({
               variant="ghost"
               size="sm"
               className={css.groupOpenSessionBtn}
-              icon={<UiIcon icon={ArrowUpRight01Icon} size={13} />}
+              icon={<UiIcon icon={ArrowRightUpIcon} size={13} />}
               onClick={() => onOpenSession(group.sessionId!)}
             >
               {t("library.openSession")}
@@ -105,7 +102,7 @@ export const ArtifactGroupSection = memo(function ArtifactGroupSection({
             variant="ghost"
             size="sm"
             className={css.groupOpenBookBtn}
-            icon={<UiIcon icon={BookOpen01Icon} size={13} />}
+            icon={<UiIcon icon={BookIcon} size={13} />}
             onClick={() => {
               const targetProjectKey = group.isUnlinked
                 ? PROJECT_BOOK_UNLINKED_KEY

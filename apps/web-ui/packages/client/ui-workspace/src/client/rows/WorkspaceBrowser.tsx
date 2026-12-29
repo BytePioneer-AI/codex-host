@@ -41,11 +41,11 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  Add01Icon,
-  FolderAddIcon,
-  PencilEdit02Icon,
-  Search01Icon,
-} from "@hugeicons/core-free-icons";
+  AddIcon,
+  FolderPlusIcon,
+  MagnifierIcon,
+  PenNewSquareIcon,
+} from "@solar-icons/react/linear";
 import {
   Button,
   IconArchiveOutlineRegular,
@@ -1576,7 +1576,7 @@ function SessionTree({
               canStartProjectless
                 ? {
                     label: t("actions.newSession"),
-                    icon: <UiIcon icon={PencilEdit02Icon} size={14} />,
+                    icon: <UiIcon icon={PenNewSquareIcon} size={14} />,
                     onActivate: () => {
                       setGroupExpanded(group.key, true);
                       phoneSidebar?.close();
@@ -1982,7 +1982,7 @@ function SessionTree({
             onAddWorkspace !== undefined
               ? {
                   label: t("workspace.add"),
-                  icon: <UiIcon icon={Add01Icon} size={14} />,
+                  icon: <UiIcon icon={AddIcon} size={14} />,
                   onActivate: onAddWorkspace,
                   shortcutKeys: addWorkspaceShortcut?.keys,
                   ariaKeyShortcuts: addWorkspaceShortcut?.aria,
@@ -3603,7 +3603,7 @@ function WorkspaceBrowserContent({
                     requestSearch();
                   }}
                 >
-                  <UiIcon icon={Search01Icon} size={14} />
+                  <UiIcon icon={MagnifierIcon} size={14} />
                 </button>
               </Tooltip>
               <input
@@ -3671,7 +3671,7 @@ function WorkspaceBrowserContent({
                 aria-label={t("section.create.title")}
                 onClick={() => manageThreadSection({ mode: "create" })}
               >
-                <UiIcon icon={Add01Icon} size={14} />
+                <UiIcon icon={AddIcon} size={14} />
               </button>
             </Tooltip>
           )}
@@ -3708,7 +3708,7 @@ function WorkspaceBrowserContent({
                 aria-keyshortcuts={addShortcut?.aria}
                 onClick={openCreateWorkspace}
               >
-                <UiIcon icon={FolderAddIcon} size={wide ? 14 : 17} />
+                <UiIcon icon={FolderPlusIcon} size={wide ? 14 : 17} />
               </button>
             </Tooltip>
           )}
@@ -3762,7 +3762,7 @@ function WorkspaceBrowserContent({
                 requestSearch();
               }}
             >
-              <UiIcon icon={Search01Icon} size={17} />
+              <UiIcon icon={MagnifierIcon} size={17} />
             </button>
           </Tooltip>
         </div>

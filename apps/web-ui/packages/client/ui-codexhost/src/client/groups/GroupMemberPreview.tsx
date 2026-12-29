@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowDown01Icon, ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
+import { AltArrowDownIcon, ArrowRightUpIcon } from "@solar-icons/react/linear";
 import type { GroupMember } from "@codexhost/shared-contracts";
 import type { ISessions, SessionReference } from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
@@ -119,7 +119,7 @@ export function GroupMemberPreview({
             aria-label={t("member.openThread")}
             onClick={() => onJumpThread(id)}
           >
-            <UiIcon icon={ArrowUpRight01Icon} size={16} />
+            <UiIcon icon={ArrowRightUpIcon} size={16} />
           </button>
         </Tooltip>
         <Tooltip portal label={t("member.previewCollapse")}>
@@ -129,7 +129,7 @@ export function GroupMemberPreview({
             aria-label={t("member.previewCollapse")}
             onClick={onCollapse}
           >
-            <UiIcon icon={ArrowDown01Icon} size={16} />
+            <UiIcon icon={AltArrowDownIcon} size={16} />
           </button>
         </Tooltip>
       </div>

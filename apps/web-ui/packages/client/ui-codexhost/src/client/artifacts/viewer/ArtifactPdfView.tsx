@@ -10,18 +10,23 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  Add01Icon,
-  ArrowExpand01Icon,
-  ArrowLeft01Icon,
-  ArrowRight01Icon,
-  Download01Icon,
-  LinkSquare02Icon,
-  Pdf01Icon,
+  AddIcon,
+  AltArrowLeftIcon,
+  AltArrowRightIcon,
+  DownloadIcon,
+  LinkSquareIcon,
+  MaximizeIcon,
+  MinusIcon,
   RefreshIcon,
-  Remove01Icon,
   SparklesIcon,
-} from "@hugeicons/core-free-icons";
-import { Button, Skeleton, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
+} from "@solar-icons/react/linear";
+import {
+  PdfFileIcon,
+  Button,
+  Skeleton,
+  Tooltip,
+  UiIcon,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   PdfDocument,
   PdfPageSize,
@@ -779,7 +784,7 @@ export function ArtifactPdfView({
       ) : hasError ? (
         <div className={css.stateBox} role="alert">
           <span className={css.stateIcon} aria-hidden="true">
-            <UiIcon icon={Pdf01Icon} size={22} />
+            <UiIcon icon={PdfFileIcon} size={22} />
           </span>
           <p className={css.stateTitle}>{fetchError ?? formatPdfError(pdfError, engine, labels)}</p>
           <div className={css.stateActions}>
@@ -795,7 +800,7 @@ export function ArtifactPdfView({
               <Button
                 variant="tinted"
                 size="sm"
-                icon={<UiIcon icon={Download01Icon} size={14} />}
+                icon={<UiIcon icon={DownloadIcon} size={14} />}
                 onClick={handleDownload}
               >
                 {labels.download}
@@ -835,7 +840,7 @@ export function ArtifactPdfView({
               title={labels.prevPage}
               onClick={() => jumpToPage(currentPage - 1)}
             >
-              <UiIcon icon={ArrowLeft01Icon} size={14} />
+              <UiIcon icon={AltArrowLeftIcon} size={14} />
             </button>
 
             <div className={css.pageJump}>
@@ -866,7 +871,7 @@ export function ArtifactPdfView({
               title={labels.nextPage}
               onClick={() => jumpToPage(currentPage + 1)}
             >
-              <UiIcon icon={ArrowRight01Icon} size={14} />
+              <UiIcon icon={AltArrowRightIcon} size={14} />
             </button>
 
             <span className={css.pillDivider} aria-hidden="true" />
@@ -879,7 +884,7 @@ export function ArtifactPdfView({
               title={labels.zoomOut}
               onClick={() => handleStepZoom(-1)}
             >
-              <UiIcon icon={Remove01Icon} size={14} />
+              <UiIcon icon={MinusIcon} size={14} />
             </button>
 
             <button
@@ -899,7 +904,7 @@ export function ArtifactPdfView({
               title={labels.zoomIn}
               onClick={() => handleStepZoom(1)}
             >
-              <UiIcon icon={Add01Icon} size={14} />
+              <UiIcon icon={AddIcon} size={14} />
             </button>
 
             <button
@@ -909,7 +914,7 @@ export function ArtifactPdfView({
               title={labels.fitWidth}
               onClick={() => setZoomMode({ kind: "fit-width" })}
             >
-              <UiIcon icon={ArrowExpand01Icon} size={13} />
+              <UiIcon icon={MaximizeIcon} size={13} />
               <span>{labels.fitWidth}</span>
             </button>
 
@@ -923,7 +928,7 @@ export function ArtifactPdfView({
                   aria-label={labels.openLocal}
                   onClick={handleOpenLocal}
                 >
-                  <UiIcon icon={LinkSquare02Icon} size={14} />
+                  <UiIcon icon={LinkSquareIcon} size={14} />
                   <span>{labels.openLocal}</span>
                 </button>
               </Tooltip>
@@ -935,7 +940,7 @@ export function ArtifactPdfView({
                 aria-label={labels.download}
                 onClick={handleDownload}
               >
-                <UiIcon icon={Download01Icon} size={14} />
+                <UiIcon icon={DownloadIcon} size={14} />
                 <span>{labels.download}</span>
               </button>
             )}

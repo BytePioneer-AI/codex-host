@@ -4,7 +4,7 @@
  * and records that it was shown, so it never appears again whatever the user picks.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { StarIcon } from "@hugeicons/core-free-icons";
+import { StarIcon } from "@solar-icons/react/linear";
 import { Button, IconCloseOutlineRegular, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import css from "./ExtensionStarBackfillCard.module.css";

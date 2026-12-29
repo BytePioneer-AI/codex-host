@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { FilterHorizontalIcon } from "@hugeicons/core-free-icons";
+import { Tuning2Icon } from "@solar-icons/react/linear";
 import {
   Checkbox,
   MenuSurface,
@@ -94,7 +94,7 @@ export function ArtifactLibraryFilterPopover({
           data-artifacts-filter-trigger=""
           onClick={() => setOpen((prev) => !prev)}
         >
-          <UiIcon icon={FilterHorizontalIcon} size={15} />
+          <UiIcon icon={Tuning2Icon} size={15} />
           {activeCount > 0 && (
             <span className={css.activeBadge} aria-label={String(activeCount)}>
               {activeCount}

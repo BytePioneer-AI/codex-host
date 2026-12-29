@@ -2,12 +2,12 @@
 import { memo, useMemo, type ReactNode } from "react";
 import clsx from "clsx";
 import {
-  ArrowLeft01Icon,
-  CheckmarkSquare02Icon,
-  Delete02Icon,
-  GridViewIcon,
-  LeftToRightListBulletIcon,
-} from "@hugeicons/core-free-icons";
+  AltArrowLeftIcon,
+  CheckSquareIcon,
+  Grid2x2Icon,
+  ListUnorderedIcon,
+  TrashBinTrashIcon,
+} from "@solar-icons/react/linear";
 import { Button, SearchField, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import { PanelCloseButton } from "../../PanelCloseButton.tsx";
 import type { ArtifactsTranslate } from "../locales.ts";
@@ -142,7 +142,7 @@ export const ArtifactLibraryHeader = memo(function ArtifactLibraryHeader({
               data-artifacts-trash-toggle=""
               onClick={onToggleTrash}
             >
-              <UiIcon icon={Delete02Icon} size={16} />
+              <UiIcon icon={TrashBinTrashIcon} size={16} />
             </button>
           </Tooltip>
 
@@ -159,7 +159,7 @@ export const ArtifactLibraryHeader = memo(function ArtifactLibraryHeader({
               size="sm"
               variant="ghost"
               className={css.backFromTrash}
-              icon={<UiIcon icon={ArrowLeft01Icon} size={14} />}
+              icon={<UiIcon icon={AltArrowLeftIcon} size={14} />}
               onClick={onBackFromTrash}
             >
               {t("library.backToGallery")}
@@ -229,7 +229,7 @@ export const ArtifactLibraryHeader = memo(function ArtifactLibraryHeader({
                   data-artifacts-multiselect-toggle=""
                   onClick={onToggleMultiSelect}
                 >
-                  <UiIcon icon={CheckmarkSquare02Icon} size={15} />
+                  <UiIcon icon={CheckSquareIcon} size={15} />
                 </button>
               </Tooltip>
 
@@ -252,7 +252,7 @@ export const ArtifactLibraryHeader = memo(function ArtifactLibraryHeader({
                 data-library-layout="grid"
                 onClick={() => onLayoutChange("grid")}
               >
-                <UiIcon icon={GridViewIcon} size={15} />
+                <UiIcon icon={Grid2x2Icon} size={15} />
               </button>
             </Tooltip>
             <Tooltip label={t("library.layoutList")} side="bottom" portal>
@@ -264,7 +264,7 @@ export const ArtifactLibraryHeader = memo(function ArtifactLibraryHeader({
                 data-library-layout="list"
                 onClick={() => onLayoutChange("list")}
               >
-                <UiIcon icon={LeftToRightListBulletIcon} size={15} />
+                <UiIcon icon={ListUnorderedIcon} size={15} />
               </button>
             </Tooltip>
           </div>

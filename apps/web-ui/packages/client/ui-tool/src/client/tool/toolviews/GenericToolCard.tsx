@@ -1,4 +1,4 @@
-import { ComputerIcon, CursorInWindowIcon } from "@hugeicons/core-free-icons";
+import { CursorSquareIcon, MonitorIcon } from "@solar-icons/react/linear";
 import type { ReactNode } from "react";
 import {
   IconApiOutlineRegular,
@@ -51,8 +51,8 @@ export function GenericToolCard({
   const meta = "kind" in block ? block.meta : undefined;
   const browserIcon =
     meta && typeof meta === "object" && "browserUse" in meta && meta.browserUse === true
-      ? CursorInWindowIcon
-      : ComputerIcon;
+      ? CursorSquareIcon
+      : MonitorIcon;
   const autoReview =
     model.autoReviewDenial === null ? null : localizeAutoReviewDenial(model.autoReviewDenial, t);
   const terminal = terminalCardModel(block, cwd);

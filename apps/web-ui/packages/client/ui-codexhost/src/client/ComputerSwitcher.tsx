@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Add01Icon, UnfoldMoreIcon } from "@hugeicons/core-free-icons";
+import { AddIcon, ChevronsUpDownIcon } from "@solar-icons/react/linear";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type { CodexhostRelayV2Global } from "@deepseek-ai/dsh-client-store";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
@@ -656,7 +656,7 @@ export function ComputerSwitcher({
       {
         id: "add-computer",
         label: t("computerSwitcher.addComputer"),
-        icon: <UiIcon icon={Add01Icon} size={14} />,
+        icon: <UiIcon icon={AddIcon} size={14} />,
       },
     ],
     [t],
@@ -928,7 +928,7 @@ export function ComputerSwitcher({
               {isSwitching ? (
                 <DotGridLoader className={css.triggerDotGrid} />
               ) : (
-                <UiIcon icon={UnfoldMoreIcon} size={14} className={css.triggerChevron} />
+                <UiIcon icon={ChevronsUpDownIcon} size={14} className={css.triggerChevron} />
               )}
             </span>
           </>

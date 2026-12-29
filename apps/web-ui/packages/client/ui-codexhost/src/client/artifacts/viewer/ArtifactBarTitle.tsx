@@ -1,6 +1,6 @@
 /** Viewer bar title slot: Artifact Switcher menu (main stage) and IME-guarded inline rename input. */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
+import { AltArrowDownIcon } from "@solar-icons/react/linear";
 import type { ArtifactKind, ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
 import {
   Menu,
@@ -161,7 +161,7 @@ export function ArtifactBarTitle({
               </span>
             )}
             <span className={css.chevron} aria-hidden="true">
-              <UiIcon icon={ArrowDown01Icon} size={12} />
+              <UiIcon icon={AltArrowDownIcon} size={12} />
             </span>
           </button>
         }

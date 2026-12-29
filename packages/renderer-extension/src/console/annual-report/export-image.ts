@@ -1377,7 +1377,7 @@ function renderVerticalPosterCanvas(
   ctx.fillText(truncate(ctx, archetype.reason, W - 186, font(12, 500)), W / 2, crestY + 174);
 
   // Bottom attribution with GitHub Octocat icon
-  drawGithubAttributionFooter(ctx, W, H - 34, palette, fmt.messages.localSeal);
+  drawGithubAttributionFooter(ctx, W, H - 34, palette);
 }
 
 function drawGithubAttributionFooter(
@@ -1385,13 +1385,13 @@ function drawGithubAttributionFooter(
   canvasWidth: number,
   y: number,
   palette: ExportPalette,
-  prefixText: string,
+  prefixText?: string,
 ): void {
   ctx.save();
   const labelFont = font(11.5, 600);
   ctx.font = labelFont;
-  const prefix = `${prefixText} · `;
-  const prefixW = ctx.measureText(prefix).width;
+  const prefix = prefixText ? `${prefixText} · ` : "";
+  const prefixW = prefix ? ctx.measureText(prefix).width : 0;
   const repoW = ctx.measureText(RECEIPT_GITHUB_LABEL).width;
   const iconSize = 13;
   const iconGap = 5;
@@ -1401,7 +1401,9 @@ function drawGithubAttributionFooter(
   ctx.fillStyle = palette.muted;
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
-  ctx.fillText(prefix, startX, y);
+  if (prefix) {
+    ctx.fillText(prefix, startX, y);
+  }
 
   ctx.save();
   ctx.fillStyle = palette.muted;

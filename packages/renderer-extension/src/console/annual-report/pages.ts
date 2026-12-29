@@ -235,19 +235,9 @@ function renderTicketPage(document: Document, opts: RenderPageOptions): HTMLElem
         "pines-orange",
         "ar-stamp-pair--inline",
       ),
-      h(
-        document,
-        "div",
-        { className: "ar-ticket-footer__center" },
-        machineStamp,
-        h(
-          document,
-          "div",
-          { className: "ar-seal-stamp" },
-          createPadlockSvg(document, 14),
-          h(document, "span", {}, ctx.messages.localSeal),
-        ),
-      ),
+      machineStamp
+        ? h(document, "div", { className: "ar-ticket-footer__center" }, machineStamp)
+        : null,
       h(
         document,
         "span",

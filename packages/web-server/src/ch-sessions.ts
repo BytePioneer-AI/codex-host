@@ -1766,16 +1766,12 @@ export class ChSessions {
         state: this.hostOnline ? "connected" : "reconnecting",
       });
     // Background SWR reconciliation must not extend idle eviction after all followers left.
-    if (!swr || view.log.hasFollowers) {
-      this.threads.ensure(id).historyReadAt = Date.now();
-    }
-    const name = await this.catalog.name(harnessId);
+    if (!swr || view.log.hasFollowers) this.threads.ensure(id).historyReadAt = Date.now();
+    const worktree = readSessionWorktreeInfo(view.thread.cwd);
+    const [name, worktreeInfo] = await Promise.all([this.catalog.name(harnessId), worktree]);
     if (this.threads.view(id) !== view)
       throw new RpcError("host/resync", "Host snapshot was superseded by a new generation");
     view.log.setProjection("harnessIdentity", { id: harnessId, name });
-    const worktreeInfo = await readSessionWorktreeInfo(view.thread.cwd);
-    if (this.threads.view(id) !== view)
-      throw new RpcError("host/resync", "Host snapshot was superseded by a new generation");
     view.log.setProjection("worktreeInfo", worktreeInfo);
     const trigger = options?.trigger;
     const fromRealtime = trigger !== undefined;

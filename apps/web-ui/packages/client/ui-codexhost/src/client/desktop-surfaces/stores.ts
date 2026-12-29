@@ -260,6 +260,9 @@ function buildModelCatalog(harnesses: readonly DesktopHarnessOption[]): ModelCat
           ...(model.description !== undefined ? { description: model.description } : {}),
           ...(model.fastModel !== undefined ? { fastModel: model.fastModel } : {}),
           ...(model.ultrafastModel !== undefined ? { ultrafastModel: model.ultrafastModel } : {}),
+          ...(model.deferredThinkingValidation === true
+            ? { deferredThinkingValidation: true as const }
+            : {}),
           ...(efforts.length > 0
             ? {
                 reasoning: {

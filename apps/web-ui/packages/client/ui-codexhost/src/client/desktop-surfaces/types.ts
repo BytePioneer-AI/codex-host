@@ -54,6 +54,7 @@ export interface DesktopHarnessOption {
         /** Selection keys of the speed variants this Model advertises. */
         readonly fastModel?: string | undefined;
         readonly ultrafastModel?: string | undefined;
+        readonly deferredThinkingValidation?: true | undefined;
       }[]
     | undefined;
 }

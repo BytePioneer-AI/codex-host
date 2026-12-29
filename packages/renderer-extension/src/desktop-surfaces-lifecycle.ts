@@ -240,6 +240,7 @@ interface DesktopHarnessModelItem {
   /** Selection keys of the speed variants this Model advertises. */
   fastModel?: string | undefined;
   ultrafastModel?: string | undefined;
+  deferredThinkingValidation?: true | undefined;
 }
 
 interface DesktopHarnessIconItem {
@@ -1762,11 +1763,12 @@ export function installDesktopSurfacesLifecycle(
                   const refs = catalog.models.map(({ ref }) => ref);
                   entry.models = catalog.models.map((model) => {
                     const key = harnessModelRefKey(model.ref);
+                    const deferredThinkingValidation =
+                      catalog.thinkingOptionsScope === "activeModel" &&
+                      model.supportedThinkingOptionIds === undefined;
                     const supportedIds =
                       model.supportedThinkingOptionIds ??
-                      (catalog.thinkingOptionsScope === "activeModel"
-                        ? catalog.thinkingOptions.map((o) => o.id)
-                        : []);
+                      (deferredThinkingValidation ? catalog.thinkingOptions.map((o) => o.id) : []);
                     const thinkingOptions = supportedIds
                       .map((id) => thinkingById.get(id))
                       .filter((o): o is NonNullable<typeof o> => o !== undefined)
@@ -1789,6 +1791,9 @@ export function installDesktopSurfacesLifecycle(
                         ? { fastModel: harnessModelRefKey(model.fastModel) }
                         : {}),
                       ...(ultrafastRef ? { ultrafastModel: harnessModelRefKey(ultrafastRef) } : {}),
+                      ...(deferredThinkingValidation
+                        ? { deferredThinkingValidation: true as const }
+                        : {}),
                       ...(thinkingOptions.length > 0
                         ? { supportsThinking: true, thinkingOptions }
                         : {}),

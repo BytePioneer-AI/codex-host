@@ -38,7 +38,16 @@ async function readRoomMemberConfig(
 ): Promise<{ readonly config?: TemplateMemberConfigMap; readonly failed: boolean }> {
   try {
     const snapshot = await getRoomMemberConfigCache(store).inspect(roomId);
-    return { config: templateMemberConfigFromSnapshots(snapshot.snapshots), failed: false };
+    if (snapshot.status !== "ready") {
+      return { failed: true };
+    }
+    const hasMemberError = Object.values(snapshot.snapshots).some(
+      (member) => typeof member.error === "string" && member.error.trim().length > 0,
+    );
+    return {
+      config: templateMemberConfigFromSnapshots(snapshot.snapshots),
+      failed: hasMemberError,
+    };
   } catch {
     return { failed: true };
   }

@@ -510,6 +510,51 @@ describe("template validation and live member config", () => {
     });
   });
 
+  it("preserves unobserved thinking options for deferredThinkingValidation models", () => {
+    const group = {
+      id: "claude-code",
+      name: "Claude Code",
+      defaultModelId: "claude-opus",
+      models: [
+        {
+          id: "claude-sonnet",
+          name: "Claude Sonnet",
+          reasoning: { efforts: [{ id: "low", name: "Low" }] },
+        },
+        {
+          id: "claude-opus",
+          name: "Claude Opus",
+          fastModel: "claude-opus\u001fpriority",
+          deferredThinkingValidation: true as const,
+          reasoning: { efforts: [{ id: "low", name: "Low" }] },
+        },
+      ],
+    };
+    expect(
+      resolveDraftModelSubmit({ model: "claude-opus", thinkingOptionId: "max" }, group),
+    ).toEqual({
+      model: "claude-opus",
+      thinkingOptionId: "max",
+    });
+    expect(
+      resolveDraftModelSubmit(
+        { model: "claude-opus\u001fpriority", thinkingOptionId: "max" },
+        group,
+      ),
+    ).toEqual({
+      model: "claude-opus~fast",
+      thinkingOptionId: "max",
+    });
+    expect(resolveDraftModelSubmit({ thinkingOptionId: "max" }, group)).toEqual({
+      thinkingOptionId: "max",
+    });
+    expect(
+      resolveDraftModelSubmit({ model: "claude-sonnet", thinkingOptionId: "max" }, group),
+    ).toEqual({
+      model: "claude-sonnet",
+    });
+  });
+
   it("hides unresolved role model overrides until the Role list resolves", () => {
     expect(
       resolveRoleDraftModelLabel(
@@ -700,6 +745,66 @@ describe("room template actions member config failures", () => {
     expect(saved).toEqual({ opened: true, memoryFailed: false, configFailed: true });
     expect(openTemplateSaveModal).toHaveBeenCalledWith("room-1", "notes", {
       memberConfig: undefined,
+      configFailed: true,
+    });
+  });
+
+  it("reports configFailed for unsupported cache snapshots and partial member errors while keeping valid configs", async () => {
+    inspectMock.mockResolvedValueOnce({ status: "unsupported", snapshots: {} });
+    const { store: unsupportedCreateStore, openCreateModal: openUnsupportedCreate } = makeStore();
+    const unsupportedCreate = await openCreateModalFromRoom(unsupportedCreateStore, "room-1");
+    expect(unsupportedCreate).toEqual({ opened: true, memoryFailed: false, configFailed: true });
+    expect(openUnsupportedCreate).toHaveBeenCalledWith(room, {
+      initialMemory: "notes",
+      memberConfig: undefined,
+    });
+
+    inspectMock.mockResolvedValueOnce({ status: "unsupported", snapshots: {} });
+    const { store: unsupportedSaveStore, openTemplateSaveModal: openUnsupportedSave } = makeStore();
+    const unsupportedSave = await openTemplateSaveFromRoom(unsupportedSaveStore, "room-1");
+    expect(unsupportedSave).toEqual({ opened: true, memoryFailed: false, configFailed: true });
+    expect(openUnsupportedSave).toHaveBeenCalledWith("room-1", "notes", {
+      memberConfig: undefined,
+      configFailed: true,
+    });
+
+    const partialSnapshots = {
+      status: "ready",
+      snapshots: {
+        m1: {
+          memberId: "m1",
+          threadId: "t1",
+          harnessId: "codex",
+          effectiveModel: { id: "gpt-5" },
+          effectiveThinkingOptionId: "high",
+        },
+        m2: {
+          memberId: "m2",
+          threadId: "t2",
+          harnessId: "claude-code",
+          error: "Unable to inspect member Thread",
+        },
+      },
+    };
+    inspectMock.mockResolvedValueOnce(partialSnapshots);
+    const { store: partialCreateStore, openCreateModal: openPartialCreate } = makeStore();
+    const partialCreate = await openCreateModalFromRoom(partialCreateStore, "room-1");
+    expect(partialCreate).toEqual({ opened: true, memoryFailed: false, configFailed: true });
+    expect(openPartialCreate).toHaveBeenCalledWith(room, {
+      initialMemory: "notes",
+      memberConfig: {
+        m1: { harnessId: "codex", model: "gpt-5", thinkingOptionId: "high" },
+      },
+    });
+
+    inspectMock.mockResolvedValueOnce(partialSnapshots);
+    const { store: partialSaveStore, openTemplateSaveModal: openPartialSave } = makeStore();
+    const partialSave = await openTemplateSaveFromRoom(partialSaveStore, "room-1");
+    expect(partialSave).toEqual({ opened: true, memoryFailed: false, configFailed: true });
+    expect(openPartialSave).toHaveBeenCalledWith("room-1", "notes", {
+      memberConfig: {
+        m1: { harnessId: "codex", model: "gpt-5", thinkingOptionId: "high" },
+      },
       configFailed: true,
     });
   });

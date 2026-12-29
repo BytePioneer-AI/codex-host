@@ -66,14 +66,25 @@ export function roleModelDisplayName(
   return roleModelDisplayLabel(group?.models ?? [], key) ?? model;
 }
 
-export function resolveThinkingEfforts(group: ModelProviderGroup, chosenModel: string) {
-  if (chosenModel.length === 0) return group.models[0]?.reasoning?.efforts ?? [];
-  const direct = group.models.find((m) => m.id === chosenModel);
-  if (direct) return direct.reasoning?.efforts ?? [];
-  const owner = group.models.find(
-    (m) => m.fastModel === chosenModel || m.ultrafastModel === chosenModel,
+function resolveCatalogModel(group: ModelProviderGroup, chosenModel: string) {
+  if (chosenModel.length === 0) {
+    const defaultId = group.defaultModelId;
+    if (defaultId) {
+      const matched =
+        group.models.find((m) => m.id === defaultId) ??
+        group.models.find((m) => m.fastModel === defaultId || m.ultrafastModel === defaultId);
+      if (matched) return matched;
+    }
+    return group.models[0];
+  }
+  return (
+    group.models.find((m) => m.id === chosenModel) ??
+    group.models.find((m) => m.fastModel === chosenModel || m.ultrafastModel === chosenModel)
   );
-  return owner?.reasoning?.efforts ?? [];
+}
+
+export function resolveThinkingEfforts(group: ModelProviderGroup, chosenModel: string) {
+  return resolveCatalogModel(group, chosenModel)?.reasoning?.efforts ?? [];
 }
 
 export function resolveHarnessDefaultModelLabel(group: ModelProviderGroup): string | undefined {
@@ -132,12 +143,13 @@ export function resolveDraftModelSubmit(
   group: ModelProviderGroup | undefined,
 ): { readonly model?: string; readonly thinkingOptionId?: HarnessThinkingOptionId } {
   const model = item.model ?? "";
-  const validEfforts = group ? resolveThinkingEfforts(group, model) : [];
+  const selectedModel = group ? resolveCatalogModel(group, model) : undefined;
+  const validEfforts = selectedModel?.reasoning?.efforts ?? [];
   const rawThinking = item.thinkingOptionId ?? "";
   const catalogReady = group !== undefined && group.models.length > 0;
-  const thinking = !catalogReady
-    ? rawThinking
-    : validEfforts.some((effort) => effort.id === rawThinking)
+  const deferredThinking = selectedModel?.deferredThinkingValidation === true;
+  const thinking =
+    !catalogReady || deferredThinking || validEfforts.some((effort) => effort.id === rawThinking)
       ? rawThinking
       : "";
   return {

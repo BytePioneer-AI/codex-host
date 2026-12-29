@@ -16,6 +16,7 @@ import {
   renderAnnualReportPngBlob,
   renderAnnualReportToCanvas,
 } from "../../src/console/annual-report/export-image.js";
+import { buildAnnualPageExportCss } from "../../src/console/annual-report/export-page-image.js";
 import {
   buildAnnualPagePlan,
   type AnnualReportFormatContext,
@@ -992,6 +993,26 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     expect(text).toContain("全年发言 280 次");
     expect(text).toContain("群聊总导演");
     expect(pageEl?.querySelector(".ar-gc-roundtable-svg")).not.toBeNull();
+    expect(pageEl?.querySelector(".ar-page-brand svg")).not.toBeNull();
+    expect(pageEl?.querySelector(".ar-page-brand")?.textContent).toContain(
+      "github.com/BytePioneer-AI/codex-host",
+    );
+
+    // Desktop SVG export must neutralize the mobile 560px media query so multi-column rows never stack/clip.
+    const desktopCss = buildAnnualPageExportCss(
+      "@media (max-width: 560px) { .ar-relay-ribbons { grid-template-columns: 1fr; } }",
+      452,
+      false,
+    );
+    expect(desktopCss).not.toContain("@media (max-width: 560px)");
+    expect(desktopCss).toContain("@media (max-width: 0px)");
+
+    const mobileCss = buildAnnualPageExportCss(
+      "@media (max-width: 560px) { .ar-relay-ribbons { grid-template-columns: 1fr; } }",
+      366,
+      true,
+    );
+    expect(mobileCss).toContain("@media (max-width: 560px)");
 
     controller.abort();
     dialog.close();

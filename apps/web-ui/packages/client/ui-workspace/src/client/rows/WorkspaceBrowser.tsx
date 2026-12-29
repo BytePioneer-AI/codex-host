@@ -506,6 +506,9 @@ type SessionTreeProps = Pick<
     setSessionLimits: Dispatch<SetStateAction<Readonly<Record<string, number>>>>;
     allWorkspacesShown: boolean;
     setAllWorkspacesShown: (shown: boolean) => void;
+    /** Native sections whose rows the user fully expanded, outliving sidebar view switches. */
+    sectionsShownFully: ReadonlySet<string>;
+    setSectionsShownFully: Dispatch<SetStateAction<ReadonlySet<string>>>;
     /** Project order inside each section; `activity` also locks manual project reordering. */
     projectOrderBy: ProjectOrderBy;
     /** Session order inside workspaces and custom sections (`updated` disables same-section manual reorder). */
@@ -662,6 +665,8 @@ function SessionTree({
   setSessionLimits,
   allWorkspacesShown,
   setAllWorkspacesShown,
+  sectionsShownFully,
+  setSectionsShownFully,
   usePanelInfo,
   onSettingsRequest,
   onDeleteRequest,
@@ -1108,9 +1113,6 @@ function SessionTree({
     }
     return keys;
   }, [currentGroup, revealGroup]);
-  // Rows-expand per native section, mirroring the default Workspaces section's
-  // allWorkspacesShown: each section starts windowed and can be fully shown once.
-  const [sectionsShownFully, setSectionsShownFully] = useState<ReadonlySet<string>>(new Set());
   const { pinnedGroups, sectionRoots, workspaceRoots } = useMemo(() => {
     const parts = partitionRootWorkspaceGroups(
       groups,
@@ -2241,7 +2243,7 @@ const GroupMemberSessionItem = memo(function GroupMemberSessionItem({
 
 const EMPTY_HIDDEN_MEMBER_IDS: ReadonlySet<string> = new Set();
 
-function nativeSectionLayout(
+export function nativeSectionLayout(
   sections: readonly WorkspaceThreadSection[],
   list: SessionListState,
   rowState: SessionRowState,
@@ -2832,6 +2834,9 @@ function WorkspaceBrowserContent({
   const [revealSessionId, setRevealSessionId] = useState<SessionId | undefined>(undefined);
   const [sessionLimits, setSessionLimits] = useState<Readonly<Record<string, number>>>({});
   const [allWorkspacesShown, setAllWorkspacesShown] = useState(false);
+  // Rows-expand per native section, mirroring the default Workspaces section's
+  // allWorkspacesShown: each section starts windowed and can be fully shown once.
+  const [sectionsShownFully, setSectionsShownFully] = useState<ReadonlySet<string>>(new Set());
   const normalizedQuery = sanitizeSearchQuery(query).trim();
   const [remoteSearch, setRemoteSearch] = useState<RemoteSearchState>({
     query: "",
@@ -3832,6 +3837,8 @@ function WorkspaceBrowserContent({
               setSessionLimits={setSessionLimits}
               allWorkspacesShown={allWorkspacesShown}
               setAllWorkspacesShown={setAllWorkspacesShown}
+              sectionsShownFully={sectionsShownFully}
+              setSectionsShownFully={setSectionsShownFully}
               loadMoreSessions={loadMoreSessions}
               usePanelInfo={usePanelInfo}
               list={scopedList}

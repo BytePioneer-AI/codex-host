@@ -11,7 +11,7 @@ import {
 import { SettingsRow, settingsControlStyles } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import {
-  ACCEPTED_WALLPAPER_MIME_TYPES,
+  WALLPAPER_FILE_ACCEPT,
   WALLPAPER_OPACITY_MAX,
   WALLPAPER_OPACITY_MIN,
   type WallpaperController,
@@ -78,7 +78,7 @@ export function WallpaperRow({ wallpaper, t }: WallpaperRowProps): ReactNode {
             <input
               ref={fileInputRef}
               type="file"
-              accept={ACCEPTED_WALLPAPER_MIME_TYPES.join(",")}
+              accept={WALLPAPER_FILE_ACCEPT}
               className={css.fileInput}
               tabIndex={-1}
               aria-hidden="true"

@@ -1,4 +1,4 @@
-/** CodexHost Artifacts workbench: single-row top bar, monochrome composer deck, kind/search toolbar, and gallery/project/session/book views. */
+/** CodexHost Artifacts library: minimalist top bar, lightweight perspective/kind filter strip, dismissible templates, and gallery/list/project/session/book views. */
 import {
   useCallback,
   useEffect,
@@ -12,18 +12,11 @@ import {
 import clsx from "clsx";
 import {
   Alert02Icon,
-  ArrowDown01Icon,
-  ArrowLeft01Icon,
-  ArrowUpRight01Icon,
-  BookOpen01Icon,
   BrowserIcon,
-  CheckmarkSquare02Icon,
   Delete02Icon,
   File02Icon,
-  Folder01Icon,
   Image01Icon,
   Layers01Icon,
-  MessageMultiple02Icon,
   Table01Icon,
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
@@ -37,30 +30,30 @@ import {
   BottomSheet,
   Button,
   RiskConfirmation,
-  SearchField,
   Skeleton,
-  SlidingTabs,
   Toast,
   UiIcon,
   usePresenceExit,
-  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { PanelCloseButton } from "../../PanelCloseButton.tsx";
 import { createUserArtifact, DEFAULT_BLANK_EXCALIDRAW_CONTENT } from "../artifacts-api-extra.ts";
 import { artifactsStore, type ArtifactViewerMode } from "../artifacts-store.ts";
 import {
   groupArtifactsForLibrary,
   resolveOriginSession,
-  type ArtifactLibraryGroup,
   type LibraryGroupBy,
 } from "../session-binding.ts";
 import { ArtifactViewer } from "../viewer/ArtifactViewer.tsx";
 import { ActiveSharesPanel } from "./ActiveSharesPanel.tsx";
-import { ArtifactCreateDeck } from "./ArtifactCreateDeck.tsx";
+import { ArtifactGroupSection } from "./ArtifactGroupSection.tsx";
 import { ArtifactLibraryCard } from "./ArtifactLibraryCard.tsx";
-import { ArtifactLibraryFilterPopover } from "./ArtifactLibraryFilterPopover.tsx";
+import {
+  ArtifactLibraryHeader,
+  type LibraryViewMode,
+  type SpecificArtifactKind,
+} from "./ArtifactLibraryHeader.tsx";
+import { ArtifactListRow } from "./ArtifactListRow.tsx";
 import { ArtifactProjectBookView } from "./ArtifactProjectBookView.tsx";
-import { ArtifactRollingNumber } from "./ArtifactRollingNumber.tsx";
+import { ArtifactTemplateStrip } from "./ArtifactTemplateStrip.tsx";
 import {
   PROJECT_BOOK_ALL_KEY,
   PROJECT_BOOK_UNLINKED_KEY,
@@ -74,14 +67,15 @@ import {
   hasArtifactActiveShares,
   isArtifactUpdatedSince,
   readLastVisitAt,
+  readLibraryLayout,
+  readTemplatesDismissed,
   writeLastVisitAt,
+  writeLibraryLayout,
+  writeTemplatesDismissed,
   type ArtifactLibraryFilters,
+  type LibraryLayoutMode,
 } from "./library-filters.ts";
-import {
-  useArtifactsLibrary,
-  type LibraryKindTab,
-  type LibraryTab,
-} from "./use-artifacts-library.ts";
+import { useArtifactsLibrary, type LibraryTab } from "./use-artifacts-library.ts";
 import {
   computeOriginMorph,
   MOTION_EASE_IN,
@@ -157,122 +151,6 @@ export function buildBlankArtifactDraft(params: {
   };
 }
 
-type LibraryViewMode = LibraryGroupBy | "book";
-
-interface ArtifactGroupSectionProps {
-  readonly group: ArtifactLibraryGroup;
-  readonly collapsed: boolean;
-  readonly onToggleCollapse: (groupKey: string) => void;
-  readonly onOpenSession?: ((sessionId: string) => void) | undefined;
-  readonly onOpenProjectBook?:
-    ((projectKey: string, firstArtifactId: string | null) => void) | undefined;
-  readonly renderCard: (item: ArtifactSummary) => ReactNode;
-  readonly t: ArtifactsLibraryPageProps["t"];
-}
-
-function ArtifactGroupSection({
-  group,
-  collapsed,
-  onToggleCollapse,
-  onOpenSession,
-  onOpenProjectBook,
-  renderCard,
-  t,
-}: ArtifactGroupSectionProps): ReactNode {
-  const toggleLabel = collapsed ? t("library.groupExpand") : t("library.groupCollapse");
-
-  return (
-    <section
-      className={css.groupSection}
-      data-artifact-group={group.key}
-      data-artifact-group-kind={group.kind}
-      data-collapsed={collapsed ? "true" : undefined}
-    >
-      <div className={css.groupHeader}>
-        <button
-          type="button"
-          className={css.groupToggle}
-          aria-expanded={!collapsed}
-          aria-label={`${toggleLabel}: ${group.title}`}
-          onClick={() => onToggleCollapse(group.key)}
-        >
-          <span className={clsx(css.groupChevron, collapsed && css.groupChevronCollapsed)}>
-            <UiIcon icon={ArrowDown01Icon} size={13} />
-          </span>
-          <span className={css.groupIcon} aria-hidden="true">
-            <UiIcon
-              icon={group.kind === "session" ? MessageMultiple02Icon : Folder01Icon}
-              size={14}
-            />
-          </span>
-          <span
-            className={clsx(
-              css.groupTitle,
-              (group.isDeletedSession || group.isUnlinked) && css.groupTitleMuted,
-            )}
-            title={group.subtitle && group.kind === "project" ? group.subtitle : group.title}
-          >
-            {group.title}
-          </span>
-          <span className={css.groupCount}>{String(group.count)}</span>
-          {group.kind === "session" && group.subtitle !== undefined && (
-            <>
-              <span className={css.groupSep} aria-hidden="true">
-                ·
-              </span>
-              <span className={css.groupSubtitle} title={group.subtitle}>
-                {group.subtitle}
-              </span>
-            </>
-          )}
-        </button>
-
-        {group.kind === "session" &&
-          group.sessionId !== undefined &&
-          onOpenSession !== undefined && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className={css.groupOpenSessionBtn}
-              icon={<UiIcon icon={ArrowUpRight01Icon} size={13} />}
-              onClick={() => onOpenSession(group.sessionId!)}
-            >
-              {t("library.openSession")}
-            </Button>
-          )}
-
-        {group.kind === "project" && onOpenProjectBook !== undefined && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className={css.groupOpenBookBtn}
-            icon={<UiIcon icon={BookOpen01Icon} size={13} />}
-            onClick={() => {
-              const targetProjectKey = group.isUnlinked
-                ? PROJECT_BOOK_UNLINKED_KEY
-                : normalizeBookProjectKey(group.subtitle ?? group.items[0]?.projectPath);
-              onOpenProjectBook(targetProjectKey, group.items[0]?.id ?? null);
-            }}
-          >
-            {t("library.openProjectBook")}
-          </Button>
-        )}
-      </div>
-
-      <div
-        className={clsx(css.groupGridWrap, collapsed && css.groupGridWrapCollapsed)}
-        aria-hidden={collapsed || undefined}
-      >
-        <div className={css.groupGridInner}>
-          <div className={css.grid} data-artifacts-gallery-grid="">
-            {group.items.map(renderCard)}
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-}
-
 export function ArtifactsLibraryPage({
   sessionsList,
   onOpenSession,
@@ -290,6 +168,11 @@ export function ArtifactsLibraryPage({
   const [tab, setTab] = useState<LibraryTab>("all");
   const [viewMode, setViewMode] = useState<LibraryViewMode>("flat");
   const [lastGridMode, setLastGridMode] = useState<LibraryGroupBy>("flat");
+  const [layout, setLayout] = useState<LibraryLayoutMode>(() => readLibraryLayout());
+  const [templatesDismissed, setTemplatesDismissed] = useState<boolean>(() =>
+    readTemplatesDismissed(),
+  );
+  const [createPopoverOpen, setCreatePopoverOpen] = useState(false);
   const [bookProjectKey, setBookProjectKey] = useState<string>(PROJECT_BOOK_ALL_KEY);
   const [bookActiveId, setBookActiveId] = useState<string | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
@@ -382,27 +265,35 @@ export function ArtifactsLibraryPage({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [exitMultiSelect, multiSelectMode, pendingSharedDelete, purgeTarget]);
 
-  const kindTabs = useMemo<readonly SlidingTabOption<LibraryKindTab>[]>(
-    () => [
-      { value: "all", label: t("kind.all"), controls: "artifacts-gallery-panel" },
-      { value: "document", label: t("kind.document"), controls: "artifacts-gallery-panel" },
-      { value: "diagram", label: t("kind.diagram"), controls: "artifacts-gallery-panel" },
-      { value: "web", label: t("kind.web"), controls: "artifacts-gallery-panel" },
-      { value: "data", label: t("kind.data"), controls: "artifacts-gallery-panel" },
-      { value: "image", label: t("kind.image"), controls: "artifacts-gallery-panel" },
-    ],
-    [t],
-  );
+  const handleLayoutChange = useCallback((nextLayout: LibraryLayoutMode) => {
+    setLayout(nextLayout);
+    writeLibraryLayout(nextLayout);
+  }, []);
 
-  const groupTabs = useMemo<readonly SlidingTabOption<LibraryViewMode>[]>(
-    () => [
-      { value: "flat", label: t("library.groupByFlat") },
-      { value: "project", label: t("library.groupByProject") },
-      { value: "session", label: t("library.groupBySession") },
-      { value: "book", label: t("library.groupByBook") },
-    ],
-    [t],
-  );
+  const handleDismissTemplates = useCallback(() => {
+    setTemplatesDismissed(true);
+    writeTemplatesDismissed(true);
+  }, []);
+
+  const handleShowTemplates = useCallback(() => {
+    setTemplatesDismissed(false);
+    writeTemplatesDismissed(false);
+  }, []);
+
+  const handleToggleTrash = useCallback(() => {
+    setTab((current) => (current === "trash" ? "all" : "trash"));
+    setNarrowViewerId(null);
+  }, []);
+
+  const handleBackFromTrash = useCallback(() => {
+    setTab("all");
+    setNarrowViewerId(null);
+  }, []);
+
+  const handleToggleMultiSelect = useCallback(() => {
+    if (multiSelectMode) exitMultiSelect();
+    else setMultiSelectMode(true);
+  }, [exitMultiSelect, multiSelectMode]);
 
   const activeShareArtifactIds = useMemo(
     () => new Set(lib.activeShares.map((share) => share.artifactId)),
@@ -465,11 +356,20 @@ export function ArtifactsLibraryPage({
         setViewMode("book");
         return;
       }
+      if (nextMode === "flat") {
+        setTab("all");
+        setNarrowViewerId(null);
+      }
       setLastGridMode(nextMode);
       setViewMode(nextMode);
     },
     [exitMultiSelect, filters.projects, viewMode],
   );
+
+  const handleKindToggle = useCallback((kind: SpecificArtifactKind) => {
+    setTab((current) => (current === kind ? "all" : kind));
+    setNarrowViewerId(null);
+  }, []);
 
   const handleOpenProjectBook = useCallback(
     (projectKey: string, firstArtifactId: string | null) => {
@@ -685,7 +585,7 @@ export function ArtifactsLibraryPage({
     }
   }, [lib, purgeTarget]);
 
-  const renderCard = useCallback(
+  const renderItem = useCallback(
     (item: ArtifactSummary): ReactNode => {
       const resolvedOrigin = !isTrash
         ? resolveOriginSession(item.originThreadId, sessionsState.byId)
@@ -698,28 +598,31 @@ export function ArtifactsLibraryPage({
             ? () => handleOpenOriginSession(item)
             : undefined;
 
-      return (
-        <ArtifactLibraryCard
-          key={item.id}
-          item={item}
-          isTrash={isTrash}
-          isBusy={lib.busyId === item.id || lib.batchDeleting}
-          isUpdated={changedIds.has(item.id)}
-          multiSelectMode={multiSelectMode}
-          selected={selectedIds.has(item.id)}
-          onToggleSelect={handleToggleSelectCard}
-          onOpenInBook={!isTrash ? handleOpenCardInBook : undefined}
-          onOpenOriginSession={cardOpenOrigin}
-          onOpen={handleOpenCard}
-          onRename={lib.handleRenameCard}
-          onDelete={handleRequestDeleteCard}
-          onRestore={(candidate) => void lib.handleRestore(candidate)}
-          onRequestPurge={(candidate) => {
-            setPurgeAck(false);
-            setPurgeTarget(candidate);
-          }}
-          t={t}
-        />
+      const commonProps = {
+        item,
+        isTrash,
+        isBusy: lib.busyId === item.id || lib.batchDeleting,
+        isUpdated: changedIds.has(item.id),
+        multiSelectMode,
+        selected: selectedIds.has(item.id),
+        onToggleSelect: handleToggleSelectCard,
+        onOpenInBook: !isTrash ? handleOpenCardInBook : undefined,
+        onOpenOriginSession: cardOpenOrigin,
+        onOpen: handleOpenCard,
+        onRename: lib.handleRenameCard,
+        onDelete: handleRequestDeleteCard,
+        onRestore: (candidate: ArtifactSummary) => void lib.handleRestore(candidate),
+        onRequestPurge: (candidate: ArtifactSummary) => {
+          setPurgeAck(false);
+          setPurgeTarget(candidate);
+        },
+        t,
+      };
+
+      return layout === "list" ? (
+        <ArtifactListRow key={item.id} {...commonProps} />
+      ) : (
+        <ArtifactLibraryCard key={item.id} {...commonProps} />
       );
     },
     [
@@ -730,6 +633,7 @@ export function ArtifactsLibraryPage({
       handleRequestDeleteCard,
       handleToggleSelectCard,
       isTrash,
+      layout,
       lib,
       multiSelectMode,
       onOpenSession,
@@ -766,22 +670,14 @@ export function ArtifactsLibraryPage({
       const exitDy = Math.round(morph.dy * 0.8 * 10) / 10;
       stageAnimRef.current = stageEl.animate(
         [
-          {
-            transform: "translate3d(0, 0, 0) scale(1)",
-            opacity: 1,
-            borderRadius: "0px",
-          },
+          { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1, borderRadius: "0px" },
           {
             transform: `translate3d(${exitDx}px, ${exitDy}px, 0) scale(0.955)`,
             opacity: 0,
             borderRadius: "14px",
           },
         ],
-        {
-          duration: STAGE_EXIT_DURATION_MS,
-          easing: MOTION_EASE_IN,
-          fill: "forwards",
-        },
+        { duration: STAGE_EXIT_DURATION_MS, easing: MOTION_EASE_IN, fill: "forwards" },
       );
       return;
     }
@@ -797,16 +693,9 @@ export function ArtifactsLibraryPage({
           opacity: 0,
           borderRadius: "14px",
         },
-        {
-          transform: "translate3d(0, 0, 0) scale(1)",
-          opacity: 1,
-          borderRadius: "0px",
-        },
+        { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1, borderRadius: "0px" },
       ],
-      {
-        duration: STAGE_ENTER_DURATION_MS,
-        easing: MOTION_EASE_OUT,
-      },
+      { duration: STAGE_ENTER_DURATION_MS, easing: MOTION_EASE_OUT },
     );
   }, [readCardRect, stageLeaving, stageMounted]);
 
@@ -819,20 +708,27 @@ export function ArtifactsLibraryPage({
   );
 
   const showFlatGrid =
-    !isBookView && !lib.loading && filteredItems.length > 0 && (isTrash || viewMode === "flat");
+    !isBookView &&
+    layout === "grid" &&
+    !lib.loading &&
+    filteredItems.length > 0 &&
+    (isTrash || viewMode === "flat");
   const flatGridItemKeys = useMemo(
     () => (showFlatGrid ? filteredItems.map((item) => item.id) : []),
     [filteredItems, showFlatGrid],
   );
   useFlipGrid(flatGridRef, flatGridItemKeys);
 
-  const panelViewKey = isTrash ? "trash" : viewMode;
+  const panelViewKey = `${isTrash ? "trash" : viewMode}:${layout}`;
   const switcherItems = useMemo(() => (isTrash ? [] : filteredItems), [filteredItems, isTrash]);
   const hasSearchQuery = query.trim().length > 0;
   const activeFilterCount = countActiveLibraryFilters(filters);
   const hasExtraFilters = activeFilterCount > 0 || showChangedOnly;
   const isEmptyShowcase =
     tab === "all" && !hasSearchQuery && !hasExtraFilters && !lib.loading && lib.items.length === 0;
+
+  const showTemplates =
+    !isTrash && !hasSearchQuery && !hasExtraFilters && tab === "all" && !templatesDismissed;
 
   const emptyIcon = useMemo(() => {
     if (isTrash) return Delete02Icon;
@@ -895,342 +791,245 @@ export function ArtifactsLibraryPage({
           aria-hidden={isStageOpen || undefined}
         >
           <div className={css.container}>
-            <header className={css.header} data-window-drag>
-              <div className={css.headerLead}>
-                <div className={css.headerTitle}>
-                  <span className={css.headerIcon} aria-hidden="true">
-                    <UiIcon icon={isTrash ? Delete02Icon : Layers01Icon} size={18} />
-                  </span>
-                  <h1 className={css.title}>{isTrash ? t("kind.trash") : t("library.title")}</h1>
-                  {!lib.loading && !isEmptyShowcase && (
-                    <span className={css.countBadge} data-artifacts-total-count="">
-                      <ArtifactRollingNumber value={filteredItems.length} />
-                    </span>
-                  )}
-                </div>
+            <ArtifactLibraryHeader
+              isTrash={isTrash}
+              loading={lib.loading}
+              totalCount={filteredItems.length}
+              tab={tab}
+              viewMode={viewMode}
+              layout={layout}
+              query={query}
+              filters={filters}
+              availableProjects={availableProjects}
+              multiSelectMode={multiSelectMode}
+              createPopoverOpen={createPopoverOpen}
+              creatingManual={creatingManual}
+              templatesDismissed={templatesDismissed}
+              onQueryChange={setQuery}
+              onToggleTrash={handleToggleTrash}
+              onBackFromTrash={handleBackFromTrash}
+              onViewModeChange={handleViewModeChange}
+              onKindToggle={handleKindToggle}
+              onFiltersChange={setFilters}
+              onToggleMultiSelect={handleToggleMultiSelect}
+              onLayoutChange={handleLayoutChange}
+              onCreatePopoverOpenChange={setCreatePopoverOpen}
+              onShowTemplates={handleShowTemplates}
+              onCreateBlank={(kind, customTitle) => void handleCreateBlank(kind, customTitle)}
+              onCreateDraft={handleQuickCreate}
+              onClose={onClose}
+              t={t}
+            />
 
-                {!isTrash && !isEmptyShowcase && (
-                  <>
-                    <span className={css.headerDivider} aria-hidden="true" />
-                    <SlidingTabs
-                      kind="tabs"
-                      variant="tray"
-                      size="md"
-                      options={groupTabs}
-                      value={viewMode}
-                      aria-label={t("library.groupByAria")}
-                      onChange={handleViewModeChange}
-                      className={css.groupTabs}
-                    />
-                  </>
-                )}
-              </div>
-
-              <div className={css.headerActions}>
-                <Button
-                  size="sm"
-                  variant={isTrash ? "outline" : "ghost"}
-                  className={css.trashButton}
-                  aria-pressed={isTrash}
-                  icon={<UiIcon icon={Delete02Icon} size={14} />}
-                  onClick={() => {
-                    setTab((current) => (current === "trash" ? "all" : "trash"));
-                    setNarrowViewerId(null);
-                  }}
-                >
-                  {t("kind.trash")}
-                </Button>
-
-                {onClose !== undefined && (
-                  <PanelCloseButton label={t("action.close")} onClose={onClose} />
-                )}
-              </div>
-            </header>
-
-            {isEmptyShowcase && !isTrash ? (
-              <ArtifactCreateDeck
-                variant="empty"
+            {showTemplates && (
+              <ArtifactTemplateStrip
                 creatingManual={creatingManual}
-                onCreateBlank={(kind, customTitle) => void handleCreateBlank(kind, customTitle)}
+                onDismiss={handleDismissTemplates}
+                onCreateBlank={(kind) => void handleCreateBlank(kind)}
                 onCreateDraft={handleQuickCreate}
+                onOpenCreatePopover={() => setCreatePopoverOpen(true)}
                 t={t}
               />
-            ) : (
-              <>
-                {!isTrash && (
-                  <ArtifactCreateDeck
-                    variant="compact"
-                    creatingManual={creatingManual}
-                    onCreateBlank={(kind, customTitle) => void handleCreateBlank(kind, customTitle)}
-                    onCreateDraft={handleQuickCreate}
-                    t={t}
-                  />
-                )}
-                <div className={css.toolbar}>
-                  <div className={css.toolbarLeft}>
-                    {isTrash ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className={css.backFromTrash}
-                        icon={<UiIcon icon={ArrowLeft01Icon} size={14} />}
-                        onClick={() => {
-                          setTab("all");
-                          setNarrowViewerId(null);
-                        }}
-                      >
-                        {t("library.backToGallery")}
-                      </Button>
-                    ) : (
-                      <SlidingTabs
-                        kind="tabs"
-                        variant="ghost"
-                        size="lg"
-                        options={kindTabs}
-                        value={tab}
-                        aria-label={t("library.filterAria")}
-                        onChange={(next) => {
-                          setTab(next);
-                          setNarrowViewerId(null);
-                        }}
-                        className={css.kindTabs}
-                      />
-                    )}
-                  </div>
+            )}
 
-                  <div className={css.toolbarRight}>
-                    <SearchField
-                      className={css.searchField}
-                      value={query}
-                      onChange={setQuery}
-                      onClear={() => setQuery("")}
-                      placeholder={t("library.searchPlaceholder")}
-                      clearLabel={t("library.searchClear")}
-                      aria-label={t("library.searchPlaceholder")}
-                    />
-
-                    {!isTrash && (
-                      <ArtifactLibraryFilterPopover
-                        filters={filters}
-                        projects={availableProjects}
-                        onChange={setFilters}
-                        t={t}
-                      />
-                    )}
-
-                    {!isTrash && (
-                      <button
-                        type="button"
-                        className={clsx(
-                          css.toolbarButton,
-                          multiSelectMode && css.toolbarButtonActive,
-                        )}
-                        aria-pressed={multiSelectMode}
-                        data-artifacts-multiselect-toggle=""
-                        onClick={() => {
-                          if (multiSelectMode) exitMultiSelect();
-                          else setMultiSelectMode(true);
-                        }}
-                      >
-                        <UiIcon icon={CheckmarkSquare02Icon} size={13} />
-                        <span>{t("library.multiSelect")}</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {multiSelectMode && !isTrash && (
-                  <div
-                    className={css.multiSelectBar}
-                    role="region"
-                    data-artifacts-multiselect-bar=""
-                  >
-                    <span className={css.multiSelectHint}>{t("library.multiSelectHint")}</span>
-                    <button
-                      type="button"
-                      className={css.inlineBrandAction}
-                      disabled={filteredItems.length === 0 || lib.batchDeleting}
-                      onClick={handleToggleSelectAllVisible}
-                    >
-                      {t("library.multiSelectAll", { count: filteredItems.length })}
-                    </button>
-                    {visibleSelectedItems.length > 0 && (
-                      <button
-                        type="button"
-                        className={css.batchDeleteButton}
-                        disabled={lib.batchDeleting}
-                        onClick={() => void handleRequestBatchDelete()}
-                      >
-                        <UiIcon icon={Delete02Icon} size={13} />
-                        <span>
-                          {t("library.batchDelete", { count: visibleSelectedItems.length })}
-                        </span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className={css.inlineMutedAction}
-                      disabled={lib.batchDeleting}
-                      onClick={exitMultiSelect}
-                    >
-                      {t("action.cancel")}
-                    </button>
-                  </div>
-                )}
-
-                {showChangedBanner && (
-                  <div className={css.changedBanner} role="status" data-artifacts-changed-banner="">
-                    <span className={css.changedDot} aria-hidden="true" />
-                    <span className={css.changedText}>
-                      {t("library.changedBanner", { count: changedIds.size })}
-                    </span>
-                    <button
-                      type="button"
-                      className={css.inlineBrandAction}
-                      onClick={() => setShowChangedOnly((prev) => !prev)}
-                    >
-                      {showChangedOnly ? t("library.changedShowAll") : t("library.changedShowOnly")}
-                    </button>
-                  </div>
-                )}
-
-                {isTrash && (
-                  <>
-                    <div className={css.trashBanner} role="status">
-                      <UiIcon icon={Alert02Icon} size={14} />
-                      <span>
-                        {t("library.trashNotice", { days: ARTIFACT_TRASH_RETENTION_DAYS })}
-                      </span>
-                    </div>
-                    <ActiveSharesPanel
-                      shares={lib.activeShares}
-                      onRevoke={lib.handleRevokeShare}
-                      t={t}
-                    />
-                  </>
-                )}
-
-                <section
-                  id="artifacts-gallery-panel"
-                  aria-label={t("library.title")}
-                  aria-busy={lib.loading || lib.refreshing || undefined}
+            {multiSelectMode && !isTrash && (
+              <div className={css.multiSelectBar} role="region" data-artifacts-multiselect-bar="">
+                <span className={css.multiSelectHint}>{t("library.multiSelectHint")}</span>
+                <button
+                  type="button"
+                  className={css.inlineBrandAction}
+                  disabled={filteredItems.length === 0 || lib.batchDeleting}
+                  onClick={handleToggleSelectAllVisible}
                 >
-                  <div key={panelViewKey} className={css.viewPanel}>
-                    {lib.loading ? (
-                      lib.showSkeleton ? (
-                        <div className={css.grid}>
-                          <Skeleton height={236} className={css.skeletonCard} />
-                          <Skeleton height={236} className={css.skeletonCard} />
-                          <Skeleton height={236} className={css.skeletonCard} />
-                          <Skeleton height={236} className={css.skeletonCard} />
-                        </div>
-                      ) : null
-                    ) : filteredItems.length === 0 ? (
-                      <div className={css.emptyPane}>
-                        <span className={css.emptyIconTile} aria-hidden="true">
-                          <UiIcon icon={emptyIcon} size={20} />
-                        </span>
-                        <p className={css.emptyTitle}>{emptyTitle}</p>
-                        <p className={css.emptyHint}>{emptyHint}</p>
-                        {(hasAnyActiveFilter || (tab !== "all" && !isTrash)) && (
-                          <div className={css.emptyActions}>
-                            {hasSearchQuery && (
-                              <Button size="sm" variant="outline" onClick={() => setQuery("")}>
-                                {t("library.searchClear")}
-                              </Button>
-                            )}
-                            {activeFilterCount > 0 && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => setFilters(EMPTY_LIBRARY_FILTERS)}
-                              >
-                                {t("library.filterClearAll")}
-                              </Button>
-                            )}
-                            {showChangedOnly && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => setShowChangedOnly(false)}
-                              >
-                                {t("library.changedShowAll")}
-                              </Button>
-                            )}
-                            {tab !== "all" && !isTrash && (
-                              <Button size="sm" variant="ghost" onClick={() => setTab("all")}>
-                                {t("kind.all")}
-                              </Button>
-                            )}
-                          </div>
-                        )}
-                        {lib.nextCursor !== null && (
-                          <div className={css.loadMoreRow}>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={lib.loadingMore}
-                              onClick={() => void lib.handleLoadMore()}
-                            >
-                              {t("action.loadMore")}
-                            </Button>
-                          </div>
-                        )}
-                      </div>
-                    ) : !isTrash && viewMode !== "flat" && viewMode !== "book" ? (
-                      <>
-                        <div className={css.groupList} data-artifacts-group-list={viewMode}>
-                          {groups.map((group) => (
-                            <ArtifactGroupSection
-                              key={group.key}
-                              group={group}
-                              collapsed={collapsedGroups.has(group.key)}
-                              onToggleCollapse={toggleGroupCollapsed}
-                              onOpenSession={onOpenSession}
-                              onOpenProjectBook={handleOpenProjectBook}
-                              renderCard={renderCard}
-                              t={t}
-                            />
-                          ))}
-                        </div>
+                  {t("library.multiSelectAll", { count: filteredItems.length })}
+                </button>
+                {visibleSelectedItems.length > 0 && (
+                  <button
+                    type="button"
+                    className={css.batchDeleteButton}
+                    disabled={lib.batchDeleting}
+                    onClick={() => void handleRequestBatchDelete()}
+                  >
+                    <UiIcon icon={Delete02Icon} size={13} />
+                    <span>{t("library.batchDelete", { count: visibleSelectedItems.length })}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={css.inlineMutedAction}
+                  disabled={lib.batchDeleting}
+                  onClick={exitMultiSelect}
+                >
+                  {t("action.cancel")}
+                </button>
+              </div>
+            )}
 
-                        {lib.nextCursor !== null && (
-                          <div className={css.loadMoreRow}>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={lib.loadingMore}
-                              onClick={() => void lib.handleLoadMore()}
-                            >
-                              {t("action.loadMore")}
-                            </Button>
-                          </div>
-                        )}
-                      </>
-                    ) : (
-                      <>
-                        <div ref={flatGridRef} className={css.grid} data-artifacts-gallery-grid="">
-                          {filteredItems.map(renderCard)}
-                        </div>
+            {showChangedBanner && (
+              <div className={css.changedBanner} role="status" data-artifacts-changed-banner="">
+                <span className={css.changedDot} aria-hidden="true" />
+                <span className={css.changedText}>
+                  {t("library.changedBanner", { count: changedIds.size })}
+                </span>
+                <button
+                  type="button"
+                  className={css.inlineBrandAction}
+                  onClick={() => setShowChangedOnly((prev) => !prev)}
+                >
+                  {showChangedOnly ? t("library.changedShowAll") : t("library.changedShowOnly")}
+                </button>
+              </div>
+            )}
 
-                        {lib.nextCursor !== null && (
-                          <div className={css.loadMoreRow}>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={lib.loadingMore}
-                              onClick={() => void lib.handleLoadMore()}
-                            >
-                              {t("action.loadMore")}
-                            </Button>
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </section>
+            {isTrash && (
+              <>
+                <div className={css.trashBanner} role="status">
+                  <UiIcon icon={Alert02Icon} size={14} />
+                  <span>{t("library.trashNotice", { days: ARTIFACT_TRASH_RETENTION_DAYS })}</span>
+                </div>
+                <ActiveSharesPanel
+                  shares={lib.activeShares}
+                  onRevoke={lib.handleRevokeShare}
+                  t={t}
+                />
               </>
             )}
+
+            <section
+              id="artifacts-gallery-panel"
+              aria-label={t("library.title")}
+              aria-busy={lib.loading || lib.refreshing || undefined}
+            >
+              <div key={panelViewKey} className={css.viewPanel}>
+                {lib.loading ? (
+                  lib.showSkeleton ? (
+                    layout === "list" ? (
+                      <div className={css.list}>
+                        <Skeleton height={46} className={css.skeletonRow} />
+                        <Skeleton height={46} className={css.skeletonRow} />
+                        <Skeleton height={46} className={css.skeletonRow} />
+                        <Skeleton height={46} className={css.skeletonRow} />
+                      </div>
+                    ) : (
+                      <div className={css.grid}>
+                        <Skeleton height={220} className={css.skeletonCard} />
+                        <Skeleton height={220} className={css.skeletonCard} />
+                        <Skeleton height={220} className={css.skeletonCard} />
+                        <Skeleton height={220} className={css.skeletonCard} />
+                      </div>
+                    )
+                  ) : null
+                ) : filteredItems.length === 0 ? (
+                  <div className={css.emptyPane}>
+                    <span className={css.emptyIconTile} aria-hidden="true">
+                      <UiIcon icon={emptyIcon} size={20} />
+                    </span>
+                    <p className={css.emptyTitle}>{emptyTitle}</p>
+                    <p className={css.emptyHint}>{emptyHint}</p>
+                    {(hasAnyActiveFilter || (tab !== "all" && !isTrash)) && (
+                      <div className={css.emptyActions}>
+                        {hasSearchQuery && (
+                          <Button size="sm" variant="outline" onClick={() => setQuery("")}>
+                            {t("library.searchClear")}
+                          </Button>
+                        )}
+                        {activeFilterCount > 0 && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setFilters(EMPTY_LIBRARY_FILTERS)}
+                          >
+                            {t("library.filterClearAll")}
+                          </Button>
+                        )}
+                        {showChangedOnly && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setShowChangedOnly(false)}
+                          >
+                            {t("library.changedShowAll")}
+                          </Button>
+                        )}
+                        {tab !== "all" && !isTrash && (
+                          <Button size="sm" variant="ghost" onClick={() => setTab("all")}>
+                            {t("kind.all")}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                    {lib.nextCursor !== null && (
+                      <div className={css.loadMoreRow}>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={lib.loadingMore}
+                          onClick={() => void lib.handleLoadMore()}
+                        >
+                          {t("action.loadMore")}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                ) : !isTrash && viewMode !== "flat" && viewMode !== "book" ? (
+                  <>
+                    <div className={css.groupList} data-artifacts-group-list={viewMode}>
+                      {groups.map((group) => (
+                        <ArtifactGroupSection
+                          key={group.key}
+                          group={group}
+                          layout={layout}
+                          collapsed={collapsedGroups.has(group.key)}
+                          onToggleCollapse={toggleGroupCollapsed}
+                          onOpenSession={onOpenSession}
+                          onOpenProjectBook={handleOpenProjectBook}
+                          renderItem={renderItem}
+                          t={t}
+                        />
+                      ))}
+                    </div>
+
+                    {lib.nextCursor !== null && (
+                      <div className={css.loadMoreRow}>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={lib.loadingMore}
+                          onClick={() => void lib.handleLoadMore()}
+                        >
+                          {t("action.loadMore")}
+                        </Button>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {layout === "list" ? (
+                      <div className={css.list} data-artifacts-gallery-list="">
+                        {filteredItems.map(renderItem)}
+                      </div>
+                    ) : (
+                      <div ref={flatGridRef} className={css.grid} data-artifacts-gallery-grid="">
+                        {filteredItems.map(renderItem)}
+                      </div>
+                    )}
+
+                    {lib.nextCursor !== null && (
+                      <div className={css.loadMoreRow}>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={lib.loadingMore}
+                          onClick={() => void lib.handleLoadMore()}
+                        >
+                          {t("action.loadMore")}
+                        </Button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </section>
           </div>
         </div>
       )}

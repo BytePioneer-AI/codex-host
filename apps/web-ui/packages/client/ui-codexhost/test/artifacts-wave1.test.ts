@@ -27,9 +27,9 @@ import { ArtifactsStore } from "../src/client/artifacts/artifacts-store.ts";
 import type { ArtifactsLocaleKey, ArtifactsTranslate } from "../src/client/artifacts/locales.ts";
 import zhLocale from "../src/client/artifacts/locales/zh.json";
 import {
-  ArtifactCreateDeck,
+  ArtifactCreatePopover,
   buildKindDraftPrompt,
-} from "../src/client/artifacts/library/ArtifactCreateDeck.tsx";
+} from "../src/client/artifacts/library/ArtifactCreatePopover.tsx";
 import { buildBlankArtifactDraft } from "../src/client/artifacts/library/ArtifactsLibraryPage.tsx";
 import {
   clearArtifactThumbnailCache,
@@ -48,6 +48,8 @@ import {
 } from "../src/client/artifacts/library/library-cache.ts";
 import {
   ARTIFACTS_LAST_VISIT_STORAGE_KEY,
+  ARTIFACTS_LAYOUT_STORAGE_KEY,
+  ARTIFACTS_TEMPLATES_DISMISSED_STORAGE_KEY,
   countActiveLibraryFilters,
   EMPTY_LIBRARY_FILTERS,
   extractLibraryProjects,
@@ -55,7 +57,11 @@ import {
   isArtifactUpdatedSince,
   projectDisplayName,
   readLastVisitAt,
+  readLibraryLayout,
+  readTemplatesDismissed,
   writeLastVisitAt,
+  writeLibraryLayout,
+  writeTemplatesDismissed,
 } from "../src/client/artifacts/library/library-filters.ts";
 import { artifactFormatExtensionBadge } from "../src/client/artifacts/artifact-format.ts";
 import {
@@ -450,6 +456,30 @@ describe("artifacts library-filters & visit tracking", () => {
 
     backing.set(ARTIFACTS_LAST_VISIT_STORAGE_KEY, "not-a-timestamp");
     expect(readLastVisitAt(storage)).toBeNull();
+  });
+
+  it("persists library layout mode and starter templates dismissed preference", () => {
+    const backing = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        backing.set(key, value);
+      },
+    };
+
+    expect(readLibraryLayout(storage)).toBe("grid");
+    writeLibraryLayout("list", storage);
+    expect(backing.get(ARTIFACTS_LAYOUT_STORAGE_KEY)).toBe("list");
+    expect(readLibraryLayout(storage)).toBe("list");
+    writeLibraryLayout("grid", storage);
+    expect(readLibraryLayout(storage)).toBe("grid");
+
+    expect(readTemplatesDismissed(storage)).toBe(false);
+    writeTemplatesDismissed(true, storage);
+    expect(backing.get(ARTIFACTS_TEMPLATES_DISMISSED_STORAGE_KEY)).toBe("1");
+    expect(readTemplatesDismissed(storage)).toBe(true);
+    writeTemplatesDismissed(false, storage);
+    expect(readTemplatesDismissed(storage)).toBe(false);
   });
 });
 
@@ -948,7 +978,7 @@ describe("artifact-thumbnail-cache", () => {
   });
 });
 
-describe("ArtifactCreateDeck monochrome composer workbench", () => {
+describe("ArtifactCreatePopover & blank draft helpers", () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
   const activeRoots: Array<{ readonly root: Root; readonly host: HTMLElement }> = [];
@@ -966,18 +996,25 @@ describe("ArtifactCreateDeck monochrome composer workbench", () => {
     return template;
   };
 
-  function mountDeck(props: {
-    readonly creatingManual?: boolean;
-    readonly onCreateBlank: (kind: "document" | "diagram", customTitle?: string) => void;
-    readonly onCreateDraft: (prompt: string) => void;
-  }): HTMLElement {
+  function mountNode(node: ReturnType<typeof createElement>): HTMLElement {
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
     act(() => {
-      root.render(createElement(ArtifactCreateDeck, { ...props, t }));
+      root.render(node);
     });
     activeRoots.push({ root, host });
+    return host;
+  }
+
+  function mountPopover(props: {
+    readonly creatingManual?: boolean;
+    readonly templatesDismissed?: boolean;
+    readonly onShowTemplates?: () => void;
+    readonly onCreateBlank: (kind: "document" | "diagram", customTitle?: string) => void;
+    readonly onCreateDraft: (prompt: string) => void;
+  }): HTMLElement {
+    const host = mountNode(createElement(ArtifactCreatePopover, { ...props, open: true, t }));
     return host;
   }
 
@@ -1000,12 +1037,14 @@ describe("ArtifactCreateDeck monochrome composer workbench", () => {
     document.body.innerHTML = "";
   });
 
-  it("renders composer bar and 6 unique artifact entries, submitting trimmed text on Enter and click", () => {
+  it("renders popover prompt bar and 6 grouped creation actions, submitting trimmed text on Enter and click", () => {
     const onCreateBlank = vi.fn();
     const onCreateDraft = vi.fn();
-    const host = mountDeck({ onCreateBlank, onCreateDraft });
+    mountPopover({ onCreateBlank, onCreateDraft });
 
-    const kindButtons = Array.from(host.querySelectorAll<HTMLButtonElement>("[data-create-kind]"));
+    const kindButtons = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>("[data-create-kind]"),
+    );
     expect(kindButtons.map((btn) => btn.dataset.createKind)).toEqual([
       "document",
       "whiteboard",
@@ -1015,8 +1054,10 @@ describe("ArtifactCreateDeck monochrome composer workbench", () => {
       "image",
     ]);
 
-    const input = host.querySelector<HTMLInputElement>("[data-artifacts-composer-input]")!;
-    const submitBtn = host.querySelector<HTMLButtonElement>("[data-artifacts-composer-submit]")!;
+    const input = document.body.querySelector<HTMLInputElement>("[data-artifacts-composer-input]")!;
+    const submitBtn = document.body.querySelector<HTMLButtonElement>(
+      "[data-artifacts-composer-submit]",
+    )!;
     expect(submitBtn.disabled).toBe(true);
 
     // Whitespace-only input keeps submit disabled and ignores Enter.
@@ -1051,8 +1092,8 @@ describe("ArtifactCreateDeck monochrome composer workbench", () => {
   it("guards Enter submission during CJK IME composition and late closing Enter", () => {
     const onCreateBlank = vi.fn();
     const onCreateDraft = vi.fn();
-    const host = mountDeck({ onCreateBlank, onCreateDraft });
-    const input = host.querySelector<HTMLInputElement>("[data-artifacts-composer-input]")!;
+    mountPopover({ onCreateBlank, onCreateDraft });
+    const input = document.body.querySelector<HTMLInputElement>("[data-artifacts-composer-input]")!;
 
     setInputValue(input, "架构设计");
 
@@ -1092,15 +1133,17 @@ describe("ArtifactCreateDeck monochrome composer workbench", () => {
     expect(input.value).toBe("");
   });
 
-  it("creates blank document/whiteboard directly and links composer text as custom title", () => {
+  it("creates blank document/whiteboard directly and links popover input as custom title", () => {
     const onCreateBlank = vi.fn();
     const onCreateDraft = vi.fn();
-    const host = mountDeck({ onCreateBlank, onCreateDraft });
-    const input = host.querySelector<HTMLInputElement>("[data-artifacts-composer-input]")!;
-    const docBtn = host.querySelector<HTMLButtonElement>('[data-create-kind="document"]')!;
-    const wbBtn = host.querySelector<HTMLButtonElement>('[data-create-kind="whiteboard"]')!;
+    mountPopover({ onCreateBlank, onCreateDraft });
+    const input = document.body.querySelector<HTMLInputElement>("[data-artifacts-composer-input]")!;
+    const docBtn = document.body.querySelector<HTMLButtonElement>('[data-create-kind="document"]')!;
+    const wbBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-create-kind="whiteboard"]',
+    )!;
 
-    // Empty composer creates untitled blank artifacts.
+    // Empty input creates untitled blank artifacts.
     act(() => {
       docBtn.click();
     });
@@ -1111,7 +1154,7 @@ describe("ArtifactCreateDeck monochrome composer workbench", () => {
     });
     expect(onCreateBlank).toHaveBeenLastCalledWith("diagram", undefined);
 
-    // Non-empty composer passes trimmed text as title and clears composer.
+    // Non-empty input passes trimmed text as title and clears input.
     setInputValue(input, "  支付链路设计文档  ");
     act(() => {
       docBtn.click();
@@ -1128,11 +1171,11 @@ describe("ArtifactCreateDeck monochrome composer workbench", () => {
     expect(onCreateDraft).not.toHaveBeenCalled();
   });
 
-  it("launches agent drafts for diagram/web/data/image with optional composer text", () => {
+  it("launches agent drafts for diagram/web/data/image with optional popover input", () => {
     const onCreateBlank = vi.fn();
     const onCreateDraft = vi.fn();
-    const host = mountDeck({ onCreateBlank, onCreateDraft });
-    const input = host.querySelector<HTMLInputElement>("[data-artifacts-composer-input]")!;
+    mountPopover({ onCreateBlank, onCreateDraft });
+    const input = document.body.querySelector<HTMLInputElement>("[data-artifacts-composer-input]")!;
 
     const cases: ReadonlyArray<{
       readonly kind: "diagram" | "web" | "data" | "image";
@@ -1146,7 +1189,9 @@ describe("ArtifactCreateDeck monochrome composer workbench", () => {
     ];
 
     for (const entry of cases) {
-      const btn = host.querySelector<HTMLButtonElement>(`[data-create-kind="${entry.kind}"]`)!;
+      const btn = document.body.querySelector<HTMLButtonElement>(
+        `[data-create-kind="${entry.kind}"]`,
+      )!;
 
       // Without input: sends starter prompt.
       act(() => {

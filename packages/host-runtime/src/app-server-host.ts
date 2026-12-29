@@ -625,6 +625,7 @@ import {
 import {
   ExternalTurnProjection,
   activePreviewFields,
+  externalThreadActive,
   hasOpenDetachedCommands,
   hasOpenDetachedItems,
   projectedTurn,
@@ -8021,9 +8022,7 @@ export class AppServerHost {
   }
 
   #threadStatusActive(thread: ExternalThread): boolean {
-    return (
-      thread.running || hasOpenDetachedCommands(thread) || this.#hasRunningSubagents(thread.id)
-    );
+    return externalThreadActive(thread, this.#hasRunningSubagents(thread.id));
   }
 
   async #refreshSubagentListStatuses(
@@ -14158,9 +14157,7 @@ export class AppServerHost {
               "idle",
             );
           } else if (
-            !thread.record.subagent &&
-            !this.#hasRunningSubagents(thread.id) &&
-            !hasOpenDetachedCommands(thread) &&
+            !this.#threadStatusActive(thread) &&
             isRecord(thread.thread.status) &&
             thread.thread.status.type === "active"
           ) {
@@ -14248,12 +14245,7 @@ export class AppServerHost {
         } else if (!foregroundActive) {
           this.clientEvents.changed(thread.id, "turn/completed");
         }
-        if (
-          !thread.running &&
-          !thread.activeTurnId &&
-          !this.#hasRunningSubagents(thread.id) &&
-          !hasOpenDetachedCommands(thread)
-        ) {
+        if (!thread.activeTurnId && !this.#threadStatusActive(thread)) {
           this.#notifyThreadIdle(thread.id);
         }
         return;
@@ -14300,12 +14292,7 @@ export class AppServerHost {
             : undefined,
         extractGroupTurnCompletion(turn),
       );
-      if (
-        !thread.running &&
-        !thread.activeTurnId &&
-        !this.#hasRunningSubagents(thread.id) &&
-        !hasOpenDetachedCommands(thread)
-      ) {
+      if (!thread.activeTurnId && !this.#threadStatusActive(thread)) {
         this.#notifyThreadIdle(thread.id);
       }
       return;
@@ -14508,12 +14495,7 @@ export class AppServerHost {
       const status = event.status === "pending" || event.status === "running" ? "active" : "idle";
       this.#trackRunningSubagent(thread.id, record.hostThreadId, status);
       await this.#setSubagentThreadStatus(record.hostThreadId, status);
-      if (
-        !thread.running &&
-        !thread.activeTurnId &&
-        !this.#hasRunningSubagents(thread.id) &&
-        !hasOpenDetachedCommands(thread)
-      ) {
+      if (!thread.activeTurnId && !this.#threadStatusActive(thread)) {
         await this.#setThreadStatus(thread, { type: "idle" });
       }
       return;
@@ -14743,7 +14725,7 @@ export class AppServerHost {
     // Failure projection can register running Subagents from the Item ledger.
     if (!this.#hasRunningSubagents(thread.id)) return;
     await this.#retireRunningSubagents(thread);
-    if (!thread.running && !thread.activeTurnId && !hasOpenDetachedCommands(thread)) {
+    if (!thread.activeTurnId && !this.#threadStatusActive(thread)) {
       await this.#setThreadStatus(thread, { type: "idle" });
     }
   }

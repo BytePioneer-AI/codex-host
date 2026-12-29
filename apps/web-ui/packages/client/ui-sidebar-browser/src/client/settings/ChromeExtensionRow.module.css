@@ -50,6 +50,13 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.guideNotice {
+  margin: 0;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-secondary);
+  word-break: break-word;
+}
+
 .guideActions {
   display: flex;
   align-items: center;
@@ -117,6 +124,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+.infoText {
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
 }
 
 .errorText {

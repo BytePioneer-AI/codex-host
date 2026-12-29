@@ -46,6 +46,9 @@ describe("platform packagers", () => {
     expect(source).toContain("pty.node");
     expect(source).toContain("spawn-helper");
     expect(source).toContain("koffi.node");
+    expect(source).toContain("libexec/codexhost-chrome-host");
+    expect(source).toContain("app/chrome-extension/manifest.json");
+    expect(source).toContain('codesign_executable "$RESOURCES/libexec/codexhost-chrome-host"');
     expect(source).toContain("com.apple.security.get-task-allow");
     expect(source).not.toContain("--preserve-metadata=entitlements");
     expect(source).toContain("codesign --verify --deep --strict");
@@ -177,6 +180,7 @@ describe("platform packagers", () => {
         "app/web-modules/node_modules/@koromix/koffi-darwin-arm64/koffi.node",
         "libexec/codexhost-shim",
         "libexec/codexhost-updater",
+        "libexec/codexhost-chrome-host",
         "bin/codexhost",
       ];
       for (const relative of fixtureFiles) {
@@ -210,6 +214,7 @@ describe("platform packagers", () => {
         "app/web-modules/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper",
         "libexec/codexhost-shim",
         "libexec/codexhost-updater",
+        "libexec/codexhost-chrome-host",
         "bin/codexhost",
       ]);
       // Native .node libraries must not receive --options runtime, whereas executables must.

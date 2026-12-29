@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtemp, mkdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -21,7 +21,10 @@ import {
   encodeExtensionFrames,
   packNativeFrame,
 } from "../src/chrome-extension-framing.ts";
-import { registerChromeNativeMessagingHost } from "../src/chrome-extension-native-host.ts";
+import {
+  registerChromeNativeMessagingHost,
+  resolveChromeExtensionDirectory,
+} from "../src/chrome-extension-native-host.ts";
 import { ChromeExtensionServer } from "../src/chrome-extension-server.ts";
 import { SidebarBrowserCollabController } from "../src/sidebar-browser-collab.ts";
 import { SidebarBrowser } from "../src/sidebar-browser.ts";
@@ -592,6 +595,132 @@ test("end-to-end: ChromeExtensionBridge + CDP Relay reuses full SidebarBrowserCo
     await chromeContext.close().catch(() => undefined);
     await realChrome.close().catch(() => undefined);
     await new Promise<void>((resolveClose) => fixtureServer.close(() => resolveClose()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("discovers packaged libexec/codexhost-chrome-host and app/chrome-extension in macOS .app and npm/desktop layouts", async () => {
+  const root = await mkdtemp(join(tmpdir(), "codexhost-chrome-layout-"));
+  try {
+    // 1. macOS .app layout: Contents/MacOS/codexhost + Contents/Resources/{libexec,app/chrome-extension}
+    const macApp = join(root, "codexhost.app");
+    const macLauncher = join(macApp, "Contents", "MacOS", "codexhost");
+    const macHostBin = join(macApp, "Contents", "Resources", "libexec", "codexhost-chrome-host");
+    const macExtDir = join(macApp, "Contents", "Resources", "app", "chrome-extension");
+    const macWebModules = join(macApp, "Contents", "Resources", "app", "web-modules");
+    const macHome = join(root, "mac-home");
+    const macData = join(root, "mac-data");
+    await mkdir(join(macApp, "Contents", "MacOS"), { recursive: true });
+    await mkdir(join(macApp, "Contents", "Resources", "libexec"), { recursive: true });
+    await mkdir(macExtDir, { recursive: true });
+    await mkdir(macWebModules, { recursive: true });
+    await mkdir(join(macHome, "Library", "Application Support", "Google", "Chrome"), {
+      recursive: true,
+    });
+    await writeFile(macLauncher, "launcher", "utf8");
+    await writeFile(macHostBin, "mac-chrome-host-bin", "utf8");
+    await writeFile(join(macExtDir, "manifest.json"), "{}", "utf8");
+
+    const macReg = await registerChromeNativeMessagingHost({
+      dataDirectory: macData,
+      launcherExecutable: macLauncher,
+      moduleDir: root,
+      cwd: root,
+      platform: "darwin",
+      home: macHome,
+      env: {},
+    });
+    assert.equal(macReg.ok, true);
+    assert.equal(macReg.errorCode, undefined);
+    assert.ok(macReg.nativeHostPath);
+    assert.equal(await readFile(macReg.nativeHostPath, "utf8"), "mac-chrome-host-bin");
+    assert.equal(
+      await resolveChromeExtensionDirectory({
+        launcherExecutable: macLauncher,
+        moduleDir: root,
+        cwd: root,
+        env: {},
+      }),
+      macExtDir,
+    );
+    assert.equal(
+      await resolveChromeExtensionDirectory({
+        moduleDir: macWebModules,
+        cwd: root,
+        env: {},
+      }),
+      macExtDir,
+    );
+
+    // 2. npm / Linux / Windows installed layout: bin/codexhost + libexec/codexhost-chrome-host + app/chrome-extension
+    const pkgRoot = join(root, "pkg-install");
+    const pkgLauncher = join(pkgRoot, "bin", "codexhost");
+    const pkgHostBin = join(pkgRoot, "libexec", "codexhost-chrome-host");
+    const pkgExtDir = join(pkgRoot, "app", "chrome-extension");
+    const pkgWebModules = join(pkgRoot, "app", "web-modules");
+    const linuxHome = join(root, "linux-home");
+    const linuxData = join(root, "linux-data");
+    await mkdir(join(pkgRoot, "bin"), { recursive: true });
+    await mkdir(join(pkgRoot, "libexec"), { recursive: true });
+    await mkdir(pkgExtDir, { recursive: true });
+    await mkdir(pkgWebModules, { recursive: true });
+    await mkdir(join(linuxHome, ".config", "google-chrome"), { recursive: true });
+    await writeFile(pkgLauncher, "launcher", "utf8");
+    await writeFile(pkgHostBin, "pkg-chrome-host-bin", "utf8");
+    await writeFile(join(pkgExtDir, "manifest.json"), "{}", "utf8");
+
+    const pkgRegFromLauncher = await registerChromeNativeMessagingHost({
+      dataDirectory: linuxData,
+      launcherExecutable: pkgLauncher,
+      moduleDir: root,
+      cwd: root,
+      platform: "linux",
+      home: linuxHome,
+      env: {},
+    });
+    assert.equal(pkgRegFromLauncher.ok, true);
+    assert.ok(pkgRegFromLauncher.nativeHostPath);
+    assert.equal(await readFile(pkgRegFromLauncher.nativeHostPath, "utf8"), "pkg-chrome-host-bin");
+
+    // Also discovers libexec/ from bundled app/web-modules/server.mjs when launcherExecutable is omitted.
+    const linuxDataFromModule = join(root, "linux-data-module");
+    const pkgRegFromModule = await registerChromeNativeMessagingHost({
+      dataDirectory: linuxDataFromModule,
+      moduleDir: pkgWebModules,
+      cwd: root,
+      platform: "linux",
+      home: linuxHome,
+      env: {},
+    });
+    assert.equal(pkgRegFromModule.ok, true);
+    assert.ok(pkgRegFromModule.nativeHostPath);
+    assert.equal(await readFile(pkgRegFromModule.nativeHostPath, "utf8"), "pkg-chrome-host-bin");
+    assert.equal(
+      await resolveChromeExtensionDirectory({
+        moduleDir: pkgWebModules,
+        cwd: root,
+        env: {},
+      }),
+      pkgExtDir,
+    );
+
+    // 3. Missing native host binary returns structured errorCode without dev build commands.
+    const missingData = join(root, "missing-data");
+    const missingReg = await registerChromeNativeMessagingHost({
+      dataDirectory: missingData,
+      launcherExecutable: join(root, "empty", "bin", "codexhost"),
+      moduleDir: join(root, "empty", "app", "web-modules"),
+      cwd: join(root, "empty"),
+      platform: "linux",
+      home: linuxHome,
+      env: {},
+    });
+    assert.equal(missingReg.ok, false);
+    assert.equal(missingReg.errorCode, "binary_not_found");
+    assert.equal(missingReg.nativeHostPath, null);
+    assert.ok(missingReg.error);
+    assert.doesNotMatch(missingReg.error, /cargo build/u);
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });

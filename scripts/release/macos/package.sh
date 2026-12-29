@@ -23,9 +23,11 @@ esac
 
 for relative in \
   bin/codexhost \
+  libexec/codexhost-chrome-host \
   libexec/codexhost-shim \
   libexec/codexhost-updater \
   runtime/node \
+  app/chrome-extension/manifest.json \
   app/codexhost-distribution.json \
   app/console-server.mjs \
   app/console-web.js \
@@ -89,6 +91,7 @@ cp -R "$PAYLOAD_ROOT/licenses" "$RESOURCES/licenses"
 cp "$PAYLOAD_ROOT/THIRD_PARTY_NOTICES.txt" "$RESOURCES/THIRD_PARTY_NOTICES.txt"
 chmod 755 \
   "$CONTENTS/MacOS/codexhost" \
+  "$RESOURCES/libexec/codexhost-chrome-host" \
   "$RESOURCES/libexec/codexhost-shim" \
   "$RESOURCES/libexec/codexhost-updater" \
   "$RESOURCES/runtime/node"
@@ -253,6 +256,7 @@ fi
 codesign_executable "$RESOURCES/runtime/node" "$ENTITLEMENTS_NODE"
 codesign_executable "$RESOURCES/libexec/codexhost-shim"
 codesign_executable "$RESOURCES/libexec/codexhost-updater"
+codesign_executable "$RESOURCES/libexec/codexhost-chrome-host"
 if [[ -d "$CONTENTS/Helpers/CodexHost.app" ]]; then
   SHELL_APP="$CONTENTS/Helpers/CodexHost.app"
   # Bottom-up deep signing for the nested Electron bundle:

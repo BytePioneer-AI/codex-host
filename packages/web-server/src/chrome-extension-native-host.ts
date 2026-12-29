@@ -73,6 +73,13 @@ function ancestorCandidates(startDir: string, relativeSegments: readonly string[
   return results;
 }
 
+export interface ChromeExtensionDiscoveryOptions {
+  readonly launcherExecutable?: string | undefined;
+  readonly moduleDir?: string | undefined;
+  readonly cwd?: string | undefined;
+  readonly env?: NodeJS.ProcessEnv | undefined;
+}
+
 export function defaultChromeExtensionDirectory(): string | null {
   const fromEnv = process.env.CODEXHOST_CHROME_EXTENSION_DIR?.trim();
   if (fromEnv) return resolve(fromEnv);
@@ -80,15 +87,35 @@ export function defaultChromeExtensionDirectory(): string | null {
   return ancestorCandidates(here, ["apps", "chrome-extension"])[2] ?? null;
 }
 
-export async function resolveChromeExtensionDirectory(): Promise<string | null> {
-  const fromEnv = process.env.CODEXHOST_CHROME_EXTENSION_DIR?.trim();
-  const here = dirname(fileURLToPath(import.meta.url));
+function launcherRelativeCandidates(
+  launcherExecutable: string | undefined,
+  env: NodeJS.ProcessEnv,
+  relativePaths: ReadonlyArray<readonly string[]>,
+): string[] {
+  const raw = launcherExecutable?.trim() || env.CODEXHOST_LAUNCHER_EXECUTABLE?.trim();
+  if (!raw) return [];
+  const launcherDir = dirname(resolve(raw));
+  return relativePaths.map((segments) => resolve(launcherDir, ...segments));
+}
+
+export async function resolveChromeExtensionDirectory(
+  options?: ChromeExtensionDiscoveryOptions,
+): Promise<string | null> {
+  const env = options?.env ?? process.env;
+  const fromEnv = env.CODEXHOST_CHROME_EXTENSION_DIR?.trim();
+  const here = options?.moduleDir ?? dirname(fileURLToPath(import.meta.url));
+  const cwd = options?.cwd ?? process.cwd();
   const candidates = [
     ...(fromEnv ? [resolve(fromEnv)] : []),
+    ...launcherRelativeCandidates(options?.launcherExecutable, env, [
+      ["..", "Resources", "app", "chrome-extension"],
+      ["..", "app", "chrome-extension"],
+      ["..", "chrome-extension"],
+    ]),
     ...ancestorCandidates(here, ["chrome-extension"]),
     ...ancestorCandidates(here, ["apps", "chrome-extension"]),
-    ...ancestorCandidates(process.cwd(), ["chrome-extension"]),
-    ...ancestorCandidates(process.cwd(), ["apps", "chrome-extension"]),
+    ...ancestorCandidates(cwd, ["chrome-extension"]),
+    ...ancestorCandidates(cwd, ["apps", "chrome-extension"]),
   ];
   for (const candidate of new Set(candidates)) {
     if (await isFile(join(candidate, "manifest.json"))) return candidate;
@@ -204,22 +231,32 @@ async function isDirectory(dirPath: string): Promise<boolean> {
 
 async function findSourceChromeHostBinary(
   env: NativeHostEnvironment,
-  explicitSourcePath?: string,
+  options?: {
+    readonly explicitSourcePath?: string | undefined;
+    readonly launcherExecutable?: string | undefined;
+    readonly moduleDir?: string | undefined;
+    readonly cwd?: string | undefined;
+  },
 ): Promise<string | null> {
   const binaryName = chromeHostBinaryName(env.platform);
-  const here = dirname(fileURLToPath(import.meta.url));
+  const here = options?.moduleDir ?? dirname(fileURLToPath(import.meta.url));
+  const cwd = options?.cwd ?? process.cwd();
   const candidates = [
-    explicitSourcePath,
+    options?.explicitSourcePath,
     env.env.CODEXHOST_CHROME_HOST_BIN?.trim(),
-    env.env.CODEXHOST_LAUNCHER_EXECUTABLE
-      ? join(dirname(env.env.CODEXHOST_LAUNCHER_EXECUTABLE), binaryName)
-      : undefined,
+    ...launcherRelativeCandidates(options?.launcherExecutable, env.env, [
+      [binaryName],
+      ["..", "Resources", "libexec", binaryName],
+      ["..", "libexec", binaryName],
+    ]),
+    ...ancestorCandidates(here, ["libexec", binaryName]),
     ...ancestorCandidates(here, ["native", binaryName]),
     ...ancestorCandidates(here, ["target", "release", binaryName]),
     ...ancestorCandidates(here, ["target", "debug", binaryName]),
-    ...ancestorCandidates(process.cwd(), ["native", binaryName]),
-    ...ancestorCandidates(process.cwd(), ["target", "release", binaryName]),
-    ...ancestorCandidates(process.cwd(), ["target", "debug", binaryName]),
+    ...ancestorCandidates(cwd, ["libexec", binaryName]),
+    ...ancestorCandidates(cwd, ["native", binaryName]),
+    ...ancestorCandidates(cwd, ["target", "release", binaryName]),
+    ...ancestorCandidates(cwd, ["target", "debug", binaryName]),
     stableChromeHostBinaryPath(env.dataDirectory, env.platform),
   ];
 
@@ -275,6 +312,9 @@ export function buildNativeMessagingManifest(options: {
 export async function registerChromeNativeMessagingHost(options: {
   readonly dataDirectory: string;
   readonly sourceBinaryPath?: string | undefined;
+  readonly launcherExecutable?: string | undefined;
+  readonly moduleDir?: string | undefined;
+  readonly cwd?: string | undefined;
   readonly extensionIds?: readonly string[] | undefined;
   readonly platform?: NodeJS.Platform | undefined;
   readonly home?: string | undefined;
@@ -289,7 +329,12 @@ export async function registerChromeNativeMessagingHost(options: {
   };
 
   const targets = nativeMessagingTargets(nativeEnv);
-  const sourceBinary = await findSourceChromeHostBinary(nativeEnv, options.sourceBinaryPath);
+  const sourceBinary = await findSourceChromeHostBinary(nativeEnv, {
+    explicitSourcePath: options.sourceBinaryPath,
+    launcherExecutable: options.launcherExecutable,
+    moduleDir: options.moduleDir,
+    cwd: options.cwd,
+  });
   if (!sourceBinary) {
     const statuses: ChromeExtensionManifestTargetStatus[] = await Promise.all(
       targets.map(async (target) => ({
@@ -307,7 +352,8 @@ export async function registerChromeNativeMessagingHost(options: {
       hostName: CHROME_EXTENSION_NATIVE_HOST_NAME,
       registeredBrowsers: [],
       targets: statuses,
-      error: `Native messaging host binary "${chromeHostBinaryName(platform)}" was not found. Run "cargo build --package codexhost-launcher --bin codexhost-chrome-host".`,
+      errorCode: "binary_not_found",
+      error: `Native messaging host binary "${chromeHostBinaryName(platform)}" was not found.`,
     };
   }
 
@@ -359,8 +405,21 @@ export async function registerChromeNativeMessagingHost(options: {
     });
   }
 
+  if (registeredBrowsers.length === 0) {
+    return {
+      ok: false,
+      nativeHostPath: destBinary,
+      extensionId: CHROME_EXTENSION_ID,
+      hostName: CHROME_EXTENSION_NATIVE_HOST_NAME,
+      registeredBrowsers,
+      targets: statuses,
+      errorCode: "manifest_write_failed",
+      error: "Could not register the native messaging manifest for any supported browser.",
+    };
+  }
+
   return {
-    ok: registeredBrowsers.length > 0,
+    ok: true,
     nativeHostPath: destBinary,
     extensionId: CHROME_EXTENSION_ID,
     hostName: CHROME_EXTENSION_NATIVE_HOST_NAME,
@@ -445,11 +504,23 @@ export async function openChromeExtensionsPage(
 export async function launchChromeExtensionSetup(options: {
   readonly dataDirectory: string;
   readonly extensionDirectory: string | null;
+  readonly launcherExecutable?: string | undefined;
+  readonly moduleDir?: string | undefined;
+  readonly cwd?: string | undefined;
 }): Promise<ChromeExtensionSetupResult> {
   const registration = await registerChromeNativeMessagingHost({
     dataDirectory: options.dataDirectory,
+    launcherExecutable: options.launcherExecutable,
+    moduleDir: options.moduleDir,
+    cwd: options.cwd,
   });
-  const extDir = options.extensionDirectory ?? (await resolveChromeExtensionDirectory());
+  const extDir =
+    options.extensionDirectory ??
+    (await resolveChromeExtensionDirectory({
+      launcherExecutable: options.launcherExecutable,
+      moduleDir: options.moduleDir,
+      cwd: options.cwd,
+    }));
   if (!registration.ok) {
     return {
       ok: false,
@@ -457,6 +528,7 @@ export async function launchChromeExtensionSetup(options: {
       extensionDirectory: extDir,
       openedExtensionsPage: false,
       revealedFolder: false,
+      errorCode: registration.errorCode,
       error: registration.error,
     };
   }

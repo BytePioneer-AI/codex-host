@@ -1,7 +1,11 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import {
+  terminateWindowsProcessTree,
+  terminateWindowsProcessTreeSync,
+} from "@codexhost/harness-discovery";
 import type {
   ExtensionBackendServices,
   HostExtensionBackendContext,
@@ -594,10 +598,10 @@ export class ExtensionBackendProcess {
       },
     );
     if (!reapOnExit.size) process.on("exit", reapAll);
-    reapOnExit.add(this.#killTree);
+    reapOnExit.add(this.#killTreeSync);
     this.#closed = new Promise((resolve) =>
       this.#child.once("close", () => {
-        reapOnExit.delete(this.#killTree);
+        reapOnExit.delete(this.#killTreeSync);
         if (!reapOnExit.size) process.off("exit", reapAll);
         resolve();
       }),
@@ -615,7 +619,7 @@ export class ExtensionBackendProcess {
       void this.#cleanupOrphanWindows();
     });
     this.#child.on("exit", (code, signal) => {
-      this.#killTree();
+      void this.#killTreeAsync();
       failed(`Backend exited (${signal ?? code})`);
     });
     this.#child.on("message", (text: unknown) => {
@@ -917,7 +921,7 @@ export class ExtensionBackendProcess {
     }
   }
 
-  #killTree = (): void => {
+  #killTreeSync = (): void => {
     const pid = this.#child.pid;
     if (pid === undefined || this.#reaped) return;
     this.#reaped = true;
@@ -929,19 +933,39 @@ export class ExtensionBackendProcess {
         // Fall back to the direct child if the group no longer exists.
       }
     } else if (this.#child.exitCode === null && this.#child.signalCode === null) {
-      const taskkill = path.win32.join(
-        process.env.SystemRoot ?? "C:\\Windows",
-        "System32",
-        "taskkill.exe",
-      );
-      spawnSync(taskkill, ["/PID", String(pid), "/T", "/F"], {
-        windowsHide: true,
-        stdio: "ignore",
-        timeout: 2_000,
+      terminateWindowsProcessTreeSync(pid, { timeoutMs: 2_000 });
+    }
+    try {
+      this.#child.kill("SIGKILL");
+    } catch {
+      // Process may already have exited.
+    }
+  };
+
+  async #killTreeAsync(): Promise<void> {
+    const pid = this.#child.pid;
+    if (pid === undefined || this.#reaped) return;
+    this.#reaped = true;
+    if (process.platform !== "win32") {
+      try {
+        process.kill(-pid, "SIGKILL");
+        return;
+      } catch {
+        // Fall back to the direct child if the group no longer exists.
+      }
+    } else if (this.#child.exitCode === null && this.#child.signalCode === null) {
+      await terminateWindowsProcessTree(pid, {
+        exited: this.#closed,
+        hasExited: () => this.#child.exitCode !== null || this.#child.signalCode !== null,
+        timeoutMs: 2_000,
       });
     }
-    this.#child.kill("SIGKILL");
-  };
+    try {
+      this.#child.kill("SIGKILL");
+    } catch {
+      // Process may already have exited.
+    }
+  }
 
   #clearUnreadWatches(): void {
     for (const unsubscribe of this.#unreadWatches.values()) unsubscribe();
@@ -1004,7 +1028,7 @@ export class ExtensionBackendProcess {
     this.#clearUnreadWatches();
     this.#clearNotificationWatches();
     const orphanCleanup = this.#cleanupOrphanWindows();
-    this.#killTree();
+    await this.#killTreeAsync();
     await this.#closed;
     await Promise.allSettled([...this.#hostCalls, orphanCleanup, ...this.#windowCleanups]);
   }
@@ -1028,7 +1052,7 @@ export class ExtensionBackendProcess {
       };
       const timer = setTimeout(() => {
         this.#methods.clear();
-        this.#killTree();
+        void this.#killTreeAsync();
         finish({ id, ok: false, error: `Backend ${command.op} timed out` });
       }, timeout);
       this.#pending.set(id, finish);

@@ -1,5 +1,7 @@
 import { subagentConfiguration } from "@codexhost/harness-adapter";
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { signalProcessTree, waitForExit } from "./omp-process.js";
+export { signalProcessTree } from "./omp-process.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
@@ -530,34 +532,6 @@ function assistantFailure(value: unknown): ActiveTurn["failure"] | undefined {
   return new Error(
     nonBlankString(value.errorMessage) ? value.errorMessage : "Omp assistant message failed",
   );
-}
-
-/** Signals the whole process tree; on Windows this also reaches OMP behind a `.cmd` shim. */
-export function signalProcessTree(
-  child: { readonly pid?: number | undefined },
-  signal: NodeJS.Signals,
-): void {
-  if (!child.pid) return;
-  if (process.platform === "win32") {
-    spawnSync("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"], {
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    return;
-  }
-  try {
-    process.kill(-child.pid, signal);
-  } catch (error) {
-    if (!isRecord(error) || error.code !== "ESRCH") throw error;
-  }
-}
-
-function waitForExit(child: ChildProcessWithoutNullStreams, timeoutMs: number): Promise<boolean> {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
-  return Promise.race([
-    new Promise<boolean>((resolve) => child.once("exit", () => resolve(true))),
-    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), timeoutMs)),
-  ]);
 }
 
 interface OmpProcessCommandDependencies {
@@ -1309,9 +1283,9 @@ export class OmpRpcSession {
     if (!child) return;
     if (child.stdin.writable) child.stdin.end();
     if (await waitForExit(child, this.#options.closeTimeoutMs)) return;
-    signalProcessTree(child, "SIGTERM");
+    await signalProcessTree(child, "SIGTERM");
     if (await waitForExit(child, this.#options.closeTimeoutMs)) return;
-    signalProcessTree(child, "SIGKILL");
+    await signalProcessTree(child, "SIGKILL");
     if (!(await waitForExit(child, this.#options.closeTimeoutMs))) {
       throw new Error("Omp RPC process tree did not exit within cleanup bounds");
     }

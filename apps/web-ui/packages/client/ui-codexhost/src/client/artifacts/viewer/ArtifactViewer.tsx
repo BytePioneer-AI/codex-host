@@ -53,6 +53,7 @@ export interface ArtifactViewerProps {
   readonly requestSeq?: number | undefined;
   readonly hostId?: string | undefined;
   readonly surface: "sidebar" | "main" | "sheet";
+  readonly disableWindowDrag?: boolean | undefined;
   readonly currentSessionId?: string | undefined;
   readonly sessionsById?: SessionListState["byId"] | undefined;
   readonly onOpenOriginSession?: ((sessionId: string) => void) | undefined;
@@ -94,6 +95,7 @@ export function ArtifactViewer({
   requestSeq = 0,
   hostId,
   surface,
+  disableWindowDrag = false,
   currentSessionId,
   sessionsById,
   onOpenOriginSession,
@@ -568,6 +570,7 @@ export function ArtifactViewer({
           mode={state.mode}
           layoutTier={chrome.layoutTier}
           surface={surface}
+          disableWindowDrag={disableWindowDrag}
           isDeleted={isDeleted}
           canEdit={canEdit}
           showEditTab={isMarkdownDocument}

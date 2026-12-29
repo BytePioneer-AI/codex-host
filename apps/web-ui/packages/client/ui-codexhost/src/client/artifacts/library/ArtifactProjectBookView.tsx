@@ -415,7 +415,7 @@ export function ArtifactProjectBookView({
 
   const sidebarContent = (
     <>
-      <div className={css.sidebarTop}>
+      <div className={css.sidebarTop} data-window-drag>
         <div className={css.sidebarHeaderRow}>
           <button
             type="button"
@@ -594,6 +594,7 @@ export function ArtifactProjectBookView({
             <ArtifactViewer
               artifactId={resolvedActiveId}
               surface="main"
+              disableWindowDrag={narrowLayout && drawerMounted}
               sessionsById={sessionsById}
               onOpenOriginSession={onOpenOriginSession}
               switcherItems={tree.flatOrder}

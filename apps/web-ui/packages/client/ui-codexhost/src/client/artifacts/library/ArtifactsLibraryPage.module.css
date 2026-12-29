@@ -55,7 +55,9 @@
   max-width: 1180px;
   margin: 0 auto;
   box-sizing: border-box;
-  padding: calc(20px + var(--dsh-frame-top-clearance, 0px)) 36px 56px;
+  /* Inline and bottom insets only: the top inset belongs to .header so macOS
+     window dragging covers the top breathing strip. */
+  padding: 0 36px 56px;
 }
 
 /* ---- Single-row workbench top bar ---- */
@@ -67,6 +69,7 @@
   flex-wrap: wrap;
   gap: 10px 16px;
   min-width: 0;
+  padding-top: calc(20px + var(--dsh-frame-top-clearance, 0px));
   padding-bottom: 14px;
   border-bottom: var(--dsw-hairline-width) solid
     color-mix(in srgb, var(--dsw-alias-border-l1) 90%, transparent);
@@ -688,10 +691,11 @@
 
 @media (max-width: 768px) {
   .container {
-    padding: calc(14px + var(--dsh-frame-top-clearance, 0px)) 16px 36px;
+    padding: 0 16px 36px;
   }
 
   .header {
+    padding-top: calc(14px + var(--dsh-frame-top-clearance, 0px));
     padding-left: 40px;
   }
 

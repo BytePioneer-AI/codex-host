@@ -57,6 +57,7 @@ export interface ArtifactViewerBarProps {
   readonly mode: ArtifactViewerMode;
   readonly layoutTier: ViewerLayoutTier;
   readonly surface: "sidebar" | "main" | "sheet";
+  readonly disableWindowDrag?: boolean | undefined;
   readonly isDeleted: boolean;
   readonly canEdit: boolean;
   readonly showEditTab?: boolean | undefined;
@@ -116,6 +117,7 @@ export function ArtifactViewerBar({
   mode,
   layoutTier,
   surface,
+  disableWindowDrag = false,
   isDeleted,
   canEdit,
   showEditTab,
@@ -312,6 +314,7 @@ export function ArtifactViewerBar({
           surface === "main" && css.barMain,
         )}
         data-artifact-viewer-bar=""
+        data-window-drag={(surface === "main" && !disableWindowDrag) || undefined}
       >
         <div className={css.left}>
           {leadingSlot}

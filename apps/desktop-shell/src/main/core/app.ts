@@ -45,6 +45,7 @@ import {
 } from "./instance.js";
 import { registerShellIpcHandlers, type IpcCallerInfo } from "./ipc-router.js";
 import { LauncherBridge } from "./launcher-bridge.js";
+import { endLocalLiveActivities } from "./live-activities.js";
 import {
   MainWindowController,
   applyHostSwitchAbort,
@@ -955,9 +956,7 @@ export class ShellApplication {
     this.sidebar.closeAll();
     this.activeSidebarTab = false;
     void this.cookieImport.cancel();
-    void this.notifications.endLiveActivities?.().catch((error) => {
-      console.warn("CodexHost: could not end Live Activities during hibernation", error);
-    });
+    endLocalLiveActivities(this.notifications, "during hibernation");
     this.mainWindow.destroy();
     this.memoryDiagnostics?.recordHibernateDestroyed();
   }
@@ -1004,15 +1003,9 @@ export class ShellApplication {
     this.mainWindow.navigate(url, switchAttemptId, options);
   }
 
-  private endLocalLiveActivities(): void {
-    void this.notifications.endLiveActivities?.().catch((error) => {
-      console.warn("CodexHost: could not end Live Activities after leaving the local page", error);
-    });
-  }
-
   private navigateLoading(status: ShellStatus): void {
     // A fast reconnect can supersede the loading navigation before it commits.
-    this.endLocalLiveActivities();
+    endLocalLiveActivities(this.notifications, "after leaving the local page");
     this.navigateMain(embeddedUrl(LOADING_PATH, `status=${status}&zoom=${this.zoom.getPercent()}`));
   }
 
@@ -1192,7 +1185,7 @@ export class ShellApplication {
         isRemoteHostNavigationActive(this.activeOrigin, this.pendingSwitch))
     ) {
       this.hibernateCoordinator.onLeftLocalWebPage();
-      this.endLocalLiveActivities();
+      endLocalLiveActivities(this.notifications, "after leaving the local page");
     }
   }
 

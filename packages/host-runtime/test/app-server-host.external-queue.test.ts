@@ -9,7 +9,11 @@ import type {
 import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
 import type { JsonObject } from "@codexhost/protocol-core";
-import { harnessCommandDescriptorSchema, harnessIdSchema } from "@codexhost/shared-contracts";
+import {
+  harnessCommandDescriptorSchema,
+  harnessIdSchema,
+  hostTurnIdSchema,
+} from "@codexhost/shared-contracts";
 
 import { ExternalThreadQueue } from "../src/external-thread-queue.js";
 import {
@@ -1032,6 +1036,101 @@ describe("External Thread follow-up queue", () => {
       await expect(
         fixture.collector.waitFor((message) => requestId(message, 13)),
       ).resolves.toMatchObject({ error: { code: -32072 } });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it.each(["manual", "automatic"])(
+    "advances the reordered head after an autonomous Turn interrupts queue admission (%s)",
+    async (mode) => {
+      const fixture = createFixture();
+      try {
+        const threadId = await startPiThread(fixture);
+        const session = fixture.adapter.sessions[0];
+        if (!session) throw new Error("Fake Session was not opened");
+        if (mode === "automatic") await startPiTurn(fixture, threadId);
+        for (const id of ["first", "second"]) {
+          await fixture.host.handleClientRequest("thread/queue/add", {
+            threadId,
+            input: text(id),
+            clientUserMessageId: id,
+          });
+        }
+        const second = (await fixture.host.clientSnapshot(threadId)).queue?.items[1];
+        if (!second) throw new Error("Missing second item");
+        const wake = hostTurnIdSchema.parse("queue-wake");
+        const execute = vi.spyOn(session, "execute");
+        execute.mockImplementationOnce(async () => {
+          await fixture.host.handleClientRequest("thread/queue/reorder", {
+            threadId,
+            queuedSubmissionIds: [second.id],
+          });
+          session.publishAutonomousTurn(wake, text("background"));
+          await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", wake));
+          return {
+            ok: false,
+            error: { code: "sessionBusy", message: "autonomous", retryable: true },
+          };
+        });
+        if (mode === "automatic") session.succeedTurn();
+        else await fixture.host.handleClientRequest("thread/queue/start", { threadId });
+        await vi.waitFor(async () => {
+          const queue = (await fixture.host.clientSnapshot(threadId)).queue;
+          expect(queue?.items.map((item) => item.clientUserMessageId)).toEqual(["first"]);
+          expect(queue?.pausedReason).toBeNull();
+        });
+        expect(execute.mock.calls.at(-1)?.[0]).toMatchObject({
+          type: "turn.start",
+          input: [{ text: expect.stringMatching(/second$/u) }],
+        });
+      } finally {
+        await stopFixture(fixture);
+      }
+    },
+  );
+
+  it("pauses a manual start when refusal cleanup fails across an autonomous completion", async () => {
+    const flush = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const fixture = createFixture({
+      queuePersistence: { loadAll: async () => [], save: () => {}, flush },
+    });
+    try {
+      const threadId = await startPiThread(fixture);
+      const session = fixture.adapter.sessions[0];
+      if (!session) throw new Error("Fake Session was not opened");
+      await fixture.host.handleClientRequest("thread/queue/add", {
+        threadId,
+        input: text("keep me"),
+        clientUserMessageId: "queued",
+      });
+      const cleanup = Promise.withResolvers<void>();
+      const write = Promise.withResolvers<void>();
+      vi.spyOn(session, "execute").mockImplementationOnce(async () => {
+        flush
+          .mockImplementationOnce(() => {
+            cleanup.resolve();
+            return write.promise;
+          })
+          .mockRejectedValueOnce(new Error("Disk full"));
+        return {
+          ok: false,
+          error: { code: "sessionBusy", message: "autonomous", retryable: true },
+        };
+      });
+      const response = fixture.host.handleClientRequest("thread/queue/start", { threadId });
+      await cleanup.promise;
+      const wake = hostTurnIdSchema.parse("queue-wake");
+      session.publishAutonomousTurn(wake, text("background"));
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", wake));
+      write.reject(new Error("Disk full"));
+      expect(await response).toMatchObject({
+        error: { code: -32072, message: "Cannot save queued input after refusal" },
+      });
+      expect((await fixture.host.clientSnapshot(threadId)).queue).toMatchObject({
+        pausedReason: "failed",
+        items: [{ clientUserMessageId: "queued" }],
+      });
     } finally {
       await stopFixture(fixture);
     }

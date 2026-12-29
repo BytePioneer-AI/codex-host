@@ -644,6 +644,39 @@ describe("DeepSeek executable generation probe", () => {
     });
   });
 
+  it("uses the Windows 45s cleanup budget by default but honors an explicit cleanupTimeoutMs", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform");
+    const run = async (cleanupTimeoutMs?: number): Promise<number> => {
+      const child = childProcess();
+      let observed = 0;
+      const terminateProcessTree = vi.fn((_child: ChildProcess, timeoutMs: number): void => {
+        observed = timeoutMs;
+        queueMicrotask(() => close(child, null, "SIGKILL"));
+      });
+      const controller = new AbortController();
+      const pending = probeDeepSeekExecutableGeneration(
+        {
+          command: executable(),
+          signal: controller.signal,
+          ...(cleanupTimeoutMs === undefined ? {} : { cleanupTimeoutMs }),
+        },
+        dependencies(child, { terminateProcessTree }),
+      );
+      controller.abort();
+      await expect(pending).rejects.toMatchObject(errorCode("cancelled"));
+      return observed;
+    };
+    try {
+      Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+      await expect(run()).resolves.toBe(45_000);
+      await expect(run(25)).resolves.toBe(25);
+      Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+      await expect(run()).resolves.toBe(1_000);
+    } finally {
+      if (platform) Object.defineProperty(process, "platform", platform);
+    }
+  });
+
   it("cleans up a spawned process whose stdout pipe is unavailable", async () => {
     const child = childProcess();
     Object.assign(child, { stdout: null });

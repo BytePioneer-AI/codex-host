@@ -15,6 +15,7 @@ import { createUsageModelLabelLookup } from "../usage/model-labels.js";
 import { baseName, fill, projectNames } from "../usage/format.js";
 import { createRendererSettingsIcon } from "../../settings/icons.js";
 import { annualReportFileName, renderAnnualReportPngBlob } from "./export-image.js";
+import { annualReportPageFileName, captureAnnualPagePngBlob } from "./export-page-image.js";
 import {
   buildAnnualPagePlan,
   type AnnualReportFormatContext,
@@ -310,20 +311,58 @@ export function createAnnualReportDialog(
     }
   }
 
+  function buildCurrentPngBlob(): {
+    readonly blobPromise: Promise<Blob>;
+    readonly fileName: string;
+  } {
+    const currentReport = report!;
+    const currentClassification = classification!;
+    const currentPageId = pages[pageIndex] ?? "poster";
+    const ctx = buildFormatContext(currentReport);
+    const fallbackPoster = () =>
+      renderAnnualReportPngBlob({
+        report: currentReport,
+        classification: currentClassification,
+        ctx,
+        theme,
+        privacy,
+        scale: 2,
+        document,
+      });
+
+    if (currentPageId === "poster") {
+      return {
+        blobPromise: fallbackPoster(),
+        fileName: annualReportFileName(currentReport.year, theme),
+      };
+    }
+
+    const pageEl = dialog.querySelector<HTMLElement>(".ar-page");
+    if (!pageEl) {
+      return {
+        blobPromise: fallbackPoster(),
+        fileName: annualReportFileName(currentReport.year, theme),
+      };
+    }
+
+    return {
+      blobPromise: captureAnnualPagePngBlob({
+        document,
+        pageElement: pageEl,
+        theme,
+        scale: 2,
+        fallback: fallbackPoster,
+      }),
+      fileName: annualReportPageFileName(currentReport.year, pageIndex + 1, currentPageId, theme),
+    };
+  }
+
   function exportPng(triggerBtn: HTMLButtonElement, originalLabel: string): void {
     if (!report || !classification) return;
-    const ctx = buildFormatContext(report);
-    void renderAnnualReportPngBlob({
-      report,
-      classification,
-      ctx,
-      theme,
-      privacy,
-      scale: 2,
-      document,
-    })
+    const { blobPromise, fileName } = buildCurrentPngBlob();
+    void blobPromise
       .then((blob) => {
-        downloadBlob(document, annualReportFileName(report!.year, theme), blob);
+        downloadBlob(document, fileName, blob);
         if (feedbackTimer !== undefined) window.clearTimeout(feedbackTimer);
         triggerBtn.replaceChildren(
           createRendererSettingsIcon("check-mark", 14),
@@ -342,21 +381,12 @@ export function createAnnualReportDialog(
       .catch(() => undefined);
   }
 
-  function copyPng(triggerBtn: HTMLButtonElement): void {
+  function copyPng(triggerBtn: HTMLButtonElement, originalLabel: string): void {
     if (!report || !classification) return;
     const clipboard = document.defaultView?.navigator?.clipboard ?? globalThis.navigator?.clipboard;
     if (!clipboard?.write || typeof globalThis.ClipboardItem !== "function") return;
 
-    const ctx = buildFormatContext(report);
-    const blobPromise = renderAnnualReportPngBlob({
-      report,
-      classification,
-      ctx,
-      theme,
-      privacy,
-      scale: 2,
-      document,
-    });
+    const { blobPromise } = buildCurrentPngBlob();
     void blobPromise.catch(() => undefined);
     void clipboard
       .write([new globalThis.ClipboardItem({ "image/png": blobPromise })])
@@ -370,7 +400,7 @@ export function createAnnualReportDialog(
         feedbackTimer = window.setTimeout(() => {
           triggerBtn.replaceChildren(
             createRendererSettingsIcon("copy", 14),
-            h(document, "span", {}, messages.copyImage),
+            h(document, "span", {}, originalLabel),
           );
           delete triggerBtn.dataset.copied;
           feedbackTimer = undefined;
@@ -384,7 +414,7 @@ export function createAnnualReportDialog(
         feedbackTimer = window.setTimeout(() => {
           triggerBtn.replaceChildren(
             createRendererSettingsIcon("copy", 14),
-            h(document, "span", {}, messages.copyImage),
+            h(document, "span", {}, originalLabel),
           );
           feedbackTimer = undefined;
         }, 2_000);
@@ -674,6 +704,9 @@ export function createAnnualReportDialog(
 
   function renderFooterActions(): HTMLElement | null {
     if (!report || !classification || classification.profile === "U0_empty") return null;
+    const isPoster = (pages[pageIndex] ?? "poster") === "poster";
+    const saveLabel = isPoster ? messages.exportPoster : messages.exportPage;
+    const copyLabel = isPoster ? messages.copyImage : messages.copyPage;
 
     const savePosterBtn = h(
       document,
@@ -681,13 +714,13 @@ export function createAnnualReportDialog(
       {
         type: "button",
         className: "ar-action-btn is-primary",
-        "data-annual-export": "poster",
+        "data-annual-export": isPoster ? "poster" : "page",
       },
       createRendererSettingsIcon("download", 14),
-      h(document, "span", {}, messages.exportPoster),
+      h(document, "span", {}, saveLabel),
     );
     savePosterBtn.addEventListener("click", () => {
-      exportPng(savePosterBtn, messages.exportPoster);
+      exportPng(savePosterBtn, saveLabel);
     });
 
     let copyBtn: HTMLButtonElement | null = null;
@@ -701,10 +734,10 @@ export function createAnnualReportDialog(
           "data-annual-copy": "true",
         },
         createRendererSettingsIcon("copy", 14),
-        h(document, "span", {}, messages.copyImage),
+        h(document, "span", {}, copyLabel),
       );
       copyBtn.addEventListener("click", () => {
-        if (copyBtn) copyPng(copyBtn);
+        if (copyBtn) copyPng(copyBtn, copyLabel);
       });
     }
 

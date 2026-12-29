@@ -1,7 +1,10 @@
-const MAX_EDGE = 2048;
-const MAX_UNCOMPRESSED_BYTES = 1024 * 1024;
-const JPEG_QUALITY = 0.85;
-const PNG_WEBP_QUALITY = 0.9;
+import { isPreOptimizedImageFile } from "@deepseek-ai/dsh-client-ui-primitives";
+
+const MAX_LONG_EDGE = 8192;
+const PIXEL_BUDGET = 6_600_000;
+const MAX_UNCOMPRESSED_BYTES = 4 * 1024 * 1024;
+const JPEG_QUALITY = 0.92;
+const PNG_WEBP_QUALITY = 0.94;
 
 type CanvasSurface = OffscreenCanvas | HTMLCanvasElement;
 
@@ -26,6 +29,10 @@ function renderToCanvas(bitmap: ImageBitmap, width: number, height: number): Can
       canvas.height = 0;
       return null;
     }
+    context.imageSmoothingEnabled = true;
+    if ("imageSmoothingQuality" in context) {
+      context.imageSmoothingQuality = "high";
+    }
     context.drawImage(bitmap, 0, 0, width, height);
     return canvas;
   }
@@ -38,6 +45,10 @@ function renderToCanvas(bitmap: ImageBitmap, width: number, height: number): Can
     canvas.width = 0;
     canvas.height = 0;
     return null;
+  }
+  context.imageSmoothingEnabled = true;
+  if ("imageSmoothingQuality" in context) {
+    context.imageSmoothingQuality = "high";
   }
   context.drawImage(bitmap, 0, 0, width, height);
   return canvas;
@@ -60,18 +71,26 @@ async function encodeCanvas(
 }
 
 /**
- * Prepare camera photos and large PNG screenshots for upload; unsupported,
- * non-shrinking, or unsuccessful conversions retain the original file.
+ * Prepare camera photos and oversized PNG screenshots for upload while preserving
+ * high-clarity 2K/3K and tall screenshots and skipping already-optimized annotator exports;
+ * unsupported, non-shrinking, or unsuccessful conversions retain the original file.
  */
 export async function preparePhoto(file: File): Promise<File> {
-  if (!isPreparablePhotoType(file.type)) return file;
+  if (!isPreparablePhotoType(file.type) || isPreOptimizedImageFile(file)) return file;
   let bitmap: ImageBitmap | undefined;
   let canvas: CanvasSurface | null = null;
   try {
     bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
-    const edge = Math.max(bitmap.width, bitmap.height);
-    if (edge <= MAX_EDGE && file.size <= MAX_UNCOMPRESSED_BYTES) return file;
-    const scale = Math.min(1, MAX_EDGE / edge);
+    const longest = Math.max(bitmap.width, bitmap.height);
+    const pixels = bitmap.width * bitmap.height;
+    let scale = 1;
+    if (longest > MAX_LONG_EDGE) {
+      scale = Math.min(scale, MAX_LONG_EDGE / longest);
+    }
+    if (pixels > PIXEL_BUDGET) {
+      scale = Math.min(scale, Math.sqrt(PIXEL_BUDGET / pixels));
+    }
+    if (scale >= 1 && file.size <= MAX_UNCOMPRESSED_BYTES) return file;
     const width = Math.max(1, Math.round(bitmap.width * scale));
     const height = Math.max(1, Math.round(bitmap.height * scale));
     canvas = renderToCanvas(bitmap, width, height);

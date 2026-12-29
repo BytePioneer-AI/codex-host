@@ -181,6 +181,11 @@ export function MessageImage({
   const [natural, setNatural] = useState<{ width: number; height: number }>();
   const [open, setOpen] = useState(false);
   const [originalSrc, setOriginalSrc] = useState<string | null>(null);
+  const originalReadyPromiseRef = useRef<Promise<string | null> | null>(null);
+  const ensureOriginalReady = useCallback(
+    () => originalReadyPromiseRef.current ?? Promise.resolve(null),
+    [],
+  );
   // Retry re-arms the one load effect below, so every attempt — first load or
   // retry — runs under the same liveness guard and the same reset.
   const [attempt, setAttempt] = useState(0);
@@ -392,26 +397,32 @@ export function MessageImage({
   useEffect(() => {
     if (!open || attachment === undefined || typeof load.loadOriginal !== "function") {
       setOriginalSrc(null);
+      originalReadyPromiseRef.current = null;
       return;
     }
     let active = true;
     let lease: OriginalImageLease | null = null;
     setOriginalSrc(null);
-    void load
+    const pendingOriginal = load
       .loadOriginal(attachment)
       .then((resolved) => {
         if (!active) {
           resolved.release();
-          return;
+          return null;
         }
         lease = resolved;
         setOriginalSrc(resolved.url);
+        return resolved.url;
       })
       .catch(() => {
         // Retain the loaded thumbnail inside the lightbox if original fetch fails.
+        return null;
       });
+    originalReadyPromiseRef.current = pendingOriginal;
+    void pendingOriginal;
     return () => {
       active = false;
+      originalReadyPromiseRef.current = null;
       setOriginalSrc(null);
       if (lease !== null) {
         lease.release();
@@ -557,6 +568,10 @@ export function MessageImage({
           annotate={{
             fileName: label,
             onInsert: (file) => routeAnnotatedFileToComposer(file, frameRef.current),
+            ensureOriginalReady:
+              attachment !== undefined && typeof load.loadOriginal === "function"
+                ? ensureOriginalReady
+                : undefined,
           }}
         />
       )}

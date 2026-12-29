@@ -19,7 +19,13 @@ import {
   type AnnotatedImageInsertDetail,
 } from "../src/index.ts";
 import { layoutTextAnnotation } from "../src/image-annotator-core.ts";
-import { resolveAnnotatorExportDimensions } from "../src/image-annotator-export.ts";
+import {
+  exportCompositePng,
+  isPreOptimizedImageFile,
+  markPreOptimizedImageFile,
+  resolveAnnotatorExportDimensions,
+  resolveComposerAnnotatorDimensions,
+} from "../src/image-annotator-export.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -51,6 +57,99 @@ describe("image-annotator core helpers", () => {
       height: 2048,
       scale: 2048 / 9600,
     });
+    // Tall screenshot slightly over 16.7MP preserves crisp width via area scaling instead of collapsing to 4096 height.
+    const tallOverBudget = resolveAnnotatorExportDimensions(1920, 9500);
+    expect(tallOverBudget.width).toBeGreaterThan(1800);
+    expect(tallOverBudget.height).toBeGreaterThan(9000);
+  });
+
+  it("computes balanced composer export dimensions preserving 2K/3K and tall screenshots while bounding 4K/6K pixel load", () => {
+    expect(resolveComposerAnnotatorDimensions(2560, 1440)).toEqual({
+      width: 2560,
+      height: 1440,
+      scale: 1,
+    });
+    expect(resolveComposerAnnotatorDimensions(1440, 4500)).toEqual({
+      width: 1440,
+      height: 4500,
+      scale: 1,
+    });
+    const scaled4k = resolveComposerAnnotatorDimensions(3840, 2160);
+    expect(scaled4k.width).toBeGreaterThan(3300);
+    expect(scaled4k.height).toBeGreaterThan(1900);
+    expect(scaled4k.width * scaled4k.height).toBeLessThanOrEqual(6_650_000);
+    const scaledTall = resolveComposerAnnotatorDimensions(1200, 12000);
+    expect(scaledTall.height).toBeLessThanOrEqual(8192);
+    expect(scaledTall.width * scaledTall.height).toBeLessThanOrEqual(6_650_000);
+  });
+
+  it("tracks pre-optimized annotator File instances and selects fast opaque JPEG fallback only when composer PNG exceeds soft limit", async () => {
+    const file = new File([new Uint8Array(16)], "annotated.png", { type: "image/png" });
+    expect(isPreOptimizedImageFile(file)).toBe(false);
+    expect(markPreOptimizedImageFile(file)).toBe(file);
+    expect(isPreOptimizedImageFile(file)).toBe(true);
+
+    const contextOptions: Array<unknown> = [];
+    const convertCalls: Array<{ type: string; quality?: number }> = [];
+    const opaquePixels = new Uint8ClampedArray(64 * 64 * 4).fill(255);
+    class FakeOffscreenCanvas {
+      constructor(
+        public width: number,
+        public height: number,
+      ) {}
+      getContext(_kind: string, opts?: unknown) {
+        contextOptions.push(opts);
+        return {
+          imageSmoothingEnabled: false,
+          imageSmoothingQuality: "low",
+          clearRect: vi.fn(),
+          drawImage: vi.fn(),
+          getImageData: () => ({ data: opaquePixels }),
+          save: vi.fn(),
+          restore: vi.fn(),
+          strokeRect: vi.fn(),
+        };
+      }
+      async convertToBlob(opts?: { type?: string; quality?: number }) {
+        const type = opts?.type ?? "image/png";
+        convertCalls.push({ type, quality: opts?.quality });
+        if (type === "image/png") {
+          return new Blob([new Uint8Array(5 * 1024 * 1024)], { type: "image/png" });
+        }
+        return new Blob([new Uint8Array(900 * 1024)], { type: "image/jpeg" });
+      }
+    }
+
+    vi.stubGlobal("OffscreenCanvas", FakeOffscreenCanvas);
+    try {
+      const fakeImg = {
+        naturalWidth: 2560,
+        naturalHeight: 1440,
+        currentSrc: "blob:test-2k",
+        src: "blob:test-2k",
+      } as unknown as HTMLImageElement;
+
+      const exported = await exportCompositePng({
+        img: fakeImg,
+        fallbackSrc: "blob:test-2k",
+        readableSource: null,
+        items: [{ type: "rect", x1: 10, y1: 10, x2: 100, y2: 100, color: "#ef4444", width: 4 }],
+        profile: "composer",
+        pngSoftLimitBytes: 4 * 1024 * 1024,
+      });
+
+      expect(contextOptions[0]).toBeUndefined();
+      expect(exported.mimeType).toBe("image/jpeg");
+      expect(exported.blob.type).toBe("image/jpeg");
+      expect(exported.width).toBe(2560);
+      expect(exported.height).toBe(1440);
+      expect(convertCalls).toEqual([
+        { type: "image/png", quality: undefined },
+        { type: "image/jpeg", quality: 0.94 },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("scales stroke widths with image natural dimensions and enforces a 2px floor", () => {
@@ -945,6 +1044,124 @@ describe("ImageLightbox inline annotation integration", () => {
         configurable: true,
         value: originalInnerHeight,
       });
+    }
+  });
+
+  it("waits for ensureOriginalReady before exporting and marks inserted File as pre-optimized", async () => {
+    const onClose = vi.fn();
+    const insertedFiles: File[] = [];
+    let resolveOriginal!: (url: string | null) => void;
+    const originalPromise = new Promise<string | null>((resolve) => {
+      resolveOriginal = resolve;
+    });
+    const drawnSizes: Array<{ w: number; h: number }> = [];
+
+    class FakeOffscreenCanvas {
+      constructor(
+        public width: number,
+        public height: number,
+      ) {}
+      getContext() {
+        return {
+          imageSmoothingEnabled: false,
+          imageSmoothingQuality: "low",
+          drawImage: (_img: unknown, _x: number, _y: number, w: number, h: number) => {
+            drawnSizes.push({ w, h });
+          },
+          save: vi.fn(),
+          restore: vi.fn(),
+        };
+      }
+      async convertToBlob() {
+        return new Blob([new Uint8Array(64)], { type: "image/png" });
+      }
+    }
+
+    const OriginalImage = globalThis.Image;
+    class FakeImage {
+      naturalWidth = 2560;
+      naturalHeight = 1440;
+      complete = true;
+      currentSrc = "";
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      private _src = "";
+      get src(): string {
+        return this._src;
+      }
+      set src(value: string) {
+        this._src = value;
+        this.currentSrc = value;
+        queueMicrotask(() => {
+          this.onload?.();
+        });
+      }
+    }
+
+    vi.stubGlobal("OffscreenCanvas", FakeOffscreenCanvas);
+    vi.stubGlobal("Image", FakeImage);
+    try {
+      await import("../src/ImageAnnotator.tsx");
+      await act(async () => {
+        root.render(
+          createElement(ImageLightbox, {
+            src: "blob:thumb-480",
+            alt: "hd-shot.png",
+            labels: { dialog: "Image preview", close: "Close preview" },
+            onClose,
+            annotate: {
+              fileName: "hd-shot.png",
+              ensureOriginalReady: () => originalPromise,
+              onInsert: (file) => {
+                insertedFiles.push(file);
+                return true;
+              },
+            },
+          }),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      const trigger = dialog.querySelector<HTMLButtonElement>("[data-image-annotator-trigger]");
+      if (trigger !== null) {
+        await act(async () => {
+          trigger.click();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+      }
+
+      const img = dialog.querySelector<HTMLImageElement>("img")!;
+      Object.defineProperty(img, "naturalWidth", { configurable: true, value: 480 });
+      Object.defineProperty(img, "naturalHeight", { configurable: true, value: 270 });
+      Object.defineProperty(img, "complete", { configurable: true, value: true });
+      await act(async () => {
+        img.dispatchEvent(new Event("load"));
+      });
+
+      const insertBtn = dialog.querySelector<HTMLButtonElement>('[data-tip*="Insert"]')!;
+      expect(insertBtn).not.toBeNull();
+      await act(async () => {
+        insertBtn.click();
+        await Promise.resolve();
+      });
+      expect(insertedFiles).toHaveLength(0);
+      expect(insertBtn.getAttribute("aria-busy")).toBe("true");
+
+      await act(async () => {
+        resolveOriginal("blob:original-2560");
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
+      expect(drawnSizes).toEqual([{ w: 2560, h: 1440 }]);
+      expect(insertedFiles).toHaveLength(1);
+      expect(isPreOptimizedImageFile(insertedFiles[0]!)).toBe(true);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.stubGlobal("Image", OriginalImage);
+      vi.unstubAllGlobals();
     }
   });
 });

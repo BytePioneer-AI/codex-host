@@ -14,6 +14,7 @@ import {
   groupAvatarUrl,
   harnessIconSources,
   harnessIconSourcesVersion,
+  markPreOptimizedImageFile,
   subscribeHarnessIconSources,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
@@ -26,6 +27,7 @@ import { createDesktopStores } from "../src/client/desktop-surfaces/stores.ts";
 import { isPendingQuestionLike } from "../src/client/shared/PendingInteractionBody.tsx";
 import {
   GroupRequestError,
+  bytesToBase64,
   isGroupAttachmentsEnabled,
   setGroupRpcTransport,
   uploadGroupAttachment,
@@ -1198,6 +1200,30 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       name: "fake.png",
       dataBase64: "aGk=",
     });
+
+    // Pre-optimized annotator exports (> 4 MiB, <= 10 MiB) bypass re-encoding completely.
+    rpcCalls.length = 0;
+    const createBitmapSpy = vi.fn();
+    vi.stubGlobal("createImageBitmap", createBitmapSpy);
+    try {
+      const largeAnnotatedBytes = new Uint8Array(40_000);
+      for (let i = 0; i < largeAnnotatedBytes.length; i += 1) {
+        largeAnnotatedBytes[i] = i & 0xff;
+      }
+      expect(bytesToBase64(largeAnnotatedBytes)).toBe(
+        Buffer.from(largeAnnotatedBytes).toString("base64"),
+      );
+      const annotatedFile = markPreOptimizedImageFile(
+        new File([pngBytes], "annotated-hd.png", { type: "image/png" }),
+      );
+      Object.defineProperty(annotatedFile, "size", { value: 5 * 1024 * 1024 });
+      await uploadGroupAttachment(roomId, annotatedFile);
+      expect(createBitmapSpy).not.toHaveBeenCalled();
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0]?.args.name).toBe("annotated-hd.png");
+    } finally {
+      vi.unstubAllGlobals();
+    }
 
     // Oversized file (> 10 MiB) is rejected before reading or sending RPC.
     rpcCalls.length = 0;

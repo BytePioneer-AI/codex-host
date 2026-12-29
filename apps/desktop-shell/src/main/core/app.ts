@@ -631,6 +631,7 @@ export class ShellApplication {
     if (!this.launcher.beginStop()) {
       return;
     }
+    this.trayAndMenu.dismissQuitConfirm?.();
     // Unpublish the ready file and close InstanceServer before invoking `codexhost stop` so the
     // launcher stops background services cleanly and relaunch attempts are never swallowed as "ok".
     this.readyFile?.removeIfOwned();

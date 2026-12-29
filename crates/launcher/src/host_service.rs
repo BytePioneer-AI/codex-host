@@ -66,6 +66,40 @@ fn publish_ready(data: &Path, pid: u32, runtime: &Path) -> Result<(), Box<dyn Er
     Ok(())
 }
 
+#[derive(Deserialize, Serialize)]
+struct CleanupErrorRecord {
+    pid: u32,
+    started_at_micros: u64,
+    message: String,
+}
+
+const CLEANUP_ERROR_FILE: &str = "shared-host-cleanup-error.json";
+
+fn publish_cleanup_error(data: &Path, pid: u32, started_at_micros: u64, message: &str) {
+    let Ok(bytes) = serde_json::to_string(&CleanupErrorRecord {
+        pid,
+        started_at_micros,
+        message: message.to_owned(),
+    }) else {
+        return;
+    };
+    let _ = publish_status(&data.join(CLEANUP_ERROR_FILE), &bytes);
+}
+
+fn take_cleanup_error(
+    data: &Path,
+    supervisor: Option<&codexhost_platform::ProcessIdentity>,
+) -> Option<String> {
+    let supervisor = supervisor?;
+    let file = data.join(CLEANUP_ERROR_FILE);
+    let record: CleanupErrorRecord = serde_json::from_slice(&fs::read(&file).ok()?).ok()?;
+    if record.pid != supervisor.id || record.started_at_micros != supervisor.started_at_micros {
+        return None;
+    }
+    let _ = fs::remove_file(file);
+    Some(record.message)
+}
+
 fn remove_ready(data: &Path, pid: u32) {
     let file = data.join("shared-host-ready.json");
     if fs::read(&file)
@@ -388,6 +422,16 @@ fn serve(mut options: Options) -> Result<(), Box<dyn Error>> {
             let _ = child.force_terminate();
         },
     );
+    if let Err(error) = &cleanup_result
+        && let Ok(identity) = process_identity(std::process::id())
+    {
+        publish_cleanup_error(
+            &options.data,
+            identity.id,
+            identity.started_at_micros,
+            &error.to_string(),
+        );
+    }
     remove_ready(&options.data, child.id());
     result.and(cleanup_result)
 }
@@ -512,7 +556,11 @@ fn stop(options: &Options) -> Result<(), Box<dyn Error>> {
         .stderr(Stdio::inherit())
         .status()?;
     if status.success() {
-        wait_for_shutdown(owner.as_ref(), supervisor.as_ref(), SHUTDOWN_STOP_TIMEOUT)
+        wait_for_shutdown(owner.as_ref(), supervisor.as_ref(), SHUTDOWN_STOP_TIMEOUT)?;
+        if let Some(error) = take_cleanup_error(&options.data, supervisor.as_ref()) {
+            return Err(error.into());
+        }
+        Ok(())
     } else {
         Err("Shared Host shutdown was not confirmed".into())
     }

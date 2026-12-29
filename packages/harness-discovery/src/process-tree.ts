@@ -11,7 +11,7 @@ type GlobalTaskkillQueueHost = typeof globalThis & {
 };
 
 export interface TerminateWindowsProcessTreeOptions {
-  /** Maximum total wait (queue wait + taskkill execution) in milliseconds. */
+  /** Maximum execution time for `taskkill.exe` in milliseconds after acquiring a queue slot. */
   timeoutMs?: number;
   /** Optional promise that settles when the target root process exits. */
   exited?: Promise<void>;
@@ -104,7 +104,6 @@ export async function terminateWindowsProcessTree(
     Number.isFinite(rawTimeout) && rawTimeout > 0
       ? Math.floor(rawTimeout)
       : DEFAULT_WINDOWS_TASKKILL_TIMEOUT_MS;
-  const deadline = Date.now() + timeoutMs;
 
   const { previous, release } = enqueueTaskkillSlot();
   let released = false;
@@ -114,31 +113,18 @@ export async function terminateWindowsProcessTree(
     release();
   };
 
-  let queueTimer: ReturnType<typeof setTimeout> | undefined;
-  const waitCandidates: Array<Promise<"ready" | "exited" | "timeout">> = [
-    previous.then(() => "ready" as const),
-    new Promise<"timeout">((resolve) => {
-      queueTimer = setTimeout(() => resolve("timeout"), Math.max(0, deadline - Date.now()));
-      queueTimer.unref?.();
-    }),
-  ];
-  if (options.exited) {
-    waitCandidates.push(options.exited.then(() => "exited" as const));
-  }
-
-  const queueState = await Promise.race(waitCandidates).finally(() => {
-    clearTimeout(queueTimer);
-  });
+  // Queue wait must not consume this call's taskkill execution budget; otherwise
+  // a busy queue can return timedOut without ever attempting to kill a live PID.
+  const queueState = options.exited
+    ? await Promise.race([
+        previous.then(() => "ready" as const),
+        options.exited.then(() => "exited" as const),
+      ])
+    : await previous.then(() => "ready" as const);
 
   if (queueState === "exited" || isGone()) {
     releaseOnce();
     return { ok: true, skipped: true };
-  }
-
-  const remainingMs = deadline - Date.now();
-  if (queueState === "timeout" || remainingMs <= 0) {
-    releaseOnce();
-    return { ok: false, timedOut: true };
   }
 
   const taskkillPath = resolveWindowsTaskkillPath(options.env);
@@ -147,7 +133,7 @@ export async function terminateWindowsProcessTree(
       execFile(
         taskkillPath,
         ["/PID", String(pid), "/T", "/F"],
-        { windowsHide: true, timeout: remainingMs },
+        { windowsHide: true, timeout: timeoutMs },
         (error, _stdout, stderr) => {
           releaseOnce();
           if (!error) {

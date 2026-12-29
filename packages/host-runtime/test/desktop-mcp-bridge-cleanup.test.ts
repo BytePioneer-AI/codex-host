@@ -4,7 +4,7 @@ import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { jsonObjectSchema } from "@codexhost/shared-contracts";
 import type { JsonObject } from "@codexhost/protocol-core";
 
@@ -22,6 +22,18 @@ import {
 
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
 const cleanup: Array<() => Promise<unknown>> = [];
+
+beforeEach(() => {
+  vi.mocked(execFile).mockImplementation(((
+    _command: string,
+    _args: string[],
+    options: unknown,
+    callback?: (error: Error | null, stdout: string, stderr: string) => void,
+  ) => {
+    const done = typeof options === "function" ? options : callback;
+    done?.(null, "", "");
+  }) as typeof execFile);
+});
 
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();

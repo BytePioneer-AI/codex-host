@@ -98,7 +98,57 @@ describe("Windows process-tree termination helper", () => {
     await expect(third).resolves.toEqual({ ok: true });
   });
 
-  it("releases the queue slot if a queued call times out before its turn", async () => {
+  it("preserves each queued PID's full taskkill timeout budget after waiting in line", async () => {
+    type Callback = (error: Error | null, stdout: string, stderr: string) => void;
+    vi.spyOn(process, "kill").mockImplementation(() => true);
+    const callbacks: Callback[] = [];
+    const argsList: string[][] = [];
+    const timeouts: Array<number | undefined> = [];
+    vi.mocked(execFile).mockImplementation(((
+      _command: string,
+      args: string[],
+      options: { timeout?: number },
+      callback: Callback,
+    ) => {
+      argsList.push(args);
+      timeouts.push(options.timeout);
+      callbacks.push(callback);
+    }) as typeof execFile);
+
+    const first = terminateWindowsProcessTree(2001, { timeoutMs: 2_000 });
+    const queuedShort = terminateWindowsProcessTree(2002, { timeoutMs: 25 });
+    const third = terminateWindowsProcessTree(2003, { timeoutMs: 1_500 });
+
+    await vi.waitFor(() => expect(argsList).toEqual([["/PID", "2001", "/T", "/F"]]));
+    // Wait past queuedShort's timeoutMs while first still holds the queue slot.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(argsList).toEqual([["/PID", "2001", "/T", "/F"]]);
+
+    callbacks.shift()!(null, "", "");
+    await expect(first).resolves.toEqual({ ok: true });
+    await vi.waitFor(() =>
+      expect(argsList).toEqual([
+        ["/PID", "2001", "/T", "/F"],
+        ["/PID", "2002", "/T", "/F"],
+      ]),
+    );
+    expect(timeouts[1]).toBe(25);
+
+    callbacks.shift()!(null, "", "");
+    await expect(queuedShort).resolves.toEqual({ ok: true });
+    await vi.waitFor(() =>
+      expect(argsList).toEqual([
+        ["/PID", "2001", "/T", "/F"],
+        ["/PID", "2002", "/T", "/F"],
+        ["/PID", "2003", "/T", "/F"],
+      ]),
+    );
+    expect(timeouts[2]).toBe(1_500);
+    callbacks.shift()!(null, "", "");
+    await expect(third).resolves.toEqual({ ok: true });
+  });
+
+  it("releases the queue slot and skips taskkill if exited resolves while queued", async () => {
     type Callback = (error: Error | null, stdout: string, stderr: string) => void;
     vi.spyOn(process, "kill").mockImplementation(() => true);
     const callbacks: Callback[] = [];
@@ -113,19 +163,25 @@ describe("Windows process-tree termination helper", () => {
       callbacks.push(callback);
     }) as typeof execFile);
 
-    const first = terminateWindowsProcessTree(2001, { timeoutMs: 2_000 });
-    const timedOut = terminateWindowsProcessTree(2002, { timeoutMs: 25 });
-    const third = terminateWindowsProcessTree(2003, { timeoutMs: 2_000 });
+    let markSecondExited!: () => void;
+    const secondExited = new Promise<void>((resolve) => {
+      markSecondExited = resolve;
+    });
 
-    await vi.waitFor(() => expect(argsList).toEqual([["/PID", "2001", "/T", "/F"]]));
-    await expect(timedOut).resolves.toEqual({ ok: false, timedOut: true });
+    const first = terminateWindowsProcessTree(2101, { timeoutMs: 2_000 });
+    const second = terminateWindowsProcessTree(2102, { exited: secondExited, timeoutMs: 2_000 });
+    const third = terminateWindowsProcessTree(2103, { timeoutMs: 2_000 });
+
+    await vi.waitFor(() => expect(argsList).toEqual([["/PID", "2101", "/T", "/F"]]));
+    markSecondExited();
+    await expect(second).resolves.toEqual({ ok: true, skipped: true });
 
     callbacks.shift()!(null, "", "");
     await expect(first).resolves.toEqual({ ok: true });
     await vi.waitFor(() =>
       expect(argsList).toEqual([
-        ["/PID", "2001", "/T", "/F"],
-        ["/PID", "2003", "/T", "/F"],
+        ["/PID", "2101", "/T", "/F"],
+        ["/PID", "2103", "/T", "/F"],
       ]),
     );
     callbacks.shift()!(null, "", "");

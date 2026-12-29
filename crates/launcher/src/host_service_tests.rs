@@ -553,3 +553,42 @@ fn tree_cleanup_loop_retries_with_force_terminate_and_exits_within_bound() {
     assert!(forced_stuck >= 1);
     assert!(err.to_string().contains("process-tree cleanup timed out"));
 }
+
+#[test]
+fn cleanup_error_is_returned_only_for_the_matching_supervisor_identity() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = env::temp_dir().join(format!(
+        "codexhost-cleanup-error-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let identity = codexhost_platform::process_identity(std::process::id()).unwrap();
+    let mut wrong_pid = identity.clone();
+    wrong_pid.id += 1;
+    let mut wrong_start = identity.clone();
+    wrong_start.started_at_micros += 1;
+
+    super::publish_cleanup_error(
+        &root,
+        identity.id,
+        identity.started_at_micros,
+        "Shared Host process-tree cleanup timed out after 10000ms: wedged",
+    );
+
+    assert_eq!(super::take_cleanup_error(&root, None), None);
+    assert_eq!(super::take_cleanup_error(&root, Some(&wrong_pid)), None);
+    assert_eq!(super::take_cleanup_error(&root, Some(&wrong_start)), None);
+    assert!(root.join(super::CLEANUP_ERROR_FILE).exists());
+
+    assert_eq!(
+        super::take_cleanup_error(&root, Some(&identity)).as_deref(),
+        Some("Shared Host process-tree cleanup timed out after 10000ms: wedged")
+    );
+    assert!(!root.join(super::CLEANUP_ERROR_FILE).exists());
+    assert_eq!(super::take_cleanup_error(&root, Some(&identity)), None);
+
+    fs::remove_dir_all(root).unwrap();
+}

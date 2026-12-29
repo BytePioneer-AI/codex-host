@@ -112,7 +112,7 @@ dialog.ar-invite-dialog[open] * {
     linear-gradient(to bottom, var(--ar-paper-grid) 1px, transparent 1px);
   background-size: 20px 20px;
   border: 1px solid var(--ar-card-border);
-  border-radius: 18px;
+  border-radius: 26px;
   box-shadow:
     0 24px 48px -14px rgb(0 0 0 / 48%),
     inset 0 1px 0 rgb(255 255 255 / 22%);

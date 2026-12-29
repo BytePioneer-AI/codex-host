@@ -24,7 +24,6 @@ import {
   groupAnnualCreditsByHarness,
   resolveArchetypeDisplay,
   resolveJournalTitle,
-  resolvePrivacyFooter,
   type AnnualReportFormatContext,
   type AnnualReportPrivacy,
   type AnnualReportTheme,
@@ -885,40 +884,24 @@ function renderVerticalPosterCanvas(
   ctx.textAlign = "left";
   ctx.fillText(fmt.messages.eyebrow, isNight ? 72 : 34, 28);
 
-  if (privacyActive) {
-    const badgeText = fmt.messages.privacyOnBadge;
-    ctx.font = font(12.5, 800);
-    const bw = ctx.measureText(badgeText).width + 32;
-    ctx.fillStyle = "#b8e4c9";
-    roundRectPath(ctx, W - 32 - bw, 22, bw, 28, 14);
-    ctx.fill();
-    ctx.strokeStyle = "#59a47e";
-    ctx.lineWidth = 1.6;
-    roundRectPath(ctx, W - 32 - bw, 22, bw, 28, 14);
-    ctx.stroke();
-    ctx.fillStyle = "#184e43";
-    ctx.textAlign = "center";
-    ctx.fillText(badgeText, W - 32 - bw / 2, 29);
-  } else {
-    ctx.save();
-    ctx.translate(W - 64, 34);
-    ctx.rotate((-4 * Math.PI) / 180);
-    ctx.fillStyle = "#eadbc1";
-    roundRectPath(ctx, -34, -14, 68, 28, 3);
-    ctx.fill();
-    ctx.strokeStyle = "rgba(120, 98, 68, 0.5)";
-    ctx.setLineDash([3, 2]);
-    ctx.beginPath();
-    ctx.moveTo(-18, -12);
-    ctx.lineTo(-18, 12);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.fillStyle = "#1d2e42";
-    ctx.font = font(14, 800);
-    ctx.textAlign = "center";
-    ctx.fillText(String(report.year), 6, -7);
-    ctx.restore();
-  }
+  ctx.save();
+  ctx.translate(W - 64, 34);
+  ctx.rotate((-4 * Math.PI) / 180);
+  ctx.fillStyle = "#eadbc1";
+  roundRectPath(ctx, -34, -14, 68, 28, 3);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(120, 98, 68, 0.5)";
+  ctx.setLineDash([3, 2]);
+  ctx.beginPath();
+  ctx.moveTo(-18, -12);
+  ctx.lineTo(-18, 12);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = "#1d2e42";
+  ctx.font = font(14, 800);
+  ctx.textAlign = "center";
+  ctx.fillText(String(report.year), 6, -7);
+  ctx.restore();
 
   // Main title
   ctx.fillStyle = palette.ink;
@@ -1231,14 +1214,8 @@ function renderVerticalPosterCanvas(
     ctx.fillText(truncate(ctx, archetype.title, 232, font(28, 900)), 0, -14);
     ctx.restore();
 
-    // Bottom privacy footer with GitHub Octocat icon
-    drawGithubAttributionFooter(
-      ctx,
-      W,
-      H - 34,
-      palette,
-      resolvePrivacyFooter(privacy, fmt.messages),
-    );
+    // Bottom attribution with GitHub Octocat icon
+    drawGithubAttributionFooter(ctx, W, H - 34, palette);
     return;
   }
 

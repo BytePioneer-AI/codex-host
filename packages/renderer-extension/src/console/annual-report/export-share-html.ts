@@ -89,7 +89,7 @@ function buildShareShellCss(): string {
         radial-gradient(520px 420px at 50% 95%, rgba(38, 114, 98, 0.16), transparent 74%);
     }
 
-    /* Ceremonial Boarding-Pass Opening Curtain */
+    /* Ceremonial Two-Piece Physical Tear-Ticket Opening Curtain */
     .ars-curtain {
       position: fixed;
       inset: 0;
@@ -101,41 +101,140 @@ function buildShareShellCss(): string {
       background: rgba(244, 238, 226, 0.88);
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
-      transition: opacity 420ms cubic-bezier(0.22, 1, 0.36, 1), transform 460ms cubic-bezier(0.22, 1, 0.36, 1);
+      transition: opacity 420ms cubic-bezier(0.22, 1, 0.36, 1) 280ms;
     }
     body[data-theme="night"] .ars-curtain {
       background: rgba(8, 18, 32, 0.88);
     }
+    .ars-curtain.is-tearing {
+      pointer-events: none;
+    }
     .ars-curtain.is-dismissed {
       opacity: 0;
-      transform: translateY(-28px) scale(0.97);
       pointer-events: none;
     }
     .ars-ticket-card {
       position: relative;
       width: 100%;
       max-width: 408px;
-      padding: 24px 22px 22px;
+      display: flex;
+      flex-direction: column;
+      text-align: center;
+      filter: drop-shadow(0 24px 48px rgba(24, 18, 10, 0.26));
+      animation: ars-ticket-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+    body[data-theme="night"] .ars-ticket-card {
+      filter: drop-shadow(0 28px 56px rgba(0, 0, 0, 0.62));
+    }
+    .ars-ticket-upper,
+    .ars-ticket-lower {
+      position: relative;
       background: #f9f3e6;
       background-image:
         linear-gradient(to right, rgba(138, 122, 98, 0.11) 1px, transparent 1px),
         linear-gradient(to bottom, rgba(138, 122, 98, 0.11) 1px, transparent 1px);
       background-size: 20px 20px;
       border: 1px solid rgba(142, 124, 98, 0.34);
-      border-radius: 20px;
-      box-shadow:
-        0 2px 6px rgba(24, 18, 10, 0.08),
-        0 24px 56px -14px rgba(24, 18, 10, 0.28);
-      text-align: center;
-      animation: ars-ticket-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      will-change: transform, opacity;
     }
-    body[data-theme="night"] .ars-ticket-card {
+    body[data-theme="night"] .ars-ticket-upper,
+    body[data-theme="night"] .ars-ticket-lower {
       background: #10223a;
       background-image:
         linear-gradient(to right, rgba(164, 198, 238, 0.08) 1px, transparent 1px),
         linear-gradient(to bottom, rgba(164, 198, 238, 0.08) 1px, transparent 1px);
       border-color: rgba(148, 188, 230, 0.28);
-      box-shadow: 0 28px 64px -12px rgba(0, 0, 0, 0.62);
+    }
+    .ars-ticket-upper {
+      padding: 26px 22px 22px;
+      border-bottom: 0;
+      border-radius: 28px 28px 0 0;
+      transform-origin: 42% 100%;
+    }
+    .ars-ticket-lower {
+      padding: 18px 22px 22px;
+      border-top: 0;
+      border-radius: 0 0 28px 28px;
+      transform-origin: 85% 0%;
+    }
+    .ars-tear-seam {
+      position: relative;
+      height: 16px;
+      margin: -8px 0;
+      z-index: 3;
+      display: flex;
+      align-items: center;
+      pointer-events: none;
+    }
+    .ars-tear-seam::before,
+    .ars-tear-seam::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: rgba(244, 238, 226, 0.96);
+      border: 1px solid rgba(142, 124, 98, 0.34);
+      box-sizing: border-box;
+    }
+    .ars-tear-seam::before { left: -8px; }
+    .ars-tear-seam::after { right: -8px; }
+    body[data-theme="night"] .ars-tear-seam::before,
+    body[data-theme="night"] .ars-tear-seam::after {
+      background: rgba(8, 18, 32, 0.96);
+      border-color: rgba(148, 188, 230, 0.28);
+    }
+    .ars-tear-dashes {
+      position: relative;
+      width: calc(100% - 22px);
+      height: 2px;
+      margin: 0 auto;
+      border-top: 2px dashed rgba(138, 122, 98, 0.45);
+      transition: opacity 180ms ease 140ms;
+    }
+    body[data-theme="night"] .ars-tear-dashes {
+      border-top-color: rgba(148, 188, 230, 0.36);
+    }
+    .ars-tear-beam {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      top: 50%;
+      height: 2.5px;
+      margin-top: -1.25px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, transparent 0%, #e6a84c 55%, #fff5d4 100%);
+      box-shadow: 0 0 12px rgba(240, 202, 114, 0.85);
+      transform: scaleX(0);
+      transform-origin: left center;
+      opacity: 0;
+    }
+    .ars-curtain.is-tearing .ars-tear-beam {
+      animation: ars-rip-beam 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    .ars-curtain.is-tearing .ars-tear-dashes {
+      opacity: 0;
+    }
+    .ars-curtain.is-tearing .ars-ticket-lower {
+      animation: ars-stub-rip 560ms cubic-bezier(0.32, 0.02, 0.22, 1) 120ms forwards;
+    }
+    .ars-curtain.is-tearing .ars-ticket-upper {
+      animation: ars-upper-lift 520ms cubic-bezier(0.22, 1, 0.36, 1) 220ms forwards;
+    }
+    @keyframes ars-rip-beam {
+      0% { opacity: 0.95; transform: scaleX(0); }
+      75% { opacity: 1; transform: scaleX(1); }
+      100% { opacity: 0; transform: scaleX(1); }
+    }
+    @keyframes ars-stub-rip {
+      0% { opacity: 1; transform: translate3d(0, 0, 0) rotate(0deg); }
+      18% { opacity: 1; transform: translate3d(4px, 10px, 0) rotate(2.2deg); }
+      100% { opacity: 0; transform: translate3d(28px, 175px, 0) rotate(10.5deg); }
+    }
+    @keyframes ars-upper-lift {
+      0% { opacity: 1; transform: translate3d(0, 0, 0) rotate(0deg) scale(1); }
+      100% { opacity: 0; transform: translate3d(-10px, -86px, 0) rotate(-2.8deg) scale(0.96); }
     }
     @keyframes ars-ticket-in {
       from { opacity: 0; transform: translateY(16px) scale(0.97); }
@@ -145,7 +244,7 @@ function buildShareShellCss(): string {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 4px 11px;
+      padding: 4px 12px;
       border-radius: 999px;
       font-size: 11px;
       font-weight: 800;
@@ -160,28 +259,19 @@ function buildShareShellCss(): string {
       border-color: rgba(242, 204, 114, 0.28);
     }
     .ars-ticket-title {
-      margin: 14px 0 6px;
+      margin: 14px 0 18px;
       font-size: 24px;
       font-weight: 900;
       line-height: 1.2;
       letter-spacing: -0.02em;
     }
-    .ars-ticket-sub {
-      margin: 0 0 16px;
-      font-size: 13px;
-      color: #655b4e;
-      line-height: 1.5;
-    }
-    body[data-theme="night"] .ars-ticket-sub {
-      color: #9cb4d0;
-    }
     .ars-ticket-stub {
       position: relative;
-      margin: 0 0 18px;
-      padding: 16px 14px;
+      margin: 0;
+      padding: 18px 16px;
       background: #fffcf4;
       border: 2px solid #2b6096;
-      border-radius: 12px;
+      border-radius: 18px;
       color: #182a40;
       box-shadow: 0 8px 20px -10px rgba(24, 42, 64, 0.24);
     }
@@ -207,7 +297,7 @@ function buildShareShellCss(): string {
       display: inline-block;
       margin-top: 10px;
       padding: 3px 10px;
-      border-radius: 6px;
+      border-radius: 8px;
       font-size: 12px;
       font-weight: 900;
       color: #b8372c;
@@ -215,19 +305,6 @@ function buildShareShellCss(): string {
       background: rgba(184, 55, 44, 0.06);
       transform: rotate(-1.5deg);
     }
-    .ars-tear-line {
-      position: relative;
-      height: 1px;
-      margin: 14px -22px 18px;
-      border-top: 1.5px dashed rgba(138, 122, 98, 0.42);
-    }
-    .ars-tear-line::before, .ars-tear-line::after {
-      content: "";
-      position: absolute;
-      top: -9px;
-      width: 16px;
-      height: 16px;
-      border-radius: 50%;
       background: #efe9dc;
       border: 1px solid rgba(138, 122, 98, 0.28);
     }
@@ -553,7 +630,7 @@ function buildShareShellCss(): string {
       }
     }
     @media (prefers-reduced-motion: reduce) {
-      .ars-curtain, .ars-ticket-card, .ars-slide, .ars-dot { animation: none; transition: none; }
+      .ars-curtain, .ars-ticket-card, .ars-ticket-upper, .ars-ticket-lower, .ars-tear-beam, .ars-slide, .ars-dot { animation: none; transition: none; }
     }
   `;
 }
@@ -595,9 +672,14 @@ function buildShareRuntimeScript(totalPages: number): string {
 
   if (curtain) {
     var openBtn = curtain.querySelector('[data-ars-open]');
+    var reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var tearing = false;
     var dismiss = function() {
+      if (tearing) return;
+      tearing = true;
+      curtain.classList.add('is-tearing');
       curtain.classList.add('is-dismissed');
-      window.setTimeout(function(){ curtain.remove(); }, 480);
+      window.setTimeout(function(){ if (curtain.parentNode) curtain.remove(); }, reducedMotion ? 120 : 780);
     };
     if (openBtn) openBtn.addEventListener('click', dismiss);
     curtain.addEventListener('click', function(ev){ if (ev.target === curtain) dismiss(); });
@@ -611,8 +693,8 @@ function buildShareRuntimeScript(totalPages: number): string {
     if (curtain && !curtain.classList.contains('is-dismissed')) {
       if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Escape') {
         ev.preventDefault();
-        curtain.classList.add('is-dismissed');
-        window.setTimeout(function(){ if (curtain.parentNode) curtain.remove(); }, 480);
+        var btn = curtain.querySelector('[data-ars-open]');
+        if (btn) btn.click();
       }
       return;
     }
@@ -766,15 +848,12 @@ export function buildAnnualReportShareHtml(options: BuildAnnualShareHtmlOptions)
   const eyebrowLabel = zh
     ? `${report.year} 算力号专列 · 登车检票`
     : `${report.year} Compute Express`;
-  const curtainSub = zh
-    ? "全程由 CodexHost 在本地生成 · 点击撕票进入互动手账"
-    : "Generated 100% locally by CodexHost · Tap to explore";
   const ctaBtnText = zh
-    ? "用 CodexHost 本地生成我的年度手账"
-    : "Generate my Annual Journal locally with CodexHost";
+    ? "用 CodexHost 生成我的年度手账"
+    : "Generate my Annual Journal with CodexHost";
   const ctaSubText = zh
-    ? "开源免费 · 数据全程留在本机 · 支持多 Agent 聚合统计"
-    : "Open-source · 100% local · Multi-Agent usage & orchestration journal";
+    ? "开源免费 · 支持多 Agent 聚合统计"
+    : "Open-source · Multi-Agent usage & orchestration journal";
   const githubIconSvg = `<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" style="flex:none;display:block"><path fill="currentColor" d="${RECEIPT_GITHUB_OCTOCAT_PATH}"/></svg>`;
   const chevronLeftSvg = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>`;
   const chevronRightSvg = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>`;
@@ -799,16 +878,22 @@ export function buildAnnualReportShareHtml(options: BuildAnnualShareHtmlOptions)
 
   <div class="ars-curtain" id="ars-curtain" role="dialog" aria-label="${escapeHtml(fullTitle)}">
     <div class="ars-ticket-card">
-      <span class="ars-ticket-eyebrow">${escapeHtml(eyebrowLabel)}</span>
-      <h1 class="ars-ticket-title">${escapeHtml(title)}</h1>
-      <p class="ars-ticket-sub">${escapeHtml(curtainSub)}</p>
-      <div class="ars-ticket-stub">
-        <div class="ars-ticket-stub__hero">${escapeHtml(hero.primary)}</div>
-        <div class="ars-ticket-stub__meta">${escapeHtml(metaSummary)}</div>
-        <div class="ars-ticket-stub__badge">${escapeHtml(archetype.title)}</div>
+      <div class="ars-ticket-upper">
+        <span class="ars-ticket-eyebrow">${escapeHtml(eyebrowLabel)}</span>
+        <h1 class="ars-ticket-title">${escapeHtml(title)}</h1>
+        <div class="ars-ticket-stub">
+          <div class="ars-ticket-stub__hero">${escapeHtml(hero.primary)}</div>
+          <div class="ars-ticket-stub__meta">${escapeHtml(metaSummary)}</div>
+          <div class="ars-ticket-stub__badge">${escapeHtml(archetype.title)}</div>
+        </div>
       </div>
-      <div class="ars-tear-line" aria-hidden="true"></div>
-      <button type="button" class="ars-open-btn" data-ars-open="true">${escapeHtml(openBtnLabel)}</button>
+      <div class="ars-tear-seam" aria-hidden="true">
+        <span class="ars-tear-dashes"></span>
+        <span class="ars-tear-beam"></span>
+      </div>
+      <div class="ars-ticket-lower">
+        <button type="button" class="ars-open-btn" data-ars-open="true">${escapeHtml(openBtnLabel)}</button>
+      </div>
     </div>
   </div>
 

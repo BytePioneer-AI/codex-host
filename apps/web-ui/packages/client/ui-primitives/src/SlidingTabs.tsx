@@ -21,7 +21,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { createShellResizeDeferrer, isShellResizing } from "./shell-resize.ts";
+import { createLayoutTask, layoutMotionFor } from "./layout-motion-gate.ts";
 import css from "./SlidingTabs.module.css";
 
 export type SlidingTabsSize = "sm" | "md" | "lg";
@@ -129,6 +129,7 @@ export function SlidingTabs<T extends string = string>({
   const root = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLDivElement>(null);
+  const motion = useRef<ReturnType<typeof layoutMotionFor> | null>(null);
   const pill = useRef<HTMLSpanElement>(null);
 
   // Track latest value synchronously so fast pointer drags can step through multiple options per frame.
@@ -245,10 +246,10 @@ export function SlidingTabs<T extends string = string>({
         w = content.offsetWidth;
       }
     }
-    const shellResizing = isShellResizing(t);
-    const instant = !shellResizing && (!p.dataset.ready || (!animate && !gliding.current));
+    const moving = motion.current?.active;
+    const instant = !moving && (!p.dataset.ready || (!animate && !gliding.current));
     const prev = parseFloat(p.style.left) || 0;
-    if (!shellResizing && !instant && x !== prev) p.dataset.dir = x > prev ? "right" : "left";
+    if (!moving && !instant && x !== prev) p.dataset.dir = x > prev ? "right" : "left";
     if (instant) p.style.transition = "none";
     if (p.style.opacity !== "1") p.style.opacity = "1";
     const nextLeft = `${x}px`;
@@ -259,7 +260,7 @@ export function SlidingTabs<T extends string = string>({
       p.dataset.ready = "1";
       void p.offsetWidth;
       p.style.transition = "";
-    } else if (shellResizing && !p.dataset.ready) {
+    } else if (moving && !p.dataset.ready) {
       p.dataset.ready = "1";
     }
   };
@@ -293,6 +294,7 @@ export function SlidingTabs<T extends string = string>({
     const s = scroller.current;
     if (!t || !s) return;
     let cancelled = false;
+    motion.current = layoutMotionFor(t);
     let pendingFullMeasure = false;
     const syncFull = (): void => {
       if (cancelled) return;
@@ -303,7 +305,7 @@ export function SlidingTabs<T extends string = string>({
     const syncLayout = (): void => {
       if (cancelled) return;
       place(false);
-      if (!isShellResizing(t)) fades();
+      if (!motion.current?.active) fades();
     };
     syncFull();
     const ready = requestAnimationFrame(() => {
@@ -321,13 +323,13 @@ export function SlidingTabs<T extends string = string>({
         else syncLayout();
       });
     };
-    const shellDeferrer = createShellResizeDeferrer(t, () => {
+    const layoutTask = createLayoutTask(t, () => {
       if (!cancelled) scheduleSync(true);
     });
     let ro: ResizeObserver | undefined;
     if (typeof ResizeObserver === "function") {
       ro = new ResizeObserver((entries) => {
-        if (shellDeferrer.defer()) {
+        if (layoutTask.deferIfMoving()) {
           // `.pill` is positioned via `left` + `right` relative to `.track`, so
           // keep it aligned directly inside ResizeObserver (post-layout, zero
           // forced reflow) while deferring `measure()` and `fades()` until release.
@@ -352,7 +354,7 @@ export function SlidingTabs<T extends string = string>({
     }
     return () => {
       cancelled = true;
-      shellDeferrer.dispose();
+      layoutTask.dispose();
       ro?.disconnect();
       cancelAnimationFrame(frame);
       cancelAnimationFrame(ready);

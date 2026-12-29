@@ -34,9 +34,9 @@ import {
 import {
   installTopOverscanMeasureSync,
   isIOSWebKitBrowser,
-  isShellResizing,
+  layoutMotionFor,
   measureVirtualRowHeight,
-  observeVerticalScrollRect,
+  createVerticalViewportObserver,
   readResizeObserverBoxSize,
   useRetainedKeySequence,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -575,7 +575,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     followOnAppend: false,
     scrollEndThreshold: -1,
     scrollToFn: markedElementScroll,
-    observeElementRect: observeVerticalScrollRect,
+    observeElementRect: createVerticalViewportObserver,
     useCachedMeasurements: false,
     useAnimationFrameWithResizeObserver: false,
     useScrollendEvent: false,
@@ -969,14 +969,13 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     const el = listRef.current;
     if (!el || !uiState.initialized || uiState.followingTail || uiState.inputHeld) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const motion = layoutMotionFor(el);
     const capture = (): void => {
       clearTimeout(timer);
       const v = virtualizerRef.current;
-      if (!v || policyRef.current.mode !== "released" || policyRef.current.inputHeld) {
-        return;
-      }
+      if (!v || policyRef.current.mode !== "released" || policyRef.current.inputHeld) return;
       if (
-        (widthResizeSettleTimerRef.current !== null || isShellResizing(el)) &&
+        (widthResizeSettleTimerRef.current !== null || motion.active) &&
         widthResizeAnchorRef.current
       )
         return;

@@ -1,4 +1,4 @@
-import { createShellResizeDeferrer } from "@deepseek-ai/dsh-client-ui-primitives";
+import { createLayoutTask } from "@deepseek-ai/dsh-client-ui-primitives";
 
 /** Content-sized model collapse and opt-in phone action overflow. */
 export interface ControlRowLayout {
@@ -191,11 +191,11 @@ export function observeControlRow(
       measure();
     }
   };
-  const shellDeferrer = createShellResizeDeferrer(row, () => {
+  const layoutTask = createLayoutTask(row, () => {
     if (!disposed) scheduleMeasure();
   });
   const onResizeOrPosture = (): void => {
-    if (shellDeferrer.defer()) return;
+    if (layoutTask.deferIfMoving()) return;
     scheduleMeasure();
   };
   const resize = new ResizeObserver(onResizeOrPosture);
@@ -259,7 +259,7 @@ export function observeControlRow(
   measure();
   return () => {
     disposed = true;
-    shellDeferrer.dispose();
+    layoutTask.dispose();
     if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
     resize.disconnect();
     mutation.disconnect();

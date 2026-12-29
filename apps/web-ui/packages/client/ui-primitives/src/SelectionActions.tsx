@@ -20,7 +20,7 @@ import type { ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { isMobileDevice } from "./focus.ts";
 import { observeComposition } from "./keyboard-composition.ts";
-import { isShellResizing } from "./shell-resize.ts";
+import { layoutMotionFor } from "./layout-motion-gate.ts";
 import { topModal } from "./useModalLayer.ts";
 import { highlightResponseRanges, lastSelectionRect } from "./ResponseAnnotationMarks.tsx";
 import {
@@ -371,6 +371,7 @@ export function SelectionActions({
   useEffect(() => {
     syncLiveSelectionPresence();
     const composition = observeComposition(document);
+    const motion = layoutMotionFor(container.current ?? document);
     const clearDragSuppression = (): void => {
       if (!suppressRef.current) return;
       suppressRef.current = false;
@@ -434,7 +435,7 @@ export function SelectionActions({
       ) {
         return;
       }
-      if (!composingRef.current && visibleSelectionRef.current === null && isShellResizing()) {
+      if (!composingRef.current && visibleSelectionRef.current === null && motion.active) {
         return;
       }
       // The note field scrolls itself when its text overflows; that is not

@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createShellResizeDeferrer, isShellResizing } from "@deepseek-ai/dsh-client-ui-primitives";
+import { createLayoutTask, layoutMotionFor } from "@deepseek-ai/dsh-client-ui-primitives";
 import { ConversationWidthControls } from "../src/client/skeleton/ConversationWidthControls.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -11,12 +11,19 @@ const WIDTH_PREF_KEY = "dsh.conversation.contentWidth";
 
 function createPointerEvent(
   type: string,
-  init: { pointerId?: number; button?: number; clientX?: number; clientY?: number } = {},
+  init: {
+    pointerId?: number;
+    button?: number;
+    buttons?: number;
+    clientX?: number;
+    clientY?: number;
+  } = {},
 ): Event {
   const event = new MouseEvent(type, {
     bubbles: true,
     cancelable: true,
     button: init.button ?? 0,
+    buttons: init.buttons ?? (type === "pointermove" || type === "pointerdown" ? 1 : 0),
     clientX: init.clientX ?? 0,
     clientY: init.clientY ?? 0,
   });
@@ -126,7 +133,7 @@ describe("ConversationWidthControls", () => {
 
     const rafSpy = vi.spyOn(window, "requestAnimationFrame");
     let settledWidthAtFlush: string | null = null;
-    const deferrer = createShellResizeDeferrer(bodyEl, () => {
+    const layoutTask = createLayoutTask(bodyEl, () => {
       settledWidthAtFlush = bodyEl.style.getPropertyValue("--dsh-chat-user-width");
     });
 
@@ -140,8 +147,8 @@ describe("ConversationWidthControls", () => {
     await Promise.resolve();
     expect(appEl.hasAttribute("data-width-dragging")).toBe(true);
     expect(appEl.hasAttribute("data-dragging")).toBe(false);
-    expect(isShellResizing(bodyEl)).toBe(true);
-    expect(deferrer.defer()).toBe(true);
+    expect(layoutMotionFor(bodyEl).active).toBe(true);
+    expect(layoutTask.deferIfMoving()).toBe(true);
     expect(rectSpy).toHaveBeenCalledTimes(1);
 
     // Zero layout reads and zero rAF scheduling during pointermove.
@@ -161,15 +168,15 @@ describe("ConversationWidthControls", () => {
     handle.dispatchEvent(createPointerEvent("pointermove", { clientX: 515.1, clientY: 260.2 }));
     expect(setPropertySpy).not.toHaveBeenCalled();
 
-    // Pointer release commits rounded preference and flushes shell deferrer after width settles.
+    // Deferred measurements must see the committed width.
     handle.dispatchEvent(createPointerEvent("pointerup", { clientX: 515.2, clientY: 260.4 }));
     await Promise.resolve();
     expect(appEl.hasAttribute("data-width-dragging")).toBe(false);
-    expect(isShellResizing(bodyEl)).toBe(false);
+    expect(layoutMotionFor(bodyEl).active).toBe(false);
     expect(localStorage.getItem(WIDTH_PREF_KEY)).toBe("798");
     expect(settledWidthAtFlush).toBe("798px");
 
-    deferrer.dispose();
+    layoutTask.dispose();
   });
 
   it("preserves a wider localStorage preference on press-without-move and restores saved width on cancel", async () => {
@@ -186,13 +193,13 @@ describe("ConversationWidthControls", () => {
 
     // Drag and cancel: must restore saved width before clearing data-width-dragging.
     let widthWhenDeferrerFlushed: string | null = null;
-    const deferrer = createShellResizeDeferrer(bodyEl, () => {
+    const layoutTask = createLayoutTask(bodyEl, () => {
       widthWhenDeferrerFlushed = bodyEl.style.getPropertyValue("--dsh-chat-user-width");
     });
 
     handle.dispatchEvent(createPointerEvent("pointerdown", { clientX: 400, clientY: 200 }));
     await Promise.resolve();
-    expect(deferrer.defer()).toBe(true);
+    expect(layoutTask.deferIfMoving()).toBe(true);
     handle.dispatchEvent(createPointerEvent("pointermove", { clientX: 300, clientY: 250 }));
     expect(bodyEl.style.getPropertyValue("--dsh-chat-user-width")).toBe("824px");
 
@@ -203,7 +210,7 @@ describe("ConversationWidthControls", () => {
     expect(widthWhenDeferrerFlushed).toBe("1024px");
     expect(appEl.hasAttribute("data-width-dragging")).toBe(false);
 
-    deferrer.dispose();
+    layoutTask.dispose();
   });
 
   it("keeps forwarding wheel events while dragging and cleans up data-width-dragging on unmount", async () => {
@@ -231,7 +238,22 @@ describe("ConversationWidthControls", () => {
       root.unmount();
     });
     expect(appEl.hasAttribute("data-width-dragging")).toBe(false);
+    expect(layoutMotionFor(appEl).active).toBe(false);
   });
+
+  it.each(["lostpointercapture", "pointermove"])(
+    "cancels on %s without a pressed button",
+    async (type) => {
+      const handle = await renderControls();
+      installPointerCapture(handle);
+      handle.dispatchEvent(createPointerEvent("pointerdown"));
+      expect(layoutMotionFor(appEl).active).toBe(true);
+      handle.dispatchEvent(createPointerEvent(type, { buttons: 0, clientX: 40 }));
+      expect(appEl.hasAttribute("data-width-dragging")).toBe(false);
+      expect(layoutMotionFor(appEl).active).toBe(false);
+      expect(localStorage.getItem(WIDTH_PREF_KEY)).toBeNull();
+    },
+  );
 
   it("restores --dsh-chat-user-width on a pure vertical move after external overwrite", async () => {
     const handle = await renderControls();
@@ -285,6 +307,7 @@ describe("ConversationWidthControls", () => {
       });
       handle.dispatchEvent(createPointerEvent("pointerdown", { clientX: 500, clientY: 220 }));
       expect(errors).toHaveLength(1);
+      expect(layoutMotionFor(appEl).active).toBe(false);
       expect(appEl.hasAttribute("data-width-dragging")).toBe(false);
 
       // Start cleanly, then throw when committing preference on pointerup.
@@ -296,6 +319,7 @@ describe("ConversationWidthControls", () => {
       });
       handle.dispatchEvent(createPointerEvent("pointerup", { clientX: 520, clientY: 220 }));
       expect(errors).toHaveLength(2);
+      expect(layoutMotionFor(appEl).active).toBe(false);
       expect(appEl.hasAttribute("data-width-dragging")).toBe(false);
 
       // Start cleanly, then throw when reading preference inside publishWidths during onEnd.
@@ -306,6 +330,7 @@ describe("ConversationWidthControls", () => {
       });
       handle.dispatchEvent(createPointerEvent("pointercancel", { clientX: 500, clientY: 220 }));
       expect(errors).toHaveLength(3);
+      expect(layoutMotionFor(appEl).active).toBe(false);
       expect(appEl.hasAttribute("data-width-dragging")).toBe(false);
     } finally {
       window.removeEventListener("error", onError);

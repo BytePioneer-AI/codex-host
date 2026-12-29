@@ -7,7 +7,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { RefObject } from "react";
-import { createShellResizeDeferrer } from "@deepseek-ai/dsh-client-ui-primitives";
+import { createLayoutTask } from "@deepseek-ai/dsh-client-ui-primitives";
 import { applyMarkedReflowScroll } from "./scroll-metrics.ts";
 import { useChatVirtualState } from "./virtual-state-context.tsx";
 
@@ -160,16 +160,16 @@ export function useUserBubbleCollapse(
       measure();
       return;
     }
-    const deferrer = createShellResizeDeferrer(contentEl, () => measure());
+    const layoutTask = createLayoutTask(contentEl, () => measure());
     const onResize = (entry: ResizeObserverEntry) => {
-      if (deferrer.defer()) return;
+      if (layoutTask.deferIfMoving()) return;
       measure(entry);
     };
     const coordinator = sharedBubbleResizeCoordinator(contentEl.ownerDocument);
     coordinator.listeners.set(contentEl, onResize);
     coordinator.observer.observe(contentEl);
     return () => {
-      deferrer.dispose();
+      layoutTask.dispose();
       coordinator.listeners.delete(contentEl);
       coordinator.observer.unobserve(contentEl);
     };

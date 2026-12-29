@@ -1038,7 +1038,7 @@ jobs:
           PRUNE_ARGS=(
             --prune-only
             --prefix relay-v2/
-            --keep 10
+            --keep 3
             --current-tag "$TAG"
           )
           if [[ -n "$LATEST_TAG" ]]; then
@@ -1512,4 +1512,4 @@ jobs:
           --dir release-assets
           --manifest release-metadata/release-manifest.json
           --npm-tag "$NPM_TAG"
-          --keep 5
+          --keep 2

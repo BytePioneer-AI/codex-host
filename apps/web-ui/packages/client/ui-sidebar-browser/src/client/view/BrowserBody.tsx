@@ -2,7 +2,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import {
-  GlobeIcon,
+  GlobalIcon,
   KeyIcon,
   MaximizeIcon,
   MinimizeIcon,
@@ -487,7 +487,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
               disabled={chromeActionBusy}
               onClick={handleChromeToolbarAction}
             >
-              <UiIcon icon={GlobeIcon} size={14} strokeWidth={1.65} aria-hidden="true" />
+              <UiIcon icon={GlobalIcon} size={14} strokeWidth={1.65} aria-hidden="true" />
             </button>
           </Tooltip>
         )}
@@ -721,7 +721,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
                 {target === undefined && !attachOnlyParam.current ? (
                   <>
                     <UiIcon
-                      icon={GlobeIcon}
+                      icon={GlobalIcon}
                       size={28}
                       strokeWidth={1.5}
                       className={css.startHeroIcon}

@@ -15,7 +15,7 @@ import {
   ChatRoundIcon,
   CheckCircleIcon,
   Pen2Icon,
-  PlaneIcon,
+  Plane3Icon,
   TrashBinTrashIcon,
 } from "@solar-icons/react/linear";
 import type {
@@ -612,7 +612,7 @@ export function ArtifactCommentsDrawer({
             data-artifact-comments-send-btn=""
             onClick={() => void handleSendDrafts()}
           >
-            <UiIcon icon={PlaneIcon} size={12} />
+            <UiIcon icon={Plane3Icon} size={12} />
             <span>{t("annotations.sendDrafts", { count: drafts.length })}</span>
           </button>
         </div>

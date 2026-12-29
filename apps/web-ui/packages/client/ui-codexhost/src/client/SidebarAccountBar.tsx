@@ -1,6 +1,6 @@
 /** Compact sidebar-footer account trigger paired with quick icon buttons. */
 import { useEffect, useState, type ReactNode } from "react";
-import { MonitorSmartphoneIcon, TicketIcon, UserIcon } from "@solar-icons/react/linear";
+import { DevicesIcon, TicketIcon, UserIcon } from "@solar-icons/react/linear";
 import { IconSettingsOutlineMedium, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -159,7 +159,7 @@ export function SidebarAccountBar({
             aria-label={t("remoteAccess")}
             onClick={onOpenRemoteAccess}
           >
-            <UiIcon icon={MonitorSmartphoneIcon} size={16} />
+            <UiIcon icon={DevicesIcon} size={16} />
           </button>
         </Tooltip>
 

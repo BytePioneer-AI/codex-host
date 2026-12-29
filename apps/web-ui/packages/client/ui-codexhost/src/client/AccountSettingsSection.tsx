@@ -6,7 +6,7 @@ import {
   CloudUploadIcon,
   CopyIcon,
   DangerTriangleIcon,
-  GlobeIcon,
+  GlobalIcon,
   KeyIcon,
   LinkSquareIcon,
   RefreshIcon,
@@ -842,7 +842,7 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
       },
       {
         key: "network",
-        icon: GlobeIcon,
+        icon: GlobalIcon,
         title: t("accountSync.localItemNetworkTitle"),
         desc: t("accountSync.localItemNetworkDesc"),
       },

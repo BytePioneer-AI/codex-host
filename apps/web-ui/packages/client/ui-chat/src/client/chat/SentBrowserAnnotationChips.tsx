@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { GlobeIcon, SelectionIcon } from "@solar-icons/react/linear";
+import { GlobalIcon, SelectionIcon } from "@solar-icons/react/linear";
 import {
   browserAnnotationHost,
   browserAnnotationLabel,
@@ -140,7 +140,7 @@ function SentBrowserAnnotationPopover({
       }}
     >
       <div className={css.previewPage}>
-        <UiIcon icon={GlobeIcon} size={12} className={css.previewGlobe} aria-hidden="true" />
+        <UiIcon icon={GlobalIcon} size={12} className={css.previewGlobe} aria-hidden="true" />
         <div className={css.previewPageMeta}>
           {item.pageTitle && <div className={css.previewPageTitle}>{item.pageTitle}</div>}
           <div className={css.previewUrl}>{item.url}</div>

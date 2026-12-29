@@ -4,7 +4,7 @@
 import {
   ChartIcon,
   ContrastIcon,
-  GlobeIcon,
+  GlobalIcon,
   InfoCircleIcon,
   PlugIcon,
   RefreshIcon,
@@ -34,7 +34,7 @@ export const IconSettingsUsageOutline = createUiIcon(ChartIcon);
 export const IconSettingsResourcesOutline = createUiIcon(Tuning2Icon);
 
 /** Globe glyph for Remote access & multi-host connectivity. */
-export const IconSettingsRemoteOutline = createUiIcon(GlobeIcon);
+export const IconSettingsRemoteOutline = createUiIcon(GlobalIcon);
 
 /** Circular refresh/update arrow glyph for Updates. */
 export const IconSettingsUpdatesOutline = createUiIcon(RefreshIcon);

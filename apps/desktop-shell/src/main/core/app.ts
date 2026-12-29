@@ -955,6 +955,9 @@ export class ShellApplication {
     this.sidebar.closeAll();
     this.activeSidebarTab = false;
     void this.cookieImport.cancel();
+    void this.notifications.endLiveActivities?.().catch((error) => {
+      console.warn("CodexHost: could not end Live Activities during hibernation", error);
+    });
     this.mainWindow.destroy();
     this.memoryDiagnostics?.recordHibernateDestroyed();
   }

@@ -1041,12 +1041,14 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     vi.advanceTimersByTime(5 * 60 * 1000 + 50);
     // Must still be alive because controller reports active sidebar tab & download
     expect(mainWin.isDestroyed()).toBe(false);
+    expect(mockEnv.endLiveActivitiesSpy).not.toHaveBeenCalled();
 
     // Clear controller state -> next hibernate cycle destroys the hidden window
     mockEnv.setSidebarHasActiveTab(false);
     mockEnv.setDownloadsHasActive(false);
     vi.advanceTimersByTime(5 * 60 * 1000 + 50);
     expect(mainWin.isDestroyed()).toBe(true);
+    expect(mockEnv.endLiveActivitiesSpy).toHaveBeenCalledOnce();
 
     // Also verify sidebarBrowserEnsure failure does NOT leave activeSidebarTab stuck true
     mockEnv.sidebarEnsureSpy.mockRejectedValueOnce(new Error("boom"));

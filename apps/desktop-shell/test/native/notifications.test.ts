@@ -360,11 +360,16 @@ describe("notification controller", () => {
       await saving;
       const pendingState = await controller.getState();
       await controller.updateLiveActivity!(running);
+      await controller.setMode("both");
       failSave();
       await expect(enabling).rejects.toThrow("save failed");
+      await controller.whenPersisted();
       expect(await controller.getState()).toMatchObject({ liveActivityEnabled: false });
       expect(pendingState.liveActivityEnabled).toBe(false);
-      expect(loadNotificationRecord(dir).liveActivityEnabled).toBe(false);
+      expect(loadNotificationRecord(dir)).toMatchObject({
+        mode: "both",
+        liveActivityEnabled: false,
+      });
       expect(sync).not.toHaveBeenCalled();
     } finally {
       rename.mockRestore();

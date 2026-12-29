@@ -627,7 +627,7 @@ export function createNotificationController(
     });
   };
 
-  const persistNowOrThrow = async (): Promise<void> => {
+  const persistNowOrThrow = async (previousRecord: NotificationRecord): Promise<void> => {
     let writeError: unknown = null;
     persistChain = persistChain.then(async () => {
       const record = state.record();
@@ -637,6 +637,12 @@ export function createNotificationController(
         await persistNotificationRecord(ctx.dataDir, record);
         lastPersisted = serialized;
       } catch (error) {
+        // Roll back before queued settings writes read the record.
+        state.setLiveActivityEnabled(
+          typeof previousRecord.liveActivityEnabled === "boolean"
+            ? previousRecord.liveActivityEnabled
+            : true,
+        );
         writeError = error;
         console.error("CodexHost: could not save desktop shell notification state", error);
       }
@@ -836,14 +842,7 @@ export function createNotificationController(
         const reEnabling = value && previousRecord.liveActivityEnabled === false;
         if (reEnabling) liveActivityEnablePending = true;
         try {
-          await persistNowOrThrow();
-        } catch (error) {
-          if (typeof previousRecord.liveActivityEnabled === "boolean") {
-            state.setLiveActivityEnabled(previousRecord.liveActivityEnabled);
-          } else {
-            state.setLiveActivityEnabled(true);
-          }
-          throw error;
+          await persistNowOrThrow(previousRecord);
         } finally {
           if (reEnabling) liveActivityEnablePending = false;
         }

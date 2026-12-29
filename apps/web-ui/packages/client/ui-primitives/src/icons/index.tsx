@@ -48,7 +48,7 @@ import {
   MagnifierIcon,
   MenuDotsIcon,
   MicrophoneIcon,
-  PanelLeftIcon,
+  PanelLeftCloseIcon,
   PaperclipRoundedIcon,
   PauseCircleIcon,
   PenNewSquareIcon,
@@ -98,8 +98,8 @@ const medium = (icon: UiIconData, defaults?: Omit<CreateUiIconDefaults, "strokeW
 
 /* ==================== Sidebar, Workspaces & Sessions ==================== */
 
-export const IconPanelLeftOutlineRegular = regular(PanelLeftIcon);
-export const IconPanelLeftOutlineMedium = medium(PanelLeftIcon);
+export const IconPanelLeftOutlineRegular = regular(PanelLeftCloseIcon);
+export const IconPanelLeftOutlineMedium = medium(PanelLeftCloseIcon);
 
 export const IconNewChatOutlineRegular = regular(PenNewSquareIcon);
 export const IconNewChatOutlineMedium = medium(PenNewSquareIcon);

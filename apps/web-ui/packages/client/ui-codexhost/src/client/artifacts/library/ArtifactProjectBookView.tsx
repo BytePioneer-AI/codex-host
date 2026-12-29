@@ -17,7 +17,7 @@ import {
   BookIcon,
   ChevronsUpDownIcon,
   FolderIcon,
-  PanelLeftIcon,
+  PanelLeftCloseIcon,
 } from "@solar-icons/react/linear";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { ArtifactKind, ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
@@ -433,7 +433,7 @@ export function ArtifactProjectBookView({
               aria-label={t("library.bookToggleSidebar")}
               onClick={handleToggleSidebar}
             >
-              <UiIcon icon={PanelLeftIcon} size={15} />
+              <UiIcon icon={PanelLeftCloseIcon} size={15} />
             </button>
           </Tooltip>
         </div>
@@ -584,7 +584,7 @@ export function ArtifactProjectBookView({
               aria-label={t("library.bookToggleSidebar")}
               onClick={handleToggleSidebar}
             >
-              <UiIcon icon={PanelLeftIcon} size={15} />
+              <UiIcon icon={PanelLeftCloseIcon} size={15} />
             </button>
           </Tooltip>
         )}
@@ -610,7 +610,7 @@ export function ArtifactProjectBookView({
                       aria-label={t("library.bookToggleSidebar")}
                       onClick={handleToggleSidebar}
                     >
-                      <UiIcon icon={PanelLeftIcon} size={15} />
+                      <UiIcon icon={PanelLeftCloseIcon} size={15} />
                     </button>
                   </Tooltip>
                 ) : undefined

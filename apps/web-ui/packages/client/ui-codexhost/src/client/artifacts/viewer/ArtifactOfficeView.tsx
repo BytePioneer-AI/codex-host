@@ -22,7 +22,7 @@ import {
   MagnifierIcon,
   MinusIcon,
   NotesIcon,
-  PanelLeftIcon,
+  PanelLeftCloseIcon,
   PresentationGraphIcon,
   RefreshIcon,
   SparklesIcon,
@@ -978,7 +978,7 @@ function PptxStageSurface({
             aria-label={labels.toggleFilmstrip}
             onClick={() => setFilmstripOpen((prev) => !prev)}
           >
-            <UiIcon icon={PanelLeftIcon} size={14} />
+            <UiIcon icon={PanelLeftCloseIcon} size={14} />
           </button>
 
           <button

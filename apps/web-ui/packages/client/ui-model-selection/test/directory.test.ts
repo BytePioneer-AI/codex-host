@@ -838,4 +838,104 @@ describe("ModelDirectoryResolver per-session catalog isolation", () => {
 
     for (const dispose of disposers) dispose();
   });
+
+  it("exits loading immediately when modelSelectionError arrives or when bound harness is in failures", () => {
+    const failedCatalog: ModelCatalog = {
+      default: { provider: "antigravity-cli", model: "gemini-4-neon" },
+      groups: [catalogValue.groups[1]!],
+      routableProviders: ["antigravity-cli"],
+      failures: [{ id: "codex", name: "Codex", message: "Codex model inspection timed out." }],
+      notInstalled: [],
+    };
+    const catalogStore = createSnapshotStore({
+      value: failedCatalog,
+      status: "ready" as const,
+      error: null,
+    });
+    const catalog = {
+      store: catalogStore,
+      load: async () => failedCatalog,
+      reasoningFor: () => undefined,
+    } as unknown as ModelCatalogDirectory;
+
+    const projected = createSnapshotStore<ModelSelectionProjection | undefined>({
+      lastUsed: null,
+      next: null,
+    });
+    const harnessIdentity = createSnapshotStore<{ id: string; name: string } | null>({
+      id: "codex",
+      name: "Codex",
+    });
+    const projectedError = createSnapshotStore<{ harnessId?: string; message: string } | null>(
+      null,
+    );
+
+    const directory = new ModelDirectory(
+      { selectModel: async () => ({ ok: true, value: undefined }) },
+      SessionId("thread-codex-failed"),
+      () => true,
+      catalog,
+      projected,
+      () => false,
+      undefined,
+      { projectedError, harnessIdentity },
+    );
+
+    // Bound harness "codex" is missing from ready groups -> exits loading immediately with failures visible.
+    expect(directory.store.getSnapshot()).toMatchObject({
+      status: "ready",
+      current: null,
+      boundHarnessId: "codex",
+      groups: [],
+      failures: [{ id: "codex", name: "Codex", message: "Codex model inspection timed out." }],
+    });
+
+    // When owner() also reports a projection error, directory transitions to error with its message.
+    projectedError.set({ harnessId: "codex", message: "Official Codex thread inspect failed" });
+    expect(directory.store.getSnapshot()).toMatchObject({
+      status: "error",
+      current: null,
+      boundHarnessId: "codex",
+      error: "Official Codex thread inspect failed",
+    });
+
+    directory.dispose();
+  });
+
+  it("exits loading after projectionSettleTimeoutMs if non-blank projection never lands", () => {
+    vi.useFakeTimers();
+    try {
+      const projected = createSnapshotStore<ModelSelectionProjection | undefined>({
+        lastUsed: null,
+        next: null,
+      });
+      const harnessIdentity = createSnapshotStore<{ id: string; name: string } | null>({
+        id: "codex",
+        name: "Codex",
+      });
+      const directory = new ModelDirectory(
+        { selectModel: async () => ({ ok: true, value: undefined }) },
+        SessionId("thread-stalled"),
+        () => true,
+        makeCatalog(),
+        projected,
+        () => false,
+        undefined,
+        { harnessIdentity, projectionSettleTimeoutMs: 200 },
+      );
+
+      expect(directory.store.getSnapshot().status).toBe("loading");
+      vi.advanceTimersByTime(210);
+      expect(directory.store.getSnapshot()).toMatchObject({
+        status: "ready",
+        current: null,
+        boundHarnessId: "codex",
+      });
+      expect(directory.store.getSnapshot().groups.map((g) => g.id)).toEqual(["codex"]);
+
+      directory.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

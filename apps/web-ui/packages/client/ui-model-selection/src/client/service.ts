@@ -40,6 +40,13 @@ declare module "@deepseek-ai/cordis" {
   }
 }
 
+declare module "@deepseek-ai/dsh-session-projection/types" {
+  interface SessionProjectionMap {
+    harnessIdentity: { id: string; name: string } | null;
+    modelSelectionError: { harnessId?: string; message: string } | null;
+  }
+}
+
 /** Live mutable state in one holder (service methods run behind the caller-ctx tracker). */
 interface LiveState {
   /** Directories keyed by Client binding, removed by their scope disposer. */
@@ -165,6 +172,7 @@ export class ModelDirectoryResolver extends Service {
     });
     ctx.effect(() => {
       const refreshOnFocus = () => {
+        if (this.catalog.store.getSnapshot().status === "loading") return;
         const now = Date.now();
         if (
           now - this.lastFocusRefreshAt < FOCUS_REFRESH_COOLDOWN_MS ||
@@ -352,6 +360,10 @@ export class ModelDirectoryResolver extends Service {
       binding.session.projections.faceOf("modelSelection"),
       () => binding.session.getSnapshot().blank,
       (name, attributes) => this.ctx.get("productAnalytics")?.track(name, attributes),
+      {
+        projectedError: binding.session.projections.faceOf("modelSelectionError"),
+        harnessIdentity: binding.session.projections.faceOf("harnessIdentity"),
+      },
     );
     live.directories.set(binding, directory);
     actx.effect(

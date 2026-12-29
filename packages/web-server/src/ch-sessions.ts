@@ -163,6 +163,7 @@ import {
 } from "./thread-tree-counts.ts";
 import {
   activeFlagsOf,
+  applyOwnerLoadFallback,
   buildLocalThreadCountNodes,
   catalogOwnership,
   globalProjectionValues,
@@ -1893,6 +1894,7 @@ export class ChSessions {
       currentValue: owner.effectivePermissionModeId ?? "",
     });
     const selection = ownerModelSelection(harnessId, owner);
+    view.log.setProjection("modelSelectionError", null);
     view.log.setProjection("modelSelection", { lastUsed: selection, next: selection });
   }
   private loadControls(
@@ -1920,9 +1922,15 @@ export class ChSessions {
               view.log.setProjection(WEB_HANDOFF_PROJECTION, owner.handoff ?? null);
               this.projectOwnerConfiguration(view, harnessId, owner);
             })
-            .catch(() => {
-              // Preserve confirmed configuration on failure; later reads retry.
+            .catch((error: unknown) => {
               this.controlsLoadedGeneration.delete(view);
+              if (isCurrent())
+                applyOwnerLoadFallback(
+                  view.log,
+                  harnessId,
+                  this.ownerConfigurations.get(id),
+                  error,
+                );
             });
       const inspectTask = this.catalog
         .inspect(harnessId, view.thread.cwd)
@@ -4043,6 +4051,7 @@ export class ChSessions {
           effectivePermissionModeId: previousConfig?.effectivePermissionModeId,
         });
         confirmedSelection = selection;
+        state.view?.log.setProjection("modelSelectionError", null);
         state.view?.log.setProjection("modelSelection", { lastUsed: selection, next: selection });
         return configuration;
       };

@@ -20,6 +20,7 @@ import {
   type StreamSink,
 } from "../src/transport.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
+import { FakeChHost } from "./support/ch-host.ts";
 import { nativeCodex } from "./support/native-codex.ts";
 
 class Streams extends StreamRegistry {
@@ -1190,5 +1191,45 @@ it("does not persist provisional warmed permissions, survives model changes duri
     model: { id: "claude-opus" },
     thinkingOptionId: "high",
     permissionModeId: "strict",
+  });
+});
+
+it("projects explicit modelSelectionError fallback when loadControls owner() fails on an unconfirmed thread", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-owner-load-error-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChHost());
+  const source = host.add("native-broken", root);
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/inspect") {
+      throw new RpcError("host/rejected", "Official Codex thread inspect failed");
+    }
+    return request<T>(method, params);
+  };
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  const streams = new Streams();
+  sessions.register(rpc, streams);
+
+  const initial = await rpc.dispatch("session/projections", {
+    args: { request: { sessionId: source.id } },
+  });
+  assert.ok(initial.ok);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  const afterFailure = await rpc.dispatch("session/projections", {
+    args: { request: { sessionId: source.id } },
+  });
+  assert.ok(afterFailure.ok);
+  const values = (afterFailure.value as { values: Record<string, unknown> }).values;
+  assert.deepEqual(values.modelSelection, { lastUsed: null, next: null });
+  assert.deepEqual(values.modelSelectionError, {
+    harnessId: "codex",
+    message: "Official Codex thread inspect failed",
   });
 });

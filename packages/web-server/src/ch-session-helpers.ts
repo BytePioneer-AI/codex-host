@@ -67,6 +67,44 @@ export function ownerModelSelection(
   };
 }
 
+/**
+ * When `codexhost/thread/inspect` fails during control loading, preserve any
+ * already confirmed `modelSelection` or fall back to a cached owner snapshot;
+ * otherwise emit an explicit unavailable/error projection so clients exit loading.
+ */
+export function applyOwnerLoadFallback(
+  log: {
+    readonly projections: Record<string, unknown>;
+    setProjection(key: string, value: unknown): void;
+  },
+  harnessId: string,
+  cachedOwner: OwnerConfigurationSnapshot | undefined,
+  error: unknown,
+): void {
+  const current = log.projections.modelSelection as
+    { lastUsed?: unknown; next?: unknown } | undefined;
+  if (current && (current.lastUsed != null || current.next != null)) {
+    return;
+  }
+  if (cachedOwner) {
+    log.setProjection("permissions", {
+      currentValue: cachedOwner.effectivePermissionModeId ?? "",
+    });
+    const selection = ownerModelSelection(harnessId, cachedOwner);
+    log.setProjection("modelSelectionError", null);
+    log.setProjection("modelSelection", { lastUsed: selection, next: selection });
+    return;
+  }
+  if (current === undefined) {
+    log.setProjection("modelSelection", { lastUsed: null, next: null });
+  }
+  const message =
+    error instanceof Error && error.message.trim().length > 0
+      ? error.message.trim()
+      : "Failed to load thread model configuration.";
+  log.setProjection("modelSelectionError", { harnessId, message });
+}
+
 export function catalogOwnership(page: CatalogPage, rows: ReadonlyMap<string, ChThread>) {
   const ownership = new Map<string, string>();
   for (const item of page.ownership) {

@@ -603,6 +603,12 @@ async function handlePatchUser({ request, db, userId, nowMs }) {
   });
 }
 
+function resolveRelayAdminUrl(env) {
+  const raw = typeof env?.RELAY_ADMIN_URL === "string" ? env.RELAY_ADMIN_URL.trim() : "";
+  if (!raw || !/^https:\/\/[^\s"'<>]+$/i.test(raw)) return "";
+  return raw;
+}
+
 export async function handleAdminRoute({
   request,
   url,
@@ -654,7 +660,11 @@ export async function handleAdminRoute({
       nowMs,
       isHttps,
     });
-    return adminJson(200, { ok: true, csrfToken }, { "set-cookie": cookieHeader });
+    return adminJson(
+      200,
+      { ok: true, csrfToken, relayAdminUrl: resolveRelayAdminUrl(env) },
+      { "set-cookie": cookieHeader },
+    );
   }
 
   const auth = await resolveAdminAuth(request, { env, db, keyInfo, nowMs });
@@ -686,6 +696,7 @@ export async function handleAdminRoute({
         authenticated: true,
         hasUserAdminList: auth.via === "user",
         csrfToken: auth.csrfToken,
+        relayAdminUrl: resolveRelayAdminUrl(env),
         adminUser: auth.user
           ? {
               id: auth.user.id,

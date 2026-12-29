@@ -12,6 +12,7 @@ export function renderAdminHtml({
   hasUserAdminList = false,
   csrfToken = "",
   adminUser = null,
+  relayAdminUrl = "",
 }) {
   const boot = safeJsonForScript({
     authenticated,
@@ -19,6 +20,7 @@ export function renderAdminHtml({
     csrfToken,
     adminUser,
     analyticsUrl: ANALYTICS_DASHBOARD_URL,
+    relayAdminUrl: authenticated ? relayAdminUrl : "",
   });
 
   return `<!doctype html>
@@ -374,6 +376,7 @@ ${ADMIN_ARTIFACTS_CSS}
       authenticated: BOOT.authenticated,
       csrfToken: BOOT.csrfToken || "",
       adminUser: BOOT.adminUser || null,
+      relayAdminUrl: BOOT.relayAdminUrl || "",
       activeView: readViewFromHash(),
       overview: null,
       users: { items: [], total: 0, page: 1, pageSize: 25, totalPages: 1 },
@@ -580,6 +583,7 @@ ${ADMIN_ARTIFACTS_CLIENT_JS}
           }
           state.authenticated = true;
           state.csrfToken = data.csrfToken || "";
+          state.relayAdminUrl = data.relayAdminUrl || "";
           if (state.activeView === "artifacts") {
             await Promise.all([loadAll(1), loadArtifactsAll()]);
           } else {
@@ -738,6 +742,7 @@ ${ADMIN_ARTIFACTS_CLIENT_JS}
                   <button type="button" id="tab-view-users" class="\${state.activeView === "users" ? "active" : ""}"><i class="sw-ico" aria-hidden="true">👥</i>用户管理</button>
                   <button type="button" id="tab-view-artifacts" class="\${state.activeView === "artifacts" ? "active" : ""}"><i class="sw-ico" aria-hidden="true">📦</i>产物分享</button>
                   <a href="\${esc(BOOT.analyticsUrl)}" rel="noopener"><i class="sw-ico" aria-hidden="true">📊</i>数据分析</a>
+                  \${state.relayAdminUrl ? '<a href="' + esc(state.relayAdminUrl) + '" target="_blank" rel="noopener noreferrer"><i class="sw-ico" aria-hidden="true">🛰️</i>中转管理</a>' : ""}
                 </nav>
               </div>
               <div class="controls">

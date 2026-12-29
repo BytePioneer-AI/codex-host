@@ -1,6 +1,6 @@
 /** Compact sidebar-footer account trigger paired with quick icon buttons. */
 import { useEffect, useState, type ReactNode } from "react";
-import { LaptopPhoneSyncIcon, UserIcon } from "@hugeicons/core-free-icons";
+import { LaptopPhoneSyncIcon, Ticket01Icon, UserIcon } from "@hugeicons/core-free-icons";
 import { IconSettingsOutlineMedium, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -22,6 +22,7 @@ export interface SidebarAccountBarProps {
   readonly updateAvailable: boolean;
   readonly readyVersion: string | null;
   readonly onOpenAccount: () => void;
+  readonly onOpenAnnualReport?: () => void;
   readonly onOpenRemoteAccess: () => void;
   readonly onOpenSettings: () => void;
   readonly trailing?: ReactNode;
@@ -78,6 +79,7 @@ export function SidebarAccountBar({
   updateAvailable,
   readyVersion,
   onOpenAccount,
+  onOpenAnnualReport,
   onOpenRemoteAccess,
   onOpenSettings,
   trailing,
@@ -133,6 +135,21 @@ export function SidebarAccountBar({
       </Tooltip>
 
       <div className={css.actions}>
+        {onOpenAnnualReport ? (
+          <Tooltip disabled={settingsOpen} label={t("annualReport.tooltip")} side="top" align="end">
+            <button
+              type="button"
+              className={css.annualButton}
+              data-sidebar-annual-report=""
+              aria-label={t("annualReport.tooltip")}
+              onClick={onOpenAnnualReport}
+            >
+              <UiIcon icon={Ticket01Icon} size={13} strokeWidth={1.65} className={css.annualIcon} />
+              <span className={css.annualLabel}>{t("annualReport.button")}</span>
+            </button>
+          </Tooltip>
+        ) : null}
+
         {trailing}
 
         <Tooltip disabled={settingsOpen} label={t("remoteAccess")} side="top" align="end">

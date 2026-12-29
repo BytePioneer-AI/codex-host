@@ -152,6 +152,12 @@ import {
   type HostReleaseAnnouncement,
 } from "./release-announcement.js";
 import { handleProductTelemetryRequest, type HostProductTelemetry } from "./product-telemetry.js";
+import type { AnnualReportService } from "./annual-report.js";
+import {
+  HostAnnualReportPrompt,
+  handleAnnualReportControlRequest,
+  isAnnualReportControlMethod,
+} from "./annual-report-prompt.js";
 import type { UsageStatistics } from "./usage-statistics.js";
 import { handleWebConnectDevicesRequest } from "./web-connect-devices.js";
 import { readFile } from "node:fs/promises";
@@ -205,6 +211,7 @@ export interface DesktopControlRequestHost {
   readonly enablement: HarnessEnablement;
   readonly modelPrices: ModelPriceCatalog;
   readonly usageStatistics: UsageStatistics | undefined;
+  readonly annualReport?: AnnualReportService | undefined;
   readonly externalAdapters: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
   readonly probeCache?: HarnessProbeCache;
   readonly invalidateAvailability?: (harnessId: string) => void;
@@ -336,6 +343,7 @@ function shouldPrepareAuthSessionInterrupt(
  */
 export class DesktopControlRequests {
   readonly #host: DesktopControlRequestHost;
+  #annualReportPrompt: HostAnnualReportPrompt | undefined;
   readonly #migrationCatalogs = new WeakMap<
     HarnessAdapter,
     { catalog: HarnessModelCatalog; until: number }
@@ -364,6 +372,11 @@ export class DesktopControlRequests {
 
   constructor(host: DesktopControlRequestHost) {
     this.#host = host;
+  }
+
+  #getAnnualReportPrompt(): HostAnnualReportPrompt {
+    this.#annualReportPrompt ??= new HostAnnualReportPrompt(this.#host.environment);
+    return this.#annualReportPrompt;
   }
 
   /** Returns false when `request` is not a control request, leaving it to Thread routing. */
@@ -668,6 +681,10 @@ export class DesktopControlRequests {
         this.#host.diagnose(error);
         await this.#host.writeJson(rpcError(request, -32000, errorMessage(error)));
       }
+      return true;
+    }
+    if (isAnnualReportControlMethod(request.method)) {
+      await handleAnnualReportControlRequest(this.#host, this.#getAnnualReportPrompt(), request);
       return true;
     }
     if (isModelPriceOverridesMethod(request.method)) {

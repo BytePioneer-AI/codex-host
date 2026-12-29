@@ -118,6 +118,9 @@ export const GITHUB_STAR_PROMPT_GET_METHOD = "codexhost/githubStar/prompt/get";
 export const GITHUB_STAR_PROMPT_ACTION_METHOD = "codexhost/githubStar/prompt/action";
 export const RELEASE_ANNOUNCEMENT_GET_METHOD = "codexhost/announcement/get";
 export const RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD = "codexhost/announcement/acknowledge";
+export const ANNUAL_REPORT_PROMPT_GET_METHOD = "codexhost/usage/annual-report/prompt/get";
+export const ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD =
+  "codexhost/usage/annual-report/prompt/acknowledge";
 export const VOICE_CONFIG_GET_METHOD = "codexhost/voice/config/get";
 export const VOICE_CONFIG_SET_METHOD = "codexhost/voice/config/set";
 export const VOICE_PREPARE_METHOD = "codexhost/voice/prepare";

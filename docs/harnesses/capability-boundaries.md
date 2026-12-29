@@ -83,7 +83,7 @@ Antigravity 通过官方 `agy acp`（要求 `agy >= 1.5.8`，已用本机 `1.5.9
 
 ## Command Code 原生接入
 
-Command Code（`command-code`，`command-code acp`）通过 ACP v1 接入，每个 Session 一个子进程；可用性检查只运行 `--version` 与 `status --json`，完整检查打开临时原生 Session 读取 Model、Effort 与权限模式。Model/Effort 通过 `session/set_config_option` 写入并以回执确认，权限模式通过 `session/set_mode`，`unattended-full-access` 新建后选择并核对 `bypass`。Taste 由原生 `~/.commandcode/taste/taste.md`、项目 `.commandcode/taste/taste.md` 与 `tasteLearning` 设置自动生效，ACP 没有逐 Session Taste 选择器，插件不改写配置也不传 `--skip-onboarding`。Turn 身份取原生 V3 转录中首条可见用户消息的 `meta.messageId`（`u:<id>`），历史直接解析 `~/.commandcode/projects/<project>/<sessionId>.jsonl`；`ask_user_question` 通过 `session/request_permission` 的 `option_<n>` 选项映射为单选 Question。没有 Fork/回滚、会话导入、Subagent 转写、自主 Turn、请求级计量或账号额度；站内登录仅支持 API Key 槽位。详见 [Command Code 接入](command-code/command-code-harness-integration.md)。
+Command Code（`command-code`，`command-code acp`）通过 ACP v1 接入，每个 Session 一个子进程；可用性检查只运行 `--version` 与 `status --json`，完整检查打开临时原生 Session 读取 Model、Effort 与权限模式。Model/Effort 通过 `session/set_config_option` 写入并以回执确认，权限模式通过 `session/set_mode`，`unattended-full-access` 新建后选择并核对 `bypass`。Taste 由原生 `~/.commandcode/taste/taste.md`、项目 `.commandcode/taste/taste.md` 与 `tasteLearning` 设置自动生效，ACP 没有逐 Session Taste 选择器，插件不改写配置也不传 `--skip-onboarding`。Turn 身份取原生 V3 转录中首条可见用户消息的 `meta.messageId`（`u:<id>`），历史直接解析 `~/.commandcode/projects/<project>/<sessionId>.jsonl`；`ask_user_question` 通过 `session/request_permission` 的 `option_<n>` 选项映射为单选 Question。没有 Fork/回滚、会话导入、Subagent 转写、自主 Turn 或请求级计量；账号额度通过活跃账号的只读账单查询展示，站内登录仅支持 API Key 槽位。详见 [Command Code 接入](command-code/command-code-harness-integration.md)。
 
 ## Copilot 原生接入
 

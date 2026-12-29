@@ -336,7 +336,6 @@ import {
   harnessWebUiOpenResultSchema,
   harnessModelSelectionStateSchema,
   harnessModelRefSchema,
-  harnessThinkingOptionIdSchema,
   hostItemIdSchema,
   hostThreadIdSchema,
   hostTurnIdSchema,

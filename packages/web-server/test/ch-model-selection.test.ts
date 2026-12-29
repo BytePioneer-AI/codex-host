@@ -1194,15 +1194,24 @@ it("does not persist provisional warmed permissions, survives model changes duri
   });
 });
 
-it("projects explicit modelSelectionError fallback when loadControls owner() fails on an unconfirmed thread", async (t) => {
+it("projects explicit modelSelectionError fallback when loadControls owner() fails on an unconfirmed thread and clears it on session/modelCatalog retry", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-owner-load-error-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const host = nativeCodex(new FakeChHost());
   const source = host.add("native-broken", root);
+  let inspectFails = true;
   const request = host.request.bind(host);
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
     if (method === "codexhost/thread/inspect") {
-      throw new RpcError("host/rejected", "Official Codex thread inspect failed");
+      if (inspectFails) {
+        throw new RpcError("host/rejected", "Official Codex thread inspect failed");
+      }
+      const result = await request<T>(method, params);
+      return {
+        ...result,
+        effectiveModel: { id: "gpt-5.4" },
+        effectiveThinkingOptionId: "high",
+      } as T;
     }
     return request<T>(method, params);
   };
@@ -1231,5 +1240,24 @@ it("projects explicit modelSelectionError fallback when loadControls owner() fai
   assert.deepEqual(values.modelSelectionError, {
     harnessId: "codex",
     message: "Official Codex thread inspect failed",
+  });
+
+  // Once the Host recovers, retrying via session/modelCatalog clears the error
+  // projection and publishes the recovered owner configuration.
+  inspectFails = false;
+  const retried = await rpc.dispatch("session/modelCatalog", {
+    args: { request: { sessionId: source.id, refresh: true } },
+  });
+  assert.ok(retried.ok);
+
+  const afterRetry = await rpc.dispatch("session/projections", {
+    args: { request: { sessionId: source.id } },
+  });
+  assert.ok(afterRetry.ok);
+  const recovered = (afterRetry.value as { values: Record<string, unknown> }).values;
+  assert.equal(recovered.modelSelectionError, null);
+  assert.deepEqual(recovered.modelSelection, {
+    lastUsed: { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+    next: { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
   });
 });

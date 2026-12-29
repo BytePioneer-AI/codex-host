@@ -79,6 +79,7 @@ export class ChHarnessCatalog {
   private readonly resolvedInspections = new Map<string, HarnessInspection>();
   private readonly timedOutInspections = new Set<Promise<HarnessInspection>>();
   private readonly settledTimedOutInspections = new Map<string, HarnessInspection>();
+  private readonly invalidationGenerations = new Map<string, number>();
   private readonly pendingRefreshes = new Map<
     string,
     { inspection: Promise<HarnessInspection>; notified: boolean; retryCredentials: boolean }
@@ -205,12 +206,17 @@ export class ChHarnessCatalog {
     return this.lastPlugins;
   }
   private invalidate(id: string, preserve?: Promise<HarnessInspection>): void {
+    let invalidatedAny = false;
     for (const [key, inspection] of this.inspections) {
       if (inspection !== preserve && JSON.parse(key)[0] === id) {
         this.inspections.delete(key);
         this.resolvedInspections.delete(key);
         this.timedOutInspections.delete(inspection);
+        invalidatedAny = true;
       }
+    }
+    if (invalidatedAny || !preserve) {
+      this.invalidationGenerations.set(id, (this.invalidationGenerations.get(id) ?? 0) + 1);
     }
     for (const key of this.settledTimedOutInspections.keys()) {
       if (JSON.parse(key)[0] === id) this.settledTimedOutInspections.delete(key);
@@ -475,14 +481,20 @@ export class ChHarnessCatalog {
       if (timer !== undefined) clearTimeout(timer);
     }
     if (!this.timedOutInspections.has(pending)) {
+      const pluginsGeneration = this.pluginsGeneration;
+      const invalidationGeneration = this.invalidationGenerations.get(id) ?? 0;
+      const isCurrentUnreplaced = () =>
+        !this.closed &&
+        !this.inspections.has(key) &&
+        pluginsGeneration === this.pluginsGeneration &&
+        invalidationGeneration === (this.invalidationGenerations.get(id) ?? 0);
       this.timedOutInspections.add(pending);
       void pending.then(
         (outcome) => {
           this.timedOutInspections.delete(pending);
           if (
             !this.closed &&
-            (this.inspections.get(key) === pending ||
-              (id === "codex" && !this.inspections.has(key)))
+            (this.inspections.get(key) === pending || (id === "codex" && isCurrentUnreplaced()))
           ) {
             if (id === "codex" && outcome.status !== "ready") {
               this.settledTimedOutInspections.set(key, outcome);
@@ -492,7 +504,7 @@ export class ChHarnessCatalog {
         },
         (error: unknown) => {
           this.timedOutInspections.delete(pending);
-          if (!this.closed && id === "codex" && !this.inspections.has(key)) {
+          if (id === "codex" && isCurrentUnreplaced()) {
             this.settledTimedOutInspections.set(key, failedInspection(error));
             this.events.emit("codexhost/harness-inspection-changed");
           }

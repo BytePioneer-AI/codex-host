@@ -12,14 +12,22 @@ const failed: HarnessInspection = {
   status: "unavailable",
   error: { code: "authenticationRequired", message: "Please log in", retryable: true },
 };
-function fixture() {
+function fixture(modelInspectTimeoutMs?: number) {
   const host = new FakeChChannel();
   const events = new EventHub("/unused");
   const emitted: string[] = [];
   events.emit = (event) => {
     emitted.push(event);
   };
-  const catalog = new ChHarnessCatalog(host, events);
+  const catalog = new ChHarnessCatalog(
+    host,
+    events,
+    async () => [],
+    undefined,
+    undefined,
+    undefined,
+    modelInspectTimeoutMs,
+  );
   emitted.length = 0; // Initial hello.
   const invalidate = (harnessId = "fake", directoryChanged?: boolean) => {
     for (const listener of host.listeners)
@@ -1259,4 +1267,50 @@ it("includes concrete Codex failure details in host/no-harness when no Harness i
     assert.match(error.message, /Codex: Magpie relay timed out/u);
     return true;
   });
+});
+
+it("does not cache stale failure when a timed-out Codex inspection settles after invalidation", async (t) => {
+  const { host, catalog, invalidate } = fixture(30);
+  t.after(() => catalog.close());
+  let codexCalls = 0;
+  const stale = Promise.withResolvers<HarnessInspection>();
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/plugins/list") return { plugins: [] } as T;
+    if (method === "codexhost/harness/inspect" && params.harnessId === "codex") {
+      codexCalls += 1;
+      if (codexCalls === 1) return stale.promise as Promise<T>;
+      return {
+        status: "ready",
+        catalog: {
+          models: [{ ref: { id: "gpt-5.4" }, label: "GPT-5.4" }],
+          defaultModel: { id: "gpt-5.4" },
+          thinkingOptions: [],
+        },
+        capabilities: {
+          configuration: {
+            selectModel: true,
+            selectThinkingOption: false,
+            selectPermissionMode: false,
+            permissionModeScope: "live",
+          },
+          history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+        },
+      } as T;
+    }
+    return request<T>(method, params);
+  };
+
+  // Initial read times out Codex while no other harness exists.
+  await assert.rejects(catalog.models(), { code: "host/no-harness" });
+  // Invalidate Codex before the timed-out probe settles.
+  invalidate("codex");
+  stale.reject(new RpcError("host/rejected", "Stale timeout error"));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  // Next normal read must re-probe the recovered Host instead of returning the stale failure.
+  const recovered = await catalog.models();
+  assert.equal(codexCalls, 2);
+  assert.deepEqual(recovered.routableProviders, ["codex"]);
+  assert.deepEqual(recovered.failures, []);
 });

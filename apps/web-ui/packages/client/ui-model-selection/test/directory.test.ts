@@ -938,4 +938,55 @@ describe("ModelDirectoryResolver per-session catalog isolation", () => {
       vi.useRealTimers();
     }
   });
+
+  it("restarts projectionSettleTimeoutMs when catalog.load() rejects with a retained ready catalog", async () => {
+    vi.useFakeTimers();
+    try {
+      const catalogStore = createSnapshotStore({
+        value: catalogValue,
+        status: "ready" as const,
+        error: null,
+      });
+      const catalog = {
+        store: catalogStore,
+        load: async () => {
+          throw new Error("Silent revalidate timed out");
+        },
+        reasoningFor: () => undefined,
+      } as unknown as ModelCatalogDirectory;
+      const projected = createSnapshotStore<ModelSelectionProjection | undefined>({
+        lastUsed: null,
+        next: null,
+      });
+      const harnessIdentity = createSnapshotStore<{ id: string; name: string } | null>({
+        id: "codex",
+        name: "Codex",
+      });
+      const directory = new ModelDirectory(
+        { selectModel: async () => ({ ok: true, value: undefined }) },
+        SessionId("thread-stalled-on-silent-timeout"),
+        () => true,
+        catalog,
+        projected,
+        () => false,
+        undefined,
+        { harnessIdentity, projectionSettleTimeoutMs: 200 },
+      );
+
+      expect(directory.store.getSnapshot().status).toBe("loading");
+      await expect(directory.load()).rejects.toThrow("Silent revalidate timed out");
+      expect(directory.store.getSnapshot().status).toBe("loading");
+
+      vi.advanceTimersByTime(210);
+      expect(directory.store.getSnapshot()).toMatchObject({
+        status: "ready",
+        current: null,
+        boundHarnessId: "codex",
+      });
+
+      directory.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

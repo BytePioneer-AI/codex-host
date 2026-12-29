@@ -53,6 +53,23 @@ export interface OwnerConfigurationSnapshot {
   effectivePermissionModeId?: string | undefined;
 }
 
+export function extractOwnerConfiguration(
+  inspection: OwnerConfigurationSnapshot,
+): OwnerConfigurationSnapshot | undefined {
+  if (
+    inspection.effectiveModel === undefined &&
+    inspection.effectiveThinkingOptionId === undefined &&
+    inspection.effectivePermissionModeId === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    effectiveModel: inspection.effectiveModel,
+    effectiveThinkingOptionId: inspection.effectiveThinkingOptionId,
+    effectivePermissionModeId: inspection.effectivePermissionModeId,
+  };
+}
+
 /** Canonical selection shared by the confirmed RPC reply and its Session projection. */
 export function ownerModelSelection(
   provider: string,
@@ -65,6 +82,47 @@ export function ownerModelSelection(
       ? { reasoningEffort: owner.effectiveThinkingOptionId }
       : {}),
   };
+}
+
+export function applyOwnerConfiguration(
+  log: { setProjection(key: string, value: unknown): void },
+  harnessId: string,
+  owner: OwnerConfigurationSnapshot,
+): void {
+  log.setProjection("permissions", { currentValue: owner.effectivePermissionModeId ?? "" });
+  const selection = ownerModelSelection(harnessId, owner);
+  log.setProjection("modelSelectionError", null);
+  log.setProjection("modelSelection", { lastUsed: selection, next: selection });
+}
+
+export function shouldReprojectOwnerConfiguration(projections: Record<string, unknown>): boolean {
+  if (projections.modelSelectionError != null) return true;
+  const current = projections.modelSelection as { lastUsed?: unknown; next?: unknown } | undefined;
+  return current === undefined || (current.lastUsed == null && current.next == null);
+}
+
+/**
+ * Reproject confirmed owner configuration after a `session/modelCatalog` retry
+ * when the Session previously had an owner-load error or unresolved selection.
+ */
+export function reconcileRecoveredOwnerProjection(
+  view:
+    | {
+        readonly log: {
+          readonly projections: Record<string, unknown>;
+          setProjection(key: string, value: unknown): void;
+        };
+      }
+    | undefined,
+  owner: (OwnerConfigurationSnapshot & { handoff?: unknown; harnessId: string }) | undefined,
+  handoffKey: string,
+  isCurrent: () => boolean,
+): void {
+  if (!owner || !view || !isCurrent() || !shouldReprojectOwnerConfiguration(view.log.projections)) {
+    return;
+  }
+  view.log.setProjection(handoffKey, owner.handoff ?? null);
+  applyOwnerConfiguration(view.log, owner.harnessId, owner);
 }
 
 /**
@@ -87,12 +145,7 @@ export function applyOwnerLoadFallback(
     return;
   }
   if (cachedOwner) {
-    log.setProjection("permissions", {
-      currentValue: cachedOwner.effectivePermissionModeId ?? "",
-    });
-    const selection = ownerModelSelection(harnessId, cachedOwner);
-    log.setProjection("modelSelectionError", null);
-    log.setProjection("modelSelection", { lastUsed: selection, next: selection });
+    applyOwnerConfiguration(log, harnessId, cachedOwner);
     return;
   }
   if (current === undefined) {

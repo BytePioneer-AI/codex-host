@@ -168,8 +168,11 @@ export class ModelDirectory {
     this.assertAvailable();
     this.clearProjectionSettleTimer();
     this.projectionTimedOut = false;
-    await this.catalog.load();
-    this.syncInputs();
+    try {
+      await this.catalog.load();
+    } finally {
+      this.syncInputs();
+    }
     return this.store.getSnapshot();
   }
 

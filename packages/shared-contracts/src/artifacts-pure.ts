@@ -112,6 +112,7 @@ export const ARTIFACT_PATH_MAX_CHARS = 256;
 export const ARTIFACT_INLINE_FILE_MAX_BYTES = 1_572_864; // 1.5 MiB within 2 MiB control envelope
 export const ARTIFACT_DISK_FILE_MAX_BYTES = 5 * 1024 * 1024; // 5 MiB
 export const ARTIFACT_VERSION_MAX_BYTES = 10 * 1024 * 1024; // 10 MiB
+export const ARTIFACT_SHARE_RENDERED_SVG_MAX_CHARS = 4 * 1024 * 1024; // 4 MiB rendered vector SVG payload
 export const ARTIFACT_VERSION_MAX_FILES = 128;
 export const ARTIFACT_MAX_PATCHES_PER_UPDATE = 50;
 export const ARTIFACT_TRASH_RETENTION_DAYS = 30;

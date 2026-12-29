@@ -29,6 +29,12 @@ import {
   isReactWebEntryPath,
   loadDefaultReactRuntimeBytes,
 } from "./web-react-bundle.ts";
+import {
+  renderDataArtifactHtml,
+  renderDiagramFallbackHtml,
+  renderInteractiveDiagramHtml,
+  sanitizeRenderedSvg,
+} from "./share-renderers.ts";
 
 export interface PackedShareFile {
   readonly path: string;
@@ -109,8 +115,6 @@ function escapeHtml(text: string): string {
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
 }
-
-const MAX_INLINE_TEXT_PREVIEW_CHARS = 256 * 1024;
 
 function formatByteSize(bytes: number): string {
   if (bytes < 1024) return `${String(bytes)} B`;
@@ -206,10 +210,6 @@ function renderImageShellHtml(title: string, assetPath: string, includeDownload 
 `;
 }
 
-function renderSvgDiagramShellHtml(title: string): string {
-  return renderImageShellHtml(title, "diagram.svg", false);
-}
-
 function renderDownloadShellHtml(
   title: string,
   assetPath: string,
@@ -285,72 +285,6 @@ function renderDownloadShellHtml(
   <a class="dl" href="${safeHref}" download="${safeName}">Download file</a>
 </header>
 ${embedBlock}
-</body>
-</html>
-`;
-}
-
-function renderTextDiagramShellHtml(
-  title: string,
-  source: string,
-  downloadAssetPath?: string,
-): string {
-  const safeTitle = escapeHtml(title);
-  const truncated = source.length > MAX_INLINE_TEXT_PREVIEW_CHARS;
-  const previewSource = truncated ? `${source.slice(0, MAX_INLINE_TEXT_PREVIEW_CHARS)}\n…` : source;
-  const downloadHtml = downloadAssetPath
-    ? `<a class="dl" href="${escapeHtml(encodeRelativeHref(downloadAssetPath))}" download="${escapeHtml(downloadAssetPath)}">Download ${escapeHtml(downloadAssetPath)}</a>`
-    : "";
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${safeTitle}</title>
-<style>
-  :root { color-scheme: light dark; }
-  body {
-    max-width: 960px;
-    margin: 36px auto;
-    padding: 0 20px 64px;
-    font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    color: #18181b;
-    background: #ffffff;
-  }
-  header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 16px;
-  }
-  h1 { font-size: 20px; margin: 0; }
-  .dl {
-    font-size: 13px;
-    color: inherit;
-    text-decoration: none;
-    padding: 6px 12px;
-    border: 1px solid #d4d4d8;
-    border-radius: 8px;
-  }
-  pre {
-    margin: 0;
-    padding: 16px 18px;
-    border-radius: 10px;
-    overflow-x: auto;
-    background: #f4f4f5;
-    font: 13.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  }
-  @media (prefers-color-scheme: dark) {
-    body { color: #e4e4e7; background: #111113; }
-    .dl { border-color: #3f3f46; }
-    pre { background: #1e1e22; }
-  }
-</style>
-</head>
-<body>
-<header><h1>${safeTitle}</h1>${downloadHtml}</header>
-<pre><code>${escapeHtml(previewSource)}</code></pre>
 </body>
 </html>
 `;
@@ -458,6 +392,7 @@ export async function packArtifactForShare(
     readonly version?: number | undefined;
     readonly reactRuntimeDistDir?: string | undefined;
     readonly reactRuntimeBytes?: Buffer | undefined;
+    readonly renderedSvg?: string | undefined;
   },
 ): Promise<PackedArtifactBundle> {
   const [rawDetail, rawManifest] = await Promise.all([
@@ -578,9 +513,13 @@ export async function packArtifactForShare(
       path: entryPath,
     });
     const assetPath = safeAssetSharePath(entryPath, "data.json");
-    const shellHtml = isBinaryArtifactPath(entryPath)
-      ? renderDownloadShellHtml(artifact.title, assetPath, mediaType, bytes.byteLength, false)
-      : renderTextDiagramShellHtml(artifact.title, bytes.toString("utf8"), assetPath);
+    const shellHtml = renderDataArtifactHtml({
+      title: artifact.title,
+      entryPath,
+      assetPath,
+      mediaType,
+      bytes,
+    });
     const files: PackedShareFile[] = [
       {
         path: "index.html",
@@ -613,18 +552,52 @@ export async function packArtifactForShare(
     const lowerEntry = entryPath.toLowerCase();
     let files: PackedShareFile[];
     if (lowerEntry.endsWith(".svg") || mediaType.toLowerCase().includes("image/svg+xml")) {
-      files = [
-        {
-          path: "index.html",
-          mediaType: "text/html; charset=utf-8",
-          bytes: Buffer.from(renderSvgDiagramShellHtml(artifact.title), "utf8"),
-        },
-        {
-          path: "diagram.svg",
-          mediaType: "image/svg+xml",
-          bytes,
-        },
-      ];
+      const cleanedSvg = sanitizeRenderedSvg(bytes.toString("utf8"));
+      if (cleanedSvg !== null) {
+        files = [
+          {
+            path: "index.html",
+            mediaType: "text/html; charset=utf-8",
+            bytes: Buffer.from(
+              renderInteractiveDiagramHtml({
+                title: artifact.title,
+                formatLabel: "SVG",
+                svgAssetPath: "diagram.svg",
+              }),
+              "utf8",
+            ),
+          },
+          {
+            path: "diagram.svg",
+            mediaType: "image/svg+xml",
+            bytes: Buffer.from(cleanedSvg, "utf8"),
+          },
+        ];
+      } else {
+        const assetPath = safeAssetSharePath(entryPath, "diagram.svg");
+        files = [
+          {
+            path: "index.html",
+            mediaType: "text/html; charset=utf-8",
+            bytes: Buffer.from(
+              renderDiagramFallbackHtml({
+                title: artifact.title,
+                assetPath,
+                formatLabel: "SVG",
+                mediaType,
+                byteLength: bytes.byteLength,
+                textSource: bytes.toString("utf8"),
+              }),
+              "utf8",
+            ),
+          },
+          {
+            path: assetPath,
+            mediaType,
+            bytes,
+          },
+        ];
+      }
     } else if (lowerEntry.endsWith(".html") || lowerEntry.endsWith(".htm")) {
       files = [
         {
@@ -634,16 +607,76 @@ export async function packArtifactForShare(
         },
       ];
     } else {
-      files = [
-        {
-          path: "index.html",
-          mediaType: "text/html; charset=utf-8",
-          bytes: Buffer.from(
-            renderTextDiagramShellHtml(artifact.title, bytes.toString("utf8")),
-            "utf8",
-          ),
-        },
-      ];
+      const isExcalidraw =
+        lowerEntry.endsWith(".excalidraw") ||
+        lowerEntry.endsWith(".excalidraw.json") ||
+        mediaType.toLowerCase().includes("excalidraw");
+      const isMermaid =
+        lowerEntry.endsWith(".mmd") ||
+        lowerEntry.endsWith(".mermaid") ||
+        mediaType.toLowerCase().includes("mermaid");
+      const formatLabel = isExcalidraw ? "Excalidraw" : isMermaid ? "Mermaid" : "Diagram";
+      const fallbackName = isExcalidraw
+        ? "diagram.excalidraw"
+        : isMermaid
+          ? "diagram.mmd"
+          : "diagram.txt";
+      const rawSourcePath = safeAssetSharePath(entryPath, fallbackName);
+      const sourceAssetPath =
+        rawSourcePath.toLowerCase() === "diagram.svg" ? fallbackName : rawSourcePath;
+      const cleanedSvg =
+        typeof params.renderedSvg === "string" ? sanitizeRenderedSvg(params.renderedSvg) : null;
+
+      if (cleanedSvg !== null) {
+        files = [
+          {
+            path: "index.html",
+            mediaType: "text/html; charset=utf-8",
+            bytes: Buffer.from(
+              renderInteractiveDiagramHtml({
+                title: artifact.title,
+                formatLabel,
+                svgAssetPath: "diagram.svg",
+                sourceAssetPath,
+              }),
+              "utf8",
+            ),
+          },
+          {
+            path: "diagram.svg",
+            mediaType: "image/svg+xml",
+            bytes: Buffer.from(cleanedSvg, "utf8"),
+          },
+          {
+            path: sourceAssetPath,
+            mediaType,
+            bytes,
+          },
+        ];
+      } else {
+        files = [
+          {
+            path: "index.html",
+            mediaType: "text/html; charset=utf-8",
+            bytes: Buffer.from(
+              renderDiagramFallbackHtml({
+                title: artifact.title,
+                assetPath: sourceAssetPath,
+                formatLabel,
+                mediaType,
+                byteLength: bytes.byteLength,
+                ...(isExcalidraw ? {} : { textSource: bytes.toString("utf8") }),
+              }),
+              "utf8",
+            ),
+          },
+          {
+            path: sourceAssetPath,
+            mediaType,
+            bytes,
+          },
+        ];
+      }
     }
     const totalBytes = assertBundleLimits(files);
     return {

@@ -384,6 +384,7 @@ export class WebArtifactsSharing {
       version: params.version,
       reactRuntimeDistDir: this.options.reactRuntimeDistDir,
       reactRuntimeBytes: this.options.reactRuntimeBytes,
+      renderedSvg: params.renderedSvg,
     });
 
     const nowIso = new Date(this.now()).toISOString();
@@ -542,6 +543,7 @@ export class WebArtifactsSharing {
       version: params.version,
       reactRuntimeDistDir: this.options.reactRuntimeDistDir,
       reactRuntimeBytes: this.options.reactRuntimeBytes,
+      renderedSvg: params.renderedSvg,
     });
     const nowIso = new Date(this.now()).toISOString();
     let shareRecord: ArtifactShareRecord;

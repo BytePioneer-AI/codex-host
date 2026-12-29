@@ -1,6 +1,11 @@
+import { mkdir } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import type { JsonObject } from "@codexhost/protocol-core";
 
+import {
+  FileExternalThreadQueueStore,
+  externalThreadQueuePath,
+} from "../src/external-thread-queue-store.js";
 import {
   createFixture,
   messageParams,
@@ -63,6 +68,42 @@ it("automatically advances after a definite native refusal, which is safe to rep
   }
 });
 
+it("keeps the input queued if send-now cannot write its checkpoint", async () => {
+  const fixture = createFixture();
+  fixture.adapter.supportsSteer = true;
+  try {
+    const threadId = await startPiThread(fixture);
+    await startPiTurn(fixture, threadId);
+    const session = fixture.adapter.sessions[0];
+    if (!session) throw new Error("Missing fake session");
+    const execute = vi.spyOn(session, "execute");
+    // A directory at the queue file path rejects atomic replacement on every platform.
+    await mkdir(externalThreadQueuePath(fixture.mappingStoreDirectory, threadId), {
+      recursive: true,
+    });
+    const added = await fixture.host.handleClientRequest("thread/queue/add", {
+      threadId,
+      input: text("send once"),
+      clientUserMessageId: "once",
+    });
+    const { id } = (added.result as { queuedSubmission: { id: string } }).queuedSubmission;
+    const reply = await fixture.host.handleClientRequest("codexhost/thread/queue/send-now", {
+      threadId,
+      itemId: id,
+    });
+    expect(reply).toMatchObject({
+      error: { code: -32074, message: "Cannot save queued input before steering" },
+    });
+    expect(execute).not.toHaveBeenCalled();
+    expect((await fixture.host.clientSnapshot(threadId)).queue).toMatchObject({
+      items: [{ id }],
+      pausedReason: null,
+    });
+  } finally {
+    await stopFixture(fixture);
+  }
+});
+
 it("retains an unknown send-now entry for deletion without automatically resending it", async () => {
   const fixture = createFixture();
   fixture.adapter.supportsSteer = true;
@@ -79,13 +120,19 @@ it("retains an unknown send-now entry for deletion without automatically resendi
     });
     const added = await fixture.collector.waitFor((message) => requestId(message, 10));
     const item = (added.result as { queuedSubmission: { id: string } }).queuedSubmission;
-    execute.mockRejectedValueOnce(new Error("Native input outcome is unknown"));
+    const files = new FileExternalThreadQueueStore(fixture.mappingStoreDirectory);
+    let checkpoint: string[] | undefined;
+    execute.mockImplementationOnce(async () => {
+      checkpoint = (await files.loadAll()).find((row) => row.threadId === threadId)?.blockedItemIds;
+      throw new Error("Native input outcome is unknown");
+    });
     expect(
       await fixture.host.handleClientRequest("codexhost/thread/queue/send-now", {
         threadId,
         itemId: item.id,
       }),
     ).toMatchObject({ error: { code: -32074 } });
+    expect(checkpoint).toEqual([item.id]);
     expect((await fixture.host.clientSnapshot(threadId)).queue?.pausedReason).toBe(
       "outcome-unknown",
     );

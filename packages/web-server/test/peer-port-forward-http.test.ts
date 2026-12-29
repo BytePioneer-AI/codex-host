@@ -20,7 +20,12 @@ function connection(active: PortMapEntry = primary, others: PortMapEntry[] = [])
       return Buffer.concat(output).toString("latin1");
     };
   }
-  return { ...filter, send: feed(filter.clientToRemote), reply: feed(filter.remoteToClient) };
+  return {
+    ...filter,
+    send: feed(filter.clientToRemote),
+    reply: feed(filter.remoteToClient),
+    drainClient: () => Buffer.concat(filter.drainClientToRemote()).toString("latin1"),
+  };
 }
 
 it("changes only mapped authorities and preserves path bytes, exact origins and unrelated fields", () => {
@@ -152,6 +157,60 @@ it("keeps HTTP after failed negotiations, even when the rejection advertises Upg
       assert.equal(c.reply(empty), empty.replace(deny, ""));
     }
   }
+});
+
+it("normalizes identical duplicate Content-Length headers for framing while rejecting conflicts", () => {
+  const c = connection();
+  const req =
+    "POST / HTTP/1.1\r\nHost: localhost:55000\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello";
+  assert.equal(c.send(req + get, 3), req.replace("55000", "8080") + mapped);
+  const res = `HTTP/1.1 200 OK\r\n${deny}Content-Length: 2\r\nContent-Length: 2\r\n\r\nok`;
+  assert.equal(c.reply(res + empty, 2), res.replace(deny, "") + empty.replace(deny, ""));
+
+  const comma = "POST / HTTP/1.1\r\nHost: localhost:55000\r\nContent-Length: 5, 5\r\n\r\nworld";
+  assert.equal(c.send(comma + get), comma.replace("55000", "8080") + mapped);
+  assert.equal(c.reply(empty + empty), empty.replace(deny, "").repeat(2));
+
+  for (const invalid of [
+    "Content-Length: 5\r\nContent-Length: 6",
+    "Content-Length: 5\r\nContent-Length: 05",
+    "Content-Length: 5\r\nContent-Length: ",
+    "Content-Length: 5,6",
+    "Content-Length: 5,",
+  ]) {
+    const bad = connection();
+    const msg = `POST / HTTP/1.1\r\nHost: localhost:55000\r\n${invalid}\r\n\r\nhello`;
+    assert.equal(bad.send(msg + get), msg + get);
+  }
+});
+
+it("holds early pipelined HTTP requests during Upgrade negotiation and decides on the final reply", () => {
+  const rejected = connection();
+  const earlyGet = "GET /next HTTP/1.1\r\nHost: localhost:55000\r\n\r\n";
+  const earlyMapped = earlyGet.replace("55000", "8080");
+  assert.equal(rejected.send(upgrade, 2), upgrade.replace("55000", "8080"));
+  assert.equal(rejected.send(earlyGet, 3), "");
+  const reject200 = `HTTP/1.1 200 OK\r\n${deny}Content-Length: 0\r\n\r\n`;
+  const redirect = `HTTP/1.1 302 Found\r\n${deny}Location: http://127.0.0.1:8080/after\r\nContent-Length: 0\r\n\r\n`;
+  assert.equal(rejected.reply(reject200, 2), reject200.replace(deny, ""));
+  assert.equal(rejected.drainClient(), earlyMapped);
+  assert.equal(rejected.reply(redirect, 2), redirect.replace(deny, "").replace("8080", "55000"));
+
+  // Coalesced rejection + second response in one chunk must still rewrite the second response.
+  const coalesced = connection();
+  assert.equal(coalesced.send(upgrade + earlyGet), upgrade.replace("55000", "8080"));
+  assert.equal(
+    coalesced.reply(reject200 + redirect),
+    reject200.replace(deny, "") + redirect.replace(deny, "").replace("8080", "55000"),
+  );
+  assert.equal(coalesced.drainClient(), earlyMapped);
+
+  // Accepted 101 must release the held bytes verbatim without rewriting Host.
+  const accepted = connection();
+  assert.equal(accepted.send(upgrade + earlyGet), upgrade.replace("55000", "8080"));
+  const accept101 = `HTTP/1.1 101 Switching Protocols\r\n${deny}\r\n`;
+  assert.equal(accepted.reply(accept101), accept101.replace(deny, ""));
+  assert.equal(accepted.drainClient(), earlyGet);
 });
 
 it("commits both directions on 101 or successful CONNECT, preserving early and coalesced bytes", () => {

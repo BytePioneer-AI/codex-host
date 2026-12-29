@@ -542,6 +542,9 @@ export class PeerPortForwardClient {
             });
           }
         }
+        for (const chunk of rewriter.drainClientToRemote()) {
+          if (!writeToUpstream(chunk)) return;
+        }
       });
       remoteSocket.on("end", () => {
         if (cleanedUp) return;
@@ -787,6 +790,9 @@ export class PeerPortForwardClient {
                 if (!cleanedUp) upstream.resume();
               });
             }
+          }
+          for (const chunk of rewriter.drainClientToRemote()) {
+            if (!sendUpstreamChunk(chunk)) return;
           }
         });
 

@@ -642,6 +642,60 @@ it("forwards HTTP with header rewriting, iframe unblocking, WebSocket upgrade, f
     );
   }
 
+  // A pipelined HTTP request sent before an Upgrade reply must drain and rewrite after rejection.
+  const seenRequests: string[] = [];
+  const rejectUpgradeServer = createTcpServer((socket) => {
+    socket.on("error", () => socket.destroy());
+    let buf = "";
+    let step = 0;
+    socket.on("data", (chunk) => {
+      buf += chunk.toString("latin1");
+      while (buf.includes("\r\n\r\n")) {
+        const end = buf.indexOf("\r\n\r\n") + 4;
+        seenRequests.push(buf.slice(0, end));
+        buf = buf.slice(end);
+        if (step === 0) {
+          socket.write("HTTP/1.1 200 OK\r\nX-Frame-Options: DENY\r\nContent-Length: 0\r\n\r\n");
+        } else {
+          socket.end(
+            `HTTP/1.1 302 Found\r\nX-Frame-Options: DENY\r\nLocation: http://127.0.0.1:${String(rejectUpgradePort)}/after\r\nContent-Length: 0\r\n\r\n`,
+          );
+        }
+        step += 1;
+      }
+    });
+  });
+  t.after(() => rejectUpgradeServer.close());
+  const rejectUpgradePort = await listenTcp(rejectUpgradeServer);
+  for (const forward of [
+    await forwardClient.ensureLocalForward("127.0.0.1", rejectUpgradePort),
+    await forwardClient.ensureForward(mockPeer, "127.0.0.1", rejectUpgradePort),
+  ]) {
+    seenRequests.length = 0;
+    const socket = netConnect({ host: "127.0.0.1", port: forward.localPort });
+    t.after(() => socket.destroy());
+    socket.setTimeout(3000, () => socket.destroy(new Error("Upgrade pipeline stalled")));
+    const replies: Buffer[] = [];
+    socket.write(
+      `GET /up HTTP/1.1\r\nHost: localhost:${forward.localPort}\r\nUpgrade: example/1\r\n\r\n` +
+        `GET /next HTTP/1.1\r\nHost: localhost:${forward.localPort}\r\n\r\n`,
+    );
+    for await (const chunk of socket) {
+      replies.push(chunk);
+    }
+    const responseText = Buffer.concat(replies).toString("latin1");
+    assert.equal(seenRequests.length, 2);
+    assert.match(
+      seenRequests[1]!,
+      new RegExp(`Host: localhost:${String(rejectUpgradePort)}\r\n`, "u"),
+    );
+    assert.doesNotMatch(responseText, /X-Frame-Options:/iu);
+    assert.match(
+      responseText,
+      new RegExp(`Location: http://127\\.0\\.0\\.1:${String(forward.localPort)}/after\r\n`, "u"),
+    );
+  }
+
   // 10. Closing Peer tears down its local listener cleanly.
   forwardClient.closePeer(hostId);
   await delay(20);

@@ -196,6 +196,24 @@ function parseFields(raw: string, policies: Map<string, Policy>) {
   return { text: result.join("\r\n") + "\r\n\r\n", metadata };
 }
 
+function parseContentLength(raw: string): number | undefined {
+  const parts = raw.split(",").map((part) => part.trim());
+  const first = parts[0]!;
+  if (!/^\d+$/u.test(first) || !parts.every((part) => part === first)) return undefined;
+  const value = Number(first);
+  return Number.isSafeInteger(value) ? value : undefined;
+}
+
+function mayStartHttpRequest(data: string): boolean {
+  const lineEnd = data.indexOf("\r\n");
+  if (lineEnd < 0) {
+    if (data.length > blockBudget || data.includes("\n")) return false;
+    const probe = data.slice(0, probeLength);
+    return verbs.some((token) => token.startsWith(probe) || probe.startsWith(token));
+  }
+  return /^(\S+) \S+ HTTP\/1\.\d$/u.test(data.slice(0, lineEnd));
+}
+
 type Exchange = { method: string; negotiate: boolean };
 
 /** One pair of filters per TCP connection. The transport owns dialing, flow control and FINs. */
@@ -203,6 +221,8 @@ export function createForwardFilter(active: PortMapEntry, bindings: () => readon
   const rules = fieldPolicies(active, bindings);
   const outstanding: Exchange[] = [];
   let tunnel = false;
+  let awaitingReply = false;
+  let releaseClient = () => {};
 
   function* messages(input: Input, request: boolean): Reader<void> {
     const signatures = request ? verbs : ["HTTP/1."];
@@ -224,6 +244,7 @@ export function createForwardFilter(active: PortMapEntry, bindings: () => readon
       if (!head) return;
       const { metadata } = head;
       let negotiation: Exchange | undefined;
+      let resolvedNegotiation = false;
       if (request) {
         const method = match[1];
         const negotiate = method === "CONNECT" || metadata.has("upgrade");
@@ -238,22 +259,22 @@ export function createForwardFilter(active: PortMapEntry, bindings: () => readon
           input.emitPending(head.text);
           return;
         }
-        if (!interim) exchange.negotiate = false;
+        if (!interim && exchange.negotiate) {
+          exchange.negotiate = false;
+          resolvedNegotiation = true;
+        }
         if (interim || exchange.method === "HEAD" || status === 204 || status === 304) {
           input.emitPending(head.text);
+          if (resolvedNegotiation) releaseClient();
           continue;
         }
       }
 
       const encoding = metadata.get("transfer-encoding");
-      const length = metadata.get("content-length");
-      if (
-        length !== undefined &&
-        (!/^\d+$/u.test(length) || !Number.isSafeInteger(Number(length)))
-      ) {
-        return;
-      }
-      if (encoding !== undefined && length !== undefined) return;
+      const rawLength = metadata.get("content-length");
+      const length = rawLength === undefined ? undefined : parseContentLength(rawLength);
+      if (rawLength !== undefined && length === undefined) return;
+      if (encoding !== undefined && rawLength !== undefined) return;
       input.emitPending(head.text);
       if (encoding !== undefined) {
         if (
@@ -263,47 +284,88 @@ export function createForwardFilter(active: PortMapEntry, bindings: () => readon
           return;
         }
       } else if (length !== undefined) {
-        yield* input.payload(Number(length));
+        yield* input.payload(length);
       } else if (!request) {
         // Close-delimited response, including unbounded event streams.
         return;
       }
-      // Optimistic protocol bytes may precede the reply. Only the final reply commits the switch.
+      if (resolvedNegotiation) releaseClient();
+      // Hold plausible pipelined HTTP requests until the final reply so rejected upgrades keep
+      // rewriting them and accepted upgrades flush them verbatim; forward non-HTTP bytes at once.
+      let optimistic = false;
       while (negotiation?.negotiate) {
+        if (!input.bytes.length) {
+          awaitingReply = true;
+          yield;
+          awaitingReply = false;
+        }
+        if (!negotiation.negotiate) break;
+        if (optimistic) {
+          input.copy();
+          continue;
+        }
+        const combined = input.pending + input.bytes.toString("latin1");
+        if (combined.length <= blockBudget && mayStartHttpRequest(combined)) {
+          input.pending = combined;
+          input.bytes = Buffer.alloc(0);
+          continue;
+        }
+        optimistic = true;
+        input.emitPending();
         input.copy();
-        yield;
       }
+      if (optimistic) return;
     }
   }
 
   function channel(request: boolean) {
     const input = new Input();
     const reader = messages(input, request);
+    const drain = () => input.output.splice(0);
     const flush = () => {
+      awaitingReply = false;
       input.emitPending();
-      return input.output.splice(0);
+      return drain();
     };
     const push = (bytes: Buffer) => {
-      if (!bytes.length) return [];
+      if (!bytes.length) return request ? drain() : [];
       input.bytes = bytes;
       if (tunnel || reader.next().done) {
         tunnel = true;
         outstanding.length = 0;
         input.emitPending();
         input.copy();
+        if (!request) releaseClient();
       }
-      const result = input.output;
-      input.output = [];
-      return result;
+      return drain();
     };
-    return { push, flush };
+    const release = () => {
+      if (tunnel) {
+        awaitingReply = false;
+        input.emitPending();
+        return;
+      }
+      if (!awaitingReply || !input.pending) return;
+      const held = Buffer.from(input.pending, "latin1");
+      input.pending = "";
+      input.bytes = held;
+      if (reader.next().done) {
+        tunnel = true;
+        outstanding.length = 0;
+        input.emitPending();
+        input.copy();
+      }
+    };
+    return { push, flush, drain, release };
   }
 
   const client = channel(true);
   const remote = channel(false);
+  releaseClient = client.release;
   return {
     clientToRemote: client.push,
     remoteToClient: remote.push,
+    drainClientToRemote: client.drain,
     flushClientToRemote: client.flush,
     flushRemoteToClient: remote.flush,
   };

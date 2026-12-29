@@ -704,6 +704,11 @@
   color: var(--arsm-muted);
 }
 
+.ar-share-loading .ar-pulse-dot {
+  flex: none;
+  background: var(--arsm-accent, #3b82f6);
+}
+
 @media (max-width: 560px) {
   .ar-url-box__input {
     font-size: 16px;

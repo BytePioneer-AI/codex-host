@@ -38,7 +38,6 @@ import {
   maskMiddleName,
   resolveArchetypeDisplay,
   resolveJournalTitle,
-  resolvePrivacyFooter,
   type AnnualReportFormatContext,
   type AnnualReportPrivacy,
   type AnnualReportTheme,
@@ -59,8 +58,8 @@ export function renderScrapbookPageHeader(
   eyebrow: string,
   title: string,
   badgeText: string,
-  privacyActive: boolean,
-  privacyBadgeText: string,
+  _privacyActive: boolean,
+  _privacyBadgeText: string,
   theme: AnnualReportTheme = "day",
 ): HTMLElement {
   const isNight = theme === "night";
@@ -81,21 +80,13 @@ export function renderScrapbookPageHeader(
         nightSky ? nightSky.moon : null,
         h(document, "span", { className: "ar-page__eyebrow" }, eyebrow),
       ),
-      privacyActive
-        ? h(
-            document,
-            "span",
-            { className: "ar-privacy-pill", "data-privacy-shield": "active" },
-            createPadlockSvg(document, 12),
-            h(document, "span", {}, privacyBadgeText),
-          )
-        : h(
-            document,
-            "span",
-            { className: "ar-page__tab" },
-            h(document, "span", { className: "ar-page__tab-seam", "aria-hidden": "true" }),
-            h(document, "span", {}, badgeText),
-          ),
+      h(
+        document,
+        "span",
+        { className: "ar-page__tab" },
+        h(document, "span", { className: "ar-page__tab-seam", "aria-hidden": "true" }),
+        h(document, "span", {}, badgeText),
+      ),
     ),
     h(
       document,
@@ -1231,8 +1222,8 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
         ctx.messages.eyebrow,
         resolveJournalTitle(report, classification, ctx.messages),
         String(pageNumber).padStart(2, "0"),
-        true,
-        ctx.messages.privacyOnBadge,
+        false,
+        "",
         theme,
       ),
       heroTicket,
@@ -1240,13 +1231,6 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
       privacyProjectsStrip,
       tripleStubs,
       padlockArchetypeSeal,
-      h(
-        document,
-        "div",
-        { className: "ar-privacy-footer" },
-        createPadlockSvg(document, 13),
-        h(document, "span", {}, resolvePrivacyFooter(privacy, ctx.messages)),
-      ),
     );
   }
 

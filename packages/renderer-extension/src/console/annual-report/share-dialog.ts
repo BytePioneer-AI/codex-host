@@ -240,6 +240,9 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
     "aria-modal": "true",
     "aria-label": zh ? `分享 ${year} 年度手账` : `Share ${year} Annual Journal`,
   });
+  // Persist one card element across re-renders so entry animation plays once (zero click flash).
+  const card = h(document, "div", { className: "ar-share-card" });
+  backdrop.append(card);
 
   const inlineLogin = createInlineAccountLoginController({
     transport,
@@ -1166,8 +1169,8 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
                 showValidationError
                   ? formatSubdomainHint(check, zh)
                   : zh
-                    ? `认领后将自动成为你的个人域名，后缀 /${fixedPath}/ 已为你固定`
-                    : `Becomes your personal domain with fixed /${fixedPath}/ path`,
+                    ? "认领后即成为你的专属域名"
+                    : "Becomes your personal share domain",
               ),
               h(
                 document,
@@ -1221,22 +1224,16 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
         "button",
         {
           type: "button",
-          className: "ar-share-ghost-btn",
+          className: "ar-share-link-btn",
           disabled: submitting,
           "data-annual-share-local-only": "true",
         },
-        h(document, "span", {}, zh ? "仅存到本地产物库（不公开）" : "Save to Local Artifacts Only"),
+        h(document, "span", {}, zh ? "仅存本地" : "Save locally only"),
       );
       localOnlyBtn.addEventListener("click", () => void handleSaveLocalArtifactOnly());
 
       bodyNodes.push(
-        h(
-          document,
-          "div",
-          { className: "ar-share-actions" },
-          publishBtn,
-          h(document, "div", { className: "ar-share-secondary-row" }, localOnlyBtn),
-        ),
+        h(document, "div", { className: "ar-share-actions" }, publishBtn, localOnlyBtn),
       );
     } else {
       // Quick inline 2-step setup right inside this modal: sign in -> claim personal domain.
@@ -1340,10 +1337,7 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
       bodyNodes.push(h(document, "div", { className: "ar-share-actions" }, ...actions));
     }
 
-    const card = h(document, "div", { className: "ar-share-card" }, header, ...bodyNodes);
-    const existingFireworks = backdrop.querySelector<HTMLCanvasElement>(".ar-share-fireworks");
-    backdrop.replaceChildren(card);
-    if (existingFireworks) backdrop.append(existingFireworks);
+    card.replaceChildren(header, ...bodyNodes.filter((node): node is HTMLElement => node !== null));
   }
 
   function loadShareStatus(showLoadingSpinner: boolean): void {

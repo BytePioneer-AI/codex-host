@@ -616,13 +616,12 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       expect(sawMaskedSession).toBe(true);
       expect(sawMaskedRemoteBar).toBe(true);
 
-      // Poster page renders privacy shield badge, masked names, and names-only privacy footer
+      // Poster page omits internal privacy badges/footers while keeping masked names clean
       dialog.element.querySelector<HTMLButtonElement>('[data-annual-dot="poster"]')?.click();
-      expect(dialog.element.querySelector('[data-privacy-shield="active"]')).not.toBeNull();
+      expect(dialog.element.querySelector('[data-privacy-shield="active"]')).toBeNull();
+      expect(dialog.element.querySelector(".ar-privacy-footer")).toBeNull();
+      expect(dialog.element.textContent).not.toContain("隐私脱敏已开启");
       expect(dialog.element.querySelectorAll(".ar-stub-triple .ar-mini-stub").length).toBe(3);
-      expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
-        "项目名已自动脱敏 · 可放心分享",
-      );
     } finally {
       controller.abort();
     }
@@ -801,15 +800,16 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     expect(privacyCanvas.width).toBe(1080);
     expect(privacyCanvas.height).toBe(1920);
 
-    // Assert zero cost or real project leakage in Canvas 2D draw calls
+    // Assert zero cost or real project leakage in Canvas 2D draw calls, and no internal privacy banner
     const privacyText = drawnTexts.join("\n");
     expect(privacyText).not.toContain("$");
     expect(privacyText).not.toContain("secret-alpha-repo");
     expect(privacyText).not.toContain("billing-core");
     expect(privacyText).not.toContain("核心项目 A");
+    expect(privacyText).not.toContain("隐私脱敏已开启");
+    expect(privacyText).not.toContain("可放心分享");
     expect(privacyText).toContain("se***po");
     expect(privacyText).toContain("多核调度官");
-    expect(privacyText).toContain("金额与项目名已自动隐藏 · 可放心分享");
 
     drawnTexts.length = 0;
     renderAnnualReportToCanvas({
@@ -821,7 +821,8 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       scale: 2,
       document,
     });
-    expect(drawnTexts.join("\n")).toContain("金额已自动隐藏 · 可放心分享");
+    expect(drawnTexts.join("\n")).not.toContain("$");
+    expect(drawnTexts.join("\n")).not.toContain("可放心分享");
 
     drawnTexts.length = 0;
     renderAnnualReportToCanvas({
@@ -833,7 +834,8 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       scale: 2,
       document,
     });
-    expect(drawnTexts.join("\n")).toContain("项目名已自动脱敏 · 可放心分享");
+    expect(drawnTexts.join("\n")).toContain("se***po");
+    expect(drawnTexts.join("\n")).not.toContain("可放心分享");
 
     // Also render Midnight non-privacy poster
     const midnightCanvas = renderAnnualReportToCanvas({
@@ -1157,6 +1159,12 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
 
     expect(html).toContain("<!doctype html>");
     expect(html).toContain("ars-curtain");
+    expect(html).toContain("ars-ticket-upper");
+    expect(html).toContain("ars-tear-seam");
+    expect(html).toContain("ars-ticket-lower");
+    expect(html).toContain("is-tearing");
+    expect(html).not.toContain("全程由 CodexHost 在本地生成");
+    expect(html).not.toContain("隐私脱敏已开启");
     expect(html).toContain('data-ars-mode="scroll"');
     expect(html).toContain("github.com/BytePioneer-AI/codex-host");
     // Shows $ spend flex while masking private repo names with middle asterisks

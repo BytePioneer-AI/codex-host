@@ -193,17 +193,32 @@ export function watchAnnualReportPrompt({
   };
 }
 
-/** Runs both one-time startup watchers (release announcement + annual journal invitation). */
+/**
+ * Runs startup prompts strictly in sequence: release announcement first, and only after
+ * it finishes with no unread notice or is dismissed by the user does the annual journal
+ * invitation run — eliminating any race or modal stacking.
+ */
 export function watchStartupPrompts(
   connection: Pick<ConnectionHandle, "state">,
   locale: HostSettingsSource<string>,
   colorScheme: HostSettingsSource<"light" | "dark">,
   getRevisitHint: () => string,
 ): () => void {
-  const stopRelease = watchReleaseAnnouncement({ connection, locale, colorScheme });
-  const stopAnnual = watchAnnualReportPrompt({ connection, locale, colorScheme, getRevisitHint });
+  let stopped = false;
+  let stopAnnual: (() => void) | null = null;
+  const stopRelease = watchReleaseAnnouncement({
+    connection,
+    locale,
+    colorScheme,
+    onSettled() {
+      if (stopped || stopAnnual) return;
+      stopAnnual = watchAnnualReportPrompt({ connection, locale, colorScheme, getRevisitHint });
+    },
+  });
   return () => {
+    stopped = true;
     stopRelease();
-    stopAnnual();
+    stopAnnual?.();
+    stopAnnual = null;
   };
 }

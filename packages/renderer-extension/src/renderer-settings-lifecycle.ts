@@ -127,10 +127,10 @@ export function installRendererSettingsLifecycle(
   let updateFallbackBanner: UpdateFallbackBannerControl | null = null;
   let announcementChecked = false;
   let announcementShown = false;
+  let announcementSettled = false;
   let activeAnnouncementDialog: ReleaseAnnouncementDialogHandle | null = null;
   let annualPromptChecked = false;
   let annualPromptShown = false;
-  let annualPromptPendingYear: number | null = null;
   let annualPromptRetryTimer: number | null = null;
   let activeAnnualPromptDialog: AnnualReportOverlayControl | null = null;
   let activeAnnualReportDialog: AnnualReportOverlayControl | null = null;
@@ -570,10 +570,19 @@ export function installRendererSettingsLifecycle(
       });
   };
 
+  const settleReleaseAnnouncement = (): void => {
+    if (disposed || announcementSettled) return;
+    announcementSettled = true;
+    checkAnnualReportPrompt();
+  };
+
   const checkReleaseAnnouncement = (): void => {
     if (disposed || announcementChecked || announcementShown) return;
     const client = options.getUpdateClient?.() ?? null;
-    if (!client?.getReleaseAnnouncement) return;
+    if (!client?.getReleaseAnnouncement) {
+      settleReleaseAnnouncement();
+      return;
+    }
     announcementChecked = true;
     const getAnnouncement = client.getReleaseAnnouncement.bind(client);
     const acknowledge = client.acknowledgeReleaseAnnouncement?.bind(client);
@@ -597,7 +606,11 @@ export function installRendererSettingsLifecycle(
     );
     void Promise.all([readWithTimeout, localeRequest?.catch(() => undefined)])
       .then(([result]) => {
-        if (disposed || announcementShown || !result?.unread || !result.announcement) return;
+        if (disposed || announcementShown) return;
+        if (!result?.unread || !result.announcement) {
+          settleReleaseAnnouncement();
+          return;
+        }
         const { announcement } = result;
         announcementShown = true;
         activeAnnouncementDialog = openReleaseAnnouncementDialog({
@@ -607,16 +620,16 @@ export function installRendererSettingsLifecycle(
           onClose() {
             activeAnnouncementDialog = null;
             void acknowledge?.({ version: announcement.version }).catch(() => undefined);
-            if (annualPromptPendingYear !== null) {
-              const deferredYear = annualPromptPendingYear;
-              annualPromptPendingYear = null;
-              presentAnnualReportPrompt(deferredYear);
-            }
+            settleReleaseAnnouncement();
           },
         });
+        if (!activeAnnouncementDialog) {
+          settleReleaseAnnouncement();
+        }
       })
       .catch(() => {
         // Missing RPC, offline state, or invalid payloads remain silent and unacknowledged.
+        settleReleaseAnnouncement();
       });
   };
 
@@ -653,9 +666,7 @@ export function installRendererSettingsLifecycle(
   };
 
   const presentAnnualReportPrompt = (year: number): void => {
-    if (disposed || annualPromptShown || activeAnnualReportDialog) return;
-    if (activeAnnouncementDialog) {
-      annualPromptPendingYear = year;
+    if (disposed || annualPromptShown || activeAnnualReportDialog || activeAnnouncementDialog) {
       return;
     }
     annualPromptShown = true;
@@ -731,7 +742,6 @@ export function installRendererSettingsLifecycle(
   void refreshLocale();
   refreshUpdateIndicator();
   checkReleaseAnnouncement();
-  checkAnnualReportPrompt();
 
   return {
     get locale() {
@@ -751,7 +761,7 @@ export function installRendererSettingsLifecycle(
       starSidebarCard?.refresh();
       refreshUpdateIndicator();
       checkReleaseAnnouncement();
-      checkAnnualReportPrompt();
+      if (announcementSettled) checkAnnualReportPrompt();
       return refreshed;
     },
     dispose() {

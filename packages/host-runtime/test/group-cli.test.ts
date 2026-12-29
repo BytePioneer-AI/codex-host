@@ -1,5 +1,8 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough, Readable } from "node:stream";
+import { MappingStore } from "@codexhost/mapping-store";
 import {
   GROUPS_CREATE_METHOD,
   GROUPS_GET_METHOD,
@@ -2856,9 +2859,17 @@ it("archives and discards official Codex room members on a normal Desktop Host v
   }
 });
 
-it("marks newly created official and external group members showInSidebar: false across thread/list, catalog, and cold start, while giving bare --member codex distinct titles", async () => {
+it.each(["existing", "new"])("projects group visibility (%s Pi first)", async (firstPi) => {
   const registry = new DelegationControlRegistry();
+  let now = Date.parse("2026-01-01T00:00:00.000Z");
+  const mappingStoreDirectory = mkdtempSync(path.join(tmpdir(), "codexhost-host-test-"));
+  const mappingStore = new MappingStore({
+    directory: mappingStoreDirectory,
+    now: () => new Date(now),
+  });
   const fixture = createFixture({
+    mappingStore,
+    mappingStoreDirectory,
     onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
   });
   const environment = {
@@ -3052,6 +3063,11 @@ it("marks newly created official and external group members showInSidebar: false
     expect(initial.get(piExisting!.threadId)?.showInSidebar).toBeUndefined();
     expect(initial.get(codexExisting!.threadId)?.showInSidebar).toBeUndefined();
 
+    // Use distinct whole-second timestamps rather than random external IDs to choose the first page.
+    now += 1_000;
+    const firstPiId = (firstPi === "existing" ? piExisting! : piNew!).threadId;
+    await mappingStore.touch(hostThreadIdSchema.parse(firstPiId));
+
     // Populate OfficialThreadListRemainderCache via a limit: 1 page before toggling visibility,
     // then confirm following nextCursor after reveal never returns stale showInSidebar: false.
     const firstPage = await fixture.host.handleClientRequest("thread/list", {
@@ -3067,10 +3083,16 @@ it("marks newly created official and external group members showInSidebar: false
         data: Array<{ id: string; showInSidebar?: boolean }>;
         nextCursor: string | null;
       };
-      for (const row of page.data) pagedRows.set(row.id, row);
+      for (const row of page.data) {
+        expect(pagedRows.has(row.id)).toBe(false);
+        pagedRows.set(row.id, row);
+      }
       return page.nextCursor;
     };
     let cursor = addPage(firstPage.result);
+    expect([...pagedRows.keys()]).toEqual([firstPiId]);
+    expect(pagedRows.get(firstPiId)?.showInSidebar).toBe(firstPi === "new" ? false : undefined);
+    expect(cursor).not.toBeNull();
 
     // Toggling showInSidebar back to true clears showInSidebar: false from thread/list immediately.
     for (const member of [codex1!, piNew!]) {
@@ -3092,11 +3114,16 @@ it("marks newly created official and external group members showInSidebar: false
       if ("error" in next) throw new Error(next.error.message);
       cursor = addPage(next.result);
     }
+    expect([...pagedRows.keys()].sort()).toEqual([...initial.keys()].sort());
     expect(pagedRows.get(codex1!.threadId)?.showInSidebar).toBeUndefined();
-    expect(pagedRows.get(piNew!.threadId)?.showInSidebar).toBeUndefined();
+    // Only continuation pages reflect the reveal. A previously returned row is not updated in place.
+    expect(pagedRows.get(piNew!.threadId)?.showInSidebar).toBe(
+      firstPi === "new" ? false : undefined,
+    );
     expect(pagedRows.get(codex2!.threadId)?.showInSidebar).toBe(false);
 
     const afterReveal = await listRows(fixture);
+    expect([...afterReveal.keys()].sort()).toEqual([...initial.keys()].sort());
     expect(afterReveal.get(codex1!.threadId)?.showInSidebar).toBeUndefined();
     expect(afterReveal.get(piNew!.threadId)?.showInSidebar).toBeUndefined();
     expect(afterReveal.get(codex2!.threadId)?.showInSidebar).toBe(false);

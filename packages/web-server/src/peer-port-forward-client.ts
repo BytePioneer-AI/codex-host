@@ -4,7 +4,7 @@
  * Binds exclusive `127.0.0.1` listeners per `(hostId, remoteHost, remotePort)` for both remote Peer
  * sessions (with dual-stack shadow-prevention probing and remote WS tunneling) and local sessions
  * (ephemeral `127.0.0.1:0` transparent proxy dialing local loopback while blocking CodexHost's own
- * internal ports), streaming traffic through `PeerHttpForwardRewriter`.
+ * internal ports), filtering HTTP headers independently on each connection.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
@@ -21,7 +21,7 @@ import {
 } from "@codexhost/shared-contracts/sidebar-browser";
 import type { PeerHostClient } from "./peer-host-client.ts";
 import { resolvePeerWebSocketDial } from "./peer-outbound-proxy.ts";
-import { PeerHttpForwardRewriter, type PortMapEntry } from "./peer-port-forward-http.ts";
+import { createForwardFilter, type PortMapEntry } from "./peer-port-forward-http.ts";
 import { PEER_PORT_FORWARD_PATH } from "./peer-port-forward-server.ts";
 import { remoteSessionIdentity } from "./remote-sessions.ts";
 import { isLocalConnection } from "./request-trust.ts";
@@ -451,12 +451,9 @@ export class PeerPortForwardClient {
     entry.lastActivityAt = Date.now();
     socket.pause();
 
-    const localPort = entry.localPort;
-    const rewriter = new PeerHttpForwardRewriter(
-      localPort,
-      entry.remotePort,
+    const rewriter = createForwardFilter(
+      { localPort: entry.localPort, remotePort: entry.remotePort, remoteHost: entry.remoteHost },
       () => this.portMappingsForHost(entry.hostId),
-      entry.remoteHost,
     );
     const candidates = resolveLoopbackCandidates(entry.remoteHost);
     let upstream: TcpSocket | undefined;
@@ -621,12 +618,9 @@ export class PeerPortForwardClient {
     entry.lastActivityAt = Date.now();
     socket.pause();
 
-    const localPort = entry.localPort;
-    const rewriter = new PeerHttpForwardRewriter(
-      localPort,
-      entry.remotePort,
+    const rewriter = createForwardFilter(
+      { localPort: entry.localPort, remotePort: entry.remotePort, remoteHost: entry.remoteHost },
       () => this.portMappingsForHost(entry.hostId),
-      entry.remoteHost,
     );
     const dialAbort = new AbortController();
     let ws: WebSocket | undefined;

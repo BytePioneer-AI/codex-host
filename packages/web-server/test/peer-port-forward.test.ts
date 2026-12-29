@@ -605,6 +605,43 @@ it("forwards HTTP with header rewriting, iframe unblocking, WebSocket upgrade, f
   const sshRes = await fetch(`http://127.0.0.1:${String(sshForward.localPort)}/`);
   assert.equal(sshRes.status, 200);
 
+  // Neither transport may wait for a client byte before dialing a server-first protocol.
+  const banner = Buffer.from("SSH-2.0-loopback\r\n");
+  const greetingServer = createTcpServer({ allowHalfOpen: true }, (socket) => {
+    socket.on("error", () => socket.destroy());
+    socket.write(banner);
+    socket.pipe(socket, { end: false });
+    socket.on("end", () => socket.end("FIN-ACK"));
+  });
+  t.after(() => greetingServer.close());
+  const greetingPort = await listenTcp(greetingServer);
+  const payload = Buffer.alloc(2 ** 20, 0xff);
+  for (const forward of [
+    await forwardClient.ensureLocalForward("127.0.0.1", greetingPort),
+    await forwardClient.ensureForward(mockPeer, "127.0.0.1", greetingPort),
+  ]) {
+    payload.write(`GET / HTTP/1.1\r\nHost: localhost:${forward.localPort}\r\n\r\n`);
+    const socket = netConnect({ host: "127.0.0.1", port: forward.localPort });
+    t.after(() => {
+      socket.destroy();
+    });
+    socket.setTimeout(3000, () => socket.destroy(new Error("Forward stalled")));
+    const received: Buffer[] = [];
+    for await (const chunk of socket) {
+      received.push(chunk);
+      if (socket.bytesRead === banner.length) {
+        assert.deepEqual(Buffer.concat(received), banner);
+        socket.end(payload);
+        // Let the echo accumulate before draining the read side.
+        await delay(20);
+      }
+    }
+    assert.deepEqual(
+      Buffer.concat(received),
+      Buffer.concat([banner, payload, Buffer.from("FIN-ACK")]),
+    );
+  }
+
   // 10. Closing Peer tears down its local listener cleanly.
   forwardClient.closePeer(hostId);
   await delay(20);

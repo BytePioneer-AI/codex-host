@@ -9,11 +9,11 @@ type LocalizedText = string | { readonly en?: string; readonly "zh-CN"?: string 
 
 export interface SummaryExtension {
   readonly id: string;
-  readonly name?: LocalizedText;
-  readonly description?: LocalizedText;
-  readonly categories?: readonly string[];
-  readonly targets?: readonly string[];
-  readonly version?: string;
+  readonly name?: LocalizedText | undefined;
+  readonly description?: LocalizedText | undefined;
+  readonly categories?: readonly string[] | undefined;
+  readonly targets?: readonly string[] | undefined;
+  readonly version?: string | undefined;
 }
 
 export type SummaryStatus = "not-installed" | "enabled" | "installed-disabled" | "update-available";

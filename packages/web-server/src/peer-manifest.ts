@@ -6,6 +6,7 @@ import { ZodError } from "zod";
 import * as c from "@codexhost/shared-contracts";
 import type { Workspaces } from "./workspaces.ts";
 import type { RpcRegistry } from "./transport.ts";
+import { listWindowsDrives } from "./windows-drives.ts";
 
 /** Structured client-safe error raised by `/api/peer/v1/*` handlers. */
 export class PeerEndpointError extends Error {
@@ -176,11 +177,13 @@ export async function peerEndpoint(
       entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
       const candidateParent = dirname(path);
       const parentPath = candidateParent !== path ? candidateParent : null;
+      const drives = await listWindowsDrives();
       return {
         path,
         parentPath,
         homeDir: homedir(),
         entries,
+        ...(drives !== undefined ? { drives } : {}),
       };
     } catch (error) {
       throw mapFsError(error, "Unable to list directory");

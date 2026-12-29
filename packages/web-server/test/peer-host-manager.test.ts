@@ -186,6 +186,9 @@ it("browses and creates folders and workspaces outside the peer home directory",
   assert.equal(home.path, root);
   assert.equal((await list("")).path, root);
   assert.equal(home.parentPath, fixture);
+  // Drives are optional: Windows omits them too when fsutil is blocked or times out.
+  if (process.platform !== "win32") assert.equal(home.drives, undefined);
+  else if (home.drives) assert.ok(home.drives.includes(parse(root).root.toUpperCase()));
   assert.ok(home.entries.some((entry) => entry.path === link));
   assert.equal((await list(link)).path, link);
   assert.equal((await list(outside)).parentPath, fixture);

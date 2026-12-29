@@ -65,6 +65,7 @@
   "createWorkspace.startWithoutFolder": "不選資料夾直接開始",
   "createWorkspace.submit": "建立工作區",
   "createWorkspace.submitProjectless": "開始對話",
+  "createWorkspace.switchDrive": "切換磁碟",
   "createWorkspace.switchHost": "切換目標主機",
   "createWorkspace.switchToLocal": "切換到此電腦",
   "createWorkspace.thisComputer": "此電腦",

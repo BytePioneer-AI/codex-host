@@ -741,6 +741,8 @@ export const remotePeerListDirsResultSchema = z.object({
   parentPath: z.string().min(1).max(8192).nullable(),
   homeDir: z.string().min(1).max(8192).optional(),
   entries: z.array(remotePeerDirectoryEntrySchema),
+  /** Drive roots such as `C:\`; only Windows Peers that support drive switching send it. */
+  drives: z.array(z.string().min(1).max(8)).max(26).optional(),
 });
 export type RemotePeerListDirsResult = z.infer<typeof remotePeerListDirsResultSchema>;
 

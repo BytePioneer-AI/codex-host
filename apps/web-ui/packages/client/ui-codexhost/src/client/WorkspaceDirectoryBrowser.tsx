@@ -28,6 +28,7 @@ import {
   StateDot,
   Tooltip,
   UiIcon,
+  focusWithoutRing,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
 import {
@@ -83,6 +84,8 @@ export function WorkspaceDirectoryBrowser({
   const listSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const breadcrumbsRef = useRef<HTMLDivElement>(null);
+  const driveTriggerRef = useRef<HTMLButtonElement>(null);
+  const restoreDriveFocusRef = useRef(false);
   const pathComposingRef = useRef(false);
   const folderComposingRef = useRef(false);
   const pathInputId = useId();
@@ -135,7 +138,23 @@ export function WorkspaceDirectoryBrowser({
   const rootSegment = pathSegments.segments[0];
   const rootDrive = rootSegment?.path.toUpperCase();
   const drives = listing?.drives ?? [];
-  const canSwitchDrive = rootSegment !== undefined && drives.some((drive) => drive !== rootDrive);
+  // A UNC share root stays a plain crumb: it is not a drive, and a menu in its
+  // place would leave no way back to the share root.
+  const canSwitchDrive =
+    rootDrive !== undefined &&
+    /^[A-Z]:\\$/u.test(rootDrive) &&
+    drives.some((drive) => drive !== rootDrive);
+
+  // Loading disables the drive button before the menu can hand focus back to it.
+  useEffect(() => {
+    if (dirsLoading || !restoreDriveFocusRef.current) return;
+    restoreDriveFocusRef.current = false;
+    const trigger = driveTriggerRef.current;
+    const active = document.activeElement;
+    if (trigger !== null && (active === null || active.contains(trigger))) {
+      focusWithoutRing(trigger, { preventScroll: true });
+    }
+  }, [dirsLoading]);
 
   useLayoutEffect(() => {
     const el = breadcrumbsRef.current;
@@ -286,10 +305,12 @@ export function WorkspaceDirectoryBrowser({
                 selectedId={rootDrive}
                 onSelect={(drive) => {
                   setDriveMenuOpen(false);
+                  restoreDriveFocusRef.current = true;
                   void loadDirectory(drive);
                 }}
                 anchor={
                   <button
+                    ref={driveTriggerRef}
                     type="button"
                     className={clsx(
                       css.crumbBtn,

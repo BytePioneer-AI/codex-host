@@ -15,6 +15,7 @@ import {
   type ImageAnnotatorLabels,
   type ImageLightboxAnnotateProps,
 } from "./image-annotator-core.ts";
+import { computeWheelZoom, normalizeWheelDelta } from "./image-viewport-math.ts";
 import { useBackDismiss } from "./useModalLayer.ts";
 import { usePresenceExit } from "./usePresenceExit.ts";
 import css from "./ImageLightbox.module.css";
@@ -56,28 +57,117 @@ function deepActiveElement(doc: Document): Element | null {
 const TABBABLE_SELECTOR =
   'button:not(:disabled):not([tabindex="-1"]), input:not(:disabled):not([tabindex="-1"]), textarea:not(:disabled):not([tabindex="-1"]), select:not(:disabled):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), [tabindex="0"]';
 
-/** Keep the content under the previous touch midpoint under the new one. */
-function bindTouchZoom(view: HTMLElement, image: HTMLImageElement): () => void {
+const LIGHTBOX_MIN_ZOOM = 1;
+const LIGHTBOX_MAX_ZOOM = 8;
+const LIGHTBOX_ZOOM_SNAP = 1.001;
+const LIGHTBOX_DBLCLICK_ZOOM = 2;
+const LIGHTBOX_DBLCLICK_EPS = 1.01;
+
+/**
+ * Bind touch pinch/pan, wheel/trackpad zoom, Shift+Wheel pan, zoomed mouse drag-pan,
+ * and double-click zoom/reset onto a single shared (scale, x, y) transform state.
+ */
+function bindLightboxGestures(view: HTMLElement, image: HTMLImageElement): () => void {
   let scale = 1;
   let x = 0;
   let y = 0;
+  let zoomed = false;
+  let panning = false;
   let previous: { x: number; y: number; distance: number } | undefined;
+  let drag:
+    | {
+        pointerId: number;
+        startX: number;
+        startY: number;
+        originX: number;
+        originY: number;
+        limitX: number;
+        limitY: number;
+      }
+    | undefined;
 
-  const draw = (rect: DOMRect): void => {
-    const limitX = Math.max(0, (image.offsetWidth * scale - rect.width) / 2);
-    const limitY = Math.max(0, (image.offsetHeight * scale - rect.height) / 2);
-    x = Math.max(-limitX, Math.min(limitX, x));
-    y = Math.max(-limitY, Math.min(limitY, y));
-    image.style.transform = scale === 1 ? "" : `translate(${x}px, ${y}px) scale(${scale})`;
+  const isAnnotatorTarget = (target: EventTarget | null): boolean =>
+    target instanceof Element &&
+    target.closest("[data-image-annotator-ui], [data-image-annotator-canvas]") !== null;
+
+  const setZoomed = (next: boolean): void => {
+    if (zoomed === next) return;
+    zoomed = next;
+    if (next) image.setAttribute("data-zoomed", "true");
+    else image.removeAttribute("data-zoomed");
+  };
+
+  const setPanning = (next: boolean): void => {
+    if (panning === next) return;
+    panning = next;
+    if (next) image.setAttribute("data-panning", "true");
+    else image.removeAttribute("data-panning");
+  };
+
+  const computeLimits = (
+    viewWidth: number,
+    viewHeight: number,
+    imgWidth: number,
+    imgHeight: number,
+    nextScale: number,
+  ): { limitX: number; limitY: number } => ({
+    limitX: Math.max(0, (imgWidth * nextScale - viewWidth) / 2),
+    limitY: Math.max(0, (imgHeight * nextScale - viewHeight) / 2),
+  });
+
+  const applyTransform = (limitX: number, limitY: number): void => {
+    if (scale <= LIGHTBOX_ZOOM_SNAP) {
+      scale = 1;
+      x = 0;
+      y = 0;
+      image.style.removeProperty("transform");
+      setZoomed(false);
+      setPanning(false);
+    } else {
+      x = Math.max(-limitX, Math.min(limitX, x));
+      y = Math.max(-limitY, Math.min(limitY, y));
+      image.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+      setZoomed(true);
+    }
     image.dispatchEvent(new Event("lightboxtransform"));
   };
-  const move = (event: TouchEvent): void => {
-    if (
-      event.target instanceof Element &&
-      event.target.closest("[data-image-annotator-ui], [data-image-annotator-canvas]") !== null
-    ) {
-      return;
+
+  const draw = (rect: DOMRect): void => {
+    const { limitX, limitY } = computeLimits(
+      rect.width,
+      rect.height,
+      image.offsetWidth,
+      image.offsetHeight,
+      scale,
+    );
+    applyTransform(limitX, limitY);
+  };
+
+  const getAnchor = (clientX: number, clientY: number): { x: number; y: number } => {
+    const imgRect = image.getBoundingClientRect();
+    const centerX = imgRect.left + imgRect.width / 2 - x;
+    const centerY = imgRect.top + imgRect.height / 2 - y;
+    return {
+      x: clientX - centerX,
+      y: clientY - centerY,
+    };
+  };
+
+  const endDrag = (pointerId?: number): void => {
+    if (drag === undefined) return;
+    if (pointerId !== undefined && drag.pointerId !== pointerId) return;
+    const activeId = drag.pointerId;
+    drag = undefined;
+    try {
+      if (image.hasPointerCapture?.(activeId)) image.releasePointerCapture(activeId);
+    } catch {
+      // Capture may already have been released by the browser.
     }
+    setPanning(false);
+  };
+
+  const move = (event: TouchEvent): void => {
+    if (isAnnotatorTarget(event.target)) return;
     const [a, b] = event.touches;
     if (!a || event.touches.length > 2 || event.type === "touchcancel") {
       previous = undefined;
@@ -97,12 +187,128 @@ function bindTouchZoom(view: HTMLElement, image: HTMLImageElement): () => void {
     if (!from || event.type !== "touchmove") return;
     const next =
       from.distance && point.distance
-        ? Math.max(1, Math.min(4, (scale * point.distance) / from.distance))
+        ? Math.max(
+            LIGHTBOX_MIN_ZOOM,
+            Math.min(LIGHTBOX_MAX_ZOOM, (scale * point.distance) / from.distance),
+          )
         : scale;
     const ratio = next / scale;
     x = point.x + (x - from.x) * ratio;
     y = point.y + (y - from.y) * ratio;
     scale = next;
+    draw(rect);
+  };
+
+  const onWheel = (event: WheelEvent): void => {
+    if (isAnnotatorTarget(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.target instanceof Element && event.target.closest("button") !== null) return;
+    if (image.offsetWidth <= 0 || image.offsetHeight <= 0) return;
+    const rect = view.getBoundingClientRect();
+    if (event.shiftKey && !event.ctrlKey) {
+      if (scale <= LIGHTBOX_ZOOM_SNAP) return;
+      const dx = -normalizeWheelDelta(
+        event.deltaX,
+        event.deltaMode,
+        rect.width || window.innerWidth,
+      );
+      const dy = -normalizeWheelDelta(
+        event.deltaY,
+        event.deltaMode,
+        rect.height || window.innerHeight,
+      );
+      x += dx;
+      y += dy;
+      draw(rect);
+      return;
+    }
+    const next = computeWheelZoom(
+      scale,
+      event.deltaY,
+      event.deltaMode,
+      Boolean(event.ctrlKey),
+      LIGHTBOX_MIN_ZOOM,
+      LIGHTBOX_MAX_ZOOM,
+      rect.height || window.innerHeight,
+    );
+    if (next <= LIGHTBOX_ZOOM_SNAP) {
+      scale = 1;
+      x = 0;
+      y = 0;
+      draw(rect);
+      return;
+    }
+    const anchor = getAnchor(event.clientX, event.clientY);
+    const ratio = next / scale;
+    x = anchor.x + (x - anchor.x) * ratio;
+    y = anchor.y + (y - anchor.y) * ratio;
+    scale = next;
+    draw(rect);
+  };
+
+  const onPointerDown = (event: PointerEvent): void => {
+    if (event.pointerType !== "mouse" || event.button !== 0 || scale <= LIGHTBOX_ZOOM_SNAP) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = view.getBoundingClientRect();
+    const { limitX, limitY } = computeLimits(
+      rect.width,
+      rect.height,
+      image.offsetWidth,
+      image.offsetHeight,
+      scale,
+    );
+    drag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: x,
+      originY: y,
+      limitX,
+      limitY,
+    };
+    try {
+      image.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Ignore synthetic events without an active pointer.
+    }
+    setPanning(true);
+  };
+
+  const onPointerMove = (event: PointerEvent): void => {
+    if (drag === undefined || event.pointerId !== drag.pointerId) return;
+    event.preventDefault();
+    x = drag.originX + (event.clientX - drag.startX);
+    y = drag.originY + (event.clientY - drag.startY);
+    applyTransform(drag.limitX, drag.limitY);
+  };
+
+  const onPointerUp = (event: PointerEvent): void => {
+    endDrag(event.pointerId);
+  };
+
+  const onWindowBlur = (): void => {
+    endDrag();
+  };
+
+  const onDoubleClick = (event: MouseEvent): void => {
+    if (event.button !== 0 || image.offsetWidth <= 0 || image.offsetHeight <= 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = view.getBoundingClientRect();
+    if (scale <= LIGHTBOX_DBLCLICK_EPS) {
+      const next = LIGHTBOX_DBLCLICK_ZOOM;
+      const anchor = getAnchor(event.clientX, event.clientY);
+      const ratio = next / scale;
+      x = anchor.x + (x - anchor.x) * ratio;
+      y = anchor.y + (y - anchor.y) * ratio;
+      scale = next;
+    } else {
+      scale = 1;
+      x = 0;
+      y = 0;
+    }
     draw(rect);
   };
 
@@ -115,10 +321,27 @@ function bindTouchZoom(view: HTMLElement, image: HTMLImageElement): () => void {
   resize?.observe(image);
   const events = ["touchstart", "touchmove", "touchend", "touchcancel"] as const;
   for (const type of events) view.addEventListener(type, move, { passive: false });
+  view.addEventListener("wheel", onWheel, { passive: false });
+  image.addEventListener("pointerdown", onPointerDown);
+  image.addEventListener("dblclick", onDoubleClick);
+  window.addEventListener("pointermove", onPointerMove);
+  window.addEventListener("pointerup", onPointerUp);
+  window.addEventListener("pointercancel", onPointerUp);
+  window.addEventListener("blur", onWindowBlur);
   return () => {
     resize?.disconnect();
+    endDrag();
     for (const type of events) view.removeEventListener(type, move);
+    view.removeEventListener("wheel", onWheel);
+    image.removeEventListener("pointerdown", onPointerDown);
+    image.removeEventListener("dblclick", onDoubleClick);
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", onPointerUp);
+    window.removeEventListener("pointercancel", onPointerUp);
+    window.removeEventListener("blur", onWindowBlur);
     image.style.removeProperty("transform");
+    setZoomed(false);
+    setPanning(false);
     image.dispatchEvent(new Event("lightboxtransform"));
   };
 }
@@ -252,7 +475,7 @@ export function ImageLightbox({
     if (!mounted || annotatorMounted) return;
     // Keep the gesture state when a thumbnail is replaced by the original image.
     if (viewRef.current && imageRef.current)
-      return bindTouchZoom(viewRef.current, imageRef.current);
+      return bindLightboxGestures(viewRef.current, imageRef.current);
   }, [annotatorMounted, mounted, snapshot?.src]);
 
   useEffect(() => {

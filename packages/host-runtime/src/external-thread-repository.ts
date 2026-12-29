@@ -185,6 +185,10 @@ export interface ExternalThreadStore extends GroupRoomStore {
   saveOfficialRoleSnapshot?: MappingStore["saveOfficialRoleSnapshot"];
   removeOfficialRoleSnapshot?: MappingStore["removeOfficialRoleSnapshot"];
   listOfficialRoleSnapshots?: MappingStore["listOfficialRoleSnapshots"];
+  hasOfficialInjectedTurnPrefixes?: MappingStore["hasOfficialInjectedTurnPrefixes"];
+  getOfficialInjectedTurnPrefix?: MappingStore["getOfficialInjectedTurnPrefix"];
+  getOfficialInjectedTurnPrefixByTurnId?: MappingStore["getOfficialInjectedTurnPrefixByTurnId"];
+  recordOfficialInjectedTurnPrefix?: MappingStore["recordOfficialInjectedTurnPrefix"];
   listThreadHandoffs?(): Promise<StoredThreadHandoffV1[]>;
   getThreadHandoff?(targetThreadId: HostThreadId): Promise<ThreadHandoffMetadata | null>;
   saveThreadHandoff?(
@@ -490,6 +494,27 @@ export class ExternalThreadRepository {
 
   async listOfficialRoleSnapshots(): Promise<Map<string, ThreadRoleSnapshot>> {
     return (await this.store.listOfficialRoleSnapshots?.()) ?? new Map();
+  }
+
+  hasOfficialInjectedTurnPrefixes(threadId?: string): boolean {
+    return this.store.hasOfficialInjectedTurnPrefixes?.(threadId) ?? false;
+  }
+
+  getOfficialInjectedTurnPrefix(threadId: string, turnId: string): InjectedTurnPrefix | undefined {
+    return this.store.getOfficialInjectedTurnPrefix?.(threadId, turnId);
+  }
+
+  getOfficialInjectedTurnPrefixByTurnId(
+    turnId: string,
+  ): { threadId: string; prefix: InjectedTurnPrefix } | undefined {
+    return this.store.getOfficialInjectedTurnPrefixByTurnId?.(turnId);
+  }
+
+  async recordOfficialInjectedTurnPrefix(
+    threadId: string,
+    prefix: InjectedTurnPrefix,
+  ): Promise<void> {
+    await this.store.recordOfficialInjectedTurnPrefix?.(threadId, prefix);
   }
 
   /** Native Sessions a Thread of this Harness left behind when a message was edited or rolled back. */

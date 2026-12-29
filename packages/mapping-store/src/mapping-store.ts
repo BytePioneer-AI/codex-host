@@ -2,7 +2,6 @@ import {
   persistedThreadUsageValuesSchema,
   usageMeasurementsSchema,
   mergeUsageOutputTimings,
-  threadRoleSnapshotSchema,
   type PersistedThreadUsageValues,
   type ThreadRoleSnapshot,
   type UsageMeasurementsSnapshot,
@@ -56,6 +55,7 @@ import {
 } from "./delegation-mutations.js";
 import { MappingStoreError, type MappingStoreErrorCode } from "./errors.js";
 import { GroupRooms, type ReadGroupMessagesOptions } from "./group-rooms.js";
+import { OfficialRoleStore } from "./official-role-store.js";
 import { SchedulesStore, type ListScheduleRunsOptions } from "./schedules.js";
 import {
   UiCardsStore,
@@ -298,8 +298,7 @@ export class MappingStore {
   #summariesSnapshot: StoredThreadSummaryV1[] | null = null;
   readonly #hasTurnMappings = new Set<HostThreadId>();
   readonly #turnMappingsCache: TurnMappingsCache;
-  readonly #pendingRoleInstructions = new Map<string, string>();
-  readonly #officialRoleSnapshots = new Map<string, ThreadRoleSnapshot>();
+  readonly #officialRoles: OfficialRoleStore;
   readonly #delegations = new Map<HostThreadId, StoredDelegationRecordV1>();
   #delegationsSnapshot: StoredDelegationRecordV1[] | null = null;
   readonly #delegationRequests = new Map<string, HostThreadId>();
@@ -342,6 +341,7 @@ export class MappingStore {
     this.#beforeReplace = options.beforeReplace;
     this.#diagnose = options.diagnose;
     this.#turnMappingsCache = new TurnMappingsCache(options.turnMappingsCache);
+    this.#officialRoles = new OfficialRoleStore(this.#directory, deepFreeze, this.#diagnose);
   }
 
   get turnMappingsCacheStats(): TurnMappingsCacheStats {
@@ -527,8 +527,7 @@ export class MappingStore {
         ).catch(() => undefined);
         this.#supersededSessions = [];
       }
-      await this.#loadOfficialRoleSnapshots();
-      await this.#loadPendingRoleInstructions();
+      await this.#officialRoles.initialize();
       this.#initialized = true;
     } catch (error) {
       // A retry on this instance must reload from disk, not reuse a partial load.
@@ -536,8 +535,7 @@ export class MappingStore {
       this.#summariesSnapshot = null;
       this.#hasTurnMappings.clear();
       this.#turnMappingsCache.clear();
-      this.#officialRoleSnapshots.clear();
-      this.#pendingRoleInstructions.clear();
+      this.#officialRoles.clear();
       this.#delegations.clear();
       this.#delegationsSnapshot = null;
       this.#sectionPlacements = [];
@@ -1867,116 +1865,64 @@ export class MappingStore {
   }
 
   // Private, short-lived text. Never include it in the public Role identity or room records.
-  #pendingRoleDirectory(): string {
-    return path.join(this.#directory, "pending-official-role-instructions");
-  }
-
-  async #loadPendingRoleInstructions(): Promise<void> {
-    const directory = this.#pendingRoleDirectory();
-    const entries = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return [];
-      throw error;
-    });
-    const reads = readStartupBatches(
-      entries.filter((entry) => entry.endsWith(".txt")),
-      async (entry) => {
-        const instructions = await readFile(path.join(directory, entry), "utf8");
-        return { entry, instructions };
-      },
-    );
-    for await (const { entry, instructions } of reads)
-      this.#pendingRoleInstructions.set(entry, instructions);
-  }
-
   getPendingRoleInstructions(threadId: string): string | undefined {
     this.#requireInitialized();
-    return this.#pendingRoleInstructions.get(`${encodeURIComponent(threadId)}.txt`);
+    return this.#officialRoles.getPendingInstructions(threadId);
   }
 
   async savePendingRoleInstructions(threadId: string, text: string): Promise<void> {
     this.#requireInitialized();
-    const entry = `${encodeURIComponent(threadId)}.txt`;
-    const directory = this.#pendingRoleDirectory();
-    await mkdir(directory, { recursive: true });
-    await createLockFile(path.join(directory, entry), text);
-    this.#pendingRoleInstructions.set(entry, text);
+    await this.#officialRoles.savePendingInstructions(threadId, text);
   }
 
   async removePendingRoleInstructions(threadId: string): Promise<void> {
     this.#requireInitialized();
-    const entry = `${encodeURIComponent(threadId)}.txt`;
-    if (!this.#pendingRoleInstructions.has(entry)) return;
-    await rm(path.join(this.#pendingRoleDirectory(), entry), { force: true });
-    this.#pendingRoleInstructions.delete(entry);
-  }
-
-  #officialRoleSnapshotPath(threadId: string): string {
-    return path.join(
-      this.#directory,
-      "official-role-snapshots",
-      `${encodeURIComponent(threadId)}.json`,
-    );
-  }
-
-  async #loadOfficialRoleSnapshots(): Promise<void> {
-    const directory = path.join(this.#directory, "official-role-snapshots");
-    const entries = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return [] as string[];
-      throw error;
-    });
-    const jsonEntries = entries.filter((entry) => entry.endsWith(".json"));
-    const reads = readStartupBatches(jsonEntries, async (entry) => {
-      let threadId: string;
-      try {
-        threadId = decodeURIComponent(entry.slice(0, -".json".length));
-      } catch {
-        return null;
-      }
-      const file = path.join(directory, entry);
-      const text = await readFile(file, "utf8").catch(() => null);
-      if (text === null) return null;
-      try {
-        return { threadId, snapshot: deepFreeze(threadRoleSnapshotSchema.parse(JSON.parse(text))) };
-      } catch (error) {
-        this.#diagnose?.(`${file}: ${String(error)}`);
-        return null;
-      }
-    });
-    for await (const entry of reads) {
-      if (entry) this.#officialRoleSnapshots.set(entry.threadId, entry.snapshot);
-    }
+    await this.#officialRoles.removePendingInstructions(threadId);
   }
 
   async getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null> {
     this.#requireInitialized();
-    const snapshot = this.#officialRoleSnapshots.get(threadId);
-    return snapshot ? { ...snapshot } : null;
+    return this.#officialRoles.getSnapshot(threadId);
   }
 
   async saveOfficialRoleSnapshot(threadId: string, snapshot: ThreadRoleSnapshot): Promise<void> {
     this.#requireInitialized();
-    const parsed = deepFreeze(threadRoleSnapshotSchema.parse(snapshot));
-    const file = this.#officialRoleSnapshotPath(threadId);
-    await mkdir(path.dirname(file), { recursive: true });
-    // Publish exclusively, with no replace path for an existing snapshot.
-    await createLockFile(file, `${JSON.stringify(parsed)}\n`);
-    this.#officialRoleSnapshots.set(threadId, parsed);
+    await this.#officialRoles.saveSnapshot(threadId, snapshot);
   }
 
   async removeOfficialRoleSnapshot(threadId: string): Promise<void> {
     this.#requireInitialized();
-    await this.removePendingRoleInstructions(threadId);
-    this.#officialRoleSnapshots.delete(threadId);
-    await rm(this.#officialRoleSnapshotPath(threadId), { force: true });
+    await this.#officialRoles.removeSnapshot(threadId);
   }
 
   async listOfficialRoleSnapshots(): Promise<Map<string, ThreadRoleSnapshot>> {
     this.#requireInitialized();
-    const snapshots = new Map<string, ThreadRoleSnapshot>();
-    for (const [threadId, snapshot] of this.#officialRoleSnapshots) {
-      snapshots.set(threadId, { ...snapshot });
-    }
-    return snapshots;
+    return this.#officialRoles.listSnapshots();
+  }
+
+  hasOfficialInjectedTurnPrefixes(threadId?: string): boolean {
+    this.#requireInitialized();
+    return this.#officialRoles.hasInjectedTurnPrefixes(threadId);
+  }
+
+  getOfficialInjectedTurnPrefix(threadId: string, turnId: string): InjectedTurnPrefix | undefined {
+    this.#requireInitialized();
+    return this.#officialRoles.getInjectedTurnPrefix(threadId, turnId);
+  }
+
+  getOfficialInjectedTurnPrefixByTurnId(
+    turnId: string,
+  ): { threadId: string; prefix: InjectedTurnPrefix } | undefined {
+    this.#requireInitialized();
+    return this.#officialRoles.getInjectedTurnPrefixByTurnId(turnId);
+  }
+
+  async recordOfficialInjectedTurnPrefix(
+    threadId: string,
+    prefix: InjectedTurnPrefix,
+  ): Promise<void> {
+    this.#requireInitialized();
+    await this.#officialRoles.recordInjectedTurnPrefix(threadId, prefix);
   }
 
   async listGroupRooms(): Promise<GroupRoom[]> {

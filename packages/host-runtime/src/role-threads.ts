@@ -1,6 +1,9 @@
+import { createHash } from "node:crypto";
+import type { InjectedTurnPrefix } from "@codexhost/mapping-store";
 import {
   harnessModelRefSchema,
   harnessThinkingOptionIdSchema,
+  hostTurnIdSchema,
   parseRoleModelRef,
   roleSlugSchema,
   threadRoleSnapshotSchema,
@@ -12,6 +15,7 @@ import {
   encodeExternalTransportSelection,
   type JsonObject,
   type JsonRpcRequest,
+  type JsonValue,
 } from "@codexhost/protocol-core";
 
 export class RoleCompactionTracker {
@@ -106,12 +110,21 @@ export function hasRoleInstructionsEntry(text: string): boolean {
 
 const ATTACHMENT_REQUEST_HEADING = /(?:^|\n)## My request:[ \t]*(?:\r?\n|$)/u;
 
-/**
- * Prepend a `<codexhost_role>` envelope to a Turn input text, preserving Desktop's leading
- * attachment context block (`# Files mentioned by the user: ... ## My request:`) when present.
- */
-export function prependRoleToTurnText(text: string, envelope: string): string {
-  if (hasRoleInstructionsEntry(text)) return text;
+export type OfficialRoleTurnPrefix = Omit<InjectedTurnPrefix, "hostTurnId">;
+
+function sha256Hex(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+function isPlainRecord(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function computeRoleTurnInsertion(
+  text: string,
+  envelope: string,
+): { readonly offset: number; readonly text: string } | null {
+  if (hasRoleInstructionsEntry(text)) return null;
   if (/^\s*# Files mentioned by the user:/u.test(text)) {
     const heading = ATTACHMENT_REQUEST_HEADING.exec(text);
     if (heading) {
@@ -119,35 +132,366 @@ export function prependRoleToTurnText(text: string, envelope: string): string {
       const context = text.slice(0, end);
       const rest = text.slice(end);
       const sep = rest.length === 0 && !context.endsWith("\n") ? "\n" : "";
-      if (hasRoleInstructionsEntry(rest)) return text;
-      return `${context}${sep}${envelope}\n\n${rest}`;
+      if (hasRoleInstructionsEntry(rest)) return null;
+      return { offset: end, text: `${sep}${envelope}\n\n` };
     }
   }
-  return `${envelope}\n\n${text}`;
+  return { offset: 0, text: `${envelope}\n\n` };
+}
+
+/**
+ * Prepend a `<codexhost_role>` envelope to a Turn input text, preserving Desktop's leading
+ * attachment context block (`# Files mentioned by the user: ... ## My request:`) when present.
+ */
+export function prependRoleToTurnText(text: string, envelope: string): string {
+  const inserted = computeRoleTurnInsertion(text, envelope);
+  if (!inserted) return text;
+  return text.slice(0, inserted.offset) + inserted.text + text.slice(inserted.offset);
+}
+
+export function prependRoleToTurnStartParamsWithMeta(
+  params: JsonObject,
+  envelope: string,
+): { readonly params: JsonObject; readonly prefix: OfficialRoleTurnPrefix } | null {
+  if (!Array.isArray(params.input)) return null;
+  const input = [...params.input];
+  const textIndex = input.findIndex(
+    (part) => isPlainRecord(part) && part.type === "text" && typeof part.text === "string",
+  );
+  if (textIndex === -1) {
+    return {
+      params: { ...params, input: [{ type: "text", text: envelope }, ...input] },
+      prefix: { length: envelope.length, sha256: sha256Hex(envelope), offset: 0 },
+    };
+  }
+  const part = input[textIndex] as JsonObject;
+  const original = part.text as string;
+  const inserted = computeRoleTurnInsertion(original, envelope);
+  if (!inserted) return null;
+  const updatedText =
+    original.slice(0, inserted.offset) + inserted.text + original.slice(inserted.offset);
+  input[textIndex] = { ...part, text: updatedText };
+  return {
+    params: { ...params, input },
+    prefix: {
+      length: inserted.text.length,
+      sha256: sha256Hex(inserted.text),
+      offset: inserted.offset,
+    },
+  };
 }
 
 export function prependRoleToTurnStartParams(
   params: JsonObject,
   envelope: string,
 ): JsonObject | null {
-  if (!Array.isArray(params.input)) return null;
-  const input = [...params.input];
-  const textIndex = input.findIndex(
-    (part) =>
-      typeof part === "object" &&
-      part !== null &&
-      !Array.isArray(part) &&
-      part.type === "text" &&
-      typeof part.text === "string",
+  return prependRoleToTurnStartParamsWithMeta(params, envelope)?.params ?? null;
+}
+
+export interface OfficialPrefixLookup {
+  has(threadId?: string): boolean;
+  get(threadId: string, turnId: string): InjectedTurnPrefix | undefined;
+  getByTurnId(turnId: string): { threadId: string; prefix: InjectedTurnPrefix } | undefined;
+}
+
+interface InFlightOfficialRolePrefix {
+  readonly threadId: string;
+  readonly prefix: OfficialRoleTurnPrefix;
+  turnId?: string;
+}
+
+interface PendingOfficialRead {
+  readonly method: "thread/turns/list" | "thread/items/list";
+  readonly threadId?: string;
+  readonly turnId?: string;
+}
+
+function stripOfficialUserMessageItem(
+  item: JsonObject,
+  prefix: Pick<InjectedTurnPrefix, "length" | "sha256" | "offset">,
+): JsonObject {
+  if (item.type !== "userMessage" || !Array.isArray(item.content)) return item;
+  const textIndex = item.content.findIndex(
+    (part) => isPlainRecord(part) && part.type === "text" && typeof part.text === "string",
   );
-  if (textIndex === -1) {
-    return { ...params, input: [{ type: "text", text: envelope }, ...input] };
+  if (textIndex === -1) return item;
+  const part = item.content[textIndex] as JsonObject;
+  const text = part.text as string;
+  const offset = prefix.offset ?? 0;
+  if (
+    offset < 0 ||
+    offset > text.length - prefix.length ||
+    sha256Hex(text.slice(offset, offset + prefix.length)) !== prefix.sha256
+  ) {
+    return item;
   }
-  const part = input[textIndex] as JsonObject;
-  const updatedText = prependRoleToTurnText(part.text as string, envelope);
-  if (updatedText === part.text) return null;
-  input[textIndex] = { ...part, text: updatedText };
-  return { ...params, input };
+  const remaining = text.slice(0, offset) + text.slice(offset + prefix.length);
+  const content = [...item.content];
+  if (remaining.length > 0) {
+    content[textIndex] = { ...part, text: remaining };
+  } else {
+    content.splice(textIndex, 1);
+  }
+  return { ...item, content };
+}
+
+/**
+ * Tracks in-flight official Codex Role re-injections (for live notifications emitted before the
+ * `turn/start` response returns) and Desktop read request metadata (`thread/turns/list` and
+ * `thread/items/list`), stripping only exact `{ offset, length, sha256 }` matches so user-typed
+ * `<codexhost_role>` text is never touched.
+ */
+export class OfficialRolePrefixTracker {
+  readonly #inFlight = new Map<unknown, InFlightOfficialRolePrefix>();
+  readonly #inFlightByThread = new Map<string, Set<unknown>>();
+  readonly #pendingReads = new Map<unknown, PendingOfficialRead>();
+
+  hasInFlight(threadId?: string): boolean {
+    if (threadId === undefined) return this.#inFlight.size > 0;
+    const keys = this.#inFlightByThread.get(threadId);
+    return keys !== undefined && keys.size > 0;
+  }
+
+  registerTurnStart(requestKey: unknown, threadId: string, prefix: OfficialRoleTurnPrefix): void {
+    this.settleTurnStart(requestKey, undefined);
+    this.#inFlight.set(requestKey, { threadId, prefix });
+    let keys = this.#inFlightByThread.get(threadId);
+    if (!keys) {
+      keys = new Set();
+      this.#inFlightByThread.set(threadId, keys);
+    }
+    keys.add(requestKey);
+  }
+
+  settleTurnStart(
+    requestKey: unknown,
+    turnId: string | undefined,
+  ): { readonly threadId: string; readonly prefix: InjectedTurnPrefix } | undefined {
+    const entry = this.#inFlight.get(requestKey);
+    if (!entry) return undefined;
+    this.#inFlight.delete(requestKey);
+    const keys = this.#inFlightByThread.get(entry.threadId);
+    if (keys) {
+      keys.delete(requestKey);
+      if (keys.size === 0) this.#inFlightByThread.delete(entry.threadId);
+    }
+    if (!turnId || turnId.trim().length === 0) return undefined;
+    return {
+      threadId: entry.threadId,
+      prefix: { hostTurnId: hostTurnIdSchema.parse(turnId), ...entry.prefix },
+    };
+  }
+
+  registerPendingRead(requestId: unknown, method: string, params: unknown): void {
+    if (method !== "thread/turns/list" && method !== "thread/items/list") return;
+    if (!isPlainRecord(params)) return;
+    const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
+    const turnId = typeof params.turnId === "string" ? params.turnId : undefined;
+    this.#pendingReads.set(requestId, {
+      method,
+      ...(threadId !== undefined ? { threadId } : {}),
+      ...(turnId !== undefined ? { turnId } : {}),
+    });
+  }
+
+  takePendingRead(requestId: unknown): PendingOfficialRead | undefined {
+    const pending = this.#pendingReads.get(requestId);
+    if (pending) this.#pendingReads.delete(requestId);
+    return pending;
+  }
+
+  forgetThread(threadId: string): void {
+    const keys = this.#inFlightByThread.get(threadId);
+    if (keys) {
+      for (const key of keys) this.#inFlight.delete(key);
+      this.#inFlightByThread.delete(threadId);
+    }
+    for (const [requestId, read] of this.#pendingReads) {
+      if (read.threadId === threadId) this.#pendingReads.delete(requestId);
+    }
+  }
+
+  clear(): void {
+    this.#inFlight.clear();
+    this.#inFlightByThread.clear();
+    this.#pendingReads.clear();
+  }
+
+  #stripItem(
+    item: JsonValue,
+    lookup: OfficialPrefixLookup,
+    threadId: string | undefined,
+    turnId: string | undefined,
+    directPrefix?: OfficialRoleTurnPrefix,
+  ): JsonValue {
+    if (!isPlainRecord(item) || item.type !== "userMessage") return item;
+    if (directPrefix) return stripOfficialUserMessageItem(item, directPrefix);
+    const resolvedTurnId = turnId ?? (typeof item.turnId === "string" ? item.turnId : undefined);
+    if (threadId && resolvedTurnId) {
+      const recorded = lookup.get(threadId, resolvedTurnId);
+      if (recorded) return stripOfficialUserMessageItem(item, recorded);
+    } else if (resolvedTurnId) {
+      const recorded = lookup.getByTurnId(resolvedTurnId);
+      if (recorded && (!threadId || recorded.threadId === threadId)) {
+        return stripOfficialUserMessageItem(item, recorded.prefix);
+      }
+    }
+    if (threadId) {
+      const keys = this.#inFlightByThread.get(threadId);
+      if (keys) {
+        for (const key of keys) {
+          const entry = this.#inFlight.get(key);
+          if (!entry) continue;
+          if (entry.turnId !== undefined && resolvedTurnId && entry.turnId !== resolvedTurnId) {
+            continue;
+          }
+          const stripped = stripOfficialUserMessageItem(item, entry.prefix);
+          if (stripped !== item) {
+            if (resolvedTurnId && entry.turnId === undefined) entry.turnId = resolvedTurnId;
+            return stripped;
+          }
+        }
+      }
+    }
+    return item;
+  }
+
+  #stripTurn(
+    turn: JsonValue,
+    lookup: OfficialPrefixLookup,
+    threadId: string | undefined,
+    directPrefix?: OfficialRoleTurnPrefix,
+  ): JsonValue {
+    if (!isPlainRecord(turn) || !Array.isArray(turn.items)) return turn;
+    const turnId = typeof turn.id === "string" ? turn.id : undefined;
+    if (!directPrefix && !lookup.has(threadId) && !this.hasInFlight(threadId)) return turn;
+    let changed = false;
+    const items = turn.items.map((item) => {
+      const next = this.#stripItem(item, lookup, threadId, turnId, directPrefix);
+      if (next !== item) changed = true;
+      return next;
+    });
+    return changed ? { ...turn, items } : turn;
+  }
+
+  stripMessage(
+    value: JsonValue,
+    lookup: OfficialPrefixLookup,
+    pendingRead?: PendingOfficialRead,
+  ): JsonValue {
+    if (!isPlainRecord(value)) return value;
+    if (typeof value.method === "string") {
+      if (!isPlainRecord(value.params)) return value;
+      const params = value.params;
+      const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
+      if (!lookup.has(threadId) && !this.hasInFlight(threadId)) return value;
+      if (
+        (value.method === "item/started" || value.method === "item/completed") &&
+        isPlainRecord(params.item)
+      ) {
+        const turnId = typeof params.turnId === "string" ? params.turnId : undefined;
+        const item = this.#stripItem(params.item, lookup, threadId, turnId);
+        return item === params.item ? value : { ...value, params: { ...params, item } };
+      }
+      if (
+        (value.method === "turn/started" || value.method === "turn/completed") &&
+        isPlainRecord(params.turn)
+      ) {
+        const turn = this.#stripTurn(params.turn, lookup, threadId);
+        return turn === params.turn ? value : { ...value, params: { ...params, turn } };
+      }
+      return value;
+    }
+    if (!("result" in value) || !isPlainRecord(value.result)) return value;
+    const result = value.result;
+    const inFlightTurn = "id" in value ? this.#inFlight.get(value.id) : undefined;
+    if (inFlightTurn && isPlainRecord(result.turn)) {
+      const turn = this.#stripTurn(result.turn, lookup, inFlightTurn.threadId, inFlightTurn.prefix);
+      return turn === result.turn ? value : { ...value, result: { ...result, turn } };
+    }
+    if (isPlainRecord(result.thread) && Array.isArray(result.thread.turns)) {
+      const threadId = typeof result.thread.id === "string" ? result.thread.id : undefined;
+      if (!lookup.has(threadId) && !this.hasInFlight(threadId)) return value;
+      let changed = false;
+      const turns = result.thread.turns.map((turn) => {
+        const next = this.#stripTurn(turn, lookup, threadId);
+        if (next !== turn) changed = true;
+        return next;
+      });
+      return changed
+        ? { ...value, result: { ...result, thread: { ...result.thread, turns } } }
+        : value;
+    }
+    if (pendingRead && Array.isArray(result.data)) {
+      if (pendingRead.method === "thread/turns/list") {
+        if (!lookup.has(pendingRead.threadId) && !this.hasInFlight(pendingRead.threadId)) {
+          return value;
+        }
+        let changed = false;
+        const data = result.data.map((turn) => {
+          const next = this.#stripTurn(turn, lookup, pendingRead.threadId);
+          if (next !== turn) changed = true;
+          return next;
+        });
+        return changed ? { ...value, result: { ...result, data } } : value;
+      }
+      if (pendingRead.method === "thread/items/list") {
+        if (!lookup.has(pendingRead.threadId) && !this.hasInFlight(pendingRead.threadId)) {
+          return value;
+        }
+        let changed = false;
+        const data = result.data.map((item) => {
+          const next = this.#stripItem(item, lookup, pendingRead.threadId, pendingRead.turnId);
+          if (next !== item) changed = true;
+          return next;
+        });
+        return changed ? { ...value, result: { ...result, data } } : value;
+      }
+    }
+    return value;
+  }
+
+  stripResponse(
+    method: string,
+    params: JsonObject,
+    response: JsonObject,
+    lookup: OfficialPrefixLookup,
+    requestKey?: unknown,
+  ): JsonObject {
+    if (!("result" in response) || !isPlainRecord(response.result)) return response;
+    if (requestKey !== undefined && method === "turn/start") {
+      const inFlightTurn = this.#inFlight.get(requestKey);
+      if (inFlightTurn && isPlainRecord(response.result.turn)) {
+        const turn = this.#stripTurn(
+          response.result.turn,
+          lookup,
+          inFlightTurn.threadId,
+          inFlightTurn.prefix,
+        );
+        return turn === response.result.turn
+          ? response
+          : { ...response, result: { ...response.result, turn } };
+      }
+      return response;
+    }
+    const pendingRead: PendingOfficialRead | undefined =
+      method === "thread/turns/list" || method === "thread/items/list"
+        ? {
+            method,
+            ...(typeof params.threadId === "string" ? { threadId: params.threadId } : {}),
+            ...(typeof params.turnId === "string" ? { turnId: params.turnId } : {}),
+          }
+        : undefined;
+    const stripped = this.stripMessage({ result: response.result }, lookup, pendingRead);
+    if (
+      isPlainRecord(stripped) &&
+      stripped.result !== undefined &&
+      stripped.result !== response.result
+    ) {
+      return { ...response, result: stripped.result };
+    }
+    return response;
+  }
 }
 
 export async function resolveCompactedRoleEnvelope(
@@ -164,6 +508,7 @@ export interface PreparedOfficialRoleTurnStart {
   readonly threadId: string;
   readonly token: number;
   readonly params?: JsonObject | undefined;
+  readonly prefix?: OfficialRoleTurnPrefix | undefined;
 }
 
 export async function prepareOfficialRoleTurnStart(input: {
@@ -188,8 +533,10 @@ export async function prepareOfficialRoleTurnStart(input: {
     return undefined;
   }
   if (!Array.isArray(input.params.input)) return undefined;
-  const params = prependRoleToTurnStartParams(input.params, envelope);
-  return params ? { threadId, token, params } : { threadId, token };
+  const rewritten = prependRoleToTurnStartParamsWithMeta(input.params, envelope);
+  return rewritten
+    ? { threadId, token, params: rewritten.params, prefix: rewritten.prefix }
+    : { threadId, token };
 }
 
 export async function saveOfficialGroupRole(

@@ -206,4 +206,58 @@ describe("Injected text held for the next Turn", () => {
     expect(prefixes?.[0]).toMatchObject(prefix(1));
     expect(prefixes?.[1]).toEqual({ ...prefix(2), offset: 12 });
   });
+
+  it("persists official Codex injected Turn prefixes across reopen and removes them with the Thread snapshot", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-official-prefix-"));
+    directories.push(directory);
+    const store = await open(directory);
+    const snapshot = threadRoleSnapshotSchema.parse({
+      slug: "reviewer",
+      name: "Reviewer",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+    });
+    const first = {
+      hostTurnId: hostTurnIdSchema.parse("turn-1"),
+      length: 42,
+      sha256: "a".repeat(64),
+      offset: 0,
+    };
+    const second = {
+      hostTurnId: hostTurnIdSchema.parse("turn-2"),
+      length: 64,
+      sha256: "b".repeat(64),
+      offset: 30,
+    };
+
+    await store.saveOfficialRoleSnapshot("native:compact-1", snapshot);
+    await store.recordOfficialInjectedTurnPrefix("native:compact-1", first);
+    await store.recordOfficialInjectedTurnPrefix("native:compact-1", second);
+    expect(store.hasOfficialInjectedTurnPrefixes("native:compact-1")).toBe(true);
+    expect(store.getOfficialInjectedTurnPrefix("native:compact-1", "turn-1")).toEqual(first);
+    expect(store.getOfficialInjectedTurnPrefixByTurnId("turn-2")).toEqual({
+      threadId: "native:compact-1",
+      prefix: second,
+    });
+    await store.close();
+    stores.splice(stores.indexOf(store), 1);
+
+    const reopened = await open(directory);
+    expect(reopened.hasOfficialInjectedTurnPrefixes("native:compact-1")).toBe(true);
+    expect(reopened.getOfficialInjectedTurnPrefix("native:compact-1", "turn-1")).toEqual(first);
+    expect(reopened.getOfficialInjectedTurnPrefix("native:compact-1", "turn-2")).toEqual(second);
+    expect(reopened.getOfficialInjectedTurnPrefixByTurnId("turn-2")).toEqual({
+      threadId: "native:compact-1",
+      prefix: second,
+    });
+
+    await reopened.removeOfficialRoleSnapshot("native:compact-1");
+    expect(reopened.hasOfficialInjectedTurnPrefixes("native:compact-1")).toBe(false);
+    expect(reopened.getOfficialInjectedTurnPrefixByTurnId("turn-1")).toBeUndefined();
+    await reopened.close();
+    stores.splice(stores.indexOf(reopened), 1);
+
+    const afterDelete = await open(directory);
+    expect(afterDelete.hasOfficialInjectedTurnPrefixes("native:compact-1")).toBe(false);
+  });
 });

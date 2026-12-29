@@ -65,6 +65,14 @@ const storedGitInfoV1Schema = z
 export const MAX_PENDING_INJECTED_TEXTS = 64;
 
 /** Fields owned by the Thread record file; Desktop metadata is stored separately. */
+export const injectedTurnPrefixSchema = z.object({
+  hostTurnId: hostTurnIdSchema,
+  length: z.number().int().positive(),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  /** Index where the prefix was inserted in the Turn's first text; absent on older records. */
+  offset: z.number().int().nonnegative().optional(),
+});
+
 const storedThreadCoreV1Shape = {
   formatVersion: z.literal(1),
   revision: z.number().int().positive(),
@@ -121,18 +129,7 @@ const storedThreadCoreV1Shape = {
    * Turns whose native input carries delivered injected text, hidden when replayed. One entry per
    * such Turn, never trimmed, so every replayed Turn stays clean.
    */
-  injectedTurnPrefixes: z
-    .array(
-      z.object({
-        hostTurnId: hostTurnIdSchema,
-        length: z.number().int().positive(),
-        sha256: z.string().regex(/^[a-f0-9]{64}$/u),
-        /** Index where the prefix was inserted in the Turn's first text; absent on older records. */
-        offset: z.number().int().nonnegative().optional(),
-      }),
-    )
-    .optional()
-    .catch(undefined),
+  injectedTurnPrefixes: z.array(injectedTurnPrefixSchema).optional().catch(undefined),
   turnMappings: z.array(storedTurnMappingV1Schema),
   /** Host execution outcomes, separate from Native history; never includes Items or input. */
   failedTurns: z

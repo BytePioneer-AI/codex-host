@@ -23,6 +23,7 @@ export type {
 } from "./ui-cards.js";
 export {
   delegationStatusSchema,
+  injectedTurnPrefixSchema,
   storedDelegationRecordV1Schema,
   storedThreadCoreV1Schema,
   storedThreadMetadataV1Schema,

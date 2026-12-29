@@ -232,6 +232,7 @@ import {
 } from "./group-native-turns.js";
 import { groupFinalText, readExternalGroupFinalResult } from "./group-turn-text.js";
 import {
+  OfficialRolePrefixTracker,
   RoleCompactionTracker,
   readThreadListSidebarContext,
   prepareOfficialRoleTurnStart,
@@ -244,6 +245,7 @@ import {
   saveOfficialGroupRole,
   startOfficialRoleThreadResult,
   threadRoleFields,
+  type OfficialPrefixLookup,
 } from "./role-threads.js";
 import { managedDelegationSkillReference } from "./delegation-skill.js";
 import { AccountRateLimits } from "./codex-runtime/account-rate-limits.js";
@@ -1461,6 +1463,12 @@ export class AppServerHost {
     { generation: number; result: JsonObject }
   >();
   readonly #roleCompactions = new RoleCompactionTracker();
+  readonly #officialRolePrefixes = new OfficialRolePrefixTracker();
+  readonly #officialPrefixLookup: OfficialPrefixLookup = {
+    has: (threadId) => this.#repository.hasOfficialInjectedTurnPrefixes(threadId),
+    get: (threadId, turnId) => this.#repository.getOfficialInjectedTurnPrefix(threadId, turnId),
+    getByTurnId: (turnId) => this.#repository.getOfficialInjectedTurnPrefixByTurnId(turnId),
+  };
   readonly #activeConfigurationSelects = new Map<string, number>();
   readonly #externalQueue: ExternalThreadQueue;
   #updateRecovery: ReturnType<typeof createHostUpdateRecoveryRunner> | undefined;
@@ -1720,6 +1728,7 @@ export class AppServerHost {
         this.#extensionActivity?.resetNative();
         this.#pendingOfficialTurnStarts.clear();
         this.#pendingOfficialDeletes.clear();
+        this.#officialRolePrefixes.clear();
         for (const threadId of this.#activeOfficialTurns.keys())
           this.#clearDelegatedActivity(threadId);
         for (const entry of this.#officialPendingInteractionKinds.values())
@@ -3353,6 +3362,7 @@ export class AppServerHost {
       this.#externalRuntime.clear();
       this.#externalPrewarms.clear();
       this.#pendingOfficialTurnStarts.clear();
+      this.#officialRolePrefixes.clear();
       this.#routeObservationTracker.clear();
       this.#unregisterDelegationApi?.();
       this.#unregisterDelegationApi = undefined;
@@ -3469,6 +3479,15 @@ export class AppServerHost {
     }
     const result = isRecord(value.result) ? value.result : null;
     const turn = result && isRecord(result.turn) ? result.turn : null;
+    const settledPrefix = this.#officialRolePrefixes.settleTurnStart(
+      value.id,
+      !isRecord(value.error) && turn && typeof turn.id === "string" ? turn.id : undefined,
+    );
+    if (settledPrefix) {
+      void this.#repository
+        .recordOfficialInjectedTurnPrefix(settledPrefix.threadId, settledPrefix.prefix)
+        .catch((error: unknown) => this.#diagnose(error));
+    }
     if (
       turn &&
       typeof turn.id === "string" &&
@@ -3501,6 +3520,7 @@ export class AppServerHost {
   async #forgetDeletedThread(threadId: string): Promise<void> {
     this.#announcedOfficialThreadIds.delete(threadId);
     this.#roleCompactions.delete(threadId);
+    this.#officialRolePrefixes.forgetThread(threadId);
     this.#groups.forgetThread(threadId);
     await uiCardsBridge.cleanupDeletedThreadPersistence({
       threadId,
@@ -4809,6 +4829,13 @@ export class AppServerHost {
           if (preparedRole?.params && isRecord(currentFrame)) {
             frame = encodeJsonFrame({ ...currentFrame, params: preparedRole.params });
           }
+          if (preparedRole?.prefix) {
+            this.#officialRolePrefixes.registerTurnStart(
+              request.id,
+              preparedRole.threadId,
+              preparedRole.prefix,
+            );
+          }
           if (preparedRole) {
             const pending = this.#pendingOfficialTurnStarts.get(request.id);
             if (pending) {
@@ -4819,6 +4846,13 @@ export class AppServerHost {
             }
           }
         }
+      }
+      if (
+        (request.method === "thread/turns/list" || request.method === "thread/items/list") &&
+        (this.#repository.hasOfficialInjectedTurnPrefixes() ||
+          this.#officialRolePrefixes.hasInFlight())
+      ) {
+        this.#officialRolePrefixes.registerPendingRead(request.id, request.method, request.params);
       }
       if (
         isOfficialDirectInputMethod(request.method) &&
@@ -4861,8 +4895,10 @@ export class AppServerHost {
       this.#markDesktopRequestAnswered(request.id);
     } catch (error) {
       this.#pendingOfficialDeletes.delete(request.id);
+      this.#officialRolePrefixes.takePendingRead(request.id);
       if (request.method === "turn/start") {
         this.#pendingOfficialTurnStarts.delete(request.id);
+        this.#officialRolePrefixes.settleTurnStart(request.id, undefined);
         this.#signalActiveWorkChanged();
       }
       await this.#writer.json(
@@ -4888,6 +4924,13 @@ export class AppServerHost {
       this.#officialThreadListRemainderCache.invalidate();
     }
     if (this.#options.externalOnly) {
+      if (
+        isRecord(input.value) &&
+        typeof input.value.method === "string" &&
+        this.#officialRolePrefixes.hasInFlight()
+      ) {
+        this.#officialRolePrefixes.stripMessage(input.value, this.#officialPrefixLookup);
+      }
       this.#observeOfficialUsage(input.value, Date.now());
       await this.#observeDeletedProject(input.value);
       const beforeNativePending = this.#options.delegatedThreadActivity
@@ -4980,8 +5023,19 @@ export class AppServerHost {
         !("id" in parsed) &&
         !this.#observedSessionUsage.shouldForwardNotification(parsed);
       if (!privateTelemetry && this.#shouldForwardSharedOfficialAnnouncement(parsed)) {
-        if (forwarded === parsed) await this.#writer.frame(input.frame);
-        else await this.#writer.json(forwarded);
+        const pendingRead =
+          isRecord(forwarded) && !("method" in forwarded) && "id" in forwarded
+            ? this.#officialRolePrefixes.takePendingRead(forwarded.id)
+            : undefined;
+        const sanitized = this.#officialRolePrefixes.stripMessage(
+          forwarded,
+          this.#officialPrefixLookup,
+          pendingRead,
+        );
+        if (sanitized === parsed) await this.#writer.frame(input.frame);
+        else await this.#writer.json(sanitized);
+      } else if (isRecord(parsed) && !("method" in parsed) && "id" in parsed) {
+        this.#officialRolePrefixes.takePendingRead(parsed.id);
       }
       this.#observeOfficialUsage(parsed, observedAtMs);
     } finally {
@@ -5152,25 +5206,59 @@ export class AppServerHost {
       const options = this.#observedSessionUsage.requestOptions(method, params);
       const preparedRole = await this.#prepareOfficialRoleTurn(method, params);
       const sentParams = preparedRole?.params ?? params;
-      const response = await this.#officialRuntime.request(
+      const prefixKey = preparedRole?.prefix ? Symbol("official-role-turn") : undefined;
+      if (prefixKey && preparedRole?.prefix) {
+        this.#officialRolePrefixes.registerTurnStart(
+          prefixKey,
+          preparedRole.threadId,
+          preparedRole.prefix,
+        );
+      }
+      let response: JsonObject;
+      try {
+        response = await this.#officialRuntime.request(
+          method,
+          options ? { ...sentParams, ...options } : sentParams,
+          beforeSend,
+          onRequestId,
+        );
+      } catch (error) {
+        if (prefixKey) this.#officialRolePrefixes.settleTurnStart(prefixKey, undefined);
+        throw error;
+      }
+      const sanitizedResponse = this.#officialRolePrefixes.stripResponse(
         method,
-        options ? { ...sentParams, ...options } : sentParams,
-        beforeSend,
-        onRequestId,
+        params,
+        response,
+        this.#officialPrefixLookup,
+        prefixKey,
       );
       if (preparedRole && !isRecord(response.error)) {
         this.#roleCompactions.clear(preparedRole.threadId, preparedRole.token);
+      }
+      if (prefixKey) {
+        const result = isRecord(response.result) ? response.result : null;
+        const turn = result && isRecord(result.turn) ? result.turn : null;
+        const settledPrefix = this.#officialRolePrefixes.settleTurnStart(
+          prefixKey,
+          !isRecord(response.error) && turn && typeof turn.id === "string" ? turn.id : undefined,
+        );
+        if (settledPrefix) {
+          await this.#repository
+            .recordOfficialInjectedTurnPrefix(settledPrefix.threadId, settledPrefix.prefix)
+            .catch((error: unknown) => this.#diagnose(error));
+        }
       }
       if (this.#nativeIdleRelease) {
         observeOfficialResponseForIdleRelease(
           this.#nativeIdleRelease,
           method,
           params,
-          response,
+          sanitizedResponse,
           (threadId) => this.#client.observeNativeThreadUnsubscribed(threadId),
         );
       }
-      return response;
+      return sanitizedResponse;
     };
     const threadId = nativeThreadIdFromParams(params);
     if (this.#nativeIdleRelease && threadId) {

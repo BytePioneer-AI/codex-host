@@ -1158,3 +1158,265 @@ it("re-injects the Role card on the next external Harness turn after compaction 
     await stopFixture(fixture);
   }
 });
+
+it("strips re-injected Role cards from official Codex live events, reads, and restarts without removing user-typed tags (#3431)", async () => {
+  const fixture = createFixture();
+  const call = client(fixture);
+  try {
+    await fixture.ready;
+    const initializing = call("initialize", {
+      clientInfo: { name: "roles-strip-test", version: "1" },
+      capabilities: { experimentalApi: true },
+    });
+    const init = await readJsonLine(fixture.official.stdin);
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(init),
+      result: { userAgent: "official" },
+    });
+    await initializing;
+    expect(await readJsonLine(fixture.official.stdin)).toMatchObject({ method: "initialized" });
+
+    const saved = rolesSaveResultSchema.parse(
+      (
+        await call(ROLES_SAVE_METHOD, {
+          ...input,
+          slug: "strip-reviewer",
+          harnessId: "codex",
+          model: undefined,
+          thinkingOptionId: undefined,
+          instructions: "# Role\n\nKeep literal </codexhost_role> inside role body.",
+        })
+      ).result,
+    ).role;
+    const roleEnvelope = `<codexhost_role slug="strip-reviewer" name="审查官 &quot;甲&quot;">\n${saved.instructions}\n</codexhost_role>`;
+
+    const starting = call("thread/start", {
+      cwd: "/synthetic",
+      config: { codexhostRoleSlug: saved.slug },
+    });
+    const startReq = await readJsonLine(fixture.official.stdin);
+    expect(startReq.params).toMatchObject({ developerInstructions: roleEnvelope });
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(startReq),
+      result: { thread: { id: "codex-strip-role", cwd: "/synthetic" } },
+    });
+    await starting;
+
+    const compact = async () => {
+      writeRequest(fixture.official.stdout, {
+        method: "thread/compacted",
+        params: { threadId: "codex-strip-role" },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+
+    const runOfficialTurn = async (
+      turnId: string,
+      userInput: JsonObject[],
+      options?: { emitLiveBeforeResponse?: boolean },
+    ) => {
+      const pending = call("turn/start", {
+        threadId: "codex-strip-role",
+        input: userInput,
+      });
+      const req = await readJsonLine(fixture.official.stdin);
+      const sentContent = (req.params as { input: JsonObject[] }).input;
+      const echoItem: JsonObject = {
+        id: `user-${turnId}`,
+        type: "userMessage",
+        content: sentContent,
+      };
+      const emitLive = async () => {
+        writeRequest(fixture.official.stdout, {
+          method: "item/started",
+          params: { threadId: "codex-strip-role", turnId, item: echoItem },
+        });
+        writeRequest(fixture.official.stdout, {
+          method: "item/completed",
+          params: { threadId: "codex-strip-role", turnId, item: echoItem },
+        });
+      };
+      if (options?.emitLiveBeforeResponse) {
+        await emitLive();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      writeRequest(fixture.official.stdout, {
+        id: requiredMessageId(req),
+        result: { turn: { id: turnId, status: "inProgress", items: [echoItem] } },
+      });
+      const startReply = await pending;
+      if (!options?.emitLiveBeforeResponse) {
+        await emitLive();
+      }
+      writeRequest(fixture.official.stdout, {
+        method: "turn/completed",
+        params: {
+          threadId: "codex-strip-role",
+          turn: { id: turnId, status: "completed", items: [echoItem] },
+        },
+      });
+      const startedNote = await fixture.collector.waitFor(
+        (m) =>
+          m.method === "item/started" &&
+          (m.params as { turnId?: string } | undefined)?.turnId === turnId &&
+          (m.params as { item?: { type?: string } } | undefined)?.item?.type === "userMessage",
+      );
+      const completedNote = await fixture.collector.waitFor(
+        (m) =>
+          m.method === "item/completed" &&
+          (m.params as { turnId?: string } | undefined)?.turnId === turnId &&
+          (m.params as { item?: { type?: string } } | undefined)?.item?.type === "userMessage",
+      );
+      return { sentContent, echoItem, startReply, startedNote, completedNote };
+    };
+
+    const rawUserTag =
+      '<codexhost_role slug="custom" name="User">\nuser-written role tag\n</codexhost_role>\n\nkeep me';
+
+    // 1. Plain text after compaction #1 (with live notifications arriving BEFORE turn/start reply).
+    await compact();
+    const t1 = await runOfficialTurn("t-plain", [{ type: "text", text: "short message" }], {
+      emitLiveBeforeResponse: true,
+    });
+    expect(t1.sentContent[0]?.text).toBe(`${roleEnvelope}\n\nshort message`);
+    expect((t1.startedNote.params as { item: { content: JsonObject[] } }).item.content).toEqual([
+      { type: "text", text: "short message" },
+    ]);
+    expect((t1.completedNote.params as { item: { content: JsonObject[] } }).item.content).toEqual([
+      { type: "text", text: "short message" },
+    ]);
+    expect(
+      (t1.startReply.result as { turn: { items: Array<{ content: JsonObject[] }> } }).turn.items[0]
+        ?.content,
+    ).toEqual([{ type: "text", text: "short message" }]);
+
+    // 2. Uncompacted turn where user manually pastes a <codexhost_role> block must stay untouched.
+    const t2 = await runOfficialTurn("t-user-uncompacted", [{ type: "text", text: rawUserTag }]);
+    expect(t2.sentContent[0]?.text).toBe(rawUserTag);
+    expect((t2.completedNote.params as { item: { content: JsonObject[] } }).item.content).toEqual([
+      { type: "text", text: rawUserTag },
+    ]);
+
+    // 3. Attachment context heading after compaction #2.
+    await compact();
+    const attachmentText =
+      "# Files mentioned by the user:\n- src/app.ts\n\n## My request:\n解释这个文件";
+    const t3 = await runOfficialTurn("t-attachment", [{ type: "text", text: attachmentText }]);
+    expect(t3.sentContent[0]?.text).toContain(roleEnvelope);
+    expect((t3.completedNote.params as { item: { content: JsonObject[] } }).item.content).toEqual([
+      { type: "text", text: attachmentText },
+    ]);
+
+    // 4. Non-text image part before text part + user-typed <codexhost_role> inline.
+    await compact();
+    const inlineTagText = '请保留 <codexhost_role slug="x" name="X">\nlit\n</codexhost_role>';
+    const imageAndText: JsonObject[] = [
+      { type: "localImage", path: "/synthetic/a.png" },
+      { type: "text", text: inlineTagText },
+    ];
+    const t4 = await runOfficialTurn("t-image-text", imageAndText);
+    expect(t4.sentContent[1]?.text).toBe(`${roleEnvelope}\n\n${inlineTagText}`);
+    expect((t4.completedNote.params as { item: { content: JsonObject[] } }).item.content).toEqual(
+      imageAndText,
+    );
+
+    // 5. Attachment-only message (no text part) after compaction.
+    await compact();
+    const imageOnly: JsonObject[] = [{ type: "localImage", path: "/synthetic/b.png" }];
+    const t5 = await runOfficialTurn("t-image-only", imageOnly);
+    expect(t5.sentContent[0]?.text).toBe(roleEnvelope);
+    expect((t5.completedNote.params as { item: { content: JsonObject[] } }).item.content).toEqual(
+      imageOnly,
+    );
+
+    // 6. Compacted turn where user's message already begins with <codexhost_role>.
+    await compact();
+    const t6 = await runOfficialTurn("t-user-compacted", [{ type: "text", text: rawUserTag }]);
+    expect(t6.sentContent[0]?.text).toBe(rawUserTag);
+    expect((t6.completedNote.params as { item: { content: JsonObject[] } }).item.content).toEqual([
+      { type: "text", text: rawUserTag },
+    ]);
+
+    const turns = [
+      { id: "t-plain", status: "completed", items: [t1.echoItem] },
+      { id: "t-user-uncompacted", status: "completed", items: [t2.echoItem] },
+      { id: "t-attachment", status: "completed", items: [t3.echoItem] },
+      { id: "t-image-text", status: "completed", items: [t4.echoItem] },
+      { id: "t-image-only", status: "completed", items: [t5.echoItem] },
+      { id: "t-user-compacted", status: "completed", items: [t6.echoItem] },
+    ];
+    const expectedContents = [
+      [{ type: "text", text: "short message" }],
+      [{ type: "text", text: rawUserTag }],
+      [{ type: "text", text: attachmentText }],
+      imageAndText,
+      imageOnly,
+      [{ type: "text", text: rawUserTag }],
+    ];
+
+    // Verify thread/read, thread/turns/list, and thread/items/list (without threadId).
+    const readPending = call("thread/read", {
+      threadId: "codex-strip-role",
+      includeTurns: true,
+    });
+    const readReq = await readJsonLine(fixture.official.stdin);
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(readReq),
+      result: { thread: { id: "codex-strip-role", cwd: "/synthetic", turns } },
+    });
+    const readReply = await readPending;
+    expect(
+      (
+        readReply.result as {
+          thread: { turns: Array<{ items: Array<{ content: JsonObject[] }> }> };
+        }
+      ).thread.turns.map((turn) => turn.items[0]?.content),
+    ).toEqual(expectedContents);
+
+    const listPending = call("thread/turns/list", { threadId: "codex-strip-role" });
+    const listReq = await readJsonLine(fixture.official.stdin);
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(listReq),
+      result: { data: turns, nextCursor: null },
+    });
+    const listReply = await listPending;
+    expect(
+      (listReply.result as { data: Array<{ items: Array<{ content: JsonObject[] }> }> }).data.map(
+        (turn) => turn.items[0]?.content,
+      ),
+    ).toEqual(expectedContents);
+
+    const itemsPending = call("thread/items/list", { turnId: "t-plain" });
+    const itemsReq = await readJsonLine(fixture.official.stdin);
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(itemsReq),
+      result: { data: [t1.echoItem], nextCursor: null },
+    });
+    const itemsReply = await itemsPending;
+    expect(
+      (itemsReply.result as { data: Array<{ content: JsonObject[] }> }).data[0]?.content,
+    ).toEqual([{ type: "text", text: "short message" }]);
+
+    // Ensure only injected turns were persisted, and user-typed uninjected turns were not.
+    expect(
+      fixture.mappingStore.getOfficialInjectedTurnPrefix("codex-strip-role", "t-plain"),
+    ).toBeDefined();
+    expect(
+      fixture.mappingStore.getOfficialInjectedTurnPrefix("codex-strip-role", "t-attachment"),
+    ).toBeDefined();
+    expect(
+      fixture.mappingStore.getOfficialInjectedTurnPrefix("codex-strip-role", "t-image-text"),
+    ).toBeDefined();
+    expect(
+      fixture.mappingStore.getOfficialInjectedTurnPrefix("codex-strip-role", "t-image-only"),
+    ).toBeDefined();
+    expect(
+      fixture.mappingStore.getOfficialInjectedTurnPrefix("codex-strip-role", "t-user-uncompacted"),
+    ).toBeUndefined();
+    expect(
+      fixture.mappingStore.getOfficialInjectedTurnPrefix("codex-strip-role", "t-user-compacted"),
+    ).toBeUndefined();
+  } finally {
+    await stopFixture(fixture);
+  }
+});

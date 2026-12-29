@@ -47,7 +47,7 @@ import {
   listenWithPortFallback,
   type ListenWithPortFallbackResult,
 } from "./listen-port.ts";
-import { createWebServer } from "./http-server.ts";
+import { createWebServer, rejectUpgrade } from "./http-server.ts";
 import { compressResponse } from "./compression.ts";
 import { IMMUTABLE_CACHE, sendAsset as send, sendShellIndex } from "./static-response.ts";
 
@@ -1585,10 +1585,8 @@ const sidebarBrowserStack = await createSidebarBrowserMainStack(
 );
 server.on("upgrade", (request, socket, head) => {
   const path = (request.url ?? "").split("?")[0];
-  if (!trust.admitsPeer(request))
-    return socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
-  if (!trust.sameOrigin(request))
-    return socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+  if (!trust.admitsPeer(request)) return rejectUpgrade(socket, 403, "Forbidden");
+  if (!trust.sameOrigin(request)) return rejectUpgrade(socket, 401, "Unauthorized");
   if (path === SIDEBAR_BROWSER_PATH) {
     sidebarBrowserStack.browser.upgrade(request, socket, head, trust, auth);
     return;

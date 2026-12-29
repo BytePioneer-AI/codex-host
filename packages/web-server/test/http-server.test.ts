@@ -2,8 +2,24 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { Agent, createServer, get } from "node:http";
 import type { Socket } from "node:net";
+import { Duplex } from "node:stream";
 import { it } from "node:test";
-import { createWebServer, HTTP_KEEP_ALIVE_TIMEOUT } from "../src/http-server.ts";
+import { createWebServer, HTTP_KEEP_ALIVE_TIMEOUT, rejectUpgrade } from "../src/http-server.ts";
+
+it("closes only the rejected upgrade socket if the peer disconnects during the write", async () => {
+  let response = "";
+  const socket = new Duplex({
+    write(chunk: Buffer, _encoding, done) {
+      response = chunk.toString();
+      done(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    },
+  });
+  // events.once(socket, "close") would add its own error listener.
+  const closed = new Promise<void>((resolve) => socket.once("close", resolve));
+  rejectUpgrade(socket, 403, "Forbidden");
+  await closed;
+  assert.equal(response, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+});
 
 it(
   "retains Web's longer idle keep-alive without changing request deadlines",

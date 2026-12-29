@@ -1,5 +1,9 @@
 import type * as ChildProcess from "node:child_process";
-import { spawn as rawSpawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import {
+  execFile as rawExecFile,
+  spawn as rawSpawn,
+  type ChildProcessWithoutNullStreams,
+} from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -209,6 +213,7 @@ vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof ChildProcess>();
   return {
     ...actual,
+    execFile: vi.fn(actual.execFile),
     spawn: vi.fn((command: string, args: string[], options: Parameters<typeof actual.spawn>[2]) => {
       const child = actual.spawn(
         command,
@@ -327,18 +332,39 @@ describe("native ACP stdio transport", () => {
       expect(() => process.kill(orphanPid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
     },
   );
-  it("preserves non-detached child.kill behavior on Windows", async () => {
+  it("uses non-detached spawn and Windows taskkill /T /F tree cleanup without negative-PID signals", async () => {
     const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     const killSpy = vi.spyOn(process, "kill");
+    const taskkillCalls: Array<{ command: string; args: string[] }> = [];
+    const execFileMock = vi.mocked(rawExecFile);
+    const originalImpl = execFileMock.getMockImplementation();
     try {
       const value = transport("wait-term");
       await open(value);
       expect(vi.mocked(rawSpawn).mock.calls.at(-1)?.[2]).toMatchObject({ detached: false });
-      const child = fixture.children.at(-1);
+      const child = fixture.children.at(-1)!;
+      execFileMock.mockImplementation(((
+        command: string,
+        args: string[],
+        options: { windowsHide?: boolean },
+        callback: (error: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        expect(options.windowsHide).toBe(true);
+        taskkillCalls.push({ command, args });
+        child.kill("SIGKILL");
+        callback(null, "", "");
+      }) as typeof rawExecFile);
       await value.close();
-      expect(child?.signalCode).toBe("SIGTERM");
+      expect(taskkillCalls).toEqual([
+        {
+          command: expect.stringMatching(/taskkill\.exe$/iu),
+          args: ["/PID", String(child.pid), "/T", "/F"],
+        },
+      ]);
       expect(killSpy.mock.calls.some(([pid]) => typeof pid === "number" && pid < 0)).toBe(false);
     } finally {
+      if (originalImpl) execFileMock.mockImplementation(originalImpl);
+      else execFileMock.mockReset();
       killSpy.mockRestore();
       platformSpy.mockRestore();
     }

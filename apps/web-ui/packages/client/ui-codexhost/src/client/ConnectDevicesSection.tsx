@@ -10,13 +10,13 @@ import {
   type ReactNode,
 } from "react";
 import {
-  ArrowDown01Icon,
-  Copy01Icon,
-  Globe02Icon,
-  InformationCircleIcon,
-  LinkSquare02Icon,
-  Tick02Icon,
-} from "@hugeicons/core-free-icons";
+  AltArrowDownIcon,
+  CheckIcon,
+  CopyIcon,
+  GlobeIcon,
+  InfoCircleIcon,
+  LinkSquareIcon,
+} from "@solar-icons/react/linear";
 import {
   Button,
   Modal,
@@ -52,6 +52,7 @@ import {
   setCachedWebAccessState,
 } from "./connect-devices-cache.ts";
 import { ConnectionCard } from "./ConnectionCard.tsx";
+import { ProjectLinkRouteRow } from "./ProjectLinkRouteRow.tsx";
 import { ProjectLinkRow } from "./ProjectLinkRow.tsx";
 import { MobileGuideCard } from "./MobileGuideCard.tsx";
 import {
@@ -526,6 +527,19 @@ function ShareThisComputerPanel({
             }
           />
         )}
+        {data.projectSharing && (
+          <ProjectLinkRouteRow
+            data={data}
+            t={t}
+            busy={working}
+            onChange={(route) => {
+              void run(async () => {
+                await adapter.accessToken.setProjectLinkRoute(route);
+                await refresh();
+              });
+            }}
+          />
+        )}
         {data.projectLinks?.map((link) => (
           <ProjectLinkRow
             key={link.id}
@@ -571,9 +585,9 @@ function ShareThisComputerPanel({
                   aria-hidden="true"
                 >
                   {tokenCopied ? (
-                    <UiIcon icon={Tick02Icon} size={14} />
+                    <UiIcon icon={CheckIcon} size={14} />
                   ) : (
-                    <UiIcon icon={Copy01Icon} size={14} />
+                    <UiIcon icon={CopyIcon} size={14} />
                   )}
                 </span>
                 <span>{t(tokenCopied ? "connectDevices.copied" : "connectDevices.copyToken")}</span>
@@ -655,7 +669,7 @@ function ShareThisComputerPanel({
               onClick={() => setHelpOpen((open) => !open)}
             >
               <UiIcon
-                icon={ArrowDown01Icon}
+                icon={AltArrowDownIcon}
                 size={15}
                 className={
                   helpOpen ? settingsControlStyles.chevronOpen : settingsControlStyles.chevron
@@ -868,7 +882,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
         <span>
           {t(openingBrowser ? "connectDevices.openingInBrowser" : "connectDevices.openInBrowser")}
         </span>
-        <UiIcon icon={LinkSquare02Icon} size={13} />
+        <UiIcon icon={LinkSquareIcon} size={13} />
       </Button>
     ) : undefined;
 
@@ -889,7 +903,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
           <SettingsGroup aria-label={t("connectDevices.webNotRunningTitle")}>
             <div className={css.webStoppedBody} data-connect-web-not-running="">
               <div className={css.webStoppedIcon} aria-hidden="true">
-                <UiIcon icon={Globe02Icon} size={20} />
+                <UiIcon icon={GlobeIcon} size={20} />
               </div>
               <div className={css.webStoppedCopy}>
                 <h3 className={css.subTitle}>{t("connectDevices.webNotRunningTitle")}</h3>
@@ -926,7 +940,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
                           : "connectDevices.openInBrowser",
                       )}
                     </span>
-                    <UiIcon icon={LinkSquare02Icon} size={13} />
+                    <UiIcon icon={LinkSquareIcon} size={13} />
                   </Button>
                 )}
               </div>
@@ -977,7 +991,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
               >
                 {adapter.host === "desktop" && (
                   <p className={css.callout} role="note" data-desktop-peers-scope-hint="">
-                    <UiIcon icon={InformationCircleIcon} size={14} />
+                    <UiIcon icon={InfoCircleIcon} size={14} />
                     <span>{t("connectDevices.desktopPeersScopeHint")}</span>
                   </p>
                 )}

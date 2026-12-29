@@ -50,6 +50,7 @@ export const REMOTE_READ_RPC_TIMEOUT_MS = 10_000;
 const REMOTE_BOUNDED_READ_RPC_METHODS = new Set<string>([
   c.UI_CARDS_LIST_METHOD,
   c.UI_CARDS_GET_METHOD,
+  ...c.ARTIFACTS_RPC_METHODS,
   c.ROLES_LIST_METHOD,
   "codexhost/harness/plugins/list",
   "codexhost/harness/accounts/sources",

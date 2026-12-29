@@ -17,10 +17,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import {
+  acquireMotionLease,
   dismissBackLayer,
   focusWithoutRing,
   observeComposition,
   PhoneSidebarProvider,
+  replaceMotionLease,
   Toast,
   useModalLayer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -34,7 +36,6 @@ import {
   CENTER_MIN,
   clampWidth,
   computeColumns,
-  PHONE_BREAKPOINT,
   RIGHTBAR_MAX_RATIO,
   RIGHTBAR_MIN,
   SIDEBAR_AUTO_COLLAPSE,
@@ -42,6 +43,7 @@ import {
   SIDEBAR_MAX,
   SIDEBAR_MIN,
 } from "./columns.ts";
+import { shouldUsePhoneDrawer, useTouchDrawerEnvironment } from "./phone-mode.ts";
 import { DocumentTitle } from "./DocumentTitle.tsx";
 import type { RightbarOwnerProps } from "./index.ts";
 import { bindPhoneRightbarMotion } from "./phone-rightbar-motion.ts";
@@ -141,7 +143,12 @@ function DragHandle(props: {
 }) {
   const origin = useRef(0);
   const scale = useRef(1);
-  const capture = useRef<{ element: HTMLDivElement; id: number } | null>(null);
+  const capture = useRef<{
+    element: HTMLDivElement;
+    frame: HTMLDivElement;
+    id: number;
+    release: () => void;
+  } | null>(null);
   const callbacks = useRef({ onStart: props.onStart, onDrag: props.onDrag, onEnd: props.onEnd });
   callbacks.current = { onStart: props.onStart, onDrag: props.onDrag, onEnd: props.onEnd };
 
@@ -149,10 +156,15 @@ function DragHandle(props: {
     const active = capture.current;
     if (active === null) return;
     capture.current = null;
-    if (active.element.hasPointerCapture(active.id))
-      active.element.releasePointerCapture(active.id);
-    active.element.removeAttribute("data-dragging");
-    callbacks.current.onEnd();
+    try {
+      active.element.removeAttribute("data-dragging");
+      active.frame.removeAttribute("data-dragging");
+      callbacks.current.onEnd();
+    } finally {
+      active.release();
+      if (active.element.hasPointerCapture(active.id))
+        active.element.releasePointerCapture(active.id);
+    }
   }, []);
   useEffect(() => endDrag, [endDrag]);
 
@@ -161,39 +173,41 @@ function DragHandle(props: {
       if (e.button !== 0 || capture.current !== null) return;
       e.preventDefault();
       const frame = props.frameRef?.current;
-      const frameWidth = frame ? frame.offsetWidth : 0;
-      const nextScale =
-        frame !== null && frame !== undefined && frameWidth > 0
-          ? frame.getBoundingClientRect().width / frameWidth
-          : 1;
+      if (!frame || frame.hasAttribute("data-dragging")) return;
+      const frameWidth = frame.offsetWidth;
+      const nextScale = frameWidth > 0 ? frame.getBoundingClientRect().width / frameWidth : 1;
       scale.current = nextScale > 0 && Number.isFinite(nextScale) ? nextScale : 1;
       e.currentTarget.setPointerCapture(e.pointerId);
-      capture.current = { element: e.currentTarget, id: e.pointerId };
+      capture.current = {
+        element: e.currentTarget,
+        frame,
+        id: e.pointerId,
+        release: acquireMotionLease(frame, props.side),
+      };
       origin.current = e.clientX;
-      e.currentTarget.setAttribute("data-dragging", "");
-      callbacks.current.onStart();
-    },
-    [props.frameRef],
-  );
-  const onPointerMove = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (capture.current?.id !== e.pointerId) return;
-      const dx = Math.round((e.clientX - origin.current) / scale.current);
-      if (e.buttons === 0) {
-        callbacks.current.onDrag(dx, true);
+      try {
+        e.currentTarget.setAttribute("data-dragging", "");
+        frame.setAttribute("data-dragging", "");
+        callbacks.current.onStart();
+      } catch (error) {
         endDrag();
-        return;
+        throw error;
       }
-      callbacks.current.onDrag(dx, false);
     },
-    [endDrag],
+    [props.frameRef, props.side, endDrag],
   );
-  const onPointerUp = useCallback(
+  const updateDrag = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (capture.current?.id !== e.pointerId) return;
       const dx = Math.round((e.clientX - origin.current) / scale.current);
-      callbacks.current.onDrag(dx, true);
-      endDrag();
+      const commit = e.type === "pointerup" || (e.buttons & 1) === 0;
+      let keepDragging = false;
+      try {
+        callbacks.current.onDrag(dx, commit);
+        keepDragging = !commit;
+      } finally {
+        if (!keepDragging) endDrag();
+      }
     },
     [endDrag],
   );
@@ -214,8 +228,8 @@ function DragHandle(props: {
         if (e.button === 0) e.preventDefault();
       }}
       onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
+      onPointerMove={updateDrag}
+      onPointerUp={updateDrag}
       onPointerCancel={onPointerCancel}
       onLostPointerCapture={onPointerCancel}
     />
@@ -265,8 +279,10 @@ export function AppFrame({
   }, [actions]);
 
   const narrow = viewport < SIDEBAR_AUTO_COLLAPSE;
-  // Phone frames keep no icon rail: the sidebar opens as a drawer over the conversation.
-  const phone = viewport < PHONE_BREAKPOINT;
+  // Narrow frames keep no icon rail below 640px, and below 1024px on touch / mobile shells
+  // (such as unfolded foldables) so the sidebar opens smoothly as an overlay drawer.
+  const touchDrawerEnv = useTouchDrawerEnvironment();
+  const phone = shouldUsePhoneDrawer(viewport, touchDrawerEnv);
   const sidebarCollapsed = resolveEffectiveSidebarCollapsed(layoutInfo);
   const drawerRef = useRef<HTMLDivElement>(null);
   const drawerBodyRef = useRef<HTMLDivElement>(null);
@@ -478,13 +494,20 @@ export function AppFrame({
     if (viewportChanged || phone || draggingRef.current) return;
     setAnimating((token) => token + 1);
   }, [trackToggle, viewport, phone]);
-  useEffect(() => {
-    if (animating === 0) return;
+  const animationRelease = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => () => animationRelease.current?.(), []);
+  useLayoutEffect(() => {
+    if (animating === 0) {
+      animationRelease.current?.();
+      animationRelease.current = null;
+      return;
+    }
     const frame = frameRef.current;
     /* v8 ignore next -- the ref is always attached by effect time: the frame div renders unconditionally. */
     if (frame === null) return;
+    animationRelease.current = replaceMotionLease(frame, "sidebar-animation");
     const settle = () => {
-      setAnimating(0);
+      setAnimating((current) => (current === animating ? 0 : current));
     };
     const onTransitionEnd = (event: TransitionEvent) => {
       if (event.target === frame && event.propertyName === "grid-template-columns") settle();
@@ -637,14 +660,12 @@ export function AppFrame({
     dragCommitted.current = false;
     draggingRef.current = false;
     clearLiveDragStyles(!committed);
-    frameRef.current?.removeAttribute("data-dragging");
   }, [clearLiveDragStyles]);
   const onSidebarStart = useCallback(() => {
     sidebarBase.current = colsRef.current.sidebar;
     dragCommitted.current = false;
     draggingRef.current = true;
     activePanelElRef.current = findVisibleRightbarPanel(rightbarColRef.current);
-    frameRef.current?.setAttribute("data-dragging", "");
   }, []);
   const onSidebarDrag = useCallback(
     (dx: number, commit: boolean) => {
@@ -676,7 +697,6 @@ export function AppFrame({
     dragCommitted.current = false;
     draggingRef.current = true;
     activePanelElRef.current = findVisibleRightbarPanel(rightbarColRef.current);
-    frameRef.current?.setAttribute("data-dragging", "");
   }, []);
   const onRightbarDrag = useCallback(
     (dx: number, commit: boolean) => {
@@ -754,8 +774,9 @@ export function AppFrame({
         bindSwipeNavigation,
         canShow: normal.rightbar > 0,
         trackedCenterWidth: normal.center,
+        phone,
       }),
-    [renderSlot, normal.rightbar, viewport, bindSwipeNavigation, normal.center],
+    [renderSlot, normal.rightbar, viewport, bindSwipeNavigation, normal.center, phone],
   );
   const bottom = useMemo(() => renderSlot("shell.bottom", {}), [renderSlot]);
   const overlays = useMemo(() => renderSlot("shell.overlay", {}), [renderSlot]);

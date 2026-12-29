@@ -13,8 +13,8 @@
 - **元数据持久化**（`packages/mapping-store/src/thread-handoffs.ts`）：
   - 以目标 `targetThreadId` 为键写入 `<store>/handoffs/handoffs.json`，官方 Codex 与外部 Harness 目标统一保存。
   - 删除目标 Thread 时自动清理对应交接记录；读取该元数据不唤醒冷态会话。
-- **子会话父节点迁移**：
-  - 常规最新轮次交接（与活跃 watch 承接对齐：`!targetRoleSlug` 且 `boundaryTurnNumber === totalTurns`）成功后，Host 自动将源 Thread 的直接委派子会话（含已完成与运行中）的 `parentHostThreadId` 迁移至目标 Thread，孙节点、已脱离（`detached`）记录与无关树保持不变，并保留原有委派 `createdAt`、交接链历史与防自环/防成环约束；随后通过 `codexhost/thread/tree/changed` 刷新 Desktop、Web 与 CLI 查询视图。历史轮次切点分叉、角色交接（`targetRoleSlug`）以及源 Thread 具有远端 Peer 委派祖先（`peer:<scope>`）时跳过迁移；交接失败时不迁移任何子会话。
+- **子会话父节点继承与子委派迁移**：
+  - 常规最新轮次交接（与活跃 watch 承接对齐：`!targetRoleSlug` 且 `boundaryTurnNumber === totalTurns`）成功后，若源 Thread 本身为活跃本地委派子会话（`parent -> source`，非合成来源且无远端 Peer 委派祖先），Host 会先将目标 Thread 挂载到同一父节点下（`parent -> target`，状态 `completed`），使其在侧栏会话树中继承原父级归属；随后将源 Thread 的直接委派子会话（含已完成与运行中）的 `parentHostThreadId` 迁移至目标 Thread，孙节点、已脱离（`detached`）记录与无关树保持不变，并保留原有委派 `createdAt`、交接链历史与防自环/防成环约束；最后通过 `codexhost/thread/tree/changed` 刷新 Desktop、Web 与 CLI 查询视图。历史轮次切点分叉、角色交接（`targetRoleSlug`）以及源 Thread 具有远端 Peer 委派祖先（`peer:<scope>`）时跳过父节点继承与子委派迁移；交接失败时不写入任何树关系。
 
 ## 活跃 watch 承接
 
@@ -44,7 +44,7 @@ Host 在当前 Runtime 中为源 Thread 设置内存守卫，拟承接订阅的�
    `"$CODEXHOST_CLI_PATH" thread read <sourceThreadId> --view messages --from <n> --to <m> --format text`
    若源会话存在 Plan，紧随其后附上（上限 2 KB）。
 2. **初始需求锚点（Turn 1）**：仅保留第 1 轮用户输入，超长时按 UTF-8 字符边界截前段（`cutStartUtf8`）。
-3. **尾部倒序完整轮次**：从交接边界 `K` 往前倒序装填，至少保底包含第 `K` 轮。单条消息上限 5 KB，采用非对称截断——用户输入留开头，助手回复留结尾以保留结论；最近 1–2 轮附简短 `[edited <path>]` 与 `[command: ... (ok|failed|cancelled)]` 摘要以补齐 `thread read --view messages` 不含工具记录的空白。
+3. **尾部倒序完整轮次**：从交接边界 `K` 往前倒序装填，至少保底包含第 `K` 轮。单条消息上限 5 KB，采用非对称截断——用户输入留开头，助手回复留结尾以保留结论；最近 1–2 轮附简短 `[edited <path>]` 与 `[command: ... (ok|failed|cancelled)]` 摘要以补齐 `thread read --view messages` 不含工具记录的空白。交接点之前如有失败、中断、仍在运行或状态不明的轮次，摘要会在保留的对应编号旁标注状态。仅在所有轮次都已完成时汇总为全部完成。
 4. **中间省略轮次目录**：当存在被省略的中间轮次时，在剩余预算内附每轮 1 行索引（最多 25 行、上限 2 KB，取用户首句前 50 字符），超出上限仅标明省略区间供新 Agent 通过 CLI 按需分页读取。
 
 ## 双通道注入与边界
@@ -60,7 +60,8 @@ Host 在当前 Runtime 中为源 Thread 设置内存守卫，拟承接订阅的�
 Web 的 Harness 选择器接受 `completed` 和 `unknown` 两种 `turn/end` 作为交接点。宿主在 Turn 映射中保存外部 Harness 实时报告的成功或取消结果，执行失败仍由 `failedTurns` 记录。如果轮次先成功、原生身份稍后才确定，宿主在匹配到该轮次时保存成功结果。只有原生历史结果为 `unknown` 时，回放才使用映射中的结果。仅有历史时间戳的轮次仍显示「已结束」。如果最近一轮失败或中断，选择器回溯到前一个可交接的轮次。
 
 - **Web 网关与前端**（`packages/web-server/src/ch-thread-handoff.ts`、`apps/web-ui`）：
-  - `session/handoff` 解析消息边界 `atSeq`（缺省时取最新已完成轮次）并透传 `rebindGroupMembers`、`rebindWatches` 与可选 `expectedGroupMember`，对省略 `rebindWatches` 且非角色交接的请求自动协商 `watchRebindV1` 后调用 `codexhost/thread/handoff`，刷新会话后通过 `codexhostHandoff` 投影持续展示；若源会话为群成员（或群列表状态尚未确认），交接弹窗默认展示「同步切换群成员会话」开关，本地群聊页成员操作菜单亦提供「交接至其他 Agent」直接入口；席位重绑成功后无需移出重加即可继续在群聊中正常对话，若目标会话已创建但席位重绑部分或全部失败，前端保留目标会话并提示用户打开新会话或进入单独重试重绑恢复流程。
+  - `session/handoff` 解析消息边界 `atSeq`（缺省时取最新已完成轮次）并透传 `rebindGroupMembers`、`rebindWatches` 与可选 `expectedGroupMember`，对省略 `rebindWatches` 且非角色交接的请求自动协商 `watchRebindV1` 后调用 `codexhost/thread/handoff`，完成后通过 `refreshAfterCurrent()` 等待并避开交接前在途的旧目录刷新，主动发布新会话及其继承父边投影。若源会话为群成员（或群列表状态尚未确认），交接弹窗默认展示「同步切换群成员会话」开关，本地群聊页成员操作菜单亦提供「交接至其他 Agent」直接入口；席位重绑成功后无需移出重加即可继续在群聊中正常对话，若目标会话已创建但席位重绑部分或全部失败，前端保留目标会话并提示用户打开新会话或进入单独重试重绑恢复流程。
+  - 侧栏活跃本地会话右键菜单（排除空白草稿、已归档会话、原生只读 subagent 与远端会话）在 `fork` 后提供「上下文交接…」（`codexhost.handoff-session`），可通过全局浮层直接打开交接弹窗（默认预选源会话当前 Harness）而无需先点开长会话。
   - 已绑定本地会话的 Composer Harness 选择器（`HarnessSelect`）列出可接手的 Harness，打开弹窗后自动预选其默认模型。消息尾操作栏也可从已完成轮次交接。交接确认后，Web 在原标签页位置接续，按时间显示交接前的消息、交接分割线和接手后的消息。交接前后的两个 Thread 仍保持为独立会话：会话侧栏分别独立展示源 Thread 与目标 Thread，点击或页面恢复各自打开对应会话本身。多次交接沿各段的交接点向前分页。输入框和交互直接使用当前 Harness 的原生 Thread。分割线提供交接上下文预览和源 Thread 的入口。交接弹窗在存在已配置 Role 时顶部显示「Agent / 角色」分段切换：角色页列出 Role 头像、名称与 Harness，Harness 未安装、已停用或探测失败的 Role 置灰并提示原因；选中后仅提交 `targetRoleSlug` 与其 Harness，模型与思考档位由 Host 按 Role 补齐，不迁移活跃 watch，若源会话属于群聊则提示席位保留在当前会话。
 - **Codex Desktop 扩展**（`packages/renderer-extension/src/renderer-agent-picker.ts`、`renderer-handoff-control.ts`、`renderer-handoff-view.ts`）：
   - 与 Web 端保持一致：已绑定会话的 Composer Agent 选择器不再锁死，展开后顶部显示当前 Agent（`✓`），下方列出可交接目标（含折叠的「更多 Agent」与未安装引导），点击目标后按当前 Host 路由（`clientForHost`）打开目标选择弹窗并自动预选该 Harness（模型选项保留 `harnessModelRefKey`），确认前探测当前 Host 的 `watchRebindV1`（支持时自动附带 `rebindWatches: true`，旧 Host 安全降级），确认后通过 `openRendererThread` 切入新会话。

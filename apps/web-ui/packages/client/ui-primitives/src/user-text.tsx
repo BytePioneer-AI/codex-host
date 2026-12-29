@@ -17,7 +17,7 @@
  * text end, so slash paths (`/nfs-hg/xxx`, `/plan.md`) and punctuation-glued
  * tokens (`/plan。`) stay plain even for a loaded name.
  */
-import type { ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
 import {
   delegationMentionMatcher,
@@ -26,10 +26,63 @@ import {
 } from "@codexhost/shared-contracts/mentions";
 import { ReferenceIconRegular } from "./ReferenceIcon.tsx";
 import { planUserTextRanges } from "./user-text-ranges.ts";
-import { MarkdownAnchor } from "./markdown/MarkdownAnchor.tsx";
+import { MarkdownAnchor, sanitizeMarkdownUrl } from "./markdown/MarkdownAnchor.tsx";
 import type { MarkdownLinkResolver } from "./markdown/MarkdownDelegate.tsx";
 import css from "./user-text.module.css";
 import markdownCss from "./markdown/MarkdownText.module.css";
+
+const noLinkChanges = () => () => {};
+
+function SessionReferenceChip({
+  href,
+  label,
+  className,
+  resolveLink,
+  children,
+}: {
+  readonly href: string;
+  readonly label: string;
+  readonly className: string;
+  readonly resolveLink: MarkdownLinkResolver;
+  readonly children: ReactNode;
+}): ReactNode {
+  const destination = () => resolveLink(href)?.href;
+  const resolvedHref = useSyncExternalStore(
+    resolveLink.subscribe ?? noLinkChanges,
+    destination,
+    destination,
+  );
+  const safeHref = resolvedHref === undefined ? "" : sanitizeMarkdownUrl(resolvedHref);
+  if (safeHref === "") {
+    return (
+      <span className={className} data-ref-chip="session" title={label}>
+        {children}
+      </span>
+    );
+  }
+  return (
+    <a
+      href={safeHref}
+      className={clsx(className, markdownCss.fileMention)}
+      data-ref-chip="session"
+      title={label}
+      onClick={(event) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+          return;
+        event.preventDefault();
+        if (
+          event.detail > 1 ||
+          (event.detail !== 0 &&
+            event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false)
+        )
+          return;
+        resolveLink(href)?.open();
+      }}
+    >
+      {children}
+    </a>
+  );
+}
 
 /** Optional navigation supplied by consumers that can preview references. */
 export interface UserTextReferences {
@@ -145,6 +198,21 @@ export function projectUserText(
               }
             : undefined;
     const className = clsx(css.refChip, referenceKind === undefined && css.slashChip);
+    if (webLinks && kind === "session" && range.href !== undefined && resolveLink !== undefined) {
+      parts.push(
+        <SessionReferenceChip
+          key={tokenStart}
+          href={range.href}
+          label={label}
+          className={className}
+          resolveLink={resolveLink}
+        >
+          {contents}
+        </SessionReferenceChip>,
+      );
+      cursor = end;
+      continue;
+    }
     parts.push(
       open === undefined ? (
         <span key={tokenStart} className={className} data-ref-chip={chipKind} title={label}>

@@ -1,6 +1,6 @@
 /** Step-3 import execution/result view, single-site quick import view, and modal footer. */
 import type { ReactNode } from "react";
-import { SquareLock02Icon } from "@hugeicons/core-free-icons";
+import { LockIcon } from "@solar-icons/react/linear";
 import { Button, StateDot, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   SidebarBrowserCookieOffer,
@@ -211,6 +211,8 @@ export interface CookieImportFooterProps {
   readonly importResult: SidebarBrowserImportRunResult | null;
   readonly requiresKeychain: boolean;
   readonly canProceedStep1: boolean;
+  readonly canImportMore: boolean;
+  readonly noUsableSources: boolean;
   readonly canStartImport: boolean;
   readonly selectedSiteCount: number;
   readonly totalSiteCount: number;
@@ -235,6 +237,8 @@ export function CookieImportFooter({
   importResult,
   requiresKeychain,
   canProceedStep1,
+  canImportMore,
+  noUsableSources,
   canStartImport,
   selectedSiteCount,
   totalSiteCount,
@@ -307,9 +311,11 @@ export function CookieImportFooter({
     return (
       <div className={`${css.footer} ${css.footerDivider}`}>
         <div className={css.footLeftAction}>
-          <Button variant="outline" size="sm" onClick={onSwitchToWizard}>
-            {t("cookieImport.imported.importMore")}
-          </Button>
+          {canImportMore && (
+            <Button variant="outline" size="sm" onClick={onSwitchToWizard}>
+              {t("cookieImport.imported.importMore")}
+            </Button>
+          )}
         </div>
         <div className={css.footButtons}>
           <Button variant="primary" size="sm" onClick={onClose}>
@@ -321,11 +327,23 @@ export function CookieImportFooter({
   }
 
   if (step === 1) {
+    if (noUsableSources) {
+      return (
+        <div className={css.footer}>
+          <span className={css.footNote} />
+          <div className={css.footButtons}>
+            <Button variant="primary" size="sm" onClick={onClose}>
+              {t("cookieImport.close")}
+            </Button>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className={css.footer}>
         <span className={css.footNote}>
           <UiIcon
-            icon={SquareLock02Icon}
+            icon={LockIcon}
             size={13}
             strokeWidth={ICON_STROKE}
             className={css.footIcon}

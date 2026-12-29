@@ -131,6 +131,7 @@ final class SessionWebViewController: UIViewController {
     private var headerChromeTransitionCount = 0
     private var lastHeaderChromeState: NativeHeaderChromeState = .hidden
     private var headerChromeTransitionRestoreTask: Task<Void, Never>?
+    private var headerChromeSafeAreaResyncTask: Task<Void, Never>?
     private let fallbackPillButton = UIButton(type: .system)
     private let pillDotView = UIView()
     private let pillTitleLabel = UILabel()
@@ -193,6 +194,11 @@ final class SessionWebViewController: UIViewController {
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in
             self?.endHeaderChromeTransitionSuspension()
         }
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        scheduleHeaderChromeSafeAreaResync()
     }
 
     func setStagedPairing(_ pairing: AppState.StagedRelayV2Pairing?) {
@@ -862,6 +868,10 @@ final class SessionWebViewController: UIViewController {
         config.userContentController = controller
         config.allowsInlineMediaPlayback = true
         config.defaultWebpagePreferences.allowsContentJavaScript = true
+        // Keep CSS viewport pixels 1:1 with UIKit points across phones, foldables, and tablets
+        // so desktop-mode page scaling cannot inflate unfolded inner screens past layout breakpoints
+        // or drift from native Liquid Glass overlay coordinates.
+        config.defaultWebpagePreferences.preferredContentMode = .mobile
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.translatesAutoresizingMaskIntoConstraints = false
@@ -1113,6 +1123,8 @@ final class SessionWebViewController: UIViewController {
     private func hideHeaderChromeImmediately() {
         headerChromeTransitionRestoreTask?.cancel()
         headerChromeTransitionRestoreTask = nil
+        headerChromeSafeAreaResyncTask?.cancel()
+        headerChromeSafeAreaResyncTask = nil
         lastHeaderChromeState = .hidden
         headerChromeOverlayContainer.hitRects = []
         headerChromeOverlayContainer.isHidden = true
@@ -1122,10 +1134,19 @@ final class SessionWebViewController: UIViewController {
     private func beginHeaderChromeTransitionSuspension() {
         headerChromeTransitionRestoreTask?.cancel()
         headerChromeTransitionRestoreTask = nil
+        headerChromeSafeAreaResyncTask?.cancel()
+        headerChromeSafeAreaResyncTask = nil
+        let enteringSuspension = headerChromeTransitionCount == 0
         headerChromeTransitionCount += 1
         headerChromeOverlayContainer.hitRects = []
         headerChromeOverlayContainer.isHidden = true
         headerChromeModel.hideImmediately()
+        if enteringSuspension, opened, !failed, !revoked, let webView {
+            webView.evaluateJavaScript(
+                NativeBridgeScript.makeHeaderChromeTransitionStateScript(suspended: true),
+                completionHandler: nil
+            )
+        }
     }
 
     private func endHeaderChromeTransitionSuspension() {
@@ -1142,11 +1163,12 @@ final class SessionWebViewController: UIViewController {
             return
         }
 
-        // Re-sync native chrome coordinates once bounds and safe areas settle.
-        webView.evaluateJavaScript(
-            "window.dispatchEvent(new Event('resize'));",
-            completionHandler: nil
-        )
+        // Release transition suspension and force Web to re-measure and re-emit coordinates
+        // unconditionally once bounds and safe areas settle.
+        let resumeScript =
+            NativeBridgeScript.makeHeaderChromeTransitionStateScript(suspended: false)
+            + NativeBridgeScript.makeHeaderChromeResyncScript()
+        webView.evaluateJavaScript(resumeScript, completionHandler: nil)
 
         guard lastHeaderChromeState.visible else {
             renderHeaderChromeState(.hidden)
@@ -1154,7 +1176,7 @@ final class SessionWebViewController: UIViewController {
         }
 
         // Wait briefly for a post-transition WebKit measurement before restoring
-        // unchanged geometry (e.g., 180° flips where rects stay identical).
+        // unchanged geometry (e.g., 180° flips or older Web builds without forced resync).
         headerChromeTransitionRestoreTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(60))
             guard let self,
@@ -1167,6 +1189,37 @@ final class SessionWebViewController: UIViewController {
             }
             self.headerChromeTransitionRestoreTask = nil
             self.renderHeaderChromeState(self.lastHeaderChromeState)
+        }
+    }
+
+    private func scheduleHeaderChromeSafeAreaResync() {
+        guard opened,
+              !failed,
+              !revoked,
+              !coverActive,
+              headerChromeTransitionCount == 0,
+              let webView else {
+            return
+        }
+        headerChromeSafeAreaResyncTask?.cancel()
+        headerChromeSafeAreaResyncTask = Task { @MainActor [weak self, weak webView] in
+            try? await Task.sleep(for: .milliseconds(32))
+            guard let self,
+                  let webView,
+                  self.webView === webView,
+                  !Task.isCancelled,
+                  self.opened,
+                  !self.failed,
+                  !self.revoked,
+                  !self.coverActive,
+                  self.headerChromeTransitionCount == 0 else {
+                return
+            }
+            self.headerChromeSafeAreaResyncTask = nil
+            webView.evaluateJavaScript(
+                NativeBridgeScript.makeHeaderChromeResyncScript(),
+                completionHandler: nil
+            )
         }
     }
 

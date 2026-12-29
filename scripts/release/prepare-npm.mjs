@@ -316,6 +316,7 @@ export function expectedNpmPackagePaths(target) {
     "package.json",
     "README.md",
     `bin/codexhost${target.executableSuffix}`,
+    `libexec/codexhost-chrome-host${target.executableSuffix}`,
     `libexec/codexhost-shim${target.executableSuffix}`,
     ...(target.hostPlatform === "win32"
       ? ["libexec/codexhost-node-repl.exe", "libexec/codexhost-screenshot.exe"]
@@ -679,6 +680,7 @@ if (userArguments.length === 0) {
   userArguments[0] === "schedule" ||
   userArguments[0] === "browser" ||
   userArguments[0] === "ui" ||
+  userArguments[0] === "artifact" ||
   userArguments[0] === "role" ||
   userArguments[0] === "client" ||
   userArguments[0] === "events"
@@ -719,6 +721,7 @@ if (userArguments.length === 0) {
       "  codexhost schedule list|get|runs|create|update|pause|resume|delete|run|reset-binding ...",
       "  codexhost browser tabs|open|snapshot|run|dialog|console|network|screenshot|run-code|handoff|close|status ...",
       "  codexhost ui decide|render ...",
+      "  codexhost artifact create|update|read|list|versions|restore|delete|comments ...",
       "  codexhost role list|check ...",
       "  codexhost client add|list|set|remove ...",
       "  codexhost events [--after <id>] [--limit <n>] [--follow true|false]",
@@ -1431,7 +1434,11 @@ export async function signMacosNpmPackage({
       { stdio: "pipe" },
     );
   }
-  for (const relativeExecutable of ["libexec/codexhost-shim", "libexec/codexhost-updater"]) {
+  for (const relativeExecutable of [
+    "libexec/codexhost-shim",
+    "libexec/codexhost-updater",
+    "libexec/codexhost-chrome-host",
+  ]) {
     execFile(
       "/usr/bin/codesign",
       [
@@ -1559,6 +1566,12 @@ export async function prepareNpmPackage({
     path.join(rustOutput, `codexhost-updater${target.executableSuffix}`),
     path.join(packageRoot, "libexec", `codexhost-updater${target.executableSuffix}`),
     "npm Updater",
+    true,
+  );
+  await copyReleaseFile(
+    path.join(rustOutput, `codexhost-chrome-host${target.executableSuffix}`),
+    path.join(packageRoot, "libexec", `codexhost-chrome-host${target.executableSuffix}`),
+    "npm Chrome Native Messaging host",
     true,
   );
   if (target.hostPlatform === "linux") stripLinuxDebugInfo({ packageRoot });

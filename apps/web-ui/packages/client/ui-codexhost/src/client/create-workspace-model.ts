@@ -49,6 +49,8 @@ export interface UnifiedDirectoryListing {
   readonly homeDir?: string;
   readonly entries: readonly UnifiedDirectoryEntry[];
   readonly truncated?: boolean;
+  /** Drive roots of a Windows Host; absent elsewhere and from Hosts that do not report them. */
+  readonly drives?: readonly string[];
 }
 
 export interface DirectoryPathSegment {
@@ -212,7 +214,9 @@ export function folderBasename(path: string): string {
 }
 
 /** Normalize a local `directoryPicker/list` response into the shared browser model. */
-export function normalizeLocalDirectoryListing(listing: DirectoryListing): UnifiedDirectoryListing {
+export function normalizeLocalDirectoryListing(
+  listing: DirectoryListing & { readonly drives?: readonly string[] },
+): UnifiedDirectoryListing {
   const parentCrumb =
     listing.crumbs.length >= 2 ? listing.crumbs[listing.crumbs.length - 2] : undefined;
   return {
@@ -225,6 +229,7 @@ export function normalizeLocalDirectoryListing(listing: DirectoryListing): Unifi
       hidden: entry.hidden,
     })),
     ...(listing.truncated !== undefined ? { truncated: listing.truncated } : {}),
+    ...(listing.drives !== undefined ? { drives: listing.drives } : {}),
   };
 }
 
@@ -240,6 +245,7 @@ export function normalizeRemoteDirectoryListing(
       name: entry.name,
       path: entry.path,
     })),
+    ...(result.drives !== undefined ? { drives: result.drives } : {}),
   };
 }
 

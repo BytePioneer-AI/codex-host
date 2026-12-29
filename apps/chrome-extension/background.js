@@ -1,4 +1,4 @@
-import { IncomingChunkReassembler, encodeOutgoingFrames } from "./framing.js";
+import { openInbox, packetsFor } from "./framing.js";
 
 const NATIVE_HOST_NAME = "dev.codexhost.browser";
 const STORAGE_INSTANCE_ID_KEY = "codexhost.instanceId";
@@ -19,7 +19,7 @@ let reconnectAttempt = 0;
 let instanceId = null;
 let codexGroupId = null;
 
-const reassembler = new IncomingChunkReassembler();
+let inbox = null;
 const sharedTabIds = new Set();
 const sharedGenerations = new Map(); // tabId -> monotonic generation counter
 const attachedTabs = new Map(); // tabId -> { targetId?: string }
@@ -108,10 +108,14 @@ async function pruneMissingSharedTabs() {
   if (changed) await persistSharedTabs();
 }
 
-function sendNative(message) {
-  if (!port) return;
+function notify(method, params) {
+  if (connected) sendNative({ method, params });
+}
+
+function sendNative(message, destination = port) {
+  if (!port || port !== destination) return;
   try {
-    for (const frame of encodeOutgoingFrames(message)) {
+    for (const frame of packetsFor({ jsonrpc: "2.0", ...message })) {
       port.postMessage(frame);
     }
   } catch (error) {
@@ -164,9 +168,7 @@ async function updateBadge() {
 async function pushSharedTabs() {
   const tabs = await collectSharedTabInfos();
   await updateBadge();
-  if (connected) {
-    sendNative({ type: "sharedTabs", tabs });
-  }
+  notify("tabs.replace", { tabs });
 }
 
 async function addTabToCodexGroup(tabId, windowId) {
@@ -302,16 +304,15 @@ async function unshareTab(tabId) {
     // Ignore if already ungrouped.
   }
   await persistSharedTabs();
-  if (connected) {
-    sendNative({ type: "tabRemoved", tabId });
-  }
+  notify("tabs.removed", { tabId });
   await pushSharedTabs();
   return await collectSharedTabInfos();
 }
 
-async function handleRequest(id, method, params) {
+async function handleRequest(destination, id, method, params) {
   try {
     let result = {};
+    if (method === "session.ping") return sendNative({ id, result }, destination);
     if (method === "tabs.list") {
       result = { tabs: await collectSharedTabInfos() };
     } else if (method === "tabs.create") {
@@ -374,31 +375,27 @@ async function handleRequest(id, method, params) {
       const response = await chrome.debugger.sendCommand(debuggee, cdpMethod, cdpParams);
       result = response && typeof response === "object" ? response : {};
     } else {
-      throw new Error(`Unsupported extension method: ${method}`);
+      return sendNative(
+        { id, error: { code: -32601, message: `Unknown browser method: ${method}` } },
+        destination,
+      );
     }
-    sendNative({ type: "res", id, ok: true, result });
+    sendNative({ id, result }, destination);
   } catch (error) {
-    sendNative({
-      type: "res",
-      id,
-      ok: false,
-      error: error instanceof Error ? error.message : String(error),
-    });
+    const message = error instanceof Error ? error.message : String(error);
+    sendNative({ id, error: { code: -32000, message } }, destination);
   }
 }
 
-function handleNativeMessage(raw) {
-  const message = reassembler.push(raw);
-  if (!message || typeof message !== "object") return;
-
-  if (message.type === "host_offline") {
-    lastError = message.reason || "CodexHost is not running.";
-    connected = false;
-    void updateBadge();
-    disconnectAndScheduleReconnect();
-    return;
-  }
-  if (message.type === "helloAck") {
+function handleNativeMessage(message) {
+  if (!message) return;
+  const { jsonrpc, id, method, params, error, result } = message;
+  if (jsonrpc !== "2.0") throw new Error("Expected JSON-RPC 2.0");
+  if (method === "host.offline") throw new Error(params?.reason || "CodexHost is not running.");
+  if (id === "register" && !method && !connected) {
+    if (error) throw new Error(`${error.code}: ${error.message}`);
+    if (result?.protocolVersion !== 2 || result.instanceId !== instanceId)
+      throw new Error("Invalid bridge registration");
     connected = true;
     lastError = null;
     lastConnectedAt = Date.now();
@@ -406,23 +403,12 @@ function handleNativeMessage(raw) {
     void updateBadge();
     return;
   }
-  if (message.type === "stateSync" && message.state && typeof message.state === "object") {
-    if (typeof message.state.webAppUrl === "string" && message.state.webAppUrl) {
-      webAppUrl = message.state.webAppUrl;
-      notifyUiStateChanged();
-    }
-    return;
-  }
-  if (message.type === "ping" && typeof message.ts === "number") {
-    sendNative({ type: "pong", ts: message.ts });
-    return;
-  }
-  if (
-    message.type === "req" &&
-    typeof message.id === "number" &&
-    typeof message.method === "string"
-  ) {
-    void handleRequest(message.id, message.method, message.params || {});
+  if (!connected) return;
+  if (method === "bridge.syncState" && id === undefined) {
+    webAppUrl = typeof params?.webAppUrl === "string" ? params.webAppUrl : null;
+    notifyUiStateChanged();
+  } else if (typeof method === "string" && (typeof id === "number" || typeof id === "string")) {
+    void handleRequest(port, id, method, params ?? {});
   }
 }
 
@@ -437,15 +423,13 @@ function scheduleReconnect() {
 }
 
 function disconnectAndScheduleReconnect() {
-  if (port) {
-    try {
-      port.disconnect();
-    } catch {}
-    port = null;
-  }
+  const previous = port;
+  port = null;
+  previous?.disconnect();
   connected = false;
   webAppUrl = null;
-  reassembler.clear();
+  inbox?.dispose();
+  inbox = null;
   void updateBadge();
   scheduleReconnect();
 }
@@ -457,49 +441,54 @@ async function connectNativeHost() {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
+  let nextPort = null;
   try {
-    const nextPort = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+    nextPort = chrome.runtime.connectNative(NATIVE_HOST_NAME);
     port = nextPort;
-    nextPort.onMessage.addListener((msg) => handleNativeMessage(msg));
+    inbox = openInbox();
+    nextPort.onMessage.addListener((msg) => {
+      if (port !== nextPort) return;
+      try {
+        handleNativeMessage(inbox.accept(msg));
+      } catch (error) {
+        lastError = error.message;
+        disconnectAndScheduleReconnect();
+      }
+    });
     nextPort.onDisconnect.addListener(() => {
       const runtimeError = chrome.runtime.lastError?.message;
+      if (port !== nextPort) return;
       if (runtimeError) lastError = runtimeError;
-      if (port === nextPort) port = null;
-      connected = false;
-      webAppUrl = null;
-      reassembler.clear();
-      void updateBadge();
-      scheduleReconnect();
+      port = null;
+      disconnectAndScheduleReconnect();
     });
-
-    const browserMeta = detectBrowserMeta();
-    const manifest = chrome.runtime.getManifest();
     const sharedTabs = await collectSharedTabInfos();
-    sendNative({
-      type: "hello",
-      instanceId,
-      browserId: browserMeta.browserId,
-      browserName: browserMeta.browserName,
-      browserVersion: browserMeta.browserVersion,
-      userAgent: browserMeta.userAgent,
-      profileName: "Default",
-      extensionVersion: manifest.version || "0.1.0",
-      extensionId: chrome.runtime.id,
-      sharedTabs,
-    });
+    sendNative(
+      {
+        id: "register",
+        method: "session.register",
+        params: {
+          protocolVersion: 2,
+          instanceId,
+          ...detectBrowserMeta(),
+          profileName: "Default",
+          extensionVersion: chrome.runtime.getManifest().version || "0.1.0",
+          extensionId: chrome.runtime.id,
+          sharedTabs,
+        },
+      },
+      nextPort,
+    );
   } catch (error) {
+    if (port !== nextPort) return;
     lastError = error instanceof Error ? error.message : String(error);
-    port = null;
-    connected = false;
-    void updateBadge();
-    scheduleReconnect();
+    disconnectAndScheduleReconnect();
   }
 }
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (typeof source.tabId !== "number" || !connected) return;
-  sendNative({
-    type: "cdpEvent",
+  notify("cdp.event", {
     tabId: source.tabId,
     method,
     params: params || {},
@@ -511,7 +500,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   if (typeof source.tabId !== "number") return;
   attachedTabs.delete(source.tabId);
   if (connected) {
-    sendNative({ type: "debuggerDetached", tabId: source.tabId, reason: reason || "detached" });
+    notify("debugger.detached", { tabId: source.tabId, reason: reason || "detached" });
   }
   void updateBadge();
 });
@@ -528,8 +517,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (!changeInfo.url && !changeInfo.title && changeInfo.status !== "complete") return;
   const attached = attachedTabs.get(tabId);
   if (connected) {
-    sendNative({
-      type: "tabUpdated",
+    notify("tabs.updated", {
       tab: {
         tabId,
         url: tab.url || tab.pendingUrl || "",
@@ -549,7 +537,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   bumpShareGeneration(tabId);
   attachedTabs.delete(tabId);
   void persistSharedTabs();
-  if (connected) sendNative({ type: "tabRemoved", tabId });
+  notify("tabs.removed", { tabId });
   void updateBadge();
 });
 
@@ -629,12 +617,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
       if (message?.type === "popup:reconnect") {
         reconnectAttempt = 0;
-        if (port) {
-          try {
-            port.disconnect();
-          } catch {}
-          port = null;
-        }
+        disconnectAndScheduleReconnect();
         await connectNativeHost();
         sendResponse({ ok: true, connected, lastError });
         return;

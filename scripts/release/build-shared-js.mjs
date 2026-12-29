@@ -150,6 +150,7 @@ export async function validateSharedJsBundle({ outputRoot, targets, root = defau
     "app/console-server.mjs",
     "app/renderer-extension.js",
     "app/console-web.js",
+    "app/chrome-extension/manifest.json",
     "app/web-server.mjs",
     "app/web/index.html",
     "app/web/asset-integrity.json",

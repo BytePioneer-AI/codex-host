@@ -161,6 +161,7 @@ import { SessionHarnessIcon, SessionRoleBadge } from "./SessionHarnessIcon.tsx";
 import { NativeGoalBar } from "./NativeGoalBar.tsx";
 import { registerComposerSuggestion } from "./register-composer-suggestion.ts";
 import { registerUiCards } from "./ui-cards/register-ui-cards.ts";
+import { registerArtifacts } from "./artifacts/register-artifacts.ts";
 import {
   dispatchRelayMigrationProgress,
   dispatchRelayStateChanged,
@@ -170,6 +171,8 @@ import {
 } from "./relay-migration-events.ts";
 import { SessionOpeningOverlayNotice } from "./SessionOpeningNotice.tsx";
 import { handleBoundDraftSession } from "./bind-draft-session.ts";
+import { artifactCommentsStore } from "./artifacts/annotations/artifact-comments-store.ts";
+import { parseArtifactSessionIdentity } from "./artifacts/session-binding.ts";
 import { registerConversationHeaderNotices } from "./register-header-notices.ts";
 import { HostUsageDock } from "./HostUsageDock.tsx";
 import type {
@@ -177,13 +180,7 @@ import type {
   ConversationController,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {} from "@deepseek-ai/dsh-client-ui-input-trigger/client";
-import {
-  THREAD_LINK_PATTERN,
-  localThreadId,
-  resolveThreadLinkSessionId,
-  threadReferenceOf,
-  threadReferenceUri,
-} from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
+import { createChatLinks, createSessionCatalogLookup } from "./chat-links.ts";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import { setConnectDevicesTab } from "./connect-devices-tab.ts";
@@ -225,7 +222,7 @@ import { hostUpdateBadge, selfHostedRelayUpdateBadge } from "./update-badge-stor
 import { createPluginsNavigation, PLUGINS_PANEL_ID } from "./plugins-navigation.ts";
 import { webExtensionAppearance } from "./native-extensions/appearance.ts";
 import { watchAuthentication } from "./auth-watch.ts";
-import { watchReleaseAnnouncement } from "./release-announcement.ts";
+import { openWebAnnualReport, watchStartupPrompts } from "./annual-report-prompt.ts";
 import {
   ensureServiceWorker,
   isViewingNotificationTarget,
@@ -383,6 +380,7 @@ export function apply(ctx: ClientContext): void {
   );
   registerComposerSuggestion(ctx, NS);
   registerUiCards(ctx, NS);
+  registerArtifacts(ctx);
   const t = ctx.locale.bind(NS);
   const schedules = registerSchedules(ctx);
   registerMediaPreview(ctx);
@@ -1049,8 +1047,17 @@ export function apply(ctx: ClientContext): void {
       closeGroupPanelIfActive: () => {
         scope.layout.selectPanel(null);
       },
-      openNativeThread: (threadId) => {
-        scope.uiWorkspace.openSession(threadId as SessionId);
+      openNativeThread: (threadId, fallbackThreadId, onOpened) => {
+        const options =
+          fallbackThreadId === undefined && onOpened === undefined
+            ? undefined
+            : {
+                ...(fallbackThreadId === undefined
+                  ? {}
+                  : { fallbackSessionId: fallbackThreadId as SessionId }),
+                ...(onOpened === undefined ? {} : { onOpened }),
+              };
+        scope.uiWorkspace.openSession(threadId as SessionId, undefined, options);
       },
       isGroupPanelActive: () =>
         scope.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID,
@@ -1389,7 +1396,12 @@ export function apply(ctx: ClientContext): void {
       "ui-codexhost: default group right sidebar to minimum width",
     );
     scope.inject(["sidebarRight", "sidebarRightTabs"], (rightScope) => {
-      registerGroupMemorySidebar(rightScope, groupStore, GROUPS_NS);
+      registerGroupMemorySidebar(
+        rightScope,
+        groupStore,
+        GROUPS_NS,
+        createSessionCatalogLookup(scope.sessions.list, scope.workspaces.list),
+      );
       rightScope.effect(
         () =>
           rightScope.sidebarRight.registerPanelSession(GROUP_CHAT_PANEL_ID, groupSidebarSession),
@@ -1679,90 +1691,19 @@ export function apply(ctx: ClientContext): void {
     );
     pendingOpenRoom?.();
   });
-  const hostIdOfSession = (sessionId: SessionId): string => {
-    const row = ctx.sessions.list.getSnapshot().byId[sessionId];
-    const fromRow =
-      row?.projectionValues?.threadReference?.hostId ?? row?.projectionValues?.remoteHost?.hostId;
-    if (fromRow) return fromRow;
-    const raw = String(sessionId);
-    if (raw.startsWith("web-remote:")) {
-      try {
-        const base64 = raw.slice("web-remote:".length).replaceAll("-", "+").replaceAll("_", "/");
-        const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
-        const bytes = Uint8Array.from(atob(padded), (char) => char.charCodeAt(0));
-        const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
-        if (Array.isArray(parsed) && typeof parsed[0] === "string" && parsed[0]) {
-          return parsed[0];
-        }
-      } catch {
-        // Malformed remote SessionId falls back to local.
-      }
-    }
-    return "local";
-  };
-  const localTarget = (href: string) => {
-    const threadId = localThreadId(href);
-    if (threadId === undefined) return;
-    const sessionId = threadId as SessionId;
-    const row = ctx.sessions.list.getSnapshot().byId[sessionId];
-    const reference = row === undefined ? undefined : threadReferenceOf(row);
-    if (reference === undefined) return;
-    return { sessionId, title: reference.title };
-  };
-  const makeChatLinkResolver = (defaultHostId: () => string) =>
-    Object.assign(
-      (href: string) => {
-        const threadId = resolveThreadLinkSessionId(href, defaultHostId());
-        if (threadId === undefined) return;
-        const sessionId = threadId as SessionId;
-        const destination = new URL(window.location.href);
-        destination.searchParams.set("session", sessionId);
-        return {
-          href: destination.href,
-          open: () => ctx.uiWorkspace.openSession(sessionId),
-        };
+  ctx.provide(
+    "chatLinks",
+    createChatLinks({
+      sessions: ctx.sessions,
+      workspaces: ctx.workspaces,
+      openSession: (sessionId, continuation, options) =>
+        ctx.uiWorkspace.openSession(sessionId, continuation, options),
+      saveAs: async (sessionId, filePath) => {
+        const manager = downloads.peek() ?? (await downloads.load());
+        manager?.start({ sessionId, filePath, saveAs: true });
       },
-      {
-        autoLinkPattern: THREAD_LINK_PATTERN,
-        subscribe: (listener: () => void) => ctx.sessions.list.subscribe(listener),
-      },
-    );
-  const defaultChatLinkResolver = makeChatLinkResolver(() => "local");
-  ctx.provide("chatLinks", {
-    saveAs: async (sessionId, filePath) => {
-      const manager = downloads.peek() ?? (await downloads.load());
-      manager?.start({ sessionId, filePath, saveAs: true });
-    },
-    describe: (href) => {
-      const target = localTarget(href);
-      if (target === undefined) return;
-      return {
-        title: target.title,
-        icon: createElement(SessionHarnessIcon, {
-          sessionId: target.sessionId,
-          list: ctx.sessions.list,
-        }),
-      };
-    },
-    watchTarget: (sessionId, threadId, explicitHostId) => {
-      const hostId = explicitHostId || hostIdOfSession(sessionId);
-      const href = threadReferenceUri({ threadId, hostId, title: "" });
-      const resolved = localThreadId(href);
-      if (resolved === undefined) return;
-      const targetSessionId = resolved as SessionId;
-      const destination = new URL(window.location.href);
-      destination.searchParams.set("session", targetSessionId);
-      return {
-        href,
-        sessionUrl: destination.href,
-        open: () => {
-          ctx.uiWorkspace.openSession(targetSessionId);
-        },
-      };
-    },
-    resolve: defaultChatLinkResolver,
-    resolveForSession: (sessionId) => makeChatLinkResolver(() => hostIdOfSession(sessionId)),
-  });
+    }),
+  );
   registerThreadReferenceDiscovery(ctx);
   registerDroppedFolders(ctx);
   const face = {
@@ -1854,6 +1795,7 @@ export function apply(ctx: ClientContext): void {
           inject: (): SettingsLauncherFace => ({
             connection: scope.get("connection") as ConnectionHandle,
             openSection: (id) => scope.settingsNavigation.openSection(id),
+            openAnnualReport: () => openWebAnnualReport({ locale, colorScheme }),
           }),
         },
         SettingsLauncher,
@@ -2199,7 +2141,9 @@ export function apply(ctx: ClientContext): void {
             colorScheme,
             navigateToPage: (targetPageId) => {
               if (!openHostSettingsSection) return false;
-              openHostSettingsSection(`codexhost-${targetPageId}`);
+              openHostSettingsSection(
+                targetPageId === "sponsor" ? "codexhost-sponsor" : `codexhost-${targetPageId}`,
+              );
               return true;
             },
           }),
@@ -2312,6 +2256,14 @@ export function apply(ctx: ClientContext): void {
     sessions: ctx.sessions,
     bindVoice: (draftId: SessionId, threadId: SessionId) =>
       realtimeVoice.bindSession(draftId, threadId),
+    bindArtifactComments: (draftId: SessionId, threadId: SessionId) => {
+      const draftIdentity = parseArtifactSessionIdentity(draftId);
+      const canonicalIdentity = parseArtifactSessionIdentity(threadId);
+      artifactCommentsStore.rebindDraftThread(
+        draftIdentity?.originThreadId ?? draftId,
+        canonicalIdentity?.originThreadId ?? threadId,
+      );
+    },
     getConversation: () => ctx.get("conversation"),
     openSession: (sessionId: SessionId) => ctx.uiWorkspace.openSession(sessionId),
   };
@@ -2440,12 +2392,10 @@ export function apply(ctx: ClientContext): void {
   );
   ctx.effect(
     () =>
-      watchReleaseAnnouncement({
-        connection: ctx.get("connection") as ConnectionHandle,
-        locale,
-        colorScheme,
-      }),
-    "ui-codexhost: release announcement",
+      watchStartupPrompts(ctx.get("connection") as ConnectionHandle, locale, colorScheme, () =>
+        t("annualReport.revisitHint"),
+      ),
+    "ui-codexhost: startup prompts",
   );
   const mobileClickHandlers: MobileNotificationClickHandlers = {
     lifetimeSignal: relatedLifetime.signal,

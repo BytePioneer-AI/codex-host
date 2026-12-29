@@ -6,6 +6,7 @@ import aboutPageCss from "./about-page.css";
 import updatesPageCss from "./updates-page.css";
 import consoleComponentsCss from "../console/components.css";
 import receiptCss from "../console/receipt.css";
+import annualReportCss from "../console/annual-report/annual-report.css";
 import usageCss from "../console/usage/usage.css";
 import tailwindCss from "./tailwind.css";
 import coloredBrandCss from "../renderer-brand-mark.css";
@@ -27,7 +28,11 @@ import {
   DEFAULT_RENDERER_SETTINGS_MESSAGES,
   type RendererSettingsMessages,
 } from "./localization.js";
-import { CODEXHOST_GITHUB_REPOSITORY_URL, createDefaultRendererSettingsRegistry } from "./pages.js";
+import {
+  CODEXHOST_GITHUB_REPOSITORY_URL,
+  createDefaultRendererSettingsRegistry,
+  resolveLegacyRendererSettingsPageId,
+} from "./pages.js";
 import { RELEASE_ANNOUNCEMENT_DIALOG_ATTRIBUTE } from "./release-announcement-dialog.js";
 
 export const SETTINGS_SHELL_ATTRIBUTE = "data-codexhost-settings-shell";
@@ -106,7 +111,7 @@ export function mountRendererSettingsShell(
   const shadow = root.attachShadow({ mode: "open" });
   const style = ownerDocument.createElement("style");
   // Tailwind declares the cascade layer order, so it must precede the unlayered settings CSS.
-  style.textContent = `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${delegationCss}\n${sponsorEffectsCss}\n${aboutPageCss}\n${updatesPageCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${coloredBrandCss}`;
+  style.textContent = `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${delegationCss}\n${sponsorEffectsCss}\n${aboutPageCss}\n${updatesPageCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${annualReportCss}\n${coloredBrandCss}`;
 
   const surface = ownerDocument.createElement("div");
   surface.className = "codexhost-settings-page";
@@ -188,6 +193,15 @@ export function mountRendererSettingsShell(
   let lifecycleGeneration = 0;
   let disposed = false;
 
+  const resolveTargetPageId = (pageId: string): string | undefined => {
+    if (resolvedRegistry.getPage(pageId) || dynamicPagesById.has(pageId)) return pageId;
+    const mapped = resolveLegacyRendererSettingsPageId(pageId);
+    if (mapped !== pageId && (resolvedRegistry.getPage(mapped) || dynamicPagesById.has(mapped))) {
+      return mapped;
+    }
+    return undefined;
+  };
+
   const resolvePage = (pageId: string): RendererSettingsPageDefinition | undefined =>
     resolvedRegistry.getPage(pageId) ?? dynamicPagesById.get(pageId)?.definition;
 
@@ -215,8 +229,15 @@ export function mountRendererSettingsShell(
   };
 
   const navigateToPage = (pageId: string): boolean => {
-    if (disposed || !resolvePage(pageId)) return false;
-    activatePage(pageId);
+    if (disposed) return false;
+    const targetPageId = resolveTargetPageId(pageId);
+    if (!targetPageId) return false;
+    activatePage(targetPageId);
+    if (pageId === "sponsor" && targetPageId === "about") {
+      pageContent
+        .querySelector<HTMLElement>("[data-about-sponsor-section]")
+        ?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    }
     if (!surface.hidden) focusActiveNavigation();
     return true;
   };
@@ -499,7 +520,8 @@ export function mountRendererSettingsShell(
     openSettings(nextOpener, pageId = resolvedRegistry.defaultPageId) {
       if (disposed || !supported) return false;
       renderNavigation();
-      if (!resolvePage(pageId)) return false;
+      const targetPageId = resolveTargetPageId(pageId);
+      if (!targetPageId) return false;
       lifecycleGeneration += 1;
       const wasHidden = surface.hidden;
       if (wasHidden) {
@@ -520,10 +542,15 @@ export function mountRendererSettingsShell(
       } else if (nextOpener?.isConnected) {
         opener = nextOpener;
       }
-      activatePage(pageId);
+      activatePage(targetPageId);
       if (wasHidden) {
         surface.hidden = false;
         onOpenChange?.(true);
+      }
+      if (pageId === "sponsor" && targetPageId === "about") {
+        pageContent
+          .querySelector<HTMLElement>("[data-about-sponsor-section]")
+          ?.scrollIntoView?.({ behavior: "smooth", block: "start" });
       }
       queueMicrotask(focusActiveNavigation);
       return true;

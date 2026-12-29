@@ -8,7 +8,14 @@
  * @module dsh-subprocess-local/spawn
  */
 
-import { type ChildProcess, type SpawnOptions, spawn, spawnSync } from "node:child_process";
+import {
+  type ChildProcess,
+  type SpawnOptions,
+  execFile,
+  spawn,
+  spawnSync,
+} from "node:child_process";
+import path from "node:path";
 import type { Readable } from "node:stream";
 import { setTimeout as sleepMs } from "node:timers/promises";
 import { scrubbedParentEnv } from "@deepseek-ai/dsh-subprocess";
@@ -109,21 +116,66 @@ export function killGroup(pid: number | undefined, sig: NodeJS.Signals): void {
   }
 }
 
+const WINDOWS_TASKKILL_QUEUE_SYMBOL = Symbol.for("codexhost.windowsTaskkillQueue");
+const WINDOWS_TASKKILL_TIMEOUT_MS = 10_000;
+const WINDOWS_TASKKILL_SYNC_TIMEOUT_MS = 2_000;
+
+function resolveWindowsTaskkillPath(): string {
+  const root = process.env.SystemRoot ?? process.env.SYSTEMROOT;
+  return root && path.win32.isAbsolute(root)
+    ? path.win32.join(root, "System32", "taskkill.exe")
+    : "taskkill.exe";
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | null)?.code !== "ESRCH";
+  }
+}
+
 /**
- * Terminate one Windows process tree with `taskkill /T /F`. Contained like
- * POSIX group signalling — delivery races tree exit, so an absent tree, a
- * nonzero status, or a missing taskkill binary must not break idempotent
- * teardown.
+ * Terminate one Windows process tree synchronously with `taskkill /T /F`.
+ * Reserved for synchronous host-exit hooks (`terminateForHostExit`).
  * @param pid - root process id, when the spawn published one.
  */
 export function taskkillProcessTree(pid: number | undefined): void {
-  if (pid === undefined || pid <= 0) return;
-  // Outcome deliberately unchecked: an already-absent tree (status 128), exit
-  // races, and a missing taskkill binary (spawnSync reports, never throws) are
-  // as tolerable here as ESRCH is for a POSIX group signal.
-  spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+  if (pid === undefined || pid <= 0 || !isPidAlive(pid)) return;
+  spawnSync(resolveWindowsTaskkillPath(), ["/PID", String(pid), "/T", "/F"], {
     stdio: "ignore",
     windowsHide: true,
+    timeout: WINDOWS_TASKKILL_SYNC_TIMEOUT_MS,
+  });
+}
+
+function taskkillProcessTreeAsync(pid: number | undefined): void {
+  if (pid === undefined || pid <= 0 || !isPidAlive(pid)) return;
+  const host = globalThis as typeof globalThis & {
+    [WINDOWS_TASKKILL_QUEUE_SYMBOL]?: Promise<void>;
+  };
+  const previous = host[WINDOWS_TASKKILL_QUEUE_SYMBOL] ?? Promise.resolve();
+  let release!: () => void;
+  const slot = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  host[WINDOWS_TASKKILL_QUEUE_SYMBOL] = previous.then(() => slot);
+  void previous.then(() => {
+    if (!isPidAlive(pid)) {
+      release();
+      return;
+    }
+    try {
+      execFile(
+        resolveWindowsTaskkillPath(),
+        ["/PID", String(pid), "/T", "/F"],
+        { windowsHide: true, timeout: WINDOWS_TASKKILL_TIMEOUT_MS },
+        () => release(),
+      );
+    } catch {
+      release();
+    }
   });
 }
 
@@ -210,6 +262,7 @@ function fallbackOwner(
   pid: number | undefined,
   child: ChildProcess,
   taskkill: (pid: number) => void,
+  taskkillSync: (pid: number) => void,
   linuxGroupHasLiveMembers: (processGroupId: number) => boolean | undefined,
   direct: Promise<SubprocessOutcome>,
 ): BoundProcessOwner {
@@ -263,7 +316,7 @@ function fallbackOwner(
     },
     terminateForHostExit: () => {
       if (stopped) return;
-      signalTree(platform, pid, "SIGKILL", child, taskkill);
+      signalTree(platform, pid, "SIGKILL", child, taskkillSync);
     },
   };
 }
@@ -517,6 +570,7 @@ export function spawnSubprocess(
     platform,
     pid,
     child,
+    internals.taskkill ?? taskkillProcessTreeAsync,
     internals.taskkill ?? taskkillProcessTree,
     internals.linuxProcessGroupHasLiveMembers ?? linuxProcessGroupHasLiveMembers,
     direct,

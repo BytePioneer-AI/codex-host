@@ -123,7 +123,7 @@ function isolateExternalUiPrimitivesBridge(): Plugin {
 
 /**
  * Strip legacy `.woff` and `.ttf` `@font-face` entries from KaTeX stylesheets so
- * modern browsers (`target: "es2022"`) ship only compressed `.woff2` math fonts
+ * modern browsers (`target: "safari15"`) ship only compressed `.woff2` math fonts
  * (saving ~816 KB of redundant font assets on disk).
  */
 function stripLegacyKatexFonts(): Plugin {
@@ -373,7 +373,7 @@ export default defineConfig({
     emitSriAndIntegrityManifest(),
   ],
   build: {
-    target: "es2022",
+    target: "safari15",
     // Emit .map files without appending sourceMappingURL comments so dev and release builds
     // produce identical chunk bytes and SHA-256 SRI digests.
     sourcemap: "hidden",
@@ -441,6 +441,10 @@ export default defineConfig({
     alias: [
       { find: /^node:module$/, replacement: src("./src/node-module-stub.ts") },
       { find: /^bowser$/, replacement: src("./src/bowser-stub.ts") },
+      {
+        find: /^@excalidraw\/mermaid-to-excalidraw$/,
+        replacement: src("./src/stubs/mermaid-to-excalidraw.ts"),
+      },
       {
         find: /^lodash$/,
         replacement: src(

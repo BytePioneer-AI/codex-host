@@ -6,6 +6,7 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 export interface DraftSessionBindingDeps {
   readonly sessions: ISessions;
   readonly bindVoice: (draftId: SessionId, threadId: SessionId) => void;
+  readonly bindArtifactComments?: (draftId: SessionId, threadId: SessionId) => void;
   readonly getConversation: () => IConversation | undefined;
   readonly openSession: (sessionId: SessionId) => void;
 }
@@ -21,6 +22,7 @@ export function handleBoundDraftSession(
   threadId: SessionId,
 ): void {
   deps.bindVoice(draftId, threadId);
+  deps.bindArtifactComments?.(draftId, threadId);
   deps.sessions.handoffSubmissions(draftId, threadId);
   const list = deps.sessions.list.getSnapshot().byId;
   const inMainView = (list[draftId]?.retainedBy.mainView ?? 0) > 0;

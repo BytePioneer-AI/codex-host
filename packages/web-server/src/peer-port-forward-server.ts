@@ -12,6 +12,7 @@ import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 import type { AccessAuth } from "./auth.ts";
+import { rejectUpgrade } from "./http-server.ts";
 
 export const PEER_PORT_FORWARD_PATH = "/api/peer/v1/port-forward";
 
@@ -55,12 +56,6 @@ interface ParsedForwardTarget {
 function resolveLoopbackCandidates(host: AllowedLoopbackHost): readonly ("127.0.0.1" | "::1")[] {
   if (host === "localhost") return ["127.0.0.1", "::1"];
   return [host];
-}
-
-function rejectUpgrade(socket: Duplex, status: number, reason: string): void {
-  if (!socket.destroyed) {
-    socket.end(`HTTP/1.1 ${String(status)} ${reason}\r\nConnection: close\r\n\r\n`);
-  }
 }
 
 function parseForwardTarget(

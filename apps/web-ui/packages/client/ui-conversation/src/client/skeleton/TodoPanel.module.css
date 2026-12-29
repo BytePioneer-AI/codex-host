@@ -37,15 +37,25 @@
   position: relative;
 }
 
+.headerRow {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 3px 6px 3px 4px;
+}
+
 .header {
   box-sizing: border-box;
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   gap: 8px;
-  width: 100%;
-  min-height: 34px;
-  padding: 5px 12px 7px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 4px 6px 4px 8px;
   border: 0;
+  border-radius: var(--dsw-radius-md);
   background: transparent;
   color: var(--dsw-alias-label-primary);
   font-family: var(--dsw-font-family);
@@ -60,10 +70,39 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-.header:focus-visible {
+.header:focus-visible,
+.dismissButton:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid
     var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: -2px;
+}
+
+.dismissButton {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-instant) var(--dsw-ease-out),
+    color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.dismissButton:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.dismissButton:active {
+  background: var(--dsw-alias-interactive-bg-active);
+  color: var(--dsw-alias-label-primary);
 }
 
 .lead {
@@ -225,6 +264,15 @@
     );
     max-width: calc(var(--dsh-composer-card-max-width) - 20px);
   }
+
+  .headerRow {
+    padding: 3px 4px;
+  }
+
+  .header {
+    gap: 6px;
+    padding: 4px 4px 4px 8px;
+  }
 }
 
 /* Seamless double-tier stack when QueueDock sits directly beneath TodoPanel:
@@ -270,7 +318,16 @@
 }
 
 @media (pointer: coarse) {
+  .headerRow {
+    padding: 0 4px;
+  }
+
   .header {
+    min-height: 44px;
+  }
+
+  .dismissButton {
+    min-width: 44px;
     min-height: 44px;
   }
 
@@ -291,6 +348,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .header,
+  .dismissButton,
   .chevron,
   .progressFill,
   .content {

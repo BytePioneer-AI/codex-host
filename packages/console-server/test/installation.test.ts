@@ -6,8 +6,10 @@ import {
   installedLauncherCandidates,
   launchCommand,
   parseInspectDocument,
+  resolveConsoleRestartTarget,
   resolveLauncherExecutable,
   type ConsoleInstallation,
+  type InspectDocument,
 } from "../src/installation.js";
 
 describe("console installation", () => {
@@ -85,5 +87,37 @@ describe("console installation", () => {
 
   it("rejects inspect output from an unknown schema", () => {
     expect(() => parseInspectDocument({ schemaVersion: 2, runtime: {} })).toThrow("schema");
+  });
+
+  it("always targets web from console/CLI even when official Codex Desktop is installed", () => {
+    const base: InspectDocument = {
+      schemaVersion: 1,
+      launcherVersion: "1.0.0",
+      launcherExecutable: "/opt/codexhost/bin/codexhost",
+      desktop: {
+        platform: "windows",
+        version: "26.1021.2667.0",
+        build: "1",
+        installRoot: "C:\\Program Files\\WindowsApps\\OpenAI.Codex",
+        processIds: [1234],
+      },
+      desktopError: null,
+      runtime: {
+        descriptorPath: "C:\\state\\desktop-runtime-v1.json",
+        running: false,
+        launcherPid: null,
+      },
+    };
+    expect(resolveConsoleRestartTarget(null)).toEqual({ restartTarget: "web" });
+    expect(resolveConsoleRestartTarget(base)).toEqual({ restartTarget: "web" });
+    expect(
+      resolveConsoleRestartTarget({ ...base, desktopShell: { available: false, running: false } }),
+    ).toEqual({ restartTarget: "web" });
+    expect(
+      resolveConsoleRestartTarget({ ...base, desktopShell: { available: true, running: false } }),
+    ).toEqual({ restartTarget: "web", restartDesktopShell: true });
+    expect(
+      resolveConsoleRestartTarget({ ...base, desktopShell: { available: false, running: true } }),
+    ).toEqual({ restartTarget: "web", restartDesktopShell: true });
   });
 });

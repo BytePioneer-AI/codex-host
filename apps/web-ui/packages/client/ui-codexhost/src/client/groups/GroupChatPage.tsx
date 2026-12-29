@@ -122,6 +122,7 @@ import {
 } from "./sender-filter.ts";
 import { ensureGroupChatRuntime } from "./chat-runtime.ts";
 import { effectiveActiveRoomId, type GroupStore } from "./store.ts";
+import { createSessionCatalogLookup } from "../chat-links.ts";
 import { useRemotePeers } from "./use-remote-peers.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -980,11 +981,15 @@ export function GroupChatPage({
     );
   }, [groupStore]);
 
+  const sessionCatalog = useMemo(
+    () => createSessionCatalogLookup(sessionsList, workspacesList),
+    [sessionsList, workspacesList],
+  );
   const handleJumpThread = useCallback(
-    (threadId: string) => {
+    (threadId: string, fallbackThreadId?: string) => {
       const currentRoomId = roomRef.current?.roomId;
       if (currentRoomId !== undefined) {
-        groupStore.jumpToMemberThread(currentRoomId, threadId);
+        groupStore.jumpToMemberThread(currentRoomId, threadId, fallbackThreadId);
       }
     },
     [groupStore],
@@ -1247,6 +1252,9 @@ export function GroupChatPage({
             bodyContent,
             ...(payload.attachments?.length ? { attachments: [...payload.attachments] } : {}),
             ...(payload.annotations?.length ? { annotations: payload.annotations } : {}),
+            ...(payload.artifactAnnotationBlock !== undefined
+              ? { artifactAnnotationBlock: payload.artifactAnnotationBlock }
+              : {}),
             ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
             ...(replyToMemberId === undefined ? {} : { replyToMemberId }),
             ...(payload.replyWake === false ? { replyWake: false } : {}),
@@ -1997,6 +2005,7 @@ export function GroupChatPage({
                 }
                 onLoadEarlier={handleLoadEarlier}
                 onJumpThread={handleJumpThread}
+                sessionCatalog={sessionCatalog}
                 onStopMember={handleStopMember}
                 stoppingMemberIds={stoppingMemberIds}
                 onReply={handleReply}
@@ -2053,6 +2062,7 @@ export function GroupChatPage({
             <GroupComposer
               key={`composer:${room.roomId}`}
               room={room}
+              memberOrder={memberOrder}
               workspacesSnapshot={workspacesSnapshot}
               peersByHostId={remotePeersByHostId}
               draftStore={groupStore.composerDrafts}
@@ -2140,6 +2150,7 @@ export function GroupChatPage({
             onClose={handleCloseFallbackMemory}
             onNotify={handleMemoryNotify}
             onJumpThread={handleJumpThread}
+            sessionCatalog={sessionCatalog}
             t={t}
           />
         )}

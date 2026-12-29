@@ -18,12 +18,12 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  AlertCircleIcon,
-  CheckmarkCircle02Icon,
-  InformationCircleIcon,
+  CheckCircleIcon,
+  CheckIcon,
+  DangerCircleIcon,
+  InfoCircleIcon,
   RefreshIcon,
-  Tick02Icon,
-} from "@hugeicons/core-free-icons";
+} from "@solar-icons/react/linear";
 import {
   evaluateSpecExpression,
   evaluateSpecVisibleWhen,
@@ -429,13 +429,13 @@ export function SpecCardBody({
         const content = interpolateSpecText(node.content, activeState);
         const calloutIcon =
           tone === "success" ? (
-            <UiIcon icon={CheckmarkCircle02Icon} size={15} />
+            <UiIcon icon={CheckCircleIcon} size={15} />
           ) : tone === "warn" ? (
             <IconWarningOutlineRegular size={15} />
           ) : tone === "error" ? (
-            <UiIcon icon={AlertCircleIcon} size={15} />
+            <UiIcon icon={DangerCircleIcon} size={15} />
           ) : (
-            <UiIcon icon={InformationCircleIcon} size={15} />
+            <UiIcon icon={InfoCircleIcon} size={15} />
           );
 
         return (
@@ -850,7 +850,7 @@ export function SpecCardBody({
                         data-selected={selected ? "true" : undefined}
                         aria-hidden="true"
                       >
-                        {selected && <UiIcon icon={Tick02Icon} size={11} strokeWidth={2.2} />}
+                        {selected && <UiIcon icon={CheckIcon} size={11} strokeWidth={2.2} />}
                       </span>
                       <span className={css.choiceText}>
                         <span className={css.choiceLabel}>{option.label}</span>

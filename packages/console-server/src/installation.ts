@@ -26,6 +26,11 @@ export interface InspectDesktop {
   processIds: number[];
 }
 
+export interface InspectDesktopShell {
+  available: boolean;
+  running: boolean;
+}
+
 export interface InspectDocument {
   schemaVersion: 1;
   launcherVersion: string;
@@ -33,6 +38,22 @@ export interface InspectDocument {
   desktop: InspectDesktop | null;
   desktopError: string | null;
   runtime: { descriptorPath: string | null; running: boolean; launcherPid: number | null };
+  desktopShell?: InspectDesktopShell;
+}
+
+export interface ConsoleRestartTarget {
+  restartTarget: "web";
+  restartDesktopShell?: true;
+}
+
+export function resolveConsoleRestartTarget(
+  document: InspectDocument | null,
+): ConsoleRestartTarget {
+  const restartDesktopShell =
+    document?.desktopShell?.running === true || document?.desktopShell?.available === true;
+  return restartDesktopShell
+    ? { restartTarget: "web", restartDesktopShell: true }
+    : { restartTarget: "web" };
 }
 
 export interface ConsoleInstallation {

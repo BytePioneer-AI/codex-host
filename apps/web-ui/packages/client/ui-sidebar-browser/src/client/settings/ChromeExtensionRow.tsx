@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import {
   CHROME_EXTENSION_IDLE_DETACH_MODES,
   DEFAULT_CHROME_EXTENSION_IDLE_DETACH_MODE,
+  type ChromeExtensionErrorCode,
   type ChromeExtensionIdleDetachMode,
   type ChromeExtensionSetupResult,
   type ChromeExtensionStatusSnapshot,
@@ -18,6 +19,31 @@ import {
   settingsControlStyles,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import styles from "./ChromeExtensionRow.module.css";
+
+type ChromeExtensionFeedback = {
+  readonly kind: "error" | "info";
+  readonly text: string;
+};
+
+function formatChromeExtensionError(
+  errorCode: ChromeExtensionErrorCode | undefined,
+  fallbackError: string | undefined,
+  t: PropsLocale<"sidebarBrowser">["t"],
+): string {
+  switch (errorCode) {
+    case "binary_not_found":
+      return t("settings.chromeExtension.error.binaryNotFound");
+    case "manifest_write_failed":
+      return t("settings.chromeExtension.error.manifestWriteFailed");
+    case "registration_failed":
+      return t("settings.chromeExtension.error.registrationFailed");
+    default:
+      if (fallbackError && /codexhost-chrome-host/iu.test(fallbackError)) {
+        return t("settings.chromeExtension.error.binaryNotFound");
+      }
+      return fallbackError?.trim() || t("settings.chromeExtension.setupFailed");
+  }
+}
 
 export interface ChromeExtensionRowInjected {
   hooks: {
@@ -49,7 +75,7 @@ export function ChromeExtensionRow({
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [detachMenuOpen, setDetachMenuOpen] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<ChromeExtensionFeedback | null>(null);
   const titleId = useId();
   const descriptionId = useId();
   const detachTriggerRef = useRef<HTMLButtonElement>(null);
@@ -72,6 +98,15 @@ export function ChromeExtensionRow({
   const instances = status?.instances ?? [];
   const sharedTabs = status?.sharedTabs ?? [];
   const connected = instances.length > 0;
+  const hasExtensionDirectory = Boolean(status?.extensionDirectory);
+  const missingExtensionDirectory = status !== null && !hasExtensionDirectory;
+
+  const registrationError =
+    status?.registration && !status.registration.ok
+      ? formatChromeExtensionError(status.registration.errorCode, status.registration.error, t)
+      : null;
+  const errorMessage = feedback?.kind === "error" ? feedback.text : registrationError;
+  const infoMessage = feedback?.kind === "info" ? feedback.text : null;
 
   useEffect(() => {
     if (connected && waitingConnect) {
@@ -105,13 +140,31 @@ export function ChromeExtensionRow({
     try {
       const result = await runGuidedSetup();
       if (result && !result.ok) {
-        setFeedback(result.error ?? t("settings.chromeExtension.setupFailed"));
+        setWaitingConnect(false);
+        setFeedback({
+          kind: "error",
+          text: formatChromeExtensionError(
+            result.errorCode ?? result.registration?.errorCode,
+            result.error ?? result.registration?.error,
+            t,
+          ),
+        });
+      } else if (result && !result.extensionDirectory) {
+        setWaitingConnect(false);
       } else {
         setWaitingConnect(true);
       }
       await refresh();
     } catch (error) {
-      setFeedback(error instanceof Error ? error.message : String(error));
+      setWaitingConnect(false);
+      setFeedback({
+        kind: "error",
+        text: formatChromeExtensionError(
+          undefined,
+          error instanceof Error ? error.message : String(error),
+          t,
+        ),
+      });
     } finally {
       setBusy(false);
     }
@@ -135,9 +188,12 @@ export function ChromeExtensionRow({
     try {
       const res = await ping(instanceId);
       if (res.ok && res.latencyMs !== undefined) {
-        setFeedback(t("settings.chromeExtension.pingOk", { ms: String(res.latencyMs) }));
+        setFeedback({
+          kind: "info",
+          text: t("settings.chromeExtension.pingOk", { ms: String(res.latencyMs) }),
+        });
       } else if (res.error) {
-        setFeedback(res.error);
+        setFeedback({ kind: "error", text: res.error });
       }
     } finally {
       setBusy(false);
@@ -148,32 +204,50 @@ export function ChromeExtensionRow({
     <div className={styles.details}>
       {!connected ? (
         <div className={styles.guideBox}>
-          <div className={styles.guideTitle}>
-            <StateDot state={waitingConnect ? "ongoing" : "idle"} />
-            <span>
-              {waitingConnect
-                ? t("settings.chromeExtension.guideWaitingTitle")
-                : t("settings.chromeExtension.guideTitle")}
-            </span>
-          </div>
-          <ol className={styles.guideSteps}>
-            <li>{t("settings.chromeExtension.guideStep1")}</li>
-            <li>{t("settings.chromeExtension.guideStep2")}</li>
-            <li>{t("settings.chromeExtension.guideStep3")}</li>
-          </ol>
-          <div className={styles.guideActions}>
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => void revealFolder()}>
-              {t("settings.chromeExtension.openFolder")}
-            </Button>
-
-            {status?.extensionDirectory ? (
-              <Button variant="ghost" size="sm" onClick={() => void handleCopyPath()}>
-                {copied
-                  ? t("settings.chromeExtension.copiedPath")
-                  : t("settings.chromeExtension.copyPath")}
-              </Button>
-            ) : null}
-          </div>
+          {missingExtensionDirectory ? (
+            <>
+              <div className={styles.guideTitle}>
+                <StateDot state="idle" />
+                <span>{t("settings.chromeExtension.guideMissingExtensionTitle")}</span>
+              </div>
+              <p className={styles.guideNotice}>
+                {t("settings.chromeExtension.guideMissingExtension")}
+              </p>
+            </>
+          ) : (
+            <>
+              <div className={styles.guideTitle}>
+                <StateDot state={waitingConnect ? "ongoing" : "idle"} />
+                <span>
+                  {waitingConnect
+                    ? t("settings.chromeExtension.guideWaitingTitle")
+                    : t("settings.chromeExtension.guideTitle")}
+                </span>
+              </div>
+              <ol className={styles.guideSteps}>
+                <li>{t("settings.chromeExtension.guideStep1")}</li>
+                <li>{t("settings.chromeExtension.guideStep2")}</li>
+                <li>{t("settings.chromeExtension.guideStep3")}</li>
+              </ol>
+              {hasExtensionDirectory ? (
+                <div className={styles.guideActions}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void revealFolder()}
+                  >
+                    {t("settings.chromeExtension.openFolder")}
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={() => void handleCopyPath()}>
+                    {copied
+                      ? t("settings.chromeExtension.copiedPath")
+                      : t("settings.chromeExtension.copyPath")}
+                  </Button>
+                </div>
+              ) : null}
+            </>
+          )}
         </div>
       ) : null}
 
@@ -232,7 +306,7 @@ export function ChromeExtensionRow({
               ? t("settings.chromeExtension.registeredBrowsers", {
                   browsers: status.registration.registeredBrowsers.join(", "),
                 })
-              : (status.registration.error ?? t("settings.chromeExtension.notRegistered"))}
+              : t("settings.chromeExtension.notRegistered")}
           </span>
         </div>
       ) : null}
@@ -278,7 +352,8 @@ export function ChromeExtensionRow({
         </ul>
       ) : null}
 
-      {feedback ? <div className={styles.errorText}>{feedback}</div> : null}
+      {infoMessage ? <div className={styles.infoText}>{infoMessage}</div> : null}
+      {errorMessage ? <div className={styles.errorText}>{errorMessage}</div> : null}
     </div>
   ) : undefined;
 

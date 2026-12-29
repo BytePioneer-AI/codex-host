@@ -1,10 +1,11 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Context } from "@deepseek-ai/cordis";
 import type { WebToolOutputReference } from "@codexhost/shared-contracts";
 import { SessionId, SessionLogOffset } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import type { RemoteResult } from "@deepseek-ai/dsh-typert-protocol";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
+import { carrierFailure } from "@deepseek-ai/dsh-api-gateway/client";
 import type { SessionListRequest, SessionListValue, SessionSummary } from "../src/types.ts";
 import { SessionManager } from "../src/client/sessions/manager.ts";
 import { ProjectionValueStore } from "../src/client/sessions/projection-store.ts";
@@ -1433,4 +1434,235 @@ it("invalidates list snapshot cache and projectionLoads when trimDetachedViews d
     unsubscribe();
     await manager.dispose();
   }
+});
+
+describe("initial session/list transient retry and foreground/online recovery", () => {
+  const httpFailure = (status: number): RemoteResult<SessionListValue> =>
+    carrierFailure(
+      "session/list",
+      new Error(`transport failure for /api/session/list: HTTP ${status}`),
+    );
+  const networkFailure = (message = "Failed to fetch"): RemoteResult<SessionListValue> =>
+    carrierFailure("session/list", new TypeError(message));
+
+  let windowTarget: EventTarget;
+  let documentTarget: EventTarget;
+  let visibilityState: DocumentVisibilityState;
+  const setVisibility = (next: DocumentVisibilityState): void => {
+    visibilityState = next;
+    documentTarget.dispatchEvent(new Event("visibilitychange"));
+  };
+  const emitOnline = (): void => {
+    windowTarget.dispatchEvent(new Event("online"));
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    windowTarget = new EventTarget();
+    documentTarget = new EventTarget();
+    visibilityState = "visible";
+    Object.defineProperty(documentTarget, "visibilityState", {
+      configurable: true,
+      get: () => visibilityState,
+    });
+    vi.stubGlobal("window", windowTarget);
+    vi.stubGlobal("document", documentTarget);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("retries initial 503 with exponential backoff (1s -> 2s -> 4s) and recovers seamlessly", async () => {
+    const { manager, list } = fixture();
+    list
+      .mockResolvedValueOnce(httpFailure(503))
+      .mockResolvedValueOnce(httpFailure(503))
+      .mockResolvedValueOnce(ok([row(ordinary)]));
+
+    await manager.refreshList();
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(manager.getListSnapshot()).toMatchObject({ phase: "pending", state: "error" });
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(list).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(manager.getListSnapshot()).toMatchObject({ phase: "pending", state: "error" });
+
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(list).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(manager.getListSnapshot()).toMatchObject({
+      phase: "ready",
+      state: "idle",
+      error: null,
+    });
+    expect(ids(manager)).toEqual([ordinary]);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(list).toHaveBeenCalledTimes(3);
+    await manager.dispose();
+  });
+
+  it("stops after 3 automatic retries without infinite polling", async () => {
+    const { manager, list } = fixture();
+    list.mockResolvedValue(httpFailure(503));
+
+    await manager.refreshList();
+    expect(list).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(list).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(list).toHaveBeenCalledTimes(3);
+
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(list).toHaveBeenCalledTimes(4);
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(list).toHaveBeenCalledTimes(4);
+    expect(manager.getListSnapshot()).toMatchObject({ phase: "pending", state: "error" });
+    await manager.dispose();
+  });
+
+  it("does not auto-retry 401/403 or non-transient errors, nor on visibilitychange/online", async () => {
+    for (const failure of [
+      httpFailure(401),
+      httpFailure(403),
+      httpFailure(400),
+      {
+        ok: false as const,
+        error: new RemoteError("gateway/arguments-invalid", "bad args", {
+          endpoint: "session/list",
+        }),
+      },
+    ]) {
+      const { manager, list } = fixture();
+      list.mockResolvedValue(failure);
+
+      await manager.refreshList();
+      expect(list).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      setVisibility("hidden");
+      setVisibility("visible");
+      emitOnline();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(list).toHaveBeenCalledTimes(1);
+      await manager.dispose();
+    }
+  });
+
+  it("recovers once on visibilitychange (visible) or online after retries are exhausted, with throttle", async () => {
+    const { manager, list } = fixture();
+    list
+      .mockResolvedValueOnce(httpFailure(503))
+      .mockResolvedValueOnce(httpFailure(503))
+      .mockResolvedValueOnce(httpFailure(503))
+      .mockResolvedValueOnce(httpFailure(503))
+      .mockResolvedValueOnce(networkFailure("Load failed"))
+      .mockResolvedValueOnce(ok([row(ordinary)]));
+
+    await manager.refreshList();
+    await vi.advanceTimersByTimeAsync(1_000 + 2_000 + 4_000);
+    expect(list).toHaveBeenCalledTimes(4);
+
+    setVisibility("hidden");
+    setVisibility("visible");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(5);
+
+    // Immediate online event inside throttle window is coalesced.
+    emitOnline();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(5);
+
+    // Single recovery failure does not start another automatic retry burst.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(list).toHaveBeenCalledTimes(5);
+
+    // After throttle window, online triggers one pull and recovers.
+    emitOnline();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(6);
+    expect(manager.getListSnapshot()).toMatchObject({
+      phase: "ready",
+      state: "idle",
+      error: null,
+    });
+    await manager.dispose();
+  });
+
+  it("cancels pending retry timers on manual refreshList or handleConnected", async () => {
+    const { manager, list } = fixture();
+    list.mockResolvedValueOnce(httpFailure(503)).mockResolvedValueOnce(ok([row(ordinary)]));
+
+    await manager.refreshList();
+    expect(list).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(500);
+    await manager.refreshList();
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(manager.getListSnapshot().phase).toBe("ready");
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(list).toHaveBeenCalledTimes(2);
+    await manager.dispose();
+
+    const second = fixture();
+    second.list.mockResolvedValueOnce(httpFailure(503)).mockResolvedValueOnce(ok([row(ordinary)]));
+    await second.manager.refreshList();
+    expect(second.list).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(500);
+    second.manager.handleConnected();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(second.list).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(second.list).toHaveBeenCalledTimes(2);
+    await second.manager.dispose();
+  });
+
+  it("does not auto-retry or foreground-poll once list has already reached ready phase", async () => {
+    const { manager, list } = fixture();
+    list.mockResolvedValueOnce(ok([row(ordinary)])).mockResolvedValue(httpFailure(503));
+
+    await manager.refreshList();
+    expect(manager.getListSnapshot().phase).toBe("ready");
+
+    await manager.refreshList();
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(manager.getListSnapshot()).toMatchObject({ phase: "ready", state: "error" });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    setVisibility("hidden");
+    setVisibility("visible");
+    emitOnline();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(list).toHaveBeenCalledTimes(2);
+    await manager.dispose();
+  });
+
+  it("clears pending timers and event listeners on dispose", async () => {
+    const { manager, list } = fixture();
+    list.mockResolvedValue(httpFailure(503));
+
+    await manager.refreshList();
+    expect(list).toHaveBeenCalledTimes(1);
+
+    await manager.dispose();
+    await vi.advanceTimersByTimeAsync(30_000);
+    setVisibility("hidden");
+    setVisibility("visible");
+    emitOnline();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
 });

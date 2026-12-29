@@ -100,6 +100,9 @@ export interface ChromeExtensionManifestTargetStatus {
   readonly manifestPath: string;
 }
 
+export type ChromeExtensionErrorCode =
+  "binary_not_found" | "manifest_write_failed" | "registration_failed";
+
 export interface ChromeExtensionRegistrationResult {
   readonly ok: boolean;
   readonly nativeHostPath: string | null;
@@ -107,6 +110,7 @@ export interface ChromeExtensionRegistrationResult {
   readonly hostName: string;
   readonly registeredBrowsers: readonly string[];
   readonly targets: readonly ChromeExtensionManifestTargetStatus[];
+  readonly errorCode?: ChromeExtensionErrorCode | undefined;
   readonly error?: string | undefined;
 }
 
@@ -116,6 +120,7 @@ export interface ChromeExtensionSetupResult {
   readonly extensionDirectory: string | null;
   readonly openedExtensionsPage: boolean;
   readonly revealedFolder: boolean;
+  readonly errorCode?: ChromeExtensionErrorCode | undefined;
   readonly error?: string | undefined;
 }
 

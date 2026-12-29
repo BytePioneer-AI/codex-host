@@ -17,6 +17,10 @@ migrations_dir = "migrations"
 binding = "SYNC_BUCKET"
 bucket_name = "codexhost-account-sync"
 
+[[services]]
+binding = "ARTIFACTS_SHARE_SERVICE"
+service = "codexhost-artifacts-share"
+
 [vars]
 ACCOUNT_ISSUER = "https://account.chost.dev"
 RELAY_AUDIENCE = "codexhost-relay-v2"

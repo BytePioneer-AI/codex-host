@@ -33,6 +33,7 @@ const TURN_PROCESS_INDEPENDENT_KIND_LIST = [
 export const TURN_PROCESS_INDEPENDENT_KINDS: ReadonlySet<string> = new Set<string>([
   ...TURN_PROCESS_INDEPENDENT_KIND_LIST,
   "ui-card",
+  "artifact",
 ]);
 
 /**

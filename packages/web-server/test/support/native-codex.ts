@@ -21,6 +21,7 @@ export function nativeCodex<T extends FakeChHost>(host: T): T {
         permissionModes: {
           modes: [
             { id: ":workspace", label: "Workspace" },
+            { id: ":codexhost-approve-for-me", label: "Approve for me" },
             { id: ":danger-full-access", label: "Full access" },
           ],
           defaultModeId: ":workspace",

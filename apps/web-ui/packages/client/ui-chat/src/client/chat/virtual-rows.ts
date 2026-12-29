@@ -314,7 +314,9 @@ function estimateNodeSize(
     case "model-retry":
       return 48;
     default:
-      return (node.kind as string) === "ui-card" ? gap + 280 : 72;
+      if ((node.kind as string) === "ui-card") return gap + 280;
+      if ((node.kind as string) === "artifact") return gap + 96;
+      return 72;
   }
 }
 

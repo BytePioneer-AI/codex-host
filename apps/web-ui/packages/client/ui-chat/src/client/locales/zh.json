@@ -132,6 +132,7 @@
   "handoff.modal.targetKindRole": "角色",
   "handoff.modal.targetModel": "模型",
   "handoff.modal.title": "上下文交接",
+  "handoff.sidebarMenu": "上下文交接…",
   "image.annotator.addAsNewTip": "作为新附件插入",
   "image.annotator.annotate": "标注",
   "image.annotator.arrow": "箭头 · A",

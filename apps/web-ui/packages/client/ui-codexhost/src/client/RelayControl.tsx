@@ -1,14 +1,14 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import {
-  CheckmarkCircle02Icon,
-  Copy01Icon,
-  FlashIcon,
-  Key01Icon,
-  LinkSquare02Icon,
+  BoltIcon,
+  CheckCircleIcon,
+  CheckIcon,
+  CopyIcon,
+  KeyIcon,
+  LinkSquareIcon,
+  PowerIcon,
   RefreshIcon,
-  ShutDownIcon,
-  Tick02Icon,
-} from "@hugeicons/core-free-icons";
+} from "@solar-icons/react/linear";
 import {
   Button,
   DisclosureRow,
@@ -389,7 +389,7 @@ export function RelayControl({
         {blocked && <p className={css.notice}>{t("connectDevices.relay.closeFirst")}</p>}
         {showStatusLine && (
           <p className={usable ? css.ready : css.notice} role="status">
-            {usable && <UiIcon icon={CheckmarkCircle02Icon} size={15} />}
+            {usable && <UiIcon icon={CheckCircleIcon} size={15} />}
             <span>{message}</span>
           </p>
         )}
@@ -455,9 +455,9 @@ export function RelayControl({
                     aria-hidden="true"
                   >
                     {upgradeCmdCopied === "copied" ? (
-                      <UiIcon icon={Tick02Icon} size={13} />
+                      <UiIcon icon={CheckIcon} size={13} />
                     ) : (
-                      <UiIcon icon={Copy01Icon} size={13} />
+                      <UiIcon icon={CopyIcon} size={13} />
                     )}
                   </span>
                   <span>
@@ -502,7 +502,7 @@ export function RelayControl({
                 })
               }
             >
-              <UiIcon icon={ShutDownIcon} size={14} />
+              <UiIcon icon={PowerIcon} size={14} />
               <span>
                 {t(busy ? "connectDevices.preparing" : "connectDevices.relay.enableOfficial")}
               </span>
@@ -577,9 +577,9 @@ export function RelayControl({
                           aria-hidden="true"
                         >
                           {installCmdCopied === "copied" ? (
-                            <UiIcon icon={Tick02Icon} size={13} />
+                            <UiIcon icon={CheckIcon} size={13} />
                           ) : (
-                            <UiIcon icon={Copy01Icon} size={13} />
+                            <UiIcon icon={CopyIcon} size={13} />
                           )}
                         </span>
                         <span>
@@ -646,7 +646,7 @@ export function RelayControl({
                     </div>
                     {v2ParsedFromLink && !invalidV2Url && (
                       <p className={css.ready}>
-                        <UiIcon icon={CheckmarkCircle02Icon} size={15} />
+                        <UiIcon icon={CheckCircleIcon} size={15} />
                         <span>{t("connectDevices.selfRelay.v2LinkParsed")}</span>
                       </p>
                     )}
@@ -657,7 +657,7 @@ export function RelayControl({
                     )}
                     <div className={css.stackSm} data-self-relay-manual-toggle="">
                       <DisclosureRow
-                        icon={<UiIcon icon={Key01Icon} size={13} />}
+                        icon={<UiIcon icon={KeyIcon} size={13} />}
                         title={t("connectDevices.selfRelay.v2ManualKeyToggle")}
                         open={v2ManualExpanded}
                         expandable
@@ -882,7 +882,7 @@ export function RelayControl({
                   disabled={busy}
                   onClick={() => onChange(false, { kind })}
                 >
-                  <UiIcon icon={ShutDownIcon} size={13} />
+                  <UiIcon icon={PowerIcon} size={13} />
                   <span>{t("connectDevices.relay.disable")}</span>
                 </button>
               </div>
@@ -913,7 +913,7 @@ export function RelayControl({
               onOpenV2Migration !== undefined && (
                 <div className={css.subpanel} data-relay-v2-upgrade-card="">
                   <div className={css.v2UpgradeHeader}>
-                    <UiIcon icon={FlashIcon} size={15} className={css.v2UpgradeIcon} />
+                    <UiIcon icon={BoltIcon} size={15} className={css.v2UpgradeIcon} />
                     <span>{t("connectDevices.relay.v2Upgrade.title")}</span>
                   </div>
                   <p className={css.notice}>{t("connectDevices.relay.v2Upgrade.description")}</p>
@@ -923,7 +923,7 @@ export function RelayControl({
                   <div className={css.actions}>
                     <Button variant="outline" size="sm" disabled={busy} onClick={onOpenV2Migration}>
                       <span>{t("connectDevices.relay.v2Upgrade.cta")}</span>
-                      <UiIcon icon={LinkSquare02Icon} size={13} />
+                      <UiIcon icon={LinkSquareIcon} size={13} />
                     </Button>
                   </div>
                 </div>

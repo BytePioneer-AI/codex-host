@@ -3,8 +3,10 @@ import { it } from "node:test";
 import {
   THREAD_LINK_PATTERN,
   localThreadId,
+  orderThreadLinkTargets,
   parseThreadReferenceDrag,
   resolveThreadLinkSessionId,
+  resolveThreadLinkTargets,
   threadReferenceInsert,
   threadReferenceOf,
   threadReferenceUri,
@@ -74,7 +76,8 @@ it("finds bare Thread URLs without swallowing prose punctuation or embedded sche
     "见（codex://threads/foo%EF%BC%89）和“thread://bar?hostId=local”的回复。 thread://colon?hostId=local: " +
     "codex://threads/encoded%2Did; prefixcodex://threads/ignored " +
     "https://example.com/codex://threads/ignored codex://threads/target-A?";
-  const matches = () => [...text.matchAll(THREAD_LINK_PATTERN)].map(([href]) => href);
+  const matches = () =>
+    [...text.matchAll(THREAD_LINK_PATTERN)].map((match) => match[1] ?? match[0]);
   assert.deepEqual(matches(), [
     "codex://threads/target-A",
     "thread://target-B?hostId=local",
@@ -149,7 +152,7 @@ it("round trips native remote references without using the encoded Web ID as a n
     const href = threadReferenceUri(reference);
     assert.equal(localThreadId(href), expectedSessionId);
     assert.deepEqual(
-      [...href.matchAll(THREAD_LINK_PATTERN)].map(([match]) => match),
+      [...href.matchAll(THREAD_LINK_PATTERN)].map((match) => match[1] ?? match[0]),
       [href],
     );
     assert.deepEqual(parseThreadReferenceDrag(JSON.stringify(reference)), reference);
@@ -241,5 +244,33 @@ it("resolves host-relative codex://threads and bare thread:// links on remote Se
     "thread://t-1?hostId=evil",
   ]) {
     assert.equal(resolveThreadLinkSessionId(badHref, peerC), undefined, badHref);
+    assert.equal(resolveThreadLinkTargets(badHref, peerC), undefined, badHref);
   }
+
+  // Explicit ?hostId=local inside a remote session prefers that remote host with a local fallback,
+  // while catalog knowledge narrows directly to whichever host owns the Thread.
+  const ambiguous = resolveThreadLinkTargets(`thread://${childId}?hostId=local`, peerC);
+  assert.deepEqual(ambiguous, {
+    sessionId: remoteSessionId(peerC, childId),
+    fallbackSessionId: childId,
+  });
+  assert.deepEqual(
+    orderThreadLinkTargets(ambiguous, (id) => id === remoteSessionId(peerC, childId)),
+    { sessionId: remoteSessionId(peerC, childId) },
+  );
+  assert.deepEqual(
+    orderThreadLinkTargets(ambiguous, (id) => id === childId),
+    { sessionId: childId },
+  );
+  assert.deepEqual(
+    orderThreadLinkTargets(ambiguous, () => false),
+    ambiguous,
+  );
+  assert.deepEqual(resolveThreadLinkTargets(`thread://${childId}?hostId=local`, "local"), {
+    sessionId: childId,
+  });
+  assert.deepEqual(
+    resolveThreadLinkTargets(`thread://d-1?hostId=${encodeURIComponent(peerD)}`, peerC),
+    { sessionId: remoteSessionId(peerD, "d-1") },
+  );
 });

@@ -634,6 +634,23 @@ it("falls back to global default when persisted harness preferences are corrupte
   );
 });
 
+it("keeps the latest Codex permission when an older draft changes its thinking effort", async (t) => {
+  const f = setup(t);
+  const create = () =>
+    f.call<{ sessionId: string }>("session/create", { request: { cwd: f.root } });
+  const { sessionId: older } = await create();
+  const { sessionId } = await create();
+  const mode = ":codexhost-approve-for-me";
+  await f.call("commands/execute", { agentId: sessionId, line: `/permission ${mode}` });
+  await f.call("session/selectModel", {
+    request: { sessionId: older, provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+  });
+  assert.equal((await f.controls(older)).permissions.currentValue, ":danger-full-access");
+  assert.equal((await f.store.get()).values.newThread?.byHarness.codex?.thinkingOptionId, "high");
+  const { sessionId: next } = await create();
+  assert.equal((await f.controls(next)).permissions.currentValue, mode);
+});
+
 for (const preferred of [undefined, "removed-mode", ":workspace"])
   it(`submits the displayed Codex permission on creation and Harness switch with preference ${preferred}`, async (t) => {
     const f = setup(t);
@@ -648,6 +665,10 @@ for (const preferred of [undefined, "removed-mode", ":workspace"])
         request: { sessionId, provider, model: provider === "codex" ? "gpt-5.4" : "native" },
       });
     assert.equal((await f.controls(sessionId)).permissions.currentValue, expected);
+    assert.equal(
+      (await f.store.get()).values.newThread?.byHarness.codex?.permissionModeId,
+      preferred,
+    );
     await f.call("session/prompt", {
       request: { sessionId, content: [{ type: "text", text: "isolated Codex prompt" }] },
     });

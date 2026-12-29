@@ -16,9 +16,16 @@ import type {
 } from "@codexhost/harness-adapter";
 import {
   harnessInspectionSchema,
+  type HarnessAccountSnapshot,
   type HarnessSessionCapabilities,
 } from "@codexhost/shared-contracts";
-import { createCommandCodeAuth, type CommandCodeAuthController } from "./auth.js";
+import { readCommandCodeAccountUsage } from "./account-usage.js";
+import {
+  commandCodeNativeAuthVersion,
+  commandCodeNativeCredential,
+  createCommandCodeAuth,
+  type CommandCodeAuthController,
+} from "./auth.js";
 import {
   cliVersion,
   COMMAND_CODE_BYPASS_PERMISSIONS,
@@ -73,6 +80,7 @@ export class CommandCodeAdapter implements HarnessAdapter {
   readonly #timeoutMs: number | undefined;
   readonly #sessions = new Set<CommandCodeSession>();
   readonly #connections = new Set<CommandCodeConnection>();
+  readonly #accountAbort = new AbortController();
   #availability: { cwd: string; checkedAt: number } | undefined;
   #authGeneration = 0;
   #closed = false;
@@ -91,6 +99,30 @@ export class CommandCodeAdapter implements HarnessAdapter {
         this.#availability = undefined;
       },
     });
+  }
+
+  accountCacheVersion(): string {
+    return `${this.#authGeneration}:${commandCodeNativeAuthVersion(this.#environment)}`;
+  }
+
+  async inspectAccount(): Promise<HarnessAccountSnapshot | null> {
+    if (this.#closed) return null;
+    const generation = this.#authGeneration;
+    const environment = await this.auth.resolveEnvironment(this.#environment);
+    const credential = await commandCodeNativeCredential(environment);
+    if (!credential || this.#closed || generation !== this.#authGeneration) return null;
+    const snapshot = await readCommandCodeAccountUsage(
+      credential.apiKey,
+      this.#accountAbort.signal,
+    );
+    if (!snapshot || this.#closed || generation !== this.#authGeneration) return null;
+    const currentEnvironment = await this.auth.resolveEnvironment(this.#environment);
+    const currentCredential = await commandCodeNativeCredential(currentEnvironment);
+    return !this.#closed &&
+      generation === this.#authGeneration &&
+      credential.apiKey === currentCredential?.apiKey
+      ? snapshot
+      : null;
   }
 
   async inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
@@ -368,6 +400,7 @@ export class CommandCodeAdapter implements HarnessAdapter {
 
   close(): Promise<void> {
     this.#closed = true;
+    this.#accountAbort.abort();
     this.#closing ??= (async () => {
       await Promise.allSettled([
         Promise.resolve(this.auth.dispose?.()),

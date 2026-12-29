@@ -435,10 +435,7 @@ export function serializeMentionDraft(
     for (const member of candidates) register(member.handle, member.memberId);
   }
   tokens.sort((a, b) => b.length - a.length);
-  const pattern = new RegExp(
-    `(?<![A-Za-z0-9_+./@-])@(!?)(${tokens.map(escapeRegex).join("|")})`,
-    "giu",
-  );
+  const pattern = new RegExp(`@(!?)(${tokens.map(escapeRegex).join("|")})`, "giu");
 
   let output = "";
   let cursor = 0;
@@ -448,11 +445,26 @@ export function serializeMentionDraft(
       offset += segment.raw.length;
       continue;
     }
-    for (const match of maskGroupMentionLinks(segment.text).matchAll(pattern)) {
+    const masked = maskGroupMentionLinks(segment.text);
+    let searchFrom = 0;
+    while (searchFrom < masked.length) {
+      pattern.lastIndex = searchFrom;
+      const match = pattern.exec(masked);
+      if (match === null) break;
+      const mentionStart = match.index;
+      const end = mentionStart + match[0].length;
+      // Check the boundary without consuming it: adjacent mentions such as
+      // `@小明@小红` must both be recognized on Safari 15 (no lookbehind).
+      if (mentionStart > 0 && /[A-Za-z0-9_+./@-]/iu.test(masked[mentionStart - 1]!)) {
+        // A rejected candidate may contain a valid mention (for example when a
+        // display name itself contains `@`); resume inside it instead of skipping it.
+        searchFrom = mentionStart + 1;
+        continue;
+      }
+      searchFrom = end;
       const steer = match[1] === "!";
-      if (steer && isEscapedGroupMention(segment.text, match.index)) continue;
+      if (steer && isEscapedGroupMention(segment.text, mentionStart)) continue;
       const label = match[2]!;
-      const end = match.index + match[0].length;
       const nextChar = segment.text[end];
       if (
         isAsciiWordChar(label.at(-1)) &&
@@ -463,7 +475,7 @@ export function serializeMentionDraft(
       }
       const target = targets.get(label.toLowerCase());
       if (target === undefined || (steer && target === GROUP_MEMBER_MENTION_ALL_TARGET)) continue;
-      output += message.slice(cursor, offset + match.index);
+      output += message.slice(cursor, offset + mentionStart);
       output += formatGroupMemberMentionLink((steer ? "!" : "") + label, target);
       cursor = offset + end;
     }

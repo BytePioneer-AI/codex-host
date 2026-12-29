@@ -10,7 +10,6 @@ import {
   clientItemTruncationSchema,
   measureTruncatedDiffStats,
   webToolOutputPreviews,
-  type ClientChannelEvent,
   type ClientItemTruncation,
   type ClientTruncatedDiffStats,
   type UiCardRecord,
@@ -28,7 +27,8 @@ import {
 } from "./collab-tool-normalize.ts";
 import { conversationItems } from "./ch-file-operations.ts";
 import { SessionLog, type ProjectionListener, type WireEvent } from "./session-log.ts";
-import { isUiCardWireEvent, syncTurnViewsWithUiCards } from "./ch-ui-cards.ts";
+import { syncTurnViewsWithUiCards } from "./ch-ui-cards.ts";
+import { isThreadOverlayWireEvent } from "./artifacts/ch-artifacts.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { isRecord, threadListMeta } from "./ch-thread-time.ts";
 import { summarizeTurnDiffs, type SummarizableFileDiff } from "./ch-turn-changes.ts";
@@ -54,6 +54,13 @@ import {
 } from "./projector.ts";
 
 import { displayItems, REALTIME_HANDOFF } from "./ch-thread-display.ts";
+import {
+  autoStartDeltaItem,
+  canApplyDeltaToItem,
+  resolveDeltaAppendText,
+  type ChApplyItemDeltaOptions,
+  type ChItemDeltaEvent,
+} from "./ch-item-delta.ts";
 import { estimateViewBytes, type ViewBytesCache } from "./view-memory-budget.ts";
 import {
   isFinishedTurnStatus,
@@ -64,6 +71,7 @@ import {
 
 export { isFinishedTurnStatus } from "./ch-thread-types.ts";
 export type { ChItem, ChThread, ChTurn } from "./ch-thread-types.ts";
+export type { ChApplyItemDeltaOptions, ChItemDeltaEvent } from "./ch-item-delta.ts";
 
 function fileChangeKind(value: unknown): HostFileChange["kind"] {
   const type = typeof value === "string" ? value : isRecord(value) ? value.type : undefined;
@@ -404,8 +412,6 @@ function rewindTextFromContent(content: readonly unknown[]): string {
     .map((part) => part.text)
     .join("\n");
 }
-
-export type ChItemDeltaEvent = Extract<ClientChannelEvent, { type: "item-delta" }>;
 
 const DEFAULT_DELTA_COALESCE_MS = 16;
 
@@ -811,7 +817,11 @@ export class ChThreadView {
     let currentTurn: number | undefined;
     for (const event of this.log.events) {
       if (event.type === "turn/start") currentTurn = (event.data as { turn: number }).turn;
-      if (currentTurn === view.turn && event.type === "user/message" && !isUiCardWireEvent(event))
+      if (
+        currentTurn === view.turn &&
+        event.type === "user/message" &&
+        !isThreadOverlayWireEvent(event)
+      )
         return { seq: event.seq, turnId: turn.id, input: messages[0].content };
     }
   }
@@ -844,7 +854,7 @@ export class ChThreadView {
       if (
         currentRenderTurn !== undefined &&
         event.type === "user/message" &&
-        !isUiCardWireEvent(event) &&
+        !isThreadOverlayWireEvent(event) &&
         !firstUserSeqByRenderTurn.has(currentRenderTurn)
       ) {
         firstUserSeqByRenderTurn.set(currentRenderTurn, event.seq);
@@ -926,12 +936,14 @@ export class ChThreadView {
     return type === "turnStarted" ? turn?.startSeq : turn?.endSeq;
   }
 
-  /** Synchronize Thread-scoped UI Card nodes into this view's `SessionLog`. */
-  syncUiCards(cards: readonly UiCardRecord[], deferUnmatchedTurns = false): boolean {
+  syncOverlay(sync: (log: SessionLog, turns: ReadonlyMap<string, TurnView>) => boolean): boolean {
     this.ensureCurrent();
-    const changed = syncTurnViewsWithUiCards(this.log, this.turns, cards, deferUnmatchedTurns);
+    const changed = sync(this.log, this.turns);
     if (changed) this.publishMessageRewind();
     return changed;
+  }
+  syncUiCards(cards: readonly UiCardRecord[], deferUnmatchedTurns = false): boolean {
+    return this.syncOverlay((l, t) => syncTurnViewsWithUiCards(l, t, cards, deferUnmatchedTurns));
   }
 
   /** Older native pages are projected separately, without changing the visible tail. */
@@ -984,53 +996,36 @@ export class ChThreadView {
    * (16 ms). Returns `false` on any offset mismatch or missing Turn/Item so the caller reconciles
    * via `/v1/snapshot`.
    */
-  applyItemDelta(event: ChItemDeltaEvent): boolean {
+  applyItemDelta(event: ChItemDeltaEvent, options?: ChApplyItemDeltaOptions): boolean {
     if (this.retired) return false;
     const view = this.turns.get(event.turnId);
-    if (!view || view.done || !view.projector) {
+    if (!view || view.done || !view.projector || view.completed.has(event.itemId)) {
       this.flushPendingDeltas();
       return false;
     }
-    if (!view.started.has(event.itemId) || view.completed.has(event.itemId)) {
-      this.flushPendingDeltas();
-      return false;
+    const deltaContext = {
+      harnessId: this.harnessId,
+      hasProjectText: this.hasProjectText,
+      deltaBlocked: view.deltaBlockedItems.has(event.itemId),
+    };
+    if (!view.started.has(event.itemId)) {
+      const initial =
+        options?.allowStart === true ? autoStartDeltaItem(event, deltaContext) : undefined;
+      if (!initial) {
+        this.flushPendingDeltas();
+        return false;
+      }
+      view.items.set(event.itemId, initial);
+      const previousSeq = this.log.lastSeq;
+      view.projector.itemStarted(initial);
+      if (this.log.lastSeq > previousSeq && !view.itemSeqs.has(event.itemId)) {
+        view.itemSeqs.set(event.itemId, this.log.lastSeq);
+      }
+      view.started.add(event.itemId);
+      options?.onAutoStart?.();
     }
     const existing = view.items.get(event.itemId);
-    if (!existing) {
-      this.flushPendingDeltas();
-      return false;
-    }
-    if (event.kind === "text") {
-      if (
-        existing.type !== "agentMessage" ||
-        this.hasProjectText ||
-        view.deltaBlockedItems.has(event.itemId)
-      ) {
-        this.flushPendingDeltas();
-        return false;
-      }
-      // Reconcile possible native directives from a snapshot before publishing any prefix.
-      const startsCommentary = existing.phase === "commentary" && event.offset === 0;
-      const mayHaveHeartbeat = existing.phase == null || existing.phase === "final_answer";
-      if (
-        this.harnessId === "codex" &&
-        ((startsCommentary && event.delta.startsWith(":")) ||
-          (mayHaveHeartbeat && event.delta.includes("<")))
-      ) {
-        this.flushPendingDeltas();
-        return false;
-      }
-    } else if (event.kind === "reasoning") {
-      if (existing.type !== "reasoning") {
-        this.flushPendingDeltas();
-        return false;
-      }
-    } else if (event.kind === "command") {
-      if (existing.type !== "commandExecution") {
-        this.flushPendingDeltas();
-        return false;
-      }
-    } else {
+    if (!existing || !canApplyDeltaToItem(event, existing, deltaContext)) {
       this.flushPendingDeltas();
       return false;
     }
@@ -1040,30 +1035,28 @@ export class ChThreadView {
       this.flushPendingDeltas();
       return false;
     }
-    const baseLength =
-      event.kind === "command"
-        ? existing.type === "commandExecution"
-          ? (existing.output ?? "").length
-          : -1
-        : existing.type === "agentMessage" || existing.type === "reasoning"
-          ? existing.text.length + (view.pendingTrailingWhitespace.get(event.itemId)?.length ?? 0)
-          : -1;
-    const localLength = baseLength + (pending?.length ?? 0);
-    if (localLength !== event.offset) {
+    const deltaToAppend = resolveDeltaAppendText(
+      event,
+      existing,
+      view.pendingTrailingWhitespace.get(event.itemId) ?? "",
+      pending?.chunks,
+      options?.allowOverlap === true,
+    );
+    if (deltaToAppend === null) {
       this.flushPendingDeltas();
       return false;
     }
-    if (event.delta === "") return true;
+    if (deltaToAppend === "") return true;
     if (pending) {
-      pending.chunks.push(event.delta);
-      pending.length += event.delta.length;
+      pending.chunks.push(deltaToAppend);
+      pending.length += deltaToAppend.length;
     } else {
       this.pendingDeltas.set(key, {
         turnId: event.turnId,
         itemId: event.itemId,
         kind: event.kind,
-        chunks: [event.delta],
-        length: event.delta.length,
+        chunks: [deltaToAppend],
+        length: deltaToAppend.length,
       });
     }
     const now = Date.now();

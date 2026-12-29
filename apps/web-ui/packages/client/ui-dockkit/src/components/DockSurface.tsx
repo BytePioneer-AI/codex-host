@@ -12,7 +12,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { createShellResizeDeferrer, focusWithoutRing } from "@deepseek-ai/dsh-client-ui-primitives";
+import { createLayoutTask, focusWithoutRing } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { DockIntents, DockLabels, TabMenuExtras, TabRenderer } from "../contract/adapter.ts";
 import type { LayoutState, PaneId, SplitId, TabId } from "../contract/types.ts";
 import { clampSizes, FLOAT_DEFAULT_SIZE, MIN_PANE_FRACTION } from "../engine/constraints.ts";
@@ -381,14 +381,14 @@ function Surface({
   useEffect(() => {
     const root = surface.current;
     if (root === null || typeof ResizeObserver === "undefined") return undefined;
-    const deferrer = createShellResizeDeferrer(root, remeasure);
+    const layoutTask = createLayoutTask(root, remeasure);
     const observer = new ResizeObserver(() => {
-      if (deferrer.defer()) return;
+      if (layoutTask.deferIfMoving()) return;
       remeasure();
     });
     observer.observe(root);
     return () => {
-      deferrer.dispose();
+      layoutTask.dispose();
       observer.disconnect();
     };
   }, [remeasure]);

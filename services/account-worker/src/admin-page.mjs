@@ -1,3 +1,4 @@
+import { ADMIN_ARTIFACTS_CLIENT_JS, ADMIN_ARTIFACTS_CSS } from "./admin-artifacts-panel.mjs";
 import { ASSETS } from "./page-layout.mjs";
 
 const ANALYTICS_DASHBOARD_URL = "https://ext-stats.chost.dev/dashboard";
@@ -345,6 +346,7 @@ export function renderAdminHtml({
       .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .search-input { width: 100%; }
     }
+${ADMIN_ARTIFACTS_CSS}
   </style>
 </head>
 <body>
@@ -352,10 +354,27 @@ export function renderAdminHtml({
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script>
     const BOOT = ${boot};
+    function readViewFromHash() {
+      return window.location.hash === "#artifacts" ? "artifacts" : "users";
+    }
+
+    function syncHashForView(view) {
+      const targetHash = view === "artifacts" ? "#artifacts" : "";
+      if (window.location.hash === targetHash) return;
+      try {
+        window.history.replaceState(
+          null,
+          "",
+          targetHash || (window.location.pathname + window.location.search),
+        );
+      } catch {}
+    }
+
     const state = {
       authenticated: BOOT.authenticated,
       csrfToken: BOOT.csrfToken || "",
       adminUser: BOOT.adminUser || null,
+      activeView: readViewFromHash(),
       overview: null,
       users: { items: [], total: 0, page: 1, pageSize: 25, totalPages: 1 },
       q: "",
@@ -367,6 +386,10 @@ export function renderAdminHtml({
       selectedUserId: null,
       detail: null,
       detailLoading: false,
+      drawerArtifacts: null,
+      drawerArtifactsLoading: false,
+      drawerArtifactsError: "",
+      drawerQuotaEditOpen: false,
       drawerDeleteOpen: false,
       drawerDeleteConfirm: "",
     };
@@ -489,9 +512,14 @@ export function renderAdminHtml({
       state.selectedUserId = userId;
       state.detail = null;
       state.detailLoading = true;
+      state.drawerArtifacts = null;
+      state.drawerArtifactsLoading = true;
+      state.drawerArtifactsError = "";
+      state.drawerQuotaEditOpen = false;
       state.drawerDeleteOpen = false;
       state.drawerDeleteConfirm = "";
       renderMain();
+      loadDrawerUserArtifacts(userId);
       try {
         state.detail = await apiFetch("/v1/admin/users/" + encodeURIComponent(userId));
       } catch (err) {
@@ -506,10 +534,16 @@ export function renderAdminHtml({
     function closeDrawer() {
       state.selectedUserId = null;
       state.detail = null;
+      state.drawerArtifacts = null;
+      state.drawerArtifactsLoading = false;
+      state.drawerArtifactsError = "";
+      state.drawerQuotaEditOpen = false;
       state.drawerDeleteOpen = false;
       state.drawerDeleteConfirm = "";
       renderMain();
     }
+
+${ADMIN_ARTIFACTS_CLIENT_JS}
 
     function renderLogin() {
       $("app").innerHTML = \`
@@ -546,7 +580,11 @@ export function renderAdminHtml({
           }
           state.authenticated = true;
           state.csrfToken = data.csrfToken || "";
-          await loadAll(1);
+          if (state.activeView === "artifacts") {
+            await Promise.all([loadAll(1), loadArtifactsAll()]);
+          } else {
+            await loadAll(1);
+          }
         } catch (err) {
           state.error = "登录失败：" + (err?.message || err);
           renderLogin();
@@ -649,6 +687,10 @@ export function renderAdminHtml({
                     </div>\`).join("")}
             </section>
 
+            <section class="drawer-sec" id="drawer-artifacts-sec">
+              \${renderDrawerArtifactsSection()}
+            </section>
+
             <section class="drawer-sec">
               <div class="sec-head"><h3>账号管控与危险操作</h3></div>
               <div class="item-card">
@@ -693,19 +735,21 @@ export function renderAdminHtml({
                   <h1>CodexHost 后台</h1>
                 </a>
                 <nav class="console-switch" aria-label="后台切换">
-                  <span class="active"><i class="sw-ico" aria-hidden="true">👥</i>用户管理</span>
+                  <button type="button" id="tab-view-users" class="\${state.activeView === "users" ? "active" : ""}"><i class="sw-ico" aria-hidden="true">👥</i>用户管理</button>
+                  <button type="button" id="tab-view-artifacts" class="\${state.activeView === "artifacts" ? "active" : ""}"><i class="sw-ico" aria-hidden="true">📦</i>产物分享</button>
                   <a href="\${esc(BOOT.analyticsUrl)}" rel="noopener"><i class="sw-ico" aria-hidden="true">📊</i>数据分析</a>
                 </nav>
               </div>
               <div class="controls">
                 \${state.adminUser ? '<a class="btn" href="/account">返回我的账号</a>' : ""}
-                <button class="btn" id="refresh-btn">\${state.loading ? "刷新中..." : "刷新"}</button>
+                <button class="btn" id="refresh-btn">\${(state.activeView === "artifacts" ? artState.loading : state.loading) ? "刷新中..." : "刷新"}</button>
                 <button class="btn" id="theme-btn">深/浅色</button>
                 <button class="btn" id="logout-btn">退出</button>
               </div>
             </header>
           </div>
 
+          \${state.activeView === "artifacts" ? renderArtifactsView() : \`
           \${state.error ? '<div class="card" style="padding:12px 16px;margin-bottom:16px;color:var(--danger);font-size:13px;">' + esc(state.error) + '</div>' : ""}
 
           <section class="kpi-grid">
@@ -824,6 +868,7 @@ export function renderAdminHtml({
               </div>
             </div>
           </section>
+          \`}
         </div>
         \${renderDrawer()}\`;
 
@@ -832,7 +877,23 @@ export function renderAdminHtml({
 
     let searchTimer = null;
     function bindMainEvents() {
-      $("refresh-btn")?.addEventListener("click", () => loadAll(state.users.page));
+      $("tab-view-users")?.addEventListener("click", () => {
+        if (state.activeView === "users") return;
+        state.activeView = "users";
+        syncHashForView("users");
+        renderMain();
+      });
+      $("tab-view-artifacts")?.addEventListener("click", () => {
+        if (state.activeView === "artifacts") return;
+        state.activeView = "artifacts";
+        syncHashForView("artifacts");
+        renderMain();
+        if (!artState.loaded) loadArtifactsAll();
+      });
+      $("refresh-btn")?.addEventListener("click", () => {
+        if (state.activeView === "artifacts") loadArtifactsAll({ refreshCf: true });
+        else loadAll(state.users.page);
+      });
       $("theme-btn")?.addEventListener("click", () => {
         const cur = document.documentElement.dataset.theme;
         const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
@@ -872,6 +933,10 @@ export function renderAdminHtml({
         row.addEventListener("click", () => openUserDrawer(row.dataset.userId));
       });
 
+      if (state.activeView === "artifacts") {
+        bindArtifactsEvents();
+      }
+
       // Drawer interactions
       $("close-drawer")?.addEventListener("click", closeDrawer);
       $("drawer-backdrop")?.addEventListener("click", (e) => {
@@ -881,6 +946,7 @@ export function renderAdminHtml({
       const uid = state.selectedUserId;
       if (!uid || !state.detail) return;
       const u = state.detail.user;
+      bindDrawerArtifactsEvents(uid);
 
       $("save-user-btn")?.addEventListener("click", async () => {
         const tier = $("d-tier").value;
@@ -991,6 +1057,15 @@ export function renderAdminHtml({
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && state.selectedUserId) closeDrawer();
     });
+    window.addEventListener("hashchange", () => {
+      const nextView = readViewFromHash();
+      if (nextView === state.activeView) return;
+      state.activeView = nextView;
+      if (state.authenticated) {
+        renderMain();
+        if (nextView === "artifacts" && !artState.loaded) loadArtifactsAll();
+      }
+    });
 
     function render() {
       if (!state.authenticated) renderLogin();
@@ -1003,7 +1078,10 @@ export function renderAdminHtml({
     } catch {}
 
     render();
-    if (state.authenticated) loadAll(1);
+    if (state.authenticated) {
+      loadAll(1);
+      if (state.activeView === "artifacts") loadArtifactsAll();
+    }
   </script>
 </body>
 </html>`;

@@ -7,6 +7,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { expandHomePath } from "./data-paths.ts";
 import { requestOf } from "./store.ts";
 import { type EventHub, RpcError, type RpcRegistry } from "./transport.ts";
+import { listWindowsDrives } from "./windows-drives.ts";
 
 export function registerMisc(rpc: RpcRegistry, deps: { events: EventHub }): void {
   rpc.register("$events/result", (args, context) =>
@@ -23,10 +24,11 @@ export function registerMisc(rpc: RpcRegistry, deps: { events: EventHub }): void
   rpc.register("llm/listConfigurableProviders", () => []);
 
   // Browse-style directory picker so remote and mobile browsers can choose Host folders.
-  rpc.register("directoryPicker/list", (args) => {
+  rpc.register("directoryPicker/list", async (args) => {
     const requested = typeof args.path === "string" && args.path !== "" ? args.path : homedir();
     const target = resolve(expandHomePath(requested));
     const LIMIT = 2000;
+    const drives = await listWindowsDrives();
     try {
       const all = readdirSync(target, { withFileTypes: true })
         .filter((entry) => {
@@ -63,6 +65,7 @@ export function registerMisc(rpc: RpcRegistry, deps: { events: EventHub }): void
         crumbs,
         entries: all.slice(0, LIMIT),
         truncated: all.length > LIMIT,
+        ...(drives !== undefined ? { drives } : {}),
       };
     } catch {
       throw new RpcError("directory-picker/unreadable", `Cannot read ${target}`, { path: target });

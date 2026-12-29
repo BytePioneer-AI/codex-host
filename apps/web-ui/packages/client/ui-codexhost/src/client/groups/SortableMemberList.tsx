@@ -34,6 +34,7 @@ interface ListProps {
   readonly order: MemberOrder;
   readonly t: TranslateNS<"codexhostGroups">;
   readonly className: string;
+  readonly activeOnly?: boolean;
   readonly vertical?: boolean;
   readonly leading?: ReactNode;
   readonly trailing?: ReactNode;
@@ -93,6 +94,7 @@ export function SortableMemberList({
   room,
   order,
   t,
+  activeOnly,
   vertical,
   leading,
   trailing,
@@ -100,7 +102,8 @@ export function SortableMemberList({
   ...props
 }: ListProps) {
   const saved = useSyncExternalStore(order.subscribe, order.getSnapshot);
-  const members = visibleRoomMembers(room, saved);
+  const roster = visibleRoomMembers(room, saved);
+  const members = activeOnly ? roster.filter((member) => member.status === "active") : roster;
   const ids = members.map((member) => member.memberId);
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
@@ -134,7 +137,13 @@ export function SortableMemberList({
       },
     },
     onDragEnd: ({ active, over }) => {
-      if (over) order.move(ids, String(active.id), String(over.id));
+      if (!over) return;
+      order.move(
+        ids,
+        String(active.id),
+        String(over.id),
+        activeOnly ? roster.map((member) => member.memberId) : undefined,
+      );
     },
   };
   return (

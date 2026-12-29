@@ -31,7 +31,7 @@
 .zoomHud {
   position: fixed;
   left: 50%;
-  top: max(16px, env(safe-area-inset-top, 16px));
+  top: calc(var(--dsh-windows-titlebar-height, 0px) + max(16px, env(safe-area-inset-top, 16px)));
   transform: translateX(-50%);
   z-index: 5;
   display: inline-flex;
@@ -529,7 +529,7 @@
 .statusRegion {
   position: fixed;
   left: 50%;
-  top: 64px;
+  top: calc(var(--dsh-windows-titlebar-height, 0px) + 64px);
   transform: translateX(-50%);
   z-index: 6;
   pointer-events: none;

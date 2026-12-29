@@ -4,7 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import {
   Button,
-  createShellResizeDeferrer,
+  createLayoutTask,
   IconPlusOutlineRegular,
   isMobileDevice,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -251,9 +251,9 @@ function TerminalScreen({
         return;
       fitScreen(xterm, addon, current.current.state, model);
     };
-    const deferrer = createShellResizeDeferrer(node, measure);
+    const layoutTask = createLayoutTask(node, measure);
     const observer = new ResizeObserver(() => {
-      if (deferrer.defer()) return;
+      if (layoutTask.deferIfMoving()) return;
       measure();
     });
     observer.observe(node);
@@ -274,7 +274,7 @@ function TerminalScreen({
       win?.removeEventListener("focus", syncBlink);
       win?.removeEventListener("blur", syncBlink);
       win?.removeEventListener("codexhost:window-hidden-change", syncBlink);
-      deferrer.dispose();
+      layoutTask.dispose();
       observer.disconnect();
       submission.current?.abort();
       input.dispose();

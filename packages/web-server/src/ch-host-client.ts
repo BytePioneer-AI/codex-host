@@ -59,6 +59,7 @@ import {
   ROLES_SAVE_METHOD,
   SCHEDULES_RPC_METHODS,
   UI_CARDS_RPC_METHODS,
+  ARTIFACTS_RPC_METHODS,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_HISTORY_METHOD,
@@ -230,6 +231,7 @@ const METHODS = new Set([
   GROUPS_OPEN_LOCAL_FILE_METHOD,
   ...SCHEDULES_RPC_METHODS,
   ...UI_CARDS_RPC_METHODS,
+  ...ARTIFACTS_RPC_METHODS,
   WORKTREE_INSPECT_METHOD,
   WORKTREE_CREATE_METHOD,
   WORKTREE_STORAGE_SETTINGS_GET_METHOD,
@@ -434,14 +436,14 @@ export async function createChHostClient(
       return await operation;
     } catch (error) {
       const code = error instanceof Error && "code" in error ? error.code : undefined;
+      const data = error instanceof Error && "data" in error ? error.data : undefined;
       const message = error instanceof Error ? error.message : "Host request failed";
       if (code === HostClientChannel.disconnectedCode)
         throw new RpcError(code, message, { requestNotSent: true });
-      throw new RpcError(
-        code === -32094 ? "host/resync" : "host/rejected",
-        message,
-        code === undefined ? {} : { hostCode: code },
-      );
+      throw new RpcError(code === -32094 ? "host/resync" : "host/rejected", message, {
+        ...(code === undefined ? {} : { hostCode: code }),
+        ...(data === undefined ? {} : { hostData: data }),
+      });
     }
   }
   const request: ChHostClient["request"] = (method, params, timeoutMs) =>

@@ -269,11 +269,12 @@ export function parseReleaseManifestAnnouncement(
     options.githubRepo ?? OFFICIAL_GITHUB_REPO,
     "GitHub repository",
   );
+  const visualsRecord = isPlainRecord(value.announcementVisuals) ? value.announcementVisuals : null;
   const parsed = releaseAnnouncementSchema.safeParse({
     version: expectedVersion,
     url: githubReleaseNotesUrl(githubRepo, tag),
     publishedAt: value.publishedAt,
-    ...parseReleaseAnnouncementMarkdown(value.body),
+    ...parseReleaseAnnouncementMarkdown(value.body, visualsRecord),
   });
   return parsed.success ? parsed.data : null;
 }

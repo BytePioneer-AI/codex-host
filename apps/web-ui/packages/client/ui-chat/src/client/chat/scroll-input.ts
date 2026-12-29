@@ -1,3 +1,5 @@
+import { normalizedScrollMetrics } from "./scroll-metrics.ts";
+
 export function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   return (
@@ -5,6 +7,28 @@ export function isEditableTarget(target: EventTarget | null): boolean {
       'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="textbox"]',
     ) !== null
   );
+}
+
+/** True when a nested scrollable element inside `stopAt` can still consume vertical motion. */
+export function innerScrollerCanConsumeVertical(
+  target: EventTarget | null,
+  stopAt: HTMLElement,
+  direction: "up" | "down",
+): boolean {
+  if (!(target instanceof Element)) return false;
+  let node: Element | null = target;
+  while (node !== null && node !== stopAt) {
+    if (node instanceof HTMLElement && typeof getComputedStyle === "function") {
+      const overflowY = getComputedStyle(node).overflowY;
+      if (overflowY === "auto" || overflowY === "scroll") {
+        const metrics = normalizedScrollMetrics(node);
+        const remaining = direction === "up" ? metrics.distanceFromTop : metrics.distanceFromBottom;
+        if (metrics.floor > 0.5 && remaining > 0.5) return true;
+      }
+    }
+    node = node.parentElement;
+  }
+  return false;
 }
 
 /** Release transcript follow before a command or its process group grows. */

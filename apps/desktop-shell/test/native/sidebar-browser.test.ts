@@ -15,8 +15,6 @@ import {
   validateTabId,
 } from "../../src/main/native/sidebar-browser.js";
 
-const HOME = "http://127.0.0.1:4455/?token=secret";
-
 describe("sidebar navigation policy", () => {
   it.each([
     ["https://github.com/", "allow"],
@@ -28,36 +26,28 @@ describe("sidebar navigation policy", () => {
     ["blob:https://github.com/uuid", "block"],
     ["chrome://settings", "block"],
     ["not a url", "block"],
-    // CodexHost's own origin and loopback aliases on the same port.
-    ["http://127.0.0.1:4455/api", "block"],
-    ["http://localhost:4455/", "block"],
-    ["http://[::1]:4455/", "block"],
+    // CodexHost's own origin and loopback aliases on the same port are allowed.
+    ["http://127.0.0.1:4455/api", "allow"],
+    ["http://localhost:4455/", "allow"],
+    ["http://[::1]:4455/", "allow"],
+    ["https://example.com:4455/", "allow"],
   ] as const)("classifies %s as %s", (url, expected) => {
-    expect(classifySidebarNavigation(url, HOME, true)).toBe(expected);
+    expect(classifySidebarNavigation(url, true)).toBe(expected);
   });
 
   it("only allows about:blank before the first HTTP page", () => {
-    expect(classifySidebarNavigation("about:blank", HOME, false)).toBe("allowInitialBlank");
-    expect(classifySidebarNavigation("about:blank", HOME, true)).toBe("block");
-  });
-
-  it("does not block remote origins that share the home port", () => {
-    expect(classifySidebarNavigation("https://example.com:4455/", HOME, true)).toBe("allow");
-    expect(classifySidebarNavigation("http://127.0.0.1:4455/", null, true)).toBe("allow");
+    expect(classifySidebarNavigation("about:blank", false)).toBe("allowInitialBlank");
+    expect(classifySidebarNavigation("about:blank", true)).toBe("block");
   });
 
   it("validates explicit navigation targets", () => {
-    expect(validateSidebarNavigationUrl("  https://github.com  ", HOME)).toBe(
-      "https://github.com/",
-    );
-    expect(() => validateSidebarNavigationUrl("https://user:pw@github.com", HOME)).toThrow(
-      /credentials/,
-    );
-    expect(() => validateSidebarNavigationUrl("file:///tmp/x", HOME)).toThrow(/not allowed/);
-    expect(() => validateSidebarNavigationUrl("http://localhost:4455/", HOME)).toThrow(
-      /not allowed/,
-    );
-    expect(() => validateSidebarNavigationUrl(`https://a.com/${"x".repeat(17_000)}`, HOME)).toThrow(
+    expect(validateSidebarNavigationUrl("  https://github.com  ")).toBe("https://github.com/");
+    expect(validateSidebarNavigationUrl("http://127.0.0.1:4455/")).toBe("http://127.0.0.1:4455/");
+    expect(validateSidebarNavigationUrl("http://localhost:4455/")).toBe("http://localhost:4455/");
+    expect(validateSidebarNavigationUrl("http://[::1]:4455/")).toBe("http://[::1]:4455/");
+    expect(() => validateSidebarNavigationUrl("https://user:pw@github.com")).toThrow(/credentials/);
+    expect(() => validateSidebarNavigationUrl("file:///tmp/x")).toThrow(/not allowed/);
+    expect(() => validateSidebarNavigationUrl(`https://a.com/${"x".repeat(17_000)}`)).toThrow(
       /too long/,
     );
   });
@@ -192,7 +182,7 @@ function setup(options: { platform?: NodeJS.Platform; locale?: string; hostZoom?
   };
   let clock = 0;
   const controller = createSidebarBrowserController(
-    { getHomeOrigin: () => HOME, emitToMainRenderer: () => {} },
+    { emitToMainRenderer: () => {} },
     {
       getMainWindow: () => host as never,
       createView: (viewOptions) => {
@@ -281,7 +271,10 @@ describe("sidebar browser controller", () => {
     expect(contents.openHandler!({ url: "https://example.com/new" })).toEqual({ action: "deny" });
     expect(contents.openHandler!({ url: "file:///etc/hosts" })).toEqual({ action: "deny" });
     expect(contents.openHandler!({ url: "http://localhost:4455/" })).toEqual({ action: "deny" });
-    expect(events).toEqual([{ tabId: "tab-1", kind: "openTab", url: "https://example.com/new" }]);
+    expect(events).toEqual([
+      { tabId: "tab-1", kind: "openTab", url: "https://example.com/new" },
+      { tabId: "tab-1", kind: "openTab", url: "http://localhost:4455/" },
+    ]);
 
     const blocked = { url: "javascript:alert(1)", isMainFrame: true, preventDefault: vi.fn() };
     contents.emit("will-navigate", blocked);
@@ -289,13 +282,20 @@ describe("sidebar browser controller", () => {
     const allowed = { url: "https://docs.github.com/", isMainFrame: true, preventDefault: vi.fn() };
     contents.emit("will-navigate", allowed);
     expect(allowed.preventDefault).not.toHaveBeenCalled();
-    const redirect = {
+    const loopbackRedirect = {
       url: "http://127.0.0.1:4455/?token=x",
       isMainFrame: true,
       preventDefault: vi.fn(),
     };
-    contents.emit("will-redirect", redirect);
-    expect(redirect.preventDefault).toHaveBeenCalled();
+    contents.emit("will-redirect", loopbackRedirect);
+    expect(loopbackRedirect.preventDefault).not.toHaveBeenCalled();
+    const blockedRedirect = {
+      url: "file:///etc/hosts",
+      isMainFrame: true,
+      preventDefault: vi.fn(),
+    };
+    contents.emit("will-redirect", blockedRedirect);
+    expect(blockedRedirect.preventDefault).toHaveBeenCalled();
   });
 
   it("pushes state events with history flags and ignores aborted loads", async () => {
@@ -372,7 +372,7 @@ describe("sidebar browser controller", () => {
 
   it("rejects ensure without a main window", async () => {
     const controller = createSidebarBrowserController(
-      { getHomeOrigin: () => HOME, emitToMainRenderer: () => {} },
+      { emitToMainRenderer: () => {} },
       { getMainWindow: () => null, createView: () => new FakeView({}) as never },
     );
     await expect(controller.ensure("tab-1", VISIBLE)).rejects.toThrow(/unavailable/);
@@ -453,7 +453,7 @@ describe("sidebar browser controller", () => {
     expect(contents.navigationHistory.goBack).toHaveBeenCalledTimes(1);
     expect(contents.reload).toHaveBeenCalledTimes(1);
 
-    // Non-editable selection in English locale + CodexHost home link disables open-in-sidebar
+    // Non-editable selection in English locale + loopback link allows open-in-sidebar
     const enTemplate = buildSidebarContextMenuTemplate({
       locale: "en-US",
       params: {
@@ -477,7 +477,6 @@ describe("sidebar browser controller", () => {
       },
       canGoBack: false,
       canGoForward: true,
-      homeOrigin: HOME,
       actions: {
         undo: vi.fn(),
         redo: vi.fn(),
@@ -498,7 +497,7 @@ describe("sidebar browser controller", () => {
       label: "Copy",
       enabled: true,
     });
-    expect(enTemplate.find((item) => item.id === "open-link-sidebar")?.enabled).toBe(false);
+    expect(enTemplate.find((item) => item.id === "open-link-sidebar")?.enabled).toBe(true);
     expect(enTemplate.find((item) => item.id === "reload")?.label).toBe("Reload");
   });
 

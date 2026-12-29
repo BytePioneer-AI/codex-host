@@ -8,16 +8,16 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
-  ArrowUpRight01Icon,
-  Cancel01Icon,
-  CancelCircleIcon,
-  CheckmarkCircle02Icon,
-  Clock01Icon,
-  NextIcon,
+  ArrowRightUpIcon,
+  CheckCircleIcon,
+  ClockCircleIcon,
+  CloseCircleIcon,
+  CloseIcon,
   PauseCircleIcon,
   PlayIcon,
   RefreshIcon,
-} from "@hugeicons/core-free-icons";
+  SkipNextIcon,
+} from "@solar-icons/react/linear";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   BottomSheet,
@@ -86,18 +86,18 @@ function RunStatusIcon({ status }: { readonly status: ScheduleRunStatus }): Reac
   switch (status) {
     case "completed":
     case "completed_silent":
-      return <UiIcon icon={CheckmarkCircle02Icon} size={14} />;
+      return <UiIcon icon={CheckCircleIcon} size={14} />;
     case "failed":
     case "interrupted":
-      return <UiIcon icon={CancelCircleIcon} size={14} />;
+      return <UiIcon icon={CloseCircleIcon} size={14} />;
     case "running":
       return <UiIcon icon={PlayIcon} size={13} />;
     case "queued":
-      return <UiIcon icon={Clock01Icon} size={14} />;
+      return <UiIcon icon={ClockCircleIcon} size={14} />;
     case "skipped_missed":
     case "skipped_busy":
     case "skipped_target_gone":
-      return <UiIcon icon={NextIcon} size={14} />;
+      return <UiIcon icon={SkipNextIcon} size={14} />;
     default:
       return <UiIcon icon={PauseCircleIcon} size={14} />;
   }
@@ -195,7 +195,7 @@ export function ScheduleRunsDrawer({
     if (runs.length === 0) {
       return (
         <div className={css.stateBox}>
-          <UiIcon icon={Clock01Icon} size={22} className={css.emptyIcon} />
+          <UiIcon icon={ClockCircleIcon} size={22} className={css.emptyIcon} />
           <p className={css.stateText}>{t("runs.empty")}</p>
         </div>
       );
@@ -248,7 +248,7 @@ export function ScheduleRunsDrawer({
                   {clickable && (
                     <span className={css.jumpHint}>
                       <span>{jumpLabel}</span>
-                      <UiIcon icon={ArrowUpRight01Icon} size={13} />
+                      <UiIcon icon={ArrowRightUpIcon} size={13} />
                     </span>
                   )}
                 </div>
@@ -389,7 +389,7 @@ export function ScheduleRunsDrawer({
                 if (!leaving) onClose();
               }}
             >
-              <UiIcon icon={Cancel01Icon} size={16} />
+              <UiIcon icon={CloseIcon} size={16} />
             </button>
           </div>
         </header>

@@ -926,7 +926,7 @@ export function installCurrentRendererAdapter(): {
       currentModelClient().selectThreadPermissionMode(input),
     checkUpdate: () => settingsModelClient().checkUpdate(),
     startUpdate: (params?: Parameters<RendererModelClient["startUpdate"]>[0]) =>
-      settingsModelClient().startUpdate(params),
+      settingsModelClient().startUpdate({ ...params, restartTarget: "desktop" }),
     readUpdateStatus: () => settingsModelClient().readUpdateStatus(),
     restartWhenIdle: async (
       params?: Parameters<NonNullable<RendererModelClient["restartWhenIdle"]>>[0],
@@ -935,7 +935,7 @@ export function installCurrentRendererAdapter(): {
       if (!client.restartWhenIdle) {
         throw new Error("Restart when idle is unavailable");
       }
-      return client.restartWhenIdle(params);
+      return client.restartWhenIdle({ ...params, restartTarget: "desktop" });
     },
     cancelRestartWhenIdle: async () => {
       const client = settingsModelClient();

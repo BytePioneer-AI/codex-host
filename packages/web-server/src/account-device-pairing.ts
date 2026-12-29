@@ -1084,7 +1084,6 @@ export class AccountDevicePairingService {
     if (!this.isActive()) {
       throw this.rpcError("account/signed-out", "Not signed in to a CodexHost account.");
     }
-    const pairedByNodeId = this.syncPairedPeersState();
     let relayToken = await this.resolveRelayToken();
     if (!this.isActive()) {
       throw this.rpcError("account/signed-out", "Not signed in to a CodexHost account.");
@@ -1120,14 +1119,16 @@ export class AccountDevicePairingService {
     if (directoryDevices === null && relayHosts === null) {
       throw this.rpcError("account/devices-list-failed", "Failed to list account devices");
     }
+    const nowMs = this.now();
     const workerDevices = mergeRelayOnlineHostsWithDirectory({
       directoryDevices: directoryDevices ?? [],
       relayHosts: relayHosts ?? [],
       localDeviceId: this.options.localDeviceId,
-      nowMs: this.now(),
+      nowMs,
     });
+    const pairedByNodeId = this.syncPairedPeersState();
     const devices = workerDevices.map((d) =>
-      toAccountDeviceView(d, this.options.localDeviceId, pairedByNodeId.get(d.deviceId)?.peerId),
+      toAccountDeviceView(d, this.options.localDeviceId, pairedByNodeId.get(d.deviceId), nowMs),
     );
     if (this.isActive()) {
       void this.interruptPendingLegacyOutgoingIfRelayReady()

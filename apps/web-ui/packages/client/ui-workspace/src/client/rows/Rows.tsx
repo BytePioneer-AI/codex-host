@@ -12,7 +12,7 @@
  */
 import { type CSSProperties, memo, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
-import { LinkSquare02Icon } from "@hugeicons/core-free-icons";
+import { LinkSquareIcon } from "@solar-icons/react/linear";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -429,7 +429,7 @@ export function ProjectRowItem({
           {
             id: "copy-project-link",
             label: t("menu.copyProjectLink"),
-            icon: <UiIcon icon={LinkSquare02Icon} size={16} />,
+            icon: <UiIcon icon={LinkSquareIcon} size={16} />,
           },
         ]
       : []),

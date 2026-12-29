@@ -23,6 +23,7 @@ import {
   type CodexAuthScope,
 } from "../src/account/codex-auth.js";
 import { OfficialRuntimeScope } from "../src/codex-runtime/official-runtime-scope.js";
+import { NativeAccountObserver } from "../src/native-account-observer.js";
 import type { OwnedOfficialBackend } from "../src/codex-runtime/official-runtime-owner.js";
 import type {
   OfficialAppServerConnection,
@@ -737,6 +738,7 @@ describe("CodexAuthController", () => {
       environment: () => ({ PATH: process.env.PATH ?? "" }),
       resolveCodexExecutable: () => "/usr/local/bin/codex",
       spawnLoginConnection: spawner.spawn,
+      fetch: async () => new Response(null, { status: 503 }),
     });
     controllers.push(controller);
 
@@ -1052,6 +1054,12 @@ describe("CodexAuthController", () => {
                 if (msg.method === "initialized") continue;
                 if (msg.method === "initialize") {
                   stdout.write(`${JSON.stringify({ id: msg.id, result: {} })}\n`);
+                  continue;
+                }
+                if (msg.method === "config/read") {
+                  stdout.write(
+                    `${JSON.stringify({ id: msg.id, result: { config: { cli_auth_credentials_store: "file" } } })}\n`,
+                  );
                   continue;
                 }
                 if (msg.method === "account/read") {
@@ -2368,5 +2376,467 @@ describe("CodexAuthController", () => {
       if (status === 429) expect(result).toEqual({ kind: "rate_limited", retryAfterMs: 30_000 });
       if (status === 302) expect(result).toEqual({ kind: "transient", reason: "redirect" });
     }
+  });
+
+  it("surfaces sanitized account/read RPC error code/message without leaking secrets and distinguishes non-object results", async () => {
+    const root = await makeTempDir("cx-codex-verify-err-");
+    const codexHome = path.join(root, "codex-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+
+    const authA = makeChatGptAuthJson({
+      email: "alice@example.com",
+      sub: "u-alice",
+      accountId: "acc-alice",
+    });
+    const authB = makeChatGptAuthJson({
+      email: "bob@example.com",
+      sub: "u-bob",
+      accountId: "acc-bob",
+    });
+
+    const fakeScope = createFakeScope({
+      type: "chatgpt",
+      email: "alice@example.com",
+    });
+    const controller = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope: fakeScope.scope,
+      environment: () => ({}),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+    });
+    controllers.push(controller);
+
+    await writeFile(path.join(codexHome, "auth.json"), authB, { mode: 0o600 });
+    const slotBId = (await controller.handle({ harnessId: CODEX_ID, action: "status" }))
+      .activeAccountId!;
+    await writeFile(path.join(codexHome, "auth.json"), authA, { mode: 0o600 });
+    await controller.handle({ harnessId: CODEX_ID, action: "status" });
+
+    const leakedJwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEyMyJ9.signature123456";
+    const leakedBearer = "Bearer top-secret-bearer-token-value";
+    const leakedRefresh = "refresh_token=rt_super_secret_token_9876543210abcdef1234";
+    let accountReadCalls = 0;
+    fakeScope.controlRequest.mockImplementation(async (method: string) => {
+      if (method === "account/read") {
+        accountReadCalls += 1;
+        if (accountReadCalls === 1) {
+          return {
+            error: {
+              code: -32001,
+              message: `Token exchange failed: ${leakedBearer} ${leakedJwt} ${leakedRefresh}`,
+            },
+          };
+        }
+        return {
+          result: {
+            account: { type: "chatgpt", email: "alice@example.com", planType: "plus" },
+            requiresOpenaiAuth: true,
+          },
+        };
+      }
+      return { result: {} };
+    });
+
+    let rpcFailure: Error | undefined;
+    try {
+      await controller.handle({ harnessId: CODEX_ID, action: "switchAccount", accountId: slotBId });
+    } catch (error) {
+      rpcFailure = error as Error;
+    }
+    expect(rpcFailure).toBeDefined();
+    expect(rpcFailure!.message).toContain("account/read");
+    expect(rpcFailure!.message).toContain("-32001");
+    expect(rpcFailure!.message).toContain("Token exchange failed");
+    expect(rpcFailure!.message).toContain("[redacted]");
+    expect(rpcFailure!.message).not.toContain("top-secret-bearer-token-value");
+    expect(rpcFailure!.message).not.toContain("eyJhbGci");
+    expect(rpcFailure!.message).not.toContain("rt_super_secret_token");
+    expect(rpcFailure!.message).not.toContain("rollback incomplete");
+    expect(await readFile(path.join(codexHome, "auth.json"), "utf8")).toBe(authA);
+
+    // Non-object result is distinguished from JSON-RPC error.
+    accountReadCalls = 0;
+    fakeScope.controlRequest.mockImplementation(async (method: string) => {
+      if (method === "account/read") {
+        accountReadCalls += 1;
+        if (accountReadCalls === 1) {
+          return { result: "unexpected-string" };
+        }
+        return {
+          result: {
+            account: { type: "chatgpt", email: "alice@example.com", planType: "plus" },
+            requiresOpenaiAuth: true,
+          },
+        };
+      }
+      return { result: {} };
+    });
+
+    await expect(
+      controller.handle({ harnessId: CODEX_ID, action: "switchAccount", accountId: slotBId }),
+    ).rejects.toThrow(/invalid non-object result/u);
+    expect(await readFile(path.join(codexHome, "auth.json"), "utf8")).toBe(authA);
+  });
+
+  it("holds ready barrier during switch verification and rollback so NativeAccountObserver never broadcasts account/updated(null)", async () => {
+    const root = await makeTempDir("cx-codex-observer-barrier-");
+    const codexHome = path.join(root, "codex-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+
+    const authA = makeChatGptAuthJson({
+      email: "alice@example.com",
+      sub: "u-alice",
+      accountId: "acc-alice",
+      plan: "plus",
+    });
+    const authB = makeChatGptAuthJson({
+      email: "bob@example.com",
+      sub: "u-bob",
+      accountId: "acc-bob",
+      plan: "plus",
+    });
+
+    let failTargetAccountRead = true;
+    const notifications: Array<{ method: string; params: JsonObject }> = [];
+    const gatePhasesDuringAccountRead: string[] = [];
+    let scopeRef: OfficialRuntimeScope | undefined;
+
+    const scope = new OfficialRuntimeScope({
+      permanentHome: codexHome,
+      diagnosticOutput: new PassThrough(),
+      createBackend: (): OwnedOfficialBackend => {
+        const exit = Promise.withResolvers<OfficialAppServerExit>();
+        let authAtStart = "";
+        let connection: OfficialAppServerConnection | undefined;
+        return {
+          closed: exit.promise,
+          async start() {
+            authAtStart = await readFile(path.join(codexHome, "auth.json"), "utf8");
+          },
+          async connect() {
+            const stdin = new PassThrough();
+            const stdout = new PassThrough();
+            const stderr = new PassThrough();
+            const connClosed = Promise.withResolvers<OfficialAppServerExit>();
+            let buffer = "";
+            stdin.on("data", (chunk: Buffer) => {
+              buffer += chunk.toString("utf8");
+              let idx: number;
+              while ((idx = buffer.indexOf("\n")) >= 0) {
+                const line = buffer.slice(0, idx);
+                buffer = buffer.slice(idx + 1);
+                if (!line.trim()) continue;
+                const msg = JSON.parse(line) as JsonObject;
+                if (msg.method === "initialized") continue;
+                if (msg.method === "initialize") {
+                  stdout.write(`${JSON.stringify({ id: msg.id, result: {} })}\n`);
+                  continue;
+                }
+                if (msg.method === "config/read") {
+                  stdout.write(
+                    `${JSON.stringify({ id: msg.id, result: { config: { cli_auth_credentials_store: "file" } } })}\n`,
+                  );
+                  continue;
+                }
+                if (msg.method === "account/read") {
+                  gatePhasesDuringAccountRead.push(scopeRef!.gate.phase);
+                  const parsed = parseCodexAuthBytes(Buffer.from(authAtStart, "utf8"));
+                  if (
+                    failTargetAccountRead &&
+                    parsed?.kind === "chatgpt" &&
+                    parsed.email === "bob@example.com"
+                  ) {
+                    stdout.write(
+                      `${JSON.stringify({ id: msg.id, result: { account: null, requiresOpenaiAuth: true } })}\n`,
+                    );
+                    continue;
+                  }
+                  const account =
+                    parsed?.kind === "chatgpt"
+                      ? {
+                          type: "chatgpt",
+                          email: parsed.email,
+                          planType: parsed.plan ?? "plus",
+                        }
+                      : null;
+                  stdout.write(
+                    `${JSON.stringify({ id: msg.id, result: { account, requiresOpenaiAuth: true } })}\n`,
+                  );
+                }
+              }
+            });
+            connection = {
+              stdin,
+              stdout,
+              stderr,
+              closed: connClosed.promise,
+              close() {
+                stdout.end();
+                connClosed.resolve({ code: 0, signal: null });
+              },
+            };
+            return connection;
+          },
+          async stop() {
+            connection?.close();
+            exit.resolve({ code: 0, signal: null });
+          },
+        };
+      },
+    });
+    scopeRef = scope;
+
+    const management = scope.owner.attachManagement(async () => {});
+    management.configure({
+      clientInfo: { name: "codexhost_test", version: "1" },
+      capabilities: { experimentalApi: true },
+    });
+
+    const observer = new NativeAccountObserver({
+      control: { refresh: undefined },
+      scope,
+      notify: async (method, params) => {
+        notifications.push({ method, params });
+      },
+      diagnose: () => undefined,
+    });
+
+    const controller = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope,
+      environment: () => ({}),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+    });
+    controllers.push(controller);
+
+    try {
+      await writeFile(path.join(codexHome, "auth.json"), authB, { mode: 0o600 });
+      const slotBId = (await controller.handle({ harnessId: CODEX_ID, action: "status" }))
+        .activeAccountId!;
+      await writeFile(path.join(codexHome, "auth.json"), authA, { mode: 0o600 });
+      await controller.handle({ harnessId: CODEX_ID, action: "status" });
+
+      await scope.start();
+      observer.initialized(scope.owner.generation);
+
+      // 1. Target returns account: null -> rolled back under barrier; observer must NEVER emit authMode: null.
+      await expect(
+        controller.handle({ harnessId: CODEX_ID, action: "switchAccount", accountId: slotBId }),
+      ).rejects.toThrow(/did not activate the target account/u);
+
+      await vi.waitFor(() => {
+        expect(notifications.some((n) => n.method === "account/updated")).toBe(true);
+      });
+      expect(
+        notifications.filter((n) => n.method === "account/updated" && n.params.authMode === null),
+      ).toEqual([]);
+      expect(notifications.at(-1)).toEqual({
+        method: "account/updated",
+        params: { authMode: "chatgpt", planType: "plus" },
+      });
+      // First two account/read calls (target verification + restored verification) ran while gate was still unavailable.
+      expect(gatePhasesDuringAccountRead.slice(0, 2)).toEqual(["unavailable", "unavailable"]);
+      expect(await readFile(path.join(codexHome, "auth.json"), "utf8")).toBe(authA);
+
+      // 2. Successful switch holds gate unavailable during verification, then broadcasts verified target.
+      notifications.length = 0;
+      gatePhasesDuringAccountRead.length = 0;
+      failTargetAccountRead = false;
+
+      const switched = await controller.handle({
+        harnessId: CODEX_ID,
+        action: "switchAccount",
+        accountId: slotBId,
+      });
+      expect(switched.activeAccountId).toBe(slotBId);
+      await vi.waitFor(() => {
+        expect(notifications).toEqual([
+          { method: "account/updated", params: { authMode: "chatgpt", planType: "plus" } },
+        ]);
+      });
+      expect(gatePhasesDuringAccountRead[0]).toBe("unavailable");
+      expect(scope.gate.phase).toBe("ready");
+    } finally {
+      observer.close();
+      management.close();
+      await scope.close();
+    }
+  });
+
+  it("reports rollback failures explicitly instead of swallowing them, and safely clears auth.json when rolling back from no prior login", async () => {
+    const root = await makeTempDir("cx-codex-rollback-explicit-");
+    const codexHome = path.join(root, "codex-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+
+    const authA = makeChatGptAuthJson({
+      email: "alice@example.com",
+      sub: "u-alice",
+      accountId: "acc-alice",
+    });
+    const authB = makeChatGptAuthJson({
+      email: "bob@example.com",
+      sub: "u-bob",
+      accountId: "acc-bob",
+    });
+
+    let diagnosticLog = "";
+    const diagnosticOutput = new PassThrough();
+    diagnosticOutput.on("data", (chunk: Buffer) => {
+      diagnosticLog += chunk.toString("utf8");
+    });
+
+    const fakeScope = createFakeScope({
+      type: "chatgpt",
+      email: "alice@example.com",
+    });
+    const controller = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope: fakeScope.scope,
+      diagnosticOutput,
+      environment: () => ({}),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+    });
+    controllers.push(controller);
+
+    await writeFile(path.join(codexHome, "auth.json"), authB, { mode: 0o600 });
+    const slotBId = (await controller.handle({ harnessId: CODEX_ID, action: "status" }))
+      .activeAccountId!;
+    await writeFile(path.join(codexHome, "auth.json"), authA, { mode: 0o600 });
+    await controller.handle({ harnessId: CODEX_ID, action: "status" });
+
+    // Case 1: Target start fails AND rollback restart also fails -> rollback failure is surfaced + logged.
+    fakeScope.start
+      .mockRejectedValueOnce(new Error("target start boom"))
+      .mockRejectedValueOnce(new Error("rollback restart crashed Bearer secret-token-123"));
+
+    let combinedError: Error | undefined;
+    try {
+      await controller.handle({ harnessId: CODEX_ID, action: "switchAccount", accountId: slotBId });
+    } catch (error) {
+      combinedError = error as Error;
+    }
+    expect(combinedError).toBeDefined();
+    expect(combinedError!.message).toContain("target start boom");
+    expect(combinedError!.message).toContain("rollback incomplete");
+    expect(combinedError!.message).toContain("rollback restart crashed");
+    expect(combinedError!.message).not.toContain("secret-token-123");
+    expect(diagnosticLog).toContain("rollback incomplete");
+    expect(diagnosticLog).not.toContain("secret-token-123");
+    expect(await readFile(path.join(codexHome, "auth.json"), "utf8")).toBe(authA);
+
+    // Case 1b: Long primary error (>512 chars) still preserves the rollback-incomplete suffix within budget.
+    fakeScope.start
+      .mockRejectedValueOnce(new Error("x".repeat(600)))
+      .mockRejectedValueOnce(new Error("rollback restart crashed"));
+    let longPrimaryError: Error | undefined;
+    try {
+      await controller.handle({ harnessId: CODEX_ID, action: "switchAccount", accountId: slotBId });
+    } catch (error) {
+      longPrimaryError = error as Error;
+    }
+    expect(longPrimaryError).toBeDefined();
+    expect(longPrimaryError!.message.length).toBeLessThanOrEqual(512);
+    expect(longPrimaryError!.message).toContain("rollback incomplete");
+    expect(longPrimaryError!.message).toContain("rollback restart crashed");
+
+    // Case 2: No pre-existing live auth.json (backupRaw === null) -> failed switch cleanly removes live auth.json.
+    await rm(path.join(codexHome, "auth.json"), { force: true });
+    fakeScope.setAccountReadResult(null);
+    let noBackupError: Error | undefined;
+    try {
+      await controller.handle({ harnessId: CODEX_ID, action: "switchAccount", accountId: slotBId });
+    } catch (error) {
+      noBackupError = error as Error;
+    }
+    expect(noBackupError).toBeDefined();
+    expect(noBackupError!.message).toContain("did not activate the target account");
+    expect(noBackupError!.message).not.toContain("rollback incomplete");
+    await expect(stat(path.join(codexHome, "auth.json"))).rejects.toThrow();
+    const statusAfter = await controller.handle({ harnessId: CODEX_ID, action: "status" });
+    expect(statusAfter.authenticated).toBe(false);
+    expect(statusAfter.activeAccountId).toBeUndefined();
+  });
+
+  it("refuses switch before touching auth.json when live config/read reports non-file store or target ChatGPT slot is incomplete", async () => {
+    const root = await makeTempDir("cx-codex-prechecks-");
+    const codexHome = path.join(root, "codex-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+
+    const authA = makeChatGptAuthJson({
+      email: "alice@example.com",
+      sub: "u-alice",
+      accountId: "acc-alice",
+    });
+    const authB = makeChatGptAuthJson({
+      email: "bob@example.com",
+      sub: "u-bob",
+      accountId: "acc-bob",
+    });
+
+    const fakeScope = createFakeScope({
+      type: "chatgpt",
+      email: "alice@example.com",
+    });
+    const controller = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope: fakeScope.scope,
+      environment: () => ({}),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+    });
+    controllers.push(controller);
+
+    await writeFile(path.join(codexHome, "auth.json"), authB, { mode: 0o600 });
+    const slotBId = (await controller.handle({ harnessId: CODEX_ID, action: "status" }))
+      .activeAccountId!;
+    await writeFile(path.join(codexHome, "auth.json"), authA, { mode: 0o600 });
+    await controller.handle({ harnessId: CODEX_ID, action: "status" });
+
+    // 1. config.toml is absent, but live config/read reports cli_auth_credentials_store = "auto".
+    fakeScope.controlRequest.mockImplementation(async (method: string) => {
+      if (method === "config/read") {
+        return { result: { config: { cli_auth_credentials_store: "auto" } } };
+      }
+      return { result: { account: { type: "chatgpt", email: "alice@example.com" } } };
+    });
+
+    await expect(
+      controller.handle({ harnessId: CODEX_ID, action: "switchAccount", accountId: slotBId }),
+    ).rejects.toThrow(/config\/read.*cli_auth_credentials_store = "file"/u);
+    expect(fakeScope.stop).not.toHaveBeenCalled();
+    expect(await readFile(path.join(codexHome, "auth.json"), "utf8")).toBe(authA);
+
+    // 2. Restore file mode in config/read, then corrupt slot B to omit refresh_token -> refused before stop/write.
+    fakeScope.controlRequest.mockImplementation(async (method: string) => {
+      if (method === "config/read") {
+        return { result: { config: { cli_auth_credentials_store: "file" } } };
+      }
+      return { result: { account: { type: "chatgpt", email: "bob@example.com" } } };
+    });
+    const incompleteSlotB = JSON.stringify({
+      auth_mode: "chatgpt",
+      tokens: {
+        access_token: makeJwt({ sub: "u-bob" }),
+        id_token: makeJwt({ sub: "u-bob", email: "bob@example.com" }),
+      },
+    });
+    await writeFile(
+      path.join(authSlotsDir, "codex", "slots", slotBId, "auth.json"),
+      incompleteSlotB,
+      { mode: 0o600 },
+    );
+
+    await expect(
+      controller.handle({ harnessId: CODEX_ID, action: "switchAccount", accountId: slotBId }),
+    ).rejects.toThrow(/tokens\.refresh_token/u);
+    expect(fakeScope.stop).not.toHaveBeenCalled();
+    expect(await readFile(path.join(codexHome, "auth.json"), "utf8")).toBe(authA);
   });
 });

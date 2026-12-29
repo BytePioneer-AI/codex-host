@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SIDEBAR_DEFAULT, SIDEBAR_MAX } from "../src/client/columns.ts";
+import {
+  isMobileNativeShell,
+  isTouchDrawerEnvironment,
+  shouldUsePhoneDrawer,
+  TOUCH_DRAWER_MEDIA_QUERY,
+} from "../src/client/phone-mode.ts";
 import { createLayoutStore, saveSidebarWidth } from "../src/client/stores.ts";
 import { isPhoneSidebarGestureTarget } from "../src/client/phone-sidebar-swipe.ts";
 
@@ -135,5 +141,49 @@ describe("phone drawer state and gesture hit-testing", () => {
       document.elementsFromPoint = orig;
       frame.remove();
     }
+  });
+
+  it.each([
+    ["outer screen 466px (touch)", 466, true, true],
+    ["unfolded portrait 626px (touch)", 626, true, true],
+    ["unfolded landscape 890px (touch)", 890, true, true],
+    ["tablet wide 1024px (touch)", 1024, true, false],
+    ["narrow desktop 500px (fine pointer)", 500, false, true],
+    ["desktop mid-width 640px (fine pointer)", 640, false, false],
+    ["desktop mid-width 890px (fine pointer)", 890, false, false],
+  ] as const)("resolves drawer presentation for %s", (_label, width, touch, expected) => {
+    expect(shouldUsePhoneDrawer(width, touch)).toBe(expected);
+  });
+
+  it("detects mobile native shells without misclassifying desktop shells", () => {
+    const fakeWin = (props: Record<string, unknown>) =>
+      ({
+        matchMedia: vi.fn((query: string) => ({
+          matches: false,
+          media: query,
+        })),
+        ...props,
+      }) as unknown as Window;
+
+    expect(isMobileNativeShell(fakeWin({ __codexhostNativeHeaderChrome: { version: 1 } }))).toBe(
+      true,
+    );
+    expect(isMobileNativeShell(fakeWin({ __codexhostMobileHostSwitcher: {} }))).toBe(true);
+    expect(
+      isMobileNativeShell(
+        fakeWin({ __CODEXHOST_DESKTOP_SHELL__: true, __codexhostMobileHostSwitcher: {} }),
+      ),
+    ).toBe(false);
+    expect(
+      isTouchDrawerEnvironment(
+        fakeWin({
+          matchMedia: vi.fn((query: string) => ({
+            matches: query === TOUCH_DRAWER_MEDIA_QUERY,
+            media: query,
+          })),
+        }),
+      ),
+    ).toBe(true);
+    expect(isTouchDrawerEnvironment(fakeWin({}))).toBe(false);
   });
 });

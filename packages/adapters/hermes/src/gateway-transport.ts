@@ -1,7 +1,8 @@
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { access } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { sanitizeDiagnosticTail } from "@codexhost/harness-adapter";
+import { terminateWindowsProcessTree } from "@codexhost/harness-discovery";
 import { inventoryPythonCandidates, venvPythonFromShim } from "./hermes-inventory.js";
 import { prepareGatewayDelegation } from "./gateway-delegation.js";
 import { withTimeout, HermesTransportError } from "./hermes-transport.js";
@@ -474,13 +475,14 @@ export class HermesGatewayTransport {
       void this.close();
     }
   }
-  #signal(signal: NodeJS.Signals): void {
-    const pid = this.#child?.pid;
+  async #signal(signal: NodeJS.Signals): Promise<void> {
+    const child = this.#child;
+    const pid = child?.pid;
     if (!pid) return;
     if (process.platform === "win32") {
-      spawnSync("taskkill.exe", ["/pid", String(pid), "/t", "/f"], {
-        stdio: "ignore",
-        windowsHide: true,
+      await terminateWindowsProcessTree(pid, {
+        exited: this.#processClosed,
+        hasExited: () => child.exitCode !== null || child.signalCode !== null,
       });
       return;
     }
@@ -500,7 +502,7 @@ export class HermesGatewayTransport {
     const child = this.#child;
     if (!child) return;
     if (child.exitCode !== null || child.signalCode !== null) {
-      this.#signal("SIGKILL");
+      await this.#signal("SIGKILL");
       return;
     }
     const exit = this.#processClosed;
@@ -508,11 +510,11 @@ export class HermesGatewayTransport {
     try {
       await withTimeout(exit, 2000, "Hermes gateway close");
     } catch {
-      this.#signal("SIGTERM");
+      await this.#signal("SIGTERM");
       try {
         await withTimeout(exit, 2000, "Hermes gateway exit");
       } catch {
-        this.#signal("SIGKILL");
+        await this.#signal("SIGKILL");
         await withTimeout(exit, 2000, "Hermes gateway killed").catch(() => undefined);
       }
     }

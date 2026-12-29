@@ -2,12 +2,12 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import {
-  ArrowExpand01Icon,
-  ArrowShrink01Icon,
-  CursorRectangleSelection01Icon,
-  Globe02Icon,
-  Key01Icon,
-} from "@hugeicons/core-free-icons";
+  GlobeIcon,
+  KeyIcon,
+  MaximizeIcon,
+  MinimizeIcon,
+  SelectionIcon,
+} from "@solar-icons/react/linear";
 import { isAnnotatableBrowserUrl } from "@codexhost/shared-contracts/browser-annotation";
 import {
   Button,
@@ -46,7 +46,11 @@ import {
 import { getSidebarCookieImportBridge, type SidebarBrowserCookieOffer } from "../tauri/bridge.ts";
 import { BrowserAgentOverlay, BrowserDegradedControlBar } from "./BrowserAgentOverlay.tsx";
 import { BrowserSelectOverlay } from "./BrowserSelectOverlay.tsx";
-import { AddressBarSignInChip, BrowserEmptySignInOffer } from "./BrowserSignInChrome.tsx";
+import {
+  AddressBarSignInChip,
+  BrowserEmptySignInOffer,
+  useCookieImportAvailability,
+} from "./BrowserSignInChrome.tsx";
 import { CookieImportModal } from "./CookieImportModal.tsx";
 import { extractSiteFromUrl } from "./cookie-import-helpers.ts";
 import css from "./Browser.module.css";
@@ -183,6 +187,10 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   }, [chromeExtension]);
   const chromeConnected = (chromeStatus?.instances.length ?? 0) > 0;
   const cookieImportBridge = getSidebarCookieImportBridge();
+  const cookieImportAvailability = useCookieImportAvailability(
+    cookieImportBridge,
+    cookieRefreshVersion,
+  );
   const state = useBrowserState(tab.id);
   const frame = state?.frame ?? EMPTY_FRAME;
   const restoreTarget =
@@ -206,7 +214,6 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       tabId: tab.id,
       signal: tab.signal,
       viewportId,
-      applicationOrigin: window.location.origin,
       initial: initial.current,
       initialUrl: initialUrl.current,
       ...(remoteTabKey.current === undefined ? {} : { remoteTabKey: remoteTabKey.current }),
@@ -450,12 +457,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
                 setAnnotate(tab.id, !annotating);
               }}
             >
-              <UiIcon
-                icon={CursorRectangleSelection01Icon}
-                size={14}
-                strokeWidth={1.65}
-                aria-hidden="true"
-              />
+              <UiIcon icon={SelectionIcon} size={14} strokeWidth={1.65} aria-hidden="true" />
             </button>
           </span>
         </Tooltip>
@@ -485,7 +487,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
               disabled={chromeActionBusy}
               onClick={handleChromeToolbarAction}
             >
-              <UiIcon icon={Globe02Icon} size={14} strokeWidth={1.65} aria-hidden="true" />
+              <UiIcon icon={GlobeIcon} size={14} strokeWidth={1.65} aria-hidden="true" />
             </button>
           </Tooltip>
         )}
@@ -501,17 +503,31 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             </button>
           </Tooltip>
         )}
-        {cookieImportBridge !== undefined && (
-          <Tooltip label={t("cookieImport.action")} side="bottom" delayMs={500}>
+        {cookieImportAvailability.visible && (
+          <Tooltip
+            label={t(
+              cookieImportAvailability.hasUsableSource
+                ? "cookieImport.action"
+                : "cookieImport.title.imported",
+            )}
+            side="bottom"
+            delayMs={500}
+          >
             <button
               type="button"
               className={css.tool}
-              aria-label={t("cookieImport.action")}
+              aria-label={t(
+                cookieImportAvailability.hasUsableSource
+                  ? "cookieImport.action"
+                  : "cookieImport.title.imported",
+              )}
               onClick={() => {
-                handleOpenBatchImport("wizard");
+                handleOpenBatchImport(
+                  cookieImportAvailability.hasUsableSource ? "wizard" : "imported",
+                );
               }}
             >
-              <UiIcon icon={Key01Icon} size={14} strokeWidth={1.7} aria-hidden="true" />
+              <UiIcon icon={KeyIcon} size={14} strokeWidth={1.7} aria-hidden="true" />
             </button>
           </Tooltip>
         )}
@@ -542,7 +558,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
               }}
             >
               <UiIcon
-                icon={isFullscreen ? ArrowShrink01Icon : ArrowExpand01Icon}
+                icon={isFullscreen ? MinimizeIcon : MaximizeIcon}
                 size={14}
                 strokeWidth={1.7}
                 aria-hidden="true"
@@ -555,7 +571,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
         <div className={css.annotateBar} role="status" data-browser-annotate-bar="">
           <span className={css.annotateBarText}>
             <UiIcon
-              icon={CursorRectangleSelection01Icon}
+              icon={SelectionIcon}
               size={13}
               strokeWidth={1.65}
               className={css.annotateBarIcon}
@@ -705,7 +721,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
                 {target === undefined && !attachOnlyParam.current ? (
                   <>
                     <UiIcon
-                      icon={Globe02Icon}
+                      icon={GlobeIcon}
                       size={28}
                       strokeWidth={1.5}
                       className={css.startHeroIcon}

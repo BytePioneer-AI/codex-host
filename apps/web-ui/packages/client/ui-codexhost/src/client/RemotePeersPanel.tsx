@@ -1,6 +1,6 @@
 /** Remote peer host management: pair, test, reconnect, edit, and remove remote CodexHost peers. */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowDown01Icon, PencilEdit01Icon } from "@hugeicons/core-free-icons";
+import { AltArrowDownIcon, Pen2Icon } from "@solar-icons/react/linear";
 import {
   Button,
   IconEditOutlineRegular,
@@ -923,7 +923,7 @@ export function RemotePeersPanel({
                         setEditingLocal(true);
                       }}
                     >
-                      <UiIcon icon={PencilEdit01Icon} size={14} />
+                      <UiIcon icon={Pen2Icon} size={14} />
                     </button>
                   </Tooltip>
                 }
@@ -1398,7 +1398,7 @@ export function RemotePeersPanel({
                   onClick={() => setTopologyExpanded((open) => !open)}
                 >
                   <UiIcon
-                    icon={ArrowDown01Icon}
+                    icon={AltArrowDownIcon}
                     size={15}
                     className={
                       topologyExpanded

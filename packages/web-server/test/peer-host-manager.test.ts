@@ -2858,6 +2858,13 @@ it("binds only a local administrator's SSH peer and verifies device authorizatio
 
   const retry = await bind("start");
   assert.equal(retry.state, "pending");
+  await assert.rejects(remote.loginStart(), { code: "account/busy" });
+  assert.throws(() => remote.loginCancel(), { code: "account/busy" });
+  assert.deepEqual(await bind("status", retry.requestId), retry);
+  // Once the device code expires, a late binding cancel must not cancel an ordinary login.
+  elapsed = 301_000;
+  await t.waitFor(() => assert.equal(remote.status().state, "signed-out"));
+  elapsed = 0;
   const ordinary = await remote.loginStart();
   assert.deepEqual(await bind("cancel", retry.requestId), { state: "cancelled" });
   assert.deepEqual(remote.status().pendingDeviceCode, ordinary);

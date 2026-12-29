@@ -166,7 +166,25 @@ describe("AccountClient & Official Relay v2 relayToken integration", () => {
     });
 
     try {
-      // Test loginStart -> loginCancel
+      // An ordinary login cannot replace an SSH login, even before the device code arrives.
+      const bindingRequest = client.loginStart({
+        expectedUserId: "user-1",
+        expiresAt: Date.now() + 60_000,
+        signal: new AbortController().signal,
+        onConflict: () => assert.fail("unexpected account conflict"),
+      });
+      assert.throws(() => client.loginCancel(), { code: "account/busy" });
+      await assert.rejects(client.loginStart(), { code: "account/busy" });
+      const binding = await bindingRequest;
+      await assert.rejects(client.loginStart(), { code: "account/busy" });
+      await waitFor(() => client.deviceLoginApproval(binding, "check") === "approved");
+      await assert.rejects(client.loginStart(), { code: "account/busy" });
+      assert.equal(client.deviceLoginApproval(binding, "check"), "approved");
+      assert.throws(() => client.loginCancel(), { code: "account/busy" });
+      client.cancelBindingLogin(binding);
+
+      // Ordinary logins still replace each other.
+      await client.loginStart();
       const cancelledPending = await client.loginStart();
       assert.equal(cancelledPending.userCode, "ABCD-EFGH");
       assert.equal(client.status().state, "signing-in");

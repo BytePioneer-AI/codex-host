@@ -55,7 +55,7 @@ export function createPeerAccountTarget(
   let active: Attempt | undefined;
   function discard(attempt: Attempt) {
     if (active === attempt) active = undefined;
-    if (account.ownsBindingLogin(attempt.login)) account.loginCancel();
+    account.cancelBindingLogin(attempt.login);
   }
 
   return async (

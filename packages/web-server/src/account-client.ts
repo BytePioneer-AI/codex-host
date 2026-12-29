@@ -158,7 +158,7 @@ export class AccountClient {
   private lastRefreshSucceededAtMs: number | undefined;
   private lastError: string | undefined;
 
-  private startingLogin: AbortController | undefined;
+  private startingLogin: { controller: AbortController; binding: boolean } | undefined;
   private pendingLogin:
     | {
         info: PendingDeviceLogin;
@@ -547,7 +547,7 @@ export class AccountClient {
   }
 
   private cancelPendingLoginInternal(emitEvent: boolean): void {
-    this.startingLogin?.abort();
+    this.startingLogin?.controller.abort();
     this.startingLogin = undefined;
     if (!this.pendingLogin) return;
     const pending = this.pendingLogin;
@@ -570,6 +570,16 @@ export class AccountClient {
     return !!this.pendingLogin?.constraint && this.pendingLogin.info === login;
   }
 
+  cancelBindingLogin(login: PendingDeviceLogin | undefined): void {
+    if (this.ownsBindingLogin(login)) this.cancelPendingLoginInternal(true);
+  }
+
+  // A stale settings page must not replace or cancel an SSH device authorization.
+  private assertNoBindingLogin(): void {
+    if (this.startingLogin?.binding || this.pendingLogin?.constraint)
+      throw new RpcError("account/busy", "SSH account binding is in progress", {});
+  }
+
   /** Only the owning SSH binding can confirm a staged device login. */
   deviceLoginApproval(
     login: PendingDeviceLogin,
@@ -578,7 +588,7 @@ export class AccountClient {
     const pending = this.pendingLogin;
     if (!pending?.constraint || pending.info !== login) return "expired";
     if (this.now() >= pending.expiresAtMs) {
-      this.loginCancel();
+      this.cancelPendingLoginInternal(true);
       return "expired";
     }
     if (!pending.approved) return "pending";
@@ -594,18 +604,19 @@ export class AccountClient {
     if (this.isClosedOrClosing()) {
       throw new RpcError("account/closed", "Account client is closed", {});
     }
+    this.assertNoBindingLogin();
     if (constraint && (this.loginInProgress || this.status().state !== "signed-out"))
       throw new RpcError("account/busy", "Account login is unavailable", {});
     this.cancelPendingLoginInternal(false);
     const controller = new AbortController();
-    this.startingLogin = controller;
+    this.startingLogin = { controller, binding: !!constraint };
     const signal = constraint
       ? AbortSignal.any([controller.signal, constraint.signal])
       : controller.signal;
     try {
       return await this.beginLogin(signal, constraint);
     } finally {
-      if (this.startingLogin === controller) this.startingLogin = undefined;
+      if (this.startingLogin?.controller === controller) this.startingLogin = undefined;
     }
   }
 
@@ -750,7 +761,7 @@ export class AccountClient {
       const parsed = devicePollResponseSchema.safeParse(await response.json());
       if (this.pendingLogin !== pending || this.closed) return;
       if (pending.constraint && this.now() >= pending.expiresAtMs) {
-        this.loginCancel();
+        this.cancelPendingLoginInternal(true);
         return;
       }
       if (!parsed.success) {
@@ -805,7 +816,7 @@ export class AccountClient {
         // Polling can finish after SSH disconnects without delivering a cancellation.
         pending.approved = tokens;
         pending.timer = setTimeout(() => {
-          if (this.pendingLogin === pending) this.loginCancel();
+          if (this.pendingLogin === pending) this.cancelPendingLoginInternal(true);
         }, pending.expiresAtMs - this.now()).unref();
         return;
       }
@@ -828,6 +839,7 @@ export class AccountClient {
   }
 
   loginCancel(): AccountStatusSnapshot {
+    this.assertNoBindingLogin();
     this.cancelPendingLoginInternal(true);
     return this.status();
   }

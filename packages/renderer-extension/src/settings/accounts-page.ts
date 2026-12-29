@@ -57,11 +57,8 @@ import {
   isExcludedAvailability,
   isAccountsPageEligibleRow,
 } from "./accounts-eligibility.js";
-import {
-  createHarnessAccounts,
-  hasHarnessActiveIdentityChanged,
-  type RendererHarnessAccountClient,
-} from "./harness-accounts.js";
+import * as harnessTelemetry from "./harness-accounts.js";
+import type { RendererHarnessAccountClient } from "./harness-accounts.js";
 import {
   formatHarnessAuthError,
   isHarnessAuthExternalConflictError,
@@ -703,7 +700,7 @@ export function createAccountsSettingsPage(
         try {
           const next = await activeClient.harnessAuth(params);
           const prevActiveId = prevStatus?.activeAccountId ?? null;
-          const liveChanged = hasHarnessActiveIdentityChanged(prevStatus, next);
+          const liveChanged = harnessTelemetry.hasHarnessActiveIdentityChanged(prevStatus, next);
           const codexLiveMutated =
             harnessId === CODEX_HARNESS_ID &&
             liveChanged &&
@@ -717,7 +714,10 @@ export function createAccountsSettingsPage(
           bumpAuthGeneration(harnessId);
           authByHarness.set(harnessId, next);
           writeHarnessAuthCachedStatus(document, "local", harnessId, next, false);
-          if (harnessId !== CODEX_HARNESS_ID) syncExternalAuthChange(harnessId, liveChanged);
+          // A standby quota refresh with unchanged identity already returned the needed snapshot.
+          if (harnessTelemetry.shouldSyncExternalAuth(params, prevStatus, next)) {
+            syncExternalAuthChange(harnessId, liveChanged);
+          }
           hasLiveUpdate = true;
           persistSnapshot();
           if (next.error) {
@@ -799,7 +799,7 @@ export function createAccountsSettingsPage(
             const settled = !next.error && !isHarnessAuthLoginPending(next.activeLogin);
             const liveMutated =
               settled &&
-              (hasHarnessActiveIdentityChanged(prevStatus, next) ||
+              (harnessTelemetry.hasHarnessActiveIdentityChanged(prevStatus, next) ||
                 (authContext?.authMode === "relogin" &&
                   authContext.addAsNewSlot !== true &&
                   next.authenticated &&
@@ -2059,7 +2059,7 @@ export function createAccountsSettingsPage(
         // The page remains usable through list and refresh.
       }
 
-      const harnessAccounts = createHarnessAccounts(
+      const harnessAccounts = harnessTelemetry.createHarnessAccounts(
         context.signal,
         getClient,
         () => {

@@ -5,6 +5,7 @@ import type {
   HarnessAccountListResult,
   HarnessAccountSourceListResult,
   HarnessAccountsChanged,
+  HarnessAuthParams,
   HarnessAuthStatus,
   HarnessId,
 } from "@codexhost/shared-contracts";
@@ -20,6 +21,32 @@ export function hasHarnessActiveIdentityChanged(
   return (
     next.authenticated !== (previous?.authenticated ?? false) ||
     (next.activeAccountId ?? null) !== (previous?.activeAccountId ?? null)
+  );
+}
+
+function isStandbySlot(status: HarnessAuthStatus | undefined, accountId: string): boolean {
+  return (
+    status?.mode === "single-slot" &&
+    status.activeAccountId !== accountId &&
+    status.accounts.some((account) => account.id === accountId && !account.active)
+  );
+}
+
+/** A targeted standby quota snapshot is already in the auth reply; don't probe other accounts. */
+export function shouldSyncExternalAuth(
+  params: HarnessAuthParams,
+  previous: HarnessAuthStatus | undefined,
+  next: HarnessAuthStatus,
+): boolean {
+  if (params.harnessId === "codex") return false;
+  return !(
+    params.action === "status" &&
+    params.refresh === true &&
+    params.accountId &&
+    isStandbySlot(previous, params.accountId) &&
+    isStandbySlot(next, params.accountId) &&
+    previous?.authenticated === next.authenticated &&
+    previous?.activeAccountId === next.activeAccountId
   );
 }
 

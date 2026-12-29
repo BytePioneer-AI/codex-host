@@ -626,6 +626,7 @@ export class ShellApplication {
     if (!this.launcher.beginStop()) {
       return;
     }
+    this.trayAndMenu.dismissQuitConfirm?.();
     // Unpublish the ready file before invoking `codexhost stop` so the launcher can stop
     // background services and return its result instead of terminating this shell early.
     this.readyFile?.removeIfOwned();

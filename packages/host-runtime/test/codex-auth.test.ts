@@ -2730,6 +2730,21 @@ describe("CodexAuthController", () => {
     expect(diagnosticLog).not.toContain("secret-token-123");
     expect(await readFile(path.join(codexHome, "auth.json"), "utf8")).toBe(authA);
 
+    // Case 1b: Long primary error (>512 chars) still preserves the rollback-incomplete suffix within budget.
+    fakeScope.start
+      .mockRejectedValueOnce(new Error("x".repeat(600)))
+      .mockRejectedValueOnce(new Error("rollback restart crashed"));
+    let longPrimaryError: Error | undefined;
+    try {
+      await controller.handle({ harnessId: CODEX_ID, action: "switchAccount", accountId: slotBId });
+    } catch (error) {
+      longPrimaryError = error as Error;
+    }
+    expect(longPrimaryError).toBeDefined();
+    expect(longPrimaryError!.message.length).toBeLessThanOrEqual(512);
+    expect(longPrimaryError!.message).toContain("rollback incomplete");
+    expect(longPrimaryError!.message).toContain("rollback restart crashed");
+
     // Case 2: No pre-existing live auth.json (backupRaw === null) -> failed switch cleanly removes live auth.json.
     await rm(path.join(codexHome, "auth.json"), { force: true });
     fakeScope.setAccountReadResult(null);

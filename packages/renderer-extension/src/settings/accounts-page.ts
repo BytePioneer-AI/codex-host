@@ -30,7 +30,7 @@ import * as accountsCache from "./accounts-cache.js";
 import {
   accountListFocusRestorer,
   accountPlanLabel,
-  buildCodexStandbyRows as projectCodexStandbyRows,
+  buildCodexStandbyRows,
   createAccountsListContainer,
   renderCodexAccountGroup,
   renderCodexAccountRow,
@@ -838,12 +838,6 @@ export function createAccountsSettingsPage(
         });
       };
 
-      const buildCodexStandbyRows = (
-        codexAuthStatus: HarnessAuthStatus | undefined,
-        hasLiveCodexAccount: boolean,
-      ): UnifiedExternalAccountRow[] =>
-        projectCodexStandbyRows(CODEX_HARNESS_ID, codexAuthStatus, hasLiveCodexAccount);
-
       const buildExternalRows = (): UnifiedExternalAccountRow[] => {
         const diagMap = diagnosticsAgents();
         const telemetryByHarness = new Map<HarnessId, HarnessAccountRowData[]>();
@@ -1450,7 +1444,11 @@ export function createAccountsSettingsPage(
         const nextBodyChildren: Node[] = [];
 
         const codexAuthStatus = authByHarness.get(CODEX_HARNESS_ID);
-        const codexStandbyRows = buildCodexStandbyRows(codexAuthStatus, accounts.length > 0);
+        const codexStandbyRows = buildCodexStandbyRows(
+          CODEX_HARNESS_ID,
+          codexAuthStatus,
+          accounts.length > 0,
+        );
         const allExternalRows = buildExternalRows();
         const availablePicker = pickerCandidates();
         addAccountBtn.hidden = !getClient()?.harnessAuth || availablePicker.length === 0;

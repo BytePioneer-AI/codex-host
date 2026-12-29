@@ -316,9 +316,27 @@ export async function rollbackCodexAccountSwitch(input: CodexSwitchRollbackInput
     input.diagnosticOutput?.write(
       `codexhost: Codex account switch rollback incomplete: ${rollbackSummary}\n`,
     );
-    throw new Error(
-      sanitize(`${primaryMessage} (rollback incomplete: ${rollbackSummary})`, primaryMessage),
+    const maxTotalLength = 512;
+    const prefix = " (rollback incomplete: ";
+    const end = ")";
+    const overhead = prefix.length + end.length;
+    const minPrimaryReserve = Math.min(
+      primaryMessage.length,
+      Math.floor((maxTotalLength - overhead) / 2),
     );
+    const maxSummaryLength = Math.max(0, maxTotalLength - overhead - minPrimaryReserve);
+    const boundedSummary =
+      rollbackSummary.length > maxSummaryLength
+        ? `${rollbackSummary.slice(0, Math.max(0, maxSummaryLength - 1)).trimEnd()}…`
+        : rollbackSummary;
+    const suffix = `${prefix}${boundedSummary}${end}`;
+    const maxPrimaryLength = Math.max(0, maxTotalLength - suffix.length);
+    const boundedPrimary =
+      primaryMessage.length > maxPrimaryLength
+        ? `${primaryMessage.slice(0, Math.max(0, maxPrimaryLength - 1)).trimEnd()}…`
+        : primaryMessage;
+    const combined = `${boundedPrimary}${suffix}`;
+    throw new Error(sanitize(combined, combined));
   }
   throw new Error(primaryMessage);
 }

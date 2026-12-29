@@ -15,6 +15,7 @@ import {
 import { prepareClientNativeThreadStart } from "../src/client-channel-host.js";
 import { projectExternalTurn } from "../src/external-subagent-threads.js";
 import {
+  withInjectedText,
   withoutInjectedText,
   withoutMatchingInjectedText,
 } from "../src/external-thread-side-chat.js";
@@ -624,5 +625,28 @@ describe("sidebar-browser-prompt", () => {
     }>;
     const userMessage = items.find((item) => item.type === "userMessage");
     expect(userMessage?.content).toMatchObject([{ type: "text", text: "Check the login page" }]);
+  });
+
+  it("never reuses hideInput records across Turns when stripping matching user text", () => {
+    const resumeTurnId = hostTurnIdSchema.parse("host-turn-resume");
+    const ordinaryTurnId = hostTurnIdSchema.parse("host-turn-ordinary");
+    const resumeText = "[CodexHost Resume] Continue the remaining work.";
+    const hidden = withInjectedText(null, resumeText, true);
+    expect(hidden.prefix?.hideInput).toBe(true);
+
+    const recorded = [{ hostTurnId: resumeTurnId, ...hidden.prefix! }];
+    // Owning resume Turn is still hidden on exact hostTurnId match.
+    expect(
+      withoutMatchingInjectedText([{ type: "text", text: resumeText }], resumeTurnId, recorded),
+    ).toEqual([]);
+    // Subsequent ordinary Turns with identical or prefixed text stay intact.
+    const sameText = [{ type: "text" as const, text: resumeText }];
+    expect(withoutMatchingInjectedText(sameText, ordinaryTurnId, recorded)).toBe(sameText);
+    const prefixedText = [{ type: "text" as const, text: `${resumeText} Also check tests.` }];
+    expect(withoutMatchingInjectedText(prefixedText, ordinaryTurnId, recorded)).toBe(prefixedText);
+
+    // Legacy persisted hideInput records (without hideInput: true) also cannot wipe another Turn.
+    const legacy = [{ ...recorded[0]!, hideInput: undefined }];
+    expect(withoutMatchingInjectedText(sameText, ordinaryTurnId, legacy)).toBe(sameText);
   });
 });

@@ -171,7 +171,14 @@ export function withInjectedText(
   return {
     text: delivered,
     through: released + pending.length,
-    ...(prefix && { prefix: { length: prefix.length, sha256: sha256(prefix), offset } }),
+    ...(prefix && {
+      prefix: {
+        length: prefix.length,
+        sha256: sha256(prefix),
+        offset,
+        ...(hideInput ? { hideInput: true as const } : {}),
+      },
+    }),
   };
 }
 
@@ -239,7 +246,12 @@ export function prependCompactedRoleInjectedText(
   return {
     text: `${lead}${injected.text}`,
     through: injected.through,
-    prefix: { length: combinedPrefix.length, sha256: sha256(combinedPrefix), offset: 0 },
+    prefix: {
+      length: combinedPrefix.length,
+      sha256: sha256(combinedPrefix),
+      offset: 0,
+      ...(injected.prefix?.hideInput ? { hideInput: true as const } : {}),
+    },
   };
 }
 
@@ -303,10 +315,11 @@ export function withoutInjectedText(
 }
 
 /**
- * Strip the recorded injected prefix for `turnId`, falling back to any other recorded prefix on
- * the same Thread whose exact SHA-256 hash matches the Turn's text. This handles steered first
- * Turns whose native history splits into multiple Turns (moving `hostTurnId` onto the trailing
- * steer Turn while the injected prefix remains at the start of `turn-0`).
+ * Strip the recorded injected prefix for `turnId`, falling back to any other recorded non-hidden
+ * preamble prefix on the same Thread whose exact SHA-256 hash matches the Turn's text. This
+ * handles steered first Turns whose native history splits into multiple Turns (moving `hostTurnId`
+ * onto the trailing steer Turn while the injected prefix remains at the start of `turn-0`), while
+ * keeping `hideInput` whole-message hiding strictly scoped to its owning `turnId`.
  */
 export function withoutMatchingInjectedText(
   input: HostTextInput[],
@@ -320,9 +333,10 @@ export function withoutMatchingInjectedText(
     if (stripped !== input) return stripped;
   }
   for (const candidate of prefixes) {
-    if (candidate === exact) continue;
+    if (candidate === exact || candidate.hideInput) continue;
     const stripped = withoutInjectedText(input, candidate);
-    if (stripped !== input) return stripped;
+    // Never let a cross-turn fallback drop the entire user input (also guards legacy hideInput records).
+    if (stripped !== input && stripped.length > 0) return stripped;
   }
   return input;
 }

@@ -1,6 +1,7 @@
 /** Tracks active remote access routes and probes current listener network access URLs. */
 import type { IncomingMessage } from "node:http";
 import type {
+  WebAccessRouteKind,
   WebAccessState,
   WebNetworkAccessUrl,
   WebTailscaleState,
@@ -48,15 +49,22 @@ export function createNetworkAccessMonitor(options: NetworkAccessMonitorOptions)
   const directUrls = (host = options.host()) =>
     networkAccessUrls(host, options.port(), undefined, trust.tailscaleAddresses);
 
-  const readRouteAccess = async (): Promise<Pick<WebAccessState, "networkUrls" | "relay">> => {
+  const readRouteAccess = async (
+    preferred?: WebAccessRouteKind | null,
+  ): Promise<Pick<WebAccessState, "networkUrls" | "relay">> => {
     const relay = options.relay();
-    if (publicUrls.length > 0) {
+    if (preferred === "public" || (!preferred && publicUrls.length > 0)) {
       return { relay: relay.access, networkUrls: [...publicUrls] };
     }
-    if (relay.state.status === "connected") {
+    if (
+      preferred === "relay" ||
+      preferred === "self-hosted-relay" ||
+      (!preferred && relay.state.status === "connected")
+    ) {
       return {
         relay: relay.access,
-        networkUrls: [{ kind: "relay", url: relay.state.url }],
+        networkUrls:
+          relay.state.status === "connected" ? [{ kind: "relay", url: relay.state.url }] : [],
       };
     }
     const host = options.host();

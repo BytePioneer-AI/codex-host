@@ -27,7 +27,8 @@ import {
 } from "./collab-tool-normalize.ts";
 import { conversationItems } from "./ch-file-operations.ts";
 import { SessionLog, type ProjectionListener, type WireEvent } from "./session-log.ts";
-import { isUiCardWireEvent, syncTurnViewsWithUiCards } from "./ch-ui-cards.ts";
+import { syncTurnViewsWithUiCards } from "./ch-ui-cards.ts";
+import { isThreadOverlayWireEvent } from "./artifacts/ch-artifacts.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { isRecord, threadListMeta } from "./ch-thread-time.ts";
 import { summarizeTurnDiffs, type SummarizableFileDiff } from "./ch-turn-changes.ts";
@@ -816,7 +817,11 @@ export class ChThreadView {
     let currentTurn: number | undefined;
     for (const event of this.log.events) {
       if (event.type === "turn/start") currentTurn = (event.data as { turn: number }).turn;
-      if (currentTurn === view.turn && event.type === "user/message" && !isUiCardWireEvent(event))
+      if (
+        currentTurn === view.turn &&
+        event.type === "user/message" &&
+        !isThreadOverlayWireEvent(event)
+      )
         return { seq: event.seq, turnId: turn.id, input: messages[0].content };
     }
   }
@@ -849,7 +854,7 @@ export class ChThreadView {
       if (
         currentRenderTurn !== undefined &&
         event.type === "user/message" &&
-        !isUiCardWireEvent(event) &&
+        !isThreadOverlayWireEvent(event) &&
         !firstUserSeqByRenderTurn.has(currentRenderTurn)
       ) {
         firstUserSeqByRenderTurn.set(currentRenderTurn, event.seq);
@@ -931,12 +936,14 @@ export class ChThreadView {
     return type === "turnStarted" ? turn?.startSeq : turn?.endSeq;
   }
 
-  /** Synchronize Thread-scoped UI Card nodes into this view's `SessionLog`. */
-  syncUiCards(cards: readonly UiCardRecord[], deferUnmatchedTurns = false): boolean {
+  syncOverlay(sync: (log: SessionLog, turns: ReadonlyMap<string, TurnView>) => boolean): boolean {
     this.ensureCurrent();
-    const changed = syncTurnViewsWithUiCards(this.log, this.turns, cards, deferUnmatchedTurns);
+    const changed = sync(this.log, this.turns);
     if (changed) this.publishMessageRewind();
     return changed;
+  }
+  syncUiCards(cards: readonly UiCardRecord[], deferUnmatchedTurns = false): boolean {
+    return this.syncOverlay((l, t) => syncTurnViewsWithUiCards(l, t, cards, deferUnmatchedTurns));
   }
 
   /** Older native pages are projected separately, without changing the visible tail. */

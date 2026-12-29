@@ -238,6 +238,19 @@ export class ClientChannelEvents {
       ...(input?.roomId ? { roomId: input.roomId } : {}),
     });
   }
+  artifactsChanged(input?: {
+    readonly artifactId?: string | undefined;
+    readonly threadId?: string | undefined;
+    readonly roomId?: string | undefined;
+  }): void {
+    this.publish({
+      type: "artifacts-changed",
+      cursor: { epoch: this.epoch, sequence: ++this.sequence },
+      ...(input?.artifactId ? { artifactId: input.artifactId } : {}),
+      ...(input?.threadId ? { threadId: input.threadId } : {}),
+      ...(input?.roomId ? { roomId: input.roomId } : {}),
+    });
+  }
   rolesChanged(): void {
     this.publish({
       type: "roles-changed",

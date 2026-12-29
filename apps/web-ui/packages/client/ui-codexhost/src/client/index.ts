@@ -161,6 +161,8 @@ import { SessionHarnessIcon, SessionRoleBadge } from "./SessionHarnessIcon.tsx";
 import { NativeGoalBar } from "./NativeGoalBar.tsx";
 import { registerComposerSuggestion } from "./register-composer-suggestion.ts";
 import { registerUiCards } from "./ui-cards/register-ui-cards.ts";
+import { composeArtifactLinkResolver } from "./artifacts/artifact-link-resolver.ts";
+import { registerArtifacts } from "./artifacts/register-artifacts.ts";
 import {
   dispatchRelayMigrationProgress,
   dispatchRelayStateChanged,
@@ -170,6 +172,8 @@ import {
 } from "./relay-migration-events.ts";
 import { SessionOpeningOverlayNotice } from "./SessionOpeningNotice.tsx";
 import { handleBoundDraftSession } from "./bind-draft-session.ts";
+import { artifactCommentsStore } from "./artifacts/annotations/artifact-comments-store.ts";
+import { parseArtifactSessionIdentity } from "./artifacts/session-binding.ts";
 import { registerConversationHeaderNotices } from "./register-header-notices.ts";
 import { HostUsageDock } from "./HostUsageDock.tsx";
 import type {
@@ -383,6 +387,7 @@ export function apply(ctx: ClientContext): void {
   );
   registerComposerSuggestion(ctx, NS);
   registerUiCards(ctx, NS);
+  registerArtifacts(ctx);
   const t = ctx.locale.bind(NS);
   const schedules = registerSchedules(ctx);
   registerMediaPreview(ctx);
@@ -1709,23 +1714,26 @@ export function apply(ctx: ClientContext): void {
     if (reference === undefined) return;
     return { sessionId, title: reference.title };
   };
-  const makeChatLinkResolver = (defaultHostId: () => string) =>
-    Object.assign(
-      (href: string) => {
-        const threadId = resolveThreadLinkSessionId(href, defaultHostId());
-        if (threadId === undefined) return;
-        const sessionId = threadId as SessionId;
-        const destination = new URL(window.location.href);
-        destination.searchParams.set("session", sessionId);
-        return {
-          href: destination.href,
-          open: () => ctx.uiWorkspace.openSession(sessionId),
-        };
-      },
-      {
-        autoLinkPattern: THREAD_LINK_PATTERN,
-        subscribe: (listener: () => void) => ctx.sessions.list.subscribe(listener),
-      },
+  const makeChatLinkResolver = (defaultHostId: () => string, sessionId?: SessionId) =>
+    composeArtifactLinkResolver(
+      Object.assign(
+        (href: string) => {
+          const threadId = resolveThreadLinkSessionId(href, defaultHostId());
+          if (threadId === undefined) return;
+          const targetSessionId = threadId as SessionId;
+          const destination = new URL(window.location.href);
+          destination.searchParams.set("session", targetSessionId);
+          return {
+            href: destination.href,
+            open: () => ctx.uiWorkspace.openSession(targetSessionId),
+          };
+        },
+        {
+          autoLinkPattern: THREAD_LINK_PATTERN,
+          subscribe: (listener: () => void) => ctx.sessions.list.subscribe(listener),
+        },
+      ),
+      { hostId: defaultHostId(), sessionId },
     );
   const defaultChatLinkResolver = makeChatLinkResolver(() => "local");
   ctx.provide("chatLinks", {
@@ -1761,7 +1769,8 @@ export function apply(ctx: ClientContext): void {
       };
     },
     resolve: defaultChatLinkResolver,
-    resolveForSession: (sessionId) => makeChatLinkResolver(() => hostIdOfSession(sessionId)),
+    resolveForSession: (sessionId) =>
+      makeChatLinkResolver(() => hostIdOfSession(sessionId), sessionId),
   });
   registerThreadReferenceDiscovery(ctx);
   registerDroppedFolders(ctx);
@@ -2315,6 +2324,14 @@ export function apply(ctx: ClientContext): void {
     sessions: ctx.sessions,
     bindVoice: (draftId: SessionId, threadId: SessionId) =>
       realtimeVoice.bindSession(draftId, threadId),
+    bindArtifactComments: (draftId: SessionId, threadId: SessionId) => {
+      const draftIdentity = parseArtifactSessionIdentity(draftId);
+      const canonicalIdentity = parseArtifactSessionIdentity(threadId);
+      artifactCommentsStore.rebindDraftThread(
+        draftIdentity?.originThreadId ?? draftId,
+        canonicalIdentity?.originThreadId ?? threadId,
+      );
+    },
     getConversation: () => ctx.get("conversation"),
     openSession: (sessionId: SessionId) => ctx.uiWorkspace.openSession(sessionId),
   };

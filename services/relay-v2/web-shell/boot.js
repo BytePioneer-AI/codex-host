@@ -3108,6 +3108,7 @@ export function shouldProxySameOriginPath(pathname, method = "GET", tunnelOnly =
     pathname === "/__codexhost_app_index__" ||
     pathname === "/__codexhost_asset_integrity__" ||
     pathname === "/codexhost-settings.js" ||
+    pathname === "/artifact-react-runtime.js" ||
     pathname === "/api" ||
     pathname.startsWith("/api/") ||
     pathname === "/plugins" ||

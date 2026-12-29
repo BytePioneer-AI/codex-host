@@ -1,0 +1,187 @@
+/* Reading-mode semantic callout cards, subtle left change-gutter bars, and heading version badges. */
+
+.callout {
+  --callout-accent: var(--dsw-alias-state-business-primary);
+  --callout-label: var(--dsw-alias-state-business-primary);
+}
+
+.calloutInfo {
+  --callout-accent: var(--dsw-alias-state-business-primary);
+  --callout-label: var(--dsw-alias-state-business-primary);
+}
+
+.calloutTip {
+  --callout-accent: var(--dsw-alias-state-success-primary);
+  --callout-label: var(--dsw-alias-state-success-primary);
+}
+
+.calloutImportant {
+  --callout-accent: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary) 56%,
+    var(--dsw-alias-state-error-primary)
+  );
+  --callout-label: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary) 52%,
+    var(--dsw-alias-state-error-primary)
+  );
+}
+
+.calloutWarn {
+  --callout-accent: var(--dsw-alias-state-warn-primary);
+  --callout-label: var(--dsw-alias-state-warn-label);
+}
+
+.calloutDanger {
+  --callout-accent: var(--dsw-alias-state-error-primary);
+  --callout-label: var(--dsw-alias-state-error-primary);
+}
+
+/* Higher specificity cleanly overrides the base blockquote rule inside document paper views. */
+blockquote.callout[data-artifact-callout] {
+  position: relative;
+  margin: 18px 0;
+  padding: 12px 16px;
+  border-radius: var(--dsw-radius-md);
+  border: var(--dsw-hairline-width) solid color-mix(in srgb, var(--callout-accent) 24%, transparent);
+  border-left: 3px solid var(--callout-accent);
+  background: color-mix(in srgb, var(--callout-accent) 7%, var(--dsw-alias-bg-base));
+  color: var(--dsw-alias-label-primary);
+}
+
+:global(body[data-ds-dark-theme]) blockquote.callout[data-artifact-callout] {
+  border-color: color-mix(in srgb, var(--callout-accent) 30%, transparent);
+  border-left-color: var(--callout-accent);
+  background: color-mix(in srgb, var(--callout-accent) 12%, var(--dsw-alias-bg-base));
+}
+
+blockquote.callout[data-artifact-callout] > p:last-child {
+  margin-bottom: 0;
+}
+
+blockquote.callout[data-artifact-callout] p {
+  color: var(--dsw-alias-label-primary);
+}
+
+.calloutHeader {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  padding: 2px 8px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--callout-accent) 14%, transparent);
+  color: var(--callout-label);
+  font: var(--dsw-font-xxxs-11);
+  font-weight: 600;
+  letter-spacing: var(--dsw-tracking-control);
+  line-height: 1.4;
+  user-select: none;
+}
+
+.calloutHeader::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+  background: var(--callout-accent);
+}
+
+.calloutNatural > p:first-child {
+  margin-top: 0;
+  color: var(--dsw-alias-label-primary);
+}
+
+.calloutNatural > p:first-child > strong:first-child {
+  color: var(--callout-label);
+  font-weight: 650;
+}
+
+.calloutEmptyLead {
+  display: none;
+}
+
+/* Restraint reading-mode change gutter bar: zero layout shift, safe in narrow sidebars. */
+.changedBlock {
+  position: relative;
+}
+
+.changedBlock::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: -10px;
+  width: 2.5px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-brand-primary);
+  pointer-events: none;
+}
+
+li.changedBlock::before {
+  left: -24px;
+}
+
+table.changedBlock::before {
+  left: 0;
+  top: 2px;
+  bottom: 2px;
+}
+
+/* Subtle vN pill badge appended to headings with direct or descendant changes. */
+.versionBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: var(--dsw-radius-pill);
+  border: var(--dsw-hairline-width) solid
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 28%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 11%, transparent);
+  color: var(--dsw-alias-brand-primary);
+  font: var(--dsw-font-xxxs-11);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: var(--dsw-tracking-control);
+  line-height: 1.45;
+  user-select: none;
+  white-space: nowrap;
+}
+
+:global(body[data-ds-dark-theme]) .versionBadge {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 36%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 18%, transparent);
+}
+
+@container (max-width: 640px) {
+  .changedBlock::before {
+    left: -8px;
+  }
+
+  li.changedBlock::before {
+    left: -20px;
+  }
+
+  table.changedBlock::before {
+    left: 0;
+  }
+}
+
+@media (max-width: 600px) {
+  .changedBlock::before {
+    left: -8px;
+  }
+
+  li.changedBlock::before {
+    left: -20px;
+  }
+
+  table.changedBlock::before {
+    left: 0;
+  }
+}

@@ -1,0 +1,81 @@
+/* Warm inline text highlights and numbered anchor pills for rendered document annotations. */
+
+.highlight {
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 18%, transparent);
+  color: inherit;
+  border-radius: var(--dsw-radius-xs);
+  border-bottom: 2px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 54%, transparent);
+  padding: 0 1px;
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.highlight:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 26%, transparent);
+  border-bottom-color: var(--dsw-alias-state-warn-primary);
+}
+
+.highlightSelected {
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 32%, transparent);
+  border-bottom-color: var(--dsw-alias-state-warn-primary);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-warn-primary) 55%, transparent);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: text-top;
+  min-width: 17px;
+  height: 17px;
+  margin: 0 2px 0 3px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-pill);
+  border: var(--dsw-hairline-width) solid
+    color-mix(in srgb, var(--dsw-alias-state-warn-primary) 48%, transparent);
+  background: var(--dsw-alias-state-warn-tertiary);
+  color: var(--dsw-alias-state-warn-label);
+  font: var(--dsw-font-xxxs-11);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.badge:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 28%, var(--dsw-alias-bg-base));
+  border-color: var(--dsw-alias-state-warn-primary);
+}
+
+.badgeSelected {
+  background: var(--dsw-alias-state-warn-primary);
+  border-color: var(--dsw-alias-state-warn-primary);
+  color: var(--dsw-alias-bg-base);
+}
+
+.badgeSelected:hover {
+  background: var(--dsw-alias-state-warn-primary);
+  color: var(--dsw-alias-bg-base);
+}
+
+.badge:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .highlight,
+  .badge {
+    transition: none;
+  }
+}

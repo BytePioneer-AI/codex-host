@@ -94,6 +94,7 @@ import { isGroupMethod } from "./group-room-requests.js";
 import { isScheduleMethod } from "./schedule-requests.js";
 import { mergeDeveloperInstructionsWithHostSkills } from "./host-skills-prompt.js";
 import { shouldInjectSidebarBrowserPrompt } from "./sidebar-browser-prompt.js";
+import { isArtifactsMethod } from "./artifacts/requests.js";
 import { isUiCardsMethod } from "./ui-cards-requests.js";
 
 const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
@@ -189,6 +190,7 @@ export async function prepareClientNativeThreadStart(
     {
       uiCards: allowUiCards,
       sidebarBrowser: allowSidebarBrowser,
+      artifacts: allowSidebarBrowser,
       environment,
     },
   );
@@ -215,7 +217,10 @@ export interface ClientInteractionSource {
   respondQuestion(response: JsonValue): Promise<boolean>;
 }
 
-export function toConsoleHostReply(message: JsonValue): ConsoleHostReply {
+export function toConsoleHostReply(
+  message: JsonValue,
+  options?: { readonly includeErrorData?: boolean },
+): ConsoleHostReply {
   if (isRecord(message) && "result" in message) {
     return { result: (message.result ?? null) as JsonValue };
   }
@@ -224,6 +229,9 @@ export function toConsoleHostReply(message: JsonValue): ConsoleHostReply {
     error: {
       code: typeof error?.code === "number" ? error.code : -32603,
       message: typeof error?.message === "string" ? error.message : "Host request failed",
+      ...(options?.includeErrorData && error?.data !== undefined
+        ? { data: error.data as JsonValue }
+        : {}),
     },
   };
 }
@@ -610,7 +618,8 @@ export class ClientChannelHost {
       method !== THREAD_TREE_DETACH_METHOD &&
       !isGroupMethod(method) &&
       !isScheduleMethod(method) &&
-      !isUiCardsMethod(method)
+      !isUiCardsMethod(method) &&
+      !isArtifactsMethod(method)
     ) {
       const location = await this.#host.locateExternalThread(params.threadId);
       if (location.kind === "error") return { error: location.error };

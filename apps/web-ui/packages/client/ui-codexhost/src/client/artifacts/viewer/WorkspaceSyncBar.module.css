@@ -1,0 +1,130 @@
+/* Restrained inline project file sync strip (rendered only when bound) and diff modal. */
+
+@keyframes syncBarReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 30px;
+  padding: 3px 16px;
+  background: var(--dsw-alias-bg-base);
+  box-shadow: inset 0 calc(var(--dsw-hairline-width) * -1) 0
+    color-mix(in srgb, var(--dsw-alias-border-l1) 70%, transparent);
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
+  flex: none;
+  animation: syncBarReveal var(--dsw-duration-normal) var(--dsw-ease-out) both;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.bar[data-needs-sync="true"] {
+  background: var(--dsw-specific-sidebar-fill);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.leadIcon {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.pathText {
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  color: var(--dsw-alias-label-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: none;
+}
+
+.actions :global(button) {
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.actions :global(button):active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.actionBtn {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.modalBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modalHint {
+  margin: 0;
+  font: var(--dsw-font-xs-13);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.modalError {
+  margin: 0;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.diffModal {
+  width: min(860px, calc(100vw - 40px));
+}
+
+.diffScroll {
+  max-height: 52vh;
+  overflow: auto;
+}
+
+@media (pointer: coarse) {
+  .actions :global(button) {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar {
+    animation: none;
+    transition: none;
+  }
+
+  .actions :global(button) {
+    transition: none;
+  }
+}

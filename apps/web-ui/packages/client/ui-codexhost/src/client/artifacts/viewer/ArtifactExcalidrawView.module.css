@@ -1,0 +1,258 @@
+/* Lazily loaded official Excalidraw whiteboard stage, dirty save capsule, source view, and floating pill dock. */
+
+.stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--dsw-alias-bg-base);
+  overflow: hidden;
+}
+
+.canvasHost {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.canvasHostHidden {
+  display: none;
+}
+
+.canvasHost :global(.excalidraw) {
+  width: 100%;
+  height: 100%;
+  --color-primary: var(--dsw-alias-brand-primary);
+}
+
+.loadingBox {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+}
+
+.dirtyBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  height: 22px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent);
+  color: var(--dsw-alias-state-warn-label);
+  font: var(--dsw-font-xxxs-strong-11);
+  white-space: nowrap;
+  flex: none;
+}
+
+.sourcePane {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px 24px 84px;
+}
+
+.sourceInner {
+  max-width: 960px;
+  margin: 0 auto;
+}
+
+.stateBox {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  gap: 10px;
+  padding: 32px 20px;
+  text-align: center;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xs-13);
+}
+
+.stateError {
+  max-width: 460px;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+}
+
+/* Non-blocking floating AI drafting bar over blank Excalidraw canvas (below top toolbar & hint line). */
+.blankAiOverlay {
+  position: absolute;
+  top: 104px;
+  left: 16px;
+  right: 16px;
+  z-index: 18;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+@keyframes saveBarEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes saveBarCenteredEnter {
+  from {
+    opacity: 0;
+    transform: translateX(50%) translateY(8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(50%) translateY(0) scale(1);
+  }
+}
+
+@keyframes dockEnter {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+
+/* Floating unsaved-changes capsule bar */
+.saveBar {
+  position: absolute;
+  right: 16px;
+  bottom: 62px;
+  z-index: 22;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 32px);
+  padding: 5px 8px;
+  border-radius: var(--dsw-radius-pill);
+  border: var(--dsw-hairline-width) solid
+    color-mix(in srgb, var(--dsw-alias-state-warn-primary) 36%, var(--dsw-alias-border-l2));
+  background: var(--dsw-menu-surface-fill);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  box-shadow: var(--dsw-elevation-prominent-shadow);
+  transform-origin: bottom right;
+  animation: saveBarEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
+}
+
+.saveBar :global(button) {
+  white-space: nowrap;
+  flex: none;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+/* Compact bottom-center glass pill dock (mode switch + SVG/PNG export) */
+.dock {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 24px);
+  padding: 4px 8px;
+  border-radius: var(--dsw-radius-pill);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-menu-surface-fill);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  box-shadow: var(--dsw-elevation-prominent-shadow);
+  overflow-x: auto;
+  transform-origin: bottom center;
+  animation: dockEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
+}
+
+.dock :global(button) {
+  white-space: nowrap;
+  flex: none;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.saveBar :global(button):active:not(:disabled),
+.dock :global(button):active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.dockDivider {
+  width: var(--dsw-hairline-width);
+  height: 16px;
+  background: var(--dsw-alias-border-l2);
+  flex: none;
+  margin: 0 2px;
+}
+
+@media (max-width: 730px) {
+  .blankAiOverlay {
+    top: 68px;
+    left: 12px;
+    right: 12px;
+  }
+
+  .dock {
+    bottom: 62px;
+  }
+
+  .saveBar {
+    right: 50%;
+    transform: translateX(50%);
+    bottom: 110px;
+    transform-origin: bottom center;
+    animation-name: saveBarCenteredEnter;
+  }
+}
+
+@media (max-width: 640px) {
+  .sourcePane {
+    padding: 12px 12px 96px;
+  }
+}
+
+@media (pointer: coarse) {
+  .dock :global(button),
+  .saveBar :global(button) {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .saveBar,
+  .dock {
+    animation: none;
+  }
+
+  .saveBar :global(button),
+  .dock :global(button) {
+    transition: none;
+  }
+}

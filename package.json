@@ -125,6 +125,10 @@
     "vitest": "4.1.10",
     "zod": "4.6.7"
   },
+  "overrides": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
   "allowScripts": {
     "@qodercn-ai/qodercn-agent-sdk@1.0.58": true,
     "@qoder-ai/qoder-agent-sdk@1.0.58": true

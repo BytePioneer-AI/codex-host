@@ -195,6 +195,7 @@ pub(super) fn clean(command: &mut Command) {
             || upper == "CODEXHOST_TRACE_SESSION_LIST"
             || upper == "CODEXHOST_EXTERNAL_CLIENT_PORT"
             || upper == "CODEXHOST_CLAUDE_CODE_ENTRYPOINT"
+            || upper == "CODEXHOST_ARTIFACTS_SHARE_API_URL"
         {
             continue;
         }

@@ -6,6 +6,7 @@ export * from "./skill-reference.js";
 export * from "./thread-watch-notice.js";
 export * from "./browser-handback-notice.js";
 export * from "./ui-card-receipt.js";
+export * from "./artifacts-pure.js";
 export * from "./thread-link.js";
 export * from "./desktop-attachments.js";
 export * from "./harness-route-limit.js";

@@ -12,6 +12,7 @@ import {
   type StateVector,
   type StateVectorKey,
 } from "@codexhost/shared-contracts/constants";
+import { ARTIFACTS_CAPABILITY } from "@codexhost/shared-contracts/artifacts";
 import { UI_CARDS_CAPABILITY, type ClientChannelCursor } from "@codexhost/shared-contracts";
 import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 
@@ -44,12 +45,20 @@ export interface HostUiCardsChangedPayload {
   readonly roomId?: string | undefined;
 }
 
+export interface HostArtifactsChangedPayload {
+  readonly artifactId?: string | undefined;
+  readonly threadId?: string | undefined;
+  readonly roomId?: string | undefined;
+  readonly reason?: string | undefined;
+}
+
 export interface SubscribeHostExtensionEventsOptions {
   readonly document?: Document | undefined;
   readonly onExtensionsChanged?: (revision: number) => void;
   readonly onThreadTreeChanged?: (() => void) | undefined;
   readonly onGroupsChanged?: ((roomId?: string) => void) | undefined;
   readonly onUiCardsChanged?: ((payload: HostUiCardsChangedPayload) => void) | undefined;
+  readonly onArtifactsChanged?: ((payload: HostArtifactsChangedPayload) => void) | undefined;
   readonly onHarnessInspectionChanged?:
     ((harnessId: string, directoryChanged?: boolean) => void) | undefined;
   readonly onReconnect?: (() => void) | undefined;
@@ -66,6 +75,13 @@ type BroadcastPayload =
       readonly cardId?: string;
       readonly threadId?: string;
       readonly roomId?: string;
+    }
+  | {
+      readonly type: "artifacts-changed";
+      readonly artifactId?: string;
+      readonly threadId?: string;
+      readonly roomId?: string;
+      readonly reason?: string;
     }
   | {
       readonly type: "harness-inspection-changed";
@@ -218,6 +234,30 @@ function createSharedEventStream(
     }
   };
 
+  const emitArtifactsChanged = (payload: HostArtifactsChangedPayload, propagate: boolean): void => {
+    if (disposed) return;
+    for (const listener of [...listeners]) {
+      try {
+        listener.onArtifactsChanged?.(payload);
+      } catch {
+        // Isolate subscriber errors.
+      }
+    }
+    if (propagate && channel) {
+      try {
+        channel.postMessage({
+          type: "artifacts-changed",
+          ...(payload.artifactId === undefined ? {} : { artifactId: payload.artifactId }),
+          ...(payload.threadId === undefined ? {} : { threadId: payload.threadId }),
+          ...(payload.roomId === undefined ? {} : { roomId: payload.roomId }),
+          ...(payload.reason === undefined ? {} : { reason: payload.reason }),
+        } satisfies BroadcastPayload);
+      } catch {
+        // Ignore closed-channel races during teardown.
+      }
+    }
+  };
+
   const emitHarnessInspectionChanged = (
     harnessId: string,
     propagate: boolean,
@@ -285,6 +325,7 @@ function createSharedEventStream(
       [GROUP_ROOMS_CAPABILITY]: "1",
       [AGENT_ROLES_CAPABILITY]: "1",
       [UI_CARDS_CAPABILITY]: "1",
+      [ARTIFACTS_CAPABILITY]: "1",
     });
     if (cursor !== undefined) {
       params.set("epoch", cursor.epoch);
@@ -371,6 +412,18 @@ function createSharedEventStream(
                         ...(typeof event.cardId === "string" ? { cardId: event.cardId } : {}),
                         ...(typeof event.threadId === "string" ? { threadId: event.threadId } : {}),
                         ...(typeof event.roomId === "string" ? { roomId: event.roomId } : {}),
+                      },
+                      true,
+                    );
+                  } else if (event.type === "artifacts-changed") {
+                    emitArtifactsChanged(
+                      {
+                        ...(typeof event.artifactId === "string"
+                          ? { artifactId: event.artifactId }
+                          : {}),
+                        ...(typeof event.threadId === "string" ? { threadId: event.threadId } : {}),
+                        ...(typeof event.roomId === "string" ? { roomId: event.roomId } : {}),
+                        ...(typeof event.reason === "string" ? { reason: event.reason } : {}),
                       },
                       true,
                     );
@@ -463,6 +516,16 @@ function createSharedEventStream(
           ...(typeof payload.cardId === "string" ? { cardId: payload.cardId } : {}),
           ...(typeof payload.threadId === "string" ? { threadId: payload.threadId } : {}),
           ...(typeof payload.roomId === "string" ? { roomId: payload.roomId } : {}),
+        },
+        false,
+      );
+    } else if (payload.type === "artifacts-changed") {
+      emitArtifactsChanged(
+        {
+          ...(typeof payload.artifactId === "string" ? { artifactId: payload.artifactId } : {}),
+          ...(typeof payload.threadId === "string" ? { threadId: payload.threadId } : {}),
+          ...(typeof payload.roomId === "string" ? { roomId: payload.roomId } : {}),
+          ...(typeof payload.reason === "string" ? { reason: payload.reason } : {}),
         },
         false,
       );

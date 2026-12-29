@@ -260,6 +260,7 @@ it("routes official and external fork, metadata, queue, configuration, command, 
   const expectedDeveloperInstructions = formatHostSkillsPrompt({
     uiCards: true,
     sidebarBrowser: true,
+    artifacts: true,
     environment: { HOME: home, USERPROFILE: home },
   });
   await host.handleClientRequest("thread/start", {

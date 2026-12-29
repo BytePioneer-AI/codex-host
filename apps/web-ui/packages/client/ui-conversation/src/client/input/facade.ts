@@ -79,7 +79,6 @@ import {
 import {
   addBrowserAnnotationItem,
   addBrowserAnnotationItems,
-  composeSubmissionPromptText,
   forgetFailedRecordItem,
   mergeFailedDraftRecords,
   removeBrowserAnnotationItem,
@@ -87,6 +86,12 @@ import {
   tryAddBrowserAnnotationItems,
   updateBrowserAnnotationNoteItem,
 } from "./browser-annotations.ts";
+import {
+  hasExternalComposerDraft,
+  runAttachmentOnlyFlight,
+  runDetachedSinkFlight,
+  subscribeExternalComposerDrafts,
+} from "./composer-submission-pipeline.ts";
 
 /** Popup face the shell needs (dismissal only; typed structurally to avoid a value import). */
 export interface PopupDismissFace {
@@ -100,6 +105,7 @@ export interface SubmittedDraftSnapshot {
   readonly responseAnnotations: readonly DraftResponseAnnotationInput[];
   readonly browserAnnotations: readonly BrowserElementAnnotation[];
   readonly attachmentIds: readonly DraftAttachmentId[];
+  readonly externalBlocks?: readonly string[] | undefined;
 }
 
 /**
@@ -110,6 +116,8 @@ export interface SubmittedDraftSnapshot {
 export interface SessionInputDeps {
   /** Session-scope ctx handed to claim.submit transactions. */
   actx: Context;
+  /** Owning Session identifier for external draft providers (e.g. Artifact annotations). */
+  sessionId?: string | undefined;
   /** Snapshot the Session facts before asynchronous command arbitration. */
   submissionState?: () => MessageSubmissionState;
   /** Notify one ordinary message attempt before reference serialization. */
@@ -383,6 +391,7 @@ export class SessionInputShell implements SessionInput {
   private readonly flightRetainers = new Set<() => void>();
 
   private readonly unsubscribeInbox: (() => void) | undefined;
+  private readonly unsubscribeExternalDrafts: () => void;
 
   constructor(private readonly deps: SessionInputDeps) {
     this.draftEditor = new DraftEditorRuntime({
@@ -404,6 +413,9 @@ export class SessionInputShell implements SessionInput {
     this.state = createSnapshotStore<InputState>(this.compose());
     this.unsubscribeInbox = deps.inbox?.subscribe(() => {
       this.publish();
+    });
+    this.unsubscribeExternalDrafts = subscribeExternalComposerDrafts(() => {
+      if (!this.disposed) this.publish();
     });
   }
 
@@ -1014,7 +1026,9 @@ export class SessionInputShell implements SessionInput {
     const timestamp = Date.now();
     let state: MessageSubmissionState | undefined;
     const hasAnnotations =
-      this.responseAnnotations.length > 0 || this.browserAnnotations.length > 0;
+      this.responseAnnotations.length > 0 ||
+      this.browserAnnotations.length > 0 ||
+      hasExternalComposerDraft(this.deps.sessionId);
     if (
       this.snapshot.phase === "plain" &&
       (this.snapshot.draft.trim() !== "" || this.attachmentIds.length > 0 || hasAnnotations)
@@ -1035,53 +1049,27 @@ export class SessionInputShell implements SessionInput {
       if (this.snapshot.phase === "plain") {
         const attachmentIds = [...this.attachmentIds];
         const controller = new AbortController();
-        const requestIds: string[] = [];
         this.attachmentFlightSeq += 1;
         const flight = this.attachmentFlightSeq;
         this.attachmentFlights.set(flight, { controller, attachmentIds });
         this.commitSend(attachmentIds);
         this.notifySubmission(submission);
-        const release = this.retainFlight();
-        const onRequestId =
-          this.deps.onSubmissionRegistered === undefined
-            ? undefined
-            : (requestId: string): void => {
-                requestIds.push(requestId);
-                this.deps.onSubmissionRegistered?.(requestId, {
-                  draft: "",
-                  occurrences: [],
-                  responseAnnotations: [],
-                  browserAnnotations: [],
-                  attachmentIds,
-                });
-              };
-        let pending: Promise<SubmitOutcome>;
-        try {
-          pending = this.deps.defaultSink("", attachmentIds, mode, controller.signal, onRequestId);
-        } catch (error) {
-          release();
-          throw error;
-        }
-        void pending
-          .then(
-            (outcome) => {
-              if (this.disposed || !this.attachmentFlights.delete(flight)) return;
-              if (outcome.kind === "success") {
-                this.syncMemoryDraft();
-                return;
-              }
-              for (const requestId of requestIds) this.deps.onSubmissionFailed?.(requestId);
-              this.restoreAttachments(attachmentIds);
-              if (outcome.text !== undefined) this.notify("error", outcome.text);
-            },
-            (error: unknown) => {
-              if (this.disposed || !this.attachmentFlights.delete(flight)) return;
-              for (const requestId of requestIds) this.deps.onSubmissionFailed?.(requestId);
-              this.restoreAttachments(attachmentIds);
-              this.notify("error", error instanceof Error ? error.message : String(error));
-            },
-          )
-          .finally(release);
+        runAttachmentOnlyFlight({
+          attachmentIds,
+          mode,
+          submission,
+          signal: controller.signal,
+          retainFlight: () => this.retainFlight(),
+          onSubmissionRegistered: this.deps.onSubmissionRegistered,
+          onSubmissionFailed: this.deps.onSubmissionFailed,
+          defaultSink: this.deps.defaultSink,
+          shouldContinue: () => !this.disposed && this.attachmentFlights.delete(flight),
+          onSuccess: () => this.syncMemoryDraft(),
+          onRestore: (ids, errText) => {
+            this.restoreAttachments(ids);
+            if (errText !== undefined) this.notify("error", errText);
+          },
+        });
       }
       return;
     }
@@ -1342,6 +1330,7 @@ export class SessionInputShell implements SessionInput {
     this.disposed = true;
     this.dispatchRun({ type: "release" });
     this.unsubscribeInbox?.();
+    this.unsubscribeExternalDrafts();
     this.draftEditor.dispose();
     this.detachedDrafts.clear();
     this.failedDetached.clear();
@@ -1523,90 +1512,40 @@ export class SessionInputShell implements SessionInput {
       this.failedRestorePrefix = undefined;
       this.failedRestoreRev = undefined;
     }
-    const release = this.retainFlight();
-    // Only the body is trimmed: the annotation block carries the Desktop
-    // contract's own leading and trailing newlines.
     const hasAnnotationAnchor = responseAnnotations.some((entry) => entry.anchor !== undefined);
     const annotationInputs: readonly DraftResponseAnnotationInput[] = responseAnnotations.map(
       (entry) => copyAnnotationInput(entry),
     );
-    const onRequestId =
-      hasAnnotationAnchor || this.deps.onSubmissionRegistered !== undefined
-        ? (requestId: string): void => {
-            record.requestIds.push(requestId);
-            if (hasAnnotationAnchor) {
-              this.rememberSubmittedAnnotations(requestId, responseAnnotations);
-            }
-            this.deps.onSubmissionRegistered?.(requestId, {
-              draft,
-              occurrences,
-              responseAnnotations: annotationInputs,
-              browserAnnotations,
-              attachmentIds,
-            });
-          }
-        : undefined;
-    const send = (text: string): Promise<SubmitOutcome> =>
-      this.deps.defaultSink(
-        composeSubmissionPromptText(responseAnnotations, browserAnnotations, text.trim()),
-        attachmentIds,
-        mode,
-        attempt.signal,
-        onRequestId,
-      );
-    const runSend = (text: string): void => {
-      let pending: Promise<SubmitOutcome>;
-      try {
-        pending = send(text);
-      } catch (error) {
-        release();
-        throw error;
-      }
-      this.settleSink(attempt, pending, release);
-    };
-    if (occurrences.length === 0) {
-      runSend(draft);
-      return;
-    }
-    const inputTriggers = this.deps.inputTriggers?.();
-    void Promise.all(
-      occurrences.map(async (o) => {
-        if (inputTriggers === undefined)
-          throw new Error(`no serializer for reference source "${o.source}"`);
-        return {
-          offset: o.offset,
-          length: o.length,
-          text: await inputTriggers.serializeReference(o.source, o.ref, attempt.signal),
-        };
-      }),
-    ).then(
-      (parts) => {
-        if (this.disposed) {
-          release();
-          return;
-        }
-        // Splice model forms over their clipboard ranges (offsets are
-        // clipboard-projection; parts arrive offset-sorted since chips walk in
-        // document order).
-        let out = "";
-        let cursor = 0;
-        for (const part of parts) {
-          out += draft.slice(cursor, part.offset) + part.text;
-          cursor = part.offset + part.length;
-        }
-        out += draft.slice(cursor);
-        runSend(out);
+    runDetachedSinkFlight({
+      sessionId: this.deps.sessionId,
+      attempt,
+      draft,
+      mode,
+      occurrences,
+      attachmentIds,
+      responseAnnotations,
+      browserAnnotations,
+      annotationInputs,
+      hasAnnotationAnchor,
+      inputTriggers: this.deps.inputTriggers?.(),
+      retainFlight: () => this.retainFlight(),
+      isDisposed: () => this.disposed,
+      isDead: (target) => this.dead(target),
+      rememberSubmittedAnnotations: (requestId, annotations) =>
+        this.rememberSubmittedAnnotations(requestId, annotations),
+      onRecordRequestId: (requestId) => {
+        record.requestIds.push(requestId);
       },
-      (error: unknown) => {
-        try {
-          if (this.dead(attempt)) return;
-          const message = error instanceof Error ? error.message : String(error);
-          this.settleDetachedFailure(attempt, message);
-        } finally {
-          release();
-        }
+      onSubmissionRegistered: this.deps.onSubmissionRegistered,
+      defaultSink: this.deps.defaultSink,
+      onSuccess: (settledAttempt, outcome) => {
+        this.detachedDrafts.delete(settledAttempt.seq);
+        this.dispatchRun({ type: "sink-settled", attempt: settledAttempt, ok: true, outcome });
       },
-    );
+      onFailure: (failedAttempt, message) => {
+        this.settleDetachedFailure(failedAttempt, message);
+      },
+    });
   }
 
   private notifySubmission(submission: MessageSubmission | undefined): void {
@@ -1616,34 +1555,6 @@ export class SessionInputShell implements SessionInput {
     } catch (_error) {
       /* Notification consumers cannot interrupt submission. */
     }
-  }
-
-  /** Settle one detached default send independently of other sends. */
-  private settleSink(
-    attempt: SubmitAttempt,
-    pending: Promise<SubmitOutcome>,
-    release: () => void,
-  ): void {
-    pending
-      .then(
-        (outcome) => {
-          if (this.dead(attempt)) return;
-          if (outcome.kind !== "success") {
-            this.settleDetachedFailure(attempt, outcome.text);
-            return;
-          }
-          this.detachedDrafts.delete(attempt.seq);
-          this.dispatchRun({ type: "sink-settled", attempt, ok: true, outcome });
-        },
-        (error: unknown) => {
-          if (this.dead(attempt)) return;
-          this.settleDetachedFailure(
-            attempt,
-            error instanceof Error ? error.message : String(error),
-          );
-        },
-      )
-      .finally(release);
   }
 
   /** Restore one failed detached send without overwriting text entered after a restoration. */
@@ -1890,6 +1801,7 @@ export class SessionInputShell implements SessionInput {
           }),
       responseAnnotations: this.responseAnnotations,
       browserAnnotations: this.browserAnnotations,
+      ...(hasExternalComposerDraft(this.deps.sessionId) ? { hasExternalDrafts: true } : {}),
       ...(this.hoveredResponseAnnotationId === undefined
         ? {}
         : { hoveredResponseAnnotationId: this.hoveredResponseAnnotationId }),

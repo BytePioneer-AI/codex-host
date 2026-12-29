@@ -24,6 +24,14 @@
       "types": "./dist/sidebar-browser.d.ts",
       "import": "./dist/sidebar-browser.js"
     },
+    "./artifacts": {
+      "types": "./dist/artifacts-pure.d.ts",
+      "import": "./dist/artifacts-pure.js"
+    },
+    "./artifact-jsx": {
+      "types": "./dist/artifact-jsx-transpiler.d.ts",
+      "import": "./dist/artifact-jsx-transpiler.js"
+    },
     "./chrome-extension-browser": {
       "types": "./dist/chrome-extension-browser.d.ts",
       "import": "./dist/chrome-extension-browser.js"

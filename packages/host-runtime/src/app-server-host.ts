@@ -13007,9 +13007,12 @@ export class AppServerHost {
     thread: ExternalThread,
     expectedItemId?: string,
   ): Promise<void> {
+    // An autonomous Turn can finish while a refused start is still being persisted.
+    // Only the original caller can judge that refusal against the pre-start sequence.
     if (
       this.#closeRequested ||
       this.#externalRuntime.get(thread.id) !== thread ||
+      this.#queuedTurnStarts.has(thread.id) ||
       this.#externalThreadBusy(thread) ||
       this.#pendingExternalCommandRequests.has(thread.id) ||
       this.#externalQueue.isPaused(thread.id) ||

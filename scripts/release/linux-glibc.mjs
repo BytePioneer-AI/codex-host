@@ -12,6 +12,7 @@ export const LINUX_NATIVE_EXECUTABLES = Object.freeze([
   "bin/codexhost",
   "libexec/codexhost-shim",
   "libexec/codexhost-updater",
+  "libexec/codexhost-chrome-host",
 ]);
 
 function compareVersion(left, right) {

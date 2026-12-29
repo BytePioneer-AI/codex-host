@@ -3,7 +3,6 @@
   "address.placeholder": "Adresse suchen oder eingeben",
   "address.unknown": "Die Seite hat navigiert; dieser Träger kann die neue URL nicht lesen.",
   "back": "Zurück",
-  "error.application-origin": "Der eingebettete Browser kann die DSH-Anwendung nicht selbst öffnen.",
   "error.credentials": "Adressen dürfen keinen Benutzernamen und kein Passwort enthalten.",
   "error.empty": "Geben Sie eine Adresse ein.",
   "error.invalid": "Diese Adresse ist ungültig oder zu lang.",

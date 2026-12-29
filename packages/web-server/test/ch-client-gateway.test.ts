@@ -10,6 +10,7 @@ import { it } from "node:test";
 import { gunzipSync } from "node:zlib";
 import {
   AGENT_ROLES_CAPABILITY,
+  ARTIFACTS_OPEN_LOCAL_METHOD,
   EXTENSION_STAR_BACKFILL_GET_METHOD,
   EXTENSION_STAR_BACKFILL_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
@@ -1253,4 +1254,54 @@ it("clears in-flight probes started during a failed mutation", { timeout: 10_000
 
   staleProbeGate.resolve({ status: "stale" });
   assert.deepEqual(await midFlightProbe, { result: { status: "stale" } });
+});
+
+it("blocks non-local callers and remote peer hostId on codexhost/artifacts/openLocal with 403", async (t) => {
+  const host = new FakeChChannel();
+  let hostCalls = 0;
+  t.mock.method(host, "request", async () => {
+    hostCalls += 1;
+    return { ok: true };
+  });
+
+  const server = createServer((request, response) => {
+    const isRemote = request.headers["x-test-remote"] === "1";
+    void serveChClientGateway(host, request, response, {
+      auth: isRemote
+        ? { userId: "u1", sessionId: "s1", source: "relay" }
+        : { userId: "u1", sessionId: "s1", source: "local" },
+      trust: { trustedProxies: new Set() },
+      resolvePeerHost: () => ({ realtime: host }),
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+
+  const remoteRes = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-test-remote": "1" },
+    body: JSON.stringify({
+      method: ARTIFACTS_OPEN_LOCAL_METHOD,
+      params: { artifactId: "art_01ARZ3NDEKTSV4RRFFQ69G5FAV", action: "open" },
+    }),
+  });
+  assert.equal(remoteRes.status, 403);
+  assert.equal(hostCalls, 0);
+
+  const peerRes = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      method: ARTIFACTS_OPEN_LOCAL_METHOD,
+      hostId: "remote-peer:node-a",
+      params: { artifactId: "art_01ARZ3NDEKTSV4RRFFQ69G5FAV", action: "open" },
+    }),
+  });
+  assert.equal(peerRes.status, 403);
+  assert.equal(hostCalls, 0);
 });

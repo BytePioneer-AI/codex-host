@@ -81,6 +81,22 @@
   -webkit-app-region: drag;
 }
 
+/* Drag regions are geometry in tree order: overflow does not clip them, so a
+   button scrolled out above its scroller still punches a hole in ::before.
+   Reclaim the caption after all frame content, from the end of the sidebar's
+   caption controls (Forward's touch target ends at 128px) to the window
+   buttons. Portalled overlays come later still and keep their own controls. */
+:global([data-windows-titlebar]:not([data-fullscreen])) .frame::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: var(--dsh-windows-caption-width);
+  left: var(--dsh-windows-menu-start, 128px);
+  height: var(--dsh-windows-titlebar-height);
+  pointer-events: none;
+  -webkit-app-region: drag;
+}
+
 /* When the sidebar column is absent (collapsed desktop or phone layout), the
    Windows caption bar spans the full width directly above the flush content
    surface and paints its own bottom hairline consistently across drawer state. */
@@ -324,14 +340,22 @@
   }
 }
 
-/* The constant step below the window's top strip (traffic lights, sidebar
-   toggle, shell.leading controls), the same in both sidebar states. Entry
-   pages in the main panel (plugin manager, settings-like pages — not the
-   conversation, which owns its header) pad their top by it so their leading
-   content clears the strip, and overlay primitives add their own safe inset.
-   Declared on the root element rather than the frame so
-   overlays portalled to document.body inherit it too. */
+/* Viewport top clearance below the window's top strip (traffic lights, sidebar
+   toggle, shell.leading controls). Declared on the root element so portalled
+   overlays on document.body, overlayTopMargin(), and the desktop shell zoom
+   toast inherit it. Inside .frame on macOS, the expanded sidebar column hosts
+   the window controls, so .frame clears it to 0px and restores 48px only when
+   the sidebar column is absent (collapsed desktop sidebar or phone viewport),
+   where traffic lights and/or .leadingSeat float over .centerCol. */
 :global(html[data-platform="darwin"]) {
+  --dsh-frame-top-clearance: 48px;
+}
+
+:global(html[data-platform="darwin"]) .frame {
+  --dsh-frame-top-clearance: 0px;
+}
+
+:global(html[data-platform="darwin"]) .frame:is([data-sidebar-hidden], [data-phone]) {
   --dsh-frame-top-clearance: 48px;
 }
 
@@ -660,6 +684,15 @@
   touch-action: pan-y pinch-zoom;
 }
 
+/* Let the full-bleed wallpaper show through the phone stage at rest, while
+   keeping the pushed stage card opaque when the left drawer opens so sidebar
+   rows never bleed through the scaled card. */
+:global(body[data-codexhost-wallpaper])
+  .frame[data-phone]
+  .phoneStage:not([data-phone-stage-active="left"]) {
+  background: transparent;
+}
+
 .frame[data-phone] .phoneStage > .centerCol {
   flex: 1 1 auto;
   width: 100%;
@@ -758,8 +791,18 @@
   top: var(--dsh-windows-titlebar-height);
 }
 
+:global(body[data-codexhost-wallpaper]) .phoneDrawer {
+  background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 22%, transparent);
+}
+
+:global(body[data-ds-dark-theme][data-codexhost-wallpaper]) .phoneDrawer {
+  background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 26%, transparent);
+}
+
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
-  .phoneDrawer {
+  .phoneDrawer,
+  :global(body[data-codexhost-wallpaper]) .phoneDrawer,
+  :global(body[data-ds-dark-theme][data-codexhost-wallpaper]) .phoneDrawer {
     background: var(--dsw-specific-sidebar-fill);
   }
 }

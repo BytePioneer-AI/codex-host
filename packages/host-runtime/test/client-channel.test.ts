@@ -245,23 +245,23 @@ describe("public authenticated owner channel", () => {
           ...(fails ? { error: { code: -1, message: "unavailable" } } : { result: { data: [] } }),
         })}\n`,
       );
+      const account = await readJsonLine(fixture.official.stdin);
+      expect(account.method).toBe("account/read");
+      fixture.official.stdout.write(
+        `${JSON.stringify({
+          id: account.id,
+          result: {
+            requiresOpenaiAuth: true,
+            account: { type: "chatgpt", email: "a@example.com", accountId: "account-a" },
+          },
+        })}\n`,
+      );
+      const config = await readJsonLine(fixture.official.stdin);
+      expect(config.method).toBe("config/read");
+      fixture.official.stdout.write(
+        `${JSON.stringify({ id: config.id, result: { config: {}, origins: {} } })}\n`,
+      );
       if (!fails) {
-        const account = await readJsonLine(fixture.official.stdin);
-        expect(account.method).toBe("account/read");
-        fixture.official.stdout.write(
-          `${JSON.stringify({
-            id: account.id,
-            result: {
-              requiresOpenaiAuth: true,
-              account: { type: "chatgpt", email: "a@example.com", accountId: "account-a" },
-            },
-          })}\n`,
-        );
-        const config = await readJsonLine(fixture.official.stdin);
-        expect(config.method).toBe("config/read");
-        fixture.official.stdout.write(
-          `${JSON.stringify({ id: config.id, result: { config: {}, origins: {} } })}\n`,
-        );
         const permission = await readJsonLine(fixture.official.stdin);
         expect(permission.method).toBe("permissionProfile/list");
         fixture.official.stdout.write(
@@ -2274,6 +2274,7 @@ describe("bounded invalidation recovery", () => {
       const skillsHint = formatHostSkillsPrompt({
         uiCards: true,
         sidebarBrowser: true,
+        artifacts: true,
         dataDirectory: fixture.mappingStoreDirectory,
       });
       expect(snapshot.value.turns[0]?.input[0]?.text).toBe(

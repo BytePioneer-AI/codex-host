@@ -13,6 +13,7 @@ import {
   resolveThreadLinkTargets,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import { sessionUrlFor, type SessionCatalogLookup } from "../chat-links.ts";
+import { composeArtifactLinkResolver } from "../artifacts/artifact-link-resolver.ts";
 import {
   classifyLinkPath,
   MarkdownDelegateProvider,
@@ -335,27 +336,32 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
       "local",
     [threadId, remoteProxySessionId],
   );
-  const resolveThreadLink = useMemo<MarkdownLinkResolver | undefined>(() => {
-    if (onJumpThread === undefined) return undefined;
-    const resolver = (href: string) => {
-      const rawTargets = resolveThreadLinkTargets(href, senderHostId);
-      if (rawTargets === undefined) return undefined;
-      const targets =
-        sessionCatalog === undefined
-          ? rawTargets
-          : orderThreadLinkTargets(rawTargets, sessionCatalog.isKnown);
-      const targetSessionId = targets.sessionId;
-      return {
-        href: sessionUrlFor(targetSessionId),
-        open: () => {
-          onJumpThread(targetSessionId, targets.fallbackSessionId);
-        },
-      };
-    };
-    return Object.assign(resolver, {
-      autoLinkPattern: THREAD_LINK_PATTERN,
-      ...(sessionCatalog === undefined ? {} : { subscribe: sessionCatalog.subscribe }),
-    });
+  const resolveThreadLink = useMemo<MarkdownLinkResolver>(() => {
+    const baseResolver: MarkdownLinkResolver | undefined =
+      onJumpThread === undefined
+        ? undefined
+        : Object.assign(
+            (href: string) => {
+              const rawTargets = resolveThreadLinkTargets(href, senderHostId);
+              if (rawTargets === undefined) return undefined;
+              const targets =
+                sessionCatalog === undefined
+                  ? rawTargets
+                  : orderThreadLinkTargets(rawTargets, sessionCatalog.isKnown);
+              const targetSessionId = targets.sessionId;
+              return {
+                href: sessionUrlFor(targetSessionId),
+                open: () => {
+                  onJumpThread(targetSessionId, targets.fallbackSessionId);
+                },
+              };
+            },
+            {
+              autoLinkPattern: THREAD_LINK_PATTERN,
+              ...(sessionCatalog === undefined ? {} : { subscribe: sessionCatalog.subscribe }),
+            },
+          );
+    return composeArtifactLinkResolver(baseResolver, { hostId: senderHostId });
   }, [onJumpThread, senderHostId, sessionCatalog]);
 
   return (

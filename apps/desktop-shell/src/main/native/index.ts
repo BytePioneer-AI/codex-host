@@ -13,6 +13,11 @@ import {
   type NativeOcclusionBridge,
   type ShellCoreHostContext,
 } from "../../shared/contracts.js";
+import {
+  QuitConfirmController,
+  readWarnBeforeQuit,
+  saveWarnBeforeQuitSafe,
+} from "../core/quit-confirm.js";
 import { resolveIconsDir } from "../core/shell-paths.js";
 import { createCollabCookieSyncClient } from "./cookie-import/collab-sync.js";
 import {
@@ -44,6 +49,7 @@ import {
   type NotificationPlatform,
   type NotificationRecord,
 } from "./notifications.js";
+import { createQuitConfirmHud } from "./quit-confirm-hud.js";
 import {
   SIDEBAR_BROWSER_PARTITION,
   createSidebarBrowserController,
@@ -62,6 +68,7 @@ export * from "./fonts.js";
 export * from "./macos-bridge.js";
 export * from "./notification-sound.js";
 export * from "./notifications.js";
+export * from "./quit-confirm-hud.js";
 export * from "./sidebar-browser.js";
 export * from "./tray-menu.js";
 export * from "./windows-badge.js";
@@ -97,6 +104,7 @@ export interface NativeCapabilities {
   readonly downloads: DownloadController;
   readonly notifications: NotificationController;
   readonly trayMenu: TrayAndMenuController;
+  readonly quitConfirm: QuitConfirmController;
   readonly occlusion: NativeOcclusionBridge;
   readonly macosBridge: MacosBridge;
   allowSetForegroundAny(): boolean;
@@ -324,8 +332,31 @@ export function createNativeCapabilities(
     ...(deps.onDownloadEvent ? { onEvent: deps.onDownloadEvent } : {}),
   });
 
+  const quitConfirmHud = createQuitConfirmHud({
+    electron,
+    platform: ctx.platform,
+    getLocale: () => deps.locale ?? electron.app.getLocale(),
+    getMainWindow: deps.getMainWindow,
+  });
+  const quitConfirm = new QuitConfirmController({
+    enabled: readWarnBeforeQuit(ctx.dataDir),
+    hud: quitConfirmHud,
+    onQuit: () => ctx.quitApp(),
+    onEnabledChange: (enabled) => {
+      saveWarnBeforeQuitSafe(ctx.dataDir, enabled);
+    },
+  });
+
   const menuActions: ShellMenuActions = {
     ...createDefaultMenuActions(ctx, electron, deps.getMainWindow, locale),
+    quit: (options) =>
+      quitConfirm.requestQuit({
+        triggeredByAccelerator: Boolean(options?.triggeredByAccelerator),
+        platform: ctx.platform,
+      }),
+    setWarnBeforeQuit: (enabled) => {
+      quitConfirm.setEnabled(enabled);
+    },
     ...deps.menuActions,
   };
   const trayMenu = createTrayAndMenuController(ctx, {
@@ -337,6 +368,9 @@ export function createNativeCapabilities(
     getMainWindow: deps.getMainWindow,
     getWindowById: deps.getWindowById,
     openSession: (sessionId) => notifications.openSession(sessionId),
+    getWarnBeforeQuit: () => quitConfirm.isEnabled,
+    dismissQuitConfirm: () => quitConfirm.beginStopping(),
+    onDispose: () => quitConfirm.dispose(),
     showError: (message) => electron.dialog.showErrorBox("CodexHost", message),
   });
 
@@ -387,6 +421,7 @@ export function createNativeCapabilities(
     downloads,
     notifications,
     trayMenu,
+    quitConfirm,
     occlusion: createOcclusionBridge(macosBridge),
     macosBridge,
     allowSetForegroundAny: createWindowsForegroundHandoff(ctx, deps.getMainWindow),
@@ -398,6 +433,7 @@ export function createNativeCapabilities(
       void cookieImport.cancel();
       downloads.cancelAll();
       notifications.dispose();
+      quitConfirm.dispose();
       trayMenu.dispose();
     },
   };

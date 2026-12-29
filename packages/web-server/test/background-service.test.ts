@@ -99,12 +99,8 @@ test("one-shot save reports changed, unchanged and invalid options without start
 
 test("background HTTP publishes only private Web access data after listening", async (t) => {
   const data = fixture(t);
-  const reservation = createServer();
-  reservation.listen(0, "127.0.0.1");
-  await once(reservation, "listening");
-  const port = (reservation.address() as { port: number }).port;
-  await new Promise<void>((done) => reservation.close(() => done()));
-  saveServiceOptions(data, { port: String(port) });
+  // Let the background listener select its own port. A released reservation can be reused
+  // by another test before the child binds. Explicit port conflicts are covered below.
   const ready = data.path("ready.json");
   const url = await startServer(
     t,
@@ -121,6 +117,7 @@ test("background HTTP publishes only private Web access data after listening", a
     },
   );
   assert.equal(new URL(url).hostname, "127.0.0.1");
+  assert.ok(Number(new URL(url).port) > 0);
   const record = JSON.parse(readFileSync(ready, "utf8"));
   assert.deepEqual(record, { address: url.split("?")[0], loginUrl: url });
   if (process.platform !== "win32") assert.equal(statSync(ready).mode & 0o077, 0);

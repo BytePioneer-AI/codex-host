@@ -12,6 +12,8 @@ import {
   CODEX_RESET_CREDITS_CONSUME_METHOD,
   DROPPED_FOLDER_RESOLVE_METHOD,
   GITHUB_STAR_ADD_METHOD,
+  ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
+  ANNUAL_REPORT_PROMPT_GET_METHOD,
   GITHUB_STAR_PROMPT_ACTION_METHOD,
   GITHUB_STAR_PROMPT_GET_METHOD,
   HARNESS_INSTALLATION_METHOD,
@@ -24,6 +26,8 @@ import {
   VOICE_PREPARE_METHOD,
 } from "@codexhost/shared-contracts/constants";
 import type {
+  AnnualReportPromptGetParams,
+  AnnualReportPromptGetResult,
   CodexAccountListResult,
   CodexAccountUsageResult,
   CodexInstallationState,
@@ -581,6 +585,47 @@ export async function acknowledgeReleaseAnnouncement(version: string) {
     throw new Error(reply.error.message ?? "Release announcement acknowledge failed");
 }
 
+export async function getAnnualReportPrompt(
+  signal: AbortSignal,
+  params: AnnualReportPromptGetParams = {},
+): Promise<AnnualReportPromptGetResult> {
+  const response = await fetch("api/ch/v1/rpc", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      method: ANNUAL_REPORT_PROMPT_GET_METHOD,
+      params,
+    }),
+    signal,
+  });
+  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
+  const reply = (await response.json()) as {
+    result?: AnnualReportPromptGetResult;
+    error?: { message?: string };
+  };
+  if (reply.error) throw new Error(reply.error.message ?? "Annual report prompt check failed");
+  return reply.result as AnnualReportPromptGetResult;
+}
+
+export async function acknowledgeAnnualReportPrompt(year: number): Promise<void> {
+  const response = await fetch("api/ch/v1/rpc", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      method: ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
+      params: { year },
+    }),
+  });
+  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
+  const reply = (await response.json()) as {
+    error?: { message?: string };
+  };
+  if (reply.error)
+    throw new Error(reply.error.message ?? "Annual report prompt acknowledge failed");
+}
+
 const voiceStatusListeners = new Set<() => void>();
 
 function notifyVoiceStatusChanged(): void {
@@ -857,6 +902,9 @@ export const accessTokenApi = {
   revokeProjectLink: async (id: string): Promise<void> => {
     await call("codexhost/projectLinkRevoke", { id });
   },
+  setProjectLinkRoute: async (route: WebAccessRouteKind | null): Promise<void> => {
+    await call("codexhost/projectSharingSet", { route });
+  },
   setProjectSharing: async (enabled: boolean): Promise<void> => {
     await call("codexhost/projectSharingSet", { enabled });
   },
@@ -877,11 +925,14 @@ export const accessTokenApi = {
     call<WebBackgroundState["autostart"]>("codexhost/autostartSet", { enabled }),
   serve: async (enabled: boolean): Promise<{ state: WebTailscaleState; error?: string }> =>
     call<{ state: WebTailscaleState; error?: string }>("codexhost/tailscaleServeSet", { enabled }),
-  get: async (): Promise<WebAccessState> => call<WebAccessState>("codexhost/accessTokenGet", {}),
+  get: async (): Promise<WebAccessState> =>
+    call<WebAccessState>("codexhost/accessTokenGet", { includeProjectLinkRoute: true }),
   activeRoutes: (signal: AbortSignal) =>
     call<WebAccessRouteKind[]>("codexhost/accessRoutesGet", {}, { signal }),
   regenerate: async (): Promise<WebAccessState> => {
-    const next = await call<WebAccessState>("codexhost/accessTokenRegenerate", {});
+    const next = await call<WebAccessState>("codexhost/accessTokenRegenerate", {
+      includeProjectLinkRoute: true,
+    });
     const relayV2 = getRelayV2Global();
     if (
       typeof next.secret === "string" &&

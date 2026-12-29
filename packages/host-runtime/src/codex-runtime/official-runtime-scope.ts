@@ -28,6 +28,7 @@ import type { OfficialAppServerConnection } from "../official-app-server-connect
 import { officialStartupReason } from "../official-process-lifecycle.js";
 import { NativeAsyncQuestions } from "../native-async-questions.js";
 import type { CodexRuntimeOutput } from "./codex-runtime.js";
+import type { RoleInsertion } from "./official-role-replay.js";
 import {
   OfficialRuntimeOwner,
   type OfficialClientSession,
@@ -46,7 +47,9 @@ export interface OfficialRuntimeRecoveryOptions {
 
 /** Scoped stop/start handles usable inside `OfficialRuntimeScope.withMaintenance`. */
 export interface OfficialRuntimeMaintenanceControl {
-  start(): Promise<void>;
+  start(options?: { readonly publishReady?: boolean }): Promise<void>;
+  /** Release the ready gate after `start({ publishReady: false })` verification succeeds. */
+  publishReady(): void;
   stop(): Promise<void>;
 }
 
@@ -120,13 +123,22 @@ export class OfficialRuntimeScope {
     return this.#startCore();
   }
 
-  #startCore(): Promise<void> {
+  #startCore(options?: { readonly publishReady?: boolean }): Promise<void> {
+    const shouldPublishReady = options?.publishReady !== false;
     if (this.#closed) return Promise.reject(new Error("Official Codex is unavailable"));
-    if (this.#stopping) return this.#stopping.then(() => this.#startCore());
-    if (this.#starting) return this.#starting;
-    if (this.#started && (!this.#recovery || this.owner.running)) return Promise.resolve();
+    if (this.#stopping) return this.#stopping.then(() => this.#startCore(options));
+    if (this.#starting) {
+      return shouldPublishReady
+        ? this.#starting.then(() => this.#publishReadyIfRunning())
+        : this.#starting;
+    }
+    if (this.#started && (!this.#recovery || this.owner.running)) {
+      if (shouldPublishReady) this.#publishReadyIfRunning();
+      return Promise.resolve();
+    }
     if (!this.#started && this.owner.running) {
       this.#started = true;
+      if (shouldPublishReady) this.#publishReadyIfRunning();
       return Promise.resolve();
     }
     // A caller that needs Codex now (for example a reconnecting Desktop) skips
@@ -157,14 +169,21 @@ export class OfficialRuntimeScope {
       this.#readyAt = Date.now();
       this.#lastRecoveryLogKey = undefined;
       this.#sameRecoveryLogCount = 0;
-      this.gate.initialized();
+      if (shouldPublishReady) {
+        this.gate.initialized();
+      }
     })();
     this.#starting = starting;
     void starting.then(
       () => {
         if (this.#starting === starting) this.#starting = undefined;
         // The generation may already have failed while this start was settling.
-        if (this.gate.phase === "unavailable" && !this.#stopping) this.#scheduleRecovery();
+        if (
+          !this.#stopping &&
+          (shouldPublishReady ? this.gate.phase === "unavailable" : !this.owner.running)
+        ) {
+          this.#scheduleRecovery();
+        }
       },
       (error: unknown) => {
         if (this.#starting === starting) this.#starting = undefined;
@@ -172,6 +191,13 @@ export class OfficialRuntimeScope {
       },
     );
     return starting;
+  }
+
+  #publishReadyIfRunning(): void {
+    if (this.#closed || this.#stopping || !this.#started || !this.owner.running) return;
+    if (this.gate.phase !== "ready") {
+      this.gate.initialized();
+    }
   }
 
   refreshBeforeRequest(): Promise<void> | undefined {
@@ -212,13 +238,17 @@ export class OfficialRuntimeScope {
       if (previous) await previous;
       let active = true;
       const control: OfficialRuntimeMaintenanceControl = {
-        start: () => (active ? this.#startCore() : this.start()),
+        start: (options) => (active ? this.#startCore(options) : this.start()),
+        publishReady: () => {
+          if (active) this.#publishReadyIfRunning();
+        },
         stop: () => (active ? this.#stopCore() : this.stop()),
       };
       try {
         return await operation(control);
       } finally {
         active = false;
+        this.#publishReadyIfRunning();
       }
     } finally {
       if (this.#maintenance === current) {
@@ -397,13 +427,14 @@ export class OfficialRuntimeClient {
     params: JsonObject,
     beforeSend?: () => void,
     onRequestId?: (id: string) => void,
+    receipt?: RoleInsertion,
   ): Promise<JsonObject> {
     const dispatch = (): Promise<JsonObject> => {
       const probeState = officialStatusProbeContext.getStore();
       if (probeState !== undefined && method === "thread/read" && params.includeTurns === true) {
         return this.#probeOfficialThreadRead(params, probeState, beforeSend, onRequestId);
       }
-      return this.#session.request(method, params, beforeSend, onRequestId);
+      return this.#session.request(method, params, beforeSend, onRequestId, receipt);
     };
     if (this.#refreshBeforeRequests) {
       const refreshing = this.#scope.refreshBeforeRequest();
@@ -472,7 +503,7 @@ export class OfficialRuntimeClient {
     // Thread reached a terminal/interactive state or updated since last sync: fetch full turns.
     return this.#session.request("thread/read", params, beforeSend, onRequestId);
   }
-  send(value: JsonObject): Promise<void> {
+  send(value: JsonObject, receipt?: RoleInsertion): Promise<void> {
     if (this.#closed) return Promise.reject(new Error("Official Codex is unavailable"));
     if (
       this.#refreshBeforeRequests &&
@@ -480,16 +511,16 @@ export class OfficialRuntimeClient {
       (typeof value.id === "number" || typeof value.id === "string")
     ) {
       const refreshing = this.#scope.refreshBeforeRequest();
-      if (refreshing) return refreshing.then(() => this.#session.send(value));
+      if (refreshing) return refreshing.then(() => this.#session.send(value, receipt));
     }
-    return this.#session.send(value);
+    return this.#session.send(value, receipt);
   }
-  async sendFrame(frame: Buffer<ArrayBufferLike>): Promise<void> {
+  async sendFrame(frame: Buffer<ArrayBufferLike>, receipt?: RoleInsertion): Promise<void> {
     if (this.#closed) throw new Error("Official Codex is unavailable");
     const value = parseJsonFrame(frame);
     if (typeof value !== "object" || value === null || Array.isArray(value))
       throw new Error("Official protocol frame must be an object");
-    await this.send(value);
+    await this.send(value, receipt);
   }
   close(): Promise<void> {
     if (!this.#closed) {

@@ -4,7 +4,6 @@
 import {
   ChartColumnIcon,
   ContrastIcon,
-  FavouriteIcon,
   Globe02Icon,
   InformationCircleIcon,
   Plug01Icon,
@@ -42,9 +41,6 @@ export const IconSettingsUpdatesOutline = createUiIcon(RefreshIcon);
 
 /** Info circle glyph for About. */
 export const IconSettingsAboutOutline = createUiIcon(InformationCircleIcon);
-
-/** Heart glyph for Sponsor. */
-export const IconSettingsSponsorOutline = createUiIcon(FavouriteIcon);
 
 /** Puzzle piece glyph for dynamic extension settings pages. */
 export const IconSettingsExtensionsOutline = createUiIcon(PuzzleIcon);

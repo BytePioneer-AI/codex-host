@@ -253,11 +253,24 @@ export {
   openReleaseAnnouncementDialog,
   selectReleaseAnnouncementContent,
 } from "./settings/release-announcement-dialog.js";
+export { sanitizeReleaseAnnouncementSvg } from "./settings/release-announcement-svg.js";
+export type { SanitizeReleaseAnnouncementSvgOptions } from "./settings/release-announcement-svg.js";
 export type {
   ReleaseAnnouncementDialogHandle,
   ReleaseAnnouncementDialogOptions,
   SelectedReleaseAnnouncementContent,
 } from "./settings/release-announcement-dialog.js";
+export {
+  ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE,
+  ANNUAL_REPORT_STANDALONE_ATTRIBUTE,
+  openAnnualReportPromptDialog,
+  openStandaloneAnnualReportDialog,
+} from "./console/annual-report/prompt-dialog.js";
+export type {
+  AnnualReportOverlayControl,
+  AnnualReportPromptDialogOptions,
+  StandaloneAnnualReportOptions,
+} from "./console/annual-report/prompt-dialog.js";
 export {
   SETTINGS_SHELL_ATTRIBUTE,
   installRendererSettingsShell,

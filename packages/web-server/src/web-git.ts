@@ -56,6 +56,7 @@ import {
   type WebGitSyncResult,
 } from "@codexhost/shared-contracts";
 import type { z } from "zod";
+import { invalidateSessionWorktreeCache } from "./ch-worktree.ts";
 import { isRemoteWorkspaceScopeId } from "./remote-peer-workspace-files.ts";
 import { requestOf, type DataDir } from "./store.ts";
 import { joinSharedFlight, type SharedFlight } from "./shared-flight.ts";
@@ -3025,6 +3026,7 @@ export class WebGit {
 
     if (params.create) {
       await this.execGit(repoRoot, ["checkout", "-b", branch], { mode: "write", signal });
+      invalidateSessionWorktreeCache(repoRoot);
       return { branch };
     }
 
@@ -3046,6 +3048,7 @@ export class WebGit {
     } else {
       await this.execGit(repoRoot, ["checkout", branch], { mode: "write", signal });
     }
+    invalidateSessionWorktreeCache(repoRoot);
 
     const current = await this.execGit(repoRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"], {
       mode: "read",

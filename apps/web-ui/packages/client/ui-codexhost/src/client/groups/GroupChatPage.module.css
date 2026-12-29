@@ -2785,23 +2785,47 @@
 
 /* Quiet Quick-Pick @ Row */
 .quickBar {
-  display: flex;
-  align-items: center;
   min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  user-select: none;
 }
 
 .quickChips {
   display: flex;
   align-items: center;
   gap: 6px;
-  overflow-x: auto;
-  scrollbar-width: none;
+  width: max-content;
   padding-inline: 2px;
-  -webkit-overflow-scrolling: touch;
 }
 
-.quickChips::-webkit-scrollbar {
+.quickBar::-webkit-scrollbar {
   display: none;
+}
+
+.quickMember {
+  display: inline-flex;
+  flex: none;
+}
+
+.quickHandle {
+  display: inline-flex;
+  align-items: center;
+  align-self: stretch;
+  margin-inline: -5px -3px;
+  padding-inline: 5px 3px;
+  cursor: grab;
+}
+
+.quickHandle > * {
+  pointer-events: none;
+}
+
+.quickHandle:active,
+.quickBar[data-panning],
+.quickBar[data-panning] .quickChip {
+  cursor: grabbing;
 }
 
 .quickChip {

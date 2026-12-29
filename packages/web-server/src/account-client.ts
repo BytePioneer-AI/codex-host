@@ -54,6 +54,12 @@ const meResponseSchema = z.object({
   syncUsage: syncUsageSchema.optional(),
 });
 
+const shareTokenResponseSchema = z.object({
+  ok: z.literal(true).optional(),
+  shareToken: z.string().min(1),
+  expiresAt: z.number().positive(),
+});
+
 export interface AccountClientOptions {
   data: DataDir;
   events?: Pick<EventHub, "emit"> | undefined;
@@ -914,6 +920,41 @@ export class AccountClient {
       }
     }
     return response;
+  }
+
+  async requestShareToken(
+    signal?: AbortSignal,
+  ): Promise<{ shareToken: string; expiresAt: number }> {
+    const response = await this.fetchAuthorized("/v1/share-token", {
+      method: "POST",
+      ...(signal ? { signal } : {}),
+    });
+    if (response.status === 401 || response.status === 403) {
+      throw new RpcError(
+        "account/auth-expired",
+        `Account authorization rejected when requesting share token (HTTP ${String(response.status)})`,
+        { status: response.status },
+      );
+    }
+    if (!response.ok) {
+      throw new RpcError(
+        "account/request-failed",
+        `Failed to issue share token (HTTP ${String(response.status)})`,
+        { status: response.status },
+      );
+    }
+    const parsed = shareTokenResponseSchema.safeParse(await response.json());
+    if (!parsed.success) {
+      throw new RpcError(
+        "account/invalid-response",
+        "Invalid share token response from account service",
+        {},
+      );
+    }
+    return {
+      shareToken: parsed.data.shareToken,
+      expiresAt: parsed.data.expiresAt,
+    };
   }
 
   async fetchProfileAndUsage(

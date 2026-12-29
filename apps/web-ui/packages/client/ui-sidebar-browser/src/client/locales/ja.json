@@ -3,7 +3,6 @@
   "address.placeholder": "検索またはアドレスを入力",
   "address.unknown": "ページが遷移しましたが、このキャリアでは新しい URL を読み取れません。",
   "back": "戻る",
-  "error.application-origin": "埋め込みブラウザで DSH アプリ自体を開くことはできません。",
   "error.credentials": "アドレスにユーザー名やパスワードを含めることはできません。",
   "error.empty": "アドレスを入力してください。",
   "error.invalid": "アドレスが無効または長すぎます。",

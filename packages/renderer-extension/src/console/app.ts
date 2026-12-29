@@ -11,6 +11,7 @@ import consoleCss from "./console.css";
 import consoleComponentsCss from "./components.css";
 import connectDevicesCss from "./pages/connect-devices.css";
 import receiptCss from "./receipt.css";
+import annualReportCss from "./annual-report/annual-report.css";
 import usageCss from "./usage/usage.css";
 import { h } from "./dom.js";
 import { consoleMessages, type ConsoleMessages } from "./messages.js";
@@ -212,7 +213,7 @@ export function startConsoleApp(document: Document): void {
   // Constructable sheets: the page CSP forbids inline style elements.
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(
-    `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${updatesPageCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${consoleCss}\n${coloredBrandCss}\n${connectDevicesCss}`,
+    `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${updatesPageCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${annualReportCss}\n${consoleCss}\n${coloredBrandCss}\n${connectDevicesCss}`,
   );
   shadow.adoptedStyleSheets = [sheet];
 

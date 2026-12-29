@@ -102,6 +102,30 @@ describe("Markdown TOC extraction and tree building", () => {
     ]);
   });
 
+  it("strips emphasis with adjacent or repeated markers", () => {
+    const texts = (markdown: string) => extractMarkdownHeadings(markdown).map((h) => h.text);
+    expect(texts("## **aa****bb**")).toEqual(["aabb"]);
+    expect(texts("## *aa**bb*")).toEqual(["aabb"]);
+    expect(texts("## **aa** **bb**")).toEqual(["aa bb"]);
+    expect(texts("## \\**not bold**")).toEqual(["*not bold*"]);
+    expect(texts("## \\*italic\\*")).toEqual(["*italic*"]);
+    expect(texts("## 𠮷_name_ and 𠮷**bold**")).toEqual(["𠮷_name_ and 𠮷bold"]);
+  });
+
+  it.each([
+    [
+      ["Setup", "Setup", "Setup-2", "Setup"],
+      ["setup", "setup-2", "setup-2-2", "setup-3"],
+    ],
+    [
+      ["Setup", "Setup-2", "Setup", "Setup"],
+      ["setup", "setup-2", "setup-3", "setup-4"],
+    ],
+  ])("keeps generated heading IDs unique alongside literal suffixes", (titles, ids) => {
+    const headings = extractMarkdownHeadings(titles.map((title) => `## ${title}`).join("\n"));
+    expect(headings.map((heading) => heading.id)).toEqual(ids);
+  });
+
   it("normalizes indent relative to shallowest heading and filters case-insensitively", () => {
     const headings = extractMarkdownHeadings("## Alpha\n#### Beta\n## Gamma");
     const tree = buildMarkdownTocTree(headings);

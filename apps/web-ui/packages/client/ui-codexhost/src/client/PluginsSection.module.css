@@ -1,7 +1,6 @@
 .root {
   --plugin-workspace-gutter: clamp(16px, 3vw, 32px);
   --plugin-workspace-foot: 24px;
-  --plugin-workspace-max-width: 960px;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -19,19 +18,15 @@
   padding: calc(16px + var(--dsh-frame-top-clearance, 0px)) var(--plugin-workspace-gutter) 0;
 }
 
+/* As wide as the panel on every tab: following the width of the page below would move the tabs
+   away from the pointer on each switch. */
 .tabBar {
   display: flex;
   align-items: stretch;
   gap: 12px;
   width: 100%;
-  max-width: var(--plugin-workspace-max-width);
-  margin: 0 auto;
   border-bottom: 1px solid var(--dsw-alias-border-l1);
   box-sizing: border-box;
-}
-
-.root[data-standalone] .tabBar {
-  max-width: none;
 }
 
 .pageTabs {
@@ -55,6 +50,7 @@
 }
 
 .panel {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -78,6 +74,21 @@
   overflow: hidden;
   padding-top: 12px;
   padding-bottom: max(12px, env(safe-area-inset-bottom));
+}
+
+.standalone {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* A page still mounting: laid out exactly where it will be shown, behind the current view. */
+.standalone[data-pending] {
+  position: absolute;
+  inset: 12px var(--plugin-workspace-gutter) max(12px, env(safe-area-inset-bottom));
+  opacity: 0;
+  pointer-events: none;
 }
 
 :global([data-windows-titlebar]) .head {

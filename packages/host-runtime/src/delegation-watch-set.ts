@@ -95,6 +95,7 @@ export type WatchSetSnapshot = PersistedWatchSet & { completedCount: number };
 export function snapshot(record: PersistedWatchSet): WatchSetSnapshot {
   return structuredClone({
     ...record,
+    members: record.members.map(({ startedAt: _progressStart, ...member }) => member),
     completedCount: record.members.filter((m) => m.state === "completed").length,
   });
 }

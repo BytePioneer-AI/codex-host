@@ -15,6 +15,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import type { OpenSessionOptions } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { composeArtifactLinkResolver } from "./artifacts/artifact-link-resolver.ts";
 import { SessionHarnessIcon } from "./SessionHarnessIcon.tsx";
 
 type ChatLinks = NonNullable<Context["chatLinks"]>;
@@ -112,23 +113,26 @@ export function createChatLinks(deps: ChatLinksDeps): ChatLinks {
       fallbackSessionId === undefined ? undefined : { fallbackSessionId },
     );
   };
-  const makeChatLinkResolver = (defaultHostId: () => string) =>
-    Object.assign(
-      (href: string) => {
-        const rawTargets = resolveThreadLinkTargets(href, defaultHostId());
-        if (rawTargets === undefined) return;
-        const targets = orderThreadLinkTargets(rawTargets, catalog.isKnown);
-        const sessionId = targets.sessionId as SessionId;
-        const fallbackSessionId = targets.fallbackSessionId as SessionId | undefined;
-        return {
-          href: sessionUrlFor(sessionId),
-          open: () => openTargets(sessionId, fallbackSessionId),
-        };
-      },
-      {
-        autoLinkPattern: THREAD_LINK_PATTERN,
-        subscribe: catalog.subscribe,
-      },
+  const makeChatLinkResolver = (defaultHostId: () => string, sessionId?: SessionId) =>
+    composeArtifactLinkResolver(
+      Object.assign(
+        (href: string) => {
+          const rawTargets = resolveThreadLinkTargets(href, defaultHostId());
+          if (rawTargets === undefined) return;
+          const targets = orderThreadLinkTargets(rawTargets, catalog.isKnown);
+          const targetSessionId = targets.sessionId as SessionId;
+          const fallbackSessionId = targets.fallbackSessionId as SessionId | undefined;
+          return {
+            href: sessionUrlFor(targetSessionId),
+            open: () => openTargets(targetSessionId, fallbackSessionId),
+          };
+        },
+        {
+          autoLinkPattern: THREAD_LINK_PATTERN,
+          subscribe: catalog.subscribe,
+        },
+      ),
+      { hostId: defaultHostId(), sessionId },
     );
   const defaultChatLinkResolver = makeChatLinkResolver(() => "local");
   return {
@@ -157,6 +161,6 @@ export function createChatLinks(deps: ChatLinksDeps): ChatLinks {
     },
     resolve: defaultChatLinkResolver,
     resolveForSession: (sessionId) =>
-      makeChatLinkResolver(() => hostIdOfSession(sessions, sessionId)),
+      makeChatLinkResolver(() => hostIdOfSession(sessions, sessionId), sessionId),
   };
 }

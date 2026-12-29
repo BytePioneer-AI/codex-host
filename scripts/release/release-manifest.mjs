@@ -6,6 +6,10 @@ import { pathToFileURL } from "node:url";
 
 export const RELEASE_MANIFEST_FILENAME = "release-manifest.json";
 export const RELEASE_MANIFEST_SCHEMA_VERSION = 1;
+export const RELEASE_ANNOUNCEMENT_MAX_THEMES = 12;
+export const RELEASE_ANNOUNCEMENT_MAX_VISUAL_SVG_BYTES = 8_192;
+
+const ANNOUNCEMENT_VISUAL_LANGUAGES = ["zh", "en"];
 
 function compareAscii(left, right) {
   if (left < right) return -1;
@@ -122,12 +126,86 @@ export async function assertOutputDoesNotCollideWithAssets(outputPath, assetPath
   }
 }
 
+export async function loadAnnouncementVisuals(filePath, expectedVersion) {
+  if (!filePath) return null;
+
+  let rawText;
+  try {
+    rawText = await readFile(filePath, "utf8");
+  } catch (error) {
+    if (error && typeof error === "object" && error.code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (error) {
+    throw new Error(
+      `invalid JSON in announcement visuals file ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`announcement visuals file ${filePath} must contain a JSON object`);
+  }
+
+  if (parsed.version !== expectedVersion) {
+    return null;
+  }
+
+  const visuals = {};
+  for (const lang of ANNOUNCEMENT_VISUAL_LANGUAGES) {
+    const entries = parsed[lang];
+    if (entries === undefined) continue;
+    if (!Array.isArray(entries)) {
+      throw new Error(`announcement visuals "${lang}" must be an array`);
+    }
+    if (entries.length > RELEASE_ANNOUNCEMENT_MAX_THEMES) {
+      throw new Error(
+        `announcement visuals "${lang}" exceeds maximum of ${RELEASE_ANNOUNCEMENT_MAX_THEMES} entries`,
+      );
+    }
+
+    const normalized = [];
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index];
+      if (entry === null) {
+        normalized.push(null);
+        continue;
+      }
+      if (typeof entry !== "string" || entry.trim().length === 0) {
+        throw new Error(
+          `announcement visuals "${lang}[${index}]" must be null or a non-empty string`,
+        );
+      }
+      const byteLength = Buffer.byteLength(entry, "utf8");
+      if (byteLength > RELEASE_ANNOUNCEMENT_MAX_VISUAL_SVG_BYTES) {
+        throw new Error(
+          `announcement visuals "${lang}[${index}]" exceeds ${RELEASE_ANNOUNCEMENT_MAX_VISUAL_SVG_BYTES} UTF-8 bytes (${byteLength} bytes)`,
+        );
+      }
+      normalized.push(entry);
+    }
+
+    if (normalized.some((item) => item !== null)) {
+      visuals[lang] = normalized;
+    }
+  }
+
+  return Object.keys(visuals).length > 0 ? visuals : null;
+}
+
 export async function buildReleaseManifest({
   tagName,
   version,
   name,
   body,
   notesFile,
+  announcementVisualsFile,
   publishedAt,
   prerelease = false,
   dir,
@@ -174,6 +252,11 @@ export async function buildReleaseManifest({
     });
   }
 
+  const announcementVisuals = await loadAnnouncementVisuals(
+    announcementVisualsFile,
+    normalizedVersion,
+  );
+
   return {
     schemaVersion: RELEASE_MANIFEST_SCHEMA_VERSION,
     tagName: normalizedTag,
@@ -182,6 +265,7 @@ export async function buildReleaseManifest({
     body: resolvedBody,
     publishedAt: normalizePublishedAt(publishedAt),
     prerelease: Boolean(prerelease),
+    ...(announcementVisuals ? { announcementVisuals } : {}),
     assets,
   };
 }
@@ -199,6 +283,7 @@ export function parseReleaseManifestArguments(arguments_) {
   let name;
   let body;
   let notesFile;
+  let announcementVisualsFile;
   let publishedAt;
   let prerelease = false;
   let dir;
@@ -236,6 +321,10 @@ export function parseReleaseManifestArguments(arguments_) {
       notesFile = readValue(argument);
     } else if (argument.startsWith("--notes-file=")) {
       notesFile = argument.slice(13);
+    } else if (argument === "--announcement-visuals") {
+      announcementVisualsFile = readValue(argument);
+    } else if (argument.startsWith("--announcement-visuals=")) {
+      announcementVisualsFile = argument.slice(23);
     } else if (argument === "--published-at") {
       publishedAt = readValue(argument);
     } else if (argument.startsWith("--published-at=")) {
@@ -288,6 +377,7 @@ export function parseReleaseManifestArguments(arguments_) {
     name,
     body,
     notesFile,
+    announcementVisualsFile,
     publishedAt,
     prerelease,
     dir,
@@ -302,7 +392,8 @@ export async function runReleaseManifestCli(arguments_, { stdout = process.stdou
     stdout.write(
       [
         "usage: node scripts/release/release-manifest.mjs --tag <tag> [--version <semver>] [--name <title>]",
-        "         [--notes-file <path> | --body <text>] [--published-at <iso>] [--prerelease[=true|false]]",
+        "         [--notes-file <path> | --body <text>] [--announcement-visuals <path>]",
+        "         [--published-at <iso>] [--prerelease[=true|false]]",
         "         [--dir <dir>] [--output <path>] [asset-file ...]",
       ].join("\n") + "\n",
     );

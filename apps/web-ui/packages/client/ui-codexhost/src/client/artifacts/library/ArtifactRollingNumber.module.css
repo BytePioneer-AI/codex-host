@@ -1,0 +1,63 @@
+/* Adapted from TUFFUI (https://tuffui.com/r/rolling-number.json) · MIT License */
+
+.root {
+  display: inline-flex;
+  align-items: baseline;
+  font-variant-numeric: tabular-nums;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.track {
+  display: inline-flex;
+  align-items: baseline;
+}
+
+.staticChar {
+  white-space: pre;
+}
+
+.slot {
+  position: relative;
+  display: inline-block;
+  height: 1lh;
+  overflow: hidden;
+  mask-image: linear-gradient(transparent, currentColor 18%, currentColor 82%, transparent);
+}
+
+.placeholder {
+  visibility: hidden;
+}
+
+.wheel {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform: translateY(var(--artifact-digit-offset, 0%));
+  transition: transform var(--dsw-duration-slow) var(--dsw-ease-out)
+    var(--artifact-digit-delay, 0ms);
+}
+
+.digit {
+  display: block;
+  height: 1lh;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wheel {
+    transition: none;
+  }
+}

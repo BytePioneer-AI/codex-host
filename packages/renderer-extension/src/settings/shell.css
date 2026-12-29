@@ -665,7 +665,7 @@
 .settings-page__content[data-page="usage-statistics"],
 .settings-page__content[data-page="resources"],
 .settings-page__content[data-page="delegation"],
-.settings-page__content[data-page="sponsor"],
+.settings-page__content[data-page="about"],
 .settings-page__content:has(> .settings-connections-content) {
   max-width: 820px;
 }

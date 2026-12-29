@@ -1252,6 +1252,9 @@ export function GroupChatPage({
             bodyContent,
             ...(payload.attachments?.length ? { attachments: [...payload.attachments] } : {}),
             ...(payload.annotations?.length ? { annotations: payload.annotations } : {}),
+            ...(payload.artifactAnnotationBlock !== undefined
+              ? { artifactAnnotationBlock: payload.artifactAnnotationBlock }
+              : {}),
             ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
             ...(replyToMemberId === undefined ? {} : { replyToMemberId }),
             ...(payload.replyWake === false ? { replyWake: false } : {}),
@@ -2059,6 +2062,7 @@ export function GroupChatPage({
             <GroupComposer
               key={`composer:${room.roomId}`}
               room={room}
+              memberOrder={memberOrder}
               workspacesSnapshot={workspacesSnapshot}
               peersByHostId={remotePeersByHostId}
               draftStore={groupStore.composerDrafts}

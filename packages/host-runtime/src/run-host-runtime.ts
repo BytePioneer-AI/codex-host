@@ -46,6 +46,7 @@ import {
 import { installDelegationSkills } from "./delegation-skill.js";
 import { installSidebarBrowserSkill } from "./sidebar-browser-skill.js";
 import { ensureUiCardsSkill } from "./ui-cards-skill.js";
+import { ensureArtifactsSkill } from "./artifacts/skill.js";
 import type { DelegationControlRegistration } from "./delegation-types.js";
 import { readRemoteDelegationThread } from "./remote-delegation-read.js";
 import { createRemotePeerDelegationClient } from "./remote-peer-delegation.js";
@@ -89,6 +90,7 @@ import { readUpdateBackgroundStagingPreference } from "./update-rpc.js";
 import { HostReleaseAnnouncement } from "./release-announcement.js";
 import { HostProductTelemetry } from "./product-telemetry.js";
 import { ModelPriceCatalog, defaultModelPriceDirectory } from "./model-prices.js";
+import { AnnualReportService } from "./annual-report.js";
 import { UsageStatistics } from "./usage-statistics.js";
 import {
   connectLocalSharedExternalHost,
@@ -298,6 +300,9 @@ export async function prepareDelegationRuntime(input: {
   await ensureUiCardsSkill({ environment: input.environment }).catch((error) => {
     process.stderr.write(`codexhost ui Skill installation failed: ${String(error)}\n`);
   });
+  await ensureArtifactsSkill({ environment: input.environment }).catch((error) => {
+    process.stderr.write(`codexhost artifacts Skill installation failed: ${String(error)}\n`);
+  });
   try {
     return await input.createHost(environment, (value) => registry.register(value), registry);
   } finally {
@@ -409,6 +414,11 @@ export async function runFullHostRuntime(
     staleAfterMs: 20_000,
     diagnose: (message) => process.stderr.write(`codexhost Host Runtime: ${message}\n`),
   });
+  const annualReport = new AnnualReportService({
+    usageStatistics,
+    dataDirectory: defaultModelPriceDirectory(input.environment),
+    diagnose: (message) => process.stderr.write(`codexhost Host Runtime: ${message}\n`),
+  });
   usageStatistics.scheduleWarmup();
   let readRunningTasks: () => readonly UpdateRunningTask[] = () => [];
   let refreshRunningTasks: () => Promise<void> = () => Promise.resolve();
@@ -506,6 +516,7 @@ export async function runFullHostRuntime(
                 ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
                 modelPrices,
                 usageStatistics,
+                annualReport,
                 availabilityCache,
                 ...(process.platform !== "win32"
                   ? {
@@ -586,6 +597,7 @@ export async function runFullHostRuntime(
               ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
               modelPrices,
               usageStatistics,
+              annualReport,
               ...common,
               remoteControlGroupRooms: { locks: roomLocks, primary: true },
               arguments: input.arguments,
@@ -600,10 +612,12 @@ export async function runFullHostRuntime(
                   ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
                   modelPrices,
                   usageStatistics,
+                  annualReport,
                   ...common,
                   remoteControlGroupRooms: { locks: roomLocks, primary: false },
                   sharedSchedules: host.schedules,
                   sharedUiCards: host.uiCards,
+                  sharedArtifacts: host.artifacts,
                   hostExtensions: host.hostExtensions,
                   arguments: [],
                   desktopInput,
@@ -701,6 +715,7 @@ export async function runFullHostRuntime(
           ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
           modelPrices,
           usageStatistics,
+          annualReport,
           availabilityCache,
           stockCodexPath,
           arguments: [],
@@ -743,8 +758,10 @@ export async function runFullHostRuntime(
               ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
               modelPrices,
               usageStatistics,
+              annualReport,
               availabilityCache,
               ...(sharedDelegation ? { sharedDelegation } : {}),
+              sharedArtifacts: externalHost.artifacts,
               hostExtensions: externalHost.hostExtensions,
               sharedThreads: new SharedThreadBridge({
                 connect: async () => sharedOwner.connect(),

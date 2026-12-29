@@ -43,6 +43,7 @@ import {
 import type { RelatedThreadsStore } from "../related-threads/related-threads-store.ts";
 import { WATCH_SETS_LOCALE_NS, type WatchSetsLocaleKey } from "./watch-sets-locales.ts";
 import {
+  allMembersCompleted,
   isEligibleWatchSetThread,
   canDismissWatchSet,
   type WatchSetsStore,
@@ -157,16 +158,15 @@ function hasWarningMember(watchSet: WatchSetProgress): boolean {
 }
 
 function waveDotState(watchSet: WatchSetProgress): StateDotState {
-  if (watchSet.deliveryState === "undeliverable" || hasErrorMember(watchSet)) return "error";
+  if (hasErrorMember(watchSet)) return "error";
   if (
-    watchSet.deliveryState === "deliveryUnknown" ||
     watchSet.deliveryState === "revoked" ||
     watchSet.reason === "watchTimedOut" ||
     hasWarningMember(watchSet)
   ) {
     return "warning";
   }
-  return canDismissWatchSet(watchSet) ? "done" : "ongoing";
+  return allMembersCompleted(watchSet) ? "done" : "ongoing";
 }
 
 function waveDeliveryBadge(
@@ -270,8 +270,8 @@ function memberElapsedMs(
   member: WatchSetProgressMember,
   nowMs: number,
 ): number | null {
-  const startMs = member.startedAt ?? watchSet.startedAt;
-  if (!Number.isFinite(startMs)) return null;
+  const startMs = member.startedAt;
+  if (startMs === undefined) return null;
   if (watchSet.deliveryState === "watching" && isMemberActive(member.state)) {
     return Math.max(0, nowMs - startMs);
   }
@@ -482,7 +482,7 @@ function WatchSetWaveRow({
               const hostOnline = sessionRow?.projectionValues?.remoteHost?.state !== "disconnected";
 
               const elapsed = memberElapsedMs(watchSet, member, nowMs);
-              const elapsedText = elapsed === null ? null : formatElapsedDuration(elapsed, t);
+              const elapsedText = elapsed === null ? "—" : formatElapsedDuration(elapsed, t);
               const stateText = t(memberStateLocaleKey(member.state));
               const memberKey = `${member.hostId ?? "local"}:${member.threadId}`;
 
@@ -523,9 +523,7 @@ function WatchSetWaveRow({
                     <span className={css.memberState} data-tone={memberStateTone(member.state)}>
                       {stateText}
                     </span>
-                    {elapsedText !== null ? (
-                      <span className={css.elapsed}>{elapsedText}</span>
-                    ) : null}
+                    <span className={css.elapsed}>{elapsedText}</span>
                   </button>
                 </li>
               );
@@ -634,6 +632,10 @@ function WatchSetProgressList({
       : allDone
         ? "done"
         : "ongoing";
+  const deliveryIssue =
+    watchSets.find((ws) => ws.deliveryState === "undeliverable") ??
+    watchSets.find((ws) => ws.deliveryState === "deliveryUnknown");
+  const deliveryBadge = deliveryIssue ? waveDeliveryBadge(deliveryIssue, t) : null;
   const delivering = watchSets.some((ws) => ws.deliveryState === "inFlight");
   const queued = watchSets.some((ws) => ws.deliveryState === "pendingDelivery");
 
@@ -659,18 +661,23 @@ function WatchSetProgressList({
                 size={allDone ? 14 : undefined}
               />
             </span>
-            <span className={css.summary}>
-              {t("summary.groups", { done: String(done), total: String(watchSets.length) })}
+            <span className={css.groupSummary}>
+              <span className={css.summary}>
+                {t("summary.groups", { done: String(done), total: String(watchSets.length) })}
+              </span>
+              {attention && (
+                <Tag tone={groupState === "error" ? "danger" : "warning"}>
+                  {t("summary.attention")}
+                </Tag>
+              )}
+              {deliveryBadge ? (
+                <Tag tone={deliveryBadge.tone}>{deliveryBadge.label}</Tag>
+              ) : !attention && allDone && (delivering || queued) ? (
+                <Tag tone="info">
+                  {t(delivering ? "delivery.inFlight" : "delivery.pendingDelivery")}
+                </Tag>
+              ) : null}
             </span>
-            {attention ? (
-              <Tag tone={groupState === "error" ? "danger" : "warning"}>
-                {t("summary.attention")}
-              </Tag>
-            ) : allDone && (delivering || queued) ? (
-              <Tag tone="info">
-                {t(delivering ? "delivery.inFlight" : "delivery.pendingDelivery")}
-              </Tag>
-            ) : null}
             <span className={css.chevron} aria-hidden="true">
               {expanded ? (
                 <IconChevronDownOutlineRegular size={14} />

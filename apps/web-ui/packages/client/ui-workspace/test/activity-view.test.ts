@@ -1316,4 +1316,28 @@ describe("deriveActivityView", () => {
       deriveActivityView(list, defaultRowState, pendingStatuses, [runningRoom]).entries,
     ).toEqual([]);
   });
+
+  it("hides showInSidebar: false members even without sidebar group rooms and reveals them when a room marks the seat visible", () => {
+    const memberHidden = makeSession("g-member", { updatedAt: 20 });
+    (memberHidden as { projectionValues: Record<string, unknown> }).projectionValues = {
+      ...memberHidden.projectionValues,
+      sessionListMetadata: { showInSidebar: false },
+    };
+    const list = makeList([memberHidden]);
+    const statuses = makeStatuses({ "g-member": { running: true } });
+
+    // Group Chats sidebar switch OFF (groupRooms = []): hidden group member stays hidden.
+    const hiddenProjection = deriveActivityView(list, defaultRowState, statuses, []);
+    expect(hiddenProjection.rows).toEqual([]);
+    expect(hiddenProjection.entries).toEqual([]);
+
+    // Member toggled to showInSidebar: true before next catalog refresh: visible immediately.
+    const visibleRoom = makeRoom("room-visible", {
+      updatedAt: 20,
+      memberThreadIds: ["g-member"],
+      hiddenMemberThreadIds: [],
+    });
+    const visibleProjection = deriveActivityView(list, defaultRowState, statuses, [visibleRoom]);
+    expect(visibleProjection.rows.map((row) => row.id)).toEqual([SessionId("g-member")]);
+  });
 });

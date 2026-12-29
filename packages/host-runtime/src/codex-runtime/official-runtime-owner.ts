@@ -19,6 +19,7 @@ import {
   type StartupReason,
 } from "../official-process-lifecycle.js";
 import { isManagedOfficialDeveloperInstructions } from "../ui-cards-prompt.js";
+import type { OfficialRoleReplay, RoleInsertion } from "./official-role-replay.js";
 import { CodexRuntime, type CodexRuntimeOutput } from "./codex-runtime.js";
 import {
   canInheritOfficialForkModel,
@@ -45,13 +46,15 @@ export interface OfficialClientSession {
     params: JsonObject,
     beforeSend?: () => void,
     onRequestId?: (id: string) => void,
+    receipt?: RoleInsertion,
   ): Promise<JsonObject>;
   unsubscribeIdleThread(threadId: string): Promise<JsonObject>;
   knowsThread(threadId: string): boolean;
-  send(value: JsonObject): Promise<void>;
+  send(value: JsonObject, receipt?: RoleInsertion): Promise<void>;
   close(): void;
 }
 interface PendingTurnStart {
+  receipt?: RoleInsertion;
   threadId: string;
   completedTurnIds: Set<string>;
 }
@@ -125,6 +128,7 @@ function pendingTurnStart(method: string, params: JsonObject): PendingTurnStart 
 
 /** One process owner, many native client connections; never a per-Account pool. */
 export class OfficialRuntimeOwner {
+  roleReplay?: OfficialRoleReplay;
   readonly gate: OfficialWorkGate;
   readonly #factory: () => OwnedOfficialBackend;
   readonly #diagnosticOutput: Writable;
@@ -439,12 +443,20 @@ export class OfficialRuntimeOwner {
       configure: (params) => this.#configure(client, params),
       initialize: (params) => this.#initialize(client, params),
       hasProtocolInitialization: () => client.initialization !== undefined,
-      request: (method, params, beforeSend, onRequestId) =>
-        this.#request(client, method, structuredClone(params), beforeSend, false, onRequestId),
+      request: (method, params, beforeSend, onRequestId, receipt) =>
+        this.#request(
+          client,
+          method,
+          structuredClone(params),
+          beforeSend,
+          false,
+          onRequestId,
+          receipt,
+        ),
       unsubscribeIdleThread: (threadId) =>
         this.#request(client, "thread/unsubscribe", { threadId }, undefined, true),
       knowsThread: (threadId) => client.threads.has(threadId),
-      send: (value) => this.#send(client, structuredClone(value)),
+      send: (value, receipt) => this.#send(client, structuredClone(value), receipt),
       close: () => {
         this.#clients.delete(client);
         this.#removeObserver(client);
@@ -561,10 +573,12 @@ export class OfficialRuntimeOwner {
     beforeSend?: () => void,
     waitForReply = false,
     onRequestId?: (id: string) => void,
+    receipt?: RoleInsertion,
   ): Promise<JsonObject> {
     this.#checkMethod(method);
     const finish = this.gate.admit();
     const turnStart = pendingTurnStart(method, params);
+    if (turnStart && receipt) turnStart.receipt = receipt;
     let response: JsonObject | undefined;
     try {
       const runtime = await this.#connection(client);
@@ -582,6 +596,7 @@ export class OfficialRuntimeOwner {
         throw new OfficialAdmissionError("unavailable");
       const cleanup = this.#remember(client, method, params, response, turnStart, snapshotOrdinal);
       if (cleanup) await cleanup;
+      await this.roleReplay?.response(method, params, response, receipt);
       return response;
     } finally {
       if (turnStart) client.pendingTurnStarts.delete(turnStart);
@@ -589,7 +604,7 @@ export class OfficialRuntimeOwner {
     }
   }
 
-  async #send(client: Client, value: JsonObject): Promise<void> {
+  async #send(client: Client, value: JsonObject, receipt?: RoleInsertion): Promise<void> {
     if (typeof value.method !== "string") {
       const request =
         typeof value.id === "string" ? client.serverRequests.get(value.id) : undefined;
@@ -611,6 +626,7 @@ export class OfficialRuntimeOwner {
     this.#checkMethod(method);
     const finish = this.gate.admit();
     const turnStart = pendingTurnStart(method, params);
+    if (turnStart && receipt) turnStart.receipt = receipt;
     let pendingKey: string | undefined;
     try {
       const runtime = await this.#connection(client);
@@ -717,7 +733,20 @@ export class OfficialRuntimeOwner {
       return;
     const value = event.value;
     if (!object(value)) return client.output(event);
+    let changed = false;
     if (object(value.params) && typeof value.params.threadId === "string") {
+      const threadId = value.params.threadId;
+      if (this.roleReplay && !("id" in value)) {
+        changed = await this.roleReplay.notification(value.method, value.params, (hash) => {
+          for (const observer of this.#clients) {
+            for (const start of observer.pendingTurnStarts) {
+              if (start.threadId === threadId && start.receipt?.sha256 === hash)
+                return start.receipt;
+            }
+          }
+          return undefined;
+        });
+      }
       if (value.method === "turn/started") {
         const turn = object(value.params.turn) ? value.params.turn : null;
         const turnId = turn && typeof turn.id === "string" ? turn.id : null;
@@ -796,6 +825,13 @@ export class OfficialRuntimeOwner {
       }
       const pending = client.pending.get(requestKey(value.id));
       if (pending) {
+        if (this.roleReplay)
+          changed = await this.roleReplay.response(
+            pending.method,
+            pending.params,
+            value,
+            pending.turnStart?.receipt,
+          );
         if (pending.turnStart) client.pendingTurnStarts.delete(pending.turnStart);
         const cleanup = this.#remember(
           client,
@@ -823,7 +859,9 @@ export class OfficialRuntimeOwner {
         }
       }
     }
-    await client.output(event);
+    await client.output(
+      changed ? { ...event, frame: Buffer.from(JSON.stringify(value) + "\n") } : event,
+    );
   }
 
   #hasLiveObserver(observers: Set<Client>): boolean {
@@ -1094,7 +1132,7 @@ export class OfficialRuntimeOwner {
           params.threadId,
           response.result.thread,
           snapshotOrdinal,
-          method === "thread/resume" ? params.excludeTurns !== true : params.includeTurns !== false,
+          method === "thread/resume" ? params.excludeTurns !== true : params.includeTurns === true,
         );
       }
       if (

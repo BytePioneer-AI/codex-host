@@ -1038,7 +1038,7 @@ jobs:
           PRUNE_ARGS=(
             --prune-only
             --prefix relay-v2/
-            --keep 10
+            --keep 3
             --current-tag "$TAG"
           )
           if [[ -n "$LATEST_TAG" ]]; then
@@ -1310,13 +1310,20 @@ jobs:
             fi
           fi
 
+          manifest_args=(
+            --tag "$TAG"
+            --version "$VERSION"
+            --name "codexhost ${VERSION}"
+            --notes-file release-metadata/release-notes.md
+            --prerelease "$MANIFEST_PRERELEASE"
+            --output release-metadata/release-manifest.json
+          )
+          if [[ -f scripts/release/announcement-visuals.json ]]; then
+            manifest_args+=(--announcement-visuals scripts/release/announcement-visuals.json)
+          fi
+
           node .release-automation/scripts/release/release-manifest.mjs \
-            --tag "$TAG" \
-            --version "$VERSION" \
-            --name "codexhost ${VERSION}" \
-            --notes-file release-metadata/release-notes.md \
-            --prerelease "$MANIFEST_PRERELEASE" \
-            --output release-metadata/release-manifest.json \
+            "${manifest_args[@]}" \
             "${files[@]}"
           files+=("release-metadata/release-manifest.json")
 
@@ -1505,4 +1512,4 @@ jobs:
           --dir release-assets
           --manifest release-metadata/release-manifest.json
           --npm-tag "$NPM_TAG"
-          --keep 5
+          --keep 2

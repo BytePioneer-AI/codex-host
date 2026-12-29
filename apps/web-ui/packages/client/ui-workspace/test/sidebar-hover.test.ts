@@ -3,6 +3,11 @@ import {
   isPointerInHoverGraceZone,
   resolveHoveredRowAtPoint,
 } from "../src/client/rows/sidebar-hover.ts";
+import {
+  formatSessionListErrorDetail,
+  isInitialSessionListError,
+  shouldShowPendingSessionSkeleton,
+} from "../src/client/rows/SessionListError.tsx";
 
 interface RectBox {
   readonly left: number;
@@ -182,5 +187,49 @@ describe("isPointerInHoverGraceZone", () => {
     expect(isPointerInHoverGraceZone(list, disconnected, { x: 120, y: 115 })).toBe(false);
     expect(isPointerInHoverGraceZone(list, null, { x: 120, y: 115 })).toBe(false);
     expect(isPointerInHoverGraceZone(null, first, { x: 120, y: 115 })).toBe(false);
+  });
+});
+
+describe("SessionListError view-state helpers", () => {
+  it("hides the pending skeleton when initial load fails and restores it while retrying", () => {
+    expect(
+      shouldShowPendingSessionSkeleton(true, { phase: "pending", loading: true, listError: null }),
+    ).toBe(true);
+    expect(
+      shouldShowPendingSessionSkeleton(true, {
+        phase: "pending",
+        loading: false,
+        listError:
+          "client api: session/list failed: transport failure for /api/session/list: HTTP 503",
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowPendingSessionSkeleton(true, {
+        phase: "pending",
+        loading: true,
+        listError: "client api: session/list failed: HTTP 503",
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowPendingSessionSkeleton(true, { phase: "ready", loading: true, listError: null }),
+    ).toBe(false);
+    expect(
+      shouldShowPendingSessionSkeleton(false, { phase: "pending", loading: true, listError: null }),
+    ).toBe(false);
+  });
+
+  it("identifies initial pending list errors and condenses transport messages", () => {
+    expect(isInitialSessionListError({ phase: "pending", listError: "HTTP 503" })).toBe(true);
+    expect(isInitialSessionListError({ phase: "pending", listError: null })).toBe(false);
+    expect(isInitialSessionListError({ phase: "ready", listError: "HTTP 503" })).toBe(false);
+
+    expect(
+      formatSessionListErrorDetail(
+        "client api: session/list failed: transport failure for /api/session/list: HTTP 503",
+      ),
+    ).toBe("HTTP 503");
+    expect(formatSessionListErrorDetail("client api: session/list failed: Load failed")).toBe(
+      "Load failed",
+    );
   });
 });

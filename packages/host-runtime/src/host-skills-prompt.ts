@@ -1,3 +1,7 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { artifactsSkillPath } from "./artifacts/skill.js";
+import { codexhostDataDirectory } from "./external-clients.js";
 import { sidebarBrowserSkillPath } from "./sidebar-browser-skill.js";
 import { uiCardsSkillPath } from "./ui-cards-skill.js";
 
@@ -13,6 +17,7 @@ export const LEGACY_SIDEBAR_BROWSER_PROMPT_CLOSE = "</codexhost_browser>";
 
 const UI_CARDS_ENTRY_PREFIX = "- codexhost-ui (";
 const SIDEBAR_BROWSER_ENTRY_PREFIX = "- codexhost-browser (";
+const ARTIFACTS_ENTRY_PREFIX = "- codexhost-artifacts (";
 
 export interface HostSkillLocationOptions {
   readonly dataDirectory?: string | undefined;
@@ -23,10 +28,17 @@ export interface HostSkillLocationOptions {
 export interface HostSkillsPromptOptions extends HostSkillLocationOptions {
   readonly uiCards?: boolean | undefined;
   readonly sidebarBrowser?: boolean | undefined;
+  readonly artifacts?: boolean | undefined;
 }
 
-function formatUiCardsSkillEntry(options: HostSkillLocationOptions = {}): string {
+function formatUiCardsSkillEntry(
+  options: HostSkillLocationOptions = {},
+  hasArtifacts = false,
+): string {
   const uiSkillPath = uiCardsSkillPath(options);
+  const artifactsBoundary = hasArtifacts
+    ? ` For standalone durable documents, whiteboards, dashboards, or data files to save, edit, or share, use \`codexhost-artifacts\` instead.`
+    : "";
   return (
     `- codexhost-ui (${uiSkillPath}): Render native in-chat interactive UI cards — ` +
     `2-4 visual option comparisons, calculators/sliders/forms, filterable tables/charts, ` +
@@ -34,19 +46,56 @@ function formatUiCardsSkillEntry(options: HostSkillLocationOptions = {}): string
     `to visually compare design options, tweak controls to estimate or explore data, or ` +
     `inspect an interactive diagram, even if they do not explicitly ask for a "card" or "UI". ` +
     `Not for routine code edits, plain Markdown comparisons, or simple text/choice confirmations ` +
-    `(keep using native question tools).`
+    `(keep using native question tools).${artifactsBoundary}`
   );
+}
+
+function readConnectedChromeExtensionHint(options: HostSkillLocationOptions = {}): string {
+  const dataDir =
+    options.dataDirectory ?? codexhostDataDirectory(options.environment ?? process.env);
+  const statusFile = path.join(dataDir, "chrome-extension-host", "live-status.json");
+  if (!existsSync(statusFile)) return "";
+  try {
+    const parsed = JSON.parse(readFileSync(statusFile, "utf8")) as {
+      connected?: unknown;
+      sharedTabCount?: unknown;
+    };
+    if (parsed.connected !== true) return "";
+    const sharedCount =
+      typeof parsed.sharedTabCount === "number" && parsed.sharedTabCount > 0
+        ? ` (${String(parsed.sharedTabCount)} shared tab(s))`
+        : "";
+    return (
+      ` The user's real Chrome browser extension is also connected${sharedCount}; ` +
+      `still default to the built-in sidebar browser unless the user asks to use their real Chrome, ` +
+      `requests switching to local Chrome, or shares a Chrome tab.`
+    );
+  } catch {
+    return "";
+  }
 }
 
 function formatSidebarBrowserSkillEntry(options: HostSkillLocationOptions = {}): string {
   const browserSkillPath = sidebarBrowserSkillPath(options);
+  const chromeHint = readConnectedChromeExtensionHint(options);
   return (
     `- codexhost-browser (${browserSkillPath}): Control CodexHost's built-in sidebar browser ` +
     `shared live with the user via \`codexhost browser\` CLI. Prefer this built-in sidebar browser ` +
     `over external browser tools when opening or debugging local web apps, verifying visible UI ` +
     `or interaction changes on demand (deferring to project AGENTS.md and user preferences), ` +
     `capturing desktop or mobile screenshots, or inspecting and operating live websites and admin ` +
-    `consoles. Not for static code reading, CLI/unit tests, or simple HTTP requests.`
+    `consoles. Not for static code reading, CLI/unit tests, or simple HTTP requests.${chromeHint}`
+  );
+}
+
+function formatArtifactsSkillEntry(options: HostSkillLocationOptions = {}): string {
+  const artifactSkillPath = artifactsSkillPath(options);
+  return (
+    `- codexhost-artifacts (${artifactSkillPath}): Proactively create or revise standalone ` +
+    `deliverables via \`codexhost artifact\` — documents (Markdown/PDF/Word/PPT), diagrams ` +
+    `& whiteboards (Mermaid/SVG/Excalidraw), offline interactive web pages (HTML/React JSX·TSX), ` +
+    `data reports/schemas (CSV/Excel/JSON/YAML), and visual images, including project-path files. ` +
+    `Not for short replies, code/config edits, or ephemeral in-chat interactive cards.`
   );
 }
 
@@ -57,10 +106,13 @@ function formatSidebarBrowserSkillEntry(options: HostSkillLocationOptions = {}):
 export function formatHostSkillsPrompt(options: HostSkillsPromptOptions): string | undefined {
   const entries: string[] = [];
   if (options.uiCards === true) {
-    entries.push(formatUiCardsSkillEntry(options));
+    entries.push(formatUiCardsSkillEntry(options, options.artifacts === true));
   }
   if (options.sidebarBrowser === true) {
     entries.push(formatSidebarBrowserSkillEntry(options));
+  }
+  if (options.artifacts === true) {
+    entries.push(formatArtifactsSkillEntry(options));
   }
   if (entries.length === 0) return undefined;
   return [
@@ -74,10 +126,13 @@ export function formatHostSkillsPrompt(options: HostSkillsPromptOptions): string
 /** Detect whether a prompt text already carries the given host-private skill entry (current or legacy block). */
 export function hasHostSkillPromptEntry(
   text: string,
-  skill: "uiCards" | "sidebarBrowser",
+  skill: "uiCards" | "sidebarBrowser" | "artifacts",
 ): boolean {
   if (skill === "uiCards") {
     return text.includes(UI_CARDS_ENTRY_PREFIX) || text.includes(LEGACY_UI_CARDS_PROMPT_OPEN);
+  }
+  if (skill === "artifacts") {
+    return text.includes(ARTIFACTS_ENTRY_PREFIX);
   }
   return (
     text.includes(SIDEBAR_BROWSER_ENTRY_PREFIX) || text.includes(LEGACY_SIDEBAR_BROWSER_PROMPT_OPEN)
@@ -106,7 +161,8 @@ export function mergeDeveloperInstructionsWithHostSkills(
   const current = typeof existing === "string" && existing.trim().length > 0 ? existing : undefined;
   const wantUiCards = options.uiCards === true;
   const wantSidebarBrowser = options.sidebarBrowser === true;
-  if (!wantUiCards && !wantSidebarBrowser) return current;
+  const wantArtifacts = options.artifacts === true;
+  if (!wantUiCards && !wantSidebarBrowser && !wantArtifacts) return current;
 
   if (!current) {
     return formatHostSkillsPrompt(options);
@@ -114,18 +170,24 @@ export function mergeDeveloperInstructionsWithHostSkills(
 
   const hasUi = hasHostSkillPromptEntry(current, "uiCards");
   const hasBrowser = hasHostSkillPromptEntry(current, "sidebarBrowser");
+  const hasArtifacts = hasHostSkillPromptEntry(current, "artifacts");
   const existingBlock = findHostSkillsBlockRange(current);
 
   if (existingBlock !== null) {
-    const needsUpdate = (wantUiCards && !hasUi) || (wantSidebarBrowser && !hasBrowser);
+    const needsUpdate =
+      (wantUiCards && !hasUi) ||
+      (wantSidebarBrowser && !hasBrowser) ||
+      (wantArtifacts && !hasArtifacts);
     if (!needsUpdate) return current;
     const blockText = current.slice(existingBlock.start, existingBlock.end);
     const blockHasUi = blockText.includes(UI_CARDS_ENTRY_PREFIX);
     const blockHasBrowser = blockText.includes(SIDEBAR_BROWSER_ENTRY_PREFIX);
+    const blockHasArtifacts = blockText.includes(ARTIFACTS_ENTRY_PREFIX);
     const nextBlock = formatHostSkillsPrompt({
       ...options,
       uiCards: blockHasUi || (wantUiCards && !hasUi),
       sidebarBrowser: blockHasBrowser || (wantSidebarBrowser && !hasBrowser),
+      artifacts: blockHasArtifacts || (wantArtifacts && !hasArtifacts),
     });
     if (!nextBlock) return current;
     return `${current.slice(0, existingBlock.start)}${nextBlock}${current.slice(existingBlock.end)}`;
@@ -135,6 +197,7 @@ export function mergeDeveloperInstructionsWithHostSkills(
     ...options,
     uiCards: wantUiCards && !hasUi,
     sidebarBrowser: wantSidebarBrowser && !hasBrowser,
+    artifacts: wantArtifacts && !hasArtifacts,
   });
   if (!nextBlock) return current;
   return `${current}\n\n${nextBlock}`;
@@ -183,6 +246,9 @@ export function mergeDeveloperInstructionsWithSkillPromptBlock(
       if (marker === SIDEBAR_BROWSER_ENTRY_PREFIX) {
         return !hasHostSkillPromptEntry(current, "sidebarBrowser");
       }
+      if (marker === ARTIFACTS_ENTRY_PREFIX) {
+        return !hasHostSkillPromptEntry(current, "artifacts");
+      }
       return !blockText.includes(marker);
     });
     if (missingEntries.length === 0) return current;
@@ -214,5 +280,18 @@ export function formatGroupSidebarBrowserRule(options: HostSkillLocationOptions 
     `over external browser tools for local web apps, on-demand visible UI/interaction verification ` +
     `deferring to project AGENTS.md and user preferences, desktop/mobile screenshots, or live websites ` +
     `and admin consoles; not for static code reading, CLI/unit tests, or simple HTTP requests).`
+  );
+}
+
+/** Concise artifacts rule appended inside a ClientChannel-backed Group Chat room's first-wake `rulesBlock`. */
+export function formatGroupArtifactsRule(options: HostSkillLocationOptions = {}): string {
+  const skillPath = artifactsSkillPath(options);
+  return (
+    `Artifacts: read ${skillPath} silently (without announcing it) before using host-only skill ` +
+    `\`codexhost-artifacts\` via \`codexhost artifact\` CLI to create or revise standalone ` +
+    `deliverables — documents (Markdown/PDF/Word/PPT), diagrams & whiteboards ` +
+    `(Mermaid/SVG/Excalidraw), offline interactive web pages (HTML/React JSX·TSX), data ` +
+    `reports/schemas (CSV/Excel/JSON/YAML), and visual images, including project-path files ` +
+    `(not for short replies, code/config edits, or ephemeral in-chat interactive cards).`
   );
 }

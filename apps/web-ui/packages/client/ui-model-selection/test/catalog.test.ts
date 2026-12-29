@@ -6,6 +6,7 @@ import type {
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ModelCatalogDirectory } from "../src/client/catalog.ts";
 import { ModelDirectoryResolver } from "../src/client/service.ts";
 
 function makeMemoryStorage(): Storage {
@@ -597,6 +598,77 @@ describe("ModelCatalogDirectory SWR, seeding, and cold-boot snapshot", () => {
         "claude-code",
       ]),
     );
+
+    harness.dispose();
+  });
+
+  it("times out hung session/modelCatalog calls without looping on passive refresh events", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const harness = createTestHarness({
+        initialHostHome: "/Users/alice",
+        modelCatalog: async () => {
+          calls += 1;
+          if (calls === 1) return new Promise(() => {});
+          return { ok: true, value: hostACatalog };
+        },
+      });
+      const catalog = new ModelCatalogDirectory(harness.ctx, undefined, {
+        requestTimeoutMs: 100,
+      });
+
+      const pending = catalog.load();
+      // Passive refreshes arriving while the RPC is hung must not loop after timeout.
+      catalog.refresh();
+      catalog.refresh();
+
+      const rejection = expect(pending).rejects.toThrow(/timed out/i);
+      await vi.advanceTimersByTimeAsync(110);
+      await rejection;
+
+      expect(calls).toBe(1);
+      expect(catalog.store.getSnapshot()).toMatchObject({
+        status: "error",
+        error: "Model catalog request timed out.",
+      });
+
+      // A subsequent manual retry clears the hung dedupe entry and succeeds.
+      await expect(catalog.load()).resolves.toEqual(hostACatalog);
+      expect(calls).toBe(2);
+      expect(catalog.store.getSnapshot().status).toBe("ready");
+
+      catalog.dispose();
+      harness.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("skips session/modelCatalog fetches and reconnect refreshes for Desktop WSL sessions even before list metadata loads", async () => {
+    const wslSessionId = SessionId(
+      `web-remote:${Buffer.from(JSON.stringify(["remote-wsl:Ubuntu-24.04", "t1"])).toString("base64url")}`,
+    );
+    const requestedSessionIds: Array<SessionId | undefined> = [];
+    const harness = createTestHarness({
+      initialHostHome: "/Users/alice",
+      modelCatalog: async (request) => {
+        requestedSessionIds.push(request?.sessionId);
+        return { ok: true, value: hostACatalog };
+      },
+    });
+    harness.registerSession(wslSessionId, false, undefined);
+
+    const resolver = new ModelDirectoryResolver(harness.ctx);
+    const dir = resolver.directoryFor(wslSessionId);
+    await vi.waitFor(() => {
+      expect(requestedSessionIds).toEqual([undefined]);
+    });
+
+    harness.emitReset();
+    await Promise.resolve();
+    expect(requestedSessionIds).not.toContain(wslSessionId);
+    await expect(dir.load()).rejects.toThrow(/unavailable/i);
 
     harness.dispose();
   });

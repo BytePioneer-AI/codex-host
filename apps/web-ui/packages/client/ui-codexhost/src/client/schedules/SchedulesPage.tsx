@@ -501,7 +501,7 @@ export function SchedulesPage({
   return (
     <div className={css.page} data-schedules-page="">
       <div className={css.inner}>
-        <header className={css.header}>
+        <header className={css.header} data-window-drag>
           <div className={css.titleGroup}>
             <div className={css.titleRow}>
               <h1 className={css.title}>{t("page.title")}</h1>

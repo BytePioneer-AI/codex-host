@@ -1394,4 +1394,63 @@ describe("Host HARNESS_AUTH_METHOD routing", () => {
       await Promise.all([stopFixture(fixture1), stopFixture(fixture2)]);
     }
   });
+
+  it("refreshes accountControl and broadcasts restored Codex account when switchAccount fails", async () => {
+    const accountRefresh = vi.fn(async (): Promise<CodexAccountListResult> => ({
+      version: 2,
+      currentAccountId: "slot-a",
+      phase: "ready",
+      revision: 3,
+      accounts: [{ accountId: "slot-a", label: "alice@example.com", email: "alice@example.com" }],
+    }));
+    const accountControl = new SingleNativeCodexAccount(
+      () => ({
+        version: 2,
+        currentAccountId: null,
+        phase: "ready",
+        revision: 1,
+        accounts: [],
+      }),
+      accountRefresh,
+    );
+
+    const codexAuthHandle = vi.fn(async (): Promise<HarnessAuthStatus> => {
+      throw new Error(
+        "Official Codex account verification failed at account/read (RPC -32001: Bearer secret-xyz-999)",
+      );
+    });
+
+    const fixture = createFixture({
+      accountControl,
+      codexAuth: { handle: codexAuthHandle },
+    });
+
+    try {
+      await fixture.ready;
+
+      const failed = await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "codex",
+        action: "switchAccount",
+        accountId: "slot-b",
+      });
+      expect(failed).toMatchObject({ error: { code: -32077 } });
+      const msg = (failed as { error: { message: string } }).error.message;
+      expect(msg).toContain("RPC -32001");
+      expect(msg).not.toContain("secret-xyz-999");
+
+      await fixture.collector.waitFor(
+        (m) =>
+          m.method === "codexhost/account/changed" &&
+          (m.params as { currentAccountId?: string } | undefined)?.currentAccountId === "slot-a",
+      );
+      await fixture.collector.waitFor(
+        (m) =>
+          m.method === HARNESS_ACCOUNTS_CHANGED_METHOD &&
+          (m.params as { harnessId?: string } | undefined)?.harnessId === "codex",
+      );
+      expect(accountRefresh).toHaveBeenCalledTimes(1);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
 });

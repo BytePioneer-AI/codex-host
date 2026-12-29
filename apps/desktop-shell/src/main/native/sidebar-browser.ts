@@ -4,8 +4,7 @@
  * Every sidebar tab is an isolated `WebContentsView` laid flat on the main
  * window's `contentView` (never nested in the page), using its own persistent
  * partition, no preload, no Node integration and a sandboxed renderer. Only
- * HTTP(S) pages outside CodexHost's own Web origin may load; popups become
- * `openTab` requests for the main page.
+ * HTTP(S) pages may load; popups become `openTab` requests for the main page.
  */
 
 import type {
@@ -79,62 +78,23 @@ function isHttpUrl(url: URL): boolean {
   return url.protocol === "http:" || url.protocol === "https:";
 }
 
-function isLoopbackHostname(hostname: string): boolean {
-  const host = hostname.toLowerCase();
-  return host === "localhost" || host === "127.0.0.1" || host === "[::1]";
-}
-
-function effectivePort(url: URL): number | null {
-  if (url.port !== "") return Number(url.port);
-  if (url.protocol === "http:") return 80;
-  if (url.protocol === "https:") return 443;
-  return null;
-}
-
-/** Parses CodexHost's live Web home origin (login URL or bare origin); non-HTTP values are ignored. */
-export function parseHomeOrigin(homeOrigin: string | null | undefined): URL | null {
-  if (!homeOrigin) return null;
-  const parsed = parseUrl(homeOrigin);
-  return parsed && isHttpUrl(parsed) ? parsed : null;
-}
-
-function targetsCodexHostOrigin(url: URL, home: URL): boolean {
-  if (url.origin === home.origin) return true;
-  // Loopback aliases (localhost / 127.0.0.1 / [::1]) on the same port reach the same server.
-  const port = effectivePort(url);
-  return (
-    isLoopbackHostname(url.hostname) &&
-    isLoopbackHostname(home.hostname) &&
-    port !== null &&
-    port === effectivePort(home)
-  );
-}
-
 /**
  * Classifies a sidebar navigation. Blocks every non-HTTP(S) scheme (`file:`,
- * `javascript:`, `data:`, `blob:`, `chrome:`…) and CodexHost's own Web origin
- * (including loopback aliases on the same port) to prevent recursive nesting
- * or privilege escalation. `about:blank` is only allowed before the first
- * HTTP(S) page loads.
+ * `javascript:`, `data:`, `blob:`, `chrome:`…). `about:blank` is only allowed
+ * before the first HTTP(S) page loads.
  */
 export function classifySidebarNavigation(
   rawUrl: string,
-  homeOrigin: string | null | undefined,
   hasLoadedHttp: boolean,
 ): SidebarNavigationDecision {
   if (rawUrl === "about:blank") return hasLoadedHttp ? "block" : "allowInitialBlank";
   const url = parseUrl(rawUrl);
   if (!url || !isHttpUrl(url) || url.hostname === "") return "block";
-  const home = parseHomeOrigin(homeOrigin);
-  if (home && targetsCodexHostOrigin(url, home)) return "block";
   return "allow";
 }
 
 /** Validates an explicit navigation target from the main Web UI and returns its normalized href. */
-export function validateSidebarNavigationUrl(
-  rawUrl: unknown,
-  homeOrigin: string | null | undefined,
-): string {
+export function validateSidebarNavigationUrl(rawUrl: unknown): string {
   if (typeof rawUrl !== "string") throw new Error("Invalid sidebar browser URL");
   const trimmed = rawUrl.trim();
   if (trimmed.length === 0 || trimmed.length > MAX_URL_LEN) {
@@ -145,7 +105,7 @@ export function validateSidebarNavigationUrl(
   if (parsed.username !== "" || parsed.password !== "") {
     throw new Error("Sidebar browser URLs cannot contain credentials");
   }
-  if (classifySidebarNavigation(parsed.href, homeOrigin, true) !== "allow") {
+  if (classifySidebarNavigation(parsed.href, true) !== "allow") {
     throw new Error("Sidebar browser URL is not allowed");
   }
   return parsed.href;
@@ -232,7 +192,6 @@ export interface BuildSidebarContextMenuOptions {
   >;
   canGoBack: boolean;
   canGoForward: boolean;
-  homeOrigin: string | null | undefined;
   actions: SidebarContextMenuActions;
 }
 
@@ -246,7 +205,7 @@ function parseHttpHref(raw: unknown): string | null {
 export function buildSidebarContextMenuTemplate(
   options: BuildSidebarContextMenuOptions,
 ): MenuItemConstructorOptions[] {
-  const { params, canGoBack, canGoForward, homeOrigin, actions } = options;
+  const { params, canGoBack, canGoForward, actions } = options;
   const zh = options.locale.toLowerCase().startsWith("zh");
   const label = (zhText: string, enText: string) => (zh ? zhText : enText);
   const sections: MenuItemConstructorOptions[][] = [];
@@ -305,7 +264,7 @@ export function buildSidebarContextMenuTemplate(
 
   const linkHref = parseHttpHref(params.linkURL);
   if (linkHref) {
-    const sidebarAllowed = classifySidebarNavigation(linkHref, homeOrigin, true) === "allow";
+    const sidebarAllowed = classifySidebarNavigation(linkHref, true) === "allow";
     sections.push([
       {
         id: "copy-link",
@@ -404,7 +363,7 @@ function configureSidebarSession(session: Session | undefined): void {
 }
 
 export function createSidebarBrowserController(
-  ctx: Pick<ShellCoreHostContext, "getHomeOrigin" | "emitToMainRenderer">,
+  ctx: Pick<ShellCoreHostContext, "emitToMainRenderer">,
   deps: SidebarBrowserDeps,
 ): SidebarBrowserController {
   const tabs = new Map<string, TabRecord>();
@@ -496,7 +455,7 @@ export function createSidebarBrowserController(
     if (webContents.isDestroyed()) return;
     const url = extra.url ?? webContents.getURL();
     if (!url || url === "about:blank") return;
-    if (classifySidebarNavigation(url, ctx.getHomeOrigin(), true) !== "allow") return;
+    if (classifySidebarNavigation(url, true) !== "allow") return;
     const history = webContents.navigationHistory;
     emit({
       tabId,
@@ -514,7 +473,7 @@ export function createSidebarBrowserController(
     const webContents = record.view.webContents;
     const guard = (event: { preventDefault(): void }, url: string, isMainFrame: boolean) => {
       if (!isMainFrame) return;
-      const decision = classifySidebarNavigation(url, ctx.getHomeOrigin(), record.hasLoadedHttp);
+      const decision = classifySidebarNavigation(url, record.hasLoadedHttp);
       if (decision === "block") {
         event.preventDefault();
       } else if (decision === "allow") {
@@ -524,7 +483,7 @@ export function createSidebarBrowserController(
     const current = () => tabs.get(tabId) === record;
 
     webContents.setWindowOpenHandler(({ url }) => {
-      if (current() && classifySidebarNavigation(url, ctx.getHomeOrigin(), true) === "allow") {
+      if (current() && classifySidebarNavigation(url, true) === "allow") {
         emit({ tabId, kind: "openTab", url });
       }
       return { action: "deny" };
@@ -575,7 +534,6 @@ export function createSidebarBrowserController(
         params,
         canGoBack: history.canGoBack(),
         canGoForward: history.canGoForward(),
-        homeOrigin: ctx.getHomeOrigin(),
         actions: {
           undo: () => runIfAlive(() => webContents.undo()),
           redo: () => runIfAlive(() => webContents.redo()),
@@ -586,10 +544,7 @@ export function createSidebarBrowserController(
           copyImageAt: (x, y) => runIfAlive(() => webContents.copyImageAt(x, y)),
           copyText: (text) => writeClipboardText(text),
           openInSidebarTab: (url) => {
-            if (
-              current() &&
-              classifySidebarNavigation(url, ctx.getHomeOrigin(), true) === "allow"
-            ) {
+            if (current() && classifySidebarNavigation(url, true) === "allow") {
               emit({ tabId, kind: "openTab", url });
             }
           },
@@ -708,9 +663,7 @@ export function createSidebarBrowserController(
     async ensure(tabId, bounds, url) {
       validateTabId(tabId);
       const validated =
-        url === undefined || url === null
-          ? null
-          : validateSidebarNavigationUrl(url, ctx.getHomeOrigin());
+        url === undefined || url === null ? null : validateSidebarNavigationUrl(url);
 
       const existing = lookup(tabId);
       if (existing) {
@@ -734,7 +687,7 @@ export function createSidebarBrowserController(
             return false;
           }
           try {
-            validateSidebarNavigationUrl(wc.getURL(), ctx.getHomeOrigin());
+            validateSidebarNavigationUrl(wc.getURL());
             return true;
           } catch {
             return false;
@@ -752,7 +705,7 @@ export function createSidebarBrowserController(
 
     async navigate(tabId, url) {
       validateTabId(tabId);
-      const target = validateSidebarNavigationUrl(url, ctx.getHomeOrigin());
+      const target = validateSidebarNavigationUrl(url);
       if (!tabs.has(tabId)) throw new Error("Sidebar browser tab has not been created");
       const record = lookup(tabId);
       if (!record) throw new Error("Sidebar browser view is no longer active");

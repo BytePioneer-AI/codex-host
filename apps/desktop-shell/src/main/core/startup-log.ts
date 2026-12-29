@@ -390,3 +390,50 @@ export function recordMemoryDiagnosticEvent(
     // Best-effort diagnostics; keep headroom reserved for crash/OOM records.
   }
 }
+
+export function recordQuitStopFailureDiagnostic(
+  dataDir: string,
+  detail: string,
+  pid = process.pid,
+): void {
+  try {
+    appendDiagnosticEntry(
+      dataDir,
+      {
+        timestampMs: Date.now(),
+        kind: "quit-stop-failed",
+        message: sanitizeDiagnosticText(detail),
+      },
+      pid,
+      MAX_FILE_BYTES,
+    );
+  } catch {
+    // Best-effort diagnostics: logging failure must never block quit teardown.
+  }
+}
+
+export function reportQuitStopFailure(options: {
+  dataDir: string;
+  error: unknown;
+  locale: string;
+  sendNotification: (payload: { title: string; body: string }) => unknown;
+}): void {
+  const detail = options.error instanceof Error ? options.error.message : String(options.error);
+  const zh = options.locale.toLowerCase().startsWith("zh");
+  console.error(
+    `CodexHost: failed to stop background services during quit (${sanitizeDiagnosticToken(detail) || "unknown"})`,
+  );
+  recordQuitStopFailureDiagnostic(options.dataDir, detail);
+  try {
+    void Promise.resolve(
+      options.sendNotification({
+        title: "CodexHost",
+        body: zh
+          ? "停止 CodexHost 后台服务失败，请查看诊断日志"
+          : "Failed to stop CodexHost background services. See diagnostics log.",
+      }),
+    ).catch(() => undefined);
+  } catch {
+    // Best-effort non-blocking notification; never block quit teardown.
+  }
+}

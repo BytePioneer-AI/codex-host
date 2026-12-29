@@ -5,9 +5,13 @@ export const THREAD_REFERENCE_MIME = "application/x-codexhost-thread-reference";
 export const THREAD_REFERENCE_SOURCE = "codexhost-thread";
 const REMOTE_HOST_ID_PATTERN = /^remote-(?:peer:|ssh(?:-|:)|control:).+/u;
 
-/** Bare message links, excluding surrounding prose punctuation and embedded URL schemes. */
+/**
+ * Bare message links, excluding surrounding prose punctuation and embedded URL schemes.
+ * The link itself is capture group 1; match 0 may include one leading boundary character
+ * because Safari 15 does not support RegExp lookbehind assertions.
+ */
 export const THREAD_LINK_PATTERN =
-  /(?<![\w:/])(?:codex:\/\/threads\/|thread:\/\/)[^\s<>()\[\]`"'，。！？；：、（）【】「」『』《》“”‘’]+(?<![.,;:!])/gu;
+  /(?:^|[^\w:/])((?:codex:\/\/threads\/|thread:\/\/)[^\s<>()\[\]`"'，。！？；：、（）【】「」『』《》“”‘’]*[^\s<>()\[\]`"'，。！？；：、（）【】「」『』《》“”‘’.,;:!])/gu;
 
 export interface ThreadReference {
   threadId: string;

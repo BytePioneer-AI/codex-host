@@ -1178,6 +1178,60 @@ export function forEachDeduplicatedHarnessEntry(
   return status;
 }
 
+const MIN_OCCURRED_YEAR = 2020;
+const MAX_OCCURRED_YEAR = 2100;
+
+/**
+ * Collect distinct calendar years present in a Harness cache without loading full rows when the
+ * persisted SQLite `idx_canonical_occurred` index can be probed directly.
+ */
+export function collectHarnessOccurredYears(
+  filePath: string,
+  cache: HarnessUsageCache,
+  yearOfMs: (ms: number) => number,
+  startOfLocalYearMs: (year: number) => number,
+): { readonly years: Set<number>; readonly status: HarnessScanStatus } {
+  const years = new Set<number>();
+  if (cache.persistedOnDisk && cache.stagedUpserts.size === 0 && cache.stagedDeletes.size === 0) {
+    let db: DatabaseSync | null = null;
+    try {
+      db = openUsageDatabase(filePath, true);
+      const minStmt = db.prepare("SELECT MIN(occurred_at_ms) AS ms FROM canonical_entries");
+      const nextStmt = db.prepare(
+        "SELECT MIN(occurred_at_ms) AS ms FROM canonical_entries WHERE occurred_at_ms >= ?",
+      );
+      let row = minStmt.get() as { ms?: unknown } | undefined;
+      while (typeof row?.ms === "number" && Number.isSafeInteger(row.ms) && row.ms > 0) {
+        const year = yearOfMs(row.ms);
+        if (year > MAX_OCCURRED_YEAR) break;
+        if (year >= MIN_OCCURRED_YEAR) years.add(year);
+        const nextBoundary = startOfLocalYearMs(Math.max(year + 1, MIN_OCCURRED_YEAR));
+        const threshold = nextBoundary > row.ms ? nextBoundary : row.ms + 1;
+        row = nextStmt.get(threshold) as { ms?: unknown } | undefined;
+      }
+      return { years, status: "complete" };
+    } catch (error) {
+      if (isSqliteBusyError(error)) return { years, status: "busy" };
+      dropUnstagedFingerprints(cache);
+      return { years, status: "corrupt" };
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        // Ignore close failures.
+      }
+    }
+  }
+
+  const status = forEachDeduplicatedHarnessEntry(filePath, cache, null, (entry) => {
+    const year = yearOfMs(entry.occurredAtMs);
+    if (year >= MIN_OCCURRED_YEAR && year <= MAX_OCCURRED_YEAR) {
+      years.add(year);
+    }
+  });
+  return { years, status };
+}
+
 /**
  * Lists distinct native session IDs present anywhere in a Harness's local usage cache (persisted
  * SQLite + staged upserts, excluding staged deletes). Used when rolling up subagents so sessions

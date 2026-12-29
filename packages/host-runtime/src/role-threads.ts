@@ -14,6 +14,8 @@ import {
   type JsonRpcRequest,
 } from "@codexhost/protocol-core";
 
+import { roleInsertion, type RoleInsertion } from "./codex-runtime/official-role-replay.js";
+
 export class RoleCompactionTracker {
   readonly #tokens = new Map<string, number>();
   readonly #maxEntries: number;
@@ -71,6 +73,35 @@ export function attachOfficialRoleSnapshots(
   });
 }
 
+export interface ThreadListSidebarContext {
+  readonly isHiddenFromSidebar: (threadId: string) => boolean;
+  readonly attachOfficial: (rows: readonly JsonObject[]) => JsonObject[];
+  readonly markHidden: (row: JsonObject) => JsonObject;
+}
+
+export async function readThreadListSidebarContext(input: {
+  readOfficialRoleSnapshots(): Promise<ReadonlyMap<string, ThreadRoleSnapshot>>;
+  ensureGroupVisibility(): Promise<void>;
+  isHiddenFromSidebar(threadId: string): boolean;
+  overlayOfficialRows(rows: readonly JsonObject[]): JsonObject[];
+}): Promise<ThreadListSidebarContext> {
+  const [snapshots] = await Promise.all([
+    input.readOfficialRoleSnapshots(),
+    input.ensureGroupVisibility(),
+  ]);
+  return {
+    isHiddenFromSidebar: input.isHiddenFromSidebar,
+    attachOfficial: (rows) =>
+      input.overlayOfficialRows(
+        attachOfficialRoleSnapshots(rows, snapshots, input.isHiddenFromSidebar),
+      ),
+    markHidden: (row) =>
+      typeof row.id === "string" && row.showInSidebar !== false && input.isHiddenFromSidebar(row.id)
+        ? { ...row, showInSidebar: false }
+        : row,
+  };
+}
+
 export function hasRoleInstructionsEntry(text: string): boolean {
   return text.trimStart().startsWith("<codexhost_role ");
 }
@@ -97,10 +128,10 @@ export function prependRoleToTurnText(text: string, envelope: string): string {
   return `${envelope}\n\n${text}`;
 }
 
-export function prependRoleToTurnStartParams(
+function prependRoleToTurnStartParams(
   params: JsonObject,
   envelope: string,
-): JsonObject | null {
+): { params: JsonObject; receipt: RoleInsertion } | null {
   if (!Array.isArray(params.input)) return null;
   const input = [...params.input];
   const textIndex = input.findIndex(
@@ -112,13 +143,16 @@ export function prependRoleToTurnStartParams(
       typeof part.text === "string",
   );
   if (textIndex === -1) {
-    return { ...params, input: [{ type: "text", text: envelope }, ...input] };
+    return {
+      params: { ...params, input: [{ type: "text", text: envelope }, ...input] },
+      receipt: roleInsertion(envelope),
+    };
   }
   const part = input[textIndex] as JsonObject;
   const updatedText = prependRoleToTurnText(part.text as string, envelope);
   if (updatedText === part.text) return null;
   input[textIndex] = { ...part, text: updatedText };
-  return { ...params, input };
+  return { params: { ...params, input }, receipt: roleInsertion(updatedText, part.text as string) };
 }
 
 export async function resolveCompactedRoleEnvelope(
@@ -132,6 +166,7 @@ export async function resolveCompactedRoleEnvelope(
 }
 
 export interface PreparedOfficialRoleTurnStart {
+  readonly receipt?: RoleInsertion;
   readonly threadId: string;
   readonly token: number;
   readonly params?: JsonObject | undefined;
@@ -159,8 +194,8 @@ export async function prepareOfficialRoleTurnStart(input: {
     return undefined;
   }
   if (!Array.isArray(input.params.input)) return undefined;
-  const params = prependRoleToTurnStartParams(input.params, envelope);
-  return params ? { threadId, token, params } : { threadId, token };
+  const injection = prependRoleToTurnStartParams(input.params, envelope);
+  return { threadId, token, ...injection };
 }
 
 export async function saveOfficialGroupRole(

@@ -6,6 +6,7 @@ import {
   type HarnessModelRef,
 } from "@codexhost/shared-contracts";
 import { nativePermissionView } from "@codexhost/session-runtime/session-presentation";
+import type { WebHarnessPreferences } from "./harness-preferences.ts";
 import type { Inspection } from "./harnesses.ts";
 
 /** One in-memory draft selection; never a persisted Thread configuration. */
@@ -278,21 +279,7 @@ export function scheduleDraftCalibrationWithPreferences<D extends CalibratableDr
   baseline: HarnessInspection | undefined;
   recalibrate: Promise<HarnessInspection>;
   savedPermissionModeId: string | undefined;
-  preferences:
-    | {
-        configuration(
-          provider: string,
-        ): Promise<{ permissionModeId?: string | undefined } | undefined>;
-        remember(
-          provider: string,
-          config: {
-            model: HarnessModelRef;
-            thinkingOptionId?: string | undefined;
-            permissionModeId?: string | undefined;
-          },
-        ): Promise<void>;
-      }
-    | undefined;
+  preferences: WebHarnessPreferences | undefined;
   events: { emit(name: string, payload: unknown): void };
   isStillActive: () => boolean;
   publish: (fresh: Extract<HarnessInspection, { status: "ready" }>) => Promise<void>;
@@ -302,42 +289,36 @@ export function scheduleDraftCalibrationWithPreferences<D extends CalibratableDr
     ...options,
     readPreferredPermissionModeId: async () =>
       (await preferences?.configuration(provider))?.permissionModeId,
-    persistPermission: (modeId) =>
-      rememberDraftPreference(
-        preferences,
-        events,
-        provider,
-        harnessModelRefFromKey(draft.selection.model),
-        draft.selection.reasoningEffort,
-        modeId,
-      ),
+    persistPermission: (modeId) => rememberDraftPreference(preferences, events, draft, modeId),
   });
 }
 
 export function rememberDraftPreference(
-  preferences:
-    | {
-        remember(
-          provider: string,
-          config: {
-            model: HarnessModelRef;
-            thinkingOptionId?: string | undefined;
-            permissionModeId?: string | undefined;
-          },
-        ): Promise<void>;
-      }
-    | undefined,
+  preferences: WebHarnessPreferences | undefined,
   events: { emit(name: string, payload: unknown): void },
-  provider: string,
-  model: HarnessModelRef,
-  thinkingOptionId: string | undefined,
+  draft: CalibratableDraft,
   permissionModeId: string | undefined,
+  calibration?: DraftCwdCalibrationHandle,
 ): Promise<void> | undefined {
-  return preferences
-    ?.remember(provider, { model, thinkingOptionId, permissionModeId })
-    .catch(() => {
-      events.emit("codexhost/preferences-error", "New session defaults could not be saved.");
-    });
+  // A Role's Model choices must not overwrite the user's per-Harness new-thread defaults.
+  if (!preferences || draft.roleSlug) return;
+  const { selection } = draft;
+  const onError = () => {
+    events.emit("codexhost/preferences-error", "New session defaults could not be saved.");
+  };
+  // Only /permission sets the Codex default. A draft or its cwd calibration may
+  // carry an older choice or a fallback specific to the current project.
+  if (selection.provider === "codex")
+    return preferences.rememberSelection(selection).catch(onError);
+
+  const write = preferences
+    .remember(selection.provider, {
+      model: harnessModelRefFromKey(selection.model),
+      thinkingOptionId: selection.reasoningEffort,
+      permissionModeId,
+    })
+    .catch(onError);
+  return calibration ? calibration.syncPreferenceAfter(write) : write;
 }
 
 export function resolveDraftSelectionPermissionState(input: {

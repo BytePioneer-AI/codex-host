@@ -475,6 +475,7 @@
   "todo.diff.unchanged": "{count} 项未变化",
   "todo.diff.updated": "更新 {count}",
   "todo.diff.updatedItem": "状态变化",
+  "todo.dismiss": "关闭任务清单",
   "todo.progress.active": "{active} 进行中",
   "todo.progress.done": "{done} 已完成",
   "todo.progress.pending": "{pending} 待处理",

@@ -387,6 +387,10 @@ export type {
 export type { MarkdownLinkMenuTarget } from "./markdown/link-context-menu.ts";
 export { MarkdownText } from "./markdown/MarkdownText.tsx";
 export { MarkdownAnchor } from "./markdown/MarkdownAnchor.tsx";
+export { useDiagramZoom } from "./markdown/DiagramViewer.tsx";
+export { diagramPng } from "./markdown/diagram-png.ts";
+export { renderMermaid } from "./markdown/mermaid.ts";
+export type { MermaidImage } from "./markdown/mermaid.ts";
 export type {
   MarkdownCodeLabels,
   MarkdownFileMentions,
@@ -445,7 +449,6 @@ export {
   IconSettingsExtensionsOutline,
   IconSettingsRemoteOutline,
   IconSettingsResourcesOutline,
-  IconSettingsSponsorOutline,
   IconSettingsUpdatesOutline,
   IconSettingsUsageOutline,
 } from "./icons/settings-nav.tsx";
@@ -537,8 +540,10 @@ export {
   PROGRAMMATIC_SCROLL_TOLERANCE_PX,
   ProgrammaticScrollMarks,
   REATTACH_DISTANCE_PX,
+  recordPassiveClampReflow,
   reduceFollowPolicy,
   shouldAdjustForRowResize,
+  shouldSuppressVirtualizerAnchorWrite,
   SHOW_RETURN_BUTTON_DISTANCE_PX,
 } from "./chat-scroll/follow-policy.ts";
 export type {

@@ -1,4 +1,5 @@
 export * from "./client-channel.js";
+export * from "./chrome-extension-browser.js";
 export * from "./state-vector.js";
 export * from "./native-codex-goal.js";
 export * from "./composer-suggestion.js";
@@ -39,6 +40,8 @@ export * from "./harness-presentation.js";
 export * from "./account-credits-presentation.js";
 export * from "./model-price-overrides.js";
 export * from "./usage-statistics.js";
+export * from "./annual-report.js";
+export * from "./annual-report-pure.js";
 export * from "./thread-prewarm.js";
 export * from "./thread-questions.js";
 export {
@@ -191,6 +194,7 @@ export * from "./group-chat.js";
 export * from "./schedules-pure.js";
 export * from "./schedules.js";
 export * from "./ui-cards.js";
+export * from "./artifacts.js";
 export * from "./web.js";
 export * from "./web-git.js";
 export * from "./workspace-content-search.js";
@@ -644,6 +648,7 @@ export {
   RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD,
   RELEASE_ANNOUNCEMENT_GET_METHOD,
   RELEASE_ANNOUNCEMENT_MAX_THEMES,
+  RELEASE_ANNOUNCEMENT_MAX_VISUAL_SVG_LENGTH,
   releaseAnnouncementAcknowledgeParamsSchema,
   releaseAnnouncementContentSchema,
   releaseAnnouncementGetParamsSchema,
@@ -802,6 +807,7 @@ export {
   type WebUiExtensionsState,
 } from "./web-ui-extensions.js";
 export {
+  DESKTOP_REMOTE_SESSION_HOST_ID,
   queueReorderItemIdsSchema,
   remoteDeliveryReplySchema,
   remoteQueueSnapshotSchema,

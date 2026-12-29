@@ -37,9 +37,57 @@ function fixture() {
     if (!value) throw new Error("Missing fixture route");
     return value;
   };
-  return { target, routes, read, requests, route };
+  return { target, routes, read, requests, route, manager };
 }
 describe("Desktop remote session boundary", () => {
+  it("routes WSL history and text through the native manager without a remote Host installation", async () => {
+    const f = fixture();
+    const hostId = "remote-wsl:Ubuntu%2024.04";
+    const manager = f.manager();
+    f.routes.set(hostId, { manager });
+    const request = manager.sendRequest;
+    request.mockImplementation(async (method) => {
+      if (method === "thread/read") return { thread: { id: "same", turns: [{ id: "previous" }] } };
+      if (method === "thread/resume") return { thread: { id: "same" } };
+      if (method === "turn/start") return { turn: { id: "next" } };
+      throw Object.assign(new Error("Method not found"), { code: -32601 });
+    });
+    const run = (operation: Parameters<typeof rendererRemoteSession>[1]) =>
+      new Function(
+        "window",
+        `return ${remoteConnectionsExpression({ action: "session", operation })}`,
+      )(f.target);
+    const { result: hosts } = await run({ kind: "hosts" });
+    expect(hosts).toContainEqual({
+      hostId,
+      displayName: "WSL: Ubuntu 24.04",
+      online: true,
+      epoch: expect.any(String),
+    });
+    const identity = { hostId, threadId: "same" };
+    const { result: snapshot } = await run({ kind: "read", ...identity });
+    expect(snapshot.result.thread.turns).toEqual([{ id: "previous" }]);
+    const prompt = { kind: "prompt", ...identity, epoch: snapshot.epoch, text: "hello" } as const;
+    expect(await run(prompt)).toEqual({ result: { turn: { id: "next" } } });
+    expect(request).toHaveBeenCalledWith(
+      "turn/start",
+      expect.objectContaining({
+        threadId: "same",
+        input: [{ type: "text", text: "hello", text_elements: [] }],
+      }),
+    );
+    expect(await run({ kind: "projectHarnesses", hostId, epoch: snapshot.epoch })).toMatchObject({
+      error: { code: -32601 },
+    });
+    expect(request.mock.calls.some(([method]) => method.startsWith("codexhost/"))).toBe(false);
+    expect(await run({ ...prompt, hostId: "remote-wsl:Other" })).toMatchObject({
+      error: { code: -32090 },
+    });
+    f.routes.set(hostId, f.route("remote-ssh-discovered:a"));
+    expect(await run(prompt)).toMatchObject({ error: { code: -32095 } });
+    expect(f.route("remote-ssh-discovered:a").manager.sendRequest).not.toHaveBeenCalled();
+  });
+
   it("retains a new Thread that persists and unloads during catalog discovery", async () => {
     const f = fixture();
     const hostId = "remote-ssh-discovered:a";
@@ -335,11 +383,21 @@ describe("Desktop remote session boundary", () => {
         { hostId: "remote-control:b", online: true, epoch: expect.any(String) },
       ],
     });
-    expect(() =>
-      remoteConnectionsExpression({
-        action: "session",
-        operation: { kind: "read", hostId: "local", threadId: "same" },
-      }),
-    ).toThrow();
+    for (const hostId of [
+      "local",
+      "durable",
+      "wsl:Ubuntu",
+      "remote-wsl:",
+      "remote-wsl: ",
+      "remote-wsl:Ubuntu ",
+      "remote-wsl:Ubuntu\nnext",
+      "remote-wsl:Ubuntu\u0000",
+    ])
+      expect(() =>
+        remoteConnectionsExpression({
+          action: "session",
+          operation: { kind: "read", hostId, threadId: "same" },
+        }),
+      ).toThrow();
   });
 });

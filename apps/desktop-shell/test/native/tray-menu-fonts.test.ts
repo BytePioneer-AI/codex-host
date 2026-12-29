@@ -42,6 +42,7 @@ function fakeActions(): ShellMenuActions {
     openConsole: vi.fn(),
     checkForUpdates: vi.fn(),
     quit: vi.fn(),
+    setWarnBeforeQuit: vi.fn(),
     closeFocusedWindow: vi.fn(),
     reloadFocusedWindow: vi.fn(),
     zoomStep: vi.fn(),
@@ -126,6 +127,10 @@ function setup(
     webContents: { getZoomFactor: () => 1.5, reload: vi.fn() },
   };
   const actions = fakeActions();
+  let warnBeforeQuit = true;
+  actions.setWarnBeforeQuit = vi.fn((enabled: boolean) => {
+    warnBeforeQuit = enabled;
+  });
   const controller = createTrayAndMenuController(
     { dispatchMenuCommand: (id) => commands.push(id) },
     {
@@ -137,6 +142,7 @@ function setup(
       getMainWindow: () => window as never,
       getWindowById: (id) => (id === "main" ? (window as never) : null),
       openSession,
+      getWarnBeforeQuit: () => warnBeforeQuit,
       schedule: (callback) => {
         callback();
         return noop;
@@ -194,6 +200,48 @@ describe("menu templates", () => {
     expect(suppressed.map((item) => item.id)).toEqual(normal.map((item) => item.id));
   });
 
+  it("places the Warn Before Quitting checkbox above Quit and forwards triggeredByAccelerator", () => {
+    const dispatched: Array<{ id: string; meta: unknown }> = [];
+    const zhMenu = buildAppMenuTemplate(
+      "zh-CN",
+      { suppressAccelerators: false, warnBeforeQuit: true },
+      (id, meta) => dispatched.push({ id, meta }),
+    );
+    const appSubmenu = zhMenu[0]!.submenu as MenuItemConstructorOptions[];
+    const warnIdx = appSubmenu.findIndex((item) => item.id === "warn-before-quit");
+    const quitIdx = appSubmenu.findIndex((item) => item.id === "quit");
+    expect(warnIdx).toBeGreaterThan(-1);
+    expect(quitIdx).toBe(warnIdx + 1);
+    expect(appSubmenu[warnIdx]).toMatchObject({
+      id: "warn-before-quit",
+      type: "checkbox",
+      label: "退出前按两次 ⌘Q 确认",
+      checked: true,
+    });
+
+    const enMenu = buildAppMenuTemplate(
+      "en-US",
+      { suppressAccelerators: false, warnBeforeQuit: false },
+      (id, meta) => dispatched.push({ id, meta }),
+    );
+    const enSubmenu = enMenu[0]!.submenu as MenuItemConstructorOptions[];
+    expect(enSubmenu.find((item) => item.id === "warn-before-quit")).toMatchObject({
+      type: "checkbox",
+      label: "Warn Before Quitting (⌘Q)",
+      checked: false,
+    });
+
+    const quitItem = appSubmenu[quitIdx]!;
+    quitItem.click!({} as never, undefined, { triggeredByAccelerator: true } as never);
+    quitItem.click!({} as never, undefined, { triggeredByAccelerator: false } as never);
+    appSubmenu[warnIdx]!.click!({ checked: false } as never, undefined, {} as never);
+    expect(dispatched).toEqual([
+      { id: "quit", meta: { triggeredByAccelerator: true } },
+      { id: "quit", meta: { triggeredByAccelerator: false } },
+      { id: "warn-before-quit", meta: { checked: false } },
+    ]);
+  });
+
   it("tracks recording across windows", () => {
     const tracker = new ShortcutRecordingTracker();
     expect(tracker.set("main", true)).toBe(true);
@@ -225,6 +273,29 @@ describe("tray and menu controller", () => {
     const settings = flatten(appMenus[2]!).find((item) => item.id === "settings")!;
     settings.click!({} as never, undefined, {} as never);
     return vi.waitFor(() => expect(commands).toEqual(["settings.open"]));
+  });
+
+  it("toggles warn-before-quit checkbox and forwards quit accelerator flag to actions", async () => {
+    const { controller, appMenus, actions } = setup("darwin");
+    controller.ensureTray();
+    expect(appMenus).toHaveLength(1);
+
+    const warnItem = flatten(appMenus[0]!).find((item) => item.id === "warn-before-quit")!;
+    expect(warnItem.checked).toBe(true);
+
+    warnItem.click!({ checked: false } as never, undefined, {} as never);
+    await vi.waitFor(() => expect(actions.setWarnBeforeQuit).toHaveBeenCalledWith(false));
+    await vi.waitFor(() => expect(appMenus).toHaveLength(2));
+    expect(flatten(appMenus[1]!).find((item) => item.id === "warn-before-quit")?.checked).toBe(
+      false,
+    );
+
+    const quitItem = flatten(appMenus[1]!).find((item) => item.id === "quit")!;
+    quitItem.click!({} as never, undefined, { triggeredByAccelerator: true } as never);
+    quitItem.click!({} as never, undefined, { triggeredByAccelerator: false } as never);
+    await vi.waitFor(() => expect(actions.quit).toHaveBeenCalledTimes(2));
+    expect(actions.quit).toHaveBeenNthCalledWith(1, { triggeredByAccelerator: true });
+    expect(actions.quit).toHaveBeenNthCalledWith(2, { triggeredByAccelerator: false });
   });
 
   it("scales oversized macOS tray icons to 18pt at 2x Retina and marks them as template images", () => {

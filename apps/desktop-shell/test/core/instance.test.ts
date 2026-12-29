@@ -188,4 +188,29 @@ describe("instance TCP control server & single-instance forwarding", () => {
     await server.shutdown();
     expect(fs.existsSync(recordPath)).toBe(true);
   });
+
+  it("denies traditional activation requests when canAcceptActivation returns false (e.g. while stopping)", async () => {
+    const dataDir = makeTempDir();
+    const identity = createFakeProcessIdentity("888001");
+    let stopping = false;
+    const received: unknown[] = [];
+
+    const server = new InstanceServer({
+      dataDir,
+      processIdentity: identity,
+      onActivation: (action) => received.push(action),
+      canAcceptActivation: () => !stopping,
+    });
+    activeServers.push(server);
+    const record = await server.start();
+
+    expect(await forwardActivationToExistingInstance(dataDir, "show", identity)).toBe(true);
+    expect(received).toEqual(["show"]);
+
+    stopping = true;
+    const denied = await sendActivationRequest(record, "show");
+    expect(denied.ok).toBe(false);
+    expect(await forwardActivationToExistingInstance(dataDir, "show", identity)).toBe(false);
+    expect(received).toEqual(["show"]);
+  });
 });

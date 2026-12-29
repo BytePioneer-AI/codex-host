@@ -5,6 +5,9 @@
   overflow: hidden;
   background: #000;
   color: #fff;
+
+  /* Height of the desktop title bar, whose window buttons paint above this viewer. */
+  --screenshot-chrome-top: calc(var(--dsh-frame-overlay-top, 20px) - 20px);
 }
 
 /* The stage is sized and rotated as a whole so landscape works on a portrait

@@ -10,7 +10,11 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { chmodSync, rmSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { SessionRuntimeError as RpcError } from "@codexhost/session-runtime";
-import type { WebProjectLink } from "@codexhost/shared-contracts";
+import {
+  webAccessRouteKindSchema,
+  type WebAccessRouteKind,
+  type WebProjectLink,
+} from "@codexhost/shared-contracts";
 
 import type { DataDir } from "./store.ts";
 
@@ -129,6 +133,18 @@ export class AccessTokenStore {
     this.sync();
     const project = sharedWorkspace(id);
     return project === undefined ? this.token?.id === id : this.projects?.has(project) === true;
+  }
+
+  /** Host-wide preference, kept separate from project credentials and revocation. */
+  get projectLinkRoute(): WebAccessRouteKind | null {
+    return (
+      webAccessRouteKindSchema.safeParse(this.data.readJson("project-link-route.json", null))
+        .data ?? null
+    );
+  }
+
+  set projectLinkRoute(route: WebAccessRouteKind | null) {
+    this.data.writeJson("project-link-route.json", route);
   }
 
   get projectSharing(): boolean {

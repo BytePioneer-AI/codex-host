@@ -44,7 +44,7 @@ export interface PersistedExternalThreadQueue {
 export interface ExternalThreadQueuePersistence {
   loadAll(): Promise<readonly PersistedExternalThreadQueue[]>;
   save(threadId: string, state: PersistedExternalThreadQueue | null): void;
-  flush(): Promise<void>;
+  flush(threadId?: string): Promise<void>;
 }
 
 export function externalThreadQueueDirectory(dataDirectory: string): string {
@@ -234,7 +234,13 @@ export class FileExternalThreadQueueStore implements ExternalThreadQueuePersiste
     entry.running = this.#drainThread(threadId, entry);
   }
 
-  async flush(): Promise<void> {
+  async flush(threadId?: string): Promise<void> {
+    if (threadId !== undefined) {
+      // Admission for one Thread must not wait on unrelated writes or their failures.
+      await this.#writes.get(threadId)?.running;
+      if (this.#lastErrors.has(threadId)) throw this.#lastErrors.get(threadId);
+      return;
+    }
     while (this.#writes.size > 0) {
       const running = [...this.#writes.values()]
         .map((entry) => entry.running)

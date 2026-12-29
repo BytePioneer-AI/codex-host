@@ -132,6 +132,7 @@
   "handoff.modal.targetKindRole": "Role",
   "handoff.modal.targetModel": "Model",
   "handoff.modal.title": "Context handoff",
+  "handoff.sidebarMenu": "Hand off session…",
   "image.annotator.addAsNewTip": "Insert as new attachment",
   "image.annotator.annotate": "Annotate",
   "image.annotator.arrow": "Arrow · A",

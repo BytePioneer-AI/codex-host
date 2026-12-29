@@ -4,6 +4,7 @@ import {
   collectHiddenGroupMemberIds,
   collectHiddenMetadataSessionIds,
   collectHiddenSidebarSessionIds,
+  collectSidebarHiddenSets,
   filterVisibleSidebarSessions,
   GROUP_INITIAL_ROWS,
   needsWorkspaceHistoryFill,
@@ -237,6 +238,25 @@ const recentRow = (
   running: false,
   runningSubagentCount: 0,
   ...overrides,
+});
+
+it("keeps the same Recent slots while prioritizing active conversations", () => {
+  const sessions = Array.from({ length: 7 }, (_, i) => recentRow(String(i), 100 - i));
+  const visible = () =>
+    recentSidebarWindow(sessions, [], GROUP_INITIAL_ROWS, "0").entries.map((entry) =>
+      entry.kind === "session" ? entry.node.id : entry.room.roomId,
+    );
+  const initial = ["0", "1", "2", "3", "4"];
+  assert.deepEqual(visible(), initial);
+  sessions[0]!.running = true;
+  assert.deepEqual(visible(), initial);
+  sessions[3]!.pendingInteraction = "approval";
+  sessions[6]!.runningSubagentCount = 1;
+  assert.deepEqual(visible(), ["3", "0", "6", "1", "2", "4"]);
+  sessions[0]!.running = false;
+  delete sessions[3]!.pendingInteraction;
+  sessions[6]!.runningSubagentCount = 0;
+  assert.deepEqual(visible(), initial);
 });
 
 it("orders pending and running Recents before ordinary rows, including group members and descendants", () => {
@@ -686,7 +706,7 @@ it("triggers server pagination when expanding Recents crosses the paginated Code
   assert.equal(recentExpandCrossesWatermark(rowsForWindow, [], 15, undefined), true);
 });
 
-it("counts idle group chats toward the Recents watermark but skips rooms with an active member", () => {
+it("keeps the Recents watermark stable when a room inside the window becomes active", () => {
   // Recency order: solo-0 (1000), room-1 (950), solo-1 (900), solo-2 (800), solo-3 (200).
   // With limit 2 the room is inside the window in every case below and solo-3 stays hidden.
   const rooms = [
@@ -716,15 +736,16 @@ it("counts idle group chats toward the Recents watermark but skips rooms with an
   // An idle room is an ordinary entry: its own recency (950) decides whether the window crosses.
   assert.equal(crosses({}, {}, 940), false);
   assert.equal(crosses({}, {}, 960), true);
-  // A room with an active member takes no ordinary slot, so solo-1 (900) bounds the window instead.
-  assert.equal(crosses({ running: true }, {}, 940), true);
+  // A running room still occupies the second slot even when sorted ahead of solo-0.
+  assert.equal(crosses({ running: true }, {}, 940), false);
   for (const activity of [
     { running: true },
     { runningSubagentCount: 1 },
     { pendingInteraction: "approval" },
     { blank: true },
   ]) {
-    assert.equal(crosses({}, activity, 940), true);
+    assert.equal(crosses({}, activity, 940), false);
+    assert.equal(crosses({}, activity, 960), true);
   }
 });
 
@@ -775,4 +796,33 @@ it("hides sessions marked showInSidebar: false from Recents and unified sidebar 
     recent.entries.map((entry) => (entry.kind === "session" ? entry.node.id : entry.room.roomId)),
     ["normal-1", "sched-pinned"],
   );
+});
+
+it("keeps showInSidebar: false members hidden when groupRooms is empty, and reveals them immediately when toggled visible in a room", () => {
+  const byId = {
+    "member-1": { projectionValues: { sessionListMetadata: { showInSidebar: false } } },
+    "sched-1": {
+      projectionValues: {
+        sessionListMetadata: {
+          showInSidebar: false,
+          scheduleRef: { scheduleId: "s1", runId: "r1", runNumber: 1 },
+        },
+      },
+    },
+  };
+
+  // Group Chats sidebar switch OFF (rooms = []): metadata still hides both threads.
+  const whenGroupsHidden = collectSidebarHiddenSets([], byId, false);
+  assert.deepEqual([...whenGroupsHidden.all].sort(), ["member-1", "sched-1"]);
+  assert.deepEqual([...whenGroupsHidden.metadata].sort(), ["member-1", "sched-1"]);
+
+  // Member toggled to showInSidebar: true in a room before catalog refresh: immediately visible,
+  // while schedule-owned hidden thread remains hidden.
+  const roomsWithVisibleMember = [
+    { memberThreadIds: ["member-1", "sched-1"], hiddenMemberThreadIds: [] },
+  ];
+  const afterToggle = collectSidebarHiddenSets(roomsWithVisibleMember, byId, false);
+  assert.deepEqual([...afterToggle.all], ["sched-1"]);
+  assert.deepEqual([...afterToggle.metadata], ["sched-1"]);
+  assert.deepEqual([...collectHiddenSidebarSessionIds(roomsWithVisibleMember, byId)], ["sched-1"]);
 });

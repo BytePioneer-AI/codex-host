@@ -6,7 +6,9 @@
  *     preview.mjs             environment-isolated launcher
  *     app/host-runtime.mjs    the same independent Host implementation
  *     native/codexhost[.exe]   current-platform service lifecycle Launcher
- *     web/                    Vite shell + composed client plugins + plugins.json
+ *     native/codexhost-chrome-host[.exe]  Chrome Native Messaging bridge binary
+ *     chrome-extension/        unpacked Chrome MV3 extension + icons
+ *     web/                     Vite shell + composed client plugins + plugins.json
  *     adapters/<id>/          prebuilt Harness plugins, including Codex CLI
  *     node_modules/           shared Web framework and asset-bearing dependencies
  *     package.json, README.md
@@ -33,6 +35,7 @@ import { parseArgs } from "node:util";
 import { build } from "esbuild";
 
 import { readPackagedAdapters } from "../src/packaged-adapters.ts";
+import { shouldCopyChromeExtensionFile } from "../src/pack-release.ts";
 import { CLIENT_GLOBALS, CLIENT_PLUGINS } from "../src/plugins.ts";
 import { WebAssets } from "../src/web-assets.ts";
 import { packWebRuntime, WEB_RUNTIME_PACKAGES } from "../src/pack-web-runtime.ts";
@@ -237,6 +240,19 @@ await build({
 // The same Host implementation and native lifecycle entry support Web-first startup.
 mkdirSync(join(out, "native"), { recursive: true });
 cpSync(launcher, join(out, "native", process.platform === "win32" ? "codexhost.exe" : "codexhost"));
+const chromeHostName =
+  process.platform === "win32" ? "codexhost-chrome-host.exe" : "codexhost-chrome-host";
+const chromeHostSource = join(dirname(launcher), chromeHostName);
+if (existsSync(chromeHostSource)) {
+  cpSync(chromeHostSource, join(out, "native", chromeHostName));
+}
+const chromeExtensionSource = join(repoRoot, "apps/chrome-extension");
+if (existsSync(join(chromeExtensionSource, "manifest.json"))) {
+  cpSync(chromeExtensionSource, join(out, "chrome-extension"), {
+    recursive: true,
+    filter: (source) => shouldCopyChromeExtensionFile(relative(chromeExtensionSource, source)),
+  });
+}
 execFileSync(
   process.execPath,
   [

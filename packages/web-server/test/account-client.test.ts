@@ -89,6 +89,70 @@ describe("AccountClient & Official Relay v2 relayToken integration", () => {
     }
   });
 
+  for (const phase of ["start", "poll"]) {
+    it(`releases an expired SSH binding while the device ${phase} is stalled`, async (t) => {
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_800_000_000_000 });
+      const tmp = makeTempDir();
+      const stalled = Promise.withResolvers<Response>();
+      let stalledSignal: AbortSignal | undefined;
+      let lastChange: unknown;
+      const client = new AccountClient({
+        data: tmp.data,
+        serviceUrl: "https://account.example.test",
+        events: {
+          emit(event, status) {
+            if (event === ACCOUNT_CHANGED_EVENT) lastChange = status;
+          },
+        },
+        fetchImpl: async (url, init) => {
+          if (!stalledSignal && String(url).endsWith(`/v1/device/${phase}`)) {
+            stalledSignal = init?.signal ?? undefined;
+            return stalled.promise;
+          }
+          return Response.json({
+            deviceCode: "device-code",
+            userCode: "ABCD-EFGH",
+            verificationUri: "https://account.example.test/device",
+            verificationUriComplete: "https://account.example.test/device?user_code=ABCD-EFGH",
+            expiresIn: 2,
+            interval: 1,
+          });
+        },
+      });
+      try {
+        const binding = client.loginStart({
+          expectedUserId: "user-1",
+          expiresAt: Date.now() + (phase === "start" ? 2_000 : 30_000),
+          signal: new AbortController().signal,
+          onConflict: () => assert.fail("unexpected account conflict"),
+        });
+        if (phase === "poll") await binding;
+        t.mock.timers.tick(1_999);
+        assert.equal(stalledSignal?.aborted, false);
+        await assert.rejects(client.loginStart(), { code: "account/busy" });
+        t.mock.timers.tick(1);
+        assert.equal(client.loginInProgress, false);
+        assert.equal(stalledSignal?.aborted, true);
+        assert.equal(client.status().state, "signed-out");
+        if (phase === "poll") assert.deepEqual(lastChange, client.status());
+        const ordinary = await client.loginStart();
+        if (phase === "start") {
+          stalled.resolve(new Response(null, { status: 503 }));
+          await assert.rejects(binding, { name: "AbortError" });
+        } else {
+          stalled.resolve(new Response(null, { status: 410 }));
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+        assert.equal(client.status().lastError, undefined);
+        assert.deepEqual(client.status().pendingDeviceCode, ordinary);
+        assert.equal(client.status().state, "signing-in");
+      } finally {
+        client.close();
+        tmp.cleanup();
+      }
+    });
+  }
+
   it("completes RFC 8628 Device Code login, persists 0600 session, supports cancel, logout, and delete", async () => {
     const tmp = makeTempDir();
     let pollStep = 0;

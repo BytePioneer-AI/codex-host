@@ -158,7 +158,8 @@ export class AccountClient {
   private lastRefreshSucceededAtMs: number | undefined;
   private lastError: string | undefined;
 
-  private startingLogin: { controller: AbortController; binding: boolean } | undefined;
+  private startingLogin:
+    { controller: AbortController; binding: boolean; expiryTimer?: NodeJS.Timeout } | undefined;
   private pendingLogin:
     | {
         info: PendingDeviceLogin;
@@ -169,6 +170,7 @@ export class AccountClient {
         intervalMs: number;
         abortController: AbortController;
         timer: NodeJS.Timeout | undefined;
+        expiryTimer?: NodeJS.Timeout;
       }
     | undefined;
 
@@ -546,16 +548,24 @@ export class AccountClient {
     this.notifySignedOut();
   }
 
-  private cancelPendingLoginInternal(emitEvent: boolean): void {
-    this.startingLogin?.controller.abort();
+  private clearPendingLogin(): void {
+    clearTimeout(this.pendingLogin?.timer);
+    clearTimeout(this.pendingLogin?.expiryTimer);
+    this.pendingLogin = undefined;
+  }
+
+  private cancelStartingLogin(): void {
+    const starting = this.startingLogin;
     this.startingLogin = undefined;
+    clearTimeout(starting?.expiryTimer);
+    starting?.controller.abort();
+  }
+
+  private cancelPendingLoginInternal(emitEvent: boolean): void {
+    this.cancelStartingLogin();
     if (!this.pendingLogin) return;
     const pending = this.pendingLogin;
-    this.pendingLogin = undefined;
-    if (pending.timer !== undefined) {
-      clearTimeout(pending.timer);
-      pending.timer = undefined;
-    }
+    this.clearPendingLogin();
     pending.abortController.abort();
     if (emitEvent) {
       this.emitAccountChanged();
@@ -610,13 +620,21 @@ export class AccountClient {
     this.cancelPendingLoginInternal(false);
     const controller = new AbortController();
     this.startingLogin = { controller, binding: !!constraint };
+    if (constraint) {
+      this.startingLogin.expiryTimer = setTimeout(() => {
+        if (this.startingLogin?.controller === controller) this.cancelStartingLogin();
+      }, constraint.expiresAt - this.now()).unref();
+    }
     const signal = constraint
       ? AbortSignal.any([controller.signal, constraint.signal])
       : controller.signal;
     try {
       return await this.beginLogin(signal, constraint);
     } finally {
-      if (this.startingLogin?.controller === controller) this.startingLogin = undefined;
+      if (this.startingLogin?.controller === controller) {
+        clearTimeout(this.startingLogin.expiryTimer);
+        this.startingLogin = undefined;
+      }
     }
   }
 
@@ -645,6 +663,7 @@ export class AccountClient {
       throw new RpcError("account/network-error", this.lastError, {});
     }
 
+    if (constraint) signal.throwIfAborted();
     if (!response.ok) {
       const message = `Failed to start device login (HTTP ${String(response.status)})`;
       this.lastError = message;
@@ -677,16 +696,22 @@ export class AccountClient {
       (parsed.data.interval ?? DEFAULT_DEVICE_POLL_INTERVAL_SEC) * 1000,
     );
     const abortController = new AbortController();
-    const pending = {
+    const pending: NonNullable<AccountClient["pendingLogin"]> = {
       info,
       constraint,
       deviceCode: parsed.data.deviceCode,
       expiresAtMs,
       intervalMs,
       abortController,
-      timer: undefined as NodeJS.Timeout | undefined,
+      timer: undefined,
     };
     this.pendingLogin = pending;
+    if (constraint) {
+      // SSH cancellation may never arrive, even while a device poll is stalled.
+      pending.expiryTimer = setTimeout(() => {
+        if (this.pendingLogin === pending) this.cancelPendingLoginInternal(true);
+      }, expiresAtMs - this.now()).unref();
+    }
     this.emitAccountChanged();
     this.scheduleNextDevicePoll(pending);
     return info;
@@ -702,7 +727,7 @@ export class AccountClient {
     }
     const remainingMs = pending.expiresAtMs - this.now();
     if (remainingMs <= 0) {
-      this.pendingLogin = undefined;
+      this.clearPendingLogin();
       this.lastError = "Device login code expired. Please try again.";
       this.emitAccountChanged();
       return;
@@ -724,7 +749,7 @@ export class AccountClient {
       return;
     }
     if (this.now() >= pending.expiresAtMs) {
-      this.pendingLogin = undefined;
+      this.clearPendingLogin();
       this.lastError = "Device login code expired. Please try again.";
       this.emitAccountChanged();
       return;
@@ -747,7 +772,7 @@ export class AccountClient {
       }
 
       if (response.status === 400 || response.status === 404 || response.status === 410) {
-        this.pendingLogin = undefined;
+        this.clearPendingLogin();
         this.lastError = "Device login code expired or is invalid. Please try again.";
         this.emitAccountChanged();
         return;
@@ -780,13 +805,13 @@ export class AccountClient {
         return;
       }
       if (result.status === "expired") {
-        this.pendingLogin = undefined;
+        this.clearPendingLogin();
         this.lastError = "Device login code expired. Please try again.";
         this.emitAccountChanged();
         return;
       }
       if (result.status === "denied") {
-        this.pendingLogin = undefined;
+        this.clearPendingLogin();
         this.lastError = "Sign-in request was denied.";
         this.emitAccountChanged();
         return;
@@ -794,14 +819,14 @@ export class AccountClient {
 
       // status === "approved"
       if (!result.refreshToken || !result.accessToken || !result.user) {
-        this.pendingLogin = undefined;
+        this.clearPendingLogin();
         this.lastError = "Account service returned an incomplete sign-in response.";
         this.emitAccountChanged();
         return;
       }
 
       if (pending.constraint && result.user.id !== pending.constraint.expectedUserId) {
-        this.pendingLogin = undefined;
+        this.clearPendingLogin();
         pending.constraint.onConflict();
         this.emitAccountChanged();
         return;
@@ -813,14 +838,10 @@ export class AccountClient {
         user: result.user,
       };
       if (pending.constraint) {
-        // Polling can finish after SSH disconnects without delivering a cancellation.
         pending.approved = tokens;
-        pending.timer = setTimeout(() => {
-          if (this.pendingLogin === pending) this.cancelPendingLoginInternal(true);
-        }, pending.expiresAtMs - this.now()).unref();
         return;
       }
-      this.pendingLogin = undefined;
+      this.clearPendingLogin();
       this.applySessionTokens(tokens);
       this.emitAccountChanged();
     } catch (error) {

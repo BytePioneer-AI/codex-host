@@ -57,6 +57,7 @@ dialog.ar-invite-dialog {
   border: 0;
   outline: none;
   box-shadow: none;
+  -webkit-app-region: no-drag;
 }
 
 dialog.ar-invite-dialog[data-ar-theme="night"] {

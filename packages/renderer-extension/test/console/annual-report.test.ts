@@ -6,6 +6,9 @@ import {
 } from "@codexhost/shared-contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import annualReportCss from "../../src/console/annual-report/annual-report.css?raw";
+import promptDialogCss from "../../src/console/annual-report/prompt-dialog.css?raw";
+import shareDialogCss from "../../src/console/annual-report/share-dialog.css?raw";
 import {
   createAnnualReportDialog,
   type AnnualReportShareTransport,
@@ -1781,5 +1784,23 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       controller.abort();
       dialog.close();
     }
+  });
+
+  it("declares -webkit-app-region: no-drag on top-layer annual report dialogs and share overlay", () => {
+    const extractRule = (css: string, selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = css.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
+      return match?.[1] ?? "";
+    };
+
+    expect(extractRule(annualReportCss, "dialog.console-annual-dialog")).toMatch(
+      /-webkit-app-region:\s*no-drag\b/,
+    );
+    expect(extractRule(promptDialogCss, "dialog.ar-invite-dialog")).toMatch(
+      /-webkit-app-region:\s*no-drag\b/,
+    );
+    expect(extractRule(shareDialogCss, ".ar-share-backdrop")).toMatch(
+      /-webkit-app-region:\s*no-drag\b/,
+    );
   });
 });

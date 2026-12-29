@@ -458,6 +458,20 @@ describe("platform packagers", () => {
     expect(installer).not.toMatch(/taskkill|powershell|\[Run\]/i);
   });
 
+  it("grants read and execute access to the Windows Electron shell after extraction", async () => {
+    const installer = await readFile(
+      path.join(root, "scripts/release/windows/Installer.iss"),
+      "utf8",
+    );
+    const postInstall = installer.match(
+      /procedure CurStepChanged\(CurStep: TSetupStep\);([\s\S]*?)\r?\nend;/u,
+    )?.[1] ?? "";
+    expect(postInstall).toContain("if CurStep <> ssPostInstall then");
+    expect(postInstall).toContain("ShellDir := ExpandConstant('{app}\\libexec\\codexhost-shell')");
+    expect(postInstall).toContain("ExpandConstant('{sys}\\icacls.exe')");
+    expect(postInstall).toContain("AddQuotes(ShellDir) + ' /grant *S-1-15-2-1:(OI)(CI)(RX)'");
+  });
+
   it("stops services and removes autostart and the optional taskbar shortcut only on uninstall", async () => {
     const installer = await readFile(
       path.join(root, "scripts/release/windows/Installer.iss"),

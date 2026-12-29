@@ -336,38 +336,59 @@ function openAnnualReport(
   let inner: AnnualReportOverlayControl | null = null;
   const prepController = new AbortController();
   const prepTimer = window.setTimeout(() => prepController.abort(), 350);
+  const pluginsPromise = modelClient?.listHarnessPlugins
+    ? new Promise<Awaited<ReturnType<NonNullable<typeof modelClient.listHarnessPlugins>>> | null>(
+        (resolve) => {
+          const onAbort = (): void => resolve(null);
+          if (prepController.signal.aborted) {
+            resolve(null);
+            return;
+          }
+          prepController.signal.addEventListener("abort", onAbort, { once: true });
+          void modelClient.listHarnessPlugins!().then(
+            (value) => {
+              prepController.signal.removeEventListener("abort", onAbort);
+              resolve(value);
+            },
+            () => {
+              prepController.signal.removeEventListener("abort", onAbort);
+              resolve(null);
+            },
+          );
+        },
+      )
+    : Promise.resolve(null);
 
-  void Promise.allSettled([
-    usageStatistics.hosts(prepController.signal),
-    modelClient?.listHarnessPlugins?.() ?? Promise.resolve(null),
-  ]).then(([hostsRes, pluginsRes]) => {
-    window.clearTimeout(prepTimer);
-    if (disposed) return;
+  void Promise.allSettled([usageStatistics.hosts(prepController.signal), pluginsPromise]).then(
+    ([hostsRes, pluginsRes]) => {
+      window.clearTimeout(prepTimer);
+      if (disposed) return;
 
-    const harnessNames = new Map<string, string>();
-    if (pluginsRes.status === "fulfilled" && pluginsRes.value) {
-      for (const plugin of pluginsRes.value.plugins) {
-        harnessNames.set(plugin.id, plugin.name);
+      const harnessNames = new Map<string, string>();
+      if (pluginsRes.status === "fulfilled" && pluginsRes.value) {
+        for (const plugin of pluginsRes.value.plugins) {
+          harnessNames.set(plugin.id, plugin.name);
+        }
       }
-    }
 
-    const remoteHosts = hostsRes.status === "fulfilled" ? hostsRes.value : [];
-    const targets: { hostId: string; label: string }[] = [
-      { hostId: "local", label: "Local" },
-      ...remoteHosts.map((host) => ({ hostId: host.hostId, label: host.label ?? host.hostId })),
-    ];
+      const remoteHosts = hostsRes.status === "fulfilled" ? hostsRes.value : [];
+      const targets: { hostId: string; label: string }[] = [
+        { hostId: "local", label: "Local" },
+        ...remoteHosts.map((host) => ({ hostId: host.hostId, label: host.label ?? host.hostId })),
+      ];
 
-    inner = openStandaloneAnnualReportDialog({
-      ...(options.year !== undefined ? { year: options.year } : {}),
-      locale: options.locale,
-      ownerDocument: document,
-      colorScheme,
-      request: usageStatistics.request,
-      getTargets: () => targets,
-      harnessName: (id) => harnessNames.get(id) ?? id,
-      ...(options.onClose ? { onClose: options.onClose } : {}),
-    });
-  });
+      inner = openStandaloneAnnualReportDialog({
+        ...(options.year !== undefined ? { year: options.year } : {}),
+        locale: options.locale,
+        ownerDocument: document,
+        colorScheme,
+        request: usageStatistics.request,
+        getTargets: () => targets,
+        harnessName: (id) => harnessNames.get(id) ?? id,
+        ...(options.onClose ? { onClose: options.onClose } : {}),
+      });
+    },
+  );
 
   return {
     setColorScheme(next) {

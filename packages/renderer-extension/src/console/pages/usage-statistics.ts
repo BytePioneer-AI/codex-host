@@ -45,7 +45,7 @@ import {
   type UsageColdLoadingView,
 } from "../usage/loading.js";
 import { summaryTiles } from "../usage/summary.js";
-import { sameNameMap, sleepAbortable, usageViewStorageKey } from "../usage/view-helpers.js";
+import { sameNameMap, sleepAbortable } from "../usage/view-helpers.js";
 import { renderSessionsPanelView } from "../usage/sessions-panel.js";
 import type { ConsoleMessages } from "../messages.js";
 import { createModelPricesDialog } from "../model-prices.js";

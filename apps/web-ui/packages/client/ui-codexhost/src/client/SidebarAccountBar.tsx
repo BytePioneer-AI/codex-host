@@ -1,6 +1,6 @@
 /** Compact sidebar-footer account trigger paired with quick icon buttons. */
 import { useEffect, useState, type ReactNode } from "react";
-import { LaptopPhoneSyncIcon, UserIcon } from "@hugeicons/core-free-icons";
+import { LaptopPhoneSyncIcon, Ticket01Icon, UserIcon } from "@hugeicons/core-free-icons";
 import { IconSettingsOutlineMedium, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -144,21 +144,7 @@ export function SidebarAccountBar({
               aria-label={t("annualReport.tooltip")}
               onClick={onOpenAnnualReport}
             >
-              <svg
-                className={css.annualIcon}
-                viewBox="0 0 16 16"
-                width="13"
-                height="13"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.45"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M2.5 5.2A1.2 1.2 0 0 1 3.7 4h8.6a1.2 1.2 0 0 1 1.2 1.2v1.3a1.5 1.5 0 0 0 0 3v1.3a1.2 1.2 0 0 1-1.2 1.2H3.7a1.2 1.2 0 0 1-1.2-1.2V9.5a1.5 1.5 0 0 0 0-3V5.2Z" />
-                <path d="M9.5 4.4v7.2" strokeDasharray="1.5 1.8" />
-              </svg>
+              <UiIcon icon={Ticket01Icon} size={13} strokeWidth={1.65} className={css.annualIcon} />
               <span className={css.annualLabel}>{t("annualReport.button")}</span>
             </button>
           </Tooltip>

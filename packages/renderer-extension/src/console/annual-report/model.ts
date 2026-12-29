@@ -180,6 +180,16 @@ export function canDisplayCacheSavedUsd(
   return classification.visibility.showCacheSavedUsd && !privacy.hideCost;
 }
 
+/** Picks the footer copy that matches the active privacy toggles. */
+export function resolvePrivacyFooter(
+  privacy: AnnualReportPrivacy,
+  messages: AnnualReportMessages,
+): string {
+  if (privacy.hideCost && privacy.maskNames) return messages.privacyFooter;
+  if (privacy.hideCost) return messages.privacyFooterCostOnly;
+  return messages.privacyFooterNamesOnly;
+}
+
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 export function displayProjectLabel(

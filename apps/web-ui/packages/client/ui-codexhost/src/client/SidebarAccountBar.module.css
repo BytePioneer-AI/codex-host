@@ -99,10 +99,10 @@
   height: 26px;
   margin: 0 2px 0 0;
   padding: 0 8px;
-  border: 1px solid light-dark(rgb(184 128 54 / 34%), rgb(244 211 140 / 30%));
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 34%, transparent);
   border-radius: var(--dsw-radius-pill);
-  background: light-dark(#fbf1dc, rgb(244 211 140 / 13%));
-  color: light-dark(#764917, #f4d38c);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 13%, transparent);
+  color: var(--dsw-alias-state-warn-label);
   font: var(--dsw-font-xxs-12);
   font-weight: 600;
   line-height: 1;
@@ -118,8 +118,8 @@
 }
 
 .annualButton:hover {
-  background: light-dark(#f6e6c2, rgb(244 211 140 / 22%));
-  border-color: light-dark(rgb(184 128 54 / 54%), rgb(244 211 140 / 48%));
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 22%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 54%, transparent);
   transform: translateY(-0.5px);
 }
 

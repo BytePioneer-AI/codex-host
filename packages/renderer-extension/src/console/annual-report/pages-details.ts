@@ -38,6 +38,7 @@ import {
   formatHeroVolume,
   resolveArchetypeDisplay,
   resolveJournalTitle,
+  resolvePrivacyFooter,
   type AnnualReportFormatContext,
   type AnnualReportPrivacy,
   type AnnualReportTheme,
@@ -1258,7 +1259,7 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
         "div",
         { className: "ar-privacy-footer" },
         createPadlockSvg(document, 13),
-        h(document, "span", {}, ctx.messages.privacyFooter),
+        h(document, "span", {}, resolvePrivacyFooter(privacy, ctx.messages)),
       ),
     );
   }

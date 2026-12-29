@@ -36,6 +36,7 @@ const MAX_TOP_PROJECTS = 12;
 const MAX_TOP_SESSIONS = 8;
 const MAX_MODEL_LABELS = 4096;
 const MAX_CREDITS_ROWS = 4096;
+const MIN_ORCHESTRATION_SESSIONS_FOR_PROMPT = 3;
 const TEXT_COLLATOR = new Intl.Collator();
 
 /**
@@ -782,8 +783,12 @@ export class AnnualReportService {
       calendar,
       diagnose: this.#diagnose,
     });
+    let mappingSessions = 0;
+    for (const count of orchestration.mappingHarnessSessions.values()) {
+      mappingSessions += count;
+    }
     const hasOrchestration =
-      orchestration.mappingHarnessSessions.size > 0 ||
+      mappingSessions >= MIN_ORCHESTRATION_SESSIONS_FOR_PROMPT ||
       orchestration.collaboration.handoffsTotal > 0 ||
       orchestration.collaboration.delegationsTotal > 0 ||
       orchestration.collaboration.groupRoomsActive > 0 ||

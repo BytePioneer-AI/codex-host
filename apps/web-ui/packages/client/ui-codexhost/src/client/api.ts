@@ -374,8 +374,6 @@ export const githubStarApi = {
     signal: AbortSignal,
   ): Promise<GitHubStarPromptState> =>
     callHostRpc<GitHubStarPromptState>(
-      ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
-      ANNUAL_REPORT_PROMPT_GET_METHOD,
       GITHUB_STAR_PROMPT_ACTION_METHOD,
       { action },
       signal,

@@ -596,6 +596,20 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     dialog.element.querySelector<HTMLButtonElement>('[data-annual-dot="poster"]')?.click();
     expect(dialog.element.querySelector('[data-privacy-shield="active"]')).not.toBeNull();
     expect(dialog.element.querySelectorAll(".ar-stub-triple .ar-mini-stub").length).toBe(3);
+    expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
+      "金额与项目名已自动隐藏 · 可放心分享",
+    );
+
+    // Toggle to cost-only and names-only to verify footer copy tracks active toggles
+    dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
+    expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
+      "金额已自动隐藏 · 可放心分享",
+    );
+    dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="hideCost"]')?.click();
+    dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
+    expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
+      "项目名已自动脱敏 · 可放心分享",
+    );
     controller.abort();
   });
 
@@ -779,6 +793,31 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     expect(privacyText).not.toContain("billing-core");
     expect(privacyText).toContain("核心项目 A");
     expect(privacyText).toContain("多核调度官");
+    expect(privacyText).toContain("金额与项目名已自动隐藏 · 可放心分享");
+
+    drawnTexts.length = 0;
+    renderAnnualReportToCanvas({
+      report,
+      classification,
+      ctx,
+      theme: "day",
+      privacy: { hideCost: true, maskNames: false },
+      scale: 2,
+      document,
+    });
+    expect(drawnTexts.join("\n")).toContain("金额已自动隐藏 · 可放心分享");
+
+    drawnTexts.length = 0;
+    renderAnnualReportToCanvas({
+      report,
+      classification,
+      ctx,
+      theme: "day",
+      privacy: { hideCost: false, maskNames: true },
+      scale: 2,
+      document,
+    });
+    expect(drawnTexts.join("\n")).toContain("项目名已自动脱敏 · 可放心分享");
 
     // Also render Midnight non-privacy poster
     const midnightCanvas = renderAnnualReportToCanvas({

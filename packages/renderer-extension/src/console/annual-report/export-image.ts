@@ -19,12 +19,12 @@ import {
   displayProjectLabel,
   formatAnnualInteger,
   formatAnnualPercent,
-  formatAnnualTokens,
   formatAnnualUsd,
   formatHeroVolume,
   groupAnnualCreditsByHarness,
   resolveArchetypeDisplay,
   resolveJournalTitle,
+  resolvePrivacyFooter,
   type AnnualReportFormatContext,
   type AnnualReportPrivacy,
   type AnnualReportTheme,
@@ -1235,7 +1235,11 @@ function renderVerticalPosterCanvas(
     ctx.fillStyle = palette.muted;
     ctx.font = font(12, 700);
     ctx.textAlign = "center";
-    ctx.fillText(`${fmt.messages.privacyFooter} · ${RECEIPT_GITHUB_LABEL}`, W / 2, H - 34);
+    ctx.fillText(
+      `${resolvePrivacyFooter(privacy, fmt.messages)} · ${RECEIPT_GITHUB_LABEL}`,
+      W / 2,
+      H - 34,
+    );
     return;
   }
 

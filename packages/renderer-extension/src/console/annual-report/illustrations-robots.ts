@@ -406,7 +406,6 @@ export function createGroupChatRoundtableSvg(document: Document, isNight: boolea
   const arcBg = isNight ? "#1a3357" : "#e9dbc0";
   const desk = isNight ? "#7b5a3c" : "#c88a4b";
   const deskStroke = isNight ? "#d8b48a" : "#253447";
-  const ink = isNight ? "#f5ebd6" : "#1f324a";
   const bubbleBg = isNight ? "#1d385c" : "#fffdf7";
   const bubbleStroke = isNight ? "#7ea8d4" : "#2b5f94";
   const arrowColor = isNight ? "#f3c769" : "#d96b34";

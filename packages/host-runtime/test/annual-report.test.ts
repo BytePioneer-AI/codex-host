@@ -1046,4 +1046,60 @@ describe("AnnualReportService", () => {
       await stopFixture(fixture);
     }
   });
+
+  it("does not trigger the invitation prompt for 1-2 mapping-only sessions without usage entries", async () => {
+    const mappingDir = path.join(directory, "sparse-mapping");
+    const store = new MappingStore({
+      directory: mappingDir,
+      now: () => new Date("2026-06-15T10:00:00Z"),
+    });
+    const sparseStats = new UsageStatistics({
+      directory: path.join(directory, "sparse-usage"),
+      prices: new ModelPriceCatalog({ directory }),
+      now: () => Date.UTC(2026, 6, 15, 12, 0, 0),
+    });
+    const sparseService = new AnnualReportService({
+      usageStatistics: sparseStats,
+      dataDirectory: directory,
+      mappingStoreDirectory: mappingDir,
+    });
+    try {
+      await store.initialize();
+      const createSession = async (index: number) => {
+        await store.createProvisional({
+          hostThreadId: hostThreadIdSchema.parse(randomUUID()),
+          createRequestId: `req-sparse-${index}`,
+          harnessId: harnessIdSchema.parse("fake-smoke"),
+          cwd: "/work/smoke",
+          title: `Smoke ${index}`,
+          transportModelId: "codexhost/fake-smoke",
+          ephemeral: false,
+          historyMode: "paginated",
+        });
+      };
+
+      await createSession(1);
+      await sparseStats.prepareSnapshot({ waitForRefresh: true });
+      await sparseStats.settled();
+      expect(await sparseService.hasDataForYear(2026, "UTC")).toEqual({
+        hasData: false,
+        pending: false,
+      });
+
+      await createSession(2);
+      expect(await sparseService.hasDataForYear(2026, "UTC")).toEqual({
+        hasData: false,
+        pending: false,
+      });
+
+      await createSession(3);
+      expect(await sparseService.hasDataForYear(2026, "UTC")).toEqual({
+        hasData: true,
+        pending: false,
+      });
+    } finally {
+      await store.close();
+      sparseStats.close();
+    }
+  });
 });

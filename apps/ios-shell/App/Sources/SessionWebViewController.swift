@@ -873,7 +873,12 @@ final class SessionWebViewController: UIViewController {
         // or drift from native Liquid Glass overlay coordinates.
         config.defaultWebpagePreferences.preferredContentMode = .mobile
 
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = SelectionMenuWebView(frame: .zero, configuration: config)
+        webView.onSelectionMenuAction = { [weak self, weak webView] actionId in
+            guard let self, let webView, self.webView === webView else { return }
+            let script = NativeBridgeScript.makeSelectionMenuActionDispatchScript(actionId: actionId)
+            webView.evaluateJavaScript(script, completionHandler: nil)
+        }
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.isOpaque = false
         webView.backgroundColor = view.backgroundColor
@@ -1662,6 +1667,8 @@ extension SessionWebViewController: WKScriptMessageHandler {
             handleUnauthorizedResponse()
         case "haptics":
             handleHapticsMessage(body)
+        case "updateSelectionMenu":
+            (webView as? SelectionMenuWebView)?.selectionMenuItems = NativeSelectionMenuParser.parse(body)
         case "updateHeaderChrome":
             guard !failed, !revoked else {
                 hideHeaderChromeImmediately()

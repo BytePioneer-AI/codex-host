@@ -39,6 +39,7 @@ const classes = {
   qoder: "QoderAdapter",
   "qoder-cn": "QoderAdapter",
   zcode: "ZcodeAdapter",
+  "muse-app": "MuseAppAdapter",
 };
 
 const unavailable: HarnessInspection = {

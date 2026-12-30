@@ -91,10 +91,10 @@ afterEach(() => {
 });
 
 describe("DeepSeek executable generation probe", () => {
-  it("retains prior releases and includes the live-tested 0.4.0-rc.1", () => {
-    expect(DEEPSEEK_VERIFIED_VERSIONS).toContain("0.3.0-rc.4");
-    expect(DEEPSEEK_VERIFIED_VERSIONS.slice(-2)).toEqual(["0.3.0-rc.5", "0.4.0-rc.1"]);
-    expect(DEEPSEEK_NEWEST_VERIFIED_VERSION).toBe("0.4.0-rc.1");
+  it("retains prior releases and includes the live-tested 0.4.0-rc.2", () => {
+    expect(DEEPSEEK_VERIFIED_VERSIONS).toContain("0.3.0-rc.5");
+    expect(DEEPSEEK_VERIFIED_VERSIONS.slice(-2)).toEqual(["0.4.0-rc.1", "0.4.0-rc.2"]);
+    expect(DEEPSEEK_NEWEST_VERIFIED_VERSION).toBe("0.4.0-rc.2");
   });
 
   it("keeps both plugin notices in sync with the minimum and newest verified versions", () => {
@@ -130,6 +130,59 @@ describe("DeepSeek executable generation probe", () => {
       "http://127.0.0.1:43123/",
       expect.objectContaining({ method: "GET", credentials: "omit", redirect: "manual" }),
     );
+  });
+
+  it("falls back to GET /connect when GET / serves the 0.4.0+ HTML authentication page", async () => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response("<!doctype html><title>Sign in</title>", {
+          status: 401,
+          headers: { "cache-control": "no-store", "content-type": "text/html; charset=utf-8" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(MODERN_AUTHENTICATION_BODY, {
+          status: 401,
+          headers: MODERN_AUTHENTICATION_HEADERS,
+        }),
+      );
+
+    await expect(
+      hasDeepSeekModernAuthenticationFingerprint("http://127.0.0.1:43123/"),
+    ).resolves.toBe(true);
+    expect(fetch).toHaveBeenNthCalledWith(
+      1,
+      "http://127.0.0.1:43123/",
+      expect.objectContaining({ method: "GET", credentials: "omit", redirect: "manual" }),
+    );
+    expect(fetch).toHaveBeenNthCalledWith(
+      2,
+      "http://127.0.0.1:43123/connect",
+      expect.objectContaining({ method: "GET", credentials: "omit", redirect: "manual" }),
+    );
+  });
+
+  it("rejects an HTML 401 root when GET /connect does not return the plain-text fingerprint", async () => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response("<!doctype html><title>Unauthorized</title>", {
+          status: 401,
+          headers: { "cache-control": "no-store", "content-type": "text/html; charset=utf-8" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response("not found", {
+          status: 404,
+          headers: { "cache-control": "no-store", "content-type": "text/plain; charset=utf-8" },
+        }),
+      );
+
+    await expect(
+      hasDeepSeekModernAuthenticationFingerprint("http://127.0.0.1:43123/"),
+    ).resolves.toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -235,6 +288,7 @@ describe("DeepSeek executable generation probe", () => {
     ["0.3.0-rc.4", "modern", "0.3.0-rc.4"],
     ["0.3.0-rc.5", "modern", "0.3.0-rc.5"],
     ["0.4.0-rc.1", "modern", "0.4.0-rc.1"],
+    ["0.4.0-rc.2", "modern", "0.4.0-rc.2"],
     ["0.2.0-rc.2\n", "modern", "0.2.0-rc.2"],
     ["0.2.0-rc.2\r\n", "modern", "0.2.0-rc.2"],
     ["0.1.7-rc.1\n", "modern", "0.1.7-rc.1"],

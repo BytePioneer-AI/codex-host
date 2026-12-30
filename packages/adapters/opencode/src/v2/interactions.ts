@@ -88,6 +88,17 @@ export function formInteraction(form: FormInfo, turnId: HostTurnId): V2Interacti
   };
 }
 
+const DECIMAL_NUMBER_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/iu;
+
+function numericBound(
+  bound: number | "Infinity" | "-Infinity" | "NaN" | undefined,
+  fallback: number,
+): number {
+  if (bound === undefined) return fallback;
+  const parsed = typeof bound === "number" ? bound : Number(bound);
+  return Number.isNaN(parsed) ? fallback : parsed;
+}
+
 export async function replyInteraction(
   client: OpenCodeClient,
   pending: V2Interaction,
@@ -130,10 +141,14 @@ export async function replyInteraction(
     else if (field.type === "boolean") answer[field.key] = value === "true";
     else if (field.type === "number" || field.type === "integer") {
       const number = Number(value);
+      const minimum = numericBound(field.minimum, -Infinity);
+      const maximum = numericBound(field.maximum, Infinity);
       if (
-        !value.trim() ||
+        !DECIMAL_NUMBER_PATTERN.test(value.trim()) ||
         !Number.isFinite(number) ||
-        (field.type === "integer" && !Number.isInteger(number))
+        (field.type === "integer" && !Number.isSafeInteger(number)) ||
+        number < minimum ||
+        number > maximum
       )
         throw new Error(`Invalid number for ${field.key}`);
       answer[field.key] = number;

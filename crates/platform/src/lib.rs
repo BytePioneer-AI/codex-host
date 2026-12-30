@@ -154,6 +154,8 @@ pub use macos_native_harness_broker::{
     install_native_harness_broker, prepare_native_harness_broker, stop_native_harness_broker,
     uninstall_native_harness_broker,
 };
+#[cfg(target_os = "macos")]
+pub use macos_recorded_executable::process_recorded_executable_path;
 pub use macos_shell_path::user_shell_path;
 #[cfg(target_os = "macos")]
 pub use process::force_stop_desktop;

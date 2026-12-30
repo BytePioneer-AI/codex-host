@@ -11,6 +11,7 @@ import test, { type TestContext } from "node:test";
 import {
   CHROME_EXTENSION_ID,
   CHROME_EXTENSION_NATIVE_HOST_NAME,
+  CHROME_EXTENSION_STATUS_METHOD,
   formatChromeExtensionTabKey,
 } from "@codexhost/shared-contracts/chrome-extension-browser";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright-core";
@@ -30,6 +31,7 @@ import { ChromeExtensionServer } from "../src/chrome-extension-server.ts";
 import { SidebarBrowserCollabController } from "../src/sidebar-browser-collab.ts";
 import { SidebarBrowser } from "../src/sidebar-browser.ts";
 import { sidebarBrowserCandidates } from "../src/sidebar-browser-candidates.ts";
+import { RpcRegistry } from "../src/transport.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..", "..");
 const CHROME_HOST_BIN = resolve(
@@ -135,6 +137,10 @@ async function fixture(
     await server.close();
     await rm(root, { recursive: true, force: true });
   });
+  return { server, endpointPath, ...(await bridgeClient(endpointPath)) };
+}
+
+async function bridgeClient(endpointPath: string) {
   const config = JSON.parse(await readFile(endpointPath, "utf8"));
   function connect(secret = config.secret) {
     const socket = createConnection(config.port, config.host);
@@ -144,8 +150,69 @@ async function fixture(
     write({ method: "host.authenticate", params: { token: secret } });
     return { socket, read, write };
   }
-  return { server, connect, endpointPath, config };
+  return { connect, config };
 }
+
+test(
+  "extensions receive the local app icon on connection and after desktop changes",
+  { timeout: 10000 },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "bridge-icon-"));
+    const browser = new SidebarBrowser({ profileDirectory: join(root, "profile") });
+    const rpc = new RpcRegistry();
+    const bridge = new ChromeExtensionBridge({
+      dataDirectory: root,
+      browser,
+      rpc,
+      autoRegisterNativeHost: false,
+      serverMode: "tcp",
+    });
+    t.after(async () => {
+      await bridge.close();
+      await browser.close();
+      await rm(root, { recursive: true, force: true });
+    });
+    const file = join(root, "desktop-shell-app-icon-v1.json");
+    const webAppUrl = "http://localhost";
+    await writeFile(file, JSON.stringify({ icon: "otter-white", menuBarIcon: "obsidian" }));
+    await bridge.start();
+    const { connect } = await bridgeClient(chromeExtensionEndpointFilePath(root));
+    const client = connect();
+    client.write({
+      id: "register",
+      method: "session.register",
+      params: { instanceId: "profile", protocolVersion: 2 },
+    });
+    assert.equal((await client.read()).id, "register");
+    const expectIcon = async (appIcon: string) => {
+      const message = await client.read();
+      assert.equal(message.method, "bridge.syncAppIcon");
+      assert.deepEqual(message.params, { appIcon });
+    };
+    await expectIcon("otter-white");
+    bridge.setWebAppUrl(webAppUrl);
+    assert.deepEqual((await client.read()).params, { webAppUrl });
+    const refresh = (local: boolean) =>
+      rpc.dispatch(
+        CHROME_EXTENSION_STATUS_METHOD,
+        { args: { refreshAppIcon: true, appIcon: "otter-midnight" } },
+        { local, credential: local ? "local" : "remote", release() {} },
+        undefined,
+        false,
+        undefined,
+        undefined,
+        true,
+      );
+    await writeFile(file, JSON.stringify({ icon: "otter-midnight" }));
+    await refresh(false);
+    await writeFile(file, JSON.stringify({ icon: "otter-wave" }));
+    await refresh(true);
+    await expectIcon("otter-wave");
+    await writeFile(file, JSON.stringify({ icon: "../other" }));
+    await refresh(true);
+    await expectIcon("obsidian");
+  },
+);
 
 test("TCP discovery publishes a private endpoint and preserves a replacement on close", async (t) => {
   const { server, endpointPath, config } = await fixture(t);

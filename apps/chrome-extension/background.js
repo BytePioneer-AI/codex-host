@@ -4,10 +4,12 @@ const NATIVE_HOST_NAME = "dev.codexhost.browser";
 const STORAGE_INSTANCE_ID_KEY = "codexhost.instanceId";
 const STORAGE_SHARED_TABS_KEY = "codexhost.sharedTabIds";
 const STORAGE_GROUP_ID_KEY = "codexhost.tabGroupId";
+const STORAGE_APP_ICON_KEY = "codexhost.appIcon";
 const KEEPALIVE_ALARM = "codexhost-keepalive";
 const GROUP_TITLE = "CodexHost";
 const GROUP_COLOR = "blue";
 const DEBUGGER_PROTOCOL_VERSION = "1.3";
+const TOOLBAR_ICONS = new Set(["otter-white", "otter-wave", "otter-midnight"]);
 
 let port = null;
 let connected = false;
@@ -18,6 +20,8 @@ let reconnectTimer = null;
 let reconnectAttempt = 0;
 let instanceId = null;
 let codexGroupId = null;
+let toolbarIcon = "obsidian";
+let toolbarUpdate = Promise.resolve();
 
 let inbox = null;
 const sharedTabIds = new Set();
@@ -68,7 +72,10 @@ async function ensureInitialized() {
     STORAGE_INSTANCE_ID_KEY,
     STORAGE_SHARED_TABS_KEY,
     STORAGE_GROUP_ID_KEY,
+    STORAGE_APP_ICON_KEY,
   ]);
+  // Chrome may start before the local desktop app does.
+  updateToolbarIcon(stored[STORAGE_APP_ICON_KEY], false);
   if (typeof stored[STORAGE_INSTANCE_ID_KEY] === "string" && stored[STORAGE_INSTANCE_ID_KEY]) {
     instanceId = stored[STORAGE_INSTANCE_ID_KEY];
   } else {
@@ -150,6 +157,27 @@ async function collectSharedTabInfos() {
 
 function notifyUiStateChanged() {
   chrome.runtime.sendMessage({ type: "ui:stateChanged" }).catch?.(() => {});
+}
+
+function updateToolbarIcon(value, persist = true) {
+  const icon = TOOLBAR_ICONS.has(value) ? value : "obsidian";
+  // Chrome loads icon files asynchronously. Keep rapid changes in selection order.
+  toolbarUpdate = toolbarUpdate
+    .then(async () => {
+      if (icon !== toolbarIcon) {
+        const path =
+          icon === "obsidian"
+            ? chrome.runtime.getManifest().action.default_icon
+            : { 16: `icons/${icon}-16.png`, 32: `icons/${icon}-32.png` };
+        await chrome.action.setIcon({ path });
+        toolbarIcon = icon;
+      }
+      // A previous write may have failed after the toolbar already changed.
+      if (persist) await chrome.storage.local.set({ [STORAGE_APP_ICON_KEY]: icon });
+    })
+    .catch(() => {
+      // Icon and storage failures must not disconnect shared tabs.
+    });
 }
 
 async function updateBadge() {
@@ -407,6 +435,8 @@ function handleNativeMessage(message) {
   if (method === "bridge.syncState" && id === undefined) {
     webAppUrl = typeof params?.webAppUrl === "string" ? params.webAppUrl : null;
     notifyUiStateChanged();
+  } else if (method === "bridge.syncAppIcon" && id === undefined) {
+    updateToolbarIcon(params?.appIcon);
   } else if (typeof method === "string" && (typeof id === "number" || typeof id === "string")) {
     void handleRequest(port, id, method, params ?? {});
   }

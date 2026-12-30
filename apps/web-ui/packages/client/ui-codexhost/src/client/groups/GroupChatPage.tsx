@@ -62,9 +62,10 @@ import {
   deriveMemberRuntimeStatus,
   deriveRoomDelegatedThreads,
   deriveRoomNeedsYou,
+  isGroupThreadTargetOffline,
   isMemberHostOffline,
   isRemoteGroupPeerOffline,
-  resolveMemberHost,
+  isUnindexedRemoteGroupThread,
   visibleRoomMembers,
 } from "./derive.ts";
 import { resolveGroupWorkspaceSessionId } from "./open-file.ts";
@@ -124,6 +125,7 @@ import { ensureGroupChatRuntime } from "./chat-runtime.ts";
 import { effectiveActiveRoomId, type GroupStore } from "./store.ts";
 import { createSessionCatalogLookup } from "../chat-links.ts";
 import { useRemotePeers } from "./use-remote-peers.ts";
+import { groupThreadTarget } from "./subsessions.ts";
 import css from "./GroupChatPage.module.css";
 
 export interface GroupStopMemberTurnInput {
@@ -397,6 +399,7 @@ export function GroupChatPage({
             m.threadId === preview.threadId,
         )
       : undefined;
+  const previewTarget = previewMember && groupThreadTarget(room, previewMember.threadId);
   // A reset or handoff must never put the previous member's history under a new binding.
   useEffect(() => {
     if (preview && !previewMember) setPreview(null);
@@ -1032,22 +1035,14 @@ export function GroupChatPage({
     (member: GroupMember) => {
       const currentRoom = roomRef.current;
       if (currentRoom === undefined) return;
-      const host = resolveMemberHost(member, currentRoom, workspacesSnapshot, remotePeersByHostId);
-      const sid = member.threadId as SessionId;
-      const isUnindexedRemote =
-        host.isRemote &&
-        member.harnessId === "codex" &&
-        member.lastDeliveredSeq <= 0 &&
-        sessionList.byId[sid] === undefined &&
-        sessionStatuses.get(sid) === undefined;
-      if (isUnindexedRemote) {
+      if (isUnindexedRemoteGroupThread(member, currentRoom, sessionList, sessionStatuses)) {
         groupStore.showNotice(t("member.jumpPendingToast", { name: member.displayName }));
         return;
       }
       setAddMemberOpen(false);
       groupStore.jumpToMemberThread(currentRoom.roomId, member.threadId);
     },
-    [groupStore, remotePeersByHostId, sessionList.byId, sessionStatuses, t, workspacesSnapshot],
+    [groupStore, sessionList, sessionStatuses, t],
   );
 
   const pendingDeliveries = useMemo(
@@ -2023,14 +2018,18 @@ export function GroupChatPage({
 
             {previewMember && sessions && renderSlot && SessionProvider && (
               <GroupMemberPreview
-                key={JSON.stringify([room.roomId, previewMember.memberId, previewMember.threadId])}
+                key={JSON.stringify([room.roomId, previewMember.memberId, previewTarget])}
                 panelId={previewId}
                 member={previewMember}
+                target={previewTarget}
                 sessions={sessions}
-                offline={
-                  remotePeerOffline ||
-                  isMemberHostOffline(previewMember, room, workspacesSnapshot, remotePeersByHostId)
-                }
+                offline={isGroupThreadTargetOffline(
+                  previewMember,
+                  room,
+                  previewTarget,
+                  workspacesSnapshot,
+                  remotePeersByHostId,
+                )}
                 renderSlot={renderSlot}
                 SessionProvider={SessionProvider}
                 onCollapse={() => setPreview(null)}

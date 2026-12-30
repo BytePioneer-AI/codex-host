@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   createAuthSlotStore,
+  parseHarnessAccountCredits,
   type AuthSlotMetadata,
   type AuthSlotStore,
   type HarnessAuthCapability,
@@ -12,6 +13,7 @@ import {
 import {
   harnessAuthStatusSchema,
   harnessIdSchema,
+  type AccountCreditsSnapshot,
   type HarnessAuthAccount,
   type HarnessAuthActiveLogin,
   type HarnessAuthMethod,
@@ -54,6 +56,13 @@ export interface MuseSlotCredential {
   readonly viewerId?: string | undefined;
 }
 
+export interface MuseActiveSlotSummary {
+  readonly slotId: string;
+  readonly email?: string | undefined;
+  readonly label?: string | undefined;
+  readonly cookieHeader: string;
+}
+
 export interface MuseAuthOptions {
   readonly authSlotsDir?: string | undefined;
   readonly managedRemoteHost?: boolean | undefined;
@@ -61,6 +70,7 @@ export interface MuseAuthOptions {
   readonly origin?: string | undefined;
   readonly controlPlane: MuseControlPlane;
   readonly onAuthChanged?: (() => Promise<void> | void) | undefined;
+  readonly onCredentialChanged?: (() => Promise<void> | void) | undefined;
   readonly browserExecutable?: string | null | undefined;
   readonly launchBrowserSession?: ((url: string) => Promise<MuseBrowserLoginSession>) | undefined;
   readonly browserPollIntervalMs?: number | undefined;
@@ -174,9 +184,12 @@ export class MuseAuthCapability implements HarnessAuthCapability {
   readonly #loginTimeoutMs: number;
   readonly #localBrowserDiscovery: LocalBrowserDiscoveryOptions | false | undefined;
   readonly #onAuthChanged?: (() => Promise<void> | void) | undefined;
+  readonly #onCredentialChanged?: (() => Promise<void> | void) | undefined;
   readonly #now: () => Date;
 
   #memoryCredential: MuseSlotCredential | null = null;
+  #memoryProfile: { email?: string | undefined; label?: string | undefined } | null = null;
+  #credentialRevision = 0;
   #activeLogin: ActiveBrowserLogin | null = null;
   #passiveDiscoveryExhausted = false;
   #interactiveDiscoveryExhausted = false;
@@ -200,6 +213,7 @@ export class MuseAuthCapability implements HarnessAuthCapability {
     this.#loginTimeoutMs = options.browserLoginTimeoutMs ?? BROWSER_LOGIN_TIMEOUT_MS;
     this.#localBrowserDiscovery = options.localBrowserDiscovery;
     this.#onAuthChanged = options.onAuthChanged;
+    this.#onCredentialChanged = options.onCredentialChanged;
     this.#now = options.now ?? (() => new Date());
     this.#store = options.authSlotsDir
       ? createAuthSlotStore({
@@ -327,10 +341,85 @@ export class MuseAuthCapability implements HarnessAuthCapability {
     return credential?.cookieHeader;
   }
 
+  get credentialRevision(): number {
+    return this.#credentialRevision;
+  }
+
   async getActiveSlotId(): Promise<string | undefined> {
     if (!this.#store) return this.#memoryCredential ? "memory" : undefined;
     const index = await this.#store.readIndex();
     return index.activeSlotId;
+  }
+
+  /**
+   * Read-only view of the active slot identity and cookies for quota probes.
+   * Never triggers local browser discovery or interactive authentication.
+   */
+  async getActiveSlotSummary(): Promise<MuseActiveSlotSummary | null> {
+    if (!this.#store) {
+      if (!this.#memoryCredential?.cookieHeader) return null;
+      return {
+        slotId: "memory",
+        cookieHeader: this.#memoryCredential.cookieHeader,
+        ...(this.#memoryProfile?.email ? { email: this.#memoryProfile.email } : {}),
+        ...(this.#memoryProfile?.label ? { label: this.#memoryProfile.label } : {}),
+      };
+    }
+    const index = await this.#store.readIndex();
+    if (!index.activeSlotId) return null;
+    try {
+      const payload = await this.#store.readSlotJson<MuseSlotCredential>(
+        index.activeSlotId,
+        SLOT_PAYLOAD_FILE,
+      );
+      if (!payload?.cookieHeader) return null;
+      const meta = index.slots.find((slot) => slot.id === index.activeSlotId);
+      return {
+        slotId: index.activeSlotId,
+        cookieHeader: payload.cookieHeader,
+        ...(meta?.email ? { email: meta.email } : {}),
+        ...(meta?.label ? { label: meta.label } : {}),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Persists a validated quota snapshot onto the currently active slot metadata. */
+  async recordActiveSlotCredits(
+    slotId: string,
+    data: {
+      credits: AccountCreditsSnapshot;
+      plan?: string | undefined;
+      observedAt?: string | undefined;
+    },
+  ): Promise<void> {
+    if (this.#disposed || !this.#store) return;
+    const validatedCredits = parseHarnessAccountCredits(data.credits);
+    if (!validatedCredits) return;
+    const trimmedPlan = data.plan?.trim();
+    const observedAt = data.observedAt ?? this.#now().toISOString();
+
+    await this.#store.withLock(async () => {
+      if (this.#disposed) return;
+      const index = await this.#store!.readIndex();
+      if (index.activeSlotId !== slotId) return;
+      const pos = index.slots.findIndex((slot) => slot.id === slotId);
+      if (pos < 0) return;
+      index.slots[pos] = {
+        ...index.slots[pos]!,
+        cachedCredits: validatedCredits,
+        cachedQuotaUpdatedAt: observedAt,
+        ...(trimmedPlan ? { plan: trimmedPlan } : {}),
+      };
+      await this.#store!.writeIndex(index);
+    });
+  }
+
+  async #notifyAuthChanged(): Promise<void> {
+    this.#credentialRevision += 1;
+    await this.#onCredentialChanged?.();
+    await this.#onAuthChanged?.();
   }
 
   async handle(params: HarnessAuthParams): Promise<HarnessAuthStatus> {
@@ -377,15 +466,21 @@ export class MuseAuthCapability implements HarnessAuthCapability {
       : undefined;
     const accounts: HarnessAuthAccount[] = index.slots.map((slot) => {
       const active = slot.id === activeSlot?.id;
+      const cachedCredits = parseHarnessAccountCredits(slot.cachedCredits);
       return {
         id: slot.id,
         label: slot.label,
         ...(slot.email ? { email: slot.email } : {}),
+        ...(slot.plan ? { plan: slot.plan } : {}),
         ...(slot.provider ? { provider: slot.provider } : {}),
         authKind: slot.authKind,
         active,
         removable: true,
         switchable: !active,
+        ...(cachedCredits ? { cachedCredits } : {}),
+        ...(cachedCredits && slot.cachedQuotaUpdatedAt
+          ? { cachedQuotaUpdatedAt: slot.cachedQuotaUpdatedAt }
+          : {}),
         updatedAt: slot.updatedAt,
       };
     });
@@ -433,15 +528,24 @@ export class MuseAuthCapability implements HarnessAuthCapability {
     customLabel?: string | undefined;
   }): Promise<void> {
     if (!this.#store) {
+      const label =
+        input.customLabel?.trim() ||
+        input.profile.email ||
+        input.profile.name ||
+        (input.profile.viewerId ? `Muse (${input.profile.viewerId.slice(0, 8)})` : "Meta Muse");
       this.#memoryCredential = {
         cookies: input.cookies,
         cookieHeader: input.cookieHeader,
         nodeId: this.#memoryCredential?.nodeId ?? randomUUID(),
         ...(input.profile.viewerId ? { viewerId: input.profile.viewerId } : {}),
       };
+      this.#memoryProfile = {
+        ...(input.profile.email ? { email: input.profile.email } : {}),
+        label,
+      };
       this.#cp.riskGuard.reset();
       this.#cp.clearLease();
-      await this.#onAuthChanged?.();
+      await this.#notifyAuthChanged();
       return;
     }
 
@@ -491,7 +595,7 @@ export class MuseAuthCapability implements HarnessAuthCapability {
 
     this.#cp.riskGuard.reset();
     this.#cp.clearLease();
-    await this.#onAuthChanged?.();
+    await this.#notifyAuthChanged();
   }
 
   async #loginStart(
@@ -695,7 +799,7 @@ export class MuseAuthCapability implements HarnessAuthCapability {
     await this.#store.setActiveSlot(accountId);
     this.#cp.riskGuard.reset();
     this.#cp.clearLease();
-    await this.#onAuthChanged?.();
+    await this.#notifyAuthChanged();
     return this.#buildStatus();
   }
 
@@ -705,9 +809,10 @@ export class MuseAuthCapability implements HarnessAuthCapability {
     this.#interactiveDiscoveryExhausted = true;
     if (!this.#store) {
       this.#memoryCredential = null;
+      this.#memoryProfile = null;
       this.#cp.riskGuard.reset();
       this.#cp.clearLease();
-      await this.#onAuthChanged?.();
+      await this.#notifyAuthChanged();
       return this.#buildStatus();
     }
     const index = await this.#store.readIndex();
@@ -717,7 +822,7 @@ export class MuseAuthCapability implements HarnessAuthCapability {
     }
     this.#cp.riskGuard.reset();
     this.#cp.clearLease();
-    await this.#onAuthChanged?.();
+    await this.#notifyAuthChanged();
     return this.#buildStatus();
   }
 }

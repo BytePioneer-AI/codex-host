@@ -93,6 +93,7 @@ export interface MuseAppSessionOptions {
   readonly initialNativeRef?: NativeSessionRef | undefined;
   readonly cancelGraceMs?: number | undefined;
   readonly settleDelayMs?: number | undefined;
+  readonly onTurnCompleted?: (() => void) | undefined;
   readonly onClose?: (() => void) | undefined;
 }
 
@@ -123,6 +124,7 @@ export class MuseAppSession implements HarnessSession {
   readonly #nodeId: string;
   readonly #cancelGraceMs: number;
   readonly #settleDelayMs: number;
+  readonly #onTurnCompleted?: (() => void) | undefined;
   readonly #onClose?: (() => void) | undefined;
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
 
@@ -146,6 +148,7 @@ export class MuseAppSession implements HarnessSession {
     this.#nodeId = options.nodeId;
     this.#cancelGraceMs = options.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
     this.#settleDelayMs = options.settleDelayMs ?? DEFAULT_SETTLE_DELAY_MS;
+    this.#onTurnCompleted = options.onTurnCompleted;
     this.#onClose = options.onClose;
     this.#nativeRef = options.initialNativeRef;
     this.initialState = {
@@ -164,6 +167,15 @@ export class MuseAppSession implements HarnessSession {
 
   get nativeSessionId(): string | undefined {
     return this.#nativeRef?.nativeSessionId;
+  }
+
+  /** Emits an account credits refresh signal to Host subscribers for this open Session. */
+  notifyAccountCreditsChanged(): void {
+    if (this.#closed) return;
+    this.#channel.emit({
+      kind: "event",
+      event: { type: "session.accountCredits.changed" },
+    });
   }
 
   async #onGatewayReconnected(): Promise<void> {
@@ -888,6 +900,10 @@ export class MuseAppSession implements HarnessSession {
         outcome,
       },
     });
+
+    if (outcome.status === "succeeded" && !this.#closed) {
+      this.#onTurnCompleted?.();
+    }
   }
 
   async close(): Promise<void> {

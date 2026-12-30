@@ -47,7 +47,7 @@
 | C5 | 自定义启动路径 | 条件必做 | P1 | 不适用 | — | 无本机 CLI 可执行文件 | — |
 | C6 | 会话导入 | 可选 | P2 | 支持 | `src/adapter.ts`（`sessionImport`）、`src/chat-projection.ts` | `test/muse-app.test.ts` | 调 `sessions.list` 列出云端主聊天与旁聊，自动将主会话（`is_primary: true`）置顶并标注 `[Primary]` |
 | C7 | 全局用量统计 | 可选 | P2 | 不支持 | 不提供 `usageStatistics` | 原生无本地用量存储 | — |
-| C8 | 账号额度 | 可选 | P2 | 不支持 | 不提供 `inspectAccount` / `credits` | 不耦合网页抓取接口 | — |
+| C8 | 账号额度 | 可选 | P2 | 支持 | `src/quota.ts`、`src/adapter.ts`、`src/auth.ts`、`src/session.ts` | `test/quota.test.ts` | 只读 HTTPS 控制面（`fetchSubscriptionAction` Server Action 动态发现 + `/settings` RSC 兜底，不唤醒 VM），支持 `inspectAccount` / `accountCacheVersion` / `credits` / `refreshCredits`、活跃槽 `cachedCredits` 回写与 `session.accountCredits.changed` 推送；严格风控隔离 |
 | D1 | Workspace / 构建 | 预装时必做 | P1 | 支持 | 根 `tsconfig.json` | `npx tsc -b packages/adapters/muse-app` | 仅依赖既有运行包 `ws` 与 Node 内置模块 |
 | D2 | 预装清单 | 预装时必做 | P1 | 支持 | `scripts/release/harness-plugins.json` | `tests/release/host-bundle.test.mjs` | 新增 `packages/adapters/muse-app`，零新增 `runtimePackages` |
 | D3 | 加载测试 | 预装时必做 | P1 | 支持 | `packages/host-runtime/test/installed-harness-plugins.test.ts` | 该测试通过 | 验证预装集合与独立实例加载 |
@@ -73,6 +73,6 @@
 
 | 层次 | 命令或方式 | 结果 |
 |---|---|---|
-| Adapter 公共行为与原生边界 | `npx vitest run --config tests/vitest.config.js packages/adapters/muse-app/test/` | 通过（3 文件 / 20 用例）：握手/CVM 拦截、分片与串行帧保护、Fetch Metadata CSRF、HTTP CONNECT 代理、本机浏览器 Cookie 复用与回退、临时浏览器登录、四级风控、独立旁聊 UUID 分配与定向订阅时序、`chat_events` 历史解析、Sentinel 审批、取消、主会话置顶导入、群聊无 `cwd` 副作用 |
+| Adapter 公共行为与原生边界 | `npx vitest run --config tests/vitest.config.js packages/adapters/muse-app/test/` | 通过：握手/CVM 拦截、分片与串行帧保护、Fetch Metadata CSRF、HTTP CONNECT 代理、本机浏览器 Cookie 复用与回退、临时浏览器登录、四级风控、独立旁聊 UUID 分配与定向订阅时序、`chat_events` 历史解析、Sentinel 审批、取消、主会话置顶导入、群聊无 `cwd` 副作用、账号额度 Flight 解码/匿名 chunk 动态发现/RSC 兜底/风控隔离与多槽缓存回写 |
 | 插件打包、加载与发行校验 | `npx tsc -b packages/adapters/* packages/host-runtime && npm run build:plugins` + `installed-harness-plugins.test.ts` + `tests/release/npm-package.test.mjs` + `tests/release/payload.test.mjs` + `check-boundaries` + `check-file-size` + `eslint` | 通过：装配 24/24（1 跳过）、发布包 108/108（1 跳过）、0 lint/边界错误 |
 | 真实线上验收 | 隔离 Web 预览环境实测 | 通过：真实 `muse.ai` 登录、双语切换、输入栏直选、连续新建 2 条独立旁聊 1~4s 流式完成（无旧历史串入、无持久化冲突） |

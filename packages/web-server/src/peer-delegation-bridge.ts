@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import * as c from "@codexhost/shared-contracts";
 import type { PeerHostManager } from "./peer-host-manager.ts";
+import { handlePeerComputerBridgeRequest } from "./peer-computer-client.ts";
 import { handlePeerGroupMemberBridgeRequest } from "./peer-group-member-bridge.ts";
 import { translateThreadLinksForPeer } from "./peer-thread-links.ts";
 import type { RemotePeerAttachments } from "./remote-peer-attachments.ts";
@@ -297,6 +298,7 @@ export async function startPeerDelegationBridge(
         request.method !== "POST" ||
         (pathname !== BRIDGE_ROUTE &&
           pathname !== c.PEER_GROUP_MEMBER_BRIDGE_ROUTE &&
+          pathname !== c.PEER_COMPUTER_BRIDGE_ROUTE &&
           pathname !== c.SIDEBAR_BROWSER_BRIDGE_ROUTE)
       ) {
         sendJson(response, 404, {
@@ -328,6 +330,27 @@ export async function startPeerDelegationBridge(
         response.once("close", () => abort.abort());
         if (!response.destroyed)
           sendJson(response, 200, await options.forwardBrowser(parsed.data, abort.signal));
+        return;
+      }
+      if (pathname === c.PEER_COMPUTER_BRIDGE_ROUTE) {
+        const computerReq = c.peerComputerBridgeRequestSchema.safeParse(parsedJson);
+        if (!computerReq.success) {
+          sendJson(response, 400, {
+            ok: false,
+            error: { code: "invalidRequest", message: "Invalid peer computer bridge request" },
+          });
+          return;
+        }
+        const abort = new AbortController();
+        response.once("close", () => {
+          if (!response.writableEnded) abort.abort();
+        });
+        const reply = await handlePeerComputerBridgeRequest(
+          computerReq.data,
+          options.peerManager,
+          abort.signal,
+        );
+        sendJson(response, 200, reply);
         return;
       }
       if (pathname === c.PEER_GROUP_MEMBER_BRIDGE_ROUTE) {

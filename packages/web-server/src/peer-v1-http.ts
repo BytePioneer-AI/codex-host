@@ -11,6 +11,7 @@ import { isDirectLoopbackSocket } from "./request-trust.ts";
 import { compressResponse } from "./compression.ts";
 import { servePeerAttachments, type PeerAttachmentsDeps } from "./peer-attachments-http.ts";
 import { servePeerDelegation, type PeerDelegationHttpDeps } from "./peer-delegation-http.ts";
+import { servePeerComputer, type PeerComputerService } from "./peer-computer-http.ts";
 import { DEFAULT_PEER_CAPABILITIES, peerEndpoint, PeerEndpointError } from "./peer-manifest.ts";
 import { servePeerPairing } from "./peer-pairing-http.ts";
 import { collectPeerShareOrigins } from "./peer-pairing.ts";
@@ -45,6 +46,8 @@ export interface PeerV1HandlerDeps {
   readonly peerUpdateController: ReturnType<typeof createPeerUpdateController>;
   readonly peerPairingEnabled: boolean;
   readonly peerDelegationSupported: boolean;
+  /** Controlled-side Computer Use; absent where the platform or build has none. */
+  readonly peerComputer?: PeerComputerService | undefined;
   readonly chHost: NonNullable<PeerDelegationHttpDeps["chHost"]>;
   readonly sessions: PeerAttachmentsDeps["sessions"] & {
     ensureLocalWorkspaceRoot(threadId: string, signal?: AbortSignal): Promise<string | undefined>;
@@ -115,6 +118,14 @@ export async function servePeerV1Request(deps: PeerV1HandlerDeps): Promise<void>
       ...(deps.dsh ? { dsh: deps.dsh } : {}),
       resolveTerminalWorkspaceRoot: deps.resolveTerminalWorkspaceRoot,
     });
+    return;
+  }
+  if (peerRoute === "computer") {
+    if (!deps.peerComputer) {
+      await sendPeerJson(404, { error: "Computer use is unavailable on this Host" });
+      return;
+    }
+    await servePeerComputer(request, response, deps.peerComputer);
     return;
   }
   if (peerRoute === "delegation") {
@@ -211,6 +222,7 @@ export async function servePeerV1Request(deps: PeerV1HandlerDeps): Promise<void>
       await sendPeerJson(200, result);
       return;
     }
+    const peerComputerEnabled = (await deps.peerComputer?.enabled()) === true;
     const result = await peerEndpoint(
       request.method ?? "",
       new URL(url, "http://localhost"),
@@ -233,6 +245,7 @@ export async function servePeerV1Request(deps: PeerV1HandlerDeps): Promise<void>
         selfUpdate: Boolean(deps.chHost.realtime),
         portForward: deps.hasAuth,
         sidebarBrowser: isPeerSidebarBrowserEnabled(deps.hasAuth),
+        computerUse: peerComputerEnabled,
         hostname: deps.localHostname?.(),
         nodeId: peerManager.selfNodeId(),
         peerNodes: peerManager.peerNodes(),

@@ -1,4 +1,5 @@
 import {
+  computerUseMentionInstruction,
   EXPLICIT_DELEGATION_CONFIG_GUIDANCE,
   ROLE_DELEGATION_MENTION_PATH_PREFIX,
   stripDelegationMentions,
@@ -77,6 +78,7 @@ export async function roleDescriptionResolver(
 }
 
 function mentionKey(mention: DelegationMention): string {
+  if (mention.computerUse === true) return `computer:${mention.hostId ?? ""}`;
   if (mention.roleSlug !== undefined) return `role:${mention.roleSlug}`;
   const host = isRemoteTarget(mention) ? mention.hostId : "";
   return `${host ?? ""}\0${mention.harnessId ?? ""}\0${mention.model ?? ""}\0${mention.thinking ?? ""}`;
@@ -178,13 +180,23 @@ export function delegationMentionInstruction(
   return parts.join(" ");
 }
 
+/** Computer use instruction first, delegation instruction last, so each footer parses back. */
 function appendInstruction(
   text: string,
   mentions: readonly DelegationMention[],
   describeRole?: RoleDescriptionResolver,
 ): string {
-  const instruction = delegationMentionInstruction(mentions, describeRole);
-  return text.trim().length === 0 ? instruction : `${text}\n\n${instruction}`;
+  const computer = mentions.filter((m) => m.computerUse === true);
+  const delegation = mentions.filter((m) => m.computerUse !== true);
+  let result = text;
+  for (const instruction of [
+    computer.length > 0 ? computerUseMentionInstruction(computer) : undefined,
+    delegation.length > 0 ? delegationMentionInstruction(delegation, describeRole) : undefined,
+  ]) {
+    if (instruction === undefined) continue;
+    result = result.trim().length === 0 ? instruction : `${result}\n\n${instruction}`;
+  }
+  return result;
 }
 
 function filterActionableMentions(mentions: readonly DelegationMention[]): DelegationMention[] {
@@ -297,7 +309,8 @@ export function rewriteDelegationMentionInput(
       text: appendInstruction(target.text, mentions, describeRole),
     } as JsonObject;
   }
-  if (skill && !hasDelegationSkill(rewritten, skill)) {
+  const delegates = mentions.some((m) => m.computerUse !== true);
+  if (delegates && skill && !hasDelegationSkill(rewritten, skill)) {
     rewritten.push({ type: "skill", name: skill.name, path: skill.path });
   }
   return rewritten;

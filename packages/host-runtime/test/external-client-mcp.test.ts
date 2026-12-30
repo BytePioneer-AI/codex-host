@@ -157,6 +157,9 @@ describe("external client MCP endpoint", () => {
       "thread_watch",
       "thread_unwatch",
       "thread_watches",
+      "computer_status",
+      "computer_tools",
+      "computer_call",
       "events_poll",
     ]);
     expect(tools.find((tool) => tool.name === "thread_watch_all")).toMatchObject({

@@ -123,6 +123,7 @@ import {
   DESKTOP_SCREENSHOT_PATH,
 } from "@codexhost/shared-contracts/desktop-screenshot";
 import { DesktopScreenshots } from "./desktop-screenshot.ts";
+import { sharedPeerComputerService } from "./peer-computer-http.ts";
 import {
   SIDEBAR_BROWSER_COOKIES_PATH,
   SIDEBAR_BROWSER_FORWARD_PATH,
@@ -1200,6 +1201,7 @@ const server = createWebServer((request, response) => {
         peerUpdateController,
         peerPairingEnabled: peerPairingEnabled(),
         peerDelegationSupported: chHost.realtime?.peerDelegationSupported?.() === true,
+        peerComputer: sharedPeerComputerService(dataRoot),
         chHost,
         sessions,
         files,

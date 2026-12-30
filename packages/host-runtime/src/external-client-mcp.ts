@@ -499,6 +499,58 @@ const TOOLS: Tool[] = [
     call: () => ({ route: "/v1/thread/watches", body: {} }),
   },
   {
+    name: "computer_status",
+    description:
+      "Whether a paired computer's owner allowed computer use, its platform and Cua Driver version.",
+    inputSchema: {
+      type: "object",
+      properties: { hostId: string("Remote peer Host id (remote-peer:<id>) from host_list") },
+      required: ["hostId"],
+    },
+    call: (args) => ({
+      route: "/v1/computer",
+      body: { hostId: text(args, "hostId", true), operation: "status" },
+    }),
+  },
+  {
+    name: "computer_tools",
+    description:
+      "List the Cua Driver tools a paired computer allows, with their native input schemas. Read these before computer_call.",
+    inputSchema: {
+      type: "object",
+      properties: { hostId: string("Remote peer Host id (remote-peer:<id>) from host_list") },
+      required: ["hostId"],
+    },
+    call: (args) => ({
+      route: "/v1/computer",
+      body: { hostId: text(args, "hostId", true), operation: "tools" },
+    }),
+  },
+  {
+    name: "computer_call",
+    description:
+      "Run one Cua Driver tool on a paired computer's desktop. Arguments are the driver's own. Screenshots are saved to local files; the result lists their paths.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        hostId: string("Remote peer Host id (remote-peer:<id>) from host_list"),
+        tool: string("Driver tool name from computer_tools"),
+        arguments: { type: "object", description: "Tool arguments matching its input schema" },
+        timeoutMs: integer("At most 120000"),
+      },
+      required: ["hostId", "tool"],
+    },
+    call: (args) => ({
+      route: "/v1/computer",
+      body: {
+        hostId: text(args, "hostId", true),
+        operation: "call",
+        tool: text(args, "tool", true),
+        ...pick(args, ["arguments", "timeoutMs"]),
+      },
+    }),
+  },
+  {
     name: "events_poll",
     description:
       "Read this client's events after a cursor (0 for all retained). Waits up to timeoutMs (at most 60000) for the first one. Pass the returned cursor back next time. CURSOR_EXPIRED: reconcile with thread_list client=<this client>.",

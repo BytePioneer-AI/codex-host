@@ -1,3 +1,7 @@
+import {
+  PEER_COMPUTER_CONTROL_ROUTE,
+  routePeerComputerControlRequest,
+} from "./peer-computer-cli.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { sessionsRecycleParamsSchema } from "@codexhost/shared-contracts";
@@ -311,6 +315,8 @@ export async function routeDelegationRequest(
   signal?: AbortSignal,
 ): Promise<unknown> {
   switch (route) {
+    case PEER_COMPUTER_CONTROL_ROUTE:
+      return routePeerComputerControlRequest(body, handlers.environment);
     case SIDEBAR_BROWSER_CONTROL_ROUTE:
       return routeSidebarBrowserControlRequest({
         api: handlers.api.sidebarBrowser,

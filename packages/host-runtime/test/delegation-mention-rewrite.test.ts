@@ -135,6 +135,37 @@ describe("delegation mention rewrite", () => {
     expect(mixedBody).toContain("For local targets, run `delegate start --harness <id>`.");
   });
 
+  it("turns a computer use mention into its own instruction and restores it for editing", () => {
+    const computer = formatDelegationMentionLink({
+      hostId: "remote-peer:peer-win",
+      computerUse: true,
+      label: "Win10 · Computer",
+    });
+    const remoteHostOnly = "[@Home Mini](subagent://codexhost-remote/remote-peer%3Apeer-home)";
+
+    const only = rewriteDelegationMentionInput(
+      [{ type: "text", text: `${computer} open Notepad` }],
+      skill,
+    );
+    expect(only).toHaveLength(1);
+    const onlyBody = (only?.[0] as { text: string }).text;
+    expect(onlyBody).toContain("@Win10 · Computer open Notepad");
+    expect(onlyBody).toContain("[codexhost computer use]");
+    expect(onlyBody).toContain("remote Host `remote-peer:peer-win`");
+    expect(onlyBody).toContain("do not delegate this to another Agent");
+    expect(onlyBody).not.toContain("[codexhost delegation]");
+    expect(onlyBody).not.toContain("subagent://");
+    expect(restoreDelegationMentionCarriersForEdit(onlyBody)).toBe(`${computer} open Notepad`);
+
+    const request = `${computer} and ${remoteHostOnly} compare`;
+    const mixed = rewriteDelegationMentionInput([{ type: "text", text: request }], skill);
+    expect(mixed).toHaveLength(2);
+    const mixedBody = (mixed?.[0] as { text: string }).text;
+    expect(mixedBody).toContain("[codexhost computer use]");
+    expect(mixedBody).toContain("[codexhost delegation]");
+    expect(restoreDelegationMentionCarriersForEdit(mixedBody)).toBe(request);
+  });
+
   it.each([
     ["中文=高,thinking=true", "`中文=高,thinking=true`"],
     ["a`b``c", "```a`b``c```"],

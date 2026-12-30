@@ -21,6 +21,7 @@ import {
   harnessIconSources,
   IconDataOutlineRegular,
   IconGlobeOutlineRegular,
+  IconInspectOutlineRegular,
   RemotePluginIcon,
   type IconProps,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -46,6 +47,7 @@ const MODEL_CRUMB = "__model__";
 const THINKING_CRUMB = "__thinking__";
 const HOST_PREFIX = "host:";
 const HARNESS_PREFIX = "harness:";
+const COMPUTER_PREFIX = "computer:";
 
 type RemoteDrillState =
   | { readonly level: "harness"; readonly host: DelegationRemoteHostOption }
@@ -313,6 +315,24 @@ export function registerRemoteHostDelegation(ctx: Context, deps: RemoteHostDeleg
                 icon: (props: IconProps) => (
                   <RemoteHostIcon host={activeHost} size={props.size ?? 14} />
                 ),
+              });
+            }
+            const computerLabel = t("discovery.remoteHostComputer", { host: hostName });
+            const computerDesc = t("discovery.remoteHostComputerDesc");
+            if (
+              activeHost.computerUse === true &&
+              deps.hostIdOf(sessionId) === "local" &&
+              `${computerLabel} ${computerDesc} computer desktop`
+                .toLocaleLowerCase()
+                .includes(query)
+            ) {
+              rows.push({
+                name: "__computer__",
+                label: computerLabel,
+                showAlias: false,
+                description: computerDesc,
+                value: `${COMPUTER_PREFIX}${activeHost.hostId}`,
+                icon: (props: IconProps) => <IconInspectOutlineRegular size={props.size ?? 14} />,
               });
             }
             for (const harness of harnesses) {
@@ -601,6 +621,31 @@ export function registerRemoteHostDelegation(ctx: Context, deps: RemoteHostDeleg
             }
             const label = displayNameOf(host);
             const ref = formatDelegationMentionLink({ hostId: host.hostId, label });
+            return {
+              insert: {
+                source: REMOTE_HOSTS,
+                ref,
+                label,
+                appearance: "session",
+                clipboardText: ref,
+              },
+            };
+          }
+
+          if (value.startsWith(COMPUTER_PREFIX)) {
+            const targetHostId = value.slice(COMPUTER_PREFIX.length);
+            const host = current?.host.hostId === targetHostId ? current.host : undefined;
+            drillState.delete(sessionId);
+            if (!host || host.computerUse !== true) {
+              deps.notify(sessionId, t("discovery.stale"));
+              return "handled";
+            }
+            const label = t("discovery.remoteHostComputerChip", { host: displayNameOf(host) });
+            const ref = formatDelegationMentionLink({
+              hostId: host.hostId,
+              computerUse: true,
+              label,
+            });
             return {
               insert: {
                 source: REMOTE_HOSTS,

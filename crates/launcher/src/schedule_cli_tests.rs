@@ -13,6 +13,7 @@ pub(crate) fn is_delegation_cli_command(command: &str) -> bool {
             | "browser"
             | "ui"
             | "artifact"
+            | "computer"
     )
 }
 

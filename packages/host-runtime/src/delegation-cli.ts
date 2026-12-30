@@ -363,6 +363,19 @@ export async function runDelegationCli(input: {
       );
       return 0;
     }
+    if (group === "computer") {
+      const { runComputerCli } = await import("./peer-computer-cli.js");
+      output.write(
+        await runComputerCli({
+          command,
+          arguments: rest,
+          environment,
+          ...(input.stdin ? { stdin: input.stdin } : {}),
+          ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+        }),
+      );
+      return 0;
+    }
     if (group === "artifact") {
       const { runArtifactCli } = await import("./artifacts/cli.js");
       output.write(

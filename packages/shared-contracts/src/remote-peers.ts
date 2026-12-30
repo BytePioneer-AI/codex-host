@@ -658,6 +658,8 @@ export const remotePeerCapabilitiesSchema = z.object({
   projectlessWorkspaces: z.literal(1).optional(),
   /** WS /api/peer/v1/port-forward is available for controlled loopback TCP forwarding. */
   portForward: z.literal(1).optional(),
+  /** POST /api/peer/v1/computer is available and the owner allowed paired computers to control this desktop. */
+  computerUse: z.literal(1).optional(),
   /** WS /api/peer/v1/sidebar-browser is available for remote sidebar browser streaming. */
   sidebarBrowser: z.literal(1).optional(),
   /** Host supports Relay v2 tunneling, Relay v2 shareOrigins, and one-click Relay v2 migration. */
@@ -849,6 +851,8 @@ export const delegationRemoteHostOptionSchema = z.object({
   isLocal: z.boolean().optional(),
   color: remotePeerColorSchema.optional(),
   hostname: z.string().max(255).optional(),
+  /** The owner allowed paired computers to drive this desktop (peer computer use). */
+  computerUse: z.boolean().optional(),
 });
 export type DelegationRemoteHostOption = z.infer<typeof delegationRemoteHostOptionSchema>;
 

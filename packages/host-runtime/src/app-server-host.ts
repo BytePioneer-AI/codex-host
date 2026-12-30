@@ -134,9 +134,7 @@ import {
   webOpenResultSchema,
 } from "@codexhost/shared-contracts";
 import {
-  DELEGATION_MENTION_PATH_PREFIX,
-  REMOTE_DELEGATION_MENTION_PATH_PREFIX,
-  ROLE_DELEGATION_MENTION_PATH_PREFIX,
+  HOST_MENTION_PATH_PREFIXES,
   roleSlugSchema,
   parseRoleModelRef,
   type AgentRole,
@@ -4666,11 +4664,7 @@ export class AppServerHost {
       isRecord(item) && typeof item.text === "string" ? [item.text] : [],
     );
     const hasDelegationMention = texts.some((text) =>
-      [
-        DELEGATION_MENTION_PATH_PREFIX,
-        REMOTE_DELEGATION_MENTION_PATH_PREFIX,
-        ROLE_DELEGATION_MENTION_PATH_PREFIX,
-      ].some((prefix) => text.includes(prefix)),
+      HOST_MENTION_PATH_PREFIXES.some((prefix) => text.includes(prefix)),
     );
     const threadReferences = extractThreadReferencesFromInput(input);
     if (!hasDelegationMention && threadReferences.length === 0) return null;

@@ -87,6 +87,7 @@ export interface PeerEndpointOptions {
   projectlessWorkspaces?: boolean;
   portForward?: boolean;
   sidebarBrowser?: boolean;
+  computerUse?: boolean;
   relayV2?: boolean;
   nodeId?: string | undefined;
   /** Effective local computer display name (falls back to OS hostname when unset). */
@@ -132,6 +133,7 @@ export async function peerEndpoint(
       ...(options?.projectlessWorkspaces ? { projectlessWorkspaces: 1 } : {}),
       ...(options?.portForward ? { portForward: 1 } : {}),
       ...(options?.sidebarBrowser ? { sidebarBrowser: 1 } : {}),
+      ...(options?.computerUse ? { computerUse: 1 } : {}),
       ...(advertiseRelayV2 ? { relayV2: 1 } : {}),
       ...(options?.sshAccountBinding ? { sshAccountBinding: 1 } : {}),
     };

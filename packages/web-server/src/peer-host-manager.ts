@@ -1480,6 +1480,7 @@ export class PeerHostManager {
           name: p.record.name,
           ...(p.record.color !== undefined ? { color: p.record.color } : {}),
           ...(p.manifest?.hostname ? { hostname: p.manifest.hostname } : {}),
+          ...(p.manifest?.capabilities?.computerUse === 1 ? { computerUse: true } : {}),
         }));
     }
     if (c.peerIdFromRemoteHostId(sessionHostId) === undefined) return [];

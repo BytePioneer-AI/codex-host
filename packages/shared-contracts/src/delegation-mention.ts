@@ -14,13 +14,22 @@ import { ROLE_SLUG_PATTERN } from "./roles-pure.js";
 export const ROLE_DELEGATION_MENTION_PATH_PREFIX = "subagent://codexhost-role/";
 export const DELEGATION_MENTION_PATH_PREFIX = "subagent://codexhost.";
 export const REMOTE_DELEGATION_MENTION_PATH_PREFIX = "subagent://codexhost-remote/";
+/** The current Agent operates a paired computer's desktop itself; no Harness runs there. */
+export const COMPUTER_USE_MENTION_PATH_PREFIX = "subagent://codexhost-computer/";
+/** Carriers the Host rewrites into a model-facing footer before a Turn starts. */
+export const HOST_MENTION_PATH_PREFIXES: readonly string[] = [
+  DELEGATION_MENTION_PATH_PREFIX,
+  REMOTE_DELEGATION_MENTION_PATH_PREFIX,
+  ROLE_DELEGATION_MENTION_PATH_PREFIX,
+  COMPUTER_USE_MENTION_PATH_PREFIX,
+];
 
 const HARNESS_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/u;
 const DELEGATION_HOST_ID_PATTERN = /^(?:local|remote-peer:[a-zA-Z0-9_-]{1,64})$/u;
 const DELEGATION_MODEL_MAX_LENGTH = 512;
 const DELEGATION_MODEL_INVALID_RE = /[\u0000-\u001f\u007f\uD800-\uDFFF]/u;
 const MENTION_LINK_PATTERN =
-  /\[@([^\]\n]+)\]\((<)?(?:subagent:\/\/codexhost\.([a-z0-9][a-z0-9-]*)(?:\/m\/([A-Za-z0-9._~%-]+))?(?:\/t\/([A-Za-z0-9._~%-]+))?|subagent:\/\/codexhost-remote\/([A-Za-z0-9_%-]+)(?:\/([a-z0-9][a-z0-9-]*)(?:\/m\/([A-Za-z0-9._~%-]+))?(?:\/t\/([A-Za-z0-9._~%-]+))?)?|subagent:\/\/codexhost-role\/([a-z0-9][a-z0-9-]{0,63}))(>)?\)/gu;
+  /\[@([^\]\n]+)\]\((<)?(?:subagent:\/\/codexhost\.([a-z0-9][a-z0-9-]*)(?:\/m\/([A-Za-z0-9._~%-]+))?(?:\/t\/([A-Za-z0-9._~%-]+))?|subagent:\/\/codexhost-remote\/([A-Za-z0-9_%-]+)(?:\/([a-z0-9][a-z0-9-]*)(?:\/m\/([A-Za-z0-9._~%-]+))?(?:\/t\/([A-Za-z0-9._~%-]+))?)?|subagent:\/\/codexhost-role\/([a-z0-9][a-z0-9-]{0,63})|subagent:\/\/codexhost-computer\/([A-Za-z0-9_%-]+))(>)?\)/gu;
 
 export interface DelegationMentionPathOptions {
   /** Explicit Model Ref string passed to `--model` (e.g. `claude-opus-4-6`, `gpt-5.4~fast`). */
@@ -35,6 +44,8 @@ export interface DelegationMention extends DelegationMentionPathOptions {
   /** Target remote Host ID (`remote-peer:<peerId>` or `local` before peer translation); omitted for current-host mentions. */
   hostId?: string;
   roleSlug?: string;
+  /** With `hostId`: the current Agent drives that computer's desktop instead of delegating. */
+  computerUse?: true;
   label: string;
 }
 
@@ -157,6 +168,13 @@ export function remoteDelegationMentionPath(
   return `${REMOTE_DELEGATION_MENTION_PATH_PREFIX}${encodedHost}/${harnessId}${delegationMentionOptionsSuffix(options)}`;
 }
 
+export function computerUseMentionPath(hostId: string): string {
+  if (!DELEGATION_HOST_ID_PATTERN.test(hostId) || hostId === "local") {
+    throw new Error(`Invalid computer use mention Host id: ${hostId}`);
+  }
+  return `${COMPUTER_USE_MENTION_PATH_PREFIX}${encodeURIComponent(hostId)}`;
+}
+
 export function sanitizeDelegationMentionLabel(label: string): string {
   const cleaned = label
     .replace(/[[\]()\n\r]+/gu, " ")
@@ -232,7 +250,10 @@ export function isValidDelegationMentionConfigSuffix(suffix: string): boolean {
 /** Markdown carrier Desktop restores into a native agent mention chip. */
 export function formatDelegationMentionLink(mention: DelegationMention): string {
   let path: string;
-  if (mention.roleSlug !== undefined) {
+  if (mention.computerUse === true) {
+    if (mention.hostId === undefined) throw new Error("Computer use mentions require hostId");
+    path = computerUseMentionPath(mention.hostId);
+  } else if (mention.roleSlug !== undefined) {
     if (mention.model !== undefined || mention.thinking !== undefined) {
       throw new Error("Role delegation mentions cannot override model or thinking");
     }
@@ -561,12 +582,73 @@ export function parseDelegationMentionFooter(text: string): ParsedDelegationMent
   return { request, mentions };
 }
 
+const COMPUTER_USE_FOOTER_MARKER = "[codexhost computer use]";
+const COMPUTER_USE_FOOTER_HEAD = `${COMPUTER_USE_FOOTER_MARKER} The user mentioned `;
+const COMPUTER_USE_TARGET_RE =
+  /@([^\r\n[\]()\u0000-\u001f\u007f]+?) \(remote Host `(remote-peer:[a-zA-Z0-9_-]{1,64})`\)(?:, |$)/uy;
+
+function computerUseFooterTail(plural: boolean): string {
+  return (
+    `. Operate ${plural ? "those computers' desktops" : "that computer's desktop"} yourself through the executable in CODEXHOST_CLI_PATH; do not delegate this to another Agent. ` +
+    "Run `computer tools --host <hostId>` to read the Cua Driver tools that computer allows and their input schemas, then `computer call <tool> --host <hostId> --args '<json>'` for each action. " +
+    "Observe before acting (`list_windows`, then `get_window_state` or `get_desktop_state`); screenshots are saved as local files whose paths the result lists. " +
+    'If an input reports `effect: unverifiable`, read the window again and retry once with `delivery_mode: "foreground"`.'
+  );
+}
+
+/** Model-facing instruction for computer use chips; parsed back by `parseComputerUseFooter`. */
+export function computerUseMentionInstruction(mentions: readonly DelegationMention[]): string {
+  const targets = mentions
+    .filter((mention) => mention.computerUse === true && mention.hostId !== undefined)
+    .map(
+      ({ label, hostId }) =>
+        `@${sanitizeDelegationMentionLabel(label)} (remote Host \`${hostId}\`)`,
+    );
+  return `${COMPUTER_USE_FOOTER_HEAD}${targets.join(", ")}${computerUseFooterTail(targets.length > 1)}`;
+}
+
+function parseComputerUseFooter(text: string): ParsedDelegationMentionFooter | null {
+  for (const separator of ["\n\n", "\r\n\r\n"]) {
+    const index = text.lastIndexOf(`${separator}${COMPUTER_USE_FOOTER_HEAD}`);
+    if (index < 0) continue;
+    const body = text.slice(index + separator.length + COMPUTER_USE_FOOTER_HEAD.length);
+    const tailIndex = body.lastIndexOf(". Operate ");
+    if (tailIndex <= 0) return null;
+    const targetsText = body.slice(0, tailIndex);
+    const mentions: DelegationMention[] = [];
+    COMPUTER_USE_TARGET_RE.lastIndex = 0;
+    while (COMPUTER_USE_TARGET_RE.lastIndex < targetsText.length) {
+      const match = COMPUTER_USE_TARGET_RE.exec(targetsText);
+      if (!match) return null;
+      mentions.push({ hostId: match[2]!, computerUse: true, label: match[1]! });
+    }
+    if (mentions.length === 0) return null;
+    if (body.slice(tailIndex) !== computerUseFooterTail(mentions.length > 1)) return null;
+    const request = text.slice(0, index);
+    if (!mentions.every(({ label }) => request.includes(`@${label}`))) return null;
+    return { request, mentions };
+  }
+  return null;
+}
+
+/** Delegation footer last, computer use footer before it; either may be absent. */
+function parseHostMentionFooters(text: string): ParsedDelegationMentionFooter | null {
+  const delegation = parseDelegationMentionFooter(text);
+  const base = delegation?.request ?? text;
+  const computer = parseComputerUseFooter(base);
+  if (!delegation && !computer) return null;
+  const request = computer?.request ?? base;
+  const mentions = [...(computer?.mentions ?? []), ...(delegation?.mentions ?? [])];
+  mentions.sort((a, b) => request.indexOf(`@${a.label}`) - request.indexOf(`@${b.label}`));
+  return { request, mentions };
+}
+
 /**
- * Strip a verified Host-appended `[codexhost delegation]` footer, returning the
- * clean user request text for plain-text surfaces (titles, Markdown export, copy).
+ * Strip verified Host-appended `[codexhost delegation]` / `[codexhost computer use]` footers,
+ * returning the clean user request text for plain-text surfaces (titles, Markdown export, copy).
  */
 export function stripDelegationMentionFooter(text: string): string {
-  return parseDelegationMentionFooter(text)?.request ?? text;
+  return parseHostMentionFooters(text)?.request ?? text;
 }
 
 interface DelegationMatch {
@@ -639,9 +721,10 @@ function restoreDelegationParts(
   editing: boolean,
 ): DelegationDisplay | null {
   const last = parts.at(-1);
-  if (!last?.includes("[codexhost delegation]")) return { parts };
+  if (!last?.includes("[codexhost delegation]") && !last?.includes(COMPUTER_USE_FOOTER_MARKER))
+    return { parts };
   const text = parts.join("\n\n");
-  const footer = parseDelegationMentionFooter(text);
+  const footer = parseHostMentionFooters(text);
   if (!footer) return { parts };
   const { request, mentions } = footer;
   const matches = matchDelegationMentions(footer);
@@ -717,10 +800,26 @@ export function stripDelegationMentions(text: string): DelegationMentionRewrite 
       rawRemoteModel: string | undefined,
       rawRemoteThinking: string | undefined,
       roleSlug: string | undefined,
+      rawComputerHostId: string | undefined,
       closeAngle: string | undefined,
     ) => {
       if (Boolean(openAngle) !== Boolean(closeAngle)) return fullMatch;
       const trimmed = label.trim();
+      if (rawComputerHostId !== undefined) {
+        let hostId: string;
+        try {
+          hostId = decodeURIComponent(rawComputerHostId);
+        } catch {
+          return fullMatch;
+        }
+        if (!DELEGATION_HOST_ID_PATTERN.test(hostId) || hostId === "local") return fullMatch;
+        const key = `computer:${hostId}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          mentions.push({ hostId, computerUse: true, label: trimmed });
+        }
+        return `@${trimmed}`;
+      }
       if (roleSlug !== undefined) {
         const key = `role:${roleSlug}`;
         if (!seen.has(key)) {

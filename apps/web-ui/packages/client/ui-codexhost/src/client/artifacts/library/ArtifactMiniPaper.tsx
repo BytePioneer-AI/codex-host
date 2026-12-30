@@ -10,14 +10,18 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  Doc01Icon,
-  Image01Icon,
-  Pdf01Icon,
-  Ppt01Icon,
-  Table01Icon,
-} from "@hugeicons/core-free-icons";
+  DocumentTextIcon,
+  GalleryIcon,
+  PresentationGraphIcon,
+  TableIcon,
+} from "@solar-icons/react/linear";
 import type { ArtifactKind } from "@codexhost/shared-contracts/artifacts";
-import { MarkdownText, UiIcon, type MarkdownLabels } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  PdfFileIcon,
+  MarkdownText,
+  UiIcon,
+  type MarkdownLabels,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import { buildArtifactMarkdownLabels, formatArtifactBytes } from "../artifact-format.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { classifyDocumentEntry } from "../viewer/artifact-binary-reader.ts";
@@ -283,7 +287,7 @@ export const ArtifactMiniPaper = memo(function ArtifactMiniPaper({
             <div className={css.slideMock}>
               <div className={css.slideMockHeader}>
                 <span className={clsx(css.formatPill, css.formatPillPptx)}>
-                  <UiIcon icon={Ppt01Icon} size={11} />
+                  <UiIcon icon={PresentationGraphIcon} size={11} />
                   <span>PPTX</span>
                 </span>
                 {formattedSize !== null && <span className={css.metaSize}>{formattedSize}</span>}
@@ -308,7 +312,10 @@ export const ArtifactMiniPaper = memo(function ArtifactMiniPaper({
                     payload.format === "pdf" ? css.formatPillPdf : css.formatPillDocx,
                   )}
                 >
-                  <UiIcon icon={payload.format === "pdf" ? Pdf01Icon : Doc01Icon} size={11} />
+                  <UiIcon
+                    icon={payload.format === "pdf" ? PdfFileIcon : DocumentTextIcon}
+                    size={11}
+                  />
                   <span>{payload.format.toUpperCase()}</span>
                 </span>
                 {formattedSize !== null && <span className={css.metaSize}>{formattedSize}</span>}
@@ -343,7 +350,7 @@ export const ArtifactMiniPaper = memo(function ArtifactMiniPaper({
         <div className={css.dataTableViewport}>
           <div className={css.dataMiniHeader}>
             <span className={clsx(css.formatPill, css.formatPillData)}>
-              <UiIcon icon={Table01Icon} size={11} />
+              <UiIcon icon={TableIcon} size={11} />
               <span>{payload.format.toUpperCase()}</span>
             </span>
             <span className={css.metaSize}>
@@ -400,7 +407,7 @@ export const ArtifactMiniPaper = memo(function ArtifactMiniPaper({
           <div className={css.spreadsheetSheet}>
             <div className={css.dataMiniHeader}>
               <span className={clsx(css.formatPill, css.formatPillData)}>
-                <UiIcon icon={Table01Icon} size={11} />
+                <UiIcon icon={TableIcon} size={11} />
                 <span>{payload.format.toUpperCase()}</span>
               </span>
               {formattedSize !== null && <span className={css.metaSize}>{formattedSize}</span>}
@@ -446,7 +453,7 @@ export const ArtifactMiniPaper = memo(function ArtifactMiniPaper({
         )
       ) : kind === "image" ? (
         <div className={css.imagePlaceholder}>
-          <UiIcon icon={Image01Icon} size={22} />
+          <UiIcon icon={GalleryIcon} size={22} />
         </div>
       ) : (
         <div className={css.fallbackSheet}>

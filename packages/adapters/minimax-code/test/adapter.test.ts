@@ -1054,12 +1054,27 @@ test("restarts the idle window when progress resumes before the deadline", async
   });
   const session = value(await adapter.open({ kind: "create", cwd }));
   const outputs = session.outputs[Symbol.asyncIterator]();
-  const started = performance.now();
-  value(await session.execute(start("idle resumed")));
-  const result = await completed(outputs);
-  expect(result.outcome.status).toBe("succeeded");
-  expect(performance.now() - started).toBeGreaterThan(1_500);
-  await session.close();
+  // Advance the adapter clock only while the real ACP fixture is waiting for us.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const started = performance.now();
+    value(await session.execute(start("idle resumed")));
+    vi.advanceTimersByTime(1_000);
+    await writeFile(join(cwd, "idle-resume"), "");
+    const progress = await nextMatching(
+      outputs,
+      (output) => output.kind === "event" && output.event.type === "item.started",
+    );
+    expect(progress).toMatchObject({ event: { item: { type: "agentMessage", text: "resumed" } } });
+    vi.advanceTimersByTime(1_000);
+    await writeFile(join(cwd, "idle-finish"), "");
+    const result = await completed(outputs);
+    expect(result.outcome.status).toBe("succeeded");
+    expect(performance.now() - started).toBeGreaterThan(1_500);
+  } finally {
+    vi.useRealTimers();
+    await session.close();
+  }
 }, 5_000);
 
 test.each(["owned", "foreign", "ambiguous", "unclaimed"])(

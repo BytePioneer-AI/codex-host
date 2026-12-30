@@ -2,12 +2,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
-  Alert02Icon,
+  ChatRoundPlusIcon,
   CodeIcon,
-  CommentAdd01Icon,
+  DangerTriangleIcon,
   EyeIcon,
-  SentIcon,
-} from "@hugeicons/core-free-icons";
+  Plane3Icon,
+} from "@solar-icons/react/linear";
 import type {
   ArtifactCommentAnchor,
   ArtifactCommentRecord,
@@ -298,7 +298,7 @@ export function ArtifactWebView({
       {sandbox.runtimeError !== null && displayTab === "preview" && (
         <div className={css.errorBanner} role="alert" data-artifact-web-runtime-error="">
           <div className={css.errorLead}>
-            <UiIcon icon={Alert02Icon} size={14} />
+            <UiIcon icon={DangerTriangleIcon} size={14} />
             <span className={css.errorText} title={sandbox.runtimeError}>
               {sandbox.runtimeError}
             </span>
@@ -306,7 +306,7 @@ export function ArtifactWebView({
           <Button
             variant="outline"
             size="sm"
-            icon={<UiIcon icon={SentIcon} size={13} />}
+            icon={<UiIcon icon={Plane3Icon} size={13} />}
             onClick={handleSendErrorToComposer}
           >
             {t("web.sendErrorToFix")}
@@ -435,7 +435,7 @@ export function ArtifactWebView({
               variant={pickMode ? "tinted" : "ghost"}
               size="sm"
               aria-pressed={pickMode}
-              icon={<UiIcon icon={CommentAdd01Icon} size={14} />}
+              icon={<UiIcon icon={ChatRoundPlusIcon} size={14} />}
               onClick={() => {
                 setPickMode((prev) => {
                   const next = !prev;

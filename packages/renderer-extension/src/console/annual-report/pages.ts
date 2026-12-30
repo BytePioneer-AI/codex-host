@@ -9,9 +9,15 @@ import {
   createHourlyClockChart,
   createPostageStamp,
   createScallopedSticker,
-  createTrainTicketIllustration,
   createWashiTape,
 } from "./charts.js";
+import {
+  OTTO_POSTMARK_DAY_URI,
+  OTTO_TRAIN_DAY_URI,
+  OTTO_TRAIN_NIGHT_URI,
+  WOODBLOCK_ROBOT_URIS,
+  createOttoImage,
+} from "./otto-assets.js";
 import { createPadlockSvg, createPaperclipSvg, createRobotSvg } from "./illustrations.js";
 import {
   SCRAPBOOK_HARNESS_COLORS,
@@ -137,8 +143,23 @@ function renderTicketPage(document: Document, opts: RenderPageOptions): HTMLElem
           document,
           "div",
           { className: "ar-ticket__art" },
-          createTrainTicketIllustration(document, theme),
+          createOttoImage(
+            document,
+            isNight ? OTTO_TRAIN_NIGHT_URI : OTTO_TRAIN_DAY_URI,
+            "ar-otto-train",
+            639,
+            213,
+          ),
         ),
+        OTTO_POSTMARK_DAY_URI
+          ? createOttoImage(
+              document,
+              OTTO_POSTMARK_DAY_URI,
+              "ar-otto-postmark ar-otto-postmark--ticket",
+              380,
+              240,
+            )
+          : null,
       ),
     ),
   );
@@ -199,17 +220,6 @@ function renderTicketPage(document: Document, opts: RenderPageOptions): HTMLElem
     ),
   );
 
-  const activeMachines = (report.machines ?? []).filter((m) => m.requests > 0 || m.tokens > 0);
-  const machineStamp =
-    activeMachines.length >= 2
-      ? h(
-          document,
-          "span",
-          { className: "ar-postal-stamp" },
-          `Peer Hub · ${fill(ctx.messages.machinesStamp, { count: activeMachines.length })}`,
-        )
-      : null;
-
   return h(
     document,
     "section",
@@ -239,7 +249,6 @@ function renderTicketPage(document: Document, opts: RenderPageOptions): HTMLElem
         document,
         "div",
         { className: "ar-ticket-footer__center" },
-        machineStamp,
         h(
           document,
           "div",
@@ -288,7 +297,15 @@ function renderPartnersPage(document: Document, opts: RenderPageOptions): HTMLEl
             document,
             "div",
             { className: "ar-robot-card__art" },
-            createRobotSvg(document, item.variant),
+            WOODBLOCK_ROBOT_URIS[item.variant]
+              ? createOttoImage(
+                  document,
+                  WOODBLOCK_ROBOT_URIS[item.variant],
+                  "ar-robot-img",
+                  192,
+                  198,
+                )
+              : createRobotSvg(document, item.variant),
           ),
           h(
             document,

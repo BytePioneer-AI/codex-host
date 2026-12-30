@@ -26,6 +26,8 @@ import {
 import { buildAnnualPageExportCss } from "../../src/console/annual-report/export-page-image.js";
 import {
   buildAnnualPagePlan,
+  maskMiddleName,
+  truncateDisplayText,
   type AnnualReportFormatContext,
 } from "../../src/console/annual-report/model.js";
 import { consoleMessages } from "../../src/console/messages.js";
@@ -574,54 +576,55 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       dialog.open(2026);
       await flushMicrotasks();
 
-      // Switch to combined All Machines scope so multi-machine chips ("工作设备 #1") are rendered
+      // Switch to combined All Machines scope via compact dropdown: totals merge cleanly without per-machine breakdown chips
+      dialog.element.querySelector<HTMLButtonElement>('[data-annual-host-trigger="true"]')?.click();
+      expect(
+        dialog.element
+          .querySelector<HTMLButtonElement>('[data-annual-host-trigger="true"]')
+          ?.getAttribute("aria-expanded"),
+      ).toBe("true");
       dialog.element.querySelector<HTMLButtonElement>('[data-annual-host="all"]')?.click();
 
-      // Enable both privacy shields
-      dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="hideCost"]')?.click();
-      dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
+      // Top toolbar keeps only the concise "脱敏" button (no "隐藏金额" toggle)
+      expect(dialog.element.querySelector('[data-annual-privacy="hideCost"]')).toBeNull();
+      const maskBtn = dialog.element.querySelector<HTMLButtonElement>(
+        '[data-annual-privacy="maskNames"]',
+      );
+      expect(maskBtn?.textContent?.trim()).toBe("脱敏");
+      maskBtn?.click();
 
       const dots = [...dialog.element.querySelectorAll<HTMLButtonElement>("[data-annual-dot]")];
       expect(dots.length).toBe(9);
 
       let sawMaskedProject = false;
       let sawMaskedSession = false;
-      let sawMaskedMachine = false;
+      let sawMaskedRemoteBar = false;
       for (const dot of dots) {
         dot.click();
         const text = dialog.element.textContent ?? "";
-        expect(text).not.toContain("$");
         expect(text).not.toContain("secret-alpha-repo");
         expect(text).not.toContain("billing-core");
         expect(text).not.toContain("Confidential Gateway Rewrite");
         expect(text).not.toContain("Alice-MacBook-Pro");
         expect(text).not.toContain("Studio-Vault");
-        if (text.includes("核心项目 A")) sawMaskedProject = true;
-        if (text.includes("史诗战役 #1")) sawMaskedSession = true;
-        if (text.includes("工作设备 #1")) sawMaskedMachine = true;
+        expect(text).not.toContain("核心项目 A");
+        expect(text).not.toContain("远端主机 A");
+        expect(text).not.toContain("Peer Hub");
+        expect(dialog.element.querySelector(".ar-relay-chip.is-machine")).toBeNull();
+        if (text.includes("se***po")) sawMaskedProject = true;
+        if (text.includes("Co***te")) sawMaskedSession = true;
+        if (text.includes("St***lt")) sawMaskedRemoteBar = true;
       }
       expect(sawMaskedProject).toBe(true);
       expect(sawMaskedSession).toBe(true);
-      expect(sawMaskedMachine).toBe(true);
+      expect(sawMaskedRemoteBar).toBe(true);
 
-      // Poster page renders privacy shield badge, anonymized bars, and triple mini-stubs
+      // Poster page omits internal privacy badges/footers while keeping masked names clean
       dialog.element.querySelector<HTMLButtonElement>('[data-annual-dot="poster"]')?.click();
-      expect(dialog.element.querySelector('[data-privacy-shield="active"]')).not.toBeNull();
+      expect(dialog.element.querySelector('[data-privacy-shield="active"]')).toBeNull();
+      expect(dialog.element.querySelector(".ar-privacy-footer")).toBeNull();
+      expect(dialog.element.textContent).not.toContain("隐私脱敏已开启");
       expect(dialog.element.querySelectorAll(".ar-stub-triple .ar-mini-stub").length).toBe(3);
-      expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
-        "金额与项目名已自动隐藏 · 可放心分享",
-      );
-
-      // Toggle to cost-only and names-only to verify footer copy tracks active toggles
-      dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
-      expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
-        "金额已自动隐藏 · 可放心分享",
-      );
-      dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="hideCost"]')?.click();
-      dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
-      expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
-        "项目名已自动脱敏 · 可放心分享",
-      );
     } finally {
       controller.abort();
     }
@@ -800,14 +803,16 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     expect(privacyCanvas.width).toBe(1080);
     expect(privacyCanvas.height).toBe(1920);
 
-    // Assert zero cost or real project leakage in Canvas 2D draw calls
+    // Assert zero cost or real project leakage in Canvas 2D draw calls, and no internal privacy banner
     const privacyText = drawnTexts.join("\n");
     expect(privacyText).not.toContain("$");
     expect(privacyText).not.toContain("secret-alpha-repo");
     expect(privacyText).not.toContain("billing-core");
-    expect(privacyText).toContain("核心项目 A");
+    expect(privacyText).not.toContain("核心项目 A");
+    expect(privacyText).not.toContain("隐私脱敏已开启");
+    expect(privacyText).not.toContain("可放心分享");
+    expect(privacyText).toContain("se***po");
     expect(privacyText).toContain("多核调度官");
-    expect(privacyText).toContain("金额与项目名已自动隐藏 · 可放心分享");
 
     drawnTexts.length = 0;
     renderAnnualReportToCanvas({
@@ -819,7 +824,8 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       scale: 2,
       document,
     });
-    expect(drawnTexts.join("\n")).toContain("金额已自动隐藏 · 可放心分享");
+    expect(drawnTexts.join("\n")).not.toContain("$");
+    expect(drawnTexts.join("\n")).not.toContain("可放心分享");
 
     drawnTexts.length = 0;
     renderAnnualReportToCanvas({
@@ -831,7 +837,8 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       scale: 2,
       document,
     });
-    expect(drawnTexts.join("\n")).toContain("项目名已自动脱敏 · 可放心分享");
+    expect(drawnTexts.join("\n")).toContain("se***po");
+    expect(drawnTexts.join("\n")).not.toContain("可放心分享");
 
     // Also render Midnight non-privacy poster
     const midnightCanvas = renderAnnualReportToCanvas({
@@ -965,13 +972,10 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     const host2 = document.querySelector(`[${ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE}]`);
     const dialog2 = host2?.shadowRoot?.querySelector("dialog");
     expect(dialog2?.dataset.arTheme).toBe("night");
-    // Clicking backdrop must NOT close the modal; explicit × / Later / Esc is required
+    // Clicking the backdrop dismisses the invitation modal cleanly
     dialog2?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(dismissed2).toBe(0);
-    expect(document.querySelector(`[${ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE}]`)).not.toBeNull();
-    host2?.shadowRoot
-      ?.querySelector<HTMLButtonElement>('[data-annual-invite-later="true"]')
-      ?.click();
+    expect(dismissed2).toBe(1);
+    expect(document.querySelector(`[${ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE}]`)).toBeNull();
     prompt2?.dispose();
     expect(prompt2).not.toBeNull();
     expect(dismissed2).toBe(1);
@@ -1005,7 +1009,9 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     expect(text).toContain("Codex");
     expect(text).toContain("全年发言 280 次");
     expect(text).toContain("群聊总导演");
-    expect(pageEl?.querySelector(".ar-gc-roundtable-svg")).not.toBeNull();
+    const roundtableImg = pageEl?.querySelector<HTMLImageElement>(".ar-otto-roundtable");
+    expect(roundtableImg).not.toBeNull();
+    expect(roundtableImg?.src.startsWith("data:image/webp;base64,")).toBe(true);
     expect(pageEl?.querySelector(".ar-page-brand svg")).not.toBeNull();
     expect(pageEl?.querySelector(".ar-page-brand")?.textContent).toContain(
       "github.com/BytePioneer-AI/codex-host",
@@ -1158,11 +1164,38 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
 
     expect(html).toContain("<!doctype html>");
     expect(html).toContain("ars-curtain");
+    expect(html).toContain("ars-ticket-upper");
+    expect(html).toContain("ars-tear-seam");
+    expect(html).toContain("ars-ticket-lower");
+    expect(html).toContain("is-tearing");
+    expect(html).not.toContain("全程由 CodexHost 在本地生成");
+    expect(html).not.toContain("隐私脱敏已开启");
     expect(html).toContain('data-ars-mode="scroll"');
     expect(html).toContain("github.com/BytePioneer-AI/codex-host");
-    // Shows $ spend flex while masking private repo names
+    // Shows $ spend flex while masking private repo names with middle asterisks
     expect(html).toContain("$1,842");
     expect(html).not.toContain("secret-alpha-repo");
+    expect(html).not.toContain("核心项目 A");
+    expect(html).toContain("w**k/se***po");
+    expect(maskMiddleName("study/codex-host")).toBe("s***y/co***st");
+    expect(maskMiddleName("protocol_device")).toBe("pr***ce");
+    expect(maskMiddleName("codex+")).toBe("c***+");
+    expect(maskMiddleName("美VPS")).toBe("美**S");
+    expect(maskMiddleName("home")).toBe("h**e");
+    expect(maskMiddleName("主机")).toBe("主*");
+    expect(maskMiddleName("a")).toBe("*");
+    expect(
+      truncateDisplayText(
+        "理解我们当前 codexhost 实现的多账户，以及 /Users/alice/work/study/codex-host/reference/opencodex 实现的多账户切换",
+        34,
+      ),
+    ).toBe("理解我们当前 codexhost 实现的多...");
+    expect(
+      truncateDisplayText(
+        "## Referenced chats with Codex: These are live references to Codex tasks, not task contents.",
+        34,
+      ),
+    ).toBe("## Referenced chats with Codex:...");
 
     const claimedSubdomains: string[] = [];
     const publishedPayloads: unknown[] = [];
@@ -1341,7 +1374,8 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       shareTrigger?.click();
       await flushMicrotasks();
 
-      // Prefilled email prefix "alice", privacy defaults: maskNames=true, hideCost=false
+      // Prefilled email prefix "alice", lightweight single mask switch (no hideCost switch, no "永久存入产物库")
+      expect(dialog.element.textContent).not.toContain("永久存入产物库");
       const input = dialog.element.querySelector<HTMLInputElement>(
         '[data-annual-share-subdomain-input="true"]',
       );
@@ -1351,11 +1385,7 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
           .querySelector('[data-annual-share-switch="maskNames"]')
           ?.getAttribute("aria-checked"),
       ).toBe("true");
-      expect(
-        dialog.element
-          .querySelector('[data-annual-share-switch="hideCost"]')
-          ?.getAttribute("aria-checked"),
-      ).toBe("false");
+      expect(dialog.element.querySelector('[data-annual-share-switch="hideCost"]')).toBeNull();
 
       // 1-click claim + create web artifact + publish on /2026/ for 30 days
       dialog.element

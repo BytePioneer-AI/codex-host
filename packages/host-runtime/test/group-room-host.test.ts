@@ -99,6 +99,12 @@ import {
   groupTurnFinal,
   readExternalGroupFinalResult,
 } from "../src/group-turn-text.js";
+import {
+  memberThreadKey,
+  resolveCliSuppressedMemberIds,
+  wakeKey,
+  type Wake,
+} from "../src/group-wakes.js";
 import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import {
   closeFixture,
@@ -4341,6 +4347,310 @@ it("deduplicates CLI group post and final turn completion within the same turn",
     await vi.waitFor(async () =>
       expect((await host.read({ roomId: room.roomId })).messages.at(-1)?.content).toBe("Done"),
     );
+  } finally {
+    host.close();
+  }
+});
+
+it("does not suppress a later final @mention after a CLI progress post once the target finishes, a steer intervenes, or the echo window expires", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  let fakeNow = 1_700_000_000_000;
+  const activeTurns = new Map<string, string>();
+  const knownThreads = new Map<
+    string,
+    {
+      threadId: ReturnType<typeof hostThreadIdSchema.parse>;
+      harnessId?: ReturnType<typeof harnessIdSchema.parse>;
+    }
+  >();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    now: () => fakeNow,
+    getRole: async () => null,
+    getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+    createThread: async ({ harnessId }) => {
+      const threadId = hostThreadIdSchema.parse(`thread-cli-wake-${++seqTurn}-${harnessId}`);
+      knownThreads.set(threadId, { threadId, harnessId });
+      return { threadId };
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-cli-wake-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    steerTurn: async (_member, _turnId, _context, _images, beforeSend) => {
+      beforeSend();
+      return true;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" },
+        { kind: "harness", harnessId: "pi", handle: "b", displayName: "Beta" },
+      ],
+    });
+    const [a, b] = room.members;
+
+    // Sub-case A: CLI progress update wakes Beta, Beta finishes with [[NO_REPLY]] and goes idle ->
+    // Alpha's later final handoff mentioning @Beta MUST wake Beta.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} start job A`,
+    });
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === a!.threadId)).toHaveLength(1),
+    );
+    const aTurn1 = delivered.filter((d) => d.threadId === a!.threadId)[0]!;
+    await host.postFromCli(
+      { roomId: room.roomId, content: "Still running; will hand off to @Beta soon" },
+      ["b"],
+      a!.threadId,
+    );
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === b!.threadId)).toHaveLength(1),
+    );
+    const bTurn1 = delivered.filter((d) => d.threadId === b!.threadId)[0]!;
+    activeTurns.delete(b!.threadId);
+    host.turnCompleted(b!.threadId, bTurn1.turnId, () => GROUP_NO_REPLY_MARKER);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    activeTurns.delete(a!.threadId);
+    host.turnCompleted(a!.threadId, aTurn1.turnId, () => "Job A done, please review @Beta");
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === b!.threadId)).toHaveLength(2),
+    );
+    const bTurn2 = delivered.filter((d) => d.threadId === b!.threadId)[1]!;
+    activeTurns.delete(b!.threadId);
+    host.turnCompleted(b!.threadId, bTurn2.turnId, () => GROUP_NO_REPLY_MARKER);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    // Sub-case B: An explicit steer arrives after the CLI post while Beta is still busy ->
+    // Alpha's final @Beta MUST NOT be suppressed and queues Beta's next turn.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} start job B`,
+    });
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === a!.threadId)).toHaveLength(2),
+    );
+    const aTurn2 = delivered.filter((d) => d.threadId === a!.threadId)[1]!;
+    await host.postFromCli(
+      { roomId: room.roomId, content: "Progress update for @Beta" },
+      ["b"],
+      a!.threadId,
+    );
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === b!.threadId)).toHaveLength(3),
+    );
+    const bTurn3 = delivered.filter((d) => d.threadId === b!.threadId)[2]!;
+    const steeredAlpha = await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("!Alpha", a!.memberId)} status check?`,
+    });
+    expect(steeredAlpha.steerResults).toEqual([{ memberId: a!.memberId, status: "inserted" }]);
+    activeTurns.delete(a!.threadId);
+    host.turnCompleted(a!.threadId, aTurn2.turnId, () => "Job B finished, @Beta please inspect");
+    await vi.waitFor(async () =>
+      expect((await host.read({ roomId: room.roomId })).messages.at(-1)?.content).toContain(
+        "Job B finished",
+      ),
+    );
+    activeTurns.delete(b!.threadId);
+    host.turnCompleted(b!.threadId, bTurn3.turnId, () => GROUP_NO_REPLY_MARKER);
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === b!.threadId)).toHaveLength(4),
+    );
+    const bTurn4 = delivered.filter((d) => d.threadId === b!.threadId)[3]!;
+    activeTurns.delete(b!.threadId);
+    host.turnCompleted(b!.threadId, bTurn4.turnId, () => GROUP_NO_REPLY_MARKER);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    // Sub-case C: Echo window (>5s) expires after CLI post while Beta is still busy ->
+    // Alpha's later final @Beta queues Beta cleanly instead of dropping the wake.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} start job C`,
+    });
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === a!.threadId)).toHaveLength(3),
+    );
+    const aTurn3 = delivered.filter((d) => d.threadId === a!.threadId)[2]!;
+    await host.postFromCli(
+      { roomId: room.roomId, content: "Phase 1 update @Beta" },
+      ["b"],
+      a!.threadId,
+    );
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === b!.threadId)).toHaveLength(5),
+    );
+    const bTurn5 = delivered.filter((d) => d.threadId === b!.threadId)[4]!;
+    fakeNow += 6_000;
+    activeTurns.delete(a!.threadId);
+    host.turnCompleted(a!.threadId, aTurn3.turnId, () => "Phase 2 ready for @Beta");
+    await vi.waitFor(async () =>
+      expect((await host.read({ roomId: room.roomId })).messages.at(-1)?.content).toContain(
+        "Phase 2 ready",
+      ),
+    );
+    activeTurns.delete(b!.threadId);
+    host.turnCompleted(b!.threadId, bTurn5.turnId, () => GROUP_NO_REPLY_MARKER);
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === b!.threadId)).toHaveLength(6),
+    );
+  } finally {
+    host.close();
+  }
+});
+
+it("resolveCliSuppressedMemberIds skips completing flights, matches priority pending wakes, and honors the 5s window", () => {
+  const betaMember = {
+    memberId: "m-beta",
+    threadId: hostThreadIdSchema.parse("thread-beta"),
+    status: "active" as const,
+    lastDeliveredSeq: 3,
+  };
+  const room = {
+    roomId: "room-1",
+    members: [betaMember],
+  } as unknown as Parameters<typeof resolveCliSuppressedMemberIds>[0];
+  const betaThreadKey = memberThreadKey(betaMember);
+  const senderFlight = {
+    cliAwakenedMembers: new Map([["m-beta", { seq: 3, atMs: 1_000 }]]),
+    lastSteerSeq: 0,
+  };
+  const baseWake: Wake = {
+    roomId: "room-1",
+    memberId: "m-beta",
+    epoch: 1,
+    hop: 1,
+    relayGeneration: 1,
+    triggerSeq: 3,
+  };
+  const activeFlights = new Map([
+    [betaThreadKey, { wake: baseWake, previousDeliveredSeq: 2, completing: false }],
+  ]);
+  const completingFlights = new Map([
+    [betaThreadKey, { wake: baseWake, previousDeliveredSeq: 2, completing: true }],
+  ]);
+  const emptyPending = new Map<string, ReadonlyMap<string, Wake>>();
+
+  // Active flight within 5s suppresses, but 5s+ or completing flight does NOT suppress.
+  expect([
+    ...resolveCliSuppressedMemberIds(room, senderFlight, 5_999, activeFlights, emptyPending),
+  ]).toEqual(["m-beta"]);
+  expect([
+    ...resolveCliSuppressedMemberIds(room, senderFlight, 6_000, activeFlights, emptyPending),
+  ]).toEqual([]);
+  expect([
+    ...resolveCliSuppressedMemberIds(room, senderFlight, 2_000, completingFlights, emptyPending),
+  ]).toEqual([]);
+
+  // Priority pending wake from queued CLI @!Beta steer (keyed with :triggerSeq) suppresses within 5s.
+  const priorityWake: Wake = { ...baseWake, priority: true };
+  const priorityPending = new Map<string, ReadonlyMap<string, Wake>>([
+    [betaThreadKey, new Map([[wakeKey(priorityWake), priorityWake]])],
+  ]);
+  expect([
+    ...resolveCliSuppressedMemberIds(room, senderFlight, 2_000, new Map(), priorityPending),
+  ]).toEqual(["m-beta"]);
+});
+
+it("refreshes relay epoch, hop, and generation when a human steers an active agent flight", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const activeTurns = new Map<string, string>();
+  const knownThreads = new Map<
+    string,
+    {
+      threadId: ReturnType<typeof hostThreadIdSchema.parse>;
+      harnessId?: ReturnType<typeof harnessIdSchema.parse>;
+    }
+  >();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+    createThread: async ({ harnessId }) => {
+      const threadId = hostThreadIdSchema.parse(`thread-steer-hop-${++seqTurn}-${harnessId}`);
+      knownThreads.set(threadId, { threadId, harnessId });
+      return { threadId };
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-steer-hop-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    steerTurn: async (_member, _turnId, _context, _images, beforeSend) => {
+      beforeSend();
+      return true;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      maxAgentHops: 1,
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" },
+        { kind: "harness", harnessId: "pi", handle: "b", displayName: "Beta" },
+      ],
+    });
+    const [a, b] = room.members;
+
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} start`,
+    });
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === a!.threadId)).toHaveLength(1),
+    );
+    const aTurn1 = delivered.filter((d) => d.threadId === a!.threadId)[0]!;
+    activeTurns.delete(a!.threadId);
+    host.turnCompleted(a!.threadId, aTurn1.turnId, () => "Handing off to @Beta");
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === b!.threadId)).toHaveLength(1),
+    );
+    const bTurn1 = delivered.filter((d) => d.threadId === b!.threadId)[0]!;
+
+    // Beta is running at hop=1 (at maxAgentHops=1). A direct human steer resets Beta's
+    // active flight to hop=0 in the new human epoch, so Beta's subsequent @Alpha MUST wake Alpha.
+    const steered = await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("!Beta", b!.memberId)} continue and hand back to Alpha`,
+    });
+    expect(steered.steerResults).toEqual([{ memberId: b!.memberId, status: "inserted" }]);
+
+    activeTurns.delete(b!.threadId);
+    host.turnCompleted(b!.threadId, bTurn1.turnId, () => "Done — back to @Alpha");
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === a!.threadId)).toHaveLength(2),
+    );
+    const messages = (await host.read({ roomId: room.roomId })).messages;
+    expect(messages.some((m) => m.senderType === "system")).toBe(false);
   } finally {
     host.close();
   }
@@ -9191,14 +9501,16 @@ it("retries unattributed THREAD_BUSY and confirmed not-started transient failure
     alphaMode = "early_complete_persist_fail";
     const attemptsBeforePersistFail = alphaAttempts;
     const realSave = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
-    let saveCalls = 0;
+    const cursorFailure = new Error("simulated cursor save failure");
+    let injected = false;
     const cursorFailSpy = vi
       .spyOn(fixture.mappingStore, "saveGroupRoom")
       .mockImplementation(async (nextRoom) => {
-        saveCalls += 1;
-        // Call 1 = host.post saving the user message; Call 2 = #drain saving member.lastDeliveredSeq.
-        if (saveCalls === 2) {
-          throw new Error("simulated cursor save failure");
+        // The previous failure notice may still be saving. Target the delivered cursor itself.
+        const member = nextRoom.members.find((entry) => entry.memberId === a!.memberId);
+        if (!injected && delivered.length === 4 && member?.lastDeliveredSeq === nextRoom.lastSeq) {
+          injected = true;
+          throw cursorFailure;
         }
         return realSave(nextRoom);
       });
@@ -9216,6 +9528,7 @@ it("retries unattributed THREAD_BUSY and confirmed not-started transient failure
       });
       await new Promise((resolve) => setTimeout(resolve, 60));
       // Must not have retried the already-started Turn, and thread must stay usable for the next wake.
+      expect(diagnosed).toContain(cursorFailure);
       expect(alphaAttempts).toBe(attemptsBeforePersistFail + 1);
       await host.post({
         roomId: room.roomId,

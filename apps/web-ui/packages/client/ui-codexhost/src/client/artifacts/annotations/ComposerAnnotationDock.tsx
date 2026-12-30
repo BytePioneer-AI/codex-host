@@ -1,6 +1,6 @@
 /** Single-line expandable artifact annotation capsule for both 1:1 (`conversation.input.dock`) and Group Chat. */
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
-import { ArrowDown01Icon, ArrowUp01Icon, Comment01Icon } from "@hugeicons/core-free-icons";
+import { AltArrowDownIcon, AltArrowUpIcon, ChatRoundIcon } from "@solar-icons/react/linear";
 import type { ArtifactCommentTargetScope } from "@codexhost/shared-contracts/artifacts";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { Button, IconCloseOutlineRegular, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -51,7 +51,7 @@ export const ComposerAnnotationCapsule = memo(function ComposerAnnotationCapsule
           onClick={() => setExpanded((prev) => !prev)}
         >
           <span className={css.icon} aria-hidden="true">
-            <UiIcon icon={Comment01Icon} size={14} />
+            <UiIcon icon={ChatRoundIcon} size={14} />
           </span>
           <span>{t("annotations.capsuleCount", { count: drafts.length })}</span>
           <span className={css.hint}>{t("annotations.capsuleSendHint")}</span>
@@ -61,7 +61,7 @@ export const ComposerAnnotationCapsule = memo(function ComposerAnnotationCapsule
           size="sm"
           className={css.removeBtn}
           aria-label={expanded ? t("annotations.collapseCapsule") : t("annotations.expandCapsule")}
-          icon={<UiIcon icon={expanded ? ArrowUp01Icon : ArrowDown01Icon} size={13} />}
+          icon={<UiIcon icon={expanded ? AltArrowUpIcon : AltArrowDownIcon} size={13} />}
           onClick={() => setExpanded((prev) => !prev)}
         />
       </div>

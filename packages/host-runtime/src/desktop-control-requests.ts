@@ -1360,6 +1360,9 @@ export class DesktopControlRequests {
               error instanceof HarnessInstallationError
                 ? error.message
                 : "Harness version management failed",
+              error instanceof HarnessInstallationError && error.details
+                ? jsonValueSchema.parse(error.details)
+                : undefined,
             ),
           );
         }

@@ -9,13 +9,10 @@ import {
   createMonthlyMigrationChart,
   createPostageStamp,
   createScallopedSticker,
-  createTrainTicketIllustration,
   createWashiTape,
 } from "./charts.js";
 import {
   createBrainBulbStampSvg,
-  createGroupChatRoundtableSvg,
-  createLateNightPolaroidSvg,
   createMapTrailSvg,
   createNightSkyOrnaments,
   createPadlockSvg,
@@ -24,9 +21,18 @@ import {
   createRobotSvg,
 } from "./illustrations.js";
 import {
+  OTTO_POLAROID_NIGHT_URI,
+  OTTO_POSTER_DAY_URI,
+  OTTO_POSTER_NIGHT_URI,
+  OTTO_ROUNDTABLE_URI,
+  OTTO_STAMP_URI,
+  WOODBLOCK_BRAIN_STAMP_URI,
+  WOODBLOCK_ROBOT_URIS,
+  createOttoImage,
+} from "./otto-assets.js";
+import {
   SCRAPBOOK_HARNESS_COLORS,
   canDisplayUsd,
-  displayMachineLabel,
   displayProjectLabel,
   displaySessionTitle,
   formatAnnualDuration,
@@ -36,9 +42,9 @@ import {
   formatAnnualTokens,
   formatAnnualUsd,
   formatHeroVolume,
+  maskMiddleName,
   resolveArchetypeDisplay,
   resolveJournalTitle,
-  resolvePrivacyFooter,
   type AnnualReportFormatContext,
   type AnnualReportPrivacy,
   type AnnualReportTheme,
@@ -59,8 +65,8 @@ export function renderScrapbookPageHeader(
   eyebrow: string,
   title: string,
   badgeText: string,
-  privacyActive: boolean,
-  privacyBadgeText: string,
+  _privacyActive: boolean,
+  _privacyBadgeText: string,
   theme: AnnualReportTheme = "day",
 ): HTMLElement {
   const isNight = theme === "night";
@@ -81,21 +87,13 @@ export function renderScrapbookPageHeader(
         nightSky ? nightSky.moon : null,
         h(document, "span", { className: "ar-page__eyebrow" }, eyebrow),
       ),
-      privacyActive
-        ? h(
-            document,
-            "span",
-            { className: "ar-privacy-pill", "data-privacy-shield": "active" },
-            createPadlockSvg(document, 12),
-            h(document, "span", {}, privacyBadgeText),
-          )
-        : h(
-            document,
-            "span",
-            { className: "ar-page__tab" },
-            h(document, "span", { className: "ar-page__tab-seam", "aria-hidden": "true" }),
-            h(document, "span", {}, badgeText),
-          ),
+      h(
+        document,
+        "span",
+        { className: "ar-page__tab" },
+        h(document, "span", { className: "ar-page__tab-seam", "aria-hidden": "true" }),
+        h(document, "span", {}, badgeText),
+      ),
     ),
     h(
       document,
@@ -244,7 +242,7 @@ export function renderMigrationPage(document: Document, opts: RenderPageOptions)
                 "div",
                 { className: "ar-epic-stamp" },
                 fill(ctx.messages.epicStamp, {
-                  title: displaySessionTitle(longestEpic.title, 0, privacy, ctx),
+                  title: displaySessionTitle(longestEpic.title, 0, privacy, ctx, 18),
                   duration: formatAnnualDuration(longestEpic.durationMs, ctx.locale),
                 }),
               )
@@ -277,6 +275,7 @@ export function renderReasoningPage(document: Document, opts: RenderPageOptions)
   const { report, classification, ctx, theme, privacy, pageNumber } = opts;
   const isNight = theme === "night";
   const privacyActive = privacy.hideCost || privacy.maskNames;
+  const showUsd = canDisplayUsd(classification, privacy);
   const reasoningModels = report.byModel
     .filter((m) => m.reasoningTokens > 0)
     .sort((a, b) => b.reasoningTokens - a.reasoningTokens)
@@ -338,7 +337,15 @@ export function renderReasoningPage(document: Document, opts: RenderPageOptions)
             document,
             "div",
             { className: "ar-brain-stamp", "aria-hidden": "true" },
-            createBrainBulbStampSvg(document),
+            WOODBLOCK_BRAIN_STAMP_URI
+              ? createOttoImage(
+                  document,
+                  WOODBLOCK_BRAIN_STAMP_URI,
+                  "ar-brain-stamp__img",
+                  180,
+                  200,
+                )
+              : createBrainBulbStampSvg(document),
           ),
         )
       : null;
@@ -394,18 +401,29 @@ export function renderReasoningPage(document: Document, opts: RenderPageOptions)
             { className: "ar-epics-list" },
             ...epics.map((session, idx) => {
               const duration = formatAnnualDuration(session.durationMs, ctx.locale);
-              const meta =
+              const baseMeta =
                 session.contextUsagePercent !== undefined
                   ? fill(ctx.messages.epicMeta, {
                       duration,
                       models: Math.max(1, session.models.length),
                       ctx: formatAnnualPercent(session.contextUsagePercent, 0),
                     })
-                  : fill(ctx.messages.epicMetaTurns, {
-                      duration,
-                      turns: formatAnnualInteger(session.turns ?? session.requests, ctx.locale),
-                      requests: formatAnnualInteger(session.requests, ctx.locale),
-                    });
+                  : session.turns !== undefined &&
+                      session.turns > 0 &&
+                      session.turns !== session.requests
+                    ? fill(ctx.messages.epicMetaTurns, {
+                        duration,
+                        turns: formatAnnualInteger(session.turns, ctx.locale),
+                        requests: formatAnnualInteger(session.requests, ctx.locale),
+                      })
+                    : fill(ctx.messages.epicMetaRequests, {
+                        duration,
+                        requests: formatAnnualInteger(session.requests, ctx.locale),
+                      });
+              const meta =
+                showUsd && session.costUsd > 0
+                  ? `${baseMeta} · ${formatAnnualUsd(session.costUsd)}`
+                  : baseMeta;
               return h(
                 document,
                 "li",
@@ -413,8 +431,13 @@ export function renderReasoningPage(document: Document, opts: RenderPageOptions)
                 h(
                   document,
                   "strong",
-                  { className: "ar-epics-item__name" },
-                  `${idx + 1}. ${displaySessionTitle(session.title, idx, privacy, ctx)}`,
+                  {
+                    className: "ar-epics-item__name",
+                    ...(!privacy.maskNames && session.title?.trim()
+                      ? { title: session.title.trim() }
+                      : {}),
+                  },
+                  `${idx + 1}. ${displaySessionTitle(session.title, idx, privacy, ctx, 34)}`,
                 ),
                 h(document, "div", { className: "ar-epics-item__meta" }, meta),
               );
@@ -528,7 +551,7 @@ export function renderGroupChatPage(document: Document, opts: RenderPageOptions)
           document,
           "div",
           { className: "ar-gc-art-wrap" },
-          createGroupChatRoundtableSvg(document, isNight),
+          createOttoImage(document, OTTO_ROUNDTABLE_URI, "ar-otto-roundtable", 540, 439),
         ),
       ),
     ),
@@ -540,7 +563,7 @@ export function renderGroupChatPage(document: Document, opts: RenderPageOptions)
     ? speaker.harness
       ? ctx.harnessName(speaker.harness)
       : privacy.maskNames
-        ? `${ctx.messages.maskedSessionPrefix} #1`
+        ? maskMiddleName(speaker.name) || `${ctx.messages.maskedSessionPrefix} #1`
         : speaker.name
     : ctx.harnessName(report.byHarness[0]?.harness ?? "codex");
   const speakerVariant = speaker?.harness
@@ -560,7 +583,15 @@ export function renderGroupChatPage(document: Document, opts: RenderPageOptions)
       document,
       "div",
       { className: "ar-gc-speaker__row" },
-      createRobotSvg(document, speakerVariant),
+      WOODBLOCK_ROBOT_URIS[speakerVariant]
+        ? createOttoImage(
+            document,
+            WOODBLOCK_ROBOT_URIS[speakerVariant],
+            "ar-robot-img ar-robot-img--speaker",
+            192,
+            198,
+          )
+        : createRobotSvg(document, speakerVariant),
       h(
         document,
         "div",
@@ -867,22 +898,6 @@ export function renderCollaborationPage(document: Document, opts: RenderPageOpti
       ),
     );
   }
-  const activeMachines = (report.machines ?? []).filter((m) => m.requests > 0 || m.tokens > 0);
-  if (v.showMachines && activeMachines.length >= 2) {
-    const sum = activeMachines.reduce((acc, m) => acc + (m.tokens || m.requests), 0);
-    for (let idx = 0; idx < Math.min(3, activeMachines.length); idx++) {
-      const m = activeMachines[idx]!;
-      const share = sum > 0 ? ((m.tokens || m.requests) / sum) * 100 : 0;
-      chips.push(
-        h(
-          document,
-          "span",
-          { className: "ar-relay-chip is-machine" },
-          `${displayMachineLabel(m.label, idx, privacy, ctx)} · ${formatAnnualPercent(share, 0)}`,
-        ),
-      );
-    }
-  }
   const chipsRow =
     chips.length > 0 ? h(document, "div", { className: "ar-relay-chips" }, ...chips) : null;
 
@@ -894,12 +909,9 @@ export function renderCollaborationPage(document: Document, opts: RenderPageOpti
     : fill(ctx.messages.polaroidWeekend, {
         rate: formatAnnualPercent(classification.weekendRatioPercent, 0),
       });
-  const polaroidLine2 =
-    activeMachines.length >= 2
-      ? fill(ctx.messages.polaroidMachines, { count: activeMachines.length })
-      : fill(ctx.messages.polaroidWeekend, {
-          rate: formatAnnualPercent(classification.weekendRatioPercent, 0),
-        });
+  const polaroidLine2 = fill(ctx.messages.polaroidWeekend, {
+    rate: formatAnnualPercent(classification.weekendRatioPercent, 0),
+  });
 
   const polaroid = h(
     document,
@@ -910,7 +922,18 @@ export function renderCollaborationPage(document: Document, opts: RenderPageOpti
       "div",
       { className: "ar-polaroid" },
       createWashiTape(document, "gold", "ar-tape--top-center"),
-      h(document, "div", { className: "ar-polaroid__photo" }, createLateNightPolaroidSvg(document)),
+      h(
+        document,
+        "div",
+        { className: "ar-polaroid__photo" },
+        createOttoImage(
+          document,
+          OTTO_POLAROID_NIGHT_URI,
+          "ar-otto-polaroid ar-otto-polaroid--wide",
+          640,
+          324,
+        ),
+      ),
       h(
         document,
         "div",
@@ -966,14 +989,20 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
     resolveArchetypeDisplay(id, report, classification, ctx),
   );
 
-  // Hero train ticket (Warm cream perforated in Night; Blue-orange perforated in Day/Privacy)
+  // Compact 3:1 hero ticket (full-width artwork banner + crisp corner stamp, zero scroll overflow)
   const heroTicket = h(
     document,
     "div",
-    { className: "ar-ticket-wrap ar-ticket-wrap--tilted" },
+    { className: "ar-ticket-wrap ar-ticket-wrap--tilted ar-ticket-wrap--poster" },
     createWashiTape(document, isNight ? "mint" : "blue", "ar-tape--ticket-tl"),
     createWashiTape(document, "gold", "ar-tape--ticket-br"),
-    isNight ? createPostageStamp(document, "night-mountain", "ar-stamp-tile--ticket-right") : null,
+    OTTO_STAMP_URI
+      ? createOttoImage(document, OTTO_STAMP_URI, "ar-otto-poster-stamp", 240, 228)
+      : createPostageStamp(
+          document,
+          isNight ? "night-mountain" : "mountain-blue",
+          "ar-stamp-tile--ticket-right",
+        ),
     h(
       document,
       "div",
@@ -998,7 +1027,13 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
           document,
           "div",
           { className: "ar-ticket__art" },
-          createTrainTicketIllustration(document, theme),
+          createOttoImage(
+            document,
+            isNight ? OTTO_POSTER_NIGHT_URI : OTTO_POSTER_DAY_URI,
+            "ar-otto-train",
+            720,
+            240,
+          ),
         ),
       ),
     ),
@@ -1245,8 +1280,8 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
         ctx.messages.eyebrow,
         resolveJournalTitle(report, classification, ctx.messages),
         String(pageNumber).padStart(2, "0"),
-        true,
-        ctx.messages.privacyOnBadge,
+        false,
+        "",
         theme,
       ),
       heroTicket,
@@ -1254,13 +1289,6 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
       privacyProjectsStrip,
       tripleStubs,
       padlockArchetypeSeal,
-      h(
-        document,
-        "div",
-        { className: "ar-privacy-footer" },
-        createPadlockSvg(document, 13),
-        h(document, "span", {}, resolvePrivacyFooter(privacy, ctx.messages)),
-      ),
     );
   }
 

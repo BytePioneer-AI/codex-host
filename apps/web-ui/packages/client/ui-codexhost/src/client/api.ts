@@ -58,6 +58,8 @@ import type {
   RelayMigrateToV2Params,
   RelayMigrateToV2Result,
   RemotePeerAddParams,
+  RemotePeerBindAccountParams,
+  RemotePeerBindAccountResult,
   RemotePeerCreateDirResult,
   RemotePeerCreateWorkspaceParams,
   RemotePeerDeleteWorkspaceParams,
@@ -186,6 +188,7 @@ export class HostRpcError extends Error {
   constructor(
     message: string,
     readonly code?: number,
+    readonly data?: unknown,
   ) {
     super(message);
   }
@@ -257,12 +260,12 @@ async function fetchHostRpc<T>(
   const response = await fetch("api/ch/v1/rpc", init);
   let reply: {
     result?: T;
-    error?: { code?: number; message?: string };
+    error?: { code?: number; message?: string; data?: unknown };
   } | null = null;
   try {
     reply = (await response.json()) as {
       result?: T;
-      error?: { code?: number; message?: string };
+      error?: { code?: number; message?: string; data?: unknown };
     };
   } catch {
     reply = null;
@@ -271,6 +274,7 @@ async function fetchHostRpc<T>(
     throw new HostRpcError(
       reply?.error?.message ?? (response.ok ? failureMessage : `HTTP ${String(response.status)}`),
       typeof reply?.error?.code === "number" ? reply.error.code : undefined,
+      reply?.error?.data,
     );
   }
   return reply.result as T;
@@ -1231,6 +1235,16 @@ export const remotePeersApi = {
     call<RemotePeerPairingReport>(REMOTE_PEERS_METHODS.syncLinks, input),
   enableRelay: async (input: RemotePeerEnableRelayParams): Promise<RemotePeerEnableRelayResult> =>
     call<RemotePeerEnableRelayResult>(REMOTE_PEERS_METHODS.enableRelay, input),
+  bindAccount: async (
+    input: RemotePeerBindAccountParams,
+    signal?: AbortSignal,
+  ): Promise<RemotePeerBindAccountResult> => {
+    const timeout = AbortSignal.timeout(60_000);
+    return call<RemotePeerBindAccountResult>(REMOTE_PEERS_METHODS.bindAccount, input, {
+      keepalive: input.action === "cancel",
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+  },
   listSshConfigHosts: async () =>
     parseSshListConfigHostsResult(await call<unknown>(REMOTE_PEER_SSH_METHODS.listConfigHosts, {})),
   testSsh: async (input: RemotePeerSshConnectParams) =>

@@ -1,6 +1,6 @@
 /** Primary sidebar action that opens the Schedules page. */
 import type { ReactNode } from "react";
-import { Clock04Icon } from "@hugeicons/core-free-icons";
+import { History2Icon } from "@solar-icons/react/linear";
 import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
@@ -30,6 +30,6 @@ export function SchedulesAction({
     label: t("panel"),
     active,
     onClick: active && closeSchedules !== undefined ? closeSchedules : openSchedules,
-    icon: <UiIcon icon={Clock04Icon} size={size <= 16 ? 16 : 17} />,
+    icon: <UiIcon icon={History2Icon} size={size <= 16 ? 16 : 17} />,
   });
 }

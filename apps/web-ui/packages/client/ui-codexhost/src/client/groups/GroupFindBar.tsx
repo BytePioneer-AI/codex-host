@@ -6,12 +6,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from "react";
 import clsx from "clsx";
 import {
-  ArrowDown01Icon,
-  ArrowUp01Icon,
-  Cancel01Icon,
-  Search01Icon,
+  AltArrowDownIcon,
+  AltArrowUpIcon,
+  CloseIcon,
+  MagnifierIcon,
   UserIcon,
-} from "@hugeicons/core-free-icons";
+} from "@solar-icons/react/linear";
 import type { GroupMessage } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-core";
 import {
@@ -493,7 +493,7 @@ export function GroupFindBar({
       onKeyDown={handleBarKeyDown}
     >
       <div className={css.inputWrap}>
-        <UiIcon icon={Search01Icon} size={14} className={css.searchIcon} />
+        <UiIcon icon={MagnifierIcon} size={14} className={css.searchIcon} />
         <input
           ref={inputRef}
           type="text"
@@ -582,7 +582,7 @@ export function GroupFindBar({
           aria-label={t("find.prev")}
           title={t("find.prev")}
         >
-          <UiIcon icon={ArrowUp01Icon} size={14} />
+          <UiIcon icon={AltArrowUpIcon} size={14} />
         </button>
         <button
           type="button"
@@ -592,7 +592,7 @@ export function GroupFindBar({
           aria-label={t("find.next")}
           title={t("find.next")}
         >
-          <UiIcon icon={ArrowDown01Icon} size={14} />
+          <UiIcon icon={AltArrowDownIcon} size={14} />
         </button>
         <button
           type="button"
@@ -601,7 +601,7 @@ export function GroupFindBar({
           aria-label={t("find.close")}
           title={t("find.close")}
         >
-          <UiIcon icon={Cancel01Icon} size={14} />
+          <UiIcon icon={CloseIcon} size={14} />
         </button>
       </div>
     </div>

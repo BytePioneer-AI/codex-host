@@ -19,9 +19,13 @@ import { ChromeExtensionBridge } from "../src/chrome-extension-bridge.ts";
 import { encodePackets, packetStream, PartInbox, type Packet } from "../src/chrome-bridge-codec.ts";
 import { packetsFor, openInbox } from "../../../apps/chrome-extension/framing.js";
 import {
+  chromeExtensionEndpointFilePath,
+  listNativeHostRegistrations,
   registerChromeNativeMessagingHost,
   resolveChromeExtensionDirectory,
 } from "../src/chrome-extension-native-host.ts";
+import { resolveBrowserDisplayName } from "../src/chrome-browser-catalog.ts";
+import { buildChromeOverlayScript } from "../src/chrome-extension-overlay.ts";
 import { ChromeExtensionServer } from "../src/chrome-extension-server.ts";
 import { SidebarBrowserCollabController } from "../src/sidebar-browser-collab.ts";
 import { SidebarBrowser } from "../src/sidebar-browser.ts";
@@ -120,11 +124,10 @@ async function fixture(
   options: Partial<ConstructorParameters<typeof ChromeExtensionServer>[0]> = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "bridge-"));
-  const connectFilePath = join(root, "connect.txt");
+  const endpointPath = chromeExtensionEndpointFilePath(root);
   const server = new ChromeExtensionServer({
     dataDirectory: root,
     mode: "tcp",
-    connectFilePath,
     ...options,
   });
   await server.start();
@@ -132,18 +135,61 @@ async function fixture(
     await server.close();
     await rm(root, { recursive: true, force: true });
   });
-  const config = await readFile(connectFilePath, "utf8");
-  const token = /token=(.+)/.exec(config)![1];
-  function connect(secret = token) {
-    const socket = createConnection(Number(/port=(\d+)/.exec(config)![1]), "127.0.0.1");
+  const config = JSON.parse(await readFile(endpointPath, "utf8"));
+  function connect(secret = config.secret) {
+    const socket = createConnection(config.port, config.host);
     const messages = socket.pipe(packetStream())[Symbol.asyncIterator]();
     const read = async () => (await messages.next()).value as Packet;
     const write = (body: Packet) => socket.write(wire(body));
     write({ method: "host.authenticate", params: { token: secret } });
     return { socket, read, write };
   }
-  return { server, connect };
+  return { server, connect, endpointPath, config };
 }
+
+test("TCP discovery publishes a private endpoint and preserves a replacement on close", async (t) => {
+  const { server, endpointPath, config } = await fixture(t);
+  assert.equal(config.schemaVersion, 1);
+  assert.equal(config.pid, process.pid);
+  assert.equal(config.transport, "tcp");
+  assert.equal(config.host, "127.0.0.1");
+  assert.match(config.secret, /^[a-f0-9]{64}$/);
+  assert.equal(server.ipcEndpoint, `127.0.0.1:${config.port}`);
+  if (process.platform !== "win32") assert.equal((await stat(endpointPath)).mode & 0o777, 0o600);
+  const replacement = JSON.stringify({ ...config, pid: process.pid + 1 });
+  await writeFile(endpointPath, replacement);
+  await server.close();
+  assert.equal(await readFile(endpointPath, "utf8"), replacement);
+});
+
+test(
+  "Unix discovery protects a live socket and removes its descriptor on close",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "bridge-"));
+    const options = {
+      dataDirectory: root,
+      mode: "unix" as const,
+      socketPath: join(root, "a=b.sock"),
+    };
+    const server = new ChromeExtensionServer(options);
+    t.after(async () => {
+      await server.close();
+      await rm(root, { recursive: true, force: true });
+    });
+    await server.start();
+    await assert.rejects(new ChromeExtensionServer(options).start(), /already in use/);
+    const file = join(root, "chrome-extension-host", "endpoint.json");
+    assert.deepEqual(JSON.parse(await readFile(file, "utf8")), {
+      schemaVersion: 1,
+      pid: process.pid,
+      transport: "unix",
+      socketPath: options.socketPath,
+    });
+    await server.close();
+    assert.equal(await exists(file), false);
+  },
+);
 
 test(
   "authentication, handshake deadline, version negotiation and physical session replacement",
@@ -261,6 +307,64 @@ test(
     assert.equal(server.getConnection("idle"), undefined);
   },
 );
+
+test("browser registration follows platform paths and includes only supported targets", () => {
+  const list = (platform: NodeJS.Platform) =>
+    listNativeHostRegistrations({
+      platform,
+      home: "home",
+      env: { XDG_CONFIG_HOME: "/config", LOCALAPPDATA: "local" },
+    });
+  assert.equal(
+    list("darwin").find((t) => t.browserId === "arc")?.probeDir,
+    join("home", "Library", "Application Support", "Arc", "User Data"),
+  );
+  const linux = list("linux");
+  assert.equal(
+    linux.find((t) => t.browserId === "chrome-beta")?.probeDir,
+    join("/config", "google-chrome-beta"),
+  );
+  assert.ok(!linux.some((t) => t.browserId === "chrome-canary"));
+  const edge = list("win32").find((t) => t.browserId === "edge");
+  assert.equal(edge?.browserName, "Microsoft Edge");
+  assert.equal(edge?.probeDir, join("local", "Microsoft", "Edge", "User Data"));
+  assert.equal(
+    edge?.registryKey,
+    `HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\${CHROME_EXTENSION_NATIVE_HOST_NAME}`,
+  );
+  assert.equal(resolveBrowserDisplayName("chrome-dev"), "Google Chrome Dev");
+  assert.equal(resolveBrowserDisplayName("unknown"), "Chrome");
+});
+
+test("tab lease renews, expires at six seconds and releases immediately on idle", async (t) => {
+  const browser = await launchTestChromium();
+  if (!browser) return t.skip("no local Chromium available");
+  t.after(() => browser.close());
+  const page = await browser.newPage({ locale: "en-US" });
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
+  const render = (kind: "agent" | "user_control" | "idle") =>
+    page.evaluate(
+      buildChromeOverlayScript({
+        kind,
+        agentLabel: "Agent",
+        actionText: "",
+        reason: "",
+      }),
+    );
+  const button = page.getByRole("button");
+  await render("agent");
+  assert.equal(await button.textContent(), "Take over");
+  await page.clock.runFor(2000);
+  await render("user_control");
+  await page.clock.runFor(5999);
+  assert.equal(await button.textContent(), "Hand back");
+  await page.clock.runFor(1);
+  assert.equal(await button.count(), 0);
+  await render("agent");
+  await render("idle");
+  assert.equal(await button.count(), 0);
+});
 
 test("registerChromeNativeMessagingHost copies binary and writes browser manifests", async (t) => {
   if (!(await exists(CHROME_HOST_BIN))) {

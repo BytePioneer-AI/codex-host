@@ -40,15 +40,22 @@
   overflow-x: hidden;
   scrollbar-gutter: stable;
   transform-origin: center top;
+  visibility: visible;
   transition:
     transform var(--dsw-duration-slow) var(--dsw-ease-out),
-    opacity var(--dsw-duration-normal) var(--dsw-ease-out);
+    opacity var(--dsw-duration-normal) var(--dsw-ease-out),
+    visibility 0s linear 0s;
 }
 
 .scrollerReceded {
   transform: scale(0.98);
-  opacity: 0.32;
+  opacity: 0;
+  visibility: hidden;
   pointer-events: none;
+  transition:
+    transform var(--dsw-duration-slow) var(--dsw-ease-out),
+    opacity var(--dsw-duration-normal) var(--dsw-ease-out),
+    visibility 0s linear var(--dsw-duration-normal);
 }
 
 .container {
@@ -781,6 +788,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .scroller,
+  .scrollerReceded,
   .headerActions .searchField,
   .filterPill,
   .iconButton,

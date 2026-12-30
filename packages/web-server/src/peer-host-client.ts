@@ -441,7 +441,8 @@ function isPermanentPeerDisconnect(error: unknown): boolean {
 }
 
 export class PeerHostClient {
-  private life = new AbortController();
+  private readonly life = new AbortController();
+  readonly closeSignal = this.life.signal;
   private readonly initialConnection = Promise.withResolvers<undefined>();
   manifest?: c.RemotePeerManifest;
   latencyMs?: number;

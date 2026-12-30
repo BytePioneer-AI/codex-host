@@ -1,12 +1,12 @@
 /** WYSIWYG rich-text + Markdown source/split document editor with floating formatting pill and conflict banner. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  Alert02Icon,
-  Copy01Icon,
-  Download01Icon,
-  GitCompareIcon,
+  CopyIcon,
+  DangerTriangleIcon,
+  DownloadIcon,
+  GitDiffIcon,
   SparklesIcon,
-} from "@hugeicons/core-free-icons";
+} from "@solar-icons/react/linear";
 import {
   Button,
   DiffBlock,
@@ -511,7 +511,7 @@ export function ArtifactDocumentEditor({
         {activeConflict !== null && (
           <div className={css.conflictBanner} role="alert" data-artifact-conflict-banner="">
             <div className={css.conflictHeader}>
-              <UiIcon icon={Alert02Icon} size={15} />
+              <UiIcon icon={DangerTriangleIcon} size={15} />
               <span>{t("conflict.banner", { latest: activeConflict.latestVersion })}</span>
             </div>
             <p className={css.conflictDesc}>{t("conflict.description")}</p>
@@ -520,7 +520,7 @@ export function ArtifactDocumentEditor({
                 <Button
                   variant="outline"
                   size="sm"
-                  icon={<UiIcon icon={GitCompareIcon} size={14} />}
+                  icon={<UiIcon icon={GitDiffIcon} size={14} />}
                   onClick={() => setShowConflictDiff((prev) => !prev)}
                 >
                   {t("action.compareLatest")}
@@ -529,7 +529,7 @@ export function ArtifactDocumentEditor({
               <Button
                 variant="outline"
                 size="sm"
-                icon={<UiIcon icon={Copy01Icon} size={14} />}
+                icon={<UiIcon icon={CopyIcon} size={14} />}
                 onClick={() => void handleCopyDraft()}
               >
                 {t("action.copyDraft")}
@@ -539,7 +539,7 @@ export function ArtifactDocumentEditor({
                   variant="outline"
                   size="sm"
                   disabled={saving || mergingWithAgent}
-                  icon={<UiIcon icon={Download01Icon} size={14} />}
+                  icon={<UiIcon icon={DownloadIcon} size={14} />}
                   onClick={handleReloadLatest}
                 >
                   {t("action.reloadLatest")}

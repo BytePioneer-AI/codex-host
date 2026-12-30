@@ -11,22 +11,22 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  Add01Icon,
-  ArrowLeft01Icon,
-  ArrowRight01Icon,
-  Cancel01Icon,
-  Doc01Icon,
-  Download01Icon,
-  LinkSquare02Icon,
-  ListViewIcon,
-  Note01Icon,
-  Ppt01Icon,
+  AddIcon,
+  AltArrowLeftIcon,
+  AltArrowRightIcon,
+  CloseIcon,
+  DocumentTextIcon,
+  DownloadIcon,
+  LinkSquareIcon,
+  ListIcon,
+  MagnifierIcon,
+  MinusIcon,
+  NotesIcon,
+  PanelLeftCloseIcon,
+  PresentationGraphIcon,
   RefreshIcon,
-  Remove01Icon,
-  Search01Icon,
-  SidebarLeftIcon,
   SparklesIcon,
-} from "@hugeicons/core-free-icons";
+} from "@solar-icons/react/linear";
 import { Button, Skeleton, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import { canOpenArtifactLocally, triggerArtifactLocalOpen } from "../artifacts-api-extra.ts";
 import { artifactsStore } from "../artifacts-store.ts";
@@ -430,7 +430,7 @@ function DocxReaderSurface({
       <div className={css.topBar}>
         <div className={css.topBarLeft}>
           <span className={css.formatBadge}>
-            <UiIcon icon={Doc01Icon} size={13} />
+            <UiIcon icon={DocumentTextIcon} size={13} />
             <span>{labels.wordBadge}</span>
           </span>
           {byteLength > 0 && (
@@ -440,7 +440,7 @@ function DocxReaderSurface({
             <Button
               variant={outlineOpen ? "tinted" : "ghost"}
               size="sm"
-              icon={<UiIcon icon={ListViewIcon} size={13} />}
+              icon={<UiIcon icon={ListIcon} size={13} />}
               onClick={() => setOutlineOpen((prev) => !prev)}
             >
               {labels.outlineToggle}
@@ -450,7 +450,7 @@ function DocxReaderSurface({
 
         <div className={css.topBarRight}>
           <div className={css.searchWrap}>
-            <UiIcon icon={Search01Icon} size={13} />
+            <UiIcon icon={MagnifierIcon} size={13} />
             <input
               type="text"
               className={css.searchInput}
@@ -470,7 +470,7 @@ function DocxReaderSurface({
                   aria-label={labels.clearSearch}
                   onClick={() => setSearchQuery("")}
                 >
-                  <UiIcon icon={Cancel01Icon} size={12} />
+                  <UiIcon icon={CloseIcon} size={12} />
                 </button>
               </>
             )}
@@ -611,7 +611,7 @@ function DocxReaderSurface({
             title={labels.zoomOut}
             onClick={() => setZoomPercent((z) => Math.max(80, z - 10))}
           >
-            <UiIcon icon={Remove01Icon} size={14} />
+            <UiIcon icon={MinusIcon} size={14} />
           </button>
           <button
             type="button"
@@ -629,7 +629,7 @@ function DocxReaderSurface({
             title={labels.zoomIn}
             onClick={() => setZoomPercent((z) => Math.min(140, z + 10))}
           >
-            <UiIcon icon={Add01Icon} size={14} />
+            <UiIcon icon={AddIcon} size={14} />
           </button>
 
           <span className={css.pillDivider} aria-hidden="true" />
@@ -650,13 +650,13 @@ function DocxReaderSurface({
           {canOpenLocal ? (
             <Tooltip label={labels.openLocalTooltip}>
               <button type="button" className={css.pillBtn} onClick={onOpenLocal}>
-                <UiIcon icon={LinkSquare02Icon} size={14} />
+                <UiIcon icon={LinkSquareIcon} size={14} />
                 <span>{labels.openLocal}</span>
               </button>
             </Tooltip>
           ) : (
             <button type="button" className={css.pillBtn} onClick={onDownload}>
-              <UiIcon icon={Download01Icon} size={14} />
+              <UiIcon icon={DownloadIcon} size={14} />
               <span>{labels.downloadDocx}</span>
             </button>
           )}
@@ -891,7 +891,7 @@ function PptxStageSurface({
       <div className={css.topBar}>
         <div className={css.topBarLeft}>
           <span className={css.formatBadge}>
-            <UiIcon icon={Ppt01Icon} size={13} />
+            <UiIcon icon={PresentationGraphIcon} size={13} />
             <span>{labels.pptBadge}</span>
           </span>
           {byteLength > 0 && (
@@ -959,7 +959,7 @@ function PptxStageSurface({
           {notesOpen && currentSlide !== undefined && (
             <section className={css.notesDrawer} aria-label={labels.speakerNotes}>
               <div className={css.notesHeader}>
-                <UiIcon icon={Note01Icon} size={13} />
+                <UiIcon icon={NotesIcon} size={13} />
                 <span>{labels.speakerNotes}</span>
               </div>
               <p className={css.notesText}>
@@ -978,7 +978,7 @@ function PptxStageSurface({
             aria-label={labels.toggleFilmstrip}
             onClick={() => setFilmstripOpen((prev) => !prev)}
           >
-            <UiIcon icon={SidebarLeftIcon} size={14} />
+            <UiIcon icon={PanelLeftCloseIcon} size={14} />
           </button>
 
           <button
@@ -989,7 +989,7 @@ function PptxStageSurface({
             title={labels.prevSlide}
             onClick={() => setSlideIdx((prev) => Math.max(0, prev - 1))}
           >
-            <UiIcon icon={ArrowLeft01Icon} size={14} />
+            <UiIcon icon={AltArrowLeftIcon} size={14} />
           </button>
 
           <span className={css.pillCounter}>{labels.slideCounter(safeIdx + 1, totalSlides)}</span>
@@ -1002,7 +1002,7 @@ function PptxStageSurface({
             title={labels.nextSlide}
             onClick={() => setSlideIdx((prev) => Math.min(totalSlides - 1, prev + 1))}
           >
-            <UiIcon icon={ArrowRight01Icon} size={14} />
+            <UiIcon icon={AltArrowRightIcon} size={14} />
           </button>
 
           <span className={css.pillDivider} aria-hidden="true" />
@@ -1014,7 +1014,7 @@ function PptxStageSurface({
             title={labels.speakerNotes}
             onClick={() => setNotesOpen((prev) => !prev)}
           >
-            <UiIcon icon={Note01Icon} size={14} />
+            <UiIcon icon={NotesIcon} size={14} />
             <span>{labels.speakerNotes}</span>
             {hasCurrentNotes && <span className={css.thumbNotesDot} aria-hidden="true" />}
           </button>
@@ -1027,7 +1027,7 @@ function PptxStageSurface({
             title={labels.zoomOut}
             onClick={() => setZoomPercent((z) => Math.max(75, z - 15))}
           >
-            <UiIcon icon={Remove01Icon} size={14} />
+            <UiIcon icon={MinusIcon} size={14} />
           </button>
           <button
             type="button"
@@ -1045,7 +1045,7 @@ function PptxStageSurface({
             title={labels.zoomIn}
             onClick={() => setZoomPercent((z) => Math.min(145, z + 15))}
           >
-            <UiIcon icon={Add01Icon} size={14} />
+            <UiIcon icon={AddIcon} size={14} />
           </button>
 
           <span className={css.pillDivider} aria-hidden="true" />
@@ -1066,13 +1066,13 @@ function PptxStageSurface({
           {canOpenLocal ? (
             <Tooltip label={labels.openLocalTooltip}>
               <button type="button" className={css.pillBtn} onClick={onOpenLocal}>
-                <UiIcon icon={LinkSquare02Icon} size={14} />
+                <UiIcon icon={LinkSquareIcon} size={14} />
                 <span>{labels.openLocal}</span>
               </button>
             </Tooltip>
           ) : (
             <button type="button" className={css.pillBtn} onClick={onDownload}>
-              <UiIcon icon={Download01Icon} size={14} />
+              <UiIcon icon={DownloadIcon} size={14} />
               <span>{labels.downloadPptx}</span>
             </button>
           )}
@@ -1318,7 +1318,7 @@ export function ArtifactOfficeView({
               <Button
                 variant="tinted"
                 size="sm"
-                icon={<UiIcon icon={LinkSquare02Icon} size={14} />}
+                icon={<UiIcon icon={LinkSquareIcon} size={14} />}
                 onClick={handleOpenLocal}
               >
                 {labels.openLocal}
@@ -1329,7 +1329,7 @@ export function ArtifactOfficeView({
                 <Button
                   variant="tinted"
                   size="sm"
-                  icon={<UiIcon icon={Download01Icon} size={14} />}
+                  icon={<UiIcon icon={DownloadIcon} size={14} />}
                   onClick={handleDownload}
                 >
                   {format === "pptx" ? labels.downloadPptx : labels.downloadDocx}

@@ -75,7 +75,7 @@ describe("createKiroInstallation", () => {
       updateAvailable: false,
       canUpdate: true,
     });
-    expect(run).toHaveBeenCalledWith("/Users/dev/.local/bin/kiro-cli", ["update"], 300_000);
+    expect(run).toHaveBeenCalledWith("/Users/dev/.local/bin/kiro-cli", ["update"], 1_800_000);
   });
 
   it("marks package-manager or read-only installations as canUpdate: false and refuses update", async () => {

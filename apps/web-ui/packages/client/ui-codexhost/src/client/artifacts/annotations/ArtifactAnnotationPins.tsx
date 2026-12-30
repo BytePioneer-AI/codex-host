@@ -1,7 +1,7 @@
 /** Numbered 18px spatial annotation pins and floating draft composer for diagram & web stages. */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import { SentIcon } from "@hugeicons/core-free-icons";
+import { Plane3Icon } from "@solar-icons/react/linear";
 import type { ArtifactCommentRecord } from "@codexhost/shared-contracts/artifacts";
 import { Button, Tooltip, UiIcon, observeComposition } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArtifactsTranslate } from "../locales.ts";
@@ -198,7 +198,7 @@ export function ArtifactAnnotationPins({
                   size="sm"
                   disabled={submitting || body.trim().length === 0}
                   data-artifact-pin-add-and-send=""
-                  icon={<UiIcon icon={SentIcon} size={13} />}
+                  icon={<UiIcon icon={Plane3Icon} size={13} />}
                   onClick={commitAndSend}
                 >
                   {t("annotations.addAndSend")}

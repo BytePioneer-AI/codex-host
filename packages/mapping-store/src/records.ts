@@ -129,6 +129,8 @@ const storedThreadCoreV1Shape = {
         sha256: z.string().regex(/^[a-f0-9]{64}$/u),
         /** Index where the prefix was inserted in the Turn's first text; absent on older records. */
         offset: z.number().int().nonnegative().optional(),
+        /** True when this record hides the entire Turn input (scoped strictly to `hostTurnId`). */
+        hideInput: z.literal(true).optional(),
       }),
     )
     .optional()

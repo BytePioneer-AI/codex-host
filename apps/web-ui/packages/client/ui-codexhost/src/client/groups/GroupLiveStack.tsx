@@ -12,7 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { PanelBottomCloseIcon, PanelBottomOpenIcon } from "@hugeicons/core-free-icons";
+import { PanelBottomCloseIcon, PanelBottomOpenIcon } from "@solar-icons/react/linear";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";

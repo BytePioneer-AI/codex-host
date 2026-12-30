@@ -6,6 +6,7 @@ import { resolveHarnessExecutable } from "../src/resolve.js";
 import type * as ResolverModule from "../src/resolve.js";
 
 vi.mock("../src/installation.js", () => ({
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS: 1_800_000,
   fetchInstallationText: vi.fn(async () => "# official installer"),
   runInstallationCommand: vi.fn(async () => ""),
 }));
@@ -60,7 +61,9 @@ describe("Adapter-owned CLI installers", () => {
         executable,
         ["install", "--global", "opencode-ai"],
         expect.any(Object),
-        600_000,
+        1_800_000,
+        undefined,
+        { displayCommand: "npm install -g opencode-ai" },
       );
     },
   );
@@ -75,7 +78,9 @@ describe("Adapter-owned CLI installers", () => {
       "/bin/npm",
       ["install", "--global", "@deepseek-ai/dsh@0.1.5-rc.1"],
       expect.any(Object),
-      600_000,
+      1_800_000,
+      undefined,
+      { displayCommand: "npm install -g @deepseek-ai/dsh@0.1.5-rc.1" },
     );
   });
   it("allows the Grok package's required postinstall", async () => {
@@ -88,7 +93,9 @@ describe("Adapter-owned CLI installers", () => {
       "/bin/npm",
       expect.any(Array),
       expect.objectContaining({ npm_config_allow_scripts: "@xai-official/grok" }),
-      600_000,
+      1_800_000,
+      undefined,
+      { displayCommand: "npm install -g @xai-official/grok" },
     );
   });
   it("downloads an HTTPS script to a temporary file and cleans it up on failure", async () => {

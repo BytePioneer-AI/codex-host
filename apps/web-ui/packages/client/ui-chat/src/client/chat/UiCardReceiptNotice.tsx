@@ -4,7 +4,7 @@
  * preserving the full structured receipt for the receiving Agent.
  */
 import type { ReactNode } from "react";
-import { MinusSignIcon, Tick02Icon } from "@hugeicons/core-free-icons";
+import { CheckIcon, MinusIcon } from "@solar-icons/react/linear";
 import type { ParsedUiCardReceiptMessage } from "@codexhost/shared-contracts/constants";
 import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewSlotProps } from "../contract/slots.ts";
@@ -28,7 +28,7 @@ export function UiCardReceiptNotice({
         className={isSubmitted ? `${css.icon} ${css.iconSubmitted}` : css.icon}
         aria-hidden="true"
       >
-        <UiIcon icon={isSubmitted ? Tick02Icon : MinusSignIcon} size={13} />
+        <UiIcon icon={isSubmitted ? CheckIcon : MinusIcon} size={13} />
       </span>
       <span className={css.label}>{label}</span>
       {receipt.summary !== undefined && receipt.summary !== "" && (

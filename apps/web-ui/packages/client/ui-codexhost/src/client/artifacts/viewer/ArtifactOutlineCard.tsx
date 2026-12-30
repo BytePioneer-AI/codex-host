@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { CloseIcon } from "@solar-icons/react/linear";
 import {
   Button,
   SearchField,
@@ -188,7 +188,7 @@ export function ArtifactOutlineCard({
             size="sm"
             className={css.closeBtn}
             aria-label={t("toc.close")}
-            icon={<UiIcon icon={Cancel01Icon} size={13} />}
+            icon={<UiIcon icon={CloseIcon} size={13} />}
             onClick={onClose}
           />
         </div>

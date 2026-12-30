@@ -659,6 +659,8 @@ export async function serveChClientGateway(
         : error instanceof Error && "code" in error
           ? error.code
           : undefined;
+    const data =
+      error instanceof RpcError && "hostData" in error.details ? error.details.hostData : undefined;
     const isSilentInstallationCheckMiss =
       rpcMethod === HARNESS_INSTALLATION_METHOD &&
       rpcParams?.action === "check" &&
@@ -667,6 +669,7 @@ export async function serveChClientGateway(
       error: {
         code: typeof code === "number" ? code : -32603,
         message: error instanceof Error ? error.message : "Client operation failed",
+        ...(data !== undefined ? { data } : {}),
       },
     });
   }

@@ -1,6 +1,6 @@
 /** Primary sidebar action that opens the Artifacts library or returns from detail to the gallery grid. */
 import { useSyncExternalStore, type ReactNode } from "react";
-import { Layers01Icon } from "@hugeicons/core-free-icons";
+import { AlbumIcon } from "@solar-icons/react/linear";
 import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
@@ -49,6 +49,6 @@ export function ArtifactsAction({
     label: t("panel"),
     active,
     onClick: handleClick,
-    icon: <UiIcon icon={Layers01Icon} size={size <= 16 ? 16 : 17} />,
+    icon: <UiIcon icon={AlbumIcon} size={size <= 16 ? 16 : 17} />,
   });
 }

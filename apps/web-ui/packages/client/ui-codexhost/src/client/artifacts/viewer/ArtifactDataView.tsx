@@ -3,24 +3,24 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  Alert02Icon,
-  Analytics01Icon,
-  ArrowDown01Icon,
-  ArrowRight01Icon,
-  ArrowUp01Icon,
-  ArrowUpDownIcon,
-  Cancel01Icon,
+  AltArrowDownIcon,
+  AltArrowRightIcon,
+  AltArrowUpIcon,
+  CheckIcon,
+  ChevronsDownUpIcon,
+  ChevronsUpDownIcon,
+  CloseIcon,
   CodeIcon,
-  Copy01Icon,
-  Download04Icon,
-  FilterIcon,
-  HierarchyIcon,
-  LinkSquare02Icon,
-  Table01Icon,
-  Tick01Icon,
-  UnfoldLessIcon,
-  UnfoldMoreIcon,
-} from "@hugeicons/core-free-icons";
+  CopyIcon,
+  DangerTriangleIcon,
+  DownloadMinimalisticIcon,
+  GraphUpIcon,
+  LinkSquareIcon,
+  StructureIcon,
+  TableIcon,
+  TransferVerticalIcon,
+  Tuning2Icon,
+} from "@solar-icons/react/linear";
 import {
   Button,
   CodeBlock,
@@ -45,6 +45,12 @@ import type { ArtifactsTranslate } from "../locales.ts";
 import { ArtifactAskAgentPill } from "./ArtifactAskAgentPill.tsx";
 import { readArtifactFileBytes } from "./artifact-binary-reader.ts";
 import {
+  DEFAULT_MIME_MAP,
+  resolveLabels,
+  type ArtifactDataViewLabels,
+  type ResolvedLabels,
+} from "./artifact-data-labels.ts";
+import {
   classifyDataEntry,
   computeNumericColumnStats,
   diffStructuredValues,
@@ -66,68 +72,7 @@ import {
 } from "./structured-data-parser.ts";
 import css from "./ArtifactDataView.module.css";
 
-const LABEL_PAIRS = {
-  searchPlaceholder: ["搜索表格内容...", "Search table..."],
-  treeSearchPlaceholder: ["搜索键名或值...", "Search keys or values..."],
-  diffSearchPlaceholder: ["按路径或值筛选变更...", "Filter changes by path or value..."],
-  clearSearch: ["清空搜索", "Clear search"],
-  resetSort: ["重置筛选", "Reset"],
-  copyCsv: ["复制 CSV", "Copy CSV"],
-  copyAll: ["复制全文", "Copy all"],
-  copied: ["已复制", "Copied"],
-  download: ["下载原文件", "Download"],
-  openLocal: ["本地打开", "Open locally"],
-  openLocalTooltip: ["用系统默认应用打开", "Open with default app"],
-  openedLocal: ["已用默认应用打开", "Opened with default app"],
-  openLocalFailed: ["本机打开失败", "Could not open locally"],
-  viewTable: ["表格", "Table"],
-  viewTree: ["树形", "Tree"],
-  viewSource: ["源码", "Source"],
-  expandAll: ["全部展开", "Expand all"],
-  collapseAll: ["全部收起", "Collapse all"],
-  copyPath: ["路径", "Path"],
-  copyValue: ["值", "Value"],
-  rowsLabel: ["行", "rows"],
-  colsLabel: ["列", "cols"],
-  statsTitle: ["数值概览", "Numeric summary"],
-  statMin: ["最小", "min"],
-  statMax: ["最大", "max"],
-  statAvg: ["均值", "avg"],
-  emptyTable: ["当前工作表暂无数据", "This sheet has no data."],
-  emptyFilter: ["没有匹配当前筛选条件的内容", "No items match the current filter."],
-  parseErrorFallback: ["结构化解析失败，已切换至源码视图", "Parse failed; showing source."],
-  loadingWorkbook: ["正在解析工作簿...", "Parsing workbook..."],
-  workbookError: ["工作簿解析失败", "Failed to parse workbook."],
-  retry: ["重试", "Retry"],
-  truncatedBanner: [
-    "仅展示前 10,000 行，可下载查看完整数据。",
-    "Showing first 10,000 rows; download for all.",
-  ],
-  filterColumnPlaceholder: ["筛选...", "Filter..."],
-  columnFilterToggle: ["列筛选", "Column filter"],
-  diffAll: ["全部", "All"],
-  diffAdded: ["新增", "Added"],
-  diffChanged: ["变更", "Changed"],
-  diffRemoved: ["删除", "Removed"],
-  diffEmpty: ["两个版本之间没有字段差异", "No field differences."],
-  diffNoPrevious: ["v1 为初始版本，暂无更早版本可对比", "v1 has no earlier version."],
-  diffLoading: ["正在对比版本差异...", "Comparing versions..."],
-  diffError: ["加载对比版本失败", "Failed to load comparison."],
-  diffBefore: ["变更前", "Before"],
-  diffAfter: ["变更后", "After"],
-  diffTruncated: ["仅展示前 2,000 处字段差异。", "Showing first 2,000 differences."],
-  diffBinaryUnsupported: ["二进制表格暂不支持字段对比。", "Diff unavailable for binary workbooks."],
-  cellCopied: ["已复制单元格内容", "Copied cell value"],
-  pathCopied: ["已复制路径", "Copied path"],
-  valueCopied: ["已复制节点值", "Copied value"],
-  csvCopied: ["已复制为 CSV", "Copied as CSV"],
-  contentCopied: ["已复制源码内容", "Copied source content"],
-  matchesLabel: ["处匹配", "matches"],
-} as const;
-
-type LabelKey = keyof typeof LABEL_PAIRS;
-type ResolvedLabels = { readonly [K in LabelKey]: string };
-export type ArtifactDataViewLabels = { readonly [K in LabelKey]?: string | undefined };
+export type { ArtifactDataViewLabels };
 
 export interface ArtifactDataViewProps {
   readonly artifactId: string;
@@ -163,37 +108,6 @@ const TABLE_ROW_HEIGHT = 34;
 const TREE_ROW_HEIGHT = 30;
 const DEFAULT_TREE_EXPAND_DEPTH = 2;
 const MAX_STAT_COLUMNS = 4;
-
-const DEFAULT_MIME_MAP: Readonly<Record<StructuredDataFormat, string>> = {
-  csv: "text/csv;charset=utf-8",
-  tsv: "text/tab-separated-values;charset=utf-8",
-  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  xls: "application/vnd.ms-excel",
-  json: "application/json;charset=utf-8",
-  yaml: "application/yaml;charset=utf-8",
-  toml: "application/toml;charset=utf-8",
-  xml: "application/xml;charset=utf-8",
-};
-
-function resolveLabels(
-  overrides: ArtifactDataViewLabels | undefined,
-  t: ArtifactsTranslate | undefined,
-): ResolvedLabels {
-  let isZh =
-    typeof document !== "undefined" &&
-    (document.documentElement.lang || navigator.language || "").toLowerCase().startsWith("zh");
-  if (t !== undefined) {
-    try {
-      isZh = /[\u4e00-\u9fff]/u.test(t("diagram.source"));
-    } catch {
-      /* keep fallback */
-    }
-  }
-  const idx = isZh ? 0 : 1;
-  return Object.fromEntries(
-    (Object.keys(LABEL_PAIRS) as LabelKey[]).map((k) => [k, overrides?.[k] ?? LABEL_PAIRS[k][idx]]),
-  ) as ResolvedLabels;
-}
 
 function fileNameFromPath(entryPath: string, fallback: string): string {
   const clean = entryPath.split(/[?#]/u, 1)[0] ?? "";
@@ -414,14 +328,18 @@ function DataViewerDock<T extends string = string>(
           <Button
             variant="ghost"
             size="sm"
-            icon={<UiIcon icon={LinkSquare02Icon} size={14} />}
+            icon={<UiIcon icon={LinkSquareIcon} size={14} />}
             onClick={p.onOpenLocal}
           >
             {p.labels.openLocal}
           </Button>
         </Tooltip>
       ) : (
-        <ActionBtn icon={Download04Icon} label={p.labels.download} onClick={p.onDownload} />
+        <ActionBtn
+          icon={DownloadMinimalisticIcon}
+          label={p.labels.download}
+          onClick={p.onDownload}
+        />
       )}
       {!p.isDeleted && p.onNotify !== undefined && p.t !== undefined && (
         <>
@@ -574,7 +492,7 @@ function TabularDataSurface(props: TabularSurfaceProps): ReactNode {
     count: s.totalRows,
   }));
   const dockModeOptions: readonly SlidingTabOption<"table" | "source">[] = [
-    { value: "table", label: labels.viewTable, icon: <UiIcon icon={Table01Icon} size={13} /> },
+    { value: "table", label: labels.viewTable, icon: <UiIcon icon={TableIcon} size={13} /> },
     { value: "source", label: labels.viewSource, icon: <UiIcon icon={CodeIcon} size={13} /> },
   ];
 
@@ -590,13 +508,13 @@ function TabularDataSurface(props: TabularSurfaceProps): ReactNode {
   if (workbookError !== null) {
     return (
       <StateStage format={format}>
-        <UiIcon icon={Alert02Icon} size={20} />
+        <UiIcon icon={DangerTriangleIcon} size={20} />
         <span>{workbookError || labels.workbookError}</span>
         <div className={css.toolbarActions}>
           <Button variant="outline" size="sm" onClick={onRetryWorkbook}>
             {labels.retry}
           </Button>
-          <ActionBtn icon={Download04Icon} label={labels.download} onClick={onDownload} />
+          <ActionBtn icon={DownloadMinimalisticIcon} label={labels.download} onClick={onDownload} />
         </div>
       </StateStage>
     );
@@ -629,7 +547,7 @@ function TabularDataSurface(props: TabularSurfaceProps): ReactNode {
                 clearLabel={labels.clearSearch}
               />
               <ActionBtn
-                icon={FilterIcon}
+                icon={Tuning2Icon}
                 label={labels.columnFilterToggle}
                 variant={showColFilters ? "tinted" : "ghost"}
                 pressed={showColFilters}
@@ -637,7 +555,7 @@ function TabularDataSurface(props: TabularSurfaceProps): ReactNode {
               />
               {hasFilters && (
                 <ActionBtn
-                  icon={Cancel01Icon}
+                  icon={CloseIcon}
                   label={labels.resetSort}
                   onClick={() => {
                     setQuery("");
@@ -648,7 +566,7 @@ function TabularDataSurface(props: TabularSurfaceProps): ReactNode {
                 />
               )}
               <ActionBtn
-                icon={copiedCsv ? Tick01Icon : Copy01Icon}
+                icon={copiedCsv ? CheckIcon : CopyIcon}
                 label={copiedCsv ? labels.copied : labels.copyCsv}
                 onClick={() =>
                   copyWithNotify(
@@ -698,9 +616,9 @@ function TabularDataSurface(props: TabularSurfaceProps): ReactNode {
             aria-expanded={statsOpen}
             onClick={() => setStatsOpen((p) => !p)}
           >
-            <UiIcon icon={Analytics01Icon} size={13} />
+            <UiIcon icon={GraphUpIcon} size={13} />
             <span>{labels.statsTitle}</span>
-            <UiIcon icon={statsOpen ? ArrowDown01Icon : ArrowRight01Icon} size={12} />
+            <UiIcon icon={statsOpen ? AltArrowDownIcon : AltArrowRightIcon} size={12} />
           </button>
           {statsOpen && (
             <div className={css.statCapsules}>
@@ -744,9 +662,9 @@ function TabularDataSurface(props: TabularSurfaceProps): ReactNode {
                   const isSorted = sortCol === colIndex && sortDir !== null;
                   const icon = isSorted
                     ? sortDir === "asc"
-                      ? ArrowUp01Icon
-                      : ArrowDown01Icon
-                    : ArrowUpDownIcon;
+                      ? AltArrowUpIcon
+                      : AltArrowDownIcon
+                    : TransferVerticalIcon;
                   return (
                     <button
                       key={colIndex}
@@ -908,7 +826,7 @@ function HierarchicalDataSurface(
     {
       value: "tree",
       label: labels.viewTree,
-      icon: <UiIcon icon={HierarchyIcon} size={13} />,
+      icon: <UiIcon icon={StructureIcon} size={13} />,
       disabled: !parsed.ok,
     },
     { value: "source", label: labels.viewSource, icon: <UiIcon icon={CodeIcon} size={13} /> },
@@ -944,7 +862,7 @@ function HierarchicalDataSurface(
                 clearLabel={labels.clearSearch}
               />
               <ActionBtn
-                icon={UnfoldMoreIcon}
+                icon={ChevronsUpDownIcon}
                 label={labels.expandAll}
                 onClick={() => {
                   setToggledMap(new Map());
@@ -952,7 +870,7 @@ function HierarchicalDataSurface(
                 }}
               />
               <ActionBtn
-                icon={UnfoldLessIcon}
+                icon={ChevronsDownUpIcon}
                 label={labels.collapseAll}
                 onClick={() => {
                   setToggledMap(new Map());
@@ -962,7 +880,7 @@ function HierarchicalDataSurface(
             </>
           )}
           <ActionBtn
-            icon={copiedAll ? Tick01Icon : Copy01Icon}
+            icon={copiedAll ? CheckIcon : CopyIcon}
             label={copiedAll ? labels.copied : labels.copyAll}
             onClick={() =>
               copyWithNotify(content, labels.contentCopied, onNotify, () => {
@@ -976,7 +894,7 @@ function HierarchicalDataSurface(
 
       {!parsed.ok && (
         <div className={css.noticeBanner} role="note">
-          <UiIcon icon={Alert02Icon} size={15} />
+          <UiIcon icon={DangerTriangleIcon} size={15} />
           <span>
             {labels.parseErrorFallback}
             {parsed.line !== undefined
@@ -1019,7 +937,10 @@ function HierarchicalDataSurface(
                       aria-label={node.expanded ? labels.collapseAll : labels.expandAll}
                       onClick={() => handleToggleNode(node.id, node.expanded)}
                     >
-                      <UiIcon icon={node.expanded ? ArrowDown01Icon : ArrowRight01Icon} size={13} />
+                      <UiIcon
+                        icon={node.expanded ? AltArrowDownIcon : AltArrowRightIcon}
+                        size={13}
+                      />
                     </button>
                   ) : (
                     <span className={css.treeExpanderSpacer} aria-hidden="true" />
@@ -1052,7 +973,7 @@ function HierarchicalDataSurface(
                         copyWithNotify(node.id, `${labels.pathCopied}: ${node.id}`, onNotify)
                       }
                     >
-                      <UiIcon icon={Copy01Icon} size={11} />
+                      <UiIcon icon={CopyIcon} size={11} />
                       <span>{labels.copyPath}</span>
                     </button>
                     <button
@@ -1306,7 +1227,7 @@ function StructuredCompareSurface(
 
       {structuredDiff.truncated && (
         <div className={css.noticeBanner} role="note">
-          <UiIcon icon={Alert02Icon} size={15} />
+          <UiIcon icon={DangerTriangleIcon} size={15} />
           <span>{labels.diffTruncated}</span>
         </div>
       )}
@@ -1336,7 +1257,7 @@ function StructuredCompareSurface(
                         copyWithNotify(entry.path, `${labels.pathCopied}: ${entry.path}`, onNotify)
                       }
                     >
-                      <UiIcon icon={Copy01Icon} size={11} />
+                      <UiIcon icon={CopyIcon} size={11} />
                       <span>{labels.copyPath}</span>
                     </button>
                   </div>
@@ -1344,7 +1265,7 @@ function StructuredCompareSurface(
                     <div className={css.diffValuesGrid}>
                       <DiffValuePane label={labels.diffBefore} tone="before" value={entry.before} />
                       <span className={css.diffArrow} aria-hidden="true">
-                        <UiIcon icon={ArrowRight01Icon} size={14} />
+                        <UiIcon icon={AltArrowRightIcon} size={14} />
                       </span>
                       <DiffValuePane label={labels.diffAfter} tone="after" value={entry.after} />
                     </div>

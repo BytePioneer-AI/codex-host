@@ -6,14 +6,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import {
-  Add01Icon,
-  Clock01Icon,
-  Clock02Icon,
-  Clock04Icon,
-  PencilEdit01Icon,
-  PlayIcon,
-} from "@hugeicons/core-free-icons";
+import { AddIcon, ClockCircleIcon, Pen2Icon, PlayIcon } from "@solar-icons/react/linear";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   BottomSheet,
@@ -173,7 +166,7 @@ export function ScheduleQuickPopover({
         <p className={css.emptyText}>{t("quick.unsupported")}</p>
       ) : schedules.length === 0 ? (
         <div className={css.emptyBox}>
-          <UiIcon icon={Clock01Icon} size={18} className={css.emptyIcon} />
+          <UiIcon icon={ClockCircleIcon} size={18} className={css.emptyIcon} />
           <p className={css.emptyText}>{emptyText}</p>
         </div>
       ) : (
@@ -237,7 +230,7 @@ export function ScheduleQuickPopover({
                         schedulesStore.openRunsDrawer(schedule.id);
                       }}
                     >
-                      <UiIcon icon={Clock02Icon} size={13} />
+                      <UiIcon icon={ClockCircleIcon} size={13} />
                     </button>
                   </Tooltip>
                   <Tooltip label={t("card.edit")} side="top" portal>
@@ -250,7 +243,7 @@ export function ScheduleQuickPopover({
                         schedulesStore.openEditEditor(schedule);
                       }}
                     >
-                      <UiIcon icon={PencilEdit01Icon} size={13} />
+                      <UiIcon icon={Pen2Icon} size={13} />
                     </button>
                   </Tooltip>
                   <Switch
@@ -269,7 +262,7 @@ export function ScheduleQuickPopover({
       <div className={css.footer}>
         {state.status !== "unsupported" && (
           <Button variant="outline" size="sm" className={css.createBtn} onClick={handleCreate}>
-            <UiIcon icon={Add01Icon} size={13} />
+            <UiIcon icon={AddIcon} size={13} />
             <span>{newLabel}</span>
           </Button>
         )}
@@ -300,7 +293,7 @@ export function ScheduleQuickPopover({
           }}
         >
           <span className={css.iconWrap}>
-            <UiIcon icon={Clock04Icon} size={variant === "group-header" ? 14 : 15} />
+            <UiIcon icon={ClockCircleIcon} size={variant === "group-header" ? 14 : 15} />
             {hasAutoPaused && <span className={css.warnDot} aria-hidden="true" />}
           </span>
           {variant === "group-header" && (

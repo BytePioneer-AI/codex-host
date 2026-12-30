@@ -276,6 +276,8 @@ export interface RendererSettingsMessages {
   readonly close: string;
   readonly starOnGitHub: string;
   readonly sectionsLabel: string;
+  readonly scrollSectionsLeft: string;
+  readonly scrollSectionsRight: string;
   readonly generalSection: string;
   readonly pluginsSection: string;
   readonly otherSection: string;
@@ -488,6 +490,13 @@ export interface RendererSettingsMessages {
   readonly harnessVersionUpToDate: string;
   readonly harnessVersionUpdated: string;
   readonly harnessVersionFailed: string;
+  readonly harnessVersionErrorTimeout: string;
+  readonly harnessVersionErrorCommandFailed: string;
+  readonly harnessVersionErrorNotInstalled: string;
+  readonly harnessVersionErrorVersionUnconfirmed: string;
+  readonly harnessVersionManualUpdateHint: string;
+  readonly harnessVersionCopyCommand: string;
+  readonly harnessVersionCommandCopied: string;
   readonly harnessVersionUnsupported: string;
   readonly harnessVersionManual: string;
   readonly harnessVersionNote: string;
@@ -683,6 +692,8 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   close: "Close settings",
   starOnGitHub: "Star to support",
   sectionsLabel: "Settings sections",
+  scrollSectionsLeft: "Show previous sections",
+  scrollSectionsRight: "Show more sections",
   generalSection: "General",
   pluginsSection: "Plugin Pages",
   otherSection: "Other",
@@ -931,6 +942,13 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
     "Update verified. New sessions that reuse a running Harness process may still use the old version until that process restarts.",
   harnessVersionFailed:
     "Could not complete the operation. Check the network connection or native installation.",
+  harnessVersionErrorTimeout: "An update command timed out.",
+  harnessVersionErrorCommandFailed: "Update command failed.",
+  harnessVersionErrorNotInstalled: "CLI not installed.",
+  harnessVersionErrorVersionUnconfirmed: "New version could not be confirmed after update.",
+  harnessVersionManualUpdateHint: "You can also update manually in your terminal:",
+  harnessVersionCopyCommand: "Copy",
+  harnessVersionCommandCopied: "Copied",
   harnessVersionUnsupported: "This Host or plugin does not support CLI version management.",
   harnessVersionManual: "Use the original installer to update this installation.",
   harnessVersionNote:
@@ -1222,6 +1240,8 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   close: "关闭设置",
   starOnGitHub: "Star 支持",
   sectionsLabel: "设置分类",
+  scrollSectionsLeft: "查看前面的分类",
+  scrollSectionsRight: "查看更多分类",
   generalSection: "通用",
   pluginsSection: "插件页面",
   otherSection: "其他",
@@ -1454,6 +1474,13 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   harnessVersionUpdated:
     "已确认更新成功。若新会话复用运行中的 Harness 进程，可能要等该进程重启后才能使用新版本。",
   harnessVersionFailed: "操作未完成，请检查网络连接或原生安装。",
+  harnessVersionErrorTimeout: "更新相关命令执行超时。",
+  harnessVersionErrorCommandFailed: "更新命令执行失败。",
+  harnessVersionErrorNotInstalled: "未检测到已安装的 CLI。",
+  harnessVersionErrorVersionUnconfirmed: "更新后未检测到新版本，请检查本机安装。",
+  harnessVersionManualUpdateHint: "也可以在终端手动运行以下命令更新：",
+  harnessVersionCopyCommand: "复制",
+  harnessVersionCommandCopied: "已复制",
   harnessVersionUnsupported: "当前 Host 或插件不支持 CLI 版本管理。",
   harnessVersionManual: "请使用原安装方式更新此 Harness。",
   harnessVersionNote:

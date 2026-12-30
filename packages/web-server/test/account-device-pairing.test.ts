@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -8,6 +8,7 @@ import {
   ACCOUNT_DEVICE_PAIR_CHANGED_EVENT,
   ACCOUNT_DEVICE_RPC,
   DEVICE_PAIR_LAN_UNREACHABLE_ERROR,
+  REMOTE_PEERS_CHANGED_EVENT,
 } from "@codexhost/shared-contracts";
 import { AccountClient } from "../src/account-client.ts";
 import {
@@ -17,7 +18,11 @@ import {
   type LocalShareInfo,
   type PairedPeerEntry,
 } from "../src/account-device-pairing.ts";
-import { createWebAccountServices, registerAccountAndSyncRpc } from "../src/account-rpc.ts";
+import {
+  createPeerPairingBridgeOptions,
+  createWebAccountServices,
+  registerAccountAndSyncRpc,
+} from "../src/account-rpc.ts";
 import { ACCOUNT_SESSION_FILENAME } from "../src/account-store.ts";
 import {
   decryptPeerShareEnvelope,
@@ -2312,6 +2317,36 @@ describe("AccountDevicePairingService", () => {
     });
     const relayUrl = `http://127.0.0.1:${String((relayServer.address() as { port: number }).port)}`;
 
+    const dir = mkdtempSync(join(tmpdir(), "codexhost-revoke-"));
+    const store = new PeerHostStore(new DataDir(dir));
+    const paired = {
+      peerId: "account-peer",
+      nodeId: "dev-revoked",
+      name: "Remote",
+      origin: "https://remote.example",
+      token: "account-token",
+      enabled: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const ssh = {
+      ...paired,
+      peerId: "ssh-peer",
+      origin: "ssh://remote.example:22",
+      token: "ssh-token",
+      transportKind: "ssh" as const,
+      ssh: { host: "remote.example", authMode: "key" as const },
+      sshKeyPath: join(dir, "ssh-key"),
+    };
+    writeFileSync(ssh.sshKeyPath, "fixture");
+    store.save([paired, ssh]);
+    const events = new EventHub(dir);
+    const manager = new PeerHostManager(store, async () => [], events);
+    t.after(() => {
+      manager.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
     let fakeNow = 1_000_000;
     const service = new AccountDevicePairingService({
       accountClient: {
@@ -2346,8 +2381,7 @@ describe("AccountDevicePairingService", () => {
         token: "tok-self",
         name: localName,
       }),
-      introducePeer: async () => undefined,
-      listPairedPeers: () => [],
+      ...createPeerPairingBridgeOptions(manager, events, REMOTE_PEERS_CHANGED_EVENT),
       autoPair: true,
     });
 
@@ -2375,8 +2409,11 @@ describe("AccountDevicePairingService", () => {
         (err: unknown) => err instanceof Error && /unauthorized/i.test(err.message),
       );
 
-      // 4. revokeDevice() suppresses future Relay finalize from the revoked device.
+      // 4. Revocation removes the account peer but the independent SSH route survives.
       await service.revokeDevice("dev-revoked");
+      assert.deepEqual(store.load(), [ssh]);
+      assert.ok(existsSync(ssh.sshKeyPath));
+      service.syncPairedPeersState();
       const hooks = service.relayPresenceHooks();
       const finAck = await hooks.onPairFinalize!({
         requestId: "req-revoked",

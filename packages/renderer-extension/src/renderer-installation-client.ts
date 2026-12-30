@@ -2,6 +2,7 @@ import {
   CODEX_INSTALLATION_METHOD,
   CODEX_INSTALLATION_START_METHOD,
   CODEX_INSTALLATION_STATUS_METHOD,
+  HARNESS_INSTALLATION_MUTATION_TIMEOUT_MS,
   HARNESS_INSTALLATION_START_METHOD,
   HARNESS_INSTALLATION_STATUS_METHOD,
   codexInstallationParamsSchema,
@@ -39,7 +40,14 @@ export async function runRendererInstallation(
     if (task.taskId !== taskId) throw new Error("Harness installation task identity changed");
   }
   if (task.status === "failed")
-    throw Object.assign(new Error(task.error.message), { code: task.error.code });
+    throw Object.assign(new Error(task.error.message), {
+      code: task.error.code,
+      ...(task.error.reason ? { reason: task.error.reason } : {}),
+      ...(task.error.detail ? { detail: task.error.detail } : {}),
+      ...(task.error.manualUpdateCommand
+        ? { manualUpdateCommand: task.error.manualUpdateCommand }
+        : {}),
+    });
   return task.result;
 }
 
@@ -68,7 +76,7 @@ export async function runRendererCodexInstallation(
       return codexInstallationStateSchema.parse(
         await send(CODEX_INSTALLATION_METHOD, params, {
           priority: "background",
-          timeoutMs: 660_000,
+          timeoutMs: HARNESS_INSTALLATION_MUTATION_TIMEOUT_MS,
         }),
       );
     }
@@ -83,7 +91,14 @@ export async function runRendererCodexInstallation(
     if (task.taskId !== taskId) throw new Error("Codex installation task identity changed");
   }
   if (task.status === "failed") {
-    throw Object.assign(new Error(task.error.message), { code: task.error.code });
+    throw Object.assign(new Error(task.error.message), {
+      code: task.error.code,
+      ...(task.error.reason ? { reason: task.error.reason } : {}),
+      ...(task.error.detail ? { detail: task.error.detail } : {}),
+      ...(task.error.manualUpdateCommand
+        ? { manualUpdateCommand: task.error.manualUpdateCommand }
+        : {}),
+    });
   }
   return task.result;
 }

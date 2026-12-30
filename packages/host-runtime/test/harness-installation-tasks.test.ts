@@ -1,8 +1,16 @@
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
+import {
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+  INSTALLATION_COMMAND_ERROR_BRAND,
+  INSTALLATION_DIAGNOSTIC_ERROR_BRAND,
+  InstallationCommandError,
+  InstallationDiagnosticError,
+} from "@codexhost/harness-discovery";
 import { harnessIdSchema } from "@codexhost/shared-contracts";
 import { describe, expect, it, vi } from "vitest";
 import {
   HARNESS_INSTALLATION_CHECK_TTL_MS,
+  HarnessInstallationError,
   handleHarnessInstallation,
   invalidateHarnessInstallationCache,
 } from "../src/harness-installation.js";
@@ -190,5 +198,167 @@ describe("Harness installation background tasks", () => {
       invalidateHarnessInstallationCache();
       vi.useRealTimers();
     }
+  });
+
+  it("logs sanitized diagnostics and forwards structured timeout, command_failed, and version_unconfirmed errors with manualUpdateCommand", async () => {
+    const logs: string[] = [];
+    const timeoutAdapter = Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("omp")), {
+      installation: vi.fn(async () => {
+        throw new InstallationCommandError("Harness command timed out", {
+          timedOut: true,
+          timeoutMs: DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+          durationMs: DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+          exitCode: null,
+          signal: "SIGTERM",
+          commandText: "omp update",
+          stderrSummary: "Downloading omp-348MB.tar.gz...",
+          stderrLog: "Downloading omp-348MB.tar.gz...\nSIGTERM received",
+        });
+      }),
+    });
+    const failedAdapter = Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("opencode")), {
+      installation: vi.fn(async () => {
+        throw new InstallationCommandError("Harness command failed", {
+          timedOut: false,
+          timeoutMs: DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+          durationMs: 4_200,
+          exitCode: 1,
+          signal: null,
+          commandText: "npm install -g @opencode/cli@latest",
+          stderrSummary: "npm ERR! EACCES: permission denied",
+          stderrLog: "npm ERR! code EACCES\nnpm ERR! EACCES: permission denied",
+        });
+      }),
+    });
+    const unconfirmedAdapter = Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("pi")), {
+      installation: vi.fn(async () => {
+        throw new InstallationDiagnosticError(
+          "version_unconfirmed",
+          "The Harness version did not change",
+          { manualUpdateCommand: "pi update" },
+        );
+      }),
+    });
+    const adapters = new Map([
+      ["omp", timeoutAdapter],
+      ["opencode", failedAdapter],
+      ["pi", unconfirmedAdapter],
+    ]);
+
+    const timeoutErr = await handleHarnessInstallation(
+      { harnessId: "omp", action: "update" },
+      adapters,
+      { log: (line) => logs.push(line) },
+    ).catch((error) => error);
+    expect(timeoutErr).toBeInstanceOf(HarnessInstallationError);
+    expect((timeoutErr as HarnessInstallationError).details).toEqual({
+      reason: "timeout",
+      detail: "Timed out after 30m (SIGTERM): Downloading omp-348MB.tar.gz...",
+      manualUpdateCommand: "omp update",
+    });
+
+    const failedErr = await handleHarnessInstallation(
+      { harnessId: "opencode", action: "update" },
+      adapters,
+      { log: (line) => logs.push(line) },
+    ).catch((error) => error);
+    expect(failedErr).toBeInstanceOf(HarnessInstallationError);
+    expect((failedErr as HarnessInstallationError).details).toEqual({
+      reason: "command_failed",
+      detail: "Exit code 1: npm ERR! EACCES: permission denied",
+      manualUpdateCommand: "npm install -g @opencode/cli@latest",
+    });
+
+    const unconfirmedErr = await handleHarnessInstallation(
+      { harnessId: "pi", action: "update" },
+      adapters,
+      { log: (line) => logs.push(line) },
+    ).catch((error) => error);
+    expect(unconfirmedErr).toBeInstanceOf(HarnessInstallationError);
+    expect((unconfirmedErr as HarnessInstallationError).details).toEqual({
+      reason: "version_unconfirmed",
+      manualUpdateCommand: "pi update",
+    });
+
+    expect(logs).toHaveLength(3);
+    expect(logs[0]).toContain('"harnessId":"omp"');
+    expect(logs[0]).toContain('"reason":"timeout"');
+    expect(logs[0]).toContain("SIGTERM received");
+    expect(logs[1]).toContain('"harnessId":"opencode"');
+    expect(logs[1]).toContain('"exitCode":1');
+
+    // Also verify HarnessInstallationTasks forwards structured error details on failed status.
+    const tasks = new HarnessInstallationTasks();
+    const task = tasks.start({ harnessId: "opencode", action: "update" }, adapters);
+    await vi.waitFor(() =>
+      expect(tasks.status({ taskId: task.taskId })).toMatchObject({
+        status: "failed",
+        error: {
+          code: -32077,
+          reason: "command_failed",
+          detail: "Exit code 1: npm ERR! EACCES: permission denied",
+          manualUpdateCommand: "npm install -g @opencode/cli@latest",
+        },
+      }),
+    );
+  });
+
+  it("recognizes cross-bundle branded installation errors, sanitizes JSON secrets, and avoids hardcoded 30-minute timeout text", async () => {
+    const crossBundleTimeout = Object.assign(new Error("Harness command timed out"), {
+      [INSTALLATION_COMMAND_ERROR_BRAND]: true,
+      timedOut: true,
+      timeoutMs: 30_000,
+      durationMs: 30_010,
+      exitCode: null,
+      signal: "SIGTERM",
+      commandText: "/opt/homebrew/bin/pi update",
+      stderrSummary: '{"api_key":"cross-bundle-secret"}',
+    });
+    const crossBundleDiagnostic = Object.assign(new Error("Version unchanged"), {
+      [INSTALLATION_DIAGNOSTIC_ERROR_BRAND]: true,
+      reason: "version_unconfirmed",
+      detail: '{"token":"diag-secret"}',
+      manualUpdateCommand: "/chosen/qodercli update",
+    });
+    const adapters = new Map([
+      [
+        "pi",
+        Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("pi")), {
+          installation: vi.fn(async () => {
+            throw crossBundleTimeout;
+          }),
+        }),
+      ],
+      [
+        "qoder",
+        Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("qoder")), {
+          installation: vi.fn(async () => {
+            throw crossBundleDiagnostic;
+          }),
+        }),
+      ],
+    ]);
+
+    const timeoutErr = (await handleHarnessInstallation(
+      { harnessId: "pi", action: "update" },
+      adapters,
+      { log: () => undefined },
+    ).catch((error) => error)) as HarnessInstallationError;
+    expect(timeoutErr).toBeInstanceOf(HarnessInstallationError);
+    expect(timeoutErr.message).not.toContain("30 minutes");
+    expect(timeoutErr.details?.reason).toBe("timeout");
+    expect(timeoutErr.details?.detail).toContain("Timed out after 30s");
+    expect(timeoutErr.details?.detail).not.toContain("cross-bundle-secret");
+    expect(timeoutErr.details?.manualUpdateCommand).toBe("/opt/homebrew/bin/pi update");
+
+    const diagErr = (await handleHarnessInstallation(
+      { harnessId: "qoder", action: "update" },
+      adapters,
+      { log: () => undefined },
+    ).catch((error) => error)) as HarnessInstallationError;
+    expect(diagErr).toBeInstanceOf(HarnessInstallationError);
+    expect(diagErr.details?.reason).toBe("version_unconfirmed");
+    expect(diagErr.details?.detail).not.toContain("diag-secret");
+    expect(diagErr.details?.manualUpdateCommand).toBe("/chosen/qodercli update");
   });
 });

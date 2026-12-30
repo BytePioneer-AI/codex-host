@@ -8,6 +8,7 @@ import {
 import { resolveCopilotExecutable } from "./command.js";
 
 export function createCopilotInstallation(environment: NodeJS.ProcessEnv) {
+  let manualUpdateCommand: string | undefined;
   return createInstallationManager({
     async check() {
       const command = resolveCopilotExecutable({ environment });
@@ -15,6 +16,7 @@ export function createCopilotInstallation(environment: NodeJS.ProcessEnv) {
         await runInstallationCommand(command, ["--version"], environment),
       );
       const installation = await npmInstallation(command, ["@github/copilot"], environment);
+      manualUpdateCommand = installation?.manualUpdateCommand;
       const latestVersion = await installation?.latest().catch(() => undefined);
       return {
         currentVersion,
@@ -32,6 +34,7 @@ export function createCopilotInstallation(environment: NodeJS.ProcessEnv) {
           : {}),
       };
     },
+    manualUpdateCommand: () => manualUpdateCommand,
     async update(state) {
       const command = resolveCopilotExecutable({ environment });
       const installation = await npmInstallation(command, ["@github/copilot"], environment);

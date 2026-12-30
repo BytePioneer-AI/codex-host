@@ -31,15 +31,15 @@ CodexHost 提供跨 Harness、跨 1:1 与群聊会话的统一交互卡片引擎
 ## 表达式、沙箱与资产安全边界
 
 - **无 `eval` 纯 AST 安全表达式引擎（`spec`）**：
-  - `packages/shared-contracts/src/ui-card-spec-expr.ts` 使用浏览器安全、零依赖的递归下降解析器与求值器，不使用 `eval`、`new Function` 或动态属性查找。
-  - 状态键与成员读取严格使用 `Object.prototype.hasOwnProperty.call`，并在 Schema 与解析器两层显式拒绝 `__proto__`、`constructor`、`prototype`、`__defineGetter__`、`__defineSetter__`、`__lookupGetter__`、`__lookupSetter__`。
-  - 仅开放受限纯函数白名单：`round(x, d?)`、`floor(x)`、`ceil(x)`、`abs(x)`、`min(...)`、`max(...)`、`clamp(x, lo, hi)`、`formatNumber(x, d?)`、`len(x)`。
-  - 求值受 AST 最大深度（32）、单次求值步数上限（默认 500 步）与单条表达式长度上限（256 字符）保护；语法错、除零或越界统一安全降级为 `"—"`，不中断卡片渲染。
+  - `packages/shared-contracts/src/ui-card-spec-expr.ts` 使用浏览器安全、零依赖的词法扫描与 Pratt 解析器/求值器，不使用 `eval`、`new Function` 或动态属性查找。
+  - 状态键与成员读取严格限制自有属性，并在 Schema 与解析器两层显式拒绝 `__proto__`、`constructor`、`prototype`、`__defineGetter__`、`__defineSetter__`、`__lookupGetter__`、`__lookupSetter__`。
+  - 仅开放受限纯函数注册表：`round(x, d?)`、`floor(x)`、`ceil(x)`、`abs(x)`、`min(...)`、`max(...)`、`clamp(x, lo, hi)`、`formatNumber(x, d?)`、`len(x)`。
+  - 求值受 AST 最大深度（32）、单次求值步数上限（默认 500 步）与单条表达式长度上限（384 字符）保护；语法错、除零或越界统一安全降级为 `"—"`，不中断卡片渲染。
 - **资源硬上限**：
-  - `spec` 卡片：单卡 JSON UTF-8 体积 <= 128 KiB、总节点数 <= 100、最大嵌套深度 <= 6、状态键 <= 64、单控件选项/滑块档位 <= 50、表格 <= 12 列 × 200 行、图表 <= 60 数据点、表达式 <= 256 字符。
+  - `spec` 卡片：单卡 JSON UTF-8 体积 <= 192 KiB、总节点数 <= 120、最大嵌套深度 <= 8、状态键 <= 96、单控件选项/滑块档位 <= 64、表格 <= 16 列 × 250 行、图表 <= 72 数据点、表达式 <= 384 字符。
   - `html` 卡片与 `decide` HTML 预览：单段 HTML <= 512 KiB UTF-8；`html` 初始高度限定在 80–640 px。
   - `decide` 本地图片资产：单图 <= 10 MiB，仅允许 PNG/JPEG/WebP/GIF 魔数校验通过的常规文件（拒绝 SVG）。
-- **严格断网沙箱（`html` 与 `decide` HTML 预览）**：iframe 固定使用 `sandbox="allow-scripts"`（禁止 `allow-same-origin`）与 `referrerPolicy="no-referrer"`，并在 `srcdoc` 内联 CSP：`default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none';`。挂载前同步采集核心 `--dsw-*` 计算值静态注入 `srcdoc` `<head>`，宿主切换主题或强调色时通过绑定实例随机 `token` 的 `postMessage` 热更新样式，不重载 iframe、不丢失输入状态。
+- **严格断网沙箱与活跃池（`html` 与 `decide` HTML 预览）**：iframe 固定使用 `sandbox="allow-scripts"`（禁止 `allow-same-origin`）、`credentialless`、`allow=""` 与 `referrerPolicy="no-referrer"`，并在 `srcdoc` 内联 CSP：`default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none';`。普通预览在文档启动时通过 CSSOM 将 `100vh`/`100dvh`/`100svh`/`100lvh` 锚定到容器高度以避免 `ResizeObserver` 增长抖动，并通过全局 LRU 池（默认上限 6 个，待提交阻塞卡与全屏容器豁免）回收最久未访问预览以控制长对话内存；挂载前同步采集核心 `--dsw-*` 计算值静态注入 `srcdoc` `<head>`，宿主切换主题或强调色时通过绑定实例随机 `token` 的 `postMessage` 热更新样式，不重载 iframe、不丢失输入状态。
 - **受控图片资产代理**：`decide` 选项的本地图片路径仅在 Host 侧经校验后落盘为 `assetId`，卡片负载与前端不接触本机绝对路径；Web 端经鉴权路由 `GET /api/ui-cards/assets/:assetId`（支持 `?hostId=` Peer 透传）输出二进制内容并附 `X-Content-Type-Options: nosniff` 与沙箱 CSP 头。
 - **对比放大分流与手势隔离**：`ImageCompareStage` 在卷帘拖动期间铺设透明手势遮罩防止指针进入 iframe 丢失 `pointermove`，轨道声明 `role="slider"` + `touch-action: pan-y` 避免与移动端侧边栏滑动冲突；点击放大按预览类型分流，图片进入 `ImageLightbox`，HTML 进入全屏 `Modal`（窄屏为 `BottomSheet`）。
 

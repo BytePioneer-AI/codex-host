@@ -1,13 +1,5 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmod, lstat, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
-import {
-  createConnection,
-  createServer,
-  type AddressInfo,
-  type Server,
-  type Socket,
-} from "node:net";
-import { dirname } from "node:path";
+import { timingSafeEqual } from "node:crypto";
+import type { Socket } from "node:net";
 import {
   formatChromeExtensionTabKey,
   type ChromeExtensionSharedTabSummary,
@@ -20,11 +12,11 @@ import {
   type Packet,
 } from "./chrome-bridge-codec.ts";
 import {
-  chromeExtensionConnectFilePath,
-  chromeExtensionUnixSocketPath,
-} from "./chrome-extension-native-host.ts";
+  listenChromeBridgeEndpoint,
+  type ChromeBridgeEndpointOptions,
+} from "./chrome-bridge-endpoint.ts";
+import { resolveBrowserDisplayName } from "./chrome-browser-catalog.ts";
 
-const CONNECT_FILE_HEADER = "codexhost-chrome-host 1";
 const protocolVersion = 2;
 
 export interface ChromeExtensionTabInfo {
@@ -62,11 +54,7 @@ export interface ChromeExtensionServerEvents {
   ) => void;
 }
 
-export interface ChromeExtensionServerOptions {
-  readonly dataDirectory: string;
-  readonly mode?: "unix" | "tcp" | undefined;
-  readonly socketPath?: string | undefined;
-  readonly connectFilePath?: string | undefined;
+export interface ChromeExtensionServerOptions extends ChromeBridgeEndpointOptions {
   readonly idleMs?: number | undefined;
   readonly probeTimeoutMs?: number;
   readonly registrationTimeoutMs?: number;
@@ -97,20 +85,6 @@ function normalizeTab(value: unknown): ChromeExtensionTabInfo | undefined {
     cdpTargetId: text(tab.cdpTargetId) || undefined,
   };
 }
-
-const browserNames: Record<string, string> = {
-  chrome: "Google Chrome",
-  "chrome-beta": "Google Chrome Beta",
-  "chrome-canary": "Google Chrome Canary",
-  "chrome-dev": "Google Chrome Dev",
-  edge: "Microsoft Edge",
-  brave: "Brave",
-  arc: "Arc",
-  dia: "Dia",
-  vivaldi: "Vivaldi",
-  opera: "Opera",
-  chromium: "Chromium",
-};
 
 function send(socket: Socket, body: Packet): void {
   for (const bytes of encodePackets({ jsonrpc: "2.0", ...body })) socket.write(bytes);
@@ -150,7 +124,7 @@ export class ChromeExtensionConnection {
     private readonly options: ChromeExtensionServerOptions,
   ) {
     this.browserId = text(registration.browserId, text(host.hostBrowserId, "chrome"));
-    this.browserName = text(registration.browserName, browserNames[this.browserId] ?? "Chrome");
+    this.browserName = text(registration.browserName, resolveBrowserDisplayName(this.browserId));
     this.browserVersion = text(registration.browserVersion);
     this.userAgent = text(registration.userAgent);
     this.profileName = text(registration.profileName, "Default");
@@ -364,31 +338,19 @@ function sameSecret(expected: string, actual: string): boolean {
 }
 
 export class ChromeExtensionServer {
-  private readonly mode: "unix" | "tcp";
-  private readonly socketPath: string;
-  private readonly connectFilePath: string;
-  private server: Server | null = null;
-  private activeEndpoint: string | null = null;
-  private ownsSocketPath = false;
-  private writtenConnectContent: string | null = null;
-  private tcpToken: string | null = null;
+  private endpoint: Awaited<ReturnType<typeof listenChromeBridgeEndpoint>> | null = null;
   private defaultInstanceId: string | null = null;
   private epoch = 0;
   private readonly sockets = new Set<Socket>();
   private readonly connections = new Map<string, ChromeExtensionConnection>();
 
-  constructor(private readonly options: ChromeExtensionServerOptions) {
-    this.mode = options.mode ?? (process.platform === "win32" ? "tcp" : "unix");
-    this.socketPath = options.socketPath ?? chromeExtensionUnixSocketPath(options.dataDirectory);
-    this.connectFilePath =
-      options.connectFilePath ?? chromeExtensionConnectFilePath(options.dataDirectory);
-  }
+  constructor(private readonly options: ChromeExtensionServerOptions) {}
 
   get listening(): boolean {
-    return this.server !== null;
+    return this.endpoint !== null;
   }
   get ipcEndpoint(): string | null {
-    return this.activeEndpoint;
+    return this.endpoint?.address ?? null;
   }
   listConnections(): ChromeExtensionConnection[] {
     return [...this.connections.values()].filter((conn) => conn.alive);
@@ -415,77 +377,11 @@ export class ChromeExtensionServer {
     for (const conn of this.connections.values()) conn.notify("bridge.syncState", state);
   }
 
-  private isUnixSocketAlive(socketPath: string): Promise<boolean> {
-    return new Promise((resolveAlive) => {
-      const probe = createConnection(socketPath);
-      const timer = setTimeout(() => {
-        probe.destroy();
-        resolveAlive(true);
-      }, 300);
-      timer.unref?.();
-      probe.once("connect", () => {
-        clearTimeout(timer);
-        probe.destroy();
-        resolveAlive(true);
-      });
-      probe.once("error", (error: NodeJS.ErrnoException) => {
-        clearTimeout(timer);
-        probe.destroy();
-        resolveAlive(error.code !== "ECONNREFUSED" && error.code !== "ENOENT");
-      });
-    });
-  }
-
   async start(): Promise<void> {
-    if (this.server) return;
-    await mkdir(dirname(this.connectFilePath), { recursive: true, mode: 0o700 });
-    const server = createServer((socket) => this.acceptSocket(socket));
-
-    if (this.mode === "unix") {
-      await mkdir(dirname(this.socketPath), { recursive: true, mode: 0o700 });
-      const existing = await lstat(this.socketPath).catch(() => null);
-      if (existing?.isSocket()) {
-        if (await this.isUnixSocketAlive(this.socketPath)) {
-          throw new Error(
-            `Chrome extension IPC socket "${this.socketPath}" is already in use by another CodexHost instance.`,
-          );
-        }
-        await unlink(this.socketPath).catch(() => undefined);
-      }
-      await new Promise<void>((resolveListen, rejectListen) => {
-        server.once("error", rejectListen);
-        server.listen(this.socketPath, () => {
-          server.off("error", rejectListen);
-          resolveListen();
-        });
-      });
-      this.ownsSocketPath = true;
-      await chmod(this.socketPath, 0o600).catch(() => undefined);
-      const content = `${CONNECT_FILE_HEADER}\nsocket=${this.socketPath}\n`;
-      await writeFile(this.connectFilePath, content, { encoding: "utf8", mode: 0o600 });
-      this.writtenConnectContent = content;
-      this.activeEndpoint = this.socketPath;
-    } else {
-      const token = randomBytes(32).toString("hex");
-      await new Promise<void>((resolveListen, rejectListen) => {
-        server.once("error", rejectListen);
-        server.listen(0, "127.0.0.1", () => {
-          server.off("error", rejectListen);
-          resolveListen();
-        });
-      });
-      const address = server.address() as AddressInfo;
-      this.tcpToken = token;
-      const content = `${CONNECT_FILE_HEADER}\nport=${String(address.port)}\ntoken=${token}\n`;
-      await writeFile(this.connectFilePath, content, { encoding: "utf8", mode: 0o600 });
-      this.writtenConnectContent = content;
-      this.activeEndpoint = `127.0.0.1:${String(address.port)}`;
-    }
-
-    server.on("error", () => {
-      // Errors on individual sockets are handled per-connection.
-    });
-    this.server = server;
+    if (this.endpoint) return;
+    this.endpoint = await listenChromeBridgeEndpoint(this.options, (socket, secret) =>
+      this.acceptSocket(socket, secret),
+    );
   }
 
   async close(): Promise<void> {
@@ -493,24 +389,12 @@ export class ChromeExtensionServer {
     for (const socket of this.sockets) socket.destroy();
     this.connections.clear();
     this.defaultInstanceId = null;
-    const srv = this.server;
-    this.server = null;
-    this.activeEndpoint = null;
-    this.tcpToken = null;
-    if (srv) await new Promise<void>((resolveClose) => srv.close(() => resolveClose()));
-    if (this.mode === "unix" && this.ownsSocketPath) {
-      this.ownsSocketPath = false;
-      await unlink(this.socketPath).catch(() => undefined);
-    }
-    if (this.writtenConnectContent !== null) {
-      const current = await readFile(this.connectFilePath, "utf8").catch(() => null);
-      if (current === this.writtenConnectContent)
-        await unlink(this.connectFilePath).catch(() => undefined);
-      this.writtenConnectContent = null;
-    }
+    const endpoint = this.endpoint;
+    this.endpoint = null;
+    await endpoint?.close();
   }
 
-  private acceptSocket(socket: Socket): void {
+  private acceptSocket(socket: Socket, secret: string | null): void {
     const epoch = ++this.epoch;
     this.sockets.add(socket);
     const deadline = setTimeout(
@@ -519,7 +403,7 @@ export class ChromeExtensionServer {
     ).unref();
     const inbox = new PartInbox();
     const reader = packetStream();
-    let authenticated = this.mode === "unix";
+    let authenticated = secret === null;
     let host: Packet = {};
     let session: ChromeExtensionConnection | undefined;
     let reason = "Browser transport ended";
@@ -551,8 +435,8 @@ export class ChromeExtensionServer {
           packet.method === "host.authenticate" &&
           !("id" in packet) &&
           typeof token === "string" &&
-          this.tcpToken !== null &&
-          sameSecret(this.tcpToken, token);
+          secret !== null &&
+          sameSecret(secret, token);
         if (!authenticated) socket.destroy();
         return;
       }

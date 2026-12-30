@@ -595,6 +595,54 @@ describe("OpenCode v2 Session lifecycle", () => {
     },
   );
 
+  it("keeps a background wake after idle separate while the foreground Turn settles", async () => {
+    const f = fixture();
+    await f.start();
+    await f.turn();
+    const notice = {
+      type: "synthetic" as const,
+      id: "job",
+      text: "job completed",
+      time: { created: 4 },
+      metadata: { source: "shell", jobID: "j1" },
+    };
+    f.messages.push({ ...notice, id: "during" }, assistant("first"), idle(), notice);
+    f.client.session.active.mockResolvedValue({ session: { type: "running" } });
+    f.emit("session.execution.succeeded");
+    f.emit("session.execution.started");
+    f.emit("session.step.started", { assistantMessageID: "reply" });
+    f.emit("session.text.delta", { assistantMessageID: "reply", ordinal: 0, delta: "follow-up" });
+    await vi.waitFor(() => expect(f.completed()).toHaveLength(1));
+    expect(f.session.hasBackgroundWork()).toBe(true);
+    expect(f.completed()[0]).toMatchObject({
+      event: { nativeTurnRef: { nativeTurnKey: "user" }, outcome: { status: "succeeded" } },
+    });
+    expect(
+      f.events.flatMap((output) =>
+        output.kind === "event" && output.event.type === "item.completed"
+          ? [output.event.snapshot.item]
+          : [],
+      ),
+    ).toMatchObject([{ type: "agentMessage", text: "first" }]);
+    f.messages.push({ ...assistant("follow-up"), id: "reply" }, idle("succeeded", "wake-idle"));
+    f.emit("session.execution.succeeded");
+    await vi.waitFor(() => expect(f.session.hasBackgroundWork()).toBe(false));
+    // A new execution can be active before its start event reaches the Adapter.
+    expect(await f.session.readBackgroundWork()).toBe(true);
+    f.client.session.active.mockResolvedValue({});
+    expect(await f.session.readBackgroundWork()).toBe(false);
+    const snapshot = await f.session.readSnapshot();
+    expect(snapshot.ok && snapshot.value.turns).toMatchObject([
+      { input: [{ text: "user" }], items: [{ item: { text: "first" } }] },
+      {
+        nativeTurnRef: { nativeTurnKey: "job" },
+        checkpoint: { checkpointId: "wake-idle" },
+        input: [],
+        items: [{ item: { type: "agentMessage", text: "follow-up" } }],
+      },
+    ]);
+  });
+
   it("keeps native cancellation when transient text was not committed", async () => {
     const f = fixture();
     await f.start();

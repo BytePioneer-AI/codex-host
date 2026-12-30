@@ -63,10 +63,16 @@ dialog.console-annual-dialog::backdrop {
   background: rgb(10 16 26 / 70%);
   -webkit-backdrop-filter: blur(7px);
   backdrop-filter: blur(7px);
+  -webkit-app-region: no-drag;
 }
 
 dialog.console-annual-dialog[open] {
   animation: ar-dialog-enter 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  -webkit-app-region: no-drag;
+}
+
+dialog.console-annual-dialog[open] * {
+  -webkit-app-region: no-drag;
 }
 
 @keyframes ar-dialog-enter {
@@ -155,6 +161,8 @@ dialog.console-annual-dialog[open] {
 
 /* Streamlined floating top toolbar */
 .ar-toolbar {
+  position: relative;
+  z-index: 20;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -367,7 +375,7 @@ dialog.console-annual-dialog[open] {
     linear-gradient(to bottom, var(--ar-paper-grid) 1px, transparent 1px);
   background-size: 20px 20px;
   border: 1px solid var(--ar-card-border);
-  border-radius: 18px;
+  border-radius: 24px;
   box-shadow:
     0 22px 46px -14px rgb(0 0 0 / 44%),
     inset 0 1px 0 rgb(255 255 255 / 22%);
@@ -684,6 +692,7 @@ dialog.console-annual-dialog[open] {
 }
 
 .ar-ticket__inner {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -735,14 +744,76 @@ dialog.console-annual-dialog[open] {
 
 .ar-ticket__art {
   width: 100%;
-  margin-top: 3px;
+  margin-top: 4px;
+  overflow: hidden;
+  border-radius: 9px;
 }
 
-.ar-train-svg {
+.ar-train-svg,
+.ar-otto-train {
   display: block;
   width: 100%;
+  aspect-ratio: 3 / 1;
   height: auto;
-  border-radius: 5px;
+  object-fit: cover;
+  border-radius: 8px;
+}
+
+.ar-otto-postmark {
+  position: absolute;
+  height: auto;
+  pointer-events: none;
+  user-select: none;
+}
+
+.ar-otto-postmark--ticket {
+  top: 4px;
+  right: 4px;
+  width: 78px;
+  opacity: 0.82;
+  transform: rotate(-7deg);
+}
+
+.ar-ticket-wrap--poster {
+  position: relative;
+}
+
+.ar-otto-poster-stamp {
+  position: absolute;
+  top: -12px;
+  right: -8px;
+  z-index: 4;
+  width: 58px;
+  height: auto;
+  transform: rotate(7deg);
+  filter: drop-shadow(0 5px 10px rgb(0 0 0 / 26%));
+  pointer-events: none;
+  user-select: none;
+}
+
+.ar-otto-postmark--poster {
+  bottom: 24px;
+  right: 24px;
+  z-index: 5;
+  width: 84px;
+  opacity: 0.84;
+  transform: rotate(-8deg);
+}
+
+.ar-poster-medal-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  margin-top: 2px;
+}
+
+.ar-otto-medal {
+  display: block;
+  width: 124px;
+  height: auto;
+  object-fit: contain;
+  filter: drop-shadow(0 6px 12px rgb(24 18 10 / 18%));
 }
 
 /* Twin & Triple Serrated Mini Stubs (01 & 06) */
@@ -1086,15 +1157,18 @@ dialog.console-annual-dialog[open] {
   justify-content: center;
 }
 
-.ar-robot-svg {
+.ar-robot-svg,
+.ar-robot-img {
   display: block;
   width: 72px;
-  height: 72px;
+  height: 74px;
+  object-fit: contain;
 }
 
-.ar-robot-card--solo .ar-robot-svg {
+.ar-robot-card--solo .ar-robot-svg,
+.ar-robot-card--solo .ar-robot-img {
   width: 92px;
-  height: 92px;
+  height: 94px;
 }
 
 .ar-robot-card__meta {
@@ -1910,6 +1984,11 @@ dialog.console-annual-dialog[open] {
   border: 1.5px solid var(--ar-accent-crimson);
   border-radius: 5px;
   transform: rotate(-1.5deg);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
 }
 
 /* ============================================================================
@@ -2011,10 +2090,13 @@ dialog.console-annual-dialog[open] {
   transform: rotate(3.5deg);
 }
 
-.ar-brain-stamp__svg {
+.ar-brain-stamp__svg,
+.ar-brain-stamp__img {
   display: block;
   width: 70px;
   height: 78px;
+  object-fit: contain;
+  border-radius: 3px;
 }
 
 /* 3 Torn-edge serrated washi-tape model tags */
@@ -2125,6 +2207,9 @@ dialog.console-annual-dialog[open] {
   color: #162a42;
   font-size: 14.5px;
   font-weight: 900;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ar-epics-item__meta {
@@ -2382,10 +2467,17 @@ dialog.console-annual-dialog[open] {
   border-radius: 2px;
 }
 
-.ar-polaroid__svg {
+.ar-polaroid__svg,
+.ar-otto-polaroid {
   display: block;
   width: 100%;
+  aspect-ratio: 7 / 6;
   height: auto;
+  object-fit: cover;
+}
+
+.ar-otto-polaroid--wide {
+  aspect-ratio: 16 / 9;
 }
 
 .ar-polaroid__caption {
@@ -3000,10 +3092,13 @@ dialog.console-annual-dialog[open] {
   margin-top: 6px;
 }
 
-.ar-gc-roundtable-svg {
+.ar-gc-roundtable-svg,
+.ar-otto-roundtable {
   display: block;
-  width: 100%;
+  width: min(100%, 242px);
   height: auto;
+  margin: 0 auto;
+  object-fit: contain;
 }
 
 .ar-gc-pair {
@@ -3047,10 +3142,12 @@ dialog.console-annual-dialog[open] {
   min-width: 0;
 }
 
-.ar-gc-speaker__row svg {
-  width: 50px;
-  height: 50px;
+.ar-gc-speaker__row svg,
+.ar-robot-img--speaker {
+  width: 52px;
+  height: 54px;
   flex: none;
+  object-fit: contain;
 }
 
 .ar-gc-speaker__meta {
@@ -3224,43 +3321,109 @@ dialog.console-annual-dialog[open] {
   display: block;
 }
 
-/* Multi-machine toolbar stack & background remote scan indicators */
-.ar-toolbar-stack {
-  display: flex;
-  flex-direction: column;
+/* Compact multi-machine dropdown next to the year pill */
+.ar-host-picker {
+  position: relative;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  width: 100%;
 }
 
-.ar-machine-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  max-width: 100%;
-  padding: 3px 4px;
-  background: rgb(255 253 247 / 90%);
-  border: 1px solid rgb(132 114 90 / 26%);
-  border-radius: 999px;
-  box-shadow: 0 6px 18px rgb(20 14 8 / 12%);
-}
-
-.ar-shell[data-ar-theme="night"] .ar-machine-bar {
-  background: rgb(16 32 54 / 90%);
-  border-color: rgb(138 182 224 / 26%);
-  box-shadow: 0 6px 20px rgb(0 0 0 / 34%);
-}
-
-.ar-host-pill {
+.ar-host-trigger {
   gap: 5px;
-  max-width: 164px;
+  max-width: 132px;
+  color: light-dark(#18181b, #eef4ff);
+  font-weight: 600;
 }
 
-.ar-host-pill > span:last-child {
+.ar-host-trigger__label {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.ar-host-trigger__chevron {
+  flex: none;
+  opacity: 0.72;
+  transition: transform 140ms ease;
+}
+
+.ar-host-picker.is-open .ar-host-trigger__chevron {
+  transform: rotate(180deg);
+}
+
+.ar-host-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 176px;
+  max-width: 240px;
+  padding: 5px;
+  background: light-dark(rgb(255 253 248 / 96%), rgb(20 33 54 / 96%));
+  border: 1px solid light-dark(rgb(132 114 90 / 26%), rgb(138 182 224 / 28%));
+  border-radius: 13px;
+  box-shadow: 0 14px 32px -8px rgb(0 0 0 / 34%);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+.ar-host-menu.is-open {
+  display: flex;
+}
+
+.ar-host-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 10px;
+  color: light-dark(#3b3329, #d5e2f4);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 9px;
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease;
+}
+
+.ar-host-menu__item:hover {
+  color: light-dark(#18181b, #ffffff);
+  background: light-dark(rgb(130 114 90 / 12%), rgb(255 255 255 / 10%));
+}
+
+.ar-host-menu__item.is-active {
+  color: light-dark(#18181b, #ffffff);
+  font-weight: 600;
+  background: light-dark(#f2ece0, rgb(255 255 255 / 14%));
+}
+
+.ar-host-menu__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ar-host-menu__check {
+  flex: none;
+  font-size: 11px;
+  font-weight: 700;
+  color: light-dark(#196c5f, #7be0cc);
+}
+
+.ar-host-menu__sep {
+  height: 1px;
+  margin: 3px 6px;
+  background: light-dark(rgb(132 114 90 / 18%), rgb(138 182 224 / 18%));
 }
 
 .ar-host-dot {

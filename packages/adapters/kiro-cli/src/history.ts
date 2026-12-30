@@ -139,6 +139,16 @@ function historyText(payload: KiroHistoryRow["payload"]): string {
   return typeof payload.content === "string" ? payload.content : (payload.text ?? "");
 }
 
+function isSteeringNotification(payload: KiroHistoryRow["payload"]): boolean {
+  const kiro = isRecord(payload._meta) ? payload._meta.kiro : undefined;
+  return (
+    payload.source === "steer" &&
+    isRecord(kiro) &&
+    isRecord(kiro.notification) &&
+    kiro.notification.kind === "system-notification"
+  );
+}
+
 /** Forks retain effective context only; recover the displayed prefix from native lineage. */
 export async function readKiroSessionMessages(
   location: KiroNativeSessionLocation,
@@ -210,13 +220,19 @@ export function parseKiroHistory(rows: KiroHistoryRow[]): KiroHistorySummary {
     }
 
     if (type === "user") {
+      const notification = isSteeringNotification(row.payload);
+      if (notification && currentTurn && !currentTurn.turnEndMessageId) {
+        // Kiro can buffer a notification between a tool call and its result.
+        currentTurn.rows.push(row);
+        continue;
+      }
       if (currentTurn) {
         turns.push(currentTurn);
       }
       currentTurn = {
         turnIndex: turns.length,
         userMessageId: row.id,
-        userPromptText: historyText(row.payload),
+        userPromptText: notification ? "" : historyText(row.payload),
         rows: [row],
       };
       continue;
@@ -463,7 +479,7 @@ export async function readKiroSnapshot(
     turns.push({
       nativeTurnRef,
       ...(checkpoint ? { checkpoint } : {}),
-      input: [{ type: "text", text: turn.userPromptText }],
+      input: turn.userPromptText ? [{ type: "text", text: turn.userPromptText }] : [],
       items,
       outcome,
       ...(hasTiming ? { startedAtMs, completedAtMs } : {}),

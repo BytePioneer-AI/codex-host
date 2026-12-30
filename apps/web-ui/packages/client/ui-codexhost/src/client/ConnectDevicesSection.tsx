@@ -10,13 +10,13 @@ import {
   type ReactNode,
 } from "react";
 import {
-  ArrowDown01Icon,
-  Copy01Icon,
-  Globe02Icon,
-  InformationCircleIcon,
-  LinkSquare02Icon,
-  Tick02Icon,
-} from "@hugeicons/core-free-icons";
+  AltArrowDownIcon,
+  CheckIcon,
+  CopyIcon,
+  GlobalIcon,
+  InfoCircleIcon,
+  LinkSquareIcon,
+} from "@solar-icons/react/linear";
 import {
   Button,
   Modal,
@@ -148,8 +148,10 @@ function Confirm({
 /** One explicit action enables the chosen route; selecting it only previews its address. */
 function ShareThisComputerPanel({
   t,
+  remote,
   onWebNotRunning,
 }: PropsLocale<"codexhostImport"> & {
+  readonly remote: boolean;
   readonly onWebNotRunning?: (() => void) | undefined;
 }): ReactNode {
   const adapter = useConnectDevicesAdapter();
@@ -159,7 +161,6 @@ function ShareThisComputerPanel({
   });
   const hasReadyDataRef = useRef(view.kind === "ready");
   hasReadyDataRef.current = view.kind === "ready";
-  const [remote, setRemote] = useState(false);
   const [confirming, setConfirming] = useState<ConfirmKind | null>(null);
   const [v2MigrationOpen, setV2MigrationOpen] = useState(false);
   const [peerMigrationCounts, setPeerMigrationCounts] = useState<{
@@ -212,12 +213,6 @@ function ShareThisComputerPanel({
   useEffect(() => {
     const controller = new AbortController();
     const seq = ++requestSeqRef.current;
-    void adapter
-      .readAuthStatus(controller.signal)
-      .then((status) => {
-        if (!controller.signal.aborted) setRemote(status.authenticated && !status.local);
-      })
-      .catch(() => undefined);
     void adapter.accessToken.get().then(
       (data) => {
         if (!controller.signal.aborted) applyIfLatest(seq, data);
@@ -590,9 +585,9 @@ function ShareThisComputerPanel({
                   aria-hidden="true"
                 >
                   {tokenCopied ? (
-                    <UiIcon icon={Tick02Icon} size={14} />
+                    <UiIcon icon={CheckIcon} size={14} />
                   ) : (
-                    <UiIcon icon={Copy01Icon} size={14} />
+                    <UiIcon icon={CopyIcon} size={14} />
                   )}
                 </span>
                 <span>{t(tokenCopied ? "connectDevices.copied" : "connectDevices.copyToken")}</span>
@@ -674,7 +669,7 @@ function ShareThisComputerPanel({
               onClick={() => setHelpOpen((open) => !open)}
             >
               <UiIcon
-                icon={ArrowDown01Icon}
+                icon={AltArrowDownIcon}
                 size={15}
                 className={
                   helpOpen ? settingsControlStyles.chevronOpen : settingsControlStyles.chevron
@@ -811,6 +806,8 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
     [peersPanelId, sharePanelId, t],
   );
   const [webNotRunning, setWebNotRunning] = useState(false);
+  const [access, setAccess] = useState<"local" | "remote" | null>(null);
+  const [accessRevision, setAccessRevision] = useState(0);
   const [reloadKey, setReloadKey] = useState(0);
   const [startingWeb, setStartingWeb] = useState(false);
   const [openingBrowser, setOpeningBrowser] = useState(false);
@@ -821,9 +818,26 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
   }, []);
 
   useEffect(() => {
-    if (webNotRunning) return;
-    prefetchRemotePeers(adapter.remotePeers);
+    if (!webNotRunning) prefetchRemotePeers(adapter.remotePeers);
   }, [adapter, webNotRunning, reloadKey]);
+
+  useEffect(() => {
+    if (webNotRunning) {
+      setAccess(null);
+      return;
+    }
+    const controller = new AbortController();
+    void adapter
+      .readAuthStatus(controller.signal)
+      .then((status) => {
+        if (controller.signal.aborted) return;
+        setAccess(status.authenticated ? (status.local ? "local" : "remote") : null);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setAccess(null);
+      });
+    return () => controller.abort();
+  }, [adapter, webNotRunning, reloadKey, activeTab, accessRevision]);
 
   const handleStartWeb = useCallback(async () => {
     if (!adapter.startWebService || startingWeb || openingBrowser) return;
@@ -871,7 +885,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
         <span>
           {t(openingBrowser ? "connectDevices.openingInBrowser" : "connectDevices.openInBrowser")}
         </span>
-        <UiIcon icon={LinkSquare02Icon} size={13} />
+        <UiIcon icon={LinkSquareIcon} size={13} />
       </Button>
     ) : undefined;
 
@@ -892,7 +906,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
           <SettingsGroup aria-label={t("connectDevices.webNotRunningTitle")}>
             <div className={css.webStoppedBody} data-connect-web-not-running="">
               <div className={css.webStoppedIcon} aria-hidden="true">
-                <UiIcon icon={Globe02Icon} size={20} />
+                <UiIcon icon={GlobalIcon} size={20} />
               </div>
               <div className={css.webStoppedCopy}>
                 <h3 className={css.subTitle}>{t("connectDevices.webNotRunningTitle")}</h3>
@@ -929,7 +943,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
                           : "connectDevices.openInBrowser",
                       )}
                     </span>
-                    <UiIcon icon={LinkSquare02Icon} size={13} />
+                    <UiIcon icon={LinkSquareIcon} size={13} />
                   </Button>
                 )}
               </div>
@@ -965,6 +979,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
               >
                 <ShareThisComputerPanel
                   key={reloadKey}
+                  remote={access === "remote"}
                   t={t}
                   onWebNotRunning={handleWebNotRunning}
                 />
@@ -979,12 +994,14 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
               >
                 {adapter.host === "desktop" && (
                   <p className={css.callout} role="note" data-desktop-peers-scope-hint="">
-                    <UiIcon icon={InformationCircleIcon} size={14} />
+                    <UiIcon icon={InfoCircleIcon} size={14} />
                     <span>{t("connectDevices.desktopPeersScopeHint")}</span>
                   </p>
                 )}
                 <RemotePeersPanel
                   key={reloadKey}
+                  localWeb={adapter.host === "web" && access === "local"}
+                  onRefreshAccess={() => setAccessRevision((current) => current + 1)}
                   t={t}
                   onOpenShareTab={() => setConnectDevicesTab("share")}
                   onWebNotRunning={handleWebNotRunning}

@@ -2,23 +2,22 @@ import { useRef, useState } from "react";
 import clsx from "clsx";
 import {
   ArchiveIcon,
-  ArchiveOffIcon,
-  ArchiveRestoreIcon,
-  ArrowUpDownIcon,
+  ArchiveUpIcon,
+  ArchiveXIcon,
   CircleDotIcon,
-  Clock01Icon,
-  Clock02Icon,
-  DragDropVerticalIcon,
-  Folder01Icon,
-  FolderOffIcon,
+  ClockCircleIcon,
+  DialogIcon,
+  FolderIcon,
+  FolderTreeIcon,
+  FolderXIcon,
   GitBranchIcon,
-  HierarchyFilesIcon,
+  GripVerticalIcon,
   HistoryIcon,
-  Layers01Icon,
-  LeftToRightListNumberIcon,
-  MessageMultiple01Icon,
-  SlidersHorizontalIcon,
-} from "@hugeicons/core-free-icons";
+  LayersIcon,
+  ListOrderedIcon,
+  TransferVerticalIcon,
+  Tuning2Icon,
+} from "@solar-icons/react/linear";
 import {
   focusWithoutRing,
   Menu,
@@ -83,17 +82,17 @@ export function ViewOptionsMenu({
           id: "project-order-by",
           label: t("projectOrderBy.label"),
           value: projectOrderLabel,
-          icon: <UiIcon icon={Folder01Icon} size={14} />,
+          icon: <UiIcon icon={FolderIcon} size={14} />,
           submenu: [
             {
               id: "project-default",
               label: t("projectOrderBy.default"),
-              icon: <UiIcon icon={DragDropVerticalIcon} size={14} />,
+              icon: <UiIcon icon={GripVerticalIcon} size={14} />,
             },
             {
               id: "project-activity",
               label: t("projectOrderBy.activity"),
-              icon: <UiIcon icon={Clock01Icon} size={14} />,
+              icon: <UiIcon icon={ClockCircleIcon} size={14} />,
             },
           ],
         },
@@ -101,17 +100,17 @@ export function ViewOptionsMenu({
           id: "order-by",
           label: t("orderBy.label"),
           value: orderLabel,
-          icon: <UiIcon icon={ArrowUpDownIcon} size={14} />,
+          icon: <UiIcon icon={TransferVerticalIcon} size={14} />,
           submenu: [
             {
               id: "manual",
               label: t("orderBy.manual"),
-              icon: <UiIcon icon={LeftToRightListNumberIcon} size={14} />,
+              icon: <UiIcon icon={ListOrderedIcon} size={14} />,
             },
             {
               id: "updated",
               label: t("orderBy.updated"),
-              icon: <UiIcon icon={Clock02Icon} size={14} />,
+              icon: <UiIcon icon={ClockCircleIcon} size={14} />,
             },
           ],
         },
@@ -124,12 +123,12 @@ export function ViewOptionsMenu({
             {
               id: "recents-all",
               label: t("recents.all"),
-              icon: <UiIcon icon={MessageMultiple01Icon} size={14} />,
+              icon: <UiIcon icon={DialogIcon} size={14} />,
             },
             {
               id: "recents-unassigned",
               label: t("recents.unassigned"),
-              icon: <UiIcon icon={FolderOffIcon} size={14} />,
+              icon: <UiIcon icon={FolderXIcon} size={14} />,
             },
           ],
         },
@@ -142,17 +141,17 @@ export function ViewOptionsMenu({
             {
               id: "hide-archived",
               label: t("viewOptions.hideArchived"),
-              icon: <UiIcon icon={ArchiveOffIcon} size={14} />,
+              icon: <UiIcon icon={ArchiveXIcon} size={14} />,
             },
             {
               id: "show-archived",
               label: t("viewOptions.showArchived"),
-              icon: <UiIcon icon={Layers01Icon} size={14} />,
+              icon: <UiIcon icon={LayersIcon} size={14} />,
             },
             {
               id: "only-archived",
               label: t("viewOptions.onlyArchived"),
-              icon: <UiIcon icon={ArchiveRestoreIcon} size={14} />,
+              icon: <UiIcon icon={ArchiveUpIcon} size={14} />,
             },
           ],
         },
@@ -165,7 +164,7 @@ export function ViewOptionsMenu({
             {
               id: "summary",
               label: t("threadTree.style.summary"),
-              icon: <UiIcon icon={HierarchyFilesIcon} size={14} />,
+              icon: <UiIcon icon={FolderTreeIcon} size={14} />,
               disabled: busy,
             },
             {
@@ -222,7 +221,7 @@ export function ViewOptionsMenu({
               setOpen((v) => !v);
             }}
           >
-            <UiIcon icon={SlidersHorizontalIcon} size={14} />
+            <UiIcon icon={Tuning2Icon} size={14} />
           </button>
         </Tooltip>
       }

@@ -47,12 +47,12 @@ import {
   canWriteFollow,
   computePreSubmitDistanceFromBottom,
   createFollowPolicyState,
-  hasUnseenScrollWrite,
+  didVirtualizerAnchorOffsetChange,
   OWN_INPUT_FOLLOW_THRESHOLD_PX,
   ProgrammaticScrollMarks,
   recordPassiveClampReflow,
   reduceFollowPolicy,
-  shouldAdjustForRowResize,
+  shouldAdjustVirtualizerItemSizeChange,
   shouldSuppressVirtualizerAnchorWrite,
   type FollowMetrics,
   type FollowPolicyAction,
@@ -271,6 +271,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
   const virtualizerRef = useRef<Virtualizer<HTMLDivElement, HTMLDivElement> | null>(null);
   const baseMeasureElementRef = useRef<((node: HTMLDivElement | null) => void) | null>(null);
   const syncMeasuringTopOverscanRef = useRef(false);
+  const pendingAnchorCommitRef = useRef(false);
   const pendingAnchorFallbackIndexRef = useRef<number | null>(null);
 
   // Save the outgoing session's reading position and row heights before replacing its refs.
@@ -348,6 +349,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     lastColumnHeightRef.current = null;
     baselineMetricsRef.current = null;
     cachedReadingRef.current = null;
+    pendingAnchorCommitRef.current = false;
     pendingAnchorFallbackIndexRef.current = null;
     marksRef.current.clear();
     const saved = chatScroll.read();
@@ -556,6 +558,8 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     [],
   );
 
+  const prevOffset = swappingSession ? null : (virtualizerRef.current?.scrollOffset ?? null);
+
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: rows.length,
     getScrollElement,
@@ -583,35 +587,25 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     rangeExtractor,
   });
 
-  // Instance property (not an option) on TanStack Virtualizer.
-  // 1. When `virtual-core >= 3.22.2` is holding corrections in `_holdOffset` during active
-  //    iOS touch/scroll, `applyScrollAdjustment` never writes `el.scrollTop` (it only folds
-  //    `delta` into `_holdOffset`), so an unseen touch move must NOT block compensation.
-  // 2. Otherwise (desktop or idle), subtract any active `holdOffset` before running the
-  //    `hasUnseenScrollWrite` guard so stale `scrollOffset + delta` never overwrites live scroll.
-  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
-    const offset = instance.scrollOffset ?? 0;
-    if (
-      !shouldAdjustForRowResize(policyRef.current, item, offset, {
-        isFirstMeasure: !instance.itemSizeCache.has(item.key),
-        scrollDirection: instance.scrollDirection,
-      })
-    ) {
-      return false;
-    }
-    const el = listRef.current;
-    const iosHoldingGesture =
-      isIOSWebKitBrowser() &&
-      (instance.isScrolling || syncMeasuringTopOverscanRef.current || policyRef.current.inputHeld);
-    if (!iosHoldingGesture) {
-      const elementMax = el === null ? 0 : Math.max(0, el.scrollHeight - el.clientHeight);
-      const holdOffset = el === null ? 0 : instance.getMaxScrollOffset() - elementMax;
-      if (hasUnseenScrollWrite(offset - holdOffset, el)) {
-        return false;
-      }
-    }
-    return true;
-  };
+  if (!swappingSession && didVirtualizerAnchorOffsetChange(prevOffset, virtualizer.scrollOffset)) {
+    pendingAnchorCommitRef.current = true;
+  }
+
+  useLayoutEffect(() => {
+    pendingAnchorCommitRef.current = false;
+  });
+
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) =>
+    shouldAdjustVirtualizerItemSizeChange({
+      policy: policyRef.current,
+      item,
+      instance,
+      element: listRef.current,
+      isIOSWebKit: isIOSWebKitBrowser(),
+      syncMeasuringTopOverscan: syncMeasuringTopOverscanRef.current,
+      pendingAnchorCommit: pendingAnchorCommitRef.current,
+      lastObservedTop: lastObservedTopRef.current,
+    });
 
   installTopOverscanMeasureSync(
     virtualizer,

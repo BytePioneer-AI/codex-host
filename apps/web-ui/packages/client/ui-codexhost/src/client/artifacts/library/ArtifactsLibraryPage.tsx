@@ -11,15 +11,14 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  Alert02Icon,
-  BrowserIcon,
-  Delete02Icon,
-  File02Icon,
-  Image01Icon,
-  Layers01Icon,
-  Table01Icon,
-  WorkflowSquare01Icon,
-} from "@hugeicons/core-free-icons";
+  DangerTriangleIcon,
+  FileIcon,
+  GalleryIcon,
+  LayersIcon,
+  TableIcon,
+  TrashBinTrashIcon,
+  WorkflowIcon,
+} from "@solar-icons/react/linear";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import {
   ARTIFACT_TRASH_RETENTION_DAYS,
@@ -27,6 +26,7 @@ import {
 } from "@codexhost/shared-contracts/artifacts";
 import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  BrowserWindowIcon,
   BottomSheet,
   Button,
   RiskConfirmation,
@@ -731,13 +731,13 @@ export function ArtifactsLibraryPage({
     !isTrash && !hasSearchQuery && !hasExtraFilters && tab === "all" && !templatesDismissed;
 
   const emptyIcon = useMemo(() => {
-    if (isTrash) return Delete02Icon;
-    if (tab === "document") return File02Icon;
-    if (tab === "diagram") return WorkflowSquare01Icon;
-    if (tab === "web") return BrowserIcon;
-    if (tab === "data") return Table01Icon;
-    if (tab === "image") return Image01Icon;
-    return Layers01Icon;
+    if (isTrash) return TrashBinTrashIcon;
+    if (tab === "document") return FileIcon;
+    if (tab === "diagram") return WorkflowIcon;
+    if (tab === "web") return BrowserWindowIcon;
+    if (tab === "data") return TableIcon;
+    if (tab === "image") return GalleryIcon;
+    return LayersIcon;
   }, [isTrash, tab]);
 
   const hasAnyActiveFilter = hasSearchQuery || hasExtraFilters;
@@ -789,6 +789,7 @@ export function ArtifactsLibraryPage({
         <div
           className={clsx(css.scroller, isStageOpen && css.scrollerReceded)}
           aria-hidden={isStageOpen || undefined}
+          inert={isStageOpen || undefined}
         >
           <div className={css.container}>
             <ArtifactLibraryHeader
@@ -850,7 +851,7 @@ export function ArtifactsLibraryPage({
                     disabled={lib.batchDeleting}
                     onClick={() => void handleRequestBatchDelete()}
                   >
-                    <UiIcon icon={Delete02Icon} size={13} />
+                    <UiIcon icon={TrashBinTrashIcon} size={13} />
                     <span>{t("library.batchDelete", { count: visibleSelectedItems.length })}</span>
                   </button>
                 )}
@@ -884,7 +885,7 @@ export function ArtifactsLibraryPage({
             {isTrash && (
               <>
                 <div className={css.trashBanner} role="status">
-                  <UiIcon icon={Alert02Icon} size={14} />
+                  <UiIcon icon={DangerTriangleIcon} size={14} />
                   <span>{t("library.trashNotice", { days: ARTIFACT_TRASH_RETENTION_DAYS })}</span>
                 </div>
                 <ActiveSharesPanel

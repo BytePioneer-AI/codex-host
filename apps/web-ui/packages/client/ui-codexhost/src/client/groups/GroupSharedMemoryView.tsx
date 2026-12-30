@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { ArrowExpand01Icon, ArrowShrink01Icon } from "@hugeicons/core-free-icons";
+import { MaximizeIcon, MinimizeIcon } from "@solar-icons/react/linear";
 import {
   GROUP_MEMORY_BYTES_PER_KB,
   GROUP_MEMORY_MAX_BYTES,
@@ -160,9 +160,9 @@ function isMacLikePlatform(): boolean {
 
 function ExpandToggleIcon({ expanded }: { readonly expanded: boolean }): ReactNode {
   return expanded ? (
-    <UiIcon icon={ArrowShrink01Icon} size={14} />
+    <UiIcon icon={MinimizeIcon} size={14} />
   ) : (
-    <UiIcon icon={ArrowExpand01Icon} size={14} />
+    <UiIcon icon={MaximizeIcon} size={14} />
   );
 }
 

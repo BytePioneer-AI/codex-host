@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { JSDOM } from "jsdom";
 import { StrictMode, act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -13,16 +14,45 @@ import { UiCardsStore } from "../src/client/ui-cards/ui-cards-store.ts";
 const CSP_MARKER = '<meta http-equiv="Content-Security-Policy"';
 const BASE_THEME = { colorScheme: "light" as const, vars: {} };
 
-function renderDoc(html: string): string {
+function renderDoc(html: string, fillContainer = false): string {
   return buildSandboxedSrcDoc({
     html,
     token: "test-token",
     initialTheme: BASE_THEME,
     initialState: undefined,
     readonly: false,
-    fillContainer: false,
+    fillContainer,
+    viewportHeight: 180,
   });
 }
+
+describe("sandboxed document height", () => {
+  it.each([false, true])(
+    "anchors viewport heights only outside fill mode (fill=%s)",
+    async (fill) => {
+      const html = renderDoc(
+        `<style>main { min-height: 100vh !important }</style>
+        <main style="height:100dvh;max-height:100svh;min-block-size:100lvh">100vh</main>`,
+        fill,
+      );
+      const { window } = new JSDOM(html, { runScripts: "dangerously" });
+      try {
+        const doc = window.document;
+        await new Promise<void>((resolve) => window.addEventListener("load", () => resolve()));
+        const main = doc.querySelector("main")!;
+        const rule = doc.styleSheets[1]!.cssRules[0] as CSSStyleRule;
+        expect(rule.style.minHeight).toBe(fill ? "100vh" : "180px");
+        expect(rule.style.getPropertyPriority("min-height")).toBe("important");
+        expect(main.style.height).toBe(fill ? "100dvh" : "180px");
+        expect(main.style.maxHeight).toBe(fill ? "100svh" : "180px");
+        expect(main.style.minBlockSize).toBe(fill ? "100lvh" : "180px");
+        expect(main.textContent).toBe("100vh");
+      } finally {
+        window.close();
+      }
+    },
+  );
+});
 
 describe("buildSandboxedSrcDoc CSP injection", () => {
   it("injects CSP meta after single-quoted '>' in <html> and double-quoted '>' in <head>", () => {
@@ -168,6 +198,8 @@ describe("SandboxedHtmlFrame blob: URL loading", () => {
     expect(iframe?.hasAttribute("srcdoc")).toBe(false);
     expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
     expect(iframe?.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(iframe?.hasAttribute("credentialless")).toBe(true);
+    expect(iframe?.getAttribute("allow")).toBe("");
     expect(createdBlobs.at(-1)?.type).toBe("text/html;charset=utf-8");
 
     const activeAfterMount = createdUrls.at(-1)!;
@@ -256,6 +288,8 @@ describe("SandboxedHtmlFrame blob: URL loading", () => {
       expect(iframe?.hasAttribute("src")).toBe(false);
       expect(iframe?.getAttribute("srcdoc")).toContain("<p>fallback</p>");
       expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
+      expect(iframe?.hasAttribute("credentialless")).toBe(true);
+      expect(iframe?.getAttribute("allow")).toBe("");
     } finally {
       if (originalCreate) {
         Object.defineProperty(URL, "createObjectURL", originalCreate);

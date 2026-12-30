@@ -192,17 +192,92 @@ export function resolvePrivacyFooter(
 
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
+function maskTokenMiddle(segment: string): string {
+  const chars = Array.from(segment.trim());
+  const len = chars.length;
+  if (len === 0) return "";
+  if (len === 1) return "*";
+  if (len === 2) return `${chars[0]}*`;
+  if (len === 3) return `${chars[0]}*${chars[2]}`;
+  if (len === 4) return `${chars[0]}**${chars[3]}`;
+  if (len <= 6) return `${chars[0]}***${chars[len - 1]}`;
+  return `${chars.slice(0, 2).join("")}***${chars.slice(-2).join("")}`;
+}
+
+/**
+ * Masks the middle characters of a project, machine, or session name with `*`
+ * so privacy-protected shares look unmistakably redacted rather than placeholder text.
+ */
+export function maskMiddleName(raw: string): string {
+  const normalized = raw.replace(/\s+/gu, " ").trim();
+  if (!normalized) return "";
+  if (normalized.includes("/") && !normalized.includes(" ")) {
+    const parts = normalized.split("/").filter((part) => part.length > 0);
+    if (parts.length >= 2) {
+      return parts.map((part) => maskTokenMiddle(part)).join("/");
+    }
+  }
+  return maskTokenMiddle(normalized);
+}
+
 export function displayProjectLabel(
   rawProject: string,
   index: number,
   privacy: AnnualReportPrivacy,
   ctx: AnnualReportFormatContext,
 ): string {
+  const resolved = ctx.projectName(rawProject);
   if (privacy.maskNames) {
+    const masked = maskMiddleName(resolved);
+    if (masked) return masked;
     const letter = LETTERS[index] ?? `#${index + 1}`;
     return `${ctx.messages.maskedProjectPrefix} ${letter}`;
   }
-  return ctx.projectName(rawProject);
+  return resolved;
+}
+
+function charDisplayWidth(ch: string): number {
+  const code = ch.codePointAt(0) ?? 0;
+  // CJK, Kana, Hangul, full-width punctuation, and emoji occupy ~2 monospace columns.
+  if (
+    code >= 0x1100 &&
+    (code <= 0x115f ||
+      code === 0x2329 ||
+      code === 0x232a ||
+      (code >= 0x2e80 && code <= 0xa4cf && code !== 0x303f) ||
+      (code >= 0xac00 && code <= 0xd7a3) ||
+      (code >= 0xf900 && code <= 0xfaff) ||
+      (code >= 0xfe10 && code <= 0xfe19) ||
+      (code >= 0xfe30 && code <= 0xfe6f) ||
+      (code >= 0xff00 && code <= 0xff60) ||
+      (code >= 0xffe0 && code <= 0xffe6) ||
+      code >= 0x1f300)
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+/** Truncates display text to a compact visual width budget with trailing `...`. */
+export function truncateDisplayText(raw: string, maxUnits: number): string {
+  const normalized = raw.replace(/\s+/gu, " ").trim();
+  if (!normalized || maxUnits <= 0) return "";
+  const chars = Array.from(normalized);
+  let total = 0;
+  for (const ch of chars) total += charDisplayWidth(ch);
+  if (total <= maxUnits) return normalized;
+
+  const ellipsis = "...";
+  const budget = Math.max(2, maxUnits - ellipsis.length);
+  let used = 0;
+  let cut = 0;
+  for (const ch of chars) {
+    const w = charDisplayWidth(ch);
+    if (used + w > budget) break;
+    used += w;
+    cut += 1;
+  }
+  return `${chars.slice(0, Math.max(1, cut)).join("").trimEnd()}${ellipsis}`;
 }
 
 export function displaySessionTitle(
@@ -210,11 +285,16 @@ export function displaySessionTitle(
   index: number,
   privacy: AnnualReportPrivacy,
   ctx: AnnualReportFormatContext,
+  maxUnits = 34,
 ): string {
-  if (privacy.maskNames || !rawTitle?.trim()) {
+  const trimmed = rawTitle?.replace(/\s+/gu, " ").trim();
+  if (!trimmed) {
     return `${ctx.messages.maskedSessionPrefix} #${index + 1}`;
   }
-  return rawTitle.trim();
+  if (privacy.maskNames) {
+    return maskMiddleName(trimmed) || `${ctx.messages.maskedSessionPrefix} #${index + 1}`;
+  }
+  return truncateDisplayText(trimmed, maxUnits);
 }
 
 export function displayMachineLabel(
@@ -224,7 +304,7 @@ export function displayMachineLabel(
   ctx: AnnualReportFormatContext,
 ): string {
   if (privacy.maskNames) {
-    return `${ctx.messages.maskedMachinePrefix} #${index + 1}`;
+    return maskMiddleName(rawLabel) || `${ctx.messages.maskedMachinePrefix} #${index + 1}`;
   }
   return rawLabel;
 }

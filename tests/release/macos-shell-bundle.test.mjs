@@ -29,6 +29,8 @@ it("lets macOS localize native menus in the staged shell and installer app", asy
       await readFile(path.join(contents, "Info.plist"), "utf8"),
       await readFile(new URL("../../scripts/release/macos/package.sh", import.meta.url), "utf8"),
     ]) {
+      expect(plist).toMatch(/<key>CFBundleDisplayName<\/key>\s*<string>CodexHost<\/string>/u);
+      expect(plist).toMatch(/<key>CFBundleName<\/key>\s*<string>CodexHost<\/string>/u);
       expect(plist).toMatch(/<key>LSMinimumSystemVersion<\/key>\s*<string>13\.0<\/string>/u);
       expect(plist).toMatch(/<key>CFBundleAllowMixedLocalizations<\/key>\s*<true\/>/u);
       const localized = plist.match(

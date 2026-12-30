@@ -9,10 +9,25 @@ import { harnessLocalizedTextSchema } from "./harness-presentation.js";
 import { harnessIdSchema } from "./ids.js";
 
 export const HARNESS_INSTALLATION_METHOD = "codexhost/harness/installation";
-/** npm global install allows 10 minutes; this bound covers that plus version readback. */
-export const HARNESS_INSTALLATION_MUTATION_TIMEOUT_MS = 660_000;
+/** CLI installers/updaters allow 30 minutes; this bound covers that plus cleanup and version readback. */
+export const HARNESS_INSTALLATION_MUTATION_TIMEOUT_MS = 1_860_000;
 export const HARNESS_INSTALLATION_START_METHOD = "codexhost/harness/installation/start";
 export const HARNESS_INSTALLATION_STATUS_METHOD = "codexhost/harness/installation/status";
+
+export const harnessInstallationErrorKindSchema = z.enum([
+  "timeout",
+  "command_failed",
+  "not_installed",
+  "version_unconfirmed",
+]);
+export type HarnessInstallationErrorKind = z.infer<typeof harnessInstallationErrorKindSchema>;
+
+export const harnessInstallationErrorDetailsSchema = z.object({
+  reason: harnessInstallationErrorKindSchema.optional(),
+  detail: z.string().min(1).max(1024).optional(),
+  manualUpdateCommand: z.string().min(1).max(512).optional(),
+});
+export type HarnessInstallationErrorDetails = z.infer<typeof harnessInstallationErrorDetailsSchema>;
 export const harnessInstallationParamsSchema = z
   .object({
     harnessId: harnessIdSchema,
@@ -94,7 +109,13 @@ export const harnessInstallationTaskSchema = z.discriminatedUnion("status", [
     .object({
       taskId: z.string().uuid(),
       status: z.literal("failed"),
-      error: z.object({ code: z.number().int(), message: z.string().min(1).max(2048) }).strict(),
+      error: z.object({
+        code: z.number().int(),
+        message: z.string().min(1).max(2048),
+        reason: harnessInstallationErrorKindSchema.optional(),
+        detail: z.string().min(1).max(1024).optional(),
+        manualUpdateCommand: z.string().min(1).max(512).optional(),
+      }),
     })
     .strict(),
 ]);

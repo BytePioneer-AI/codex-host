@@ -1,6 +1,6 @@
 /** Compact sidebar-footer account trigger paired with quick icon buttons. */
 import { useEffect, useState, type ReactNode } from "react";
-import { LaptopPhoneSyncIcon, Ticket01Icon, UserIcon } from "@hugeicons/core-free-icons";
+import { DevicesIcon, TicketIcon, UserIcon } from "@solar-icons/react/linear";
 import { IconSettingsOutlineMedium, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -69,7 +69,8 @@ function SidebarAvatar({ status }: { readonly status: AccountStatus | null }): R
 
 /**
  * Render the expanded sidebar footer: left account avatar/name entry and right
- * compact icon actions (CLI hint slot, remote access shortcut, and settings gear).
+ * compact icon actions (CLI hint slot, annual report, remote access shortcut,
+ * and settings gear).
  */
 export function SidebarAccountBar({
   connected,
@@ -135,22 +136,21 @@ export function SidebarAccountBar({
       </Tooltip>
 
       <div className={css.actions}>
+        {trailing}
+
         {onOpenAnnualReport ? (
           <Tooltip disabled={settingsOpen} label={t("annualReport.tooltip")} side="top" align="end">
             <button
               type="button"
-              className={css.annualButton}
+              className={css.iconButton}
               data-sidebar-annual-report=""
               aria-label={t("annualReport.tooltip")}
               onClick={onOpenAnnualReport}
             >
-              <UiIcon icon={Ticket01Icon} size={13} strokeWidth={1.65} className={css.annualIcon} />
-              <span className={css.annualLabel}>{t("annualReport.button")}</span>
+              <UiIcon icon={TicketIcon} size={16} />
             </button>
           </Tooltip>
         ) : null}
-
-        {trailing}
 
         <Tooltip disabled={settingsOpen} label={t("remoteAccess")} side="top" align="end">
           <button
@@ -159,7 +159,7 @@ export function SidebarAccountBar({
             aria-label={t("remoteAccess")}
             onClick={onOpenRemoteAccess}
           >
-            <UiIcon icon={LaptopPhoneSyncIcon} size={16} />
+            <UiIcon icon={DevicesIcon} size={16} />
           </button>
         </Tooltip>
 

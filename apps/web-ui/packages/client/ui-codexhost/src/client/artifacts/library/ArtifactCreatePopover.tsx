@@ -11,18 +11,18 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
-  Add01Icon,
-  ArrowUp02Icon,
-  BrowserIcon,
-  File02Icon,
-  Image01Icon,
-  LayoutTemplateIcon,
-  PencilEdit02Icon,
+  AddIcon,
+  ArrowUpIcon,
+  FileIcon,
+  GalleryIcon,
+  LayoutFreeformIcon,
+  PenNewSquareIcon,
   SparklesIcon,
-  Table01Icon,
-  WorkflowSquare01Icon,
-} from "@hugeicons/core-free-icons";
+  TableIcon,
+  WorkflowIcon,
+} from "@solar-icons/react/linear";
 import {
+  BrowserWindowIcon,
   MenuSurface,
   UiIcon,
   observeComposition,
@@ -175,7 +175,7 @@ export function ArtifactCreatePopover({
     () => [
       {
         kind: "document",
-        icon: File02Icon,
+        icon: FileIcon,
         label: t("library.createDocTitle"),
         hint: t("library.createDocTip"),
         mode: "blank",
@@ -183,7 +183,7 @@ export function ArtifactCreatePopover({
       },
       {
         kind: "whiteboard",
-        icon: PencilEdit02Icon,
+        icon: PenNewSquareIcon,
         label: t("library.createWhiteboardTitle"),
         hint: t("library.createWhiteboardTip"),
         mode: "blank",
@@ -197,7 +197,7 @@ export function ArtifactCreatePopover({
     () => [
       {
         kind: "diagram",
-        icon: WorkflowSquare01Icon,
+        icon: WorkflowIcon,
         label: t("library.createDiagramTitle"),
         hint: t("library.createDiagramTip"),
         mode: "draft",
@@ -205,7 +205,7 @@ export function ArtifactCreatePopover({
       },
       {
         kind: "web",
-        icon: BrowserIcon,
+        icon: BrowserWindowIcon,
         label: t("library.createWebTitle"),
         hint: t("library.createWebTip"),
         mode: "draft",
@@ -213,7 +213,7 @@ export function ArtifactCreatePopover({
       },
       {
         kind: "data",
-        icon: Table01Icon,
+        icon: TableIcon,
         label: t("library.createDataTitle"),
         hint: t("library.createDataTip"),
         mode: "draft",
@@ -221,7 +221,7 @@ export function ArtifactCreatePopover({
       },
       {
         kind: "image",
-        icon: Image01Icon,
+        icon: GalleryIcon,
         label: t("library.createImageTitle"),
         hint: t("library.createImageTip"),
         mode: "draft",
@@ -264,7 +264,7 @@ export function ArtifactCreatePopover({
         data-artifacts-create-trigger=""
         onClick={() => setOpen((prev) => !prev)}
       >
-        <UiIcon icon={Add01Icon} size={15} strokeWidth={2} />
+        <UiIcon icon={AddIcon} size={15} />
         <span>{t("library.createButton")}</span>
       </button>
 
@@ -306,7 +306,7 @@ export function ArtifactCreatePopover({
                   data-artifacts-composer-submit=""
                   onClick={handleSubmit}
                 >
-                  <UiIcon icon={ArrowUp02Icon} size={14} />
+                  <UiIcon icon={ArrowUpIcon} size={14} />
                 </button>
               </div>
             </div>
@@ -368,7 +368,7 @@ export function ArtifactCreatePopover({
                     setOpen(false);
                   }}
                 >
-                  <UiIcon icon={LayoutTemplateIcon} size={14} />
+                  <UiIcon icon={LayoutFreeformIcon} size={14} />
                   <span>{t("library.templatesShow")}</span>
                 </button>
               </div>

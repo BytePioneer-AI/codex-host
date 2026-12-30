@@ -35,46 +35,25 @@ export function chartToneColor(tone: UiCardSpecTone): string {
   return TONE_COLOR_VAR[tone];
 }
 
-function roundedTopBarPath(
-  x: number,
-  y: number,
-  width: number,
-  height: number,
+function buildDirectionalBarPath(
+  rect: { x: number; baseline: number; width: number; height: number },
+  direction: "up" | "down",
   radius: number,
 ): string {
+  const { x, baseline, width, height } = rect;
   if (height <= 0 || width <= 0) return "";
   const r = Math.min(radius, width / 2, height);
   const right = x + width;
-  const bottom = y + height;
+  const sign = direction === "up" ? -1 : 1;
+  const tip = baseline + sign * height;
+  const shoulder = tip - sign * r;
   return [
-    `M ${x} ${bottom}`,
-    `L ${x} ${y + r}`,
-    `Q ${x} ${y} ${x + r} ${y}`,
-    `L ${right - r} ${y}`,
-    `Q ${right} ${y} ${right} ${y + r}`,
-    `L ${right} ${bottom}`,
-    "Z",
-  ].join(" ");
-}
-
-function roundedBottomBarPath(
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  radius: number,
-): string {
-  if (height <= 0 || width <= 0) return "";
-  const r = Math.min(radius, width / 2, height);
-  const right = x + width;
-  const bottom = y + height;
-  return [
-    `M ${x} ${y}`,
-    `L ${right} ${y}`,
-    `L ${right} ${bottom - r}`,
-    `Q ${right} ${bottom} ${right - r} ${bottom}`,
-    `L ${x + r} ${bottom}`,
-    `Q ${x} ${bottom} ${x} ${bottom - r}`,
+    `M ${x} ${baseline}`,
+    `L ${x} ${shoulder}`,
+    `Q ${x} ${tip} ${x + r} ${tip}`,
+    `L ${right - r} ${tip}`,
+    `Q ${right} ${tip} ${right} ${shoulder}`,
+    `L ${right} ${baseline}`,
     "Z",
   ].join(" ");
 }
@@ -197,7 +176,8 @@ export function renderBarChartSvg(
 
   const count = points.length;
   const slotWidth = plotWidth / Math.max(1, count);
-  const barWidth = Math.max(6, Math.min(44, slotWidth * 0.56));
+  const barWidth = Math.min(slotWidth * 0.64, 54, plotWidth * 0.24);
+  const radius = Math.min(7, Math.max(2, Math.round(barWidth * 0.16)));
   const showInlineValues = count <= 8 && slotWidth >= 34;
 
   const gridLines: ReactNode[] = [0.25, 0.5, 0.75, 1].map((fraction, idx) => {
@@ -239,9 +219,11 @@ export function renderBarChartSvg(
     const hasHover = geometry.activeIndex !== null;
     const fill = chartToneColor(point.tone);
 
-    const pathD = isPositive
-      ? roundedTopBarPath(x, topY, barWidth, barHeight, 5)
-      : roundedBottomBarPath(x, topY, barWidth, barHeight, 5);
+    const pathD = buildDirectionalBarPath(
+      { x, baseline: baselineY, width: barWidth, height: barHeight },
+      isPositive ? "up" : "down",
+      radius,
+    );
 
     const children: ReactNode[] = [];
 

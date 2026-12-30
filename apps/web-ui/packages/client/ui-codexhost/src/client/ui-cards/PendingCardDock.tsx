@@ -4,7 +4,7 @@
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import { ArrowUp01Icon } from "@hugeicons/core-free-icons";
+import { AltArrowUpIcon } from "@solar-icons/react/linear";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { StateDot, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -114,7 +114,7 @@ export const PendingCardDockBar = memo(function PendingCardDockBar({
         <span className={css.label}>{label}</span>
         <span className={css.action}>
           <span>{t("uiCards.dock.locate")}</span>
-          <UiIcon icon={ArrowUp01Icon} size={13} />
+          <UiIcon icon={AltArrowUpIcon} size={13} />
         </span>
       </button>
     </div>

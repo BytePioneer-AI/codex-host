@@ -5,7 +5,7 @@
  * renders a compact 3-column adaptive card grid with soft status badges.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Globe02Icon, RefreshIcon } from "@hugeicons/core-free-icons";
+import { GlobalIcon, RefreshIcon } from "@solar-icons/react/linear";
 import { Button, Skeleton, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type {
@@ -381,7 +381,7 @@ export function OfficialRelayNodesPanel({
       >
         <div className={css.header}>
           <div className={css.headerTitle}>
-            <UiIcon icon={Globe02Icon} size={13} className={css.headerIcon} />
+            <UiIcon icon={GlobalIcon} size={13} className={css.headerIcon} />
             <span className={css.headerLabel}>{t("connectDevices.relay.v2NodesTitle")}</span>
           </div>
           <Skeleton width={70} height={22} radius="var(--dsw-radius-sm)" />
@@ -410,7 +410,7 @@ export function OfficialRelayNodesPanel({
     <div className={css.root} data-relay-v2-nodes="">
       <div className={css.header} title={t("connectDevices.relay.v2NodesAutoNote")}>
         <div className={css.headerTitle}>
-          <UiIcon icon={Globe02Icon} size={13} className={css.headerIcon} />
+          <UiIcon icon={GlobalIcon} size={13} className={css.headerIcon} />
           <span className={css.headerLabel}>{t("connectDevices.relay.v2NodesTitle")}</span>
           <span className={css.countPill}>
             {t("connectDevices.relay.v2NodesCount", { count: officialNodes.length })}

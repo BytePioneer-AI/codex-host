@@ -1,7 +1,7 @@
 /** Restrained monochrome in-page AI drafting composer for blank Markdown documents and Excalidraw whiteboards. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import { ArrowUp02Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
+import { ArrowUpIcon, CloseIcon } from "@solar-icons/react/linear";
 import { UiIcon, observeComposition } from "@deepseek-ai/dsh-client-ui-primitives";
 import { artifactsStore } from "../artifacts-store.ts";
 import css from "./ArtifactBlankAiBar.module.css";
@@ -333,7 +333,7 @@ export function ArtifactBlankAiBar({
             title={copy.dismissAria}
             onClick={onDismiss}
           >
-            <UiIcon icon={Cancel01Icon} size={13} />
+            <UiIcon icon={CloseIcon} size={13} />
           </button>
           <span className={css.divider} aria-hidden="true" />
           <button
@@ -345,7 +345,7 @@ export function ArtifactBlankAiBar({
             title={copy.submitAria}
             onClick={() => void handleSubmit()}
           >
-            <UiIcon icon={ArrowUp02Icon} size={15} />
+            <UiIcon icon={ArrowUpIcon} size={15} />
           </button>
         </div>
       </div>

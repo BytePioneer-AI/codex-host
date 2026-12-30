@@ -1,5 +1,6 @@
 /** Configuration option interfaces for `PeerHostManager`. */
 import type * as c from "@codexhost/shared-contracts";
+import type { WebAccountServices } from "./account-rpc.ts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { LocalComputerNameStore } from "./local-computer-name.ts";
 import type { PeerDnsLookup } from "./peer-host-store.ts";
@@ -62,6 +63,7 @@ export interface PeerHostManagerOptions {
 }
 
 export interface PeerHostRegisterOptions {
+  accountServices?: () => Pick<WebAccountServices, "accountClient" | "devicePairing">;
   localHostname?: string;
   localNameStore?: LocalComputerNameStore;
   localDelegationAvailable?: () => boolean;

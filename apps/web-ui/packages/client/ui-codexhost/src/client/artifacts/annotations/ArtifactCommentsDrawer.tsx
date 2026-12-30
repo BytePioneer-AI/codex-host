@@ -10,14 +10,14 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  ArrowUp02Icon,
-  CheckmarkCircle02Icon,
-  Comment01Icon,
-  Delete02Icon,
-  Message01Icon,
-  PencilEdit01Icon,
-  SentIcon,
-} from "@hugeicons/core-free-icons";
+  ArrowUpIcon,
+  ChatRoundDotsIcon,
+  ChatRoundIcon,
+  CheckCircleIcon,
+  Pen2Icon,
+  Plane3Icon,
+  TrashBinTrashIcon,
+} from "@solar-icons/react/linear";
 import type {
   ArtifactCommentAnchor,
   ArtifactCommentRecord,
@@ -316,7 +316,7 @@ export function ArtifactCommentsDrawer({
                       setEditDraft(comment.body);
                     }}
                   >
-                    <UiIcon icon={PencilEdit01Icon} size={13} />
+                    <UiIcon icon={Pen2Icon} size={13} />
                   </button>
                   <button
                     type="button"
@@ -331,7 +331,7 @@ export function ArtifactCommentsDrawer({
                       });
                     }}
                   >
-                    <UiIcon icon={Delete02Icon} size={13} />
+                    <UiIcon icon={TrashBinTrashIcon} size={13} />
                   </button>
                 </>
               ) : (
@@ -347,7 +347,7 @@ export function ArtifactCommentsDrawer({
                       setReplyDraft("");
                     }}
                   >
-                    <UiIcon icon={Message01Icon} size={13} />
+                    <UiIcon icon={ChatRoundDotsIcon} size={13} />
                   </button>
                   <button
                     type="button"
@@ -367,7 +367,7 @@ export function ArtifactCommentsDrawer({
                       );
                     }}
                   >
-                    <UiIcon icon={CheckmarkCircle02Icon} size={13} />
+                    <UiIcon icon={CheckCircleIcon} size={13} />
                   </button>
                 </>
               )}
@@ -527,7 +527,7 @@ export function ArtifactCommentsDrawer({
         ) : comments.length === 0 ? (
           <div className={css.emptyBox}>
             <span className={css.emptyIcon} aria-hidden="true">
-              <UiIcon icon={Comment01Icon} size={18} />
+              <UiIcon icon={ChatRoundIcon} size={18} />
             </span>
             <p className={css.empty}>{t("annotations.empty")}</p>
           </div>
@@ -612,7 +612,7 @@ export function ArtifactCommentsDrawer({
             data-artifact-comments-send-btn=""
             onClick={() => void handleSendDrafts()}
           >
-            <UiIcon icon={SentIcon} size={12} />
+            <UiIcon icon={Plane3Icon} size={12} />
             <span>{t("annotations.sendDrafts", { count: drafts.length })}</span>
           </button>
         </div>
@@ -667,7 +667,7 @@ export function ArtifactCommentsDrawer({
                     data-artifact-comments-add-and-send=""
                     onClick={() => void handleSubmitAndSendGeneral()}
                   >
-                    <UiIcon icon={ArrowUp02Icon} size={14} />
+                    <UiIcon icon={ArrowUpIcon} size={14} />
                   </button>
                 </>
               ) : (

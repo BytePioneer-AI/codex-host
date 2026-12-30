@@ -1,6 +1,6 @@
 /** Dismissible "Start from a template" row with four editorial colorful miniature preview cards. */
 import { memo, type ReactNode } from "react";
-import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { CloseIcon } from "@solar-icons/react/linear";
 import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArtifactsTranslate } from "../locales.ts";
 import css from "./ArtifactTemplateStrip.module.css";
@@ -37,7 +37,7 @@ export const ArtifactTemplateStrip = memo(function ArtifactTemplateStrip({
           data-artifacts-templates-dismiss=""
           onClick={onDismiss}
         >
-          <UiIcon icon={Cancel01Icon} size={13} />
+          <UiIcon icon={CloseIcon} size={13} />
         </button>
       </div>
 

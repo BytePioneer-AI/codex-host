@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -84,14 +85,32 @@ function sanitizeAuthError(error: unknown, secrets: readonly (string | undefined
   return new Error(message.slice(0, 512) || "Command Code authentication failed");
 }
 
+function commandCodeAuthFile(environment: NodeJS.ProcessEnv): string {
+  return path.join(commandCodeHome(environment), ".commandcode", "auth.json");
+}
+
+/** Detect native sign-ins that bypass the Host's auth slot mutations. */
+export function commandCodeNativeAuthVersion(environment: NodeJS.ProcessEnv): string {
+  const envKey = environmentValue(environment, "COMMAND_CODE_API_KEY")?.trim();
+  if (envKey) return `env:${createHash("sha256").update(envKey).digest("hex")}`;
+  try {
+    const auth = readFileSync(commandCodeAuthFile(environment));
+    return `file:${createHash("sha256").update(auth).digest("hex")}`;
+  } catch {
+    return "no-native-auth";
+  }
+}
+
 export async function commandCodeNativeCredential(
   environment: NodeJS.ProcessEnv,
 ): Promise<CommandCodeNativeCredential | undefined> {
   const envKey = environmentValue(environment, "COMMAND_CODE_API_KEY")?.trim();
   if (envKey) return { apiKey: envKey, source: "environment" };
-  const file = path.join(commandCodeHome(environment), ".commandcode", "auth.json");
   try {
-    const parsed = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
+    const parsed = JSON.parse(await readFile(commandCodeAuthFile(environment), "utf8")) as Record<
+      string,
+      unknown
+    >;
     const apiKey = typeof parsed.apiKey === "string" ? parsed.apiKey.trim() : "";
     if (!apiKey) return undefined;
     return {

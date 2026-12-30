@@ -11,14 +11,14 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  ArrowDown01Icon,
-  ArrowLeft01Icon,
-  ArrowRight01Icon,
-  BookOpen01Icon,
-  Folder01Icon,
-  SidebarLeft01Icon,
-  UnfoldMoreIcon,
-} from "@hugeicons/core-free-icons";
+  AltArrowDownIcon,
+  AltArrowLeftIcon,
+  AltArrowRightIcon,
+  BookIcon,
+  ChevronsUpDownIcon,
+  FolderIcon,
+  PanelLeftCloseIcon,
+} from "@solar-icons/react/linear";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { ArtifactKind, ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
 import {
@@ -262,7 +262,7 @@ export function ArtifactProjectBookView({
       {
         id: PROJECT_BOOK_ALL_KEY,
         label: t("library.bookAllProjects"),
-        icon: <UiIcon icon={BookOpen01Icon} size={14} />,
+        icon: <UiIcon icon={BookIcon} size={14} />,
         value: String(items.length),
       },
     ];
@@ -272,7 +272,7 @@ export function ArtifactProjectBookView({
         entries.push({
           id: proj.key,
           label: proj.label,
-          icon: <UiIcon icon={Folder01Icon} size={14} />,
+          icon: <UiIcon icon={FolderIcon} size={14} />,
           value: String(proj.count),
         });
       }
@@ -372,10 +372,10 @@ export function ArtifactProjectBookView({
                 className={clsx(css.folderChevron, isCollapsed && css.folderChevronCollapsed)}
                 aria-hidden="true"
               >
-                <UiIcon icon={ArrowDown01Icon} size={12} />
+                <UiIcon icon={AltArrowDownIcon} size={12} />
               </span>
               <span className={css.folderIcon} aria-hidden="true">
-                <UiIcon icon={Folder01Icon} size={14} />
+                <UiIcon icon={FolderIcon} size={14} />
               </span>
               <span className={css.folderName}>{node.name}</span>
               <span className={css.folderCount}>{String(node.count)}</span>
@@ -423,7 +423,7 @@ export function ArtifactProjectBookView({
             data-book-back-to-grid=""
             onClick={() => runGuardedNav(onBackToGrid)}
           >
-            <UiIcon icon={ArrowLeft01Icon} size={14} />
+            <UiIcon icon={AltArrowLeftIcon} size={14} />
             <span>{t("library.bookBackToGrid")}</span>
           </button>
           <Tooltip label={t("library.bookToggleSidebar")} side="bottom">
@@ -433,7 +433,7 @@ export function ArtifactProjectBookView({
               aria-label={t("library.bookToggleSidebar")}
               onClick={handleToggleSidebar}
             >
-              <UiIcon icon={SidebarLeft01Icon} size={15} />
+              <UiIcon icon={PanelLeftCloseIcon} size={15} />
             </button>
           </Tooltip>
         </div>
@@ -460,14 +460,14 @@ export function ArtifactProjectBookView({
             >
               <span className={css.projectPickerIcon} aria-hidden="true">
                 <UiIcon
-                  icon={tree.projectKey === PROJECT_BOOK_ALL_KEY ? BookOpen01Icon : Folder01Icon}
+                  icon={tree.projectKey === PROJECT_BOOK_ALL_KEY ? BookIcon : FolderIcon}
                   size={14}
                 />
               </span>
               <span className={css.projectPickerLabel}>{currentProjectLabel}</span>
               <span className={css.projectPickerCount}>{String(currentProjectCount)}</span>
               <span className={css.projectPickerCaret} aria-hidden="true">
-                <UiIcon icon={UnfoldMoreIcon} size={13} />
+                <UiIcon icon={ChevronsUpDownIcon} size={13} />
               </span>
             </button>
           }
@@ -524,7 +524,7 @@ export function ArtifactProjectBookView({
                 if (prevArtifact !== null) handleSelectArtifact(prevArtifact.id);
               }}
             >
-              <UiIcon icon={ArrowLeft01Icon} size={13} />
+              <UiIcon icon={AltArrowLeftIcon} size={13} />
               <span>{t("library.bookPrev")}</span>
             </button>
             <button
@@ -536,7 +536,7 @@ export function ArtifactProjectBookView({
               }}
             >
               <span>{t("library.bookNext")}</span>
-              <UiIcon icon={ArrowRight01Icon} size={13} />
+              <UiIcon icon={AltArrowRightIcon} size={13} />
             </button>
           </div>
         </footer>
@@ -584,7 +584,7 @@ export function ArtifactProjectBookView({
               aria-label={t("library.bookToggleSidebar")}
               onClick={handleToggleSidebar}
             >
-              <UiIcon icon={SidebarLeft01Icon} size={15} />
+              <UiIcon icon={PanelLeftCloseIcon} size={15} />
             </button>
           </Tooltip>
         )}
@@ -610,7 +610,7 @@ export function ArtifactProjectBookView({
                       aria-label={t("library.bookToggleSidebar")}
                       onClick={handleToggleSidebar}
                     >
-                      <UiIcon icon={SidebarLeft01Icon} size={15} />
+                      <UiIcon icon={PanelLeftCloseIcon} size={15} />
                     </button>
                   </Tooltip>
                 ) : undefined
@@ -622,7 +622,7 @@ export function ArtifactProjectBookView({
           <div className={css.emptyCanvas}>
             <div className={css.emptyCard}>
               <span className={css.emptyIconTile} aria-hidden="true">
-                <UiIcon icon={BookOpen01Icon} size={22} />
+                <UiIcon icon={BookIcon} size={22} />
               </span>
               <h2 className={css.emptyTitle}>{t("library.bookEmpty")}</h2>
               <p className={css.emptyHint}>{t("library.bookEmptyHint")}</p>

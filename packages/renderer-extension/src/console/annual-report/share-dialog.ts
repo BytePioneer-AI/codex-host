@@ -38,6 +38,12 @@ export {
   validateAnnualSubdomainInput,
   type SubdomainCheckResult,
 } from "./share-effects.js";
+import {
+  createInlineAccountLoginController,
+  renderInlineLoginSetupCard,
+  type AnnualShareAccountStatus,
+  type AnnualSharePendingLogin,
+} from "./share-login-panel.js";
 import type { AnnualReportFormatContext, AnnualReportPrivacy, AnnualReportTheme } from "./model.js";
 
 const DEFAULT_BASE_DOMAIN = "chost.page";
@@ -97,6 +103,9 @@ export interface AnnualReportShareTransport {
     },
     signal?: AbortSignal,
   ): Promise<{ readonly revoked: boolean }>;
+  startAccountLogin?(signal?: AbortSignal): Promise<AnnualSharePendingLogin>;
+  cancelAccountLogin?(signal?: AbortSignal): Promise<void>;
+  getAccountStatus?(signal?: AbortSignal): Promise<AnnualShareAccountStatus>;
 }
 
 export interface OpenAnnualShareOverlayOptions {
@@ -106,18 +115,47 @@ export interface OpenAnnualShareOverlayOptions {
   readonly classification: AnnualReportClassification;
   readonly ctx: AnnualReportFormatContext;
   readonly theme: AnnualReportTheme;
-  readonly initialPrivacy: AnnualReportPrivacy;
   readonly scopeLabel?: string;
   readonly transport: AnnualReportShareTransport;
+  /** Optional prefetched share status so the modal opens instantaneously without blocking. */
+  readonly initialStatus?: ArtifactShareStatusResult | null;
   readonly signal: AbortSignal;
   readonly onClose?: () => void;
 }
 
-/**
- * Opens the dedicated PickUI-styled Annual Journal Share Modal inside the active journal overlay.
- * Privacy default: keeps `$` spend visible (user's primary share motivation) while masking
- * private repo/project & machine names by default; both toggles are 1-click adjustable.
- */
+const SHARE_STATUS_TIMEOUT_MS = 8_000;
+
+function withTimeoutSignal(
+  parent: AbortSignal,
+  timeoutMs: number,
+): {
+  readonly signal: AbortSignal;
+  readonly cleanup: () => void;
+  readonly didTimeout: () => boolean;
+} {
+  const controller = new AbortController();
+  let timedOut = false;
+  const onParentAbort = (): void => controller.abort();
+  if (parent.aborted) {
+    controller.abort();
+  } else {
+    parent.addEventListener("abort", onParentAbort, { once: true });
+  }
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      window.clearTimeout(timer);
+      parent.removeEventListener("abort", onParentAbort);
+    },
+  };
+}
+
+/** Opens the annual report share dialog with project and machine names masked by default. */
 export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOptions): {
   dispose(): void;
 } {
@@ -128,9 +166,9 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
     classification,
     ctx,
     theme,
-    initialPrivacy,
     scopeLabel,
     transport,
+    initialStatus = null,
     signal,
     onClose,
   } = options;
@@ -142,18 +180,16 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
   const onParentAbort = (): void => dispose();
   signal.addEventListener("abort", onParentAbort, { once: true });
 
-  // Privacy defaults tailored to developer share psychology:
-  // Show `$` spend & Token flex by default (unless explicitly hidden in journal),
-  // while protecting private company repo names & machine names by default.
   let privacy: AnnualReportPrivacy = {
-    hideCost: initialPrivacy.hideCost,
+    hideCost: false,
     maskNames: true,
   };
 
-  let loadingStatus = true;
+  let loadingStatus = initialStatus === null;
   let submitting = false;
   let mutating = false;
-  let status: ArtifactShareStatusResult | null = null;
+  let status: ArtifactShareStatusResult | null = initialStatus;
+  let statusLoadFailed = false;
   let subdomainInput = "";
   let subdomainTouched = false;
   let errorText: string | null = null;
@@ -166,6 +202,27 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
   let autoCopiedOnPublish = false;
   let disposed = false;
 
+  function applyLoadedStatus(res: ArtifactShareStatusResult): void {
+    status = res;
+    statusLoadFailed = false;
+    if (!getClaimedSubdomain() && !subdomainInput) {
+      subdomainInput = suggestSubdomainFromEmail(res.officialAccountEmail);
+    }
+    if (activeArtifact) {
+      const candidates = res.shares.filter(
+        (item) => item.artifactId === activeArtifact!.artifactId && !item.localArtifactDeleted,
+      );
+      const match =
+        candidates.find((item) => item.provider === "official") ??
+        candidates.find((item) => item.provider === "cloudflare_byo");
+      if (match) activeShare = match;
+    }
+  }
+
+  if (initialStatus) {
+    applyLoadedStatus(initialStatus);
+  }
+
   const backdrop = h(document, "div", {
     className: "ar-share-backdrop",
     "data-ar-theme": theme,
@@ -174,15 +231,43 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
     "aria-modal": "true",
     "aria-label": zh ? `分享 ${year} 年度手账` : `Share ${year} Annual Journal`,
   });
+  // Persist one card element across re-renders so entry animation plays once (zero click flash).
+  const card = h(document, "div", { className: "ar-share-card" });
+  backdrop.append(card);
+
+  const inlineLogin = createInlineAccountLoginController({
+    transport,
+    signal: modalController.signal,
+    onRender: () => render(),
+    onError: (msg) => {
+      errorText = msg;
+      if (msg) infoText = null;
+    },
+    onSignedIn: () => loadShareStatus(true),
+  });
 
   function dispose(): void {
     if (disposed) return;
     disposed = true;
+    inlineLogin.dispose();
     modalController.abort();
     signal.removeEventListener("abort", onParentAbort);
     backdrop.remove();
     onClose?.();
   }
+
+  let pointerDownInsideShare = false;
+  backdrop.addEventListener("pointerdown", (event) => {
+    pointerDownInsideShare = event.target !== backdrop;
+  });
+  backdrop.addEventListener("click", (event) => {
+    const startedInside = pointerDownInsideShare;
+    pointerDownInsideShare = false;
+    if (!startedInside && event.target === backdrop) {
+      event.stopPropagation();
+      dispose();
+    }
+  });
 
   const onKeyDown = (event: KeyboardEvent): void => {
     if (disposed || event.defaultPrevented || event.isComposing) return;
@@ -525,13 +610,7 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
     }
   }
 
-  function createSwitchRow(
-    title: string,
-    desc: string,
-    checked: boolean,
-    testId: string,
-    onToggle: () => void,
-  ): HTMLElement {
+  function renderPrivacySwitches(): HTMLElement {
     const toggleBtn = h(
       document,
       "button",
@@ -539,61 +618,36 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
         type: "button",
         role: "switch",
         className: "ar-switch",
-        "aria-checked": checked ? "true" : "false",
-        "data-annual-share-switch": testId,
+        "aria-checked": privacy.maskNames ? "true" : "false",
+        "data-annual-share-switch": "maskNames",
       },
       h(document, "span", { className: "ar-switch__thumb", "aria-hidden": "true" }),
     );
     const row = h(
       document,
       "div",
-      { className: "ar-switch-row" },
+      { className: "ar-mask-row" },
       h(
         document,
         "div",
-        { className: "ar-switch-row__text" },
-        h(document, "span", { className: "ar-switch-row__title" }, title),
-        h(document, "span", { className: "ar-switch-row__desc" }, desc),
+        { className: "ar-mask-row__left" },
+        createRendererSettingsIcon("shield-check", 14),
+        h(
+          document,
+          "span",
+          { className: "ar-mask-row__title" },
+          zh ? "脱敏项目与会话名" : "Mask project & session names",
+        ),
+        h(document, "span", { className: "ar-mask-row__sample" }, "co***st"),
       ),
       toggleBtn,
     );
     row.addEventListener("click", () => {
       if (submitting || mutating) return;
-      onToggle();
+      privacy = { ...privacy, maskNames: !privacy.maskNames };
+      render();
     });
     return row;
-  }
-
-  function renderPrivacySwitches(): HTMLElement {
-    return h(
-      document,
-      "div",
-      { className: "ar-share-switches" },
-      createSwitchRow(
-        zh ? "脱敏项目与设备名" : "Mask project & machine names",
-        zh
-          ? "默认开启：真实仓库名显示为「核心项目 A/B/C」，保护私密项目"
-          : "Recommended: replaces repo paths with Core Project A/B/C",
-        privacy.maskNames,
-        "maskNames",
-        () => {
-          privacy = { ...privacy, maskNames: !privacy.maskNames };
-          render();
-        },
-      ),
-      createSwitchRow(
-        zh ? "隐藏美元花费" : "Hide USD spend",
-        zh
-          ? "默认关闭，完整展示全年 Token 与 $ 花费战绩；开启后仅展示 Token"
-          : "Off by default so your $ spend & Token flex stay visible",
-        privacy.hideCost,
-        "hideCost",
-        () => {
-          privacy = { ...privacy, hideCost: !privacy.hideCost };
-          render();
-        },
-      ),
-    );
   }
 
   function createMorphCopyButton(
@@ -677,8 +731,8 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
                 ? "互动网页产物 · Cloudflare 托管"
                 : "Interactive Web Artifact · Cloudflare"
               : zh
-                ? "互动网页产物 · 30 天有效"
-                : "Interactive Web Artifact · 30 Days",
+                ? "互动网页产物"
+                : "Interactive Web Artifact",
           ),
         ),
         h(
@@ -692,7 +746,7 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
           "p",
           { className: "ar-share-subtitle" },
           zh
-            ? "生成离线可交互网页（支持撕票开屏、翻页/长卷与热力图悬停），并永久存入产物库。"
+            ? "生成离线可交互网页（支持撕票开屏、翻页/长卷与热力图悬停）。"
             : "Creates an offline interactive journal page with ticket reveal, story/scroll modes & heatmap tooltips.",
         ),
       ),
@@ -833,11 +887,11 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
               {},
               share.provider === "cloudflare_byo"
                 ? zh
-                  ? "托管于你的 Cloudflare · 已存入产物库"
-                  : "Hosted on Cloudflare · Saved in Artifacts"
+                  ? "托管于你的 Cloudflare"
+                  : "Hosted on Cloudflare"
                 : zh
-                  ? "默认 30 天有效 · 已存入产物库"
-                  : "30-day TTL · Saved in Artifacts",
+                  ? "专属公开链接"
+                  : "Public share link",
             ),
           ),
           h(
@@ -986,7 +1040,7 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
                 document,
                 "span",
                 { className: "ar-share-field__ttl" },
-                zh ? "专属域名已就绪 · 30 天" : "Domain ready · 30d",
+                zh ? "专属域名已就绪" : "Domain ready",
               ),
             ),
             h(
@@ -1074,12 +1128,7 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
                 { className: "ar-share-field__label" },
                 zh ? "为自己命名一个专属地址" : "Claim your personal share address",
               ),
-              h(
-                document,
-                "span",
-                { className: "ar-share-field__ttl" },
-                zh ? "免费认领 · 默认 30 天" : "Free · 30 days",
-              ),
+              h(document, "span", { className: "ar-share-field__ttl" }, zh ? "免费认领" : "Free"),
             ),
             h(
               document,
@@ -1111,8 +1160,8 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
                 showValidationError
                   ? formatSubdomainHint(check, zh)
                   : zh
-                    ? `认领后将自动成为你的个人域名，后缀 /${fixedPath}/ 已为你固定`
-                    : `Becomes your personal domain with fixed /${fixedPath}/ path`,
+                    ? "认领后即成为你的专属域名"
+                    : "Becomes your personal share domain",
               ),
               h(
                 document,
@@ -1166,47 +1215,37 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
         "button",
         {
           type: "button",
-          className: "ar-share-ghost-btn",
+          className: "ar-share-link-btn",
           disabled: submitting,
           "data-annual-share-local-only": "true",
         },
-        h(document, "span", {}, zh ? "仅存到本地产物库（不公开）" : "Save to Local Artifacts Only"),
+        h(document, "span", {}, zh ? "仅存本地" : "Save locally only"),
       );
       localOnlyBtn.addEventListener("click", () => void handleSaveLocalArtifactOnly());
 
       bodyNodes.push(
-        h(
-          document,
-          "div",
-          { className: "ar-share-actions" },
-          publishBtn,
-          h(document, "div", { className: "ar-share-secondary-row" }, localOnlyBtn),
-        ),
+        h(document, "div", { className: "ar-share-actions" }, publishBtn, localOnlyBtn),
       );
     } else {
-      // Not logged in to CodexHost official account (offer Cloudflare BYO if configured, or local save)
-      bodyNodes.push(
-        h(
-          document,
-          "div",
-          { className: "ar-url-locked" },
-          h(
+      // Quick inline 2-step setup right inside this modal: sign in -> claim personal domain.
+      if (inlineLogin.isSupported) {
+        bodyNodes.push(
+          renderInlineLoginSetupCard({
             document,
-            "span",
-            { className: "ar-url-locked__text" },
-            `https://<your-name>.${baseDomain}/${fixedPath}/`,
-          ),
-        ),
-        h(
-          document,
-          "div",
-          { className: "ar-share-banner is-info" },
-          zh
-            ? "在「设置 → 账号」登录 CodexHost 账号即可免费认领专属域名并一键公网分享（默认 30 天有效）。你也可以先保存为本地互动网页产物。"
-            : "Sign in under Settings → Account to claim a free personal domain and share publicly (30-day TTL), or save locally to Artifacts Library.",
-        ),
-        renderPrivacySwitches(),
-      );
+            zh,
+            baseDomain,
+            fixedPath,
+            pendingLogin: inlineLogin.getPending(),
+            authBusy: inlineLogin.isBusy(),
+            onStartLogin: () => void inlineLogin.start(),
+            onCancelLogin: () => void inlineLogin.cancel(),
+            onReopenAuthUrl: inlineLogin.openUrl,
+            createCopyButton: createMorphCopyButton,
+          }),
+        );
+      }
+
+      bodyNodes.push(renderPrivacySwitches());
 
       if (infoText) {
         bodyNodes.push(h(document, "div", { className: "ar-share-banner is-info" }, infoText));
@@ -1216,13 +1255,28 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
       }
 
       const actions: HTMLElement[] = [];
+      if (statusLoadFailed) {
+        const retryStatusBtn = h(
+          document,
+          "button",
+          {
+            type: "button",
+            className: "ar-share-ghost-btn",
+            disabled: submitting,
+            "data-annual-share-retry-status": "true",
+          },
+          h(document, "span", {}, zh ? "重试检查域名状态" : "Retry Status Check"),
+        );
+        retryStatusBtn.addEventListener("click", () => loadShareStatus(true));
+        actions.push(retryStatusBtn);
+      }
       if (status?.cloudflareConfigured) {
         const cfBtn = h(
           document,
           "button",
           {
             type: "button",
-            className: "ar-share-primary-btn",
+            className: transport.startAccountLogin ? "ar-share-ghost-btn" : "ar-share-primary-btn",
             disabled: submitting,
             "data-annual-share-cloudflare": "true",
           },
@@ -1248,7 +1302,10 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
         "button",
         {
           type: "button",
-          className: status?.cloudflareConfigured ? "ar-share-ghost-btn" : "ar-share-primary-btn",
+          className:
+            transport.startAccountLogin || status?.cloudflareConfigured
+              ? "ar-share-link-btn"
+              : "ar-share-primary-btn",
           disabled: submitting,
           "data-annual-share-local-only": "true",
         },
@@ -1258,11 +1315,11 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
           {},
           savedLocalOnlyArtifactId
             ? zh
-              ? "再次更新本地产物"
-              : "Update Local Artifact"
+              ? "再次更新本地网页"
+              : "Update Local Page"
             : zh
-              ? "存为本地互动网页产物"
-              : "Save to Local Artifacts Library",
+              ? "暂不登录，仅保存本地互动网页"
+              : "Skip sign-in · Save local page only",
         ),
       );
       localBtn.addEventListener("click", () => void handleSaveLocalArtifactOnly());
@@ -1271,45 +1328,52 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
       bodyNodes.push(h(document, "div", { className: "ar-share-actions" }, ...actions));
     }
 
-    const card = h(document, "div", { className: "ar-share-card" }, header, ...bodyNodes);
-    const existingFireworks = backdrop.querySelector<HTMLCanvasElement>(".ar-share-fireworks");
-    backdrop.replaceChildren(card);
-    if (existingFireworks) backdrop.append(existingFireworks);
+    card.replaceChildren(header, ...bodyNodes.filter((node): node is HTMLElement => node !== null));
+  }
+
+  function loadShareStatus(showLoadingSpinner: boolean): void {
+    if (disposed) return;
+    if (showLoadingSpinner) {
+      loadingStatus = true;
+      errorText = null;
+      statusLoadFailed = false;
+      render();
+    }
+    const req = withTimeoutSignal(modalController.signal, SHARE_STATUS_TIMEOUT_MS);
+    void transport
+      .getShareStatus(activeArtifact?.artifactId, req.signal)
+      .then((res) => {
+        if (disposed) return;
+        applyLoadedStatus(res);
+      })
+      .catch((err) => {
+        if (disposed || modalController.signal.aborted) return;
+        // Only surface failure when we do not already have a prefetched snapshot.
+        if (!status) {
+          statusLoadFailed = true;
+          errorText = req.didTimeout()
+            ? zh
+              ? "检查专属域名状态超时，请点下方重试，或直接存为本地互动网页产物。"
+              : "Checking share domain timed out. Retry below or save locally to Artifacts."
+            : err instanceof Error
+              ? err.message
+              : String(err);
+        }
+      })
+      .finally(() => {
+        req.cleanup();
+        if (!disposed) {
+          loadingStatus = false;
+          render();
+        }
+      });
   }
 
   container.append(backdrop);
   render();
 
-  // Load share status & prefill suggested subdomain / existing share asynchronously.
-  void transport
-    .getShareStatus(activeArtifact?.artifactId, modalController.signal)
-    .then((res) => {
-      if (disposed) return;
-      status = res;
-      if (!getClaimedSubdomain() && !subdomainInput) {
-        subdomainInput = suggestSubdomainFromEmail(res.officialAccountEmail);
-      }
-      if (activeArtifact) {
-        const candidates = res.shares.filter(
-          (item) => item.artifactId === activeArtifact!.artifactId && !item.localArtifactDeleted,
-        );
-        const match =
-          candidates.find((item) => item.provider === "official") ??
-          candidates.find((item) => item.provider === "cloudflare_byo");
-        if (match) activeShare = match;
-      }
-    })
-    .catch((err) => {
-      if (!disposed) {
-        errorText = err instanceof Error ? err.message : String(err);
-      }
-    })
-    .finally(() => {
-      if (!disposed) {
-        loadingStatus = false;
-        render();
-      }
-    });
+  // If no prefetched status exists, fetch immediately with timeout; if prefetched, refresh quietly.
+  loadShareStatus(initialStatus === null);
 
   return { dispose };
 }

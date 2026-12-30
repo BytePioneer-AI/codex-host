@@ -171,7 +171,14 @@ export function withInjectedText(
   return {
     text: delivered,
     through: released + pending.length,
-    ...(prefix && { prefix: { length: prefix.length, sha256: sha256(prefix), offset } }),
+    ...(prefix && {
+      prefix: {
+        length: prefix.length,
+        sha256: sha256(prefix),
+        offset,
+        ...(hideInput ? { hideInput: true as const } : {}),
+      },
+    }),
   };
 }
 
@@ -239,7 +246,12 @@ export function prependCompactedRoleInjectedText(
   return {
     text: `${lead}${injected.text}`,
     through: injected.through,
-    prefix: { length: combinedPrefix.length, sha256: sha256(combinedPrefix), offset: 0 },
+    prefix: {
+      length: combinedPrefix.length,
+      sha256: sha256(combinedPrefix),
+      offset: 0,
+      ...(injected.prefix?.hideInput ? { hideInput: true as const } : {}),
+    },
   };
 }
 
@@ -266,6 +278,7 @@ export async function releaseInjectedText(input: {
 export function withoutInjectedText(
   input: HostTextInput[],
   prefix: InjectedTurnPrefix | undefined,
+  options?: { readonly requireParagraphBoundary?: boolean | undefined },
 ): HostTextInput[] {
   const first = input[0];
   if (!prefix || !first || first.text.length < prefix.length) return input;
@@ -298,8 +311,43 @@ export function withoutInjectedText(
     );
     if (start === undefined) return input;
   }
+  if (
+    options?.requireParagraphBoundary &&
+    !first.text.slice(start, start + prefix.length).endsWith("\n\n")
+  ) {
+    return input;
+  }
   const remaining = first.text.slice(0, start) + first.text.slice(start + prefix.length);
   return remaining ? [{ ...first, text: remaining }, ...input.slice(1)] : input.slice(1);
+}
+
+/**
+ * Strip the recorded injected prefix for `turnId`, falling back to any other recorded non-hidden
+ * preamble prefix on the same Thread whose exact SHA-256 hash matches the Turn's text. This
+ * handles steered first Turns whose native history splits into multiple Turns (moving `hostTurnId`
+ * onto the trailing steer Turn while the injected prefix remains at the start of `turn-0`), while
+ * keeping `hideInput` whole-message hiding strictly scoped to its owning `turnId`.
+ */
+export function withoutMatchingInjectedText(
+  input: HostTextInput[],
+  turnId: HostTurnId,
+  prefixes: readonly InjectedTurnPrefix[] | undefined,
+): HostTextInput[] {
+  if (!prefixes?.length) return input;
+  const exact = prefixes.find(({ hostTurnId }) => hostTurnId === turnId);
+  if (exact) {
+    const stripped = withoutInjectedText(input, exact);
+    if (stripped !== input) return stripped;
+  }
+  for (const candidate of prefixes) {
+    if (candidate === exact || candidate.hideInput) continue;
+    // Non-hidden host preambles always terminate with "\n\n"; requiring that boundary and
+    // non-empty remaining input keeps legacy hideInput records (without `hideInput: true`)
+    // from truncating or dropping another Turn's message.
+    const stripped = withoutInjectedText(input, candidate, { requireParagraphBoundary: true });
+    if (stripped !== input && stripped.length > 0) return stripped;
+  }
+  return input;
 }
 
 /**

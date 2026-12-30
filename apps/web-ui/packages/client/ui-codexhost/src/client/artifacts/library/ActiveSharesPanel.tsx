@@ -1,6 +1,6 @@
 /** Lists active online share links (including those for trashed/purged artifacts) with one-click revoke. */
 import { useState, type ReactNode } from "react";
-import { Delete02Icon, LinkSquare02Icon, Share01Icon } from "@hugeicons/core-free-icons";
+import { LinkSquareIcon, ShareIcon, TrashBinTrashIcon } from "@solar-icons/react/linear";
 import type { ArtifactShareRecord } from "@codexhost/shared-contracts/artifacts";
 import { Button, Tag, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArtifactsTranslate } from "../locales.ts";
@@ -25,7 +25,7 @@ export function ActiveSharesPanel({ shares, onRevoke, t }: ActiveSharesPanelProp
     >
       <div className={css.header}>
         <div className={css.titleRow}>
-          <UiIcon icon={Share01Icon} size={14} />
+          <UiIcon icon={ShareIcon} size={14} />
           <span>{t("share.activeLinksTitle")}</span>
           <Tag tone="quiet">{String(shares.length)}</Tag>
         </div>
@@ -61,14 +61,14 @@ export function ActiveSharesPanel({ shares, onRevoke, t }: ActiveSharesPanelProp
                   variant="ghost"
                   size="sm"
                   aria-label={t("share.openLink")}
-                  icon={<UiIcon icon={LinkSquare02Icon} size={13} />}
+                  icon={<UiIcon icon={LinkSquareIcon} size={13} />}
                   onClick={() => window.open(share.shareUrl, "_blank", "noopener,noreferrer")}
                 />
                 <Button
                   variant="outline"
                   size="sm"
                   disabled={isBusy}
-                  icon={<UiIcon icon={Delete02Icon} size={13} />}
+                  icon={<UiIcon icon={TrashBinTrashIcon} size={13} />}
                   onClick={() => {
                     setBusyRef(key);
                     void onRevoke(share).finally(() => setBusyRef(null));

@@ -1890,6 +1890,9 @@ it("WebGroups projects nested Peer C Thread IDs consistently for remote rebind, 
   const events = new EventHub(mkdtempSync(join(tmpdir(), "codexhost-nested-proj-")));
   const peerB = "remote-peer:peer-b" as RemotePeerHostId;
   const peerC = "remote-peer:peer-c" as RemotePeerHostId;
+  // B calls another peer by the same ID the viewer uses for B.
+  const peerDOnB = peerB;
+  const peerDOnViewer = "remote-peer:peer-d" as RemotePeerHostId;
   const rawRoomId = randomUUID();
   const memberId = randomUUID();
   const baseMember = {
@@ -1921,10 +1924,20 @@ it("WebGroups projects nested Peer C Thread IDs consistently for remote rebind, 
     pinned: false,
     createdAt: "2026-12-01T00:00:00.000Z",
     updatedAt: "2026-12-01T00:00:00.000Z",
-    members: [baseMember],
+    members: [
+      baseMember,
+      {
+        ...baseMember,
+        memberId: randomUUID(),
+        hostId: peerDOnB,
+        handle: "worker-d",
+        displayName: "Worker D",
+      },
+    ],
   };
   const peerRecord = {
     hostId: peerB,
+    resolveMemberHostId: (id: string) => (id === peerDOnB ? peerDOnViewer : undefined),
     displayName: "Peer B",
     state: "connected",
     online: true,
@@ -1983,6 +1996,9 @@ it("WebGroups projects nested Peer C Thread IDs consistently for remote rebind, 
     });
     assert.equal(resetReply.ok, true);
     assert.equal((resetReply.value as { previousThreadId: string }).previousThreadId, expectedOldC);
+    const { room } = resetReply.value as { room: GroupRoom };
+    assert.equal(room.members[1]?.threadId, remoteSessionId(peerB, `${peerDOnB}\0thr-shared`));
+    assert.equal(room.remote?.memberHostIds?.[peerDOnB], peerDOnViewer);
 
     const configReply = await rpc.dispatch(GROUPS_UPDATE_MEMBER_CONFIG_METHOD, {
       args: { roomId: projectedRoomId, memberId, thinkingOptionId: "high" },

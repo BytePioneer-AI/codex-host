@@ -114,7 +114,8 @@
 }
 
 /* Preserve slider geometry and the main UI; the opacity row restores its own visibility. */
-:global(body[data-codexhost-wallpaper-previewing]) :where(.mask, .panel, .panel *) {
+:global(body[data-codexhost-wallpaper-previewing])
+  :where(.mask, .panel, .panel *, .nativeStage, .nativeStage *) {
   visibility: hidden !important;
 }
 

@@ -926,6 +926,7 @@ final class SessionWebViewController: UIViewController {
         relayTransport?.invalidateAll()
         relayTransport = nil
         guard let existing = webView else { return }
+        (existing as? SelectionMenuWebView)?.selectionMenuItems = []
         existing.stopLoading()
         existing.navigationDelegate = nil
         existing.uiDelegate = nil
@@ -1932,6 +1933,8 @@ extension SessionWebViewController: WKNavigationDelegate {
         if self.webView === webView {
             notificationClickAttempt = nil
             clearPendingRelayEvents()
+            // A new document starts with no selection; the old page cannot withdraw its items.
+            (webView as? SelectionMenuWebView)?.selectionMenuItems = []
         }
         guard webView === self.webView, !failed, let selectedOrigin else { return }
         if let url = webView.url?.absoluteString, Origin.parse(url) != selectedOrigin {

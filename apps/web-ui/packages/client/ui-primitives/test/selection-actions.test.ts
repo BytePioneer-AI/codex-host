@@ -541,6 +541,30 @@ describe("SelectionActions resilience", () => {
         { id: "extra:ask", label: "Ask" },
       ]);
 
+      // A gate that changes while the selection is held (an answer settling) republishes.
+      await act(async () => {
+        root.render(
+          createElement(SelectionActions, {
+            labels: LABELS,
+            onAdd,
+            extraActions: [{ id: "ask", label: "Ask", available: () => false, onSelect }],
+            container: containerRef,
+          }),
+        );
+      });
+      expect(published.at(-1)).toHaveLength(2);
+      await act(async () => {
+        root.render(
+          createElement(SelectionActions, {
+            labels: LABELS,
+            onAdd,
+            extraActions: [{ id: "ask", label: "Ask", onSelect }],
+            container: containerRef,
+          }),
+        );
+      });
+      expect(published.at(-1)).toHaveLength(3);
+
       // iOS toggles its menu with a tap on the selection; the items must survive it.
       await act(async () => {
         text.parentElement!.dispatchEvent(

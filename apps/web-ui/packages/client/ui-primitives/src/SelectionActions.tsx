@@ -19,7 +19,7 @@
  * native-selection-menu.ts): no popover is drawn, and the comment card opens
  * from the native item.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { isMobileDevice } from "./focus.ts";
@@ -267,6 +267,38 @@ const ADD_ACTION_ID = "add-to-chat";
 const COMMENT_ACTION_ID = "comment";
 const EXTRA_ACTION_PREFIX = "extra:";
 
+interface ActionGates {
+  readonly labels: SelectionActionsLabels;
+  readonly canAdd?: ((host: Element) => boolean) | undefined;
+  readonly canComment?: ((host: Element) => boolean) | undefined;
+  readonly extraActions?: readonly SelectionExtraAction[] | undefined;
+}
+
+function offeredActions(host: Element, gates: ActionGates) {
+  return {
+    showAdd: gates.canAdd === undefined || gates.canAdd(host),
+    showComment: gates.canComment === undefined || gates.canComment(host),
+    extras: gates.extraActions?.filter((action) => action.available?.(host) !== false) ?? [],
+  };
+}
+
+const NO_ITEMS: readonly NativeSelectionMenuItem[] = [];
+
+function nativeMenuItems(
+  selection: AnswerSelection | null,
+  gates: ActionGates,
+): readonly NativeSelectionMenuItem[] {
+  if (selection === null) return NO_ITEMS;
+  const offered = offeredActions(selection.host, gates);
+  const items: NativeSelectionMenuItem[] = [];
+  if (offered.showAdd) items.push({ id: ADD_ACTION_ID, label: gates.labels.addToChat });
+  if (offered.showComment) items.push({ id: COMMENT_ACTION_ID, label: gates.labels.comment });
+  for (const action of offered.extras) {
+    items.push({ id: EXTRA_ACTION_PREFIX + action.id, label: action.label });
+  }
+  return items;
+}
+
 interface ComposingSelection extends AnswerSelection {
   readonly anchor: ResponseAnnotationAnchor | undefined;
   readonly placement: ReturnType<typeof placeSelection>;
@@ -315,8 +347,11 @@ export function SelectionActions({
   // Fixed for the page's lifetime: the shell injects the bridge before any script runs.
   const [nativeMenu] = useState(hasNativeSelectionMenu);
   const nativeOwnerRef = useRef<object>({});
+  // Event handlers read the committed props; synced after each commit, not during render.
   const latestRef = useRef({ labels, onAdd, canAdd, canComment, extraActions });
-  latestRef.current = { labels, onAdd, canAdd, canComment, extraActions };
+  useLayoutEffect(() => {
+    latestRef.current = { labels, onAdd, canAdd, canComment, extraActions };
+  });
 
   const syncLiveSelectionPresence = useCallback((): boolean => {
     const live = window.getSelection();
@@ -328,15 +363,6 @@ export function SelectionActions({
   const closeComposing = useCallback(() => {
     composingRef.current = false;
     setComposing(null);
-  }, []);
-
-  const offeredActions = useCallback((host: Element) => {
-    const { canAdd: add, canComment: comment, extraActions: extras } = latestRef.current;
-    return {
-      showAdd: add === undefined || add(host),
-      showComment: comment === undefined || comment(host),
-      extras: extras?.filter((action) => action.available?.(host) !== false) ?? [],
-    };
   }, []);
 
   // Each runner rechecks its gate: the answer may have changed since the actions were offered.
@@ -429,21 +455,32 @@ export function SelectionActions({
       if (!nativeMenu) return;
       // Publish synchronously: the system menu reads the items when it appears,
       // which can be right after the selection settles.
-      const items: NativeSelectionMenuItem[] = [];
-      if (next !== null) {
-        const { labels: copy } = latestRef.current;
-        const offered = offeredActions(next.host);
-        if (offered.showAdd) items.push({ id: ADD_ACTION_ID, label: copy.addToChat });
-        if (offered.showComment) items.push({ id: COMMENT_ACTION_ID, label: copy.comment });
-        for (const action of offered.extras) {
-          items.push({ id: EXTRA_ACTION_PREFIX + action.id, label: action.label });
-        }
-      }
-      publishNativeSelectionMenu(nativeOwnerRef.current, items, performNative);
+      publishNativeSelectionMenu(
+        nativeOwnerRef.current,
+        nativeMenuItems(next, latestRef.current),
+        performNative,
+      );
     },
-    [nativeMenu, offeredActions, performNative],
+    [nativeMenu, performNative],
   );
-  updateSelectionRef.current = updateSelection;
+  useLayoutEffect(() => {
+    updateSelectionRef.current = updateSelection;
+  }, [updateSelection]);
+
+  // Gates can change while the selection stays put (an answer settles, labels
+  // change); the popover re-evaluates on render, so the native items must too.
+  const nativeItems = nativeMenu
+    ? nativeMenuItems(selection, { labels, canAdd, canComment, extraActions })
+    : NO_ITEMS;
+  const nativeItemsKey = JSON.stringify(nativeItems);
+  useEffect(() => {
+    if (!nativeMenu || composingRef.current) return;
+    publishNativeSelectionMenu(
+      nativeOwnerRef.current,
+      JSON.parse(nativeItemsKey) as NativeSelectionMenuItem[],
+      performNative,
+    );
+  }, [nativeItemsKey, nativeMenu, performNative]);
 
   useEffect(() => {
     if (!nativeMenu) return;
@@ -756,7 +793,11 @@ export function SelectionActions({
     );
   }
   if (selection === null || nativeMenu) return null;
-  const { showAdd, showComment, extras: visibleExtraActions } = offeredActions(selection.host);
+  const {
+    showAdd,
+    showComment,
+    extras: visibleExtraActions,
+  } = offeredActions(selection.host, { labels, canAdd, canComment, extraActions });
   if (!showAdd && !showComment && visibleExtraActions.length === 0) return null;
   const placed = placeSelection(selection.rect, 0, selection.touchBounds);
   return createPortal(

@@ -27,8 +27,8 @@ interface NativeSelectionMenuBridge {
 let activeOwner: object | null = null;
 let activePerform: ((id: string) => void) | null = null;
 let lastPublished = "";
-// The listener lives for the page: the bridge outlasts every surface.
-let listening = false;
+// The listener lives as long as the bridge, which outlasts every surface.
+let subscribedBridge: NativeSelectionMenuBridge | null = null;
 
 /** The shell's bridge, when the page runs inside an app that supports it. */
 function bridge(): NativeSelectionMenuBridge | undefined {
@@ -68,9 +68,16 @@ export function publishNativeSelectionMenu(
   perform: (id: string) => void,
 ): void {
   const target = bridge();
-  if (target === undefined) return;
-  if (!listening) {
-    listening = true;
+  if (target === undefined) {
+    if (activeOwner === owner) {
+      activeOwner = null;
+      activePerform = null;
+    }
+    return;
+  }
+  if (subscribedBridge !== target) {
+    subscribedBridge = target;
+    lastPublished = "";
     target.onAction((action) => {
       activePerform?.(action.id);
     });

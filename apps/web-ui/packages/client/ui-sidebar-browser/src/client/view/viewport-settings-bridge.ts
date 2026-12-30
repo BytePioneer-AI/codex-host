@@ -50,6 +50,24 @@ function normalizeAccepted(
   };
 }
 
+function sameViewportState(
+  left: BrowserViewportSettingsSnapshot,
+  right: BrowserViewportSettingsSnapshot,
+): boolean {
+  if (left.defaultViewport !== right.defaultViewport) return false;
+  if (left.customViewports.length !== right.customViewports.length) return false;
+  return left.customViewports.every((template, index) => {
+    const other = right.customViewports[index];
+    return (
+      other !== undefined &&
+      template.id === other.id &&
+      template.name === other.name &&
+      template.width === other.width &&
+      template.height === other.height
+    );
+  });
+}
+
 /**
  * Create a viewport settings bridge that serializes writes and recomputes each write from the
  * accepted Host settings state, while publishing accepted + pending operations optimistically.
@@ -58,6 +76,8 @@ export function createBrowserViewportSettingsBridge(
   deps: BrowserViewportSettingsBridgeDeps,
 ): BrowserViewportSettingsBridgeHandle {
   let accepted = normalizeAccepted(deps.readAccepted());
+  let observedRaw = accepted;
+  let localConfirmed = false;
   const pending: PendingWrite[] = [];
   const store = createSnapshotStore<BrowserViewportSettingsSnapshot>(accepted);
   let tail: Promise<void> = Promise.resolve();
@@ -69,8 +89,20 @@ export function createBrowserViewportSettingsBridge(
     store.set(applyPending(accepted));
   };
 
+  const syncBase = (): BrowserViewportSettingsSnapshot => {
+    const raw = normalizeAccepted(deps.readAccepted());
+    if (!sameViewportState(raw, observedRaw)) {
+      observedRaw = raw;
+      accepted = raw;
+      localConfirmed = false;
+    } else if (!localConfirmed) {
+      accepted = raw;
+    }
+    return accepted;
+  };
+
   const refresh = (): void => {
-    accepted = normalizeAccepted(deps.readAccepted());
+    syncBase();
     publish();
   };
 
@@ -85,8 +117,7 @@ export function createBrowserViewportSettingsBridge(
     pending.push(entry);
     publish();
     const result = tail.then(async () => {
-      accepted = normalizeAccepted(deps.readAccepted());
-      const baseAccepted = accepted;
+      const baseAccepted = syncBase();
       const nextState = transform(baseAccepted);
       let ok = false;
       try {
@@ -94,7 +125,10 @@ export function createBrowserViewportSettingsBridge(
       } catch {
         ok = false;
       }
-      if (ok) accepted = nextState;
+      if (ok) {
+        accepted = nextState;
+        localConfirmed = true;
+      }
       const index = pending.indexOf(entry);
       if (index !== -1) pending.splice(index, 1);
       publish();

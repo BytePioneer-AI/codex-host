@@ -208,13 +208,45 @@ describe("createBrowserViewportSettingsBridge", () => {
   });
 
   it("refreshes its snapshot when external accepted settings change", () => {
-    const a = template("a");
-    const harness = createHarness({});
-    expect(harness.snapshot().customViewports).toEqual([]);
+    const x = template("x");
+    const c = template("c");
+    const harness = createHarness({ customViewports: [x] });
+    expect(harness.snapshot().customViewports).toEqual([x]);
 
-    harness.setExternal({ defaultViewport: "1440x900", customViewports: [a] });
-    expect(harness.snapshot()).toEqual({ defaultViewport: "1440x900", customViewports: [a] });
+    harness.setExternal({ defaultViewport: "1440x900", customViewports: [x, c] });
+    expect(harness.snapshot()).toEqual({
+      defaultViewport: "1440x900",
+      customViewports: [x, c],
+    });
     harness.dispose();
+  });
+
+  it("keeps a confirmed save ahead of a stale published snapshot", async () => {
+    const x = template("x");
+    const a = template("a");
+    const b = template("b");
+    const harness = createHarness({ customViewports: [x] });
+
+    const savingA = harness.bridge.saveCustomViewport(a);
+    await flush();
+    expect(harness.writes).toHaveLength(1);
+    harness.writes[0]!.deferred.resolve(true);
+    await flush();
+    expect(await savingA).toBe(true);
+    expect(harness.snapshot().customViewports).toEqual([x, a]);
+
+    const savingB = harness.bridge.saveCustomViewport(b);
+    await flush();
+    expect(harness.writes).toHaveLength(2);
+    expect(harness.writes[1]!.kind).toBe("set");
+    expect(harness.writes[1]!.field).toBe("customViewports");
+    expect(harness.writes[1]!.value).toEqual([x, a, b]);
+
+    harness.setExternal({ defaultViewport: "adaptive", customViewports: [x, a, b] });
+    expect(harness.snapshot().customViewports).toEqual([x, a, b]);
+    await harness.settle(1, true);
+    expect(await savingB).toBe(true);
+    expect(harness.snapshot().customViewports).toEqual([x, a, b]);
   });
   it("absorbs an updated accepted snapshot before the next queued write", async () => {
     const a = template("a");

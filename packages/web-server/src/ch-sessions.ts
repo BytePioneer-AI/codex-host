@@ -121,6 +121,7 @@ import {
 import { SessionMessageSearchIndex, extractIndexableMessages } from "./session-message-search.ts";
 import { registerSessionDeletion, threadNotLoaded } from "./session-deletion.ts";
 import { findInLocalSession, searchLocalSessions } from "./session-find-in.ts";
+import { localArchivedChildren } from "./ch-native-archives.ts";
 import { ChThreadTree } from "./ch-thread-tree.ts";
 import { type WebImages, WEB_IMAGE_INPUT, WEB_IMAGE_LIMITS } from "./web-images.ts";
 import { ChAttachments } from "./ch-attachments.ts";
@@ -347,7 +348,7 @@ export class ChSessions {
       return { threadId: hostThreadIdSchema.parse(id) };
     });
     this.pins = new ChPinnedThreads(host, workspaces);
-    this.tree = new ChThreadTree(host, true);
+    this.tree = new ChThreadTree(host, true, localArchivedChildren);
     workspaces.setReferenceArchives([]);
     this.interactions = host.realtime
       ? new ChInteractions(host.realtime, events, (id, message) => {
@@ -593,7 +594,7 @@ export class ChSessions {
     return buildLocalThreadCountNodes(
       this.rows,
       this.tree,
-      archivedOverride ?? new Set(this.workspaces.localArchivedSessionIds()),
+      this.tree.withArchives(archivedOverride ?? this.workspaces.localArchivedSessionIds()),
       new Set(this.workspaces.localPinnedSessionIds()),
       sectionedOverride ?? this.workspaces.sectionMemberIds(),
     );
@@ -2903,6 +2904,7 @@ export class ChSessions {
   }
 
   private updateArchive(id: string, archived: boolean): void {
+    this.tree.forgetArchiveHint(id);
     this.archiveRevision++;
     if (archived) delete this.threads.get(id)?.nativeFirstHistory;
     this.refreshingArchiveChanges?.set(id, archived);
@@ -3414,6 +3416,7 @@ export class ChSessions {
       await this.refreshSectionMove({ threadId: id, sectionId }).catch(() => undefined);
       return { sectionId };
     });
+    const listArchives = () => [...this.tree.withArchives(this.workspaces.archivedSessionIds())];
     rpc.register("session/list", async (args, context) => {
       const {
         includeArchived = false,
@@ -3449,7 +3452,7 @@ export class ChSessions {
         if (draft && !draft.canonicalId)
           return {
             items: [await this.draftSummary(draft, false)],
-            archivedSessionIds: this.workspaces.archivedSessionIds(),
+            archivedSessionIds: listArchives(),
           };
         const id = this.id(sessionId);
         if (id.startsWith("draft-"))
@@ -3475,7 +3478,7 @@ export class ChSessions {
           items: await Promise.all(
             [...direct.values()].map((row) => this.summary(row, undefined, counts)),
           ),
-          archivedSessionIds: this.workspaces.archivedSessionIds(),
+          archivedSessionIds: listArchives(),
         };
       }
       if (typeof includeArchived !== "boolean")
@@ -3497,7 +3500,7 @@ export class ChSessions {
         if (canonicalParentId.startsWith("draft-")) {
           return {
             items: [],
-            archivedSessionIds: this.workspaces.archivedSessionIds(),
+            archivedSessionIds: listArchives(),
             nextCursor: null,
           };
         }
@@ -3623,7 +3626,7 @@ export class ChSessions {
           }
           return ancestor.thread;
         });
-        const archivedSessionIds = this.workspaces.archivedSessionIds();
+        const archivedSessionIds = listArchives();
         const archived = new Set(archivedSessionIds);
         const counts = this.computeDescendantCounts(localArchives);
         if (discoveredArchived) {
@@ -3676,7 +3679,7 @@ export class ChSessions {
           if (this.publishedCatalog?.has(sectionMemberId)) headIds.add(sectionMemberId);
         }
         const pageIds = this.tree.withAncestors(headIds);
-        const archivedSessionIds = this.workspaces.archivedSessionIds();
+        const archivedSessionIds = listArchives();
         const archived = new Set(archivedSessionIds);
         const counts = this.computeDescendantCounts(
           new Set(this.workspaces.localArchivedSessionIds()),
@@ -3707,7 +3710,7 @@ export class ChSessions {
       if (workspaceId !== undefined && scope === undefined)
         return {
           items: [],
-          archivedSessionIds: this.workspaces.archivedSessionIds(),
+          archivedSessionIds: listArchives(),
           nextCursor: null,
         };
       const page = await this.refresh(
@@ -3721,12 +3724,12 @@ export class ChSessions {
         timing.count("resultRows", items.length);
         return {
           items,
-          archivedSessionIds: this.workspaces.archivedSessionIds(),
+          archivedSessionIds: listArchives(),
           nextCursor: page ? nextCatalogCursor(page, includeArchived) : null,
         };
       }
       const pageIds = this.tree.withAncestors(page?.threads.map((row) => row.id) ?? []);
-      const archivedSessionIds = this.workspaces.archivedSessionIds();
+      const archivedSessionIds = listArchives();
       const archived = new Set(archivedSessionIds);
       const counts = this.computeDescendantCounts(
         new Set(this.workspaces.localArchivedSessionIds()),

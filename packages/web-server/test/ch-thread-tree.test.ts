@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
@@ -791,6 +792,47 @@ it("hides a path-only archived Codex ancestor from the root page while retaining
     page.items.find((item) => item.sessionId === child.id)?.projections.values.threadTreeParent,
     parent.id,
   );
+});
+
+it("counts off-page archived children before expansion and returns their IDs on cold lists", async (t) => {
+  const { host, add, call } = fixture(t);
+  nativeCodex(host);
+  const parent = add("native-parent");
+  const live = add("native-live");
+  const archived = add("native-archived");
+  const other = add("native-unrelated");
+  host.parents = { [live.id]: parent.id, [archived.id]: parent.id };
+  host.pageIds = new Set([parent.id]);
+  const home = mkdtempSync(join(tmpdir(), "cold-archives-"));
+  const before = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = home;
+  t.after(() => {
+    if (before === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = before;
+    db.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const db = new DatabaseSync(join(home, "state_5.sqlite"));
+  db.exec("CREATE TABLE threads(id TEXT PRIMARY KEY, archived INTEGER)");
+  const write = db.prepare("INSERT OR REPLACE INTO threads VALUES (?, ?)");
+  write.run(archived.id, 1);
+  write.run(other.id, 1);
+  write.run(live.id, 0);
+  const head = () => call<{ items: Summary[]; archivedSessionIds: string[] }>("session/list");
+  const first = await head();
+  assert.equal(first.items[0]?.projections.values.threadTreeDescendantCount, 1);
+  assert.deepEqual(first.archivedSessionIds, [archived.id]);
+  assert.ok(
+    !host.requests.some((r) => r.method === "thread/read" && r.params.threadId === archived.id),
+  );
+  const children = await call<{ items: Summary[] }>("session/list", { parentSessionId: parent.id });
+  assert.ok(children.items.some((r) => r.sessionId === live.id));
+  assert.ok(!children.items.some((r) => r.sessionId === archived.id));
+  write.run(archived.id, 0);
+  host.changed(archived.id, "thread/unarchived");
+  const next = await head();
+  assert.equal(next.items[0]?.projections.values.threadTreeDescendantCount, 2);
+  assert.ok(!next.archivedSessionIds.includes(archived.id));
 });
 
 it("keeps path-only Codex archives out of cold and cached child pages without losing their parent", async (t) => {

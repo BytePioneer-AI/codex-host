@@ -326,7 +326,7 @@ export class ShellApplication {
   private async initializeAfterReady(): Promise<void> {
     this.applyMacActivationPolicy(this.macIdleActivationPolicy());
 
-    installEmbeddedProtocolHandler(this.uiDir);
+    installEmbeddedProtocolHandler(this.uiDir, () => this.appIcon.getIcon());
     this.wireCapabilities();
     await this.syncInitialNotificationState();
 

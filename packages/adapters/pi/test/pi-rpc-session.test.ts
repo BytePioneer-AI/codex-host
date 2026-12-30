@@ -47,6 +47,8 @@ type Scenario =
   | "manual-compaction"
   | "manual-compaction-stalled"
   | "empty"
+  | "length-thinking"
+  | "length-text"
   | "tools"
   | "long-running"
   | "cancel"
@@ -863,6 +865,22 @@ class FakePiRpcProcess extends EventEmitter {
       this.#output({ type: "turn_end", message: recovered, toolResults: [] });
       this.#output({ type: "agent_end", messages: [recovered], willRetry: false });
       this.#output({ type: "auto_retry_end", success: true, attempt: 1 });
+      this.#settleAgent();
+      return;
+    }
+    if (this.#scenario === "length-thinking" || this.#scenario === "length-text") {
+      const message = {
+        role: "assistant",
+        content: [
+          this.#scenario === "length-thinking"
+            ? { type: "thinking", thinking: "internal" }
+            : { type: "text", text: "partial" },
+        ],
+        stopReason: "length",
+      };
+      this.#output({ type: "message_start", message });
+      this.#output({ type: "message_end", message });
+      this.#output({ type: "turn_end", message, toolResults: [] });
       this.#settleAgent();
       return;
     }
@@ -3037,13 +3055,26 @@ describe("Pi RPC Turn aggregation", () => {
     await rpc.close();
   });
 
-  it("rejects a settled Turn that has no displayable text, Tool, or native error", async () => {
-    const rpc = session("empty");
-    await rpc.start();
+  it.each([
+    ["empty", "settled without displayable output"],
+    ["length-thinking", "stopReason=length"],
+  ] as const)(
+    "reports the cause of a Turn with no displayable output (%s)",
+    async (scenario, reason) => {
+      const rpc = session(scenario);
+      await rpc.start();
+      await expect(rpc.runTurn("synthetic", () => undefined)).rejects.toThrow(reason);
+      await rpc.close();
+    },
+  );
 
-    await expect(rpc.runTurn("synthetic", () => undefined)).rejects.toThrow(
-      "settled without displayable output",
-    );
+  it("preserves displayable Pi text when the response hits the length limit", async () => {
+    const rpc = session("length-text");
+    await rpc.start();
+    await expect(rpc.runTurn("synthetic", () => undefined)).resolves.toMatchObject({
+      text: "partial",
+      cancelled: false,
+    });
     await rpc.close();
   });
 

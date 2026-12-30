@@ -121,6 +121,7 @@ import {
 import { SessionMessageSearchIndex, extractIndexableMessages } from "./session-message-search.ts";
 import { registerSessionDeletion, threadNotLoaded } from "./session-deletion.ts";
 import { findInLocalSession, searchLocalSessions } from "./session-find-in.ts";
+import { localArchivedChildren } from "./ch-native-archives.ts";
 import { ChThreadTree } from "./ch-thread-tree.ts";
 import { type WebImages, WEB_IMAGE_INPUT, WEB_IMAGE_LIMITS } from "./web-images.ts";
 import { ChAttachments } from "./ch-attachments.ts";
@@ -347,7 +348,9 @@ export class ChSessions {
       return { threadId: hostThreadIdSchema.parse(id) };
     });
     this.pins = new ChPinnedThreads(host, workspaces);
-    this.tree = new ChThreadTree(host, true);
+    this.tree = new ChThreadTree(host, true, localArchivedChildren, (ids) =>
+      workspaces.setArchives("archiveHints", ids),
+    );
     workspaces.setReferenceArchives([]);
     this.interactions = host.realtime
       ? new ChInteractions(host.realtime, events, (id, message) => {
@@ -593,7 +596,7 @@ export class ChSessions {
     return buildLocalThreadCountNodes(
       this.rows,
       this.tree,
-      archivedOverride ?? new Set(this.workspaces.localArchivedSessionIds()),
+      this.tree.withArchives(archivedOverride ?? this.workspaces.localArchivedSessionIds()),
       new Set(this.workspaces.localPinnedSessionIds()),
       sectionedOverride ?? this.workspaces.sectionMemberIds(),
     );
@@ -2917,6 +2920,7 @@ export class ChSessions {
       if (row) this.headCatalog?.headIds.add(id);
     }
     this.workspaces.setReferenceArchives([...ids].sort());
+    this.tree.forgetArchiveHint(id);
     this.messageSearch.updateSessionMetadata(id, { archived });
   }
 

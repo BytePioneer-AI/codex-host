@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -51,6 +51,7 @@ import {
 } from "../src/sidebar-browser-prompt.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
+import { runDelegationCli } from "../src/delegation-cli.js";
 
 const tempDirs: string[] = [];
 
@@ -2753,5 +2754,139 @@ describe("ArtifactsService.createUser & codexhost/artifacts/createUser RPC", () 
       registry.close();
       service.close();
     }
+  });
+
+  it("reports missing_runtime_environment diagnostics without leaking values or conflating server FORBIDDEN", async () => {
+    const fetchCalls: string[] = [];
+    const trackingFetch: typeof fetch = async (input) => {
+      fetchCalls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: "FORBIDDEN",
+            message: "threadId does not match the authenticated CodexHost session",
+          },
+        }),
+        { status: 403, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    // 1. Native CODEX_THREAD_ID present, endpoint and token filtered out by shell_environment_policy
+    const nativeOnlyDiagnostic = new PassThrough();
+    const nativeThreadSentinel = "native-codex-thread-secret-id";
+    await expect(
+      runDelegationCli({
+        arguments: ["artifact", "read", "art_01ARZ3NDEKTSV4RRFFQ69G5FAV", "--json"],
+        environment: { CODEX_THREAD_ID: nativeThreadSentinel },
+        diagnosticOutput: nativeOnlyDiagnostic,
+        fetchImpl: trackingFetch,
+      }),
+    ).resolves.toBe(1);
+    const nativeOnlyRaw = nativeOnlyDiagnostic.read()?.toString("utf8") ?? "";
+    expect(nativeOnlyRaw).not.toContain(nativeThreadSentinel);
+    expect(JSON.parse(nativeOnlyRaw)).toEqual({
+      error: {
+        code: "RUNTIME_UNREACHABLE",
+        message: expect.stringMatching(/CODEXHOST_RUNTIME_ENDPOINT.*CODEXHOST_RUNTIME_TOKEN/s),
+        details: {
+          reason: "missing_runtime_environment",
+          missingEnvironmentVariables: ["CODEXHOST_RUNTIME_ENDPOINT", "CODEXHOST_RUNTIME_TOKEN"],
+          nativeCodexRecovery: {
+            recommendedPolicy: {
+              inherit: "all",
+              ignoreDefaultExcludes: true,
+              includeOnlyMustContain: ["CODEXHOST_RUNTIME_ENDPOINT", "CODEXHOST_RUNTIME_TOKEN"],
+            },
+          },
+        },
+      },
+    });
+    const nativeOnlyParsed = JSON.parse(nativeOnlyRaw) as { error: { message: string } };
+    expect(nativeOnlyParsed.error.message).not.toContain("CODEXHOST_THREAD_ID");
+    expect(nativeOnlyParsed.error.message).toContain("shell_environment_policy");
+    expect(fetchCalls).toHaveLength(0);
+
+    // 2. Partial env: only CODEXHOST_RUNTIME_ENDPOINT missing, never leak token or thread id
+    const tokenSentinel = "synthetic-runtime-token-value";
+    await expect(
+      runArtifactCli({
+        command: "read",
+        arguments: ["art_01ARZ3NDEKTSV4RRFFQ69G5FAV", "--json"],
+        environment: {
+          CODEX_THREAD_ID: nativeThreadSentinel,
+          CODEXHOST_RUNTIME_TOKEN: tokenSentinel,
+        },
+        fetchImpl: trackingFetch,
+      }),
+    ).rejects.toSatisfy((error: unknown) => {
+      const err = error as { code?: string; message?: string; details?: Record<string, unknown> };
+      expect(err.code).toBe("RUNTIME_UNREACHABLE");
+      expect(err.message).toContain("CODEXHOST_RUNTIME_ENDPOINT is required.");
+      expect(err.message).not.toContain("CODEXHOST_THREAD_ID");
+      expect(err.message).not.toContain(tokenSentinel);
+      expect(err.message).not.toContain(nativeThreadSentinel);
+      expect(err.details).toMatchObject({
+        reason: "missing_runtime_environment",
+        missingEnvironmentVariables: ["CODEXHOST_RUNTIME_ENDPOINT"],
+      });
+      return true;
+    });
+    expect(fetchCalls).toHaveLength(0);
+
+    // 3. All three variables missing (including whitespace-only values)
+    await expect(
+      runArtifactCli({
+        command: "list",
+        arguments: ["--json"],
+        environment: {
+          CODEXHOST_THREAD_ID: "   ",
+          CODEX_THREAD_ID: "",
+          CODEXHOST_RUNTIME_ENDPOINT: " ",
+          CODEXHOST_RUNTIME_TOKEN: "\t",
+        },
+        fetchImpl: trackingFetch,
+      }),
+    ).rejects.toMatchObject({
+      code: "RUNTIME_UNREACHABLE",
+      details: {
+        reason: "missing_runtime_environment",
+        missingEnvironmentVariables: [
+          "CODEXHOST_THREAD_ID",
+          "CODEXHOST_RUNTIME_ENDPOINT",
+          "CODEXHOST_RUNTIME_TOKEN",
+        ],
+        nativeCodexRecovery: {
+          recommendedPolicy: {
+            inherit: "all",
+            ignoreDefaultExcludes: true,
+            includeOnlyMustContain: ["CODEXHOST_RUNTIME_ENDPOINT", "CODEXHOST_RUNTIME_TOKEN"],
+          },
+        },
+      },
+    });
+    expect(fetchCalls).toHaveLength(0);
+
+    // 4. Server-side FORBIDDEN stays distinct from missing_runtime_environment
+    const endpointSentinel = "http://127.0.0.1:4321";
+    await expect(
+      runArtifactCli({
+        command: "read",
+        arguments: ["art_01ARZ3NDEKTSV4RRFFQ69G5FAV", "--json"],
+        environment: {
+          CODEXHOST_THREAD_ID: "   ",
+          CODEX_THREAD_ID: nativeThreadSentinel,
+          CODEXHOST_RUNTIME_ENDPOINT: endpointSentinel,
+          CODEXHOST_RUNTIME_TOKEN: tokenSentinel,
+        },
+        fetchImpl: trackingFetch,
+      }),
+    ).rejects.toSatisfy((error: unknown) => {
+      const err = error as { code?: string; message?: string; details?: Record<string, unknown> };
+      expect(err.code).toBe("FORBIDDEN");
+      expect(err.message).toBe("threadId does not match the authenticated CodexHost session");
+      expect(err.details?.reason).not.toBe("missing_runtime_environment");
+      return true;
+    });
+    expect(fetchCalls).toHaveLength(1);
   });
 });

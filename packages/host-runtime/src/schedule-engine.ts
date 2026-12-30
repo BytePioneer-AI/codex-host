@@ -220,11 +220,15 @@ export class ScheduleEngine {
         (record.lastRunStatus === "running" || record.lastRunStatus === "queued");
       const stuckDispatchedOnce =
         record.trigger.kind === "once" && record.status === "active" && record.nextRunAt === null;
-      if (wasActiveInterrupted || stuckDispatchedOnce) {
+      const exhaustedActive =
+        record.status === "active" &&
+        record.maxRuns !== undefined &&
+        record.completedRuns >= record.maxRuns;
+      if (wasActiveInterrupted || stuckDispatchedOnce || exhaustedActive) {
         current = await this.#options.store.saveSchedule({
           ...record,
           ...(wasActiveInterrupted ? { lastRunStatus: "interrupted" as const } : {}),
-          ...(stuckDispatchedOnce
+          ...(stuckDispatchedOnce || exhaustedActive
             ? { status: "completed" as const, enabled: false, nextRunAt: null }
             : {}),
           updatedAt: nowMs,
@@ -383,8 +387,19 @@ export class ScheduleEngine {
     if (!check.ok) {
       throw new DelegationControlError("INVALID_ARGUMENT", check.message);
     }
-    const enabled = params.enabled ?? current.enabled;
-    const nextStatus = enabled ? "active" : "paused";
+    const requestedEnabled = params.enabled ?? current.enabled;
+    const maxRuns =
+      params.maxRuns === undefined
+        ? current.maxRuns
+        : params.maxRuns === null
+          ? undefined
+          : params.maxRuns;
+    const completedRuns = requestedEnabled
+      ? completedRunsWhenEnabled(current, maxRuns)
+      : current.completedRuns;
+    const reachedMaxRuns = requestedEnabled && maxRuns !== undefined && completedRuns >= maxRuns;
+    const enabled = requestedEnabled && !reachedMaxRuns;
+    const nextStatus = reachedMaxRuns ? "completed" : enabled ? "active" : "paused";
     if (nextStatus === "active") {
       this.#assertActiveLimit(current.id);
     }
@@ -395,12 +410,6 @@ export class ScheduleEngine {
         "Schedule trigger has no future occurrence after the current time",
       );
     }
-    const maxRuns =
-      params.maxRuns === undefined
-        ? current.maxRuns
-        : params.maxRuns === null
-          ? undefined
-          : params.maxRuns;
 
     const updated: ScheduleRecord = {
       ...current,
@@ -413,7 +422,7 @@ export class ScheduleEngine {
       busyPolicy: params.busyPolicy ?? current.busyPolicy,
       misfirePolicy: params.misfirePolicy ?? current.misfirePolicy,
       silentNoReply: params.silentNoReply ?? current.silentNoReply,
-      completedRuns: enabled ? completedRunsWhenEnabled(current, maxRuns) : current.completedRuns,
+      completedRuns,
       consecutiveFailures: 0,
       checkedThrough: nowMs,
       nextRunAt,

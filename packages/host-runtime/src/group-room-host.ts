@@ -3745,6 +3745,9 @@ export class GroupRoomHost {
           members: room.members,
           senderMemberId: sender?.memberId,
         });
+    if (publishOptions?.viaCli && parsed.hasUnknownTarget) {
+      throw invalid("Unknown group mention target. Check the room roster or use --to @handle.");
+    }
     const mentionAll = !isAgentSender && (input.mentionAll === true || parsed.mentionAll);
     if (isPrivateUserMessage && mentionAll) {
       throw invalid("Private messages cannot mention @all");

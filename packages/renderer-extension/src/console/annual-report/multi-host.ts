@@ -16,7 +16,9 @@ export const ALL_ANNUAL_HOSTS_SCOPE = "\u0000all";
 
 const POLL_INTERVAL_MS = 1_500;
 const MAX_POLL_ATTEMPTS = 40;
-const MAX_REMOTE_CONCURRENCY = 3;
+const MAX_REMOTE_POLL_ATTEMPTS = 10;
+const REMOTE_POLL_BACKOFF_MS = [1_500, 3_000, 5_000, 8_000] as const;
+const MAX_REMOTE_CONCURRENCY = 2;
 const DISCOVER_TIMEOUT_MS = 8_000;
 
 export type AnnualReportRequestFn = (
@@ -323,19 +325,26 @@ export function createAnnualReportMultiHostController(
         state.localFirstSettled = true;
       }
 
-      if (parsed.reading.complete || slot.pollAttempts >= MAX_POLL_ATTEMPTS) {
+      const isRemote = slot.hostId !== LOCAL_ANNUAL_HOST_ID;
+      const maxAttempts = isRemote ? MAX_REMOTE_POLL_ATTEMPTS : MAX_POLL_ATTEMPTS;
+      if (parsed.reading.complete || slot.pollAttempts >= maxAttempts) {
         slot.status = "ready";
         slot.inFlight = false;
         finishedTerminal = true;
       } else {
         slot.status = "scanning";
+        const delayMs = isRemote
+          ? (REMOTE_POLL_BACKOFF_MS[
+              Math.min(slot.pollAttempts, REMOTE_POLL_BACKOFF_MS.length - 1)
+            ] ?? 8_000)
+          : POLL_INTERVAL_MS;
         slot.pollAttempts += 1;
         slot.pollTimer = window.setTimeout(() => {
           slot.pollTimer = undefined;
           if (!disposed && !controller.signal.aborted && !signal.aborted) {
             void runHostScan(state, slot, true);
           }
-        }, POLL_INTERVAL_MS);
+        }, delayMs);
       }
       emitChange();
     } catch (error) {

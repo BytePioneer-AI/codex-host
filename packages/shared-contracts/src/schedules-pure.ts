@@ -754,7 +754,17 @@ export function parseZonedIsoTimestamp(raw: string, timezone: string): number | 
   const trimmed = raw.trim();
   if (!trimmed) return null;
   if (/(?:Z|[+-]\d{2}:?\d{2})$/iu.test(trimmed)) {
-    const parsed = Date.parse(trimmed);
+    // Date.parse normalizes invalid dates such as February 30 instead of rejecting them.
+    const date = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s]|Z)/iu.exec(trimmed);
+    if (date) {
+      const year = Number(date[1]);
+      const month = Number(date[2]);
+      const day = Number(date[3]);
+      if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return null;
+    }
+    // Use ISO parsing for the accepted whitespace separator too: legacy parsing can turn
+    // a literal year such as 0049 into 2049.
+    const parsed = Date.parse(trimmed.replace(/^(\d{4}-\d{2}-\d{2})[T\s]/iu, "$1T"));
     return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
   }
   if (!isValidIanaTimezone(timezone)) return null;

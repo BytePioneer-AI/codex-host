@@ -14,8 +14,12 @@
  * has no single owner and is ignored. Placement follows Desktop — 8px above
  * the selection, drawn upward — except for mobile touch selections, which
  * need clearance for both the native callout and the selection handles.
+ *
+ * Inside the iOS app the actions join the system edit menu instead (see
+ * native-selection-menu.ts): no popover is drawn, and the comment card opens
+ * from the native item.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { isMobileDevice } from "./focus.ts";
@@ -23,6 +27,11 @@ import { observeComposition } from "./keyboard-composition.ts";
 import { layoutMotionFor } from "./layout-motion-gate.ts";
 import { topModal } from "./useModalLayer.ts";
 import { highlightResponseRanges, lastSelectionRect } from "./ResponseAnnotationMarks.tsx";
+import {
+  hasNativeSelectionMenu,
+  publishNativeSelectionMenu,
+  type NativeSelectionMenuItem,
+} from "./native-selection-menu.ts";
 import {
   captureResponseAnnotationAnchor,
   resolveAnswerSelectionRange,
@@ -254,6 +263,42 @@ function placeSelection(
   };
 }
 
+const ADD_ACTION_ID = "add-to-chat";
+const COMMENT_ACTION_ID = "comment";
+const EXTRA_ACTION_PREFIX = "extra:";
+
+interface ActionGates {
+  readonly labels: SelectionActionsLabels;
+  readonly canAdd?: ((host: Element) => boolean) | undefined;
+  readonly canComment?: ((host: Element) => boolean) | undefined;
+  readonly extraActions?: readonly SelectionExtraAction[] | undefined;
+}
+
+function offeredActions(host: Element, gates: ActionGates) {
+  return {
+    showAdd: gates.canAdd === undefined || gates.canAdd(host),
+    showComment: gates.canComment === undefined || gates.canComment(host),
+    extras: gates.extraActions?.filter((action) => action.available?.(host) !== false) ?? [],
+  };
+}
+
+const NO_ITEMS: readonly NativeSelectionMenuItem[] = [];
+
+function nativeMenuItems(
+  selection: AnswerSelection | null,
+  gates: ActionGates,
+): readonly NativeSelectionMenuItem[] {
+  if (selection === null) return NO_ITEMS;
+  const offered = offeredActions(selection.host, gates);
+  const items: NativeSelectionMenuItem[] = [];
+  if (offered.showAdd) items.push({ id: ADD_ACTION_ID, label: gates.labels.addToChat });
+  if (offered.showComment) items.push({ id: COMMENT_ACTION_ID, label: gates.labels.comment });
+  for (const action of offered.extras) {
+    items.push({ id: EXTRA_ACTION_PREFIX + action.id, label: action.label });
+  }
+  return items;
+}
+
 interface ComposingSelection extends AnswerSelection {
   readonly anchor: ResponseAnnotationAnchor | undefined;
   readonly placement: ReturnType<typeof placeSelection>;
@@ -299,6 +344,14 @@ export function SelectionActions({
   // Mirrors whether a non-collapsed selection may exist for this container so
   // idle scroll events short-circuit without walking the DOM or querying Selection.
   const hasNonCollapsedSelectionRef = useRef(false);
+  // Fixed for the page's lifetime: the shell injects the bridge before any script runs.
+  const [nativeMenu] = useState(hasNativeSelectionMenu);
+  const nativeOwnerRef = useRef<object>({});
+  // Event handlers read the committed props; synced after each commit, not during render.
+  const latestRef = useRef({ labels, onAdd, canAdd, canComment, extraActions });
+  useLayoutEffect(() => {
+    latestRef.current = { labels, onAdd, canAdd, canComment, extraActions };
+  });
 
   const syncLiveSelectionPresence = useCallback((): boolean => {
     const live = window.getSelection();
@@ -307,15 +360,135 @@ export function SelectionActions({
     return active;
   }, []);
 
-  const updateSelection = useCallback((next: AnswerSelection | null) => {
-    visibleSelectionRef.current = next;
-    setSelection(next);
-  }, []);
-
   const closeComposing = useCallback(() => {
     composingRef.current = false;
     setComposing(null);
   }, []);
+
+  // Each runner rechecks its gate: the answer may have changed since the actions were offered.
+  const stillInTranscript = useCallback(
+    (host: Element): boolean => host.isConnected && container.current?.contains(host) === true,
+    [container],
+  );
+
+  // `updateSelection` is declared below; runners only call it from event handlers.
+  const updateSelectionRef = useRef<(next: AnswerSelection | null) => void>(() => {});
+
+  const addToChat = useCallback(
+    (current: AnswerSelection) => {
+      const { canAdd: add, onAdd: attach } = latestRef.current;
+      if (!stillInTranscript(current.host) || add?.(current.host) === false) return;
+      // Streaming answers can still append text while a long turn runs, so attach
+      // text-only annotations without fragile DOM offsets until the answer settles.
+      const anchor = current.host.hasAttribute("data-selection-answer-streaming")
+        ? undefined
+        : captureResponseAnnotationAnchor(current.host, current.range);
+      const annotation: SelectionAnnotationDraft =
+        anchor === undefined ? { text: current.text } : { text: current.text, anchor };
+      if (!attach(annotation, current.host)) return;
+      clearSelection(current.host);
+      syncLiveSelectionPresence();
+      updateSelectionRef.current(null);
+    },
+    [stillInTranscript, syncLiveSelectionPresence],
+  );
+
+  const startComment = useCallback(
+    (current: AnswerSelection) => {
+      const { canComment: comment } = latestRef.current;
+      if (!stillInTranscript(current.host) || comment?.(current.host) === false) return;
+      // Capture the live range before the card focuses its input and the
+      // browser collapses the page selection. While streaming, omit the DOM
+      // offset anchor so text-only comments attach reliably even mid-turn.
+      const anchor = current.host.hasAttribute("data-selection-answer-streaming")
+        ? undefined
+        : captureResponseAnnotationAnchor(current.host, current.range);
+      clearSelection(current.host);
+      syncLiveSelectionPresence();
+      // Set before state so a selection frame already queued sees the card.
+      composingRef.current = true;
+      setComposing({
+        ...current,
+        anchor,
+        placement: placeSelection(current.rect, COMMENT_CARD_HEIGHT),
+      });
+      updateSelectionRef.current(null);
+    },
+    [stillInTranscript, syncLiveSelectionPresence],
+  );
+
+  const runExtra = useCallback(
+    (action: SelectionExtraAction, current: AnswerSelection) => {
+      if (!stillInTranscript(current.host) || action.available?.(current.host) === false) return;
+      const anchor = captureResponseAnnotationAnchor(current.host, current.range);
+      const draft: SelectionAnnotationDraft =
+        anchor === undefined ? { text: current.text } : { text: current.text, anchor };
+      if (!action.onSelect(draft, current.host)) return;
+      clearSelection(current.host);
+      syncLiveSelectionPresence();
+      updateSelectionRef.current(null);
+    },
+    [stillInTranscript, syncLiveSelectionPresence],
+  );
+
+  const performNative = useCallback(
+    (id: string) => {
+      const current = visibleSelectionRef.current;
+      if (current === null || composingRef.current) return;
+      if (id === ADD_ACTION_ID) {
+        addToChat(current);
+      } else if (id === COMMENT_ACTION_ID) {
+        startComment(current);
+      } else if (id.startsWith(EXTRA_ACTION_PREFIX)) {
+        const extraId = id.slice(EXTRA_ACTION_PREFIX.length);
+        const action = latestRef.current.extraActions?.find((item) => item.id === extraId);
+        if (action !== undefined) runExtra(action, current);
+      }
+    },
+    [addToChat, runExtra, startComment],
+  );
+
+  const updateSelection = useCallback(
+    (next: AnswerSelection | null) => {
+      visibleSelectionRef.current = next;
+      setSelection(next);
+      if (!nativeMenu) return;
+      // Publish synchronously: the system menu reads the items when it appears,
+      // which can be right after the selection settles.
+      publishNativeSelectionMenu(
+        nativeOwnerRef.current,
+        nativeMenuItems(next, latestRef.current),
+        performNative,
+      );
+    },
+    [nativeMenu, performNative],
+  );
+  useLayoutEffect(() => {
+    updateSelectionRef.current = updateSelection;
+  }, [updateSelection]);
+
+  // Gates can change while the selection stays put (an answer settles, labels
+  // change); the popover re-evaluates on render, so the native items must too.
+  const nativeItems = nativeMenu
+    ? nativeMenuItems(selection, { labels, canAdd, canComment, extraActions })
+    : NO_ITEMS;
+  const nativeItemsKey = JSON.stringify(nativeItems);
+  useEffect(() => {
+    if (!nativeMenu || composingRef.current) return;
+    publishNativeSelectionMenu(
+      nativeOwnerRef.current,
+      JSON.parse(nativeItemsKey) as NativeSelectionMenuItem[],
+      performNative,
+    );
+  }, [nativeItemsKey, nativeMenu, performNative]);
+
+  useEffect(() => {
+    if (!nativeMenu) return;
+    const owner = nativeOwnerRef.current;
+    return () => {
+      publishNativeSelectionMenu(owner, [], () => {});
+    };
+  }, [nativeMenu]);
 
   const sync = useCallback(() => {
     frameRef.current = null;
@@ -411,6 +584,13 @@ export function SelectionActions({
       if (composingRef.current && (commentFieldRef.current?.value.trim() ?? "") !== "") {
         return;
       }
+      if (nativeMenu) {
+        // The system menu decides when it shows. A tap that leaves the selection
+        // in place (iOS toggles the menu that way) must keep the items published,
+        // so only selectionchange updates them here.
+        closeComposing();
+        return;
+      }
       // Long-press may end in pointercancel. Keep its input type through handle drags.
       mobileTouchRef.current = isMobileTouch(event, origin);
       suppressRef.current = true;
@@ -423,6 +603,12 @@ export function SelectionActions({
       if (!syncLiveSelectionPresence()) {
         dismissedRef.current = null;
         updateSelection(null);
+        return;
+      }
+      if (nativeMenu) {
+        // No popover to batch per frame; the menu needs the items before it appears.
+        if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
+        sync();
         return;
       }
       schedule();
@@ -523,7 +709,15 @@ export function SelectionActions({
       if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
       frameRef.current = null;
     };
-  }, [closeComposing, container, schedule, syncLiveSelectionPresence, updateSelection]);
+  }, [
+    closeComposing,
+    container,
+    nativeMenu,
+    schedule,
+    sync,
+    syncLiveSelectionPresence,
+    updateSelection,
+  ]);
 
   const composingRect = composing?.rect;
   const composingRange = composing?.range;
@@ -598,15 +792,14 @@ export function SelectionActions({
       document.body,
     );
   }
-  if (selection === null) return null;
-  const showAdd = canAdd === undefined || canAdd(selection.host);
-  const showComment = canComment === undefined || canComment(selection.host);
-  const visibleExtraActions =
-    extraActions?.filter((action) => action.available?.(selection.host) !== false) ?? [];
+  if (selection === null || nativeMenu) return null;
+  const {
+    showAdd,
+    showComment,
+    extras: visibleExtraActions,
+  } = offeredActions(selection.host, { labels, canAdd, canComment, extraActions });
   if (!showAdd && !showComment && visibleExtraActions.length === 0) return null;
   const placed = placeSelection(selection.rect, 0, selection.touchBounds);
-  const stillInTranscript = (): boolean =>
-    selection.host.isConnected && container.current?.contains(selection.host) === true;
   return createPortal(
     <div
       className={css.popover}
@@ -626,24 +819,7 @@ export function SelectionActions({
       }}
     >
       {showAdd && (
-        <button
-          type="button"
-          className={css.action}
-          onClick={() => {
-            if (!stillInTranscript() || canAdd?.(selection.host) === false) return;
-            // Streaming answers can still append text while a long turn runs, so attach
-            // text-only annotations without fragile DOM offsets until the answer settles.
-            const anchor = selection.host.hasAttribute("data-selection-answer-streaming")
-              ? undefined
-              : captureResponseAnnotationAnchor(selection.host, selection.range);
-            const annotation: SelectionAnnotationDraft =
-              anchor === undefined ? { text: selection.text } : { text: selection.text, anchor };
-            if (!onAdd(annotation, selection.host)) return;
-            clearSelection(selection.host);
-            syncLiveSelectionPresence();
-            updateSelection(null);
-          }}
-        >
+        <button type="button" className={css.action} onClick={() => addToChat(selection)}>
           <svg
             width="13"
             height="13"
@@ -663,29 +839,7 @@ export function SelectionActions({
         </button>
       )}
       {showComment && (
-        <button
-          type="button"
-          className={css.action}
-          onClick={() => {
-            if (!stillInTranscript() || canComment?.(selection.host) === false) return;
-            // Capture the live range before the card focuses its input and the
-            // browser collapses the page selection. While streaming, omit the DOM
-            // offset anchor so text-only comments attach reliably even mid-turn.
-            const anchor = selection.host.hasAttribute("data-selection-answer-streaming")
-              ? undefined
-              : captureResponseAnnotationAnchor(selection.host, selection.range);
-            clearSelection(selection.host);
-            syncLiveSelectionPresence();
-            // Set before state so a selection frame already queued sees the card.
-            composingRef.current = true;
-            setComposing({
-              ...selection,
-              anchor,
-              placement: placeSelection(selection.rect, COMMENT_CARD_HEIGHT),
-            });
-            updateSelection(null);
-          }}
-        >
+        <button type="button" className={css.action} onClick={() => startComment(selection)}>
           <span>{labels.comment}</span>
         </button>
       )}
@@ -695,16 +849,7 @@ export function SelectionActions({
           type="button"
           className={css.action}
           data-selection-extra-action={action.id}
-          onClick={() => {
-            if (!stillInTranscript() || action.available?.(selection.host) === false) return;
-            const anchor = captureResponseAnnotationAnchor(selection.host, selection.range);
-            const draft: SelectionAnnotationDraft =
-              anchor === undefined ? { text: selection.text } : { text: selection.text, anchor };
-            if (!action.onSelect(draft, selection.host)) return;
-            clearSelection(selection.host);
-            syncLiveSelectionPresence();
-            updateSelection(null);
-          }}
+          onClick={() => runExtra(action, selection)}
         >
           <span>{action.label}</span>
         </button>

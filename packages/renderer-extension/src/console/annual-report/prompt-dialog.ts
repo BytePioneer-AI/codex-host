@@ -5,7 +5,7 @@ import {
   resolveRendererSettingsLocale,
   type RendererSettingsLocale,
 } from "../../settings/localization.js";
-import { createTrainTicketIllustration } from "./charts.js";
+import { OTTO_TRAIN_DAY_URI, OTTO_TRAIN_NIGHT_URI, createOttoImage } from "./otto-assets.js";
 import {
   createAnnualReportDialog,
   type AnnualReportHostTarget,
@@ -87,6 +87,7 @@ function mountShadowHost(
 
   const host = ownerDocument.createElement("div");
   host.setAttribute(attribute, "true");
+  host.style.setProperty("-webkit-app-region", "no-drag");
   if (colorScheme && colorScheme !== "inherit") {
     host.style.colorScheme = colorScheme;
   }
@@ -249,7 +250,13 @@ export function openAnnualReportPromptDialog(
               ownerDocument,
               "div",
               { className: "ar-invite-ticket__art" },
-              createTrainTicketIllustration(ownerDocument, theme),
+              createOttoImage(
+                ownerDocument,
+                theme === "night" ? OTTO_TRAIN_NIGHT_URI : OTTO_TRAIN_DAY_URI,
+                "ar-invite-ticket__img",
+                639,
+                213,
+              ),
             ),
           ),
         ),
@@ -278,6 +285,18 @@ export function openAnnualReportPromptDialog(
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
     settle("dismiss");
+  });
+
+  let pointerDownInsideInvite = false;
+  dialog.addEventListener("pointerdown", (event) => {
+    pointerDownInsideInvite = event.target !== dialog;
+  });
+  dialog.addEventListener("click", (event) => {
+    const startedInside = pointerDownInsideInvite;
+    pointerDownInsideInvite = false;
+    if (!startedInside && event.target === dialog) {
+      settle("dismiss");
+    }
   });
 
   render();

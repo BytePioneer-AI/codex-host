@@ -1422,9 +1422,7 @@ fn desktop_environment(
         ));
     }
     environment.extend(desktop_path_overrides::forwarded(env::vars_os()));
-    if let Some(value) = env::var_os("CODEXHOST_CLAUDE_CODE_ENTRYPOINT") {
-        environment.push((OsString::from("CODEXHOST_CLAUDE_CODE_ENTRYPOINT"), value));
-    }
+    environment.extend(host_service::desktop_forwarded_environment());
     #[cfg(target_os = "linux")]
     environment.extend(linux_wayland_runtime_environment(env::vars_os()));
     #[cfg(target_os = "macos")]
@@ -3749,6 +3747,7 @@ mod tests {
                 .env("CODEX_ELECTRON_USER_DATA_PATH", root.join("electron"))
                 .env("CODEXHOST_DEV_VERSION", "0.12.0")
                 .env("CODEXHOST_CLAUDE_CODE_ENTRYPOINT", "cli")
+                .env("CODEXHOST_CLIENT_EVENT_RETENTION_DAYS", "30")
                 .env("OPENAI_API_KEY", "synthetic-not-forwarded")
                 .env_remove(super::REMOTE_SSH_MANAGED_ENV)
                 .output()
@@ -3775,6 +3774,7 @@ mod tests {
             "CODEX_ELECTRON_USER_DATA_PATH",
             "CODEXHOST_DEV_VERSION",
             "CODEXHOST_CLAUDE_CODE_ENTRYPOINT",
+            "CODEXHOST_CLIENT_EVENT_RETENTION_DAYS",
         ] {
             assert!(
                 environment.contains(&(

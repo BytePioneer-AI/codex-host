@@ -24,11 +24,11 @@ import {
   groupAnnualCreditsByHarness,
   resolveArchetypeDisplay,
   resolveJournalTitle,
-  resolvePrivacyFooter,
   type AnnualReportFormatContext,
   type AnnualReportPrivacy,
   type AnnualReportTheme,
 } from "./model.js";
+import { preloadOttoPosterAssets, type LoadedOttoPosterAssets } from "./otto-assets.js";
 
 export interface RenderAnnualReportCanvasOptions {
   readonly report: AnnualReportResult;
@@ -868,6 +868,7 @@ function renderVerticalPosterCanvas(
   ctx: CanvasRenderingContext2D,
   options: RenderAnnualReportCanvasOptions,
   palette: ExportPalette,
+  ottoAssets?: LoadedOttoPosterAssets,
 ): void {
   const { report, classification, ctx: fmt, theme, privacy } = options;
   const isNight = theme === "night";
@@ -885,40 +886,24 @@ function renderVerticalPosterCanvas(
   ctx.textAlign = "left";
   ctx.fillText(fmt.messages.eyebrow, isNight ? 72 : 34, 28);
 
-  if (privacyActive) {
-    const badgeText = fmt.messages.privacyOnBadge;
-    ctx.font = font(12.5, 800);
-    const bw = ctx.measureText(badgeText).width + 32;
-    ctx.fillStyle = "#b8e4c9";
-    roundRectPath(ctx, W - 32 - bw, 22, bw, 28, 14);
-    ctx.fill();
-    ctx.strokeStyle = "#59a47e";
-    ctx.lineWidth = 1.6;
-    roundRectPath(ctx, W - 32 - bw, 22, bw, 28, 14);
-    ctx.stroke();
-    ctx.fillStyle = "#184e43";
-    ctx.textAlign = "center";
-    ctx.fillText(badgeText, W - 32 - bw / 2, 29);
-  } else {
-    ctx.save();
-    ctx.translate(W - 64, 34);
-    ctx.rotate((-4 * Math.PI) / 180);
-    ctx.fillStyle = "#eadbc1";
-    roundRectPath(ctx, -34, -14, 68, 28, 3);
-    ctx.fill();
-    ctx.strokeStyle = "rgba(120, 98, 68, 0.5)";
-    ctx.setLineDash([3, 2]);
-    ctx.beginPath();
-    ctx.moveTo(-18, -12);
-    ctx.lineTo(-18, 12);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.fillStyle = "#1d2e42";
-    ctx.font = font(14, 800);
-    ctx.textAlign = "center";
-    ctx.fillText(String(report.year), 6, -7);
-    ctx.restore();
-  }
+  ctx.save();
+  ctx.translate(W - 64, 34);
+  ctx.rotate((-4 * Math.PI) / 180);
+  ctx.fillStyle = "#eadbc1";
+  roundRectPath(ctx, -34, -14, 68, 28, 3);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(120, 98, 68, 0.5)";
+  ctx.setLineDash([3, 2]);
+  ctx.beginPath();
+  ctx.moveTo(-18, -12);
+  ctx.lineTo(-18, 12);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = "#1d2e42";
+  ctx.font = font(14, 800);
+  ctx.textAlign = "center";
+  ctx.fillText(String(report.year), 6, -7);
+  ctx.restore();
 
   // Main title
   ctx.fillStyle = palette.ink;
@@ -961,8 +946,17 @@ function renderVerticalPosterCanvas(
   );
   drawWashiTape(ctx, tx + 24, ty + 18, 86, 20, -30, isNight ? palette.tapeMint : palette.tapeBlue);
   drawWashiTape(ctx, tx + tw - 24, ty + th - 14, 82, 20, -28, palette.tapeGold);
-  if (isNight) {
-    drawCornerStamp(ctx, tx + tw + 6, ty + 54, 10, "night");
+  if (ottoAssets?.stamp) {
+    ctx.save();
+    ctx.translate(tx + tw - 6, ty + 24);
+    ctx.rotate((7 * Math.PI) / 180);
+    ctx.shadowColor = "rgba(0, 0, 0, 0.28)";
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetY = 4;
+    ctx.drawImage(ottoAssets.stamp, -30, -30, 60, 58);
+    ctx.restore();
+  } else {
+    drawCornerStamp(ctx, tx + tw + 4, ty + 48, 10, isNight ? "night" : "mountain");
   }
 
   const hero = formatHeroVolume(report, classification, fmt);
@@ -974,7 +968,7 @@ function renderVerticalPosterCanvas(
   ctx.fillStyle = "#162e49";
   ctx.font = font(34, 900);
   ctx.textAlign = "center";
-  ctx.fillText(truncate(ctx, hero.primary, tw - 66, font(34, 900)), W / 2, ty + 26);
+  ctx.fillText(truncate(ctx, hero.primary, tw - 66, font(34, 900)), W / 2, ty + 24);
 
   const subParts: string[] = [];
   if (hero.secondary) subParts.push(hero.secondary);
@@ -986,10 +980,27 @@ function renderVerticalPosterCanvas(
   if (subParts.length > 0) {
     ctx.fillStyle = "#263f5b";
     ctx.font = font(16, 800);
-    ctx.fillText(truncate(ctx, subParts.join(" · "), tw - 68, font(16, 800)), W / 2, ty + 72);
+    ctx.fillText(truncate(ctx, subParts.join(" · "), tw - 68, font(16, 800)), W / 2, ty + 68);
   }
 
-  drawDetailedTrain(ctx, tx + 32, ty + 102, tw - 64, 114, isNight);
+  if (ottoAssets?.banner) {
+    const bx = tx + 30;
+    const by = ty + 98;
+    const bw = tw - 60;
+    const bh = 120;
+    ctx.save();
+    roundRectPath(ctx, bx, by, bw, bh, 8);
+    ctx.clip();
+    const imgW = ottoAssets.banner.naturalWidth || 720;
+    const imgH = ottoAssets.banner.naturalHeight || 240;
+    const scale = Math.max(bw / imgW, bh / imgH);
+    const dw = imgW * scale;
+    const dh = imgH * scale;
+    ctx.drawImage(ottoAssets.banner, bx + (bw - dw) / 2, by + (bh - dh) / 2, dw, dh);
+    ctx.restore();
+  } else {
+    drawDetailedTrain(ctx, tx + 32, ty + 102, tw - 64, 114, isNight);
+  }
   ctx.restore();
 
   const archetype = resolveArchetypeDisplay(
@@ -1231,14 +1242,8 @@ function renderVerticalPosterCanvas(
     ctx.fillText(truncate(ctx, archetype.title, 232, font(28, 900)), 0, -14);
     ctx.restore();
 
-    // Bottom privacy footer with GitHub Octocat icon
-    drawGithubAttributionFooter(
-      ctx,
-      W,
-      H - 34,
-      palette,
-      resolvePrivacyFooter(privacy, fmt.messages),
-    );
+    // Bottom attribution with GitHub Octocat icon
+    drawGithubAttributionFooter(ctx, W, H - 34, palette);
     return;
   }
 
@@ -1377,7 +1382,7 @@ function renderVerticalPosterCanvas(
   ctx.fillText(truncate(ctx, archetype.reason, W - 186, font(12, 500)), W / 2, crestY + 174);
 
   // Bottom attribution with GitHub Octocat icon
-  drawGithubAttributionFooter(ctx, W, H - 34, palette, fmt.messages.localSeal);
+  drawGithubAttributionFooter(ctx, W, H - 34, palette);
 }
 
 function drawGithubAttributionFooter(
@@ -1385,13 +1390,13 @@ function drawGithubAttributionFooter(
   canvasWidth: number,
   y: number,
   palette: ExportPalette,
-  prefixText: string,
+  prefixText?: string,
 ): void {
   ctx.save();
   const labelFont = font(11.5, 600);
   ctx.font = labelFont;
-  const prefix = `${prefixText} · `;
-  const prefixW = ctx.measureText(prefix).width;
+  const prefix = prefixText ? `${prefixText} · ` : "";
+  const prefixW = prefix ? ctx.measureText(prefix).width : 0;
   const repoW = ctx.measureText(RECEIPT_GITHUB_LABEL).width;
   const iconSize = 13;
   const iconGap = 5;
@@ -1401,7 +1406,9 @@ function drawGithubAttributionFooter(
   ctx.fillStyle = palette.muted;
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
-  ctx.fillText(prefix, startX, y);
+  if (prefix) {
+    ctx.fillText(prefix, startX, y);
+  }
 
   ctx.save();
   ctx.fillStyle = palette.muted;
@@ -1425,6 +1432,7 @@ function drawGithubAttributionFooter(
 /** Renders the vertical annual journal poster (9:16) onto a 2x DPR Canvas (1080×1920). */
 export function renderAnnualReportToCanvas(
   options: RenderAnnualReportCanvasOptions,
+  ottoAssets?: LoadedOttoPosterAssets,
 ): HTMLCanvasElement {
   const scale = options.scale ?? 2;
   const doc = options.document ?? globalThis.document;
@@ -1439,13 +1447,16 @@ export function renderAnnualReportToCanvas(
 
   ctx.scale(scale, scale);
   const palette = options.theme === "night" ? NIGHT_PALETTE : DAY_PALETTE;
-  renderVerticalPosterCanvas(ctx, options, palette);
+  renderVerticalPosterCanvas(ctx, options, palette, ottoAssets);
   return canvas;
 }
 
-/** Encodes the rendered annual journal Canvas as a 2x PNG Blob. */
-export function renderAnnualReportPngBlob(options: RenderAnnualReportCanvasOptions): Promise<Blob> {
-  const canvas = renderAnnualReportToCanvas(options);
+/** Encodes the rendered annual journal Canvas as a 2x PNG Blob (preloading Retina Otto art). */
+export async function renderAnnualReportPngBlob(
+  options: RenderAnnualReportCanvasOptions,
+): Promise<Blob> {
+  const ottoAssets = await preloadOttoPosterAssets(options.theme);
+  const canvas = renderAnnualReportToCanvas(options, ottoAssets);
   return new Promise<Blob>((resolve, reject) => {
     if (typeof canvas.toBlob === "function") {
       canvas.toBlob((blob) => {

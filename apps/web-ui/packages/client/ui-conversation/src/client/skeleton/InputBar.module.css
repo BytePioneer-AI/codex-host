@@ -796,12 +796,18 @@
 }
 
 /* Transparent borders keep the existing 28px themed circles inside
-   separate 38x44 targets, including simultaneous Stop and Send. */
+   separate 38x44 targets, including simultaneous Stop and Send. The 50%
+   radius (not 999px) keeps the padding-box corners round: 999px clamps
+   to a 19px radius on the 38x44 border box, leaving 14px x 11px radii
+   on the 28x28 padding box, so the "circles" render as squircles with
+   clipped top and bottom corners. 50% gives 19px x 22px outer radii and
+   14px x 14px inner radii, i.e. a true circle. */
 .row[data-phone-toolbar] .add,
 .row[data-phone-toolbar] .primary {
   box-sizing: border-box;
   width: 38px;
   height: 44px;
+  border-radius: 50%;
   background-clip: padding-box;
 }
 

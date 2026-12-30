@@ -78,6 +78,10 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   font-family: inherit;
 }
 
+.codexhost-colored-brand__image {
+  content: var(--dsh-app-icon-image, normal);
+}
+
 .settings-page__content {
   width: 100%;
   max-width: 660px;

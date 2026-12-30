@@ -77,6 +77,7 @@ export class AgentRoleStore {
   });
   private inflight: Promise<readonly AgentRole[]> | undefined;
   private stale = false;
+  private mutationRevision = 0;
 
   constructor(private readonly hostId?: string) {}
 
@@ -100,6 +101,7 @@ export class AgentRoleStore {
       return this.inflight;
     }
     this.stale = false;
+    const mutationRevision = this.mutationRevision;
     this.store.update((draft) => {
       if (draft.status !== "ready") draft.status = "loading";
       draft.error = null;
@@ -113,10 +115,11 @@ export class AgentRoleStore {
     };
     const operation = roleCall<{ roles: AgentRole[] }>("list", args)
       .then(({ roles }) => {
-        this.replace(roles);
+        if (mutationRevision === this.mutationRevision) this.replace(roles);
         return this.store.getSnapshot().roles;
       })
       .catch((error: unknown) => {
+        if (mutationRevision !== this.mutationRevision) return this.store.getSnapshot().roles;
         this.store.update((draft) => {
           draft.status = "error";
           draft.error = error instanceof Error ? error.message : String(error);
@@ -138,7 +141,10 @@ export class AgentRoleStore {
    */
   async save(input: SaveAgentRoleInput): Promise<AgentRole> {
     const { role } = await roleCall<{ role: AgentRole }>("save", { ...input });
-    this.replace([...this.store.getSnapshot().roles.filter((r) => r.slug !== role.slug), role]);
+    this.replaceAfterMutation([
+      ...this.store.getSnapshot().roles.filter((r) => r.slug !== role.slug),
+      role,
+    ]);
     return role;
   }
 
@@ -148,7 +154,7 @@ export class AgentRoleStore {
    */
   async remove(slug: string): Promise<void> {
     await roleCall<{ deleted: boolean }>("delete", { slug });
-    this.replace(this.store.getSnapshot().roles.filter((role) => role.slug !== slug));
+    this.replaceAfterMutation(this.store.getSnapshot().roles.filter((role) => role.slug !== slug));
   }
 
   /** Fetch the curated Role catalog from the Host (cached with mirror fallback). */
@@ -180,6 +186,14 @@ export class AgentRoleStore {
     if (!response.ok || typeof body.avatar !== "string")
       throw new RoleRequestError(body.error ?? `HTTP ${String(response.status)}`, "upload");
     return body.avatar as RoleAvatar;
+  }
+
+  private replaceAfterMutation(roles: readonly AgentRole[]): void {
+    // A successful mutation is newer than any list already in flight. Keep its
+    // acknowledged state and let that read's finally block pull a fresh catalog.
+    this.mutationRevision += 1;
+    if (this.inflight !== undefined) this.stale = true;
+    this.replace(roles);
   }
 
   private replace(roles: readonly AgentRole[]): void {

@@ -6,6 +6,7 @@
 
 :host {
   all: initial;
+  -webkit-app-region: no-drag;
   font-family:
     -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
     "Segoe UI", sans-serif;
@@ -86,10 +87,16 @@ dialog.ar-invite-dialog::backdrop {
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   animation: ar-invite-backdrop-in 180ms ease-out;
+  -webkit-app-region: no-drag;
 }
 
 dialog.ar-invite-dialog[open] {
+  -webkit-app-region: no-drag;
   animation: ar-invite-in 210ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+dialog.ar-invite-dialog[open] * {
+  -webkit-app-region: no-drag;
 }
 
 .ar-invite-card {
@@ -105,7 +112,7 @@ dialog.ar-invite-dialog[open] {
     linear-gradient(to bottom, var(--ar-paper-grid) 1px, transparent 1px);
   background-size: 20px 20px;
   border: 1px solid var(--ar-card-border);
-  border-radius: 18px;
+  border-radius: 26px;
   box-shadow:
     0 24px 48px -14px rgb(0 0 0 / 48%),
     inset 0 1px 0 rgb(255 255 255 / 22%);
@@ -264,15 +271,18 @@ dialog.ar-invite-dialog[data-ar-theme="night"] .ar-invite-tape--tl {
 
 .ar-invite-ticket__art {
   width: 100%;
-  margin-top: 2px;
+  margin-top: 4px;
   overflow: hidden;
-  border-radius: 4px;
+  border-radius: 9px;
 }
 
-.ar-invite-ticket__art svg {
+.ar-invite-ticket__art svg,
+.ar-invite-ticket__img {
   display: block;
   width: 100%;
+  aspect-ratio: 3 / 1;
   height: auto;
+  object-fit: cover;
 }
 
 .ar-invite-desc {

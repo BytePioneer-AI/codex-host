@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -1374,12 +1374,12 @@ it("readTurnState recovers text and generated images only from full public turns
     ],
   };
 
-  const runRead = async (modelProvider = "openai") => {
+  const runRead = async (modelProvider = "openai", groupSteerDigests: string[] = []) => {
     const res = await handlePeerGroupMemberBridgeRequest(
       {
         operation: "readTurnState",
         hostId: "remote-peer:peer-priv" as RemotePeerHostId,
-        input: { threadId: "t-priv", turnId: "turn-priv-1" },
+        input: { threadId: "t-priv", turnId: "turn-priv-1", groupSteerDigests },
       },
       {
         peerManager: {
@@ -1433,6 +1433,14 @@ it("readTurnState recovers text and generated images only from full public turns
   const silence = { id: "a2", type: "agentMessage", text: "[[NO_REPLY]]" };
   pageTurn.items = [prompt, output, { ...silence, phase: "commentary" }];
   assert.deepEqual(await runRead(), { commentaryFallback: "[[NO_REPLY]]" });
+  const digest = createHash("sha256").update("draw").digest("hex");
+  const steer = { ...prompt, id: "u2", content: [{ type: "text", text: "draw" }] };
+  const quiet = { ...silence, phase: "commentary" };
+  pageTurn.items = [prompt, quiet, steer, output];
+  assert.deepEqual(await runRead(), {});
+  assert.deepEqual(await runRead("openai", [digest]), { generatedImages: [PNG] });
+  pageTurn.items = [prompt, steer, output, quiet];
+  assert.deepEqual(await runRead("openai", [digest]), { commentaryFallback: "[[NO_REPLY]]" });
   pageTurn.items = [prompt, output, silence];
   assert.deepEqual(await runRead(), { text: "[[NO_REPLY]]", trailingNoReply: true });
   pageTurn.items = [prompt, output, { id: "a1", type: "agentMessage", text }, silence];

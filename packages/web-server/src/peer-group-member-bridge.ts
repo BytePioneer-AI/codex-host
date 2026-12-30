@@ -109,13 +109,14 @@ function extractGroupTurnFinalFromItems(
   | undefined {
   if (c.hasPrivateGroupInput(items, groupSteerDigests, false, steerDigest)) return {};
 
+  const imageReply = nativeCodex ? c.groupGeneratedImageReply(items) : undefined;
   let lastFinal: string | undefined;
   let lastUnphased: string | undefined;
   let lastPrimaryNoReply: string | undefined;
   let lastCommentary: string | undefined;
   let trailingNoReply = false;
 
-  for (const item of items) {
+  for (const item of imageReply?.replyItems ?? items) {
     if (!isPlainRecord(item) || item.type !== "agentMessage" || typeof item.text !== "string") {
       continue;
     }
@@ -143,7 +144,7 @@ function extractGroupTurnFinalFromItems(
   const silentCommentary =
     primary === undefined && lastCommentary && c.hasGroupNoReplyDirective(lastCommentary);
   const generatedImages =
-    nativeCodex && !trailingNoReply && !silentCommentary ? c.groupGeneratedImageResults(items) : [];
+    !trailingNoReply && !silentCommentary ? (imageReply?.generatedImages ?? []) : [];
   if (primary === undefined && lastCommentary === undefined && !generatedImages.length) {
     return undefined;
   }

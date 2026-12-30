@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
-  groupGeneratedImageResults,
+  groupGeneratedImageReply,
   hasGroupNoReplyDirective,
   hasPrivateGroupInput,
   isGroupNoReply,
@@ -244,10 +244,10 @@ function officialGroupFinal(
   groupSteers?: readonly string[],
 ): GroupTurnFinalResult | undefined {
   if (hasPrivateGroupInput(items, groupSteers)) return undefined;
-  const final = groupTurnFinal(items, groupSteers);
+  const { generatedImages, replyItems } = groupGeneratedImageReply(items);
+  const final = groupTurnFinal(replyItems, groupSteers);
   if (final.trailingNoReply || (final.text && isGroupNoReply(final.text))) return final;
   if (final.commentaryFallback && hasGroupNoReplyDirective(final.commentaryFallback)) return final;
-  const generatedImages = groupGeneratedImageResults(items);
   return generatedImages.length ? { ...final, generatedImages } : final;
 }
 

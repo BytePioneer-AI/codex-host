@@ -92,7 +92,7 @@ import {
 } from "../src/delegation-worktree.js";
 import { normalizePathKey, resolvePathComparisonKey } from "../src/delegation-worktree-paths.js";
 import { codexhostDataDirectory } from "../src/external-clients.js";
-import { readOfficialGroupFinal } from "../src/group-native-turns.js";
+import { readOfficialGroupFinal, readOfficialGroupFinalResult } from "../src/group-native-turns.js";
 import { GroupRoomHost } from "../src/group-room-host.js";
 import { formatGroupQuestionAnswerMessage } from "../src/group-interactions.js";
 import {
@@ -789,6 +789,27 @@ const generatedPng = {
   result:
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
 };
+
+it("scopes native image silence to the latest confirmed group input", async () => {
+  const prompt = { type: "userMessage", content: [{ type: "text", text: "draw" }] };
+  const quiet = { type: "agentMessage", phase: "commentary", text: GROUP_NO_REPLY_MARKER };
+  const read = (items: JsonObject[], confirmed: string[]) =>
+    readOfficialGroupFinalResult(
+      async () => {
+        throw new Error("unexpected fetch for full inline turn");
+      },
+      "thread",
+      { id: "turn", status: "completed", itemsView: "full", items },
+      [],
+      confirmed,
+    );
+  const before = [prompt, quiet, prompt, generatedPng];
+  expect(await read(before, ["draw"])).toEqual({ generatedImages: [generatedPng.result] });
+  expect(await read(before, [])).toEqual({});
+  expect(await read([...before, quiet], ["draw"])).toEqual({
+    commentaryFallback: GROUP_NO_REPLY_MARKER,
+  });
+});
 
 it("starts official Codex Turns natively and publishes only the matching Turn's final text and generated image", async () => {
   const { fixture, call, create, post, read, nativeReply, nativeInitialize } = await setup();

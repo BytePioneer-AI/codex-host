@@ -39,12 +39,16 @@ export const GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES = [
 ] as const;
 
 /** Only completed native outputs. Never follow paths or collect input images or tool previews. */
-export function groupGeneratedImageResults(items: readonly unknown[]): string[] {
+export function groupGeneratedImageReply(items: readonly unknown[]): {
+  generatedImages: string[];
+  replyItems: readonly unknown[];
+} {
   const results = new Set<string>();
   const latestInput = items.findLastIndex(
     (item) => !!item && typeof item === "object" && "type" in item && item.type === "userMessage",
   );
-  for (const item of items.slice(latestInput + 1)) {
+  const replyItems = items.slice(latestInput + 1);
+  for (const item of replyItems) {
     if (!item || typeof item !== "object" || !("type" in item) || item.type !== "imageGeneration")
       continue;
     if (!("status" in item) || item.status !== "completed" || ("failure" in item && item.failure))
@@ -56,7 +60,9 @@ export function groupGeneratedImageResults(items: readonly unknown[]): string[] 
     results.add(data);
     if (results.size === GROUP_MESSAGE_MAX_ATTACHMENTS) break;
   }
-  return [...results];
+  // After validating the entire turn, pair images only with text and silence in their own input.
+  // Preserve the normal text-only fallback when there is no new image.
+  return { generatedImages: [...results], replyItems: results.size ? replyItems : items };
 }
 
 export const BUILTIN_GROUP_AVATAR_OTTER_IDS = [

@@ -219,10 +219,21 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const viewportPendingRef = useRef<Array<{ seq: number; optimistic: string | undefined }>>([]);
   const viewportAppliedRef = useRef(savedViewportValue);
   const viewportMountedRef = useRef(true);
+  const viewportUnmountRef = useRef<() => void>(() => {});
+  viewportUnmountRef.current = () => {
+    if (!viewportMountedRef.current) return;
+    viewportMountedRef.current = false;
+    viewportPendingRef.current = [];
+    const confirmed = viewportConfirmedRef.current.value;
+    if (viewportAppliedRef.current !== confirmed) {
+      viewportAppliedRef.current = confirmed;
+      props.actions.setViewport(tab.id, confirmed);
+    }
+  };
   useEffect(() => {
     viewportMountedRef.current = true;
     return () => {
-      viewportMountedRef.current = false;
+      viewportUnmountRef.current();
     };
   }, []);
   const effectiveViewportValue = savedViewportValue ?? viewportSettings.defaultViewport;

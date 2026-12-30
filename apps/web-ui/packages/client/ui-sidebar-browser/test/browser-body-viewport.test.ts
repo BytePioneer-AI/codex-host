@@ -326,6 +326,41 @@ describe("BrowserBody viewport override confirmation ordering", () => {
     expect(overrideOf(harness.state)).toBe("1440x900");
   });
 
+  it("rolls back an unsaved optimistic override on unmount before a new instance mounts", async () => {
+    const harness = render();
+    click(document.body.querySelector('[data-viewport-row="1440x900"] button'));
+    await flush();
+    expect(overrideOf(harness.state)).toBe("1440x900");
+    click(container!.querySelector("[data-browser-viewport-trigger]"));
+    saveTemplate("800", "600");
+    await flush();
+    expect(overrideOf(harness.state)).toBe(`custom:${harness.saveDeferreds[0]!.template.id}`);
+
+    act(() => {
+      root?.unmount();
+    });
+    root = undefined;
+    container?.remove();
+    container = undefined;
+    document.body.innerHTML = "";
+    expect(overrideOf(harness.state)).toBe("1440x900");
+
+    await act(async () => {
+      harness.saveDeferreds[0]!.deferred.resolve(false);
+    });
+    await flush();
+    expect(overrideOf(harness.state)).toBe("1440x900");
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root?.render(createElement(BrowserBody, harness.props));
+    });
+    await flush();
+    expect(overrideOf(harness.state)).toBe("1440x900");
+  });
+
   it("reverts a failed save to the prior confirmed override", async () => {
     const { state, saveDeferreds } = render("1440x900");
     saveTemplate("800", "600");

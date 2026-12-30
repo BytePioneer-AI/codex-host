@@ -70,7 +70,7 @@ pub(crate) fn saved_settings(data_directory: &Path) -> Option<ProxySettings> {
         eprintln!("codexhost: ignored {SETTINGS_FILE} because its content is not supported");
         return None;
     };
-    let Some(url) = proxy_origin(&saved.proxy_url?) else {
+    let Some(url) = proxy_address(&saved.proxy_url?) else {
         eprintln!("codexhost: ignored the proxy address in {SETTINGS_FILE}");
         return None;
     };
@@ -84,7 +84,7 @@ pub(crate) fn saved_settings(data_directory: &Path) -> Option<ProxySettings> {
 
 /// Accepts and normalizes the same addresses as `networkProxyUrlSchema` in `shared-contracts`,
 /// so a hand-edited file means the same to the Launcher and to Settings.
-fn proxy_origin(value: &str) -> Option<String> {
+fn proxy_address(value: &str) -> Option<String> {
     let value = value.trim();
     let (scheme, authority) = value.split_once("://")?;
     let authority = authority.strip_suffix('/').unwrap_or(authority);
@@ -99,7 +99,8 @@ fn proxy_origin(value: &str) -> Option<String> {
         return None;
     }
     let url = Url::parse(value).ok()?;
-    (url.port() != Some(0)).then(|| url.origin().ascii_serialization())
+    let port = url.port_or_known_default().filter(|port| *port != 0)?;
+    Some(format!("{}://{}:{port}", url.scheme(), url.host_str()?))
 }
 
 /// Whether the environment names a proxy itself; an empty value counts as an explicit opt-out.
@@ -298,6 +299,15 @@ mod tests {
             read(r#"{"version":1,"proxyUrl":" HTTP://127.0.0.1:7890/ ","bypassList":[]}"#),
             Some(app(&[]))
         );
+        for (address, expected) in [
+            ("http://proxy:80", "http://proxy:80"),
+            ("https://proxy", "https://proxy:443"),
+            ("https://[::1]:8443", "https://[::1]:8443"),
+        ] {
+            let text = serde_json::json!({ "version": 1, "proxyUrl": address, "bypassList": [] });
+            let proxy = read(&text.to_string()).and_then(|settings| settings.http_proxy);
+            assert_eq!(proxy.as_deref(), Some(expected));
+        }
         for ignored in [
             "{",
             r#"{"version":2,"proxyUrl":"http://127.0.0.1:7890","bypassList":[]}"#,

@@ -55,6 +55,30 @@ it("reads the saved proxy from the selected Host data directory without exportin
   }
 });
 
+it("replaces a proxy inherited from a running Host instead of treating it as explicit", async () => {
+  const inherited = {
+    PATH: "/bin",
+    HTTPS_PROXY: "http://old.example:7890",
+    no_proxy: "old.example,localhost",
+    NODE_USE_ENV_PROXY: "1",
+    CODEXHOST_APP_PROXY_URL: "http://old.example:7890",
+    CODEXHOST_APP_PROXY_BYPASS_LIST: "old.example",
+  };
+  const { env } = previewLaunch("/packed", {}, inherited);
+  for (const resolution of [{}, { HTTPS_PROXY: "http://new.example:7890" }]) {
+    const resolved = await previewProxyEnvironment(
+      "/native/launcher",
+      env,
+      {},
+      async (_launcher, _args, seen) => {
+        assert.equal(seen.CODEXHOST_APP_PROXY_URL, inherited.CODEXHOST_APP_PROXY_URL);
+        return JSON.stringify(resolution);
+      },
+    );
+    assert.deepEqual(resolved, { PATH: "/bin", ...resolution });
+  }
+});
+
 it("uses the native decision unchanged for direct connections and explicit opt-outs", async () => {
   for (const overlay of [{}, { NODE_USE_ENV_PROXY: "0" }]) {
     const parent = { HTTPS_PROXY: "", ...overlay };

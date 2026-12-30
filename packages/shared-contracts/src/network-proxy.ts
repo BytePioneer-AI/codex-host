@@ -15,7 +15,8 @@ export const NETWORK_PROXY_BYPASS_MAX_ENTRIES = 100;
 
 /**
  * An `http(s)://host[:port]` address. SOCKS is refused because the Host's own requests cannot use
- * it, and credentials because every child process can read the resulting environment.
+ * it, and credentials because every child process can read the resulting environment. The port is
+ * always written out: without one, curl assumes 1080 while other clients use the scheme's default.
  */
 export const networkProxyUrlSchema = z
   .string()
@@ -23,7 +24,10 @@ export const networkProxyUrlSchema = z
   .max(2_048)
   .transform((value, context) => {
     const url = /^https?:\/\/[^\s/?#@\\]+\/?$/iu.test(value) ? URL.parse(value) : null;
-    if (url && url.port !== "0") return url.origin;
+    if (url && url.port !== "0") {
+      const port = url.port || (url.protocol === "https:" ? "443" : "80");
+      return `${url.protocol}//${url.hostname}:${port}`;
+    }
     context.addIssue({
       code: "custom",
       message: "Proxy address must be http://host:port or https://host:port without credentials",

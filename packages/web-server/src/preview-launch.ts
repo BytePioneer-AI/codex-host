@@ -21,6 +21,18 @@ function hostDataDirectory(
     : undefined;
 }
 
+/** Drop what an earlier saved proxy injected; the resolver returns every value that still applies. */
+function withoutAppliedProxy(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const names = Object.keys(environment).map((name) => name.toUpperCase());
+  if (!names.includes("CODEXHOST_APP_PROXY_URL")) return environment;
+  return Object.fromEntries(
+    Object.entries(environment).filter(
+      ([name]) =>
+        !/^(CODEXHOST_APP_PROXY_.+|(HTTP|HTTPS|ALL|NO)_PROXY|NODE_USE_ENV_PROXY)$/iu.test(name),
+    ),
+  );
+}
+
 /**
  * Apply the same native proxy policy as the shared Host and background Web, before Node starts.
  * The data directory only tells the resolver where the saved proxy is; Web receives it as an argument.
@@ -45,7 +57,7 @@ export async function previewProxyEnvironment(
       ...(data ? { CODEXHOST_DATA_DIR: data } : {}),
     }),
   ) as Record<string, string>;
-  return { ...environment, ...proxy };
+  return { ...withoutAppliedProxy(environment), ...proxy };
 }
 
 /** Optional preview paths, port and comma-separated Harness ids. */
@@ -99,6 +111,8 @@ export function previewLaunch(
       const name = key.toUpperCase();
       // A deliberate Host setting, not inherited routing: the isolated Host must listen elsewhere.
       if (name === "CODEXHOST_EXTERNAL_CLIENT_PORT") return true;
+      // Lets the proxy resolver recognize and replace an earlier saved proxy.
+      if (name.startsWith("CODEXHOST_APP_PROXY_")) return true;
       return (
         !name.startsWith("CODEXHOST_") &&
         !["CODEX_CLI_PATH", "NODE_OPTIONS", "NODE_PATH"].includes(name)

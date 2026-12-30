@@ -10,6 +10,8 @@ describe("network proxy settings", () => {
     ["http://127.0.0.1:7890", "http://127.0.0.1:7890"],
     [" HTTP://Proxy.Example:8080/ ", "http://proxy.example:8080"],
     ["https://[::1]:8443", "https://[::1]:8443"],
+    ["http://proxy.example:80", "http://proxy.example:80"],
+    ["https://proxy.example", "https://proxy.example:443"],
   ])("normalizes %s", (input, proxyUrl) => {
     expect(parse(input).data).toEqual({ proxyUrl, bypassList: [] });
   });

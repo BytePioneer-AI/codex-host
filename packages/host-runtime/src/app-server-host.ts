@@ -65,6 +65,7 @@ import { readOfficialImportTimes, type OfficialImportTimes } from "./official-im
 import {
   hasCompletedOfficialTurn,
   isOfficialThreadMissing,
+  readOfficialDelegationThread,
   readOfficialThreadWithRecentTurns,
 } from "./official-thread-read.js";
 import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
@@ -7279,11 +7280,9 @@ export class AppServerHost {
     return { threadId: input.threadId, turnId, harnessId: "codex", cancelled: true };
   }
 
-  async #readFullOfficialDelegationThread(threadId: string) {
-    const response = await this.#requestOfficial("thread/read", {
-      threadId,
-      includeTurns: true,
-    });
+  async #readFullOfficialDelegationThread(threadId: string, input?: ThreadReadInput) {
+    const request = (method: string, params: JsonObject) => this.#requestOfficial(method, params);
+    const response = await readOfficialDelegationThread(request, threadId, input);
     if (isRecord(response.error)) throw officialThreadReadError(response.error);
     const result = isRecord(response.result) ? response.result : null;
     const thread = result && isRecord(result.thread) ? result.thread : null;
@@ -7300,7 +7299,7 @@ export class AppServerHost {
 
   async #readOfficialDelegationThread(input: ThreadReadInput): Promise<DelegationThreadSnapshot> {
     const applyHistory = this.#asyncQuestions.captureHistory(input.threadId);
-    const source = await this.#readFullOfficialDelegationThread(input.threadId);
+    const source = await this.#readFullOfficialDelegationThread(input.threadId, input);
     if (!wasOfficialStatusProbeHistorySkipped()) {
       // Only Turns the full history places before the newest window are provably out of it;
       // a Turn the read does not list may still be running and must keep its questions.

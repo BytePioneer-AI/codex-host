@@ -2132,4 +2132,76 @@ describe("OpenCode v2 forms", () => {
       { action: "*", resource: "*", effect: "allow" },
     ]);
   });
+
+  it.each([
+    {
+      label: "below minimum",
+      field: { key: "count", type: "integer" as const, required: true, minimum: 1, maximum: 10 },
+      value: "0",
+    },
+    {
+      label: "above maximum",
+      field: { key: "count", type: "integer" as const, required: true, minimum: 1, maximum: 10 },
+      value: "11",
+    },
+    {
+      label: "unsafe integer",
+      field: { key: "count", type: "integer" as const, required: true },
+      value: "9007199254740993",
+    },
+    {
+      label: "non-decimal literal",
+      field: { key: "count", type: "integer" as const, required: true },
+      value: "0x10",
+    },
+    {
+      label: "float above maximum",
+      field: { key: "ratio", type: "number" as const, required: true, minimum: 0, maximum: 1 },
+      value: "1.5",
+    },
+  ])("rejects invalid numeric form answer ($label) before replying", async ({ field, value }) => {
+    const form = {
+      id: "form",
+      sessionID: "session",
+      title: "Configure",
+      fields: [field] as [typeof field],
+    };
+    const pending = formInteraction(form, hostTurnIdSchema.parse("turn"));
+    const reply = vi.fn();
+    await expect(
+      replyInteraction({ session: { form: { reply } } } as unknown as OpenCodeClient, pending, {
+        type: "interaction.respond",
+        interactionId: pending.interaction.interactionId,
+        response: { type: "question", answers: { [field.key]: [value] } },
+      }),
+    ).rejects.toThrow(`Invalid number for ${field.key}`);
+    expect(reply).not.toHaveBeenCalled();
+  });
+
+  it("accepts numeric form answers on inclusive bounds", async () => {
+    const form = {
+      id: "form",
+      sessionID: "session",
+      title: "Configure",
+      fields: [
+        { key: "count", type: "integer" as const, required: true, minimum: 1, maximum: 10 },
+        { key: "ratio", type: "number" as const, required: true, minimum: 0, maximum: 1 },
+      ] as [
+        { key: string; type: "integer"; required: boolean; minimum: number; maximum: number },
+        { key: string; type: "number"; required: boolean; minimum: number; maximum: number },
+      ],
+    };
+    const pending = formInteraction(form, hostTurnIdSchema.parse("turn"));
+    const reply = vi.fn();
+    await replyInteraction({ session: { form: { reply } } } as unknown as OpenCodeClient, pending, {
+      type: "interaction.respond",
+      interactionId: pending.interaction.interactionId,
+      response: { type: "question", answers: { count: ["10"], ratio: ["0.5"] } },
+    });
+    expect(reply).toHaveBeenCalledWith({
+      sessionID: "session",
+      formID: "form",
+      answer: { count: 10, ratio: 0.5 },
+    });
+  });
 });

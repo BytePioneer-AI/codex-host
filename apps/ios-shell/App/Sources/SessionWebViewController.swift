@@ -873,7 +873,12 @@ final class SessionWebViewController: UIViewController {
         // or drift from native Liquid Glass overlay coordinates.
         config.defaultWebpagePreferences.preferredContentMode = .mobile
 
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = SelectionMenuWebView(frame: .zero, configuration: config)
+        webView.onSelectionMenuAction = { [weak self, weak webView] actionId in
+            guard let self, let webView, self.webView === webView else { return }
+            let script = NativeBridgeScript.makeSelectionMenuActionDispatchScript(actionId: actionId)
+            webView.evaluateJavaScript(script, completionHandler: nil)
+        }
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.isOpaque = false
         webView.backgroundColor = view.backgroundColor
@@ -921,6 +926,7 @@ final class SessionWebViewController: UIViewController {
         relayTransport?.invalidateAll()
         relayTransport = nil
         guard let existing = webView else { return }
+        (existing as? SelectionMenuWebView)?.selectionMenuItems = []
         existing.stopLoading()
         existing.navigationDelegate = nil
         existing.uiDelegate = nil
@@ -1662,6 +1668,8 @@ extension SessionWebViewController: WKScriptMessageHandler {
             handleUnauthorizedResponse()
         case "haptics":
             handleHapticsMessage(body)
+        case "updateSelectionMenu":
+            (webView as? SelectionMenuWebView)?.selectionMenuItems = NativeSelectionMenuParser.parse(body)
         case "updateHeaderChrome":
             guard !failed, !revoked else {
                 hideHeaderChromeImmediately()
@@ -1925,6 +1933,8 @@ extension SessionWebViewController: WKNavigationDelegate {
         if self.webView === webView {
             notificationClickAttempt = nil
             clearPendingRelayEvents()
+            // A new document starts with no selection; the old page cannot withdraw its items.
+            (webView as? SelectionMenuWebView)?.selectionMenuItems = []
         }
         guard webView === self.webView, !failed, let selectedOrigin else { return }
         if let url = webView.url?.absoluteString, Origin.parse(url) != selectedOrigin {
@@ -2059,9 +2069,15 @@ extension SessionWebViewController: WKUIDelegate {
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        guard let url = navigationAction.request.url else { return nil }
+        // Only the Host page itself may open windows; subframes never hand URLs to Safari.
+        guard webView === self.webView,
+              !failed,
+              let selectedOrigin,
+              navigationAction.sourceFrame.isMainFrame,
+              BrowserBoundary.matchesSecurityOrigin(navigationAction.sourceFrame.securityOrigin, expected: selectedOrigin),
+              let url = navigationAction.request.url else { return nil }
         let target = url.absoluteString
-        if let selectedOrigin, selectedOrigin.allowsWebNavigation(target: target, isMainFrame: true) {
+        if selectedOrigin.allowsWebNavigation(target: target, isMainFrame: true) {
             webView.load(navigationAction.request)
         } else if Origin.parse(target) != nil {
             UIApplication.shared.open(url, options: [:], completionHandler: nil)

@@ -11,6 +11,7 @@ public enum NativeBridgeScript {
     /// - `window.__codexhostMobileHaptics` (v1)
     /// - `window.__codexhostMobileVoiceRecorder` (v1)
     /// - `window.__codexhostNativeHeaderChrome` (v1)
+    /// - `window.__codexhostNativeSelectionMenu` (v1)
     /// - `window.__codexhostMobileNotifications` (v1)
     /// - `window.__codexhostMobileDownloads` (v1)
     /// - Optional `window.__codexhostNativeRelayTransport` (v1, Relay v2 or official entry only)
@@ -52,6 +53,7 @@ public enum NativeBridgeScript {
             downloadsHandlerName: downloadsHandlerName
         )
         let headerChromeSnippet = makeNativeHeaderChromeSnippet()
+        let selectionMenuSnippet = makeNativeSelectionMenuSnippet()
         let voiceRecorderSnippet = makeMobileVoiceRecorderSnippet()
 
         return """
@@ -172,6 +174,8 @@ public enum NativeBridgeScript {
           }
 
         \(headerChromeSnippet)
+
+        \(selectionMenuSnippet)
 
         \(voiceRecorderSnippet)
 
@@ -631,6 +635,63 @@ public enum NativeBridgeScript {
               });
             } catch (_e) {
               window.__codexhostNativeHeaderChrome = headerChromeBridge;
+            }
+          }
+        """
+    }
+
+    private static func makeNativeSelectionMenuSnippet() -> String {
+        """
+          if (!window.__codexhostNativeSelectionMenu) {
+            var selectionMenuListeners = [];
+
+            window.__codexhostDispatchSelectionMenuAction = function (ev) {
+              if (!ev || typeof ev !== "object" || typeof ev.id !== "string" || !ev.id) return;
+              var action = { id: ev.id };
+              var snapshot = selectionMenuListeners.slice();
+              for (var i = 0; i < snapshot.length; i++) {
+                try { snapshot[i](action); } catch (_e) {}
+              }
+            };
+
+            var selectionMenuBridge = Object.freeze({
+              version: 1,
+              update: function (items) {
+                var list = [];
+                if (Array.isArray(items)) {
+                  for (var i = 0; i < items.length; i++) {
+                    var item = items[i];
+                    if (item && typeof item.id === "string" && typeof item.label === "string") {
+                      list.push({ id: item.id, label: item.label });
+                    }
+                  }
+                }
+                postToNative({ action: "updateSelectionMenu", items: list });
+              },
+              onAction: function (listener) {
+                if (typeof listener !== "function") {
+                  return function () {};
+                }
+                selectionMenuListeners.push(listener);
+                var unsubscribed = false;
+                return function () {
+                  if (unsubscribed) return;
+                  unsubscribed = true;
+                  var idx = selectionMenuListeners.indexOf(listener);
+                  if (idx >= 0) selectionMenuListeners.splice(idx, 1);
+                };
+              }
+            });
+
+            try {
+              Object.defineProperty(window, "__codexhostNativeSelectionMenu", {
+                value: selectionMenuBridge,
+                writable: false,
+                configurable: false,
+                enumerable: true
+              });
+            } catch (_e) {
+              window.__codexhostNativeSelectionMenu = selectionMenuBridge;
             }
           }
         """
@@ -1194,6 +1255,10 @@ public enum NativeBridgeScript {
         "window.__codexhostDispatchHeaderChromeAction && window.__codexhostDispatchHeaderChromeAction({id:\(jsonStringLiteral(actionId))});"
     }
 
+    public static func makeSelectionMenuActionDispatchScript(actionId: String) -> String {
+        "window.__codexhostDispatchSelectionMenuAction && window.__codexhostDispatchSelectionMenuAction({id:\(jsonStringLiteral(actionId))});"
+    }
+
     public static func makeHeaderChromeTransitionStateScript(suspended: Bool) -> String {
         "window.__codexhostDispatchHeaderChromeTransition && window.__codexhostDispatchHeaderChromeTransition({suspended:\(suspended ? "true" : "false")});"
     }
@@ -1232,6 +1297,8 @@ public enum NativeBridgeScript {
     /// only the explicitly approved origins. Main-frame & iframe document navigations are handled
     /// by `WKNavigationDelegate` so external links can hand off to Safari.
     public static func makeContentRuleListJSON(allowedOrigins: [Origin]) -> String {
+        // "popup" stays unblocked: WebKit would drop every cross-origin window.open before
+        // createWebViewWith, so "open in default browser" could never reach UIApplication.open.
         var rules: [[String: Any]] = [
             [
                 "trigger": [
@@ -1244,7 +1311,6 @@ public enum NativeBridgeScript {
                         "raw",
                         "svg-document",
                         "media",
-                        "popup",
                     ],
                 ],
                 "action": [

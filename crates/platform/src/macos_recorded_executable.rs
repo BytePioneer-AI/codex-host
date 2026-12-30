@@ -23,12 +23,43 @@ use super::{PlatformError, ProcessSnapshot};
 pub(super) fn unlinked_process_snapshot(
     process_id: u32,
 ) -> Result<Option<ProcessSnapshot>, PlatformError> {
+    recorded_snapshot(process_id, true)
+}
+
+/// Returns the absolute exec path recorded in `KERN_PROCARGS2` while keeping
+/// the same start-time stability check against PID reuse.
+///
+/// Unlike [`unlinked_process_snapshot`], this also covers live macOS processes
+/// whose executable bundle was moved or renamed aside (for example Finder
+/// Replace moving an older `.app` to Trash), where `proc_pidpath` still
+/// succeeds with the displaced path instead of `ENOENT`. Callers MUST prove
+/// process identity another way because `KERN_PROCARGS2` is user-writable.
+pub(super) fn recorded_executable_path(process_id: u32) -> Result<Option<PathBuf>, PlatformError> {
+    Ok(recorded_snapshot(process_id, false)?.map(|snapshot| snapshot.executable))
+}
+
+/// Returns the exec path recorded in `KERN_PROCARGS2` for a live macOS process,
+/// even if its executable bundle was displaced rather than unlinked. That path
+/// lives on the target's writable user stack, so use this only where process
+/// identity is proven independently (for example via `active-update-v1.lock`).
+pub fn process_recorded_executable_path(process_id: u32) -> Result<PathBuf, PlatformError> {
+    recorded_executable_path(process_id)?.ok_or_else(|| {
+        PlatformError::NotFound(format!(
+            "recorded executable path unavailable for PID {process_id}"
+        ))
+    })
+}
+
+fn recorded_snapshot(
+    process_id: u32,
+    require_unlinked: bool,
+) -> Result<Option<ProcessSnapshot>, PlatformError> {
     let native_id = i32::try_from(process_id)
         .map_err(|_| PlatformError::Invalid(format!("PID {process_id} exceeds i32::MAX")))?;
     let Some(before) = bsd_info(native_id) else {
         return Ok(None);
     };
-    if !executable_unlinked(native_id) {
+    if require_unlinked && !executable_unlinked(native_id) {
         return Ok(None);
     }
     let Some(executable) = recorded_exec_path(native_id) else {

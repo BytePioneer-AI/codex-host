@@ -40,6 +40,9 @@ export const MONO_FONT_FAMILY_VARIABLE = "--dsw-font-mono";
 /** Root variable carrying the code font stack override. */
 export const CODE_FONT_FAMILY_VARIABLE = "--ds-font-family-code";
 
+/** Inherited by the embedded Host settings pages, including their shadow roots. */
+const APP_ICON_IMAGE = "--dsh-app-icon-image";
+
 /** Applies theme snapshots to the document; one instance per plugin fiber. */
 export class ThemePresenter {
   /** Token names this presenter wrote in the last apply (its retraction set). */
@@ -116,13 +119,15 @@ export class ThemePresenter {
           link.setAttribute("media", "not all");
         }
       }
-      if (this.appIconLink.href !== snapshot.appIconDataUri) {
+      if (!this.appIconLink.isConnected || this.appIconLink.href !== snapshot.appIconDataUri) {
         this.appIconLink.href = snapshot.appIconDataUri;
+        root.style.setProperty(APP_ICON_IMAGE, `url("${snapshot.appIconDataUri}")`);
       }
       if (!this.appIconLink.isConnected) {
         document.head.appendChild(this.appIconLink);
       }
     } else {
+      root.style.removeProperty(APP_ICON_IMAGE);
       this.restoreStaticFavicons();
       if (this.appIconLink.isConnected) {
         this.appIconLink.remove();
@@ -161,6 +166,7 @@ export class ThemePresenter {
     root.style.removeProperty(UI_FONT_FAMILY_VARIABLE);
     root.style.removeProperty(UI_FONT_OVERRIDE_VARIABLE);
     root.style.removeProperty(CODE_FONT_FAMILY_VARIABLE);
+    root.style.removeProperty(APP_ICON_IMAGE);
     delete root.dataset.dshUiFont;
     delete root.dataset.dshCodeFont;
     delete root.dataset.dshAccentColor;

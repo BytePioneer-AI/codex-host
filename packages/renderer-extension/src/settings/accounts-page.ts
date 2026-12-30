@@ -245,6 +245,7 @@ export function createAccountsSettingsPage(
       const usageByAccountId = new Map<string, AccountUsageViewState>();
       const staleCachedUsageIds = new Set<string>();
       for (const [accountId, entry] of Object.entries(cachedSnapshot?.codexUsage ?? {})) {
+        if (accountId !== currentAccountId) continue;
         usageByAccountId.set(accountId, {
           status: "ready",
           credits: entry.credits,
@@ -584,14 +585,21 @@ export function createAccountsSettingsPage(
         }
       };
 
-      const notifyCodexLiveAccountMutated = (): void => {
-        codexSettledAt = undefined;
+      const clearCodexUsage = (): void => {
         codexUsageSettledAt = undefined;
         usageByAccountId.clear();
         staleCachedUsageIds.clear();
         refreshingUsageIds.clear();
         usageRefreshTokens.clear();
         expandedResetAccounts.clear();
+        resetDialog?.remove();
+        resetDialog = undefined;
+        consumingResetAccountId = null;
+      };
+
+      const notifyCodexLiveAccountMutated = (): void => {
+        codexSettledAt = undefined;
+        clearCodexUsage();
         if (options?.onCodexLiveAccountMutated) {
           loadMessage =
             loadMessage && loadMessageTone === "info"
@@ -1130,10 +1138,7 @@ export function createAccountsSettingsPage(
         credentialImports.section,
       );
 
-      const currentCodex = () =>
-        currentAccountId && !pausedProbes.has(accountsCache.codexAccountProbeKey(currentAccountId))
-          ? accounts.find((a) => a.accountId === currentAccountId)
-          : undefined;
+      const currentCodex = () => accounts.find((a) => a.accountId === currentAccountId);
       const deviceQuota = options?.mountDeviceQuota?.(
         context,
         list,
@@ -1142,7 +1147,11 @@ export function createAccountsSettingsPage(
           loadUsage(accounts, { force: true });
           void refreshHarnessAccounts();
         },
-        currentCodex,
+        () =>
+          currentAccountId &&
+          !pausedProbes.has(accountsCache.codexAccountProbeKey(currentAccountId))
+            ? currentCodex()
+            : undefined,
       );
       if (codexLoadSettled) deviceQuota?.accountChanged();
       const stopCountdowns = mountAccountResetCountdowns(list, messages, context.signal);
@@ -1241,7 +1250,7 @@ export function createAccountsSettingsPage(
               idempotencyKey,
               accountId: account.accountId,
             });
-            if (context.signal.aborted) return;
+            if (context.signal.aborted || resetDialog !== modal) return;
             const outcomeText = resetCreditOutcomeMessage(result.outcome, messages);
             loadMessage = outcomeText;
             loadMessageTone = "info";
@@ -1269,7 +1278,7 @@ export function createAccountsSettingsPage(
             render();
             showResult(outcomeText);
           } catch (error) {
-            if (context.signal.aborted) return;
+            if (context.signal.aborted || resetDialog !== modal) return;
             busy = false;
             consumingResetAccountId = null;
             errorBox.textContent = resetCreditErrorMessage(error, messages);
@@ -1417,7 +1426,9 @@ export function createAccountsSettingsPage(
         openDialog?.updateCandidates(availablePicker);
 
         const query = search.value.trim().toLocaleLowerCase();
-        const devices = deviceQuota?.snapshot();
+        const devices = deviceQuota?.snapshot(
+          currentAccountId ? usageByAccountId.get(currentAccountId) : undefined,
+        );
         const {
           visibleAccounts,
           visibleCodexStandbyRows,
@@ -1858,15 +1869,6 @@ export function createAccountsSettingsPage(
       ): void => {
         const inspect = getClient()?.inspectCodexAccountUsage;
         const saved = [...nextAccounts];
-        const keep = new Set(saved.map((account) => account.accountId));
-        for (const accountId of [...usageByAccountId.keys()]) {
-          if (!keep.has(accountId)) {
-            usageByAccountId.delete(accountId);
-            staleCachedUsageIds.delete(accountId);
-            refreshingUsageIds.delete(accountId);
-            usageRefreshTokens.delete(accountId);
-          }
-        }
         const force = options?.force === true;
         const pending = saved.filter(
           (account) =>
@@ -1964,14 +1966,10 @@ export function createAccountsSettingsPage(
         accountPhase = result.phase;
         accountRevision = result.revision;
         accountInstanceId = result.instanceId;
-        if (initialLoad || !sameCodexQuotaIdentity(previous, currentCodex())) {
-          deviceQuota?.accountChanged();
-        }
-        for (const accountId of expandedResetAccounts) {
-          if (!accounts.some((account) => account.accountId === accountId)) {
-            expandedResetAccounts.delete(accountId);
-          }
-        }
+        // The native list has one slot. Its ID (often "current") can survive an identity change.
+        const changed = !sameCodexQuotaIdentity(previous, currentCodex());
+        if (changed) clearCodexUsage();
+        if (initialLoad || changed) deviceQuota?.accountChanged();
         persistSnapshot();
         loadUsage(accounts);
       };

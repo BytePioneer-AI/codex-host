@@ -12,6 +12,7 @@ import {
 } from "@codexhost/shared-contracts/constants";
 import type { WebServerCall } from "../web-usage-statistics-source.js";
 import { formatCodexSlotPlan, type UnifiedExternalAccountRow } from "./accounts-list.js";
+import { hasVisibleCodexUsage, type AccountUsageViewState } from "./accounts-usage.js";
 import type { RendererSettingsPageMountContext } from "./core.js";
 import type { RendererSettingsMessages } from "./localization.js";
 import en from "./device-quota/locales/en.json" with { type: "json" };
@@ -27,7 +28,7 @@ export type MountDeviceQuota = (
   readonly pending: boolean;
   refresh: () => void;
   accountChanged: () => void;
-  snapshot: () => {
+  snapshot: (usage: AccountUsageViewState | undefined) => {
     sources: string;
     rows: UnifiedExternalAccountRow[];
   };
@@ -127,9 +128,12 @@ export function mountDeviceQuota(
       },
       refresh: () => void load(true),
       accountChanged,
-      snapshot() {
+      snapshot(usage) {
+        const current = currentCodex();
         const matchCurrent =
-          matchedAccount && sameCodexQuotaIdentity(matchedAccount, currentCodex());
+          current &&
+          sameCodexQuotaIdentity(matchedAccount, current) &&
+          hasVisibleCodexUsage(current, usage, messages);
         const rows: UnifiedExternalAccountRow[] = [];
         let sources = "";
         for (const group of groupDeviceQuotas(devices)) {

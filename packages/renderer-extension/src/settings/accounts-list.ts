@@ -17,6 +17,7 @@ import { accountDisplayText } from "./account-privacy.js";
 import { resolveCachedQuotaSummary } from "./harness-auth.js";
 import {
   accountUsageColumnLabel,
+  codexUsageFilter,
   renderAccountCreditBalanceBadge,
   renderAccountResetCredits,
   renderAccountUsageGrid,
@@ -559,7 +560,7 @@ export function renderCodexAccountRow(
           messages,
           input.display,
           input.onRetry,
-          account.planType === "pro" ? "weekly-only" : "all",
+          codexUsageFilter(account),
         );
 
   const actions = document.createElement("div");

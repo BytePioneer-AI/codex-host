@@ -106,7 +106,7 @@ function createCodexMultiSlotStatus(overrides: Partial<HarnessAuthStatus> = {}):
 
 function createLiveCodexList(
   email = "alice@example.com",
-  planType: "team" | "plus" = "team",
+  planType: "team" | "plus" | "pro" = "team",
   accountId = "acct-alice",
 ): CodexAccountListResult {
   return {
@@ -320,6 +320,87 @@ describe("Codex multi-account settings page UI", () => {
       mounted.dispose();
     }
   });
+
+  it("drops the previous reading when another Codex identity reuses the current ID", async () => {
+    let account = createLiveCodexList("alice@example.com", "plus", "current");
+    let publish!: (next: CodexAccountListResult) => void;
+    const mounted = mountPage({
+      listCodexAccounts: async () => account,
+      subscribeCodexAccounts(listener) {
+        publish = listener;
+        return () => {};
+      },
+      inspectCodexAccountUsage: async ({ accountId }) => ({
+        ...createLiveCodexUsage(),
+        accountId,
+        accountCredits: {
+          periodType: "five_hour",
+          usedPercent: account.accounts[0]?.email === "alice@example.com" ? 25 : 58,
+        },
+      }),
+    });
+    try {
+      const row = () => mounted.content.querySelector('[data-account-id="current"]')?.textContent;
+      await vi.waitFor(() => expect(row()).toContain("75%"));
+      account = { ...createLiveCodexList("bob@example.com", "plus", "current"), revision: 2 };
+      publish(account);
+      expect(row()).not.toContain("75%");
+      await vi.waitFor(() => expect(row()).toContain("42%"));
+    } finally {
+      mounted.dispose();
+    }
+  });
+
+  it.each(["error", "empty", "filtered"])(
+    "keeps matching peer quota visible when the local reading is %s",
+    async (state) => {
+      const subscriptionKey = "c".repeat(64);
+      const mounted = mountPage(
+        {
+          listCodexAccounts: async () => createLiveCodexList("alice@example.com", "pro"),
+          inspectCodexAccountUsage: async () => {
+            if (state === "error") throw new Error("Local account unavailable");
+            return {
+              ...createLiveCodexUsage(),
+              accountCredits:
+                state === "empty" ? undefined : { periodType: "five_hour", usedPercent: 25 },
+            };
+          },
+        },
+        {
+          pageOptions: {
+            mountDeviceQuota: mountDeviceQuota(rendererSettingsMessages("zh-CN"), async () => [
+              {
+                deviceId: "peer",
+                name: "Workstation",
+                state: "ready",
+                localCodexMatch: subscriptionKey,
+                rows: [
+                  {
+                    harnessId: CODEX_ID,
+                    harnessName: "Codex",
+                    subscriptionKey,
+                    credits: { periodType: "seven_day", usedPercent: 16 },
+                  },
+                ],
+              },
+            ]),
+          },
+        },
+      );
+      try {
+        const { content } = mounted;
+        await vi.waitFor(() => expect(content.textContent).toContain("Workstation"));
+        expect(content.querySelectorAll(".settings-account-row")).toHaveLength(2);
+        expect(content.textContent).toContain("84%");
+        expect(content.querySelector('[data-account-id="acct-alice"]')?.textContent).not.toContain(
+          "Workstation",
+        );
+      } finally {
+        mounted.dispose();
+      }
+    },
+  );
 
   it("uses the new account's probe preference for device matching after a switch", async () => {
     let switchAccount!: (next: CodexAccountListResult) => void;

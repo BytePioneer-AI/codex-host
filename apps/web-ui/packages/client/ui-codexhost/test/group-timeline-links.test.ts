@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { REMOTE_PEER_FILE_PROXY_PATH, type GroupRoom } from "@codexhost/shared-contracts";
+import {
+  harnessIdSchema,
+  hostThreadIdSchema,
+  REMOTE_PEER_FILE_PROXY_PATH,
+  type GroupRoom,
+} from "@codexhost/shared-contracts";
 import type { WorkspaceFileStat } from "@deepseek-ai/dsh-api-workspace-files/types";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
@@ -29,6 +34,12 @@ import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/c
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import { resolveThreadLinkSessionId } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import { GROUP_MEMORY_TAB_KIND } from "../src/client/groups/register-group-memory-sidebar.tsx";
+import {
+  isGroupThreadTargetOffline,
+  isUnindexedRemoteGroupThread,
+  type RemotePeerSummaryLike,
+} from "../src/client/groups/derive.ts";
+import { groupThreadTarget } from "../src/client/groups/subsessions.ts";
 import { GroupStore, type GroupStoreCallbacks } from "../src/client/groups/store.ts";
 
 function makeRoom(overrides: Partial<GroupRoom> = {}): GroupRoom {
@@ -1507,6 +1518,90 @@ describe("openGroupWorkspaceFile", () => {
     expect(unavailable).toHaveBeenCalledTimes(2);
     expect(opened).toEqual([direct, "shared"]);
     expect(store.store.getSnapshot().returnToGroupThreadId).toBe("shared");
+  });
+
+  it("checks the direct target host for preview offline state and avoids misclassifying local-mapped seats as unindexed remote", () => {
+    const owner = "remote-peer:owner";
+    const directHost = "remote-peer:direct";
+    const scoped = (host: string) =>
+      `web-remote:${btoa(JSON.stringify([owner, `${host}\0shared`])).replace(/=+$/u, "")}`;
+    const room = makeRoom({
+      remote: {
+        hostId: owner,
+        displayName: "Owner",
+        state: "connected",
+        memberHostIds: { "remote-peer:c": directHost, "remote-peer:self": "local" },
+      },
+    });
+    const seat = (hostId: string) => ({
+      harnessId: harnessIdSchema.parse("codex"),
+      lastDeliveredSeq: 0,
+      hostId,
+      threadId: hostThreadIdSchema.parse(scoped(hostId)),
+    });
+    const remoteMember = seat("remote-peer:c");
+    const localMappedMember = seat("remote-peer:self");
+    const unmappedMember = seat("remote-peer:missing");
+
+    const directTarget = groupThreadTarget(room, remoteMember.threadId);
+    const localTarget = groupThreadTarget(room, localMappedMember.threadId);
+    const unmappedTarget = groupThreadTarget(room, unmappedMember.threadId);
+    expect(directTarget).toBe(
+      resolveThreadLinkSessionId("thread://shared?hostId=remote-peer:direct"),
+    );
+    expect(localTarget).toBe("shared");
+    expect(unmappedTarget).toBeUndefined();
+
+    const peers = new Map<string, RemotePeerSummaryLike>([
+      [owner, { hostId: owner, displayName: "Owner", state: "connected", online: true }],
+      [directHost, { hostId: directHost, displayName: "Direct", state: "offline", online: false }],
+    ]);
+    expect(isGroupThreadTargetOffline(remoteMember, room, directTarget, undefined, peers)).toBe(
+      true,
+    );
+    expect(isGroupThreadTargetOffline(localMappedMember, room, localTarget, undefined, peers)).toBe(
+      false,
+    );
+    expect(isGroupThreadTargetOffline(unmappedMember, room, unmappedTarget, undefined, peers)).toBe(
+      false,
+    );
+
+    peers.set(directHost, {
+      hostId: directHost,
+      displayName: "Direct",
+      state: "connected",
+      online: true,
+    });
+    expect(isGroupThreadTargetOffline(remoteMember, room, directTarget, undefined, peers)).toBe(
+      false,
+    );
+
+    const offlineRoom = { ...room, remote: { ...room.remote!, state: "offline" } };
+    peers.set(owner, { hostId: owner, displayName: "Owner", state: "offline", online: false });
+    expect(
+      isGroupThreadTargetOffline(unmappedMember, offlineRoom, unmappedTarget, undefined, peers),
+    ).toBe(true);
+    expect(
+      isGroupThreadTargetOffline(localMappedMember, offlineRoom, localTarget, undefined, peers),
+    ).toBe(false);
+
+    const emptySessions: Pick<SessionListState, "byId"> = { byId: {} };
+    const emptyStatuses = new Map();
+    expect(
+      isUnindexedRemoteGroupThread(localMappedMember, room, emptySessions, emptyStatuses),
+    ).toBe(false);
+    expect(isUnindexedRemoteGroupThread(unmappedMember, room, emptySessions, emptyStatuses)).toBe(
+      false,
+    );
+    expect(isUnindexedRemoteGroupThread(remoteMember, room, emptySessions, emptyStatuses)).toBe(
+      true,
+    );
+    const indexedSessions: Pick<SessionListState, "byId"> = {
+      byId: { [directTarget as SessionId]: {} as SessionListState["byId"][SessionId] },
+    };
+    expect(isUnindexedRemoteGroupThread(remoteMember, room, indexedSessions, emptyStatuses)).toBe(
+      false,
+    );
   });
 
   it("syncs returnToGroupThreadId and dismissed state when jumpToMemberThread opens a fallback, ignoring superseded opens", () => {

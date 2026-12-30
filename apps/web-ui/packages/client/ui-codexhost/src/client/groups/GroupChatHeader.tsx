@@ -15,7 +15,7 @@ import { AltArrowDownIcon, Tuning2Icon } from "@solar-icons/react/linear";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { GroupMember, GroupMemberUsageSnapshot, GroupRoom } from "@codexhost/shared-contracts";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
-import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
@@ -44,6 +44,7 @@ import {
   deriveMemberRuntimeStatus,
   deriveRoomDelegatedThreads,
   isRemoteGroupPeerOffline,
+  isUnindexedRemoteGroupThread,
   resolveMemberHost,
   resolveRoomWorkspaceLabel,
   roomRemoteHostSummaries,
@@ -53,7 +54,6 @@ import {
 import { GroupAvatarPopover } from "./GroupAvatarPopover.tsx";
 import { GroupRoomAvatar, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import type { MemberPreviewControl } from "./GroupMemberPreview.tsx";
-import { groupThreadTarget } from "./subsessions.ts";
 import { GroupSubsessionsMenu } from "./GroupSubsessionsMenu.tsx";
 import { CompactContextIcon, GroupUsagePopover } from "./GroupUsagePopover.tsx";
 import { groupsApi } from "./api.ts";
@@ -610,18 +610,8 @@ export const GroupChatHeader = memo(function GroupChatHeader({
         })
       : t("filter.tooltip");
 
-  const isUnindexedRemoteThread = (member: GroupMember): boolean => {
-    const host = resolveMemberHost(member, room, workspacesSnapshot, peersByHostId);
-    if (!host.isRemote || member.harnessId !== "codex" || member.lastDeliveredSeq > 0) {
-      return false;
-    }
-    const sid = groupThreadTarget(room, member.threadId) as SessionId | undefined;
-    if (!sid) return false;
-    return sessionList.byId[sid] === undefined && sessionStatuses.get(sid) === undefined;
-  };
-
   const handleJumpMemberThread = (member: GroupMember): void => {
-    if (isUnindexedRemoteThread(member)) {
+    if (isUnindexedRemoteGroupThread(member, room, sessionList, sessionStatuses)) {
       setJumpHint(t("member.jumpPendingToast", { name: member.displayName }));
       return;
     }
@@ -1666,7 +1656,12 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   : showMemberHostBadge
                     ? ` · ${memberHost.displayName}`
                     : "";
-                const pendingRemote = isUnindexedRemoteThread(member);
+                const pendingRemote = isUnindexedRemoteGroupThread(
+                  member,
+                  room,
+                  sessionList,
+                  sessionStatuses,
+                );
                 const expanded = preview?.memberId === member.memberId;
                 const canPreview = preview && !pendingRemote && !memberOffline;
                 const canTogglePreview = Boolean(preview && (expanded || canPreview));

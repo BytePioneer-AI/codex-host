@@ -62,9 +62,10 @@ import {
   deriveMemberRuntimeStatus,
   deriveRoomDelegatedThreads,
   deriveRoomNeedsYou,
+  isGroupThreadTargetOffline,
   isMemberHostOffline,
   isRemoteGroupPeerOffline,
-  resolveMemberHost,
+  isUnindexedRemoteGroupThread,
   visibleRoomMembers,
 } from "./derive.ts";
 import { resolveGroupWorkspaceSessionId } from "./open-file.ts";
@@ -1034,23 +1035,14 @@ export function GroupChatPage({
     (member: GroupMember) => {
       const currentRoom = roomRef.current;
       if (currentRoom === undefined) return;
-      const host = resolveMemberHost(member, currentRoom, workspacesSnapshot, remotePeersByHostId);
-      const sid = groupThreadTarget(currentRoom, member.threadId) as SessionId | undefined;
-      const isUnindexedRemote =
-        sid !== undefined &&
-        host.isRemote &&
-        member.harnessId === "codex" &&
-        member.lastDeliveredSeq <= 0 &&
-        sessionList.byId[sid] === undefined &&
-        sessionStatuses.get(sid) === undefined;
-      if (isUnindexedRemote) {
+      if (isUnindexedRemoteGroupThread(member, currentRoom, sessionList, sessionStatuses)) {
         groupStore.showNotice(t("member.jumpPendingToast", { name: member.displayName }));
         return;
       }
       setAddMemberOpen(false);
       groupStore.jumpToMemberThread(currentRoom.roomId, member.threadId);
     },
-    [groupStore, remotePeersByHostId, sessionList.byId, sessionStatuses, t, workspacesSnapshot],
+    [groupStore, sessionList, sessionStatuses, t],
   );
 
   const pendingDeliveries = useMemo(
@@ -2031,10 +2023,13 @@ export function GroupChatPage({
                 member={previewMember}
                 target={previewTarget}
                 sessions={sessions}
-                offline={
-                  remotePeerOffline ||
-                  isMemberHostOffline(previewMember, room, workspacesSnapshot, remotePeersByHostId)
-                }
+                offline={isGroupThreadTargetOffline(
+                  previewMember,
+                  room,
+                  previewTarget,
+                  workspacesSnapshot,
+                  remotePeersByHostId,
+                )}
                 renderSlot={renderSlot}
                 SessionProvider={SessionProvider}
                 onCollapse={() => setPreview(null)}

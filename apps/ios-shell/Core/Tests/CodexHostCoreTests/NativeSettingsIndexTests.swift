@@ -66,8 +66,9 @@ struct NativeSettingsIndexTests {
     }
 
     @Test func settingsEventScriptEscapesIds() {
-        let script = NativeBridgeScript.makeSettingsEventDispatchScript(.select("a\"b"))
-        #expect(script.contains("id:\"a\\\"b\""))
+        let script = NativeBridgeScript.makeSettingsEventDispatchScript(.select("a\"b", presentation: "p2"))
+        #expect(script.contains("id:\"a\\\"b\",presentation:\"p2\""))
+        #expect(NativeBridgeScript.makeSettingsEventDispatchScript(.back(presentation: nil)).contains("{type:\"back\"}"))
         #expect(
             NativeBridgeScript.makeSettingsEventDispatchScript(.dismissed(presentation: "p1"))
                 .contains("type:\"dismissed\",presentation:\"p1\"")

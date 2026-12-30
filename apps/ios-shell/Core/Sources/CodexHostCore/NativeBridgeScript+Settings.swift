@@ -9,7 +9,8 @@ extension NativeBridgeScript {
     /// `dismissSettings`.
     /// Native → Web: `__codexhostDispatchSettingsEvent(event)` with `type` one of `select` + `id`
     /// (a section page is on screen and hosts the web view), `back` (it left the screen) or
-    /// `dismissed` + `presentation` (that presentation's sheet closed).
+    /// `dismissed` (the sheet closed). Each carries the `presentation` it belongs to, so a page
+    /// can ignore events from a sheet it has already replaced.
     static func makeMobileSettingsSnippet() -> String {
         """
           if (!window.__codexhostMobileSettings) {
@@ -24,7 +25,7 @@ extension NativeBridgeScript {
                 if (typeof ev.id !== "string" || !ev.id) return;
                 event.id = ev.id;
               }
-              if (type === "dismissed" && typeof ev.presentation === "string") {
+              if (typeof ev.presentation === "string") {
                 event.presentation = ev.presentation;
               }
               var snapshot = settingsListeners.slice();
@@ -76,21 +77,25 @@ extension NativeBridgeScript {
     }
 
     public enum SettingsEvent: Equatable, Sendable {
-        case select(String)
-        case back
+        case select(String, presentation: String?)
+        case back(presentation: String?)
         case dismissed(presentation: String)
     }
 
     public static func makeSettingsEventDispatchScript(_ event: SettingsEvent) -> String {
         let payload: String
         switch event {
-        case .select(let id):
-            payload = "{type:\"select\",id:\(jsonStringLiteral(id))}"
-        case .back:
-            payload = "{type:\"back\"}"
+        case .select(let id, let presentation):
+            payload = "{type:\"select\",id:\(jsonStringLiteral(id))\(presentationField(presentation))}"
+        case .back(let presentation):
+            payload = "{type:\"back\"\(presentationField(presentation))}"
         case .dismissed(let presentation):
             payload = "{type:\"dismissed\",presentation:\(jsonStringLiteral(presentation))}"
         }
         return "window.__codexhostDispatchSettingsEvent && window.__codexhostDispatchSettingsEvent(\(payload));"
+    }
+
+    private static func presentationField(_ presentation: String?) -> String {
+        presentation.map { ",presentation:\(jsonStringLiteral($0))" } ?? ""
     }
 }

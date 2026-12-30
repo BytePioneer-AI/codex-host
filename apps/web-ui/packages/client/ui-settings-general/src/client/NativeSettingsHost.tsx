@@ -86,6 +86,8 @@ export function NativeSettingsHost({
   useEffect(
     () =>
       bridge.onEvent((event) => {
+        // Events from a sheet this mount has replaced (still animating away) are not ours.
+        if (event.presentation !== undefined && event.presentation !== presentation) return;
         if (event.type === "select") {
           setSection(event.id);
           // The page for a section the Web side requested is already the active one; selecting
@@ -99,7 +101,7 @@ export function NativeSettingsHost({
           // Back on the index: a later request for the same section must push it again.
           forwardedActiveRef.current = undefined;
           onIndex();
-        } else if (event.presentation === undefined || event.presentation === presentation) {
+        } else {
           setSection(undefined);
           onClose();
         }

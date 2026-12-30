@@ -32,12 +32,14 @@ export interface NativeSettingsIndex {
 
 /**
  * Native → Web events: `select` means the native page for `id` is on screen and now hosts this
- * web view; `back` means it left the screen; `dismissed` means the sheet closed.
+ * web view; `back` means it left the screen; `dismissed` means the sheet closed. `presentation`
+ * names the sheet the event came from.
  */
-export type NativeSettingsEvent =
+export type NativeSettingsEvent = (
   | { readonly type: "select"; readonly id: string }
   | { readonly type: "back" }
-  | { readonly type: "dismissed"; readonly presentation?: string };
+  | { readonly type: "dismissed" }
+) & { readonly presentation?: string };
 
 export interface NativeSettingsBridge {
   readonly version: 1;

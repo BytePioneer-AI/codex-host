@@ -132,6 +132,7 @@ final class SessionWebViewController: UIViewController {
     weak var settingsDockHost: UIView?
     var settingsSnapshotView: UIView?
     var settingsDockGeneration: UInt64 = 0
+    var settingsDockPresentation: String?
     private let headerChromeOverlayContainer = PassThroughHeaderChromeContainerView()
     private var headerChromeHostingController: UIHostingController<NativeHeaderChromeOverlayView>?
     private var headerChromeTransitionCount = 0

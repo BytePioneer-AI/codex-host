@@ -12,11 +12,12 @@ extension SessionWebViewController {
     /// Upper bound on waiting for the page to repaint, in case rAF stalls (app backgrounded).
     private static let paintSettleTimeout: TimeInterval = 0.3
 
-    func dockWebViewForSettings(into host: UIView, sectionID: String) {
+    func dockWebViewForSettings(into host: UIView, sectionID: String, presentation: String?) {
         guard let webView else { return }
+        settingsDockPresentation = presentation
         if settingsDockHost === host, webView.superview === host {
             // Same page, new section (Web-side `openSection` while a page is shown).
-            revealAfterPaint(webView, event: .select(sectionID))
+            revealAfterPaint(webView, event: .select(sectionID, presentation: presentation))
             return
         }
         coverWebViewWithSnapshot()
@@ -25,7 +26,7 @@ extension SessionWebViewController {
         // Hidden until the page paints the section, so the chat never shows in the sliding page.
         webView.alpha = 0
         attach(webView, to: host)
-        revealAfterPaint(webView, event: .select(sectionID))
+        revealAfterPaint(webView, event: .select(sectionID, presentation: presentation))
     }
 
     func undockWebViewFromSettings(_ host: UIView) {
@@ -44,7 +45,8 @@ extension SessionWebViewController {
             self.removeSettingsSnapshot()
         }
         webView.callAsyncJavaScript(
-            NativeBridgeScript.makeSettingsEventDispatchScript(.back) + Self.paintSettleScript,
+            NativeBridgeScript.makeSettingsEventDispatchScript(.back(presentation: settingsDockPresentation))
+                + Self.paintSettleScript,
             arguments: [:],
             in: nil,
             in: .page
@@ -55,6 +57,8 @@ extension SessionWebViewController {
     /// The page asked to close settings; hide whatever it paints next until the sheet is gone.
     func hideDockedWebViewForDismissal() {
         guard settingsDockHost != nil else { return }
+        // Also cancels a pending reveal of the section page.
+        settingsDockGeneration &+= 1
         webView?.alpha = 0
     }
 

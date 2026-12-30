@@ -10,7 +10,15 @@ final class NativeSettingsSession: ObservableObject {
     @Published var isPresented = false {
         didSet {
             // Covers Done, swipe-down and page-initiated closes alike.
-            if oldValue, !isPresented { closingPresentation = presentation }
+            guard oldValue, !isPresented else { return }
+            closingPresentation = presentation
+            if !isSheetOnScreen {
+                // Closed before SwiftUI showed the sheet: no `onDismiss` will come.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.isPresented, !self.isSheetOnScreen else { return }
+                    self.didDismiss()
+                }
+            }
         }
     }
     @Published var path: [String] = []
@@ -20,7 +28,9 @@ final class NativeSettingsSession: ObservableObject {
 
     /// Web presentation the sheet shows, and the one whose sheet is closing or closed: refreshes
     /// of a closed presentation are dropped rather than reopening the sheet.
-    private var presentation: String?
+    private(set) var presentation: String?
+    /// The sheet content has appeared and its `onDismiss` is still to come.
+    private var isSheetOnScreen = false
     private var closingPresentation: String?
     /// A new presentation that arrived while the previous sheet was still animating away.
     private var pendingRequest: NativeSettingsRequest?
@@ -29,9 +39,15 @@ final class NativeSettingsSession: ObservableObject {
     /// extension sections). A section id opens that page straight away.
     func present(_ request: NativeSettingsRequest) {
         if request.presentation == closingPresentation { return }
-        if request.presentation != presentation, closingPresentation != nil, closingPresentation == presentation, !isPresented {
-            // Previous sheet still dismissing: show this one once it is gone.
-            pendingRequest = request
+        if request.presentation != presentation, isSheetOnScreen, !isPresented {
+            // Previous sheet still dismissing: show this one once it is gone. A refresh of the
+            // queued presentation keeps the section it asked for first.
+            var queued = request
+            if queued.sectionID == nil, let pending = pendingRequest, pending.presentation == request.presentation,
+               let sectionID = pending.sectionID, request.index.row(id: sectionID) != nil {
+                queued = NativeSettingsRequest(index: request.index, sectionID: sectionID, presentation: request.presentation)
+            }
+            pendingRequest = queued
             return
         }
         let isNewPresentation = request.presentation != presentation
@@ -52,7 +68,14 @@ final class NativeSettingsSession: ObservableObject {
         isPresented = false
     }
 
+    func sheetDidAppear() {
+        isSheetOnScreen = true
+    }
+
     func didDismiss() {
+        // A late `onDismiss` after a newer sheet already opened belongs to nothing.
+        guard !isPresented else { return }
+        isSheetOnScreen = false
         path = []
         isShowingNotificationSettings = false
         if let closed = closingPresentation {
@@ -90,6 +113,7 @@ struct NativeSettingsSheet: View {
         .sheet(isPresented: $session.isShowingNotificationSettings) {
             NotificationSettingsView(appState: appState, pushManager: appState.pushManager)
         }
+        .onAppear { session.sheetDidAppear() }
     }
 
     @ToolbarContentBuilder
@@ -194,12 +218,14 @@ private struct SettingsWebViewDock: UIViewRepresentable {
     final class DockView: UIView {
         weak var session: NativeSettingsSession?
         var sectionID = ""
+        /// The presentation this page was pushed for; its events carry it.
+        var presentation: String?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
             guard let controller = session?.controller else { return }
             if window != nil {
-                controller.dockWebViewForSettings(into: self, sectionID: sectionID)
+                controller.dockWebViewForSettings(into: self, sectionID: sectionID, presentation: presentation)
             } else {
                 controller.undockWebViewFromSettings(self)
             }
@@ -210,6 +236,7 @@ private struct SettingsWebViewDock: UIViewRepresentable {
         let view = DockView()
         view.session = session
         view.sectionID = sectionID
+        view.presentation = session.presentation
         return view
     }
 
@@ -219,7 +246,7 @@ private struct SettingsWebViewDock: UIViewRepresentable {
         uiView.sectionID = sectionID
         // The stack can swap the section of an on-screen page in place (Web `openSection`).
         if uiView.window != nil {
-            session.controller?.dockWebViewForSettings(into: uiView, sectionID: sectionID)
+            session.controller?.dockWebViewForSettings(into: uiView, sectionID: sectionID, presentation: uiView.presentation)
         }
     }
 }

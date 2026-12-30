@@ -19,6 +19,20 @@ export interface LiveQuotaEntry {
   >;
 }
 
+/** The live cache belongs to this device. Paired devices supply their own orb rows. */
+export function localQuotaHarnessId(
+  sessionId: string,
+  harnessId: string | undefined,
+  hostId: string | undefined,
+): string | undefined {
+  if (hostId !== undefined && hostId !== "local") return undefined;
+  // Remote sessions and drafts can render before host metadata is available.
+  if (sessionId.startsWith("web-remote:") || sessionId.startsWith("remote-control:")) {
+    return undefined;
+  }
+  return harnessId;
+}
+
 let nextSeq = 1;
 const entries = new Map<string, LiveQuotaEntry>();
 const listeners = new Set<(entry: LiveQuotaEntry) => void>();

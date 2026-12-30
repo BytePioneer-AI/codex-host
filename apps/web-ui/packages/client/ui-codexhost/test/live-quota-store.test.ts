@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   getLiveQuotaEntry,
+  localQuotaHarnessId,
   publishOrbLiveQuota,
   publishSessionLiveQuota,
   readOrbLiveQuotaCredits,
@@ -11,6 +12,27 @@ import {
 describe("live-quota-store orb snapshot seeding", () => {
   afterEach(() => {
     resetLiveQuotaStore();
+  });
+
+  it("keeps remote Antigravity sessions out of the local live quota cache", () => {
+    const credits = { usedPercent: 66, periodType: "five_hour" as const };
+    publishOrbLiveQuota({ harnessId: "antigravity", accountCredits: credits });
+    for (const hostId of ["local", undefined]) {
+      const local = localQuotaHarnessId("thread", "antigravity", hostId);
+      expect(readOrbLiveQuotaCredits(local)).toEqual(credits);
+    }
+
+    // Session IDs must isolate remote drafts even before their host projection arrives.
+    for (const [sessionId, hostId] of [
+      ["web-remote:thread", "local"],
+      ["web-remote:draft-1", undefined],
+      ["remote-control:thread", undefined],
+      ["thread", "remote-peer:demo"],
+    ] as const) {
+      const remote = localQuotaHarnessId(sessionId, "antigravity", hostId);
+      expect(remote).toBeUndefined();
+      expect(readOrbLiveQuotaCredits(remote)).toBeUndefined();
+    }
   });
 
   it("seeds already-published orb credits across deduplicated refreshes and isolates harnesses", () => {

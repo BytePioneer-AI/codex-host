@@ -214,9 +214,10 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
     });
   }, [viewportBridge]);
   const savedViewportValue = useStore((state) => state.viewportByTab?.[tab.id]);
-  // Last user-confirmed viewport override; optimistic saves revert to this on failure.
-  const viewportConfirmedRef = useRef(savedViewportValue);
-  const viewportRequestTokenRef = useRef(0);
+  const viewportOverrideSeqRef = useRef(0);
+  const viewportConfirmedRef = useRef({ seq: 0, value: savedViewportValue });
+  const viewportPendingRef = useRef<Array<{ seq: number; optimistic: string | undefined }>>([]);
+  const viewportAppliedRef = useRef(savedViewportValue);
   const effectiveViewportValue = savedViewportValue ?? viewportSettings.defaultViewport;
   const viewportSelection = useMemo(
     () => decodeBrowserViewportSetting(effectiveViewportValue, viewportSettings.customViewports),
@@ -235,6 +236,19 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   useEffect(() => {
     applyViewport?.(tab.id, resolvedViewportRef.current);
   }, [applyViewport, tab.id, viewportKey]);
+  const currentViewportOverride = (): string | undefined => {
+    let best = viewportConfirmedRef.current;
+    for (const pending of viewportPendingRef.current) {
+      if (pending.seq > best.seq) best = { seq: pending.seq, value: pending.optimistic };
+    }
+    return best.value;
+  };
+  const applyViewportOverride = (): void => {
+    const value = currentViewportOverride();
+    if (viewportAppliedRef.current === value) return;
+    viewportAppliedRef.current = value;
+    props.actions.setViewport(tab.id, value);
+  };
   const chromeConnected = (chromeStatus?.instances.length ?? 0) > 0;
   const cookieImportBridge = getSidebarCookieImportBridge();
   const cookieImportAvailability = useCookieImportAvailability(
@@ -460,22 +474,27 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             defaultViewport={viewportSettings.defaultViewport}
             customViewports={viewportSettings.customViewports}
             onSelect={(value) => {
-              viewportRequestTokenRef.current += 1;
-              viewportConfirmedRef.current = value;
-              props.actions.setViewport(tab.id, value);
+              const seq = (viewportOverrideSeqRef.current += 1);
+              viewportConfirmedRef.current = { seq, value };
+              applyViewportOverride();
             }}
             onSetDefault={async (value) => {
-              const token = (viewportRequestTokenRef.current += 1);
+              const seq = (viewportOverrideSeqRef.current += 1);
+              const optimistic = currentViewportOverride();
+              viewportPendingRef.current.push({ seq, optimistic });
+              applyViewportOverride();
               const accepted = await viewportBridge.setDefaultViewport(value);
-              if (accepted && viewportRequestTokenRef.current === token) {
-                viewportConfirmedRef.current = undefined;
-                props.actions.setViewport(tab.id, undefined);
+              viewportPendingRef.current = viewportPendingRef.current.filter(
+                (pending) => pending.seq !== seq,
+              );
+              if (accepted && seq > viewportConfirmedRef.current.seq) {
+                viewportConfirmedRef.current = { seq, value: undefined };
               }
+              applyViewportOverride();
               return accepted;
             }}
             onSaveTemplate={async (template) => {
-              const token = (viewportRequestTokenRef.current += 1);
-              const previousConfirmed = viewportConfirmedRef.current;
+              const seq = (viewportOverrideSeqRef.current += 1);
               const requested = encodeBrowserViewportSelection({
                 kind: "custom",
                 id: template.id,
@@ -483,15 +502,16 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
                 width: template.width,
                 height: template.height,
               });
-              props.actions.setViewport(tab.id, requested);
+              viewportPendingRef.current.push({ seq, optimistic: requested });
+              applyViewportOverride();
               const accepted = await viewportBridge.saveCustomViewport(template);
-              if (viewportRequestTokenRef.current !== token) return accepted;
-              if (accepted) {
-                viewportConfirmedRef.current = requested;
-              } else {
-                viewportConfirmedRef.current = previousConfirmed;
-                props.actions.setViewport(tab.id, previousConfirmed);
+              viewportPendingRef.current = viewportPendingRef.current.filter(
+                (pending) => pending.seq !== seq,
+              );
+              if (accepted && seq > viewportConfirmedRef.current.seq) {
+                viewportConfirmedRef.current = { seq, value: requested };
               }
+              applyViewportOverride();
               return accepted;
             }}
             onDeleteTemplate={async (id) => await viewportBridge.deleteCustomViewport(id)}

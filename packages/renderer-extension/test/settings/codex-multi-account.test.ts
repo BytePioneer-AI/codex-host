@@ -12,6 +12,7 @@ import {
 
 import {
   clearAccountsPageSnapshot,
+  writeAccountsPageSnapshot,
   clearPausedAccountProbes,
   codexAccountProbeKey,
   writePausedAccountProbes,
@@ -154,11 +155,14 @@ function mountPage(
     locale?: "zh-CN" | "en";
     pageOptions?: AccountsSettingsPageOptions;
     pausedCodexId?: string;
+    cachedCodex?: CodexAccountListResult;
     diagnosticsAgents?: readonly { agent: "claude-code"; availability: "ready"; error: null }[];
   },
 ) {
   clearAccountsPageSnapshot(document);
   clearPausedAccountProbes(document);
+  if (options?.cachedCodex)
+    writeAccountsPageSnapshot(document, { codex: options.cachedCodex, settled: { codex: true } });
   if (options?.pausedCodexId)
     writePausedAccountProbes(document, new Set([codexAccountProbeKey(options.pausedCodexId)]));
   const content = document.createElement("div");
@@ -272,9 +276,55 @@ describe("Codex multi-account settings page UI", () => {
     }
   });
 
+  it("keeps a peer subscription separate when the page still shows a cached Codex account", async () => {
+    const cached = createLiveCodexList("alice@example.com", "plus", "current");
+    const subscriptionKey = "b".repeat(64);
+    const mounted = mountPage(
+      { listCodexAccounts: async () => createLiveCodexList("bob@example.com", "plus", "current") },
+      {
+        cachedCodex: cached,
+        pageOptions: {
+          mountDeviceQuota: mountDeviceQuota(rendererSettingsMessages("zh-CN"), async (_, args) => {
+            // The local Host and peer now use Bob. Only a request bound to Alice prevents a match.
+            const expected = args.expectedLocalCodex as { email?: string } | undefined;
+            return [
+              {
+                deviceId: "peer",
+                name: "Workstation",
+                state: "ready",
+                localCodexMatch:
+                  expected?.email === "alice@example.com" ? undefined : subscriptionKey,
+                rows: [
+                  {
+                    harnessId: CODEX_ID,
+                    harnessName: "Codex",
+                    subscriptionKey,
+                    credits: { periodType: "seven_day", usedPercent: 16 },
+                  },
+                ],
+              },
+            ];
+          }),
+        },
+      },
+    );
+    try {
+      const { content } = mounted;
+      await vi.waitFor(() => expect(content.textContent).toContain("Workstation"));
+      expect(content.textContent).toContain("alice@example.com");
+      expect(content.querySelectorAll(".settings-account-row")).toHaveLength(2);
+      expect(content.querySelector('[data-account-id="current"]')?.textContent).not.toContain(
+        "Workstation",
+      );
+    } finally {
+      mounted.dispose();
+    }
+  });
+
   it("uses the new account's probe preference for device matching after a switch", async () => {
     let switchAccount!: (next: CodexAccountListResult) => void;
     let matchLocalCodex: unknown;
+    let expectedLocalCodex: unknown;
     const mounted = mountPage(
       {
         listCodexAccounts: async () => createLiveCodexList(),
@@ -292,6 +342,7 @@ describe("Codex multi-account settings page UI", () => {
         pageOptions: {
           mountDeviceQuota: mountDeviceQuota(rendererSettingsMessages("zh-CN"), async (_, args) => {
             matchLocalCodex = args.matchLocalCodex;
+            expectedLocalCodex = args.expectedLocalCodex;
             return [];
           }),
         },
@@ -305,8 +356,14 @@ describe("Codex multi-account settings page UI", () => {
       expect(matchLocalCodex).toBe(false);
       switchAccount({ ...createLiveCodexList("bob@example.com", "plus", "acct-bob"), revision: 2 });
       expect(matchLocalCodex).toBe(true);
+      expect(expectedLocalCodex).toEqual({
+        accountId: "acct-bob",
+        email: "bob@example.com",
+        planType: "plus",
+      });
       switchAccount({ ...createLiveCodexList(), revision: 3 });
       expect(matchLocalCodex).toBe(false);
+      expect(expectedLocalCodex).toBeUndefined();
     } finally {
       mounted.dispose();
     }

@@ -6,7 +6,7 @@
  * server that has not registered these endpoints yet.
  */
 import type { CodexAccountSummary, DeviceQuotaResult } from "@codexhost/shared-contracts";
-import { DEVICE_QUOTA_RPC } from "@codexhost/shared-contracts/constants";
+import { DEVICE_QUOTA_RPC, codexQuotaIdentity } from "@codexhost/shared-contracts/constants";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 
 export const ACCOUNT_STATUS_METHOD = "codexhost/account/status";
@@ -951,15 +951,7 @@ export const accountApi = {
         local: false,
         refresh,
         matchLocalCodex: Boolean(current || hiddenCodexIds.length),
-        ...(current
-          ? {
-              expectedLocalCodex: {
-                accountId: current.accountId,
-                email: current.email,
-                planType: current.planType,
-              },
-            }
-          : {}),
+        expectedLocalCodex: codexQuotaIdentity(current),
         ...(hiddenCodexIds.length ? { hiddenCodexIds } : {}),
       },
       { signal },

@@ -1,8 +1,14 @@
-import { deviceQuotaResultSchema, type DeviceQuotaResult } from "@codexhost/shared-contracts";
+import {
+  deviceQuotaResultSchema,
+  type CodexAccountSummary,
+  type DeviceQuotaResult,
+} from "@codexhost/shared-contracts";
 import {
   DEVICE_QUOTA_REFRESH_MS,
   DEVICE_QUOTA_RPC,
   groupDeviceQuotas,
+  codexQuotaIdentity,
+  sameCodexQuotaIdentity,
 } from "@codexhost/shared-contracts/constants";
 import type { WebServerCall } from "../web-usage-statistics-source.js";
 import { formatCodexSlotPlan, type UnifiedExternalAccountRow } from "./accounts-list.js";
@@ -16,12 +22,12 @@ export type MountDeviceQuota = (
   list: HTMLElement,
   render: () => void,
   refreshLocal: () => void,
-  canProbeCodex: () => boolean,
+  currentCodex: () => CodexAccountSummary | undefined,
 ) => {
   readonly pending: boolean;
   refresh: () => void;
   accountChanged: () => void;
-  snapshot: (hasCurrent: boolean) => {
+  snapshot: () => {
     sources: string;
     rows: UnifiedExternalAccountRow[];
   };
@@ -31,7 +37,7 @@ export function mountDeviceQuota(
   messages: RendererSettingsMessages,
   call: WebServerCall,
 ): MountDeviceQuota {
-  return ({ signal }, list, render, refreshLocal, canProbeCodex) => {
+  return ({ signal }, list, render, refreshLocal, currentCodex) => {
     const document = list.ownerDocument;
     const copy: typeof en = messages.locale === "zh-CN" ? zh : en;
     const info = document.createElement("p");
@@ -41,6 +47,7 @@ export function mountDeviceQuota(
     list.after(info);
 
     let devices: DeviceQuotaResult = [];
+    let matchedAccount: ReturnType<typeof codexQuotaIdentity>;
     let controller: AbortController | undefined;
     let lastRead = 0;
 
@@ -48,15 +55,22 @@ export function mountDeviceQuota(
       controller?.abort();
       controller = new AbortController();
       const request = controller.signal;
+      const current = codexQuotaIdentity(currentCodex());
       lastRead = Date.now();
       try {
         const result = await call(
           DEVICE_QUOTA_RPC,
-          { local: false, refresh: force, matchLocalCodex: canProbeCodex() },
+          {
+            local: false,
+            refresh: force,
+            matchLocalCodex: Boolean(current),
+            expectedLocalCodex: current,
+          },
           request,
         );
         if (request.aborted) return;
         devices = deviceQuotaResultSchema.parse(result);
+        matchedAccount = current;
         info.textContent = devices
           .flatMap(({ state, name }) =>
             state === "ready" ? [] : [name + " · " + copy[`quota.${state}`]],
@@ -106,7 +120,6 @@ export function mountDeviceQuota(
       },
       { once: true },
     );
-    void load(false);
 
     return {
       get pending() {
@@ -114,13 +127,15 @@ export function mountDeviceQuota(
       },
       refresh: () => void load(true),
       accountChanged,
-      snapshot(hasCurrent) {
+      snapshot() {
+        const matchCurrent =
+          matchedAccount && sameCodexQuotaIdentity(matchedAccount, currentCodex());
         const rows: UnifiedExternalAccountRow[] = [];
         let sources = "";
         for (const group of groupDeviceQuotas(devices)) {
           const { row, deviceId } = group;
           if (
-            hasCurrent &&
+            matchCurrent &&
             row.harnessId === "codex" &&
             row.subscriptionKey &&
             devices.some((device) => device.localCodexMatch === row.subscriptionKey)

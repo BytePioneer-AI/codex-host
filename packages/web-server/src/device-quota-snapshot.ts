@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { sameCodexQuotaIdentity } from "@codexhost/shared-contracts/constants";
 import {
   codexAccountListResultSchema,
   codexAccountUsageResultSchema,
@@ -150,13 +151,7 @@ export async function localCodexIdentity(
   if (hiddenIds.includes(current.accountId)) {
     return { hidden: codexPreferenceKey(scope, current) };
   }
-  if (
-    expected &&
-    (expected.accountId !== current.accountId ||
-      expected.email !== current.email ||
-      expected.planType !== current.planType)
-  )
-    return;
+  if (expected && !sameCodexQuotaIdentity(expected, current)) return;
   const [row] = await readCodex(channel, false, scope, current);
   return { match: row?.subscriptionKey };
 }

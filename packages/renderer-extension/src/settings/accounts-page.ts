@@ -16,6 +16,7 @@ import {
   type HarnessPluginListResult,
 } from "@codexhost/shared-contracts";
 
+import { sameCodexQuotaIdentity } from "@codexhost/shared-contracts/constants";
 import { rendererAgentLabel } from "../renderer-agent-icon.js";
 import { codexAccountDisplayName } from "../renderer-codex-account-options.js";
 import { shouldApplyCodexAccountSnapshot } from "../renderer-codex-account-state.js";
@@ -1129,6 +1130,10 @@ export function createAccountsSettingsPage(
         credentialImports.section,
       );
 
+      const currentCodex = () =>
+        currentAccountId && !pausedProbes.has(accountsCache.codexAccountProbeKey(currentAccountId))
+          ? accounts.find((a) => a.accountId === currentAccountId)
+          : undefined;
       const deviceQuota = options?.mountDeviceQuota?.(
         context,
         list,
@@ -1137,11 +1142,9 @@ export function createAccountsSettingsPage(
           loadUsage(accounts, { force: true });
           void refreshHarnessAccounts();
         },
-        () =>
-          currentAccountId
-            ? !pausedProbes.has(accountsCache.codexAccountProbeKey(currentAccountId))
-            : ![...pausedProbes].some((key) => key.startsWith("codex:")),
+        currentCodex,
       );
+      if (codexLoadSettled) deviceQuota?.accountChanged();
       const stopCountdowns = mountAccountResetCountdowns(list, messages, context.signal);
       let resetDialog: HTMLDialogElement | undefined;
       let consumingResetAccountId: string | null = null;
@@ -1414,9 +1417,7 @@ export function createAccountsSettingsPage(
         openDialog?.updateCandidates(availablePicker);
 
         const query = search.value.trim().toLocaleLowerCase();
-        const devices = deviceQuota?.snapshot(
-          accounts.some((a) => a.accountId === currentAccountId),
-        );
+        const devices = deviceQuota?.snapshot();
         const {
           visibleAccounts,
           visibleCodexStandbyRows,
@@ -1952,17 +1953,8 @@ export function createAccountsSettingsPage(
         ) {
           return;
         }
-        let accountChanged = false;
-        if (deviceQuota && (hasAccountSnapshot || currentAccountId)) {
-          const previous = accounts.find((account) => account.accountId === currentAccountId);
-          const next = result.accounts.find(
-            (account) => account.accountId === result.currentAccountId,
-          );
-          accountChanged =
-            currentAccountId !== result.currentAccountId ||
-            previous?.email !== next?.email ||
-            previous?.planType !== next?.planType;
-        }
+        const initialLoad = !codexLoadSettled;
+        const previous = currentCodex();
         hasAccountSnapshot = true;
         codexLoadSettled = true;
         codexSettledAt = Date.now();
@@ -1972,7 +1964,9 @@ export function createAccountsSettingsPage(
         accountPhase = result.phase;
         accountRevision = result.revision;
         accountInstanceId = result.instanceId;
-        if (accountChanged) deviceQuota?.accountChanged();
+        if (initialLoad || !sameCodexQuotaIdentity(previous, currentCodex())) {
+          deviceQuota?.accountChanged();
+        }
         for (const accountId of expandedResetAccounts) {
           if (!accounts.some((account) => account.accountId === accountId)) {
             expandedResetAccounts.delete(accountId);
@@ -2012,6 +2006,7 @@ export function createAccountsSettingsPage(
             refreshInBackground();
           },
           failure(error) {
+            if (!codexLoadSettled) deviceQuota?.accountChanged();
             codexLoadSettled = true;
             if (!(
               loadOptions?.preserveErrorMessage &&

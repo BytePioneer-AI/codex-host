@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CodexAccountSummary, DeviceQuotaResult } from "@codexhost/shared-contracts";
-import { groupDeviceQuotas } from "@codexhost/shared-contracts/constants";
+import { groupDeviceQuotas, sameCodexQuotaIdentity } from "@codexhost/shared-contracts/constants";
 import { accountApi, subscribeAccountAuthUpdatedEvent } from "./account-api.ts";
 import {
   codexPlanLabel,
@@ -26,12 +26,7 @@ export function withRemoteQuotas(
     deviceSources: localName,
   }));
   const localCodex = accounts.findIndex(
-    ({ codexAccount }) =>
-      current &&
-      codexAccount &&
-      codexAccount.accountId === current.accountId &&
-      codexAccount.email === current.email &&
-      codexAccount.planType === current.planType,
+    ({ codexAccount }) => current && sameCodexQuotaIdentity(codexAccount, current),
   );
   const seen = new Set<string>();
   const ambiguous = new Set<string>();
@@ -82,6 +77,35 @@ export function withRemoteQuotas(
   return sortAccountQuotas(accounts);
 }
 
+interface OrbDeviceRead {
+  controller: AbortController;
+  current: CodexAccountSummary | undefined;
+  hiddenIds: string[];
+}
+
+export function beginOrbDeviceRead(
+  active: OrbDeviceRead | null,
+  force: boolean,
+  current: CodexAccountSummary | undefined,
+  hiddenKeys?: ReadonlySet<string>,
+): OrbDeviceRead | undefined {
+  const hiddenIds = [...(hiddenKeys ?? [])]
+    .filter((key) => key.startsWith("codex:"))
+    .map((key) => key.slice("codex:".length))
+    .sort();
+  if (
+    active &&
+    !force &&
+    sameCodexQuotaIdentity(active.current, current) &&
+    active.hiddenIds.length === hiddenIds.length &&
+    active.hiddenIds.every((id, i) => id === hiddenIds[i])
+  ) {
+    return;
+  }
+  active?.controller.abort();
+  return { controller: new AbortController(), current, hiddenIds };
+}
+
 export function useOrbDeviceQuotas(
   enabled: boolean,
   local: readonly OpsAccountQuota[],
@@ -94,9 +118,9 @@ export function useOrbDeviceQuotas(
     current: CodexAccountSummary | undefined;
   }>();
   const [readingRemote, setReading] = useState(false);
-  const active = useRef<AbortController | null>(null);
+  const active = useRef<OrbDeviceRead | null>(null);
   const invalidate = useCallback(() => {
-    active.current?.abort();
+    active.current?.controller.abort();
     active.current = null;
     setSnapshot(undefined);
     setReading(false);
@@ -107,14 +131,12 @@ export function useOrbDeviceQuotas(
       current: CodexAccountSummary | undefined,
       hiddenKeys?: ReadonlySet<string>,
     ) => {
-      if (!enabled || (active.current && !force)) return;
-      active.current?.abort();
-      const controller = new AbortController();
-      active.current = controller;
+      if (!enabled) return;
+      const read = beginOrbDeviceRead(active.current, force, current, hiddenKeys);
+      if (!read) return;
+      active.current = read;
+      const { controller, hiddenIds } = read;
       setReading(true);
-      const hiddenIds = [...(hiddenKeys ?? [])]
-        .filter((key) => key.startsWith("codex:"))
-        .map((key) => key.slice("codex:".length));
       void accountApi
         .remoteQuotas(force, controller.signal, hiddenIds, current)
         .then((result) => {
@@ -124,7 +146,7 @@ export function useOrbDeviceQuotas(
           if (!controller.signal.aborted) setSnapshot(undefined);
         })
         .finally(() => {
-          if (active.current === controller) {
+          if (active.current === read) {
             active.current = null;
             setReading(false);
           }
@@ -140,7 +162,7 @@ export function useOrbDeviceQuotas(
     const unsubscribe = subscribeAccountAuthUpdatedEvent(invalidate);
     return () => {
       unsubscribe();
-      active.current?.abort();
+      active.current?.controller.abort();
       active.current = null;
     };
   }, [enabled, invalidate]);

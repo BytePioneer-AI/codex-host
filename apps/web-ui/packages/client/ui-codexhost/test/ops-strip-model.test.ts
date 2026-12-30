@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { HarnessId } from "@codexhost/shared-contracts";
-import { withRemoteQuotas } from "../src/client/use-orb-device-quotas.ts";
+import { beginOrbDeviceRead, withRemoteQuotas } from "../src/client/use-orb-device-quotas.ts";
 import {
   CLI_UPDATES_DISMISSED_VERSIONS_KEY,
   CLI_UPDATES_MUTED_KEY,
@@ -751,6 +751,20 @@ describe("ops-strip-model", () => {
     ]);
 
     expect(updates.map((item) => item.harnessId)).toEqual(["claude-code", "gemini-cli"]);
+  });
+
+  it("replaces an in-flight device read when visibility or the current Codex identity changes", () => {
+    const current = { accountId: "current", label: "Codex", email: "a@example.org" };
+    const hidden = beginOrbDeviceRead(null, false, current, new Set(["codex:current"]))!;
+    expect(hidden.hiddenIds).toEqual(["current"]);
+    const shown = beginOrbDeviceRead(hidden, false, current, new Set())!;
+    expect(shown.hiddenIds).toEqual([]);
+    expect(hidden.controller.signal.aborted).toBe(true);
+    expect(beginOrbDeviceRead(shown, false, { ...current })).toBeUndefined();
+    expect(shown.controller.signal.aborted).toBe(false);
+    const switched = beginOrbDeviceRead(shown, false, { ...current, email: "b@example.org" })!;
+    expect(switched.current?.email).toBe("b@example.org");
+    expect(shown.controller.signal.aborted).toBe(true);
   });
 
   it("reconciles quota fetches without wiping existing quotas on total or partial RPC failure", () => {

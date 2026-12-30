@@ -11,25 +11,43 @@ import { RpcError } from "./transport.ts";
 export const THREAD_TREE_ANCESTOR_LIMIT = 64;
 
 export class ChThreadTree {
+  private archiveHints = new Set<string>();
   private parents: Record<string, string> = {};
   private handoffs: Readonly<Record<string, { sourceThreadId: string; createdAtMs: number }>> = {};
   private continuations = new Map<string, string>();
   constructor(
     private readonly host: Pick<ChHostClient, "request">,
     private readonly includeHandoffs = false,
+    private readonly readArchiveHints?: (parents: Record<string, string>) => Set<string>,
+    private readonly publishHints?: (ids: ReadonlySet<string>) => void,
   ) {}
 
+  withArchives(ids: Iterable<string>): Set<string> {
+    return new Set([...ids, ...this.archiveHints]);
+  }
+
+  forgetArchiveHint(id: string): void {
+    if (this.archiveHints.delete(id)) this.publishHints?.(this.archiveHints);
+  }
+
   clear(): void {
+    this.archiveHints.clear();
+    this.publishHints?.(this.archiveHints);
     this.parents = {};
     this.handoffs = {};
     this.continuations.clear();
   }
 
   forget(id: string): void {
+    this.archiveHints.delete(id);
     delete this.parents[id];
     for (const [child, parent] of Object.entries(this.parents)) {
-      if (parent === id) delete this.parents[child];
+      if (parent === id) {
+        this.archiveHints.delete(child);
+        delete this.parents[child];
+      }
     }
+    this.publishHints?.(this.archiveHints);
     if (Object.hasOwn(this.handoffs, id)) {
       this.handoffs = Object.fromEntries(
         Object.entries(this.handoffs).filter(([target]) => target !== id),
@@ -58,6 +76,10 @@ export class ChThreadTree {
     const tree = clientThreadTreeSchema.parse(raw);
     if (!isCurrent()) return false;
     this.parents = tree.parents;
+    if (this.readArchiveHints) {
+      this.archiveHints = this.readArchiveHints(tree.parents);
+      this.publishHints?.(this.archiveHints);
+    }
     this.handoffs = tree.handoffs ?? {};
     this.indexContinuations();
     return true;

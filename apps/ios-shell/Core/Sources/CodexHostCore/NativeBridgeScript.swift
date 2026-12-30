@@ -12,6 +12,7 @@ public enum NativeBridgeScript {
     /// - `window.__codexhostMobileVoiceRecorder` (v1)
     /// - `window.__codexhostNativeHeaderChrome` (v1)
     /// - `window.__codexhostNativeSelectionMenu` (v1)
+    /// - `window.__codexhostMobileSettings` (v1)
     /// - `window.__codexhostMobileNotifications` (v1)
     /// - `window.__codexhostMobileDownloads` (v1)
     /// - Optional `window.__codexhostNativeRelayTransport` (v1, Relay v2 or official entry only)
@@ -55,6 +56,7 @@ public enum NativeBridgeScript {
         let headerChromeSnippet = makeNativeHeaderChromeSnippet()
         let selectionMenuSnippet = makeNativeSelectionMenuSnippet()
         let voiceRecorderSnippet = makeMobileVoiceRecorderSnippet()
+        let settingsSnippet = makeMobileSettingsSnippet()
 
         return """
         (function () {
@@ -178,6 +180,8 @@ public enum NativeBridgeScript {
         \(selectionMenuSnippet)
 
         \(voiceRecorderSnippet)
+
+        \(settingsSnippet)
 
         \(notificationsSnippet)
 
@@ -1359,7 +1363,7 @@ public enum NativeBridgeScript {
         return escaped
     }
 
-    private static func jsonStringLiteral(_ value: String) -> String {
+    static func jsonStringLiteral(_ value: String) -> String {
         guard let data = try? JSONSerialization.data(
             withJSONObject: [value],
             options: [.withoutEscapingSlashes]

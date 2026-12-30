@@ -51,6 +51,8 @@ final class SessionWebViewController: UIViewController {
 
     var onOpenHostSwitcher: (() -> Void)?
     var onOpenNotificationSettings: (() -> Void)?
+    var onPresentSettings: ((NativeSettingsIndex, String?) -> Void)?
+    var onDismissSettings: (() -> Void)?
     var onConsumeNotificationClick: ((UUID) -> Void)?
     var onServerHostIdUpdated: ((UUID) -> Void)?
     var onStagedPairingCommitted: ((UUID) -> Void)?
@@ -71,7 +73,7 @@ final class SessionWebViewController: UIViewController {
     private var activeRelayV2: RelayV2Profile?
     private var activeRelayOrigin: Origin?
 
-    private var webView: WKWebView?
+    private(set) var webView: WKWebView?
     private var relayTransport: NativeRelayTransport?
     private let voiceRecorder = NativeVoiceRecorder()
     private let mobileDownloadsBridge = NativeMobileDownloadsBridge()
@@ -124,8 +126,13 @@ final class SessionWebViewController: UIViewController {
 
     // MARK: - Native Chrome & Cover Subviews
 
-    private let webContainer = UIView()
+    let webContainer = UIView()
     private let headerChromeModel = NativeHeaderChromeModel()
+    /// Native settings sheet borrowing the web view (SessionWebViewController+SettingsDock.swift).
+    weak var settingsDockHost: UIView?
+    var settingsSnapshotView: UIView?
+    var settingsDockGeneration: UInt64 = 0
+    var headerChromeStateWhileDocked: NativeHeaderChromeState?
     private let headerChromeOverlayContainer = PassThroughHeaderChromeContainerView()
     private var headerChromeHostingController: UIHostingController<NativeHeaderChromeOverlayView>?
     private var headerChromeTransitionCount = 0
@@ -925,6 +932,7 @@ final class SessionWebViewController: UIViewController {
         clearPendingRelayEvents()
         relayTransport?.invalidateAll()
         relayTransport = nil
+        resetSettingsDock()
         guard let existing = webView else { return }
         (existing as? SelectionMenuWebView)?.selectionMenuItems = []
         existing.stopLoading()
@@ -1110,7 +1118,7 @@ final class SessionWebViewController: UIViewController {
         }
     }
 
-    private func applyHeaderChromeState(_ state: NativeHeaderChromeState) {
+    func applyHeaderChromeState(_ state: NativeHeaderChromeState) {
         lastHeaderChromeState = state
         headerChromeTransitionRestoreTask?.cancel()
         headerChromeTransitionRestoreTask = nil
@@ -1676,8 +1684,20 @@ extension SessionWebViewController: WKScriptMessageHandler {
                 return
             }
             if let state = NativeHeaderChromeParser.parse(body) {
-                applyHeaderChromeState(state)
+                if settingsSnapshotView != nil {
+                    // The page now renders a settings section; keep the glass header that the
+                    // snapshot behind the sheet shows until the web view comes back.
+                    headerChromeStateWhileDocked = state
+                } else {
+                    applyHeaderChromeState(state)
+                }
             }
+        case "presentSettings":
+            if let index = NativeSettingsIndexParser.parse(body) {
+                onPresentSettings?(index, NativeSettingsIndexParser.initialSectionID(body, in: index))
+            }
+        case "dismissSettings":
+            onDismissSettings?()
         case "relayFetchJson":
             guard let id = NativeRelayTransport.SessionID(body), let url = body["url"] as? String else { return }
             let pin = body["pin"] as? String

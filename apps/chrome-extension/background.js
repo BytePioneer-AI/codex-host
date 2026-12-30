@@ -164,17 +164,19 @@ function updateToolbarIcon(value, persist = true) {
   // Chrome loads icon files asynchronously. Keep rapid changes in selection order.
   toolbarUpdate = toolbarUpdate
     .then(async () => {
-      if (icon === toolbarIcon) return;
-      const path =
-        icon === "obsidian"
-          ? chrome.runtime.getManifest().action.default_icon
-          : { 16: `icons/${icon}-16.png`, 32: `icons/${icon}-32.png` };
-      await chrome.action.setIcon({ path });
-      toolbarIcon = icon;
+      if (icon !== toolbarIcon) {
+        const path =
+          icon === "obsidian"
+            ? chrome.runtime.getManifest().action.default_icon
+            : { 16: `icons/${icon}-16.png`, 32: `icons/${icon}-32.png` };
+        await chrome.action.setIcon({ path });
+        toolbarIcon = icon;
+      }
+      // A previous write may have failed after the toolbar already changed.
       if (persist) await chrome.storage.local.set({ [STORAGE_APP_ICON_KEY]: icon });
     })
     .catch(() => {
-      // A missing icon during an in-place upgrade must not disconnect shared tabs.
+      // Icon and storage failures must not disconnect shared tabs.
     });
 }
 

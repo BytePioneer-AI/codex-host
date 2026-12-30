@@ -189,6 +189,9 @@ describe("CodeBuddy child observer cache", () => {
         providerData: { conversationRequestId: "request-2" },
       };
     await fs.writeFile(otherFile, JSON.stringify(otherRow));
+    // Both request IDs have the same length. Give the warm read a distinct
+    // mtime even when both writes land in one filesystem clock tick.
+    await fs.utimes(otherFile, 1, 1);
     const observer = new CodeBuddyChildObserver(value.parent, value.cwd, value.environment);
     try {
       expect(await observer.locate("request-1")).toBe("agent-child");

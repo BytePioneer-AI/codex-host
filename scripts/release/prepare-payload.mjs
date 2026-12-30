@@ -360,6 +360,17 @@ export async function writeThirdPartyNotices(root, payloadRoot) {
     "License and copyright texts: licenses/DesktopScreenshot-NOTICES.txt",
     "",
   );
+  await copyReleaseFile(
+    path.join(root, "scripts/release/licenses/botark-MIT.txt"),
+    path.join(licensesDirectory, "BotArk-LICENSE.txt"),
+    "BotArk MIT license",
+  );
+  notices.push(
+    "BotArk (qybaihe/botark) protocol references",
+    "License: MIT",
+    "License text: licenses/BotArk-LICENSE.txt",
+    "",
+  );
   await writeFile(
     path.join(payloadRoot, "THIRD_PARTY_NOTICES.txt"),
     `${notices.join("\n").trimEnd()}\n`,
@@ -423,6 +434,7 @@ export function expectedPayloadPaths(target) {
     "licenses/ws-LICENSE.txt",
     "licenses/zod-LICENSE.txt",
     "licenses/DesktopScreenshot-NOTICES.txt",
+    "licenses/BotArk-LICENSE.txt",
     "THIRD_PARTY_NOTICES.txt",
   ];
   if (target.hostPlatform === "win32") {

@@ -393,13 +393,23 @@ describe("deriveSidebarGroupRooms", () => {
       expect(openNativeThread).toHaveBeenLastCalledWith(threadId);
       expect(store.store.getSnapshot().returnToGroupThreadId).toBe(threadId);
     }
-    const offline = { ...room.members[0]!, remote: { ...remote, state: "offline", online: false } };
+    const hidden = { ...room.members[0]!, showInSidebar: false };
+    const offline = { ...hidden, remote: { ...remote, state: "offline", online: false } };
     const [disconnected, unmapped] = deriveSidebarGroupRooms([
       { ...room, members: [offline] },
-      { ...room, remote: { ...room.remote!, memberHostIds: {} } },
+      {
+        ...room,
+        members: [hidden, room.members[1]!],
+        remote: { ...room.remote!, memberHostIds: {} },
+      },
     ]);
     expect(disconnected?.members?.[0]?.openable).toBe(false);
     expect(unmapped?.members?.map((m) => m.openable)).toEqual([false, false]);
+    for (const item of [disconnected, unmapped]) {
+      expect(item?.members?.[0]?.threadId).toBe(scoped(owner));
+      expect(item?.memberThreadIds?.[0]).toBe(scoped(owner));
+      expect(item?.hiddenMemberThreadIds).toEqual([scoped(owner)]);
+    }
   });
 
   it("derives remote member openable from peer online state while keeping transitive foreign-peer members disabled", () => {

@@ -1297,6 +1297,8 @@ public enum NativeBridgeScript {
     /// only the explicitly approved origins. Main-frame & iframe document navigations are handled
     /// by `WKNavigationDelegate` so external links can hand off to Safari.
     public static func makeContentRuleListJSON(allowedOrigins: [Origin]) -> String {
+        // "popup" stays unblocked: WebKit would drop every cross-origin window.open before
+        // createWebViewWith, so "open in default browser" could never reach UIApplication.open.
         var rules: [[String: Any]] = [
             [
                 "trigger": [
@@ -1309,7 +1311,6 @@ public enum NativeBridgeScript {
                         "raw",
                         "svg-document",
                         "media",
-                        "popup",
                     ],
                 ],
                 "action": [

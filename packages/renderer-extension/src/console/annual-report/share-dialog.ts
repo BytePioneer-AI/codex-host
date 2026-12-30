@@ -115,7 +115,6 @@ export interface OpenAnnualShareOverlayOptions {
   readonly classification: AnnualReportClassification;
   readonly ctx: AnnualReportFormatContext;
   readonly theme: AnnualReportTheme;
-  readonly initialPrivacy: AnnualReportPrivacy;
   readonly scopeLabel?: string;
   readonly transport: AnnualReportShareTransport;
   /** Optional prefetched share status so the modal opens instantaneously without blocking. */
@@ -156,11 +155,7 @@ function withTimeoutSignal(
   };
 }
 
-/**
- * Opens the dedicated PickUI-styled Annual Journal Share Modal inside the active journal overlay.
- * Privacy default: keeps `$` spend visible (user's primary share motivation) while masking
- * private repo/project & machine names by default; both toggles are 1-click adjustable.
- */
+/** Opens the annual report share dialog with project and machine names masked by default. */
 export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOptions): {
   dispose(): void;
 } {
@@ -171,7 +166,6 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
     classification,
     ctx,
     theme,
-    initialPrivacy,
     scopeLabel,
     transport,
     initialStatus = null,
@@ -186,9 +180,6 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
   const onParentAbort = (): void => dispose();
   signal.addEventListener("abort", onParentAbort, { once: true });
 
-  // Privacy defaults tailored to developer share psychology:
-  // Show `$` spend & Token flex by default (unless explicitly hidden in journal),
-  // while protecting private company repo names & machine names by default.
   let privacy: AnnualReportPrivacy = {
     hideCost: false,
     maskNames: true,

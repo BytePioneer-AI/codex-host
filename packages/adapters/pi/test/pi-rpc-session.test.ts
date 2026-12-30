@@ -47,6 +47,9 @@ type Scenario =
   | "manual-compaction"
   | "manual-compaction-stalled"
   | "empty"
+  | "length-thinking-only"
+  | "length-text"
+  | "length-tool"
   | "tools"
   | "long-running"
   | "cancel"
@@ -867,6 +870,65 @@ class FakePiRpcProcess extends EventEmitter {
       return;
     }
     if (this.#scenario === "empty") {
+      this.#settleAgent();
+      return;
+    }
+    if (this.#scenario === "length-thinking-only") {
+      const message = {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: "internal reasoning only" }],
+        stopReason: "length",
+      };
+      this.#output({ type: "message_start", message });
+      this.#output({
+        type: "message_update",
+        assistantMessageEvent: {
+          type: "thinking_delta",
+          contentIndex: 0,
+          delta: "internal reasoning only",
+        },
+        message,
+      });
+      this.#output({ type: "message_end", message });
+      this.#output({ type: "turn_end", message, toolResults: [] });
+      this.#settleAgent();
+      return;
+    }
+    if (this.#scenario === "length-text") {
+      const message = {
+        role: "assistant",
+        content: [{ type: "text", text: "partial answer" }],
+        stopReason: "length",
+      };
+      this.#output({ type: "message_start", message });
+      this.#output({ type: "message_end", message });
+      this.#settleAgent();
+      return;
+    }
+    if (this.#scenario === "length-tool") {
+      const message = {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "calling tool" },
+          { type: "toolCall", id: "length-tool-1", name: "read", arguments: { path: "a.txt" } },
+        ],
+        stopReason: "length",
+      };
+      this.#output({ type: "message_start", message });
+      this.#output({
+        type: "tool_execution_start",
+        toolCallId: "length-tool-1",
+        toolName: "read",
+        args: { path: "a.txt" },
+      });
+      this.#output({
+        type: "tool_execution_end",
+        toolCallId: "length-tool-1",
+        toolName: "read",
+        result: { content: [{ type: "text", text: "ok" }] },
+        isError: false,
+      });
+      this.#output({ type: "message_end", message });
       this.#settleAgent();
       return;
     }
@@ -3042,7 +3104,57 @@ describe("Pi RPC Turn aggregation", () => {
     await rpc.start();
 
     await expect(rpc.runTurn("synthetic", () => undefined)).rejects.toThrow(
-      "settled without displayable output",
+      /^Pi RPC settled without displayable output$/,
+    );
+    await rpc.close();
+  });
+
+  it("preserves native stopReason=length when a Turn settles with only reasoning", async () => {
+    const rpc = session("length-thinking-only");
+    const events: PiTurnEvent[] = [];
+    await rpc.start();
+
+    await expect(rpc.runTurn("synthetic", (event) => events.push(event))).rejects.toThrow(
+      /settled without displayable output.*stopReason=length/,
+    );
+    expect(events.some((event) => event.type === "text.delta")).toBe(false);
+    await rpc.close();
+  });
+
+  it("resolves normally when a Turn emits text even with stopReason=length", async () => {
+    const rpc = session("length-text");
+    await rpc.start();
+
+    await expect(rpc.runTurn("synthetic", () => undefined)).resolves.toEqual({
+      text: "partial answer",
+      cancelled: false,
+    });
+    await rpc.close();
+  });
+
+  it("preserves Tool behavior when a Turn runs a Tool with stopReason=length", async () => {
+    const rpc = session("length-tool");
+    const events: PiTurnEvent[] = [];
+    await rpc.start();
+
+    await expect(rpc.runTurn("synthetic", (event) => events.push(event))).resolves.toEqual({
+      text: "",
+      cancelled: false,
+    });
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "tool.started",
+          callId: "length-tool-1",
+          toolName: "read",
+        }),
+        expect.objectContaining({
+          type: "tool.completed",
+          callId: "length-tool-1",
+          toolName: "read",
+          isError: false,
+        }),
+      ]),
     );
     await rpc.close();
   });

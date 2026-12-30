@@ -19,8 +19,10 @@ import {
 } from "./pi-message-item-id.js";
 import { parsePiNativeCommands, type PiNativeCommand } from "./pi-slash-commands.js";
 import {
+  piAssistantFailure,
   piAssistantPhase,
   piAssistantWasAborted,
+  piEmptyOutputError,
   type PiAssistantPhase,
 } from "./pi-assistant-outcome.js";
 import { ensureGotgenesExtension, GOTGENES_WIDGET } from "./pi-gotgenes-extension.js";
@@ -330,6 +332,7 @@ interface ActiveTurn {
   resolve(value: PiTurnResult): void;
   reject(error: Error): void;
   failure: Error | null;
+  lastStopReason: string | null;
   sawTool: boolean;
   tools: Map<string, string>;
   interactions: Map<string, { request: PiInteractionRequest; timeout: NodeJS.Timeout | null }>;
@@ -530,16 +533,6 @@ function assistantReasoning(value: unknown): string | null {
     .map(extractReasoningText)
     .filter((text): text is string => typeof text === "string")
     .join("");
-}
-
-function assistantFailure(value: unknown): Error | null | undefined {
-  if (!isRecord(value) || value.role !== "assistant") return undefined;
-  if (value.stopReason !== "error" && value.stopReason !== "aborted") return null;
-  const fallback =
-    value.stopReason === "aborted"
-      ? "Pi assistant message was aborted"
-      : "Pi assistant message failed";
-  return new Error(nonBlankString(value.errorMessage) ? value.errorMessage : fallback);
 }
 
 interface PiProcessCommandDependencies {
@@ -1396,6 +1389,7 @@ export class PiRpcSession {
         resolve,
         reject,
         failure: null,
+        lastStopReason: null,
         sawTool: false,
         tools: new Map(),
         interactions: new Map(),
@@ -1873,8 +1867,8 @@ export class PiRpcSession {
       } else if (event.type === "error") {
         this.#ensureAssistantMessage(active, value.message);
         active.failure =
-          assistantFailure(event.error) ??
-          assistantFailure(value.message) ??
+          piAssistantFailure(event.error) ??
+          piAssistantFailure(value.message) ??
           new Error("Pi assistant message failed");
       }
       return;
@@ -1938,6 +1932,7 @@ export class PiRpcSession {
       resolve: () => undefined,
       reject: () => undefined,
       failure: null,
+      lastStopReason: null,
       sawTool: false,
       tools: new Map(),
       interactions: new Map(),
@@ -2420,7 +2415,7 @@ export class PiRpcSession {
         this.#emitAutonomousTurn(active, {
           status: "failed",
           text: active.text,
-          error: new Error("Pi RPC autonomous Turn settled without displayable output"),
+          error: piEmptyOutputError("autonomous", active.lastStopReason),
         });
       } else {
         this.#emitAutonomousTurn(active, { status: "succeeded", text: active.text });
@@ -2433,7 +2428,7 @@ export class PiRpcSession {
     } else if (active.failure) {
       active.reject(active.failure);
     } else if (active.text.trim().length === 0 && !active.sawTool) {
-      active.reject(new Error("Pi RPC settled without displayable output"));
+      active.reject(piEmptyOutputError("requested", active.lastStopReason));
     } else {
       active.resolve({ text: active.text, cancelled: false });
     }
@@ -2498,7 +2493,7 @@ export class PiRpcSession {
   #finalizeAssistantMessage(active: ActiveTurn, value: unknown): void {
     const finalText = assistantText(value);
     const finalReasoning = assistantReasoning(value);
-    const failure = assistantFailure(value);
+    const failure = piAssistantFailure(value);
     const cacheHitRatePercent = optionalPiCacheHitRatePercent(value);
     if (finalText === null || finalReasoning === null || failure === undefined) return;
     if (
@@ -2512,6 +2507,8 @@ export class PiRpcSession {
     }
 
     active.failure = failure;
+    active.lastStopReason =
+      isRecord(value) && typeof value.stopReason === "string" ? value.stopReason : null;
     const nativeAborted = piAssistantWasAborted(value);
     if (active.origin === "autonomous" && nativeAborted) {
       active.nativeCancellationObserved = true;

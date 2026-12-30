@@ -9,6 +9,35 @@ export function piAssistantWasAborted(value: unknown): boolean {
   );
 }
 
+/** Translates native assistant error/aborted terminals into Errors, ignoring non-error messages. */
+export function piAssistantFailure(value: unknown): Error | null | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const message = value as Record<string, unknown>;
+  if (message.role !== "assistant") return undefined;
+  if (message.stopReason !== "error" && message.stopReason !== "aborted") return null;
+  const fallback =
+    message.stopReason === "aborted"
+      ? "Pi assistant message was aborted"
+      : "Pi assistant message failed";
+  return new Error(
+    typeof message.errorMessage === "string" && message.errorMessage.trim().length > 0
+      ? message.errorMessage
+      : fallback,
+  );
+}
+
+/** Error reported when a Turn settles without displayable text or Tool execution. */
+export function piEmptyOutputError(
+  origin: "requested" | "autonomous",
+  stopReason: string | null,
+): Error {
+  const base =
+    origin === "autonomous"
+      ? "Pi RPC autonomous Turn settled without displayable output"
+      : "Pi RPC settled without displayable output";
+  return new Error(stopReason === "length" ? `${base} (stopReason=length)` : base);
+}
+
 export type PiAssistantPhase = "commentary" | "final_answer";
 
 /** Pi's Responses text signature preserves the provider's public message phase. */

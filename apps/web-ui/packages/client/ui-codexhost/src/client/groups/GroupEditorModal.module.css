@@ -1375,6 +1375,7 @@
   .pickerList {
     flex: none;
     max-height: 214px;
+    overscroll-behavior: auto;
     padding: 4px 10px 12px;
   }
 
@@ -1396,7 +1397,15 @@
   .rosterList {
     flex: none;
     overflow: visible;
+    overscroll-behavior: auto;
     padding: 4px 14px 14px;
+  }
+
+  .rosterManageScroll {
+    flex: none;
+    overflow: visible;
+    overscroll-behavior: auto;
+    padding: 10px 14px 14px;
   }
 
   .selectedHead {

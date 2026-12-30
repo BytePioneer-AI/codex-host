@@ -82,6 +82,46 @@ function resolveWindowsShimToken(token: string, shimDirectory: string): string |
   return resolved;
 }
 
+function splitCommandSegments(line: string): string[] {
+  const segments: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i] ?? "";
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      current += ch;
+    } else if (!inQuotes && (ch === "&" || ch === "|")) {
+      const trimmed = current.trim();
+      if (trimmed) segments.push(trimmed);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  const trimmed = current.trim();
+  if (trimmed) segments.push(trimmed);
+  return segments;
+}
+
+function commandTokenStartIndex(tokens: readonly string[]): number {
+  const first = tokens[0]?.replace(/^@/u, "").toLowerCase();
+  if (first !== "if") return 0;
+  if (tokens[1]?.toLowerCase() === "exist" && tokens.length >= 3) return 3;
+  if (
+    tokens[1]?.toLowerCase() === "not" &&
+    tokens[2]?.toLowerCase() === "exist" &&
+    tokens.length >= 4
+  ) {
+    return 4;
+  }
+  return 0;
+}
+
+function hasOnlyPassthroughArgs(trailingTokens: readonly string[]): boolean {
+  return trailingTokens.length === 0 || (trailingTokens.length === 1 && trailingTokens[0] === "%*");
+}
+
 function resolveWindowsCmdShimTarget(
   shimPath: string,
   shimContent: string,
@@ -96,16 +136,24 @@ function resolveWindowsCmdShimTarget(
   for (const rawLine of normalizedContent.split(/\r?\n/u)) {
     const line = rawLine.trim();
     if (!line || IGNORED_SHIM_LINE_PATTERN.test(line)) continue;
-    for (const token of extractLineTokens(line)) {
-      const resolved = resolveWindowsShimToken(token, shimDirectory);
-      if (!resolved) continue;
-      const key = resolved.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      if (key.endsWith(".exe")) {
-        nativeTargets.push(resolved);
-      } else {
-        scriptTargets.push(resolved);
+    for (const segment of splitCommandSegments(line)) {
+      if (IGNORED_SHIM_LINE_PATTERN.test(segment)) continue;
+      const tokens = extractLineTokens(segment);
+      const startIndex = commandTokenStartIndex(tokens);
+      for (let i = startIndex; i < tokens.length; i += 1) {
+        const resolved = resolveWindowsShimToken(tokens[i]!, shimDirectory);
+        if (!resolved) continue;
+        // Skip the entire shim when an invocation fixes extra args/subcommands
+        // that cannot be preserved by launching the target executable directly.
+        if (!hasOnlyPassthroughArgs(tokens.slice(i + 1))) return undefined;
+        const key = resolved.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (key.endsWith(".exe")) {
+          nativeTargets.push(resolved);
+        } else {
+          scriptTargets.push(resolved);
+        }
       }
     }
   }

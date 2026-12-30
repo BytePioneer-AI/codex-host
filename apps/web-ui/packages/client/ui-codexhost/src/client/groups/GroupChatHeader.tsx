@@ -100,7 +100,9 @@ export interface GroupChatHeaderProps {
   readonly sessionStatuses: SessionStatusSnapshot;
   readonly groupStore: GroupStore;
   readonly harnessLabelOf?: ((harnessId: string) => string) | undefined;
-  readonly workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined;
+  readonly workspacesSnapshot?:
+    | (Pick<WorkspaceSnapshot, "items"> & Partial<Pick<WorkspaceSnapshot, "archivedSessionIds">>)
+    | undefined;
   readonly peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined;
   readonly reconnectingPeerIds?: ReadonlySet<string> | undefined;
   readonly onReconnectPeer?: ((peerId: string) => Promise<void>) | undefined;
@@ -511,8 +513,14 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     [room.pendingWakes],
   );
   const delegatedThreads = useMemo(
-    () => deriveRoomDelegatedThreads(room, sessionList, sessionStatuses),
-    [room, sessionList, sessionStatuses],
+    () =>
+      deriveRoomDelegatedThreads(
+        room,
+        sessionList,
+        sessionStatuses,
+        workspacesSnapshot?.archivedSessionIds,
+      ),
+    [room, sessionList, sessionStatuses, workspacesSnapshot?.archivedSessionIds],
   );
   const workspaceName = resolveRoomWorkspaceLabel(room, workspacesSnapshot);
   const mobileSummary = useMemo(

@@ -951,4 +951,66 @@ describe("group delegated subsession derivation", () => {
     expect(origin?.room.roomId).toBe("room-local-mixed");
     expect(origin?.delegatedByMember?.memberId).toBe("m-remote");
   });
+
+  it("excludes archived delegated subsessions and archived former seats while preserving unarchived grandchildren", () => {
+    const room = makeRoom("room-archive-filter", "Archive Filter Room", [
+      {
+        memberId: "m-reviewer",
+        threadId: "t-reviewer",
+        formerThreadIds: ["t-reviewer-former"],
+        displayName: "Reviewer",
+      },
+    ]);
+
+    const list = makeList([
+      makeSummary("t-reviewer", { title: "Reviewer Root" }),
+      makeSummary("t-reviewer-former", { title: "Former Seat", running: true }),
+      makeSummary("sub-archived-stale", {
+        title: "Archived Delegated Subsession",
+        parent: "t-reviewer",
+        running: true,
+        updatedAt: 3_000,
+      }),
+      makeSummary("sub-live-grandchild", {
+        title: "Unarchived Grandchild",
+        parent: "sub-archived-stale",
+        running: false,
+        updatedAt: 4_000,
+      }),
+      makeSummary("sub-active", {
+        title: "Active Subsession",
+        parent: "t-reviewer",
+        running: false,
+        updatedAt: 2_000,
+      }),
+    ]);
+
+    const statuses = makeStatuses([
+      ["t-reviewer-former", { running: true }],
+      ["sub-archived-stale", { running: true }],
+      ["sub-active", { running: false }],
+    ]);
+
+    const archivedIds = [SessionId("sub-archived-stale"), SessionId("t-reviewer-former")];
+
+    const delegated = deriveRoomDelegatedThreads(room, list, statuses, archivedIds);
+    expect(delegated.items.map((item) => item.threadId)).toEqual([
+      SessionId("sub-live-grandchild"),
+      SessionId("sub-active"),
+    ]);
+    expect(delegated.runningCount).toBe(0);
+    expect(delegated.activeCount).toBe(0);
+    expect(delegated.totalCount).toBe(2);
+    expect(delegated.activeSubsessionsByMember["m-reviewer"]).toEqual({
+      totalCount: 2,
+      runningCount: 0,
+      needsYouCount: 0,
+      activeCount: 0,
+    });
+
+    const activity = deriveRoomActivity(room, list, statuses, archivedIds);
+    expect(activity.runningCount).toBe(0);
+    expect(activity.subsessionRunningCount).toBe(0);
+    expect(activity.subsessionTotalCount).toBe(2);
+  });
 });

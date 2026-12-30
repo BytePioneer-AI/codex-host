@@ -1213,6 +1213,7 @@ export function apply(ctx: ClientContext): void {
       groupStore,
       sessionsList: scope.sessions.list,
       sessionStatus: scope.uiSession.sessionStatus,
+      workspacesList: scope.workspaces.list,
       groupPanelId: GROUP_CHAT_PANEL_ID,
     };
     scope.slots.inject("settings.general.item", () =>

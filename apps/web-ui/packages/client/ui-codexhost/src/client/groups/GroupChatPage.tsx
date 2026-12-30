@@ -889,8 +889,13 @@ export function GroupChatPage({
     () =>
       room === undefined
         ? undefined
-        : deriveRoomDelegatedThreads(room, sessionList, sessionStatuses),
-    [room, sessionList, sessionStatuses],
+        : deriveRoomDelegatedThreads(
+            room,
+            sessionList,
+            sessionStatuses,
+            workspacesSnapshot.archivedSessionIds,
+          ),
+    [room, sessionList, sessionStatuses, workspacesSnapshot.archivedSessionIds],
   );
 
   const gitBackingSessionId = useMemo(() => {

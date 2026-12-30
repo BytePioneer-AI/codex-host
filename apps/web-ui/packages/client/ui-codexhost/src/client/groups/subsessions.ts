@@ -72,6 +72,16 @@ function visiblePendingKind(kind: string | undefined): GroupSubsessionPendingKin
   return undefined;
 }
 
+function toArchivedSessionIdSet(
+  archivedSessionIds?: readonly SessionId[] | ReadonlySet<string>,
+): ReadonlySet<string> | undefined {
+  if (archivedSessionIds === undefined) return undefined;
+  if (archivedSessionIds instanceof Set) {
+    return archivedSessionIds.size > 0 ? archivedSessionIds : undefined;
+  }
+  return archivedSessionIds.length > 0 ? new Set<string>(archivedSessionIds) : undefined;
+}
+
 function remoteSessionParts(sessionId: string): [string, string] | undefined {
   if (!sessionId.startsWith("web-remote:") || sessionId.startsWith("web-remote:draft-")) {
     return undefined;
@@ -228,7 +238,9 @@ export function deriveRoomDelegatedThreads(
   room: GroupRoom,
   sessionList: SessionListState,
   sessionStatuses: SessionStatusSnapshot,
+  archivedSessionIds?: readonly SessionId[] | ReadonlySet<string>,
 ): GroupRoomDelegatedThreadsSummary {
+  const archivedSet = toArchivedSessionIdSet(archivedSessionIds);
   const memberByKey = new Map<string, GroupMember>();
   for (const member of room.members) {
     if (member.status === "removed") continue;
@@ -274,6 +286,7 @@ export function deriveRoomDelegatedThreads(
 
   for (const summary of Object.values(sessionList.byId)) {
     if (summary === undefined || summary.origin === "subagent") continue;
+    if (archivedSet?.has(summary.id)) continue;
     const hostId = sessionHostId(summary);
     const selfKey = `${hostId}\0${summary.id}`;
     if (memberByKey.has(selfKey)) continue;
@@ -380,7 +393,9 @@ export function deriveRoomFormerSeatThreadActivity(
   room: GroupRoom,
   sessionList: SessionListState,
   sessionStatuses: SessionStatusSnapshot,
+  archivedSessionIds?: readonly SessionId[] | ReadonlySet<string>,
 ): GroupFormerSeatThreadActivitySummary {
+  const archivedSet = toArchivedSessionIdSet(archivedSessionIds);
   const currentMemberKeys = new Set<string>();
   for (const member of room.members) {
     if (member.status === "removed") continue;
@@ -394,6 +409,7 @@ export function deriveRoomFormerSeatThreadActivity(
     const hostId = memberHostId(member, room);
     for (const formerThreadId of member.formerThreadIds ?? []) {
       if (formerThreadId === member.threadId) continue;
+      if (archivedSet?.has(formerThreadId)) continue;
       const key = `${hostId}\0${formerThreadId}`;
       if (currentMemberKeys.has(key)) continue;
       if (seen.has(key)) continue;

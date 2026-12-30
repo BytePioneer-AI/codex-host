@@ -11,6 +11,10 @@ import type {
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import {
+  resolveThreadLinkSessionId,
+  threadReferenceUri,
+} from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import type { GroupMember, GroupRoom, ThreadRoleSnapshot } from "@codexhost/shared-contracts";
 import { extractDelegatedSubsessionIdentity } from "../summary-island/model.ts";
 
@@ -68,8 +72,7 @@ function visiblePendingKind(kind: string | undefined): GroupSubsessionPendingKin
   return undefined;
 }
 
-/** Decode the owning `hostId` from a projected `web-remote:` session ID (excluding remote drafts). */
-export function remoteSessionHostIdOf(sessionId: string): string | undefined {
+function remoteSessionParts(sessionId: string): [string, string] | undefined {
   if (!sessionId.startsWith("web-remote:") || sessionId.startsWith("web-remote:draft-")) {
     return undefined;
   }
@@ -90,12 +93,44 @@ export function remoteSessionHostIdOf(sessionId: string): string | undefined {
       typeof parsed[1] === "string" &&
       parsed[1].length > 0
     ) {
-      return parsed[0];
+      return [parsed[0], parsed[1]];
     }
   } catch {
     return undefined;
   }
   return undefined;
+}
+
+export function remoteSessionHostIdOf(sessionId: string): string | undefined {
+  return remoteSessionParts(sessionId)?.[0];
+}
+
+/** A room-scoped ID is a lookup key, never a native Thread ID on the room owner. */
+export function groupThreadTarget(
+  room: GroupRoom | undefined,
+  sessionId: string,
+): string | undefined {
+  const parts = remoteSessionParts(sessionId);
+  if (!parts || !parts[1].includes("\0")) return sessionId;
+  const [owner, scoped] = parts;
+  if (room?.remote?.hostId !== owner) return undefined;
+  const split = scoped.indexOf("\0");
+  const peer = scoped.slice(0, split);
+  const threadId = scoped.slice(split + 1);
+  const hostId = room.remote.memberHostIds?.[peer];
+  if (
+    !peer.startsWith("remote-peer:") ||
+    !hostId ||
+    hostId === owner ||
+    threadId.startsWith("web-remote:")
+  )
+    return undefined;
+  try {
+    return resolveThreadLinkSessionId(threadReferenceUri({ hostId, threadId, title: "" }));
+  } catch {
+    // A malformed peer-supplied ID may not be URI-encodable.
+    return undefined;
+  }
 }
 
 function sessionHostId(summary: SessionSummary): string {

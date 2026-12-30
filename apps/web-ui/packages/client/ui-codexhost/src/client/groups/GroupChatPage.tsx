@@ -124,6 +124,7 @@ import { ensureGroupChatRuntime } from "./chat-runtime.ts";
 import { effectiveActiveRoomId, type GroupStore } from "./store.ts";
 import { createSessionCatalogLookup } from "../chat-links.ts";
 import { useRemotePeers } from "./use-remote-peers.ts";
+import { groupThreadTarget } from "./subsessions.ts";
 import css from "./GroupChatPage.module.css";
 
 export interface GroupStopMemberTurnInput {
@@ -397,6 +398,7 @@ export function GroupChatPage({
             m.threadId === preview.threadId,
         )
       : undefined;
+  const previewTarget = previewMember && groupThreadTarget(room, previewMember.threadId);
   // A reset or handoff must never put the previous member's history under a new binding.
   useEffect(() => {
     if (preview && !previewMember) setPreview(null);
@@ -1033,8 +1035,9 @@ export function GroupChatPage({
       const currentRoom = roomRef.current;
       if (currentRoom === undefined) return;
       const host = resolveMemberHost(member, currentRoom, workspacesSnapshot, remotePeersByHostId);
-      const sid = member.threadId as SessionId;
+      const sid = groupThreadTarget(currentRoom, member.threadId) as SessionId | undefined;
       const isUnindexedRemote =
+        sid !== undefined &&
         host.isRemote &&
         member.harnessId === "codex" &&
         member.lastDeliveredSeq <= 0 &&
@@ -2023,9 +2026,10 @@ export function GroupChatPage({
 
             {previewMember && sessions && renderSlot && SessionProvider && (
               <GroupMemberPreview
-                key={JSON.stringify([room.roomId, previewMember.memberId, previewMember.threadId])}
+                key={JSON.stringify([room.roomId, previewMember.memberId, previewTarget])}
                 panelId={previewId}
                 member={previewMember}
+                target={previewTarget}
                 sessions={sessions}
                 offline={
                   remotePeerOffline ||

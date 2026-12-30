@@ -53,6 +53,7 @@ import {
 import { GroupAvatarPopover } from "./GroupAvatarPopover.tsx";
 import { GroupRoomAvatar, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import type { MemberPreviewControl } from "./GroupMemberPreview.tsx";
+import { groupThreadTarget } from "./subsessions.ts";
 import { GroupSubsessionsMenu } from "./GroupSubsessionsMenu.tsx";
 import { CompactContextIcon, GroupUsagePopover } from "./GroupUsagePopover.tsx";
 import { groupsApi } from "./api.ts";
@@ -614,7 +615,8 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     if (!host.isRemote || member.harnessId !== "codex" || member.lastDeliveredSeq > 0) {
       return false;
     }
-    const sid = member.threadId as SessionId;
+    const sid = groupThreadTarget(room, member.threadId) as SessionId | undefined;
+    if (!sid) return false;
     return sessionList.byId[sid] === undefined && sessionStatuses.get(sid) === undefined;
   };
 

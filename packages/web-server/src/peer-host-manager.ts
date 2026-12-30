@@ -574,15 +574,27 @@ export class PeerHostManager {
     return out;
   }
 
+  private readonly groupView = (client: PeerHostClient, host: PeerChHostClient | undefined) => {
+    const peer = buildGroupPeer(client, host);
+    if (!peer) return undefined;
+    return {
+      ...peer,
+      resolveMemberHostId: (ownerPeerId: string) => {
+        const nodeId = client.manifest?.peerNodes?.[ownerPeerId];
+        return nodeId ? this.hostIdForNodeId(nodeId) : undefined;
+      },
+    };
+  };
+
   groupPeers(): RemoteGroupPeer[] {
-    return this.collectViews(buildGroupPeer);
+    return this.collectViews(this.groupView);
   }
 
   groupPeer(hostId: string): RemoteGroupPeer | undefined {
     const client = this.client(hostId);
     return client === undefined
       ? undefined
-      : buildGroupPeer(client, this.peerHosts.get(client.record.peerId));
+      : this.groupView(client, this.peerHosts.get(client.record.peerId));
   }
 
   schedulePeers(): RemoteSchedulePeer[] {

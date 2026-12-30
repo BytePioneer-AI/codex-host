@@ -1479,6 +1479,42 @@ describe("openGroupWorkspaceFile", () => {
     expect(openSession).toHaveBeenLastCalledWith(targetLocal, undefined, undefined);
   });
 
+  it("jumps from a peer-owned room to the viewer's direct peer or self, never via the owner", () => {
+    const owner = "remote-peer:owner";
+    const scoped = (host: string, roomHost = owner) =>
+      `web-remote:${Buffer.from(JSON.stringify([roomHost, `${host}\0shared`])).toString("base64url")}`;
+    const room = makeRoom({
+      remote: {
+        hostId: owner,
+        displayName: "Owner",
+        memberHostIds: { "remote-peer:c": "remote-peer:direct", "remote-peer:self": "local" },
+      },
+    });
+    const opened: string[] = [];
+    const unavailable = vi.fn();
+    const store = new GroupStore({
+      selectGroupPanel: () => {},
+      closeGroupPanelIfActive: () => {},
+      openNativeThread: (id) => opened.push(id),
+      onThreadUnavailable: unavailable,
+      isGroupPanelActive: () => true,
+      markMemberSessionsRead: () => {},
+    });
+    store.store.update((draft) => {
+      draft.rooms = [room];
+    });
+    store.jumpToMemberThread(room.roomId, scoped("remote-peer:c"));
+    const direct = resolveThreadLinkSessionId("thread://shared?hostId=remote-peer:direct");
+    expect(opened).toEqual([direct]);
+    expect(store.store.getSnapshot().returnToGroupThreadId).toBe(direct);
+    store.jumpToMemberThread(room.roomId, scoped("remote-peer:self"));
+    store.jumpToMemberThread(room.roomId, scoped("remote-peer:missing"), "shared");
+    store.jumpToMemberThread(room.roomId, scoped("remote-peer:c", "remote-peer:other"));
+    expect(unavailable).toHaveBeenCalledTimes(2);
+    expect(opened).toEqual([direct, "shared"]);
+    expect(store.store.getSnapshot().returnToGroupThreadId).toBe("shared");
+  });
+
   it("syncs returnToGroupThreadId and dismissed state when jumpToMemberThread opens a fallback, ignoring superseded opens", () => {
     const callbacks: Array<(openedThreadId: string) => void> = [];
     const openNativeThread = vi.fn(

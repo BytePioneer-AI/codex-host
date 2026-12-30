@@ -40,25 +40,17 @@ import {
   BROWSER_SETTINGS_NAMESPACE,
   DEFAULT_BROWSER_ADDRESS_OPENING,
   DEFAULT_BROWSER_SEARCH_ENGINE,
-  DEFAULT_BROWSER_VIEWPORT,
   type BrowserAddressOpening,
   type BrowserSearchEngine,
   type BrowserSettings,
 } from "../browser-settings.ts";
 import {
-  deleteCustomViewportSettings,
-  normalizeCustomViewports,
-  upsertCustomViewportTemplate,
-} from "../browser-viewport.ts";
-import {
   BrowserBody,
   type BrowserBodyProps,
   type BrowserChromeExtensionBridge,
 } from "./view/BrowserBody.tsx";
-import type {
-  BrowserViewportBridge,
-  BrowserViewportSettingsSnapshot,
-} from "./view/BrowserViewportBridge.ts";
+import type { BrowserViewportBridge } from "./view/BrowserViewportBridge.ts";
+import { createBrowserViewportSettingsBridge } from "./view/viewport-settings-bridge.ts";
 import { BrowserTitle } from "./view/BrowserTitle.tsx";
 import { SidebarBrowserControlDock } from "./view/SidebarBrowserControlDock.tsx";
 import { createBrowserControllers } from "./browser/BrowserController.ts";
@@ -280,74 +272,23 @@ export function apply(ctx: Context): void {
   const addressOpening = createSnapshotStore<BrowserAddressOpening>(
     settings.getSnapshot().value?.addressOpening ?? DEFAULT_BROWSER_ADDRESS_OPENING,
   );
-  const initialSettings = settings.getSnapshot().value;
-  const viewportSettings = createSnapshotStore<BrowserViewportSettingsSnapshot>({
-    defaultViewport: initialSettings?.defaultViewport ?? DEFAULT_BROWSER_VIEWPORT,
-    customViewports: normalizeCustomViewports(initialSettings?.customViewports),
-  });
   ctx.effect(
     () =>
       settings.subscribe(() => {
         const accepted = settings.getSnapshot().value;
         if (accepted?.searchEngine !== undefined) searchEngine.set(accepted.searchEngine);
         if (accepted?.addressOpening !== undefined) addressOpening.set(accepted.addressOpening);
-        if (accepted !== undefined) {
-          viewportSettings.set({
-            defaultViewport: accepted.defaultViewport ?? DEFAULT_BROWSER_VIEWPORT,
-            customViewports: normalizeCustomViewports(accepted.customViewports),
-          });
-        }
       }),
     "ui-sidebar-browser.settings",
   );
-  const acceptedViewportSettings = (
-    fallback: BrowserViewportSettingsSnapshot,
-  ): BrowserViewportSettingsSnapshot => {
-    const accepted = settings.getSnapshot().value;
-    if (accepted === undefined) return fallback;
-    return {
-      defaultViewport: accepted.defaultViewport ?? DEFAULT_BROWSER_VIEWPORT,
-      customViewports: normalizeCustomViewports(accepted.customViewports),
-    };
-  };
-  const viewportBridge: BrowserViewportBridge = {
-    settings: viewportSettings,
-    setDefaultViewport: async (value) => {
-      const previous = viewportSettings.getSnapshot();
-      if (previous.defaultViewport !== value) {
-        viewportSettings.set({ ...previous, defaultViewport: value });
-      }
-      const accepted = await settings.set("defaultViewport", value).catch(() => false);
-      if (!accepted) viewportSettings.set(acceptedViewportSettings(previous));
-      return accepted;
-    },
-    saveCustomViewport: async (template) => {
-      const previous = viewportSettings.getSnapshot();
-      const customViewports = upsertCustomViewportTemplate(previous.customViewports, template);
-      viewportSettings.set({ ...previous, customViewports });
-      const accepted = await settings.set("customViewports", customViewports).catch(() => false);
-      if (!accepted) viewportSettings.set(acceptedViewportSettings(previous));
-      return accepted;
-    },
-    deleteCustomViewport: async (id) => {
-      const previous = viewportSettings.getSnapshot();
-      const next = deleteCustomViewportSettings(previous, id);
-      viewportSettings.set({
-        defaultViewport: next.defaultViewport,
-        customViewports: next.customViewports,
-      });
-      const accepted = await settings
-        .mutate([
-          { op: "set", path: ["customViewports"], value: next.customViewports },
-          ...(next.resetDefault
-            ? [{ op: "set" as const, path: ["defaultViewport"], value: next.defaultViewport }]
-            : []),
-        ])
-        .catch(() => false);
-      if (!accepted) viewportSettings.set(acceptedViewportSettings(previous));
-      return accepted;
-    },
-  };
+  const viewportBridgeHandle = createBrowserViewportSettingsBridge({
+    readAccepted: () => settings.getSnapshot().value,
+    set: (field, value) => settings.set(field, value),
+    mutate: (ops) => settings.mutate(ops),
+    subscribe: (listener) => settings.subscribe(listener),
+  });
+  ctx.effect(() => () => viewportBridgeHandle.dispose(), "ui-sidebar-browser.viewport-bridge");
+  const viewportBridge: BrowserViewportBridge = viewportBridgeHandle.bridge;
   const preferences: BrowserPreferences = {
     searchEngine: () => searchEngine.getSnapshot(),
     addressOpening: () => addressOpening.getSnapshot(),

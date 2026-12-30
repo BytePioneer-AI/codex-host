@@ -1,0 +1,219 @@
+import { describe, expect, it } from "vitest";
+import type { SettingsPathOpView } from "@deepseek-ai/dsh-api-remotes/client";
+import type { BrowserCustomViewportTemplate } from "../src/browser-viewport.ts";
+import {
+  createBrowserViewportSettingsBridge,
+  type BrowserViewportAcceptedSource,
+} from "../src/client/view/viewport-settings-bridge.ts";
+
+interface Deferred<T> {
+  readonly promise: Promise<T>;
+  resolve: (value: T) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+interface RecordedWrite {
+  readonly kind: "set" | "mutate";
+  readonly field?: string;
+  readonly value?: unknown;
+  readonly ops?: readonly SettingsPathOpView[];
+  readonly deferred: Deferred<boolean>;
+}
+
+function template(id: string, name = id): BrowserCustomViewportTemplate {
+  return { id, name, width: 800, height: 600 };
+}
+
+async function flush(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+function createHarness(initial: {
+  readonly defaultViewport?: string;
+  readonly customViewports?: readonly BrowserCustomViewportTemplate[];
+}) {
+  let accepted: BrowserViewportAcceptedSource = {
+    defaultViewport: initial.defaultViewport ?? "adaptive",
+    customViewports: initial.customViewports ?? [],
+  };
+  const listeners = new Set<() => void>();
+  const notify = (): void => {
+    for (const listener of listeners) listener();
+  };
+  const writes: RecordedWrite[] = [];
+
+  const applied = (write: RecordedWrite): void => {
+    if (write.kind === "set") {
+      if (write.field === "defaultViewport") {
+        accepted = { ...accepted, defaultViewport: write.value as string };
+      } else if (write.field === "customViewports") {
+        accepted = {
+          ...accepted,
+          customViewports: write.value as BrowserCustomViewportTemplate[],
+        };
+      }
+      return;
+    }
+    let next: BrowserViewportAcceptedSource = { ...accepted };
+    for (const op of write.ops ?? []) {
+      if (op.op !== "set") continue;
+      if (op.path[0] === "defaultViewport") {
+        next = { ...next, defaultViewport: op.value as string };
+      } else if (op.path[0] === "customViewports") {
+        next = {
+          ...next,
+          customViewports: op.value as BrowserCustomViewportTemplate[],
+        };
+      }
+    }
+    accepted = next;
+  };
+
+  const handle = createBrowserViewportSettingsBridge({
+    readAccepted: () => accepted,
+    set: (field, value) => {
+      const pending = deferred<boolean>();
+      writes.push({ kind: "set", field, value, deferred: pending });
+      return pending.promise;
+    },
+    mutate: (ops) => {
+      const pending = deferred<boolean>();
+      writes.push({ kind: "mutate", ops, deferred: pending });
+      return pending.promise;
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  });
+
+  const settle = async (index: number, ok: boolean): Promise<void> => {
+    const write = writes[index]!;
+    if (ok) {
+      applied(write);
+      notify();
+    }
+    write.deferred.resolve(ok);
+    await flush();
+  };
+
+  const snapshot = () => handle.bridge.settings.getSnapshot();
+
+  return {
+    bridge: handle.bridge,
+    writes,
+    settle,
+    snapshot,
+    setExternal: (next: BrowserViewportAcceptedSource) => {
+      accepted = next;
+      notify();
+    },
+    accepted: () => accepted,
+    dispose: handle.dispose,
+  };
+}
+
+describe("createBrowserViewportSettingsBridge", () => {
+  it("recomputes a later save from accepted settings after an earlier delete fails", async () => {
+    const a = template("a");
+    const b = template("b");
+    const harness = createHarness({ customViewports: [a] });
+
+    const deleting = harness.bridge.deleteCustomViewport("a");
+    expect(harness.snapshot().customViewports).toEqual([]);
+    const saving = harness.bridge.saveCustomViewport(b);
+    expect(harness.snapshot().customViewports).toEqual([b]);
+    await flush();
+    expect(harness.writes).toHaveLength(1);
+    expect(harness.writes[0]!.kind).toBe("mutate");
+
+    await harness.settle(0, false);
+    expect(harness.snapshot().customViewports).toEqual([a, b]);
+    expect(harness.writes).toHaveLength(2);
+    expect(harness.writes[1]!.kind).toBe("set");
+    expect(harness.writes[1]!.field).toBe("customViewports");
+    expect(harness.writes[1]!.value).toEqual([a, b]);
+
+    await harness.settle(1, true);
+    expect(await deleting).toBe(false);
+    expect(await saving).toBe(true);
+    expect(harness.snapshot().customViewports).toEqual([a, b]);
+    expect(harness.accepted().customViewports).toEqual([a, b]);
+  });
+
+  it("does not persist a failed save into the next successful write", async () => {
+    const a = template("a");
+    const b = template("b");
+    const c = template("c");
+    const harness = createHarness({ customViewports: [a] });
+
+    const savingB = harness.bridge.saveCustomViewport(b);
+    const savingC = harness.bridge.saveCustomViewport(c);
+    expect(harness.snapshot().customViewports).toEqual([a, b, c]);
+    await flush();
+    expect(harness.writes).toHaveLength(1);
+    expect(harness.writes[0]!.value).toEqual([a, b]);
+
+    await harness.settle(0, false);
+    expect(harness.snapshot().customViewports).toEqual([a, c]);
+    expect(harness.writes).toHaveLength(2);
+    expect(harness.writes[1]!.value).toEqual([a, c]);
+
+    await harness.settle(1, true);
+    expect(await savingB).toBe(false);
+    expect(await savingC).toBe(true);
+    expect(harness.snapshot().customViewports).toEqual([a, c]);
+    expect(harness.accepted().customViewports).toEqual([a, c]);
+  });
+
+  it("serializes save, set-default, and delete while matching accepted state", async () => {
+    const a = template("a");
+    const harness = createHarness({});
+    const saving = harness.bridge.saveCustomViewport(a);
+    await flush();
+    await harness.settle(0, true);
+    expect(await saving).toBe(true);
+    expect(harness.snapshot().customViewports).toEqual([a]);
+
+    const setDefault = harness.bridge.setDefaultViewport("custom:a");
+    await flush();
+    expect(harness.writes[1]!.field).toBe("defaultViewport");
+    expect(harness.writes[1]!.value).toBe("custom:a");
+    await harness.settle(1, true);
+    expect(await setDefault).toBe(true);
+    expect(harness.snapshot().defaultViewport).toBe("custom:a");
+
+    const deleting = harness.bridge.deleteCustomViewport("a");
+    expect(harness.snapshot()).toEqual({ defaultViewport: "adaptive", customViewports: [] });
+    await flush();
+    expect(harness.writes[2]!.kind).toBe("mutate");
+    expect(harness.writes[2]!.ops).toEqual([
+      { op: "set", path: ["customViewports"], value: [] },
+      { op: "set", path: ["defaultViewport"], value: "adaptive" },
+    ]);
+    await harness.settle(2, true);
+    expect(await deleting).toBe(true);
+    expect(harness.snapshot()).toEqual({ defaultViewport: "adaptive", customViewports: [] });
+    expect(harness.accepted()).toEqual({ defaultViewport: "adaptive", customViewports: [] });
+  });
+
+  it("refreshes its snapshot when external accepted settings change", () => {
+    const a = template("a");
+    const harness = createHarness({});
+    expect(harness.snapshot().customViewports).toEqual([]);
+
+    harness.setExternal({ defaultViewport: "1440x900", customViewports: [a] });
+    expect(harness.snapshot()).toEqual({ defaultViewport: "1440x900", customViewports: [a] });
+    harness.dispose();
+  });
+});

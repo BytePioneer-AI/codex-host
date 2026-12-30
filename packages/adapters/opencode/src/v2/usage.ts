@@ -1,5 +1,6 @@
 import { parseHostUsageRequest, type HostUsageRequest } from "@codexhost/harness-adapter";
 import type { SessionMessageInfo } from "@opencode/client";
+import type { V2ModelCatalog } from "./state.js";
 
 export interface V2OutputTiming {
   firstOutputAtMs: number;
@@ -43,4 +44,14 @@ export function v2UsageRequest(
       ? { startedAtMs: firstOutputAtMs, completedAtMs: streamed }
       : {}),
   });
+}
+
+/** OpenCode counts the last step including cache and reasoning, already folded into the request. */
+export function v2ContextUsage(request: HostUsageRequest | undefined, models: V2ModelCatalog) {
+  if (!request?.provider || !request.model) return;
+  const contextWindowTokens = models.contextWindow(request.provider, request.model);
+  const contextUsedTokens = request.inputTokens + request.outputTokens;
+  if (!contextWindowTokens || !Number.isSafeInteger(contextUsedTokens) || contextUsedTokens <= 0)
+    return;
+  return { contextUsedTokens, contextWindowTokens };
 }

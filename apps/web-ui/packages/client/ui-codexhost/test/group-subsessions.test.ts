@@ -9,6 +9,7 @@ import type {
   SessionStatusSnapshot,
 } from "@deepseek-ai/dsh-client-ui-session/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
+import { deriveActivityView } from "@deepseek-ai/dsh-client-ui-workspace/src/client/activity-view.ts";
 import {
   collectHiddenGroupThreadIds,
   deriveRoomActivity,
@@ -322,6 +323,82 @@ describe("group delegated subsession derivation", () => {
       SessionId("t-bob"),
     ]);
   });
+
+  it.each(["local", "remote-peer:direct"] as const)(
+    "uses the %s route for sidebar visibility and activity folding",
+    (hostId) => {
+      const owner = "remote-peer:owner";
+      const peer = "remote-peer:seat";
+      const encode = (host: string, thread: string) =>
+        `web-remote:${btoa(JSON.stringify([host, thread])).replace(/=+$/u, "")}`;
+      const scoped = (thread: string) => encode(owner, `${peer}\0${thread}`);
+      const target = (thread: string) => (hostId === "local" ? thread : encode(hostId, thread));
+      const remote = { hostId, displayName: "Direct", state: "connected", online: true };
+      const roomFor = (showInSidebar: boolean) => {
+        const room = makeRoom(
+          "r",
+          "Team",
+          [
+            {
+              memberId: "seat",
+              hostId: peer,
+              threadId: scoped("current"),
+              formerThreadIds: [scoped("old")],
+              showInSidebar,
+            },
+          ],
+          { remote: { hostId: owner, displayName: "Owner", memberHostIds: { [peer]: hostId } } },
+        );
+        if (hostId !== "local") room.members[0]!.remote = remote;
+        return room;
+      };
+      const row = (name: string, parent?: string) => {
+        const summary = makeSummary(target(name), {
+          hostId,
+          running: true,
+          parent: parent ? target(parent) : null,
+        });
+        if (hostId === "local") return summary;
+        return {
+          ...summary,
+          projectionValues: {
+            ...summary.projectionValues,
+            threadReference: { hostId, threadId: name },
+            remoteHost: remote,
+          },
+        };
+      };
+      const list = makeList([
+        row("current"),
+        row("child", "current"),
+        row("grand", "child"),
+        row("old"),
+        row("old-child", "old"),
+      ]);
+      const state = {
+        pinnedSessionIds: [],
+        archivedSessionIds: [],
+        archivedFilter: "default",
+      } as const;
+      for (const visible of [false, true]) {
+        const room = roomFor(visible);
+        const rooms = deriveSidebarGroupRooms([room], list);
+        const hidden = visible ? [] : [target("current"), target("child"), target("grand")];
+        expect(rooms[0]?.memberThreadIds).toEqual([target("current")]);
+        expect(rooms[0]?.members?.[0]?.formerThreadIds).toEqual([target("old")]);
+        expect(new Set(rooms[0]?.hiddenMemberThreadIds)).toEqual(new Set(hidden));
+        expect(collectHiddenGroupThreadIds([room], list)).toEqual(new Set(hidden));
+        expect(deriveSidebarGroupRooms([room])[0]?.hiddenMemberThreadIds).toEqual(
+          visible ? [] : [target("current")],
+        );
+        const activity = deriveActivityView(list, state, new Map(), rooms);
+        expect(activity.rows.map((node) => node.id).sort()).toEqual(
+          visible ? [target("current"), target("old")].sort() : [],
+        );
+        expect(activity.entries.filter((entry) => entry.kind === "group")).toHaveLength(1);
+      }
+    },
+  );
 
   it("aggregates member and subsession activity and returns to quiet when all finish", () => {
     const room = makeRoom("room-act", "Ops", [

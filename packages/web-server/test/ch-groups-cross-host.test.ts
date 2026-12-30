@@ -1042,6 +1042,11 @@ it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Pe
     "remote-peer:b-on-a": peerBHostId,
     "remote-peer:hub-on-a": "local",
   });
+  assert.equal(projected.members[1]?.hostId, "remote-peer:b-on-a");
+  assert.equal(projected.members[1]?.remote?.hostId, peerBHostId);
+  assert.equal(projected.members[1]?.remote?.online, true);
+  assert.equal(projected.members[2]?.remote, undefined);
+  assert.equal(projected.members[3]?.remote, undefined);
   assert.equal(new Set(projected.members.map((m) => m.threadId)).size, 4);
   assert.ok(
     listedBeforeDelete.rooms.some(

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 import { randomUUID } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
   createAuthSlotStore,
+  parseHarnessAccountBalance,
+  parseHarnessAccountCredits,
   type AuthSlotIndex,
   type AuthSlotMetadata,
   type AuthSlotStore,
@@ -14,6 +17,8 @@ import {
 import {
   harnessAuthStatusSchema,
   harnessIdSchema,
+  type AccountBalanceSnapshot,
+  type AccountCreditsSnapshot,
   type HarnessAuthAccount,
   type HarnessAuthActiveLogin,
   type HarnessAuthMethod,
@@ -176,6 +181,20 @@ export interface GrokActiveCredential {
   readonly machineId: string;
 }
 
+export interface GrokActiveSlotSummary extends GrokActiveCredential {
+  readonly email?: string | undefined;
+  readonly label?: string | undefined;
+  readonly plan?: string | undefined;
+}
+
+export interface GrokSlotQuotaUpdate {
+  readonly credits?: AccountCreditsSnapshot | undefined;
+  readonly balance?: AccountBalanceSnapshot | undefined;
+  readonly plan?: string | undefined;
+  readonly email?: string | undefined;
+  readonly observedAt?: string | undefined;
+}
+
 export interface GrokBotAuthOptions {
   readonly authSlotsDir?: string | undefined;
   readonly apiBaseUrl?: string | undefined;
@@ -241,6 +260,8 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
     { meta: AuthSlotMetadata; payload: GrokSlotCredentialPayload }
   >();
   #memoryActiveSlotId: string | undefined;
+  #cachedActiveSlotId: string | undefined;
+  #cachedActiveSlotIdLoaded = false;
   #credentialRevision = 0;
   #activeLogin: ActivePkceLogin | null = null;
   #lastTerminalLogin: HarnessAuthActiveLogin | null = null;
@@ -287,6 +308,39 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
     return this.#credentialRevision;
   }
 
+  getActiveSlotIdSync(): string | undefined {
+    if (!this.#store) {
+      return this.#memoryActiveSlotId && this.#memorySlots.has(this.#memoryActiveSlotId)
+        ? this.#memoryActiveSlotId
+        : undefined;
+    }
+    if (!this.#cachedActiveSlotIdLoaded) {
+      this.#cachedActiveSlotIdLoaded = true;
+      try {
+        const indexPath = path.join(this.#store.rootDir, "index.json");
+        const stat = lstatSync(indexPath);
+        if (stat.isSymbolicLink() || !stat.isFile()) {
+          this.#cachedActiveSlotId = undefined;
+          return undefined;
+        }
+        const raw = readFileSync(indexPath, "utf8");
+        const parsed = JSON.parse(raw) as Partial<AuthSlotIndex>;
+        const activeId = typeof parsed.activeSlotId === "string" ? parsed.activeSlotId : undefined;
+        const slots = Array.isArray(parsed.slots) ? parsed.slots : [];
+        this.#cachedActiveSlotId =
+          activeId && slots.some((slot) => slot?.id === activeId) ? activeId : undefined;
+      } catch {
+        this.#cachedActiveSlotId = undefined;
+      }
+    }
+    return this.#cachedActiveSlotId;
+  }
+
+  #setCachedActiveSlotId(slotId: string | undefined): void {
+    this.#cachedActiveSlotId = slotId;
+    this.#cachedActiveSlotIdLoaded = true;
+  }
+
   async handle(params: HarnessAuthParams): Promise<HarnessAuthStatus> {
     switch (params.action) {
       case "status":
@@ -313,10 +367,26 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
   }
 
   async readActiveCredential(): Promise<GrokActiveCredential | null> {
+    const summary = await this.readActiveSlotSummary();
+    if (!summary) return null;
+    return {
+      slotId: summary.slotId,
+      revision: summary.revision,
+      tokens: summary.tokens,
+      machineId: summary.machineId,
+    };
+  }
+
+  async readActiveSlotSummary(): Promise<GrokActiveSlotSummary | null> {
     if (this.#store) {
       const index = await this.#store.readIndex().catch(() => null);
       const activeId = index?.activeSlotId;
-      if (!activeId || !index.slots.some((s) => s.id === activeId)) return null;
+      const meta = activeId ? index.slots.find((s) => s.id === activeId) : undefined;
+      if (!activeId || !meta) {
+        if (index) this.#setCachedActiveSlotId(undefined);
+        return null;
+      }
+      this.#setCachedActiveSlotId(activeId);
       const payload = await this.#store
         .readSlotJson<GrokSlotCredentialPayload>(activeId, SLOT_PAYLOAD_FILE)
         .catch(() => null);
@@ -326,6 +396,9 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
         revision: this.#credentialRevision,
         tokens: payload.tokens,
         machineId: payload.machineId || createGrokMachineId(),
+        ...(meta.email ? { email: meta.email } : {}),
+        ...(meta.label ? { label: meta.label } : {}),
+        ...(meta.plan ? { plan: meta.plan } : {}),
       };
     }
     if (!this.#memoryActiveSlotId) return null;
@@ -336,7 +409,56 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
       revision: this.#credentialRevision,
       tokens: entry.payload.tokens,
       machineId: entry.payload.machineId,
+      ...(entry.meta.email ? { email: entry.meta.email } : {}),
+      ...(entry.meta.label ? { label: entry.meta.label } : {}),
+      ...(entry.meta.plan ? { plan: entry.meta.plan } : {}),
     };
+  }
+
+  async recordActiveSlotQuota(slotId: string, update: GrokSlotQuotaUpdate): Promise<void> {
+    if (this.#disposed) return;
+    const validCredits =
+      update.credits !== undefined ? parseHarnessAccountCredits(update.credits) : null;
+    const validBalance =
+      update.balance !== undefined ? parseHarnessAccountBalance(update.balance) : null;
+    if (!validCredits && !validBalance) return;
+
+    const observedAt = update.observedAt?.trim() || this.#now().toISOString();
+    const plan = update.plan?.trim();
+    const email = update.email?.trim();
+
+    const applyToMeta = (meta: AuthSlotMetadata): AuthSlotMetadata => {
+      const next: AuthSlotMetadata = {
+        ...meta,
+        cachedQuotaUpdatedAt: observedAt,
+        ...(plan ? { plan } : {}),
+        ...(email && !meta.email ? { email } : {}),
+      };
+      if (validCredits) next.cachedCredits = validCredits;
+      else delete next.cachedCredits;
+      if (validBalance) next.cachedBalance = validBalance;
+      else delete next.cachedBalance;
+      return next;
+    };
+
+    const writeOp = async (): Promise<void> => {
+      if (this.#store) {
+        const index = await this.#store.readIndex().catch(() => null);
+        if (!index || index.activeSlotId !== slotId) return;
+        const pos = index.slots.findIndex((slot) => slot.id === slotId);
+        if (pos < 0) return;
+        index.slots[pos] = applyToMeta(index.slots[pos]!);
+        await this.#store.writeIndex(index);
+      } else {
+        if (this.#memoryActiveSlotId !== slotId) return;
+        const entry = this.#memorySlots.get(slotId);
+        if (!entry) return;
+        entry.meta = applyToMeta(entry.meta);
+      }
+    };
+
+    if (this.#store) await this.#store.withLock(writeOp);
+    else await writeOp();
   }
 
   get lastLocalDesktopDiscoveryFailure(): LocalDesktopDiscoveryFailureReason | null {
@@ -586,6 +708,7 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
         else index.slots.push(meta);
         index.activeSlotId = slotId;
         await this.#store.writeIndex(index);
+        this.#setCachedActiveSlotId(slotId);
         this.#bumpRevision();
         return slotId;
       }
@@ -651,6 +774,7 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
         index.activeSlotId && slots.some((s) => s.id === index.activeSlotId)
           ? index.activeSlotId
           : undefined;
+      this.#setCachedActiveSlotId(activeSlotId);
     } else {
       slots = [...this.#memorySlots.values()].map((entry) => entry.meta);
       activeSlotId =
@@ -661,6 +785,10 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
 
     const accounts: HarnessAuthAccount[] = slots.map((slot) => {
       const active = slot.id === activeSlotId;
+      const cachedCredits =
+        slot.cachedCredits !== undefined ? parseHarnessAccountCredits(slot.cachedCredits) : null;
+      const cachedBalance =
+        slot.cachedBalance !== undefined ? parseHarnessAccountBalance(slot.cachedBalance) : null;
       return {
         id: slot.id,
         label: slot.label,
@@ -671,6 +799,10 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
         active,
         removable: true,
         switchable: !active,
+        ...(slot.cachedQuotaSummary ? { cachedQuotaSummary: slot.cachedQuotaSummary } : {}),
+        ...(cachedCredits ? { cachedCredits } : {}),
+        ...(cachedBalance ? { cachedBalance } : {}),
+        ...(slot.cachedQuotaUpdatedAt ? { cachedQuotaUpdatedAt: slot.cachedQuotaUpdatedAt } : {}),
         updatedAt: slot.updatedAt,
       };
     });
@@ -911,6 +1043,7 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
     await this.#cancelActiveLogin();
     if (this.#store) {
       await this.#store.setActiveSlot(accountId);
+      this.#setCachedActiveSlotId(accountId);
     } else {
       if (!this.#memorySlots.has(accountId))
         throw new Error(`Auth slot '${accountId}' does not exist`);
@@ -928,6 +1061,8 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
       const target = accountId ?? index.activeSlotId;
       if (target) {
         await this.#store.deleteSlot(target);
+        const updated = await this.#store.readIndex().catch(() => null);
+        this.#setCachedActiveSlotId(updated?.activeSlotId);
         this.#bumpRevision();
       }
     } else {

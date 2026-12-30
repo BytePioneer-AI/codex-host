@@ -13,6 +13,7 @@
 | 会话与消息 | `aiserver.v1.GrokBotService` Unary JSON（`ListGrokBotAgents`、`CreateGrokBotAgent`、`SendGrokBotUserMessage`、`GetGrokBotSendStatus`、`ListGrokBotTranscriptEntries`、`InterruptGrokBotAgentRun`） | 协议头与 `x-cursor-checksum` 收口在 `src/checksum.ts`，每账号槽位持久化独立随机 `machineId` |
 | 实时流 | `WatchGrokBotTranscripts`（`application/connect+json` 5 字节分帧服务端流） | 1 个活跃账号仅维护 1 条共享长流，按 `(agentId, sessionId)` 分发给并发打开的多个 Bot Thread |
 | 审批与提问 | 4 类审批 RPC + Widget / User Form / Secret / Messaging Card RPC | 映射为公共 `HostApprovalInteraction` 与 `HostQuestionInteraction` |
+| 账号额度 | `aiserver.v1.DashboardService` Unary JSON（`GetSandUsageStatus`、`GetCurrentPeriodUsage`、`GetMe`、`ListSandBankedResets`、`GetSandEnterpriseSpendLimit`） | 纯只读查询双租户配额、试用金、企业共享池、重置卡与预付余额，复用现有 Sand 协议头与 OAuth 凭证，不启动 Watch 流、不创建 Bot |
 
 ## 认证与多账号槽位
 
@@ -29,11 +30,19 @@
 - **云端自主回合**：无前景 Turn 时收到云端新完成的助手回复，发布 `turn.autonomous.completed`。
 - **审批与提问**：支持 `AutoReviewApproval`、`ConnectorGrant`、`VirtualCardApproval`、`LocalToolPermission` 及审批类 Messaging Card；User Form、Secret Request、Option Widget 与 Choice Messaging Card 映射为标准 `HostQuestionInteraction`。
 
+## 账号额度与缓存
+
+- `GrokBotAdapter` 实现 `inspectAccount()`、`accountCacheVersion()`、`credits()`、`refreshCredits()`、`balance()` 与 `refreshBalance()`，统一接入 Settings 账号与额度页、Composer 额度胶囊与 Web Usage Dock。
+- 主接口 `DashboardService/GetSandUsageStatus` 与条件辅助接口（`GetCurrentPeriodUsage`、`GetMe`、`ListSandBankedResets`、`GetSandEnterpriseSpendLimit`）均走单次短超时只读 Unary JSON，任一辅助接口失败静默降级不阻断主结果；主接口无有效配额且无预付余额时返回 `null`。
+- `credits()` 与 `balance()` 严格同步纯内存读、零 I/O；`refreshCredits()` / `refreshBalance()` 内置 60 秒冷却窗口，`inspectAccount({ refresh: true })` 绕过冷却；请求按 `allowCredentialRefresh` 分桶单飞去重。
+- 额度探测仅读取已保存活跃槽位凭证，绝不触发本机桌面端钥匙串发现；`allowCredentialRefresh: false` 时若令牌已过期或收到 401 绝不调用刷新端点，直接返回 `null`。
+- 成功刷新后将有效 `cachedCredits` / `cachedBalance` / `plan` / `email` / `cachedQuotaUpdatedAt` 回写至活跃槽位元数据（经 `parseHarnessAccountCredits` / `parseHarnessAccountBalance` 校验），并向活跃会话广播 `session.accountCredits.changed`；每轮成功完成的 Turn 后异步触发一次受冷却保护的被动刷新；登录、切槽或登出时立即失效缓存并更新 `accountCacheVersion()`（`${slotId}:${credentialRevision}`）。
+
 ## 不支持的能力与约束
 
 - 不支持切换 Model、Thinking 或权限模式。
 - 不支持 `fork`、`forkAcrossCwd`、`rollbackLastTurn`、`turn.steer` 与 `unattended-full-access`，均诚实声明 `false` 并返回类型化 `unsupported`。
-- 不提供本地文件变更（`fileChange`）、本地 Shell 执行（`commandExecution`）、会话用量统计或账号额度查询。
+- 不提供本地文件变更（`fileChange`）、本地 Shell 执行（`commandExecution`）或本地会话 Token 用量统计。
 
 ## 第三方许可
 

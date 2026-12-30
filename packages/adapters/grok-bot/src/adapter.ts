@@ -10,6 +10,7 @@ import type {
   HarnessSessionImportCandidate,
   HarnessSessionImportCapability,
   HarnessSessionImportSource,
+  InspectHarnessAccountInput,
   InspectHarnessInput,
   OpenSessionInput,
 } from "@codexhost/harness-adapter";
@@ -22,6 +23,9 @@ import {
   harnessInspectionSchema,
   harnessModelRefSchema,
   nativeSessionRefSchema,
+  type AccountBalanceSnapshot,
+  type AccountCreditsSnapshot,
+  type HarnessAccountSnapshot,
   type HarnessId,
 } from "@codexhost/shared-contracts";
 
@@ -30,6 +34,7 @@ import { GROK_API_BASE } from "./checksum.js";
 import { GrokConnectClient, extractGrokAgents } from "./connect-client.js";
 import { GrokConnectError, isGrokAuthError, makeHarnessError, toHarnessError } from "./errors.js";
 import type { SafeStoragePasswordReader } from "./local-desktop-auth.js";
+import { GrokBotQuotaController } from "./quota.js";
 import { GROK_BOT_SESSION_CAPABILITIES, GrokBotSession } from "./session.js";
 import { GrokWatchManager } from "./watch-manager.js";
 
@@ -47,6 +52,7 @@ export interface GrokBotAdapterOptions {
   readonly watchLifetimeLeadMs?: number | undefined;
   readonly desktopAppDataDir?: string | undefined;
   readonly readSafeStoragePassword?: SafeStoragePasswordReader | undefined;
+  readonly quotaCooldownMs?: number | undefined;
   readonly authOptions?: Partial<GrokBotAuthOptions> | undefined;
 }
 
@@ -72,6 +78,7 @@ export class GrokBotAdapter implements HarnessAdapter {
   readonly #pollIntervalMs: number | undefined;
   readonly #settleDelayMs: number | undefined;
   readonly #watchManager: GrokWatchManager;
+  readonly #quotaController: GrokBotQuotaController;
   readonly #sessions = new Set<GrokBotSession>();
   readonly #importScope: SessionImportScope;
 
@@ -97,7 +104,33 @@ export class GrokBotAdapter implements HarnessAdapter {
       ...options.authOptions,
       onCredentialChanged: () => {
         this.#cachedReadyRevision = undefined;
+        this.#quotaController.invalidate();
         this.#watchManager.resetForAccountChange();
+        this.#notifySessionsAccountCreditsChanged();
+      },
+    });
+
+    this.#quotaController = new GrokBotQuotaController({
+      auth: this.auth,
+      apiBaseUrl: this.#apiBaseUrl,
+      fetchImpl: this.#fetchImpl,
+      timeZone: this.#timeZone,
+      now: options.now,
+      cooldownMs: options.quotaCooldownMs,
+      isClosed: () => this.#closed,
+      onQuotaUpdated: async (slotId, snapshot, observedAt, changed) => {
+        await this.auth
+          .recordActiveSlotQuota(slotId, {
+            credits: snapshot.credits,
+            balance: snapshot.balance,
+            plan: snapshot.plan,
+            email: snapshot.email,
+            observedAt,
+          })
+          .catch(() => undefined);
+        if (changed) {
+          this.#notifySessionsAccountCreditsChanged();
+        }
       },
     });
 
@@ -129,6 +162,36 @@ export class GrokBotAdapter implements HarnessAdapter {
 
   get watchManager(): GrokWatchManager {
     return this.#watchManager;
+  }
+
+  #notifySessionsAccountCreditsChanged(): void {
+    for (const session of this.#sessions) {
+      session.notifyAccountCreditsChanged();
+    }
+  }
+
+  inspectAccount(input?: InspectHarnessAccountInput): Promise<HarnessAccountSnapshot | null> {
+    return this.#quotaController.inspectAccount(input);
+  }
+
+  accountCacheVersion(): string | null {
+    return this.#quotaController.accountCacheVersion();
+  }
+
+  credits(): AccountCreditsSnapshot | null {
+    return this.#quotaController.credits();
+  }
+
+  refreshCredits(): Promise<AccountCreditsSnapshot | null> {
+    return this.#quotaController.refreshCredits();
+  }
+
+  balance(): AccountBalanceSnapshot | null {
+    return this.#quotaController.balance();
+  }
+
+  refreshBalance(): Promise<AccountBalanceSnapshot | null> {
+    return this.#quotaController.refreshBalance();
   }
 
   async #createClient(): Promise<GrokConnectClient> {
@@ -314,6 +377,7 @@ export class GrokBotAdapter implements HarnessAdapter {
         ensureAgent: createRemoteBot,
         pollIntervalMs: this.#pollIntervalMs,
         settleDelayMs: this.#settleDelayMs,
+        onTurnCompleted: () => this.#quotaController.schedulePassiveRefresh(),
         onClose: () => {
           this.#sessions.delete(session);
         },
@@ -349,6 +413,7 @@ export class GrokBotAdapter implements HarnessAdapter {
       ensureAgent: async () => botId,
       pollIntervalMs: this.#pollIntervalMs,
       settleDelayMs: this.#settleDelayMs,
+      onTurnCompleted: () => this.#quotaController.schedulePassiveRefresh(),
       onClose: () => {
         this.#sessions.delete(session);
       },
@@ -405,6 +470,7 @@ export class GrokBotAdapter implements HarnessAdapter {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    this.#quotaController.close();
     await this.#importScope.close();
     const sessions = [...this.#sessions];
     this.#sessions.clear();

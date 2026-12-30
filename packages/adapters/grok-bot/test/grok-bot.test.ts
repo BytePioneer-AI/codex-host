@@ -1090,4 +1090,101 @@ describe("GrokBotAdapter & GrokBotSession end-to-end against local Mock ConnectR
     await session.close();
     await out.done;
   });
+
+  it("re-arms turn settlement if the Watch stream drops after a completed reply without agent idle", async () => {
+    server.onUnary = (method) => {
+      if (method === "ListGrokBotAgents") return { body: { agents: [] } };
+      if (method === "ListGrokBotTranscriptEntries") {
+        return {
+          body: {
+            entries: [
+              {
+                id: "echo-drop",
+                seq: "10",
+                updated_seq: "10",
+                role: "user",
+                text: "Wait for idle then drop",
+              },
+              {
+                id: "reply-drop",
+                seq: "11",
+                updated_seq: "11",
+                role: "assistant",
+                text: "Final answer before disconnect",
+                is_streaming: false,
+              },
+            ],
+            current_updated_seq: "11",
+            generation: 1,
+            has_more: false,
+          },
+        };
+      }
+      if (method === "SendGrokBotUserMessage") return { body: { dispatched: true, delivery: 1 } };
+      return { body: { ok: true } };
+    };
+
+    await signIn();
+    const opened = await adapter.open({
+      kind: "resume",
+      nativeRef: nativeSessionRefSchema.parse({
+        harnessId: GROK_BOT_HARNESS_ID,
+        nativeSessionId: "bot-drop-settle",
+        formatVersion: 1,
+      }),
+      cwd: emptyCwd,
+    });
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    const session = opened.value;
+    const out = collectOutputs(session);
+    const watch = await server.waitForWatchStream(0);
+
+    const turnId = hostTurnIdSchema.parse("turn-drop-after-reply");
+    expect(
+      await session.execute({
+        type: "turn.start",
+        turnId,
+        input: [{ type: "text", text: "Wait for idle then drop" }],
+      }),
+    ).toEqual({ ok: true, value: { turnId } });
+
+    // Assistant reply completes while stream is healthy and agentState is still running -> stays open
+    watch.sendFrame({
+      rows: {
+        agent_id: "bot-drop-settle",
+        generation: 1,
+        entries: [
+          {
+            id: "reply-drop",
+            seq: "11",
+            updated_seq: "11",
+            role: "assistant",
+            text: "Final answer before disconnect",
+            is_streaming: false,
+          },
+        ],
+      },
+    });
+    await out.waitFor((list) =>
+      list.some((o) => o.kind === "event" && o.event.type === "item.completed"),
+    );
+
+    // Drop the stream and reject reconnects before agent_state(is_running: false) arrives
+    server.watchRejectStatus = { status: 503, body: { code: "unavailable" } };
+    watch.end({ code: "unavailable", message: "dropped before idle" });
+
+    await out.waitFor((list) =>
+      list.some(
+        (o) =>
+          o.kind === "event" &&
+          o.event.type === "turn.completed" &&
+          o.event.turnId === turnId &&
+          o.event.outcome.status === "succeeded",
+      ),
+    );
+
+    await session.close();
+    await out.done;
+  });
 });

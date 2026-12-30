@@ -330,8 +330,9 @@ export class GrokWatchManager {
           session_id: c.sessionId,
         }));
 
-        this.#setHealth(true);
-        for await (const frame of client.watchTranscripts({ cursors }, ac.signal)) {
+        for await (const frame of client.watchTranscripts({ cursors }, ac.signal, () => {
+          if (!ac.signal.aborted && !this.#stopped) this.#setHealth(true);
+        })) {
           if (ac.signal.aborted) break;
           const lifetimeMs = Number(
             frame["absolute_lifetime_ms"] ?? frame["absoluteLifetimeMs"] ?? 0,

@@ -560,6 +560,7 @@ export class GrokConnectClient {
       inlineBodyMaxBytes?: number | undefined;
     },
     signal?: AbortSignal,
+    onOpen?: () => void,
   ): AsyncGenerator<Record<string, unknown>, void, void> {
     signal?.throwIfAborted();
     const url = `${this.#baseUrl}/${GROK_SERVICE}/WatchGrokBotTranscripts`;
@@ -588,6 +589,8 @@ export class GrokConnectClient {
       throw new GrokConnectError(res.status, text, code, parseRetryAfterMs(res.headers, text));
     }
     if (!res.body) return;
+    signal?.throwIfAborted();
+    onOpen?.();
     yield* readConnectJsonStream(res.body, signal);
   }
 }

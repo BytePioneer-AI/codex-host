@@ -205,6 +205,9 @@ export class GrokBotSession implements HarnessSession {
       if (turn.isAgentRunning) this.#clearSettle(turn);
     } else {
       this.#ensureTurnPolling(turn);
+      if (!turn.settleTimer && this.#hasCompletedAssistantReply(turn)) {
+        this.#armSettle(turn);
+      }
     }
   }
 

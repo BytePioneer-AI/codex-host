@@ -101,6 +101,8 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 async function startMockPeerNode(options: {
   peerId: string;
   displayName: string;
+  nodeId?: string;
+  peerNodes?: Record<string, string>;
   legacyPeer?: boolean;
   initialThreads?: Array<{ id: string; harnessId: string; cwd: string; title: string }>;
 }): Promise<MockPeerNode> {
@@ -152,6 +154,8 @@ async function startMockPeerNode(options: {
       res.writeHead(200, { "content-type": "application/json" }).end(
         JSON.stringify({
           version: options.legacyPeer ? "0.40.0" : "0.42.0",
+          nodeId: options.nodeId,
+          peerNodes: options.peerNodes,
           epoch,
           platform: process.platform,
           hostname: options.displayName,
@@ -546,6 +550,11 @@ it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Pe
   const SHARED_RAW_ID = "shared-thread-99";
   const peerA = await startMockPeerNode({
     peerId: "peer-a",
+    peerNodes: {
+      "remote-peer:b-on-a": "node-b",
+      "remote-peer:hub-on-a": "node-hub",
+      "remote-peer:unpaired": "node-unknown",
+    },
     displayName: "Mac Studio A",
     legacyPeer: false,
     initialThreads: [
@@ -559,6 +568,7 @@ it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Pe
   });
   const peerB = await startMockPeerNode({
     peerId: "peer-b",
+    nodeId: "node-b",
     displayName: "Legacy Linux B",
     legacyPeer: true,
     initialThreads: [
@@ -581,6 +591,7 @@ it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Pe
   const events = new EventHub(hubDataPath);
   const peers = new PeerHostManager(new PeerHostStore(dataDir), async () => [], events, {
     allowLoopback: true,
+    localNodeId: "node-hub",
   });
   t.after(() => peers.close());
   const rpc = new RpcRegistry();
@@ -1010,11 +1021,28 @@ it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Pe
       },
     ],
   });
+  // A's peer IDs are not the viewer's. All seats intentionally share a native ID.
+  const remoteRoom = peerA.remoteRooms[0]!;
+  for (const name of ["b-on-a", "hub-on-a", "unpaired"]) {
+    remoteRoom.members.push({
+      ...remoteRoom.members[0]!,
+      memberId: randomUUID(),
+      hostId: `remote-peer:${name}`,
+      handle: name,
+      displayName: name,
+    });
+  }
   const listedBeforeDelete = await callWebRpc<{ rooms: GroupRoom[] }>(GROUPS_LIST_METHOD);
   assert.ok(
     listedBeforeDelete.rooms.some((r) => r.roomId === room.roomId && r.remote === undefined),
   );
   const expectedRemoteRoomId = remoteGroupRoomId(peerAHostId, remoteNativeRoomId);
+  const projected = listedBeforeDelete.rooms.find((r) => r.roomId === expectedRemoteRoomId)!;
+  assert.deepEqual(projected.remote?.memberHostIds, {
+    "remote-peer:b-on-a": peerBHostId,
+    "remote-peer:hub-on-a": "local",
+  });
+  assert.equal(new Set(projected.members.map((m) => m.threadId)).size, 4);
   assert.ok(
     listedBeforeDelete.rooms.some(
       (r) =>
@@ -1862,6 +1890,9 @@ it("WebGroups projects nested Peer C Thread IDs consistently for remote rebind, 
   const events = new EventHub(mkdtempSync(join(tmpdir(), "codexhost-nested-proj-")));
   const peerB = "remote-peer:peer-b" as RemotePeerHostId;
   const peerC = "remote-peer:peer-c" as RemotePeerHostId;
+  // B calls another peer by the same ID the viewer uses for B.
+  const peerDOnB = peerB;
+  const peerDOnViewer = "remote-peer:peer-d" as RemotePeerHostId;
   const rawRoomId = randomUUID();
   const memberId = randomUUID();
   const baseMember = {
@@ -1893,10 +1924,20 @@ it("WebGroups projects nested Peer C Thread IDs consistently for remote rebind, 
     pinned: false,
     createdAt: "2026-12-01T00:00:00.000Z",
     updatedAt: "2026-12-01T00:00:00.000Z",
-    members: [baseMember],
+    members: [
+      baseMember,
+      {
+        ...baseMember,
+        memberId: randomUUID(),
+        hostId: peerDOnB,
+        handle: "worker-d",
+        displayName: "Worker D",
+      },
+    ],
   };
   const peerRecord = {
     hostId: peerB,
+    resolveMemberHostId: (id: string) => (id === peerDOnB ? peerDOnViewer : undefined),
     displayName: "Peer B",
     state: "connected",
     online: true,
@@ -1955,6 +1996,9 @@ it("WebGroups projects nested Peer C Thread IDs consistently for remote rebind, 
     });
     assert.equal(resetReply.ok, true);
     assert.equal((resetReply.value as { previousThreadId: string }).previousThreadId, expectedOldC);
+    const { room } = resetReply.value as { room: GroupRoom };
+    assert.equal(room.members[1]?.threadId, remoteSessionId(peerB, `${peerDOnB}\0thr-shared`));
+    assert.equal(room.remote?.memberHostIds?.[peerDOnB], peerDOnViewer);
 
     const configReply = await rpc.dispatch(GROUPS_UPDATE_MEMBER_CONFIG_METHOD, {
       args: { roomId: projectedRoomId, memberId, thinkingOptionId: "high" },

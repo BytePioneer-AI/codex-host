@@ -231,6 +231,10 @@ export const groupPendingWakeSchema = z.object({
 
 export const groupRoomRemoteHostSchema = z.object({
   hostId: nonblankString,
+  /** Room-owner peer IDs mapped to directly reachable viewer hosts for explicit navigation. */
+  memberHostIds: z
+    .record(remotePeerHostIdSchema, z.union([z.literal("local"), remotePeerHostIdSchema]))
+    .optional(),
   displayName: nonblankString,
   state: nonblankString.optional(),
   color: z.string().optional(),

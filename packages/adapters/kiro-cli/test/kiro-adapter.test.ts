@@ -42,7 +42,7 @@ class FakeKiroTransport implements KiroAcpTransportLike {
   closed = false;
   compactCalled = false;
 
-  inspectResult: unknown = {
+  inspectResult: Record<string, unknown> = {
     configOptions: [
       {
         id: "model",
@@ -1575,6 +1575,10 @@ describe("KiroAdapter", () => {
       if (inspection.status === "ready") {
         expect(inspection.catalog.models).toHaveLength(2);
         expect(inspection.catalog.thinkingOptions).toEqual([]);
+        expect(inspection.permissionModes?.modes.map(({ id }) => id)).toEqual([
+          "autopilot",
+          "supervised",
+        ]);
         expect(inspection.capabilities.history.fork).toBe(true);
         expect(inspection.capabilities.history.rollbackLastTurn).toBe(true);
         expect(inspection.capabilities.configuration.selectThinkingOption).toBe(true);
@@ -1604,7 +1608,11 @@ describe("KiroAdapter", () => {
 
     it("handles inspect({ purpose: 'availability' }) without starting ACP and without poisoning full cache", async () => {
       let authenticated = false;
-      const createTransport = vi.fn(() => new FakeKiroTransport());
+      const createTransport = vi.fn(() => {
+        const transport = new FakeKiroTransport();
+        transport.inspectResult.supportsAllowAll = true;
+        return transport;
+      });
       const adapter = new KiroAdapter(
         { command: dummyBin },
         {
@@ -1624,6 +1632,9 @@ describe("KiroAdapter", () => {
         authenticated = true;
         const avail = await adapter.inspect({ purpose: "availability" });
         expect(avail.status).toBe("ready");
+        if (avail.status === "ready") {
+          expect(avail.permissionModes?.modes.some(({ id }) => id === "yolo")).toBe(false);
+        }
         expect(createTransport).not.toHaveBeenCalled();
 
         // Full inspect still runs ACP to load the real model catalog (not poisoned by availability).
@@ -1631,6 +1642,7 @@ describe("KiroAdapter", () => {
         expect(full.status).toBe("ready");
         if (full.status === "ready") {
           expect(full.catalog.models).toHaveLength(2);
+          expect(full.permissionModes?.modes.some(({ id }) => id === "yolo")).toBe(true);
         }
         expect(createTransport).toHaveBeenCalledTimes(1);
       } finally {

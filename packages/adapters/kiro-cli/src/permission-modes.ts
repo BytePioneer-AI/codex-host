@@ -6,6 +6,7 @@ import type {
 import { harnessPermissionModeIdSchema } from "@codexhost/shared-contracts";
 
 export const KIRO_DEFAULT_PERMISSION_MODE_ID = harnessPermissionModeIdSchema.parse("autopilot");
+export const KIRO_YOLO_MODE_ID = harnessPermissionModeIdSchema.parse("yolo");
 
 export const KIRO_PERMISSION_MODES: HarnessPermissionMode[] = [
   {
@@ -22,6 +23,20 @@ export const KIRO_PERMISSION_MODES: HarnessPermissionMode[] = [
     localizations: { "zh-CN": { label: "人工监督", description: "人工审核工具审批与文件修改。" } },
     description: "Manual review of tool approvals and file modifications",
   },
+  {
+    id: KIRO_YOLO_MODE_ID,
+    label: "YOLO",
+    dangerous: true,
+    description:
+      "Auto-approve tools, including file access outside the workspace. Kiro can still ask or deny. New chats may reuse this choice.",
+    localizations: {
+      "zh-CN": {
+        label: "YOLO",
+        description:
+          "自动批准工具调用，可访问工作区外文件。Kiro 仍可询问或拒绝。新会话可能沿用此选择。",
+      },
+    },
+  },
 ];
 
 export const KIRO_PERMISSION_MODE_CATALOG: HarnessPermissionModeCatalog = {
@@ -29,8 +44,23 @@ export const KIRO_PERMISSION_MODE_CATALOG: HarnessPermissionModeCatalog = {
   defaultModeId: KIRO_DEFAULT_PERMISSION_MODE_ID,
 };
 
+export const KIRO_BASIC_PERMISSION_MODE_CATALOG: HarnessPermissionModeCatalog = {
+  modes: KIRO_PERMISSION_MODES.filter(({ id }) => id !== KIRO_YOLO_MODE_ID),
+  defaultModeId: KIRO_DEFAULT_PERMISSION_MODE_ID,
+};
+
+/** The session preset and the Autopilot switch are distinct ACP inputs. */
+export function kiroPermissionSettings(modeId: HarnessPermissionModeId) {
+  return {
+    autopilot: decodeKiroPermissionMode(modeId),
+    ...(modeId === KIRO_YOLO_MODE_ID ? { policyPreset: "allow-all" as const } : {}),
+  };
+}
+
 export function decodeKiroPermissionMode(modeId: HarnessPermissionModeId): "on" | "off" {
-  return modeId === "supervised" ? "off" : "on";
+  if (modeId === "supervised") return "off";
+  if (modeId === KIRO_DEFAULT_PERMISSION_MODE_ID || modeId === KIRO_YOLO_MODE_ID) return "on";
+  throw new Error("Unknown Kiro permission mode");
 }
 
 export function encodeKiroPermissionMode(nativeValue: unknown): HarnessPermissionModeId {

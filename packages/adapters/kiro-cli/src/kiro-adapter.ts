@@ -127,9 +127,11 @@ import {
   type KiroSessionConfigSnapshot,
 } from "./models.js";
 import {
+  KIRO_BASIC_PERMISSION_MODE_CATALOG,
   KIRO_PERMISSION_MODE_CATALOG,
-  decodeKiroPermissionMode,
+  KIRO_YOLO_MODE_ID,
   encodeKiroPermissionMode,
+  kiroPermissionSettings,
 } from "./permission-modes.js";
 import {
   projectKiroPermission,
@@ -314,6 +316,7 @@ export const KIRO_SESSION_CAPABILITIES: HarnessSessionCapabilities = {
 
 export interface KiroAcpTransportLike {
   readonly sessionId: string;
+  readonly policyPreset?: "allow-all" | undefined;
   readonly stderrTail?: string | undefined;
   inspect(): Promise<unknown>;
   queryAccountUsage?(): Promise<unknown>;
@@ -607,7 +610,7 @@ export class KiroAdapter implements HarnessAdapter {
     return {
       status: "ready",
       catalog: KIRO_DEFAULT_MODEL_CATALOG,
-      permissionModes: KIRO_PERMISSION_MODE_CATALOG,
+      permissionModes: KIRO_BASIC_PERMISSION_MODE_CATALOG,
       capabilities: KIRO_SESSION_CAPABILITIES,
     };
   }
@@ -683,7 +686,10 @@ export class KiroAdapter implements HarnessAdapter {
       return {
         status: "ready",
         catalog: modelCatalog,
-        permissionModes: KIRO_PERMISSION_MODE_CATALOG,
+        permissionModes:
+          isRecord(initialize) && initialize.supportsAllowAll === true
+            ? KIRO_PERMISSION_MODE_CATALOG
+            : KIRO_BASIC_PERMISSION_MODE_CATALOG,
         capabilities: KIRO_SESSION_CAPABILITIES,
       };
     } catch (error) {
@@ -729,7 +735,7 @@ export class KiroAdapter implements HarnessAdapter {
         error: {
           code: "unsupported",
           message:
-            "Kiro CLI V3 ACP does not support verifiable unattended-full-access execution (it rejects --trust-all-tools and exposes no per-session full-access mode). Use an interactive Kiro session or delegate to another Harness that supports unattended execution.",
+            "Kiro CLI V3 ACP rejects --trust-all-tools. Its allow-all preset still permits mandatory prompts, so unattended-full-access is unsupported.",
           retryable: false,
         },
       };
@@ -740,24 +746,26 @@ export class KiroAdapter implements HarnessAdapter {
     let session: KiroSession | undefined;
     const pending: { title?: string; configOptions?: unknown[]; modeId?: string } = {};
     const usage = new KiroUsage();
-    const transport = this.#createTransport(
-      input.cwd,
-      environment,
-      (error) => session?.fault(error),
-      (event) => {
-        if (session) session.observeUsage(event);
-        else usage.observe(event.metadata?.kiro);
-      },
-      {
-        onTitle: (title) => (session ? session.observeTitle(title) : (pending.title = title)),
-        onConfigOptions: (options) =>
-          session
-            ? session.observeConfigOptions(options)
-            : (pending.configOptions = preferKiroConfigOptions(pending.configOptions, options)),
-        onModeUpdate: (modeId) =>
-          session ? session.observeModeUpdate(modeId) : (pending.modeId = modeId),
-      },
-    );
+    const createTransport = () =>
+      this.#createTransport(
+        input.cwd,
+        environment,
+        (error) => session?.fault(error),
+        (event) => {
+          if (session) session.observeUsage(event);
+          else usage.observe(event.metadata?.kiro);
+        },
+        {
+          onTitle: (title) => (session ? session.observeTitle(title) : (pending.title = title)),
+          onConfigOptions: (options) =>
+            session
+              ? session.observeConfigOptions(options)
+              : (pending.configOptions = preferKiroConfigOptions(pending.configOptions, options)),
+          onModeUpdate: (modeId) =>
+            session ? session.observeModeUpdate(modeId) : (pending.modeId = modeId),
+        },
+      );
+    const transport = createTransport();
     const locateSessionFn = this.#deps.locateSession ?? locateKiroNativeSession;
     const readSnapshotFn = this.#deps.readSnapshot ?? readKiroSnapshot;
 
@@ -765,25 +773,22 @@ export class KiroAdapter implements HarnessAdapter {
     let createdEmptySession = input.kind === "create";
 
     try {
+      const requestedMode = input.kind === "fork" ? undefined : input.permissionModeId;
+      const permission = requestedMode && kiroPermissionSettings(requestedMode);
       if (input.kind === "create") {
         openResult = await transport.open({
           kind: "create",
           ...(input.model ? { modelId: input.model.id } : {}),
           ...(input.thinkingOptionId ? { effortLevel: input.thinkingOptionId } : {}),
-          ...(input.permissionModeId
-            ? { autopilot: decodeKiroPermissionMode(input.permissionModeId) }
-            : {}),
+          ...permission,
         });
       } else if (input.kind === "resume") {
-        const sessionId = input.nativeRef.nativeSessionId;
         openResult = await transport.open({
           kind: "resume",
-          sessionId,
-          autopilot: input.permissionModeId
-            ? decodeKiroPermissionMode(input.permissionModeId)
-            : undefined,
+          sessionId: input.nativeRef.nativeSessionId,
+          ...permission,
         });
-      } else if (input.kind === "fork") {
+      } else {
         const sourceSessionId = input.sourceRef.nativeSessionId;
         const location = await locateSessionFn({ environment }, sourceSessionId);
         if (!location) {
@@ -799,8 +804,11 @@ export class KiroAdapter implements HarnessAdapter {
         }
         const rows = await readKiroSessionMessages(location);
         const summary = parseKiroHistory(rows);
-        const checkpointId = findForkBoundary(summary, input.checkpoint.checkpointId);
-        if (!checkpointId) {
+        const checkpointId =
+          input.kind === "fork"
+            ? findForkBoundary(summary, input.checkpoint.checkpointId)
+            : findRollbackBoundary(summary);
+        if (!checkpointId && input.kind === "fork") {
           await transport.close().catch(() => undefined);
           return {
             ok: false,
@@ -813,39 +821,7 @@ export class KiroAdapter implements HarnessAdapter {
           };
         }
 
-        const sourceModelId = location.sessionMeta.modelId;
-        const sourceAutopilot = encodeKiroPermissionMode(location.sessionMeta.autopilot);
-
-        openResult = await transport.open({
-          kind: "fork",
-          sourceSessionId,
-          sourceCwd: location.cwd,
-          checkpointMessageId: checkpointId,
-          ...(sourceModelId ? { modelId: sourceModelId } : {}),
-          ...(location.sessionMeta.effortLevel && sourceModelId !== "auto"
-            ? { effortLevel: location.sessionMeta.effortLevel }
-            : {}),
-          autopilot: decodeKiroPermissionMode(sourceAutopilot),
-        });
-      } else {
-        // rollbackLastTurn
-        const sourceSessionId = input.sourceRef.nativeSessionId;
-        const location = await locateSessionFn({ environment }, sourceSessionId);
-        if (!location) {
-          await transport.close().catch(() => undefined);
-          return {
-            ok: false,
-            error: {
-              code: "sessionNotFound",
-              message: `Source session ${sourceSessionId} not found`,
-              retryable: false,
-            },
-          };
-        }
-        const rows = await readKiroSessionMessages(location);
-        const summary = parseKiroHistory(rows);
-        const rollbackBoundary = findRollbackBoundary(summary);
-        if (!rollbackBoundary && summary.turns.length !== 1) {
+        if (!checkpointId && summary.turns.length !== 1) {
           await transport.close().catch(() => undefined);
           return {
             ok: false,
@@ -859,17 +835,17 @@ export class KiroAdapter implements HarnessAdapter {
         }
 
         const sourceModelId = location.sessionMeta.modelId;
-        const sourceAutopilot = encodeKiroPermissionMode(location.sessionMeta.autopilot);
+        const sourceMode = encodeKiroPermissionMode(location.sessionMeta.autopilot);
 
         // Removing the sole Turn needs an empty Session, even when compaction removed its bootstrap.
-        createdEmptySession = !rollbackBoundary;
+        createdEmptySession = !checkpointId;
         openResult = await transport.open({
-          ...(rollbackBoundary
+          ...(checkpointId
             ? {
-                kind: "rollbackLastTurn" as const,
+                kind: input.kind,
                 sourceSessionId,
                 sourceCwd: location.cwd,
-                checkpointMessageId: rollbackBoundary,
+                checkpointMessageId: checkpointId,
               }
             : {
                 kind: "create" as const,
@@ -881,7 +857,7 @@ export class KiroAdapter implements HarnessAdapter {
           ...(location.sessionMeta.effortLevel && sourceModelId !== "auto"
             ? { effortLevel: location.sessionMeta.effortLevel }
             : {}),
-          autopilot: decodeKiroPermissionMode(sourceAutopilot),
+          ...(permission ?? kiroPermissionSettings(sourceMode)),
         });
       }
 
@@ -900,9 +876,9 @@ export class KiroAdapter implements HarnessAdapter {
         );
       }
       if (
-        (input.kind === "create" || input.kind === "resume") &&
-        input.permissionModeId &&
-        config.permissionModeId !== input.permissionModeId
+        permission &&
+        (config.permissionModeId !== encodeKiroPermissionMode(permission.autopilot) ||
+          transport.policyPreset !== permission.policyPreset)
       ) {
         throw new Error("Kiro did not confirm the requested initial permission mode");
       }
@@ -926,6 +902,7 @@ export class KiroAdapter implements HarnessAdapter {
       session = new KiroSession({
         harnessId: this.harnessId,
         transport,
+        createTransport,
         cwd: input.cwd,
         sessionId: openResult.sessionId,
         modelCatalog: config.modelCatalog,
@@ -1021,6 +998,7 @@ export class KiroAdapter implements HarnessAdapter {
 interface KiroSessionOptions {
   harnessId: HarnessId;
   transport: KiroAcpTransportLike;
+  createTransport: () => KiroAcpTransportLike;
   cwd: string;
   sessionId: string;
   modelCatalog: HarnessModelCatalog;
@@ -1064,7 +1042,8 @@ export class KiroSession implements HarnessSession {
   readonly commands: HarnessCommandCapability;
 
   readonly #channel = new OutputChannel<HarnessOutput>();
-  readonly #transport: KiroAcpTransportLike;
+  #transport: KiroAcpTransportLike;
+  readonly #createTransport: () => KiroAcpTransportLike;
   readonly #cwd: string;
   readonly #sessionId: string;
   readonly #randomUUID: () => string;
@@ -1098,6 +1077,7 @@ export class KiroSession implements HarnessSession {
   constructor(options: KiroSessionOptions) {
     this.harnessId = options.harnessId;
     this.#transport = options.transport;
+    this.#createTransport = options.createTransport;
     this.#cwd = options.cwd;
     this.#sessionId = options.sessionId;
     this.#modelCatalog = options.modelCatalog;
@@ -1120,14 +1100,7 @@ export class KiroSession implements HarnessSession {
       formatVersion: 1,
     });
 
-    this.initialState = {
-      nativeRef,
-      ...(this.#currentModel ? { effectiveModel: this.#currentModel } : {}),
-      ...(this.#currentPermissionModeId
-        ? { effectivePermissionModeId: this.#currentPermissionModeId }
-        : {}),
-      ...this.#thinking,
-    };
+    this.initialState = this.#state(nativeRef);
 
     this.outputs = this.#channel.outputs;
 
@@ -1725,23 +1698,53 @@ export class KiroSession implements HarnessSession {
     }
 
     this.#configBusy = true;
+    let reloading = false;
     try {
-      const autopilot = decodeKiroPermissionMode(command.permissionModeId);
-      const result = await this.#transport.setConfigOption("autopilot", autopilot);
-      this.#updateConfig(confirmedKiroConfig(result, "autopilot", autopilot));
+      const settings = kiroPermissionSettings(command.permissionModeId);
+      reloading = settings.policyPreset !== this.#transport.policyPreset;
+      let result: unknown;
+      if (reloading) {
+        // A warm resume retains session grants. Cold-load the same native ID
+        // on both transitions so leaving YOLO really drops allow-all.
+        await this.#transport.close();
+        if (this.#closed) throw new Error("Session closed during permission change");
+        this.#transport = this.#createTransport();
+        const opened = await this.#transport.open({
+          kind: "resume",
+          sessionId: this.#sessionId,
+          modelId: this.#currentModel?.id,
+          effortLevel: this.#thinking.effectiveThinkingOptionId,
+          ...settings,
+        });
+        if (
+          opened.sessionId !== this.#sessionId ||
+          this.#transport.policyPreset !== settings.policyPreset
+        ) {
+          throw new Error("Kiro did not confirm the requested session policy");
+        }
+        result = opened;
+      } else {
+        result = await this.#transport.setConfigOption("autopilot", settings.autopilot);
+      }
+      this.#updateConfig(confirmedKiroConfig(result, "autopilot", settings.autopilot));
       this.#channel.emit({
         kind: "event",
-        event: {
-          type: "session.state.changed",
-          state: this.#state(),
-        },
+        event: { type: "session.state.changed", state: this.#state() },
       });
       return { ok: true, value: { completed: true } };
     } catch (error) {
+      if (reloading) {
+        this.fault(
+          new KiroTransportError(
+            "unavailable",
+            "Kiro permission change failed. Reopen the session.",
+          ),
+        );
+      }
       return {
         ok: false,
         error: {
-          code: "nativeFailure",
+          code: error instanceof KiroTransportError ? error.kind : "nativeFailure",
           message: error instanceof Error ? error.message : "Failed to select permission mode",
           retryable: false,
         },
@@ -1818,13 +1821,15 @@ export class KiroSession implements HarnessSession {
     this.#applyConfig(readKiroConfigOptions(options));
   }
 
-  #state(): HarnessSessionState {
+  #state(nativeRef = this.initialState.nativeRef): HarnessSessionState {
+    const mode =
+      this.#transport.policyPreset === "allow-all"
+        ? KIRO_YOLO_MODE_ID
+        : this.#currentPermissionModeId;
     return {
-      ...(this.initialState.nativeRef ? { nativeRef: this.initialState.nativeRef } : {}),
+      ...(nativeRef ? { nativeRef } : {}),
       ...(this.#currentModel ? { effectiveModel: this.#currentModel } : {}),
-      ...(this.#currentPermissionModeId
-        ? { effectivePermissionModeId: this.#currentPermissionModeId }
-        : {}),
+      ...(mode ? { effectivePermissionModeId: mode } : {}),
       ...this.#thinking,
     };
   }

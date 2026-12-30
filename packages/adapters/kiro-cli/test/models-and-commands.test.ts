@@ -258,18 +258,26 @@ describe("kiro models catalog", () => {
 });
 
 describe("kiro permission modes", () => {
-  it("defines autopilot and supervised modes with autopilot as default", () => {
+  it("keeps autopilot as default and marks opt-in YOLO as dangerous", () => {
     expect(KIRO_DEFAULT_PERMISSION_MODE_ID).toBe("autopilot");
     expect(KIRO_PERMISSION_MODE_CATALOG.defaultModeId).toBe("autopilot");
 
     const ids = KIRO_PERMISSION_MODES.map((m) => m.id);
     expect(ids).toContain("autopilot");
     expect(ids).toContain("supervised");
+    expect(KIRO_PERMISSION_MODES.find((mode) => mode.id === "yolo")).toMatchObject({
+      dangerous: true,
+      localizations: { "zh-CN": { label: expect.stringContaining("YOLO") } },
+    });
   });
 
   it("decodes permission mode to native autopilot on/off switch", () => {
     expect(decodeKiroPermissionMode(harnessPermissionModeIdSchema.parse("autopilot"))).toBe("on");
     expect(decodeKiroPermissionMode(harnessPermissionModeIdSchema.parse("supervised"))).toBe("off");
+    expect(decodeKiroPermissionMode(harnessPermissionModeIdSchema.parse("yolo"))).toBe("on");
+    expect(() => decodeKiroPermissionMode(harnessPermissionModeIdSchema.parse("unknown"))).toThrow(
+      "Unknown Kiro permission mode",
+    );
   });
 
   it("encodes native value to permission mode id", () => {

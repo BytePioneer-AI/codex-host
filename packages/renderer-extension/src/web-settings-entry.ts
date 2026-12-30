@@ -16,6 +16,8 @@ import { installRendererHarnessPreferenceSync } from "./renderer-harness-prefere
 import { installIdleReleasePreferenceSync } from "./renderer-idle-release-preference.js";
 import { createRendererModelClient, type RendererModelClient } from "./renderer-model-client.js";
 import coloredBrandCss from "./renderer-brand-mark.css";
+import { mountDeviceQuota } from "./settings/device-quota.js";
+import deviceQuotaCss from "./settings/device-quota.css";
 import accountsCss from "./settings/accounts.css";
 import delegationCss from "./settings/delegation.css";
 import sponsorEffectsCss from "./settings/sponsor-effects.css";
@@ -133,7 +135,7 @@ function getWebSettingsStyleSheet(): CSSStyleSheet {
   if (!cachedSettingsSheet) {
     cachedSettingsSheet = new CSSStyleSheet();
     cachedSettingsSheet.replaceSync(
-      `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${delegationCss}\n${sponsorEffectsCss}\n${aboutPageCss}\n${updatesPageCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${annualReportCss}\n${shareDialogCss}\n${coloredBrandCss}\n${WEB_LAYOUT_CSS}`,
+      `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${deviceQuotaCss}\n${delegationCss}\n${sponsorEffectsCss}\n${aboutPageCss}\n${updatesPageCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${annualReportCss}\n${shareDialogCss}\n${coloredBrandCss}\n${WEB_LAYOUT_CSS}`,
     );
   }
   return cachedSettingsSheet;
@@ -218,7 +220,7 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
       undefined,
       () => modelClient,
       undefined,
-      undefined,
+      { mountDeviceQuota: mountDeviceQuota(messages, webServerCall) },
       sharedUpdatePageCache,
       createWebAnnualReportShareTransport(webServerCall),
     ),

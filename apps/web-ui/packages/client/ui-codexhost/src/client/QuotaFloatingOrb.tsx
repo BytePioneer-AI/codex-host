@@ -19,7 +19,9 @@ import {
   usePresenceExit,
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { DEVICE_QUOTA_REFRESH_MS as REFRESH_INTERVAL_MS } from "@codexhost/shared-contracts/constants";
 import type { HarnessAccountInspectResult } from "@codexhost/shared-contracts";
+import { useOrbDeviceQuotas } from "./use-orb-device-quotas.ts";
 import { opsStripApi } from "./api.ts";
 import { publishOrbLiveQuota, subscribeLiveQuota } from "./live-quota-store.ts";
 import {
@@ -56,6 +58,7 @@ import {
   type CodexAccountQuotaInput,
   type OpsAccountQuota,
   type OpsQuotaPeriodLabels,
+  type QuotaProbeFilter,
 } from "./ops-strip-model.ts";
 import {
   isSortableQuotaAccount,
@@ -85,7 +88,7 @@ const NOOP_SIDEBAR_EXPANDED: ObservableSnapshot<boolean> = {
 type QuotaFloatingOrbProps = PropsLocale<"codexhostImport"> & QuotaFloatingOrbFace;
 
 const INITIAL_FETCH_DELAY_MS = 2_500;
-const REFRESH_INTERVAL_MS = 12 * 60_000;
+
 const QUOTA_INSPECT_CONCURRENCY = 2;
 /** Exceeds the Host's 12s per-Harness account probe timeout so Host fallbacks settle before browser abort. */
 const RPC_TIMEOUT_MS = 15_000;
@@ -375,7 +378,14 @@ export function QuotaFloatingOrb({
     [t],
   );
 
-  const [accounts, setAccounts] = useState<readonly OpsAccountQuota[]>([]);
+  const [localAccounts, setAccounts] = useState<readonly OpsAccountQuota[]>([]);
+  const { accounts, readRemote, readingRemote, invalidate } = useOrbDeviceQuotas(
+    connected && !prefs.quotaOrbHidden,
+    localAccounts,
+    locale,
+    periodLabels,
+    t("computerSwitcher.thisComputer"),
+  );
   const [refreshing, setRefreshing] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const [popoverOpen, setPopoverOpen] = useState(false);
@@ -402,6 +412,7 @@ export function QuotaFloatingOrb({
 
   const activeControllerRef = useRef<AbortController | null>(null);
   const refreshInFlightRef = useRef(false);
+  const remoteDue = useRef(false);
   const connectedRef = useRef(connected);
   connectedRef.current = connected;
   const viewportRef = useRef(viewport);
@@ -467,6 +478,11 @@ export function QuotaFloatingOrb({
               prefsSnapshot.quotaOrbHiddenAccounts,
               prefsSnapshot.knownHarnessAccountKeys,
             );
+      // A local Harness cache notification is not a remote polling trigger.
+      if (remoteDue.current || options?.allowCredentialRefresh !== false) {
+        remoteDue.current = false;
+        readRemote(options?.refresh === true, probeFilter?.hiddenCodexKeys);
+      }
       void fetchAccountQuotas(
         controller.signal,
         locale,
@@ -494,7 +510,7 @@ export function QuotaFloatingOrb({
           }
         });
     },
-    [locale, periodLabels, deferRead],
+    [locale, periodLabels, deferRead, readRemote],
   );
 
   useEffect(() => {
@@ -534,7 +550,7 @@ export function QuotaFloatingOrb({
         runFetch({ refresh: false, allowCredentialRefresh: deferred.allowCredentialRefresh });
         return;
       }
-      if (Date.now() - lastFetchedAtRef.current >= REFRESH_INTERVAL_MS) {
+      if (remoteDue.current || Date.now() - lastFetchedAtRef.current >= REFRESH_INTERVAL_MS) {
         runFetch();
       }
     };
@@ -601,6 +617,9 @@ export function QuotaFloatingOrb({
     const wasOpen = prevSettingsOpenRef.current;
     prevSettingsOpenRef.current = settingsOpen;
     if (settingsOpen) {
+      // A local account switch can invalidate a previous match even on a cache-only replay.
+      invalidate();
+      remoteDue.current = true;
       setPopoverOpen(false);
       setRevealed(false);
       return;
@@ -614,7 +633,7 @@ export function QuotaFloatingOrb({
           : undefined,
       );
     }
-  }, [connected, prefs.quotaOrbHidden, runFetch, settingsOpen]);
+  }, [connected, prefs.quotaOrbHidden, runFetch, settingsOpen, invalidate]);
 
   useEffect(() => {
     if (!popoverOpen) return;
@@ -646,7 +665,14 @@ export function QuotaFloatingOrb({
     setPopoverOpen(false);
     setRevealed(false);
   }, []);
-  const hiddenEntries = prefs.quotaOrbHiddenAccounts;
+  const hiddenEntries = useMemo(
+    () =>
+      prefs.quotaOrbHiddenAccounts.map((entry) => {
+        const source = accounts.find((a) => a.remote && a.accountKey === entry.key)?.deviceSources;
+        return source ? { ...entry, accountLabel: source } : entry;
+      }),
+    [accounts, prefs.quotaOrbHiddenAccounts],
+  );
   const hiddenKeySet = useMemo(
     () => new Set(hiddenEntries.map((entry) => entry.key)),
     [hiddenEntries],
@@ -1002,9 +1028,9 @@ export function QuotaFloatingOrb({
         ...(account.accountLabel ? { accountLabel: account.accountLabel } : {}),
         ...(account.plan ? { plan: account.plan } : {}),
       },
-      account.harnessId === "codex"
+      account.harnessId === "codex" || account.remote
         ? undefined
-        : accounts
+        : localAccounts
             .filter((known) => known.harnessId === account.harnessId)
             .map((known) => known.accountKey),
     );
@@ -1252,7 +1278,7 @@ export function QuotaFloatingOrb({
                 popoverRef={popoverRef}
                 locale={locale}
                 nowMs={nowMs}
-                refreshing={refreshing}
+                refreshing={refreshing || readingRemote}
                 enabledAccounts={enabledAccounts}
                 hiddenEntries={hiddenEntries}
                 duplicateHarnessIds={duplicateHarnessIds}

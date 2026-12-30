@@ -20,6 +20,7 @@ import {
   loadOrCreateAccountConnectIdentity,
   serveAccountConnectPairHttp,
   type AccountConnectPairHandler,
+  type AccountConnectIdentity,
 } from "./account-connect-pair.ts";
 import {
   AccountDevicePairingService,
@@ -33,6 +34,7 @@ import type { EventHub, RpcRegistry } from "./transport.ts";
 
 export interface WebAccountServices {
   readonly accountClient: AccountClient;
+  readonly connectIdentity?: AccountConnectIdentity | undefined;
   readonly syncEngine: CloudSyncEngine;
   readonly devicePairing?: AccountDevicePairingService | undefined;
   readonly accountConnectPair?: AccountConnectPairHandler | undefined;
@@ -243,6 +245,7 @@ export function createWebAccountServices(options: {
     accountClient,
     syncEngine,
     ...(devicePairing ? { devicePairing } : {}),
+    connectIdentity,
     ...(accountConnectPair ? { accountConnectPair } : {}),
   };
 }

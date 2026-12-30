@@ -1,6 +1,7 @@
 /** `/api/peer/v1/*` HTTP route dispatcher extracted from `main.ts`. */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { WebNetworkAccessUrl } from "@codexhost/shared-contracts";
+import type { PeerQuotaTarget } from "./device-quota.ts";
 import { LOCAL_CREDENTIAL } from "./auth.ts";
 import {
   bindingRequest,
@@ -42,6 +43,7 @@ export interface PeerV1HandlerDeps {
   readonly localHostname?: (() => string) | undefined;
   readonly peerManager: PeerHostManager;
   readonly accountTarget?: PeerAccountTarget | undefined;
+  readonly peerQuotaTarget?: PeerQuotaTarget | undefined;
   readonly peerUpdateController: ReturnType<typeof createPeerUpdateController>;
   readonly peerPairingEnabled: boolean;
   readonly peerDelegationSupported: boolean;
@@ -181,6 +183,21 @@ export async function servePeerV1Request(deps: PeerV1HandlerDeps): Promise<void>
       parsedBody = JSON.parse(body);
     } catch {
       throw new PeerEndpointError(400, "Invalid JSON request body");
+    }
+    if (peerRoute === "account/quota") {
+      if (
+        !deps.peerQuotaTarget ||
+        request.method !== "POST" ||
+        !deps.hasAuth ||
+        deps.credential === LOCAL_CREDENTIAL ||
+        !request.headers.authorization?.startsWith("Bearer ")
+      ) {
+        throw new PeerEndpointError(403, "Peer authentication required");
+      }
+      const snapshot = await deps.peerQuotaTarget(parsedBody).catch(() => undefined);
+      if (!snapshot) throw new PeerEndpointError(403, "Device quota unavailable");
+      await sendPeerJson(200, snapshot);
+      return;
     }
     if (peerRoute === "account/bind") {
       if (!deps.accountTarget) throw new PeerEndpointError(404, "Unsupported account binding");

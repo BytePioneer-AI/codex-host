@@ -1550,6 +1550,15 @@ describe("quota orb account visibility model", () => {
         knownKeys,
       ),
     ).toBe(false);
+    // A hidden remote subscription must not suppress a new local session.
+    expect(
+      shouldBlockLiveQuotaMerge(
+        [],
+        { harnessId: "codex" },
+        [{ key: "device:peer", harnessId: "codex" }],
+        {},
+      ),
+    ).toBe(false);
     // Nothing hidden: merges always flow.
     expect(shouldBlockLiveQuotaMerge([], { harnessId: "codex" }, [], {})).toBe(false);
     expect(shouldBlockLiveQuotaMerge([], { harnessId: "grok" }, hidden, knownKeys)).toBe(false);

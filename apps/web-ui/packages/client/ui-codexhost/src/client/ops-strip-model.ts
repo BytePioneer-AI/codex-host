@@ -38,6 +38,9 @@ export interface OpsAccountQuota {
   readonly accountKey: string;
   /** True for a temporary placeholder synthesized from a live session event without stable identity. */
   readonly isLivePlaceholder?: boolean;
+  readonly deviceSources?: string;
+  readonly remote?: boolean;
+  readonly unstableKey?: boolean;
   readonly harnessId: string;
   readonly harnessName: string;
   readonly shortName: string;
@@ -166,7 +169,7 @@ export function shortHarnessName(harnessId: string, harnessName: string): string
   return firstWord.length <= 14 ? firstWord : `${firstWord.slice(0, 13)}…`;
 }
 
-function codexPlanLabel(planType: CodexAccountSummary["planType"]): string | undefined {
+export function codexPlanLabel(planType: string | undefined): string | undefined {
   if (!planType || planType === "unknown") return undefined;
   switch (planType) {
     case "free":

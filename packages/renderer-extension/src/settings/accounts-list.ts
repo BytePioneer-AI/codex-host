@@ -55,6 +55,42 @@ export interface UnifiedExternalAccountRow {
   readonly importLookupLabel: string;
 }
 
+export function filterAccountRows(
+  query: string,
+  accounts: readonly CodexAccountSummary[],
+  standby: readonly UnifiedExternalAccountRow[],
+  external: readonly UnifiedExternalAccountRow[],
+  currentAccountId: string | null,
+  devices?: { sources: string; rows: UnifiedExternalAccountRow[] },
+) {
+  const matches = (value: string) => !query || value.toLocaleLowerCase().includes(query);
+  const matchesExternal = (item: UnifiedExternalAccountRow) =>
+    matches(`${item.harnessName} ${item.displayName} ${item.plan ?? ""} ${item.provider ?? ""}`);
+  const visibleAccounts = accounts.filter((account) => {
+    const sources = account.accountId === currentAccountId ? devices?.sources : "";
+    return matches(
+      `Codex ${account.email ?? ""} ${account.label} ${accountPlanLabel(account.planType) ?? ""} ${sources ?? ""}`,
+    );
+  });
+  const visibleCodexStandbyRows = standby.filter((item) =>
+    matches(`Codex ${item.displayName} ${item.plan ?? ""}`),
+  );
+  const visibleExternalRows = external.filter(matchesExternal);
+  const remoteRows = devices?.rows.filter(matchesExternal) ?? [];
+  return {
+    visibleAccounts,
+    visibleCodexStandbyRows,
+    visibleExternalRows,
+    remoteRows,
+    empty:
+      !visibleAccounts.length &&
+      !visibleCodexStandbyRows.length &&
+      !visibleExternalRows.length &&
+      !remoteRows.length,
+    count: accounts.length + standby.length + external.length + (devices?.rows.length ?? 0),
+  };
+}
+
 function formatSnapshotTimestamp(iso: string): string | null {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return null;
@@ -238,6 +274,7 @@ function createAccountPerson(
     quotaPaused?: boolean;
     mark: HTMLElement | null;
     hideAgentLabel?: boolean;
+    deviceSources?: string | undefined;
     extras?: readonly (HTMLElement | null | undefined)[];
   },
 ): HTMLElement {
@@ -305,6 +342,12 @@ function createAccountPerson(
 
   identity.append(title);
   if (metadata.childElementCount > 0) identity.append(metadata);
+  if (input.deviceSources) {
+    const devices = document.createElement("div");
+    devices.className = "settings-account-devices";
+    devices.textContent = input.deviceSources;
+    identity.append(devices);
+  }
 
   const presentExtras = (input.extras ?? []).filter((item): item is HTMLElement => Boolean(item));
   if (presentExtras.length > 0) {
@@ -402,6 +445,7 @@ export function renderCodexAccountRow(
   messages: RendererSettingsMessages,
   input: {
     current: boolean;
+    deviceSources?: string | undefined;
     usage: AccountUsageViewState | undefined;
     display: AccountUsageDisplay;
     resetExpanded: boolean;
@@ -501,6 +545,7 @@ export function renderCodexAccountRow(
     quotaPaused: Boolean(input.quotaProbePaused),
     mark,
     hideAgentLabel: Boolean(input.grouped),
+    deviceSources: input.deviceSources,
     extras: [creditBalanceBadge, reset?.summary, input.importAction, inlineResume],
   });
 

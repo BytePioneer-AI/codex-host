@@ -1197,6 +1197,7 @@ const server = createWebServer((request, response) => {
         localHostname: () => localComputerNameStore.get().localHostname,
         peerManager,
         accountTarget: trust.isRelay(request) ? undefined : peerAccountTarget,
+        peerQuotaTarget,
         peerUpdateController,
         peerPairingEnabled: peerPairingEnabled(),
         peerDelegationSupported: chHost.realtime?.peerDelegationSupported?.() === true,
@@ -1556,7 +1557,8 @@ const accountServices = createWebAccountServices({
     ...createPeerPairingBridgeOptions(peerManager, events, REMOTE_PEERS_CHANGED_EVENT),
   },
 });
-const { relay, peerAccountTarget } = initializeAccountRelay({
+const { relay, peerAccountTarget, peerQuotaTarget } = initializeAccountRelay({
+  quota: { chHost, peerManager },
   rpc,
   accountServices,
   data,

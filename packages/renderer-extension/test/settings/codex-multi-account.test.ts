@@ -20,6 +20,7 @@ import {
   type AccountsSettingsPageOptions,
   type RendererCodexAccountClient,
 } from "../../src/settings/accounts-page.js";
+import { mountDeviceQuota } from "../../src/settings/device-quota.js";
 import { mountHarnessAuthPanel } from "../../src/settings/harness-auth.js";
 import { rendererSettingsMessages } from "../../src/settings/localization.js";
 
@@ -207,6 +208,65 @@ afterEach(() => {
 });
 
 describe("Codex multi-account settings page UI", () => {
+  it("includes paired quotas in the account list by default and keeps matching Codex controls", async () => {
+    let signedIn = true;
+    const subscriptionKey = "a".repeat(64);
+    const credits = { periodType: "seven_day", usedPercent: 16 };
+    const mounted = mountPage(
+      {
+        listCodexAccounts: async () => createLiveCodexList(),
+        inspectCodexAccountUsage: async () => createLiveCodexUsage(),
+        consumeCodexResetCredit: async () => ({ outcome: "reset", freshness: "live" }),
+      },
+      {
+        pageOptions: {
+          mountDeviceQuota: mountDeviceQuota(rendererSettingsMessages("zh-CN"), async () =>
+            signedIn
+              ? [
+                  {
+                    deviceId: "peer",
+                    name: "Workstation",
+                    state: "ready",
+                    localCodexMatch: subscriptionKey,
+                    rows: [
+                      { harnessId: CODEX_ID, harnessName: "Codex", credits, subscriptionKey },
+                      { harnessId: CLAUDE_ID, harnessName: "Claude Code", credits },
+                    ],
+                  },
+                ]
+              : [],
+          ),
+        },
+      },
+    );
+    try {
+      const { content } = mounted;
+      await vi.waitFor(() => expect(content.textContent).toContain("Workstation"));
+      expect(content.querySelector(".settings-account-header button")).toBeNull();
+      expect(content.querySelectorAll(".settings-account-row")).toHaveLength(2);
+      const current = content.querySelector('[data-account-id="acct-alice"]');
+      expect(current?.textContent).toContain("本机 · Workstation");
+      expect(current?.textContent).toContain("75%");
+      expect(content.querySelector('[data-harness-id="claude-code"]')?.textContent).toContain(
+        "84%",
+      );
+      const search = content.querySelector<HTMLInputElement>('input[type="search"]')!;
+      search.value = "Claude";
+      search.dispatchEvent(new Event("input"));
+      expect(content.querySelectorAll(".settings-account-row")).toHaveLength(1);
+      expect(content.textContent).toContain("Workstation");
+      signedIn = false;
+      window.dispatchEvent(new CustomEvent("codexhost:account-auth-updated"));
+      expect(content.textContent).not.toContain("Workstation");
+      search.value = "";
+      search.dispatchEvent(new Event("input"));
+      expect(content.querySelectorAll(".settings-account-row")).toHaveLength(1);
+      expect(content.textContent).toContain("alice@example.com");
+    } finally {
+      mounted.dispose();
+    }
+  });
+
   it("renders active Codex row with live quota, reset credits, and Pi import alongside cached standby slot without probing standby", async () => {
     const inspectCodexAccountUsage = vi.fn(async () => createLiveCodexUsage());
     const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {

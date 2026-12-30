@@ -6,6 +6,7 @@ import {
   registerAccountAndSyncRpc,
   type WebAccountServices,
 } from "./account-rpc.ts";
+import { registerDeviceQuota, type DeviceQuotaServices } from "./device-quota.ts";
 import { createPeerAccountTarget } from "./peer-account-target.ts";
 import { registerRelayPairRpc, registerRelayRpc } from "./remote-relay/rpc.ts";
 import { RemoteRelay } from "./remote-relay/state.ts";
@@ -15,6 +16,7 @@ import type { EventHub, RpcRegistry } from "./transport.ts";
 
 export function initializeAccountRelay(options: {
   rpc: RpcRegistry;
+  quota: DeviceQuotaServices;
   accountServices: WebAccountServices;
   data: DataDir;
   accessTokens: AccessTokenStore | undefined;
@@ -48,5 +50,6 @@ export function initializeAccountRelay(options: {
   accountServices.accountClient.start();
   registerRelayRpc(rpc, accessTokens, relay);
   if (options.background) registerRelayPairRpc(rpc, accessTokens, relay);
-  return { relay, peerAccountTarget };
+  const peerQuotaTarget = registerDeviceQuota(rpc, options.quota, accountServices, localPeerNodeId);
+  return { relay, peerAccountTarget, peerQuotaTarget };
 }

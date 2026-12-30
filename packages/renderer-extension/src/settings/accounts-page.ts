@@ -30,7 +30,7 @@ import * as accountsCache from "./accounts-cache.js";
 import { createAccountGroupDisclosure } from "./accounts-group-disclosure.js";
 import {
   accountListFocusRestorer,
-  accountPlanLabel,
+  filterAccountRows,
   buildCodexStandbyRows,
   createAccountsListContainer,
   renderCodexAccountGroup,
@@ -40,6 +40,8 @@ import {
   type HarnessAccountRowData,
   type UnifiedExternalAccountRow,
 } from "./accounts-list.js";
+import { createAccountsToolbar } from "./accounts-toolbar.js";
+import type { MountDeviceQuota } from "./device-quota.js";
 import { mountAccountResetCountdowns } from "./accounts-reset-time.js";
 import { preserveAccountListScroll } from "./accounts-scroll-anchor.js";
 import type { AccountUsageDisplay, AccountUsageViewState } from "./accounts-usage.js";
@@ -85,6 +87,7 @@ export interface RendererCodexAccountClient
 }
 
 export interface AccountsSettingsPageOptions {
+  readonly mountDeviceQuota?: MountDeviceQuota;
   /** Invoked only when the active native Codex credential actually mutates (e.g. Desktop reload). */
   readonly onCodexLiveAccountMutated?: () => void;
 }
@@ -180,80 +183,20 @@ export function createAccountsSettingsPage(
       conflictBanner.setAttribute("role", "alert");
       conflictBanner.hidden = true;
 
-      const toolbar = document.createElement("div");
-      toolbar.className = "settings-account-toolbar";
-
-      const connected = document.createElement("div");
-      connected.className = "settings-account-count";
-      const connectedLabel = document.createElement("span");
-      connectedLabel.textContent = messages.accountConnected;
-      const connectedCount = document.createElement("span");
-      connected.append(connectedLabel, connectedCount);
-
       let hideEmails = false;
-      const privacyToggle = document.createElement("button");
-      privacyToggle.type = "button";
-      privacyToggle.className = "settings-icon-button settings-account-privacy-toggle";
-      const updatePrivacyToggle = (): void => {
-        const label = hideEmails ? messages.accountEmailsShow : messages.accountEmailsHide;
-        privacyToggle.title = label;
-        privacyToggle.setAttribute("aria-label", label);
-        privacyToggle.setAttribute("aria-pressed", String(hideEmails));
-        privacyToggle.replaceChildren(
-          createRendererSettingsIcon(hideEmails ? "eye-off" : "eye", 15),
-        );
-      };
-      updatePrivacyToggle();
-
-      const searchWrapper = document.createElement("label");
-      searchWrapper.className = "settings-account-search";
-      const search = document.createElement("input");
-      search.type = "search";
-      search.name = "account-search";
-      search.autocomplete = "off";
-      search.spellcheck = false;
-      search.placeholder = messages.accountSearch;
-      search.setAttribute("aria-label", messages.accountSearch);
-      searchWrapper.append(createRendererSettingsIcon("search", 15), search);
-
-      const displayControls = document.createElement("div");
-      displayControls.className = "settings-account-display-controls";
-      displayControls.setAttribute("role", "group");
-      displayControls.setAttribute("aria-label", messages.accountCreditsRemainingQuota);
-      const displayButtons = new Map<AccountUsageDisplay, HTMLButtonElement>();
-      for (const display of ["used", "remaining"] as const) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent =
-          display === "used" ? messages.accountCreditsUsed : messages.accountCreditsRemaining;
-        button.addEventListener("click", () => {
-          usageDisplay = display;
-          render();
-        });
-        displayButtons.set(display, button);
-        displayControls.append(button);
-      }
-
-      const refreshUsage = document.createElement("button");
-      refreshUsage.type = "button";
-      refreshUsage.className = "settings-icon-button";
-      refreshUsage.title = messages.accountCreditsRefresh;
-      refreshUsage.setAttribute("aria-label", messages.accountCreditsRefresh);
-      refreshUsage.append(createRendererSettingsIcon("refresh", 15));
-
-      const addAccountBtn = document.createElement("button");
-      addAccountBtn.type = "button";
-      addAccountBtn.className = "settings-account-add-btn";
-      addAccountBtn.dataset.accountsAction = "add-account";
-      addAccountBtn.setAttribute("aria-haspopup", "dialog");
-      addAccountBtn.hidden = true;
-      addAccountBtn.append(createRendererSettingsIcon("add", 14), messages.harnessAuth.addAccount);
-
-      const toolbarRight = document.createElement("div");
-      toolbarRight.className = "settings-account-toolbar__right";
-      toolbarRight.append(displayControls, refreshUsage, addAccountBtn);
-
-      toolbar.append(connected, privacyToggle, searchWrapper, toolbarRight);
+      const {
+        toolbar,
+        connectedCount,
+        privacyToggle,
+        updatePrivacyToggle,
+        search,
+        displayButtons,
+        refreshUsage,
+        addAccountBtn,
+      } = createAccountsToolbar(document, messages, (display) => {
+        usageDisplay = display;
+        render();
+      });
 
       const {
         container: list,
@@ -465,6 +408,7 @@ export function createAccountsSettingsPage(
           pausedProbes.delete(key);
           accountsCache.writePausedAccountProbes(document, pausedProbes);
           staleCachedUsageIds.add(account.accountId);
+          deviceQuota?.accountChanged();
           loadUsage(accounts);
         } else {
           pausedProbes.add(key);
@@ -1106,12 +1050,13 @@ export function createAccountsSettingsPage(
 
       privacyToggle.addEventListener("click", () => {
         hideEmails = !hideEmails;
-        updatePrivacyToggle();
+        updatePrivacyToggle(hideEmails);
         credentialImports.setHideEmails(hideEmails);
         render();
       });
 
       refreshUsage.addEventListener("click", () => {
+        deviceQuota?.refresh();
         loadUsage(accounts, { force: true });
         if (freshFlags.codex && getClient()?.listCodexAccounts) load();
         void refreshHarnessAccounts(true);
@@ -1184,6 +1129,19 @@ export function createAccountsSettingsPage(
         credentialImports.section,
       );
 
+      const deviceQuota = options?.mountDeviceQuota?.(
+        context,
+        list,
+        () => render(),
+        () => {
+          loadUsage(accounts, { force: true });
+          void refreshHarnessAccounts();
+        },
+        () =>
+          currentAccountId
+            ? !pausedProbes.has(accountsCache.codexAccountProbeKey(currentAccountId))
+            : ![...pausedProbes].some((key) => key.startsWith("codex:")),
+      );
       const stopCountdowns = mountAccountResetCountdowns(list, messages, context.signal);
       let resetDialog: HTMLDialogElement | undefined;
       let consumingResetAccountId: string | null = null;
@@ -1455,7 +1413,25 @@ export function createAccountsSettingsPage(
         addAccountBtn.hidden = !getClient()?.harnessAuth || availablePicker.length === 0;
         openDialog?.updateCandidates(availablePicker);
 
-        const totalAccounts = accounts.length + codexStandbyRows.length + allExternalRows.length;
+        const query = search.value.trim().toLocaleLowerCase();
+        const devices = deviceQuota?.snapshot(
+          accounts.some((a) => a.accountId === currentAccountId),
+        );
+        const {
+          visibleAccounts,
+          visibleCodexStandbyRows,
+          visibleExternalRows,
+          remoteRows,
+          empty: noMatches,
+          count: totalAccounts,
+        } = filterAccountRows(
+          query,
+          accounts,
+          codexStandbyRows,
+          allExternalRows,
+          currentAccountId,
+          devices,
+        );
         connectedCount.textContent =
           totalAccounts === 0 && isInitialLoading() ? "…" : String(totalAccounts);
         updateDisplay(usageDisplay);
@@ -1464,11 +1440,13 @@ export function createAccountsSettingsPage(
         }
 
         const isRefreshing =
+          deviceQuota?.pending ||
           harnessAccounts.refreshing === true ||
           refreshingUsageIds.size > 0 ||
           [...usageByAccountId.values()].some((usage) => usage.status === "loading");
         refreshUsage.disabled =
-          ((!getClient()?.inspectCodexAccountUsage || accounts.length === 0) &&
+          (!deviceQuota &&
+            (!getClient()?.inspectCodexAccountUsage || accounts.length === 0) &&
             !getClient()?.listHarnessAccounts &&
             !getClient()?.harnessAuth) ||
           isRefreshing;
@@ -1477,27 +1455,7 @@ export function createAccountsSettingsPage(
         renderActiveLoginBanner(availablePicker);
         renderConflictBanner();
 
-        const query = search.value.trim().toLocaleLowerCase();
-        const visibleAccounts = accounts.filter((account) =>
-          `Codex ${account.email ?? ""} ${account.label} ${accountPlanLabel(account.planType) ?? ""}`
-            .toLocaleLowerCase()
-            .includes(query),
-        );
-        const visibleCodexStandbyRows = codexStandbyRows.filter((item) => {
-          if (!query) return true;
-          return `Codex ${item.displayName} ${item.plan ?? ""}`.toLocaleLowerCase().includes(query);
-        });
-        const visibleExternalRows = allExternalRows.filter((item) => {
-          if (!query) return true;
-          return `${item.harnessName} ${item.displayName} ${item.plan ?? ""} ${item.provider ?? ""}`
-            .toLocaleLowerCase()
-            .includes(query);
-        });
-
-        if (
-          visibleAccounts.length + visibleCodexStandbyRows.length + visibleExternalRows.length ===
-          0
-        ) {
+        if (noMatches) {
           const empty = document.createElement("div");
           empty.className = "settings-account-empty";
           empty.textContent = query
@@ -1612,6 +1570,10 @@ export function createAccountsSettingsPage(
             isCurrent && availableResetCards > 0 && Boolean(getClient()?.consumeCodexResetCredit);
           return renderCodexAccountRow(document, account, messages, {
             current: isCurrent,
+            deviceSources:
+              isCurrent && devices?.sources
+                ? accountDisplayText(devices.sources, hideEmails)
+                : undefined,
             usage: accountUsage,
             display: usageDisplay,
             resetExpanded: expandedResetAccounts.has(account.accountId),
@@ -1870,6 +1832,15 @@ export function createAccountsSettingsPage(
           }
         }
 
+        for (const row of remoteRows) {
+          nextBodyChildren.push(
+            renderExternalAccountRow(document, row, messages, {
+              display: usageDisplay,
+              hideEmails,
+              pendingAction: undefined,
+            }),
+          );
+        }
         body.replaceChildren(...nextBodyChildren);
         restoreFocus();
         restoreScroll();
@@ -1980,6 +1951,19 @@ export function createAccountsSettingsPage(
           )
         ) {
           return;
+        }
+        if (deviceQuota && (hasAccountSnapshot || currentAccountId)) {
+          const previous = accounts.find((account) => account.accountId === currentAccountId);
+          const next = result.accounts.find(
+            (account) => account.accountId === result.currentAccountId,
+          );
+          if (
+            currentAccountId !== result.currentAccountId ||
+            previous?.email !== next?.email ||
+            previous?.planType !== next?.planType
+          ) {
+            deviceQuota.accountChanged();
+          }
         }
         hasAccountSnapshot = true;
         codexLoadSettled = true;

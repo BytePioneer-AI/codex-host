@@ -580,7 +580,9 @@ export class PeerHostManager {
     return {
       ...peer,
       resolveMemberHostId: (ownerPeerId: string) => {
-        const nodeId = client.manifest?.peerNodes?.[ownerPeerId];
+        const peerNodes = client.manifest?.peerNodes;
+        if (!peerNodes || !Object.hasOwn(peerNodes, ownerPeerId)) return undefined;
+        const nodeId = peerNodes[ownerPeerId];
         return nodeId ? this.hostIdForNodeId(nodeId) : undefined;
       },
     };

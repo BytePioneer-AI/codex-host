@@ -22,7 +22,7 @@
 :global([data-phone-toolbar]:not([data-toolbar-measuring]):not([data-toolbar-activity]))
   .entry[data-toolbar-fixed="voice"] {
   position: absolute;
-  inset-block: 2px 6px;
+  inset-block: 2px 0;
   right: calc(
     var(--dsh-composer-edge-inset) + var(--dsh-composer-end-width, 44px) +
       var(--dsh-composer-edge-gap)

@@ -695,10 +695,17 @@
    It must not establish a containing block: the absolute seats belong to
    .row, outside this descendant scrollport's overflow clip. */
 .row[data-phone-toolbar] {
-  --dsh-composer-edge-inset: 4px;
+  /* The 28px circles sit inside 38x44 targets with 5px inline / 8px block
+     transparent borders, so the 3px edge inset and zero bottom padding put
+     them 8px from the card's sides and floor: concentric with the 22px
+     composer corner (14px radius + 8px inset), same as the desktop row.
+     The old 4px inset and 6px bottom pad parked the circle <1px from the
+     corner arc, where the rounded card corner clipped it. */
+  --dsh-composer-edge-inset: 3px;
   --dsh-composer-edge-gap: 2px;
   --dsh-composer-voice-width: 34px;
   padding-inline: var(--dsh-composer-edge-inset);
+  padding-bottom: 0;
   flex-wrap: nowrap;
   position: relative;
   gap: var(--dsh-composer-edge-gap);
@@ -778,7 +785,7 @@
 .row[data-phone-toolbar] .addSeat,
 .row[data-phone-toolbar] .submitSeat {
   position: absolute;
-  inset-block: 2px 6px;
+  inset-block: 2px 0;
   z-index: 1;
   display: flex;
   flex: none;

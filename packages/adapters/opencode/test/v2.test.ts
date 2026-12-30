@@ -72,7 +72,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-function fixture(sessionInfo: SessionInfo = info) {
+function fixture(sessionInfo: SessionInfo = info, catalog = models) {
   const native = new HarnessOutputChannel<OpenCodeEvent>();
   const messages: SessionMessageInfo[] = [];
   const events: HarnessOutput[] = [];
@@ -108,7 +108,7 @@ function fixture(sessionInfo: SessionInfo = info) {
     client as unknown as OpenCodeClient,
     connection,
     sessionInfo,
-    models,
+    catalog,
     "default",
     64_000,
     () => {},
@@ -1186,8 +1186,20 @@ describe("OpenCode v2 Session lifecycle", () => {
     await vi.waitFor(() => expect(f.completed()).toHaveLength(1));
   });
 
-  it("restores recent CH and updates it before tool waits end, retaining it at Turn completion", async () => {
-    const f = fixture();
+  it("restores recent CH and context, updating both before tool waits end and at Turn completion", async () => {
+    const model = (providerID: string, context: number) =>
+      ({
+        providerID,
+        id: "model",
+        name: "Model",
+        enabled: true,
+        variants: [],
+        limit: { context },
+      }) as unknown as ModelInfo;
+    const f = fixture(
+      { ...info, model: { providerID: "other", id: "model" } },
+      v2Catalog([model("other", 2_000), model("test", 1_000)], null),
+    );
     f.messages.push(
       user("history"),
       {
@@ -1197,38 +1209,74 @@ describe("OpenCode v2 Session lifecycle", () => {
       },
       {
         ...assistant("latest"),
-        tokens: { input: 20, output: 1, reasoning: 0, cache: { read: 60, write: 20 } },
+        tokens: { input: 20, output: 3, reasoning: 2, cache: { read: 60, write: 20 } },
       },
       idle(),
     );
-    const cacheEvents = () =>
-      f.events.filter((e) => e.kind === "event" && e.event.type === "session.usage.changed");
+    const latestUsage = () =>
+      f.events.findLast((e) => e.kind === "event" && e.event.type === "session.usage.changed");
     await f.start();
     await vi.waitFor(() =>
-      expect(cacheEvents().at(-1)).toMatchObject({
-        event: { usage: { cacheHitRatePercent: 60 } },
+      expect(latestUsage()).toMatchObject({
+        event: {
+          usage: { cacheHitRatePercent: 60, contextUsedTokens: 105, contextWindowTokens: 1_000 },
+        },
       }),
     );
     await f.turn();
     f.messages.push({
       ...assistant("tool call"),
       id: "live",
+      model: { providerID: "other", id: "model" },
       tokens: { input: 100, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
     });
     f.emit("session.step.ended", { assistantMessageID: "live" });
     await vi.waitFor(() =>
-      expect(cacheEvents().at(-1)).toMatchObject({
-        event: { usage: { cacheHitRatePercent: 0 } },
+      expect(latestUsage()).toMatchObject({
+        event: {
+          usage: { cacheHitRatePercent: 0, contextUsedTokens: 101, contextWindowTokens: 2_000 },
+        },
+      }),
+    );
+    f.messages.push({
+      type: "compaction",
+      id: "compact",
+      reason: "auto",
+      status: "completed",
+      time: { created: 4 },
+      summary: "summary",
+      recent: "",
+    });
+    f.emit("session.compaction.ended");
+    await vi.waitFor(() => {
+      expect(latestUsage()).toMatchObject({ event: { usage: { cacheHitRatePercent: 0 } } });
+      expect(latestUsage()).not.toHaveProperty("event.usage.contextUsedTokens");
+      expect(latestUsage()).not.toHaveProperty("event.usage.contextWindowTokens");
+    });
+    // The first post-compaction step restores context even with an unchanged cache hit rate.
+    f.messages.push({
+      ...assistant("next step"),
+      id: "next",
+      model: { providerID: "other", id: "model" },
+      tokens: { input: 120, output: 2, reasoning: 0, cache: { read: 0, write: 0 } },
+    });
+    f.emit("session.step.ended", { assistantMessageID: "next" });
+    await vi.waitFor(() =>
+      expect(latestUsage()).toMatchObject({
+        event: { usage: { contextUsedTokens: 122, contextWindowTokens: 2_000 } },
       }),
     );
     expect(f.completed()).toHaveLength(0);
     f.messages.push({ ...idle(), id: "live-idle" });
     f.emit("session.execution.succeeded");
     await vi.waitFor(() => expect(f.completed()).toHaveLength(1));
-    expect(cacheEvents().at(-1)).toMatchObject({
-      event: { usage: { cacheHitRatePercent: 0 }, observedForTurnId: "host-turn" },
+    expect(latestUsage()).toMatchObject({
+      event: {
+        usage: { cacheHitRatePercent: 0, contextUsedTokens: 122, contextWindowTokens: 2_000 },
+        observedForTurnId: "host-turn",
+      },
     });
-    expect(f.usage.filter((e) => e.type === "usage.request")).toHaveLength(3);
+    expect(f.usage.filter((e) => e.type === "usage.request")).toHaveLength(4);
   });
 
   it("keeps CH in native order when an older request's usage arrives late", async () => {

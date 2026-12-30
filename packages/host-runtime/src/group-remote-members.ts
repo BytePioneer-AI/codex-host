@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
   PEER_GROUP_MEMBER_BRIDGE_ROUTE,
-  GROUP_MESSAGE_MAX_ATTACHMENTS,
   agentRoleSchema,
   groupMemberThreadKey,
   groupsInspectCwdResultSchema,
@@ -29,6 +28,7 @@ import {
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError, type DelegationControlErrorCode } from "./delegation-types.js";
+import { parseGeneratedGroupImages } from "./group-attachments.js";
 import type { InspectedGroupMemberThread } from "./group-member-config.js";
 import type { CompactGroupMemberOutcome, InspectedGroupMemberUsage } from "./group-member-usage.js";
 import { GroupWakeSuperseded } from "./group-native-turns.js";
@@ -379,11 +379,7 @@ function parseFinalResult(raw: unknown): GroupTurnFinalResult | undefined {
   const commentaryFallback =
     typeof raw.commentaryFallback === "string" ? raw.commentaryFallback : undefined;
   const trailingNoReply = raw.trailingNoReply === true ? true : undefined;
-  const generatedImages = Array.isArray(raw.generatedImages)
-    ? raw.generatedImages
-        .slice(0, GROUP_MESSAGE_MAX_ATTACHMENTS)
-        .filter((image): image is string => typeof image === "string")
-    : [];
+  const generatedImages = parseGeneratedGroupImages(raw.generatedImages);
   if (
     !generatedImages.length &&
     text === undefined &&

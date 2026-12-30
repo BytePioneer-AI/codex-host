@@ -97,8 +97,16 @@ const steerDigest = (text: string) => createHash("sha256").update(text).digest("
 
 function extractGroupTurnFinalFromItems(
   items: readonly unknown[],
+  nativeCodex: boolean,
   groupSteerDigests?: readonly string[],
-): { text?: string; commentaryFallback?: string; trailingNoReply?: true } | undefined {
+):
+  | {
+      text?: string;
+      commentaryFallback?: string;
+      trailingNoReply?: true;
+      generatedImages?: string[];
+    }
+  | undefined {
   if (c.hasPrivateGroupInput(items, groupSteerDigests, false, steerDigest)) return {};
 
   let lastFinal: string | undefined;
@@ -132,7 +140,9 @@ function extractGroupTurnFinalFromItems(
   }
 
   const primary = lastFinal ?? lastUnphased ?? lastPrimaryNoReply;
-  if (primary === undefined && lastCommentary === undefined && !trailingNoReply) {
+  const generatedImages =
+    nativeCodex && !trailingNoReply ? c.groupGeneratedImageResults(items) : [];
+  if (primary === undefined && lastCommentary === undefined && !generatedImages.length) {
     return undefined;
   }
   return {
@@ -141,6 +151,7 @@ function extractGroupTurnFinalFromItems(
       ? { commentaryFallback: lastCommentary }
       : {}),
     ...(trailingNoReply ? { trailingNoReply: true } : {}),
+    ...(generatedImages.length ? { generatedImages } : {}),
   };
 }
 
@@ -1214,6 +1225,7 @@ export async function handlePeerGroupMemberBridgeRequest(
             status === "completed" && hasCompleteItems
               ? extractGroupTurnFinalFromItems(
                   items,
+                  snapshot.thread.modelProvider !== "codexhost",
                   Array.isArray(input.groupSteerDigests)
                     ? input.groupSteerDigests.filter(
                         (value): value is string => typeof value === "string",

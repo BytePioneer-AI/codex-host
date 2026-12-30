@@ -14,6 +14,7 @@ const EXTERNAL_FINAL_SNAPSHOT_RETRY_DELAYS_MS = [50, 150] as const;
 
 export interface GroupTurnFinalResult {
   readonly text?: string | undefined;
+  readonly generatedImages?: readonly string[] | undefined;
   readonly commentaryFallback?: string | undefined;
   readonly trailingNoReply?: boolean | undefined;
 }

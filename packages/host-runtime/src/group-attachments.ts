@@ -19,6 +19,7 @@ import {
   GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES,
   GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
   GROUP_ATTACHMENT_RPC_MAX_BYTES,
+  GROUP_MESSAGE_MAX_ATTACHMENTS,
   buildGroupFileAttachmentId,
   sanitizeGroupAttachmentFilename,
   type GroupAttachment,
@@ -462,6 +463,24 @@ async function storeOpaqueFile(
   } finally {
     await rm(pendingDir, { recursive: true, force: true });
   }
+}
+
+/** Persist only validated raster outputs, never a generator's local path or opaque files. */
+export async function storeGroupGeneratedImages(
+  dataDir: string,
+  results: readonly string[],
+): Promise<GroupAttachment[]> {
+  const attachments: GroupAttachment[] = [];
+  for (const result of results.slice(0, GROUP_MESSAGE_MAX_ATTACHMENTS)) {
+    try {
+      const bytes = decodeCanonicalBase64(result);
+      const image = inspectRasterImage(bytes);
+      attachments.push(await storeRasterImage(dataDir, bytes, image));
+    } catch {
+      // An unreadable image must not discard the public answer or other successful outputs.
+    }
+  }
+  return attachments;
 }
 
 export interface UploadGroupAttachmentInput {

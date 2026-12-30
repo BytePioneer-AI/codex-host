@@ -1578,7 +1578,11 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
     const threadId = hostThreadIdSchema.parse("thr-att-accepted");
     let readCalls = 0;
     let capturedClientId: string | undefined;
-    const completed: Array<{ turnId: string; text?: string }> = [];
+    const generatedImages = [
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+    ];
+    const completed: Array<{ turnId: string; text?: string; generatedImages?: readonly string[] }> =
+      [];
 
     const coordinator = new RemoteGroupMemberCoordinator({
       bridge: {
@@ -1606,7 +1610,7 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
               turn: {
                 id: "real-remote-turn-99",
                 status: "completed",
-                finalResult: { text: "Analyzed the attached screenshot." },
+                finalResult: { text: "Analyzed the attached screenshot.", generatedImages },
               },
             };
           }
@@ -1615,7 +1619,7 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
       },
       callbacks: {
         onTurnCompleted: (_key, turnId, finalResult) => {
-          completed.push({ turnId, text: finalResult?.text });
+          completed.push({ turnId, ...finalResult });
         },
         onThreadIdle: () => {},
         onThreadCompacted: () => {},
@@ -1640,6 +1644,7 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
       expect(completed[0]).toEqual({
         turnId: returnedTurnId,
         text: "Analyzed the attached screenshot.",
+        generatedImages,
       });
     } finally {
       coordinator.close();

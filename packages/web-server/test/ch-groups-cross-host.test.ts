@@ -52,6 +52,7 @@ import { RemoteSessions, remoteSessionId } from "../src/remote-sessions.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { Workspaces } from "../src/workspaces.ts";
+import { PNG } from "./support/image.ts";
 
 interface MockPeerThread {
   readonly id: string;
@@ -1356,27 +1357,25 @@ it("attachPeerWatchNudge preserves queued compacted and deleted lifecycle events
   }
 });
 
-it("readTurnState requests itemsView:'full' on thread/turns/list, suppresses 1:1 follow-up leaks, and rejects summary turns (#13)", async () => {
+it("readTurnState recovers text and generated images only from full public turns (#13)", async () => {
   const seenParams: Array<Record<string, unknown>> = [];
+  const output = { id: "img", type: "imageGeneration", status: "completed", result: PNG };
+  const prompt = { id: "u1", type: "userMessage", content: [{ type: "text", text: "Group ask" }] };
   let pageTurn: Record<string, unknown> = {
     id: "turn-priv-1",
     status: "completed",
     itemsView: "full",
     items: [
-      {
-        id: "u1",
-        type: "userMessage",
-        clientId: "group-wake:priv-1",
-        content: [{ type: "text", text: "Group ask" }],
-      },
+      { ...prompt, clientId: "group-wake:priv-1" },
       { id: "a1", type: "agentMessage", text: "Group answer" },
       { id: "u2", type: "userMessage", content: [{ type: "text", text: "Private 1:1 follow-up" }] },
+      output,
       { id: "a2", type: "agentMessage", text: "Secret 1:1 answer" },
     ],
   };
 
-  const runRead = () =>
-    handlePeerGroupMemberBridgeRequest(
+  const runRead = async (modelProvider = "openai") => {
+    const res = await handlePeerGroupMemberBridgeRequest(
       {
         operation: "readTurnState",
         hostId: "remote-peer:peer-priv" as RemotePeerHostId,
@@ -1390,7 +1389,7 @@ it("readTurnState requests itemsView:'full' on thread/turns/list, suppresses 1:1
             ({
               realtime: {
                 snapshot: async () => ({
-                  thread: { id: "t-priv", status: { type: "idle" } },
+                  thread: { id: "t-priv", modelProvider, status: { type: "idle" } },
                   activeTurnId: null,
                   turnsPage: { data: [], nextCursor: null },
                   interactions: [],
@@ -1407,47 +1406,37 @@ it("readTurnState requests itemsView:'full' on thread/turns/list, suppresses 1:1
         },
       },
     );
+    assert.equal(res.ok, true);
+    return (res.value as { turn?: { finalResult?: unknown } }).turn?.finalResult;
+  };
 
-  // 1. Full turn with a 1:1 follow-up user message -> must NOT publish private 1:1 reply
-  const res1 = await runRead();
-  assert.equal(res1.ok, true);
+  // Full turns with a private follow-up and incomplete views cannot be published.
+  assert.deepEqual(await runRead(), {});
   assert.equal(seenParams[0]?.itemsView, "full");
-  const final1 = (
-    res1.value as { turn?: { finalResult?: { text?: string; commentaryFallback?: string } } }
-  ).turn?.finalResult;
-  assert.equal(final1?.text, undefined);
-  assert.equal(final1?.commentaryFallback, undefined);
-
-  // 2. Legacy/non-compliant Peer returns itemsView:'summary' -> must NOT publish from summary
   pageTurn = {
-    id: "turn-priv-1",
-    status: "completed",
+    ...pageTurn,
     itemsView: "summary",
-    items: [
-      { id: "u1", type: "userMessage", content: [{ type: "text", text: "Group ask" }] },
-      { id: "a2", type: "agentMessage", text: "Could be 1:1 answer" },
-    ],
+    items: [prompt, output, { id: "a2", type: "agentMessage", text: "Could be 1:1 answer" }],
   };
-  const res2 = await runRead();
-  assert.equal(res2.ok, true);
-  assert.equal((res2.value as { turn?: { finalResult?: unknown } }).turn?.finalResult, undefined);
+  assert.equal(await runRead(), undefined);
 
-  // 3. Clean full turn without 1:1 follow-up -> recovers reply normally
+  const text = "Clean recovered group reply";
   pageTurn = {
-    id: "turn-priv-1",
-    status: "completed",
+    ...pageTurn,
     itemsView: "full",
-    items: [
-      { id: "u1", type: "userMessage", content: [{ type: "text", text: "Group ask" }] },
-      { id: "a1", type: "agentMessage", text: "Clean recovered group reply" },
-    ],
+    items: [prompt, output, { id: "a1", type: "agentMessage", text }],
   };
-  const res3 = await runRead();
-  assert.equal(res3.ok, true);
-  assert.equal(
-    (res3.value as { turn?: { finalResult?: { text?: string } } }).turn?.finalResult?.text,
-    "Clean recovered group reply",
-  );
+  assert.deepEqual(await runRead(), { text, generatedImages: [PNG] });
+  assert.deepEqual(await runRead("codexhost"), { text });
+  pageTurn.items = [prompt, output];
+  assert.deepEqual(await runRead(), { generatedImages: [PNG] });
+  const silence = { id: "a2", type: "agentMessage", text: "[[NO_REPLY]]" };
+  pageTurn.items = [prompt, output, silence];
+  assert.deepEqual(await runRead(), { text: "[[NO_REPLY]]", trailingNoReply: true });
+  pageTurn.items = [prompt, output, { id: "a1", type: "agentMessage", text }, silence];
+  assert.deepEqual(await runRead(), { text, trailingNoReply: true });
+  pageTurn.status = "failed";
+  assert.equal(await runRead(), undefined);
 });
 
 it("legacy createThread enforces Harness owner confirmation and distinguishes archive failure (#14/#15)", async () => {

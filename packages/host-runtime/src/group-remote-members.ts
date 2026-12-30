@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   PEER_GROUP_MEMBER_BRIDGE_ROUTE,
+  GROUP_MESSAGE_MAX_ATTACHMENTS,
   agentRoleSchema,
   groupMemberThreadKey,
   groupsInspectCwdResultSchema,
@@ -378,11 +379,22 @@ function parseFinalResult(raw: unknown): GroupTurnFinalResult | undefined {
   const commentaryFallback =
     typeof raw.commentaryFallback === "string" ? raw.commentaryFallback : undefined;
   const trailingNoReply = raw.trailingNoReply === true ? true : undefined;
-  if (text === undefined && commentaryFallback === undefined && trailingNoReply === undefined) {
+  const generatedImages = Array.isArray(raw.generatedImages)
+    ? raw.generatedImages
+        .slice(0, GROUP_MESSAGE_MAX_ATTACHMENTS)
+        .filter((image): image is string => typeof image === "string")
+    : [];
+  if (
+    !generatedImages.length &&
+    text === undefined &&
+    commentaryFallback === undefined &&
+    !trailingNoReply
+  ) {
     return undefined;
   }
   return {
     ...(text !== undefined ? { text } : {}),
+    ...(generatedImages.length ? { generatedImages } : {}),
     ...(commentaryFallback !== undefined ? { commentaryFallback } : {}),
     ...(trailingNoReply !== undefined ? { trailingNoReply } : {}),
   };

@@ -24,6 +24,7 @@ import {
   GROUPS_LIST_INTERACTIONS_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
@@ -782,8 +783,15 @@ it("coalesces while a private Turn is busy and never republishes that Turn", asy
   expect(text).not.toContain("private answer");
 });
 
-it("starts official Codex Turns natively and reads only the matching completed Turn's final assistant text", async () => {
-  const { fixture, create, post, read, nativeReply, nativeInitialize } = await setup();
+const generatedPng = {
+  type: "imageGeneration",
+  status: "completed",
+  result:
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+};
+
+it("starts official Codex Turns natively and publishes only the matching Turn's final text and generated image", async () => {
+  const { fixture, call, create, post, read, nativeReply, nativeInitialize } = await setup();
   await nativeInitialize();
   const creating = create([
     {
@@ -851,6 +859,8 @@ it("starts official Codex Turns natively and reads only the matching completed T
     await nativeReply("thread/items/list", {
       data: [
         { turnId: "group-turn", item: { type: "reasoning", text: "reasoning trace" } },
+        { turnId: "group-turn", item: { ...generatedPng, result: "invalid" } },
+        { turnId: "group-turn", item: { ...generatedPng, savedPath: "/private/output.png" } },
         {
           turnId: "group-turn",
           item: { type: "agentMessage", phase: "commentary", text: "progress" },
@@ -863,12 +873,72 @@ it("starts official Codex Turns natively and reads only the matching completed T
       ],
     }),
   ).toMatchObject({ threadId: "native-member", turnId: "group-turn" });
-  await vi.waitFor(async () =>
-    expect(await read(roomId)).toMatchObject([
+  const reply = await vi.waitFor(async () => {
+    const messages = await read(roomId);
+    expect(messages).toMatchObject([
       { senderType: "user" },
-      { senderType: "agent", sourceTurnId: "group-turn", content: "native public answer" },
-    ]),
-  );
+      {
+        senderType: "agent",
+        sourceTurnId: "group-turn",
+        content: "native public answer",
+        attachments: [{ kind: "image", mediaType: "image/png", width: 1, height: 1 }],
+      },
+    ]);
+    return messages[1]!;
+  });
+  expect(JSON.stringify(reply)).not.toContain(generatedPng.result);
+  expect(JSON.stringify(reply)).not.toContain("/private/output.png");
+  const { attachmentId } = reply.attachments![0]!;
+  expect(attachmentId).toMatch(/^web-image:[a-f0-9]{64}\.png$/u);
+  expect(await call(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, { roomId, attachmentId })).toMatchObject({
+    dataBase64: generatedPng.result,
+    mediaType: "image/png",
+  });
+});
+
+it("publishes an image-only native reply but keeps private, silent and invalid image Turns out of the room", async () => {
+  const { fixture, create, post, read, nativeReply, nativeInitialize } = await setup();
+  await nativeInitialize();
+  const threadId = "native-artist";
+  const creating = create([{ kind: "harness", harnessId: "codex" }]);
+  await nativeReply("thread/start", { thread: { id: threadId } });
+  await nativeReply("thread/name/set", {});
+  const { roomId } = await creating;
+  const complete = async (id: string, items: JsonObject[]) => {
+    await post(roomId, "draw", { mentionAll: true });
+    await nativeReply("turn/start", { turn: { id, status: "inProgress", items: [] } });
+    writeRequest(fixture.official.stdout, {
+      method: "turn/completed",
+      params: { threadId, turn: { id, status: "completed", itemsView: "full", items } },
+    });
+  };
+  await complete("steered", [
+    { type: "userMessage", content: [{ type: "text", text: "draw" }] },
+    { type: "userMessage", content: [{ type: "text", text: "private steer" }] },
+    generatedPng,
+  ]);
+  await complete("silent", [
+    generatedPng,
+    { type: "agentMessage", phase: "final_answer", text: GROUP_NO_REPLY_MARKER },
+  ]);
+  const inputPath = path.join(fixture.mappingStoreDirectory, "input.png");
+  writeFileSync(inputPath, Buffer.from(generatedPng.result, "base64"));
+  await complete("invalid", [
+    { type: "userMessage", content: [{ type: "localImage", path: inputPath }] },
+    { type: "imageGeneration", status: "completed", savedPath: inputPath },
+    { type: "imageView", path: inputPath },
+    { ...generatedPng, status: "failed" },
+    { ...generatedPng, failure: "failed" },
+    { ...generatedPng, result: generatedPng.result + "!!!!" },
+    { ...generatedPng, result: Buffer.from("invalid image").toString("base64") },
+  ]);
+  await complete("image-only", [generatedPng]);
+  await vi.waitFor(async () => {
+    const replies = (await read(roomId)).filter((message) => message.senderType === "agent");
+    expect(replies).toMatchObject([
+      { sourceTurnId: "image-only", content: "", attachments: [{ kind: "image" }] },
+    ]);
+  });
 });
 
 it("rejects native Codex group member creation when confirmed reasoningEffort is null for a requested thinkingOptionId", async () => {
@@ -9680,7 +9750,7 @@ it("falls back to thread/items/list when official turn/completed carries non-fin
     {
       id: "turn-1",
       status: "completed",
-      items: [{ type: "userMessage", content: [{ type: "text", text: "prompt" }] }],
+      items: [{ type: "userMessage", content: [{ type: "text", text: "prompt" }] }, generatedPng],
     },
     [5, 10],
   );

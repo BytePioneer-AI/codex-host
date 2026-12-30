@@ -1587,6 +1587,11 @@ describe("openGroupWorkspaceFile", () => {
 
     const emptySessions: Pick<SessionListState, "byId"> = { byId: {} };
     const emptyStatuses = new Map();
+    // Desktop keeps the native Thread ID and identifies a remote seat by hostId.
+    const desktopSeat = { ...remoteMember, threadId: hostThreadIdSchema.parse("shared") };
+    expect(
+      isUnindexedRemoteGroupThread(desktopSeat, makeRoom(), emptySessions, emptyStatuses),
+    ).toBe(true);
     expect(
       isUnindexedRemoteGroupThread(localMappedMember, room, emptySessions, emptyStatuses),
     ).toBe(false);

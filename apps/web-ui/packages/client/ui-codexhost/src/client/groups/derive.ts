@@ -389,7 +389,7 @@ export function isGroupThreadTargetOffline(
 
 /** True when jumping to a member would open a remote Codex Thread that is not yet indexed locally. */
 export function isUnindexedRemoteGroupThread(
-  member: Pick<GroupMember, "harnessId" | "lastDeliveredSeq" | "threadId">,
+  member: Pick<GroupMember, "harnessId" | "lastDeliveredSeq" | "threadId" | "hostId" | "remote">,
   room: GroupRoom | undefined,
   sessionList: Pick<SessionListState, "byId">,
   sessionStatuses: SessionStatusSnapshot,
@@ -397,10 +397,12 @@ export function isUnindexedRemoteGroupThread(
   if (member.harnessId !== "codex" || member.lastDeliveredSeq > 0) {
     return false;
   }
-  const sid = groupThreadTarget(room, member.threadId) as SessionId | undefined;
-  if (!sid || remoteSessionHostIdOf(sid) === undefined) {
-    return false;
-  }
+  const target = groupThreadTarget(room, member.threadId);
+  if (!target) return false;
+  const hostId =
+    target === member.threadId ? memberRemoteHostIdOf(member, room) : remoteSessionHostIdOf(target);
+  if (hostId === undefined) return false;
+  const sid = target as SessionId;
   return sessionList.byId[sid] === undefined && sessionStatuses.get(sid) === undefined;
 }
 

@@ -207,8 +207,9 @@ export class PeerHostManager {
   private changed = (hostId?: string) => {
     const targets = hostId
       ? ([this.client(hostId)].filter(Boolean) as PeerHostClient[])
-      : this.clients.values();
+      : [...this.clients.values()];
     if (this.nameSync.syncFromManifests(targets)) this.store.save(this.records());
+    for (const client of targets) this.auxChanges.syncGroupRoutes(client);
     this.events.emit(c.REMOTE_PEERS_CHANGED_EVENT);
     this.onChange?.(hostId);
   };
@@ -541,7 +542,7 @@ export class PeerHostManager {
         );
       }
     }
-    this.auxChanges.groups.emit({ hostId: next.hostId });
+    this.auxChanges.syncGroupRoutes(next, true);
     this.auxChanges.schedules.emit({ hostId: next.hostId });
     void next.start();
     return next;

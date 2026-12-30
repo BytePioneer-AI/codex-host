@@ -1031,7 +1031,7 @@ export function installMainWorldBridge(
   };
 
   let lastSyncedWindowTheme: string | null = null;
-  let lastSyncedAppIcon: string | null = null;
+  let lastSyncedAppIcon: { icon: string; menuBarIcon: string } | null = null;
   let windowThemeObserver: MutationObserver | null = null;
   const resolveWindowThemeSource = (fallbackSystem = false) => {
     const root = doc.documentElement;
@@ -1057,12 +1057,18 @@ export function installMainWorldBridge(
     const rawIcon = root.getAttribute("data-dsh-app-icon");
     if (!rawIcon) return;
     const rawMenuBar = root.getAttribute("data-dsh-menu-bar-icon") || "follow";
-    const key = `${rawIcon}:${rawMenuBar}`;
-    if (key === lastSyncedAppIcon) return;
-    lastSyncedAppIcon = key;
-    invoke("window_set_app_icon", { icon: rawIcon, menuBarIcon: rawMenuBar })?.catch(() => {
-      if (lastSyncedAppIcon === key) lastSyncedAppIcon = null;
-    });
+    const iconChanged = rawIcon !== lastSyncedAppIcon?.icon;
+    if (!iconChanged && rawMenuBar === lastSyncedAppIcon?.menuBarIcon) return;
+    const next = { icon: rawIcon, menuBarIcon: rawMenuBar };
+    lastSyncedAppIcon = next;
+    invoke("window_set_app_icon", next)
+      ?.then(() => {
+        // Notify only after the shell has saved the preference. The event carries no icon data.
+        if (iconChanged) win.dispatchEvent(new win.CustomEvent("codexhost:app-icon-change"));
+      })
+      .catch(() => {
+        if (lastSyncedAppIcon === next) lastSyncedAppIcon = null;
+      });
   };
   const ensureWindowThemeObserver = () => {
     const root = doc.documentElement;

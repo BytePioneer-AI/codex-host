@@ -23,6 +23,7 @@ import {
   deriveRoomDelegatedThreads,
   deriveRoomFormerSeatThreadActivity,
   findRoomForThreadOrDescendant,
+  groupThreadTarget,
   remoteSessionHostIdOf,
   resolveThreadGroupOrigin,
   type GroupDelegatedThreadItem,
@@ -368,6 +369,41 @@ export function isMemberHostOffline(
   }
   const resolved = resolveMemberHost(member, room, workspaces, peersByHostId);
   return resolved.isRemote && !resolved.online;
+}
+
+/** True when a member's resolved preview target cannot be loaded because its target Host is offline. */
+export function isGroupThreadTargetOffline(
+  member: Pick<GroupMember, "hostId" | "remote" | "threadId">,
+  room: Pick<GroupRoom, "remote">,
+  target: string | undefined,
+  workspaces?: Pick<WorkspaceSnapshot, "items"> | undefined,
+  peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined,
+): boolean {
+  if (target === undefined || target === member.threadId) {
+    return isMemberHostOffline(member, room, workspaces, peersByHostId);
+  }
+  // A remapped Session belongs to the viewer's namespace, not the room owner's.
+  const direct = { threadId: target as GroupMember["threadId"] };
+  return isMemberHostOffline(direct, undefined, workspaces, peersByHostId);
+}
+
+/** True when jumping to a member would open a remote Codex Thread that is not yet indexed locally. */
+export function isUnindexedRemoteGroupThread(
+  member: Pick<GroupMember, "harnessId" | "lastDeliveredSeq" | "threadId" | "hostId" | "remote">,
+  room: GroupRoom | undefined,
+  sessionList: Pick<SessionListState, "byId">,
+  sessionStatuses: SessionStatusSnapshot,
+): boolean {
+  if (member.harnessId !== "codex" || member.lastDeliveredSeq > 0) {
+    return false;
+  }
+  const target = groupThreadTarget(room, member.threadId);
+  if (!target) return false;
+  const hostId =
+    target === member.threadId ? memberRemoteHostIdOf(member, room) : remoteSessionHostIdOf(target);
+  if (hostId === undefined) return false;
+  const sid = target as SessionId;
+  return sessionList.byId[sid] === undefined && sessionStatuses.get(sid) === undefined;
 }
 
 /** Unique remote hosts represented by active/muted members of a local mixed Group Chat. */

@@ -2910,6 +2910,13 @@ it("reconciles pending interactions for local and remote members on groups/get a
     ],
   };
   const reconciled: Array<{ hostId?: string | undefined; threadId: string }> = [];
+  const peer = {
+    hostId: HOST_ID,
+    displayName: "Room owner",
+    state: "connected",
+    online: true,
+    host: { request: async <T>() => ({ room: mixedRoom, messages: [], hasMore: false }) as T },
+  };
   const respondedCalls: Array<Record<string, unknown>> = [];
   const rpc = new RpcRegistry();
   const groups = new WebGroups(
@@ -2957,7 +2964,7 @@ it("reconciles pending interactions for local and remote members on groups/get a
       },
     },
     { emit: () => undefined },
-    undefined,
+    { peers: () => [peer], peer: (id) => (id === HOST_ID ? peer : undefined) },
     {
       reconcileMemberInteractions: (target) => reconciled.push(target),
     },
@@ -2970,6 +2977,14 @@ it("reconciles pending interactions for local and remote members on groups/get a
       { threadId: "thread-1" },
       { hostId: HOST_ID, threadId: "remote-thread-9" },
     ]);
+
+    // The owner uses HOST_ID for a third host. Only the owner's own seat is local to it.
+    reconciled.length = 0;
+    const remote = await rpc.dispatch(GROUPS_GET_METHOD, {
+      args: { roomId: remoteGroupRoomId(HOST_ID, ROOM_ID) },
+    });
+    assert.equal(remote.ok, true);
+    assert.deepEqual(reconciled, [{ hostId: HOST_ID, threadId: "thread-1" }]);
 
     const listed = await rpc.dispatch(GROUPS_LIST_INTERACTIONS_METHOD, {
       args: { roomId: ROOM_ID },

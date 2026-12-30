@@ -710,6 +710,65 @@ describe("DeepSeek executable helpers", () => {
     await expect(stop()).rejects.toThrow("status 128");
   });
 
+  it("classifies Windows taskkill exit 128 root-not-found output without reporting unconfirmed tree exit as stopped", async () => {
+    vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
+    const child = { pid: 1234, exitCode: null, signalCode: null } as ChildProcess;
+    const enNotFound = Buffer.from('ERROR: The process "1234" not found.\r\n');
+    const cp936NotFound = Buffer.concat([
+      cp936("b4edcef33a20c3bbd3d0d5d2b5bdbdf8b3cc2022"), // 错误: 没有找到进程 "
+      Buffer.from("1234"),
+      cp936("22a1a3"), // "。
+      Buffer.from("\r\n"),
+    ]);
+    const utf8NotFound = Buffer.from('错误: 没有找到进程 "1234"。\r\n', "utf8");
+    const run = (
+      stderr: Buffer,
+      stdout: Buffer = Buffer.alloc(0),
+      beforeFinish?: () => void,
+    ): Promise<void> => {
+      queueExecFileResult({
+        error: Object.assign(new Error("taskkill failed"), { code: 128, killed: false }),
+        stdout,
+        stderr,
+        ...(beforeFinish ? { beforeFinish } : {}),
+      });
+      return killDeepSeekProcessTree(child, "win32", 50);
+    };
+
+    const probe = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    });
+    await expect(run(enNotFound)).rejects.toThrow("status 128 (reason=rootNotFound,");
+    await expect(run(cp936NotFound)).rejects.toThrow("status 128 (reason=rootNotFound,");
+    await expect(run(utf8NotFound)).rejects.toThrow("status 128 (reason=rootNotFound,");
+    await expect(
+      run(enNotFound, Buffer.alloc(0), () => Object.assign(child, { exitCode: 0 })),
+    ).rejects.toThrow("status 128 (reason=rootNotFound,");
+    Object.assign(child, { exitCode: null });
+
+    probe.mockReturnValue(true);
+    await expect(run(enNotFound)).rejects.toThrow("status 128 (reason=rootNotFound,");
+    probe.mockImplementation(() => {
+      throw Object.assign(new Error("denied"), { code: "EPERM" });
+    });
+    await expect(run(cp936NotFound)).rejects.toThrow("status 128 (reason=rootNotFound,");
+    expect(probe).not.toHaveBeenCalled();
+
+    await expect(run(Buffer.from('ERROR: The process "9876" not found.\r\n'))).rejects.toThrow(
+      "status 128 (reason=unmatchedOutput,",
+    );
+    await expect(run(enNotFound, Buffer.from("unexpected stdout"))).rejects.toThrow(
+      "status 128 (reason=unmatchedOutput,",
+    );
+    await expect(
+      run(Buffer.from('ERROR: The process "1234" not found.\r\nextra line')),
+    ).rejects.toThrow("status 128 (reason=unmatchedOutput,");
+    await expect(run(Buffer.from("unknown failure"))).rejects.toThrow(
+      "status 128 (reason=unmatchedOutput,",
+    );
+    await expect(run(Buffer.alloc(0))).rejects.toThrow("status 128 (reason=emptyOutput,");
+  });
+
   it("uses bounded hidden async taskkill for the owned Windows tree and reports failures", async () => {
     vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
     const child = { pid: 1234, exitCode: null, signalCode: null } as ChildProcess;

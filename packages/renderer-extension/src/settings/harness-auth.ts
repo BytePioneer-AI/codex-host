@@ -1,5 +1,4 @@
 import {
-  CODEX_STANDBY_AUTH_EXPIRED_SUMMARY,
   HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
   type HarnessAuthAccount,
   type HarnessAuthActiveLogin,
@@ -14,8 +13,19 @@ import {
 import { createRendererAgentIcon } from "../renderer-agent-icon.js";
 import { RendererMethodUnavailableError } from "../renderer-request-sender.js";
 import { accountDisplayText } from "./account-privacy.js";
-import type { HarnessAuthMessages } from "./harness-auth-messages.js";
+import {
+  formatHarnessAuthError,
+  localizeHarnessAuthField,
+  localizeHarnessAuthInstructions,
+  localizeHarnessAuthMethod,
+  localizeHarnessAuthMethodDescription,
+  localizeHarnessAuthOption,
+  resolveCachedQuotaSummary,
+  type HarnessAuthMessages,
+} from "./harness-auth-messages.js";
 import { createRendererSettingsIcon } from "./icons.js";
+
+export { formatHarnessAuthError, resolveCachedQuotaSummary };
 
 export interface RendererHarnessAuthClient {
   harnessAuth?(params: HarnessAuthParams): Promise<HarnessAuthStatus>;
@@ -182,37 +192,6 @@ export function isHarnessAuthExternalConflictError(error: unknown): boolean {
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
-}
-
-/** Localizes well-known Codex multi-account guard messages while preserving other sanitized errors. */
-export function resolveCachedQuotaSummary(
-  summary: string | null | undefined,
-  messages: HarnessAuthMessages,
-): { readonly text: string; readonly expired: boolean } | null {
-  if (!summary) return null;
-  if (summary === CODEX_STANDBY_AUTH_EXPIRED_SUMMARY) {
-    return { text: messages.codexStandbyAuthExpired, expired: true };
-  }
-  return { text: summary, expired: false };
-}
-
-export function formatHarnessAuthError(
-  rawError: string,
-  messages: HarnessAuthMessages,
-  harnessId?: HarnessId,
-): string {
-  if (harnessId !== "codex") return rawError;
-  const storeMatch = /Codex credential storage is (?:configured as|currently) "([^"]+)"/iu.exec(
-    rawError,
-  );
-  if (storeMatch?.[1]) {
-    return messages.codexStoreModeUnsupported.replace("{mode}", storeMatch[1]);
-  }
-  const envMatch = /environment variable override \(([^)]+)\)/iu.exec(rawError);
-  if (envMatch?.[1]) {
-    return messages.codexEnvOverrideNotice.replace("{vars}", envMatch[1]);
-  }
-  return rawError;
 }
 
 export function isHarnessAuthLoginPending(active: HarnessAuthActiveLogin | undefined): boolean {
@@ -1165,7 +1144,7 @@ export function mountHarnessAuthPanel(
     if (active.primitive === "device-code") {
       const hint = document.createElement("p");
       hint.className = "m-0 text-xs leading-[18px] text-settings-text";
-      hint.textContent = active.instructions ?? messages.deviceCodeHint;
+      hint.textContent = localizeHarnessAuthInstructions(active, messages, messages.deviceCodeHint);
       panel.append(hint);
 
       if (active.userCode) {
@@ -1219,7 +1198,7 @@ export function mountHarnessAuthPanel(
 
       const hint = document.createElement("p");
       hint.className = "m-0 text-center text-xs leading-[18px] text-settings-text";
-      hint.textContent = active.instructions ?? messages.qrImageHint;
+      hint.textContent = localizeHarnessAuthInstructions(active, messages, messages.qrImageHint);
       panel.append(hint);
 
       const controls = document.createElement("div");
@@ -1246,7 +1225,11 @@ export function mountHarnessAuthPanel(
     } else if (active.primitive === "browser-oauth") {
       const hint = document.createElement("p");
       hint.className = "m-0 text-xs leading-[18px] text-settings-text";
-      hint.textContent = active.instructions ?? messages.browserOAuthHint;
+      hint.textContent = localizeHarnessAuthInstructions(
+        active,
+        messages,
+        messages.browserOAuthHint,
+      );
       panel.append(hint);
 
       const controls = document.createElement("div");
@@ -1358,7 +1341,11 @@ export function mountHarnessAuthPanel(
       // Fallback for external-app-handoff or secret-form returning an activeLogin.
       const hint = document.createElement("p");
       hint.className = "m-0 text-xs leading-[18px] text-settings-text";
-      hint.textContent = active.instructions ?? messages.waitingConfirmation;
+      hint.textContent = localizeHarnessAuthInstructions(
+        active,
+        messages,
+        messages.waitingConfirmation,
+      );
       const controls = document.createElement("div");
       controls.className = "flex flex-wrap items-center gap-2";
       const recheckBtn = document.createElement("button");
@@ -1388,6 +1375,7 @@ export function mountHarnessAuthPanel(
     const controlsById = new Map<string, HTMLInputElement | HTMLSelectElement>();
 
     for (const field of fields) {
+      const localizedField = localizeHarnessAuthField(field, messages);
       const group = document.createElement("div");
       group.className = "min-w-0 space-y-1";
 
@@ -1398,7 +1386,7 @@ export function mountHarnessAuthPanel(
       const label = document.createElement("label");
       label.htmlFor = fieldDomId;
       label.className = "truncate text-[11px] leading-4 font-medium text-settings-muted";
-      label.textContent = field.label;
+      label.textContent = localizedField.label;
       labelRow.append(label);
 
       if (isSafeHttpUrl(field.helpUrl)) {
@@ -1409,7 +1397,7 @@ export function mountHarnessAuthPanel(
         helpLink.className =
           "inline-flex shrink-0 items-center text-settings-subtle transition-colors hover:text-settings-text";
         helpLink.title = field.helpUrl;
-        helpLink.setAttribute("aria-label", field.label);
+        helpLink.setAttribute("aria-label", localizedField.label);
         helpLink.append(createRendererSettingsIcon("external-link", 12));
         labelRow.append(helpLink);
       }
@@ -1427,9 +1415,11 @@ export function mountHarnessAuthPanel(
           fieldDrafts.get(field.id) ?? field.defaultValue ?? field.options?.[0]?.value ?? "";
         fieldDrafts.set(field.id, currentValue);
         for (const opt of field.options ?? []) {
+          const localizedOption = localizeHarnessAuthOption(opt, messages);
           const optionEl = document.createElement("option");
           optionEl.value = opt.value;
-          optionEl.textContent = opt.label;
+          optionEl.textContent = localizedOption.label;
+          if (localizedOption.description) optionEl.title = localizedOption.description;
           if (opt.value === currentValue) optionEl.selected = true;
           select.append(optionEl);
         }
@@ -1446,7 +1436,7 @@ export function mountHarnessAuthPanel(
         input.type = field.type === "secret" ? "password" : "text";
         input.autocomplete = field.type === "secret" ? "new-password" : "off";
         input.spellcheck = false;
-        input.placeholder = field.placeholder ?? "";
+        input.placeholder = localizedField.placeholder;
         input.className = INPUT_CLASS;
         input.disabled = busyAction !== null || isMethodDisabledOnHost(method);
         if (field.type === "secret") {
@@ -1535,7 +1525,10 @@ export function mountHarnessAuthPanel(
         const value = field.type === "secret" ? raw : raw.trim();
         if (field.required && value.trim().length === 0) {
           pendingForceMutation = null;
-          transientError = messages.requiredFieldError.replace("{field}", field.label);
+          transientError = messages.requiredFieldError.replace(
+            "{field}",
+            localizeHarnessAuthField(field, messages).label,
+          );
           render();
           return;
         }
@@ -1591,7 +1584,7 @@ export function mountHarnessAuthPanel(
       openBtn.disabled = busyAction !== null;
       const openLabel = appName
         ? messages.openApp.replace("{app}", appName)
-        : handoffMethod.label || messages.openAppFallback;
+        : localizeHarnessAuthMethod(handoffMethod, messages).label || messages.openAppFallback;
       openBtn.append(
         createRendererSettingsIcon("external-link", 13),
         busyAction === `login:${handoffMethod.id}` ? messages.openingApp : openLabel,
@@ -1664,7 +1657,7 @@ export function mountHarnessAuthPanel(
         tab.className = isSelected
           ? "inline-flex min-h-7 cursor-pointer items-center rounded-md border border-settings-border bg-settings-panel px-2.5 text-[11px] leading-4 font-medium text-settings-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus"
           : "inline-flex min-h-7 cursor-pointer items-center rounded-md border border-transparent bg-transparent px-2.5 text-[11px] leading-4 font-medium text-settings-muted transition-colors hover:bg-settings-hover hover:text-settings-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus";
-        tab.textContent = method.label;
+        tab.textContent = localizeHarnessAuthMethod(method, messages).label;
         tab.addEventListener("click", () => {
           if (cache.selectedMethodId === method.id) return;
           clearSecrets();
@@ -1678,9 +1671,7 @@ export function mountHarnessAuthPanel(
       container.append(tabs);
     }
 
-    const methodDescription =
-      selected.description ??
-      (selected.primitive === "browser-oauth" ? messages.browserOAuthMethodHint : undefined);
+    const methodDescription = localizeHarnessAuthMethodDescription(selected, messages);
     if (methodDescription) {
       const desc = document.createElement("p");
       desc.className = "m-0 mb-1 text-[11px] leading-4 text-settings-muted";
@@ -1712,7 +1703,7 @@ export function mountHarnessAuthPanel(
       busyAction === `login:${selected.id}`
         ? messages.signingIn
         : methods.length === 1
-          ? selected.label || messages.signIn
+          ? localizeHarnessAuthMethod(selected, messages).label || messages.signIn
           : messages.signIn;
     startBtn.addEventListener("click", () => {
       startMethodLogin(selected, addAsNewSlot);

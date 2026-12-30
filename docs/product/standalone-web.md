@@ -618,6 +618,7 @@ follow 使用与 control 相同的 `projection { sessionId, key, value, seq }` �
 
 ### 侧栏文件工作台与阅读协作
 
+- **Windows 本机项目的 Git 面板**：通过 `\\wsl.localhost\<发行版>\…` 或 `\\wsl$\<发行版>\…` 打开的目录使用该发行版默认用户的 Git、配置和凭据。发行版中需要安装 Git，调用失败时不会改用 Windows Git。普通盘符和其他网络共享仍使用 Windows Git。此行为仅适用于本机工作区，不改变远程会话的支持范围。
 - **三态筛选与受限搜索**：右侧边栏 `Files` 标签页提供 `All / Changed / This Turn` 切换。`Changed` 调用 `codexhost/git/status` 并保留 `repoRoot` 与会话工作区 `cwd` 对齐（兼容 `cwd` 位于仓库子目录或包含子仓库的场景），`This Turn` 读取 `codexhostTurnChanges` 最近一轮改动；即使通过目录导航切入子目录（`state.root != cwd`），树节点状态徽章、搜索跳转与 `@` 路径计算仍以 `cwd` 为基准。搜索框默认按工作区路径模糊匹配（远端 peer 不支持 `/search` 时回退到已加载目录树），`?` 前缀通过 `codexhost/workspaceFiles/searchContent` 执行有边界的全文检索，结果为空或部分返回时均保留超时与截断提示。
 - **同工作区拖放 `@` 引用与行内悬停预览**：文件树、改动列表与搜索结果均支持拖放至当前同工作区会话的输入框插入 `@` 文件/目录引用（载荷携带来源工作区根路径与 `sessionId`，拒绝跨工作区拖放，并按 Composer `detectText` 坐标补齐空白）。在对话正文中悬停文件引用芯片或链接（含结构化行号后缀 `#L12` / `#L12-L34`）时，通过 `workspaceFiles.read` 按需拉取目标行窗口代码片段并在悬浮卡片中预览，读取失败与越界行号显示本地化提示。
 - **文档预览选中批注**：右侧栏文本与完整源码预览（`TextBody` / `CodeBody`）支持划词「添加到对话 / 添加批注」，完整源码视图附带 1-based 精确行号范围（渲染态 Markdown 或多处重复的歧义选区省略行号），群聊打开的文件在普通和全屏预览中均将引用和批注加入当前群聊草稿，保留原有正文、附件、提及和回复目标，等待手动发送。成员会话负责读取文件，群草稿无法接收时不会转投该成员。切换群聊或进入单聊时，旧选区操作随原目标关闭。普通单聊的全屏预览优先通过 `codexhost:preview-quote-ask` 交给浮动对话，常规视图写入主输入框 `responseAnnotations`。
@@ -1005,6 +1006,8 @@ Web 侧栏在服务器浏览器中打开页面，因此 `localhost` 指向运行
 - **统一 CLI 与能力复用**：`codexhost browser` 全部二级命令（`snapshot`、`run`、`dialog`、`console`、`network`、`screenshot`、`run-code`、`handoff`）直接复用同一套实现；默认仍操作内置侧边栏浏览器，指定 `codexhost browser open <url> --target chrome` 或对 `chrome:<instanceId>:<tabId>` 标签操作时透明路由到本机 Chrome。
 - **空闲自动断开调试（Idle Detach）**：支持 `immediate`、`60s`（默认）、`5m` 和 `manual` 四档策略；Agent 释放控制进入空闲并到达阈值后自动 `chrome.debugger.detach` 收起浏览器顶部调试横幅，下一条命令到来时毫秒级重新 attach，无需人工干预。
 - **动态上下文感知与一键引导**：扩展未连接时不向对话注入额外提示；连接后在数据目录写入 `chrome-extension-host/live-status.json` 供首轮技能说明轻提示，并在设置页与侧边栏浏览器工具栏提供一键引导配置（自动注册 Native Messaging Host、打开 `chrome://extensions` 并定位扩展目录）；已连接时点击侧边栏工具栏按钮仅将自然语言切换提示填入当前会话输入框并聚焦，不自动发送。
+- **工具栏图标**跟随本机 CodexHost 桌面端「设置 → 外观与显示 → 应用图标」。先启动 Chrome 时显示上次同步的图标，连接后自动更新。扩展管理页保留经典墨黑。已安装的用户更新 CodexHost 后，在 `chrome://extensions` 为原扩展点一次「重新加载」即可，无需卸载。若加载的是单独复制的扩展目录，请先更新那份副本。此后切换图标即时生效。
+  - 扩展连接时，服务读取桌面端保存的应用图标。切换图标后，桌面端通过现有扩展状态查询请求刷新，只有已认证的本机直连请求才能触发重读。无需轮询或监听目录。`bridge.syncAppIcon` 消息只携带预设名称，扩展只使用包内图片。
 - **Chrome 原生 Side Panel**：点击扩展工具栏图标直接拉出 Chrome 右侧原生 `sidePanel`，顶部提供极简共享控制栏，下方通过 `<iframe>` 嵌入当前本机 CodexHost Web 对话界面；Web 服务端仅向固定扩展 ID 放行 `frame-ancestors`，并对本机 `sec-fetch-dest: iframe` 请求签发 `SameSite=None; Secure; Partitioned` 分区 Cookie 完成无感认证。
 
 自动化测试使用假 Harness 与模拟 CH Host，不替代真实 Office 文档、所有平台引擎或真机终端验收。

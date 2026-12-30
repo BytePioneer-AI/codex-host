@@ -9,7 +9,7 @@
 维护者在仓库根目录安装依赖后，指定要核对的精确版本和已安装的 DSH CLI 绝对路径：
 
 ```bash
-npm run gate:dsh -- 0.4.0-rc.1 /path/to/node_modules/.bin/dsh
+npm run gate:dsh -- 0.4.0-rc.2 /path/to/node_modules/.bin/dsh
 ```
 
 Windows 可传入桌面端内置的 `dsh.cmd`。命令构建相关包，运行版本选择、Remote、V4 历史和会话回归测试，并用真实 CLI、临时 `DSH_HOME` 和本地 SSE 模型桩验证生命周期。新建、空历史冷恢复和保留历史冷恢复都核对原生会话引用里的 CLI 版本。任何必测文件缺失、用例跳过、失败或版本不符都会以非零状态退出。只想单跑生命周期时仍可使用[原命令](#生命周期-gate)。
@@ -54,11 +54,12 @@ codexhost 只对接写 Session Format V4 的 DSH，最低版本为 `0.1.7-rc.1`�
 | `0.3.0-rc.4` | `22a53e17f6b4c38096bfa655da76c46f2f9887b3` | [#2580](https://github.com/BytePioneer-AI/codex-host/pull/2580) 记录了真实 DSH 委派与适配器回归验证。 |
 | `0.3.0-rc.5` | `42235f1263a2e7bd2e07617d27f498dcbb77a261` | Windows 桌面端内置 CLI 会话生命周期、真实模型流式回复和冷恢复。 |
 | `0.4.0-rc.1` | `a27af8b2726eccfcbdbffc1c79b5100248bb81bc` | 辅助模型目录、历史分页、响应标识、工作区环境和摘要请求裁剪。 |
+| `0.4.0-rc.2` | `29eacede0b60be1d4943f53ab40854d55a207ffd` | 与 `0.4.0-rc.1` 共享同一 V4 持久化 schema；新增 `GET /` HTML 401 时回退探测 `GET /connect` 纯文本指纹。 |
 
 - 版本门槛只拦低版本，不拦高版本。
 - `dsh --version` 必须输出单行规范 SemVer。低于 `0.1.7-rc.1` 的版本（包括 `0.1.7-alpha.*` 等更早的预发布）在启动托管 Web 前返回 `unsupported`：stage 为 `version`，不可重试。提示给出当前版本、最低版本和升级方式。桌面端内置 CLI 通过桌面应用升级，独立 CLI 沿用 npm `latest`。
 - 不低于门槛但未验证的版本（例如 `0.4.0-alpha.3`）按 V4 尝试。托管 Web、Remote、历史和流式数据仍逐项严格校验，不符合就明确失败。插件说明只显示最低版本、最近验证版本和会话格式，完整验证名单见上表。`0.2.0-rc.2` 与 `0.2.1-rc.1` 之间的 `0.2.1-alpha.*`、`0.2.1-rc.5` 与 `0.2.2-rc.1` 之间的 `0.2.2-alpha.*`，以及 `0.2.2-rc.5` 与 `0.3.0-rc.1` 之间的 `0.2.3-alpha.*`、`0.3.0-alpha.*` 不低于门槛，会按 V4 尝试，但未经验证。
-- 首次安装、安装指引及连接页的“更新 CLI”均跟随 npm `latest`；保留既有安装管理策略，不因协议合并重新固定版本。安装最新版不代表已验证兼容，连接仍须通过 V4 协议校验。截至 2026-12-27（北京时间），`latest` 为 `0.3.0-rc.5`，`next` 为 `0.4.0-rc.1`，`alpha` 为 `0.4.0-alpha.3`。
+- 首次安装、安装指引及连接页的“更新 CLI”均跟随 npm `latest`；保留既有安装管理策略，不因协议合并重新固定版本。安装最新版不代表已验证兼容，连接仍须通过 V4 协议校验。截至 2026-12-30（北京时间），`latest` 与 `next` 均为 `0.4.0-rc.2`，`alpha` 为 `0.4.1-alpha.1`。
 - 旧 Session Ref 没有 locator（V0 时期）或带任意合法 SemVer locator（V3/V4 时期）时，都可以尝试恢复。Fork checkpoint 必须带 `v4-turn-end:` 前缀，且 locator 与当前 CLI 版本一致。
 
 **回退注意事项。** 从 `0.3.0-rc.5` 试用 `0.4.0-rc.1` 时，建议先隔离 `DSH_HOME`。新版启动可能将工作区和计划任务存储迁移到版本 3，即使连接检查随后失败也可能已经写盘。需要回退的用户应在首次启动前备份 `storages/workspace.json`、`storages/schedule.json`（使用 SQLite 时备份相应数据库）及会话数据。旧版无法读取含 `environment/change` 的日志。参见上游[工作区迁移](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/docs/upgrade-guide/v0.4.0-alpha.1/workspace-environment/guide.md)与[计划任务迁移](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/docs/upgrade-guide/v0.4.0-alpha.1/workspace-identity-by-id/guide.md)。
@@ -87,6 +88,12 @@ Session 自发故障时，后台清理立即接收 Promise 拒绝，保留绑定
 - Remote 定向回归覆盖撤销失败后以不完整环境复用 Session 时再次发送清除请求、清除失败向上传播，以及服务恢复后的清除成功；Adapter 生命周期测试确认撤销失败使关闭操作拒绝，清理失败的恢复操作不会交付 Session。局部日志故障与撤销失败同时发生时，延迟关闭不会产生未处理的 Promise 拒绝，重复关闭仍报告原撤销错误。
 - 真实 DSH 的故障注入在 Adapter HTTP 边界阻断撤销并返回 503：撤销未完成时，同 ID 恢复返回 sessionBusy；撤销失败使关闭操作拒绝；持续清除失败时不交付恢复的 Session；恢复 HTTP 后可重新绑定同一原生 Session 并关闭。
 - 真实 DSH 进程已启动的情况下，在进程管理依赖边界模拟 SIGTERM 无效和进程树终止 EPERM，确认连接关闭返回错误、进程仍存活且临时桥接文件已删除，再由探针直接终止隔离进程。此测试没有制造操作系统实际拒绝 kill 的权限条件，也不覆盖全部 Fork 路径。
+
+## 0.4.0-rc.2 验证记录
+
+- 2026-12-30 UTC，macOS arm64，Node.js `v24.18.0`，固定标签 `dsh-v0.4.0-rc.2`（`29eacede0b60be1d4943f53ab40854d55a207ffd`）。
+- 与 `0.4.0-rc.1` 对比共 27 个提交，`docs/persistence-schema.json` 无变更，Web Remote / 认证 / 会话契约无新增破坏性变化；外部手动运行的 `dsh web` 在 `0.4.0+` 根路径 `GET /` 挂载匿名登录页（返回 `401` + `text/html; charset=utf-8`），`hasDeepSeekModernAuthenticationFingerprint` 已补充同源 `GET /connect` 回退校验以保持外部实例冲突识别。
+- `npm run gate:dsh -- 0.4.0-rc.2` 共 6 个文件、482 项测试通过（含真实 CLI 隔离 `DSH_HOME` 与本地 SSE 模型桩的流式输出、取消、回退、冷恢复、继续对话与活动关闭）；另实测真实 `dsh web` 的未认证指纹探测返回 `true`。未验证 Windows、Linux、真实计费模型或 Desktop 壳。
 
 ## 0.4.0-rc.1 源码审计
 

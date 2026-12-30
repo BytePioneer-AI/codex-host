@@ -61,6 +61,7 @@ import { isRemoteWorkspaceScopeId } from "./remote-peer-workspace-files.ts";
 import { requestOf, type DataDir } from "./store.ts";
 import { joinSharedFlight, type SharedFlight } from "./shared-flight.ts";
 import { RpcError, type RpcContext, type RpcRegistry } from "./transport.ts";
+import { gitCommand, gitHostPath } from "./web-git-command.ts";
 import { extractPatchHeaderPaths, parseStashListOutput } from "./web-git-patch.ts";
 import {
   clearSessionPrefixedCaches,
@@ -562,10 +563,6 @@ function formatDisplayPath(
 
 const MAX_ALLOWED_REPOS_CACHE = 128;
 
-export function disabledReadHooksPath(platform: NodeJS.Platform = process.platform): string {
-  return platform === "win32" ? "NUL" : "/dev/null";
-}
-
 export class WebGit {
   private readonly dataDir: DataDir | undefined;
   private readonly environment: NodeJS.ProcessEnv;
@@ -691,27 +688,7 @@ export class WebGit {
       readonly allowMaxBuffer?: boolean | undefined;
     },
   ): Promise<GitRunResult> {
-    const prefix =
-      options.mode === "read"
-        ? [
-            "--no-optional-locks",
-            "-c",
-            `core.hooksPath=${disabledReadHooksPath()}`,
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.quotepath=false",
-            // Otherwise `log` and `show` print the signature check in front of each record.
-            "-c",
-            "log.showSignature=false",
-            "-C",
-            repoRoot,
-          ]
-        : ["-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "-C", repoRoot];
-    // Git reads paths as patterns: `app/[slug]/page.tsx` would also select `app/u/page.tsx`.
-    // Only with paths: under this option `stash push -u` without paths leaves untracked files behind.
-    const literalPaths = args.includes("--") ? ["--literal-pathspecs"] : [];
-    const fullArgs = [...literalPaths, ...prefix, ...args];
+    const command = gitCommand(repoRoot, args, options.mode);
     const timeoutMs = options.timeoutMs ?? this.readTimeoutMs;
     const maxBuffer = options.maxBuffer ?? DEFAULT_METADATA_MAX_BUFFER;
 
@@ -727,23 +704,16 @@ export class WebGit {
       ? AbortSignal.any([options.signal, timeoutController.signal])
       : timeoutController.signal;
 
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_PAGER: "cat",
-      LC_MESSAGES: "C",
-    };
-
     try {
       return await new Promise<GitRunResult>((resolveRun, rejectRun) => {
         const child = execFile(
-          "git",
-          fullArgs,
+          command.file,
+          command.args,
           {
             encoding: "buffer",
             maxBuffer,
             windowsHide: true,
-            env,
+            env: { ...process.env, ...command.env },
             signal: combinedSignal,
           },
           (error, stdout, stderr) => {
@@ -878,7 +848,7 @@ export class WebGit {
       allowNonZero: true,
     });
     if (check.exitCode !== 0) return undefined;
-    const rawTop = check.stdout.toString("utf8").trim();
+    const rawTop = gitHostPath(dir, check.stdout.toString("utf8").trim());
     if (!rawTop) return undefined;
     try {
       return await realpath(rawTop);
@@ -934,9 +904,10 @@ export class WebGit {
       if (candidates.size >= MAX_DISCOVERED_REPOS) break;
       let canonicalPath: string;
       try {
-        const info = await stat(entry.path);
+        const hostPath = gitHostPath(repoRoot, entry.path);
+        const info = await stat(hostPath);
         if (!info.isDirectory()) continue;
-        canonicalPath = await realpath(entry.path);
+        canonicalPath = await realpath(hostPath);
       } catch {
         continue;
       }
@@ -1591,7 +1562,7 @@ export class WebGit {
       const rawPath = resolvedPaths[i]?.trim();
       if (!rawPath) continue;
       try {
-        await lstat(resolve(repoRoot, rawPath));
+        await lstat(resolve(repoRoot, gitHostPath(repoRoot, rawPath)));
         return probes[i]![1];
       } catch {
         // Marker does not exist.

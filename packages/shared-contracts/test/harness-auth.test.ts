@@ -166,4 +166,128 @@ describe("harness-auth shared contracts", () => {
       expect(harnessInstallationRequestTimeoutMs(HARNESS_AUTH_METHOD, params)).toBeUndefined();
     }
   });
+
+  it("supports optional localizations on auth methods, fields, options, and active logins", () => {
+    const localizedStatus = harnessAuthStatusSchema.parse({
+      harnessId: "kimi-code",
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [
+        {
+          id: "api-key",
+          label: "API Key",
+          description: "Sign in with an API key",
+          primitive: "secret-form",
+          localizations: {
+            "zh-CN": { label: "API 密钥", description: "使用 API 密钥登录" },
+          },
+          fields: [
+            {
+              id: "region",
+              label: "Region",
+              type: "select",
+              localizations: { "zh-CN": { label: "区域" } },
+              options: [
+                {
+                  value: "cn",
+                  label: "China Mainland",
+                  description: "Low-latency domestic endpoint",
+                  localizations: {
+                    "zh-CN": { label: "中国大陆", description: "低延迟国内接入点" },
+                  },
+                },
+              ],
+            },
+            {
+              id: "key",
+              label: "Secret Key",
+              type: "secret",
+              placeholder: "Paste key",
+              localizations: { "zh-CN": { label: "密钥" } },
+              placeholderLocalizations: { en: "Paste key", "zh-CN": "粘贴密钥" },
+              required: true,
+            },
+          ],
+        },
+      ],
+      activeLogin: {
+        loginId: "login-i18n",
+        methodId: "api-key",
+        primitive: "device-code",
+        state: "waiting",
+        instructions: "Open the link and enter the code.",
+        instructionsLocalizations: {
+          en: "Open the link and enter the code.",
+          "zh-CN": "打开链接并输入验证码。",
+        },
+      },
+    });
+
+    expect(localizedStatus.methods[0]?.localizations?.["zh-CN"]?.label).toBe("API 密钥");
+    expect(localizedStatus.methods[0]?.fields?.[0]?.options?.[0]?.localizations?.["zh-CN"]).toEqual(
+      {
+        label: "中国大陆",
+        description: "低延迟国内接入点",
+      },
+    );
+    expect(localizedStatus.methods[0]?.fields?.[1]?.placeholderLocalizations?.["zh-CN"]).toBe(
+      "粘贴密钥",
+    );
+    expect(localizedStatus.activeLogin?.instructionsLocalizations?.["zh-CN"]).toBe(
+      "打开链接并输入验证码。",
+    );
+
+    // Rejects invalid localized text (missing English fallback, oversized placeholder, unknown localization field).
+    expect(
+      harnessAuthActiveLoginSchema.safeParse({
+        loginId: "l-bad",
+        methodId: "device",
+        primitive: "device-code",
+        state: "waiting",
+        instructionsLocalizations: { "zh-CN": "缺少英文回退" },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      harnessAuthStatusSchema.safeParse({
+        harnessId: "kimi-code",
+        mode: "single-slot",
+        authenticated: false,
+        accounts: [],
+        methods: [
+          {
+            id: "api-key",
+            label: "API Key",
+            primitive: "secret-form",
+            fields: [
+              {
+                id: "key",
+                label: "Key",
+                type: "secret",
+                placeholderLocalizations: { en: "x".repeat(257) },
+              },
+            ],
+          },
+        ],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      harnessAuthStatusSchema.safeParse({
+        harnessId: "kimi-code",
+        mode: "single-slot",
+        authenticated: false,
+        accounts: [],
+        methods: [
+          {
+            id: "api-key",
+            label: "API Key",
+            primitive: "secret-form",
+            localizations: { "zh-CN": { dangerous: true } },
+          },
+        ],
+      }).success,
+    ).toBe(false);
+  });
 });

@@ -356,24 +356,29 @@ function validReset(value: unknown, now: number): value is string {
   return new Date(date).toISOString().slice(0, 10) === date;
 }
 
+/** Match the Unified Grok Build OIDC entry shape in native auth.json. */
+export function findUnifiedGrokAuthEntry(auth: unknown): Record<string, unknown> | null {
+  if (!isRecord(auth)) return null;
+  for (const entry of Object.values(auth)) {
+    if (
+      isRecord(entry) &&
+      entry.auth_mode === "oidc" &&
+      entry.oidc_issuer === "https://cursor.com" &&
+      entry.api_origin === "https://api2.cursor.sh"
+    ) {
+      return entry;
+    }
+  }
+  return null;
+}
+
 /** Unified Grok Build owns the sign-in. Never forward its credentials to xAI billing. */
 async function unifiedAccount(
   auth: unknown,
   environment: NodeJS.ProcessEnv,
   input: FetchGrokAccountInput,
 ): Promise<HarnessAccountSnapshot | null> {
-  if (
-    input.signal?.aborted ||
-    !isRecord(auth) ||
-    !Object.values(auth).some(
-      (entry) =>
-        isRecord(entry) &&
-        entry.auth_mode === "oidc" &&
-        entry.oidc_issuer === "https://cursor.com" &&
-        entry.api_origin === "https://api2.cursor.sh",
-    )
-  )
-    return null;
+  if (input.signal?.aborted || !findUnifiedGrokAuthEntry(auth)) return null;
 
   const executable = resolveGrokExecutable({
     environment,

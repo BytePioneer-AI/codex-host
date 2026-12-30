@@ -20,6 +20,7 @@ import {
   IconPlusOutlineRegular,
   IconTrashOutlineRegular,
   Input,
+  observeComposition,
   usePortalContainer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
@@ -46,6 +47,10 @@ export interface BrowserViewportPickerProps {
   /** Persisted default viewport setting value. */
   readonly defaultViewport: string;
   readonly customViewports: readonly BrowserCustomViewportTemplate[];
+  /** Disable selection when the Host controls the tab viewport in shared tabs. */
+  readonly hostLocked?: boolean;
+  /** Actual Host viewport reported for the stream, when available. */
+  readonly hostViewport?: { readonly width: number; readonly height: number } | undefined;
   /** Apply a viewport to the current tab. */
   readonly onSelect: (value: string) => void;
   /** Persist a default viewport for newly opened tabs; resolves false on failure. */
@@ -65,6 +70,8 @@ export function BrowserViewportPicker({
   value,
   defaultViewport,
   customViewports,
+  hostLocked = false,
+  hostViewport,
   onSelect,
   onSetDefault,
   onSaveTemplate,
@@ -81,12 +88,30 @@ export function BrowserViewportPicker({
   const titleId = useId();
   const wrapRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
+  const draftRevisionRef = useRef(0);
 
   const selection = decodeBrowserViewportSetting(value, customViewports);
-  const triggerLabel =
-    selection.kind === "adaptive"
+  const triggerLabel = hostLocked
+    ? hostViewport === undefined
+      ? t("viewport.hostLockedShort")
+      : formatSize(hostViewport.width, hostViewport.height)
+    : selection.kind === "adaptive"
       ? t("viewport.adaptive")
       : formatSize(selection.width, selection.height);
+  const triggerAriaLabel = hostLocked
+    ? `${t("viewport.title")}: ${triggerLabel}. ${t("viewport.hostLocked")}`
+    : `${t("viewport.title")}: ${triggerLabel}`;
+
+  useEffect(() => {
+    if (!open || typeof document === "undefined") return;
+    const observer = observeComposition(document);
+    compositionRef.current = observer;
+    return () => {
+      observer.dispose();
+      compositionRef.current = null;
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -131,6 +156,7 @@ export function BrowserViewportPicker({
   }, [open]);
 
   const resetForm = (): void => {
+    draftRevisionRef.current += 1;
     setEditingId(undefined);
     setName("");
     setWidthInput("");
@@ -156,16 +182,20 @@ export function BrowserViewportPicker({
       setError(result.reason);
       return;
     }
+    const revision = draftRevisionRef.current;
+    const savedEditingId = editingId;
     const accepted = await onSaveTemplate(result.template);
     if (!accepted) {
       setError("write");
       return;
     }
+    if (draftRevisionRef.current !== revision || editingId !== savedEditingId) return;
     resetForm();
     setOpen(false);
   };
 
   const onFormKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (compositionRef.current?.guards(event.nativeEvent) === true) return;
     if (event.key !== "Enter") return;
     event.preventDefault();
     event.stopPropagation();
@@ -173,6 +203,7 @@ export function BrowserViewportPicker({
   };
 
   const startEdit = (template: BrowserCustomViewportTemplate): void => {
+    draftRevisionRef.current += 1;
     setEditingId(template.id);
     setName(template.name);
     setWidthInput(String(template.width));
@@ -266,12 +297,17 @@ export function BrowserViewportPicker({
       <button
         ref={triggerRef}
         type="button"
-        className={css.trigger}
-        aria-label={`${t("viewport.title")}: ${triggerLabel}`}
+        className={[css.trigger, hostLocked ? css.triggerLocked : ""].join(" ")}
+        aria-label={triggerAriaLabel}
         aria-haspopup="dialog"
         aria-expanded={open}
+        aria-disabled={hostLocked || undefined}
+        disabled={hostLocked}
+        title={hostLocked ? t("viewport.hostLocked") : undefined}
         data-browser-viewport-trigger=""
+        {...(hostLocked ? { "data-browser-viewport-locked": "" } : {})}
         onClick={() => {
+          if (hostLocked) return;
           setOpen((current) => !current);
         }}
       >
@@ -343,6 +379,7 @@ export function BrowserViewportPicker({
                       placeholder="1440"
                       aria-label={t("viewport.custom.width")}
                       onChange={(event) => {
+                        draftRevisionRef.current += 1;
                         setWidthInput(event.currentTarget.value);
                         setError(undefined);
                       }}
@@ -358,6 +395,7 @@ export function BrowserViewportPicker({
                       placeholder="900"
                       aria-label={t("viewport.custom.height")}
                       onChange={(event) => {
+                        draftRevisionRef.current += 1;
                         setHeightInput(event.currentTarget.value);
                         setError(undefined);
                       }}
@@ -373,6 +411,7 @@ export function BrowserViewportPicker({
                     placeholder={t("viewport.custom.namePlaceholder")}
                     aria-label={t("viewport.custom.name")}
                     onChange={(event) => {
+                      draftRevisionRef.current += 1;
                       setName(event.currentTarget.value);
                       setError(undefined);
                     }}

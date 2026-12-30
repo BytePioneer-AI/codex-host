@@ -27,6 +27,13 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
+.triggerLocked,
+.triggerLocked:hover {
+  color: var(--dsw-alias-label-tertiary);
+  background: transparent;
+  cursor: default;
+}
+
 .trigger:focus-visible {
   outline: var(--dsw-focus-ring-width) solid
     var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
@@ -249,4 +256,20 @@
   display: flex;
   gap: 6px;
   justify-content: flex-end;
+}
+
+@media (pointer: coarse) {
+  .trigger {
+    height: 44px;
+    padding: 0 12px;
+  }
+
+  .rowMain {
+    min-height: 44px;
+  }
+
+  .iconButton {
+    width: 44px;
+    height: 44px;
+  }
 }

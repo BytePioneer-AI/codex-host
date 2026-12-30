@@ -39,7 +39,10 @@ export const GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES = [
 ] as const;
 
 /** Only completed native outputs. Never follow paths or collect input images or tool previews. */
-export function groupGeneratedImageReply(items: readonly unknown[]): {
+export function groupGeneratedImageReply(
+  items: readonly unknown[],
+  validate: (data: string) => void,
+): {
   generatedImages: string[];
   replyItems: readonly unknown[];
 } {
@@ -57,6 +60,13 @@ export function groupGeneratedImageReply(items: readonly unknown[]): {
     const data = item.result.replace(/^data:image\/(?:png|jpeg|webp|gif);base64,/u, "");
     if (!data || data.length > GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH || data.length % 4) continue;
     if (!/^[A-Za-z0-9+/]+={0,2}$/u.test(data)) continue;
+    if (results.has(data)) continue;
+    try {
+      validate(data);
+    } catch {
+      // A rejected candidate must neither consume a slot nor select a new reply boundary.
+      continue;
+    }
     results.add(data);
     if (results.size === GROUP_MESSAGE_MAX_ATTACHMENTS) break;
   }

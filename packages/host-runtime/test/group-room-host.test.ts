@@ -803,6 +803,19 @@ it("scopes native image silence to the latest confirmed group input", async () =
       [],
       confirmed,
     );
+  const bad = { ...generatedPng, result: Buffer.from("not an image").toString("base64") };
+  const text = { type: "agentMessage", phase: "final_answer", text: "earlier answer" };
+  expect(await read([prompt, text, prompt, bad], ["draw"])).toEqual({ text: text.text });
+  const outputs = Array.from({ length: 13 }, (_, index) => ({
+    ...generatedPng,
+    result: Buffer.concat([
+      Buffer.from(generatedPng.result, "base64"),
+      Buffer.from([index]),
+    ]).toString("base64"),
+  }));
+  expect(await read([prompt, bad, ...outputs], [])).toEqual({
+    generatedImages: outputs.slice(0, 12).map((output) => output.result),
+  });
   const before = [prompt, quiet, prompt, generatedPng];
   expect(await read(before, ["draw"])).toEqual({ generatedImages: [generatedPng.result] });
   expect(await read(before, [])).toEqual({});

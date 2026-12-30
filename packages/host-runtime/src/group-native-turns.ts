@@ -19,6 +19,7 @@ import {
 import { DelegationControlError } from "./delegation-types.js";
 import { errorMessage } from "./desktop-rpc.js";
 import type { NewGroupThread } from "./group-room-members.js";
+import { validateGeneratedGroupImage } from "./group-attachments.js";
 import { groupTurnFinal, type GroupTurnFinalResult } from "./group-turn-text.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { isOfficialThreadMissing } from "./official-thread-read.js";
@@ -244,7 +245,10 @@ function officialGroupFinal(
   groupSteers?: readonly string[],
 ): GroupTurnFinalResult | undefined {
   if (hasPrivateGroupInput(items, groupSteers)) return undefined;
-  const { generatedImages, replyItems } = groupGeneratedImageReply(items);
+  const { generatedImages, replyItems } = groupGeneratedImageReply(
+    items,
+    validateGeneratedGroupImage,
+  );
   const final = groupTurnFinal(replyItems, groupSteers);
   if (final.trailingNoReply || (final.text && isGroupNoReply(final.text))) return final;
   if (final.commentaryFallback && hasGroupNoReplyDirective(final.commentaryFallback)) return final;

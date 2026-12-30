@@ -465,6 +465,10 @@ async function storeOpaqueFile(
   }
 }
 
+export function validateGeneratedGroupImage(data: string): void {
+  inspectRasterImage(decodeCanonicalBase64(data));
+}
+
 /** Persist only validated raster outputs, never a generator's local path or opaque files. */
 export async function storeGroupGeneratedImages(
   dataDir: string,

@@ -13,6 +13,7 @@ import type { PeerHostManager } from "./peer-host-manager.ts";
 import { translateThreadLinksForPeer } from "./peer-thread-links.ts";
 import type { RemotePeerAttachments } from "./remote-peer-attachments.ts";
 import { RpcError } from "./transport.ts";
+import { inspectImageHeader } from "./web-images.ts";
 
 export interface PeerGroupMemberBridgeDeps {
   readonly peerManager: Pick<PeerHostManager, "client"> &
@@ -95,6 +96,14 @@ function extractTurnErrorMessage(error: unknown): string | undefined {
 // Send only fingerprints over the loopback bridge on subsequent polls.
 const steerDigest = (text: string) => createHash("sha256").update(text).digest("hex");
 
+function validateGeneratedGroupImage(data: string): void {
+  const bytes = Buffer.from(data, "base64");
+  if (bytes.length > c.GROUP_ATTACHMENT_RPC_MAX_BYTES || bytes.toString("base64") !== data) {
+    throw new Error("Invalid group image payload");
+  }
+  inspectImageHeader(bytes);
+}
+
 function extractGroupTurnFinalFromItems(
   items: readonly unknown[],
   nativeCodex: boolean,
@@ -109,7 +118,9 @@ function extractGroupTurnFinalFromItems(
   | undefined {
   if (c.hasPrivateGroupInput(items, groupSteerDigests, false, steerDigest)) return {};
 
-  const imageReply = nativeCodex ? c.groupGeneratedImageReply(items) : undefined;
+  const imageReply = nativeCodex
+    ? c.groupGeneratedImageReply(items, validateGeneratedGroupImage)
+    : undefined;
   let lastFinal: string | undefined;
   let lastUnphased: string | undefined;
   let lastPrimaryNoReply: string | undefined;

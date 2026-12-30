@@ -1436,6 +1436,18 @@ it("readTurnState recovers text and generated images only from full public turns
   const digest = createHash("sha256").update("draw").digest("hex");
   const steer = { ...prompt, id: "u2", content: [{ type: "text", text: "draw" }] };
   const quiet = { ...silence, phase: "commentary" };
+  const bad = { ...output, result: Buffer.from("not an image").toString("base64") };
+  pageTurn.items = [prompt, { id: "a1", type: "agentMessage", text }, steer, bad];
+  assert.deepEqual(await runRead("openai", [digest]), { text });
+  const outputs = Array.from({ length: 13 }, (_, index) => ({
+    ...output,
+    id: String(index),
+    result: Buffer.concat([Buffer.from(PNG, "base64"), Buffer.from([index])]).toString("base64"),
+  }));
+  pageTurn.items = [prompt, bad, ...outputs];
+  assert.deepEqual(await runRead(), {
+    generatedImages: outputs.slice(0, 12).map((image) => image.result),
+  });
   pageTurn.items = [prompt, quiet, steer, output];
   assert.deepEqual(await runRead(), {});
   assert.deepEqual(await runRead("openai", [digest]), { generatedImages: [PNG] });

@@ -1786,56 +1786,72 @@ it("preserves full group projection prefixes on Show more overflow keys", () => 
 it("matches routed viewer seats against their own forest, never the room owner's cache", () => {
   const owner = { hostId: "remote-peer:owner", displayName: "Owner", state: "connected" };
   const direct = { hostId: "remote-peer:direct", displayName: "Direct", state: "connected" };
+  const localId = id("shared");
+  const directId = id("web-remote:direct-shared");
+  const ownerId = id("web-remote:owner-shared");
   const list = catalog(
-    row("shared"),
-    ...[direct, owner].map((remote) => ({
-      ...row(remote.hostId),
-      projectionValues: { remoteHost: remote },
-    })),
+    { ...row(localId), title: "Local session" },
+    { ...row(directId), title: "Direct session", projectionValues: { remoteHost: direct } },
+    { ...row(ownerId), title: "Unrelated session", projectionValues: { remoteHost: owner } },
   );
-  const forest = indexThreadForest(deriveThreadForest(list, state, new Map()));
-  const nodes = resolveGroupMemberNodes(
-    {
-      roomId: "remote",
-      title: "Remote",
-      pinned: false,
-      updatedAt: 1,
-      remote: owner,
-      members: [
-        {
-          memberId: "self",
-          displayName: "Self",
-          threadId: id("shared"),
-          openable: true,
-          directHostId: "local",
-        },
-        {
-          memberId: "other",
-          displayName: "Other",
-          threadId: id(direct.hostId),
-          openable: true,
-          remote: direct,
-          directHostId: direct.hostId,
-        },
-        {
-          memberId: "missing",
-          displayName: "Missing",
-          threadId: id(owner.hostId),
-          openable: false,
-          remote: owner,
-          directHostId: null,
-        },
+  const statuses = new Map(
+    [directId, ownerId].map((key) => [
+      key,
+      { running: true, completionUnread: false, pendingInteraction: undefined },
+    ]),
+  );
+  const forest = indexThreadForest(deriveThreadForest(list, state, statuses));
+  const room = {
+    roomId: "remote",
+    title: "Remote",
+    pinned: false,
+    updatedAt: 1,
+    remote: owner,
+    members: [
+      {
+        memberId: "self",
+        displayName: "Self",
+        threadId: localId,
+        openable: true,
+        directHostId: "local",
+      },
+      {
+        memberId: "other",
+        displayName: "Other",
+        threadId: directId,
+        openable: true,
+        remote: direct,
+        directHostId: direct.hostId,
+      },
+      {
+        memberId: "missing",
+        displayName: "Missing",
+        threadId: ownerId,
+        openable: false,
+        remote: owner,
+        directHostId: null,
+      },
+    ],
+  };
+  for (const index of [forest, new Map()]) {
+    const nodes = resolveGroupMemberNodes(room, "group", index, { list, statuses });
+    assert.deepEqual(
+      nodes.map((node) => [node.id, node.title, node.running, node.remote?.displayName]),
+      [
+        [localId, "Local session", false, undefined],
+        [directId, "Direct session", true, "Direct"],
+        [ownerId, "", false, "Owner"],
       ],
-    },
-    "group",
-    forest,
-    { list },
-  );
-  assert.equal(nodes.length, 3);
-  assert.equal(nodes[0]?.groupMemberFallback, undefined);
-  assert.equal(nodes[0]?.remote, undefined);
-  assert.equal(nodes[1]?.groupMemberFallback, undefined);
-  assert.equal(nodes[2]?.groupMemberFallback?.openable, false);
+    );
+    const openable = index === forest ? undefined : true;
+    assert.equal(nodes[0]?.groupMemberFallback?.openable, openable);
+    assert.equal(nodes[1]?.groupMemberFallback?.openable, openable);
+    assert.equal(nodes[2]?.groupMemberFallback?.openable, false);
+  }
+  const unloaded = resolveGroupMemberNodes(room, "group", new Map(), { statuses });
+  assert.deepEqual(unloaded[1]?.groupMemberFallback, { displayName: "Other", openable: true });
+  assert.equal(unloaded[1]?.running, true);
+  assert.equal(unloaded[2]?.running, false);
 });
 
 it("resolves host-matched remote group members with delegated children and former seats while isolating cross-host and transitive seats", () => {

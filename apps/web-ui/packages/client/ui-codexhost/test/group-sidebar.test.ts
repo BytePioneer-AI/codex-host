@@ -93,12 +93,15 @@ function makeRoom(
 function makeGroupStore(
   rooms: readonly GroupRoom[],
   showInSidebar = true,
-  options?: { readonly isGroupPanelActive?: () => boolean },
+  options?: {
+    readonly isGroupPanelActive?: () => boolean;
+    readonly openNativeThread?: (id: string) => void;
+  },
 ): GroupStore {
   const groupStore = new GroupStore({
     selectGroupPanel: () => {},
     closeGroupPanelIfActive: () => {},
-    openNativeThread: () => {},
+    openNativeThread: options?.openNativeThread ?? (() => {}),
     isGroupPanelActive: options?.isGroupPanelActive ?? (() => false),
     markMemberSessionsRead: () => {},
   });
@@ -372,21 +375,31 @@ describe("deriveSidebarGroupRooms", () => {
         },
       },
     );
-    const members = () => deriveSidebarGroupRooms([room])[0]!.members!;
-    expect(members()[0]).toMatchObject({
+    const members = deriveSidebarGroupRooms([room])[0]!.members!;
+    expect(members[0]).toMatchObject({
       threadId: target("shared"),
       formerThreadIds: [target("old")],
       openable: true,
       remote,
     });
-    expect(members()[1]).toMatchObject({ threadId: "shared", openable: true });
-    expect(members()[1]?.remote).toBeUndefined();
+    expect(members[1]).toMatchObject({ threadId: "shared", openable: true });
+    expect(members[1]?.remote).toBeUndefined();
     expect(room.members[0]?.threadId).toBe(scoped(owner));
-    room.members[0]!.remote = { ...remote, state: "offline", online: false };
-    expect(members()[0]?.openable).toBe(false);
-    room.members[0]!.remote = remote;
-    delete room.remote!.memberHostIds;
-    expect(members().map((m) => m.openable)).toEqual([false, false]);
+    // The selected row, native session and return banner must share the viewer's ID.
+    const openNativeThread = vi.fn();
+    const store = makeGroupStore([room], true, { openNativeThread });
+    for (const { threadId } of members) {
+      store.jumpToMemberThread(room.roomId, threadId);
+      expect(openNativeThread).toHaveBeenLastCalledWith(threadId);
+      expect(store.store.getSnapshot().returnToGroupThreadId).toBe(threadId);
+    }
+    const offline = { ...room.members[0]!, remote: { ...remote, state: "offline", online: false } };
+    const [disconnected, unmapped] = deriveSidebarGroupRooms([
+      { ...room, members: [offline] },
+      { ...room, remote: { ...room.remote!, memberHostIds: {} } },
+    ]);
+    expect(disconnected?.members?.[0]?.openable).toBe(false);
+    expect(unmapped?.members?.map((m) => m.openable)).toEqual([false, false]);
   });
 
   it("derives remote member openable from peer online state while keeping transitive foreign-peer members disabled", () => {

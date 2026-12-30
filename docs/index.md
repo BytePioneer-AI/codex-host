@@ -155,6 +155,12 @@
 | [`harnesses/grok/questions.md`](harnesses/grok/questions.md) | Grok 原生单选、多选和自由输入的 ACP 接线、答案回传、撤回与验证边界。 |
 | [`harnesses/grok/permission-modes.md`](harnesses/grok/permission-modes.md) | Grok 会话内权限切换、原生生效确认、失败处理与验证范围。 |
 
+### Grok Bot
+
+| 文档 | 内容与阅读时机 |
+| --- | --- |
+| [`harnesses/grok-bot/grok-bot-harness-integration.md`](harnesses/grok-bot/grok-bot-harness-integration.md) | Grok Bot（`grok.com/bot`）纯 Node ConnectRPC 预装插件：PKCE/双租户刷新、账号级共享 Watch 流与降级轮询、4 类审批与提问、多 Bot 导入及云端边界；维护 Grok Bot Adapter 时阅读。 |
+
 ### Copilot
 
 | 文档 | 内容 |

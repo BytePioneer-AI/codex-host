@@ -762,7 +762,9 @@ export function parseZonedIsoTimestamp(raw: string, timezone: string): number | 
       const day = Number(date[3]);
       if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return null;
     }
-    const parsed = Date.parse(trimmed);
+    // Use ISO parsing for the accepted whitespace separator too: legacy parsing can turn
+    // a literal year such as 0049 into 2049.
+    const parsed = Date.parse(trimmed.replace(/^(\d{4}-\d{2}-\d{2})[T\s]/iu, "$1T"));
     return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
   }
   if (!isValidIanaTimezone(timezone)) return null;

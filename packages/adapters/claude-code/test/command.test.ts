@@ -199,6 +199,145 @@ describe("Claude Code executable resolution", () => {
     },
   );
 
+  it("skips a Windows claude.cmd shim with fixed subcommand args and falls back to PATH", () => {
+    const shim = String.raw`C:\tools\claude.cmd`;
+    const router = String.raw`C:\tools\router.mjs`;
+    const nativeExecutable = String.raw`C:\native\claude.exe`;
+    const executables = new Set([shim, router, nativeExecutable].map((p) => p.toLowerCase()));
+    const shimContent = [
+      "@echo off",
+      String.raw`set "REAL_CLAUDE=C:\native\claude.exe"`,
+      String.raw`"C:\node\node.exe" "C:\tools\router.mjs" claude %*`,
+    ].join("\r\n");
+
+    expect(
+      resolveClaudeCodeExecutable(
+        {
+          environment: {
+            PATH: String.raw`C:\tools;C:\native`,
+            PATHEXT: ".EXE;.CMD",
+          },
+          homeDirectory: String.raw`C:\Users\test`,
+          platform: "win32",
+        },
+        {
+          isExecutable: (candidate) => executables.has(candidate.toLowerCase()),
+          readFile: (file) => (file.toLowerCase() === shim.toLowerCase() ? shimContent : undefined),
+          subdirectories: () => [],
+        },
+      ).toLowerCase(),
+    ).toBe(nativeExecutable.toLowerCase());
+  });
+
+  it("rejects Windows claude.cmd shims that append fixed args or non-passthrough tails", () => {
+    const shim = String.raw`C:\tools\claude.cmd`;
+    const router = String.raw`C:\tools\router.mjs`;
+    const nativeExecutable = String.raw`C:\native\claude.exe`;
+
+    for (const content of [
+      String.raw`"C:\node\node.exe" "C:\tools\router.mjs" claude %*`,
+      String.raw`"C:\node\node.exe" "C:\tools\router.mjs" claude`,
+      String.raw`"C:\node\node.exe" "C:\tools\router.mjs" --flag %*`,
+      String.raw`"C:\native\claude.exe" --flag %*`,
+      String.raw`"C:\node\node.exe" "C:\tools\router.mjs" %1 %2`,
+      String.raw`@IF EXIST "%~dp0\cli.js" (node "%~dp0\cli.js" claude %*)`,
+      String.raw`node "%~dp0\cli.js" --flag %* 2>&1`,
+      String.raw`node "%~dp0\cli.js" 2 %*`,
+      String.raw`node "%~dp0\cli.js" %* 2`,
+      String.raw`node "%~dp0\cli.js" %* 2foo>nul`,
+      String.raw`node "%~dp0\cli.js" %* 10>nul`,
+      String.raw`node "%~dp0\cli.js" %* ">not-a-redirect"`,
+      String.raw`node "%~dp0\cli.js" %* "(arg)"`,
+      [
+        "@echo off",
+        'if "%~1"=="route" (',
+        String.raw`  "C:\node\node.exe" "C:\tools\router.mjs" claude %*`,
+        ") else (",
+        String.raw`  "C:\native\claude.exe" %*`,
+        ")",
+      ].join("\r\n"),
+    ]) {
+      expect(() =>
+        resolveClaudeCodeExecutable(
+          { command: shim, environment: {}, platform: "win32" },
+          {
+            isExecutable: (candidate) =>
+              candidate === shim || candidate === router || candidate === nativeExecutable,
+            readFile: (file) => (file === shim ? content : undefined),
+          },
+        ),
+      ).toThrow("not installed");
+    }
+  });
+
+  it.each([
+    {
+      label: "node flags before script",
+      content: String.raw`@"C:\node\node.exe" --no-warnings "%dp0%\node_modules\@anthropic-ai\claude-code\cli.js" %*`,
+      expected: String.raw`C:\tools\node_modules\@anthropic-ai\claude-code\cli.js`,
+    },
+    {
+      label: 'quoted "%*" passthrough',
+      content: String.raw`@"C:\node\node.exe" "%dp0%\node_modules\@anthropic-ai\claude-code\cli.js" "%*"`,
+      expected: String.raw`C:\tools\node_modules\@anthropic-ai\claude-code\cli.js`,
+    },
+    {
+      label: "set variable line before plain npm invocation",
+      content: [
+        "@echo off",
+        String.raw`set "REAL_CLAUDE=C:\native\claude.exe"`,
+        String.raw`node "%dp0%\node_modules\@anthropic-ai\claude-code\cli.js" %*`,
+      ].join("\r\n"),
+      expected: String.raw`C:\tools\node_modules\@anthropic-ai\claude-code\cli.js`,
+    },
+    {
+      label: "IF EXIST guard with direct passthrough invocation",
+      content: String.raw`@IF EXIST "C:\native\claude.exe" "C:\native\claude.exe" %*`,
+      expected: String.raw`C:\native\claude.exe`,
+    },
+    {
+      label: "IF EXIST guard with parenthesized passthrough invocation",
+      content: String.raw`@IF EXIST "%~dp0\cli.js" (node "%~dp0\cli.js" %*)`,
+      expected: String.raw`C:\tools\cli.js`,
+    },
+    {
+      label: "IF EXIST guard with spaced closing parenthesis",
+      content: String.raw`@IF EXIST "%~dp0\cli.js" ( node "%~dp0\cli.js" %* )`,
+      expected: String.raw`C:\tools\cli.js`,
+    },
+    {
+      label: "2>&1 redirection after passthrough args",
+      content: String.raw`node "%~dp0\cli.js" %* 2>&1`,
+      expected: String.raw`C:\tools\cli.js`,
+    },
+    {
+      label: "1>&2 and file redirections after passthrough args",
+      content: String.raw`node "%~dp0\cli.js" %* >"C:\tools\out (1).log" 2>nul 1>&2`,
+      expected: String.raw`C:\tools\cli.js`,
+    },
+    {
+      label: "append and nul redirections inside parenthesized IF EXIST guard",
+      content: String.raw`@IF EXIST "%~dp0\cli.js" (node "%~dp0\cli.js" %* >>log.txt 2>&1)`,
+      expected: String.raw`C:\tools\cli.js`,
+    },
+    {
+      label: "quoted path containing parentheses",
+      content: String.raw`node "C:\Program Files (x86)\claude\cli.js" %*`,
+      expected: String.raw`C:\Program Files (x86)\claude\cli.js`,
+    },
+  ])("resolves valid Windows claude.cmd shim with $label", ({ content, expected }) => {
+    const shim = String.raw`C:\tools\claude.cmd`;
+    expect(
+      resolveClaudeCodeExecutable(
+        { command: shim, environment: {}, platform: "win32" },
+        {
+          isExecutable: (candidate) => candidate === shim || candidate === expected,
+          readFile: (file) => (file === shim ? content : undefined),
+        },
+      ),
+    ).toBe(expected);
+  });
+
   it("rejects a Windows claude.cmd shim without a valid local target", () => {
     const shim = String.raw`C:\tools\claude.cmd`;
     const missing = String.raw`C:\tools\node_modules\@anthropic-ai\claude-code\cli.js`;

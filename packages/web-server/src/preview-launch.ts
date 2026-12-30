@@ -109,8 +109,12 @@ export function previewLaunch(
   const env = Object.fromEntries(
     Object.entries(environment).filter(([key]) => {
       const name = key.toUpperCase();
-      // A deliberate Host setting, not inherited routing: the isolated Host must listen elsewhere.
-      if (name === "CODEXHOST_EXTERNAL_CLIENT_PORT") return true;
+      // Deliberate external-client Host settings, not inherited routing.
+      if (
+        name === "CODEXHOST_EXTERNAL_CLIENT_PORT" ||
+        name === "CODEXHOST_CLIENT_EVENT_RETENTION_DAYS"
+      )
+        return true;
       // Lets the proxy resolver recognize and replace an earlier saved proxy.
       if (name.startsWith("CODEXHOST_APP_PROXY_")) return true;
       return (

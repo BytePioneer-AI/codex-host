@@ -500,6 +500,93 @@ describe("SelectionActions resilience", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  it("moves the actions into the iOS edit menu when the shell offers it", async () => {
+    transcriptEl.innerHTML = `<div data-selection-answer='["a1",null]'><p>Settled answer text</p></div>`;
+    const containerRef: RefObject<Element | null> = { current: transcriptEl };
+    const published: (readonly { id: string; label: string }[])[] = [];
+    let dispatch: ((action: { id: string }) => void) | undefined;
+    const win = window as { __codexhostNativeSelectionMenu?: unknown };
+    win.__codexhostNativeSelectionMenu = {
+      version: 1,
+      update: (items: readonly { id: string; label: string }[]) => published.push(items),
+      onAction: (listener: (action: { id: string }) => void) => {
+        dispatch = listener;
+        return () => {};
+      },
+    };
+    const onAdd = vi.fn(() => true);
+    const onSelect = vi.fn(() => true);
+    try {
+      await act(async () => {
+        root.render(
+          createElement(SelectionActions, {
+            labels: LABELS,
+            onAdd,
+            extraActions: [{ id: "ask", label: "Ask", onSelect }],
+            container: containerRef,
+          }),
+        );
+      });
+      const text = transcriptEl.querySelector("p")!.firstChild as Text;
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(text, 7);
+      await act(async () => {
+        selectRange(range);
+      });
+      expect(document.querySelector("[data-selection-actions]")).toBeNull();
+      expect(published.at(-1)).toEqual([
+        { id: "add-to-chat", label: "Add to chat" },
+        { id: "comment", label: "Comment" },
+        { id: "extra:ask", label: "Ask" },
+      ]);
+
+      // A gate that changes while the selection is held (an answer settling) republishes.
+      await act(async () => {
+        root.render(
+          createElement(SelectionActions, {
+            labels: LABELS,
+            onAdd,
+            extraActions: [{ id: "ask", label: "Ask", available: () => false, onSelect }],
+            container: containerRef,
+          }),
+        );
+      });
+      expect(published.at(-1)).toHaveLength(2);
+      await act(async () => {
+        root.render(
+          createElement(SelectionActions, {
+            labels: LABELS,
+            onAdd,
+            extraActions: [{ id: "ask", label: "Ask", onSelect }],
+            container: containerRef,
+          }),
+        );
+      });
+      expect(published.at(-1)).toHaveLength(3);
+
+      // iOS toggles its menu with a tap on the selection; the items must survive it.
+      await act(async () => {
+        text.parentElement!.dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "touch" }),
+        );
+      });
+      expect(published.at(-1)).toHaveLength(3);
+
+      await act(async () => {
+        dispatch?.({ id: "add-to-chat" });
+      });
+      expect(onAdd).toHaveBeenCalledWith(
+        expect.objectContaining({ text: "Settled" }),
+        transcriptEl.firstElementChild,
+      );
+      expect(window.getSelection()!.isCollapsed).toBe(true);
+      expect(published.at(-1)).toEqual([]);
+    } finally {
+      delete win.__codexhostNativeSelectionMenu;
+    }
+  });
+
   it("hides the popover instead of rendering an empty capsule when no actions are visible", async () => {
     transcriptEl.innerHTML = `<div data-selection-answer='["a1",null]' data-selection-answer-streaming="true"><p>Live answer still running tool calls</p></div>`;
     const containerRef: RefObject<Element | null> = { current: transcriptEl };

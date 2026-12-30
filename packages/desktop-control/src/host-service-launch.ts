@@ -157,7 +157,11 @@ async function runHostService(options: HostServiceLaunch, action: "ensure" | "re
       if (upper.startsWith("CODEXHOST_APP_PROXY_")) return true;
       if (upper === "CODEX_DESKTOP_MANAGED" || upper === "CODEX_SERVICE_OWNER") return false;
       if (upper === "CODEXHOST_WEB_SERVICE") return value === "0" || value === "1";
-      if (upper === "CODEXHOST_EXTERNAL_CLIENT_PORT") return typeof value === "string";
+      if (
+        upper === "CODEXHOST_EXTERNAL_CLIENT_PORT" ||
+        upper === "CODEXHOST_CLIENT_EVENT_RETENTION_DAYS"
+      )
+        return typeof value === "string";
       if (upper === "CODEXHOST_CLAUDE_CODE_ENTRYPOINT") return typeof value === "string";
       if (
         [

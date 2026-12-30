@@ -116,6 +116,7 @@ export function parseGroupMentions(input: {
 }): {
   memberIds: string[];
   inactiveMemberIds?: string[];
+  hasUnknownTarget?: boolean;
   mentionAll: boolean;
   addressed: boolean;
   steerMemberIds?: string[];
@@ -123,6 +124,7 @@ export function parseGroupMentions(input: {
   const prose = maskGroupMentionCode(stripResponseAnnotationsPrefix(input.content));
   let mentionAll = false;
   let explicitAddressed = false;
+  let hasUnknownTarget = false;
 
   const nonRemoved = input.members.filter((member) => member.status !== "removed");
   const addressedIds = new Set<string>();
@@ -165,6 +167,8 @@ export function parseGroupMentions(input: {
       explicitAddressed = true;
     } else if (input.senderType === "user") {
       explicitAddressed = true;
+    } else {
+      hasUnknownTarget = true;
     }
   }
 
@@ -184,6 +188,7 @@ export function parseGroupMentions(input: {
     addressed: mentionAll || explicitAddressed,
     ...(steerIds.size > 0 ? { steerMemberIds: [...steerIds] } : {}),
     ...(inactiveMemberIds.length > 0 ? { inactiveMemberIds } : {}),
+    ...(hasUnknownTarget ? { hasUnknownTarget } : {}),
     memberIds,
   };
 }

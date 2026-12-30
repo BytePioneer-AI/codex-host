@@ -221,6 +221,7 @@ it.each(["0", "1"])(
     vi.stubEnv("CODEXHOST_WEB_SERVICE", webService);
     vi.stubEnv("CODEXHOST_EXTERNAL_CLIENT_PORT", "4402");
     vi.stubEnv("CODEXHOST_CLAUDE_CODE_ENTRYPOINT", "cli");
+    vi.stubEnv("CODEXHOST_CLIENT_EVENT_RETENTION_DAYS", "30");
     const npmPaths = {
       CODEXHOST_NPM_NODE_PATH: path.join(f.root, "node"),
       CODEXHOST_NPM_CLI_PATH: path.join(f.root, "npm-cli.js"),
@@ -262,6 +263,7 @@ it.each(["0", "1"])(
       CODEXHOST_WEB_SERVICE: webService,
       CODEXHOST_EXTERNAL_CLIENT_PORT: "4402",
       CODEXHOST_CLAUDE_CODE_ENTRYPOINT: "cli",
+      CODEXHOST_CLIENT_EVENT_RETENTION_DAYS: "30",
     });
     expect(options.env.PATH).toBe(process.env.PATH);
   },

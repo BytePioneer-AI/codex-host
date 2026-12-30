@@ -463,9 +463,10 @@ describe("platform packagers", () => {
       path.join(root, "scripts/release/windows/Installer.iss"),
       "utf8",
     );
-    const postInstall = installer.match(
-      /procedure CurStepChanged\(CurStep: TSetupStep\);([\s\S]*?)\r?\nend;/u,
-    )?.[1] ?? "";
+    const postInstall =
+      installer.match(
+        /procedure CurStepChanged\(CurStep: TSetupStep\);([\s\S]*?)\r?\nend;/u,
+      )?.[1] ?? "";
     expect(postInstall).toContain("if CurStep <> ssPostInstall then");
     expect(postInstall).toContain("ShellDir := ExpandConstant('{app}\\libexec\\codexhost-shell')");
     expect(postInstall).toContain("ExpandConstant('{sys}\\icacls.exe')");

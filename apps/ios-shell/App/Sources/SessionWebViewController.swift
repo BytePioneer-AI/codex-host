@@ -2069,9 +2069,15 @@ extension SessionWebViewController: WKUIDelegate {
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        guard let url = navigationAction.request.url else { return nil }
+        // Only the Host page itself may open windows; subframes never hand URLs to Safari.
+        guard webView === self.webView,
+              !failed,
+              let selectedOrigin,
+              navigationAction.sourceFrame.isMainFrame,
+              BrowserBoundary.matchesSecurityOrigin(navigationAction.sourceFrame.securityOrigin, expected: selectedOrigin),
+              let url = navigationAction.request.url else { return nil }
         let target = url.absoluteString
-        if let selectedOrigin, selectedOrigin.allowsWebNavigation(target: target, isMainFrame: true) {
+        if selectedOrigin.allowsWebNavigation(target: target, isMainFrame: true) {
             webView.load(navigationAction.request)
         } else if Origin.parse(target) != nil {
             UIApplication.shared.open(url, options: [:], completionHandler: nil)

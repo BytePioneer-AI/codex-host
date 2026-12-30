@@ -46,7 +46,7 @@ import {
   rgbaToPremultipliedBgra,
   BADGE_ICON_SIZE,
 } from "./windows-badge.js";
-import { syncWindowsTaskbarIcon } from "./windows-taskbar-icon.js";
+import { syncWindowsShortcutIcons } from "./windows-taskbar-icon.js";
 
 export type DefaultSurface = "native-shell" | "codex-desktop";
 
@@ -639,7 +639,11 @@ export function createTrayAndMenuController(
       const nextIcon = normalizeAppIcon(icon);
       const nextMenuBarIcon = normalizeMenuBarIcon(menuBarIcon);
       if (nextIcon === currentAppIcon && nextMenuBarIcon === currentMenuBarIcon) return;
-      if (isWindows && nextIcon !== currentAppIcon && syncWindowsTaskbarIcon(electron, nextIcon)) {
+      if (
+        isWindows &&
+        nextIcon !== currentAppIcon &&
+        syncWindowsShortcutIcons(electron, nextIcon)
+      ) {
         cancelTaskbarRefresh?.();
         cancelTaskbarRefresh = schedule(refreshTaskbarButton, WINDOWS_TASKBAR_REFRESH_DELAY_MS);
       }

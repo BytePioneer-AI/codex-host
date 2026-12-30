@@ -3,7 +3,10 @@ import path from "node:path";
 
 import { protocol } from "electron";
 
+import { DEFAULT_APP_ICON, type AppIconPreset } from "../../shared/contracts.js";
+import { resolveDockIconFilename } from "./app-icon.js";
 import { APP_SCHEME } from "./security.js";
+import { resolveIconsDir } from "./shell-paths.js";
 
 const MIME_TYPES: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
@@ -95,7 +98,10 @@ export function buildEmbeddedResponseHeaders(ext: string): Record<string, string
   return headers;
 }
 
-export function installEmbeddedProtocolHandler(uiDir: string): void {
+export function installEmbeddedProtocolHandler(
+  uiDir: string,
+  getAppIcon: () => AppIconPreset,
+): void {
   protocol.handle(APP_SCHEME, (request) => {
     let url: URL;
     try {
@@ -106,7 +112,14 @@ export function installEmbeddedProtocolHandler(uiDir: string): void {
     if (url.hostname !== "localhost" || url.port !== "") {
       return new Response("Forbidden", { status: 403 });
     }
-    const assetPath = resolveEmbeddedAssetPath(uiDir, url.pathname);
+    // Loading and onboarding request the same mark before the Web UI is available.
+    // Only the preset, never a request path, selects a file outside the UI directory.
+    const preset = url.pathname === "/codexhost-logo.png" ? getAppIcon() : DEFAULT_APP_ICON;
+    const selected =
+      preset === DEFAULT_APP_ICON
+        ? null
+        : resolveEmbeddedAssetPath(resolveIconsDir(), resolveDockIconFilename(preset));
+    const assetPath = selected ?? resolveEmbeddedAssetPath(uiDir, url.pathname);
     if (!assetPath) {
       return new Response("Not Found", { status: 404 });
     }

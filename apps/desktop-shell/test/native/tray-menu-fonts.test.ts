@@ -351,7 +351,7 @@ describe("tray and menu controller", () => {
     expect(dockMenu()).toEqual([]);
   });
 
-  it("syncs the installed shell's taskbar icon without taking over other or customized shortcuts", () => {
+  it("syncs installed Start menu and desktop icons without taking over customized shortcuts", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "ch-icon-"));
     try {
       const { controller, electron, window } = setup("win32");
@@ -381,10 +381,19 @@ describe("tray and menu controller", () => {
         JSON.parse(fs.readFileSync(file, "utf8")) as typeof original;
       const save = (file: string, shortcut: typeof original) =>
         fs.writeFileSync(file, JSON.stringify(shortcut));
+      const desktop = path.join(root, "Desktop");
+      const desktopLink = path.join(desktop, "CodexHost.lnk");
+      const installed = {
+        ...original,
+        target: path.join(root, "bin", "codexhost-start.exe"),
+        cwd: root,
+        appUserModelId: "",
+      };
+      fs.mkdirSync(desktop);
       save(link, original);
       Object.assign(electron.app, {
         isPackaged: true,
-        getPath: (key: string) => (key === "exe" ? exe : root),
+        getPath: (key: string) => (key === "exe" ? exe : key === "desktop" ? desktop : root),
       });
       Object.assign(electron, {
         shell: {
@@ -409,6 +418,7 @@ describe("tray and menu controller", () => {
         busy.mockRestore();
       }
       expect(readShortcutLink(link)).toEqual({ ...original, icon: wave });
+      expect(fs.existsSync(desktopLink)).toBe(false);
       expect(window.setSkipTaskbar).toHaveBeenLastCalledWith(false);
       save(link, {
         ...original,
@@ -444,6 +454,30 @@ describe("tray and menu controller", () => {
       save(replacement, other);
       controller.setAppIcon?.("otter-wave");
       expect(readShortcutLink(link)).toEqual(other);
+
+      // Upgrades recreate the desktop entry without an AppUserModelID.
+      fs.unlinkSync(link);
+      controller.setAppIcon?.("obsidian");
+      window.setSkipTaskbar.mockClear();
+      save(desktopLink, installed);
+      controller.setAppIcon?.("otter-wave");
+      expect(readShortcutLink(desktopLink)).toEqual({ ...installed, icon: wave });
+      expect(window.setSkipTaskbar).not.toHaveBeenCalled();
+      controller.setAppIcon?.("obsidian");
+      expect(readShortcutLink(desktopLink)).toEqual(installed);
+      for (const change of [
+        { target: exe },
+        { cwd: path.join(root, "other") },
+        { appUserModelId: "another.app" },
+        { args: "--console" },
+        { icon: "custom.ico" },
+      ]) {
+        const custom = { ...installed, ...change };
+        save(desktopLink, custom);
+        controller.setAppIcon?.("otter-wave");
+        expect(readShortcutLink(desktopLink)).toEqual(custom);
+        controller.setAppIcon?.("obsidian");
+      }
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

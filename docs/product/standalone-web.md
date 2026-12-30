@@ -1005,6 +1005,8 @@ Web 侧栏在服务器浏览器中打开页面，因此 `localhost` 指向运行
 - **统一 CLI 与能力复用**：`codexhost browser` 全部二级命令（`snapshot`、`run`、`dialog`、`console`、`network`、`screenshot`、`run-code`、`handoff`）直接复用同一套实现；默认仍操作内置侧边栏浏览器，指定 `codexhost browser open <url> --target chrome` 或对 `chrome:<instanceId>:<tabId>` 标签操作时透明路由到本机 Chrome。
 - **空闲自动断开调试（Idle Detach）**：支持 `immediate`、`60s`（默认）、`5m` 和 `manual` 四档策略；Agent 释放控制进入空闲并到达阈值后自动 `chrome.debugger.detach` 收起浏览器顶部调试横幅，下一条命令到来时毫秒级重新 attach，无需人工干预。
 - **动态上下文感知与一键引导**：扩展未连接时不向对话注入额外提示；连接后在数据目录写入 `chrome-extension-host/live-status.json` 供首轮技能说明轻提示，并在设置页与侧边栏浏览器工具栏提供一键引导配置（自动注册 Native Messaging Host、打开 `chrome://extensions` 并定位扩展目录）；已连接时点击侧边栏工具栏按钮仅将自然语言切换提示填入当前会话输入框并聚焦，不自动发送。
+- **工具栏图标**跟随本机 CodexHost 桌面端「设置 → 外观与显示 → 应用图标」。先启动 Chrome 时显示上次同步的图标，连接后自动更新。扩展管理页保留经典墨黑。已安装的用户更新 CodexHost 后，在 `chrome://extensions` 为原扩展点一次「重新加载」即可，无需卸载。若加载的是单独复制的扩展目录，请先更新那份副本。此后切换图标即时生效。
+  - 扩展连接时，服务读取桌面端保存的应用图标。切换图标后，桌面端通过现有扩展状态查询请求刷新，只有已认证的本机直连请求才能触发重读。无需轮询或监听目录。`bridge.syncAppIcon` 消息只携带预设名称，扩展只使用包内图片。
 - **Chrome 原生 Side Panel**：点击扩展工具栏图标直接拉出 Chrome 右侧原生 `sidePanel`，顶部提供极简共享控制栏，下方通过 `<iframe>` 嵌入当前本机 CodexHost Web 对话界面；Web 服务端仅向固定扩展 ID 放行 `frame-ancestors`，并对本机 `sec-fetch-dest: iframe` 请求签发 `SameSite=None; Secure; Partitioned` 分区 Cookie 完成无感认证。
 
 自动化测试使用假 Harness 与模拟 CH Host，不替代真实 Office 文档、所有平台引擎或真机终端验收。

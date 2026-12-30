@@ -22,7 +22,8 @@ import {
 } from "@codexhost/shared-contracts";
 import { DataDir } from "../src/store.ts";
 import { RpcRegistry } from "../src/transport.ts";
-import { disabledReadHooksPath, WebGit } from "../src/web-git.ts";
+import { disabledReadHooksPath, gitCommand, gitHostPath } from "../src/web-git-command.ts";
+import { WebGit } from "../src/web-git.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -1758,4 +1759,50 @@ test("status refcounts caller AbortSignals so aborting one caller keeps sibling 
   } finally {
     await rm(repo, { recursive: true, force: true });
   }
+});
+
+test("WebGit uses the selected WSL distribution for reads and writes without a shell", () => {
+  const root = "\\\\wsl.localhost\\Ubuntu-20.04\\home\\user\\my repo";
+  const paths = ["add", "--", "src/[a] $x.txt"];
+  const write = gitCommand(root, paths, "write", "win32");
+  assert.equal(write.file, "wsl.exe");
+  assert.deepEqual(write.args.slice(0, 2), ["--distribution", "Ubuntu-20.04"]);
+  assert.ok(write.args.includes("--exec"));
+  assert.ok(write.args.includes("GIT_TERMINAL_PROMPT=0"));
+  assert.ok(write.args.includes("--literal-pathspecs"));
+  assert.deepEqual(write.args.slice(-5), ["-C", "/home/user/my repo", ...paths]);
+  assert.ok(!write.args.some((arg) => arg.startsWith("core.hooksPath=")));
+
+  const read = gitCommand("//wsl$/Debian/repo", ["status"], "read", "win32");
+  assert.equal(read.file, "wsl.exe");
+  assert.ok(read.args.includes("Debian"));
+  assert.ok(read.args.includes("core.hooksPath=/dev/null"));
+  assert.ok(read.args.includes("--no-optional-locks"));
+  assert.deepEqual(read.args.slice(-3), ["-C", "/repo", "status"]);
+  assert.equal(
+    gitHostPath(root, "/home/user", "win32"),
+    "\\\\wsl.localhost\\Ubuntu-20.04\\home\\user",
+  );
+  assert.equal(
+    gitHostPath(root, "/tmp/wt/.git/MERGE_HEAD", "win32"),
+    "\\\\wsl.localhost\\Ubuntu-20.04\\tmp\\wt\\.git\\MERGE_HEAD",
+  );
+  assert.equal(gitHostPath(root, ".git/MERGE_HEAD", "win32"), ".git/MERGE_HEAD");
+});
+
+test("WebGit keeps host Git for drives, other UNC shares and POSIX hosts", () => {
+  for (const root of [
+    "C:\\repo",
+    "\\\\server\\share\\repo",
+    "\\\\wsl.localhost.example\\share\\repo",
+  ]) {
+    const { file, args } = gitCommand(root, ["status"], "read", "win32");
+    assert.equal(file, "git");
+    assert.ok(args.includes("core.hooksPath=NUL"));
+    assert.deepEqual(args.slice(-3), ["-C", root, "status"]);
+    assert.equal(gitHostPath(root, "C:/repo", "win32"), "C:/repo");
+  }
+  const posix = gitCommand("//wsl$/Debian/repo", ["status"], "read", "linux");
+  assert.equal(posix.file, "git");
+  assert.deepEqual(posix.args.slice(-3), ["-C", "//wsl$/Debian/repo", "status"]);
 });

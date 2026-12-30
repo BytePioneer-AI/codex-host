@@ -1,5 +1,9 @@
 import { createPublicKey, randomUUID, sign, verify } from "node:crypto";
-import { deviceQuotaSnapshotSchema, type DeviceQuotaResult } from "@codexhost/shared-contracts";
+import {
+  codexAccountSchema,
+  deviceQuotaSnapshotSchema,
+  type DeviceQuotaResult,
+} from "@codexhost/shared-contracts";
 import { DEVICE_QUOTA_RPC } from "@codexhost/shared-contracts/constants";
 import { z } from "zod";
 import { workerDevicesListResponseSchema } from "./account-device-pairing-helpers.ts";
@@ -19,6 +23,10 @@ const querySchema = z
     local: z.boolean(),
     refresh: z.boolean(),
     matchLocalCodex: z.boolean().optional(),
+    // Local browser to its own Host only. Never included in a peer request.
+    expectedLocalCodex: codexAccountSchema
+      .pick({ accountId: true, email: true, planType: true })
+      .optional(),
     hiddenCodexIds: z.array(z.string().min(1)).optional(),
   })
   .strict();
@@ -91,7 +99,8 @@ export function registerDeviceQuota(
 
   rpc.register(DEVICE_QUOTA_RPC, async (args, ctx): Promise<DeviceQuotaResult> => {
     if (!ctx.auth || ctx.auth.project) throw new RpcError("auth/required", "Full access required");
-    const { local, refresh, matchLocalCodex, hiddenCodexIds } = querySchema.parse(args);
+    const { local, refresh, matchLocalCodex, hiddenCodexIds, expectedLocalCodex } =
+      querySchema.parse(args);
     const scope = accountScope();
     if (local) {
       const data = await localSnapshot(scope, refresh);
@@ -165,9 +174,12 @@ export function registerDeviceQuota(
         device.rows.some((row) => row.harnessId === "codex" && row.subscriptionKey),
       )
     ) {
-      const current = await localCodexIdentity(chHost.realtime, scope, hiddenCodexIds ?? []).catch(
-        () => undefined,
-      );
+      const current = await localCodexIdentity(
+        chHost.realtime,
+        scope,
+        hiddenCodexIds ?? [],
+        expectedLocalCodex,
+      ).catch(() => undefined);
       if (current?.hidden) {
         // A hidden local account has no current usage to compare. Respect its visibility
         // preference without probing it or treating the remote usage as a local reading.

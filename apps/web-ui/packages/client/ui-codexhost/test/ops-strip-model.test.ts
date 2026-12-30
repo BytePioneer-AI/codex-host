@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { HarnessId } from "@codexhost/shared-contracts";
+import { withRemoteQuotas } from "../src/client/use-orb-device-quotas.ts";
 import {
   CLI_UPDATES_DISMISSED_VERSIONS_KEY,
   CLI_UPDATES_MUTED_KEY,
@@ -752,14 +754,20 @@ describe("ops-strip-model", () => {
   });
 
   it("reconciles quota fetches without wiping existing quotas on total or partial RPC failure", () => {
+    const account = {
+      accountId: "current",
+      label: "Codex",
+      email: "a@example.org",
+      planType: "plus" as const,
+    };
     const previous = summarizeAccountQuotas({
       locale: "en-US",
       labels: LABELS,
       codexAccounts: [
         {
-          account: { accountId: "acc-1", label: "Codex" },
+          account,
           usage: {
-            accountId: "acc-1",
+            accountId: "current",
             usage: { planFiveHourUsedPercent: 40 },
             freshness: "live",
             observedAt: "2026-12-04T10:00:00Z",
@@ -790,6 +798,40 @@ describe("ops-strip-model", () => {
     });
     expect(codexOnlyFailure.accounts.map((item) => item.harnessId)).toEqual(["codex"]);
     expect(codexOnlyFailure.shouldAdvanceTimestamp).toBe(false);
+
+    // A failed local refresh can retain A while the device query already matches B.
+    const subscriptionKey = "a".repeat(64);
+    const merge = (email: string) =>
+      withRemoteQuotas(
+        codexOnlyFailure.accounts,
+        [
+          {
+            deviceId: "peer",
+            name: "Peer",
+            state: "ready",
+            localCodexMatch: subscriptionKey,
+            rows: [
+              {
+                harnessId: "codex" as HarnessId,
+                harnessName: "Codex",
+                subscriptionKey,
+                credits: { periodType: "five_hour", usedPercent: 80 },
+              },
+            ],
+          },
+        ],
+        "en-US",
+        LABELS,
+        "Local",
+        { ...account, email },
+      );
+    expect(
+      merge("b@example.org").map((a) => [a.deviceSources, a.tightest?.remainingPercent]),
+    ).toEqual([
+      ["Peer", 20],
+      ["Local", 60],
+    ]);
+    expect(merge(account.email).map((a) => a.deviceSources)).toEqual(["Local · Peer"]);
 
     const fullEmptySuccess = reconcileFetchedAccountQuotas(previous, {
       codexOk: true,

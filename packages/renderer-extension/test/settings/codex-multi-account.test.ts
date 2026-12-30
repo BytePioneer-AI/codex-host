@@ -13,6 +13,8 @@ import {
 import {
   clearAccountsPageSnapshot,
   clearPausedAccountProbes,
+  codexAccountProbeKey,
+  writePausedAccountProbes,
 } from "../../src/settings/accounts-cache.js";
 import { openAccountSwitcherPopover } from "../../src/settings/accounts-auth-overlays.js";
 import {
@@ -151,11 +153,14 @@ function mountPage(
   options?: {
     locale?: "zh-CN" | "en";
     pageOptions?: AccountsSettingsPageOptions;
+    pausedCodexId?: string;
     diagnosticsAgents?: readonly { agent: "claude-code"; availability: "ready"; error: null }[];
   },
 ) {
   clearAccountsPageSnapshot(document);
   clearPausedAccountProbes(document);
+  if (options?.pausedCodexId)
+    writePausedAccountProbes(document, new Set([codexAccountProbeKey(options.pausedCodexId)]));
   const content = document.createElement("div");
   document.body.append(content);
   const controller = new AbortController();
@@ -262,6 +267,46 @@ describe("Codex multi-account settings page UI", () => {
       search.dispatchEvent(new Event("input"));
       expect(content.querySelectorAll(".settings-account-row")).toHaveLength(1);
       expect(content.textContent).toContain("alice@example.com");
+    } finally {
+      mounted.dispose();
+    }
+  });
+
+  it("uses the new account's probe preference for device matching after a switch", async () => {
+    let switchAccount!: (next: CodexAccountListResult) => void;
+    let matchLocalCodex: unknown;
+    const mounted = mountPage(
+      {
+        listCodexAccounts: async () => createLiveCodexList(),
+        inspectCodexAccountUsage: async ({ accountId }) => ({
+          ...createLiveCodexUsage(),
+          accountId,
+        }),
+        subscribeCodexAccounts(listener) {
+          switchAccount = listener;
+          return () => {};
+        },
+      },
+      {
+        pausedCodexId: "acct-alice",
+        pageOptions: {
+          mountDeviceQuota: mountDeviceQuota(rendererSettingsMessages("zh-CN"), async (_, args) => {
+            matchLocalCodex = args.matchLocalCodex;
+            return [];
+          }),
+        },
+      },
+    );
+    try {
+      const { content } = mounted;
+      await vi.waitFor(() =>
+        expect(content.querySelector('[data-account-id="acct-alice"]')).toBeTruthy(),
+      );
+      expect(matchLocalCodex).toBe(false);
+      switchAccount({ ...createLiveCodexList("bob@example.com", "plus", "acct-bob"), revision: 2 });
+      expect(matchLocalCodex).toBe(true);
+      switchAccount({ ...createLiveCodexList(), revision: 3 });
+      expect(matchLocalCodex).toBe(false);
     } finally {
       mounted.dispose();
     }

@@ -9,9 +9,12 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import type { UseProjection, UseSessions } from "@deepseek-ai/dsh-api-session-controller/client";
+import type {
+  SessionListState,
+  UseProjection,
+} from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
+import type { PropsLocale, SnapshotSelectorHook } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   createLayoutTask,
   Tooltip,
@@ -56,7 +59,7 @@ import css from "./HostUsageDock.module.css";
 
 type HostUsageDockProps = PropsLocale<"codexhostImport"> & {
   readonly sessionId: SessionId;
-  readonly useSessions: UseSessions;
+  readonly useSessions: SnapshotSelectorHook<SessionListState>;
   readonly useProjection: UseProjection;
 };
 type Translate = HostUsageDockProps["t"];

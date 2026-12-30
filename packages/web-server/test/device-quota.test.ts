@@ -169,10 +169,23 @@ it("reads paired device quotas without forwarding identities, credentials or acc
     account(true),
     "hub",
   );
-  async function query(local: boolean, matchLocalCodex = false, hiddenCodexIds?: string[]) {
+  async function query(
+    local: boolean,
+    matchLocalCodex = false,
+    hiddenCodexIds?: string[],
+    expectedLocalCodex?: { accountId: string; email: string; planType: string },
+  ) {
     const result = await rpc.dispatch(
       DEVICE_QUOTA_RPC,
-      { args: { local, refresh: true, matchLocalCodex, hiddenCodexIds } },
+      {
+        args: {
+          local,
+          refresh: true,
+          matchLocalCodex,
+          hiddenCodexIds,
+          ...(expectedLocalCodex ? { expectedLocalCodex } : {}),
+        },
+      },
       { local: true, credential: "local", release() {} },
     );
     assert.ok(result.ok);
@@ -215,6 +228,13 @@ it("reads paired device quotas without forwarding identities, credentials or acc
   assert.ok(personal);
   assert.equal((await query(false))[0]?.rows[0]?.subscriptionKey, personal);
   assert.equal((await query(false, true))[0]?.localCodexMatch, personal);
+  const expected = { accountId: "current", email: "private@example.org", planType: "plus" };
+  assert.equal((await query(false, true, [], expected))[0]?.localCodexMatch, personal);
+  assert.doesNotMatch(JSON.stringify(proof), /private|current|example.org/u);
+  const stale = { ...expected, email: "old@example.org" };
+  const unmatched = (await query(false, true, [], stale))[0]!;
+  assert.equal(unmatched.localCodexMatch, undefined);
+  assert.equal(unmatched.rows[0]?.subscriptionKey, personal);
   const hidden = (await query(false, true, ["current"]))[0]!;
   assert.equal(hidden.state, "ready");
   assert.ok(hidden.rows.length > 0 && hidden.rows.every((row) => row.harnessId !== "codex"));

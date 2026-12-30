@@ -143,12 +143,20 @@ export async function localCodexIdentity(
   channel: QuotaChannel,
   scope: string,
   hiddenIds: readonly string[],
+  expected?: Pick<CodexAccountSummary, "accountId" | "email" | "planType">,
 ) {
   const current = await currentAccount(channel, true);
   if (!current) return;
   if (hiddenIds.includes(current.accountId)) {
     return { hidden: codexPreferenceKey(scope, current) };
   }
+  if (
+    expected &&
+    (expected.accountId !== current.accountId ||
+      expected.email !== current.email ||
+      expected.planType !== current.planType)
+  )
+    return;
   const [row] = await readCodex(channel, false, scope, current);
   return { match: row?.subscriptionKey };
 }

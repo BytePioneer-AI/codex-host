@@ -5,7 +5,7 @@
  * `ui-codexhost` RPC modules and degrades gracefully when connected to an older
  * server that has not registered these endpoints yet.
  */
-import type { DeviceQuotaResult } from "@codexhost/shared-contracts";
+import type { CodexAccountSummary, DeviceQuotaResult } from "@codexhost/shared-contracts";
 import { DEVICE_QUOTA_RPC } from "@codexhost/shared-contracts/constants";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 
@@ -939,13 +939,27 @@ export function applySyncedBrowserPreferences(
 }
 
 export const accountApi = {
-  remoteQuotas: (refresh: boolean, signal: AbortSignal, hiddenCodexIds: string[]) =>
+  remoteQuotas: (
+    refresh: boolean,
+    signal: AbortSignal,
+    hiddenCodexIds: string[],
+    current?: CodexAccountSummary,
+  ) =>
     activeTransport<DeviceQuotaResult>(
       DEVICE_QUOTA_RPC,
       {
         local: false,
         refresh,
-        matchLocalCodex: true,
+        matchLocalCodex: Boolean(current || hiddenCodexIds.length),
+        ...(current
+          ? {
+              expectedLocalCodex: {
+                accountId: current.accountId,
+                email: current.email,
+                planType: current.planType,
+              },
+            }
+          : {}),
         ...(hiddenCodexIds.length ? { hiddenCodexIds } : {}),
       },
       { signal },

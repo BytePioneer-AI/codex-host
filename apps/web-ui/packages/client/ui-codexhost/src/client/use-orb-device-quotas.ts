@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { DeviceQuotaResult } from "@codexhost/shared-contracts";
+import type { CodexAccountSummary, DeviceQuotaResult } from "@codexhost/shared-contracts";
 import { groupDeviceQuotas } from "@codexhost/shared-contracts/constants";
 import { accountApi, subscribeAccountAuthUpdatedEvent } from "./account-api.ts";
 import {
@@ -10,12 +10,13 @@ import {
   type OpsQuotaPeriodLabels,
 } from "./ops-strip-model.ts";
 
-function withRemoteQuotas(
+export function withRemoteQuotas(
   local: readonly OpsAccountQuota[],
   devices: DeviceQuotaResult,
   locale: string,
   labels: OpsQuotaPeriodLabels,
   localName: string,
+  current: CodexAccountSummary | undefined,
 ): readonly OpsAccountQuota[] {
   const groups = groupDeviceQuotas(devices);
   if (!groups.length) return local;
@@ -25,7 +26,12 @@ function withRemoteQuotas(
     deviceSources: localName,
   }));
   const localCodex = accounts.findIndex(
-    (account) => account.harnessId === "codex" && !account.isLivePlaceholder,
+    ({ codexAccount }) =>
+      current &&
+      codexAccount &&
+      codexAccount.accountId === current.accountId &&
+      codexAccount.email === current.email &&
+      codexAccount.planType === current.planType,
   );
   const seen = new Set<string>();
   const ambiguous = new Set<string>();
@@ -83,17 +89,24 @@ export function useOrbDeviceQuotas(
   labels: OpsQuotaPeriodLabels,
   localName: string,
 ) {
-  const [devices, setDevices] = useState<DeviceQuotaResult>([]);
+  const [snapshot, setSnapshot] = useState<{
+    devices: DeviceQuotaResult;
+    current: CodexAccountSummary | undefined;
+  }>();
   const [readingRemote, setReading] = useState(false);
   const active = useRef<AbortController | null>(null);
   const invalidate = useCallback(() => {
     active.current?.abort();
     active.current = null;
-    setDevices([]);
+    setSnapshot(undefined);
     setReading(false);
   }, []);
   const readRemote = useCallback(
-    (force: boolean, hiddenKeys?: ReadonlySet<string>) => {
+    (
+      force: boolean,
+      current: CodexAccountSummary | undefined,
+      hiddenKeys?: ReadonlySet<string>,
+    ) => {
       if (!enabled || (active.current && !force)) return;
       active.current?.abort();
       const controller = new AbortController();
@@ -103,12 +116,12 @@ export function useOrbDeviceQuotas(
         .filter((key) => key.startsWith("codex:"))
         .map((key) => key.slice("codex:".length));
       void accountApi
-        .remoteQuotas(force, controller.signal, hiddenIds)
+        .remoteQuotas(force, controller.signal, hiddenIds, current)
         .then((result) => {
-          if (!controller.signal.aborted) setDevices(result);
+          if (!controller.signal.aborted) setSnapshot({ devices: result, current });
         })
         .catch(() => {
-          if (!controller.signal.aborted) setDevices([]);
+          if (!controller.signal.aborted) setSnapshot(undefined);
         })
         .finally(() => {
           if (active.current === controller) {
@@ -132,8 +145,11 @@ export function useOrbDeviceQuotas(
     };
   }, [enabled, invalidate]);
   const accounts = useMemo(
-    () => withRemoteQuotas(local, devices, locale, labels, localName),
-    [local, devices, locale, labels, localName],
+    () =>
+      snapshot
+        ? withRemoteQuotas(local, snapshot.devices, locale, labels, localName, snapshot.current)
+        : local,
+    [local, snapshot, locale, labels, localName],
   );
   return { accounts, readRemote, readingRemote, invalidate };
 }

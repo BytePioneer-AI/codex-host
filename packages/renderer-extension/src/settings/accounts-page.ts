@@ -1952,18 +1952,16 @@ export function createAccountsSettingsPage(
         ) {
           return;
         }
+        let accountChanged = false;
         if (deviceQuota && (hasAccountSnapshot || currentAccountId)) {
           const previous = accounts.find((account) => account.accountId === currentAccountId);
           const next = result.accounts.find(
             (account) => account.accountId === result.currentAccountId,
           );
-          if (
+          accountChanged =
             currentAccountId !== result.currentAccountId ||
             previous?.email !== next?.email ||
-            previous?.planType !== next?.planType
-          ) {
-            deviceQuota.accountChanged();
-          }
+            previous?.planType !== next?.planType;
         }
         hasAccountSnapshot = true;
         codexLoadSettled = true;
@@ -1974,6 +1972,7 @@ export function createAccountsSettingsPage(
         accountPhase = result.phase;
         accountRevision = result.revision;
         accountInstanceId = result.instanceId;
+        if (accountChanged) deviceQuota?.accountChanged();
         for (const accountId of expandedResetAccounts) {
           if (!accounts.some((account) => account.accountId === accountId)) {
             expandedResetAccounts.delete(accountId);

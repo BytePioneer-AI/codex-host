@@ -20,7 +20,7 @@ import {
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { DEVICE_QUOTA_REFRESH_MS as REFRESH_INTERVAL_MS } from "@codexhost/shared-contracts/constants";
-import type { HarnessAccountInspectResult } from "@codexhost/shared-contracts";
+import type { CodexAccountSummary, HarnessAccountInspectResult } from "@codexhost/shared-contracts";
 import { useOrbDeviceQuotas } from "./use-orb-device-quotas.ts";
 import { opsStripApi } from "./api.ts";
 import { publishOrbLiveQuota, subscribeLiveQuota } from "./live-quota-store.ts";
@@ -183,26 +183,36 @@ async function fetchAccountQuotas(
   refresh: boolean,
   allowCredentialRefresh: boolean,
   filter?: QuotaProbeFilter,
+  onCodexList?: (current: CodexAccountSummary | undefined) => void,
 ): Promise<AccountQuotaFetchOutcome> {
   const gate = createConcurrencyGate(QUOTA_INSPECT_CONCURRENCY);
   const skippedAccountKeys = new Set<string>();
   const skippedHarnessIds = new Set<string>();
+  const codexList = (async () => {
+    let list = await gate(() =>
+      runWithTimeout(signal, (timeoutSignal) =>
+        refresh
+          ? opsStripApi.refreshCodexAccounts(timeoutSignal)
+          : opsStripApi.listCodexAccounts(timeoutSignal),
+      ),
+    );
+    if (!signal.aborted && !refresh && list.accounts.length === 0) {
+      list = await gate(() =>
+        runWithTimeout(signal, (timeoutSignal) => opsStripApi.refreshCodexAccounts(timeoutSignal)),
+      );
+    }
+    return list;
+  })();
+  // Start peer reads alongside usage probes. A failed list cannot authorize a local merge.
+  if (onCodexList) {
+    void codexList.then(
+      (list) => onCodexList(list.accounts.find((a) => a.accountId === list.currentAccountId)),
+      () => onCodexList(undefined),
+    );
+  }
   const [codexSettled, sourcesSettled] = await Promise.allSettled([
     (async (): Promise<CodexAccountQuotaInput[]> => {
-      let list = await gate(() =>
-        runWithTimeout(signal, (timeoutSignal) =>
-          refresh
-            ? opsStripApi.refreshCodexAccounts(timeoutSignal)
-            : opsStripApi.listCodexAccounts(timeoutSignal),
-        ),
-      );
-      if (!signal.aborted && !refresh && list.accounts.length === 0) {
-        list = await gate(() =>
-          runWithTimeout(signal, (timeoutSignal) =>
-            opsStripApi.refreshCodexAccounts(timeoutSignal),
-          ),
-        );
-      }
+      const list = await codexList;
       if (signal.aborted || list.accounts.length === 0) return [];
       // Hidden accounts keep their last data; an all-hidden list is a silent no-op, not an error.
       const toInspect = filter
@@ -479,10 +489,7 @@ export function QuotaFloatingOrb({
               prefsSnapshot.knownHarnessAccountKeys,
             );
       // A local Harness cache notification is not a remote polling trigger.
-      if (remoteDue.current || options?.allowCredentialRefresh !== false) {
-        remoteDue.current = false;
-        readRemote(options?.refresh === true, probeFilter?.hiddenCodexKeys);
-      }
+      const fetchRemote = remoteDue.current || options?.allowCredentialRefresh !== false;
       void fetchAccountQuotas(
         controller.signal,
         locale,
@@ -490,6 +497,13 @@ export function QuotaFloatingOrb({
         options?.refresh === true,
         options?.allowCredentialRefresh !== false,
         probeFilter,
+        fetchRemote
+          ? (current) => {
+              if (controller.signal.aborted || settingsOpenStore.getSnapshot()) return;
+              remoteDue.current = false;
+              readRemote(options?.refresh === true, current, probeFilter?.hiddenCodexKeys);
+            }
+          : undefined,
       )
         .then((outcome) => {
           if (controller.signal.aborted) return;

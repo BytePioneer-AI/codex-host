@@ -38,6 +38,8 @@ export interface OpsAccountQuota {
   readonly accountKey: string;
   /** True for a temporary placeholder synthesized from a live session event without stable identity. */
   readonly isLivePlaceholder?: boolean;
+  /** Original local identity, retained with its readings when a refresh fails. */
+  readonly codexAccount?: CodexAccountSummary;
   readonly deviceSources?: string;
   readonly remote?: boolean;
   readonly unstableKey?: boolean;
@@ -487,6 +489,7 @@ export function summarizeAccountQuotas(input: {
     results.push({
       id: uniqueId(`codex:${account.accountId}`),
       accountKey: codexAccountKey(account.accountId),
+      codexAccount: account,
       harnessId: "codex",
       harnessName: "Codex",
       shortName: "Codex",

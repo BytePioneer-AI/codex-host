@@ -132,6 +132,19 @@ pub fn process_snapshot_with_recorded_executable(
     }
 }
 
+/// Returns the exec path recorded in `KERN_PROCARGS2` for a live macOS process,
+/// even if its executable bundle was displaced rather than unlinked. That path
+/// lives on the target's writable user stack, so use this only where process
+/// identity is proven independently (for example via `active-update-v1.lock`).
+#[cfg(target_os = "macos")]
+pub fn process_recorded_executable_path(process_id: u32) -> Result<PathBuf, PlatformError> {
+    super::macos_recorded_executable::recorded_executable_path(process_id)?.ok_or_else(|| {
+        PlatformError::NotFound(format!(
+            "recorded executable path unavailable for PID {process_id}"
+        ))
+    })
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn process_snapshot_with_recorded_executable(
     process_id: u32,

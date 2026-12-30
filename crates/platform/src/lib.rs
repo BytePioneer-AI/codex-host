@@ -155,8 +155,6 @@ pub use macos_native_harness_broker::{
     uninstall_native_harness_broker,
 };
 pub use macos_shell_path::user_shell_path;
-#[cfg(target_os = "macos")]
-pub use process::force_stop_desktop;
 pub use process::{
     ProcessSnapshot, desktop_process_ids_for_installation,
     desktop_root_process_ids_for_installation, parent_process_id, process_executable_path,
@@ -169,6 +167,8 @@ pub use process::{desktop_process_ids, desktop_root_process_ids, process_started
 pub use process::{
     desktop_process_tree, desktop_root_snapshots_for_installation, process_snapshots,
 };
+#[cfg(target_os = "macos")]
+pub use process::{force_stop_desktop, process_recorded_executable_path};
 pub use process_chain::{
     HostChainObservation, descendant_executable_pair_exists, observe_host_chain,
 };

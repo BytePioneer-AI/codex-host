@@ -309,6 +309,7 @@ export class Workspaces {
   private pinnedSetCache: ReadonlySet<string> | undefined;
   private referenceProjectRoots: ReadonlySet<string> = new Set();
   private referenceArchives: string[] | undefined;
+  private archiveHints: readonly string[] = [];
   private remoteArchives: readonly string[] = [];
   private remoteGroups: WorkspaceView[] = [];
   private officialPinnedWorkspaceIds: string[] = [];
@@ -1178,19 +1179,16 @@ export class Workspaces {
     return { sectionId };
   }
 
-  /** Ephemeral Host archive projection; shared Threads never use legacy Web archive flags. */
   setReferenceArchives(ids: readonly string[]): void {
-    const next = [...new Set(ids)];
-    if (JSON.stringify(next) === JSON.stringify(this.referenceArchives)) return;
-    this.referenceArchives = next;
-    this.broadcast({ type: "archived", archivedSessionIds: this.archivedSessionIds() });
+    this.setArchives("referenceArchives", ids);
   }
-
-  /** Confirmed remote archives augment, never replace, the local owner's projection. */
   setRemoteArchives(ids: readonly string[]): void {
+    this.setArchives("remoteArchives", ids);
+  }
+  setArchives(key: ArchiveSource, ids: Iterable<string>): void {
     const next = [...new Set(ids)];
-    if (JSON.stringify(next) === JSON.stringify(this.remoteArchives)) return;
-    this.remoteArchives = next;
+    if (JSON.stringify(next) === JSON.stringify(this[key])) return;
+    this[key] = next;
     this.broadcast({ type: "archived", archivedSessionIds: this.archivedSessionIds() });
   }
 
@@ -1564,7 +1562,8 @@ export class Workspaces {
   }
   /** Combined navigation projection; never an input to either owner's reconciliation. */
   archivedSessionIds(): string[] {
-    return [...new Set([...this.localArchivedSessionIds(), ...this.remoteArchives])];
+    const local = this.localArchivedSessionIds();
+    return [...new Set([...local, ...this.remoteArchives, ...this.archiveHints])];
   }
 
   create(
@@ -2100,3 +2099,4 @@ export class Workspaces {
     return workspace;
   }
 }
+type ArchiveSource = "referenceArchives" | "remoteArchives" | "archiveHints";

@@ -136,6 +136,7 @@ function fixture(t: TestContext) {
     sessions,
     rpc,
     handlers,
+    streams,
     dispatch,
     call,
     list,
@@ -795,7 +796,22 @@ it("hides a path-only archived Codex ancestor from the root page while retaining
 });
 
 it("counts off-page archived children before expansion and returns their IDs on cold lists", async (t) => {
-  const { host, add, call } = fixture(t);
+  const { host, add, call, workspaces, handlers, streams } = fixture(t);
+  workspaces.register(new RpcRegistry(), streams);
+  const follow = handlers.get("workspace/follow");
+  assert.ok(follow);
+  const frames: unknown[] = [];
+  const sink: StreamSink = {
+    id: "archives",
+    push(frame) {
+      frames.push(frame);
+    },
+    end() {},
+    fail() {},
+    onClose() {},
+    closed: false,
+  };
+  await follow({}, sink);
   nativeCodex(host);
   const parent = add("native-parent");
   const live = add("native-live");
@@ -822,6 +838,14 @@ it("counts off-page archived children before expansion and returns their IDs on 
   const first = await head();
   assert.equal(first.items[0]?.projections.values.threadTreeDescendantCount, 1);
   assert.deepEqual(first.archivedSessionIds, [archived.id]);
+  assert.deepEqual(workspaces.localArchivedSessionIds(), []);
+  assert.deepEqual(workspaces.archivedSessionIds(), [archived.id]);
+  const latestArchive = () =>
+    frames.findLast((frame) => (frame as { type: string }).type === "archived");
+  assert.deepEqual(latestArchive(), { type: "archived", archivedSessionIds: [archived.id] });
+  await follow({}, { ...sink, id: "reconnect" });
+  const baseline = frames.at(-1) as { value: { archivedSessionIds: string[] } };
+  assert.deepEqual(baseline.value.archivedSessionIds, [archived.id]);
   assert.ok(
     !host.requests.some((r) => r.method === "thread/read" && r.params.threadId === archived.id),
   );
@@ -830,9 +854,16 @@ it("counts off-page archived children before expansion and returns their IDs on 
   assert.ok(!children.items.some((r) => r.sessionId === archived.id));
   write.run(archived.id, 0);
   host.changed(archived.id, "thread/unarchived");
+  assert.deepEqual(workspaces.archivedSessionIds(), []);
   const next = await head();
   assert.equal(next.items[0]?.projections.values.threadTreeDescendantCount, 2);
   assert.ok(!next.archivedSessionIds.includes(archived.id));
+  assert.deepEqual(latestArchive(), { type: "archived", archivedSessionIds: [] });
+  write.run(archived.id, 1);
+  await call("session/list", { parentSessionId: parent.id });
+  assert.deepEqual(workspaces.archivedSessionIds(), [archived.id]);
+  host.changed(archived.id, "thread/deleted");
+  assert.deepEqual(workspaces.archivedSessionIds(), []);
 });
 
 it("keeps path-only Codex archives out of cold and cached child pages without losing their parent", async (t) => {

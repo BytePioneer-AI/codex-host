@@ -19,6 +19,7 @@ export class ChThreadTree {
     private readonly host: Pick<ChHostClient, "request">,
     private readonly includeHandoffs = false,
     private readonly readArchiveHints?: (parents: Record<string, string>) => Set<string>,
+    private readonly publishHints?: (ids: ReadonlySet<string>) => void,
   ) {}
 
   withArchives(ids: Iterable<string>): Set<string> {
@@ -26,11 +27,12 @@ export class ChThreadTree {
   }
 
   forgetArchiveHint(id: string): void {
-    this.archiveHints.delete(id);
+    if (this.archiveHints.delete(id)) this.publishHints?.(this.archiveHints);
   }
 
   clear(): void {
     this.archiveHints.clear();
+    this.publishHints?.(this.archiveHints);
     this.parents = {};
     this.handoffs = {};
     this.continuations.clear();
@@ -45,6 +47,7 @@ export class ChThreadTree {
         delete this.parents[child];
       }
     }
+    this.publishHints?.(this.archiveHints);
     if (Object.hasOwn(this.handoffs, id)) {
       this.handoffs = Object.fromEntries(
         Object.entries(this.handoffs).filter(([target]) => target !== id),
@@ -73,7 +76,10 @@ export class ChThreadTree {
     const tree = clientThreadTreeSchema.parse(raw);
     if (!isCurrent()) return false;
     this.parents = tree.parents;
-    if (this.readArchiveHints) this.archiveHints = this.readArchiveHints(tree.parents);
+    if (this.readArchiveHints) {
+      this.archiveHints = this.readArchiveHints(tree.parents);
+      this.publishHints?.(this.archiveHints);
+    }
     this.handoffs = tree.handoffs ?? {};
     this.indexContinuations();
     return true;

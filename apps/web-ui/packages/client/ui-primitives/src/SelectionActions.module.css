@@ -118,8 +118,8 @@
 
 @supports not (anchor-scope: --dsh-annotation-table) {
   .answer:has(> .annotationMark) :global(.md-table-wide) {
-    /* Keep the leading breakout padding but stop scrolling content at the mark. */
-    max-width: calc(100% + var(--dsh-table-lead, 0px));
+    /* Stop scrolling content at the annotation mark. */
+    max-width: 100%;
   }
 }
 

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { harnessLocalizationsSchema, harnessLocalizedTextSchema } from "./harness-presentation.js";
 import { harnessIdSchema } from "./ids.js";
 import { accountBalanceSnapshotSchema, accountCreditsSnapshotSchema } from "./thread-usage.js";
 
@@ -16,6 +17,12 @@ const httpUrlSchema = z
   .max(2048)
   .refine((value) => /^https?:\/\//iu.test(value), "URL must use http or https");
 
+const boundedLocalizedTextSchema = (maximum: number) =>
+  harnessLocalizedTextSchema.refine(
+    (entries) => Object.values(entries).every((text) => text.length <= maximum),
+    `Localized text must be at most ${maximum} characters`,
+  );
+
 export const harnessAuthPrimitiveSchema = z.enum([
   "device-code",
   "browser-oauth",
@@ -32,6 +39,7 @@ export const harnessAuthFieldOptionSchema = z.object({
   value: z.string().min(1).max(256),
   label: z.string().min(1).max(256),
   description: z.string().min(1).max(512).optional(),
+  localizations: harnessLocalizationsSchema.optional(),
 });
 export type HarnessAuthFieldOption = z.infer<typeof harnessAuthFieldOptionSchema>;
 
@@ -40,10 +48,12 @@ export const harnessAuthFieldSchema = z.object({
   label: z.string().min(1).max(256),
   type: z.enum(["secret", "text", "select"]),
   placeholder: z.string().max(256).optional(),
+  placeholderLocalizations: boundedLocalizedTextSchema(256).optional(),
   required: z.boolean().optional(),
   helpUrl: httpUrlSchema.optional(),
   options: z.array(harnessAuthFieldOptionSchema).max(64).optional(),
   defaultValue: z.string().max(1024).optional(),
+  localizations: harnessLocalizationsSchema.optional(),
 });
 export type HarnessAuthField = z.infer<typeof harnessAuthFieldSchema>;
 
@@ -55,6 +65,7 @@ export const harnessAuthMethodSchema = z.object({
   fields: z.array(harnessAuthFieldSchema).max(16).optional(),
   supportsAddSlot: z.boolean().optional(),
   remoteSupported: z.boolean().optional(),
+  localizations: harnessLocalizationsSchema.optional(),
 });
 export type HarnessAuthMethod = z.infer<typeof harnessAuthMethodSchema>;
 
@@ -95,6 +106,7 @@ export const harnessAuthActiveLoginSchema = z.object({
   canSubmitCallback: z.boolean().optional(),
   canSubmitCode: z.boolean().optional(),
   instructions: z.string().max(2048).optional(),
+  instructionsLocalizations: boundedLocalizedTextSchema(2048).optional(),
   expiresAt: z.string().min(1).max(128).optional(),
   error: z.string().min(1).max(1024).optional(),
 });

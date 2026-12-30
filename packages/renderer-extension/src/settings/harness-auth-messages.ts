@@ -1,4 +1,16 @@
+import {
+  CODEX_STANDBY_AUTH_EXPIRED_SUMMARY,
+  localizeHarnessPresentation,
+  localizeHarnessText,
+  type HarnessAuthActiveLogin,
+  type HarnessAuthField,
+  type HarnessAuthFieldOption,
+  type HarnessAuthMethod,
+  type HarnessId,
+} from "@codexhost/shared-contracts";
+
 export const harnessAuthEnglish = {
+  locale: "en",
   sectionTitle: "Sign-in & Accounts",
   accountsSectionTitle: "Agent Sign-in & Accounts",
   manageAction: "Manage",
@@ -111,6 +123,7 @@ export const harnessAuthEnglish = {
 export type HarnessAuthMessages = typeof harnessAuthEnglish;
 
 export const harnessAuthChinese: HarnessAuthMessages = {
+  locale: "zh-CN",
   sectionTitle: "登录与账号",
   accountsSectionTitle: "Agent 登录与账号",
   manageAction: "管理",
@@ -216,3 +229,86 @@ export const harnessAuthChinese: HarnessAuthMessages = {
   accountGroupExpand: "展开 {harness} 账号",
   codexStandbyAuthExpired: "凭证已过期，切换后刷新",
 };
+
+function authLocale(messages: HarnessAuthMessages): string {
+  return messages.locale || "en";
+}
+
+export function localizeHarnessAuthMethod(
+  method: HarnessAuthMethod,
+  messages: HarnessAuthMessages,
+): { readonly label: string; readonly description: string | undefined } {
+  return localizeHarnessPresentation(method, authLocale(messages));
+}
+
+export function localizeHarnessAuthMethodDescription(
+  method: HarnessAuthMethod,
+  messages: HarnessAuthMessages,
+): string | undefined {
+  return (
+    localizeHarnessAuthMethod(method, messages).description ??
+    (method.primitive === "browser-oauth" ? messages.browserOAuthMethodHint : undefined)
+  );
+}
+
+export function localizeHarnessAuthField(
+  field: HarnessAuthField,
+  messages: HarnessAuthMessages,
+): { readonly label: string; readonly placeholder: string } {
+  const locale = authLocale(messages);
+  const { label } = localizeHarnessPresentation(field, locale);
+  const placeholder = field.placeholderLocalizations
+    ? localizeHarnessText(field.placeholderLocalizations, locale) || field.placeholder || ""
+    : (field.placeholder ?? "");
+  return { label, placeholder };
+}
+
+export function localizeHarnessAuthOption(
+  option: HarnessAuthFieldOption,
+  messages: HarnessAuthMessages,
+): { readonly label: string; readonly description: string | undefined } {
+  return localizeHarnessPresentation(option, authLocale(messages));
+}
+
+export function localizeHarnessAuthInstructions(
+  active: HarnessAuthActiveLogin,
+  messages: HarnessAuthMessages,
+  fallback: string,
+): string {
+  if (active.instructionsLocalizations) {
+    const localized = localizeHarnessText(active.instructionsLocalizations, authLocale(messages));
+    if (localized) return localized;
+  }
+  return active.instructions ?? fallback;
+}
+
+/** Localizes well-known Codex multi-account guard messages while preserving other sanitized errors. */
+export function resolveCachedQuotaSummary(
+  summary: string | null | undefined,
+  messages: HarnessAuthMessages,
+): { readonly text: string; readonly expired: boolean } | null {
+  if (!summary) return null;
+  if (summary === CODEX_STANDBY_AUTH_EXPIRED_SUMMARY) {
+    return { text: messages.codexStandbyAuthExpired, expired: true };
+  }
+  return { text: summary, expired: false };
+}
+
+export function formatHarnessAuthError(
+  rawError: string,
+  messages: HarnessAuthMessages,
+  harnessId?: HarnessId,
+): string {
+  if (harnessId !== "codex") return rawError;
+  const storeMatch = /Codex credential storage is (?:configured as|currently) "([^"]+)"/iu.exec(
+    rawError,
+  );
+  if (storeMatch?.[1]) {
+    return messages.codexStoreModeUnsupported.replace("{mode}", storeMatch[1]);
+  }
+  const envMatch = /environment variable override \(([^)]+)\)/iu.exec(rawError);
+  if (envMatch?.[1]) {
+    return messages.codexEnvOverrideNotice.replace("{vars}", envMatch[1]);
+  }
+  return rawError;
+}

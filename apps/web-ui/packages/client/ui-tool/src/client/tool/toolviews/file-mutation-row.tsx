@@ -5,6 +5,7 @@ import {
   type DiffHunk,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
+import { explicitWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import type { ToolCallViewProps } from "../../contract/slots.ts";
 import { diffCardModel } from "../models/diff-card-model.ts";
 import { toolRowModel } from "../models/tool-call-model.ts";
@@ -81,12 +82,13 @@ export function FileMutationRow({
       })
     : t(model.titleKey);
   const openFileWithCardDiff: typeof openFile = (path, options) => {
+    const target = explicitWorkspacePath(path);
     const diffs = diff?.card.diffs.filter((hunk) => hunk.path === path) ?? [];
     if (diffs.length === 0) {
-      openFile(path, options);
+      openFile(target, options);
       return;
     }
-    openFile(path, {
+    openFile(target, {
       ...options,
       change: {
         origin: { kind: "tool-call", callId },

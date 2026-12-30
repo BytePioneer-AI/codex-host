@@ -18,6 +18,11 @@ export function isAbsoluteWorkspacePath(path: string): boolean {
   return path.startsWith("/") || isWindowsStylePath(path);
 }
 
+/** Keep a literal workspace directory named "~" distinct from an authored home shortcut in chat. */
+export function explicitWorkspacePath(path: string): string {
+  return /^~[/\\]/u.test(path) ? `./${path}` : path;
+}
+
 /**
  * Resolve a Workspace-relative path into the Host-facing spelling used by path operations.
  * @param cwd - Session Workspace root, when known.

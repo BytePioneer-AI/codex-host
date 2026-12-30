@@ -4,6 +4,7 @@
  * @module @deepseek-ai/dsh-file-reference/grammar
  */
 
+import { explicitWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import type { FileReferenceCandidate } from "./types.ts";
 
 /** Active `@` token ending at the editor cursor. */
@@ -76,9 +77,9 @@ export function formatFileMention(
   candidate: FileReferenceCandidate,
   preserveQuote: boolean,
 ): string | undefined {
-  const selected = candidate.kind === "directory" ? `${candidate.path}/` : candidate.path;
-  // A selected "~" directory is relative to the workspace, even when chat expands authored ~/ paths.
-  const path = /^~[/\\]/u.test(selected) ? `./${selected}` : selected;
+  const path = explicitWorkspacePath(
+    candidate.kind === "directory" ? `${candidate.path}/` : candidate.path,
+  );
   if (/[\u0000-\u001f\u007f-\u009f"]/u.test(path)) return undefined;
   const quoted = preserveQuote || /\s/u.test(path) || unquotedFilePath(path) !== path;
   if (!quoted) return `@${path}`;

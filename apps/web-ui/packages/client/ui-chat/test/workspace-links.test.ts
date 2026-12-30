@@ -1,5 +1,6 @@
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { explicitWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import { describe, expect, it, vi } from "vitest";
 import { openWorkspaceLink, resolveChatFilePath } from "../src/client/open-workspace-link.ts";
 import { parseFileLink } from "../../ui-primitives/src/markdown/file-link.ts";
@@ -32,6 +33,17 @@ describe("open a local Markdown workspace link in chat", () => {
     ["./~/a.ts", "/home/me", "./~/a.ts"],
   ])("resolves %s against the session host home %s", (path, home, expected) => {
     expect(resolveChatFilePath(path, home)).toBe(expected);
+  });
+
+  it("opens a changed file in a literal ~ directory inside the workspace", () => {
+    const sidebar = destinations();
+    const target = explicitWorkspacePath("~/app.ts");
+    openWorkspaceLink(sidebar, sessionId, cwd, resolveChatFilePath(target, "D:/Users/me"));
+    expect(sidebar.openResourceIn).toHaveBeenCalledWith(
+      sessionId,
+      `dsh-resource://file/session/${sessionId}/~/app.ts`,
+      undefined,
+    );
   });
 
   it.each([

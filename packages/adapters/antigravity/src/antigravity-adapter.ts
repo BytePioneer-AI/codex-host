@@ -1977,11 +1977,11 @@ export class AntigravitySession implements HarnessSession {
           this.#schedules.reconcileCompletedTaskIds(ids);
           if (this.#isCurrent(turn) && turn.openReplies.size > 0) this.#syncReplyBoundaries(turn);
         },
-        canSettle: () =>
+        canSettle: (transcriptConfirmed) =>
           this.#isCurrent(turn) &&
           !turn.cancelled &&
           turn.promptPhase === "submitted" &&
-          this.#schedules.hasBlockingSchedules() &&
+          (this.#schedules.hasBlockingSchedules() || transcriptConfirmed) &&
           !this.#schedules.hasBlockingBackgroundCommands() &&
           !this.#subagents.running &&
           this.#pending.size === 0 &&

@@ -16,6 +16,7 @@ import { codexhostDataDirectory } from "./external-clients.js";
 const SETTINGS_FILE = "network-proxy-v1.json";
 /** Set by the Launcher on processes whose proxy variables came from the saved settings. */
 const APPLIED_URL_ENV = "CODEXHOST_APP_PROXY_URL";
+const APPLIED_BYPASS_ENV = "CODEXHOST_APP_PROXY_BYPASS_LIST";
 
 export class NetworkProxySettingsError extends Error {
   override name = "NetworkProxySettingsError";
@@ -82,5 +83,6 @@ export async function handleNetworkProxyRequest(
   return {
     ...(await readSaved(environment)),
     appliedProxyUrl: environment[APPLIED_URL_ENV] || null,
+    appliedBypassList: environment[APPLIED_BYPASS_ENV]?.split(",").filter(Boolean) ?? [],
   };
 }

@@ -12,12 +12,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use url::Url;
 
 use crate::proxy_environment::ProxySettings;
 
 const SETTINGS_FILE: &str = "network-proxy-v1.json";
 /// Names the saved proxy address behind injected `HTTP_PROXY` / `HTTPS_PROXY` values.
 const APPLIED_URL_ENV: &str = "CODEXHOST_APP_PROXY_URL";
+/// The saved bypass list behind the injected `NO_PROXY`, so Settings can tell whether it is in use.
+const APPLIED_BYPASS_ENV: &str = "CODEXHOST_APP_PROXY_BYPASS_LIST";
 /// Carries the `NO_PROXY` list from before the saved bypass list was merged in.
 const INHERITED_NO_PROXY_ENV: &str = "CODEXHOST_APP_PROXY_INHERITED_NO_PROXY";
 const PROXY_NAMES: [&str; 3] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"];
@@ -67,11 +70,10 @@ pub(crate) fn saved_settings(data_directory: &Path) -> Option<ProxySettings> {
         eprintln!("codexhost: ignored {SETTINGS_FILE} because its content is not supported");
         return None;
     };
-    let url = saved.proxy_url?;
-    if !supported_url(&url) {
+    let Some(url) = proxy_origin(&saved.proxy_url?) else {
         eprintln!("codexhost: ignored the proxy address in {SETTINGS_FILE}");
         return None;
-    }
+    };
     Some(ProxySettings {
         http_proxy: Some(url.clone()),
         https_proxy: Some(url),
@@ -80,14 +82,24 @@ pub(crate) fn saved_settings(data_directory: &Path) -> Option<ProxySettings> {
     })
 }
 
-/// The settings contract validates addresses fully; this guards against hand-edited files.
-fn supported_url(url: &str) -> bool {
-    ["http://", "https://"].iter().any(|scheme| {
-        url.strip_prefix(scheme)
-            .is_some_and(|host| !host.is_empty())
-    }) && !url.contains(|character: char| {
-        character == '@' || character.is_whitespace() || character.is_control()
-    })
+/// Accepts and normalizes the same addresses as `networkProxyUrlSchema` in `shared-contracts`,
+/// so a hand-edited file means the same to the Launcher and to Settings.
+fn proxy_origin(value: &str) -> Option<String> {
+    let value = value.trim();
+    let (scheme, authority) = value.split_once("://")?;
+    let authority = authority.strip_suffix('/').unwrap_or(authority);
+    if !["http", "https"]
+        .iter()
+        .any(|supported| scheme.eq_ignore_ascii_case(supported))
+        || authority.is_empty()
+        || authority.contains(|character: char| {
+            matches!(character, '/' | '?' | '#' | '@' | '\\') || character.is_whitespace()
+        })
+    {
+        return None;
+    }
+    let url = Url::parse(value).ok()?;
+    (url.port() != Some(0)).then(|| url.origin().ascii_serialization())
 }
 
 /// Whether the environment names a proxy itself; an empty value counts as an explicit opt-out.
@@ -108,6 +120,10 @@ pub(crate) fn mark_applied(
     environment.retain(|(name, _)| !name.to_string_lossy().starts_with("CODEXHOST_SYSTEM_"));
     if let Some(url) = &settings.http_proxy {
         environment.push((APPLIED_URL_ENV.into(), url.into()));
+        environment.push((
+            APPLIED_BYPASS_ENV.into(),
+            settings.exceptions.join(",").into(),
+        ));
     }
     let no_proxy = inherited
         .iter()
@@ -129,8 +145,11 @@ pub(crate) fn without_applied(mut variables: Variables) -> Variables {
     };
     let applied = marker(APPLIED_URL_ENV);
     let no_proxy = marker(INHERITED_NO_PROXY_ENV);
-    variables
-        .retain(|(name, _)| !named(name, APPLIED_URL_ENV) && !named(name, INHERITED_NO_PROXY_ENV));
+    variables.retain(|(name, _)| {
+        ![APPLIED_URL_ENV, APPLIED_BYPASS_ENV, INHERITED_NO_PROXY_ENV]
+            .iter()
+            .any(|marker| named(name, marker))
+    });
     let Some(applied) = applied else {
         return variables;
     };
@@ -204,6 +223,10 @@ mod tests {
             value(&environment, "NO_PROXY"),
             Some("mine.example,*.corp.example,localhost,127.0.0.1,::1")
         );
+        assert_eq!(
+            value(&environment, APPLIED_BYPASS_ENV),
+            Some("*.corp.example")
+        );
         assert_eq!(value(&environment, "NODE_USE_ENV_PROXY"), Some("1"));
         assert_eq!(value(&environment, "CODEXHOST_SYSTEM_HTTP_PROXY"), None);
     }
@@ -271,6 +294,10 @@ mod tests {
             read(r#"{"version":1,"proxyUrl":"http://127.0.0.1:7890","bypassList":["a.example"]}"#),
             Some(app(&["a.example"]))
         );
+        assert_eq!(
+            read(r#"{"version":1,"proxyUrl":" HTTP://127.0.0.1:7890/ ","bypassList":[]}"#),
+            Some(app(&[]))
+        );
         for ignored in [
             "{",
             r#"{"version":2,"proxyUrl":"http://127.0.0.1:7890","bypassList":[]}"#,
@@ -279,6 +306,18 @@ mod tests {
             r#"{"version":1,"proxyUrl":"http://user:secret@127.0.0.1:7890","bypassList":[]}"#,
         ] {
             assert_eq!(read(ignored), None, "{ignored}");
+        }
+        for address in [
+            "http://:",
+            "http://[bad",
+            "http://proxy:99999",
+            "http://proxy:0",
+            "http://proxy:7890/path",
+            "http://proxy:7890?x=1",
+            "http:proxy:7890",
+        ] {
+            let text = serde_json::json!({ "version": 1, "proxyUrl": address, "bypassList": [] });
+            assert_eq!(read(&text.to_string()), None, "{address}");
         }
         fs::remove_dir_all(directory).unwrap();
     }

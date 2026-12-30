@@ -54,5 +54,7 @@ export const networkProxySettingsSchema = z.object({
   bypassList: bypassListSchema,
   /** The saved proxy the running Host was started with; `null` when it was not applied. */
   appliedProxyUrl: z.string().nullable(),
+  /** The bypass list that proxy was started with; empty when no saved proxy was applied. */
+  appliedBypassList: z.array(z.string()),
 });
 export type NetworkProxySettings = z.infer<typeof networkProxySettingsSchema>;

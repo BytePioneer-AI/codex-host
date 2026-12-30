@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { resolve } from "node:path";
 import { it } from "node:test";
 import { previewLaunch, previewProxyEnvironment } from "../src/preview-launch.ts";
 
@@ -14,6 +15,7 @@ it("resolves the isolated Web environment through the native Launcher", async ()
   const resolved = await previewProxyEnvironment(
     "/native/launcher",
     launch.env,
+    {},
     async (...args) => {
       assert.deepEqual(args, ["/native/launcher", ["proxy-environment"], launch.env]);
       assert.equal(args[2].CODEXHOST_RUNTIME_TOKEN, undefined);
@@ -33,10 +35,30 @@ it("resolves the isolated Web environment through the native Launcher", async ()
   assert.deepEqual(parent, original);
 });
 
+it("reads the saved proxy from the selected Host data directory without exporting it", async () => {
+  for (const [options, expected] of [
+    [{ "ch-data": "/data" }, "/data"],
+    [{ "ch-control-directory": "/data/client-hosts" }, "/data"],
+    [{ "ch-data": "/data", "ch-control-directory": "/other/client-hosts" }, "/data"],
+    [{}, undefined],
+  ] as const) {
+    const resolved = await previewProxyEnvironment(
+      "/native/launcher",
+      { PATH: "/bin" },
+      options,
+      async (_launcher, _args, env) => {
+        assert.equal(env.CODEXHOST_DATA_DIR, expected && resolve(expected));
+        return "{}";
+      },
+    );
+    assert.deepEqual(resolved, { PATH: "/bin" });
+  }
+});
+
 it("uses the native decision unchanged for direct connections and explicit opt-outs", async () => {
   for (const overlay of [{}, { NODE_USE_ENV_PROXY: "0" }]) {
     const parent = { HTTPS_PROXY: "", ...overlay };
-    const resolved = await previewProxyEnvironment("/native/launcher", parent, async () =>
+    const resolved = await previewProxyEnvironment("/native/launcher", parent, {}, async () =>
       JSON.stringify(overlay),
     );
     assert.deepEqual(resolved, parent);
@@ -45,7 +67,7 @@ it("uses the native decision unchanged for direct connections and explicit opt-o
 
 it("does not silently start Web with an unresolved network policy", async () => {
   await assert.rejects(
-    previewProxyEnvironment("/native/launcher", {}, async () => {
+    previewProxyEnvironment("/native/launcher", {}, {}, async () => {
       throw new Error("Native resolver unavailable");
     }),
     /Native resolver unavailable/u,

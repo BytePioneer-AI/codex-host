@@ -4,21 +4,23 @@
 
 ## 设置
 
-- **代理地址**：`http://host[:port]` 或 `https://host[:port]`，留空关闭。不接受账号密码、路径和查询串，因为地址会进入子进程环境变量。不接受 SOCKS，因为 Host 与 Web 自身的请求不支持；代理软件通常同时提供 HTTP 或混合端口。
+- **代理地址**：`http://host[:port]` 或 `https://host[:port]`。留空表示清除自定义代理，重启后改用环境变量或系统代理，不等于强制直连。不接受账号密码、路径和查询串，因为地址会进入子进程环境变量。不接受 SOCKS，因为 Host 与 Web 自身的请求不支持；代理软件通常同时提供 HTTP 或混合端口。
 - **绕过名单**：域名、`*.` 通配、IP 或 CIDR，以逗号分隔，合并进 `NO_PROXY`。`localhost`、`127.0.0.1`、`::1` 始终直连。CIDR 与通配的匹配方式取决于各工具对 `NO_PROXY` 的实现。
 - 保存在 `<数据目录>/network-proxy-v1.json`（0600，原子替换）。文件缺失、损坏或地址无效时按未设置处理，不阻止启动。
 
-保存后重启 CodexHost（Host 与 Web）生效，运行中的任务不受影响。设置页显示当前 Host 启动时实际采用的地址。
+保存不影响运行中的任务，重启 CodexHost（Host 与 Web）后生效。重启会中断正在运行的本地任务，请等任务完成后再重启。
+
+设置页只显示当前 Host 启动时由此设置注入的地址，并在绕过名单与启动时不同时提示重启。Host 使用环境变量或系统代理时，设置页不显示其地址。
 
 ## 优先级
 
-启动服务时由原生 Launcher（`crates/platform/src/proxy_environment.rs`）按顺序选择一个来源：
+启动服务时由原生 Launcher（`crates/platform/src/proxy_environment.rs`）按顺序选择：
 
-1. 启动环境中已有 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 任意一个（含空值）时，以环境变量为准，忽略此设置；
+1. 启动环境中已有 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 任意一个（含空值）时，以环境变量为准，忽略此设置；macOS／Windows 仍会用静态系统代理补齐其中未设置的变量，例如只设置 `HTTP_PROXY` 时，`HTTPS_PROXY` 可能来自系统代理；
 2. 此设置同时填充 `HTTP_PROXY` 与 `HTTPS_PROXY`，不再读取系统代理；
 3. macOS／Windows 的静态系统代理。
 
-Launcher 用 `CODEXHOST_APP_PROXY_URL` 和 `CODEXHOST_APP_PROXY_INHERITED_NO_PROXY` 标记由此设置注入的值。从已运行的 Host 或 Web 重启服务时，仍与标记一致的旧值会先被移除并恢复原来的 `NO_PROXY`，避免旧地址被当成用户显式设置。这两个变量是内部标记，不用于配置。
+Launcher 用 `CODEXHOST_APP_PROXY_URL`、`CODEXHOST_APP_PROXY_BYPASS_LIST` 和 `CODEXHOST_APP_PROXY_INHERITED_NO_PROXY` 标记由此设置注入的值。从已运行的 Host 或 Web 重启服务时，仍与标记一致的旧值会先被移除并恢复原来的 `NO_PROXY`，避免旧地址被当成用户显式设置。这些变量是内部标记，不用于配置。
 
 ## 范围
 

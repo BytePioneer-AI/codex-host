@@ -11,10 +11,24 @@ import {
 
 const exec = promisify(execFile);
 
-/** Apply the same native proxy policy as the shared Host and background Web, before Node starts. */
+/** The selected Host data directory, or undefined for the default one. */
+function hostDataDirectory(
+  options: Pick<PreviewOptions, "ch-data" | "ch-control-directory">,
+): string | undefined {
+  if (options["ch-data"]) return resolve(options["ch-data"]);
+  return options["ch-control-directory"]
+    ? dirname(resolve(options["ch-control-directory"]))
+    : undefined;
+}
+
+/**
+ * Apply the same native proxy policy as the shared Host and background Web, before Node starts.
+ * The data directory only tells the resolver where the saved proxy is; Web receives it as an argument.
+ */
 export async function previewProxyEnvironment(
   launcher: string,
   environment: NodeJS.ProcessEnv,
+  options: Pick<PreviewOptions, "ch-data" | "ch-control-directory">,
   run = async (command: string, args: string[], env: NodeJS.ProcessEnv) => {
     const { stdout } = await exec(command, args, {
       env,
@@ -24,10 +38,13 @@ export async function previewProxyEnvironment(
     return stdout;
   },
 ): Promise<NodeJS.ProcessEnv> {
-  const proxy = JSON.parse(await run(launcher, ["proxy-environment"], environment)) as Record<
-    string,
-    string
-  >;
+  const data = hostDataDirectory(options);
+  const proxy = JSON.parse(
+    await run(launcher, ["proxy-environment"], {
+      ...environment,
+      ...(data ? { CODEXHOST_DATA_DIR: data } : {}),
+    }),
+  ) as Record<string, string>;
   return { ...environment, ...proxy };
 }
 
@@ -112,15 +129,7 @@ export function previewLaunch(
       "--harness",
       harnesses.join(","),
       "--data",
-      resolve(
-        options.data ??
-          defaultWebDataDirectory(
-            options["ch-data"] ??
-              (options["ch-control-directory"]
-                ? dirname(resolve(options["ch-control-directory"]))
-                : undefined),
-          ),
-      ),
+      resolve(options.data ?? defaultWebDataDirectory(hostDataDirectory(options))),
       "--workspace",
       resolve(options.workspace ?? join(homedir(), "codexhost-web-preview-workspace")),
       ...(options["dev-web-ui"] ? ["--dev-web-ui", resolve(options["dev-web-ui"])] : []),

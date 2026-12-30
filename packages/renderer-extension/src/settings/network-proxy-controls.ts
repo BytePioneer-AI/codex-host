@@ -100,8 +100,13 @@ export function mountNetworkProxyControls(
     address.control.value = proxyUrl ?? "";
     bypass.control.value = bypassList.join(", ");
   };
-  const describe = ({ proxyUrl, appliedProxyUrl }: NetworkProxySettings): string => {
-    if (proxyUrl && proxyUrl === appliedProxyUrl) return copy.applied(appliedProxyUrl);
+  const describe = (settings: NetworkProxySettings): string => {
+    const { proxyUrl, appliedProxyUrl } = settings;
+    if (proxyUrl && proxyUrl === appliedProxyUrl) {
+      return settings.bypassList.join() === settings.appliedBypassList.join()
+        ? copy.applied(appliedProxyUrl)
+        : copy.bypassPending(appliedProxyUrl);
+    }
     if (appliedProxyUrl) return copy.stillApplied(appliedProxyUrl);
     return proxyUrl ? copy.notApplied : "";
   };

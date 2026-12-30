@@ -22,16 +22,22 @@ it("persists the document the Launcher reads and reports the applied proxy separ
   const settings = { proxyUrl: "http://127.0.0.1:7890", bypassList: ["*.corp.example"] };
   await expect(
     handleNetworkProxyRequest(environment, NETWORK_PROXY_SET_METHOD, settings),
-  ).resolves.toEqual({ ...settings, appliedProxyUrl: null });
+  ).resolves.toEqual({ ...settings, appliedProxyUrl: null, appliedBypassList: [] });
   expect(JSON.parse(await readFile(file(), "utf8"))).toEqual({ version: 1, ...settings });
 
   environment.CODEXHOST_APP_PROXY_URL = settings.proxyUrl;
+  environment.CODEXHOST_APP_PROXY_BYPASS_LIST = "old.example,10.0.0.0/8";
   await expect(
     handleNetworkProxyRequest(environment, NETWORK_PROXY_SET_METHOD, {
       ...settings,
       proxyUrl: null,
     }),
-  ).resolves.toEqual({ ...settings, proxyUrl: null, appliedProxyUrl: "http://127.0.0.1:7890" });
+  ).resolves.toEqual({
+    ...settings,
+    proxyUrl: null,
+    appliedProxyUrl: "http://127.0.0.1:7890",
+    appliedBypassList: ["old.example", "10.0.0.0/8"],
+  });
 });
 
 it("rejects an invalid address without touching the saved settings", async () => {
@@ -45,5 +51,10 @@ it("rejects an invalid address without touching the saved settings", async () =>
   expect(await readFile(file(), "utf8")).toBe("original");
   await expect(
     handleNetworkProxyRequest(environment, NETWORK_PROXY_GET_METHOD, {}),
-  ).resolves.toEqual({ proxyUrl: null, bypassList: [], appliedProxyUrl: null });
+  ).resolves.toEqual({
+    proxyUrl: null,
+    bypassList: [],
+    appliedProxyUrl: null,
+    appliedBypassList: [],
+  });
 });

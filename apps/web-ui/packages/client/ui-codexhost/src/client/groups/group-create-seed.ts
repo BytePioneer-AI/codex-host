@@ -1,4 +1,20 @@
-import { resolveGroupMaxAgentHops, type GroupRoom } from "@codexhost/shared-contracts";
+import {
+  resolveGroupMaxAgentHops,
+  type GroupRoom,
+  type HarnessPermissionModeId,
+} from "@codexhost/shared-contracts";
+
+export interface GroupCreateSeedMember {
+  readonly displayName: string;
+  readonly harnessId: string;
+  readonly roleSlug?: string | undefined;
+  readonly roleSnapshot?: GroupRoom["members"][number]["roleSnapshot"] | undefined;
+  /** Harness model selection key carried by templates. */
+  readonly model?: string | undefined;
+  readonly thinkingOptionId?: string | undefined;
+  readonly permissionModeId?: HarnessPermissionModeId | undefined;
+  readonly permissionTouched?: boolean | undefined;
+}
 
 export interface GroupCreateSeed {
   readonly title: string;
@@ -10,10 +26,11 @@ export interface GroupCreateSeed {
   readonly unmentionedPolicy: GroupRoom["unmentionedPolicy"];
   readonly allowAgentMentions: boolean;
   readonly maxAgentHops: number;
-  readonly members: readonly Pick<
-    GroupRoom["members"][number],
-    "displayName" | "harnessId" | "roleSlug" | "roleSnapshot"
-  >[];
+  readonly members: readonly GroupCreateSeedMember[];
+  /** Initial shared memory written after the room is created. */
+  readonly initialMemory?: string | undefined;
+  /** Shared memory byte limit applied when the room is created. */
+  readonly memoryMaxBytes?: number | undefined;
 }
 
 export function copyGroupConfiguration(room: GroupRoom): GroupCreateSeed {

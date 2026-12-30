@@ -161,6 +161,8 @@ export interface ModelCatalogModel {
   readonly fastModel?: string;
   /** Model id of this Model's Ultrafast variant when the Host advertises it. */
   readonly ultrafastModel?: string;
+  /** True when the Host defers Thinking option validation until this Model becomes active. */
+  readonly deferredThinkingValidation?: true;
   readonly reasoning?: ModelReasoning;
 }
 

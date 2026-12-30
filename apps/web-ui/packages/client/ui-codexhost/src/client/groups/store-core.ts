@@ -38,7 +38,14 @@ import type {
   HarnessId,
   ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
-import { copyGroupConfiguration, type GroupCreateSeed } from "./group-create-seed.ts";
+import type { GroupCreateSeed } from "./group-create-seed.ts";
+import {
+  buildRoomCreateSeed,
+  type CreateModalSeedOptions,
+  type TemplateMemberConfigMap,
+} from "./group-templates.ts";
+import { bumpGroupRoomActionSeq } from "./group-room-template-actions.ts";
+import { readPersistedShowInSidebar, writePersistedShowInSidebar } from "./group-store-storage.ts";
 import { clearPersistedRoomComposerDraft } from "./group-store-storage.ts";
 import { GroupRequestError, groupsApi } from "./api.ts";
 import type { GroupComposerDraftStore, GroupDraftAnnotationInput } from "./composer-drafts.ts";
@@ -48,6 +55,7 @@ import {
   deriveSessionGroupPrefixes,
   deriveSidebarGroupRooms,
   roomTimestampMs,
+  sortRooms,
   type SessionGroupPrefixInfo,
 } from "./derive.ts";
 export type { SessionGroupPrefixInfo } from "./derive.ts";
@@ -60,29 +68,8 @@ const TRIM_TAIL_TRIGGER_MESSAGES = 240;
 const MAX_CACHED_INACTIVE_MESSAGE_ROOMS = 6;
 const GROUPS_CHANGED_COALESCE_MS = 50;
 const LAST_READ_STORAGE_KEY = "codexhost.groups.lastReadSeq.v1";
-const SHOW_IN_SIDEBAR_STORAGE_KEY = "codexhost.groups.showInSidebar.v1";
 const WAKE_SUPPRESS_TTL_MS = 30 * 60_000;
 const REPLY_SUPPRESS_GRACE_MS = 15_000;
-
-function readPersistedShowInSidebar(): boolean {
-  try {
-    if (typeof window === "undefined") return true;
-    const raw = window.localStorage.getItem(SHOW_IN_SIDEBAR_STORAGE_KEY);
-    if (raw === "false" || raw === "0") return false;
-    return true;
-  } catch {
-    return true;
-  }
-}
-
-function writePersistedShowInSidebar(visible: boolean): void {
-  try {
-    if (typeof window === "undefined") return;
-    window.localStorage.setItem(SHOW_IN_SIDEBAR_STORAGE_KEY, visible ? "true" : "false");
-  } catch {
-    /* ignore storage quota or private mode errors */
-  }
-}
 
 function readPersistedLastReadSeq(): Record<string, number> {
   try {
@@ -145,6 +132,13 @@ export interface GroupStoreState {
   /** Overlay modals driven from sidebar rows or group page header. */
   readonly createModalOpen: boolean;
   readonly createSeed: GroupCreateSeed | null;
+  /** Room whose configuration is being saved as a reusable template, with its loaded memory. */
+  readonly templateSave: {
+    readonly roomId: string;
+    readonly memory: string;
+    readonly memberConfig?: TemplateMemberConfigMap | undefined;
+    readonly configFailed?: boolean | undefined;
+  } | null;
   readonly renameRoomId: string | null;
   readonly deleteRoomId: string | null;
   /** True while dissolve-triggered member archival is in flight so LazyGroupOverlays stays mounted. */
@@ -232,14 +226,6 @@ function sameMessageList(
     }
   }
   return true;
-}
-
-function sortRooms(rooms: readonly GroupRoom[]): GroupRoom[] {
-  return [...rooms].sort((left, right) => {
-    const diff = roomTimestampMs(right.updatedAt) - roomTimestampMs(left.updatedAt);
-    if (diff !== 0) return diff;
-    return left.roomId.localeCompare(right.roomId);
-  });
 }
 
 function mergeMessages(
@@ -347,6 +333,7 @@ export class GroupStoreCore {
     dismissedReturnKeys: [],
     createModalOpen: false,
     createSeed: null,
+    templateSave: null,
     renameRoomId: null,
     deleteRoomId: null,
     deleteArchiving: false,
@@ -1419,11 +1406,30 @@ export class GroupStoreCore {
     }
   }
 
-  openCreateModal(source?: GroupRoom): void {
+  openCreateModal(source?: GroupRoom, options?: CreateModalSeedOptions): void {
     if (source && !canCopyGroupConfiguration(source)) return;
+    bumpGroupRoomActionSeq();
+    const createSeed = source ? buildRoomCreateSeed(source, options) : null;
     this.store.update((draft) => {
       draft.createModalOpen = true;
-      draft.createSeed = source ? copyGroupConfiguration(source) : null;
+      draft.createSeed = createSeed;
+    });
+  }
+
+  openTemplateSaveModal(
+    roomId: string,
+    memory = "",
+    extras?: { readonly memberConfig?: TemplateMemberConfigMap; readonly configFailed?: boolean },
+  ): void {
+    bumpGroupRoomActionSeq();
+    this.store.update((draft) => {
+      draft.templateSave = { roomId, memory, ...extras };
+    });
+  }
+
+  closeTemplateSaveModal(): void {
+    this.store.update((draft) => {
+      draft.templateSave = null;
     });
   }
 
@@ -1435,6 +1441,7 @@ export class GroupStoreCore {
   }
 
   openRenameModal(roomId: string): void {
+    bumpGroupRoomActionSeq();
     this.store.update((draft) => {
       draft.renameRoomId = roomId;
     });
@@ -1447,6 +1454,7 @@ export class GroupStoreCore {
   }
 
   openDeleteModal(roomId: string): void {
+    bumpGroupRoomActionSeq();
     this.store.update((draft) => {
       draft.deleteRoomId = roomId;
     });

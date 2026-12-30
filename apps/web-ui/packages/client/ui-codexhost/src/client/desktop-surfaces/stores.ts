@@ -260,6 +260,9 @@ function buildModelCatalog(harnesses: readonly DesktopHarnessOption[]): ModelCat
           ...(model.description !== undefined ? { description: model.description } : {}),
           ...(model.fastModel !== undefined ? { fastModel: model.fastModel } : {}),
           ...(model.ultrafastModel !== undefined ? { ultrafastModel: model.ultrafastModel } : {}),
+          ...(model.deferredThinkingValidation === true
+            ? { deferredThinkingValidation: true as const }
+            : {}),
           ...(efforts.length > 0
             ? {
                 reasoning: {
@@ -781,7 +784,10 @@ export function createDesktopStores(
   const unsubModalWatch = groupStore.store.subscribe(() => {
     const snap = groupStore.store.getSnapshot();
     const modalOpen =
-      snap.createModalOpen || snap.renameRoomId !== null || snap.deleteRoomId !== null;
+      snap.createModalOpen ||
+      snap.templateSave !== null ||
+      snap.renameRoomId !== null ||
+      snap.deleteRoomId !== null;
     const wasRetained = harnessCatalogSurfaceCount > 0;
     if (modalOpen && !prevModalOpen) {
       adapter.onOpenGroupModal?.();

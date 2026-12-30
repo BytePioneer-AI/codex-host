@@ -181,6 +181,14 @@ export function deriveRoomActivity(
 }
 
 /** Parse ISO room timestamp into epoch ms with safe fallback. */
+export function sortRooms(rooms: readonly GroupRoom[]): GroupRoom[] {
+  return [...rooms].sort((left, right) => {
+    const diff = roomTimestampMs(right.updatedAt) - roomTimestampMs(left.updatedAt);
+    if (diff !== 0) return diff;
+    return left.roomId.localeCompare(right.roomId);
+  });
+}
+
 export function roomTimestampMs(iso: string): number {
   const parsed = Date.parse(iso);
   return Number.isFinite(parsed) ? parsed : 0;

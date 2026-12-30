@@ -92,6 +92,9 @@ function sanitizeModel(value: unknown): ModelCatalogModel | undefined {
     ...(typeof value.description === "string" ? { description: value.description } : {}),
     ...(typeof value.fastModel === "string" ? { fastModel: value.fastModel } : {}),
     ...(typeof value.ultrafastModel === "string" ? { ultrafastModel: value.ultrafastModel } : {}),
+    ...(value.deferredThinkingValidation === true
+      ? { deferredThinkingValidation: true as const }
+      : {}),
     ...(reasoning === undefined ? {} : { reasoning }),
   };
 }

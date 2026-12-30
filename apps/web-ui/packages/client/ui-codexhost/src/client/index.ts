@@ -1629,7 +1629,7 @@ export function apply(ctx: ClientContext): void {
             sessionStatus: scope.uiSession.sessionStatus,
             workspacesList: scope.workspaces.list,
             rolesStore: roles.store,
-            loadRoles: () => roles.load(),
+            loadRoles: () => roles.load(true),
             harnessCatalog,
             searchSessions: searchLocalSessions,
             loadSessionSummary,
@@ -1675,7 +1675,7 @@ export function apply(ctx: ClientContext): void {
           inject: (): GroupOverlaysFace => ({
             groupStore,
             rolesStore: roles.store,
-            loadRoles: () => roles.load(),
+            loadRoles: () => roles.load(true),
             harnessCatalog,
             workspacesList: scope.workspaces.list,
             sessionsList: scope.sessions.list,

@@ -7,6 +7,7 @@ import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModelCatalogDirectory } from "../src/client/catalog.ts";
+import { readCatalogSnapshot, writeCatalogSnapshot } from "../src/client/catalog-snapshot.ts";
 import { ModelDirectoryResolver } from "../src/client/service.ts";
 
 function makeMemoryStorage(): Storage {
@@ -600,6 +601,40 @@ describe("ModelCatalogDirectory SWR, seeding, and cold-boot snapshot", () => {
     );
 
     harness.dispose();
+  });
+
+  it("preserves deferredThinkingValidation through persisted catalog snapshots", () => {
+    const storage = makeMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+    vi.stubGlobal("location", { origin: "http://127.0.0.1:4400" });
+
+    const catalog: ModelCatalog = {
+      default: { provider: "claude-code", model: "claude-opus" },
+      routableProviders: ["claude-code"],
+      groups: [
+        {
+          id: "claude-code",
+          name: "Claude Code",
+          models: [
+            {
+              id: "claude-opus",
+              name: "Claude Opus",
+              deferredThinkingValidation: true,
+              reasoning: { efforts: [{ id: "low", name: "Low" }] },
+            },
+            {
+              id: "claude-sonnet",
+              name: "Claude Sonnet",
+            },
+          ],
+        },
+      ],
+      failures: [],
+    };
+    writeCatalogSnapshot(catalog, "/Users/alice");
+    const restored = readCatalogSnapshot("/Users/alice");
+    expect(restored?.catalog.groups[0]?.models[0]?.deferredThinkingValidation).toBe(true);
+    expect(restored?.catalog.groups[0]?.models[1]).not.toHaveProperty("deferredThinkingValidation");
   });
 
   it("times out hung session/modelCatalog calls without looping on passive refresh events", async () => {

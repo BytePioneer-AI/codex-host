@@ -32,6 +32,11 @@ import {
   roomRemoteHostSummaries,
 } from "./derive.ts";
 import { GroupAvatarStack } from "./GroupAvatarStack.tsx";
+import {
+  openCreateModalFromRoom,
+  openTemplateSaveFromRoom,
+  type RoomTemplateActionResult,
+} from "./group-room-template-actions.ts";
 import css from "./GroupSidebar.module.css";
 
 export interface GroupSidebarRowFace {
@@ -172,6 +177,17 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
     void groupStore
       .updateRoom({ roomId: room.roomId, pinned: !room.pinned })
       .catch(() => undefined);
+  };
+
+  const notifyRoomReadFailure = (result: RoomTemplateActionResult): void => {
+    if (!result.opened) return;
+    if (result.memoryFailed && result.configFailed) {
+      groupStore.showNotice(t("template.roomReadFailedBoth"));
+    } else if (result.memoryFailed) {
+      groupStore.showNotice(t("template.memoryReadFailed"));
+    } else if (result.configFailed) {
+      groupStore.showNotice(t("template.memberConfigReadFailed"));
+    }
   };
 
   const canExpand = memberExpand?.hasMembers === true;
@@ -355,15 +371,30 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
               {t("row.rename")}
             </MenuItemButton>
             {canCopyGroupConfiguration(room) && (
-              <MenuItemButton
-                icon={<IconCopyOutlineRegular size={14} />}
-                onSelect={() => {
-                  setMenuOpen(false);
-                  groupStore.openCreateModal(room);
-                }}
-              >
-                {t("row.copyConfiguration")}
-              </MenuItemButton>
+              <>
+                <MenuItemButton
+                  icon={<IconCopyOutlineRegular size={14} />}
+                  onSelect={() => {
+                    setMenuOpen(false);
+                    void openCreateModalFromRoom(groupStore, room.roomId).then((result) => {
+                      notifyRoomReadFailure(result);
+                    });
+                  }}
+                >
+                  {t("row.copyConfiguration")}
+                </MenuItemButton>
+                <MenuItemButton
+                  icon={<IconCopyOutlineRegular size={14} />}
+                  onSelect={() => {
+                    setMenuOpen(false);
+                    void openTemplateSaveFromRoom(groupStore, room.roomId).then((result) => {
+                      notifyRoomReadFailure(result);
+                    });
+                  }}
+                >
+                  {t("row.saveAsTemplate")}
+                </MenuItemButton>
+              </>
             )}
             <MenuItemButton
               separatorBefore

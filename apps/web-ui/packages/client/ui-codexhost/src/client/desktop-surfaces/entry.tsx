@@ -547,11 +547,21 @@ function DesktopGroupsMainApp({
   useEffect(() => {
     if (!modalOnly) return;
     const anyModal =
-      state.createModalOpen || state.renameRoomId !== null || state.deleteRoomId !== null;
+      state.createModalOpen ||
+      state.templateSave !== null ||
+      state.renameRoomId !== null ||
+      state.deleteRoomId !== null;
     if (!anyModal) {
       adapter.onClose?.();
     }
-  }, [modalOnly, state.createModalOpen, state.renameRoomId, state.deleteRoomId, adapter]);
+  }, [
+    modalOnly,
+    state.createModalOpen,
+    state.templateSave,
+    state.renameRoomId,
+    state.deleteRoomId,
+    adapter,
+  ]);
 
   return (
     <div className={modalOnly ? css.transparentShell : css.shell}>

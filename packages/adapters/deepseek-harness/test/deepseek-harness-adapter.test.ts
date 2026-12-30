@@ -338,6 +338,46 @@ describe("DeepSeek public generation selector", () => {
     await adapter.close();
   });
 
+  it.each(["rootNotFound", "emptyOutput", "unmatchedOutput"] as const)(
+    "includes sanitized taskkill exit 128 sub-reason %s in probe cleanup diagnostics",
+    async (reason) => {
+      const probeExecutable = vi.fn(() =>
+        Promise.reject(
+          new DeepSeekGenerationProbeError(
+            "processExited",
+            "DeepSeek Harness version probe failed and its process cleanup did not complete",
+            {
+              cleanupFailed: true,
+              retryable: false,
+              cause: new AggregateError([
+                new DeepSeekGenerationProbeError(
+                  "unavailable",
+                  "DeepSeek Harness version probe timed out",
+                ),
+                new Error(
+                  `Windows taskkill exited with status 128 (reason=${reason}, code=128, killed=false, stderr=raw-secret-canary)`,
+                ),
+              ]),
+            },
+          ),
+        ),
+      );
+      const adapter = new DeepSeekHarnessAdapter({}, { probeExecutable });
+      const result = await adapter.inspect();
+      expect(result).toMatchObject({
+        status: "unavailable",
+        error: {
+          code: "processExited",
+          retryable: false,
+          stage: "version",
+          diagnostic: `probe=unavailable;cleanup=cleanupFailed:taskkillExit128,${reason}`,
+        },
+      });
+      expect(JSON.stringify(result)).not.toContain("raw-secret-canary");
+      await adapter.close();
+    },
+  );
+
   it.each([
     {
       name: "timeout",

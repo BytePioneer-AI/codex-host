@@ -698,6 +698,45 @@ describe("DeepSeek executable generation probe", () => {
     });
   });
 
+  it("treats Windows root-already-exited cleanup errors as resolved for read-only version probes once closed", async () => {
+    const child = childProcess();
+    const terminateProcessTree = vi.fn(() => {
+      queueMicrotask(() => close(child, 1, null));
+      throw new Error(
+        "DeepSeek Harness process tree exit could not be confirmed: Windows root already exited",
+      );
+    });
+    const pending = probeDeepSeekExecutableGeneration(
+      { command: executable(), timeoutMs: 10, cleanupTimeoutMs: 100 },
+      dependencies(child, { terminateProcessTree }),
+    );
+    await expect(pending).rejects.toMatchObject({
+      code: "unavailable",
+      retryable: true,
+      cleanupFailed: false,
+    });
+  });
+
+  it("still reports cleanup failure when Windows root already exited but close times out", async () => {
+    const child = childProcess();
+    const terminateProcessTree = vi.fn(() => {
+      Object.assign(child, { exitCode: 1 });
+      throw new Error(
+        "DeepSeek Harness process tree exit could not be confirmed: Windows root already exited",
+      );
+    });
+    const pending = probeDeepSeekExecutableGeneration(
+      { command: executable(), timeoutMs: 10, cleanupTimeoutMs: 15 },
+      dependencies(child, { terminateProcessTree }),
+    );
+    await expect(pending).rejects.toMatchObject({
+      code: "processExited",
+      retryable: false,
+      cleanupFailed: true,
+      cause: expect.any(AggregateError),
+    });
+  });
+
   it("uses the Windows 45s cleanup budget by default but honors an explicit cleanupTimeoutMs", async () => {
     const platform = Object.getOwnPropertyDescriptor(process, "platform");
     const run = async (cleanupTimeoutMs?: number): Promise<number> => {

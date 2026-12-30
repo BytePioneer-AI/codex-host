@@ -184,13 +184,35 @@ function getDocumentCoordinator(doc: Document): DocumentConversationCoordinator 
     }
   };
 
+  let cancelScheduledNotify: (() => void) | undefined;
+  const scheduleNotify = (): void => {
+    if (cancelScheduledNotify !== undefined) return;
+    if (typeof globalThis.requestAnimationFrame === "function") {
+      const frame = globalThis.requestAnimationFrame(() => {
+        cancelScheduledNotify = undefined;
+        if (observer !== undefined) notifyAll();
+      });
+      cancelScheduledNotify = () => globalThis.cancelAnimationFrame?.(frame);
+      return;
+    }
+    let cancelled = false;
+    cancelScheduledNotify = () => {
+      cancelled = true;
+    };
+    queueMicrotask(() => {
+      if (cancelled || observer === undefined) return;
+      cancelScheduledNotify = undefined;
+      notifyAll();
+    });
+  };
+
   const ensureObserving = (): void => {
     if (observer !== undefined || typeof MutationObserver !== "function") return;
     const root = doc.body ?? doc.documentElement;
     if (root === null) return;
     observer = new MutationObserver((records) => {
       if (!shouldReconcileMutations(records)) return;
-      notifyAll();
+      scheduleNotify();
     });
     observer.observe(root, {
       childList: true,
@@ -201,6 +223,8 @@ function getDocumentCoordinator(doc: Document): DocumentConversationCoordinator 
   };
 
   const stopObserving = (): void => {
+    cancelScheduledNotify?.();
+    cancelScheduledNotify = undefined;
     observer?.disconnect();
     observer = undefined;
   };

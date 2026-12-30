@@ -727,11 +727,11 @@ export class PiRpcSession {
       this.#fast = null;
     return this.#fast ? { ...this.#state, fast: true } : this.#state;
   }
-
+  // prettier-ignore
+  get processId(): number | null { return this.#child?.pid ?? null; }
   get stderrTail(): string {
     return this.#stderrTail;
   }
-
   get isBusy(): boolean {
     return (
       this.#activeTurn !== null ||
@@ -838,7 +838,6 @@ export class PiRpcSession {
     this.#autonomousLifecycleHandler = handler;
     this.#autonomousTurnHandler = null;
   }
-
   async start(): Promise<this> {
     if (this.#child || this.#closed) throw new Error("Pi RPC Session cannot be started twice");
     const fastExtension =
@@ -849,6 +848,7 @@ export class PiRpcSession {
       this.#processAdapter === nodeProcessAdapter
         ? await ensureGotgenesExtension({ ...process.env, ...this.#options.environment })
         : undefined;
+    if (this.#closed) throw new Error("Pi RPC Session closed during startup");
     const child = this.#processAdapter.spawn({
       cwd: this.#options.cwd,
       ...(fastExtension ? { fastExtension } : {}),

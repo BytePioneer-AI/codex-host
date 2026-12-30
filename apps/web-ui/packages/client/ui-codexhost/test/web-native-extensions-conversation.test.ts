@@ -101,7 +101,11 @@ function createConversationCtx(sessionId = "sess-1", cwd = "/workspace/demo"): C
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => {
-    setTimeout(resolve, 0);
+    if (typeof requestAnimationFrame === "function") {
+      queueMicrotask(() => requestAnimationFrame(() => resolve()));
+    } else {
+      setTimeout(resolve, 0);
+    }
   });
 }
 
@@ -826,5 +830,66 @@ describe("WebExtensionApi conversation.observeMessages", () => {
     host.dispose();
     expect(msg.seat.querySelector("[data-cx-web-ext-mount]")).toBeNull();
     expect(msg.seat.querySelector("[data-cx-web-ext-message-slot]")).toBeNull();
+  });
+
+  it("coalesces rapid mutations into one animation frame and cancels pending frames on cleanup", async () => {
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextFrame = 1;
+    const raf = vi.fn((callback: FrameRequestCallback) => {
+      const id = nextFrame++;
+      frames.set(id, callback);
+      return id;
+    });
+    const cancel = vi.fn((id: number) => {
+      frames.delete(id);
+    });
+    vi.stubGlobal("requestAnimationFrame", raf);
+    vi.stubGlobal("cancelAnimationFrame", cancel);
+    try {
+      const { flow } = createConversationShell("sess-1");
+      const managed = createWebExtensionApi({
+        ctx: createConversationCtx("sess-1"),
+        document,
+        entry: createEntry("coalesce-ext"),
+        rpc: createMockRpc(),
+        onSettingsRevisionObserved: () => undefined,
+      });
+      cleanupHandles.push(() => managed.reclaim());
+      const seen: string[] = [];
+      managed.api.conversation!.observeMessages((msg) => {
+        seen.push(msg.nodeKey);
+        msg.mount().container.textContent = msg.nodeKey;
+      });
+      expect(seen).toEqual([]);
+
+      const seat = createAssistantSeat({
+        nodeKey: "a-1",
+        turn: 1,
+        text: "First",
+        streaming: false,
+        messageId: "msg-1",
+      });
+      flow.append(seat.seat);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(raf).toHaveBeenCalledTimes(1);
+      expect(seen).toEqual([]);
+      const secondParagraph = document.createElement("p");
+      secondParagraph.textContent = "second independent mutation";
+      seat.markdownRoot.append(secondParagraph);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(raf).toHaveBeenCalledTimes(1);
+      expect(seen).toEqual([]);
+
+      const firstFrame = frames.entries().next().value as [number, FrameRequestCallback];
+      frames.delete(firstFrame[0]);
+      firstFrame[1](performance.now());
+      expect(seen).toEqual(["a-1"]);
+
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      managed.reclaim();
+      expect(cancel).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

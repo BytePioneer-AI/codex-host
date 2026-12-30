@@ -3049,6 +3049,95 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
     await vi.waitFor(expectRoleConfiguration);
   });
 
+  it("targeted refresh inspects only the requested Harness", async () => {
+    const pi = { id: "pi", name: "Pi", version: "1" };
+    const claude = { id: "claude-code", name: "Claude Code", version: "1" };
+    const inspectHarness = vi.fn(async () => readyInspection("target-model"));
+    const { diagnostics } = await installChangeNotifyingProbe(inspectHarness, {
+      listHarnessPlugins: async () => ({ plugins: [pi, claude] }),
+    });
+    await vi.waitFor(() => expect(inspectHarness).toHaveBeenCalledTimes(2));
+    inspectHarness.mockClear();
+
+    await diagnostics.refreshHarness?.("local", "pi", "retry");
+    expect(inspectHarness).toHaveBeenCalledTimes(1);
+    expect(inspectHarness.mock.calls[0]?.[0]).toEqual({
+      harnessId: "pi",
+      refresh: true,
+      purpose: "availability",
+      credentialAccess: "retry",
+    });
+  });
+
+  it("preserves refresh and credentialAccess for concurrent targeted refreshes", async () => {
+    const pi = { id: "pi", name: "Pi", version: "1" };
+    const grok = { id: "grok", name: "Grok", version: "1" };
+    const initial = Promise.withResolvers<unknown>();
+    const inspectHarness = vi.fn(async (request: { harnessId: string }) =>
+      request.harnessId === "pi" || request.harnessId === "grok"
+        ? initial.promise
+        : initial.promise,
+    );
+    const { diagnostics } = await installChangeNotifyingProbe(inspectHarness, {
+      listHarnessPlugins: async () => ({ plugins: [pi, grok] }),
+    });
+    await vi.waitFor(() => expect(inspectHarness).toHaveBeenCalledTimes(2));
+    inspectHarness.mockClear();
+    const first = diagnostics.refreshHarness?.("local", "pi", "retry");
+    const second = diagnostics.refreshHarness?.("local", "grok", "retry");
+    expect(inspectHarness).not.toHaveBeenCalled();
+    initial.resolve(readyInspection("target-model"));
+    await Promise.all([first, second]);
+    const targeted = inspectHarness.mock.calls
+      .map(
+        ([input]) => input as { harnessId: string; refresh?: boolean; credentialAccess?: string },
+      )
+      .filter((input) => input.refresh === true);
+    expect(targeted).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          harnessId: "pi",
+          refresh: true,
+          credentialAccess: "retry",
+        }),
+        expect.objectContaining({
+          harnessId: "grok",
+          refresh: true,
+          credentialAccess: "retry",
+        }),
+      ]),
+    );
+    expect(targeted).toHaveLength(2);
+  });
+
+  it("does not self-wait for explicit rechecks and directory notifications queued behind one check", async () => {
+    const pi = { id: "pi", name: "Pi", version: "1" };
+    const gates: Array<ReturnType<typeof Promise.withResolvers<unknown>>> = [];
+    const inspectHarness = vi.fn(() => {
+      const gate = Promise.withResolvers<unknown>();
+      gates.push(gate);
+      return gate.promise;
+    });
+    const { diagnostics, notifyChanged } = await installChangeNotifyingProbe(inspectHarness, {
+      listHarnessPlugins: async () => ({ plugins: [pi] }),
+    });
+    await vi.waitFor(() => expect(inspectHarness).toHaveBeenCalledOnce());
+    const recheck = diagnostics.refreshHarness?.("local", "pi", "retry");
+    notifyChanged(true, "pi");
+    gates[0]!.resolve(readyInspection("initial"));
+    await vi.waitFor(() => expect(inspectHarness).toHaveBeenCalledTimes(2));
+    gates[1]!.resolve(readyInspection("recheck"));
+    await recheck;
+    await vi.waitFor(() => expect(inspectHarness).toHaveBeenCalledTimes(3));
+    gates[2]!.resolve(readyInspection("directory"));
+    await vi.waitFor(() =>
+      expect(
+        diagnostics.snapshot().hosts[0]?.agents.find(({ agent }) => agent === "pi")?.availability,
+      ).toBe("ready"),
+    );
+    expect(inspectHarness).toHaveBeenCalledTimes(3);
+  });
+
   it("loads the restored Role's catalog when a replacement invalidates its pending inspection", async () => {
     const plugin = { id: "claude-code", name: "Claude Code", version: "1" };
     const role = {

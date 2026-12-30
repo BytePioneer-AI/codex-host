@@ -32,8 +32,7 @@ function template(id: string, name = id): BrowserCustomViewportTemplate {
 }
 
 async function flush(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
+  for (let index = 0; index < 8; index += 1) await Promise.resolve();
 }
 
 function createHarness(initial: {
@@ -344,5 +343,58 @@ describe("createBrowserViewportSettingsBridge", () => {
     await harness.settle(1, true);
     expect(await savingD).toBe(true);
     expect(harness.snapshot().customViewports).toEqual([x, c, d]);
+  });
+  it("preserves chained confirmed writes when the mirror keeps lagging", async () => {
+    const x = template("x");
+    const a = template("a");
+    const b = template("b");
+    const c = template("c");
+    const harness = createHarness({ customViewports: [x] });
+
+    const savingA = harness.bridge.saveCustomViewport(a);
+    await flush();
+    harness.writes[0]!.deferred.resolve(true);
+    await flush();
+    expect(await savingA).toBe(true);
+    expect(harness.snapshot().customViewports).toEqual([x, a]);
+
+    const savingB = harness.bridge.saveCustomViewport(b);
+    await flush();
+    expect(harness.writes[1]!.value).toEqual([x, a, b]);
+    harness.writes[1]!.deferred.resolve(true);
+    await flush();
+    expect(await savingB).toBe(true);
+    expect(harness.snapshot().customViewports).toEqual([x, a, b]);
+
+    const savingC = harness.bridge.saveCustomViewport(c);
+    await flush();
+    expect(harness.writes).toHaveLength(3);
+    expect(harness.writes[2]!.value).toEqual([x, a, b, c]);
+    expect(harness.snapshot().customViewports).toEqual([x, a, b, c]);
+
+    harness.setExternal({ defaultViewport: "adaptive", customViewports: [x, a, b, c] });
+    expect(harness.snapshot().customViewports).toEqual([x, a, b, c]);
+    await harness.settle(2, true);
+    expect(await savingC).toBe(true);
+    expect(harness.snapshot().customViewports).toEqual([x, a, b, c]);
+  });
+
+  it("keeps a concurrent Host default change when deleting a non-default template", async () => {
+    const x = template("x");
+    const y = template("y");
+    const harness = createHarness({ customViewports: [x, y] });
+
+    const deleting = harness.bridge.deleteCustomViewport("x");
+    await flush();
+    expect(harness.writes).toHaveLength(1);
+    expect(harness.writes[0]!.ops).toEqual([{ op: "set", path: ["customViewports"], value: [y] }]);
+
+    harness.setExternal({ defaultViewport: "1440x900", customViewports: [y] });
+    await harness.settle(0, true);
+    expect(await deleting).toBe(true);
+    expect(harness.snapshot()).toEqual({
+      defaultViewport: "1440x900",
+      customViewports: [y],
+    });
   });
 });

@@ -38,6 +38,11 @@ export interface BrowserViewportSettingsBridgeHandle {
 type StateTransform = (state: BrowserViewportSettingsSnapshot) => BrowserViewportSettingsSnapshot;
 type ViewportSettingField = "defaultViewport" | "customViewports";
 
+interface ViewportWriteResult {
+  readonly ok: boolean;
+  readonly touched: readonly ViewportSettingField[];
+}
+
 interface PendingWrite {
   readonly transform: StateTransform;
 }
@@ -112,33 +117,34 @@ export function createBrowserViewportSettingsBridge(
     write: (
       nextState: BrowserViewportSettingsSnapshot,
       baseAccepted: BrowserViewportSettingsSnapshot,
-    ) => Promise<boolean>,
-    touched: readonly ViewportSettingField[],
+    ) => Promise<ViewportWriteResult>,
   ): Promise<boolean> => {
     const entry: PendingWrite = { transform };
     pending.push(entry);
     publish();
     const result = tail.then(async () => {
       const baseAccepted = syncBase();
+      const observedBefore = observedRaw;
       const nextState = transform(baseAccepted);
-      let ok = false;
+      let outcome: ViewportWriteResult = { ok: false, touched: [] };
       try {
-        ok = await write(nextState, baseAccepted);
+        outcome = await write(nextState, baseAccepted);
       } catch {
-        ok = false;
+        outcome = { ok: false, touched: [] };
       }
+      const ok = outcome.ok;
       if (ok) {
         const rawAfter = normalizeAccepted(deps.readAccepted());
         if (
           !sameViewportState(rawAfter, observedRaw) ||
-          !sameViewportState(rawAfter, baseAccepted)
+          !sameViewportState(rawAfter, observedBefore)
         ) {
           observedRaw = rawAfter;
           accepted = {
-            defaultViewport: touched.includes("defaultViewport")
+            defaultViewport: outcome.touched.includes("defaultViewport")
               ? nextState.defaultViewport
               : rawAfter.defaultViewport,
-            customViewports: touched.includes("customViewports")
+            customViewports: outcome.touched.includes("customViewports")
               ? nextState.customViewports
               : rawAfter.customViewports,
           };
@@ -171,12 +177,13 @@ export function createBrowserViewportSettingsBridge(
           if (value.startsWith(CUSTOM_VIEWPORT_PREFIX)) {
             const id = value.slice(CUSTOM_VIEWPORT_PREFIX.length);
             if (!baseAccepted.customViewports.some((template) => template.id === id)) {
-              return Promise.resolve(false);
+              return Promise.resolve({ ok: false, touched: ["defaultViewport"] });
             }
           }
-          return deps.set("defaultViewport", nextState.defaultViewport);
+          return deps
+            .set("defaultViewport", nextState.defaultViewport)
+            .then((ok) => ({ ok, touched: ["defaultViewport"] }));
         },
-        ["defaultViewport"],
       ),
     saveCustomViewport: (template: BrowserCustomViewportTemplate) =>
       run(
@@ -184,8 +191,10 @@ export function createBrowserViewportSettingsBridge(
           ...state,
           customViewports: upsertCustomViewportTemplate(state.customViewports, template),
         }),
-        (nextState) => deps.set("customViewports", nextState.customViewports),
-        ["customViewports"],
+        (nextState) =>
+          deps
+            .set("customViewports", nextState.customViewports)
+            .then((ok) => ({ ok, touched: ["customViewports"] })),
       ),
     deleteCustomViewport: (id) =>
       run(
@@ -210,9 +219,13 @@ export function createBrowserViewportSettingsBridge(
                 ]
               : []),
           ];
-          return deps.mutate(ops);
+          return deps.mutate(ops).then((ok) => ({
+            ok,
+            touched: resetDefault
+              ? (["customViewports", "defaultViewport"] as const)
+              : (["customViewports"] as const),
+          }));
         },
-        ["customViewports", "defaultViewport"],
       ),
   };
 

@@ -82,6 +82,51 @@ function resolveWindowsShimToken(token: string, shimDirectory: string): string |
   return resolved;
 }
 
+const BATCH_FD_PREFIX_BOUNDARY_PATTERN = /[\s()&|<>;]/u;
+const BATCH_REDIRECTION_HANDLE_PATTERN = /[0-9-]/u;
+const BATCH_REDIRECTION_STOP_PATTERN = /[\s&|<>()]/u;
+
+function consumeBatchRedirection(line: string, start: number): number | undefined {
+  let cursor = start;
+  const ch = line[cursor] ?? "";
+  if (ch >= "0" && ch <= "9") {
+    const prev = cursor === 0 ? undefined : line[cursor - 1];
+    if (prev !== undefined && !BATCH_FD_PREFIX_BOUNDARY_PATTERN.test(prev)) {
+      return undefined;
+    }
+    const next = line[cursor + 1];
+    if (next !== ">" && next !== "<") return undefined;
+    cursor += 1;
+  }
+
+  const op = line[cursor];
+  if (op !== ">" && op !== "<") return undefined;
+  cursor += 1;
+  if (op === ">" && line[cursor] === ">") {
+    cursor += 1;
+  }
+
+  if (line[cursor] === "&" && BATCH_REDIRECTION_HANDLE_PATTERN.test(line[cursor + 1] ?? "")) {
+    return cursor + 2;
+  }
+
+  while (line[cursor] === " " || line[cursor] === "\t") {
+    cursor += 1;
+  }
+  if (line[cursor] === '"') {
+    cursor += 1;
+    while (cursor < line.length && line[cursor] !== '"') {
+      cursor += 1;
+    }
+    if (line[cursor] === '"') cursor += 1;
+    return cursor;
+  }
+  while (cursor < line.length && !BATCH_REDIRECTION_STOP_PATTERN.test(line[cursor]!)) {
+    cursor += 1;
+  }
+  return cursor;
+}
+
 function splitCommandSegments(line: string): string[] {
   const segments: string[] = [];
   let current = "";
@@ -91,13 +136,29 @@ function splitCommandSegments(line: string): string[] {
     if (ch === '"') {
       inQuotes = !inQuotes;
       current += ch;
-    } else if (!inQuotes && (ch === "&" || ch === "|")) {
-      const trimmed = current.trim();
-      if (trimmed) segments.push(trimmed);
-      current = "";
-    } else {
-      current += ch;
+      continue;
     }
+    if (!inQuotes) {
+      if (ch === "&" || ch === "|") {
+        const trimmed = current.trim();
+        if (trimmed) segments.push(trimmed);
+        current = "";
+        continue;
+      }
+      // Keep unquoted batch grouping parens out of adjacent args so wrappers
+      // like `IF EXIST ... (node ... %*)` still match passthrough checks.
+      if (ch === "(" || ch === ")") {
+        current += " ";
+        continue;
+      }
+      const redirectionEnd = consumeBatchRedirection(line, i);
+      if (redirectionEnd !== undefined) {
+        current += " ";
+        i = redirectionEnd - 1;
+        continue;
+      }
+    }
+    current += ch;
   }
   const trimmed = current.trim();
   if (trimmed) segments.push(trimmed);

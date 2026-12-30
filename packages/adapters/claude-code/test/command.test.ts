@@ -240,6 +240,14 @@ describe("Claude Code executable resolution", () => {
       String.raw`"C:\node\node.exe" "C:\tools\router.mjs" --flag %*`,
       String.raw`"C:\native\claude.exe" --flag %*`,
       String.raw`"C:\node\node.exe" "C:\tools\router.mjs" %1 %2`,
+      String.raw`@IF EXIST "%~dp0\cli.js" (node "%~dp0\cli.js" claude %*)`,
+      String.raw`node "%~dp0\cli.js" --flag %* 2>&1`,
+      String.raw`node "%~dp0\cli.js" 2 %*`,
+      String.raw`node "%~dp0\cli.js" %* 2`,
+      String.raw`node "%~dp0\cli.js" %* 2foo>nul`,
+      String.raw`node "%~dp0\cli.js" %* 10>nul`,
+      String.raw`node "%~dp0\cli.js" %* ">not-a-redirect"`,
+      String.raw`node "%~dp0\cli.js" %* "(arg)"`,
       [
         "@echo off",
         'if "%~1"=="route" (',
@@ -286,6 +294,36 @@ describe("Claude Code executable resolution", () => {
       label: "IF EXIST guard with direct passthrough invocation",
       content: String.raw`@IF EXIST "C:\native\claude.exe" "C:\native\claude.exe" %*`,
       expected: String.raw`C:\native\claude.exe`,
+    },
+    {
+      label: "IF EXIST guard with parenthesized passthrough invocation",
+      content: String.raw`@IF EXIST "%~dp0\cli.js" (node "%~dp0\cli.js" %*)`,
+      expected: String.raw`C:\tools\cli.js`,
+    },
+    {
+      label: "IF EXIST guard with spaced closing parenthesis",
+      content: String.raw`@IF EXIST "%~dp0\cli.js" ( node "%~dp0\cli.js" %* )`,
+      expected: String.raw`C:\tools\cli.js`,
+    },
+    {
+      label: "2>&1 redirection after passthrough args",
+      content: String.raw`node "%~dp0\cli.js" %* 2>&1`,
+      expected: String.raw`C:\tools\cli.js`,
+    },
+    {
+      label: "1>&2 and file redirections after passthrough args",
+      content: String.raw`node "%~dp0\cli.js" %* >"C:\tools\out (1).log" 2>nul 1>&2`,
+      expected: String.raw`C:\tools\cli.js`,
+    },
+    {
+      label: "append and nul redirections inside parenthesized IF EXIST guard",
+      content: String.raw`@IF EXIST "%~dp0\cli.js" (node "%~dp0\cli.js" %* >>log.txt 2>&1)`,
+      expected: String.raw`C:\tools\cli.js`,
+    },
+    {
+      label: "quoted path containing parentheses",
+      content: String.raw`node "C:\Program Files (x86)\claude\cli.js" %*`,
+      expected: String.raw`C:\Program Files (x86)\claude\cli.js`,
     },
   ])("resolves valid Windows claude.cmd shim with $label", ({ content, expected }) => {
     const shim = String.raw`C:\tools\claude.cmd`;

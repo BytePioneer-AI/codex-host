@@ -1054,7 +1054,7 @@ export class WebGit {
     // 2. Bounded shallow scan for sub-repositories / submodules.
     const subrepos = await this.scanShallowSubrepos(workspaceRoot, candidates, signal);
 
-    await collectExtraWorkspaceGitRepos({
+    const rootErrors = await collectExtraWorkspaceGitRepos({
       workspaceRoot,
       extraRoots: extraRoots ?? this.workspaces.fileWorkspaceRoots?.(sessionId) ?? [],
       candidates,
@@ -1120,7 +1120,7 @@ export class WebGit {
     const candidate = (item: (typeof list)[number]) =>
       item.isMainWorktree !== true && (item.kind === "worktree" || item.kind === "current");
     const hosts = list.some(candidate) ? await this.readHostManagedWorktreeRoots() : [];
-    return formatDiscoveredGitRepos(
+    const result = formatDiscoveredGitRepos(
       list,
       workspaceRoot,
       formatDisplayPath,
@@ -1128,6 +1128,8 @@ export class WebGit {
       (item) =>
         candidate(item) && isManagedWorktreeRepoRoot(item.repoRoot, this.environment, hosts),
     );
+    if (rootErrors.length) result.rootErrors = rootErrors;
+    return result;
   }
 
   async addRepo(
@@ -1304,11 +1306,7 @@ export class WebGit {
       return { kind: "not-repo" };
     }
 
-    if (
-      typeof repoPath !== "string" ||
-      repoPath.length === 0 ||
-      CONTROL_CHAR_PATTERN.test(repoPath)
-    ) {
+    if (typeof repoPath !== "string" || !repoPath || CONTROL_CHAR_PATTERN.test(repoPath)) {
       return { kind: "invalid-repo" };
     }
 
@@ -1333,6 +1331,8 @@ export class WebGit {
     if (discovered.repos.some((entry) => entry.repoRoot === canonicalRequested)) {
       return { kind: "repo", repoRoot: canonicalRequested };
     }
+    const failure = discovered.rootErrors?.find((entry) => entry.root === canonicalRequested);
+    if (failure) throw new RpcError(failure.code, failure.message);
     return { kind: "invalid-repo" };
   }
 

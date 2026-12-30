@@ -2596,24 +2596,10 @@ export class GroupRoomHost {
     this.#compactedRoomThreads.delete(roomThreadKey(saved.roomId, member.threadId));
     this.#excludeUnresolvedCompaction(saved.roomId, previousThreadId);
     this.#excludeUnresolvedCompaction(saved.roomId, member.threadId);
-    const migratedWake = this.#carriedWake(
-      saved.roomId,
-      previousThreadId,
-      member.memberId,
-      matchingFlight ? { ...matchingFlight.wake, memberId: member.memberId } : undefined,
-    );
-    this.#clearPending(
-      saved.roomId,
-      (wake, wakeThreadId) =>
-        wakeThreadId === previousThreadId || wake.memberId === member.memberId,
-    );
-    if (migratedWake && member.status === "active") {
-      const nextWake: Wake =
-        migratedWake.hop === 0
-          ? { ...migratedWake, relayGeneration: this.#relayGeneration(saved.roomId) }
-          : migratedWake;
-      this.#enqueue(member.threadId, nextWake);
-    }
+    this.#moveSeatWakes(saved, member, previousThreadId, {
+      keepCursor: true,
+      claimed: matchingFlight?.wake,
+    });
     return {
       roomId: saved.roomId,
       roomTitle: saved.title,
@@ -3292,34 +3278,16 @@ export class GroupRoomHost {
     this.#compactedRoomThreads.delete(roomThreadKey(roomId, nextKey));
     this.#excludeUnresolvedCompaction(roomId, previousKey);
     this.#excludeUnresolvedCompaction(roomId, nextKey);
-    const carried =
-      options.keepCursor === true
-        ? this.#carriedWake(roomId, previousKey, member.memberId)
-        : undefined;
-    this.#clearPending(
-      roomId,
-      (wake, wakeThreadKey) => wakeThreadKey === previousKey || wake.memberId === member.memberId,
-    );
-    let awakened = false;
-    if (member.status === "active") {
-      if (carried !== undefined) {
-        this.#enqueue(
-          nextKey,
-          carried.hop === 0
-            ? { ...carried, relayGeneration: this.#relayGeneration(roomId) }
-            : carried,
-        );
-        awakened = true;
-      } else if (options.keepCursor !== true && options.redeliverFrom !== undefined) {
-        this.#enqueue(nextKey, {
-          roomId,
-          memberId: member.memberId,
-          epoch: room.humanEpoch,
-          hop: 0,
-          relayGeneration: this.#relayGeneration(roomId),
-        });
-        awakened = true;
-      }
+    let awakened = this.#moveSeatWakes(saved, member, previousKey, options);
+    if (member.status === "active" && !options.keepCursor && options.redeliverFrom !== undefined) {
+      this.#enqueue(nextKey, {
+        roomId,
+        memberId: member.memberId,
+        epoch: room.humanEpoch,
+        hop: 0,
+        relayGeneration: this.#relayGeneration(roomId),
+      });
+      awakened = true;
     }
     return {
       room: this.#withRuntimeState(saved),
@@ -4194,27 +4162,44 @@ export class GroupRoomHost {
     if (changed && this.#isThreadDeferred(threadId)) this.#schedulePendingChanged(wake.roomId);
   }
 
-  /**
-   * The single wake a seat keeps when it moves to another Thread: `claimed` when a Turn already
-   * started, otherwise the queued wake that would have run next.
-   */
-  #carriedWake(
-    roomId: string,
-    previousThreadId: string,
-    memberId: string,
-    claimed?: Wake,
-  ): Wake | undefined {
-    let carried = claimed;
-    let anyPrivate = Boolean(claimed?.private);
-    for (const [wakeThreadId, wakes] of this.#pending) {
-      for (const wake of wakes.values()) {
-        if (wake.roomId !== roomId) continue;
-        if (wakeThreadId !== previousThreadId && wake.memberId !== memberId) continue;
-        if (wake.private) anyPrivate = true;
-        if (!carried || preferWake(wake, carried)) carried = { ...wake, memberId };
+  /** Reset and handoff keep the ordinary unread batch and each still-current alert separately. */
+  #moveSeatWakes(
+    room: GroupRoom,
+    member: GroupMember,
+    previousKey: string,
+    options: { keepCursor?: boolean; claimed?: Wake | undefined },
+  ): boolean {
+    let ordinary: Wake | undefined;
+    let anyPrivate = false;
+    const alerts: Wake[] = [];
+    const carry = (wake: Wake) => {
+      if (wake.failureAlert) {
+        if (isCurrentFailureAlert(room, wake)) alerts.push(wake);
+        return;
       }
+      anyPrivate ||= Boolean(wake.private);
+      if (!ordinary || preferWake(wake, ordinary)) ordinary = wake;
+    };
+    if (options.claimed) carry(options.claimed);
+    this.#clearPending(room.roomId, (wake, key) => {
+      if (key !== previousKey && wake.memberId !== member.memberId) return false;
+      if (options.keepCursor) carry(wake);
+      return true;
+    });
+    if (member.status !== "active") return false;
+    const nextKey = memberThreadKey(member);
+    if (ordinary) {
+      this.#keepWake(nextKey, {
+        ...ordinary,
+        memberId: member.memberId,
+        ...(anyPrivate ? { private: true } : {}),
+        ...(ordinary.hop === 0 ? { relayGeneration: this.#relayGeneration(room.roomId) } : {}),
+      });
     }
-    return carried ? { ...carried, ...(anyPrivate ? { private: true } : {}) } : undefined;
+    for (const alert of alerts) this.#keepWake(nextKey, alert);
+    if (!ordinary && !alerts.length) return false;
+    this.threadIdle(nextKey);
+    return true;
   }
 
   threadIdle(threadId: string): void {
@@ -4392,6 +4377,8 @@ export class GroupRoomHost {
           this.#schedulePendingChanged(wake.roomId);
           return null;
         }
+        // A rebind replay has a cursor, not a trigger. Only a delivered message can identify it.
+        wake.triggerSeq ??= packed.latestPublicSeq;
         const memoryDelivered = !memoryUnavailable && packed.memoryDelivered;
         return {
           room: activeRoom,

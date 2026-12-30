@@ -1,5 +1,5 @@
 import type { GroupRoom } from "@codexhost/shared-contracts";
-import { IconWarningOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, IconWarningOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
@@ -34,13 +34,13 @@ export function GroupReplyWarning({
           </span>
         </div>
         {!member.hostId && !room.remote && (
-          <button
-            type="button"
-            className={css.needsYouAction}
+          <Button
+            variant="outline"
+            size="sm"
             onClick={() => groupStore.jumpToMemberThread(room.roomId, member.threadId)}
           >
             {t("member.openThread")}
-          </button>
+          </Button>
         )}
       </div>
     </div>

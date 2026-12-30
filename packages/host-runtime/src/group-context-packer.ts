@@ -900,6 +900,7 @@ export function packGroupContextWithImages(
   memoryDelivered: boolean;
   packedMessageCount: number;
   unreadMessageCount: number;
+  latestPublicSeq: number | undefined;
   hasPrivateMessages: boolean;
 } {
   const isRemoteMember = member.hostId !== undefined;
@@ -1088,6 +1089,7 @@ export function packGroupContextWithImages(
     memoryDelivered,
     packedMessageCount: packedMessages.length,
     unreadMessageCount: unread.length,
+    latestPublicSeq: hasPrivateMessages ? undefined : packedMessages[0]?.seq,
     hasPrivateMessages,
   };
 }

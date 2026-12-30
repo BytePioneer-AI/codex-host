@@ -425,6 +425,7 @@
 }
 
 .statusPillNeedsYou {
+  font-variant-numeric: tabular-nums;
   background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 15%, transparent);
   color: var(--dsw-alias-state-warn-primary);
 }

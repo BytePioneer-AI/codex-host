@@ -311,4 +311,38 @@ describe("createBrowserViewportSettingsBridge", () => {
     expect(harness.snapshot().defaultViewport).toBe("custom:b");
     expect(harness.accepted().defaultViewport).toBe("custom:b");
   });
+  it("keeps concurrent Host templates when a default write settles", async () => {
+    const x = template("x");
+    const c = template("c");
+    const d = template("d");
+    const harness = createHarness({ customViewports: [x] });
+
+    const setDefault = harness.bridge.setDefaultViewport("1440x900");
+    await flush();
+    expect(harness.writes).toHaveLength(1);
+
+    harness.setExternal({
+      defaultViewport: "adaptive",
+      customViewports: [x, c],
+    });
+    expect(harness.snapshot()).toEqual({
+      defaultViewport: "1440x900",
+      customViewports: [x, c],
+    });
+    await harness.settle(0, true);
+    expect(await setDefault).toBe(true);
+    expect(harness.snapshot()).toEqual({
+      defaultViewport: "1440x900",
+      customViewports: [x, c],
+    });
+
+    const savingD = harness.bridge.saveCustomViewport(d);
+    await flush();
+    expect(harness.writes).toHaveLength(2);
+    expect(harness.writes[1]!.field).toBe("customViewports");
+    expect(harness.writes[1]!.value).toEqual([x, c, d]);
+    await harness.settle(1, true);
+    expect(await savingD).toBe(true);
+    expect(harness.snapshot().customViewports).toEqual([x, c, d]);
+  });
 });

@@ -36,6 +36,7 @@ export interface BrowserViewportSettingsBridgeHandle {
 }
 
 type StateTransform = (state: BrowserViewportSettingsSnapshot) => BrowserViewportSettingsSnapshot;
+type ViewportSettingField = "defaultViewport" | "customViewports";
 
 interface PendingWrite {
   readonly transform: StateTransform;
@@ -112,6 +113,7 @@ export function createBrowserViewportSettingsBridge(
       nextState: BrowserViewportSettingsSnapshot,
       baseAccepted: BrowserViewportSettingsSnapshot,
     ) => Promise<boolean>,
+    touched: readonly ViewportSettingField[],
   ): Promise<boolean> => {
     const entry: PendingWrite = { transform };
     pending.push(entry);
@@ -126,8 +128,25 @@ export function createBrowserViewportSettingsBridge(
         ok = false;
       }
       if (ok) {
-        accepted = nextState;
-        localConfirmed = true;
+        const rawAfter = normalizeAccepted(deps.readAccepted());
+        if (
+          !sameViewportState(rawAfter, observedRaw) ||
+          !sameViewportState(rawAfter, baseAccepted)
+        ) {
+          observedRaw = rawAfter;
+          accepted = {
+            defaultViewport: touched.includes("defaultViewport")
+              ? nextState.defaultViewport
+              : rawAfter.defaultViewport,
+            customViewports: touched.includes("customViewports")
+              ? nextState.customViewports
+              : rawAfter.customViewports,
+          };
+          localConfirmed = false;
+        } else {
+          accepted = nextState;
+          localConfirmed = true;
+        }
       }
       const index = pending.indexOf(entry);
       if (index !== -1) pending.splice(index, 1);
@@ -157,6 +176,7 @@ export function createBrowserViewportSettingsBridge(
           }
           return deps.set("defaultViewport", nextState.defaultViewport);
         },
+        ["defaultViewport"],
       ),
     saveCustomViewport: (template: BrowserCustomViewportTemplate) =>
       run(
@@ -165,6 +185,7 @@ export function createBrowserViewportSettingsBridge(
           customViewports: upsertCustomViewportTemplate(state.customViewports, template),
         }),
         (nextState) => deps.set("customViewports", nextState.customViewports),
+        ["customViewports"],
       ),
     deleteCustomViewport: (id) =>
       run(
@@ -191,6 +212,7 @@ export function createBrowserViewportSettingsBridge(
           ];
           return deps.mutate(ops);
         },
+        ["customViewports", "defaultViewport"],
       ),
   };
 

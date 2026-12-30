@@ -187,3 +187,37 @@ export function parseGroupMentions(input: {
     memberIds,
   };
 }
+
+/**
+ * Find structured `group-member://` targets outside Markdown code and annotation prefixes that
+ * do not match any non-removed room member's ID or handle. Does not guess by display name.
+ */
+export function findUnknownGroupMentionTargets(
+  content: string,
+  members: readonly GroupMember[],
+): string[] {
+  const prose = maskGroupMentionCode(stripResponseAnnotationsPrefix(content));
+  const byMemberId = new Set<string>();
+  const byHandle = new Set<string>();
+  for (const member of members) {
+    if (member.status === "removed") continue;
+    byMemberId.add(member.memberId);
+    const handleKey = member.handle.trim().toLowerCase();
+    if (handleKey.length > 0 && handleKey !== GROUP_MEMBER_MENTION_ALL_TARGET) {
+      byHandle.add(handleKey);
+    }
+  }
+  const unknown: string[] = [];
+  const seen = new Set<string>();
+  for (const segment of splitGroupMentionSegments(prose)) {
+    if (segment.kind !== "mention") continue;
+    const target = segment.target.trim();
+    const lower = target.toLowerCase();
+    if (lower === GROUP_MEMBER_MENTION_ALL_TARGET) continue;
+    if (byMemberId.has(target) || byHandle.has(lower)) continue;
+    if (seen.has(target)) continue;
+    seen.add(target);
+    unknown.push(target);
+  }
+  return unknown;
+}

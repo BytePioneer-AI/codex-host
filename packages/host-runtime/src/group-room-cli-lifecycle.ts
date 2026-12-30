@@ -31,6 +31,7 @@ import {
   type RemotePeerHostId,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
+import { findUnknownGroupMentionTargets } from "./group-mention-parser.js";
 import type { GroupRoomStore } from "./group-room-host.js";
 
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
@@ -632,6 +633,16 @@ export function prepareGroupCliPost<TFlight extends GroupCliPostFlightLike>(
       if (!target) throw invalid(`Unknown group handle @${handle}`);
       return target.memberId;
     });
+  if (threadId) {
+    const unknownTargets = findUnknownGroupMentionTargets(input.content, room.members);
+    if (unknownTargets.length > 0) {
+      const label =
+        unknownTargets.length === 1
+          ? `Unknown group member mention target: ${unknownTargets[0]}`
+          : `Unknown group member mention targets: ${unknownTargets.join(", ")}`;
+      throw invalid(`${label}. Refresh the member list or use --to @handle.`);
+    }
+  }
   return {
     kind: "message",
     params: {

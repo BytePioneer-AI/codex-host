@@ -4352,6 +4352,137 @@ it("deduplicates CLI group post and final turn completion within the same turn",
   }
 });
 
+it("rejects unknown structured group-member:// targets on agent group post without appending while keeping code examples, valid mentions, and normal final replies intact", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const activeTurns = new Map<string, string>();
+  const knownThreads = new Map<
+    string,
+    {
+      threadId: ReturnType<typeof hostThreadIdSchema.parse>;
+      harnessId: ReturnType<typeof harnessIdSchema.parse>;
+    }
+  >();
+  const delivered: Array<{ threadId: string; turnId: string; context: string }> = [];
+  let nextTurn = 0;
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+    createThread: async ({ harnessId }) => {
+      const threadId = hostThreadIdSchema.parse(
+        `thread-unknown-mention-${++nextTurn}-${harnessId}`,
+      );
+      knownThreads.set(threadId, { threadId, harnessId });
+      return { threadId };
+    },
+    startTurn: async (threadId, context, claim) => {
+      if (!claim()) return null;
+      const turnId = `turn-unknown-mention-${++nextTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, turnId, context });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" },
+        { kind: "harness", harnessId: "pi", handle: "b", displayName: "Beta" },
+        { kind: "harness", harnessId: "pi", handle: "c", displayName: "Gamma" },
+      ],
+    });
+    const [a, b, c] = room.members;
+    const removed = await host.removeMember({ roomId: room.roomId, memberId: c!.memberId });
+    expect(removed.room.members.find((m) => m.memberId === c!.memberId)?.status).toBe("removed");
+
+    const unknownId = "00000000-0000-4000-8000-000000000000";
+    const unknownLink = formatGroupMemberMentionLink("Beta", unknownId);
+    const removedLink = formatGroupMemberMentionLink("Gamma", c!.memberId);
+    const validLink = formatGroupMemberMentionLink("Beta", b!.memberId);
+
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} hand off to Beta`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    const aTurn = delivered[0]!;
+    const baselineSeq = (await host.read({ roomId: room.roomId })).messages.length;
+
+    // 1. Unknown member UUID (even when label matches real display name "Beta") is rejected before write.
+    await expect(
+      host.postFromCli({ roomId: room.roomId, content: `${unknownLink} 请接续` }, [], a!.threadId),
+    ).rejects.toMatchObject({
+      code: "INVALID_ARGUMENT",
+      message: expect.stringMatching(new RegExp(`${unknownId}.*--to @handle`, "u")),
+    });
+    await expect(
+      host.postFromCli({ roomId: room.roomId, content: `${removedLink} 请接续` }, [], a!.threadId),
+    ).rejects.toMatchObject({
+      code: "INVALID_ARGUMENT",
+      message: expect.stringMatching(new RegExp(`${c!.memberId}.*--to @handle`, "u")),
+    });
+    expect((await host.read({ roomId: room.roomId })).messages).toHaveLength(baselineSeq);
+    expect(delivered).toHaveLength(1);
+
+    // 2. Fenced code block, indented code, and inline code examples are not falsely rejected.
+    const codeExample = [
+      "示例格式：",
+      "```md",
+      `${unknownLink} 请接续`,
+      "```",
+      `行内示例：\`${unknownLink}\``,
+    ].join("\n");
+    const exampleRes = await host.postFromCli(
+      { roomId: room.roomId, content: codeExample },
+      [],
+      a!.threadId,
+    );
+    expect(exampleRes.message.mentionedMemberIds).toEqual([]);
+    expect(exampleRes.awakenedMemberIds).toEqual([]);
+
+    // 3. Valid member ID still resolves and wakes Beta.
+    const validRes = await host.postFromCli(
+      { roomId: room.roomId, content: `${validLink} 请接续` },
+      [],
+      a!.threadId,
+    );
+    expect(validRes.message.mentionedMemberIds).toEqual([b!.memberId]);
+    expect(validRes.awakenedMemberIds).toEqual([b!.memberId]);
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+
+    // 4. Normal assistant final reply (non-CLI groupTurnFinal path) keeps original behavior.
+    activeTurns.delete(a!.threadId);
+    host.turnCompleted(a!.threadId, aTurn.turnId, () => `说明：${unknownLink} 未触发`);
+    await vi.waitFor(async () =>
+      expect((await host.read({ roomId: room.roomId })).messages.at(-1)?.content).toBe(
+        `说明：${unknownLink} 未触发`,
+      ),
+    );
+    expect((await host.read({ roomId: room.roomId })).messages.at(-1)?.mentionedMemberIds).toEqual(
+      [],
+    );
+
+    // 5. Non-agent CLI post (human/external dispatch client without threadId) keeps original behavior.
+    const humanCliRes = await host.postFromCli(
+      { roomId: room.roomId, content: `外部：${unknownLink}` },
+      [],
+      undefined,
+    );
+    expect(humanCliRes.message.senderType).toBe("user");
+    expect(humanCliRes.message.mentionedMemberIds).toEqual([]);
+  } finally {
+    host.close();
+  }
+});
+
 it("does not suppress a later final @mention after a CLI progress post once the target finishes, a steer intervenes, or the echo window expires", async () => {
   const fixture = createFixture();
   fixtures.push(fixture);

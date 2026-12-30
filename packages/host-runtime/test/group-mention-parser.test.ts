@@ -5,7 +5,11 @@ import {
   stripGroupMentionLinks,
 } from "@codexhost/shared-contracts";
 import { expect, it } from "vitest";
-import { canonicalizeAgentGroupMentions, parseGroupMentions } from "../src/group-mention-parser.js";
+import {
+  canonicalizeAgentGroupMentions,
+  findUnknownGroupMentionTargets,
+  parseGroupMentions,
+} from "../src/group-mention-parser.js";
 import { groupMember } from "./group-chat-fixture.js";
 
 it("matches structured group-member:// carriers by memberId or handle and ignores code or plain @text", () => {
@@ -266,4 +270,49 @@ it("ignores mentions inside <response-annotations> and routes only from the user
     mentionAll: false,
     addressed: false,
   });
+});
+
+it("finds unknown structured group-member:// targets outside code without guessing by display name", () => {
+  const alice = groupMember("alice", { displayName: "Alice" });
+  const muted = groupMember("muted", { displayName: "Muted", status: "muted" });
+  const removed = groupMember("removed", { displayName: "Removed", status: "removed" });
+  const unknownA = "00000000-0000-4000-8000-000000000001";
+  const unknownB = "00000000-0000-4000-8000-000000000002";
+
+  const content = [
+    "```md",
+    formatGroupMemberMentionLink("Alice", unknownA),
+    "```",
+    `Inline \`${formatGroupMemberMentionLink("Alice", unknownA)}\``,
+    "",
+    `    ${formatGroupMemberMentionLink("Alice", unknownA)}`,
+    "",
+    [
+      formatGroupMemberMentionLink("Alice", alice.memberId),
+      formatGroupMemberMentionLink("Alice", "ALICE"),
+      formatGroupMemberMentionLink("Muted", muted.memberId),
+      formatGroupMemberMentionLink("all", GROUP_MEMBER_MENTION_ALL_TARGET),
+      formatGroupMemberMentionLink("Alice", unknownA),
+      formatGroupMemberMentionLink("Alice", unknownA),
+      formatGroupMemberMentionLink("Removed", removed.memberId),
+      formatGroupMemberMentionLink("Other", unknownB),
+    ].join(" "),
+  ].join("\n");
+
+  expect(findUnknownGroupMentionTargets(content, [alice, muted, removed])).toEqual([
+    unknownA,
+    removed.memberId,
+    unknownB,
+  ]);
+  expect(
+    findUnknownGroupMentionTargets(
+      [
+        "```ts",
+        formatGroupMemberMentionLink("Alice", unknownA),
+        "```",
+        `Inline \`${formatGroupMemberMentionLink("Alice", unknownB)}\``,
+      ].join("\n"),
+      [alice],
+    ),
+  ).toEqual([]);
 });

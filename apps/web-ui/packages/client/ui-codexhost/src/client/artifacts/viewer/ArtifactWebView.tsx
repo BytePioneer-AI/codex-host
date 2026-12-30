@@ -6,7 +6,7 @@ import {
   CodeIcon,
   DangerTriangleIcon,
   EyeIcon,
-  PlaneIcon,
+  Plane3Icon,
 } from "@solar-icons/react/linear";
 import type {
   ArtifactCommentAnchor,
@@ -306,7 +306,7 @@ export function ArtifactWebView({
           <Button
             variant="outline"
             size="sm"
-            icon={<UiIcon icon={PlaneIcon} size={13} />}
+            icon={<UiIcon icon={Plane3Icon} size={13} />}
             onClick={handleSendErrorToComposer}
           >
             {t("web.sendErrorToFix")}

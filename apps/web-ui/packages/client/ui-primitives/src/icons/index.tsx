@@ -21,6 +21,7 @@ import {
   CheckIcon,
   ChecklistIcon,
   ChevronsDownUpIcon,
+  ClipboardListIcon,
   ClockCircleIcon,
   CloseCircleIcon,
   CloseIcon,
@@ -33,12 +34,11 @@ import {
   DownloadMinimalisticIcon,
   FileFavoriteIcon,
   FileIcon,
-  FilePenIcon,
   FolderIcon,
   FolderOpenIcon,
   FolderPlusIcon,
   GitBranchIcon,
-  GlobeIcon,
+  GlobalIcon,
   HashtagIcon,
   InboxInIcon,
   InfoCircleIcon,
@@ -48,19 +48,19 @@ import {
   MagnifierIcon,
   MenuDotsIcon,
   MicrophoneIcon,
-  PanelLeftIcon,
-  PaperclipRoundedIcon,
+  PanelLeftCloseIcon,
+  PaperclipIcon,
   PauseCircleIcon,
   PenNewSquareIcon,
   PinIcon,
-  PlaneIcon,
+  Plane3Icon,
   PlayCircleIcon,
   ProgrammingIcon,
   QuestionCircleIcon,
   RefreshIcon,
   SettingsIcon,
   ShareIcon,
-  ShieldIcon,
+  ShieldMinimalisticIcon,
   SparklesIcon,
   TargetIcon,
   TransferHorizontalIcon,
@@ -98,8 +98,8 @@ const medium = (icon: UiIconData, defaults?: Omit<CreateUiIconDefaults, "strokeW
 
 /* ==================== Sidebar, Workspaces & Sessions ==================== */
 
-export const IconPanelLeftOutlineRegular = regular(PanelLeftIcon);
-export const IconPanelLeftOutlineMedium = medium(PanelLeftIcon);
+export const IconPanelLeftOutlineRegular = regular(PanelLeftCloseIcon);
+export const IconPanelLeftOutlineMedium = medium(PanelLeftCloseIcon);
 
 export const IconNewChatOutlineRegular = regular(PenNewSquareIcon);
 export const IconNewChatOutlineMedium = medium(PenNewSquareIcon);
@@ -156,11 +156,11 @@ export const IconUsersOutlineMedium = medium(UsersGroupRoundedIcon);
 export const IconSendOutlineRegular = regular(ArrowUpIcon, { size: 14 });
 export const IconSendOutlineMedium = medium(ArrowUpIcon, { size: 14 });
 
-export const IconPaperPlaneOutlineRegular = regular(PlaneIcon, { size: 14 });
-export const IconPaperPlaneOutlineMedium = medium(PlaneIcon, { size: 14 });
+export const IconPaperPlaneOutlineRegular = regular(Plane3Icon, { size: 14 });
+export const IconPaperPlaneOutlineMedium = medium(Plane3Icon, { size: 14 });
 
-export const IconPaperclipOutlineRegular = regular(PaperclipRoundedIcon);
-export const IconPaperclipOutlineMedium = medium(PaperclipRoundedIcon);
+export const IconPaperclipOutlineRegular = regular(PaperclipIcon);
+export const IconPaperclipOutlineMedium = medium(PaperclipIcon);
 
 export const IconMicrophoneOutlineRegular = regular(MicrophoneIcon);
 export const IconMicrophoneOutlineMedium = medium(MicrophoneIcon);
@@ -198,8 +198,8 @@ export const IconCompareSplitOutlineMedium = medium(Columns2Icon);
 export const IconBrowseOutlineRegular = regular(FileIcon);
 export const IconBrowseOutlineMedium = medium(FileIcon);
 
-export const IconPlanOutlineRegular = regular(FilePenIcon, { size: 14 });
-export const IconPlanOutlineMedium = medium(FilePenIcon, { size: 14 });
+export const IconPlanOutlineRegular = regular(ClipboardListIcon, { size: 14 });
+export const IconPlanOutlineMedium = medium(ClipboardListIcon, { size: 14 });
 
 export const IconChecklistOutlineRegular = regular(ChecklistIcon, { size: 14 });
 export const IconChecklistOutlineMedium = medium(ChecklistIcon, { size: 14 });
@@ -302,11 +302,11 @@ export const IconRefreshOutlineMedium = medium(RefreshIcon);
 export const IconLoadingOutlineRegular = regular(LoaderIcon);
 export const IconLoadingOutlineMedium = medium(LoaderIcon);
 
-export const IconGlobeOutlineRegular = regular(GlobeIcon, { size: 14 });
-export const IconGlobeOutlineMedium = medium(GlobeIcon, { size: 14 });
+export const IconGlobeOutlineRegular = regular(GlobalIcon, { size: 14 });
+export const IconGlobeOutlineMedium = medium(GlobalIcon, { size: 14 });
 
-export const IconShieldOutlineRegular = regular(ShieldIcon);
-export const IconShieldOutlineMedium = medium(ShieldIcon);
+export const IconShieldOutlineRegular = regular(ShieldMinimalisticIcon);
+export const IconShieldOutlineMedium = medium(ShieldMinimalisticIcon);
 
 export const IconInfoOutlineRegular = regular(InfoCircleIcon, { size: 14 });
 export const IconInfoOutlineMedium = medium(InfoCircleIcon, { size: 14 });

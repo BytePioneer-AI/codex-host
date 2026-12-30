@@ -625,6 +625,7 @@ import {
 import {
   ExternalTurnProjection,
   activePreviewFields,
+  externalThreadActive,
   hasOpenDetachedCommands,
   hasOpenDetachedItems,
   projectedTurn,
@@ -8021,9 +8022,7 @@ export class AppServerHost {
   }
 
   #threadStatusActive(thread: ExternalThread): boolean {
-    return (
-      thread.running || hasOpenDetachedCommands(thread) || this.#hasRunningSubagents(thread.id)
-    );
+    return externalThreadActive(thread, this.#hasRunningSubagents(thread.id));
   }
 
   async #refreshSubagentListStatuses(
@@ -13040,13 +13039,53 @@ export class AppServerHost {
     return occupied();
   }
 
+  async #handleQueuedStartFailure(
+    thread: ExternalThread,
+    autonomousBefore: number,
+    error: unknown,
+    source: "automatic" | "manual" | "send-now",
+  ): Promise<void> {
+    if (
+      isUnacceptedSessionBusyError(error) &&
+      (await this.#waitForAutonomousOccupation(thread, autonomousBefore))
+    ) {
+      // A failed or cancelled autonomous Turn can still pause the queue during projection.
+      const loopState = this.#outputLoopStates.get(thread);
+      while (loopState?.processing) await loopState.processing.catch(() => undefined);
+      // The queue may have been reordered during admission. Recheck its current head and guards.
+      void this.#startNextQueuedExternalTurn(thread);
+      return;
+    }
+    // Manual starts take over a skipped advance only after an autonomous Turn ends.
+    // Send-now also pauses ordinary dispatch failures, but not queue validation errors.
+    if (
+      source !== "automatic" &&
+      (this.#externalThreadBusy(thread) ||
+        this.#externalQueue.isPaused(thread.id) ||
+        (thread.autonomousTurnSequence === autonomousBefore &&
+          (source === "manual" || error instanceof ExternalQueueError)))
+    )
+      return;
+    this.#diagnose(error, "Queued External Turn failed to start");
+    const reason = error instanceof ExternalSteerOutcomeUnknownError ? "outcome-unknown" : "failed";
+    if (this.#externalQueue.pause(thread.id, reason)) {
+      await this.#publishExternalQueue(thread.id).catch((failure) => this.#diagnose(failure));
+    }
+    if (!this.#externalThreadBusy(thread) && this.#externalQueue.isPaused(thread.id)) {
+      this.#notifyThreadIdle(thread.id);
+    }
+  }
+
   async #startNextQueuedExternalTurn(
     thread: ExternalThread,
     expectedItemId?: string,
   ): Promise<void> {
+    // An autonomous Turn can finish while a refused start is still being persisted.
+    // Only the original caller can judge that refusal against the pre-start sequence.
     if (
       this.#closeRequested ||
       this.#externalRuntime.get(thread.id) !== thread ||
+      this.#queuedTurnStarts.has(thread.id) ||
       this.#externalThreadBusy(thread) ||
       this.#pendingExternalCommandRequests.has(thread.id) ||
       this.#externalQueue.isPaused(thread.id) ||
@@ -13072,35 +13111,7 @@ export class AppServerHost {
       });
       started.gate.resolve();
     } catch (error) {
-      if (
-        isUnacceptedSessionBusyError(error) &&
-        (await this.#waitForAutonomousOccupation(thread, autonomousBefore))
-      ) {
-        // Wait for any in-flight terminal projection (including queue pause on failed/cancelled
-        // autonomous Turns) before deciding whether to retry advancing the head item.
-        const loopState = this.#outputLoopStates.get(thread);
-        while (loopState?.processing) {
-          await loopState.processing.catch(() => undefined);
-        }
-        if (
-          !thread.running &&
-          thread.activeTurnId === null &&
-          thread.admittingTurnId === null &&
-          !this.#externalQueue.isPaused(thread.id)
-        ) {
-          void this.#startNextQueuedExternalTurn(thread, next.id);
-        }
-        return;
-      }
-      this.#diagnose(error, "Queued External Turn failed to start");
-      const reason =
-        error instanceof ExternalSteerOutcomeUnknownError ? "outcome-unknown" : "failed";
-      if (this.#externalQueue.pause(thread.id, reason)) {
-        await this.#publishExternalQueue(thread.id);
-      }
-      if (!this.#externalThreadBusy(thread) && this.#externalQueue.isPaused(thread.id)) {
-        this.#notifyThreadIdle(thread.id);
-      }
+      await this.#handleQueuedStartFailure(thread, autonomousBefore, error, "automatic");
     }
   }
 
@@ -13224,7 +13235,13 @@ export class AppServerHost {
       if (request.method === "thread/queue/start") {
         if (this.#externalThreadBusy(thread))
           throw new ExternalSteerError(-32072, "External Thread already has an active Turn");
-        const started = await this.#startQueuedExternalTurn(thread, itemId);
+        const autonomousBefore = thread.autonomousTurnSequence;
+        const started = await this.#startQueuedExternalTurn(thread, itemId).catch(
+          async (error: unknown) => {
+            await this.#handleQueuedStartFailure(thread, autonomousBefore, error, "manual");
+            throw error;
+          },
+        );
         try {
           await this.#writer.json(rpcEnvelope(request, { result: { turn: started.turn } }));
         } finally {
@@ -13324,6 +13341,7 @@ export class AppServerHost {
       return;
     }
     let queued: ReturnType<ExternalThreadQueue["takeSteered"]>;
+    let idleStartSequence: number | undefined;
     const restore = () => {
       if (!queued) return false;
       this.#externalQueue.restore(thread.id, queued);
@@ -13338,6 +13356,8 @@ export class AppServerHost {
       if (this.#externalThreadBusy(thread)) {
         queued = this.#externalQueue.takeSteered(thread.id, item.clientUserMessageId, item.input);
         if (!queued) throw new ExternalQueueError(-32072, "Queued message not found");
+      } else {
+        idleStartSequence = thread.autonomousTurnSequence;
       }
       const started = queued
         ? await this.#externalSteering.run(
@@ -13364,6 +13384,7 @@ export class AppServerHost {
             () => this.#externalQueue.flush(thread.id),
           )
         : await this.#startQueuedExternalTurn(thread, item.id);
+      idleStartSequence = undefined;
       if (queued) {
         this.#externalQueue.acceptSteered(thread.id, queued);
         queued = undefined;
@@ -13382,17 +13403,21 @@ export class AppServerHost {
         if (queued) queued.automaticStartAllowed = false;
         else this.#externalQueue.preventAutomaticStart(thread.id, item.id);
       }
-      const restored = restore();
-      const paused =
-        error instanceof ExternalSteerOutcomeUnknownError
-          ? this.#externalQueue.pause(thread.id, "outcome-unknown")
-          : !(error instanceof ExternalQueueError) &&
-            !thread.running &&
-            !thread.activeTurnId &&
-            !thread.admittingTurnId &&
-            this.#externalQueue.pause(thread.id, "failed");
-      if (restored || paused)
-        await this.#publishExternalQueue(thread.id).catch((failure) => this.#diagnose(failure));
+      if (idleStartSequence !== undefined) {
+        await this.#handleQueuedStartFailure(thread, idleStartSequence, error, "send-now");
+      } else {
+        const restored = restore();
+        const paused =
+          error instanceof ExternalSteerOutcomeUnknownError
+            ? this.#externalQueue.pause(thread.id, "outcome-unknown")
+            : !(error instanceof ExternalQueueError) &&
+              !thread.running &&
+              !thread.activeTurnId &&
+              !thread.admittingTurnId &&
+              this.#externalQueue.pause(thread.id, "failed");
+        if (restored || paused)
+          await this.#publishExternalQueue(thread.id).catch((failure) => this.#diagnose(failure));
+      }
       await this.#writer.json(
         rpcError(
           request,
@@ -14141,9 +14166,7 @@ export class AppServerHost {
               "idle",
             );
           } else if (
-            !thread.record.subagent &&
-            !this.#hasRunningSubagents(thread.id) &&
-            !hasOpenDetachedCommands(thread) &&
+            !this.#threadStatusActive(thread) &&
             isRecord(thread.thread.status) &&
             thread.thread.status.type === "active"
           ) {
@@ -14231,12 +14254,7 @@ export class AppServerHost {
         } else if (!foregroundActive) {
           this.clientEvents.changed(thread.id, "turn/completed");
         }
-        if (
-          !thread.running &&
-          !thread.activeTurnId &&
-          !this.#hasRunningSubagents(thread.id) &&
-          !hasOpenDetachedCommands(thread)
-        ) {
+        if (!thread.activeTurnId && !this.#threadStatusActive(thread)) {
           this.#notifyThreadIdle(thread.id);
         }
         return;
@@ -14283,12 +14301,7 @@ export class AppServerHost {
             : undefined,
         extractGroupTurnCompletion(turn),
       );
-      if (
-        !thread.running &&
-        !thread.activeTurnId &&
-        !this.#hasRunningSubagents(thread.id) &&
-        !hasOpenDetachedCommands(thread)
-      ) {
+      if (!thread.activeTurnId && !this.#threadStatusActive(thread)) {
         this.#notifyThreadIdle(thread.id);
       }
       return;
@@ -14491,12 +14504,7 @@ export class AppServerHost {
       const status = event.status === "pending" || event.status === "running" ? "active" : "idle";
       this.#trackRunningSubagent(thread.id, record.hostThreadId, status);
       await this.#setSubagentThreadStatus(record.hostThreadId, status);
-      if (
-        !thread.running &&
-        !thread.activeTurnId &&
-        !this.#hasRunningSubagents(thread.id) &&
-        !hasOpenDetachedCommands(thread)
-      ) {
+      if (!thread.activeTurnId && !this.#threadStatusActive(thread)) {
         await this.#setThreadStatus(thread, { type: "idle" });
       }
       return;
@@ -14726,7 +14734,7 @@ export class AppServerHost {
     // Failure projection can register running Subagents from the Item ledger.
     if (!this.#hasRunningSubagents(thread.id)) return;
     await this.#retireRunningSubagents(thread);
-    if (!thread.running && !thread.activeTurnId && !hasOpenDetachedCommands(thread)) {
+    if (!thread.activeTurnId && !this.#threadStatusActive(thread)) {
       await this.#setThreadStatus(thread, { type: "idle" });
     }
   }

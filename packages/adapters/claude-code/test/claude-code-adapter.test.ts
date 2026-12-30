@@ -3496,7 +3496,7 @@ describe("Claude Code HarnessAdapter", () => {
         isError: false,
         backgroundTaskId: "bash-task",
       });
-      expect(await nextEvent(iterator)).toMatchObject({ type: "item.detached" });
+      expect(await nextEvent(iterator)).toMatchObject({ type: "item.detached", nonBlocking: true });
 
       // Desktop's "stop all background terminals" stops the detached command's task.
       await session.stopBackgroundWork?.();

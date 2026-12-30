@@ -132,6 +132,8 @@ export function projectHistory(
       turn.input.push({ type: "text", text: message.text });
     } else if (
       message.type === "user" ||
+      // A synthetic input can resume an idle Session or join an execution already in progress.
+      (message.type === "synthetic" && !turn) ||
       (message.type === "compaction" && message.reason === "manual")
     ) {
       turn = {

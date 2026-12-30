@@ -13,7 +13,7 @@ import {
   AltArrowDownIcon,
   CheckIcon,
   CopyIcon,
-  GlobeIcon,
+  GlobalIcon,
   InfoCircleIcon,
   LinkSquareIcon,
 } from "@solar-icons/react/linear";
@@ -906,7 +906,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
           <SettingsGroup aria-label={t("connectDevices.webNotRunningTitle")}>
             <div className={css.webStoppedBody} data-connect-web-not-running="">
               <div className={css.webStoppedIcon} aria-hidden="true">
-                <UiIcon icon={GlobeIcon} size={20} />
+                <UiIcon icon={GlobalIcon} size={20} />
               </div>
               <div className={css.webStoppedCopy}>
                 <h3 className={css.subTitle}>{t("connectDevices.webNotRunningTitle")}</h3>

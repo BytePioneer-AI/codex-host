@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import {
   CheckIcon,
   DangerTriangleIcon,
-  GlobeIcon,
+  GlobalIcon,
   KeyIcon,
   LockIcon,
 } from "@solar-icons/react/linear";
@@ -103,7 +103,7 @@ export function BrowserIcon({
     );
   }
 
-  const fallbackIcon = fallback === "key" ? KeyIcon : GlobeIcon;
+  const fallbackIcon = fallback === "key" ? KeyIcon : GlobalIcon;
   return (
     <UiIcon
       icon={fallbackIcon}

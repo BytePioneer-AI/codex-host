@@ -1230,6 +1230,33 @@ describe("history replay", () => {
       },
     ]);
   });
+  it("filters echoed context across replay chunks within each reply only", () => {
+    const header = "CHARACTER_LIMIT_HINT\nuser\n<USER_REQUEST>\n";
+    const [turn] = projectReplayedEventsToTurns({
+      nativeSessionId: "native",
+      cwd,
+      events: [
+        { type: "agent.text", text: "```text" },
+        { type: "agent.text", text: "\n" + header + "example\n</USER_REQUEST>\n```" },
+        { type: "history.reply-boundary" },
+        { type: "agent.text", text: "Answer.\n" + header },
+        { type: "agent.text", text: "private\n</USER_REQUEST>" },
+        { type: "history.reply-boundary" },
+        { type: "agent.text", text: header + "hidden\n</USER_REQUEST>" },
+        { type: "history.reply-boundary" },
+        { type: "agent.text", text: "Next.\nCHAR" },
+        { type: "agent.text", text: header.slice(4) + "task\n</USER_REQUEST>" },
+      ],
+    });
+    expect(
+      turn?.items.map(({ item }) => item.type === "agentMessage" && [item.text, item.phase]),
+    ).toEqual([
+      ["```text\n" + header + "example\n</USER_REQUEST>\n```", "final_answer"],
+      ["Answer.", "final_answer"],
+      ["", undefined],
+      ["Next.", undefined],
+    ]);
+  });
   it("does not split active text or reasoning on in-place tool.update in the same Turn", () => {
     const [turn] = projectReplayedEventsToTurns({
       nativeSessionId: "native",

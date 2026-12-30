@@ -5,10 +5,10 @@ import {
   CheckCircleIcon,
   CheckIcon,
   CopyIcon,
-  GlobeIcon,
+  GlobalIcon,
   LinkSquareIcon,
   ServerIcon,
-  ShieldIcon,
+  ShieldMinimalisticIcon,
   WiFiIcon,
 } from "@solar-icons/react/linear";
 import {
@@ -51,9 +51,9 @@ const SUMMARY = {
   lan: "connectDevices.lanSummary",
 } as const;
 const METHOD_ICON: Partial<Record<Kind, UiIconData>> = {
-  relay: GlobeIcon,
+  relay: GlobalIcon,
   lan: WiFiIcon,
-  "tailscale-https": ShieldIcon,
+  "tailscale-https": ShieldMinimalisticIcon,
   "self-hosted-relay": ServerIcon,
 };
 const HINT: Partial<Record<Kind, Parameters<Translate>[0]>> = {
@@ -487,7 +487,7 @@ export function ConnectionCard({
                     className={revealed ? css.qr : `${css.qr} ${css.qrObscured}`}
                   />
                   <span className={css.qrCover} data-revealed={revealed} aria-hidden="true">
-                    <UiIcon icon={ShieldIcon} size={18} className={css.qrCoverIcon} />
+                    <UiIcon icon={ShieldMinimalisticIcon} size={18} className={css.qrCoverIcon} />
                     <span>{t("connectDevices.viewQr")}</span>
                     <small>{t("connectDevices.qrSensitive")}</small>
                   </span>

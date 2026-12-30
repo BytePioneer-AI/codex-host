@@ -25,6 +25,7 @@ import {
   DelegationControlError,
   type DelegationControlErrorCode,
 } from "../delegation-types.js";
+import { missingHostEnvironment } from "../delegation-runtime-connection.js";
 import {
   ARTIFACTS_CLI_COMMENTS_LIST,
   ARTIFACTS_CLI_COMMENTS_REPLY,
@@ -46,7 +47,7 @@ import type {
 export const ARTIFACT_CLI_HELP = `usage: codexhost artifact <create|update|read|list|versions|restore|delete|comments> [options]
 
 Create, read, patch, version, restore, remove, and respond to comments on CodexHost Artifacts inside a managed session.
-Requires CODEXHOST_THREAD_ID, CODEXHOST_RUNTIME_TOKEN, and CODEXHOST_RUNTIME_ENDPOINT.
+Requires CODEXHOST_THREAD_ID (or CODEX_THREAD_ID in native Codex), CODEXHOST_RUNTIME_TOKEN, and CODEXHOST_RUNTIME_ENDPOINT.
 
 Commands:
   create    Create a new Artifact (default kind: document, entry: document.md)
@@ -264,16 +265,17 @@ function requireManagedSession(environment: NodeJS.ProcessEnv): {
 } {
   const token = environment[DELEGATION_RUNTIME_TOKEN_ENV]?.trim();
   const endpoint = environment[DELEGATION_RUNTIME_ENDPOINT_ENV]?.trim();
-  const threadId = (
-    environment[DELEGATION_THREAD_ID_ENV] ||
-    environment[NATIVE_CODEX_THREAD_ID_ENV] ||
-    ""
-  ).trim();
-  if (!threadId || !token || !endpoint) {
-    throw new DelegationControlError(
-      "FORBIDDEN",
-      "codexhost artifact is only available inside a CodexHost-managed session (requires CODEXHOST_THREAD_ID, CODEXHOST_RUNTIME_TOKEN, and CODEXHOST_RUNTIME_ENDPOINT)",
-    );
+  const threadId =
+    environment[DELEGATION_THREAD_ID_ENV]?.trim() ||
+    environment[NATIVE_CODEX_THREAD_ID_ENV]?.trim() ||
+    "";
+  if (!threadId || !endpoint || !token) {
+    const missing = [
+      ...(!threadId ? [DELEGATION_THREAD_ID_ENV] : []),
+      ...(!endpoint ? [DELEGATION_RUNTIME_ENDPOINT_ENV] : []),
+      ...(!token ? [DELEGATION_RUNTIME_TOKEN_ENV] : []),
+    ];
+    throw missingHostEnvironment(missing, false);
   }
   return { endpoint, token, threadId };
 }

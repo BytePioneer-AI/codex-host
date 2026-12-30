@@ -152,6 +152,7 @@ export function deriveRoomActivity(
   room: GroupRoom,
   sessionList: SessionListState,
   sessionStatuses: SessionStatusSnapshot,
+  archivedSessionIds?: readonly SessionId[] | ReadonlySet<string>,
 ): GroupRoomActivitySummary {
   let activeCount = 0;
   let memberRunningCount = 0;
@@ -168,8 +169,18 @@ export function deriveRoomActivity(
       runningMembers.push(member);
     }
   }
-  const delegated = deriveRoomDelegatedThreads(room, sessionList, sessionStatuses);
-  const formerSeats = deriveRoomFormerSeatThreadActivity(room, sessionList, sessionStatuses);
+  const delegated = deriveRoomDelegatedThreads(
+    room,
+    sessionList,
+    sessionStatuses,
+    archivedSessionIds,
+  );
+  const formerSeats = deriveRoomFormerSeatThreadActivity(
+    room,
+    sessionList,
+    sessionStatuses,
+    archivedSessionIds,
+  );
   return {
     activeCount,
     runningCount: memberRunningCount + delegated.runningCount + formerSeats.runningCount,

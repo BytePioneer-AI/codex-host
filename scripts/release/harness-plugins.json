@@ -5,6 +5,7 @@
     "packages/adapters/deepseek-harness",
     "packages/adapters/opencode",
     "packages/adapters/grok",
+    "packages/adapters/grok-bot",
     "packages/adapters/omp",
     "packages/adapters/qwen-code",
     "packages/adapters/antigravity",

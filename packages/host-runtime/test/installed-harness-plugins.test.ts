@@ -21,6 +21,7 @@ const classes = {
   "deepseek-harness": "DeepSeekHarnessAdapter",
   opencode: "OpenCodeAdapter",
   grok: "GrokAdapter",
+  "grok-bot": "GrokBotAdapter",
   omp: "OmpAdapter",
   "qwen-code": "QwenCodeAdapter",
   antigravity: "AntigravityAdapter",

@@ -1378,6 +1378,7 @@
 }
 
 .needsYouMemberName {
+  overflow-wrap: anywhere;
   font-weight: 600;
   color: var(--dsw-alias-label-primary);
 }
@@ -1398,6 +1399,12 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  .needsYouAction {
+    min-height: 44px;
+  }
 }
 
 .needsYouAction:hover {

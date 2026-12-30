@@ -198,6 +198,10 @@ export const groupMemberSchema = z.object({
   roleSnapshot: threadRoleSnapshotSchema.optional(),
   harnessId: harnessIdSchema,
   status: groupMemberStatusSchema,
+  /** Consecutive terminal public failures on this seat, independent of membership. */
+  replyFailure: z
+    .object({ count: positiveInteger, triggerSeq: positiveInteger.optional() })
+    .optional(),
   projectless: z.boolean().optional(),
   showInSidebar: z.boolean().optional(),
   /** The room's creation flow made this member's Thread; absent for members added from
@@ -261,6 +265,7 @@ const groupRoomObjectSchema = z
     leaderSyncedDefaultMember: z.boolean().optional(),
     leaderClearedRosterVersion: positiveInteger.optional(),
     lightweightMode: z.boolean().optional(),
+    notifyLeaderOnFailure: z.boolean().optional(),
     allowAgentMentions: z.boolean().default(true),
     maxAgentHops: maxAgentHopsSchema.default(DEFAULT_GROUP_MAX_AGENT_HOPS),
     relayHopLimit: maxAgentHopsSchema.optional(),
@@ -447,6 +452,7 @@ const roomEdits = {
   maxAgentHops: maxAgentHopsSchema.optional(),
   memoryMaxBytes: memoryMaxBytesSchema.optional(),
   lightweightMode: z.boolean().optional(),
+  notifyLeaderOnFailure: z.boolean().optional(),
 };
 
 export const groupsListParamsSchema = z.strictObject({

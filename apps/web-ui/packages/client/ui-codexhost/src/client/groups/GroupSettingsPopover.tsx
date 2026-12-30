@@ -551,6 +551,24 @@ export function GroupSettingsContent({
             </div>
           )}
 
+          {leaderModeActive && !room.remote && (
+            <div className={css.switchRow}>
+              <div className={css.switchCopy}>
+                <span className={css.label}>{t("settings.notifyLeader")}</span>
+                <div className={css.hint}>{t("settings.notifyLeaderHint")}</div>
+              </div>
+              <Switch
+                checked={room.notifyLeaderOnFailure === true}
+                label={t("settings.notifyLeader")}
+                onChange={(next) => {
+                  void groupStore
+                    .updateRoom({ roomId: room.roomId, notifyLeaderOnFailure: next })
+                    .catch(() => onNotify(t("settings.notifyLeaderFailed")));
+                }}
+              />
+            </div>
+          )}
+
           {leaderModeActive && canConfigureGroupLightweightMode(room) && (
             <div className={css.switchRow} data-group-lightweight-row="">
               <div className={css.switchCopy}>

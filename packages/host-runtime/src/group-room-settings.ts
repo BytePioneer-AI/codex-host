@@ -66,7 +66,10 @@ export function applyGroupLeaderUpdate(
 /** Apply optional room-level settings patches without growing `group-room-host.ts`. */
 export function applyGroupRoomOptionalSettings(
   room: GroupRoom,
-  patch: Pick<GroupsUpdateParams, "memoryMaxBytes" | "lightweightMode" | "pinned" | "relayPaused">,
+  patch: Pick<
+    GroupsUpdateParams,
+    "memoryMaxBytes" | "lightweightMode" | "notifyLeaderOnFailure" | "pinned" | "relayPaused"
+  >,
 ): void {
   if (patch.memoryMaxBytes !== undefined) {
     if (patch.memoryMaxBytes === GROUP_MEMORY_MAX_BYTES) delete room.memoryMaxBytes;
@@ -81,18 +84,23 @@ export function applyGroupRoomOptionalSettings(
     // Members learn about the changed delivery rule from the refreshed leader-mode block.
     if (room.leaderMemberId !== undefined) room.rosterVersion++;
   }
+  if (patch.notifyLeaderOnFailure !== undefined) {
+    if (patch.notifyLeaderOnFailure) room.notifyLeaderOnFailure = true;
+    else delete room.notifyLeaderOnFailure;
+  }
   if (patch.pinned !== undefined) room.pinned = patch.pinned;
   if (patch.relayPaused !== undefined) room.relayPaused = patch.relayPaused;
 }
 
 /** Initial optional room-level settings persisted on room creation. */
 export function initialGroupRoomOptionalSettings(
-  input: Pick<GroupsUpdateParams, "memoryMaxBytes" | "lightweightMode">,
-): Partial<Pick<GroupRoom, "memoryMaxBytes" | "lightweightMode">> {
+  input: Pick<GroupsUpdateParams, "memoryMaxBytes" | "lightweightMode" | "notifyLeaderOnFailure">,
+): Partial<Pick<GroupRoom, "memoryMaxBytes" | "lightweightMode" | "notifyLeaderOnFailure">> {
   return {
     ...(input.memoryMaxBytes !== undefined && input.memoryMaxBytes !== GROUP_MEMORY_MAX_BYTES
       ? { memoryMaxBytes: input.memoryMaxBytes }
       : {}),
+    ...(input.notifyLeaderOnFailure ? { notifyLeaderOnFailure: true } : {}),
     ...(input.lightweightMode === true ? { lightweightMode: true } : {}),
   };
 }

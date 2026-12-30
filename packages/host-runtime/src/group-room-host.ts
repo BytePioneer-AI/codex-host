@@ -151,6 +151,8 @@ import { type ThreadSummaryReader, withThreadSummaries } from "./group-thread-su
 import {
   applyConfirmedSteerToFlight,
   deliveryWake,
+  isCurrentFailureAlert,
+  recordPublicReplyFailure,
   memberThreadKey,
   mergeWakes,
   nextWake,
@@ -250,6 +252,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads, ThreadSummaryReader {
   cancelRemoteMonitor?(threadKey: string): void;
   cancelRemoteRoomMonitors?(roomId: string): void;
   activeTurn(threadKey: string): string | null | undefined;
+  isPeerKnownOffline?: (id: RemotePeerHostId) => boolean;
   isBlocked?: (threadKey: string) => boolean;
   busyRetryDelaysMs?: readonly number[];
   transientRetryDelaysMs?: readonly number[];
@@ -1075,7 +1078,8 @@ export class GroupRoomHost {
     for (const [threadId, threadWakes] of this.#pending) {
       if (!this.#isThreadDeferred(threadId)) continue;
       for (const wake of threadWakes.values()) {
-        if (wake.roomId !== room.roomId) continue;
+        // Only ordinary queued messages can be steered by the user.
+        if (wake.roomId !== room.roomId || wake.failureAlert) continue;
         byMember.set(wake.memberId, {
           memberId: wake.memberId,
           hop: wake.hop,
@@ -2360,7 +2364,10 @@ export class GroupRoomHost {
     if (member.status !== "active") {
       const key = memberThreadKey(member);
       this.#invalidateStickyForRoomMember(roomId, memberId, key);
-      this.#clearPending(roomId, (wake) => wake.memberId === memberId);
+      this.#clearPending(
+        roomId,
+        (wake) => wake.memberId === memberId || !isCurrentFailureAlert(saved, wake),
+      );
       if (member.hostId !== undefined) {
         this.#releaseRemoteFlight(key, roomId);
       }
@@ -3935,8 +3942,12 @@ export class GroupRoomHost {
         );
       }
     }
+    const recovered = sender?.replyFailure && !isPrivateAgentReply;
     if (sender) {
-      if (!isPrivateAgentReply) room.lastSpeakerMemberId = sender.memberId;
+      if (!isPrivateAgentReply) {
+        room.lastSpeakerMemberId = sender.memberId;
+        delete sender.replyFailure;
+      }
     } else if (!isCreatorAgent) {
       room.humanEpoch = epoch;
       if (!isPrivateUserMessage) room.relayPaused = false;
@@ -3961,6 +3972,8 @@ export class GroupRoomHost {
       });
     }
     let saved = steerIds.size ? await this.#savePostedRoom(room) : await this.#save(room);
+    if (recovered)
+      this.#clearPending(room.roomId, (pending) => !isCurrentFailureAlert(saved, pending));
     if (breaker) {
       this.#interruptRelays(room.roomId);
     }
@@ -4027,6 +4040,9 @@ export class GroupRoomHost {
         hop: isAgentSender ? hop + 1 : 0,
         relayGeneration,
         triggerSeq: message.seq,
+        ...(matchingFlight?.wake.failureAlert || matchingFlight?.wake.fromFailureAlert
+          ? { fromFailureAlert: true }
+          : {}),
         ...(isPrivateUserMessage ? { private: true } : {}),
         ...(scheduleOriginated ? { scheduleOriginated: true } : {}),
       };
@@ -4224,6 +4240,7 @@ export class GroupRoomHost {
   }
 
   #relayPermittedByLeader(room: GroupRoom, wake: Wake): boolean {
+    if (!isCurrentFailureAlert(room, wake)) return false;
     if (wake.hop === 0 || wake.byCreator || room.leaderMemberId === undefined) return true;
     return wake.senderMemberId === room.leaderMemberId || wake.memberId === room.leaderMemberId;
   }
@@ -4245,6 +4262,8 @@ export class GroupRoomHost {
       (m) =>
         m.memberId === wake.memberId && memberThreadKey(m) === threadId && m.status === "active",
     );
+    if (wake.failureAlert && member?.hostId && this.options.isPeerKnownOffline?.(member.hostId))
+      return null;
     return member ? { room, member } : null;
   }
 
@@ -4294,6 +4313,7 @@ export class GroupRoomHost {
           return null;
         }
         if (
+          !wake.failureAlert &&
           wake.hop > 0 &&
           wake.triggerSeq !== undefined &&
           member.lastDeliveredSeq >= wake.triggerSeq
@@ -4310,9 +4330,11 @@ export class GroupRoomHost {
         if (!this.#compactionIndexLoaded) {
           this.#consumeUnresolvedCompactionForRoom(wake.roomId, threadId);
         }
-        const { messages: unread } = await this.options.store.readGroupMessages(wake.roomId, {
-          fromSeq: member.lastDeliveredSeq + 1,
-        });
+        const { messages: unread } = wake.failureAlert
+          ? { messages: [] }
+          : await this.options.store.readGroupMessages(wake.roomId, {
+              fromSeq: member.lastDeliveredSeq + 1,
+            });
         const { messages, supersededBySelfSeq, partialDelivery } = wakeMessages(
           room,
           unread,
@@ -4357,11 +4379,12 @@ export class GroupRoomHost {
             compacted,
             activities: this.#roomActivities(activeRoom),
             supersededBySelfSeq,
+            failureAlert: wake.failureAlert,
             hostOptions: this.options,
           },
         );
         const needsMetadataSync = compacted || activeMember.lastRosterVersion === 0;
-        if (packed.unreadMessageCount === 0 && !needsMetadataSync) {
+        if (!wake.failureAlert && packed.unreadMessageCount === 0 && !needsMetadataSync) {
           wakes.delete(key);
           this.#clearTransientRetryForWake(threadId, key);
           this.#schedulePendingChanged(wake.roomId);
@@ -4526,7 +4549,7 @@ export class GroupRoomHost {
             room,
             partialDelivery: prepared.partialDelivery,
           });
-          member.lastDeliveredPrivate = prepared.isPrivate;
+          if (!wake.failureAlert) member.lastDeliveredPrivate = prepared.isPrivate;
           member.lastRosterVersion = prepared.room.rosterVersion;
           if (prepared.memoryDelivered) {
             member.lastMemoryVersion = prepared.room.memoryVersion;
@@ -4608,16 +4631,9 @@ export class GroupRoomHost {
           this.#schedulePendingChanged(wake.roomId);
         }
         if (!flight.turnId && !flight.interrupted && !this.#closed) {
-          await this.#appendFailureNotice({
-            roomId: wake.roomId,
-            memberId: wake.memberId,
-            threadId,
-            bindingGeneration: prepared.bindingGeneration,
-            stopGeneration: claimedStopGeneration,
-            hopCount: wake.hop,
-            rawReason: rawErrorMessage(error),
-            flight,
-          }).catch(this.options.diagnose);
+          await this.#appendFailureNotice(threadId, flight, rawErrorMessage(error)).catch(
+            this.options.diagnose,
+          );
         }
       } finally {
         if (!wakes.size && this.#pending.get(threadId) === wakes) {
@@ -5178,50 +5194,53 @@ export class GroupRoomHost {
     }
   }
 
-  async #appendFailureNotice(input: {
-    roomId: string;
-    memberId: string;
-    threadId: string;
-    bindingGeneration: number;
-    stopGeneration: number;
-    hopCount: number;
-    rawReason: string | undefined;
-    flight?: Flight;
-  }): Promise<boolean> {
-    if (input.flight?.interrupted || input.flight?.steered) return false;
-    return this.#lock(input.roomId, async () => {
+  async #appendFailureNotice(
+    threadId: string,
+    flight: Flight,
+    rawReason?: string,
+  ): Promise<boolean> {
+    const { wake } = flight;
+    const { roomId, memberId, relayGeneration, epoch } = wake;
+    return this.#lock(roomId, async () => {
       if (
         this.#closed ||
-        input.flight?.interrupted ||
-        input.flight?.steered ||
-        this.#stoppingRooms.has(input.roomId) ||
-        this.#stopGeneration(input.roomId) !== input.stopGeneration ||
-        this.#memberBindingGeneration(input.roomId, input.memberId) !== input.bindingGeneration
-      ) {
+        flight.interrupted ||
+        flight.steered ||
+        this.#stoppingRooms.has(roomId) ||
+        this.#stopGeneration(roomId) !== flight.stopGeneration ||
+        this.#memberBindingGeneration(roomId, memberId) !== flight.bindingGeneration
+      )
         return false;
-      }
-      const room = await this.options.store.getGroupRoom(input.roomId);
+      const room = await this.options.store.getGroupRoom(roomId);
       const member = room?.members.find(
-        (m) =>
-          m.memberId === input.memberId &&
-          memberThreadKey(m) === input.threadId &&
-          m.status !== "removed",
+        (m) => m.memberId === memberId && memberThreadKey(m) === threadId && m.status !== "removed",
       );
       if (!room || !member) return false;
       const displayName = member.displayName.trim() || member.handle || "Member";
-      const isPrivate =
-        input.flight !== undefined
-          ? Boolean(input.flight.isPrivate)
-          : await this.#deliveredWindowHasPrivateMessage(room.roomId, member, input.threadId);
-      const failureNotice = buildMemberFailureSystemNotice(displayName, input.rawReason);
       await this.#append(room, {
         senderType: "system",
-        ...failureNotice,
+        ...buildMemberFailureSystemNotice(displayName, rawReason),
         mentionedMemberIds: [],
-        hopCount: input.hopCount,
-        ...(isPrivate ? { visibleToMemberIds: [input.memberId] } : {}),
+        hopCount: wake.hop,
+        ...(flight.isPrivate ? { visibleToMemberIds: [memberId] } : {}),
       });
+      const key = relayBudgetKey(roomId, relayGeneration, epoch);
+      const used = this.#relayBudgets.get(key) ?? 0;
+      const alert = flight.isPrivate
+        ? undefined
+        : recordPublicReplyFailure(room, member, wake, used);
       await this.#save(room);
+      if (!flight.isPrivate && room.notifyLeaderOnFailure)
+        this.#clearPending(roomId, (pending) => !isCurrentFailureAlert(room, pending));
+      if (
+        alert &&
+        this.#relayValid(roomId, relayGeneration) &&
+        !(alert.leader.hostId && this.options.isPeerKnownOffline?.(alert.leader.hostId)) &&
+        !this.options.isBlocked?.(memberThreadKey(alert.leader))
+      ) {
+        this.#recordRelayBudget(key, used + 1);
+        this.#enqueue(memberThreadKey(alert.leader), alert.wake);
+      }
       return true;
     });
   }
@@ -5235,7 +5254,7 @@ export class GroupRoomHost {
     markNotified: () => void,
     markPublished: () => void,
   ) {
-    const { roomId, memberId, hop } = flight.wake;
+    const { roomId, memberId } = flight.wake;
     const emit = (silent: boolean, failed = false) => {
       if (this.#closed) return;
       markNotified();
@@ -5246,16 +5265,7 @@ export class GroupRoomHost {
         emit(true);
         return;
       }
-      const appended = await this.#appendFailureNotice({
-        roomId,
-        memberId,
-        threadId,
-        bindingGeneration: flight.bindingGeneration,
-        stopGeneration: flight.stopGeneration,
-        hopCount: hop,
-        rawReason: details.errorMessage,
-        flight,
-      });
+      const appended = await this.#appendFailureNotice(threadId, flight, details.errorMessage);
       if (flight.interrupted || flight.steered || !appended) {
         emit(true);
         return;

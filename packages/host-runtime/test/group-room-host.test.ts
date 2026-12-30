@@ -15,6 +15,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import {
+  parseGroupContextMessage,
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
@@ -8552,6 +8553,171 @@ it("treats pending official Codex approval requests as blocked in standard Deskt
     },
   });
 });
+
+it("tracks public reply failures separately from the default seat and clears them on recovery", async () => {
+  const { fixture, call, create, post, started, answer, read } = await setup();
+  const {
+    roomId,
+    members: [lead, worker],
+  } = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+      { kind: "harness", harnessId: "pi", handle: "worker", displayName: "Worker" },
+    ],
+    { leaderMemberIndex: 0, unmentionedMemberIndex: 1 },
+  );
+  const state = async () =>
+    groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room!;
+  for (const count of [1, 2]) {
+    await post(roomId, "public task");
+    await started(worker!.threadId);
+    fixture.adapter.sessions[1]!.failTurn({
+      code: "nativeFailure",
+      message: "offline",
+      retryable: false,
+    });
+    await vi.waitFor(async () =>
+      expect((await state()).members[1]).toMatchObject({
+        status: "active",
+        replyFailure: { count, triggerSeq: count * 2 - 1 },
+      }),
+    );
+  }
+  expect((await state()).unmentionedMemberId).toBe(worker!.memberId);
+  const leader = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!leader.ok) throw new Error(leader.error.message);
+  expect(leader.value.turns).toHaveLength(0);
+  await post(roomId, "check again");
+  await answer(await started(worker!.threadId), 1, "back online");
+  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("back online"));
+  expect((await state()).members[1]!.replyFailure).toBeUndefined();
+  expect((await state()).leaderMemberId).toBe(lead!.memberId);
+});
+
+it("notifies the leader once about a public failure without replay or recursive alerts", async () => {
+  const { fixture, call, create, post, started, answer, read } = await setup();
+  const {
+    roomId,
+    members: [lead, worker],
+  } = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+      { kind: "harness", harnessId: "pi", handle: "worker", displayName: "Worker" },
+    ],
+    { leaderMemberIndex: 0, unmentionedMemberIndex: 1, maxAgentHops: 1 },
+  );
+  const { room } = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId, notifyLeaderOnFailure: true }),
+  );
+  expect(room.notifyLeaderOnFailure).toBe(true);
+  const state = async () =>
+    groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room!;
+  const fail = async (session: number, threadId: string, seq: number) => {
+    await started(threadId);
+    fixture.adapter.sessions[session]!.failTurn({
+      code: "nativeFailure",
+      message: "internal detail",
+      retryable: false,
+    });
+    await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.seq).toBe(seq));
+  };
+  await post(roomId, "private task", { private: true, targetMemberIds: [worker!.memberId] });
+  await fail(1, worker!.threadId, 2);
+  expect((await state()).members[1]!.replyFailure).toBeUndefined();
+  expect((await read(roomId))[1]!.visibleToMemberIds).toEqual([worker!.memberId]);
+  await post(roomId, "public task");
+  await fail(1, worker!.threadId, 4);
+  await fail(0, lead!.threadId, 5);
+  const leader = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!leader.ok) throw new Error(leader.error.message);
+  expect(leader.value.turns).toHaveLength(1);
+  const text = leader.value.turns[0]!.input[0]!.text;
+  expect(text).toContain("worker failed to reply to message #3");
+  expect(parseGroupContextMessage(text!)?.messages).toMatchObject([
+    { senderType: "system", seq: 4 },
+  ]);
+  expect(text).not.toMatch(/private task|public task|internal detail/u);
+  expect((await state()).members[0]!.lastDeliveredSeq).toBe(0);
+  expect((await state()).members[0]!.replyFailure?.count).toBe(1);
+  await post(roomId, formatGroupMemberMentionLink("Lead", lead!.memberId) + " delegate");
+  await answer(
+    await started(lead!.threadId),
+    0,
+    formatGroupMemberMentionLink("Worker", worker!.memberId) + " follow up",
+  );
+  await fail(1, worker!.threadId, 8);
+  expect((await state()).members[0]!.replyFailure).toBeUndefined();
+  const after = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!after.ok) throw new Error(after.error.message);
+  expect(after.value.turns).toHaveLength(2);
+
+  // An explicit handoff by the notified leader must not start another alert chain.
+  await call(GROUPS_UPDATE_METHOD, { roomId, maxAgentHops: 0 });
+  await post(roomId, "one more task");
+  await fail(1, worker!.threadId, 10);
+  await answer(
+    await started(lead!.threadId),
+    0,
+    formatGroupMemberMentionLink("Worker", worker!.memberId) + " report progress",
+  );
+  await fail(1, worker!.threadId, 12);
+  await post(roomId, "next user request", { targetMemberIds: [lead!.memberId] });
+  await answer(await started(lead!.threadId), 0, "done");
+  const final = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!final.ok) throw new Error(final.error.message);
+  expect(final.value.turns.at(-1)?.input[0]?.text).toContain("next user request");
+});
+
+it.each(["disable", "recover", "pause"])(
+  "drops a queued failure alert on %s without losing an ordinary wake",
+  async (action) => {
+    const { fixture, call, create, post, started, answer, read } = await setup();
+    const {
+      roomId,
+      members: [lead, worker],
+    } = await create(
+      [
+        { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+        { kind: "harness", harnessId: "pi", handle: "worker", displayName: "Worker" },
+      ],
+      { leaderMemberIndex: 0, notifyLeaderOnFailure: true },
+    );
+    const state = async () =>
+      groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room!;
+    await post(roomId, "hold");
+    const busy = await started(lead!.threadId);
+    await post(roomId, "next user message", {
+      targetMemberIds: [lead!.memberId, worker!.memberId],
+    });
+    await started(worker!.threadId);
+    fixture.adapter.sessions[1]!.failTurn({
+      code: "nativeFailure",
+      message: "offline",
+      retryable: false,
+    });
+    await vi.waitFor(async () => expect((await state()).members[1]!.replyFailure?.count).toBe(1));
+    const ordinary = [{ memberId: lead!.memberId, triggerSeq: 2, hop: 0 }];
+    expect((await state()).pendingWakes).toEqual(ordinary);
+    if (action === "recover") {
+      await post(roomId, "check", { targetMemberIds: [worker!.memberId] });
+      await answer(await started(worker!.threadId), 1, "recovered");
+      await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("recovered"));
+    } else {
+      await call(GROUPS_UPDATE_METHOD, {
+        roomId,
+        ...(action === "disable" ? { notifyLeaderOnFailure: false } : { relayPaused: true }),
+      });
+    }
+    expect((await state()).pendingWakes).toEqual(ordinary);
+    await answer(busy, 0, "done");
+    await answer(await started(lead!.threadId), 0, "ack");
+    const snapshot = await fixture.adapter.sessions[0]!.readSnapshot();
+    if (!snapshot.ok) throw new Error(snapshot.error.message);
+    const input = snapshot.value.turns.at(-1)?.input[0]?.text;
+    expect(input).toContain("next user message");
+    expect(input).not.toContain("worker failed to reply");
+  },
+);
 
 it("surfaces external and official member turn failures as non-awakening system notices", async () => {
   const { fixture, create, post, read, started, nativeReply, nativeInitialize } = await setup();

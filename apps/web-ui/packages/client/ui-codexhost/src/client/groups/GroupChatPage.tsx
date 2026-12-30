@@ -73,6 +73,7 @@ import {
   type MemberPreviewControl,
   type PreviewSlot,
 } from "./GroupMemberPreview.tsx";
+import { GroupReplyWarning } from "./GroupReplyWarning.tsx";
 import { GroupChatHeader } from "./GroupChatHeader.tsx";
 import { createMemberOrder } from "./group-members.ts";
 import { GroupInteractionTray } from "./GroupInteractionTray.tsx";
@@ -1905,6 +1906,7 @@ export function GroupChatPage({
             t={t}
           />
 
+          <GroupReplyWarning room={room} groupStore={groupStore} t={t} />
           {stopRoomError !== null && (
             <div className={css.stopErrorBar} role="alert" data-group-stop-error-banner="true">
               <div className={css.stopErrorItem}>

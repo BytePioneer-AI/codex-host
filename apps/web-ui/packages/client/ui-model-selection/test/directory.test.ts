@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Context } from "@deepseek-ai/cordis";
 import type { ModelCatalogDirectory } from "../src/client/catalog.ts";
 import { ModelDirectory } from "../src/client/directory.ts";
-import { AgentRoleStore, roleModelSelection } from "../src/client/roles.ts";
+import { AgentRoleStore, roleModelSelection, type AgentRole } from "../src/client/roles.ts";
 import { ModelDirectoryResolver } from "../src/client/service.ts";
 
 it("shares concurrent Role reads but refetches after an explicit invalidation", async () => {
@@ -28,6 +28,67 @@ it("shares concurrent Role reads but refetches after an explicit invalidation", 
     vi.unstubAllGlobals();
   }
 });
+
+it.each(["save", "delete"] as const)(
+  "keeps a successful Role %s visible when an older list response arrives later",
+  async (mutation) => {
+    const role: AgentRole = {
+      slug: "sample",
+      name: "Sample",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+      description: "Sample role",
+      harnessId: "codex",
+      instructions: "Review a sample",
+      updatedAt: "2026-12-30T00:00:00Z",
+    };
+    const updated: AgentRole = { ...role, name: "Updated Sample" };
+    const before = [role];
+    const after = mutation === "save" ? [updated] : [];
+    const delayed = Promise.withResolvers<Response>();
+    const refreshed = Promise.withResolvers<Response>();
+    let lists = 0;
+    const valueResponse = (value: object) => Response.json({ result: { ok: true, value } });
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url.endsWith("/list")) {
+        switch (++lists) {
+          case 1:
+            return valueResponse({ roles: before });
+          case 2:
+            return delayed.promise;
+          default:
+            return refreshed.promise;
+        }
+      }
+      if (url.endsWith("/save")) return valueResponse({ role: updated });
+      if (url.endsWith("/delete")) return valueResponse({ deleted: true });
+      throw new Error(`unexpected Role request: ${url}`);
+    });
+    try {
+      const store = new AgentRoleStore();
+      await store.load();
+      const olderRead = store.refresh();
+      if (mutation === "save") {
+        const { updatedAt: _ignored, ...input } = updated;
+        await store.save(input);
+      } else await store.remove(role.slug);
+      expect(store.store.getSnapshot().roles).toEqual(after);
+      // Save gets a coalesced change notification; delete also works if the notification is lost.
+      if (mutation === "save") void store.refresh();
+      delayed.resolve(valueResponse({ roles: before }));
+      await olderRead;
+      expect(store.store.getSnapshot().roles).toEqual(after);
+      refreshed.resolve(valueResponse({ roles: after }));
+      await store.load();
+      expect(store.store.getSnapshot().roles).toEqual(after);
+      expect(lists).toBe(3);
+    } finally {
+      delayed.resolve(valueResponse({ roles: before }));
+      refreshed.resolve(valueResponse({ roles: after }));
+      vi.unstubAllGlobals();
+    }
+  },
+);
 
 const catalogValue: ModelCatalog = {
   default: { provider: "codex", model: "gpt-6.2-sol", reasoningEffort: "medium" },

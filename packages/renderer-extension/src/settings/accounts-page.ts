@@ -1066,8 +1066,7 @@ export function createAccountsSettingsPage(
 
       refreshUsage.addEventListener("click", () => {
         deviceQuota?.refresh();
-        loadUsage(accounts, { force: true });
-        if (freshFlags.codex && getClient()?.listCodexAccounts) load();
+        refreshCodex(true);
         void refreshHarnessAccounts(true);
         void probeAuthCandidates("refresh");
         void credentialImports.refresh();
@@ -1144,7 +1143,7 @@ export function createAccountsSettingsPage(
         list,
         () => render(),
         () => {
-          loadUsage(accounts, { force: true });
+          refreshCodex(true);
           void refreshHarnessAccounts();
         },
         () =>
@@ -1516,8 +1515,7 @@ export function createAccountsSettingsPage(
               openAuthDialogFor({ harnessId: CODEX_HARNESS_ID, mode: "add" });
             },
             onRefresh: () => {
-              loadUsage(accounts, { force: true });
-              refreshInBackground();
+              refreshCodex(true);
               const skipAccountIds = pausedSlotIdsForHarness(CODEX_HARNESS_ID);
               void runHarnessAuthAction(CODEX_HARNESS_ID, {
                 harnessId: CODEX_HARNESS_ID,
@@ -1592,10 +1590,7 @@ export function createAccountsSettingsPage(
             quotaProbePaused: pausedProbes.has(probeKey),
             probeKey,
             onToggleQuotaProbe: () => toggleCodexQuotaProbe(account),
-            onRetry: () => {
-              usageByAccountId.delete(account.accountId);
-              loadUsage(accounts, { force: true });
-            },
+            onRetry: () => refreshCodex(true),
             onResetExpanded: (open) => {
               if (open) expandedResetAccounts.add(account.accountId);
               else expandedResetAccounts.delete(account.accountId);
@@ -1944,7 +1939,7 @@ export function createAccountsSettingsPage(
         );
       };
 
-      const setAccounts = (result: CodexAccountListResult): void => {
+      const setAccounts = (result: CodexAccountListResult, forceUsage = false): void => {
         if (
           !shouldApplyCodexAccountSnapshot(
             hasAccountSnapshot
@@ -1971,19 +1966,19 @@ export function createAccountsSettingsPage(
         if (changed) clearCodexUsage();
         if (initialLoad || changed) deviceQuota?.accountChanged();
         persistSnapshot();
-        loadUsage(accounts);
+        loadUsage(accounts, { force: forceUsage });
       };
 
-      const refreshInBackground = (): void => {
-        if (!client().refreshCodexAccounts) return;
+      // A forced usage read must belong to the current native identity, even without push events.
+      const refreshCodex = (forceUsage = false): void => {
+        const source = getClient();
+        if (!source || (!forceUsage && !source.refreshCodexAccounts)) return;
         void context.runLatest(
-          () => client().refreshCodexAccounts?.() ?? client().listCodexAccounts(),
+          () => source.refreshCodexAccounts?.() ?? source.listCodexAccounts(),
           {
-            success(result) {
-              setAccounts(result);
-            },
+            success: (result) => setAccounts(result, forceUsage),
             failure() {
-              // Keep showing the cached Account list when live metadata refresh fails.
+              // Keep the previous identity and reading together when identity lookup fails.
             },
           },
         );
@@ -2001,7 +1996,7 @@ export function createAccountsSettingsPage(
               loadMessage = null;
             }
             setAccounts(result);
-            refreshInBackground();
+            refreshCodex();
           },
           failure(error) {
             if (!codexLoadSettled) deviceQuota?.accountChanged();

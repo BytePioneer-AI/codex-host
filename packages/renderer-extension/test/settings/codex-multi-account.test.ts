@@ -351,6 +351,54 @@ describe("Codex multi-account settings page UI", () => {
     }
   });
 
+  it("rechecks the live Codex identity before polling quota or refreshing manually", async () => {
+    const alice = createLiveCodexList("alice@example.com", "plus", "current");
+    let live: CodexAccountListResult | undefined = alice;
+    let usedPercent = 25;
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const mounted = mountPage(
+      {
+        listCodexAccounts: async () => alice,
+        refreshCodexAccounts: async () => {
+          if (!live) throw new Error("Identity unavailable");
+          return live;
+        },
+        inspectCodexAccountUsage: async ({ accountId, refresh }) => ({
+          ...createLiveCodexUsage(),
+          accountId,
+          accountCredits: { periodType: "five_hour", usedPercent: refresh ? usedPercent : 25 },
+        }),
+      },
+      {
+        pageOptions: {
+          mountDeviceQuota: mountDeviceQuota(rendererSettingsMessages("zh-CN"), async () =>
+            live ? [] : [{ deviceId: "peer", name: "Workstation", state: "offline", rows: [] }],
+          ),
+        },
+      },
+    );
+    try {
+      const row = () => mounted.content.querySelector('[data-account-id="current"]')?.textContent;
+      await vi.waitFor(() => expect(row()).toContain("75%"));
+      live = createLiveCodexList("bob@example.com", "plus", "current");
+      usedPercent = 58;
+      await vi.advanceTimersByTimeAsync(12 * 60_000);
+      expect(row()).toContain("42%");
+      expect.soft(row()).toContain("bob@example.com");
+
+      live = undefined;
+      usedPercent = 90;
+      mounted.content.querySelector<HTMLButtonElement>('button[aria-label="刷新额度"]')!.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mounted.content.textContent).toContain("Workstation");
+      expect(row()).toContain("42%");
+      expect(row()).not.toContain("10%");
+    } finally {
+      mounted.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["error", "empty", "filtered"])(
     "keeps matching peer quota visible when the local reading is %s",
     async (state) => {

@@ -173,6 +173,54 @@ describe("Meta Muse pure-Node Noise_XX + Protobuf + Gateway protocol", () => {
     expect(computeReconnectDelayMs(10, () => 1)).toBe(Math.round(RECONNECT_MAX_DELAY_MS * 1.2));
   });
 
+  it("refreshes idle timeout on inbound subscription events and pauses idle while turns are active", async () => {
+    const server = await startServer({
+      onGatewayRequest: (ctx) => {
+        if (ctx.pathname === "/chat/subscribe") {
+          ctx.startNdjson({ ok: true, subscribed: true });
+          return;
+        }
+        ctx.sendJson(200, { ok: true });
+      },
+    });
+    const cp = new MuseControlPlane({
+      baseUrl: server.baseUrl,
+      getCookieHeader: () => "hatch_sess=sess-alpha",
+    });
+    const gateway = new MuseNativeGateway({
+      controlPlane: cp,
+      noiseUrl: server.noiseUrl,
+      heartbeatIntervalMs: 0,
+      idleTimeoutMs: 100,
+      autoReconnect: false,
+    });
+    gateways.push(gateway);
+
+    const events: Array<Record<string, unknown>> = [];
+    const sub = await gateway.subscribe("chat.subscribe", {}, (ev) => events.push(ev));
+    await sub.ack;
+
+    const ticker = setInterval(() => {
+      for (const client of server.activeSubscriptions) {
+        client.sendNdjson({ type: "event", event: "delta.text_append", payload: { text: "x" } });
+      }
+    }, 35);
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    clearInterval(ticker);
+
+    expect(gateway.isReady()).toBe(true);
+    expect(events.length).toBeGreaterThanOrEqual(3);
+
+    const release = gateway.beginActiveTurn();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(gateway.isReady()).toBe(true);
+
+    const wentIdle = new Promise<void>((resolve) => gateway.once("idle", () => resolve()));
+    release();
+    await wentIdle;
+    expect(gateway.phase).toBe("idle");
+  });
+
   it("sends Fetch Metadata headers for CSRF protection and wakes VM only after lease assigns vmId", async () => {
     const calls: Array<{ url: string; method: string; headers: Headers; body?: string }> = [];
     const cp = new MuseControlPlane({

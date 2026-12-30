@@ -89,6 +89,7 @@ export class MuseNativeGateway extends EventEmitter {
   #heartbeatInFlight: Promise<unknown> | null = null;
   #lastActivityAt = Date.now();
   #lastInboundAt = Date.now();
+  #activeTurnCount = 0;
   #idleTimer: ReturnType<typeof setTimeout> | null = null;
   #reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   #reconnectAttempt = 0;
@@ -132,6 +133,23 @@ export class MuseNativeGateway extends EventEmitter {
   touchActivity(): void {
     this.#lastActivityAt = Date.now();
     this.#armIdleTimer();
+  }
+
+  /**
+   * Marks an active Turn on this gateway so idle disconnect pauses until it finishes.
+   * Returns an idempotent release callback.
+   */
+  beginActiveTurn(): () => void {
+    this.#activeTurnCount += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.#activeTurnCount = Math.max(0, this.#activeTurnCount - 1);
+      if (this.#activeTurnCount === 0 && !this.#closed) {
+        this.touchActivity();
+      }
+    };
   }
 
   #setPhase(next: GatewayPhase): void {
@@ -414,7 +432,10 @@ export class MuseNativeGateway extends EventEmitter {
       method,
       built,
       options?.timeoutMs ?? built.spec.requestTimeoutMs ?? 30_000,
-      onEvent,
+      (event) => {
+        this.#lastActivityAt = Date.now();
+        onEvent(event);
+      },
       (s, v, p, b, r) => this.#enqueueSend(s, v, p, b, r),
     );
   }
@@ -457,6 +478,10 @@ export class MuseNativeGateway extends EventEmitter {
     this.#idleTimer = setTimeout(() => {
       this.#idleTimer = null;
       if (this.#closed || !this.isReady()) return;
+      if (this.#activeTurnCount > 0) {
+        this.#armIdleTimer();
+        return;
+      }
       if (Date.now() - this.#lastActivityAt >= this.#idleTimeoutMs) this.goIdle();
       else this.#armIdleTimer();
     }, this.#idleTimeoutMs);

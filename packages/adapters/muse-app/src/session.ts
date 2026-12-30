@@ -107,6 +107,7 @@ interface ActiveTurn {
   readonly bubbles: Map<string, { itemId: HostItemId; text: string; done: boolean }>;
   readonly approvals: Map<HostInteractionId, MappedMuseApproval>;
   sendHandle?: MuseSubscriptionHandle | undefined;
+  releaseActiveTurn?: (() => void) | undefined;
   settleTimer?: ReturnType<typeof setTimeout> | undefined;
   cancelTimer?: ReturnType<typeof setTimeout> | undefined;
 }
@@ -134,6 +135,8 @@ export class MuseAppSession implements HarnessSession {
   #lastCompletedTurnId: HostTurnId | null = null;
   #lastSeq = 0;
   #seenAutonomousIds = new Set<string>();
+  #retiredUserMessageIds = new Set<string>();
+  #retiredAssistantMessageIds = new Set<string>();
   #closed = false;
   readonly #onGatewayPhase: (phase: string) => void;
 
@@ -166,7 +169,7 @@ export class MuseAppSession implements HarnessSession {
   async #onGatewayReconnected(): Promise<void> {
     if (this.#closed) return;
     this.#subscribeHandle = null;
-    if (this.#activeTurn || this.#nativeRef) {
+    if (this.#nativeRef) {
       await this.#ensureSubscribed().catch(() => undefined);
       await this.#backfillFromHistory().catch(() => undefined);
     }
@@ -315,22 +318,28 @@ export class MuseAppSession implements HarnessSession {
       };
     }
 
+    const turn: ActiveTurn = {
+      turnId: command.turnId,
+      startedAtSeq: this.#lastSeq,
+      ackReceived: false,
+      cancelling: false,
+      settled: false,
+      bubbles: new Map(),
+      approvals: new Map(),
+    };
+    this.#activeTurn = turn;
+    turn.releaseActiveTurn = this.#gateway.beginActiveTurn();
+
     try {
       const isNewDraft = !this.#nativeRef;
       if (!isNewDraft) {
         await this.#ensureSubscribed();
       }
-      const turn: ActiveTurn = {
-        turnId: command.turnId,
-        startedAtSeq: this.#lastSeq,
-        ackReceived: false,
-        cancelling: false,
-        settled: false,
-        bubbles: new Map(),
-        approvals: new Map(),
-      };
-      this.#activeTurn = turn;
-      this.#lastCompletedTurnId = null;
+      if (this.#closed || this.#activeTurn !== turn || turn.settled) {
+        turn.releaseActiveTurn?.();
+        turn.releaseActiveTurn = undefined;
+        return { ok: false, error: invalidState("Meta Muse session is no longer active") };
+      }
 
       // New Threads allocate a fresh client UUID so muse.ai creates an isolated side-chat
       // (`is_thread: true`) instead of routing into the account's shared primary chat.
@@ -350,30 +359,64 @@ export class MuseAppSession implements HarnessSession {
           if (event) this.#handleChatEvent(event);
         },
       );
+      if (this.#closed || this.#activeTurn !== turn || turn.settled) {
+        sendHandle.cancel("session closed");
+        turn.releaseActiveTurn?.();
+        turn.releaseActiveTurn = undefined;
+        return { ok: false, error: invalidState("Meta Muse session is no longer active") };
+      }
       turn.sendHandle = sendHandle;
       const ack = await sendHandle.ack;
       turn.ackReceived = true;
       const { sessionId, userMessageId } = extractAckIds(ack);
       this.#publishNativeRef(sessionId || targetSessionId);
       if (userMessageId) turn.userMessageId = userMessageId;
+      this.#lastCompletedTurnId = null;
+
+      if (turn.settled || this.#closed) {
+        if (userMessageId) this.#retiredUserMessageIds.add(userMessageId);
+        void sendHandle.done.catch(() => undefined);
+        return { ok: true, value: { turnId: command.turnId } };
+      }
 
       this.#channel.emit({ kind: "event", event: { type: "turn.started", turnId: turn.turnId } });
 
+      if (turn.cancelling && this.#nativeRef?.nativeSessionId) {
+        void this.#gateway
+          .request(
+            "chat.cancel",
+            { session_id: this.#nativeRef.nativeSessionId },
+            { timeoutMs: 5_000 },
+          )
+          .catch(() => undefined);
+      }
+
       // Side-chats (`is_thread: true`) only stream deltas on a session-scoped `chat.subscribe`,
       // which 404s before `chat.stream` creates the session. Subscribe right after ack and
-      // backfill in case a fast reply finished before the subscription opened.
+      // backfill in case a fast reply finished before the subscription opened. Failures here
+      // must not reject the already-accepted turn or callers will resubmit `chat.stream`.
       if (isNewDraft) {
-        await this.#ensureSubscribed();
+        try {
+          await this.#ensureSubscribed();
+        } catch {
+          // Turn remains active; history backfill and reconnect recovery will pick up events.
+        }
         void this.#backfillFromHistory().catch(() => undefined);
       }
 
       void sendHandle.done.catch(() => undefined);
       return { ok: true, value: { turnId: command.turnId } };
     } catch (error) {
-      if (this.#activeTurn?.turnId === command.turnId) {
-        this.#activeTurn.sendHandle?.cancel("start failed");
-        this.#clearTurnTimers(this.#activeTurn);
+      if (this.#activeTurn === turn && !turn.ackReceived) {
         this.#activeTurn = null;
+        turn.sendHandle?.cancel("start failed");
+        this.#clearTurnTimers(turn);
+        turn.releaseActiveTurn?.();
+        turn.releaseActiveTurn = undefined;
+        return { ok: false, error: toHarnessError(error, "turn.start") };
+      }
+      if (turn.ackReceived) {
+        return { ok: true, value: { turnId: command.turnId } };
       }
       return { ok: false, error: toHarnessError(error, "turn.start") };
     }
@@ -466,16 +509,21 @@ export class MuseAppSession implements HarnessSession {
       this.#publishNativeRef(eventSessionId);
     }
 
+    const messageId = extractAssistantMessageId(event.payload);
+    const replyTo = extractReplyToMessageId(event.payload);
+
     const turn = this.#activeTurn;
     if (!turn && event.name === "delta.presentation" && this.#lastCompletedTurnId) {
       this.#emitBackgroundMedia(this.#lastCompletedTurnId, event.payload);
       return;
     }
     if (!turn && (event.name === "message.assistant" || event.name === "delta.message_done")) {
+      if (this.#isRetiredMessage(messageId, replyTo)) return;
       this.#emitAutonomousMessage(event);
       return;
     }
     if (!turn || turn.settled) return;
+    if (this.#isEventForOtherTurn(turn, messageId, replyTo)) return;
 
     if (event.name.startsWith("approval.")) {
       const approval = normalizeMuseApproval(event.payload);
@@ -495,7 +543,6 @@ export class MuseAppSession implements HarnessSession {
       return;
     }
 
-    const messageId = extractAssistantMessageId(event.payload);
     if (event.name === "delta.message_start" && messageId) {
       this.#ensureBubble(turn, messageId);
       return;
@@ -693,6 +740,7 @@ export class MuseAppSession implements HarnessSession {
     });
     for (const msg of parseHistoryMessages(raw)) {
       if (msg.role !== "assistant" || msg.seq <= turn.startedAtSeq) continue;
+      if (this.#isEventForOtherTurn(turn, msg.id, msg.replyToMessageId ?? "")) continue;
       if (msg.seq > this.#lastSeq) this.#lastSeq = msg.seq;
       const bubble = this.#ensureBubble(turn, msg.id);
       if (msg.text && msg.text !== bubble.text) {
@@ -732,6 +780,29 @@ export class MuseAppSession implements HarnessSession {
       }
     }, this.#settleDelayMs);
     turn.settleTimer.unref();
+  }
+
+  #isRetiredMessage(messageId: string, replyTo: string): boolean {
+    if (messageId && this.#retiredAssistantMessageIds.has(messageId)) return true;
+    if (replyTo && replyTo !== messageId) {
+      if (this.#retiredUserMessageIds.has(replyTo)) return true;
+      if (this.#retiredAssistantMessageIds.has(replyTo)) return true;
+    }
+    return false;
+  }
+
+  #isEventForOtherTurn(turn: ActiveTurn, messageId: string, replyTo: string): boolean {
+    if (this.#isRetiredMessage(messageId, replyTo)) return true;
+    if (
+      turn.userMessageId &&
+      replyTo &&
+      replyTo !== messageId &&
+      replyTo !== turn.userMessageId &&
+      !turn.bubbles.has(replyTo)
+    ) {
+      return true;
+    }
+    return false;
   }
 
   #clearTurnTimers(turn: ActiveTurn): void {
@@ -798,8 +869,15 @@ export class MuseAppSession implements HarnessSession {
           })
         : undefined;
 
+    if (turn.userMessageId) this.#retiredUserMessageIds.add(turn.userMessageId);
+    for (const messageId of turn.bubbles.keys()) {
+      this.#retiredAssistantMessageIds.add(messageId);
+    }
+
     if (this.#activeTurn === turn) this.#activeTurn = null;
     if (outcome.status === "succeeded") this.#lastCompletedTurnId = turn.turnId;
+    turn.releaseActiveTurn?.();
+    turn.releaseActiveTurn = undefined;
 
     this.#channel.emit({
       kind: "event",

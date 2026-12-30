@@ -318,21 +318,12 @@ describe("Meta Muse HarnessAdapter, Auth, Session, Approvals & Import", () => {
     let decidedPayload: unknown = null;
     let cancelCount = 0;
     let activeSub: ReturnType<typeof Object> | null = null;
+    let releaseHelloCloud: (() => void) | null = null;
     const historyEvents: Array<Record<string, unknown>> = [
       {
         seq: 1,
         event: "message.user",
         payload: { message_id: "u-1", text: "hello cloud", session_id: "sess-cloud-1" },
-      },
-      {
-        seq: 4,
-        event: "delta.message_done",
-        payload: {
-          message_id: "a-1",
-          session_id: "sess-cloud-1",
-          status: "completed",
-          text: "Hello world!",
-        },
       },
     ];
 
@@ -360,7 +351,17 @@ describe("Meta Muse HarnessAdapter, Auth, Session, Approvals & Import", () => {
             };
 
             if (prompt === "hello cloud") {
-              setTimeout(() => {
+              releaseHelloCloud = () => {
+                historyEvents.push({
+                  seq: 4,
+                  event: "delta.message_done",
+                  payload: {
+                    message_id: "a-1",
+                    session_id: "sess-cloud-1",
+                    status: "completed",
+                    text: "Hello world!",
+                  },
+                });
                 push({
                   type: "event",
                   event: "delta.message_start",
@@ -394,7 +395,7 @@ describe("Meta Muse HarnessAdapter, Auth, Session, Approvals & Import", () => {
                     text: "Hello world!",
                   },
                 });
-              }, 10);
+              };
               return;
             }
 
@@ -598,6 +599,8 @@ describe("Meta Muse HarnessAdapter, Auth, Session, Approvals & Import", () => {
         input: [{ type: "text", text: "busy" }],
       }),
     ).toMatchObject({ ok: false, error: { code: "sessionBusy" } });
+    expect(releaseHelloCloud).not.toBeNull();
+    releaseHelloCloud!();
 
     const done1 = await out.waitFor(
       (o) => o.kind === "event" && o.event.type === "turn.completed" && o.event.turnId === turn1,
@@ -926,5 +929,349 @@ describe("Meta Muse HarnessAdapter, Auth, Session, Approvals & Import", () => {
     await out1.done;
     await out2.done;
     void server;
+  });
+
+  it("preserves an accepted new-thread turn when follow-up chat.subscribe fails", async () => {
+    let streamCount = 0;
+    let subscribeAttempts = 0;
+    const { dir, server, adapter } = await setup({
+      server: {
+        onGatewayRequest: (ctx) => {
+          const body =
+            ctx.body.byteLength > 0
+              ? (JSON.parse(new TextDecoder().decode(ctx.body)) as Record<string, unknown>)
+              : {};
+          if (ctx.pathname === "/chat/stream") {
+            streamCount += 1;
+            const sid = String(body["session_id"] ?? "sess-sub-fail");
+            ctx.startNdjson({ ok: true, session_id: sid, message_id: `u-${streamCount}` }, true);
+            return;
+          }
+          if (ctx.pathname === "/chat/subscribe") {
+            subscribeAttempts += 1;
+            if (subscribeAttempts === 1) {
+              ctx.sendJson(503, { ok: false, error: "temporarily unavailable" });
+              return;
+            }
+            const sid = String(body["session_id"] ?? "");
+            const sub = ctx.startNdjson({ ok: true, subscribed: true, session_id: sid });
+            const timer = setTimeout(() => {
+              if (sub.ws.readyState !== sub.ws.OPEN) return;
+              sub.sendNdjson({
+                type: "event",
+                event: "delta.message_done",
+                seq: 2,
+                payload: {
+                  session_id: sid,
+                  message_id: "a-recovered",
+                  status: "completed",
+                  text: "Recovered after subscribe failure",
+                },
+              });
+            }, 10);
+            timer.unref();
+            return;
+          }
+          if (ctx.pathname === "/chat/history") {
+            ctx.sendJson(200, { ok: true, result: { chat_events: [] } });
+            return;
+          }
+          ctx.sendJson(200, { ok: true });
+        },
+      },
+    });
+
+    await adapter.auth.handle({
+      harnessId: MUSE_APP_HARNESS_ID,
+      action: "loginStart",
+      methodId: MUSE_COOKIE_METHOD_ID,
+      secrets: { cookies: "hatch_sess=sess-alpha" },
+    });
+
+    const opened = await adapter.open({ kind: "create", cwd: dir });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const session = opened.value;
+    const out = collectOutputs(session);
+
+    const turn1 = hostTurnIdSchema.parse("turn-sub-fail");
+    const started = await session.execute({
+      type: "turn.start",
+      turnId: turn1,
+      input: [{ type: "text", text: "once only" }],
+    });
+    expect(started).toEqual({ ok: true, value: { turnId: turn1 } });
+    expect(subscribeAttempts).toBe(1);
+
+    // Retrying must see sessionBusy and must NOT submit chat.stream a second time.
+    const retried = await session.execute({
+      type: "turn.start",
+      turnId: hostTurnIdSchema.parse("turn-retry"),
+      input: [{ type: "text", text: "once only" }],
+    });
+    expect(retried).toMatchObject({ ok: false, error: { code: "sessionBusy" } });
+    expect(streamCount).toBe(1);
+
+    // Subsequent reconnect recovers subscription and settles the accepted turn.
+    server.dropAllSockets();
+    await vi.waitFor(() => expect(server.openSocketCount).toBe(0));
+    await adapter.gateway.connect();
+
+    const done = await out.waitFor(
+      (o) => o.kind === "event" && o.event.type === "turn.completed" && o.event.turnId === turn1,
+    );
+    expect(done).toMatchObject({
+      kind: "event",
+      event: { outcome: { status: "succeeded" } },
+    });
+
+    await session.close();
+    await out.done;
+  });
+
+  it("ignores delayed completion events from a cancelled turn after a new turn starts", async () => {
+    let streamCount = 0;
+    const { dir, server, adapter } = await setup({
+      adapter: { cancelGraceMs: 40, settleDelayMs: 20 },
+      server: {
+        onGatewayRequest: (ctx) => {
+          const body =
+            ctx.body.byteLength > 0
+              ? (JSON.parse(new TextDecoder().decode(ctx.body)) as Record<string, unknown>)
+              : {};
+          if (ctx.pathname === "/chat/subscribe") {
+            ctx.startNdjson({ ok: true, subscribed: true });
+            return;
+          }
+          if (ctx.pathname === "/chat/stream") {
+            streamCount += 1;
+            const sid = String(body["session_id"] ?? "sess-corr");
+            const userMsgId = `u-${streamCount}`;
+            ctx.startNdjson({ ok: true, session_id: sid, message_id: userMsgId }, true);
+            if (streamCount === 1) {
+              setTimeout(() => {
+                for (const sub of server.activeSubscriptions) {
+                  sub.sendNdjson({
+                    type: "event",
+                    event: "delta.message_start",
+                    seq: 1,
+                    payload: { session_id: sid, message_id: "a-old", reply_to_message_id: "u-1" },
+                  });
+                }
+              }, 5);
+            }
+            return;
+          }
+          if (ctx.pathname === "/chat/cancel") {
+            ctx.sendJson(200, { ok: true });
+            return;
+          }
+          if (ctx.pathname === "/chat/history") {
+            ctx.sendJson(200, { ok: true, result: { chat_events: [] } });
+            return;
+          }
+          ctx.sendJson(200, { ok: true });
+        },
+      },
+    });
+
+    await adapter.auth.handle({
+      harnessId: MUSE_APP_HARNESS_ID,
+      action: "loginStart",
+      methodId: MUSE_COOKIE_METHOD_ID,
+      secrets: { cookies: "hatch_sess=sess-alpha" },
+    });
+
+    const opened = await adapter.open({ kind: "create", cwd: dir });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const session = opened.value;
+    const out = collectOutputs(session);
+
+    const turn1 = hostTurnIdSchema.parse("turn-cancel-1");
+    await session.execute({
+      type: "turn.start",
+      turnId: turn1,
+      input: [{ type: "text", text: "first" }],
+    });
+    await out.waitFor(
+      (o) => o.kind === "event" && o.event.type === "item.started" && o.event.turnId === turn1,
+    );
+    await session.execute({ type: "turn.cancel", turnId: turn1 });
+    await out.waitFor(
+      (o) => o.kind === "event" && o.event.type === "turn.completed" && o.event.turnId === turn1,
+    );
+
+    const sid = (session as { nativeSessionId?: string }).nativeSessionId!;
+    const turn2 = hostTurnIdSchema.parse("turn-new-2");
+    await session.execute({
+      type: "turn.start",
+      turnId: turn2,
+      input: [{ type: "text", text: "second" }],
+    });
+
+    // Inject delayed events from the cancelled turn (same session, higher seq).
+    for (const sub of server.activeSubscriptions) {
+      sub.sendNdjson({
+        type: "event",
+        event: "delta.message_done",
+        seq: 10,
+        payload: { session_id: sid, message_id: "a-old", status: "cancelled" },
+      });
+      sub.sendNdjson({
+        type: "event",
+        event: "delta.message_done",
+        seq: 11,
+        payload: {
+          session_id: sid,
+          message_id: "a-old-late",
+          reply_to_message_id: "u-1",
+          status: "completed",
+          text: "stale reply",
+        },
+      });
+      sub.sendNdjson({
+        type: "event",
+        event: "delta.message_done",
+        seq: 12,
+        payload: {
+          session_id: sid,
+          message_id: "a-unrelated",
+          reply_to_message_id: "u-other",
+          status: "cancelled",
+        },
+      });
+    }
+
+    // Turn 2 must remain active; starting a third turn must reject with sessionBusy.
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(
+      await session.execute({
+        type: "turn.start",
+        turnId: hostTurnIdSchema.parse("turn-check-busy"),
+        input: [{ type: "text", text: "should be busy" }],
+      }),
+    ).toMatchObject({ ok: false, error: { code: "sessionBusy" } });
+
+    // Deliver Turn 2's own reply and verify clean completion.
+    for (const sub of server.activeSubscriptions) {
+      sub.sendNdjson({
+        type: "event",
+        event: "delta.message_done",
+        seq: 13,
+        payload: {
+          session_id: sid,
+          message_id: "a-new",
+          reply_to_message_id: "u-2",
+          status: "completed",
+          text: "Turn 2 reply",
+        },
+      });
+    }
+    const done2 = await out.waitFor(
+      (o) => o.kind === "event" && o.event.type === "turn.completed" && o.event.turnId === turn2,
+    );
+    expect(done2).toMatchObject({
+      kind: "event",
+      event: { outcome: { status: "succeeded" }, nativeTurnRef: { nativeTurnKey: "msg:a-new" } },
+    });
+    const staleItems = out.items.filter(
+      (o) =>
+        o.kind === "event" &&
+        o.event.type === "item.completed" &&
+        o.event.turnId === turn2 &&
+        o.event.snapshot.item.type === "agentMessage" &&
+        o.event.snapshot.item.text === "stale reply",
+    );
+    expect(staleItems).toHaveLength(0);
+
+    await session.close();
+    await out.done;
+  });
+
+  it("keeps the gateway connected while a turn is active past idleTimeoutMs", async () => {
+    const { dir, server, adapter } = await setup({
+      adapter: {
+        settleDelayMs: 20,
+        gatewayOptions: {
+          heartbeatIntervalMs: 0,
+          idleTimeoutMs: 80,
+          autoReconnect: false,
+        },
+      },
+      server: {
+        onGatewayRequest: (ctx) => {
+          if (ctx.pathname === "/chat/subscribe") {
+            ctx.startNdjson({ ok: true, subscribed: true });
+            return;
+          }
+          if (ctx.pathname === "/chat/stream") {
+            const body = JSON.parse(new TextDecoder().decode(ctx.body)) as Record<string, unknown>;
+            const sid = String(body["session_id"] ?? "sess-long");
+            ctx.startNdjson({ ok: true, session_id: sid, message_id: "u-long" }, true);
+            return;
+          }
+          if (ctx.pathname === "/chat/history") {
+            ctx.sendJson(200, { ok: true, result: { chat_events: [] } });
+            return;
+          }
+          ctx.sendJson(200, { ok: true });
+        },
+      },
+    });
+
+    await adapter.auth.handle({
+      harnessId: MUSE_APP_HARNESS_ID,
+      action: "loginStart",
+      methodId: MUSE_COOKIE_METHOD_ID,
+      secrets: { cookies: "hatch_sess=sess-alpha" },
+    });
+
+    const opened = await adapter.open({ kind: "create", cwd: dir });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const session = opened.value;
+    const out = collectOutputs(session);
+
+    const turnId = hostTurnIdSchema.parse("turn-long-silent");
+    await session.execute({
+      type: "turn.start",
+      turnId,
+      input: [{ type: "text", text: "think long" }],
+    });
+    const sid = (session as { nativeSessionId?: string }).nativeSessionId!;
+
+    // Wait longer than 2x idleTimeoutMs with zero outgoing or inbound traffic.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(adapter.gateway.isReady()).toBe(true);
+    expect(server.openSocketCount).toBe(1);
+
+    // Finish the long turn and verify delivery still works.
+    for (const sub of server.activeSubscriptions) {
+      sub.sendNdjson({
+        type: "event",
+        event: "delta.message_done",
+        seq: 5,
+        payload: {
+          session_id: sid,
+          message_id: "a-long",
+          reply_to_message_id: "u-long",
+          status: "completed",
+          text: "Finished long turn",
+        },
+      });
+    }
+    const done = await out.waitFor(
+      (o) => o.kind === "event" && o.event.type === "turn.completed" && o.event.turnId === turnId,
+    );
+    expect(done).toMatchObject({ kind: "event", event: { outcome: { status: "succeeded" } } });
+
+    // Once the turn finishes, idle disconnect resumes normally.
+    const wentIdle = new Promise<void>((resolve) => {
+      if (adapter.gateway.phase === "idle") resolve();
+      else adapter.gateway.once("idle", () => resolve());
+    });
+    await wentIdle;
+    expect(adapter.gateway.isReady()).toBe(false);
+
+    await session.close();
+    await out.done;
   });
 });

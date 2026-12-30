@@ -3994,4 +3994,235 @@ describe("Harness Auth client bridge and unified UI", () => {
     controller.abort();
     content.remove();
   });
+
+  it("localizes auth method, field, option, and active login instructions across zh-CN and en with backward-compatible fallback", async () => {
+    const localizedStatus: HarnessAuthStatus = {
+      harnessId: "kimi-code" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [
+        {
+          id: "api-key",
+          label: "API Key",
+          description: "Authenticate with a token",
+          primitive: "secret-form",
+          localizations: {
+            "zh-CN": { label: "API 密钥", description: "使用令牌完成认证" },
+          },
+          fields: [
+            {
+              id: "region",
+              label: "Region",
+              type: "select",
+              defaultValue: "cn",
+              localizations: { "zh-CN": { label: "服务区域" } },
+              options: [
+                {
+                  value: "cn",
+                  label: "China Mainland",
+                  description: "Domestic endpoint",
+                  localizations: {
+                    "zh-CN": { label: "中国大陆", description: "国内接入点" },
+                  },
+                },
+                {
+                  value: "global",
+                  label: "Global",
+                },
+              ],
+            },
+            {
+              id: "token",
+              label: "Access Token",
+              type: "secret",
+              placeholder: "Paste token",
+              helpUrl: "https://example.com/keys",
+              required: true,
+              localizations: { "zh-CN": { label: "访问令牌" } },
+              placeholderLocalizations: {
+                en: "Paste token",
+                "zh-CN": "请粘贴访问令牌",
+              },
+            },
+          ],
+        },
+        {
+          id: "device",
+          label: "Device Login",
+          description: "Sign in on another device",
+          primitive: "device-code",
+          localizations: {
+            "zh-CN": { label: "设备码登录", description: "在另一台设备完成授权" },
+          },
+        },
+      ],
+    };
+
+    const mountWithLocale = async (
+      status: HarnessAuthStatus,
+      messages: typeof harnessAuthChinese | typeof harnessAuthEnglish,
+    ) => {
+      const doc = makeDoc(`auth-i18n-${messages.locale}`);
+      const root = doc.createElement("div");
+      const controller = new AbortController();
+      const panel = mountHarnessAuthPanel(
+        root,
+        controller.signal,
+        () => ({ harnessAuth: async () => status }),
+        messages,
+        { harnessId: status.harnessId },
+      );
+      root.append(panel.element);
+      await panel.refresh();
+      return { panel, controller };
+    };
+
+    const zh = await mountWithLocale(localizedStatus, harnessAuthChinese);
+    expect(
+      zh.panel.element.querySelector('[data-harness-auth-method-tab="api-key"]')?.textContent,
+    ).toBe("API 密钥");
+    expect(
+      zh.panel.element.querySelector('[data-harness-auth-method-tab="device"]')?.textContent,
+    ).toBe("设备码登录");
+    expect(zh.panel.element.textContent).toContain("使用令牌完成认证");
+    expect(
+      [...zh.panel.element.querySelectorAll("label")].map((label) => label.textContent),
+    ).toEqual(["服务区域", "访问令牌"]);
+    expect(
+      zh.panel.element
+        .querySelector('a[href="https://example.com/keys"]')
+        ?.getAttribute("aria-label"),
+    ).toBe("访问令牌");
+    expect(
+      zh.panel.element.querySelector<HTMLInputElement>('input[data-harness-auth-field="token"]')
+        ?.placeholder,
+    ).toBe("请粘贴访问令牌");
+    const zhOptions = [
+      ...zh.panel.element.querySelectorAll("select option"),
+    ] as HTMLOptionElement[];
+    expect(zhOptions.map((option) => option.textContent)).toEqual(["中国大陆", "Global"]);
+    expect(zhOptions[0]?.title).toBe("国内接入点");
+
+    // Required-field error uses localized field label.
+    zh.panel.element
+      .querySelector<HTMLFormElement>("form[data-harness-auth-method]")
+      ?.dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(zh.panel.element.querySelector('[role="alert"]')?.textContent).toContain("访问令牌");
+    zh.controller.abort();
+
+    const en = await mountWithLocale(localizedStatus, harnessAuthEnglish);
+    expect(
+      en.panel.element.querySelector('[data-harness-auth-method-tab="api-key"]')?.textContent,
+    ).toBe("API Key");
+    expect(en.panel.element.textContent).toContain("Authenticate with a token");
+    expect(
+      en.panel.element.querySelector<HTMLInputElement>('input[data-harness-auth-field="token"]')
+        ?.placeholder,
+    ).toBe("Paste token");
+    const enOptions = [
+      ...en.panel.element.querySelectorAll("select option"),
+    ] as HTMLOptionElement[];
+    expect(enOptions[0]?.textContent).toBe("China Mainland");
+    expect(enOptions[0]?.title).toBe("Domestic endpoint");
+    en.controller.abort();
+
+    // Single-method button + activeLogin instructionsLocalizations switch cleanly across locales.
+    const singleMethodStatus: HarnessAuthStatus = {
+      harnessId: "grok" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [
+        {
+          id: "device",
+          label: "Continue with Device Code",
+          primitive: "device-code",
+          localizations: { "zh-CN": { label: "使用设备码继续" } },
+        },
+      ],
+    };
+    const singleZh = await mountWithLocale(singleMethodStatus, harnessAuthChinese);
+    expect(
+      singleZh.panel.element.querySelector('[data-harness-auth-action="start-login"]')?.textContent,
+    ).toBe("使用设备码继续");
+    singleZh.controller.abort();
+
+    const waitingStatus: HarnessAuthStatus = {
+      ...singleMethodStatus,
+      activeLogin: {
+        loginId: "login-wait-1",
+        methodId: "device",
+        primitive: "device-code",
+        state: "waiting",
+        userCode: "CODE-1234",
+        instructions: "Enter the code on the verification page.",
+        instructionsLocalizations: {
+          en: "Enter the code on the verification page.",
+          "zh-CN": "请在验证页面输入下方验证码。",
+        },
+      },
+    };
+    const waitZh = await mountWithLocale(waitingStatus, harnessAuthChinese);
+    expect(waitZh.panel.element.textContent).toContain("请在验证页面输入下方验证码。");
+    waitZh.controller.abort();
+
+    const waitEn = await mountWithLocale(waitingStatus, harnessAuthEnglish);
+    expect(waitEn.panel.element.textContent).toContain("Enter the code on the verification page.");
+    waitEn.controller.abort();
+
+    // External-app handoff button falls back to localized method label when externalAppName is omitted.
+    const handoffStatus: HarnessAuthStatus = {
+      harnessId: "workbuddy" as HarnessId,
+      mode: "external-app",
+      authenticated: false,
+      accounts: [],
+      methods: [
+        {
+          id: "handoff",
+          label: "Open Official Client",
+          primitive: "external-app-handoff",
+          localizations: { "zh-CN": { label: "打开官方客户端" } },
+        },
+      ],
+    };
+    const handoffZh = await mountWithLocale(handoffStatus, harnessAuthChinese);
+    expect(
+      handoffZh.panel.element.querySelector('[data-harness-auth-action="open-external-app"]')
+        ?.textContent,
+    ).toContain("打开官方客户端");
+    handoffZh.controller.abort();
+
+    // Legacy plugins without localizations stay 100% backward compatible.
+    const legacyStatus: HarnessAuthStatus = {
+      harnessId: "pi" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [
+        {
+          id: "legacy",
+          label: "Legacy Token",
+          description: "Legacy description",
+          primitive: "secret-form",
+          fields: [
+            {
+              id: "key",
+              label: "Legacy Key",
+              type: "secret",
+              placeholder: "sk-legacy",
+            },
+          ],
+        },
+      ],
+    };
+    const legacyZh = await mountWithLocale(legacyStatus, harnessAuthChinese);
+    expect(legacyZh.panel.element.textContent).toContain("Legacy description");
+    expect(legacyZh.panel.element.querySelector("label")?.textContent).toBe("Legacy Key");
+    expect(
+      legacyZh.panel.element.querySelector<HTMLInputElement>('input[data-harness-auth-field="key"]')
+        ?.placeholder,
+    ).toBe("sk-legacy");
+    legacyZh.controller.abort();
+  });
 });

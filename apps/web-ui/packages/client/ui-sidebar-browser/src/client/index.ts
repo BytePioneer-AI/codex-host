@@ -611,7 +611,6 @@ export function apply(ctx: Context): void {
     if (typeof window !== "undefined" && "__CODEXHOST_DESKTOP_SHELL__" in window) {
       scope.effect(() => {
         const onIconChange = () => {
-          if (chromeExtensionStatus.getSnapshot()?.instances.length === 0) return;
           void refreshChromeExtensionStatus(true);
         };
         window.addEventListener("codexhost:app-icon-change", onIconChange);

@@ -409,6 +409,7 @@ fn serve(mut options: Options) -> Result<(), Box<dyn Error>> {
     let _ = fs::remove_file(&node_ready);
     let _ = child.terminate();
     // Finish normal process-tree cleanup within a bounded window so the supervisor never hangs indefinitely.
+    let started = Instant::now();
     let cleanup_result = wait_for_tree_cleanup_bounded(
         &mut child,
         SHUTDOWN_TREE_CLEANUP_MAX_WAIT,
@@ -422,6 +423,8 @@ fn serve(mut options: Options) -> Result<(), Box<dyn Error>> {
         |child| {
             let _ = child.force_terminate();
         },
+        || started.elapsed(),
+        thread::sleep,
     );
     if let Err(error) = &cleanup_result
         && let Ok(identity) = process_identity(std::process::id())
@@ -449,19 +452,20 @@ fn wait_for_tree_cleanup_bounded<T, W, F>(
     step_timeout: Duration,
     mut wait_once: W,
     mut force_terminate: F,
+    elapsed: impl Fn() -> Duration,
+    sleep: impl Fn(Duration),
 ) -> Result<(), Box<dyn Error>>
 where
     W: FnMut(&mut T, Duration) -> Result<(), String>,
     F: FnMut(&mut T),
 {
-    let started = Instant::now();
     loop {
-        let remaining = max_wait.saturating_sub(started.elapsed());
+        let remaining = max_wait.saturating_sub(elapsed());
         let step = remaining.min(step_timeout);
         match wait_once(target, step) {
             Ok(()) => return Ok(()),
             Err(error) => {
-                if started.elapsed() >= max_wait {
+                if elapsed() >= max_wait {
                     eprintln!(
                         "codexhost host supervisor: process-tree cleanup timed out after {}ms ({error}); continuing shutdown",
                         max_wait.as_millis()
@@ -473,11 +477,11 @@ where
                     .into());
                 }
                 force_terminate(target);
-                let remaining_after_force = max_wait.saturating_sub(started.elapsed());
+                let remaining_after_force = max_wait.saturating_sub(elapsed());
                 if remaining_after_force.is_zero() {
                     continue;
                 }
-                thread::sleep(Duration::from_millis(100).min(remaining_after_force));
+                sleep(Duration::from_millis(100).min(remaining_after_force));
             }
         }
     }

@@ -574,10 +574,8 @@ fn tree_cleanup_loop_retries_with_force_terminate_and_exits_within_bound() {
         &mut forced_stuck,
         Duration::from_millis(120),
         Duration::from_millis(40),
-        |_, step| {
-            thread::sleep(step.min(Duration::from_millis(25)));
-            Err("descendant wedged".into())
-        },
+        // Fail at once: a late wake-up here could spend the whole bound before the first retry.
+        |_, _| Err("descendant wedged".into()),
         |forced| *forced += 1,
     )
     .unwrap_err();

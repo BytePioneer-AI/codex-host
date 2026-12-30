@@ -676,6 +676,7 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
               renderSlot={renderSlot}
               activeId={activeId}
               onSelect={handleSelectSection}
+              onIndex={actions.open}
               onClose={handleClose}
             />
           )

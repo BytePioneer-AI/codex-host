@@ -7,6 +7,7 @@ struct NativeSettingsIndexTests {
     private let body: [String: Any] = [
         "action": "presentSettings",
         "sectionId": "codexhost-updates",
+        "presentation": "p1",
         "index": [
             "title": "Settings",
             "searchPlaceholder": "Search settings",
@@ -23,6 +24,7 @@ struct NativeSettingsIndexTests {
                     ],
                 ],
                 ["key": "empty", "label": "Empty", "rows": [["label": "No id"]]],
+                ["key": "preferences", "label": "Extensions", "rows": [["id": "ext", "label": "Ext"]]],
                 [
                     "key": "system",
                     "label": "System",
@@ -35,11 +37,16 @@ struct NativeSettingsIndexTests {
     @Test func parsesGroupsAndDropsInvalidRows() throws {
         let index = try #require(NativeSettingsIndexParser.parse(body))
         #expect(index.title == "Settings")
-        #expect(index.groups.map(\.key) == ["preferences", "system"])
+        #expect(index.groups.map(\.key) == ["preferences", "preferences-2", "system"])
         #expect(index.groups[0].rows.map(\.id) == ["appearance", "general"])
         #expect(index.groups[0].rows[0].keywords == ["theme", "dark"])
-        #expect(index.groups[1].rows[0].badge)
-        #expect(NativeSettingsIndexParser.initialSectionID(body, in: index) == "codexhost-updates")
+        #expect(index.groups[2].rows[0].badge)
+        let request = try #require(NativeSettingsIndexParser.parseRequest(body))
+        #expect(request.sectionID == "codexhost-updates")
+        #expect(request.presentation == "p1")
+        var noPresentation = body
+        noPresentation["presentation"] = nil
+        #expect(NativeSettingsIndexParser.parseRequest(noPresentation) == nil)
         var unknown = body
         unknown["sectionId"] = "missing"
         #expect(NativeSettingsIndexParser.initialSectionID(unknown, in: index) == nil)
@@ -52,7 +59,7 @@ struct NativeSettingsIndexTests {
 
     @Test func searchMatchesEveryTokenAcrossLabelsAndKeywords() throws {
         let index = try #require(NativeSettingsIndexParser.parse(body))
-        #expect(index.filtered(by: "  ").map(\.key) == ["preferences", "system"])
+        #expect(index.filtered(by: "  ").map(\.key) == ["preferences", "preferences-2", "system"])
         #expect(index.filtered(by: "DARK").flatMap { $0.rows.map(\.id) } == ["appearance"])
         #expect(index.filtered(by: "preferences gen").flatMap { $0.rows.map(\.id) } == ["general"])
         #expect(index.filtered(by: "theme updates").isEmpty)
@@ -61,6 +68,13 @@ struct NativeSettingsIndexTests {
     @Test func settingsEventScriptEscapesIds() {
         let script = NativeBridgeScript.makeSettingsEventDispatchScript(.select("a\"b"))
         #expect(script.contains("id:\"a\\\"b\""))
-        #expect(NativeBridgeScript.makeSettingsEventDispatchScript(.dismissed).contains("type:\"dismissed\""))
+        #expect(
+            NativeBridgeScript.makeSettingsEventDispatchScript(.dismissed(presentation: "p1"))
+                .contains("type:\"dismissed\",presentation:\"p1\"")
+        )
+        #expect(!NativeBridgeScript.makeDocumentStartScript(initialHostName: "", allowedOrigins: [])
+            .contains("__codexhostMobileSettings"))
+        #expect(NativeBridgeScript.makeDocumentStartScript(initialHostName: "", allowedOrigins: [], enableNativeSettings: true)
+            .contains("__codexhostMobileSettings"))
     }
 }

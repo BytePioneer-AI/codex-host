@@ -181,8 +181,8 @@ private struct SessionWebViewRepresentable: UIViewControllerRepresentable {
     private func wireSettings(_ controller: SessionWebViewController) {
         let session = settingsSession
         session.controller = controller
-        controller.onPresentSettings = { index, sectionID in
-            session.present(index, sectionID: sectionID)
+        controller.onPresentSettings = { request in
+            session.present(request)
         }
         controller.onDismissSettings = {
             session.dismiss()

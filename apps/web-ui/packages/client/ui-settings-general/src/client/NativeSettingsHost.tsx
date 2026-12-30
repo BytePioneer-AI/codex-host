@@ -13,6 +13,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
+import { useModalLayer } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { SettingsRootComponentProps } from "./shell-contract.ts";
 import type { SettingsNavGroupBucket } from "./settings-search.ts";
 import { GeneralItemRenderProvider } from "./general-item-context.ts";
@@ -31,6 +32,8 @@ type Props = {
   /** Section requested by the Web side (deep link or command); forwarded once per change. */
   activeId: string | undefined;
   onSelect: (id: string) => void;
+  /** The native sheet is back on its index: clear the active section. */
+  onIndex: () => void;
   onClose: () => void;
 };
 
@@ -58,6 +61,8 @@ function useBadgeSignature(groups: readonly SettingsNavGroupBucket[]): string {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
+let presentationSeq = 0;
+
 export function NativeSettingsHost({
   bridge,
   groups,
@@ -65,9 +70,12 @@ export function NativeSettingsHost({
   renderSlot,
   activeId,
   onSelect,
+  onIndex,
   onClose,
 }: Props) {
+  const [presentation] = useState(() => `settings-${Date.now()}-${++presentationSeq}`);
   const [section, setSection] = useState<string | undefined>();
+  const stageRef = useRef<HTMLDivElement>(null);
   const forwardedActiveRef = useRef<string | undefined>(undefined);
   const activeIdRef = useRef(activeId);
   useLayoutEffect(() => {
@@ -88,27 +96,39 @@ export function NativeSettingsHost({
           }
         } else if (event.type === "back") {
           setSection(undefined);
-        } else {
+          // Back on the index: a later request for the same section must push it again.
+          forwardedActiveRef.current = undefined;
+          onIndex();
+        } else if (event.presentation === undefined || event.presentation === presentation) {
           setSection(undefined);
           onClose();
         }
       }),
-    [bridge, onSelect, onClose],
+    [bridge, presentation, onSelect, onIndex, onClose],
   );
 
   useEffect(() => {
+    if (!groups.some((group) => group.rows.length > 0)) return;
+    const known =
+      activeId !== undefined &&
+      groups.some((group) => group.rows.some((row) => row.id === activeId));
+    // A deep link can name a section whose plugin has not registered yet; forward it once it has.
+    const request = known && activeId !== forwardedActiveRef.current ? activeId : undefined;
+    if (activeId === undefined || known) forwardedActiveRef.current = activeId;
     const index = buildNativeSettingsIndex(groups, {
       title: t("title"),
       searchPlaceholder: t("nav.searchPlaceholder"),
       searchEmpty: t("nav.searchEmpty"),
+      badgeLabel: t("nav.updateAvailable"),
     });
-    const request = activeId !== forwardedActiveRef.current ? activeId : undefined;
-    forwardedActiveRef.current = activeId;
-    bridge.present(index, request);
+    bridge.present(index, request, presentation);
     // badgeSignature re-sends the index with fresh badge values.
-  }, [bridge, groups, t, activeId, badgeSignature]);
+  }, [bridge, presentation, groups, t, activeId, badgeSignature]);
 
   useEffect(() => () => bridge.dismiss(), [bridge]);
+
+  // Dialog semantics for assistive tech and the shortcut layer stack; history back stays native.
+  useModalLayer(stageRef, section !== undefined, onClose, false);
 
   const renderGeneralItem = useCallback(
     (id: string) => renderSlot("settings.general.item", {}, { only: id }),
@@ -118,7 +138,15 @@ export function NativeSettingsHost({
   if (section === undefined) return null;
   const label = groups.flatMap((group) => group.rows).find((row) => row.id === section)?.label;
   return createPortal(
-    <div className={css.nativeStage} role="region" aria-label={label}>
+    <div
+      ref={stageRef}
+      className={css.nativeStage}
+      role="dialog"
+      aria-modal="true"
+      aria-label={label}
+      tabIndex={-1}
+      data-shortcut-modal="settings"
+    >
       <div className={css.nativeStageActions}>{renderSlot("settings.action", {})}</div>
       <GeneralItemRenderProvider value={renderGeneralItem}>
         <div key={section}>

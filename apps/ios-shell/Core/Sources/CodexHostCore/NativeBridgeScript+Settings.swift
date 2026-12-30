@@ -4,11 +4,12 @@ extension NativeBridgeScript {
     /// `window.__codexhostMobileSettings` (v1): the Web settings shell hands its section index to
     /// the native settings sheet and hears back which section the sheet shows.
     ///
-    /// Web → native: `present(index, sectionId)` posts `presentSettings` (also used to refresh an
-    /// open sheet), `dismiss()` posts `dismissSettings`.
-    /// Native → Web: `__codexhostDispatchSettingsEvent({ type, id })` with `type` one of
-    /// `select` (a section page was pushed and now hosts the web view), `back` (popped to the
-    /// index) or `dismissed` (the sheet closed).
+    /// Web → native: `present(index, sectionId, presentation)` posts `presentSettings` (opens the
+    /// sheet, or refreshes the open one of the same presentation), `dismiss()` posts
+    /// `dismissSettings`.
+    /// Native → Web: `__codexhostDispatchSettingsEvent(event)` with `type` one of `select` + `id`
+    /// (a section page is on screen and hosts the web view), `back` (it left the screen) or
+    /// `dismissed` + `presentation` (that presentation's sheet closed).
     static func makeMobileSettingsSnippet() -> String {
         """
           if (!window.__codexhostMobileSettings) {
@@ -23,6 +24,9 @@ extension NativeBridgeScript {
                 if (typeof ev.id !== "string" || !ev.id) return;
                 event.id = ev.id;
               }
+              if (type === "dismissed" && typeof ev.presentation === "string") {
+                event.presentation = ev.presentation;
+              }
               var snapshot = settingsListeners.slice();
               for (var i = 0; i < snapshot.length; i++) {
                 try { snapshot[i](event); } catch (_e) {}
@@ -32,9 +36,10 @@ extension NativeBridgeScript {
             var settingsBridge = Object.freeze({
               version: 1,
               platform: "ios",
-              present: function (index, sectionId) {
+              present: function (index, sectionId, presentation) {
                 if (!index || typeof index !== "object") return;
-                var payload = { action: "presentSettings", index: index };
+                if (typeof presentation !== "string" || !presentation) return;
+                var payload = { action: "presentSettings", index: index, presentation: presentation };
                 if (typeof sectionId === "string" && sectionId) payload.sectionId = sectionId;
                 postToNative(payload);
               },
@@ -73,7 +78,7 @@ extension NativeBridgeScript {
     public enum SettingsEvent: Equatable, Sendable {
         case select(String)
         case back
-        case dismissed
+        case dismissed(presentation: String)
     }
 
     public static func makeSettingsEventDispatchScript(_ event: SettingsEvent) -> String {
@@ -83,8 +88,8 @@ extension NativeBridgeScript {
             payload = "{type:\"select\",id:\(jsonStringLiteral(id))}"
         case .back:
             payload = "{type:\"back\"}"
-        case .dismissed:
-            payload = "{type:\"dismissed\"}"
+        case .dismissed(let presentation):
+            payload = "{type:\"dismissed\",presentation:\(jsonStringLiteral(presentation))}"
         }
         return "window.__codexhostDispatchSettingsEvent && window.__codexhostDispatchSettingsEvent(\(payload));"
     }

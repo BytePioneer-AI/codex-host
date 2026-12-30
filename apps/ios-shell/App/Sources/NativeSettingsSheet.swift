@@ -7,34 +7,62 @@ import UIKit
 @MainActor
 final class NativeSettingsSession: ObservableObject {
     @Published private(set) var index: NativeSettingsIndex?
-    @Published var isPresented = false
+    @Published var isPresented = false {
+        didSet {
+            // Covers Done, swipe-down and page-initiated closes alike.
+            if oldValue, !isPresented { closingPresentation = presentation }
+        }
+    }
     @Published var path: [String] = []
     @Published var isShowingNotificationSettings = false
 
     weak var controller: SessionWebViewController?
 
+    /// Web presentation the sheet shows, and the one whose sheet is closing or closed: refreshes
+    /// of a closed presentation are dropped rather than reopening the sheet.
+    private var presentation: String?
+    private var closingPresentation: String?
+    /// A new presentation that arrived while the previous sheet was still animating away.
+    private var pendingRequest: NativeSettingsRequest?
+
     /// `presentSettings` from the page: open the sheet, or refresh the open one (badges, locale,
     /// extension sections). A section id opens that page straight away.
-    func present(_ index: NativeSettingsIndex, sectionID: String?) {
-        self.index = index
-        if let sectionID {
+    func present(_ request: NativeSettingsRequest) {
+        if request.presentation == closingPresentation { return }
+        if request.presentation != presentation, closingPresentation != nil, closingPresentation == presentation, !isPresented {
+            // Previous sheet still dismissing: show this one once it is gone.
+            pendingRequest = request
+            return
+        }
+        let isNewPresentation = request.presentation != presentation
+        presentation = request.presentation
+        index = request.index
+        if let sectionID = request.sectionID {
             path = [sectionID]
-        } else if !isPresented {
+        } else if isNewPresentation {
             path = []
-        } else if let current = path.last, index.row(id: current) == nil {
+        } else if let current = path.last, request.index.row(id: current) == nil {
             path = []
         }
         isPresented = true
     }
 
     func dismiss() {
+        pendingRequest = nil
         isPresented = false
     }
 
     func didDismiss() {
         path = []
         isShowingNotificationSettings = false
-        controller?.sendSettingsEvent(.dismissed)
+        if let closed = closingPresentation {
+            controller?.sendSettingsEvent(.dismissed(presentation: closed))
+        }
+        presentation = nil
+        if let pending = pendingRequest {
+            pendingRequest = nil
+            present(pending)
+        }
     }
 }
 
@@ -83,6 +111,7 @@ struct NativeSettingsSheet: View {
                         NavigationLink(value: row.id) {
                             NativeSettingsRowLabel(row: row)
                         }
+                        .accessibilityValue(row.badge ? index.badgeLabel : "")
                     }
                 } header: {
                     if let label = group.label {
@@ -186,6 +215,11 @@ private struct SettingsWebViewDock: UIViewRepresentable {
 
     func updateUIView(_ uiView: DockView, context: Context) {
         uiView.session = session
+        guard uiView.sectionID != sectionID else { return }
         uiView.sectionID = sectionID
+        // The stack can swap the section of an on-screen page in place (Web `openSection`).
+        if uiView.window != nil {
+            session.controller?.dockWebViewForSettings(into: uiView, sectionID: sectionID)
+        }
     }
 }

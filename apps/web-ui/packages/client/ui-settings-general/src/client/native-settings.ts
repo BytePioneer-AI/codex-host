@@ -25,6 +25,8 @@ export interface NativeSettingsIndex {
   readonly title: string;
   readonly searchPlaceholder: string;
   readonly searchEmpty: string;
+  /** Accessibility value for a badged row. */
+  readonly badgeLabel: string;
   readonly groups: readonly NativeSettingsIndexGroup[];
 }
 
@@ -35,13 +37,16 @@ export interface NativeSettingsIndex {
 export type NativeSettingsEvent =
   | { readonly type: "select"; readonly id: string }
   | { readonly type: "back" }
-  | { readonly type: "dismissed" };
+  | { readonly type: "dismissed"; readonly presentation?: string };
 
 export interface NativeSettingsBridge {
   readonly version: 1;
   readonly platform: "ios";
-  /** Open the sheet, or refresh the open one; `sectionId` pushes that section's page. */
-  present(index: NativeSettingsIndex, sectionId?: string): void;
+  /**
+   * Open the sheet, or refresh the open one of the same `presentation` (one id per open);
+   * `sectionId` pushes that section's page.
+   */
+  present(index: NativeSettingsIndex, sectionId: string | undefined, presentation: string): void;
   dismiss(): void;
   onEvent(listener: (event: NativeSettingsEvent) => void): () => void;
 }
@@ -76,7 +81,7 @@ export function readSlotBadge(badge: SlotBadge | undefined): boolean {
 /** Project the grouped nav ledger into the JSON the native sheet renders. */
 export function buildNativeSettingsIndex(
   groups: readonly SettingsNavGroupBucket[],
-  copy: { title: string; searchPlaceholder: string; searchEmpty: string },
+  copy: { title: string; searchPlaceholder: string; searchEmpty: string; badgeLabel: string },
 ): NativeSettingsIndex {
   return {
     ...copy,

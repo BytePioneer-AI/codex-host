@@ -59,12 +59,13 @@ describe("native settings bridge", () => {
           ],
         },
       ],
-      { title: "Settings", searchPlaceholder: "Search", searchEmpty: "None" },
+      { title: "Settings", searchPlaceholder: "Search", searchEmpty: "None", badgeLabel: "Update" },
     );
     expect(index).toEqual({
       title: "Settings",
       searchPlaceholder: "Search",
       searchEmpty: "None",
+      badgeLabel: "Update",
       groups: [
         {
           key: "preferences",

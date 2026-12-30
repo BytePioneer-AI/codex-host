@@ -51,7 +51,7 @@ final class SessionWebViewController: UIViewController {
 
     var onOpenHostSwitcher: (() -> Void)?
     var onOpenNotificationSettings: (() -> Void)?
-    var onPresentSettings: ((NativeSettingsIndex, String?) -> Void)?
+    var onPresentSettings: ((NativeSettingsRequest) -> Void)?
     var onDismissSettings: (() -> Void)?
     var onConsumeNotificationClick: ((UUID) -> Void)?
     var onServerHostIdUpdated: ((UUID) -> Void)?
@@ -132,7 +132,6 @@ final class SessionWebViewController: UIViewController {
     weak var settingsDockHost: UIView?
     var settingsSnapshotView: UIView?
     var settingsDockGeneration: UInt64 = 0
-    var headerChromeStateWhileDocked: NativeHeaderChromeState?
     private let headerChromeOverlayContainer = PassThroughHeaderChromeContainerView()
     private var headerChromeHostingController: UIHostingController<NativeHeaderChromeOverlayView>?
     private var headerChromeTransitionCount = 0
@@ -851,7 +850,9 @@ final class SessionWebViewController: UIViewController {
             observeAuthStatus401: observeAuthStatus401,
             enableNativeRelayTransport: enableNativeRelayTransport,
             initialNotificationRegistrationJSON: initialNotificationRegistrationJSON,
-            stagedAttemptId: stagedAttemptId
+            stagedAttemptId: stagedAttemptId,
+            // The sheet borrows the web view; on iPad that would resize the whole app layout.
+            enableNativeSettings: UIDevice.current.userInterfaceIdiom == .phone
         )
         let userScript = WKUserScript(
             source: bridgeSource,
@@ -974,6 +975,7 @@ final class SessionWebViewController: UIViewController {
         failed = true
         retryWhenOnline = retryOnNetwork
         sessionStatus = .error
+        resetSettingsDock()
         coverActive = true
         hideHeaderChromeImmediately()
         fallbackPillTask?.cancel()
@@ -1118,7 +1120,7 @@ final class SessionWebViewController: UIViewController {
         }
     }
 
-    func applyHeaderChromeState(_ state: NativeHeaderChromeState) {
+    private func applyHeaderChromeState(_ state: NativeHeaderChromeState) {
         lastHeaderChromeState = state
         headerChromeTransitionRestoreTask?.cancel()
         headerChromeTransitionRestoreTask = nil
@@ -1684,19 +1686,19 @@ extension SessionWebViewController: WKScriptMessageHandler {
                 return
             }
             if let state = NativeHeaderChromeParser.parse(body) {
-                if settingsSnapshotView != nil {
-                    // The page now renders a settings section; keep the glass header that the
-                    // snapshot behind the sheet shows until the web view comes back.
-                    headerChromeStateWhileDocked = state
-                } else {
+                // While the page renders a settings section, keep the glass header the snapshot
+                // behind the sheet shows; the snapshot's removal asks the page for a fresh state.
+                if settingsSnapshotView == nil {
                     applyHeaderChromeState(state)
                 }
             }
         case "presentSettings":
-            if let index = NativeSettingsIndexParser.parse(body) {
-                onPresentSettings?(index, NativeSettingsIndexParser.initialSectionID(body, in: index))
+            guard !failed, !revoked, !coverActive else { return }
+            if let request = NativeSettingsIndexParser.parseRequest(body) {
+                onPresentSettings?(request)
             }
         case "dismissSettings":
+            hideDockedWebViewForDismissal()
             onDismissSettings?()
         case "relayFetchJson":
             guard let id = NativeRelayTransport.SessionID(body), let url = body["url"] as? String else { return }
@@ -1984,6 +1986,7 @@ extension SessionWebViewController: WKNavigationDelegate {
         } else {
             // A subsequent main-frame commit replaces the JS context, so release any active
             // recording and in-flight mobile downloads from the previous document.
+            resetSettingsDock()
             voiceRecorder.cancelImmediately()
             mobileDownloadsBridge.abortActiveDownloads()
         }

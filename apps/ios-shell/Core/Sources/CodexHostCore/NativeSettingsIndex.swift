@@ -37,12 +37,15 @@ public struct NativeSettingsIndex: Equatable, Sendable {
     public let title: String
     public let searchPlaceholder: String
     public let searchEmpty: String
+    /// Accessibility value for a row's badge dot ("Update available").
+    public let badgeLabel: String
     public let groups: [Group]
 
-    public init(title: String, searchPlaceholder: String, searchEmpty: String, groups: [Group]) {
+    public init(title: String, searchPlaceholder: String, searchEmpty: String, badgeLabel: String = "", groups: [Group]) {
         self.title = title
         self.searchPlaceholder = searchPlaceholder
         self.searchEmpty = searchEmpty
+        self.badgeLabel = badgeLabel
         self.groups = groups
     }
 
@@ -75,7 +78,34 @@ public struct NativeSettingsIndex: Equatable, Sendable {
     }
 }
 
+/// One `presentSettings` message: the index, the section to open straight away (deep links such
+/// as `#updates`), and the Web presentation it belongs to. A refresh carries the same
+/// presentation id as the open that started it, so a refresh racing the sheet's dismissal can
+/// be told apart from a new open.
+public struct NativeSettingsRequest: Equatable, Sendable {
+    public let index: NativeSettingsIndex
+    public let sectionID: String?
+    public let presentation: String
+
+    public init(index: NativeSettingsIndex, sectionID: String?, presentation: String) {
+        self.index = index
+        self.sectionID = sectionID
+        self.presentation = presentation
+    }
+}
+
 public enum NativeSettingsIndexParser {
+    public static func parseRequest(_ body: [String: Any]) -> NativeSettingsRequest? {
+        guard let index = parse(body), let presentation = nonEmptyString(body["presentation"]) else {
+            return nil
+        }
+        return NativeSettingsRequest(
+            index: index,
+            sectionID: initialSectionID(body, in: index),
+            presentation: presentation
+        )
+    }
+
     /// Parses the `presentSettings` message body. Rows without an id or label are dropped and
     /// empty groups are skipped; a payload without a title or any row is rejected.
     public static func parse(_ body: [String: Any]) -> NativeSettingsIndex? {
@@ -85,8 +115,13 @@ public enum NativeSettingsIndexParser {
             return nil
         }
         var seenRowIDs = Set<String>()
+        var seenGroupKeys = Set<String>()
         let groups: [NativeSettingsIndex.Group] = rawGroups.enumerated().compactMap { offset, rawGroup in
-            let key = nonEmptyString(rawGroup["key"]) ?? "group-\(offset)"
+            var key = nonEmptyString(rawGroup["key"]) ?? "group-\(offset)"
+            if !seenGroupKeys.insert(key).inserted {
+                key = "\(key)-\(offset)"
+                seenGroupKeys.insert(key)
+            }
             let rows: [NativeSettingsIndex.Row] = (rawGroup["rows"] as? [[String: Any]] ?? []).compactMap { rawRow in
                 guard let id = nonEmptyString(rawRow["id"]),
                       let label = nonEmptyString(rawRow["label"]),
@@ -110,6 +145,7 @@ public enum NativeSettingsIndexParser {
             title: title,
             searchPlaceholder: nonEmptyString(index["searchPlaceholder"]) ?? "",
             searchEmpty: nonEmptyString(index["searchEmpty"]) ?? "",
+            badgeLabel: nonEmptyString(index["badgeLabel"]) ?? "",
             groups: groups
         )
     }

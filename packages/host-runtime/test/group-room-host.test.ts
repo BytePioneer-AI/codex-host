@@ -921,6 +921,10 @@ it("publishes an image-only native reply but keeps private, silent and invalid i
     generatedPng,
     { type: "agentMessage", phase: "final_answer", text: GROUP_NO_REPLY_MARKER },
   ]);
+  await complete("silent-commentary", [
+    generatedPng,
+    { type: "agentMessage", phase: "commentary", text: GROUP_NO_REPLY_MARKER },
+  ]);
   const inputPath = path.join(fixture.mappingStoreDirectory, "input.png");
   writeFileSync(inputPath, Buffer.from(generatedPng.result, "base64"));
   await complete("invalid", [
@@ -10116,6 +10120,7 @@ it("rescues commentary-only turns when they contain an eligible teammate @mentio
   let seqTurn = 0;
 
   const host = new GroupRoomHost({
+    dataDir: fixture.mappingStoreDirectory,
     store: fixture.mappingStore,
     getRole: async () => null,
     getThread: async () => null,
@@ -10237,6 +10242,35 @@ it("rescues commentary-only turns when they contain an eligible teammate @mentio
     expect((await host.read({ roomId: room.roomId })).messages).toHaveLength(
       countBeforeBlockedComplete,
     );
+
+    // An image never makes progress text public by itself, or replaces a valid handoff.
+    for (const blocked of [true, false]) {
+      if (!blocked) blockedThreads.delete(b!.threadId);
+      const before = delivered.length;
+      await host.post({
+        roomId: room.roomId,
+        content: "draw",
+        targetMemberIds: [a!.memberId],
+      });
+      await vi.waitFor(() => expect(delivered).toHaveLength(before + 1));
+      activeTurns.delete(a!.threadId);
+      host.turnCompleted(a!.threadId, delivered[before]!.turnId, () => ({
+        commentaryFallback: "Please ask @Beta to review",
+        generatedImages: [generatedPng.result],
+      }));
+      await vi.waitFor(async () => {
+        const reply = (await host.read({ roomId: room.roomId })).messages.at(-1);
+        expect(reply?.attachments).toMatchObject([{ kind: "image" }]);
+        if (blocked) expect(reply?.content).toBe("");
+        else expect(reply?.content).toContain("to review");
+      });
+      if (blocked) expect(delivered).toHaveLength(before + 1);
+      else {
+        await vi.waitFor(() => expect(delivered).toHaveLength(before + 2));
+        expect(delivered.at(-1)?.threadId).toBe(b!.threadId);
+        expect(delivered.at(-1)?.context).toContain("to review");
+      }
+    }
   } finally {
     host.close();
   }

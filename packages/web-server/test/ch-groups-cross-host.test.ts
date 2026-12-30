@@ -1431,6 +1431,8 @@ it("readTurnState recovers text and generated images only from full public turns
   pageTurn.items = [prompt, output];
   assert.deepEqual(await runRead(), { generatedImages: [PNG] });
   const silence = { id: "a2", type: "agentMessage", text: "[[NO_REPLY]]" };
+  pageTurn.items = [prompt, output, { ...silence, phase: "commentary" }];
+  assert.deepEqual(await runRead(), { commentaryFallback: "[[NO_REPLY]]" });
   pageTurn.items = [prompt, output, silence];
   assert.deepEqual(await runRead(), { text: "[[NO_REPLY]]", trailingNoReply: true });
   pageTurn.items = [prompt, output, { id: "a1", type: "agentMessage", text }, silence];

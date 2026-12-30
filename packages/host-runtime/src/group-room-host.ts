@@ -5277,6 +5277,8 @@ export class GroupRoomHost {
       const hasCliPost = Boolean(flight.cliAppended) || flight.cliPostedContents.length > 0;
       if (flight.interrupted || flight.steered) return hasCliPost;
       if (text && (isGroupNoReply(text) || (hasCliPost && trailingNoReply))) return hasCliPost;
+      if (!text?.trim() && commentaryFallback && hasGroupNoReplyDirective(commentaryFallback))
+        return hasCliPost;
       if (!text?.trim() && !commentaryFallback?.trim() && !generatedImages?.length)
         return hasCliPost;
       if (this.#memberBindingGeneration(roomId, memberId) !== flight.bindingGeneration)
@@ -5291,23 +5293,17 @@ export class GroupRoomHost {
           ? await storeGroupGeneratedImages(this.#dataDir(), generatedImages)
           : [];
       if (flight.interrupted || flight.steered || this.#closed) return hasCliPost;
-      let content = text?.trim() ? text : attachments.length ? "" : undefined;
-      if (content === undefined) {
-        // Rescue commentary-only turns only when no CLI post was sent, relays are active,
-        // and the commentary explicitly @mentions an eligible unblocked teammate to continue a relay.
-        if (
-          flight.isPrivate ||
-          hasCliPost ||
-          !commentaryFallback?.trim() ||
-          !room.allowAgentMentions ||
-          room.relayPaused ||
-          !this.#relayValid(room.roomId, flight.wake.relayGeneration)
-        ) {
-          return hasCliPost;
-        }
-        if (isGroupNoReply(commentaryFallback) || hasGroupNoReplyDirective(commentaryFallback)) {
-          return hasCliPost;
-        }
+      let content = text?.trim() ? text : "";
+      // An image may accompany an eligible handoff. Never expose unrelated progress text.
+      if (
+        !content &&
+        !flight.isPrivate &&
+        !hasCliPost &&
+        commentaryFallback?.trim() &&
+        room.allowAgentMentions &&
+        !room.relayPaused &&
+        this.#relayValid(room.roomId, flight.wake.relayGeneration)
+      ) {
         const canonical = canonicalizeAgentGroupMentions(
           commentaryFallback,
           room.members,
@@ -5330,9 +5326,9 @@ export class GroupRoomHost {
               !this.options.isBlocked?.(memberThreadKey(target)))
           );
         });
-        if (relayTargets.length === 0) return hasCliPost;
-        content = commentaryFallback;
+        if (relayTargets.length > 0) content = commentaryFallback;
       }
+      if (!content && !attachments.length) return hasCliPost;
       if (
         hasCliPost &&
         flight.cliPostedContents.includes(

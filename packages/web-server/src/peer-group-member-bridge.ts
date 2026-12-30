@@ -140,8 +140,10 @@ function extractGroupTurnFinalFromItems(
   }
 
   const primary = lastFinal ?? lastUnphased ?? lastPrimaryNoReply;
+  const silentCommentary =
+    primary === undefined && lastCommentary && c.hasGroupNoReplyDirective(lastCommentary);
   const generatedImages =
-    nativeCodex && !trailingNoReply ? c.groupGeneratedImageResults(items) : [];
+    nativeCodex && !trailingNoReply && !silentCommentary ? c.groupGeneratedImageResults(items) : [];
   if (primary === undefined && lastCommentary === undefined && !generatedImages.length) {
     return undefined;
   }

@@ -29,7 +29,7 @@ import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/c
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import { resolveThreadLinkSessionId } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import { GROUP_MEMORY_TAB_KIND } from "../src/client/groups/register-group-memory-sidebar.tsx";
-import { GroupStore } from "../src/client/groups/store.ts";
+import { GroupStore, type GroupStoreCallbacks } from "../src/client/groups/store.ts";
 
 function makeRoom(overrides: Partial<GroupRoom> = {}): GroupRoom {
   return {
@@ -64,13 +64,14 @@ function makeRoom(overrides: Partial<GroupRoom> = {}): GroupRoom {
   };
 }
 
-function makeGroupStore(room: GroupRoom): GroupStore {
+function makeGroupStore(room: GroupRoom, callbacks: Partial<GroupStoreCallbacks> = {}): GroupStore {
   const store = new GroupStore({
     selectGroupPanel: () => {},
     closeGroupPanelIfActive: () => {},
     openNativeThread: () => {},
     isGroupPanelActive: () => true,
     markMemberSessionsRead: () => {},
+    ...callbacks,
   });
   store.store.update((draft) => {
     draft.rooms = [room];
@@ -1482,7 +1483,7 @@ describe("openGroupWorkspaceFile", () => {
   it("jumps from a peer-owned room to the viewer's direct peer or self, never via the owner", () => {
     const owner = "remote-peer:owner";
     const scoped = (host: string, roomHost = owner) =>
-      `web-remote:${Buffer.from(JSON.stringify([roomHost, `${host}\0shared`])).toString("base64url")}`;
+      `web-remote:${btoa(JSON.stringify([roomHost, `${host}\0shared`])).replace(/=+$/u, "")}`;
     const room = makeRoom({
       remote: {
         hostId: owner,
@@ -1492,16 +1493,9 @@ describe("openGroupWorkspaceFile", () => {
     });
     const opened: string[] = [];
     const unavailable = vi.fn();
-    const store = new GroupStore({
-      selectGroupPanel: () => {},
-      closeGroupPanelIfActive: () => {},
+    const store = makeGroupStore(room, {
       openNativeThread: (id) => opened.push(id),
       onThreadUnavailable: unavailable,
-      isGroupPanelActive: () => true,
-      markMemberSessionsRead: () => {},
-    });
-    store.store.update((draft) => {
-      draft.rooms = [room];
     });
     store.jumpToMemberThread(room.roomId, scoped("remote-peer:c"));
     const direct = resolveThreadLinkSessionId("thread://shared?hostId=remote-peer:direct");

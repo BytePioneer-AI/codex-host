@@ -1,6 +1,7 @@
 //! Native lifecycle for the independent Host. TypeScript owns protocol and Harness semantics.
 use std::env;
 use std::error::Error;
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -165,6 +166,18 @@ fn options(arguments: &[String]) -> Result<Options, Box<dyn Error>> {
     Ok(options)
 }
 
+/// Explicit Host opt-ins that must survive both managed Desktop and detached Host launches.
+const DESKTOP_HOST_SETTINGS: [&str; 2] = [
+    "CODEXHOST_CLAUDE_CODE_ENTRYPOINT",
+    "CODEXHOST_CLIENT_EVENT_RETENTION_DAYS",
+];
+
+pub(super) fn desktop_forwarded_environment() -> impl Iterator<Item = (OsString, OsString)> {
+    DESKTOP_HOST_SETTINGS
+        .into_iter()
+        .filter_map(|name| env::var_os(name).map(|value| (OsString::from(name), value)))
+}
+
 pub(super) fn clean(command: &mut Command) {
     // Drop matching Windows fallbacks with their markers. The supervisor will
     // read system settings again, while explicit or changed values survive.
@@ -194,7 +207,7 @@ pub(super) fn clean(command: &mut Command) {
         if upper == "CODEXHOST_WEB_SERVICE"
             || upper == "CODEXHOST_TRACE_SESSION_LIST"
             || upper == "CODEXHOST_EXTERNAL_CLIENT_PORT"
-            || upper == "CODEXHOST_CLAUDE_CODE_ENTRYPOINT"
+            || DESKTOP_HOST_SETTINGS.contains(&upper.as_str())
             || upper == "CODEXHOST_ARTIFACTS_SHARE_API_URL"
         {
             continue;

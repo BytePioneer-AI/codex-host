@@ -1131,7 +1131,6 @@ export function createAnnualReportDialog(
           classification: latest.classification,
           ctx: buildFormatContext(latest.report),
           theme,
-          initialPrivacy: privacy,
           transport: shareTransport,
           initialStatus: prefetchedShareStatus,
           signal: currentSessionSignal,

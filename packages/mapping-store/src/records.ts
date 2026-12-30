@@ -180,6 +180,25 @@ const storedThreadMetadataFieldsShape = {
   /** Bounded first user message, independent of the official title. Empty means textless. */
   preview: z.string().max(4_096).optional(),
   projectId: nonBlankTextSchema.max(1_024).optional(),
+  /** Per-Codex-home project assignments for non-default isolated/custom scopes. */
+  scopedProjectIds: z.preprocess(
+    (raw) => {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+      const kept: Record<string, string> = {};
+      for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+        if (
+          /^[0-9a-f]{32}$/u.test(key) &&
+          typeof value === "string" &&
+          value.trim().length > 0 &&
+          value.length <= 1_024
+        ) {
+          kept[key] = value;
+        }
+      }
+      return Object.keys(kept).length > 0 ? kept : undefined;
+    },
+    z.record(z.string().regex(/^[0-9a-f]{32}$/u), nonBlankTextSchema.max(1_024)).optional(),
+  ),
   /** Ordered workspace roots captured for non-project multi-root External Threads. */
   runtimeWorkspaceRoots: z
     .array(nonBlankTextSchema.max(16_384))
@@ -203,6 +222,7 @@ export const THREAD_METADATA_FIELDS = [
   "turnTimes",
   "preview",
   "projectId",
+  "scopedProjectIds",
   "runtimeWorkspaceRoots",
   "projectlessWorkspace",
   "daybreakEnabled",

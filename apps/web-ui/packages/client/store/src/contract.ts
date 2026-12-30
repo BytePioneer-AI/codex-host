@@ -52,6 +52,13 @@ export type BakedActions<T, A extends ActionsDecl<T>> = {
     : never;
 };
 
+/** Persistence boundaries for a Codex-profile store with Host-wide preferences. */
+export interface CodexProfilePersistence<T> {
+  sharedKeys: readonly (keyof T)[];
+  /** Fields kept only in the current page, including while scope confirmation is pending. */
+  pageKeys?: readonly (keyof T)[];
+}
+
 /**
  * Store declaration spec: initial-state factory (a lambda so every instance
  * gets a fresh state), optional persistence key (mechanical, framework-run),
@@ -60,6 +67,8 @@ export type BakedActions<T, A extends ActionsDecl<T>> = {
 export interface StoreSpec<T, A extends ActionsDecl<T>> {
   init: () => T;
   persist?: string;
+  /** Partition persisted state by Codex home, with optional Host-wide view preferences. */
+  codexProfile?: CodexProfilePersistence<T>;
   actions: A;
 }
 

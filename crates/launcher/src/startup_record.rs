@@ -175,7 +175,7 @@ fn bounded_error(message: &str) -> String {
     message.chars().take(MAX_ERROR_CHARS).collect()
 }
 
-fn home_directory() -> Option<PathBuf> {
+pub(crate) fn home_directory() -> Option<PathBuf> {
     let name = if cfg!(target_os = "windows") {
         "USERPROFILE"
     } else {

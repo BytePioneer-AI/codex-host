@@ -15,7 +15,14 @@ import {
 } from "../../src/console/receipt-image.js";
 import { indexUsageCredits } from "../../src/console/usage/credits.js";
 import { emptyTotals } from "../../src/console/usage/format.js";
-import { clearUsageStatisticsSwrCache } from "../../src/console/usage/swr-cache.js";
+import {
+  clearUsageStatisticsSwrCache,
+  usageViewStorageKey,
+} from "../../src/console/usage/swr-cache.js";
+import {
+  publishCodexHomeScope,
+  syncCodexHomeScopeFromClient,
+} from "../../src/renderer-codex-isolation-client.js";
 import { ALL_USAGE_HOSTS } from "../../src/console/usage/usage-hosts.js";
 import { RendererSettingsPageScope } from "../../src/settings/core.js";
 
@@ -144,6 +151,7 @@ function mountPage(
 
 describe("usage statistics page performance & lifecycle", () => {
   beforeEach(() => {
+    vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", "shared");
     window.localStorage.clear();
     clearUsageStatisticsSwrCache(document);
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
@@ -157,12 +165,155 @@ describe("usage statistics page performance & lifecycle", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.useRealTimers();
     vi.restoreAllMocks();
     document.body.innerHTML = "";
     window.localStorage.clear();
     clearUsageStatisticsSwrCache(document);
   });
+
+  it("suspends writes across Desktop replacements and ignores late replies", async () => {
+    vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", "unknown");
+    const shared = { getCodexIsolationSettings: async () => ({ scopeKey: "shared" }) };
+    const pending = Promise.withResolvers<{ scopeKey: string }>();
+    syncCodexHomeScopeFromClient(shared);
+    await flushMicrotasks();
+    expect(usageViewStorageKey()).toBe(usageViewStorageKey("shared"));
+    syncCodexHomeScopeFromClient({ getCodexIsolationSettings: () => pending.promise });
+    expect(usageViewStorageKey()).toBeNull();
+    const sharedKey = usageViewStorageKey("shared")!;
+    const saved = JSON.stringify({ range: "90d" });
+    window.localStorage.setItem(sharedKey, saved);
+    const page = mountPage(async (method) =>
+      method === "codexhost/harness/plugins/list" ? { plugins: [] } : makeResult(),
+    );
+    try {
+      page.content.querySelector<HTMLButtonElement>('[data-focus-key="range:7d"]')!.click();
+      syncCodexHomeScopeFromClient(shared);
+      pending.resolve({ scopeKey: "b".repeat(32) });
+      await flushMicrotasks();
+      expect(usageViewStorageKey()).toBe(sharedKey);
+      expect(window.localStorage.getItem(sharedKey)).toBe(saved);
+    } finally {
+      page.dispose();
+      syncCodexHomeScopeFromClient(null);
+    }
+    expect(usageViewStorageKey()).toBeNull();
+  });
+
+  it("keeps early usage filters across navigation and saves them even while away", async () => {
+    vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", "unknown");
+    const queries: unknown[] = [];
+    const request: RendererUsageStatisticsRequest = async (method, params) => {
+      if (method === "codexhost/harness/plugins/list") return { plugins: [] };
+      queries.push(params);
+      return makeResult();
+    };
+    let page = mountPage(request);
+    page.content.querySelector<HTMLButtonElement>('[data-focus-key="range:7d"]')!.click();
+    page.dispose();
+    page = mountPage(request);
+    try {
+      await flushMicrotasks();
+      expect(queries.at(-1)).toMatchObject({ range: "7d" });
+      page.content.querySelector<HTMLButtonElement>('[data-focus-key="range:90d"]')!.click();
+    } finally {
+      page.dispose();
+    }
+    const isolated = "b".repeat(32);
+    const key = usageViewStorageKey(isolated)!;
+    expect(window.localStorage.getItem(key)).toBeNull();
+    const saved = { range: "today", project: "/isolated", measure: "tokens" };
+    window.localStorage.setItem(key, JSON.stringify(saved));
+    publishCodexHomeScope(isolated);
+    expect(JSON.parse(window.localStorage.getItem(key)!)).toMatchObject({ ...saved, range: "90d" });
+    expect(window.localStorage.getItem(usageViewStorageKey("shared")!)).toBeNull();
+  });
+
+  it("keeps local filters out of a restored remote view while applying early range edits", async () => {
+    vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", "unknown");
+    const isolated = "a".repeat(32);
+    const key = usageViewStorageKey(isolated)!;
+    const saved = {
+      hostId: "remote-peer:studio",
+      harness: "codex",
+      model: "m",
+      project: "/studio",
+    };
+    window.localStorage.setItem(key, JSON.stringify(saved));
+    const queries: unknown[] = [];
+    const page = mountPage(
+      async (method, params, hostId) => {
+        if (method === "codexhost/harness/plugins/list") return { plugins: [] };
+        queries.push({ hostId, ...(params as UsageStatisticsParams) });
+        return makeResult();
+      },
+      async () => [{ hostId: saved.hostId, label: "Studio" }],
+    );
+    try {
+      await flushMicrotasks();
+      page.content.querySelector<HTMLButtonElement>('[data-focus-key="range:7d"]')!.click();
+      await flushMicrotasks();
+      page.content
+        .querySelector<HTMLElement>('[data-focus-key="project:row:/workspace/alpha"]')!
+        .click();
+      await flushMicrotasks();
+      expect(queries.at(-1)).toMatchObject({ hostId: "local", project: "/workspace/alpha" });
+      publishCodexHomeScope(isolated);
+      await flushMicrotasks();
+      expect(queries.at(-1)).toMatchObject({ ...saved, range: "7d" });
+      expect(JSON.parse(window.localStorage.getItem(key)!)).toMatchObject({
+        ...saved,
+        range: "7d",
+      });
+    } finally {
+      page.dispose();
+    }
+  });
+
+  it.each([false, true])(
+    "waits for scope before restoring filters and respects early edits (%s)",
+    async (edited) => {
+      const isolated = "0123456789abcdef0123456789abcdef";
+      const sharedKey = usageViewStorageKey("shared")!;
+      const isolatedKey = usageViewStorageKey(isolated)!;
+      const shared = JSON.stringify({ range: "today", project: "/shared" });
+      window.localStorage.setItem(sharedKey, shared);
+      window.localStorage.setItem(
+        isolatedKey,
+        JSON.stringify({ range: "90d", project: "/isolated" }),
+      );
+      vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", "unknown");
+      const queries: unknown[] = [];
+      const page = mountPage(async (method, params) => {
+        if (method === "codexhost/harness/plugins/list") return { plugins: [] };
+        queries.push(params);
+        return makeResult();
+      });
+      try {
+        await flushMicrotasks();
+        expect(queries[0]).toMatchObject({ range: "30d" });
+        expect(queries[0]).not.toHaveProperty("project");
+        if (edited)
+          page.content.querySelector<HTMLButtonElement>('[data-focus-key="range:7d"]')!.click();
+        expect(window.localStorage.getItem(sharedKey)).toBe(shared);
+        publishCodexHomeScope(isolated);
+        await flushMicrotasks();
+        expect(queries.at(-1)).toMatchObject({
+          range: edited ? "7d" : "90d",
+          project: "/isolated",
+        });
+        expect(JSON.parse(window.localStorage.getItem(isolatedKey)!)).toMatchObject({
+          range: edited ? "7d" : "90d",
+          project: "/isolated",
+        });
+        expect(window.localStorage.getItem(sharedKey)).toBe(shared);
+      } finally {
+        page.dispose();
+      }
+    },
+  );
 
   it("renders local host immediately in multi-host mode without waiting for slow or failing peers, and avoids duplicate plugin reads", async () => {
     window.localStorage.setItem(
@@ -2333,6 +2484,8 @@ describe("usage statistics 4-zone ledger overhaul", () => {
 
   it("hydrates lightweight localStorage snapshot across reload and keeps waitForRefresh follow-up non-blocking", async () => {
     vi.useFakeTimers();
+    (globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: unknown }).__CODEXHOST_CODEX_HOME_SCOPE__ =
+      "shared";
     clearUsageStatisticsSwrCache(document);
     // Seed persisted localStorage snapshot through a completed default-range mount.
     const seedRequest = vi.fn<RendererUsageStatisticsRequest>((method) => {
@@ -2403,11 +2556,15 @@ describe("usage statistics 4-zone ledger overhaul", () => {
       expect(calls).toHaveLength(2);
     } finally {
       reloaded.dispose();
+      delete (globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: unknown })
+        .__CODEXHOST_CODEX_HOME_SCOPE__;
     }
   });
 
   it("clears persisted localStorage snapshot when the default local view receives a complete empty result", async () => {
     vi.useFakeTimers();
+    (globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: unknown }).__CODEXHOST_CODEX_HOME_SCOPE__ =
+      "shared";
     clearUsageStatisticsSwrCache(document);
     const seed = mountPage(
       vi.fn<RendererUsageStatisticsRequest>((method) => {
@@ -2459,6 +2616,8 @@ describe("usage statistics 4-zone ledger overhaul", () => {
       expect(refreshed.content.querySelector('[data-tile="cost"]')).toBeNull();
     } finally {
       refreshed.dispose();
+      delete (globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: unknown })
+        .__CODEXHOST_CODEX_HOME_SCOPE__;
     }
   });
 });

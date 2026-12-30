@@ -345,6 +345,28 @@ describe("SessionTailCache bounded IndexedDB LRU", () => {
     reloaded.close();
   });
 
+  it("only warms tails from the confirmed Codex profile", async () => {
+    const { factory: indexedDB } = createFakeIndexedDB();
+    const id = SessionId("same-id");
+    const open = (scope: string) => {
+      vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", scope);
+      return new SessionTailCache({ indexedDB });
+    };
+    try {
+      const shared = open("shared");
+      expect(await shared.put(id, turnEntries(1, 0, "private"), false)).toBe(true);
+      shared.close();
+      for (const scope of ["unknown", "a".repeat(32), "shared"]) {
+        const cache = open(scope);
+        await cache.preload();
+        expect(cache.peek(id)?.sessionId).toBe(scope === "shared" ? id : undefined);
+        cache.close();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("degrades cleanly when indexedDB is absent or throws SecurityError", async () => {
     const noIdb = new SessionTailCache({ indexedDB: null });
     expect(noIdb.isIndexedDbAvailable).toBe(false);

@@ -11,6 +11,7 @@ import { gunzipSync } from "node:zlib";
 import {
   AGENT_ROLES_CAPABILITY,
   ARTIFACTS_OPEN_LOCAL_METHOD,
+  CODEX_ISOLATION_GET_METHOD,
   EXTENSION_STAR_BACKFILL_GET_METHOD,
   EXTENSION_STAR_BACKFILL_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
@@ -72,6 +73,21 @@ it(
     const requestHost = host.request.bind(host);
     let githubStarHostCalls = 0;
     t.mock.method(host, "request", (method: string, params: Record<string, unknown>) => {
+      if (method === CODEX_ISOLATION_GET_METHOD) {
+        const home = join(directory, ".codex");
+        return Promise.resolve({
+          enabled: false,
+          source: "shared",
+          effectiveHome: home,
+          targetHome: home,
+          defaultHome: home,
+          isolatedHome: join(directory, "codex-isolated"),
+          scopeKey: "shared",
+          restartRequired: false,
+          overridden: false,
+          effectiveIsolated: false,
+        });
+      }
       if (method === HOST_EXTENSIONS_RPC.list) return Promise.resolve(list);
       if (
         method === GITHUB_STAR_STATUS_METHOD ||
@@ -120,7 +136,7 @@ it(
         directory,
         `--token=${token}`,
       ],
-      { authenticated: true },
+      { authenticated: true, environment: { CODEX_HOME: join(directory, ".codex") } },
     );
     const origin = new URL(url).origin;
     const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };

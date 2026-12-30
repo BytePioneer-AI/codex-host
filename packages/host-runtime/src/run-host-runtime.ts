@@ -15,6 +15,12 @@ import {
   defaultDelegationWatchSetDirectory,
 } from "./delegation-watch-set-store.js";
 import { AppServerHost, officialEnvironment } from "./app-server-host.js";
+import {
+  codexAuthSlotsDirectory,
+  codexHomeEnvironment,
+  resolveCodexHome,
+  type CodexHomeResolution,
+} from "./codex-isolation.js";
 import { prepareLocalCodex } from "./native-account-host.js";
 import { SingleNativeCodexAccount } from "./account/codex-account-control.js";
 import { OfficialRuntimeScope } from "./codex-runtime/official-runtime-scope.js";
@@ -352,9 +358,14 @@ async function runWithConsoleControl(
   enabled: boolean,
   environment: NodeJS.ProcessEnv,
   registry: DelegationControlRegistry,
+  codexResolution?: CodexHomeResolution,
 ): Promise<number> {
   const control = enabled
-    ? await startConsoleControlServer({ target: host, environment }).catch((error: unknown) => {
+    ? await startConsoleControlServer({
+        target: host,
+        environment,
+        nativeCodexHomeScope: codexResolution?.scopeKey,
+      }).catch((error: unknown) => {
         process.stderr.write(
           `codexhost Host Runtime: console channel unavailable: ${error instanceof Error ? error.message : String(error)}\n`,
         );
@@ -364,6 +375,13 @@ async function runWithConsoleControl(
   const clients = enabled
     ? await startClientChannelServer({
         target: host,
+        ...(codexResolution
+          ? {
+              nativeCodexHome: codexResolution.effectiveHome,
+              nativeCodexHomeSource: codexResolution.source,
+              nativeCodexHomeScope: codexResolution.scopeKey,
+            }
+          : {}),
         peerDelegation: (params) => registry.handlePeerDelegationChannelRequest(params),
         watchSets: registry,
         peerWatchNudge: (params) => {
@@ -395,23 +413,45 @@ export async function runFullHostRuntime(
     maintenance: maintenanceRuntimePath,
   }: ReturnType<typeof resolveHostRuntimePaths>,
 ): Promise<number> {
+  const isRemoteSsh =
+    isRemoteUnixListenerInvocation(input.arguments) ||
+    input.environment.CODEXHOST_REMOTE_SSH_MANAGED === "1";
+  const codexResolution = isRemoteSsh
+    ? undefined
+    : await resolveCodexHome({
+        dataDirectory: codexhostDataDirectory(input.environment),
+        environment: input.environment,
+      });
+  const baseEnvironment = codexResolution
+    ? codexHomeEnvironment(input.environment, codexResolution)
+    : input.environment;
   const runtimeMaintenance = maintenanceRuntimePath
     ? new RuntimeMaintenance({
         runtimePath: maintenanceRuntimePath,
         remote: isRemoteUnixListenerInvocation(input.arguments),
-        environment: input.environment,
+        environment: baseEnvironment,
       })
     : undefined;
   // One price table per runtime; it refreshes in the background and never blocks startup.
   const modelPrices = new ModelPriceCatalog({
-    directory: defaultModelPriceDirectory(input.environment),
+    directory: defaultModelPriceDirectory(baseEnvironment),
     diagnose: (message) => process.stderr.write(`codexhost Host Runtime: ${message}\n`),
   });
   void modelPrices.start();
   const usageStatistics = new UsageStatistics({
-    directory: path.join(defaultModelPriceDirectory(input.environment), "usage-statistics"),
+    directory: path.join(defaultModelPriceDirectory(baseEnvironment), "usage-statistics"),
     prices: modelPrices,
     staleAfterMs: 20_000,
+    ...(codexResolution
+      ? {
+          cacheScopes: {
+            "codex-usage": {
+              scopeKey: codexResolution.scopeKey,
+              expectedSourcePrefix: codexResolution.effectiveHome,
+            },
+          },
+        }
+      : {}),
     diagnose: (message) => process.stderr.write(`codexhost Host Runtime: ${message}\n`),
   });
   const annualReport = new AnnualReportService({
@@ -471,14 +511,14 @@ export async function runFullHostRuntime(
 
   const runBody = async (): Promise<number> => {
     if (!isRemoteUnixListenerInvocation(input.arguments)) {
-      const webOpener = createHostWebOpener(input.environment);
-      const desktopShellOpener = createHostDesktopShellOpener(input.environment);
+      const webOpener = createHostWebOpener(baseEnvironment);
+      const desktopShellOpener = createHostDesktopShellOpener(baseEnvironment);
       const remoteControlPlan = createRemoteControlAppServerPlan({
         arguments: input.arguments,
-        environment: input.environment,
+        environment: baseEnvironment,
         ...(hostRuntimePath ? { hostRuntimePath } : {}),
       });
-      const environment = remoteControlPlan?.environment ?? input.environment;
+      const environment = remoteControlPlan?.environment ?? baseEnvironment;
       return prepareDelegationRuntime({
         environment,
         ...(hostRuntimePath ? { hostRuntimePath } : {}),
@@ -488,10 +528,15 @@ export async function runFullHostRuntime(
             arguments: remoteControlPlan?.officialArguments ?? input.arguments,
             environment: delegationEnvironment,
             diagnosticOutput: process.stderr,
-            authSlotsDir: path.join(codexhostDataDirectory(delegationEnvironment), "auth-slots"),
+            authSlotsDir: codexResolution
+              ? codexAuthSlotsDirectory(
+                  codexhostDataDirectory(delegationEnvironment),
+                  codexResolution.scopeKey,
+                )
+              : path.join(codexhostDataDirectory(delegationEnvironment), "auth-slots"),
             remoteControl: remoteControlPlan !== null,
             directDesktop:
-              remoteControlPlan === null && input.environment.CODEXHOST_REMOTE_SSH_MANAGED !== "1",
+              remoteControlPlan === null && baseEnvironment.CODEXHOST_REMOTE_SSH_MANAGED !== "1",
           });
           const shared = {
             officialRuntimeScope: official.officialRuntimeScope,
@@ -518,6 +563,7 @@ export async function runFullHostRuntime(
                 usageStatistics,
                 annualReport,
                 availabilityCache,
+                ...(codexResolution ? { codexHomeResolution: codexResolution } : {}),
                 ...(process.platform !== "win32"
                   ? {
                       sharedThreads: new SharedThreadBridge({
@@ -556,6 +602,7 @@ export async function runFullHostRuntime(
                 consoleOpener !== undefined,
                 delegationEnvironment,
                 registry,
+                codexResolution,
               );
             } finally {
               await availabilityCache.flush();
@@ -563,7 +610,9 @@ export async function runFullHostRuntime(
               await official.close();
             }
           }
-          const mappingStore = createProductionExternalThreadStore(delegationEnvironment);
+          const mappingStore = createProductionExternalThreadStore(delegationEnvironment, {
+            ...(codexResolution ? { projectScopeKey: codexResolution.scopeKey } : {}),
+          });
           const delegatedThreadActivity = new DelegatedThreadActivity();
           const availabilityCache = new HarnessAvailabilityCache(
             path.join(
@@ -581,6 +630,7 @@ export async function runFullHostRuntime(
               stockCodexPath,
               environment: delegationEnvironment,
               availabilityCache,
+              ...(codexResolution ? { codexHomeResolution: codexResolution } : {}),
               ...shared,
               ...installedHarnessPluginOptions(delegationEnvironment, false, input.hostRuntimeUrl),
               mappingStore,
@@ -638,6 +688,7 @@ export async function runFullHostRuntime(
               consoleOpener !== undefined,
               delegationEnvironment,
               registry,
+              codexResolution,
             );
           } finally {
             await availabilityCache.flush();

@@ -49,7 +49,7 @@
     "packages/adapters/pi/src/pi-rpc-session.ts": 2726,
     "packages/adapters/qoder/src/qoder-sdk-transport.ts": 2556,
     "packages/host-runtime/src/account/codex-auth.ts": 2119,
-    "packages/host-runtime/src/app-server-host.ts": 15567,
+    "packages/host-runtime/src/app-server-host.ts": 15565,
     "packages/host-runtime/src/delegation-watch.ts": 2201,
     "packages/host-runtime/src/external-thread-runtime.ts": 3192,
     "packages/host-runtime/src/group-room-host.ts": 5396,
@@ -57,7 +57,7 @@
     "packages/host-runtime/src/worktree-storage.ts": 1699,
     "packages/mapping-store/src/mapping-store.ts": 3058,
     "packages/protocol-core/src/codex-ui-projector.ts": 2087,
-    "packages/renderer-extension/src/console/pages/usage-statistics.ts": 2294,
+    "packages/renderer-extension/src/console/pages/usage-statistics.ts": 2245,
     "packages/renderer-extension/src/desktop-surfaces-lifecycle.ts": 2374,
     "packages/renderer-extension/src/renderer-binding-probe.ts": 5731,
     "packages/renderer-extension/src/renderer-delegation-mention.ts": 1833,
@@ -66,7 +66,7 @@
     "packages/renderer-extension/src/settings/connections-page.ts": 1757,
     "packages/renderer-extension/src/settings/contributors-pool-engine.ts": 2596,
     "packages/renderer-extension/src/settings/contributors-pool.ts": 1705,
-    "packages/renderer-extension/src/settings/harness-auth.ts": 2190,
+    "packages/renderer-extension/src/settings/harness-auth.ts": 2189,
     "packages/renderer-extension/src/settings/storage-worktrees-controls.ts": 1503,
     "packages/web-server/src/ch-sessions.ts": 5270,
     "packages/web-server/src/ch-thread-view.ts": 1721,
@@ -79,6 +79,6 @@
     "packages/web-server/src/remote-relay/state.ts": 2131,
     "packages/web-server/src/remote-sessions.ts": 5308,
     "packages/web-server/src/web-git.ts": 3245,
-    "packages/web-server/src/workspaces.ts": 2102
+    "packages/web-server/src/workspaces.ts": 2091
   }
 }

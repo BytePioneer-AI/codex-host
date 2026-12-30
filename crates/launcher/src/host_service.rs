@@ -25,7 +25,7 @@ struct ReadyOwner {
     #[serde(default)]
     version: Option<String>,
 }
-fn owner_snapshot(data: &Path) -> Option<codexhost_platform::ProcessIdentity> {
+pub(crate) fn owner_snapshot(data: &Path) -> Option<codexhost_platform::ProcessIdentity> {
     let record = fs::read(data.join("shared-host-ready.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<ReadyOwner>(&bytes).ok())?;
@@ -138,6 +138,18 @@ fn options(arguments: &[String]) -> Result<Options, Box<dyn Error>> {
             reason = Some(pair[1].clone());
             continue;
         }
+        if pair[0] == "--codex-home-source" {
+            if !matches!(
+                pair[1].as_str(),
+                "cli" | "environment" | "isolated" | "shared"
+            ) {
+                return Err(
+                    "--codex-home-source must be cli, environment, isolated, or shared".into(),
+                );
+            }
+            extras.extend_from_slice(pair);
+            continue;
+        }
         let value = PathBuf::from(&pair[1]);
         if !value.is_absolute() {
             return Err("Host paths must be absolute".into());
@@ -199,6 +211,11 @@ pub(super) fn clean(command: &mut Command) {
         {
             continue;
         }
+        if upper == crate::codex_isolation::MANAGED_CODEX_HOME_SOURCE_ENV
+            && matches!(env::var(&key).ok().as_deref(), Some("isolated" | "shared"))
+        {
+            continue;
+        }
         if upper.starts_with("CODEXHOST_") || upper == "NODE_OPTIONS" || upper == "NODE_PATH" {
             command.env_remove(key);
         }
@@ -241,9 +258,43 @@ pub(super) fn readiness(file: &Path) -> Option<Result<(), Box<dyn Error>>> {
     })
 }
 
+fn extra_option_value<'a>(extras: &'a [String], flag: &str) -> Option<&'a str> {
+    extras
+        .chunks(2)
+        .find(|pair| pair.len() == 2 && pair[0] == flag)
+        .map(|pair| pair[1].as_str())
+}
+
 fn ensure(arguments: &[String], options: Options) -> Result<(), Box<dyn Error>> {
+    let inherited_source = env::var_os(crate::codex_isolation::MANAGED_CODEX_HOME_SOURCE_ENV);
+    let removed = if inherited_source.is_some() {
+        crate::codex_isolation::inherited_path_removals(
+            Some(&options.data),
+            crate::startup_record::home_directory().as_deref(),
+            &env::vars_os().collect::<Vec<_>>(),
+        )?
+    } else {
+        Vec::new()
+    };
     if owner_ready(&options.data) {
-        return Ok(());
+        let requested_home = extra_option_value(&options.extras, "--codex-home")
+            .map(PathBuf::from)
+            .or_else(|| {
+                env::var_os("CODEX_HOME")
+                    .filter(|_| !removed.contains(&"CODEX_HOME"))
+                    .map(PathBuf::from)
+                    .filter(|path| !path.as_os_str().is_empty())
+            });
+        let isolated = extra_option_value(&options.extras, "--codex-home-source")
+            == Some("isolated")
+            || (requested_home.is_none()
+                && removed.contains(&"CODEX_HOME")
+                && inherited_source.as_deref() == Some(std::ffi::OsStr::new("isolated")));
+        return crate::codex_isolation::verify_running_host_codex_home(
+            &options.data,
+            requested_home.as_deref(),
+            isolated,
+        );
     }
     crate::service_update::ensure_start_allowed(&options.data)?;
     let launches = options.data.join("service-launches");
@@ -273,6 +324,9 @@ fn ensure(arguments: &[String], options: Options) -> Result<(), Box<dyn Error>> 
         .arg("--ready-file")
         .arg(&ready);
     clean(&mut command);
+    for key in removed {
+        command.env_remove(key);
+    }
     // The supervisor starts the Updater, which must rediscover the portable Desktop.
     let desktop_root_env = codexhost_platform::CUSTOM_INSTALL_ROOT_ENV;
     if let Some(root) = env::var_os(desktop_root_env).filter(|root| Path::new(root).is_absolute()) {

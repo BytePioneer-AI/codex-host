@@ -7,7 +7,7 @@ import type {
 import type { IWorkspaces } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
-import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { createSnapshotStore, onCodexHomeScopeConfirmed } from "@deepseek-ai/dsh-client-store";
 import { RecentVisitCache, replaceRecentVisit, type RecentVisit } from "./recent-visit-cache.ts";
 import { delegatedChildrenByParent, sessionActivity } from "./tree.ts";
 
@@ -65,10 +65,17 @@ export class RecentVisits {
       this.cache.update([], (entry) => this.includesIdentity(entry, id));
       this.publish();
     });
+    const stopScopeConfirm = onCodexHomeScopeConfirmed(() => {
+      if (!this.active || this.records.length > 0) return;
+      this.records = this.cache.read();
+      this.reconcile();
+      this.restoreSummaries(this.current?.sessionId ?? selectedId);
+    });
     this.reconcile();
     this.restoreSummaries(selectedId);
     return () => {
       this.active = false;
+      stopScopeConfirm();
       stopSessions();
       stopWorkspaces();
       stopRemoved?.();

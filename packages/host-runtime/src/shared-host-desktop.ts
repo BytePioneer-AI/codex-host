@@ -29,6 +29,7 @@ import {
 } from "./desktop-context-environment.js";
 import type { HarnessAvailabilityCache } from "./availability-cache.js";
 import type { HarnessAccountInspectionCache } from "./harness-accounts.js";
+import type { CodexHomeResolution } from "./codex-isolation.js";
 
 /** Runtime/control context is private to an authenticated Desktop connection. It
  * cannot change the service's data root, native account home or execution owner. */
@@ -91,6 +92,7 @@ export function sharedHostDesktop(
     productTelemetry?: HostProductTelemetry;
     availabilityCache?: HarnessAvailabilityCache;
     accountInspections?: HarnessAccountInspectionCache;
+    codexHomeResolution?: CodexHomeResolution;
     delegation(): DelegationControlRegistration | undefined;
     register(api: DelegationControlRegistration): (() => void) | undefined;
     connected: Set<AppServerHost>;
@@ -158,6 +160,7 @@ export function sharedHostDesktop(
       ...(options.updateCoordinator ? { updateCoordinator: options.updateCoordinator } : {}),
       ...(options.availabilityCache ? { availabilityCache: options.availabilityCache } : {}),
       ...(options.accountInspections ? { accountInspections: options.accountInspections } : {}),
+      ...(options.codexHomeResolution ? { codexHomeResolution: options.codexHomeResolution } : {}),
       ...(entry
         ? { consoleOpener: createHostConsoleOpener({ entrypoint: entry, environment }) }
         : {}),

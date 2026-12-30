@@ -42,8 +42,9 @@ export function isHostBootstrapDiscoveryVariable(key: string): boolean {
 
 /** Desktop variables the Independent Host accepts besides codexhost's own `CODEXHOST_*` context. */
 export function isDesktopContextVariable(key: string): boolean {
-  // The shared service owns the proxy values, so Desktop cannot supply their provenance.
+  // The shared service owns proxy and Codex home provenance, so Desktop cannot override them.
   if (/^CODEXHOST_SYSTEM_(HTTP|HTTPS|ALL)_PROXY$/i.test(key)) return false;
+  if (key.toUpperCase() === "CODEXHOST_MANAGED_CODEX_HOME_SOURCE") return false;
   return key.startsWith("CODEXHOST_") || DESKTOP_CONTEXT_ENV.includes(key);
 }
 

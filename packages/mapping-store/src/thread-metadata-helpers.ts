@@ -68,6 +68,7 @@ export function withoutThreadMetadata(record: StoredThreadRecordV1): StoredThrea
     turnTimes,
     preview,
     projectId,
+    scopedProjectIds,
     runtimeWorkspaceRoots,
     projectlessWorkspace,
     daybreakEnabled,
@@ -80,12 +81,41 @@ export function withoutThreadMetadata(record: StoredThreadRecordV1): StoredThrea
     turnTimes,
     preview,
     projectId,
+    scopedProjectIds,
     runtimeWorkspaceRoots,
     projectlessWorkspace,
     daybreakEnabled,
     gitInfo,
   ];
   return core;
+}
+
+/** Resolve the effective `projectId` for the active Codex scope without mutating persisted state. */
+export function effectiveThreadProjectId(
+  record: Pick<StoredThreadSummaryV1, "projectId" | "scopedProjectIds">,
+  projectScopeKey?: string,
+): string | undefined {
+  if (!projectScopeKey) return record.projectId;
+  return record.scopedProjectIds?.[projectScopeKey];
+}
+
+/** Return a view whose `projectId` reflects `projectScopeKey` while stripping internal `scopedProjectIds`. */
+export function projectThreadForScope<
+  T extends Pick<StoredThreadSummaryV1, "projectId" | "scopedProjectIds">,
+>(record: T, projectScopeKey?: string): T {
+  const hasScoped = record.scopedProjectIds !== undefined;
+  if (!projectScopeKey) {
+    if (!hasScoped) return record;
+    const { scopedProjectIds: _scoped, ...rest } = record;
+    return rest as T;
+  }
+  const scopedProjectId = record.scopedProjectIds?.[projectScopeKey];
+  if (!hasScoped && scopedProjectId === record.projectId) return record;
+  const { scopedProjectIds: _scoped, ...rest } = record;
+  const projected = rest as T;
+  if (scopedProjectId === undefined) delete projected.projectId;
+  else projected.projectId = scopedProjectId;
+  return projected;
 }
 
 export function withThreadMetadata(
@@ -102,6 +132,7 @@ export function withThreadMetadata(
 export function applyThreadMetadataPatch(
   current: StoredThreadRecordV1,
   patch: ThreadMetadataPatch,
+  projectScopeKey?: string,
 ): StoredThreadRecordV1 {
   const next = { ...current };
   if (patch.cwd !== undefined) {
@@ -115,8 +146,17 @@ export function applyThreadMetadataPatch(
     else next.preview = patch.preview;
   }
   if (patch.projectId !== undefined) {
-    if (patch.projectId === null) delete next.projectId;
-    else next.projectId = patch.projectId;
+    if (projectScopeKey) {
+      const nextScoped = { ...(current.scopedProjectIds ?? {}) };
+      if (patch.projectId === null) delete nextScoped[projectScopeKey];
+      else nextScoped[projectScopeKey] = patch.projectId;
+      if (Object.keys(nextScoped).length === 0) delete next.scopedProjectIds;
+      else next.scopedProjectIds = nextScoped;
+    } else if (patch.projectId === null) {
+      delete next.projectId;
+    } else {
+      next.projectId = patch.projectId;
+    }
   }
   if (patch.runtimeWorkspaceRoots !== undefined) {
     if (patch.runtimeWorkspaceRoots === null || patch.runtimeWorkspaceRoots.length === 0) {
@@ -144,9 +184,16 @@ export function applyThreadMetadataPatch(
 }
 
 /** Workspace ownership metadata for newly created Threads. */
-export function provisionalWorkspaceMetadata(input: CreateProvisionalThreadInput) {
+export function provisionalWorkspaceMetadata(
+  input: CreateProvisionalThreadInput,
+  projectScopeKey?: string,
+) {
   return {
-    ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+    ...(input.projectId === undefined
+      ? {}
+      : projectScopeKey
+        ? { scopedProjectIds: { [projectScopeKey]: input.projectId } }
+        : { projectId: input.projectId }),
     ...(input.runtimeWorkspaceRoots?.length
       ? { runtimeWorkspaceRoots: [...input.runtimeWorkspaceRoots] }
       : {}),

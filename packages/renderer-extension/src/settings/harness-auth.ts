@@ -12,6 +12,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import { createRendererAgentIcon } from "../renderer-agent-icon.js";
+import { activeCodexAccountScope, scopedStorageKey } from "../renderer-codex-isolation-client.js";
 import { RendererMethodUnavailableError } from "../renderer-request-sender.js";
 import { accountDisplayText } from "./account-privacy.js";
 import type { HarnessAuthMessages } from "./harness-auth-messages.js";
@@ -134,12 +135,10 @@ function getAuthCacheEntry(
   harnessId: HarnessId,
 ): HarnessAuthCacheEntry {
   let byKey = documentAuthCaches.get(document);
-  if (!byKey) {
-    byKey = new Map();
-    documentAuthCaches.set(document, byKey);
-  }
-  const key = `${hostId}::${harnessId}`;
-  let entry = byKey.get(key);
+  if (!byKey) documentAuthCaches.set(document, (byKey = new Map()));
+  const scope = harnessId === "codex" ? activeCodexAccountScope() : "shared";
+  const key = scope && scopedStorageKey(`${hostId}::${harnessId}`, scope);
+  let entry = key ? byKey.get(key) : undefined;
   if (!entry) {
     entry = {
       status: null,
@@ -151,7 +150,7 @@ function getAuthCacheEntry(
       addingAccount: false,
       addAsNewSlot: false,
     };
-    byKey.set(key, entry);
+    if (key) byKey.set(key, entry);
   }
   return entry;
 }

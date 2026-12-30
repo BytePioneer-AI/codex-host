@@ -20,12 +20,18 @@ import {
   remoteControlBridgePipePath,
 } from "../src/remote-control-app-server.js";
 
-it("keeps explicit proxy settings but strips Windows system fallbacks from official backends", () => {
+it("keeps explicit proxies, Codex home and delegation without Host markers or proxy fallbacks", () => {
   const url = "http://127.0.0.1:3128";
   const digest = createHash("sha256").update(url).digest("hex");
   const source = {
     CODEXHOST_LAUNCHER_EXECUTABLE: "/Applications/codexhost.app/Contents/MacOS/codexhost",
     CODEXHOST_LAUNCHER_EXEC_DISCLAIMED: "1",
+    CODEX_HOME: "/fixture/codex",
+    CODEXHOST_MANAGED_CODEX_HOME_SOURCE: "isolated",
+    ...(process.platform === "win32" ? { CodexHost_Managed_Codex_Home_Source: "shared" } : {}),
+    CODEXHOST_CLI_PATH: "/fixture/codexhost",
+    CODEXHOST_RUNTIME_ENDPOINT: "test-endpoint",
+    CODEXHOST_RUNTIME_TOKEN: "test-token",
     CODEXHOST_SYSTEM_HTTP_PROXY: digest,
     CODEXHOST_SYSTEM_ALL_PROXY: digest,
     HTTP_PROXY: url,
@@ -35,6 +41,10 @@ it("keeps explicit proxy settings but strips Windows system fallbacks from offic
     NO_PROXY: "localhost",
   };
   expect(officialEnvironment(source)).toEqual({
+    CODEX_HOME: source.CODEX_HOME,
+    CODEXHOST_CLI_PATH: source.CODEXHOST_CLI_PATH,
+    CODEXHOST_RUNTIME_ENDPOINT: source.CODEXHOST_RUNTIME_ENDPOINT,
+    CODEXHOST_RUNTIME_TOKEN: source.CODEXHOST_RUNTIME_TOKEN,
     HTTPS_PROXY: url,
     ALL_PROXY: "http://replacement:8080",
     NO_PROXY: "localhost",

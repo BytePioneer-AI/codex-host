@@ -341,11 +341,12 @@ export function defaultMappingStoreDirectory(environment: NodeJS.ProcessEnv): st
 
 export function createProductionExternalThreadStore(
   environment: NodeJS.ProcessEnv,
-  options: { diagnose?: (message: string) => void } = {},
+  options: { diagnose?: (message: string) => void; projectScopeKey?: string | undefined } = {},
 ): ExternalThreadStore {
   return new MappingStore({
     directory: defaultMappingStoreDirectory(environment),
     ...(options.diagnose ? { diagnose: options.diagnose } : {}),
+    ...(options.projectScopeKey ? { projectScopeKey: options.projectScopeKey } : {}),
   });
 }
 

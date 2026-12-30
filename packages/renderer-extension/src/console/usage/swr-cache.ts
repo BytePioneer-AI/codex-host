@@ -7,6 +7,13 @@ import {
 
 import { MEASURES, type Measure } from "./format.js";
 import { LOCAL_USAGE_HOST_ID } from "./usage-hosts.js";
+import {
+  activeCodexHomeScope,
+  codexHomeConnectionKey,
+  onCodexHomeScopeChanged,
+  scopedStorageKey,
+} from "../../renderer-codex-isolation-client.js";
+import type { RendererSettingsPageMountContext } from "../../settings/core.js";
 
 export type Granularity = "day" | "week" | "month";
 
@@ -33,6 +40,7 @@ export interface UsageStatisticsSwrKey {
   readonly project: string;
   readonly date: string | null;
   readonly includeSubagents: boolean;
+  readonly codexHomeScope?: string | undefined;
 }
 
 export interface CachedUsageStatisticsSnapshot {
@@ -55,43 +63,24 @@ const PERSISTED_SNAPSHOT_TTL_MS = 24 * 60 * 60_000;
 const MAX_PERSISTED_SNAPSHOT_BYTES = 64 * 1024;
 
 interface DocumentSwrStore {
+  readonly connection: string;
   readonly snapshots: Map<string, CachedUsageStatisticsSnapshot>;
   readonly hostPlugins: Map<string, readonly CachedHostPluginEntry[]>;
+  pendingView?: { edits: Partial<UsageViewState>; unsubscribe: () => void };
 }
 
 const documentSwrStores = new WeakMap<Document, DocumentSwrStore>();
 
-function relayScope(): string {
-  const g = (
-    globalThis as {
-      __CODEXHOST_RELAY_V2__?: { hostId?: unknown; getState?: () => { hostId?: unknown } };
-    }
-  ).__CODEXHOST_RELAY_V2__;
-  if (typeof g !== "object" || g === null) return "";
-  let hostId = typeof g.hostId === "string" ? g.hostId.trim() : "";
-  if (!hostId) {
-    try {
-      const fromState = g.getState?.()?.hostId;
-      hostId = typeof fromState === "string" ? fromState.trim() : "";
-    } catch {
-      hostId = "";
-    }
-  }
-  return hostId ? encodeURIComponent(hostId) : "";
-}
-
-function scopedStorageKey(baseKey: string): string {
-  const scope = relayScope();
-  return scope ? `${baseKey}:${scope}` : baseKey;
-}
-
-export function usageViewStorageKey(): string {
-  return scopedStorageKey(VIEW_STORAGE_KEY);
+export function usageViewStorageKey(codexHomeScope?: string | null): string | null {
+  const scope = activeCodexHomeScope(codexHomeScope);
+  return scope === null ? null : scopedStorageKey(VIEW_STORAGE_KEY, scope);
 }
 
 export function readUsageView(): Partial<UsageViewState> {
   try {
-    const value: unknown = JSON.parse(window.localStorage.getItem(usageViewStorageKey()) ?? "null");
+    const key = usageViewStorageKey();
+    if (key === null) return {};
+    const value: unknown = JSON.parse(window.localStorage.getItem(key) ?? "null");
     if (!value || typeof value !== "object") return {};
     const view = value as Record<string, unknown>;
     const text = (name: string): string | undefined =>
@@ -128,16 +117,124 @@ export function readUsageView(): Partial<UsageViewState> {
 
 export function writeUsageView(view: UsageViewState): void {
   try {
-    window.localStorage.setItem(usageViewStorageKey(), JSON.stringify(view));
+    const key = usageViewStorageKey();
+    if (key !== null) window.localStorage.setItem(key, JSON.stringify(view));
   } catch {
     // Storage may be unavailable; the view then starts from defaults next time.
   }
 }
 
+function initialUsageView(): UsageViewState {
+  const saved = readUsageView();
+  return {
+    hostId: saved.hostId ?? LOCAL_USAGE_HOST_ID,
+    range: saved.range ?? "30d",
+    measure: saved.measure ?? "cost",
+    granularity: saved.granularity ?? null,
+    harness: saved.harness ?? "",
+    model: saved.model ?? "",
+    project: saved.project ?? "",
+    autoRefreshMs: saved.autoRefreshMs ?? 0,
+    includeSubagents: saved.includeSubagents ?? false,
+  };
+}
+
+/** Read the profile only after confirmation. Defaults shown during discovery are not edits. */
+function commitUsageEdits(edits: Partial<UsageViewState>): UsageViewState {
+  const view = initialUsageView();
+  const applicable = { ...edits };
+  // Discovery starts on the local Host. Restoring another machine keeps its
+  // filters, including when a filter was cleared on the local machine.
+  if (edits.hostId === undefined && view.hostId !== LOCAL_USAGE_HOST_ID) {
+    delete applicable.harness;
+    delete applicable.model;
+    delete applicable.project;
+  }
+  if (!Object.keys(applicable).length) return view;
+  Object.assign(view, applicable);
+  writeUsageView(view);
+  return view;
+}
+
+/** Keep only the edits, never the unmounted page, while waiting for this Host to confirm. */
+function deferUsageView(store: DocumentSwrStore, edits: Partial<UsageViewState>): void {
+  store.pendingView?.unsubscribe();
+  const unsubscribe = onCodexHomeScopeChanged(() => {
+    if (store.pendingView?.unsubscribe !== unsubscribe) return;
+    if (store.connection === codexHomeConnectionKey()) {
+      if (activeCodexHomeScope() === null) return;
+      commitUsageEdits(edits);
+    }
+    unsubscribe();
+    delete store.pendingView;
+  });
+  store.pendingView = { edits, unsubscribe };
+}
+
+/** Retire in-flight queries and controls together when the Host confirms a different profile. */
+export function withScopedUsageView(
+  mount: (
+    context: RendererSettingsPageMountContext,
+    view: Readonly<UsageViewState>,
+    save: (edits: Partial<UsageViewState>) => void,
+  ) => () => void,
+) {
+  return (context: RendererSettingsPageMountContext): (() => void) => {
+    const doc = context.content.ownerDocument;
+    let store = getStore(doc);
+    const pending = store.pendingView;
+    pending?.unsubscribe();
+    delete store.pendingView;
+    let scope = activeCodexHomeScope();
+    let draft = scope === null ? pending?.edits : undefined;
+    const mountView = (view: UsageViewState): (() => void) => {
+      let active = true;
+      const cleanup = mount(context, view, (edits) => {
+        if (!active || context.signal.aborted || store.connection !== codexHomeConnectionKey())
+          return;
+        Object.assign(view, edits);
+        if (scope === null) draft = { ...draft, ...edits };
+        else writeUsageView(view);
+      });
+      return () => {
+        active = false;
+        cleanup();
+      };
+    };
+    let dispose = mountView({ ...initialUsageView(), ...draft });
+    const unsubscribe = onCodexHomeScopeChanged(() => {
+      const next = activeCodexHomeScope();
+      const nextStore = getStore(doc);
+      if (context.signal.aborted || (next === scope && nextStore === store)) return;
+      dispose();
+      const view = draft && nextStore === store ? commitUsageEdits(draft) : initialUsageView();
+      store = nextStore;
+      scope = next;
+      draft = undefined;
+      dispose = mountView(view);
+    });
+    const leave = (): void => {
+      unsubscribe();
+      if (draft && store.connection === codexHomeConnectionKey()) {
+        deferUsageView(store, draft);
+        draft = undefined;
+      }
+    };
+    context.signal.addEventListener("abort", leave, { once: true });
+    return () => {
+      context.signal.removeEventListener("abort", leave);
+      leave();
+      dispose();
+    };
+  };
+}
+
 function getStore(doc: Document): DocumentSwrStore {
+  const connection = codexHomeConnectionKey();
   let store = documentSwrStores.get(doc);
-  if (!store) {
-    store = { snapshots: new Map(), hostPlugins: new Map() };
+  if (!store || store.connection !== connection) {
+    store?.pendingView?.unsubscribe();
+    store = { connection, snapshots: new Map(), hostPlugins: new Map() };
     documentSwrStores.set(doc, store);
   }
   return store;
@@ -145,7 +242,7 @@ function getStore(doc: Document): DocumentSwrStore {
 
 function serializeSwrKey(key: UsageStatisticsSwrKey): string {
   return JSON.stringify([
-    relayScope(),
+    activeCodexHomeScope(key.codexHomeScope) ?? "__unconfirmed__",
     key.hostId,
     key.range,
     key.timeZone,
@@ -173,12 +270,21 @@ function readPersistedSnapshot(
   nowMs: number,
 ): CachedUsageStatisticsSnapshot | null {
   if (!isPersistableDefaultKey(key)) return null;
+  const expectedScope = activeCodexHomeScope(key.codexHomeScope);
+  if (expectedScope === null) return null;
   try {
-    const raw = window.localStorage.getItem(scopedStorageKey(SNAPSHOT_STORAGE_KEY));
+    const raw = window.localStorage.getItem(scopedStorageKey(SNAPSHOT_STORAGE_KEY, expectedScope));
     if (!raw || raw.length > MAX_PERSISTED_SNAPSHOT_BYTES) return null;
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return null;
     const record = parsed as Record<string, unknown>;
+    const storedScope =
+      typeof record.codexHomeScope === "string" ? record.codexHomeScope : undefined;
+    if (expectedScope !== "shared") {
+      if (storedScope !== expectedScope) return null;
+    } else if (storedScope !== undefined && storedScope !== "shared") {
+      return null;
+    }
     if (
       record.hostId !== key.hostId ||
       record.range !== key.range ||
@@ -204,9 +310,12 @@ function writePersistedSnapshot(
   if (!isPersistableDefaultKey(key) || !snapshot.result.reading.complete) {
     return;
   }
+  const expectedScope = activeCodexHomeScope(key.codexHomeScope);
+  if (expectedScope === null) return;
+  const storageKey = scopedStorageKey(SNAPSHOT_STORAGE_KEY, expectedScope);
   if (snapshot.result.totals.requests <= 0) {
     try {
-      window.localStorage.removeItem(scopedStorageKey(SNAPSHOT_STORAGE_KEY));
+      window.localStorage.removeItem(storageKey);
     } catch {
       // Ignore unavailable storage.
     }
@@ -214,6 +323,7 @@ function writePersistedSnapshot(
   }
   try {
     const serialized = JSON.stringify({
+      codexHomeScope: expectedScope,
       hostId: key.hostId,
       range: key.range,
       timeZone: key.timeZone,
@@ -221,7 +331,7 @@ function writePersistedSnapshot(
       result: snapshot.result,
     });
     if (serialized.length > MAX_PERSISTED_SNAPSHOT_BYTES) return;
-    window.localStorage.setItem(scopedStorageKey(SNAPSHOT_STORAGE_KEY), serialized);
+    window.localStorage.setItem(storageKey, serialized);
   } catch {
     // Ignore storage quota or privacy-mode errors.
   }
@@ -277,8 +387,8 @@ export function writeUsageSwrSnapshot(
   writePersistedSnapshot(key, snapshot);
 }
 
-function hostPluginKey(hostId: string): string {
-  return `${relayScope()}\u0000${hostId}`;
+function hostPluginKey(hostId: string, codexHomeScope?: string | null): string {
+  return `${activeCodexHomeScope(codexHomeScope) ?? "__unconfirmed__"}\u0000${hostId}`;
 }
 
 export function readCachedHostPlugins(
@@ -298,10 +408,13 @@ export function writeCachedHostPlugins(
 
 export function clearUsageStatisticsSwrCache(doc?: Document): void {
   if (doc) {
+    documentSwrStores.get(doc)?.pendingView?.unsubscribe();
     documentSwrStores.delete(doc);
   }
   try {
-    window.localStorage.removeItem(scopedStorageKey(SNAPSHOT_STORAGE_KEY));
+    const scope = activeCodexHomeScope();
+    if (scope !== null)
+      window.localStorage.removeItem(scopedStorageKey(SNAPSHOT_STORAGE_KEY, scope));
   } catch {
     // Ignore unavailable storage.
   }

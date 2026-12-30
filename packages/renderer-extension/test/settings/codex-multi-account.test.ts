@@ -203,6 +203,7 @@ function mountPage(
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -1036,6 +1037,8 @@ describe("Codex multi-account settings page UI", () => {
   });
 
   it("exposes quota probe toggle in single-row overflow menu for a search-filtered standby Codex slot and maps expired sentinel in switcher and panel", async () => {
+    // The second panel opens from this profile's cached status without a refresh.
+    vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", "shared");
     const authStatus = createCodexMultiSlotStatus({
       accounts: [
         createCodexMultiSlotStatus().accounts[0]!,

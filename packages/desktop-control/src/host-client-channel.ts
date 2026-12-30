@@ -27,6 +27,7 @@ import {
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
 } from "@codexhost/shared-contracts";
+import { CodexHomeMismatchError } from "./codex-home-match.js";
 
 export type HostClientUpdate = ClientChannelEvent | { type: "connection"; online: boolean };
 export async function discoverHostClientChannel(
@@ -69,6 +70,7 @@ export class HostClientChannel {
   /** Local pre-send failure, distinct from numeric Host replies and uncertain in-flight outcomes. */
   static readonly disconnectedCode = "host/disconnected";
   private descriptor: ClientChannelDescriptor;
+  private verifiedDescriptor: ClientChannelDescriptor | undefined;
   private cursor: ClientChannelCursor | undefined;
   private history: Array<Exclude<ClientChannelEvent, { type: "hello" }>> = [];
   private controller: AbortController | undefined;
@@ -86,6 +88,10 @@ export class HostClientChannel {
     private readonly directory: string,
     descriptor: ClientChannelDescriptor,
     private readonly ensureOwner?: () => Promise<void>,
+    private readonly options?: {
+      readonly validateDescriptor?: (descriptor: ClientChannelDescriptor) => boolean;
+      readonly onCodexHomeMismatch?: () => void;
+    },
   ) {
     this.descriptor = descriptor;
   }
@@ -222,6 +228,12 @@ export class HostClientChannel {
           if (event.type === "hello") {
             if (event.cursor.epoch !== descriptor.epoch)
               throw new Error("Host descriptor generation changed");
+            if (this.options?.validateDescriptor?.(descriptor) === false) {
+              this.ready.reject(new Error("Host Codex home scope changed"));
+              this.close();
+              return;
+            }
+            this.verifiedDescriptor = descriptor;
             if (event.reset || !this.cursor) {
               this.cursor = event.cursor;
               this.history = [];
@@ -258,7 +270,13 @@ export class HostClientChannel {
           }
         }
       }
-    } catch {
+    } catch (error) {
+      // A replacement owner can fail the home check before it sends a hello.
+      if (!signal.aborted && error instanceof CodexHomeMismatchError) {
+        this.ready.reject(error);
+        this.close();
+        this.options?.onCodexHomeMismatch?.();
+      }
       // Transport errors and timeouts share the abort cleanup above.
     } finally {
       controller.abort();
@@ -398,6 +416,15 @@ export class HostClientChannel {
   }
   get epoch(): string {
     return this.descriptor.epoch;
+  }
+  get nativeCodexHome(): string | undefined {
+    return (this.verifiedDescriptor ?? this.descriptor).nativeCodexHome;
+  }
+  get nativeCodexHomeScope(): ClientChannelDescriptor["nativeCodexHomeScope"] {
+    return (this.verifiedDescriptor ?? this.descriptor).nativeCodexHomeScope;
+  }
+  get nativeCodexHomeSource(): ClientChannelDescriptor["nativeCodexHomeSource"] {
+    return (this.verifiedDescriptor ?? this.descriptor).nativeCodexHomeSource;
   }
   /** Options are opt-in; an older Host ignores them and returns full Turns. */
   async snapshot(

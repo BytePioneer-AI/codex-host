@@ -1,15 +1,27 @@
 import { writeFile, rename, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { discoverHostClientChannel, isHostClientChannelOnline } from "@codexhost/desktop-control";
+import {
+  discoverHostClientChannel,
+  isHostClientChannelOnline,
+  normalizeCodexEnvironment,
+} from "@codexhost/desktop-control";
 import { AppServerHost } from "./app-server-host.js";
+import {
+  CodexIsolationConfigError,
+  canonicalCodexHome,
+  codexAuthSlotsDirectory,
+  codexHomeEnvironment,
+  resolveCodexHome,
+  sameCanonicalCodexHome,
+  type CodexHomeResolution,
+} from "./codex-isolation.js";
 import { createProductionExternalThreadStore } from "./external-thread-repository.js";
 import { installedHarnessPluginOptions } from "./installed-harness-plugins.js";
 import { hasLauncherManagedUpdateRuntime, prepareDelegationRuntime } from "./run-host-runtime.js";
-import type { UpdateRunningTask } from "@codexhost/shared-contracts";
+import { isCodexIsolationRpcMethod, type UpdateRunningTask } from "@codexhost/shared-contracts";
 import { createHostUpdateCoordinator } from "./update-coordinator.js";
 import { mergeUpdateRunningTasks } from "./update-recovery-manifest.js";
 import { readUpdateBackgroundStagingPreference } from "./update-rpc.js";
@@ -47,6 +59,7 @@ export async function runSharedHostService(
       data: { type: "string" },
       plugins: { type: "string" },
       "codex-home": { type: "string" },
+      "codex-home-source": { type: "string" },
       "stock-codex": { type: "string" },
       "ready-file": { type: "string" },
       stop: { type: "boolean" },
@@ -55,6 +68,7 @@ export async function runSharedHostService(
   });
   if (!values.data || !path.isAbsolute(values.data))
     throw new Error("Shared Host requires an absolute data directory");
+  const dataDirectory = values.data;
   const ready = async (message: string) => {
     const file = values["ready-file"];
     if (!file) return;
@@ -65,11 +79,6 @@ export async function runSharedHostService(
     } finally {
       await rm(temporary, { force: true });
     }
-  };
-  const env = {
-    ...environment,
-    CODEXHOST_DATA_DIR: values.data,
-    CODEX_HOME: values["codex-home"] ?? environment.CODEX_HOME ?? path.join(homedir(), ".codex"),
   };
   const directory = path.join(values.data, "client-hosts");
   const existing = await discoverHostClientChannel(directory);
@@ -100,10 +109,53 @@ export async function runSharedHostService(
       await ready("A Desktop-owned Host is running; update and restart it first\n");
       return 1;
     }
+    const requestedCodexHome =
+      values["codex-home"]?.trim() || normalizeCodexEnvironment(environment).CODEX_HOME?.trim();
+    if (requestedCodexHome) {
+      if (existing.nativeCodexHome) {
+        const [requestedCanonical, runningCanonical] = await Promise.all([
+          canonicalCodexHome(requestedCodexHome),
+          canonicalCodexHome(existing.nativeCodexHome),
+        ]);
+        if (!sameCanonicalCodexHome(requestedCanonical, runningCanonical)) {
+          await ready(
+            `A Shared Host is already running with Codex directory ${runningCanonical}, which does not match requested ${requestedCanonical}. Restart CodexHost services to apply the new Codex directory.\n`,
+          );
+          return 1;
+        }
+      } else if (values["codex-home-source"] === "isolated") {
+        await ready(
+          "An older Shared Host is running without Codex data isolation support; restart CodexHost services first.\n",
+        );
+        return 1;
+      }
+    }
     await ready("ready\n");
     return 0;
   }
-  const store = createProductionExternalThreadStore(env);
+  let codexResolution: CodexHomeResolution;
+  try {
+    codexResolution = await resolveCodexHome({
+      dataDirectory: values.data,
+      environment,
+      cliCodexHome: values["codex-home"],
+      cliCodexHomeSource: values["codex-home-source"],
+      ignorePersistedToggle: environment.CODEXHOST_REMOTE_SSH_MANAGED === "1",
+    });
+  } catch (error) {
+    if (error instanceof CodexIsolationConfigError) {
+      await ready(`${error.message}\n`);
+      return 1;
+    }
+    throw error;
+  }
+  const env = {
+    ...codexHomeEnvironment(environment, codexResolution),
+    CODEXHOST_DATA_DIR: values.data,
+  };
+  const store = createProductionExternalThreadStore(env, {
+    projectScopeKey: codexResolution.scopeKey,
+  });
   try {
     await store.initialize();
   } catch (error) {
@@ -121,6 +173,12 @@ export async function runSharedHostService(
     directory: path.join(defaultModelPriceDirectory(env), "usage-statistics"),
     prices,
     staleAfterMs: 20_000,
+    cacheScopes: {
+      "codex-usage": {
+        scopeKey: codexResolution.scopeKey,
+        expectedSourcePrefix: codexResolution.effectiveHome,
+      },
+    },
     diagnose: (message) => process.stderr.write(`${message}\n`),
   });
   const annualReport = new AnnualReportService({
@@ -148,7 +206,7 @@ export async function runSharedHostService(
           diagnosticOutput: process.stderr,
           deferStart: true,
           remoteControl: remote !== null,
-          authSlotsDir: path.join(env.CODEXHOST_DATA_DIR, "auth-slots"),
+          authSlotsDir: codexAuthSlotsDirectory(dataDirectory, codexResolution.scopeKey),
         });
         const owner = new SharedThreadOwner();
         const delegatedThreadActivity = new DelegatedThreadActivity();
@@ -229,6 +287,7 @@ export async function runSharedHostService(
           productTelemetry,
           availabilityCache,
           accountInspections,
+          codexHomeResolution: codexResolution,
           ...(updateCoordinator ? { updateCoordinator } : {}),
           ...installed,
           ...(values.plugins
@@ -335,6 +394,7 @@ export async function runSharedHostService(
           productTelemetry,
           availabilityCache,
           accountInspections,
+          codexHomeResolution: codexResolution,
           ...(updateCoordinator ? { updateCoordinator } : {}),
           delegation: () => delegation,
           register: (api: DelegationControlRegistration) => registry.register(api),
@@ -356,6 +416,8 @@ export async function runSharedHostService(
             environment: env,
             owner: "service",
             nativeCodexHome: official.officialRuntimeScope.permanentHome,
+            nativeCodexHomeSource: codexResolution.source,
+            nativeCodexHomeScope: codexResolution.scopeKey,
             nativeSession: (streams) => nativeRelaySession(official.officialRuntimeScope, streams),
             externalSession: (streams) => owner.createSession(streams),
             shutdown: {
@@ -384,12 +446,14 @@ export async function runSharedHostService(
           });
           console = await startConsoleControlServer({
             environment: env,
+            nativeCodexHomeScope: codexResolution.scopeKey,
             target: {
               clientEvents: host.clientEvents,
               handleConsoleRequest: (method, params) =>
                 (method.startsWith("codexhost/update/") ||
                 method.startsWith("codexhost/extensions/") ||
-                method.startsWith("codexhost/harness/enablement/")
+                method.startsWith("codexhost/harness/enablement/") ||
+                isCodexIsolationRpcMethod(method)
                   ? host
                   : ([...desktops].at(-1) ?? host)
                 ).handleConsoleRequest(method, params),

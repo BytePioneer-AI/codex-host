@@ -17,6 +17,7 @@ export const CONSOLE_HOST_DESCRIPTOR_DIRECTORY = path.join("console", "hosts");
 
 export interface ConsoleHostDescriptor {
   schemaVersion: 1;
+  nativeCodexHomeScope?: string;
   pid: number;
   port: number;
   token: string;
@@ -84,6 +85,7 @@ async function writePrivateJson(filePath: string, value: unknown): Promise<void>
 export async function startConsoleControlServer(options: {
   target: ConsoleControlTarget;
   environment: NodeJS.ProcessEnv;
+  nativeCodexHomeScope?: string | undefined;
   pid?: number;
   now?: () => number;
 }): Promise<ConsoleControlServer> {
@@ -176,6 +178,7 @@ export async function startConsoleControlServer(options: {
   );
   const descriptor: ConsoleHostDescriptor = {
     schemaVersion: 1,
+    ...(options.nativeCodexHomeScope ? { nativeCodexHomeScope: options.nativeCodexHomeScope } : {}),
     pid,
     port: (server.address() as AddressInfo).port,
     token,

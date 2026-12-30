@@ -44,7 +44,7 @@ import { mountAccountResetCountdowns } from "./accounts-reset-time.js";
 import { preserveAccountListScroll } from "./accounts-scroll-anchor.js";
 import type { AccountUsageDisplay, AccountUsageViewState } from "./accounts-usage.js";
 import type { RendererConnectionDiagnostics } from "./connections-page.js";
-import type { RendererSettingsPageDefinition, RendererSettingsPageMountContext } from "./core.js";
+import type { RendererSettingsPageDefinition } from "./core.js";
 import {
   mountCredentialImports,
   type RendererCredentialImportClient,
@@ -153,7 +153,7 @@ export function createAccountsSettingsPage(
     id: "accounts",
     label: messages.pageLabels.accounts,
     icon: "accounts",
-    mount(context: RendererSettingsPageMountContext) {
+    mount: accountsCache.withScopedAccounts((context) => {
       const document = context.content.ownerDocument;
       const header = document.createElement("div");
       header.className = "settings-account-header";
@@ -2151,6 +2151,6 @@ export function createAccountsSettingsPage(
         unsubscribeHarnessAccounts?.();
         unsubscribeDiagnostics?.();
       };
-    },
+    }),
   });
 }

@@ -45,7 +45,7 @@ describe("update command", () => {
     const request = vi.fn(async (method: string) => ({
       result: method.endsWith("check") ? await updates.check(target) : await updates.start(target),
     }));
-    const host = createHostUpdates({ available: async () => true, request });
+    const host = createHostUpdates({ status: async () => ({ hostAvailable: true }), request });
     await runUpdateCommand(target, host, vi.fn());
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       "codexhost/update/check",

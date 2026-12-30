@@ -83,6 +83,7 @@ import {
   SESSIONS_RECYCLE_METHOD,
   sessionsRecycleParamsSchema,
   sessionsRecycleResultSchema,
+  isCodexIsolationRpcMethod,
   STORAGE_CACHE_CLEAN_METHOD,
   storageCacheCleanParamsSchema,
   STORAGE_OPEN_FOLDER_METHOD,
@@ -164,6 +165,8 @@ import type { UsageStatistics } from "./usage-statistics.js";
 import { handleWebConnectDevicesRequest } from "./web-connect-devices.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import type { CodexHomeResolution } from "./codex-isolation.js";
+import { codexIsolationAllowedOpenDirs, handleCodexIsolationRpc } from "./codex-isolation-rpc.js";
 import {
   cleanManagedWorktrees,
   cleanStorageCache,
@@ -219,6 +222,7 @@ export interface DesktopControlRequestHost {
   readonly invalidateAvailability?: (harnessId: string) => void;
   readonly codexAuth?: CodexAuthCapability;
   readonly codexEngine?: CodexEngineController;
+  readonly codexHomeResolution?: CodexHomeResolution | undefined;
   pluginDescriptors(): readonly HarnessPluginDescriptor[];
   listLoadedSessions(): LoadedSession[];
   listActiveWorktreePaths?(): Promise<readonly string[]> | readonly string[];
@@ -679,13 +683,18 @@ export class DesktopControlRequests {
       await this.#host.writeJson(rpcEnvelope(request, { result: this.#host.listLoadedSessions() }));
       return true;
     }
+    if (isCodexIsolationRpcMethod(request.method)) {
+      return handleCodexIsolationRpc(this.#host, request);
+    }
     if (isStorageRpcMethod(request.method)) {
       this.#host.dispatchReply(request, async () => {
         const activeHostBuildDirs = await readRunningSharedHostBuildDirs(this.#host.environment);
+        const extraAllowedOpenDirs = codexIsolationAllowedOpenDirs(this.#host.codexHomeResolution);
         const storageOptions = {
           environment: this.#host.environment,
           ...(signal ? { signal } : {}),
           ...(activeHostBuildDirs.length > 0 ? { activeHostBuildDirs } : {}),
+          ...(extraAllowedOpenDirs ? { extraAllowedOpenDirs } : {}),
           ...(this.#host.listActiveWorktreePaths
             ? { activeWorktreePaths: () => this.#host.listActiveWorktreePaths!() }
             : {}),

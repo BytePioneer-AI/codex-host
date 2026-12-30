@@ -141,12 +141,12 @@ import { SHELL_NOTIFICATION_STREAM_PATH } from "./shell-notification-stream.ts";
 import { relayIdentity } from "./remote-relay/identity.ts";
 import { CLIENT_GLOBALS, CLIENT_PLUGINS, HMR_CLIENT_PLUGIN } from "./plugins.ts";
 import { ChSessions } from "./ch-sessions.ts";
-import { SEARCH_INDEX_FILENAME } from "./session-message-search.ts";
+import { sessionSearchIndexPath } from "./session-message-search.ts";
 import { registerWatchSets } from "./watch-sets.ts";
 import { RelatedThreadsService } from "./related-threads.ts";
 import { WebHarnessDisplaySettings } from "./harness-display-settings.ts";
 import { WebHarnessPreferences } from "./harness-preferences.ts";
-import { createChHostClient } from "./ch-host-client.ts";
+import * as chHostClient from "./ch-host-client.ts";
 import { RemoteSessions } from "./remote-sessions.ts";
 import { DesktopSshFiles } from "./desktop-ssh-files.ts";
 import { mayUseSuggestions, tryServeChGatewayOrUiCardAsset } from "./ch-client-gateway.ts";
@@ -418,8 +418,6 @@ const enabledHarnesses =
   values.harness === undefined || values.harness === "all"
     ? undefined
     : new Set(values.harness.split(","));
-const workspaces = new Workspaces(data, resolve(values.workspace as string), true);
-const auth = accessTokens && new AccessAuth(accessTokens, trust, connections, workspaces);
 const packagedHost =
   PACKED && !values["ch-cdp"] && !values["ch-host-runtime"]
     ? await (async () => {
@@ -444,35 +442,25 @@ const launcher = resolve(
 );
 const npmEntrypoint = takeNpmEntrypoint();
 const desktopScreenshots = new DesktopScreenshots([launcher]);
-const chHost = await createChHostClient({
-  launch: {
-    launcher,
-    ...(values["ch-node"] ? { node: resolve(values["ch-node"]) } : {}),
-    runtime: resolve(
-      values["ch-host-runtime"] ??
-        (PACKED
-          ? join(packagedHost, "app/host-runtime.mjs")
-          : join(REPO_ROOT, "packages/host-runtime/dist/main.js")),
-    ),
-    dataDirectory: resolve(
-      values["ch-data"] ??
-        (values["ch-control-directory"]
-          ? dirname(resolve(values["ch-control-directory"]))
-          : join(homedir(), ".codexhost")),
-    ),
-    bundledPlugins:
-      PACKED && pluginSource === resolve(DISTRIBUTION_ROOT, "adapters")
-        ? join(packagedHost, "adapters")
-        : pluginSource,
-    ...(values["ch-codex-home"] ? { codexHome: resolve(values["ch-codex-home"]) } : {}),
-    environment: npmEntrypoint,
-  },
-  ...(values["ch-data"] && !values["ch-control-directory"]
-    ? { directory: join(resolve(values["ch-data"]), "client-hosts") }
-    : {}),
-  ...(values["ch-cdp"] ? { cdp: values["ch-cdp"] } : {}),
-  ...(values["ch-control-directory"] ? { directory: values["ch-control-directory"] } : {}),
+const hostConn = await chHostClient.connectWebChHost({
+  launcher,
+  dataDirectory: displayDirectory,
+  bundledPlugins:
+    PACKED && pluginSource === resolve(DISTRIBUTION_ROOT, "adapters")
+      ? join(packagedHost, "adapters")
+      : pluginSource,
+  defaultRuntime: PACKED
+    ? join(packagedHost, "app/host-runtime.mjs")
+    : join(REPO_ROOT, "packages/host-runtime/dist/main.js"),
+  values,
+  environment: npmEntrypoint,
+  background: background !== undefined,
+  restartExitCode: SETTINGS_CHANGED_EXIT_CODE,
+  setEventCodexHomeScope: (scope) => events.setCodexHomeScope(scope),
 });
+const { chHost, codexScope } = hostConn;
+const workspaces = new Workspaces(data, resolve(values.workspace as string), true, codexScope);
+const auth = accessTokens && new AccessAuth(accessTokens, trust, connections, workspaces);
 const displaySettings: WebHarnessDisplaySettings = new WebHarnessDisplaySettings(
   chHost,
   displayDirectory,
@@ -496,7 +484,7 @@ const sessions = new ChSessions(
   openLocalWorkspacePath,
   sharedWorkspaceSearchCache,
   (path) => listWorkspaceFileApplications(launcher, path),
-  data.path("cache", SEARCH_INDEX_FILENAME),
+  sessionSearchIndexPath(data, codexScope),
 );
 const localTerminalWorkspace = createLocalTerminalWorkspaceResolver({
   listLocalWorkspaces: () => workspaces.list(),
@@ -558,13 +546,14 @@ if (
 ) {
   throw new Error("--tailscale-refresh-ms must be a positive number");
 }
+const runtimeClientGlobals = { ...CLIENT_GLOBALS, __CODEXHOST_CODEX_HOME_SCOPE__: codexScope };
 const assetOptions: WebAssetOptions =
   PACKED && devWebUi === undefined
     ? {
         packedRoot: PACKED_WEB,
         plugins: [],
         diskBackedBuiltins: true,
-        globals: CLIENT_GLOBALS,
+        globals: runtimeClientGlobals,
         title: "CodexHost",
       }
     : {
@@ -574,7 +563,7 @@ const assetOptions: WebAssetOptions =
           : {}),
         plugins: CLIENT_PLUGINS,
         diskBackedBuiltins: devWebUi === undefined,
-        globals: { ...CLIENT_GLOBALS, __CODEXHOST_DEV_WEB_UI__: devWebUi !== undefined },
+        globals: { ...runtimeClientGlobals, __CODEXHOST_DEV_WEB_UI__: devWebUi !== undefined },
         title: "CodexHost",
       };
 let builtInAssets: WebAssets | undefined = values["safe-mode"]
@@ -856,7 +845,10 @@ const peerDelegationBridge = await startPeerDelegationBridge({
 });
 const remoteSessions = new RemoteSessions(
   events,
-  createCompositeRemoteCall(peerManager, requestRemoteSession),
+  createCompositeRemoteCall(
+    peerManager,
+    chHostClient.bindCodexHomeToRemoteCall(requestRemoteSession, chHost.nativeCodexHome),
+  ),
   workspaces,
   peerManager,
   peerAttachments,
@@ -1747,6 +1739,7 @@ function shutdown(exitCode = 0): Promise<void> {
 }
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
+hostConn.bindShutdown(shutdown);
 
 let bound: ListenWithPortFallbackResult;
 const requestedPort = Number(values.port);

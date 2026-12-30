@@ -7,7 +7,13 @@ import type {
   HarnessPluginDescriptor,
 } from "@codexhost/shared-contracts";
 
+import {
+  activeCodexAccountScope,
+  onCodexHomeScopeChanged,
+  scopedStorageKey,
+} from "../renderer-codex-isolation-client.js";
 import type { HarnessAccountRowData } from "./accounts-list.js";
+import { RendererSettingsPageScope, type RendererSettingsPageMountContext } from "./core.js";
 
 const ACCOUNTS_SNAPSHOT_STORAGE_KEY = "codexhost.settings.accounts.snapshot.v1";
 const PAUSED_PROBES_STORAGE_KEY = "codexhost.settings.accounts.paused-probes.v1";
@@ -154,11 +160,11 @@ export function resolveFreshAccountsSnapshotFlags(
 
 export type AccountsPageSnapshotInput = Omit<AccountsPageCachedSnapshot, "version" | "savedAt">;
 
-const documentSnapshots = new WeakMap<Document, AccountsPageCachedSnapshot>();
+const documentSnapshots = new WeakMap<Document, Map<string, AccountsPageCachedSnapshot>>();
 const documentPausedProbes = new WeakMap<Document, Set<string>>();
 
 export function codexAccountProbeKey(accountId: string): string {
-  return `codex:${accountId}`;
+  return scopedStorageKey(`codex:${accountId}`, activeCodexAccountScope() ?? "unknown");
 }
 
 export function externalAccountProbeKey(
@@ -301,25 +307,52 @@ function parseSnapshot(raw: unknown, now: number): AccountsPageCachedSnapshot | 
   };
 }
 
+// The old combined snapshot has no trustworthy Codex owner. External Harnesses
+// share their own snapshot across Codex profiles on the same Relay Host.
+function snapshotKeys() {
+  const scope = activeCodexAccountScope();
+  return {
+    external: scopedStorageKey(`${ACCOUNTS_SNAPSHOT_STORAGE_KEY}:external`, "shared"),
+    codex: scope && scopedStorageKey(`${ACCOUNTS_SNAPSHOT_STORAGE_KEY}:codex`, scope),
+  };
+}
+
+function snapshotsFor(document: Document) {
+  let snapshots = documentSnapshots.get(document);
+  if (!snapshots) documentSnapshots.set(document, (snapshots = new Map()));
+  return snapshots;
+}
+
 export function readAccountsPageSnapshot(
   document: Document,
   now = Date.now(),
 ): AccountsPageCachedSnapshot | null {
-  const inMemory = documentSnapshots.get(document);
-  if (inMemory && now - inMemory.savedAt <= MAX_SNAPSHOT_AGE_MS) {
-    return inMemory;
-  }
-  const storage = storageFor(document);
-  if (!storage) return null;
-  try {
-    const serialized = storage.getItem(ACCOUNTS_SNAPSHOT_STORAGE_KEY);
-    if (!serialized) return null;
-    const parsed = parseSnapshot(JSON.parse(serialized) as unknown, now);
-    if (parsed) documentSnapshots.set(document, parsed);
-    return parsed;
-  } catch {
-    return null;
-  }
+  const snapshots = snapshotsFor(document);
+  const read = (key: string | null) => {
+    if (!key) return null;
+    const cached = snapshots.get(key);
+    if (cached && now - cached.savedAt <= MAX_SNAPSHOT_AGE_MS) return cached;
+    try {
+      const serialized = storageFor(document)?.getItem(key);
+      const parsed = serialized ? parseSnapshot(JSON.parse(serialized), now) : null;
+      if (parsed) snapshots.set(key, parsed);
+      return parsed;
+    } catch {
+      return null;
+    }
+  };
+  const keys = snapshotKeys();
+  const external = read(keys.external);
+  const codex = read(keys.codex);
+  if (!external || !codex) return external ?? codex;
+  return {
+    ...external,
+    ...codex,
+    authByHarness: [...(codex.authByHarness ?? []), ...(external.authByHarness ?? [])],
+    savedAt: Math.max(external.savedAt, codex.savedAt),
+    settled: { ...external.settled, ...codex.settled },
+    settledAt: { ...external.settledAt, ...codex.settledAt },
+  };
 }
 
 export function writeAccountsPageSnapshot(
@@ -327,40 +360,109 @@ export function writeAccountsPageSnapshot(
   input: AccountsPageSnapshotInput,
   now = Date.now(),
 ): void {
-  const hasSettledAt = input.settledAt && Object.keys(input.settledAt).length > 0;
-  const snapshot: AccountsPageCachedSnapshot = {
-    version: 1,
-    savedAt: now,
-    ...(input.codex ? { codex: input.codex } : {}),
-    ...(input.codexUsage && Object.keys(input.codexUsage).length > 0
-      ? { codexUsage: input.codexUsage }
-      : {}),
-    ...(input.harnessAccounts ? { harnessAccounts: input.harnessAccounts } : {}),
-    ...(input.sourceHarnessIds ? { sourceHarnessIds: input.sourceHarnessIds } : {}),
-    ...(input.authByHarness ? { authByHarness: input.authByHarness.map(sanitizeAuthStatus) } : {}),
-    ...(input.plugins ? { plugins: input.plugins } : {}),
-    ...(input.settled ? { settled: input.settled } : {}),
-    ...(hasSettledAt ? { settledAt: input.settledAt } : {}),
+  const keys = snapshotKeys();
+  const save = (key: string, part: AccountsPageSnapshotInput) => {
+    const snapshot = { version: 1 as const, savedAt: now, ...part };
+    snapshotsFor(document).set(key, snapshot);
+    try {
+      storageFor(document)?.setItem(key, JSON.stringify(snapshot));
+    } catch {
+      // In-memory cache remains usable in private mode.
+    }
   };
-  documentSnapshots.set(document, snapshot);
-  const storage = storageFor(document);
-  if (!storage) return;
-  try {
-    storage.setItem(ACCOUNTS_SNAPSHOT_STORAGE_KEY, JSON.stringify(snapshot));
-  } catch {
-    // Ignore storage quota or private-mode write failures; in-memory cache still applies.
+  // Keep section timestamps independent when combining snapshots of different ages.
+  const times = input.settledAt ?? {
+    codex: now,
+    codexUsage: now,
+    harnessAccounts: now,
+    auth: now,
+    plugins: now,
+  };
+  // The Harness auth probe also lists Codex standby slots. Its freshness
+  // must never skip that probe on the first visit to a different profile.
+  const authByHarness = input.authByHarness?.map(sanitizeAuthStatus);
+  const { codex, auth, ...externalFlags } = input.settled ?? {};
+  const { codex: accountsAt, codexUsage, auth: authAt, ...externalTimes } = times;
+  if (keys.codex) {
+    save(keys.codex, {
+      ...(input.codex && { codex: input.codex }),
+      ...(input.codexUsage && { codexUsage: input.codexUsage }),
+      ...(authByHarness && {
+        authByHarness: authByHarness.filter((entry) => entry.harnessId === "codex"),
+      }),
+      settled: {
+        ...(codex !== undefined && { codex }),
+        ...(auth !== undefined && { auth }),
+      },
+      settledAt: {
+        ...(accountsAt !== undefined && { codex: accountsAt }),
+        ...(codexUsage !== undefined && { codexUsage }),
+        ...(authAt !== undefined && { auth: authAt }),
+      },
+    });
   }
+  save(keys.external, {
+    ...(input.harnessAccounts && {
+      harnessAccounts: input.harnessAccounts.filter((row) => row.harnessId !== "codex"),
+    }),
+    ...(input.sourceHarnessIds && {
+      sourceHarnessIds: input.sourceHarnessIds.filter((id) => id !== "codex"),
+    }),
+    ...(authByHarness && {
+      authByHarness: authByHarness.filter((entry) => entry.harnessId !== "codex"),
+    }),
+    ...(input.plugins && { plugins: input.plugins }),
+    settled: externalFlags,
+    settledAt: externalTimes,
+  });
 }
 
 export function clearAccountsPageSnapshot(document: Document): void {
-  documentSnapshots.delete(document);
-  const storage = storageFor(document);
-  if (!storage) return;
-  try {
-    storage.removeItem(ACCOUNTS_SNAPSHOT_STORAGE_KEY);
-  } catch {
-    // Ignore storage removal errors.
+  for (const key of Object.values(snapshotKeys())) {
+    if (!key) continue;
+    documentSnapshots.get(document)?.delete(key);
+    try {
+      storageFor(document)?.removeItem(key);
+    } catch {
+      // Ignore storage removal errors.
+    }
   }
+}
+
+// Retire old subscriptions and async probes before the new profile can save.
+export function withScopedAccounts(
+  mount: (context: RendererSettingsPageMountContext) => () => void,
+) {
+  return (context: RendererSettingsPageMountContext) => {
+    let page: RendererSettingsPageScope;
+    let cleanup: (() => void) | undefined;
+    const remount = () => {
+      if (context.signal.aborted) return;
+      if (cleanup) {
+        page.dispose();
+        cleanup();
+        context.content.replaceChildren();
+      }
+      page = new RendererSettingsPageScope();
+      cleanup = mount({ ...context, signal: page.signal, runLatest: page.runLatest.bind(page) });
+    };
+    // The first subscription can itself discover a changed Desktop route.
+    const initialScope = activeCodexAccountScope();
+    remount();
+    const unsubscribe = onCodexHomeScopeChanged(remount);
+    if (activeCodexAccountScope() !== initialScope) remount();
+    const dispose = () => {
+      unsubscribe();
+      page?.dispose();
+      cleanup?.();
+      cleanup = undefined;
+    };
+    context.signal.addEventListener("abort", dispose, { once: true });
+    return () => {
+      context.signal.removeEventListener("abort", dispose);
+      dispose();
+    };
+  };
 }
 
 export function readPausedAccountProbes(document: Document): Set<string> {
@@ -387,7 +489,9 @@ export function readPausedAccountProbes(document: Document): Set<string> {
 
 export function writePausedAccountProbes(document: Document, keys: ReadonlySet<string>): void {
   const bounded = [...keys]
-    .filter((key) => typeof key === "string" && key.length > 0)
+    .filter(
+      (key) => typeof key === "string" && key.length > 0 && !key.endsWith(":codex-profile:unknown"),
+    )
     .slice(0, MAX_PAUSED_PROBE_KEYS);
   documentPausedProbes.set(document, new Set(bounded));
   const storage = storageFor(document);

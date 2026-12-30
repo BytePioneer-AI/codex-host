@@ -13,6 +13,11 @@ import {
   CODEX_RUNTIME_REMOVED_MESSAGE,
   CodexRuntimeFilesRemovedError,
 } from "./codex-runtime/backend-files.js";
+import {
+  CODEX_MANAGED_HOME_SOURCE_ENV,
+  canonicalCodexHome,
+  sameCanonicalCodexHome,
+} from "./codex-isolation.js";
 
 /** Matches both npm payloads and the signed macOS app's Resources/MacOS split. */
 export function sharedHostLauncherPath(
@@ -55,6 +60,23 @@ async function connectStream(
     path.join(launch.dataDirectory, "client-hosts"),
   );
   if (descriptor?.owner !== "service") throw new Error("Independent Host is unavailable");
+  if (launch.codexHome) {
+    if (descriptor.nativeCodexHome) {
+      const [requestedHome, runningHome] = await Promise.all([
+        canonicalCodexHome(launch.codexHome),
+        canonicalCodexHome(descriptor.nativeCodexHome),
+      ]);
+      if (!sameCanonicalCodexHome(requestedHome, runningHome)) {
+        throw new Error(
+          `Independent Host is running with Codex directory ${runningHome}, which does not match requested ${requestedHome}. Restart CodexHost services to apply the new Codex directory.`,
+        );
+      }
+    } else if (launch.codexHomeSource === "isolated") {
+      throw new Error(
+        "Running Independent Host does not report Codex data isolation status; restart CodexHost services first.",
+      );
+    }
+  }
   const context = desktop
     ? Buffer.from(
         JSON.stringify({
@@ -144,6 +166,11 @@ export async function runLocalDesktopBridge(
           platform,
         })
       : undefined;
+  const managedSource =
+    environment[CODEX_MANAGED_HOME_SOURCE_ENV] === "isolated" ||
+    environment[CODEX_MANAGED_HOME_SOURCE_ENV] === "shared"
+      ? environment[CODEX_MANAGED_HOME_SOURCE_ENV]
+      : undefined;
   let stream: Duplex | undefined;
   try {
     stream = await connectStream(
@@ -154,7 +181,12 @@ export async function runLocalDesktopBridge(
         dataDirectory: path.resolve(
           environment.CODEXHOST_DATA_DIR ?? path.join(homedir(), ".codexhost"),
         ),
-        ...(environment.CODEX_HOME ? { codexHome: environment.CODEX_HOME } : {}),
+        ...(environment.CODEX_HOME
+          ? {
+              codexHome: environment.CODEX_HOME,
+              codexHomeSource: managedSource ?? "environment",
+            }
+          : {}),
       },
       { environment: { ...environment, ...mcp?.environment }, arguments: arguments_ },
     );

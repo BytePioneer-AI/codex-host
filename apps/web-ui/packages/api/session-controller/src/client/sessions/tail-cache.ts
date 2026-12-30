@@ -6,12 +6,17 @@
  * Gracefully degrades to a bounded in-memory-only fallback (or no-op) when `indexedDB` is
  * unavailable (SSR, Node, private browsing, or storage quota errors).
  */
-import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
+import {
+  getCodexHomeScope,
+  onCodexHomeScopeConfirmed,
+  scopeCodexProfileStorageKey,
+} from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { SessionEventLikeEntry, SessionLiveEventEntry } from "../contract/events.ts";
 import { estimateEventEntriesBytes } from "../memory-budget.ts";
 
-export const TAIL_CACHE_DB_NAME = "codexhost.session-tail-cache.v1";
+// v1 could contain tails from multiple Codex homes. Rebuild this derived cache.
+export const TAIL_CACHE_DB_NAME = "codexhost.session-tail-cache.v2";
 export const TAIL_CACHE_STORE_NAME = "tails";
 export const TAIL_CACHE_DB_VERSION = 1;
 
@@ -132,7 +137,8 @@ function transactionDone(tx: IDBTransaction): Promise<void> {
  * Bounded LRU tail cache backed by IndexedDB with a synchronous hot RAM mirror for Frame-0 reads.
  */
 export class SessionTailCache {
-  private readonly dbName: string;
+  private dbName: string | undefined;
+  private readonly unsubscribeScope?: () => void;
   private readonly maxBytes: number;
   private readonly maxEntryBytes: number;
   private readonly hotMemoryMaxBytes: number;
@@ -152,7 +158,22 @@ export class SessionTailCache {
   private closed = false;
 
   constructor(options: SessionTailCacheOptions = {}) {
-    this.dbName = options.dbName ?? scopeRelayV2StorageKey(TAIL_CACHE_DB_NAME);
+    this.dbName = options.dbName;
+    if (options.dbName === undefined) {
+      const currentName = () =>
+        getCodexHomeScope() ? scopeCodexProfileStorageKey(TAIL_CACHE_DB_NAME) : undefined;
+      this.dbName = currentName();
+      this.unsubscribeScope = onCodexHomeScopeConfirmed(() => {
+        const next = currentName();
+        if (this.closed || this.dbName === next) return;
+        // A bound cache belongs to exactly one page generation. Only the initial
+        // Relay handshake can promote a memory-only cache to persistent storage.
+        if (this.dbName !== undefined) return this.close();
+        this.clearMemory();
+        this.dbName = next;
+        void this.preload();
+      });
+    }
     this.maxBytes = Math.max(0, options.maxBytes ?? DEFAULT_TAIL_CACHE_MAX_BYTES);
     this.maxEntryBytes = Math.min(
       this.maxBytes,
@@ -182,7 +203,7 @@ export class SessionTailCache {
 
   /** Whether persistent IndexedDB storage is currently active. */
   get isIndexedDbAvailable(): boolean {
-    return !this.idbDisabled && !this.closed;
+    return this.dbName !== undefined && !this.idbDisabled && !this.closed;
   }
 
   /** Number of tracked entries across the LRU budget. */
@@ -236,7 +257,8 @@ export class SessionTailCache {
       const raw = await requestToPromise<unknown>(
         tx.objectStore(TAIL_CACHE_STORE_NAME).get(sessionId),
       );
-      if (!isValidCachedTail(raw) || raw.entries.length === 0) return undefined;
+      if (this.closed || this.db !== db || !isValidCachedTail(raw) || raw.entries.length === 0)
+        return undefined;
       const accessedAt = this.now();
       const touched: CachedSessionTail = { ...raw, lastAccessedAt: accessedAt };
       this.setHotMemory(touched);
@@ -280,7 +302,7 @@ export class SessionTailCache {
       bytes,
     };
 
-    if (!this.idbDisabled) {
+    if (this.isIndexedDbAvailable) {
       // Ensure existing persisted keys are reflected in `lruIndex` before computing evictions.
       await this.ensureDb();
       if (this.closed) return false;
@@ -319,17 +341,16 @@ export class SessionTailCache {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.unsubscribeScope?.();
+    this.clearMemory();
+    this.disableIdb();
+  }
+
+  private clearMemory(): void {
     this.hotMemory.clear();
     this.hotMemoryBytes = 0;
     this.lruIndex.clear();
     this.totalTrackedBytes = 0;
-    try {
-      this.db?.close();
-    } catch {
-      // Ignore close failures during teardown.
-    }
-    this.db = null;
-    this.opening = null;
   }
 
   private disableIdb(): void {
@@ -344,7 +365,7 @@ export class SessionTailCache {
   }
 
   private ensureDb(): Promise<IDBDatabase | null> {
-    if (this.closed || this.idbDisabled || this.idbFactory === null) return Promise.resolve(null);
+    if (!this.isIndexedDbAvailable || this.idbFactory === null) return Promise.resolve(null);
     if (this.db !== null) return Promise.resolve(this.db);
     if (this.opening !== null) return this.opening;
     this.opening = this.openAndHydrate().finally(() => {
@@ -354,11 +375,13 @@ export class SessionTailCache {
   }
 
   private async openAndHydrate(): Promise<IDBDatabase | null> {
-    if (this.closed || this.idbDisabled || this.idbFactory === null) return null;
+    const name = this.dbName;
+    if (name === undefined || this.closed || this.idbDisabled || this.idbFactory === null)
+      return null;
     let db: IDBDatabase;
     try {
       db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const request = this.idbFactory!.open(this.dbName, TAIL_CACHE_DB_VERSION);
+        const request = this.idbFactory!.open(name, TAIL_CACHE_DB_VERSION);
         request.onupgradeneeded = () => {
           const upgrading = request.result;
           if (!upgrading.objectStoreNames.contains(TAIL_CACHE_STORE_NAME)) {

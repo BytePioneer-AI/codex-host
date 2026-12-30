@@ -17,6 +17,7 @@ import {
   clearAccountsPageSnapshot,
   clearPausedAccountProbes,
   readAccountsPageSnapshot,
+  resolveFreshAccountsSnapshotFlags,
   writeAccountsPageSnapshot,
 } from "../src/settings/accounts-cache.js";
 import { createConnectionsSettingsPage } from "../src/settings/connections-page.js";
@@ -39,6 +40,7 @@ function makeDoc(title: string): Document {
 
 describe("Harness Auth client bridge and unified UI", () => {
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -2072,7 +2074,64 @@ describe("Harness Auth client bridge and unified UI", () => {
     },
   );
 
+  it("restores Codex accounts only for the confirmed profile while retaining external accounts", () => {
+    const now = Date.now();
+    const doc = () => ({ defaultView: window }) as Document;
+    const first = doc();
+    vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", "shared");
+    clearAccountsPageSnapshot(first);
+    const status: HarnessAuthStatus = {
+      harnessId: "codex" as HarnessId,
+      mode: "single-slot",
+      authenticated: true,
+      accounts: [{ id: "standby", label: "Shared standby", active: false }],
+      methods: [],
+    };
+    writeHarnessAuthCachedStatus(first, "local", status.harnessId, status);
+    writeAccountsPageSnapshot(
+      first,
+      {
+        codex: { accounts: [], currentAccountId: "shared-user", phase: "ready" },
+        codexUsage: {
+          "shared-user": {
+            credits: { usedPercent: 10, periodType: "five_hour" },
+            freshness: "live",
+          },
+        },
+        sourceHarnessIds: ["antigravity" as HarnessId],
+        authByHarness: [status, { ...status, harnessId: "antigravity" as HarnessId, accounts: [] }],
+        settled: { codex: true, auth: true },
+      },
+      now,
+    );
+    for (const scope of ["unknown", "a".repeat(32)]) {
+      vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", scope);
+      if (scope === "unknown") {
+        // Consecutive unverified clients must not share a pending login or standby list.
+        writeHarnessAuthCachedStatus(first, "local", status.harnessId, status);
+      }
+      for (const page of [first, doc()]) {
+        const cached = readAccountsPageSnapshot(page, now + 1);
+        expect(cached?.codex).toBeUndefined();
+        expect(cached?.codexUsage).toBeUndefined();
+        expect(cached?.authByHarness?.map((entry) => entry.harnessId)).toEqual(["antigravity"]);
+        expect(readHarnessAuthCachedStatus(page, "local", status.harnessId)).toBeNull();
+        expect(resolveFreshAccountsSnapshotFlags(cached, now + 1).auth).toBe(false);
+        expect(resolveFreshAccountsSnapshotFlags(cached, now + 1).codex).toBe(false);
+        expect(cached?.sourceHarnessIds).toEqual(["antigravity"]);
+      }
+    }
+    vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", "shared");
+    expect(readAccountsPageSnapshot(doc())?.codex?.currentAccountId).toBe("shared-user");
+    expect(
+      readAccountsPageSnapshot(doc())?.authByHarness?.find((entry) => entry.harnessId === "codex")
+        ?.accounts[0]?.id,
+    ).toBe("standby");
+    clearAccountsPageSnapshot(first);
+  });
+
   it("shows cached accounts immediately on reopen/refresh and shows loading instead of empty on cold start", async () => {
+    vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", "shared");
     clearAccountsPageSnapshot(document);
     const makeDeferred = <T>() => {
       let resolve!: (value: T) => void;
@@ -2287,6 +2346,7 @@ describe("Harness Auth client bridge and unified UI", () => {
   });
 
   it("pauses and resumes per-account quota probing across Codex, external active Harnesses, and standby slots, and hides disabled Agents", async () => {
+    vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", "shared");
     clearAccountsPageSnapshot(document);
     clearPausedAccountProbes(document);
 
@@ -3058,6 +3118,7 @@ describe("Harness Auth client bridge and unified UI", () => {
   });
 
   it("prevents stale probeAuthCandidates replies from overwriting newer slot switches or Add Account completions", async () => {
+    vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", "shared");
     clearAccountsPageSnapshot(document);
     clearPausedAccountProbes(document);
 

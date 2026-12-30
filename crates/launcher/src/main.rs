@@ -4,6 +4,7 @@ mod active_update;
 mod app_launch;
 mod autostart;
 mod cli_help;
+mod codex_isolation;
 mod compatibility;
 mod console;
 mod desktop_attachment;
@@ -1056,7 +1057,7 @@ fn supervise_desktop(
         &desktop_arguments,
         &environment.variables,
         Duration::from_secs(30),
-        environment.removed,
+        &environment.removed,
     )?;
     startup_trace("Codex Desktop launched");
     startup_trace("spawning Desktop Controller");
@@ -1216,7 +1217,7 @@ fn supervise_desktop(
         mode,
         &desktop_arguments,
         &environment.variables,
-        environment.removed,
+        &environment.removed,
     )?;
     startup_trace("Codex Desktop launched");
     let desktop_pid = desktop.id();
@@ -1639,7 +1640,7 @@ type DesktopEnvironment = Vec<(OsString, OsString)>;
 
 struct ManagedDesktopEnvironment {
     variables: DesktopEnvironment,
-    removed: &'static [&'static str],
+    removed: Vec<&'static str>,
 }
 
 fn desktop_removed_environment(launcher_executable: &Path) -> &'static [&'static str] {
@@ -1656,29 +1657,25 @@ fn gui_controls(
 ) -> Result<(RuntimeControl, ManagedDesktopEnvironment), Box<dyn Error>> {
     let control = allocate_runtime_control()?;
     let launcher_executable = node_entrypoint_path(&env::current_exe()?.canonicalize()?);
-    let variables = desktop_environment(
+    let data_dir = codex_isolation::process_managed_desktop_data_directory();
+    let mut variables = desktop_environment(
         options,
         &control,
         &launcher_executable,
         descriptor_path,
-        managed_desktop_data_directory(
-            env::var_os(DATA_DIRECTORY_ENV),
-            env::var_os(REMOTE_SSH_MANAGED_ENV),
-        ),
+        data_dir.clone(),
     );
+    let mut removed = desktop_removed_environment(&launcher_executable).to_vec();
+    removed.extend(codex_isolation::apply_desktop_overrides(
+        data_dir.as_deref(),
+        &mut variables,
+    )?);
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let variables = {
-        let mut variables = variables;
         variables.extend(codexhost_platform::proxy_environment());
         variables
     };
-    Ok((
-        control,
-        ManagedDesktopEnvironment {
-            variables,
-            removed: desktop_removed_environment(&launcher_executable),
-        },
-    ))
+    Ok((control, ManagedDesktopEnvironment { variables, removed }))
 }
 
 #[cfg(target_os = "windows")]
@@ -1715,6 +1712,7 @@ fn launch_gui(
 
     // An existing controlled Desktop keeps its settings. Validate before any recovery can stop a process.
     let proxy_arguments = desktop_proxy::from_environment()?;
+    codex_isolation::validate_managed_desktop_for_process()?;
     let mut attempt = WindowsLaunchAttempt::new(windows_direct, &installation);
     if attempt == WindowsLaunchAttempt::OwlAppx {
         startup_trace("launching Owl with AppX identity and early package environment release");
@@ -1836,6 +1834,7 @@ fn launch_gui(
     let (options, installation) = prepare_gui(options, installation)?;
     let data = startup_record::data_directory().ok_or("User data directory is unavailable")?;
     service_update::ensure_start_allowed(&data)?;
+    codex_isolation::validate_managed_desktop_for_process()?;
     let (_launcher_guard, operation) =
         match acquire_launcher_ownership(&installation, Duration::from_secs(120), &data)? {
             LauncherOwnership::Acquired(guard, operation) => {
@@ -1854,6 +1853,7 @@ fn launch_gui(
         };
 
     service_update::ensure_start_allowed(&data)?;
+    codex_isolation::validate_managed_desktop_for_process()?;
     let descriptor_path = default_descriptor_path()?;
     let recovered = Lifecycle::open(&descriptor_path, true)?.reconcile(
         &data,
@@ -2414,6 +2414,9 @@ fn is_delegation_host_command(arguments: &[String]) -> bool {
 
 fn main() -> ExitCode {
     let raw_arguments = env::args_os().skip(1).collect::<Vec<_>>();
+    if let Some(status) = codex_isolation::local_launch_from_ssh(&raw_arguments) {
+        return status;
+    }
     // Handle `internal exec-disclaimed` before UTF-8 arg conversion so non-UTF-8
     // target paths and arguments pass through intact.
     if raw_arguments.first().map(OsString::as_os_str) == Some(OsStr::new("internal"))

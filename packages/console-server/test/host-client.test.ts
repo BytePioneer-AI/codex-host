@@ -15,11 +15,20 @@ async function descriptor(
   port: number,
   startedAt: number,
   runtimePath?: string,
+  nativeCodexHomeScope?: string,
 ): Promise<string> {
   const token = String(pid % 10).repeat(64);
   await writeFile(
     path.join(directory, `host-${pid}.json`),
-    JSON.stringify({ schemaVersion: 1, pid, port, token, startedAt, runtimePath }),
+    JSON.stringify({
+      schemaVersion: 1,
+      pid,
+      port,
+      token,
+      startedAt,
+      runtimePath,
+      nativeCodexHomeScope,
+    }),
   );
   return token;
 }
@@ -100,6 +109,18 @@ describe("console Host client", () => {
         result: { ok: true },
       });
       expect(authorization).toBe(`Bearer ${token}`);
+      const isolated = "0123456789abcdef0123456789abcdef";
+      await descriptor(15, (server.address() as AddressInfo).port, 2, undefined, isolated);
+      // A new Host can take over between two Console refreshes.
+      const method = "codexhost/usage/statistics/get";
+      await expect(client.request(method, {}, "shared")).resolves.toMatchObject({
+        codexHomeScope: isolated,
+        error: { code: -32090 },
+      });
+      expect(authorization).toBe(`Bearer ${token}`);
+      expect(await client.status()).toEqual({ hostAvailable: true, codexHomeScope: isolated });
+      await expect(client.request(method, {}, isolated)).resolves.toEqual({ result: { ok: true } });
+      expect(authorization).toBe(`Bearer ${"5".repeat(64)}`);
     } finally {
       server.close();
     }
@@ -107,7 +128,7 @@ describe("console Host client", () => {
 
   it("reports no Host when none published a channel", async () => {
     const client = createConsoleHostClient(path.join(directory, "missing"));
-    expect(await client.available()).toBe(false);
+    expect(await client.status()).toEqual({ hostAvailable: false });
     await expect(client.request("codexhost/account/list", {})).rejects.toThrow("not running");
   });
 });

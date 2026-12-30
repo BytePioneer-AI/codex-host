@@ -247,6 +247,12 @@ export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
       "clean",
       "cleanup",
       "session",
+      "codex",
+      "codex_home",
+      "isolate",
+      "isolation",
+      "isolated",
+      "data directory",
     ],
   },
   {

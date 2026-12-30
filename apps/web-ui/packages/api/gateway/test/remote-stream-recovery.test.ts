@@ -508,3 +508,136 @@ it("skips parallel standby race under Relay v2 while keeping primary alive throu
     0,
   );
 });
+
+it("retires a known scope on an unconfirmed ready and accepts repeated unknowns", async (t) => {
+  installFakeBrowser(t);
+  const host = globalThis as Record<string, unknown>;
+  const previous = host.__CODEXHOST_CODEX_HOME_SCOPE__;
+  t.after(() => {
+    if (previous === undefined) delete host.__CODEXHOST_CODEX_HOME_SCOPE__;
+    else host.__CODEXHOST_CODEX_HOME_SCOPE__ = previous;
+  });
+  host.__CODEXHOST_CODEX_HOME_SCOPE__ = "shared";
+  for (const changed of [true, false]) {
+    const client = new RemoteStreamMuxClient();
+    t.after(() => client.close());
+    client.start();
+    const ws = FakeWebSocket.instances.at(-1)!;
+    ws.open();
+    const read = client.open("$events", {}, new AbortController().signal).next();
+    await Promise.resolve();
+    await Promise.resolve();
+    const { streamId } = JSON.parse(ws.sent[0]!);
+    ws.receive({ type: "item", streamId, value: { type: "ready", codexHomeScope: "unknown" } });
+    if (changed) await assert.rejects(read);
+    else assert.deepEqual((await read).value, { type: "ready" });
+    assert.equal(host.__CODEXHOST_CODEX_HOME_SCOPE__, "unknown");
+  }
+});
+
+it("negotiates codexScopeV1 on $events, strips codexHomeScope from ready, and clears only codexhost-shell-v1 on scope change", async (t) => {
+  installFakeBrowser(t);
+  const scopeHost = globalThis as Record<PropertyKey, unknown>;
+  const prevScope = scopeHost.__CODEXHOST_CODEX_HOME_SCOPE__;
+  const prevCaches = scopeHost.caches;
+  const prevWindow = scopeHost.window;
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const listenersKey = Symbol.for("codexhost.codex-home-scope.listeners.v1");
+  const confirmed: string[] = [];
+  const listenerSet = new Set<(scope: string) => void>([(s) => confirmed.push(s)]);
+  const prevListeners = scopeHost[listenersKey];
+  scopeHost[listenersKey] = listenerSet;
+  delete scopeHost.__CODEXHOST_CODEX_HOME_SCOPE__;
+
+  const deletedCaches: string[] = [];
+  const postedMessages: unknown[] = [];
+  let reloaded = 0;
+  scopeHost.caches = {
+    delete: async (name: string) => {
+      deletedCaches.push(name);
+      return true;
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      serviceWorker: {
+        controller: {
+          postMessage: (msg: unknown) => postedMessages.push(msg),
+        },
+      },
+    },
+  });
+  scopeHost.window = {
+    location: {
+      reload: () => {
+        reloaded += 1;
+      },
+    },
+  };
+
+  t.after(() => {
+    if (prevScope === undefined) delete scopeHost.__CODEXHOST_CODEX_HOME_SCOPE__;
+    else scopeHost.__CODEXHOST_CODEX_HOME_SCOPE__ = prevScope;
+    if (prevCaches === undefined) delete scopeHost.caches;
+    else scopeHost.caches = prevCaches;
+    if (prevWindow === undefined) delete scopeHost.window;
+    else scopeHost.window = prevWindow;
+    if (prevListeners === undefined) delete scopeHost[listenersKey];
+    else scopeHost[listenersKey] = prevListeners;
+    if (prevNavigator) Object.defineProperty(globalThis, "navigator", prevNavigator);
+    else delete (globalThis as { navigator?: unknown }).navigator;
+  });
+
+  const isoScope = "0123456789abcdef0123456789abcdef";
+  const client = new RemoteStreamMuxClient();
+  t.after(() => client.close());
+  client.start();
+  const ws1 = FakeWebSocket.instances[0]!;
+  ws1.open();
+
+  const abort1 = new AbortController();
+  const iter1 = client.open("$events", { args: {} }, abort1.signal)[Symbol.asyncIterator]();
+  const read1 = iter1.next();
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const openFrame1 = JSON.parse(ws1.sent[0]!) as {
+    type: string;
+    streamId: string;
+    payload: { args: Record<string, unknown> };
+  };
+  assert.equal(openFrame1.type, "open");
+  assert.equal(openFrame1.payload.args.codexScopeV1, 1);
+
+  // First ready binds undefined -> "shared", notifies listeners, and strips codexHomeScope before forwarding.
+  ws1.receive({
+    type: "item",
+    streamId: openFrame1.streamId,
+    value: { type: "ready", clientId: "c1", host: { home: "/h" }, codexHomeScope: "shared" },
+  });
+  const firstReady = (await read1).value as Record<string, unknown>;
+  assert.deepEqual(Object.keys(firstReady).sort(), ["clientId", "host", "type"]);
+  assert.equal(scopeHost.__CODEXHOST_CODEX_HOME_SCOPE__, "shared");
+  assert.deepEqual(confirmed, ["shared"]);
+  assert.equal(reloaded, 0);
+  abort1.abort();
+
+  // Scope change on next $events ready triggers exact shell-cache clear and single reload.
+  const abort2 = new AbortController();
+  const iter2 = client.open("$events", { args: {} }, abort2.signal)[Symbol.asyncIterator]();
+  const read2 = iter2.next();
+  await Promise.resolve();
+  await Promise.resolve();
+  const openFrame2 = JSON.parse(ws1.sent[ws1.sent.length - 1]!) as { streamId: string };
+  ws1.receive({
+    type: "item",
+    streamId: openFrame2.streamId,
+    value: { type: "ready", clientId: "c2", host: { home: "/h" }, codexHomeScope: isoScope },
+  });
+  await assert.rejects(read2);
+  await Promise.resolve();
+  assert.deepEqual(postedMessages, [{ type: "codexhost/clear-shell-cache" }]);
+  assert.deepEqual(deletedCaches, ["codexhost-shell-v1"]);
+  assert.equal(reloaded, 1);
+});

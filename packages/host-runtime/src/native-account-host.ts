@@ -1,8 +1,9 @@
 import { constants } from "node:fs";
-import { access, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { Writable } from "node:stream";
+import { canonicalCodexHome } from "./codex-isolation.js";
 import { isExecutableFile } from "@codexhost/harness-discovery";
 import {
   projectCodexRateLimitSnapshotToCredits,
@@ -117,18 +118,7 @@ function withDesktopContext(startup: NativeStartup, desktop: NodeJS.ProcessEnv):
   return { ...startup, environment };
 }
 
-/** Resolve aliases even when the last directories have not been created yet. */
-export async function canonicalCodexHome(home: string): Promise<string> {
-  const absolute = path.resolve(home);
-  try {
-    return await realpath(absolute);
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
-    const parent = path.dirname(absolute);
-    if (parent === absolute) throw error;
-    return path.join(await canonicalCodexHome(parent), path.basename(absolute));
-  }
-}
+export { canonicalCodexHome };
 
 export async function prepareLocalCodex(input: {
   stockCodexPath: string;

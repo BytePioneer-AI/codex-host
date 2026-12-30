@@ -1,3 +1,4 @@
+use crate::codex_isolation::env_key_matches;
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -18,15 +19,19 @@ pub(crate) fn forwarded(
     let variables = variables.into_iter().collect::<Vec<_>>();
     if variables
         .iter()
-        .any(|(name, value)| name == "CODEXHOST_REMOTE_SSH_MANAGED" && value == "1")
+        .any(|(name, value)| env_key_matches(name, "CODEXHOST_REMOTE_SSH_MANAGED") && value == "1")
     {
         return Vec::new();
     }
     variables
         .into_iter()
-        .filter(|(name, value)| {
-            PATH_OVERRIDES.iter().any(|expected| name == *expected)
-                && Path::new(value).is_absolute()
+        .filter_map(|(name, value)| {
+            let key = PATH_OVERRIDES
+                .iter()
+                .find(|key| env_key_matches(&name, key))?;
+            Path::new(&value)
+                .is_absolute()
+                .then(|| (OsString::from(key), value))
         })
         .collect()
 }

@@ -5,9 +5,7 @@ import { mkdirSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import {
   THREAD_SECTION_CAPABILITY,
-  harnessIdSchema,
   workspaceRootPathKey,
-  projectHarnessSelectionSchema,
   type ClientThreadSectionAppearance,
   type ProjectHarnessSelection,
   type ThreadCatalogReadParams,
@@ -17,14 +15,17 @@ import { remoteWorkspaceHostId } from "./remote-workspaces.ts";
 import { type DataDir, requestOf } from "./store.ts";
 import { RpcError, type RpcRegistry, type StreamRegistry, type StreamSink } from "./transport.ts";
 import * as workspaceOverrides from "./workspace-overrides.ts";
-import type { PinnedWorkspaceOverride } from "./workspace-overrides.ts";
+import type { PinnedWorkspaceOverride, WorkspaceHarnessPreference } from "./workspace-overrides.ts";
 import {
+  NATIVE_PROJECT_WORKSPACE_PREFIX,
   assertWorkspaceRootRevision,
   buildWorkspaceCatalogScope,
   createLocalWorkspaceRootIndex,
   findLocalWorkspaceByRootPath,
   findNativeWorkspaceByExactPath,
   findNativeWorkspaceByPath,
+  insertSessionId,
+  nativeProjectWorkspaceId,
   orderSyncedLocalWorkspaces,
   orderedWorkspaceRootPaths,
   parseWorkspaceCreateRequest,
@@ -32,7 +33,9 @@ import {
   projectVisibleLocalWorkspaces,
   resolveAbsoluteWorkspacePath as workspacePath,
   resolveLocalWorkspaceCreateSpec,
+  workspaceStateFile,
 } from "./workspace-roots.ts";
+export { nativeProjectWorkspaceId, workspaceStateFile } from "./workspace-roots.ts";
 
 export interface WorkspaceView {
   remote?: { hostId: string; displayName: string; state: string; color?: string };
@@ -70,29 +73,11 @@ export interface ProjectCommands {
   ): Promise<{ workspace: WorkspaceView } | undefined>;
 }
 
-const NATIVE_PROJECT_WORKSPACE_PREFIX = "codex-project:";
-
-export function nativeProjectWorkspaceId(projectId: string): string {
-  return `${NATIVE_PROJECT_WORKSPACE_PREFIX}${projectId}`;
-}
-
-function insertSessionId(ids: readonly string[], sessionId: string, beforeId?: string): string[] {
-  const rest = ids.filter((id) => id !== sessionId);
-  const index = beforeId === undefined ? rest.length : rest.indexOf(beforeId);
-  rest.splice(index < 0 ? rest.length : index, 0, sessionId);
-  return rest;
-}
-
 interface ProjectSectionOverride {
   official: string | null;
   target: string | null;
   /** Older saved moves omit this and keep their position after official projects. */
   prepend?: true;
-}
-
-interface WorkspaceHarnessPreference {
-  selection: ProjectHarnessSelection;
-  lastHarnessId?: string;
 }
 
 interface WorkspaceState {
@@ -121,8 +106,6 @@ interface WorkspaceState {
   /** Unified sidebar display order across local and remote workspaces (local Hub only). */
   displayOrder?: string[];
 }
-
-const FILE = "workspaces.json";
 
 /**
  * Merge persisted `displayOrder` (retaining offline remote slots) with currently visible workspaces.
@@ -369,26 +352,42 @@ export class Workspaces {
       ...(nextOrder && nextOrder.length > 0 ? { displayOrder: nextOrder } : {}),
       ...(Object.keys(nextPins).length > 0 ? { pinnedWorkspaceOverrides: nextPins } : {}),
     };
-    this.data.writeJson(FILE, state);
+    this.writeState(state);
     this.state = state;
     if (pinsChanged) this.publishPinnedWorkspaces();
   }
 
+  private readonly stateFile: string | null;
   constructor(
     private readonly data: DataDir,
     private readonly defaultDirectory: string,
     private readonly referenceOnlyDefault = false,
+    codexHomeScope?: string,
   ) {
-    this.state = data.readJson<WorkspaceState>(FILE, {
-      items: [],
-      archivedSessionIds: [],
-      pinnedSessionIds: [],
-    });
+    this.stateFile = workspaceStateFile(codexHomeScope);
+    const empty: WorkspaceState = { items: [], archivedSessionIds: [], pinnedSessionIds: [] };
+    this.state =
+      this.stateFile === null ? empty : data.readJson<WorkspaceState>(this.stateFile, empty);
     this.publishedPinnedWorkspaces = this.pinnedWorkspaceIds();
   }
 
+  private requireProfile(): string {
+    if (this.stateFile === null)
+      throw new RpcError(
+        "workspace/profile-unavailable",
+        "Reconnect to an updated Host before editing workspaces.",
+      );
+    return this.stateFile;
+  }
+
+  private writeState(state: WorkspaceState, referenceOnly = false): void {
+    if (referenceOnly && this.stateFile === null) return;
+    this.data.writeJson(this.requireProfile(), state);
+  }
+
   private save(): void {
-    this.data.writeJson(FILE, this.state);
+    // Thread and draft projections may be mirrored without a writable profile.
+    this.writeState(this.state, true);
     for (const listener of this.membershipListeners) listener();
   }
 
@@ -404,6 +403,7 @@ export class Workspaces {
 
   /** `null` records an explicitly projectless Thread, persisted as an empty ID. */
   rememberRemoteProject(sessionId: string, projectId: string | null): void {
+    this.requireProfile();
     (this.state.remoteProjectIds ??= {})[sessionId] = projectId ?? "";
     this.save();
   }
@@ -486,7 +486,7 @@ export class Workspaces {
       ...this.state,
       displayOrder: [...current, workspaceId],
     };
-    this.data.writeJson(FILE, state);
+    this.writeState(state);
     this.state = state;
   }
 
@@ -497,11 +497,12 @@ export class Workspaces {
     const { displayOrder, ...rest } = this.state;
     void displayOrder;
     const state: WorkspaceState = next.length > 0 ? { ...rest, displayOrder: next } : rest;
-    this.data.writeJson(FILE, state);
+    this.writeState(state);
     this.state = state;
   }
 
   reorderDisplayOrder(workspaceId: string, beforeWorkspaceId?: string): { workspaceIds: string[] } {
+    this.requireProfile();
     const visible = this.list();
     if (!visible.some((item) => item.workspaceId === workspaceId))
       throw new RpcError("workspace/not-found", `Unknown workspace ${workspaceId}`, {
@@ -526,7 +527,7 @@ export class Workspaces {
       displayOrder: rest,
       manualOrder: true,
     };
-    this.data.writeJson(FILE, state);
+    this.writeState(state);
     this.state = state;
     const workspaceIds = this.list().map((item) => item.workspaceId);
     this.broadcast({ type: "order", workspaceIds });
@@ -609,7 +610,7 @@ export class Workspaces {
           ([id]) => !id.startsWith(NATIVE_PROJECT_WORKSPACE_PREFIX) || registeredNative.has(id),
         ),
       );
-      this.saveHarnessPreferences(remaining);
+      this.saveStateRecord("harnessPreferences", remaining);
     }
     this.publishWorkspaceChanges(before);
     this.publishPinnedWorkspaces();
@@ -734,7 +735,7 @@ export class Workspaces {
             : entry,
         ),
       };
-      this.data.writeJson(FILE, state);
+      this.writeState(state, true);
       this.state = state;
     }
     this.referenceGroups = groups;
@@ -979,7 +980,7 @@ export class Workspaces {
     else delete state.projectSectionOverrides;
     if (order && Object.keys(order).length) state.projectSectionOrder = order;
     else delete state.projectSectionOrder;
-    this.data.writeJson(FILE, state);
+    this.writeState(state);
     this.state = state;
   }
 
@@ -1297,14 +1298,13 @@ export class Workspaces {
     this.publishPinnedWorkspaces();
   }
 
-  private saveStateRecord<K extends "nativeTitleOverrides" | "pinnedWorkspaceOverrides">(
-    key: K,
-    overrides: NonNullable<WorkspaceState[K]>,
-  ): void {
+  private saveStateRecord<
+    K extends "nativeTitleOverrides" | "pinnedWorkspaceOverrides" | "harnessPreferences",
+  >(key: K, overrides: NonNullable<WorkspaceState[K]>): void {
     const state: WorkspaceState = { ...this.state };
     if (Object.keys(overrides).length > 0) state[key] = overrides;
     else delete state[key];
-    this.data.writeJson(FILE, state);
+    this.writeState(state);
     this.state = state;
   }
 
@@ -1418,7 +1418,7 @@ export class Workspaces {
     this.require(workspaceId);
     const raw = this.harnessPreferencesRecord();
     if (!Object.hasOwn(raw, workspaceId)) return { selection: { mode: "global" } };
-    return this.parseHarnessPreference(raw[workspaceId]);
+    return workspaceOverrides.readHarnessPreference(raw[workspaceId]);
   }
 
   setHarnessSelection(workspaceId: string, selection: ProjectHarnessSelection): void {
@@ -1438,7 +1438,7 @@ export class Workspaces {
     const preferences = Object.fromEntries(
       Object.entries(existing).filter(([id]) => id !== workspaceId),
     );
-    this.saveHarnessPreferences(preferences);
+    this.saveStateRecord("harnessPreferences", preferences);
   }
 
   private harnessPreferencesRecord(): Record<string, WorkspaceHarnessPreference> {
@@ -1447,29 +1447,11 @@ export class Workspaces {
     return raw as Record<string, WorkspaceHarnessPreference>;
   }
 
-  private parseHarnessPreference(raw: unknown): WorkspaceHarnessPreference {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      return { selection: { mode: "global" } };
-    }
-    const record = raw as Record<string, unknown>;
-    const selection = projectHarnessSelectionSchema.safeParse(record.selection);
-    if (!selection.success) return { selection: { mode: "global" } };
-    const lastHarnessId = harnessIdSchema.safeParse(record.lastHarnessId);
-    return lastHarnessId.success
-      ? { selection: selection.data, lastHarnessId: String(lastHarnessId.data) }
-      : { selection: selection.data };
-  }
-
-  private saveHarnessPreferences(preferences: Record<string, WorkspaceHarnessPreference>): void {
-    const state: WorkspaceState = { ...this.state };
-    if (Object.keys(preferences).length > 0) state.harnessPreferences = preferences;
-    else delete state.harnessPreferences;
-    this.data.writeJson(FILE, state);
-    this.state = state;
-  }
-
   private saveHarnessPreference(workspaceId: string, preference: WorkspaceHarnessPreference): void {
-    this.saveHarnessPreferences({ ...this.harnessPreferencesRecord(), [workspaceId]: preference });
+    this.saveStateRecord("harnessPreferences", {
+      ...this.harnessPreferencesRecord(),
+      [workspaceId]: preference,
+    });
   }
 
   byExactPath(path: string): WorkspaceView | undefined {
@@ -1504,6 +1486,7 @@ export class Workspaces {
   ): Promise<{ workspace: WorkspaceView }> {
     const native = await this.projectCommands?.update?.(workspaceId, patch);
     if (native) return native;
+    this.requireProfile();
     const workspace = this.require(workspaceId);
     assertWorkspaceRootRevision(patch.expectedRootPaths, this.rootPathsOf(workspaceId));
     const previousCustomTitles = this.state.customTitles;
@@ -1571,6 +1554,7 @@ export class Workspaces {
     referenceOnly = false,
     options?: { title?: string; rootPaths?: readonly string[] },
   ): { workspace: WorkspaceView; created: boolean } {
+    if (!referenceOnly) this.requireProfile();
     const spec = resolveLocalWorkspaceCreateSpec({
       path,
       referenceOnly,
@@ -1616,7 +1600,7 @@ export class Workspaces {
       ),
       ...(displayOrder !== undefined ? { displayOrder } : {}),
     };
-    this.data.writeJson(FILE, state);
+    this.writeState(state, referenceOnly);
     this.state = state;
     if (this.referenceProjectRoots.has(absolute)) this.referenceSectionWorkspaceIdsDirty = true;
     this.broadcast({ type: "upsert", workspace });
@@ -1808,7 +1792,7 @@ export class Workspaces {
           ? { displayOrder: [...(currentOrder ?? []), ...appendedIds] }
           : {}),
       };
-      this.data.writeJson(FILE, state);
+      this.writeState(state, true);
       this.state = state;
     }
     this.legacyAssignments = assignments;
@@ -1831,6 +1815,7 @@ export class Workspaces {
 
   /** An actual Web submission makes its selected folder an explicit Web workspace. */
   selectReferenceWorkspace(cwd: string): void {
+    if (this.stateFile === null) return;
     const workspace = this.referenceWorkspace(cwd);
     if (workspace && workspace.origin !== "web") {
       workspace.origin = "web";
@@ -1895,7 +1880,7 @@ export class Workspaces {
       return (await commands?.create(primary, options)) ?? this.create(primary, false, options);
     });
     rpc.register("workspace/initializeDefault", async () => {
-      if (this.usesNativeProjects) return undefined;
+      if (this.usesNativeProjects || this.stateFile === null) return undefined;
       if (this.state.items.length > 0 || this.state.deletedPaths?.includes(this.defaultDirectory))
         return undefined;
       if (!this.referenceOnlyDefault) mkdirSync(this.defaultDirectory, { recursive: true });
@@ -1911,6 +1896,7 @@ export class Workspaces {
       if (!trimmed) throw new RpcError("workspace/invalid-name", "Workspace name cannot be empty.");
       const native = await commands?.rename(request.workspaceId, trimmed);
       if (native) return native;
+      this.requireProfile();
       const workspace = this.require(request.workspaceId);
       workspace.title = trimmed;
       const nextCustomTitles = workspaceOverrides.nextCustomTitlesOnRename(
@@ -1938,7 +1924,7 @@ export class Workspaces {
           harnessPreferences: this.harnessPreferencesRecord(),
         },
       );
-      this.data.writeJson(FILE, state);
+      this.writeState(state);
       this.state = state;
       this.broadcast({ type: "remove", workspaceId: request.workspaceId });
       this.publishPinnedWorkspaces();
@@ -1961,6 +1947,7 @@ export class Workspaces {
       return { deleted: true };
     });
     rpc.register("workspace/moveWorkspaceToSection", async (args) => {
+      this.requireProfile();
       const request = requestOf<{
         workspaceId?: unknown;
         sectionId?: unknown;
@@ -2025,7 +2012,7 @@ export class Workspaces {
         }
       }
       const before = this.list().map((item) => ({ ...item }));
-      this.data.writeJson(FILE, {
+      this.writeState({
         ...this.state,
         items: this.state.items.map((item) => updates.get(item) ?? item),
       });
@@ -2041,6 +2028,7 @@ export class Workspaces {
         add: boolean,
       ) =>
       async (args: Record<string, unknown>) => {
+        this.requireProfile();
         const { sessionId } = requestOf<{ sessionId: string }>(args);
         const current = this.state[key].filter((id) => id !== sessionId);
         if (add) current.push(sessionId);
@@ -2058,6 +2046,7 @@ export class Workspaces {
       setMembership("archivedSessionIds", "archived", false),
     );
     rpc.register("workspace/deleteSession", (args) => {
+      this.requireProfile();
       const sessionId = String(requestOf<{ sessionId?: string }>(args).sessionId ?? "");
       if (sessionId) this.forgetSession(sessionId);
       return {};

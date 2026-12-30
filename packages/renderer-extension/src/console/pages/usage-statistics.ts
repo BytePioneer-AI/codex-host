@@ -29,10 +29,9 @@ import {
   AUTO_REFRESH_CHOICES,
   readCachedHostPlugins,
   readUsageSwrSnapshot,
-  readUsageView,
+  withScopedUsageView,
   writeCachedHostPlugins,
   writeUsageSwrSnapshot,
-  writeUsageView,
   type Granularity,
   type UsageStatisticsSwrKey,
   type UsageViewState,
@@ -55,10 +54,7 @@ import {
   type AnnualReportShareTransport,
 } from "../annual-report/dialog.js";
 import { createRendererSettingsIcon } from "../../settings/icons.js";
-import type {
-  RendererSettingsPageDefinition,
-  RendererSettingsPageMountContext,
-} from "../../settings/core.js";
+import type { RendererSettingsPageDefinition } from "../../settings/core.js";
 import {
   OTHERS_COLOR,
   SERIES_COLORS,
@@ -211,7 +207,7 @@ export function createUsageStatisticsPage(
     id: "usage-statistics",
     label: messages.label,
     icon: "dashboard" as const,
-    mount(context: RendererSettingsPageMountContext) {
+    mount: withScopedUsageView((context, view, save) => {
       const mountController = new AbortController();
       const onContextAbort = (): void => mountController.abort();
       if (context.signal.aborted) {
@@ -225,18 +221,6 @@ export function createUsageStatisticsPage(
       const count = (value: number): string => formatCount(value, locale);
       const tokenCount = (totals: Totals, value: number): string =>
         formatTokenCount(totals, value, locale);
-      const saved = readUsageView();
-      const view: UsageViewState = {
-        hostId: saved.hostId ?? LOCAL_USAGE_HOST_ID,
-        range: saved.range ?? "30d",
-        measure: saved.measure ?? "cost",
-        granularity: saved.granularity ?? null,
-        harness: saved.harness ?? "",
-        model: saved.model ?? "",
-        project: saved.project ?? "",
-        autoRefreshMs: saved.autoRefreshMs ?? 0,
-        includeSubagents: saved.includeSubagents ?? false,
-      };
       let date: string | null = null;
       let unpricedOnly = false;
       let breakdownTab: "model" | "harness" | "project" = "model";
@@ -283,7 +267,6 @@ export function createUsageStatisticsPage(
       >();
       let copiedSession: string | null = null;
 
-      const save = (): void => writeUsageView(view);
       const currentSwrKey = (): UsageStatisticsSwrKey => ({
         hostId: view.hostId,
         range: view.range,
@@ -377,11 +360,8 @@ export function createUsageStatisticsPage(
         display: (option) => `${messages.host} · ${option.label}`,
         onChange: (key) => {
           if (key === view.hostId) return;
-          view.hostId = key;
           // Harness, Model, project and day name values of the machine they were read from.
-          view.harness = "";
-          view.model = "";
-          view.project = "";
+          save({ hostId: key, harness: "", model: "", project: "" });
           date = null;
           unpricedOnly = false;
           expandedSessions.clear();
@@ -393,7 +373,6 @@ export function createUsageStatisticsPage(
           resetProjectLimit();
           // The previous machine's Harness names must not label the new machine's numbers.
           names.clear();
-          save();
           hostOptions();
           render();
           void refreshHarnessNames(false);
@@ -478,8 +457,7 @@ export function createUsageStatisticsPage(
         searchable: false,
         display: (option) => `${messages.autoRefresh} · ${option.label}`,
         onChange: (key) => {
-          view.autoRefreshMs = Number(key) || 0;
-          save();
+          save({ autoRefreshMs: Number(key) || 0 });
           schedule();
           autoOptions();
         },
@@ -589,10 +567,7 @@ export function createUsageStatisticsPage(
         searchLabel: messages.search,
         emptyLabel: messages.noMatches,
         signal: mountController.signal,
-        onChange: (key) => {
-          view.model = key;
-          changed();
-        },
+        onChange: (key) => changed({ model: key }),
       });
       modelCombo.element.dataset.filterCombo = "model";
       const projectCombo = new ComboBox(document, {
@@ -600,10 +575,7 @@ export function createUsageStatisticsPage(
         searchLabel: messages.search,
         emptyLabel: messages.noMatches,
         signal: mountController.signal,
-        onChange: (key) => {
-          view.project = key;
-          changed();
-        },
+        onChange: (key) => changed({ project: key }),
       });
       projectCombo.element.dataset.filterCombo = "project";
       const rangeSlot = h(document, "div", { className: "console-usage-slot" });
@@ -694,8 +666,8 @@ export function createUsageStatisticsPage(
       );
 
       /** A filter changed: reflect selection immediately, keep previous data dimmed, then fetch. */
-      function changed(): void {
-        save();
+      function changed(filters: Partial<UsageViewState>): void {
+        save(filters);
         resetProjectLimit();
         renderRangeControl();
         if (result) renderFilters(result);
@@ -703,8 +675,7 @@ export function createUsageStatisticsPage(
       }
 
       function toggleFilter(field: "harness" | "model" | "project", key: string): void {
-        view[field] = view[field] === key ? "" : key;
-        changed();
+        changed({ [field]: view[field] === key ? "" : key });
       }
 
       function selectDate(next: string | null): void {
@@ -749,10 +720,7 @@ export function createUsageStatisticsPage(
           messages.label,
           USAGE_STATISTICS_RANGES.map((value) => ({ value, label: messages.ranges[value] })),
           view.range,
-          (value) => {
-            view.range = value;
-            changed();
-          },
+          (range) => changed({ range }),
           "range",
           mountController.signal,
         );
@@ -892,10 +860,7 @@ export function createUsageStatisticsPage(
               ...harnesses.map((id) => ({ value: id, label: harnessName(id) })),
             ],
             view.harness,
-            (value) => {
-              view.harness = value;
-              changed();
-            },
+            (harness) => changed({ harness }),
             "harness",
             () => {
               harnessController = createChartSignal(harnessController);
@@ -958,20 +923,17 @@ export function createUsageStatisticsPage(
         };
         if (view.harness) {
           addChip("harness", harnessName(view.harness), messages.clearFilter, () => {
-            view.harness = "";
-            changed();
+            changed({ harness: "" });
           });
         }
         if (view.model) {
           addChip("model", modelName(view.model), messages.clearFilter, () => {
-            view.model = "";
-            changed();
+            changed({ model: "" });
           });
         }
         if (view.project) {
           addChip("project", projectName(view.project), messages.clearFilter, () => {
-            view.project = "";
-            changed();
+            changed({ project: "" });
           });
         }
         if (date) {
@@ -988,11 +950,8 @@ export function createUsageStatisticsPage(
             "chip:clear",
           );
           clear.addEventListener("click", () => {
-            view.harness = "";
-            view.model = "";
-            view.project = "";
             date = null;
-            changed();
+            changed({ harness: "", model: "", project: "" });
           });
           chips.push(clear);
         }
@@ -1162,8 +1121,7 @@ export function createUsageStatisticsPage(
             MEASURES.map((value) => ({ value, label: measureLabel(value) })),
             view.measure,
             (value) => {
-              view.measure = value;
-              save();
+              save({ measure: value });
               if (result) renderMeasureDependentPanels(result);
             },
             "measure",
@@ -1179,9 +1137,8 @@ export function createUsageStatisticsPage(
                 })),
                 granularity,
                 (value) => {
-                  view.granularity = value;
+                  save({ granularity: value });
                   pointer.index = -1;
-                  save();
                   if (result) renderTrendPanel(result);
                 },
                 "granularity",
@@ -1763,9 +1720,8 @@ export function createUsageStatisticsPage(
             if (result) renderSessionsPanel(result);
           },
           onToggleIncludeSubagents: () => {
-            view.includeSubagents = !view.includeSubagents;
+            save({ includeSubagents: !view.includeSubagents });
             expandedSessions.clear();
-            save();
             if (result) renderSessionsPanel(result);
             load();
           },
@@ -1828,7 +1784,7 @@ export function createUsageStatisticsPage(
         const pending = request(HARNESS_PLUGIN_LIST_METHOD, {}, hostId, mountController.signal)
           .then((value) => {
             const plugins = harnessPluginListResultSchema.parse(value).plugins;
-            if (inflightPluginReads.get(hostId) === pending) {
+            if (!mountController.signal.aborted && inflightPluginReads.get(hostId) === pending) {
               hostPluginNames.set(hostId, plugins);
               writeCachedHostPlugins(document, hostId, plugins);
             }
@@ -2284,6 +2240,6 @@ export function createUsageStatisticsPage(
         window.clearInterval(clock);
         abortChartControllers();
       };
-    },
+    }),
   });
 }

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
-import { mkdir, open, rename, rm, stat } from "node:fs/promises";
+import { mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type * as NodeSqlite from "node:sqlite";
@@ -267,8 +268,34 @@ export function createHarnessUsageCache(): HarnessUsageCache {
   };
 }
 
-export function usageCacheFilePath(versionDirectory: string, harness: string): string {
-  return path.join(versionDirectory, `${encodeURIComponent(harness)}.sqlite`);
+export function usageCacheFilePath(
+  versionDirectory: string,
+  harness: string,
+  scopeKey?: string,
+): string {
+  const fileName = `${encodeURIComponent(harness)}.sqlite`;
+  if (!scopeKey || scopeKey === "shared") {
+    return path.join(versionDirectory, fileName);
+  }
+  return path.join(versionDirectory, "codex-profiles", scopeKey, fileName);
+}
+
+export interface UsageCacheScopeExpectation {
+  readonly scopeKey: string;
+  /** Optional directory prefix used to validate legacy un-scoped `"shared"` caches. */
+  readonly expectedSourcePrefix?: string;
+}
+
+function sourceBelongsToPrefix(sourceId: string, prefix: string): boolean {
+  const normalizedPrefix =
+    process.platform === "win32" ? path.win32.resolve(prefix).toLowerCase() : path.resolve(prefix);
+  const normalizedSource =
+    process.platform === "win32"
+      ? path.win32.resolve(sourceId).toLowerCase()
+      : path.resolve(sourceId);
+  if (normalizedSource === normalizedPrefix) return true;
+  const separator = normalizedPrefix.endsWith(path.sep) ? "" : path.sep;
+  return normalizedSource.startsWith(`${normalizedPrefix}${separator}`);
 }
 
 interface RowReader {
@@ -554,7 +581,10 @@ interface PersistedSourceRow {
   readonly fingerprint: string;
 }
 
-function readPersistedSourceRows(filePath: string): PersistedSourceRow[] | null {
+function readPersistedSourceRows(
+  filePath: string,
+  expectedScope?: UsageCacheScopeExpectation,
+): PersistedSourceRow[] | null {
   let db: DatabaseSync | null = null;
   try {
     db = openUsageDatabase(filePath, true);
@@ -569,6 +599,16 @@ function readPersistedSourceRows(filePath: string): PersistedSourceRow[] | null 
       schemaRow.value !== USAGE_CACHE_SCHEMA_REVISION
     ) {
       return null;
+    }
+    if (expectedScope) {
+      const scopeRow = db.prepare("SELECT value FROM meta WHERE key = 'scope'").get() as
+        { value?: unknown } | undefined;
+      if (scopeRow !== undefined) {
+        if (scopeRow.value !== expectedScope.scopeKey) return null;
+      } else if (expectedScope.scopeKey !== "shared") {
+        // Non-shared profile caches must carry an explicit matching scope marker.
+        return null;
+      }
     }
     // Probe required tables so broken/truncated files fail immediately on load.
     db.prepare("SELECT 1 FROM entries LIMIT 1").get();
@@ -588,6 +628,12 @@ function readPersistedSourceRows(filePath: string): PersistedSourceRow[] | null 
         row.source_ord <= 0
       ) {
         continue;
+      }
+      if (
+        expectedScope?.expectedSourcePrefix &&
+        !sourceBelongsToPrefix(row.source_id, expectedScope.expectedSourcePrefix)
+      ) {
+        return null;
       }
       result.push({ id: row.source_id, ord: row.source_ord, fingerprint: row.fingerprint });
     }
@@ -619,8 +665,9 @@ function formatDiskFileSignature(info: {
 export function readPersistedHarnessCache(
   filePath: string,
   nowMs: number,
+  expectedScope?: UsageCacheScopeExpectation,
 ): HarnessUsageCache | null {
-  const rows = readPersistedSourceRows(filePath);
+  const rows = readPersistedSourceRows(filePath, expectedScope);
   if (rows === null) return null;
   const cache = createHarnessUsageCache();
   let maxOrd = 0;
@@ -692,12 +739,13 @@ function dropUnstagedFingerprints(cache: HarnessUsageCache): void {
 /**
  * Ensure the persisted SQLite file still exists before skipping unchanged sources.
  * If the file was removed or corrupted, drop non-staged fingerprints so native storage is
- * reparsed and rewritten cleanly. If the file was replaced externally (different inode),
- * reload persisted source metadata while preserving unpersisted staged changes.
+ * reparsed and rewritten cleanly. External replacements and in-place edits must pass the
+ * same scope and source checks as a cold load before their rows can be used.
  */
 export async function verifyPersistedHarnessCache(
   filePath: string,
   cache: HarnessUsageCache,
+  expectedScope?: UsageCacheScopeExpectation,
 ): Promise<boolean> {
   if (!cache.persistedOnDisk) return true;
   // Fast path: a single stat() detects deletions, truncation, in-place edits, and inode
@@ -723,8 +771,8 @@ export async function verifyPersistedHarnessCache(
     dropUnstagedFingerprints(cache);
     return false;
   }
-  if (cache.diskFileIno !== null && identity.ino !== cache.diskFileIno) {
-    const rows = readPersistedSourceRows(filePath);
+  if (identity.signature !== cache.diskFileSignature) {
+    const rows = readPersistedSourceRows(filePath, expectedScope);
     if (rows === null) {
       dropUnstagedFingerprints(cache);
       return false;
@@ -746,10 +794,7 @@ export async function verifyPersistedHarnessCache(
       }
     }
     cache.nextSourceOrd = maxOrd;
-    cache.diskFileIno = identity.ino;
-    cache.diskFileSignature = identity.signature;
     cache.dataRevision += 1;
-    return true;
   }
   cache.diskFileIno = identity.ino;
   cache.diskFileSignature = identity.signature;
@@ -784,6 +829,7 @@ function writeBatchToDatabase(
   }>,
   deletes: ReadonlySet<string>,
   initializeSchema: boolean,
+  cacheScopeKey?: string,
 ): void {
   if (initializeSchema) {
     db.exec(SCHEMA_SQL);
@@ -814,10 +860,15 @@ function writeBatchToDatabase(
 
   db.exec("BEGIN IMMEDIATE");
   try {
-    if (initializeSchema) {
+    if (initializeSchema || cacheScopeKey !== undefined) {
       const insertMeta = db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)");
-      insertMeta.run("version", String(USAGE_CACHE_VERSION));
-      insertMeta.run("schema", USAGE_CACHE_SCHEMA_REVISION);
+      if (initializeSchema) {
+        insertMeta.run("version", String(USAGE_CACHE_VERSION));
+        insertMeta.run("schema", USAGE_CACHE_SCHEMA_REVISION);
+      }
+      if (cacheScopeKey !== undefined) {
+        insertMeta.run("scope", cacheScopeKey);
+      }
     }
 
     const affectedEntryIds = initializeSchema ? null : new Set<string>();
@@ -873,6 +924,7 @@ async function persistHarnessCacheSerial(
   filePath: string,
   cache: HarnessUsageCache,
   nowMs: number,
+  cacheScopeKey?: string,
 ): Promise<void> {
   if (!cache.dirty) return;
 
@@ -917,7 +969,7 @@ async function persistHarnessCacheSerial(
           let db: DatabaseSync | null = null;
           try {
             db = openUsageDatabase(temporary, false);
-            writeBatchToDatabase(db, snapshotUpserts, deleteSet, true);
+            writeBatchToDatabase(db, snapshotUpserts, deleteSet, true, cacheScopeKey);
           } finally {
             db?.close();
           }
@@ -930,7 +982,7 @@ async function persistHarnessCacheSerial(
         let db: DatabaseSync | null = null;
         try {
           db = openUsageDatabase(filePath, false);
-          writeBatchToDatabase(db, snapshotUpserts, deleteSet, false);
+          writeBatchToDatabase(db, snapshotUpserts, deleteSet, false, cacheScopeKey);
         } finally {
           db?.close();
         }
@@ -974,8 +1026,11 @@ export function persistHarnessCache(
   filePath: string,
   cache: HarnessUsageCache,
   nowMs: number,
+  cacheScopeKey?: string,
 ): Promise<void> {
-  const next = cache.persistQueue.then(() => persistHarnessCacheSerial(filePath, cache, nowMs));
+  const next = cache.persistQueue.then(() =>
+    persistHarnessCacheSerial(filePath, cache, nowMs, cacheScopeKey),
+  );
   cache.persistQueue = next.catch(() => undefined);
   return next;
 }
@@ -1291,4 +1346,46 @@ export function listCachedSessionIds(
     }
   }
   return { sessionIds, complete };
+}
+
+/** Load persisted per-harness SQLite caches respecting per-harness scope subdirectories. */
+export async function loadPersistedHarnessCaches(
+  directory: string,
+  now: () => number,
+  cacheScopes?: Readonly<Record<string, UsageCacheScopeExpectation>>,
+): Promise<Map<string, HarnessUsageCache>> {
+  const caches = new Map<string, HarnessUsageCache>();
+  let names: string[] = [];
+  try {
+    names = await readdir(directory);
+  } catch {
+    names = [];
+  }
+  for (const name of names) {
+    if (!name.endsWith(".sqlite")) continue;
+    let harness: string;
+    try {
+      harness = decodeURIComponent(name.slice(0, -".sqlite".length));
+    } catch {
+      continue;
+    }
+    const scope = cacheScopes?.[harness];
+    if (scope && scope.scopeKey !== "shared") continue;
+    const loaded = readPersistedHarnessCache(path.join(directory, name), now(), scope);
+    if (loaded) caches.set(harness, loaded);
+    await yieldToEventLoop();
+  }
+  if (cacheScopes) {
+    for (const [harness, scope] of Object.entries(cacheScopes)) {
+      if (scope.scopeKey === "shared") continue;
+      const loaded = readPersistedHarnessCache(
+        usageCacheFilePath(directory, harness, scope.scopeKey),
+        now(),
+        scope,
+      );
+      if (loaded) caches.set(harness, loaded);
+      await yieldToEventLoop();
+    }
+  }
+  return caches;
 }

@@ -1,7 +1,54 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { hostRequestManager, subscribeHarnessInspectionChanged } from "../src/console/api.js";
+import {
+  activeCodexHomeScope,
+  publishCodexHomeScope,
+} from "../src/renderer-codex-isolation-client.js";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it.each([
+  ["codexhost/usage/statistics/get", {}],
+  ["codexhost/account/list", {}],
+  ["codexhost/harness/auth", { harnessId: "codex", action: "status" }],
+] as const)(
+  "binds %s to the displayed profile and adopts the replacement before retrying",
+  async (method, params) => {
+    const isolated = "0123456789abcdef0123456789abcdef";
+    vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", "shared");
+    const request = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: { code: -32090, message: "Host profile changed" },
+          codexHomeScope: isolated,
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", request);
+    await expect(hostRequestManager().sendRequest(method, params)).rejects.toMatchObject({
+      code: -32090,
+    });
+    expect(JSON.parse(request.mock.calls[0]![1].body)).toMatchObject({ codexHomeScope: "shared" });
+    expect(Reflect.get(globalThis, "__CODEXHOST_CODEX_HOME_SCOPE__")).toBe(isolated);
+  },
+);
+
+it("ignores a late mismatch from before the same profile reconnected", async () => {
+  vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", "shared");
+  const pending = Promise.withResolvers<Response>();
+  vi.stubGlobal("fetch", () => pending.promise);
+  const request = hostRequestManager().sendRequest("codexhost/account/list", {});
+  publishCodexHomeScope(null);
+  publishCodexHomeScope("shared");
+  pending.resolve(
+    Response.json({
+      error: { code: -32090, message: "Host profile changed" },
+      codexHomeScope: null,
+    }),
+  );
+  await expect(request).rejects.toMatchObject({ code: -32090 });
+  expect(activeCodexHomeScope()).toBe("shared");
+});
 
 it("connects Console sorting subscriptions to EventSource and closes them", () => {
   const sources: Array<{ url: string; onmessage?: () => void; close(): void }> = [];

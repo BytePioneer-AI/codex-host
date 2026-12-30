@@ -3,6 +3,10 @@ import { consoleGet, consolePost } from "../../src/console/api.js";
 import { ConsoleState, type ConsoleOverview } from "../../src/console/state.js";
 import { hostPage } from "../../src/console/pages/host-required.js";
 import { consoleMessages } from "../../src/console/messages.js";
+import {
+  activeCodexHomeScope,
+  publishCodexHomeScope,
+} from "../../src/renderer-codex-isolation-client.js";
 import type { RendererSettingsPageMountContext } from "../../src/settings/core.js";
 
 vi.mock("../../src/console/api.js", () => ({ consoleGet: vi.fn(), consolePost: vi.fn() }));
@@ -49,6 +53,41 @@ afterEach(() => {
 });
 
 describe("Console availability refresh", () => {
+  it("refreshes the usage profile even if a Host restarts between successful polls", async () => {
+    vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", undefined);
+    const b = setup();
+    const isolated = "0123456789abcdef0123456789abcdef";
+    for (const codexHomeScope of ["shared", isolated, undefined]) {
+      vi.mocked(consoleGet).mockResolvedValueOnce({ ...overview(), codexHomeScope });
+      await b.state.refresh();
+      expect(Reflect.get(globalThis, "__CODEXHOST_CODEX_HOME_SCOPE__")).toBe(codexHomeScope);
+    }
+  });
+
+  it.each(["offline", "unavailable"])(
+    "ignores a stale %s poll after the same profile reconnects",
+    async (failure) => {
+      vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", undefined);
+      const { state } = setup({ ...overview(), codexHomeScope: "shared" });
+      await state.refresh();
+      const poll = Promise.withResolvers<ConsoleOverview>();
+      vi.mocked(consoleGet).mockReturnValueOnce(poll.promise);
+      const refresh = state.refresh();
+      publishCodexHomeScope(null);
+      publishCodexHomeScope("shared");
+      if (failure === "offline") poll.reject(new Error("offline"));
+      else poll.resolve(overview("stopped", false));
+      await refresh;
+      expect(activeCodexHomeScope()).toBe("shared");
+      expect(state.offline).toBe(false);
+      expect(state.overview?.hostAvailable).toBe(true);
+
+      vi.mocked(consoleGet).mockResolvedValueOnce(overview("stopped", false));
+      await state.refresh();
+      expect(activeCodexHomeScope()).toBeNull();
+    },
+  );
+
   it("uses slow stable queries, pauses while hidden and refreshes immediately on return", async () => {
     const b = setup();
     b.state.start();

@@ -28,13 +28,14 @@ import {
   createHarnessUsageCache,
   forEachDeduplicatedHarnessEntry,
   listCachedSessionIds,
+  loadPersistedHarnessCaches,
   persistHarnessCache,
-  readPersistedHarnessCache,
   removeHarnessSource,
   stageHarnessSource,
   usageCacheFilePath,
   verifyPersistedHarnessCache,
   type HarnessUsageCache,
+  type UsageCacheScopeExpectation,
 } from "./usage-statistics-store.js";
 import {
   addEntry,
@@ -79,6 +80,8 @@ export interface UsageStatisticsOptions {
   /** Holds the parse cache; it can be deleted at any time and is rebuilt from native storage. */
   directory: string;
   prices: ModelPriceCatalog;
+  /** Optional per-harness cache scope (keeps non-shared Codex homes isolated in subdirectories). */
+  cacheScopes?: Readonly<Record<string, UsageCacheScopeExpectation>>;
   /** Freshness window before a warm read triggers a background refresh; defaults to 10s. */
   staleAfterMs?: number;
   now?: () => number;
@@ -469,7 +472,11 @@ export class UsageStatistics {
     const run = (async () => {
       const checks = await Promise.all(
         [...this.#caches].map(([harness, cache]) =>
-          verifyPersistedHarnessCache(this.#file(harness), cache),
+          verifyPersistedHarnessCache(
+            this.#file(harness),
+            cache,
+            this.#options.cacheScopes?.[harness],
+          ),
         ),
       );
       return checks.some((valid) => !valid);
@@ -675,7 +682,11 @@ export class UsageStatistics {
       // the deletion pass when their last source disappears.
       if (!ids.length && !this.#caches.has(harness)) continue;
       const cache = this.#cache(harness);
-      await verifyPersistedHarnessCache(this.#file(harness), cache);
+      await verifyPersistedHarnessCache(
+        this.#file(harness),
+        cache,
+        this.#options.cacheScopes?.[harness],
+      );
       if (signal.aborted) return;
       const present = new Set(ids.map(({ id }) => id));
       let failed: string | null = null;
@@ -756,7 +767,11 @@ export class UsageStatistics {
   }
 
   #file(harness: string): string {
-    return usageCacheFilePath(this.#directory, harness);
+    return usageCacheFilePath(
+      this.#directory,
+      harness,
+      this.#options.cacheScopes?.[harness]?.scopeKey,
+    );
   }
 
   #load(): Promise<void> {
@@ -765,25 +780,13 @@ export class UsageStatistics {
   }
 
   async #readCaches(): Promise<void> {
-    let names: string[];
-    try {
-      names = await readdir(this.#directory);
-    } catch {
-      return;
-    }
-    for (const name of names) {
-      if (!name.endsWith(".sqlite")) continue;
-      let harness: string;
-      try {
-        harness = decodeURIComponent(name.slice(0, -".sqlite".length));
-      } catch {
-        continue;
-      }
-      const loaded = readPersistedHarnessCache(path.join(this.#directory, name), this.#now());
-      if (loaded) {
-        this.#caches.set(harness, loaded);
-      }
-      await yieldToEventLoop();
+    const loaded = await loadPersistedHarnessCaches(
+      this.#directory,
+      () => this.#now(),
+      this.#options.cacheScopes,
+    );
+    for (const [harness, cache] of loaded) {
+      this.#caches.set(harness, cache);
     }
     await this.#removeOutdatedCaches();
   }
@@ -812,7 +815,12 @@ export class UsageStatistics {
   async #persist(harness: string, cache: HarnessUsageCache): Promise<void> {
     if (!cache.dirty) return;
     try {
-      await persistHarnessCache(this.#file(harness), cache, this.#now());
+      await persistHarnessCache(
+        this.#file(harness),
+        cache,
+        this.#now(),
+        this.#options.cacheScopes?.[harness]?.scopeKey,
+      );
       await this.#removeOutdatedCaches();
     } catch (error) {
       cache.dirty = true;

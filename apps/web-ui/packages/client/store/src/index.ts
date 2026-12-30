@@ -14,19 +14,29 @@ import { freeze, produce } from "immer";
 import type {
   ActionsDecl,
   BakedActions,
+  CodexProfilePersistence,
   ObservableSnapshot,
   StoreHandle,
   StoreInstance,
   StoreSpec,
 } from "./contract.ts";
-import { scopeRelayV2StorageKey } from "./relay-v2.ts";
+import {
+  isCodexHomeScopeUnconfirmed,
+  onCodexHomeScopeConfirmed,
+  scopeCodexProfileStorageKey,
+  scopeRelayV2StorageKey,
+} from "./relay-v2.ts";
 
 export { allowNativeForegroundHandoff, type CodexhostWindowsBridge } from "./native-foreground.ts";
 export {
+  getCodexHomeScope,
   getRelayV2Global,
   getRelayV2HostId,
+  isCodexHomeScopeUnconfirmed,
   isRelayV2Active,
   isRelayV2NoSw,
+  onCodexHomeScopeConfirmed,
+  scopeCodexProfileStorageKey,
   scopeRelayV2StorageKey,
   scopeRelayV2StoragePrefix,
   type CodexhostRelayV2Global,
@@ -39,6 +49,7 @@ export type {
   ActionsDecl,
   BakedActions,
   BoundActions,
+  CodexProfilePersistence,
   DefineStore,
   HandleOf,
   MaybeSnapshotSelectorHook,
@@ -137,13 +148,44 @@ function rafBatch(notify: () => void): () => void {
  */
 export function createSnapshotStore<T>(
   init: T,
-  opts?: { flush?: "raf" | "sync"; persist?: { name: string } },
-): SnapshotStore<T> {
+  opts?: {
+    flush?: "raf" | "sync";
+    persist?: { name: string; codexProfile?: boolean | CodexProfilePersistence<T> };
+  },
+): SnapshotStore<T> & { clearPersisted(): void } {
   // Immer enters through produce() in update() below (identical semantics to
   // the immer middleware without its setState-signature mutator generics).
   const withSelector = subscribeWithSelector(() => init);
   const api: StoreApi<T> = createStore<T>()(withSelector);
-  if (opts?.persist) attachPersistence(api, opts.persist.name);
+  let clearPersisted: (() => void) | undefined;
+  if (opts?.persist) {
+    const { name, codexProfile } = opts.persist;
+    const bind = (edited?: ReadonlySet<string>) => {
+      const key = codexProfile ? scopeCodexProfileStorageKey(name) : name;
+      const current = () =>
+        !codexProfile ||
+        (!isCodexHomeScopeUnconfirmed() && key === scopeCodexProfileStorageKey(name));
+      const shared =
+        typeof codexProfile === "object"
+          ? {
+              ...codexProfile,
+              name: scopeRelayV2StorageKey(`${name}:preferences`),
+              legacyName: scopeRelayV2StorageKey(name),
+            }
+          : undefined;
+      attachPersistence(api, key, edited, current, shared);
+      clearPersisted = () => {
+        if (!current() || typeof localStorage === "undefined") return;
+        try {
+          localStorage.removeItem(key);
+        } catch {
+          // Storage failures only skip cleanup.
+        }
+      };
+    };
+    if (codexProfile && isCodexHomeScopeUnconfirmed()) bindOnConfirmation(api, bind);
+    else bind();
+  }
 
   let subscribe = (fn: () => void) =>
     api.subscribe(() => {
@@ -164,6 +206,7 @@ export function createSnapshotStore<T>(
   }
 
   return {
+    clearPersisted: () => clearPersisted?.(),
     getSnapshot: () => api.getState(),
     subscribe: (fn) => subscribe(fn),
     update: (mutator) => {
@@ -205,32 +248,116 @@ function isPersistedShapeCompatible(init: unknown, parsed: unknown): boolean {
  * because the corruption happens before serialization. Storage failures
  * (quota, private mode) only disable persistence, never break the store.
  */
-function attachPersistence<T>(api: StoreApi<T>, name: string): void {
+function attachPersistence<T>(
+  api: StoreApi<T>,
+  name: string,
+  edited: ReadonlySet<string> | undefined,
+  current: () => boolean,
+  shared?: CodexProfilePersistence<T> & { name: string; legacyName: string },
+): void {
   // Non-browser runs (node e2e booting the client tree) have no localStorage:
   // persistence silently disables — same contract as a storage failure, minus
   // the per-store console noise a ReferenceError would produce.
   if (typeof localStorage === "undefined") return;
+  // Keep page fields from the live instance on restore; omit them entirely on write.
+  const profileSnapshot = (value: T, page?: T): T => {
+    if (!shared?.pageKeys?.length) return value;
+    const result = { ...value };
+    for (const key of shared.pageKeys) {
+      if (page != null && Object.hasOwn(page, key)) result[key] = page[key];
+      else delete result[key];
+    }
+    return result;
+  };
+  const preferences = (value: T) =>
+    Object.fromEntries(
+      (shared?.sharedKeys ?? [])
+        .filter((key) => Object.hasOwn(value as object, key))
+        .map((key) => [key, value[key]]),
+    );
+  const persist = (state: T): void => {
+    if (!current()) return;
+    try {
+      const snapshot = profileSnapshot(state);
+      localStorage.setItem(name, JSON.stringify(snapshot));
+      if (shared) localStorage.setItem(shared.name, JSON.stringify(preferences(snapshot)));
+    } catch (error) {
+      console.error(`snapshot store '${name}' persistence failed:`, error);
+    }
+  };
+  if (edited && !shared) {
+    persist(api.getState());
+    api.subscribe(persist);
+    return;
+  }
+  const pending = api.getState();
+  let restored = pending;
   try {
     const raw = localStorage.getItem(name);
+    const parsed: unknown = raw === null ? undefined : JSON.parse(raw);
     if (raw !== null) {
-      const parsed: unknown = JSON.parse(raw);
       if (!isPersistedShapeCompatible(api.getState(), parsed)) {
         console.error(
           `snapshot store '${name}' rehydration rejected: persisted value has incompatible shape`,
         );
       } else {
-        api.setState(devFreeze(parsed as T), true);
+        restored = parsed as T;
+      }
+    }
+    if (shared) {
+      const rawPreferences = localStorage.getItem(shared.name);
+      // Before preferences were split out, this Host's shared profile was their only owner.
+      const saved: unknown =
+        rawPreferences === null && shared.legacyName === name
+          ? parsed
+          : JSON.parse(rawPreferences ?? localStorage.getItem(shared.legacyName) ?? "null");
+      if (isPlainObject(saved)) {
+        const fields = preferences(saved as T);
+        restored = { ...restored, ...fields };
+        if (rawPreferences === null && !edited && Object.keys(fields).length > 0) {
+          localStorage.setItem(shared.name, JSON.stringify(fields));
+        }
       }
     }
   } catch (error) {
     console.error(`snapshot store '${name}' rehydration failed:`, error);
   }
-  api.subscribe((state) => {
-    try {
-      localStorage.setItem(name, JSON.stringify(state));
-    } catch (error) {
-      console.error(`snapshot store '${name}' persistence failed:`, error);
+  // A Relay shell may already have edited a few workspace preferences. Apply
+  // only those fields over the confirmed snapshot, preserving other groups'
+  // entries in the initially empty expansion and manual-order dictionaries.
+  if (edited && isPlainObject(pending) && isPlainObject(restored)) {
+    const merged: Record<string, unknown> = { ...restored };
+    for (const key of edited) {
+      const before = restored[key];
+      const after = pending[key];
+      merged[key] = isPlainObject(before) && isPlainObject(after) ? { ...before, ...after } : after;
     }
+    restored = merged as T;
+  }
+  if (restored !== pending) restored = profileSnapshot(restored, pending);
+  api.setState(devFreeze(restored), true);
+  if (edited) persist(api.getState());
+  api.subscribe(persist);
+}
+
+function bindOnConfirmation<T>(
+  api: StoreApi<T>,
+  bind: (edited?: ReadonlySet<string>) => void,
+): void {
+  let edited: Set<string> | undefined;
+  const stopMutationWatch = api.subscribe((next, previous) => {
+    edited ??= new Set();
+    if (isPlainObject(next) && isPlainObject(previous)) {
+      for (const key of Object.keys(next)) {
+        if (!Object.is(next[key], previous[key])) edited.add(key);
+      }
+    }
+  });
+  const unsubscribe = onCodexHomeScopeConfirmed(() => {
+    if (isCodexHomeScopeUnconfirmed()) return;
+    unsubscribe();
+    stopMutationWatch();
+    bind(edited);
   });
 }
 
@@ -290,7 +417,9 @@ export function defineStore<T, A extends ActionsDecl<T>>(
     spec: decl,
     create(scopeKey?: string): EngineStoreInstance<T, A> {
       const basePersist =
-        decl.persist === undefined ? undefined : scopeRelayV2StorageKey(decl.persist);
+        decl.persist === undefined || decl.codexProfile
+          ? decl.persist
+          : scopeRelayV2StorageKey(decl.persist);
       const persistKey =
         basePersist === undefined
           ? undefined
@@ -299,7 +428,14 @@ export function defineStore<T, A extends ActionsDecl<T>>(
             : `${basePersist}.${scopeKey}`;
       const store = createSnapshotStore<T>(
         decl.init(),
-        persistKey !== undefined ? { persist: { name: persistKey } } : undefined,
+        persistKey !== undefined
+          ? {
+              persist: {
+                name: persistKey,
+                ...(decl.codexProfile && { codexProfile: decl.codexProfile }),
+              },
+            }
+          : undefined,
       );
       const actions = {} as Record<string, (...params: unknown[]) => void>;
       for (const key of Object.keys(decl.actions)) {
@@ -315,15 +451,7 @@ export function defineStore<T, A extends ActionsDecl<T>>(
         getSnapshot: () => store.getSnapshot(),
         subscribe: (fn) => store.subscribe(fn),
         store,
-        clearPersisted: () => {
-          if (persistKey === undefined || typeof localStorage === "undefined") return;
-          try {
-            localStorage.removeItem(persistKey);
-          } catch {
-            // Storage failures (private mode, quota teardown races) only skip
-            // cleanup — the same non-fatal contract as attachPersistence.
-          }
-        },
+        clearPersisted: store.clearPersisted,
       };
     },
   };

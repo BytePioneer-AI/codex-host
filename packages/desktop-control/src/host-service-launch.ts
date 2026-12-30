@@ -3,6 +3,11 @@ import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { isAbsolute, join } from "node:path";
 import { discoverHostClientChannel } from "./host-client-channel.js";
+import {
+  assertHostMatchesRequestedCodexHome,
+  hostServiceEnvironment,
+  requestedCodexHomeFromLaunch,
+} from "./codex-home-match.js";
 import type { ClientChannelDescriptor } from "@codexhost/shared-contracts";
 
 export interface HostServiceLaunch {
@@ -12,6 +17,7 @@ export interface HostServiceLaunch {
   node?: string;
   bundledPlugins?: string;
   codexHome?: string;
+  codexHomeSource?: "cli" | "environment" | "isolated" | "shared";
   stockCodex?: string;
   /** Added to this process's environment before the Host filter below. */
   environment?: NodeJS.ProcessEnv;
@@ -105,7 +111,14 @@ export async function ensureHostService(
   const directory = join(options.dataDirectory, "client-hosts");
   const existing = await discoverHostClientChannel(directory);
   const online = existing && (await probeHostClientChannel(existing, timing.probeMs)) === "online";
-  if (existing?.owner === "service" && online) return;
+  if (existing?.owner === "service" && online) {
+    await assertHostMatchesRequestedCodexHome(
+      existing,
+      await requestedCodexHomeFromLaunch(options),
+      options.codexHomeSource,
+    );
+    return;
+  }
   if (existing && online)
     throw new Error(
       "A Desktop-owned CH Host is still running. Update and restart Desktop before enabling the independent Host; it will not be taken over.",
@@ -144,9 +157,12 @@ async function runHostService(options: HostServiceLaunch, action: "ensure" | "re
     if (!isAbsolute(value)) throw new Error(`Shared Host ${flag} must be an absolute path`);
     args.push(flag as string, value);
   }
+  if (options.codexHomeSource !== undefined) {
+    args.push("--codex-home-source", options.codexHomeSource);
+  }
   if (!isAbsolute(options.launcher))
     throw new Error("Shared Host Launcher must be an absolute path");
-  const source = { ...process.env, ...options.environment };
+  const source = await hostServiceEnvironment(options);
   const env = Object.fromEntries(
     Object.entries(source).filter(([key, value]) => {
       // Let the service launcher rediscover system settings instead of inheriting
@@ -157,6 +173,9 @@ async function runHostService(options: HostServiceLaunch, action: "ensure" | "re
       if (upper === "CODEXHOST_WEB_SERVICE") return value === "0" || value === "1";
       if (upper === "CODEXHOST_EXTERNAL_CLIENT_PORT") return typeof value === "string";
       if (upper === "CODEXHOST_CLAUDE_CODE_ENTRYPOINT") return typeof value === "string";
+      if (upper === "CODEXHOST_MANAGED_CODEX_HOME_SOURCE") {
+        return value === "isolated" || value === "shared";
+      }
       if (
         [
           "CODEXHOST_NPM_NODE_PATH",

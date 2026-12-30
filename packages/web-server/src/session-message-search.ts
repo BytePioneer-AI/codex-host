@@ -19,11 +19,21 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { codexHomeScopeSchema } from "@codexhost/shared-contracts";
+import type { DataDir } from "./store.ts";
 import type { WireEvent } from "./session-log.ts";
 import { isArtifactEventWireEvent } from "./artifacts/ch-artifacts.ts";
 import { isUiCardWireEvent } from "./ch-ui-cards.ts";
 
 export const SEARCH_INDEX_FILENAME = "search-index-v1.sqlite";
+
+// The legacy index can include custom homes. Even shared searches must not
+// return those rows before the archive scan can establish their ownership.
+export function sessionSearchIndexPath(data: DataDir, scope: string): string {
+  if (!codexHomeScopeSchema.safeParse(scope).success) return ":memory:";
+  return data.path("cache", "codex-profiles", scope, SEARCH_INDEX_FILENAME);
+}
+
 export const SEARCH_INDEX_SCHEMA_VERSION = "3";
 export const MAX_INDEXED_MESSAGE_BYTES = 16 * 1024;
 export const MAX_SEARCH_SNIPPET_CODE_POINTS = 240;
@@ -356,6 +366,14 @@ function isCorruptionError(error: unknown): boolean {
   return false;
 }
 
+function tryClose(db: DatabaseSync): void {
+  try {
+    db.close();
+  } catch {
+    // Best effort during recovery or shutdown.
+  }
+}
+
 function tryChmod0600(filePath: string): void {
   try {
     if (existsSync(filePath)) chmodSync(filePath, 0o600);
@@ -683,11 +701,7 @@ export class SessionMessageSearchIndex {
       tryChmod0600(`${this.dbPath}-shm`);
       return db;
     } catch (error) {
-      try {
-        db.close();
-      } catch {
-        // Ignore close error during recovery.
-      }
+      tryClose(db);
       if (isCorruptionError(error)) {
         this.warn("rebuilding corrupted or incompatible search index", error);
         tryUnlinkSqliteFiles(this.dbPath);
@@ -715,11 +729,7 @@ export class SessionMessageSearchIndex {
       }
       return db;
     } catch (error) {
-      try {
-        db.close();
-      } catch {
-        // Ignore close error on failed initialization.
-      }
+      tryClose(db);
       throw error;
     }
   }
@@ -739,11 +749,7 @@ export class SessionMessageSearchIndex {
   private resetForCorruption(): DatabaseSync | undefined {
     if (this.closed) return undefined;
     if (this.db !== undefined) {
-      try {
-        this.db.close();
-      } catch {
-        // Ignore close errors while resetting.
-      }
+      tryClose(this.db);
       this.db = undefined;
     }
     if (!this.isMemory) tryUnlinkSqliteFiles(this.dbPath);
@@ -1484,11 +1490,7 @@ export class SessionMessageSearchIndex {
   close(): void {
     this.closed = true;
     if (this.db !== undefined) {
-      try {
-        this.db.close();
-      } catch {
-        // Ignore close errors during shutdown.
-      }
+      tryClose(this.db);
       this.db = undefined;
     }
   }

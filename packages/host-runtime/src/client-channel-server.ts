@@ -87,6 +87,8 @@ export async function startClientChannelServer(options: {
   peerWatchNudge?: (params: unknown) => Promise<{ result: JsonValue }> | { result: JsonValue };
   nativeSession?: (streams: RemoteAppServerSessionStreams) => RemoteAppServerSession;
   nativeCodexHome?: string;
+  nativeCodexHomeSource?: "cli" | "environment" | "isolated" | "shared";
+  nativeCodexHomeScope?: string;
   externalSession?: (streams: RemoteAppServerSessionStreams) => RemoteAppServerSession;
   desktopSession?: (
     streams: RemoteAppServerSessionStreams,
@@ -360,8 +362,16 @@ export async function startClientChannelServer(options: {
   const descriptor = {
     version: 1 as const,
     ...(options.owner ? { owner: options.owner } : {}),
-    ...(options.nativeSession && options.nativeCodexHome
-      ? { nativeCodexHome: options.nativeCodexHome }
+    ...(options.nativeCodexHome
+      ? {
+          nativeCodexHome: options.nativeCodexHome,
+          ...(options.nativeCodexHomeSource
+            ? { nativeCodexHomeSource: options.nativeCodexHomeSource }
+            : {}),
+          ...(options.nativeCodexHomeScope
+            ? { nativeCodexHomeScope: options.nativeCodexHomeScope }
+            : {}),
+        }
       : {}),
     pid: process.pid,
     port: (server.address() as AddressInfo).port,

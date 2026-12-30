@@ -242,12 +242,38 @@ import {
   type ThreadOwnershipListResult,
   type ThreadUsageInspection,
   type ThreadUsageInspectionParams,
+  CREDENTIAL_IMPORTS_METHOD,
+  credentialImportsParamsSchema,
+  credentialImportsResultSchema,
+  HARNESS_ACCOUNTS_CHANGED_METHOD,
+  HARNESS_AUTH_METHOD,
+  HARNESS_AUTH_MUTATION_TIMEOUT_MS,
+  HARNESS_PREFERENCES_CHANGED_METHOD,
+  HARNESS_PREFERENCES_GET_METHOD,
+  HARNESS_PREFERENCES_PATCH_METHOD,
+  THREAD_TREE_SNAPSHOT_METHOD,
+  THREAD_TREE_UNWATCH_METHOD,
+  THREAD_TREE_WATCH_METHOD,
+  harnessAccountsChangedSchema,
+  harnessAuthParamsSchema,
+  harnessAuthStatusSchema,
+  harnessPreferenceGetSchema,
+  harnessPreferencePatchSchema,
+  harnessPreferenceSnapshotSchema,
+  threadTreeWatchResultSchema,
+  type CredentialImportsRequest,
+  type CredentialImportsResult,
+  type HarnessAccountsChanged,
+  type HarnessAuthParams,
+  type HarnessAuthStatus,
+  type HarnessPreferencePatch,
+  type HarnessPreferenceSnapshot,
+  type ThreadTreeSnapshot,
 } from "@codexhost/shared-contracts";
 import {
   runRendererCodexInstallation,
   runRendererInstallation,
 } from "./renderer-installation-client.js";
-
 import {
   createRendererRequestSender,
   isUnsupportedMethod,
@@ -260,39 +286,17 @@ import {
   verifyNativeCodexThread,
 } from "./renderer-native-thread.js";
 import {
-  HARNESS_PREFERENCES_GET_METHOD,
-  HARNESS_PREFERENCES_PATCH_METHOD,
-  HARNESS_PREFERENCES_CHANGED_METHOD,
-  harnessPreferenceSnapshotSchema,
-  harnessPreferencePatchSchema,
-  harnessPreferenceGetSchema,
-  type HarnessPreferenceSnapshot,
-  type HarnessPreferencePatch,
-} from "@codexhost/shared-contracts";
-import {
   createRendererSessionImportClient,
   type RendererSessionImportClient,
 } from "./renderer-session-import-client.js";
+import {
+  createRendererCodexIsolationClient,
+  type RendererCodexIsolationClient,
+} from "./renderer-codex-isolation-client.js";
 import { subscribeUsageRefresh } from "./renderer-usage-refresh.js";
 
 export const HARNESS_INSPECT_METHOD = "codexhost/harness/inspect";
 export const HARNESS_PLUGIN_LIST_METHOD = "codexhost/harness/plugins/list";
-import {
-  CREDENTIAL_IMPORTS_METHOD,
-  credentialImportsParamsSchema,
-  credentialImportsResultSchema,
-  HARNESS_ACCOUNTS_CHANGED_METHOD,
-  HARNESS_AUTH_METHOD,
-  HARNESS_AUTH_MUTATION_TIMEOUT_MS,
-  harnessAccountsChangedSchema,
-  harnessAuthParamsSchema,
-  harnessAuthStatusSchema,
-  type CredentialImportsRequest,
-  type CredentialImportsResult,
-  type HarnessAccountsChanged,
-  type HarnessAuthParams,
-  type HarnessAuthStatus,
-} from "@codexhost/shared-contracts";
 
 export { HARNESS_ACCOUNTS_CHANGED_METHOD };
 export const HARNESS_ACCOUNT_SOURCES_METHOD = "codexhost/harness/accounts/sources";
@@ -340,14 +344,6 @@ export const CODEX_ACCOUNT_LIST_METHOD = "codexhost/account/list";
 export const CODEX_ACCOUNT_REFRESH_METHOD = "codexhost/account/refresh";
 export const CODEX_ACCOUNT_CHANGED_METHOD = "codexhost/account/changed";
 
-import {
-  THREAD_TREE_SNAPSHOT_METHOD,
-  THREAD_TREE_UNWATCH_METHOD,
-  THREAD_TREE_WATCH_METHOD,
-  threadTreeWatchResultSchema,
-  type ThreadTreeSnapshot,
-} from "@codexhost/shared-contracts";
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -384,7 +380,10 @@ function notificationTarget(manager: RequestManagerCandidate): RequestManagerCan
 export type NativeInferenceTarget = ThreadInspectionParams | { cwd: string };
 
 export interface RendererModelClient
-  extends Partial<RendererSessionImportClient>, RendererModelUpdateMethods {
+  extends
+    Partial<RendererSessionImportClient>,
+    Partial<RendererCodexIsolationClient>,
+    RendererModelUpdateMethods {
   watchThreadTree?(receive: (snapshot: ThreadTreeSnapshot) => void): () => void;
   hasDesktopThread?(id: string): Promise<boolean>;
   readDesktopThreadRoute?(
@@ -1017,6 +1016,7 @@ export function createRendererModelClient(
     ...createRendererSessionImportClient(async (method, params) =>
       manager.sendRequest(method, params),
     ),
+    ...createRendererCodexIsolationClient((method, params) => manager.sendRequest(method, params)),
     async forkThread(input: ExternalThreadForkParams): Promise<ExternalThreadForkResult> {
       const params = externalThreadForkParamsSchema.parse(input);
       const result = await manager.sendRequest(THREAD_FORK_METHOD, params);

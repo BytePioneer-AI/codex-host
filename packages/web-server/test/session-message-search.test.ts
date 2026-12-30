@@ -14,6 +14,7 @@ import {
   MAX_SEARCH_SNIPPET_CODE_POINTS,
   SEARCH_INDEX_FILENAME,
   SessionMessageSearchIndex,
+  sessionSearchIndexPath,
   buildMatchSnippet,
   extractIndexableMessages,
   findInSessionEvents,
@@ -27,6 +28,50 @@ import { Workspaces } from "../src/workspaces.ts";
 import type { WireEvent } from "../src/session-log.ts";
 import type { ChThread } from "../src/ch-thread-view.ts";
 import { FakeChHost } from "./support/ch-host.ts";
+
+it("separates message hits before a full scan and restores each profile on return", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-search-profiles-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = new DataDir(root);
+  const isolated = "a".repeat(32);
+  // A previously used custom CODEX_HOME may have written the unscoped index.
+  const legacy = new SessionMessageSearchIndex(data.path("cache", SEARCH_INDEX_FILENAME));
+  try {
+    assert.ok(
+      legacy.replaceSession("legacy", [{ seq: 1, role: "user", body: "needle", createdAt: 1 }]),
+    );
+  } finally {
+    legacy.close();
+  }
+  for (const [scope, id] of [
+    ["shared", "one"],
+    [isolated, "two"],
+    ["unknown", "volatile"],
+  ] as const) {
+    const index = new SessionMessageSearchIndex(sessionSearchIndexPath(data, scope));
+    try {
+      assert.deepEqual(index.search("needle").items, []);
+      assert.ok(index.replaceSession(id, [{ seq: 1, role: "user", body: "needle", createdAt: 1 }]));
+    } finally {
+      index.close();
+    }
+  }
+  for (const [scope, ids] of [
+    ["shared", ["one"]],
+    [isolated, ["two"]],
+    ["unknown", []],
+  ] as const) {
+    const index = new SessionMessageSearchIndex(sessionSearchIndexPath(data, scope));
+    try {
+      assert.deepEqual(
+        index.search("needle").items.map((hit) => hit.sessionId),
+        ids,
+      );
+    } finally {
+      index.close();
+    }
+  }
+});
 
 it("supports CJK 1-2 char instr fallback, >=3 char FTS5 trigram, and multi-term English AND search", (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-msg-search-cjk-"));

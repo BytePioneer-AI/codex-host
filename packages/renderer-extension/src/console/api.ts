@@ -1,5 +1,8 @@
 import {
   clientChannelEventSchema,
+  CODEX_RESET_CREDITS_CONSUME_METHOD,
+  HARNESS_AUTH_METHOD,
+  USAGE_STATISTICS_METHOD,
   type UpdateCancelRestartWhenIdleResult,
   type UpdateCheckParams,
   type UpdateCheckResult,
@@ -14,6 +17,10 @@ import {
   type UpdateStatusResult,
 } from "@codexhost/shared-contracts";
 
+import {
+  captureCodexHomeScope,
+  publishCodexHomeScope,
+} from "../renderer-codex-isolation-client.js";
 import {
   parseUpdateRecoverySnapshot,
   type UpdateRecoveryDismissResult,
@@ -112,11 +119,26 @@ export function hostRequestManager(): {
         }
       }
       const signal = options instanceof AbortSignal ? options : undefined;
+      const profile =
+        method === USAGE_STATISTICS_METHOD ||
+        method === CODEX_RESET_CREDITS_CONSUME_METHOD ||
+        method.startsWith("codexhost/account/") ||
+        (method === HARNESS_AUTH_METHOD &&
+          typeof params === "object" &&
+          params !== null &&
+          "harnessId" in params &&
+          params.harnessId === "codex")
+          ? captureCodexHomeScope()
+          : undefined;
       const reply = await consolePost<{
         result?: unknown;
         error?: { code: number; message: string };
-      }>("/api/host/request", { method, params }, signal);
+        codexHomeScope?: string | null;
+      }>("/api/host/request", { method, params, codexHomeScope: profile?.scope }, signal);
       if (reply.error) {
+        if (!signal?.aborted && reply.codexHomeScope !== undefined && profile?.isCurrent()) {
+          publishCodexHomeScope(reply.codexHomeScope);
+        }
         throw Object.assign(new Error(reply.error.message), { code: reply.error.code });
       }
       return reply.result;

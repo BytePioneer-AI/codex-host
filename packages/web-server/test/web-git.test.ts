@@ -22,7 +22,12 @@ import {
 } from "@codexhost/shared-contracts";
 import { DataDir } from "../src/store.ts";
 import { RpcRegistry } from "../src/transport.ts";
-import { disabledReadHooksPath, gitCommand, gitHostPath } from "../src/web-git-command.ts";
+import {
+  disabledReadHooksPath,
+  gitCommand,
+  gitHostPath,
+  isGitExitCode,
+} from "../src/web-git-command.ts";
 import { WebGit } from "../src/web-git.ts";
 
 const execFileAsync = promisify(execFile);
@@ -1788,6 +1793,16 @@ test("WebGit uses the selected WSL distribution for reads and writes without a s
     "\\\\wsl.localhost\\Ubuntu-20.04\\tmp\\wt\\.git\\MERGE_HEAD",
   );
   assert.equal(gitHostPath(root, ".git/MERGE_HEAD", "win32"), ".git/MERGE_HEAD");
+});
+
+test("WebGit distinguishes missing Git in WSL from a non-repository probe", () => {
+  const probe = ["rev-parse", "--show-toplevel"];
+  const wsl = gitCommand("//wsl$/Debian/repo", probe, "read", "win32");
+  const host = gitCommand("C:\\repo", probe, "read", "win32");
+  assert.equal(isGitExitCode(wsl.file, 127), false);
+  assert.equal(isGitExitCode(wsl.file, 128), true);
+  assert.equal(isGitExitCode(host.file, 127), true);
+  assert.equal(isGitExitCode(host.file, "ENOENT"), false);
 });
 
 test("WebGit keeps host Git for drives, other UNC shares and POSIX hosts", () => {

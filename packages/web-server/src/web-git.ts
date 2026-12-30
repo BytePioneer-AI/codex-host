@@ -61,7 +61,7 @@ import { isRemoteWorkspaceScopeId } from "./remote-peer-workspace-files.ts";
 import { requestOf, type DataDir } from "./store.ts";
 import { joinSharedFlight, type SharedFlight } from "./shared-flight.ts";
 import { RpcError, type RpcContext, type RpcRegistry } from "./transport.ts";
-import { gitCommand, gitHostPath } from "./web-git-command.ts";
+import { gitCommand, gitHostPath, isGitExitCode } from "./web-git-command.ts";
 import { extractPatchHeaderPaths, parseStashListOutput } from "./web-git-patch.ts";
 import {
   clearSessionPrefixedCaches,
@@ -743,7 +743,7 @@ export class WebGit {
               });
               return;
             }
-            if (options.allowNonZero && typeof err.code === "number") {
+            if (options.allowNonZero && isGitExitCode(command.file, err.code)) {
               resolveRun({ stdout: stdoutBuf, stderr: stderrText, exitCode: err.code });
               return;
             }

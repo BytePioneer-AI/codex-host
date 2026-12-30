@@ -25,6 +25,11 @@ export function disabledReadHooksPath(platform: NodeJS.Platform = process.platfo
   return platform === "win32" ? "NUL" : "/dev/null";
 }
 
+export function isGitExitCode(file: string, code: unknown): code is number {
+  // In WSL, /usr/bin/env reports a missing git as 127 instead of a spawn ENOENT.
+  return typeof code === "number" && !(file === "wsl.exe" && code === 127);
+}
+
 export function gitCommand(
   root: string,
   args: readonly string[],

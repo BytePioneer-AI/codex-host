@@ -710,7 +710,7 @@ describe("DeepSeek executable helpers", () => {
     await expect(stop()).rejects.toThrow("status 128");
   });
 
-  it("accepts Windows taskkill exit 128 only when stdout is empty, stderr matches root not found, and root is gone", async () => {
+  it("classifies Windows taskkill exit 128 root-not-found output without reporting unconfirmed tree exit as stopped", async () => {
     vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
     const child = { pid: 1234, exitCode: null, signalCode: null } as ChildProcess;
     const enNotFound = Buffer.from('ERROR: The process "1234" not found.\r\n');
@@ -738,26 +738,22 @@ describe("DeepSeek executable helpers", () => {
     const probe = vi.spyOn(process, "kill").mockImplementation(() => {
       throw Object.assign(new Error("gone"), { code: "ESRCH" });
     });
-    await expect(run(enNotFound)).resolves.toBeUndefined();
-    await expect(run(cp936NotFound)).resolves.toBeUndefined();
-    await expect(run(utf8NotFound)).resolves.toBeUndefined();
-    expect(probe).toHaveBeenCalledWith(1234, 0);
-
-    probe.mockReturnValue(true);
+    await expect(run(enNotFound)).rejects.toThrow("status 128 (reason=rootNotFound,");
+    await expect(run(cp936NotFound)).rejects.toThrow("status 128 (reason=rootNotFound,");
+    await expect(run(utf8NotFound)).rejects.toThrow("status 128 (reason=rootNotFound,");
     await expect(
       run(enNotFound, Buffer.alloc(0), () => Object.assign(child, { exitCode: 0 })),
-    ).resolves.toBeUndefined();
+    ).rejects.toThrow("status 128 (reason=rootNotFound,");
     Object.assign(child, { exitCode: null });
 
+    probe.mockReturnValue(true);
     await expect(run(enNotFound)).rejects.toThrow("status 128 (reason=rootNotFound,");
     probe.mockImplementation(() => {
       throw Object.assign(new Error("denied"), { code: "EPERM" });
     });
     await expect(run(cp936NotFound)).rejects.toThrow("status 128 (reason=rootNotFound,");
+    expect(probe).not.toHaveBeenCalled();
 
-    probe.mockImplementation(() => {
-      throw Object.assign(new Error("gone"), { code: "ESRCH" });
-    });
     await expect(run(Buffer.from('ERROR: The process "9876" not found.\r\n'))).rejects.toThrow(
       "status 128 (reason=unmatchedOutput,",
     );

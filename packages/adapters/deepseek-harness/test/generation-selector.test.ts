@@ -698,32 +698,79 @@ describe("DeepSeek executable generation probe", () => {
     });
   });
 
-  it("treats Windows root-already-exited cleanup errors as resolved for read-only version probes once closed", async () => {
-    const child = childProcess();
-    const terminateProcessTree = vi.fn(() => {
-      queueMicrotask(() => close(child, 1, null));
-      throw new Error(
+  it.each([
+    {
+      label: "Windows root already exited",
+      message:
         "DeepSeek Harness process tree exit could not be confirmed: Windows root already exited",
+    },
+    {
+      label: "Windows taskkill exit 128 rootNotFound",
+      message:
+        'Windows taskkill exited with status 128 (reason=rootNotFound, code=128, killed=false, stderr=ERROR: The process "1234" not found.)',
+    },
+  ])(
+    "treats $label cleanup errors as resolved for read-only version probes once closed",
+    async ({ message }) => {
+      const child = childProcess();
+      const terminateProcessTree = vi.fn(() => {
+        queueMicrotask(() => close(child, 1, null));
+        throw new Error(message);
+      });
+      const pending = probeDeepSeekExecutableGeneration(
+        { command: executable(), timeoutMs: 10, cleanupTimeoutMs: 100 },
+        dependencies(child, { terminateProcessTree }),
       );
-    });
-    const pending = probeDeepSeekExecutableGeneration(
-      { command: executable(), timeoutMs: 10, cleanupTimeoutMs: 100 },
-      dependencies(child, { terminateProcessTree }),
-    );
-    await expect(pending).rejects.toMatchObject({
-      code: "unavailable",
-      retryable: true,
-      cleanupFailed: false,
-    });
-  });
+      await expect(pending).rejects.toMatchObject({
+        code: "unavailable",
+        retryable: true,
+        cleanupFailed: false,
+      });
+    },
+  );
 
-  it("still reports cleanup failure when Windows root already exited but close times out", async () => {
+  it.each([
+    {
+      label: "Windows root already exited when close times out",
+      message:
+        "DeepSeek Harness process tree exit could not be confirmed: Windows root already exited",
+      onTerminate: (child: ChildProcess) => {
+        Object.assign(child, { exitCode: 1 });
+      },
+    },
+    {
+      label: "Windows taskkill exit 128 rootNotFound when close times out",
+      message: "Windows taskkill exited with status 128 (reason=rootNotFound, code=128)",
+      onTerminate: (child: ChildProcess) => {
+        Object.assign(child, { exitCode: 1 });
+      },
+    },
+    {
+      label: "Windows taskkill exit 128 rootNotFound without exitCode or signalCode",
+      message: "Windows taskkill exited with status 128 (reason=rootNotFound, code=128)",
+      onTerminate: (child: ChildProcess) => {
+        queueMicrotask(() => child.emit("close", null, null));
+      },
+    },
+    {
+      label: "Windows taskkill exit 128 unmatchedOutput",
+      message: "Windows taskkill exited with status 128 (reason=unmatchedOutput, code=128)",
+      onTerminate: (child: ChildProcess) => {
+        queueMicrotask(() => close(child, 1, null));
+      },
+    },
+    {
+      label: "Windows taskkill exit 128 emptyOutput",
+      message: "Windows taskkill exited with status 128 (reason=emptyOutput, code=128)",
+      onTerminate: (child: ChildProcess) => {
+        queueMicrotask(() => close(child, 1, null));
+      },
+    },
+  ])("still reports cleanup failure for $label", async ({ message, onTerminate }) => {
     const child = childProcess();
     const terminateProcessTree = vi.fn(() => {
-      Object.assign(child, { exitCode: 1 });
-      throw new Error(
-        "DeepSeek Harness process tree exit could not be confirmed: Windows root already exited",
-      );
+      onTerminate(child);
+      throw new Error(message);
     });
     const pending = probeDeepSeekExecutableGeneration(
       { command: executable(), timeoutMs: 10, cleanupTimeoutMs: 15 },

@@ -378,6 +378,57 @@ describe("DeepSeek public generation selector", () => {
     },
   );
 
+  it("does not lock terminal failure when a closed read-only version probe hits taskkill exit 128 rootNotFound", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "codexhost-dsh-3585-"));
+    const command = path.join(directory, "dsh.exe");
+    writeFileSync(command, "fixture");
+    chmodSync(command, 0o755);
+
+    const probeExecutable = vi.fn(() => {
+      const child = new EventEmitter() as ChildProcess & {
+        stdout: PassThrough;
+        stderr: PassThrough;
+      };
+      Object.assign(child, {
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        exitCode: null,
+        signalCode: null,
+        kill: vi.fn(() => true),
+      });
+      return probeDeepSeekExecutableGeneration(
+        { command, timeoutMs: 10, cleanupTimeoutMs: 100 },
+        {
+          spawn: () => child,
+          terminateProcessTree: () => {
+            queueMicrotask(() => {
+              Object.assign(child, { exitCode: 1 });
+              child.emit("close", 1, null);
+            });
+            throw new Error(
+              'Windows taskkill exited with status 128 (reason=rootNotFound, code=128, killed=false, stderr=ERROR: The process "1234" not found.)',
+            );
+          },
+        },
+      );
+    });
+    const adapter = new DeepSeekHarnessAdapter({}, { probeExecutable });
+    try {
+      await expect(adapter.inspect()).resolves.toMatchObject({
+        status: "unavailable",
+        error: { code: "unavailable", retryable: true, stage: "version" },
+      });
+      await expect(adapter.inspect({ refresh: true })).resolves.toMatchObject({
+        status: "unavailable",
+        error: { code: "unavailable", retryable: true, stage: "version" },
+      });
+      expect(probeExecutable).toHaveBeenCalledTimes(2);
+    } finally {
+      await adapter.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     {
       name: "timeout",

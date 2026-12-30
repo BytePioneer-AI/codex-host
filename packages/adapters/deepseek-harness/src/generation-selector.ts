@@ -5,6 +5,7 @@ import { filterAmbientNodeWarnings, sanitizeDiagnosticTail } from "@codexhost/ha
 import {
   DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS,
   WINDOWS_ROOT_EXITED_PATTERN,
+  WINDOWS_TASKKILL_ROOT_NOT_FOUND_PATTERN,
   deepSeekEnvironment,
   deepSeekProcessInvocation,
   killDeepSeekProcessTree,
@@ -389,7 +390,8 @@ async function terminateVersionProcess(
   } else if (
     failures.length === 1 &&
     (child.exitCode !== null || child.signalCode !== null) &&
-    WINDOWS_ROOT_EXITED_PATTERN.test(failures[0]!.message)
+    (WINDOWS_ROOT_EXITED_PATTERN.test(failures[0]!.message) ||
+      WINDOWS_TASKKILL_ROOT_NOT_FOUND_PATTERN.test(failures[0]!.message))
   ) {
     return null;
   }

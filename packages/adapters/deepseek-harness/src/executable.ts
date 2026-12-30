@@ -449,6 +449,8 @@ const WINDOWS_CP936_NOT_FOUND = new RegExp(
   "u",
 );
 export const WINDOWS_ROOT_EXITED_PATTERN = /Windows root (?:already exited|exited while waiting)/u;
+export const WINDOWS_TASKKILL_ROOT_NOT_FOUND_PATTERN =
+  /^Windows taskkill exited with status 128 \(reason=rootNotFound(?:[,)])/u;
 const WINDOWS_EN_REASON = /^Reason:\s+\S.*\.$/u;
 const CP936_REASON_PREFIX = latin1FromHex("d4add2f23a20"); // "原因: "
 const CP936_REASON_SUFFIX = latin1FromHex("a1a3"); // "。"
@@ -687,7 +689,6 @@ async function taskkillWindowsProcessTree(
   if (error.code === 128 || error.code === "128") {
     if (confirmedWindowsTreeExit(pid, result.stdout, result.stderr)) return;
     const reason = classifyWindowsTaskkillExit128(pid, result.stdout, result.stderr);
-    if (reason === "rootNotFound" && (windowsRootExited(child) || !isProcessAlive(pid))) return;
     throw new Error(`Windows taskkill exited with status 128 (reason=${reason}, ${detail})`);
   }
   if (typeof error.code === "number") {

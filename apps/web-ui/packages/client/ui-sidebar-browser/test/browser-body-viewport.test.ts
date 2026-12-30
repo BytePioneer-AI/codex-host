@@ -294,6 +294,38 @@ describe("BrowserBody viewport override confirmation ordering", () => {
     expect(overrideOf(state)).toBeUndefined();
   });
 
+  it("ignores an unmounted instance settling after a new instance selects another viewport", async () => {
+    const harness = render();
+    saveTemplate("800", "600");
+    await flush();
+    expect(harness.saveDeferreds).toHaveLength(1);
+
+    act(() => {
+      root?.unmount();
+    });
+    root = undefined;
+    container?.remove();
+    container = undefined;
+    document.body.innerHTML = "";
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root?.render(createElement(BrowserBody, harness.props));
+    });
+    click(container.querySelector("[data-browser-viewport-trigger]"));
+    click(document.body.querySelector('[data-viewport-row="1440x900"] button'));
+    await flush();
+    expect(overrideOf(harness.state)).toBe("1440x900");
+
+    await act(async () => {
+      harness.saveDeferreds[0]!.deferred.resolve(false);
+    });
+    await flush();
+    expect(overrideOf(harness.state)).toBe("1440x900");
+  });
+
   it("reverts a failed save to the prior confirmed override", async () => {
     const { state, saveDeferreds } = render("1440x900");
     saveTemplate("800", "600");

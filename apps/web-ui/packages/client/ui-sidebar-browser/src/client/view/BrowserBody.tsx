@@ -218,6 +218,13 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const viewportConfirmedRef = useRef({ seq: 0, value: savedViewportValue });
   const viewportPendingRef = useRef<Array<{ seq: number; optimistic: string | undefined }>>([]);
   const viewportAppliedRef = useRef(savedViewportValue);
+  const viewportMountedRef = useRef(true);
+  useEffect(() => {
+    viewportMountedRef.current = true;
+    return () => {
+      viewportMountedRef.current = false;
+    };
+  }, []);
   const effectiveViewportValue = savedViewportValue ?? viewportSettings.defaultViewport;
   const viewportSelection = useMemo(
     () => decodeBrowserViewportSetting(effectiveViewportValue, viewportSettings.customViewports),
@@ -244,6 +251,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
     return best.value;
   };
   const applyViewportOverride = (): void => {
+    if (!viewportMountedRef.current) return;
     const value = currentViewportOverride();
     if (viewportAppliedRef.current === value) return;
     viewportAppliedRef.current = value;

@@ -25,6 +25,22 @@ import type { WebHarnessPreferences } from "./harness-preferences.ts";
 const DEFAULT_MODEL_INSPECT_TIMEOUT_MS = 5_000;
 const DEFAULT_MODEL_REFRESH_TIMEOUT_MS = 15_000;
 const INSPECT_TIMED_OUT = Symbol("inspect-timed-out");
+const MODEL_RECOVERY_DELAYS_MS = [1_000, 5_000, 15_000];
+const MODEL_RECOVERY_COOLDOWN_MS = 60_000;
+
+interface ModelInspectionRecovery {
+  timer?: ReturnType<typeof setTimeout>;
+  retryAfter?: number;
+}
+
+function isTransientModelFailure(inspection: HarnessInspection): boolean {
+  return (
+    inspection.status !== "ready" &&
+    inspection.status !== "notInstalled" &&
+    inspection.error.retryable &&
+    ["unavailable", "timeout", "processExited"].includes(inspection.error.code)
+  );
+}
 
 function mergeSessionModelGroup(
   inspectedGroup: ModelGroup,
@@ -77,6 +93,7 @@ export class ChHarnessCatalog {
   private closed = false;
   private inspections = new Map<string, Promise<HarnessInspection>>();
   private readonly resolvedInspections = new Map<string, HarnessInspection>();
+  private readonly modelRecoveries = new Map<string, ModelInspectionRecovery>();
   private readonly timedOutInspections = new Set<Promise<HarnessInspection>>();
   private readonly settledTimedOutInspections = new Map<string, HarnessInspection>();
   private readonly invalidationGenerations = new Map<string, number>();
@@ -149,6 +166,7 @@ export class ChHarnessCatalog {
           this.pluginsEpoch = undefined;
           this.inspections.clear();
           this.resolvedInspections.clear();
+          for (const id of this.modelRecoveries.keys()) this.cancelModelRecovery(id);
           this.timedOutInspections.clear();
           this.settledTimedOutInspections.clear();
           this.pendingRefreshes.clear();
@@ -161,6 +179,7 @@ export class ChHarnessCatalog {
   }
   close(): void {
     this.closed = true;
+    for (const id of this.modelRecoveries.keys()) this.cancelModelRecovery(id);
     this.stop?.();
   }
   hasFreshList(): boolean {
@@ -206,6 +225,7 @@ export class ChHarnessCatalog {
     return this.lastPlugins;
   }
   private invalidate(id: string, preserve?: Promise<HarnessInspection>): void {
+    this.cancelModelRecovery(id);
     let invalidatedAny = false;
     for (const [key, inspection] of this.inspections) {
       if (inspection !== preserve && JSON.parse(key)[0] === id) {
@@ -221,6 +241,53 @@ export class ChHarnessCatalog {
     for (const key of this.settledTimedOutInspections.keys()) {
       if (JSON.parse(key)[0] === id) this.settledTimedOutInspections.delete(key);
     }
+  }
+
+  private cancelModelRecovery(id: string): void {
+    clearTimeout(this.modelRecoveries.get(id)?.timer);
+    this.modelRecoveries.delete(id);
+  }
+
+  private scheduleModelRecovery(
+    id: string,
+    key: string,
+    recovery: ModelInspectionRecovery,
+    attempt = 0,
+  ): void {
+    const delay = MODEL_RECOVERY_DELAYS_MS[attempt];
+    if (delay === undefined) {
+      // After a sustained failure, only a later lookup can start a new round.
+      recovery.retryAfter = Date.now() + MODEL_RECOVERY_COOLDOWN_MS;
+      return;
+    }
+    recovery.timer = setTimeout(() => {
+      void this.retryModelInspection(id, key, recovery, attempt);
+    }, delay).unref();
+  }
+
+  private async retryModelInspection(
+    id: string,
+    key: string,
+    recovery: ModelInspectionRecovery,
+    attempt: number,
+  ): Promise<void> {
+    if (this.modelRecoveries.get(id) !== recovery) return;
+    // Keep the last result readable while probing. A normal Host probe shares
+    // in-flight work without requesting credential access or invalidating cwd caches.
+    const result = await this.host
+      .request("codexhost/harness/inspect", { harnessId: id })
+      .then((value) => harnessInspectionSchema.parse(value))
+      .catch(() => undefined);
+    if (this.modelRecoveries.get(id) !== recovery) return;
+    if (result === undefined || isTransientModelFailure(result)) {
+      this.scheduleModelRecovery(id, key, recovery, attempt + 1);
+      return;
+    }
+    this.cancelModelRecovery(id);
+    this.inspections.set(key, Promise.resolve(result));
+    this.resolvedInspections.set(key, result);
+    this.inFlightModels = undefined;
+    this.events.emit("codexhost/harness-inspection-changed");
   }
   inspectPreferWarmed(
     id: string,
@@ -252,6 +319,13 @@ export class ChHarnessCatalog {
         return Promise.allSettled([pending.inspection]).then(() => this.inspect(id, cwd, refresh));
       }
       this.invalidate(id);
+    } else if (
+      cwd === undefined &&
+      (this.modelRecoveries.get(id)?.retryAfter ?? Infinity) <= Date.now()
+    ) {
+      this.cancelModelRecovery(id);
+      this.inspections.delete(key);
+      this.resolvedInspections.delete(key);
     }
     let inspection = this.inspections.get(key);
     if (!inspection) {
@@ -286,6 +360,16 @@ export class ChHarnessCatalog {
             this.resolvedInspections.delete(key);
           } else if (this.inspections.get(key) === inspection) {
             this.resolvedInspections.set(key, result);
+            if (
+              cwd === undefined &&
+              id !== "codex" &&
+              !this.closed &&
+              isTransientModelFailure(result)
+            ) {
+              const recovery: ModelInspectionRecovery = {};
+              this.modelRecoveries.set(id, recovery);
+              this.scheduleModelRecovery(id, key, recovery);
+            }
           }
           return result;
         })

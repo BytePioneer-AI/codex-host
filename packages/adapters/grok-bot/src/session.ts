@@ -58,11 +58,15 @@ import {
   asString,
   decodeTranscriptToTurns,
   grokSeq,
+  nextTranscriptPageCursor,
   parseTranscriptPage,
   type GrokPendingApproval,
   type GrokPendingQuestion,
   type ParsedGrokTranscriptEntry,
 } from "./transcript-decoder.js";
+
+const SNAPSHOT_PAGE_LIMIT = 100;
+const MAX_SNAPSHOT_PAGES = 100;
 import type { GrokWatchEvent, GrokWatchManager } from "./watch-manager.js";
 
 export const GROK_BOT_SESSION_CAPABILITIES: HarnessSessionCapabilities = {
@@ -196,8 +200,12 @@ export class GrokBotSession implements HarnessSession {
     this.#streamHealthy = healthy;
     const turn = this.#activeTurn;
     if (!turn || !turn.acceptedByServer) return;
-    if (healthy) this.#stopTurnPolling(turn);
-    else this.#ensureTurnPolling(turn);
+    if (healthy) {
+      this.#stopTurnPolling(turn);
+      if (turn.isAgentRunning) this.#clearSettle(turn);
+    } else {
+      this.#ensureTurnPolling(turn);
+    }
   }
 
   async readSnapshot(): Promise<HarnessResult<HostThreadSnapshot>> {
@@ -210,16 +218,32 @@ export class GrokBotSession implements HarnessSession {
     if (!this.#agentId) return { ok: true, value: { turns: [] } };
     try {
       const client = await this.#options.getClient();
-      const page = await client.listTranscriptEntries({
-        agentId: this.#agentId,
-        sessionId: this.#sessionId,
-        limit: 100,
-      });
-      const entries = parseTranscriptPage(page, this.#agentId, this.#sessionId);
+      const byId = new Map<string, ParsedGrokTranscriptEntry>();
+      let beforeSeq: string | undefined;
+      for (let pageIndex = 0; pageIndex < MAX_SNAPSHOT_PAGES; pageIndex += 1) {
+        const page =
+          asRecord(
+            await client.listTranscriptEntries({
+              agentId: this.#agentId,
+              sessionId: this.#sessionId,
+              limit: SNAPSHOT_PAGE_LIMIT,
+              ...(beforeSeq ? { beforeSeq } : {}),
+            }),
+          ) ?? {};
+        const batch = parseTranscriptPage(page, this.#agentId, this.#sessionId);
+        for (const entry of batch) {
+          const existing = byId.get(entry.entryId);
+          if (!existing || grokSeq(entry.updatedSeq) > grokSeq(existing.updatedSeq)) {
+            byId.set(entry.entryId, entry);
+          }
+        }
+        beforeSeq = nextTranscriptPageCursor(page, batch, beforeSeq);
+        if (!beforeSeq) break;
+      }
       return {
         ok: true,
         value: {
-          turns: decodeTranscriptToTurns(entries, this.harnessId, this.#agentId),
+          turns: decodeTranscriptToTurns([...byId.values()], this.harnessId, this.#agentId),
           ...(this.#nativeRef ? { state: { nativeRef: this.#nativeRef } } : {}),
         },
       };
@@ -518,11 +542,11 @@ export class GrokBotSession implements HarnessSession {
     }
     if (event.type === "agentState" && turn) {
       turn.isAgentRunning = event.isRunning || event.isComposing;
-      if (
-        !turn.isAgentRunning &&
-        this.#hasCompletedAssistantReply(turn) &&
-        this.#pendingInteractions.size === 0
-      ) {
+      if (turn.isAgentRunning) {
+        this.#clearSettle(turn);
+        return;
+      }
+      if (this.#hasCompletedAssistantReply(turn) && this.#pendingInteractions.size === 0) {
         this.#finishTurn(turn, { status: "succeeded" });
       }
       return;
@@ -578,30 +602,32 @@ export class GrokBotSession implements HarnessSession {
         native: entry.approval,
       });
       this.#channel.emit({ kind: "interaction", interaction });
-      clearTimeout(turn.settleTimer);
+      this.#clearSettle(turn);
     }
-    if (entry.question && !this.#hasPendingKey(entry.question.id)) {
+    if (entry.question && !this.#hasPendingKey(entry.question.key)) {
       const interactionId = hostInteractionIdSchema.parse(`q:${entry.question.id}`);
       const interaction = toHostQuestionInteraction(entry.question, turn.turnId, interactionId);
       this.#pendingInteractions.set(interactionId, {
         kind: "question",
-        key: entry.question.id,
+        key: entry.question.key,
         interactionId,
         turnId: turn.turnId,
         interaction,
         native: entry.question,
       });
       this.#channel.emit({ kind: "interaction", interaction });
-      clearTimeout(turn.settleTimer);
+      this.#clearSettle(turn);
     }
 
     if (entry.role === "tool" && entry.toolCall) {
+      this.#clearSettle(turn);
       this.#projectToolEntry(turn, entry);
       return;
     }
     if (entry.role !== "assistant") return;
 
     if (entry.reasoning) {
+      if (entry.isStreaming) this.#clearSettle(turn);
       const rKey = `reasoning:${entry.entryId}`;
       if (!turn.startedItems.has(rKey)) {
         const itemId = hostItemIdSchema.parse(rKey);
@@ -677,8 +703,7 @@ export class GrokBotSession implements HarnessSession {
       });
       if (this.#pendingInteractions.size === 0) this.#armSettle(turn);
     } else if (entry.isStreaming) {
-      clearTimeout(turn.settleTimer);
-      turn.settleTimer = undefined;
+      this.#clearSettle(turn);
     }
   }
 
@@ -739,6 +764,12 @@ export class GrokBotSession implements HarnessSession {
           },
         },
       });
+      if (
+        (!this.#streamHealthy || !turn.isAgentRunning) &&
+        this.#hasCompletedAssistantReply(turn)
+      ) {
+        this.#armSettle(turn);
+      }
     }
   }
 
@@ -763,12 +794,34 @@ export class GrokBotSession implements HarnessSession {
     return false;
   }
 
+  #clearSettle(turn: ActiveTurnState): void {
+    if (turn.settleTimer) {
+      clearTimeout(turn.settleTimer);
+      turn.settleTimer = undefined;
+    }
+  }
+
+  #hasRunningTool(turn: ActiveTurnState): boolean {
+    for (const item of turn.startedItems.values()) {
+      if (item.type === "toolExecution" && !item.completed) return true;
+    }
+    return false;
+  }
+
+  #canSettleTurn(turn: ActiveTurnState): boolean {
+    if (this.#activeTurn !== turn || this.#pendingInteractions.size > 0) return false;
+    if (this.#streamHealthy && turn.isAgentRunning) return false;
+    if (this.#hasRunningTool(turn)) return false;
+    return true;
+  }
+
   #armSettle(turn: ActiveTurnState): void {
-    clearTimeout(turn.settleTimer);
-    const delayMs = turn.isAgentRunning ? this.#settleDelayMs : Math.min(this.#settleDelayMs, 250);
+    this.#clearSettle(turn);
+    if (!this.#canSettleTurn(turn)) return;
+    const delayMs = this.#streamHealthy ? Math.min(this.#settleDelayMs, 250) : this.#settleDelayMs;
     turn.settleTimer = setTimeout(() => {
       turn.settleTimer = undefined;
-      if (this.#activeTurn === turn && this.#pendingInteractions.size === 0) {
+      if (this.#canSettleTurn(turn)) {
         this.#finishTurn(turn, { status: "succeeded" });
       }
     }, delayMs);
@@ -786,13 +839,24 @@ export class GrokBotSession implements HarnessSession {
     key: string,
     reason: "responded" | "cancelled" | "expired" | "superseded",
   ): void {
+    let closedAny = false;
     for (const [id, record] of [...this.#pendingInteractions.entries()]) {
       if (record.key !== key) continue;
+      closedAny = true;
       this.#pendingInteractions.delete(id);
       this.#channel.emit({
         kind: "event",
         event: { type: "interaction.closed", interactionId: id, turnId: record.turnId, reason },
       });
+    }
+    const turn = this.#activeTurn;
+    if (
+      closedAny &&
+      turn &&
+      this.#pendingInteractions.size === 0 &&
+      this.#hasCompletedAssistantReply(turn)
+    ) {
+      this.#armSettle(turn);
     }
   }
 
@@ -813,7 +877,7 @@ export class GrokBotSession implements HarnessSession {
   #finishTurn(turn: ActiveTurnState, outcome: TurnOutcome): void {
     if (this.#activeTurn !== turn) return;
     this.#activeTurn = null;
-    clearTimeout(turn.settleTimer);
+    this.#clearSettle(turn);
     this.#stopTurnPolling(turn);
     this.#closeAllInteractionsForTurn(turn.turnId, "cancelled");
 

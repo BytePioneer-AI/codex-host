@@ -39,6 +39,7 @@ export interface GrokFormField {
 
 export interface GrokPendingQuestion {
   readonly id: string;
+  readonly key: string;
   readonly kind:
     "widget" | "user-form" | "secret-request" | "messaging-card-choice" | "messaging-card-form";
   readonly agentId: string;
@@ -261,8 +262,10 @@ export function extractGrokQuestion(
         if (label && value) options.push({ value, label });
       }
       if (options.length > 0) {
+        const key = `widget:${agentId}:${entryId}`;
         return {
-          id: `widget:${agentId}:${entryId}`,
+          id: key,
+          key,
           kind: "widget",
           agentId,
           sessionId,
@@ -283,8 +286,10 @@ export function extractGrokQuestion(
     if (!status || status === "pending" || status === "open") {
       const fields = parseFormFields(Array.isArray(form["fields"]) ? form["fields"] : []);
       if (fields.length > 0) {
+        const key = `form:${agentId}:${entryId}`;
         return {
-          id: `form:${agentId}:${entryId}`,
+          id: key,
+          key,
           kind: "user-form",
           agentId,
           sessionId,
@@ -304,8 +309,10 @@ export function extractGrokQuestion(
       const name =
         asString(sec["name"] ?? sec["secretName"] ?? sec["secret_name"] ?? sec["key"]).trim() ||
         "SECRET";
+      const key = `secret:${agentId}:${entryId}`;
       return {
-        id: `secret:${agentId}:${entryId}`,
+        id: key,
+        key,
         kind: "secret-request",
         agentId,
         sessionId,
@@ -368,6 +375,7 @@ export function parseGrokMessagingCard(
       return {
         question: {
           id: `${key}:form:${version}`,
+          key,
           kind: "messaging-card-form",
           agentId,
           sessionId,
@@ -399,6 +407,7 @@ export function parseGrokMessagingCard(
       return {
         question: {
           id: `${key}:choice:${version}`,
+          key,
           kind: "messaging-card-choice",
           agentId,
           sessionId,

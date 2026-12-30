@@ -270,6 +270,22 @@ export function compareGrokEntries(
   return left.createdAtMs - right.createdAtMs;
 }
 
+export function nextTranscriptPageCursor(
+  page: Record<string, unknown>,
+  entries: readonly ParsedGrokTranscriptEntry[],
+  beforeSeq?: string,
+): string | undefined {
+  if (page["hasMore"] === false || page["has_more"] === false) return undefined;
+  const explicit = grokSeq(page["nextBeforeSeq"] ?? page["next_before_seq"]);
+  let oldest = 0n;
+  for (const entry of entries) {
+    const seq = grokSeq(entry.seq);
+    if (seq > 0n && (oldest === 0n || seq < oldest)) oldest = seq;
+  }
+  const next = explicit > 0n ? explicit : oldest;
+  return next > 1n && (!beforeSeq || next < grokSeq(beforeSeq)) ? next.toString() : undefined;
+}
+
 export function parseTranscriptPage(
   page: unknown,
   agentId: string,

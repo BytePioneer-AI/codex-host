@@ -10,6 +10,7 @@ import {
   compareGrokEntries,
   grokSeq,
   maxSeqString,
+  nextTranscriptPageCursor,
   parseTranscriptPage,
   type ParsedGrokTranscriptEntry,
 } from "./transcript-decoder.js";
@@ -80,22 +81,6 @@ function cursorRecoveryHint(frame: Record<string, unknown>): string {
     if (value > max) max = value;
   }
   return max.toString();
-}
-
-function nextPageCursor(
-  page: Record<string, unknown>,
-  entries: readonly ParsedGrokTranscriptEntry[],
-  beforeSeq?: string,
-): string | undefined {
-  if (page["hasMore"] === false || page["has_more"] === false) return undefined;
-  const explicit = grokSeq(page["nextBeforeSeq"] ?? page["next_before_seq"]);
-  let oldest = 0n;
-  for (const entry of entries) {
-    const seq = grokSeq(entry.seq);
-    if (seq > 0n && (oldest === 0n || seq < oldest)) oldest = seq;
-  }
-  const next = explicit > 0n ? explicit : oldest;
-  return next > 1n && (!beforeSeq || next < grokSeq(beforeSeq)) ? next.toString() : undefined;
 }
 
 /**
@@ -267,7 +252,7 @@ export class GrokWatchManager {
         if (grokSeq(entry.updatedSeq) > floor || floor === 0n) collected.push(entry);
       }
       if (batch.some((entry) => grokSeq(entry.seq) > 0n && grokSeq(entry.seq) <= floor)) break;
-      beforeSeq = nextPageCursor(rawPage, batch, beforeSeq);
+      beforeSeq = nextTranscriptPageCursor(rawPage, batch, beforeSeq);
       if (!beforeSeq) break;
     }
 

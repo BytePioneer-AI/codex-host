@@ -685,4 +685,409 @@ describe("GrokBotAdapter & GrokBotSession end-to-end against local Mock ConnectR
     await session.close();
     await out.done;
   });
+
+  it("waits for native idle state before completing a turn across intermediate replies and tools", async () => {
+    server.onUnary = (method) => {
+      if (method === "ListGrokBotAgents") return { body: { agents: [] } };
+      if (method === "ListGrokBotTranscriptEntries") {
+        return { body: { entries: [], current_updated_seq: "1", generation: 1, has_more: false } };
+      }
+      if (method === "SendGrokBotUserMessage") return { body: { dispatched: true, delivery: 1 } };
+      return { body: { ok: true } };
+    };
+
+    await signIn();
+    const opened = await adapter.open({
+      kind: "resume",
+      nativeRef: nativeSessionRefSchema.parse({
+        harnessId: GROK_BOT_HARNESS_ID,
+        nativeSessionId: "bot-running",
+        formatVersion: 1,
+      }),
+      cwd: emptyCwd,
+    });
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    const session = opened.value;
+    const out = collectOutputs(session);
+    const watch = await server.waitForWatchStream(0);
+
+    const turnId = hostTurnIdSchema.parse("turn-multi-step");
+    expect(
+      await session.execute({
+        type: "turn.start",
+        turnId,
+        input: [{ type: "text", text: "Do a multi-step cloud task" }],
+      }),
+    ).toEqual({ ok: true, value: { turnId } });
+
+    watch.sendFrame({
+      agent_state: { agent_id: "bot-running", is_running: true, is_composing_message: false },
+    });
+    watch.sendFrame({
+      rows: {
+        agent_id: "bot-running",
+        generation: 1,
+        entries: [
+          {
+            id: "a-step-1",
+            seq: "2",
+            updated_seq: "2",
+            role: "assistant",
+            text: "Working on step 1...",
+            is_streaming: false,
+          },
+        ],
+      },
+    });
+    await out.waitFor((list) =>
+      list.some(
+        (o) =>
+          o.kind === "event" &&
+          o.event.type === "item.completed" &&
+          o.event.snapshot.item.type === "agentMessage" &&
+          o.event.snapshot.item.text === "Working on step 1...",
+      ),
+    );
+
+    // Wait well past settleDelayMs (60ms) while agent is still running
+    await new Promise((r) => setTimeout(r, 160));
+    expect(out.received.some((o) => o.kind === "event" && o.event.type === "turn.completed")).toBe(
+      false,
+    );
+
+    // Emit tool execution and composing state; turn must still stay active
+    watch.sendFrame({
+      rows: {
+        agent_id: "bot-running",
+        generation: 1,
+        entries: [
+          {
+            id: "tool-1",
+            seq: "3",
+            updated_seq: "3",
+            kind: "tool-call",
+            event: { type: "search", status: "running", summary: "Searching docs" },
+          },
+        ],
+      },
+    });
+    watch.sendFrame({
+      rows: {
+        agent_id: "bot-running",
+        generation: 1,
+        entries: [
+          {
+            id: "tool-1",
+            seq: "3",
+            updated_seq: "4",
+            kind: "tool-call",
+            event: { type: "search", status: "completed", summary: "Found 3 docs" },
+          },
+        ],
+      },
+    });
+    watch.sendFrame({
+      agent_state: { agent_id: "bot-running", is_running: false, is_composing_message: true },
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    expect(out.received.some((o) => o.kind === "event" && o.event.type === "turn.completed")).toBe(
+      false,
+    );
+
+    // Emit final reply, still waiting until native agent goes idle
+    watch.sendFrame({
+      rows: {
+        agent_id: "bot-running",
+        generation: 1,
+        entries: [
+          {
+            id: "a-step-2",
+            seq: "4",
+            updated_seq: "5",
+            role: "assistant",
+            text: "All steps complete.",
+            is_streaming: false,
+          },
+        ],
+      },
+    });
+    await out.waitFor((list) =>
+      list.some(
+        (o) =>
+          o.kind === "event" &&
+          o.event.type === "item.completed" &&
+          o.event.snapshot.item.type === "agentMessage" &&
+          o.event.snapshot.item.text === "All steps complete.",
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 100));
+    expect(out.received.some((o) => o.kind === "event" && o.event.type === "turn.completed")).toBe(
+      false,
+    );
+
+    watch.sendFrame({
+      agent_state: { agent_id: "bot-running", is_running: false, is_composing_message: false },
+    });
+    await out.waitFor((list) =>
+      list.some(
+        (o) =>
+          o.kind === "event" &&
+          o.event.type === "turn.completed" &&
+          o.event.turnId === turnId &&
+          o.event.outcome.status === "succeeded",
+      ),
+    );
+    expect(
+      out.received.some((o) => o.kind === "event" && o.event.type === "turn.autonomous.completed"),
+    ).toBe(false);
+
+    await session.close();
+    await out.done;
+  });
+
+  it("paginates transcript history in readSnapshot() across >100 entries without splitting turns", async () => {
+    const allEntries: Array<Record<string, unknown>> = [];
+    for (let turn = 1; turn <= 60; turn += 1) {
+      const userSeq = turn * 2 - 1;
+      const assistantSeq = turn * 2;
+      allEntries.push(
+        {
+          id: `u-${turn}`,
+          seq: String(userSeq),
+          updated_seq: String(userSeq),
+          role: "user",
+          text: `Prompt ${turn}`,
+        },
+        {
+          id: `a-${turn}`,
+          seq: String(assistantSeq),
+          updated_seq: String(assistantSeq),
+          role: "assistant",
+          text: `Reply ${turn}`,
+          is_streaming: false,
+        },
+      );
+    }
+    // Total 120 entries; return newest-first slices with page boundary splitting turn 21
+    // (page 1 has seq 42..120 starting at assistant a-21; page 2 has seq 1..41 ending at user u-21).
+    const requestedBeforeSeq: Array<string | undefined> = [];
+    server.onUnary = (method, body) => {
+      if (method === "ListGrokBotAgents") return { body: { agents: [] } };
+      if (method === "ListGrokBotTranscriptEntries") {
+        const beforeSeq = body["before_seq"] === undefined ? undefined : String(body["before_seq"]);
+        requestedBeforeSeq.push(beforeSeq);
+        if (!beforeSeq) {
+          return {
+            body: {
+              entries: allEntries.slice(41),
+              has_more: true,
+              next_before_seq: "42",
+              generation: 1,
+            },
+          };
+        }
+        return {
+          body: {
+            entries: allEntries.slice(0, 41),
+            has_more: false,
+            generation: 1,
+          },
+        };
+      }
+      return { body: {} };
+    };
+
+    await signIn();
+    const opened = await adapter.open({
+      kind: "resume",
+      nativeRef: nativeSessionRefSchema.parse({
+        harnessId: GROK_BOT_HARNESS_ID,
+        nativeSessionId: "bot-long-history",
+        formatVersion: 1,
+      }),
+      cwd: emptyCwd,
+    });
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+
+    const snap = await opened.value.readSnapshot();
+    expect(snap.ok).toBe(true);
+    if (!snap.ok) return;
+
+    expect(requestedBeforeSeq).toContain(undefined);
+    expect(requestedBeforeSeq).toContain("42");
+    expect(snap.value.turns).toHaveLength(60);
+    expect(snap.value.turns[0]?.nativeTurnRef.nativeTurnKey).toBe("u:u-1");
+    expect(snap.value.turns[20]?.nativeTurnRef.nativeTurnKey).toBe("u:u-21");
+    expect(snap.value.turns[20]?.items[0]?.item).toMatchObject({
+      type: "agentMessage",
+      text: "Reply 21",
+    });
+    expect(snap.value.turns[59]?.nativeTurnRef.nativeTurnKey).toBe("u:u-60");
+
+    await opened.value.close();
+  });
+
+  it("closes pending choice and form messaging card questions when settled remotely", async () => {
+    server.onUnary = (method) => {
+      if (method === "ListGrokBotAgents") return { body: { agents: [] } };
+      if (method === "ListGrokBotTranscriptEntries") {
+        return { body: { entries: [], current_updated_seq: "1", generation: 1, has_more: false } };
+      }
+      if (method === "SendGrokBotUserMessage") return { body: { dispatched: true, delivery: 1 } };
+      return { body: { ok: true } };
+    };
+
+    await signIn();
+    const opened = await adapter.open({
+      kind: "resume",
+      nativeRef: nativeSessionRefSchema.parse({
+        harnessId: GROK_BOT_HARNESS_ID,
+        nativeSessionId: "bot-cards",
+        formatVersion: 1,
+      }),
+      cwd: emptyCwd,
+    });
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    const session = opened.value;
+    const out = collectOutputs(session);
+    const watch = await server.waitForWatchStream(0);
+
+    const turnId = hostTurnIdSchema.parse("turn-settled-cards");
+    expect(
+      await session.execute({
+        type: "turn.start",
+        turnId,
+        input: [{ type: "text", text: "Ask me with messaging cards" }],
+      }),
+    ).toEqual({ ok: true, value: { turnId } });
+
+    watch.sendFrame({
+      rows: {
+        agent_id: "bot-cards",
+        generation: 1,
+        entries: [
+          {
+            id: "e-choice-card",
+            seq: "2",
+            updated_seq: "2",
+            role: "assistant",
+            message: {
+              card: {
+                card_id: "mc-choice",
+                version: 1,
+                state: "GROK_BOT_MESSAGING_CARD_STATE_PENDING",
+                kind: 2,
+                title: "Pick target",
+                options: [
+                  { id: "a", label: "Alpha" },
+                  { id: "b", label: "Beta" },
+                ],
+              },
+            },
+          },
+          {
+            id: "e-form-card",
+            seq: "3",
+            updated_seq: "3",
+            role: "assistant",
+            message: {
+              card: {
+                card_id: "mc-form",
+                version: 2,
+                state: 1,
+                kind: 3,
+                title: "Provide token",
+                fields: [{ id: "token", label: "Token", required: true }],
+              },
+            },
+          },
+          {
+            id: "e-reply",
+            seq: "4",
+            updated_seq: "4",
+            role: "assistant",
+            text: "Waiting for your answers.",
+            is_streaming: false,
+          },
+        ],
+      },
+    });
+
+    await out.waitFor((list) => list.filter((o) => o.kind === "interaction").length === 2);
+
+    // Native agent goes idle while both cards are still pending -> turn must remain open
+    watch.sendFrame({ agent_state: { agent_id: "bot-cards", is_running: false } });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(out.received.some((o) => o.kind === "event" && o.event.type === "turn.completed")).toBe(
+      false,
+    );
+
+    // Settle both cards remotely (with bumped version) -> both Host interactions close and turn finishes
+    watch.sendFrame({
+      rows: {
+        agent_id: "bot-cards",
+        generation: 1,
+        entries: [
+          {
+            id: "e-choice-card",
+            seq: "2",
+            updated_seq: "5",
+            role: "assistant",
+            message: {
+              card: {
+                card_id: "mc-choice",
+                version: 2,
+                state: "GROK_BOT_MESSAGING_CARD_STATE_ANSWERED",
+                kind: 2,
+              },
+            },
+          },
+          {
+            id: "e-form-card",
+            seq: "3",
+            updated_seq: "6",
+            role: "assistant",
+            message: {
+              card: {
+                card_id: "mc-form",
+                version: 3,
+                state: 2,
+                kind: 3,
+              },
+            },
+          },
+        ],
+      },
+    });
+
+    await out.waitFor(
+      (list) =>
+        list.filter((o) => o.kind === "event" && o.event.type === "interaction.closed").length ===
+          2 &&
+        list.some(
+          (o) =>
+            o.kind === "event" &&
+            o.event.type === "turn.completed" &&
+            o.event.turnId === turnId &&
+            o.event.outcome.status === "succeeded",
+        ),
+    );
+
+    const closedIds = out.received
+      .filter(
+        (
+          o,
+        ): o is Extract<HarnessOutput, { kind: "event"; event: { type: "interaction.closed" } }> =>
+          o.kind === "event" && o.event.type === "interaction.closed",
+      )
+      .map((o) => o.event.interactionId)
+      .sort();
+    expect(closedIds).toEqual(["q:card:mc-choice:choice:1", "q:card:mc-form:form:2"]);
+
+    await session.close();
+    await out.done;
+  });
 });

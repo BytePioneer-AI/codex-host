@@ -771,13 +771,11 @@ export class WebGroups {
       else this.visibility.delete(parsed.roomId);
       if (result.room !== null && this.reconcileMemberInteractions) {
         for (const member of result.room.members) {
-          if (member.status === "removed") continue;
-          if (member.hostId === undefined || member.hostId === peer.hostId) {
-            this.reconcileMemberInteractions({
-              hostId: peer.hostId,
-              threadId: member.threadId,
-            });
-          }
+          if (member.status === "removed" || member.hostId !== undefined) continue;
+          this.reconcileMemberInteractions({
+            hostId: peer.hostId,
+            threadId: member.threadId,
+          });
         }
       }
       return {

@@ -96,9 +96,15 @@ if (args[0] === "login" && args.includes("--device-auth")) {
     }, 80);
   }
 } else if (args[0] === "status") {
-  if (process.env.MOCK_GROK_STATUS_EXIT) process.exit(Number(process.env.MOCK_GROK_STATUS_EXIT));
-  if (process.env.MOCK_GROK_STATUS_JSON) process.stdout.write(process.env.MOCK_GROK_STATUS_JSON);
-  process.exit(0);
+  if (process.env.MOCK_GROK_STATUS_MODE === "ignore-sigterm") {
+    if (process.env.MOCK_GROK_PID_FILE) writeFileSync(process.env.MOCK_GROK_PID_FILE, String(process.pid));
+    process.on("SIGTERM", () => {});
+    setInterval(() => {}, 10_000);
+  } else {
+    if (process.env.MOCK_GROK_STATUS_EXIT) process.exit(Number(process.env.MOCK_GROK_STATUS_EXIT));
+    if (process.env.MOCK_GROK_STATUS_JSON) process.stdout.write(process.env.MOCK_GROK_STATUS_JSON);
+    process.exit(0);
+  }
 } else if (args[0] === "logout") {
   rmSync(path.join(grokHome, "auth.json"), { force: true });
   process.exit(0);
@@ -808,6 +814,11 @@ describe("GrokAdapter.auth capability", () => {
       removable: false,
       switchable: false,
     });
+    expect(withStaleSlot.accounts.find((a) => a.id === "oauth-old")).toMatchObject({
+      active: false,
+      removable: true,
+      switchable: false,
+    });
     await expect(
       adapter.auth.handle({
         harnessId: GROK_ID,
@@ -896,4 +907,42 @@ describe("GrokAdapter.auth capability", () => {
     const callsAfterEnv = (await readFile(logFile, "utf8")).trim().split("\n").length;
     expect(callsAfterEnv).toBe(callsBeforeEnv);
   });
+
+  it("returns unauthenticated within the 3s probe deadline when `grok status` ignores SIGTERM", async () => {
+    const root = await makeTempDir("codexhost-grok-status-timeout-");
+    const grokHome = path.join(root, "grok-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    const pidFile = path.join(root, "mock-status.pid");
+    const { command: mockCli } = await createMockGrokCli(root);
+    await mkdir(grokHome, { recursive: true });
+
+    const adapter = new GrokAdapter({
+      command: mockCli,
+      environment: {
+        GROK_HOME: grokHome,
+        MOCK_GROK_STATUS_MODE: "ignore-sigterm",
+        MOCK_GROK_PID_FILE: pidFile,
+      },
+      authSlotsDir,
+    });
+    adapters.push(adapter);
+
+    const startedAt = Date.now();
+    try {
+      const status = await adapter.auth.handle({ harnessId: GROK_ID, action: "status" });
+      const elapsedMs = Date.now() - startedAt;
+      expect(status.authenticated).toBe(false);
+      expect(elapsedMs).toBeLessThan(5_000);
+    } finally {
+      const rawPid = await readFile(pidFile, "utf8").catch(() => "");
+      const pid = Number(rawPid.trim());
+      if (Number.isInteger(pid) && pid > 0) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // Already exited.
+        }
+      }
+    }
+  }, 15_000);
 });

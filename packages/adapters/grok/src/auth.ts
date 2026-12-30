@@ -243,13 +243,23 @@ async function probeGrokCliAuthStatus(
       delete probeEnv[key];
     }
   }
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const output = await runInstallationCommand(
+    const commandPromise = runInstallationCommand(
       resolveExecutable(probeEnv),
       ["status"],
       probeEnv,
       STATUS_PROBE_TIMEOUT_MS,
     );
+    commandPromise.catch(() => {});
+    const output = await Promise.race([
+      commandPromise,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), STATUS_PROBE_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+    if (output === null) return null;
     const parsed = JSON.parse(stripAnsi(output).trim()) as unknown;
     if (!isRecord(parsed) || parsed.isAuthenticated !== true || parsed.hasAccessToken === false)
       return null;
@@ -257,6 +267,8 @@ async function probeGrokCliAuthStatus(
     return identityFromRecord(parsed, "Grok Account");
   } catch {
     return null;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -653,7 +665,7 @@ export class GrokAuthCapability implements HarnessAuthCapability {
           authKind: slot.authKind,
           active: isActive && slotAvailable,
           removable: true,
-          switchable: true,
+          switchable: liveState.kind !== "unified-oidc",
           ...(slot.cachedQuotaSummary ? { cachedQuotaSummary: slot.cachedQuotaSummary } : {}),
           updatedAt: slot.updatedAt,
         });

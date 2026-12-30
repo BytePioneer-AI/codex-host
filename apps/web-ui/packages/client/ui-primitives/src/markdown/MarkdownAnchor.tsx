@@ -146,15 +146,16 @@ export function MarkdownTextLinks({ value }: { readonly value: string }): ReactN
   const parts: ReactNode[] = [];
   let offset = 0;
   for (const match of value.matchAll(pattern)) {
-    const href = match[0];
+    const href = match[1] ?? match[0];
     if (!href) continue;
-    parts.push(value.slice(offset, match.index));
+    const start = match.index + (match[0].length - href.length);
+    parts.push(value.slice(offset, start));
     parts.push(
-      <MarkdownAnchor key={match.index} href={href} glyph={false}>
+      <MarkdownAnchor key={start} href={href} glyph={false}>
         {[href]}
       </MarkdownAnchor>,
     );
-    offset = match.index + href.length;
+    offset = start + href.length;
   }
   if (offset === 0) return value;
   parts.push(value.slice(offset));

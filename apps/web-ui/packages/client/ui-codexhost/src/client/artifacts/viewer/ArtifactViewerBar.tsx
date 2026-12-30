@@ -2,19 +2,19 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
-  ArrowDown01Icon,
-  ArrowLeft01Icon,
-  ArrowRight02Icon,
-  ArrowUpRight01Icon,
-  Comment01Icon,
-  Download01Icon,
-  GitCompareIcon,
-  LeftToRightListBulletIcon,
-  MoreHorizontalIcon,
-  PencilEdit01Icon,
-  Share01Icon,
-  ViewIcon,
-} from "@hugeicons/core-free-icons";
+  AltArrowDownIcon,
+  AltArrowLeftIcon,
+  ArrowRightIcon,
+  ArrowRightUpIcon,
+  ChatRoundIcon,
+  DownloadIcon,
+  EyeIcon,
+  GitDiffIcon,
+  ListUnorderedIcon,
+  MenuDotsIcon,
+  Pen2Icon,
+  ShareIcon,
+} from "@solar-icons/react/linear";
 import type {
   ArtifactKind,
   ArtifactSummary,
@@ -57,6 +57,7 @@ export interface ArtifactViewerBarProps {
   readonly mode: ArtifactViewerMode;
   readonly layoutTier: ViewerLayoutTier;
   readonly surface: "sidebar" | "main" | "sheet";
+  readonly disableWindowDrag?: boolean | undefined;
   readonly isDeleted: boolean;
   readonly canEdit: boolean;
   readonly showEditTab?: boolean | undefined;
@@ -116,6 +117,7 @@ export function ArtifactViewerBar({
   mode,
   layoutTier,
   surface,
+  disableWindowDrag = false,
   isDeleted,
   canEdit,
   showEditTab,
@@ -180,19 +182,19 @@ export function ArtifactViewerBar({
     const readOption: SlidingTabOption<ArtifactViewerMode> = iconOnlyModes
       ? {
           value: "read",
-          icon: <UiIcon icon={ViewIcon} size={14} />,
+          icon: <UiIcon icon={EyeIcon} size={14} />,
           title: t("mode.read"),
           ariaLabel: t("mode.read"),
         }
       : {
           value: "read",
           label: t("mode.read"),
-          ...(showWordButtons ? { icon: <UiIcon icon={ViewIcon} size={13} /> } : {}),
+          ...(showWordButtons ? { icon: <UiIcon icon={EyeIcon} size={13} /> } : {}),
         };
     const compareOption: SlidingTabOption<ArtifactViewerMode> = iconOnlyModes
       ? {
           value: "compare",
-          icon: <UiIcon icon={GitCompareIcon} size={14} />,
+          icon: <UiIcon icon={GitDiffIcon} size={14} />,
           title: t("mode.compare"),
           ariaLabel: t("mode.compare"),
           disabled: compareDisabled,
@@ -200,7 +202,7 @@ export function ArtifactViewerBar({
       : {
           value: "compare",
           label: t("mode.compare"),
-          ...(showWordButtons ? { icon: <UiIcon icon={GitCompareIcon} size={13} /> } : {}),
+          ...(showWordButtons ? { icon: <UiIcon icon={GitDiffIcon} size={13} /> } : {}),
           disabled: compareDisabled,
         };
     const base: SlidingTabOption<ArtifactViewerMode>[] = [readOption];
@@ -212,7 +214,7 @@ export function ArtifactViewerBar({
         iconOnlyModes
           ? {
               value: "edit",
-              icon: <UiIcon icon={PencilEdit01Icon} size={14} />,
+              icon: <UiIcon icon={Pen2Icon} size={14} />,
               title: t("mode.edit"),
               ariaLabel: t("mode.edit"),
               disabled: !canEdit || isDeleted,
@@ -220,7 +222,7 @@ export function ArtifactViewerBar({
           : {
               value: "edit",
               label: t("mode.edit"),
-              ...(showWordButtons ? { icon: <UiIcon icon={PencilEdit01Icon} size={13} /> } : {}),
+              ...(showWordButtons ? { icon: <UiIcon icon={Pen2Icon} size={13} /> } : {}),
               disabled: !canEdit || isDeleted,
             },
       );
@@ -312,6 +314,7 @@ export function ArtifactViewerBar({
           surface === "main" && css.barMain,
         )}
         data-artifact-viewer-bar=""
+        data-window-drag={(surface === "main" && !disableWindowDrag) || undefined}
       >
         <div className={css.left}>
           {leadingSlot}
@@ -322,7 +325,7 @@ export function ArtifactViewerBar({
                 size="sm"
                 className={clsx(css.barButton, css.iconButton)}
                 aria-label={backLabel}
-                icon={<UiIcon icon={ArrowLeft01Icon} size={15} />}
+                icon={<UiIcon icon={AltArrowLeftIcon} size={15} />}
                 onClick={onBack}
               />
             </Tooltip>
@@ -336,7 +339,7 @@ export function ArtifactViewerBar({
                 className={clsx(css.barButton, css.iconButton)}
                 aria-label={t("action.outline")}
                 aria-pressed={outlineOpen}
-                icon={<UiIcon icon={LeftToRightListBulletIcon} size={15} />}
+                icon={<UiIcon icon={ListUnorderedIcon} size={15} />}
                 onClick={onToggleOutline}
               />
             </Tooltip>
@@ -390,12 +393,12 @@ export function ArtifactViewerBar({
                     onClick={() => setCompareFromMenuOpen((prev) => !prev)}
                   >
                     <span>{t("version.label", { version: compareFromVersion })}</span>
-                    <UiIcon icon={ArrowDown01Icon} size={11} />
+                    <UiIcon icon={AltArrowDownIcon} size={11} />
                   </Button>
                 }
               />
               <span className={css.compareArrow} aria-hidden="true">
-                <UiIcon icon={ArrowRight02Icon} size={12} />
+                <UiIcon icon={ArrowRightIcon} size={12} />
               </span>
               <Menu
                 open={compareToMenuOpen}
@@ -424,7 +427,7 @@ export function ArtifactViewerBar({
                     onClick={() => setCompareToMenuOpen((prev) => !prev)}
                   >
                     <span>{t("version.label", { version: compareToVersion })}</span>
-                    <UiIcon icon={ArrowDown01Icon} size={11} />
+                    <UiIcon icon={AltArrowDownIcon} size={11} />
                   </Button>
                 }
               />
@@ -459,7 +462,7 @@ export function ArtifactViewerBar({
                   onClick={() => setVersionMenuOpen((prev) => !prev)}
                 >
                   <span>{t("version.label", { version: activeVersion })}</span>
-                  <UiIcon icon={ArrowDown01Icon} size={11} />
+                  <UiIcon icon={AltArrowDownIcon} size={11} />
                 </Button>
               }
             />
@@ -490,7 +493,7 @@ export function ArtifactViewerBar({
                 className={clsx(css.barButton, !showWordButtons && css.iconButton)}
                 aria-label={originSessionTooltip}
                 data-artifact-open-origin-session=""
-                icon={<UiIcon icon={ArrowUpRight01Icon} size={14} />}
+                icon={<UiIcon icon={ArrowRightUpIcon} size={14} />}
                 onClick={onOpenOriginSession}
               >
                 {showWordButtons ? t("action.goToOriginSession") : undefined}
@@ -508,7 +511,7 @@ export function ArtifactViewerBar({
                 )}
                 aria-label={t("annotations.title")}
                 aria-pressed={commentsOpen}
-                icon={<UiIcon icon={Comment01Icon} size={14} />}
+                icon={<UiIcon icon={ChatRoundIcon} size={14} />}
                 onClick={onToggleComments}
               >
                 {commentsCount > 0 ? (
@@ -529,7 +532,7 @@ export function ArtifactViewerBar({
                   className={clsx(css.barButton, !showWordButtons && css.iconButton)}
                   aria-label={t("share.button")}
                   aria-expanded={shareOpen}
-                  icon={<UiIcon icon={Share01Icon} size={14} />}
+                  icon={<UiIcon icon={ShareIcon} size={14} />}
                   onClick={() => onToggleShare(shareBtnWrapRef.current)}
                 >
                   {showWordButtons ? t("share.button") : undefined}
@@ -554,7 +557,7 @@ export function ArtifactViewerBar({
                     size="sm"
                     className={clsx(css.barButton, !showWordButtons && css.iconButton)}
                     aria-label={t("action.export")}
-                    icon={<UiIcon icon={Download01Icon} size={14} />}
+                    icon={<UiIcon icon={DownloadIcon} size={14} />}
                     onClick={() => setExportMenuOpen((prev) => !prev)}
                   >
                     {showWordButtons ? t("action.export") : undefined}
@@ -589,7 +592,7 @@ export function ArtifactViewerBar({
                     size="sm"
                     className={clsx(css.barButton, css.iconButton)}
                     aria-label={t("action.more")}
-                    icon={<UiIcon icon={MoreHorizontalIcon} size={15} />}
+                    icon={<UiIcon icon={MenuDotsIcon} size={15} />}
                     onClick={() => setMoreMenuOpen((prev) => !prev)}
                   />
                 </Tooltip>

@@ -766,9 +766,10 @@ export function snapshotFromHistory(
       !manualCompactions.has(text(row.id))
     )
       continue;
-    // Native continuations include both internal context and real user steer messages.
-    // Only context-only wrappers and explicit meta rows are hidden; user text stays
-    // on the active Turn without changing its native identity or pending Tools.
+    // Native notifications can include instructions after the XML. The same text
+    // pasted by a user is still a prompt, so rely on the native interaction type.
+    const notification = data.__codebuddyInteractionType === "notification";
+    // Real user steer messages stay on the active Turn with its pending Tools.
     if (
       row.type === "message" &&
       row.role === "user" &&
@@ -785,7 +786,9 @@ export function snapshotFromHistory(
             "",
           )
           .trim().length === 0;
-      if (data.isMeta === true || contextOnly) continue;
+      if (notification || data.isMeta === true || contextOnly) {
+        continue;
+      }
       if (current) {
         if (body) current.input.push({ type: "text", text: body });
         continue;
@@ -817,6 +820,12 @@ export function snapshotFromHistory(
       continue;
     }
     if (row.type === "message" && row.role === "user") {
+      const prompt =
+        supportsNativeCommands && data.agent === "compact"
+          ? "/compact"
+          : localCommand
+            ? `${localCommand[1]}${localCommand[2] ? ` ${localCommand[2]}` : ""}`
+            : body;
       current = {
         nativeTurnRef: nativeTurnRefSchema.parse({
           harnessId: profile.harnessId,
@@ -824,17 +833,7 @@ export function snapshotFromHistory(
           nativeTurnKey: row.id,
           formatVersion: 1,
         }),
-        input: [
-          {
-            type: "text",
-            text:
-              supportsNativeCommands && data.agent === "compact"
-                ? "/compact"
-                : localCommand
-                  ? `${localCommand[1]}${localCommand[2] ? ` ${localCommand[2]}` : ""}`
-                  : body,
-          },
-        ],
+        input: notification ? [] : [{ type: "text", text: prompt }],
         items: [],
         outcome: { status: "unknown", reason: "Native terminal outcome was not recorded" },
         ...(typeof row.timestamp === "number" ? { startedAtMs: row.timestamp } : {}),

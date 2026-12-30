@@ -1,6 +1,6 @@
 /** Non-overlapping top action strip displayed whenever the active artifact has unsent annotation drafts. */
 import type { ReactNode } from "react";
-import { SentIcon } from "@hugeicons/core-free-icons";
+import { Plane3Icon } from "@solar-icons/react/linear";
 import { Button, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArtifactsTranslate } from "../locales.ts";
 import css from "./ArtifactViewer.module.css";
@@ -57,7 +57,7 @@ export function PendingDraftsBar({
           disabled={sending}
           aria-busy={sending || undefined}
           data-artifact-pending-bar-send=""
-          icon={<UiIcon icon={SentIcon} size={13} />}
+          icon={<UiIcon icon={Plane3Icon} size={13} />}
           onClick={() => void onSend()}
         >
           {t("annotations.pendingBarSend")}

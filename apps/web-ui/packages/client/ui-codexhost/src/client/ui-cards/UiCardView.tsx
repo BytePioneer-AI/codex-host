@@ -8,11 +8,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
-  ArrowExpand01Icon,
-  ArrowUpRight01Icon,
-  BookmarkAdd01Icon,
+  ArrowRightUpIcon,
+  BookmarkPlusIcon,
+  MaximizeIcon,
   RefreshIcon,
-} from "@hugeicons/core-free-icons";
+} from "@solar-icons/react/linear";
 import {
   summarizeUiCardSubmission,
   type UiCardCompareMode,
@@ -455,10 +455,7 @@ export const UiCardView = memo(function UiCardView({
       className={css.promoteBtn}
       disabled={promoted.promoting}
       icon={
-        <UiIcon
-          icon={promoted.artifact !== null ? ArrowUpRight01Icon : BookmarkAdd01Icon}
-          size={13}
-        />
+        <UiIcon icon={promoted.artifact !== null ? ArrowRightUpIcon : BookmarkPlusIcon} size={13} />
       }
       data-ui-card-promote={promoted.artifact !== null ? "promoted" : "ready"}
       onClick={handlePromoteHtmlCard}
@@ -493,7 +490,7 @@ export const UiCardView = memo(function UiCardView({
             aria-label={expandLabel}
             onClick={handleOpenStage}
           >
-            <UiIcon icon={ArrowExpand01Icon} size={14} />
+            <UiIcon icon={MaximizeIcon} size={14} />
           </Button>
         )}
       </div>

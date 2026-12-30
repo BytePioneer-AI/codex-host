@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
 import * as c from "@codexhost/shared-contracts";
 import type { ArtifactsPeerChangeEvent } from "./artifacts/rpc.ts";
 import type { UiCardsPeerChangeEvent } from "./ui-cards-rpc.ts";
@@ -14,6 +13,8 @@ import type { RemoteSchedulePeer } from "./schedules.ts";
 import { PeerChHostClient } from "./peer-ch-host-client.ts";
 import { executeSshPeerUpdate, getEditablePeer } from "./peer-host-editable.ts";
 import { PeerHostClient } from "./peer-host-client.ts";
+import { createPeerAccountBinding } from "./peer-account-binding.ts";
+import { enablePeerRelay } from "./peer-relay-enable.ts";
 import { PeerNameSyncTracker } from "./peer-name-sync.ts";
 import type {
   PeerHostManagerOptions,
@@ -1325,6 +1326,7 @@ export class PeerHostManager {
   private async enableRelay(
     peerId: string,
     signal?: AbortSignal,
+    activate?: (signal: AbortSignal) => Promise<void>,
   ): Promise<c.RemotePeerEnableRelayResult> {
     const client = this.get(peerId);
     const timeout = AbortSignal.timeout(this.relayPoll.timeoutMs);
@@ -1334,28 +1336,15 @@ export class PeerHostManager {
       ...(signal ? [signal] : []),
     ]);
     try {
-      if (!client.record.enabled || client.state !== "connected")
-        throw new Error("Remote peer is not connected");
-      if (client.manifest?.shareOrigins === undefined)
-        throw new Error("Remote peer needs an update to advertise Relay addresses automatically.");
-      await client.enableRemoteRelay(operation);
-      for (;;) {
-        operation.throwIfAborted();
-        if (this.clients.get(peerId) !== client)
-          throw new Error("Remote peer is no longer available");
-        await client.probe(operation).catch(() => undefined);
-        operation.throwIfAborted();
-        if (this.clients.get(peerId) !== client)
-          throw new Error("Remote peer is no longer available");
-        const relayOrigin = client.isHttpReady
-          ? client.manifest?.shareOrigins?.find(({ kind }) => kind === "relay")?.origin
-          : undefined;
-        if (relayOrigin !== undefined) {
-          this.changed(client.hostId);
-          return { ok: true, peer: this.summarize(client), relayOrigin };
-        }
-        await delay(this.relayPoll.intervalMs, undefined, { signal: operation });
-      }
+      const relayOrigin = await enablePeerRelay(
+        client,
+        () => this.clients.get(peerId) === client,
+        operation,
+        this.relayPoll.intervalMs,
+        activate,
+      );
+      this.changed(client.hostId);
+      return { ok: true, peer: this.summarize(client), relayOrigin };
     } catch (error) {
       const message = signal?.aborted
         ? "Relay setup was canceled"
@@ -1598,10 +1587,16 @@ export class PeerHostManager {
       });
     });
     const linkOptions = { allowLoopback: this.allowLoopback };
+    const bindAccount = createPeerAccountBinding(
+      options.accountServices,
+      (id) => ({ client: this.clients.get(id), ssh: this.tunnels.get(id)?.liveSignal() }),
+      (id, signal, activate) => this.enableRelay(id, signal, activate),
+    );
     for (const [action, method] of Object.entries(c.REMOTE_PEERS_METHODS))
       rpc.register(method, async (args, ctx) => {
         if (!ctx.auth) throw new RpcError("auth/required", "Authentication required");
         const input = requestOf(args);
+        if (action === "bindAccount") return bindAccount(input, ctx);
         if (action === "list") {
           const forceLatest =
             input !== null &&

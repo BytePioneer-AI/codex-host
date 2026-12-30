@@ -9,13 +9,13 @@ import {
   type ReactNode,
 } from "react";
 import {
-  Add01Icon,
-  Copy01Icon,
-  Delete02Icon,
+  AddIcon,
+  CheckIcon,
+  CopyIcon,
   RefreshIcon,
-  Settings02Icon,
-  Tick02Icon,
-} from "@hugeicons/core-free-icons";
+  SettingsIcon,
+  TrashBinTrashIcon,
+} from "@solar-icons/react/linear";
 import type {
   ArtifactShareOfficialProfile,
   ArtifactShareProviderConfigSummary,
@@ -321,7 +321,7 @@ export function ShareSettingsSection({ t }: PropsLocale<"codexhostArtifacts">): 
                       variant="tinted"
                       size="sm"
                       className={settingsControlStyles.tintedAction}
-                      icon={<UiIcon icon={Settings02Icon} size={14} />}
+                      icon={<UiIcon icon={SettingsIcon} size={14} />}
                       onClick={() =>
                         artifactsStore.openSettingsSection(ACCOUNT_SETTINGS_SECTION_ID)
                       }
@@ -419,7 +419,7 @@ export function ShareSettingsSection({ t }: PropsLocale<"codexhostArtifacts">): 
                                   claimValidation.normalized === null ||
                                   claimValidation.issue !== null
                                 }
-                                icon={<UiIcon icon={Add01Icon} size={14} />}
+                                icon={<UiIcon icon={AddIcon} size={14} />}
                                 onClick={() => void handleClaimSubdomain()}
                               >
                                 {officialBusy
@@ -465,14 +465,14 @@ export function ShareSettingsSection({ t }: PropsLocale<"codexhostArtifacts">): 
                                       variant="ghost"
                                       size="sm"
                                       aria-label={t("shareSettings.copySubdomain")}
-                                      icon={<UiIcon icon={Copy01Icon} size={13} />}
+                                      icon={<UiIcon icon={CopyIcon} size={13} />}
                                       onClick={() => handleCopySubdomain(sub)}
                                     />
                                     <Button
                                       variant="outline"
                                       size="sm"
                                       disabled={officialBusy}
-                                      icon={<UiIcon icon={Delete02Icon} size={13} />}
+                                      icon={<UiIcon icon={TrashBinTrashIcon} size={13} />}
                                       onClick={() => {
                                         setOfficialError(null);
                                         setReleaseAck(false);
@@ -584,7 +584,7 @@ export function ShareSettingsSection({ t }: PropsLocale<"codexhostArtifacts">): 
                     disabled={
                       saving || accountId.trim().length === 0 || apiToken.trim().length === 0
                     }
-                    icon={<UiIcon icon={Tick02Icon} size={14} />}
+                    icon={<UiIcon icon={CheckIcon} size={14} />}
                     onClick={() => void handleSaveCloudflare()}
                   >
                     {saving ? t("action.saving") : t("shareSettings.saveAndVerify")}
@@ -595,7 +595,7 @@ export function ShareSettingsSection({ t }: PropsLocale<"codexhostArtifacts">): 
                       variant="outline"
                       size="sm"
                       disabled={saving}
-                      icon={<UiIcon icon={Delete02Icon} size={14} />}
+                      icon={<UiIcon icon={TrashBinTrashIcon} size={14} />}
                       onClick={() => {
                         setClearAck(false);
                         setClearConfirmOpen(true);

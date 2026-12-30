@@ -2,6 +2,7 @@
 export function expectedWebPaths(target) {
   const platform = `${target.hostPlatform}-${target.installerArchitecture}`;
   return [
+    "app/chrome-extension/manifest.json",
     "app/web-server.mjs",
     "app/web/index.html",
     "app/web/plugins.json",
@@ -20,6 +21,14 @@ export function expectedWebPaths(target) {
 }
 
 export function isWebResource(relative, target) {
+  if (relative.startsWith("app/chrome-extension/")) {
+    return (
+      !/(?:^|\/)\./u.test(relative) &&
+      !/\.(?:map|pdb|md)$/u.test(relative) &&
+      !/(?:^|\/)(?:__tests__|tests?|node_modules)(?:\/|$)/u.test(relative) &&
+      !/\.(?:test|spec)\.[^/]+$/u.test(relative)
+    );
+  }
   if (!relative.startsWith("app/web/") && !relative.startsWith("app/web-modules/")) return false;
   if (/(?:^|\/)(?:preview(?:\.html|\.mjs)?|adapters)(?:\/|$)/u.test(relative)) return false;
   if (relative.includes("node_modules/@deepseek-ai/libreoffice-kit-")) return false;

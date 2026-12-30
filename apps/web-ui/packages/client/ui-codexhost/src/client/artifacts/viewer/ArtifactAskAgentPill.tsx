@@ -12,7 +12,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { SentIcon, SparklesIcon } from "@hugeicons/core-free-icons";
+import { Plane3Icon, SparklesIcon } from "@solar-icons/react/linear";
 import {
   Button,
   UiIcon,
@@ -476,7 +476,7 @@ export function ArtifactAskAgentPill({
                 aria-busy={submitting || undefined}
                 aria-label={t("viewer.askAgentDirectSend")}
                 title={t("viewer.askAgentDirectSend")}
-                icon={<UiIcon icon={SentIcon} size={13} />}
+                icon={<UiIcon icon={Plane3Icon} size={13} />}
                 onClick={() => void handleSubmit()}
               />
             </div>

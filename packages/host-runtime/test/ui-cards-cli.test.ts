@@ -524,10 +524,8 @@ describe("codexhost ui CLI and control routes", () => {
       expect(written).toBe(CODEXHOST_UI_SKILL);
       expect(written).toContain("version: 3");
       expect(written).not.toContain("ui withdraw");
-      expect(written).toContain("Send a new card to revise");
-      expect(written).toContain(
-        "## 2. Declarative Native Interactive Card (`ui render --mode spec`)",
-      );
+      expect(written).toContain("To revise an earlier card, publish a new card alongside it");
+      expect(written).toContain("### `ui render --mode spec` — Native Declarative Card");
       expect(written).toContain("formatNumber");
 
       const unchanged = await ensureUiCardsSkill({ dataDirectory: dataDir });

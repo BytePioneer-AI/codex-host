@@ -12,7 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { ArrowHorizontalIcon, LayoutTwoColumnIcon } from "@hugeicons/core-free-icons";
+import { Columns2Icon, MoveHorizontalIcon } from "@solar-icons/react/linear";
 import { SlidingTabs, UiIcon, type SlidingTabOption } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArtifactsTranslate } from "../locales.ts";
 import css from "./ArtifactVisualCompareStage.module.css";
@@ -230,12 +230,12 @@ export function ArtifactVisualCompareStage({
       {
         value: "side",
         label: t("compare.modeSide"),
-        icon: <UiIcon icon={LayoutTwoColumnIcon} size={13} />,
+        icon: <UiIcon icon={Columns2Icon} size={13} />,
       },
       {
         value: "swipe",
         label: t("compare.modeSwipe"),
-        icon: <UiIcon icon={ArrowHorizontalIcon} size={13} />,
+        icon: <UiIcon icon={MoveHorizontalIcon} size={13} />,
       },
     ],
     [t],
@@ -318,7 +318,7 @@ export function ArtifactVisualCompareStage({
           >
             <span className={css.dividerLine} aria-hidden="true" />
             <span className={css.dividerHandle} aria-hidden="true">
-              <UiIcon icon={ArrowHorizontalIcon} size={14} />
+              <UiIcon icon={MoveHorizontalIcon} size={14} />
             </span>
           </div>
         </div>

@@ -1,12 +1,12 @@
 /** Shared visual primitives for sidebar browser cookie import surfaces. */
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  Alert02Icon,
-  Globe02Icon,
-  Key01Icon,
-  SquareLock02Icon,
-  Tick02Icon,
-} from "@hugeicons/core-free-icons";
+  CheckIcon,
+  DangerTriangleIcon,
+  GlobalIcon,
+  KeyIcon,
+  LockIcon,
+} from "@solar-icons/react/linear";
 import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SidebarBrowserKey } from "../locales.ts";
@@ -103,7 +103,7 @@ export function BrowserIcon({
     );
   }
 
-  const fallbackIcon = fallback === "key" ? Key01Icon : Globe02Icon;
+  const fallbackIcon = fallback === "key" ? KeyIcon : GlobalIcon;
   return (
     <UiIcon
       icon={fallbackIcon}
@@ -178,7 +178,7 @@ export function WizardStepIndicator({
           <>
             {state === "done" ? (
               <span className={css.stepDoneCheck} aria-hidden="true">
-                <UiIcon icon={Tick02Icon} size={13} strokeWidth={2.2} />
+                <UiIcon icon={CheckIcon} size={13} strokeWidth={2.2} />
               </span>
             ) : (
               <span
@@ -251,7 +251,7 @@ export function KeychainUnlockView({
         <div className={css.keychainCard}>
           <div className={css.keychainCardTop}>
             <span className={css.keychainLockBadge}>
-              <UiIcon icon={SquareLock02Icon} size={16} strokeWidth={ICON_STROKE} />
+              <UiIcon icon={LockIcon} size={16} strokeWidth={ICON_STROKE} />
             </span>
             <div className={css.keychainCardHeading}>
               <p className={css.keychainCardTitle}>
@@ -318,9 +318,9 @@ export function ImportResultView({
         aria-hidden="true"
       >
         {isSuccess ? (
-          <UiIcon icon={Tick02Icon} size={22} strokeWidth={2.2} />
+          <UiIcon icon={CheckIcon} size={22} strokeWidth={2.2} />
         ) : (
-          <UiIcon icon={Alert02Icon} size={22} strokeWidth={ICON_STROKE} />
+          <UiIcon icon={DangerTriangleIcon} size={22} strokeWidth={ICON_STROKE} />
         )}
       </span>
       <h3 className={css.resultTitle}>{title}</h3>

@@ -2,6 +2,10 @@
 import type { ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
 
 export const ARTIFACTS_LAST_VISIT_STORAGE_KEY = "codexhost:artifacts:last-visit-at";
+export const ARTIFACTS_LAYOUT_STORAGE_KEY = "codexhost.artifacts.libraryLayout";
+export const ARTIFACTS_TEMPLATES_DISMISSED_STORAGE_KEY = "codexhost.artifacts.templatesDismissed";
+
+export type LibraryLayoutMode = "grid" | "list";
 
 export interface ArtifactLibraryFilters {
   readonly projects: readonly string[];
@@ -131,4 +135,54 @@ export function isArtifactUpdatedSince(updatedAt: string, lastVisitAtMs: number 
   if (lastVisitAtMs === null || !Number.isFinite(lastVisitAtMs)) return false;
   const updatedMs = Date.parse(updatedAt);
   return Number.isFinite(updatedMs) && updatedMs > lastVisitAtMs;
+}
+
+/** Read the persisted library layout mode (`grid` or `list`), defaulting to `grid`. */
+export function readLibraryLayout(storage?: KeyValueStorageLike | null): LibraryLayoutMode {
+  const target = resolveBrowserStorage(storage);
+  if (target === null) return "grid";
+  try {
+    return target.getItem(ARTIFACTS_LAYOUT_STORAGE_KEY) === "list" ? "list" : "grid";
+  } catch {
+    return "grid";
+  }
+}
+
+/** Persist the selected library layout mode (`grid` or `list`). */
+export function writeLibraryLayout(
+  layout: LibraryLayoutMode,
+  storage?: KeyValueStorageLike | null,
+): void {
+  const target = resolveBrowserStorage(storage);
+  if (target === null) return;
+  try {
+    target.setItem(ARTIFACTS_LAYOUT_STORAGE_KEY, layout);
+  } catch {
+    // Ignore storage quota or privacy-mode failures.
+  }
+}
+
+/** Read whether the starter templates row has been dismissed by the user. */
+export function readTemplatesDismissed(storage?: KeyValueStorageLike | null): boolean {
+  const target = resolveBrowserStorage(storage);
+  if (target === null) return false;
+  try {
+    return target.getItem(ARTIFACTS_TEMPLATES_DISMISSED_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** Persist whether the starter templates row is dismissed. */
+export function writeTemplatesDismissed(
+  dismissed: boolean,
+  storage?: KeyValueStorageLike | null,
+): void {
+  const target = resolveBrowserStorage(storage);
+  if (target === null) return;
+  try {
+    target.setItem(ARTIFACTS_TEMPLATES_DISMISSED_STORAGE_KEY, dismissed ? "1" : "0");
+  } catch {
+    // Ignore storage quota or privacy-mode failures.
+  }
 }

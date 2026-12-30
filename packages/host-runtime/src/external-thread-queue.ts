@@ -84,6 +84,7 @@ export class ExternalThreadQueue {
   readonly #receipts = new Map<string, ExternalQueuedSubmission | null>();
   readonly #acceptedSteers = new Map<string, string>();
   readonly #automaticStartBlocked = new Set<string>();
+  readonly #starting = new Set<string>();
   /** Hidden from the live queue while steering, but still part of every on-disk snapshot. */
   readonly #pendingSteers = new Map<string, TakenSubmission[]>();
   readonly #states = new Map<
@@ -262,6 +263,7 @@ export class ExternalThreadQueue {
     state.items.splice(index, 1);
     this.#removeVisible(threadId, index);
     this.#automaticStartBlocked.delete(itemId);
+    this.#starting.delete(itemId);
     this.#prune(threadId, state);
     this.#persist(threadId);
     return true;
@@ -298,6 +300,53 @@ export class ExternalThreadQueue {
   canStartAutomatically(threadId: string): boolean {
     const item = this.#states.get(threadId)?.items[0];
     return item !== undefined && !this.#automaticStartBlocked.has(item.id);
+  }
+
+  /**
+   * A queued start stays visible while it is admitted. Only the durable copy
+   * needs a replay fence until the Harness can confirm what happened.
+   */
+  guardStart(threadId: string, itemId: string) {
+    let dispatched = false;
+    return {
+      prepare: async () => {
+        if (!this.#persistence) return;
+        this.#starting.add(itemId);
+        try {
+          this.#persist(threadId);
+          await this.flush(threadId);
+        } catch {
+          throw new ExternalQueueError(-32072, "Cannot save queued input before starting");
+        }
+        if (!this.#states.get(threadId)?.items.some((item) => item.id === itemId))
+          throw new ExternalQueueError(-32072, "Queued message not found");
+      },
+      dispatch: () => {
+        dispatched = true;
+      },
+      failed: async (refused: boolean) => {
+        const pending = this.#starting.delete(itemId);
+        if (dispatched && !refused) {
+          this.preventAutomaticStart(threadId, itemId);
+          return true;
+        }
+        if (pending && refused) {
+          // Flush only waits for existing writes. Re-save the current snapshot once
+          // on failure so a transient write error cannot strand a refused item.
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              this.#persist(threadId);
+              await this.flush(threadId);
+              return false;
+            } catch {
+              if (attempt === 1)
+                throw new ExternalQueueError(-32072, "Cannot save queued input after refusal");
+            }
+          }
+        } else if (pending) this.#persist(threadId);
+        return false;
+      },
+    };
   }
 
   /** Unknown delivery stays visible until the user explicitly sends or removes this entry. */
@@ -392,8 +441,10 @@ export class ExternalThreadQueue {
 
   clear(threadId: string): void {
     this.#pendingSteers.delete(threadId);
-    for (const item of this.#states.get(threadId)?.items ?? [])
+    for (const item of this.#states.get(threadId)?.items ?? []) {
       this.#automaticStartBlocked.delete(item.id);
+      this.#starting.delete(item.id);
+    }
     this.#states.delete(threadId);
     const prefix = `${threadId}\u0000`;
     for (const key of this.#receipts.keys()) if (key.startsWith(prefix)) this.#receipts.delete(key);
@@ -444,7 +495,7 @@ export class ExternalThreadQueue {
   ): PersistedExternalThreadQueue {
     const blockedItemIds = items
       .map((item) => item.id)
-      .filter((id) => this.#automaticStartBlocked.has(id));
+      .filter((id) => this.#automaticStartBlocked.has(id) || this.#starting.has(id));
     for (const taken of this.#pendingSteers.get(threadId) ?? [])
       blockedItemIds.push(taken.submission.id);
     return {

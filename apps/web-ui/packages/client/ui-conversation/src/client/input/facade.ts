@@ -922,7 +922,7 @@ export class SessionInputShell implements SessionInput {
   }
 
   addBrowserAnnotation(annotation: BrowserElementAnnotation): AddBrowserAnnotationResult {
-    if (this.admissionLocked()) return { added: false, updated: false, limitReached: false };
+    if (this.admissionLocked()) return { status: "invalid" };
     const { next, result } = addBrowserAnnotationItem(this.browserAnnotations, annotation);
     if (next !== this.browserAnnotations) {
       this.browserAnnotations = next;

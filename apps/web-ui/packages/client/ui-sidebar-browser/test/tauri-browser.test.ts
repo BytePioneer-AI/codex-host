@@ -456,6 +456,7 @@ describe("TauriWebViewFrame and TauriWebViewPresentation lifecycle", () => {
       localPort: 54321,
       remotePort: 5173,
       remapped: true,
+      hostName: "Remote Dev Box",
     }));
 
     const page = createTauriPage(
@@ -486,6 +487,7 @@ describe("TauriWebViewFrame and TauriWebViewPresentation lifecycle", () => {
         localPort: 54321,
         remotePort: 5173,
         remapped: true,
+        hostName: "Remote Dev Box",
         canSwitchToStream: false,
       },
     });
@@ -633,6 +635,87 @@ describe("TauriWebViewFrame and TauriWebViewPresentation lifecycle", () => {
     await vi.waitFor(() => {
       expect(fake.ensured).toHaveLength(2);
     });
+
+    unmount();
+    await page.frame.dispose();
+  });
+
+  it("refuses silent local fallback in Tauri when a Remote Peer loopback forward is offline or unsupported", async () => {
+    setupDomHarness(makeRect(700, 48, 500, 752));
+    const fake = createFakeBridge();
+    const resolveForward = vi.fn(async (): Promise<SidebarBrowserForwardResponse> => ({
+      mode: "stream",
+      reason: "peer-unsupported",
+      hostName: "Legacy-Peer",
+    }));
+
+    const page = createTauriPage(
+      {
+        tabId: "tab-remote-err",
+        initial: undefined,
+        persist: vi.fn(),
+        openRequested: vi.fn(),
+      },
+      "web-remote:peer-legacy:tab-remote-err",
+      "web-remote:peer-legacy",
+      fake.bridge,
+      { isLocalOrigin: () => true, resolveForward },
+    );
+
+    const unmount = page.presentation.mount("viewport-1");
+    page.frame.loadUrl({ kind: "http", url: "http://localhost:5173/app", title: "localhost" });
+
+    await vi.waitFor(() => {
+      expect(page.frame.getSnapshot().unavailable).toEqual({
+        reason: "peer-unsupported",
+        hostName: "Legacy-Peer",
+        retriable: false,
+        autoRetrying: false,
+      });
+    });
+    expect(page.frame.getSnapshot().loading).toBe(false);
+    expect(fake.ensured).toHaveLength(0);
+    expect(fake.navigated).toHaveLength(0);
+
+    // forward-failed in Tauri requires manual Retry (no auto-retry timer in native Webview frame).
+    resolveForward.mockResolvedValueOnce({
+      mode: "stream",
+      reason: "forward-failed",
+      hostName: "Peer-B",
+    });
+    page.frame.reload();
+    await vi.waitFor(() => {
+      expect(page.frame.getSnapshot().unavailable).toEqual({
+        reason: "peer-connect-failed",
+        hostName: "Peer-B",
+        retriable: true,
+        autoRetrying: false,
+      });
+    });
+    expect(fake.ensured).toHaveLength(0);
+
+    // Stale native Webview title/URL events from a previously open page must be ignored while unavailable
+    // so Retry still targets the failed remote URL.
+    fake.emit({
+      tabId: "web-remote:peer-legacy:tab-remote-err",
+      kind: "state",
+      url: "https://stale-previous.example/page-a",
+      title: "Stale Page A",
+      loading: false,
+    });
+    expect(page.frame.getSnapshot().target?.url).toBe("http://localhost:5173/app");
+    expect(page.frame.getSnapshot().unavailable?.reason).toBe("peer-connect-failed");
+
+    resolveForward.mockResolvedValueOnce({
+      mode: "stream",
+      reason: "forward-failed",
+      hostName: "Peer-B",
+    });
+    page.frame.reload();
+    await vi.waitFor(() => {
+      expect(resolveForward).toHaveBeenCalledTimes(3);
+    });
+    expect(resolveForward.mock.calls[2]?.[1]).toBe("http://localhost:5173/app");
 
     unmount();
     await page.frame.dispose();

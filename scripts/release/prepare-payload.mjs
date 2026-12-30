@@ -371,6 +371,7 @@ export function expectedPayloadPaths(target) {
   const paths = [
     ...expectedWebPaths(target),
     `bin/codexhost${target.executableSuffix}`,
+    `libexec/codexhost-chrome-host${target.executableSuffix}`,
     `libexec/codexhost-shim${target.executableSuffix}`,
     ...(target.hostPlatform === "win32"
       ? ["libexec/codexhost-node-repl.exe", "libexec/codexhost-screenshot.exe"]
@@ -718,6 +719,12 @@ export async function prepareReleasePayload({
     path.join(rustOutput, `codexhost-updater${target.executableSuffix}`),
     path.join(payloadRoot, "libexec", `codexhost-updater${target.executableSuffix}`),
     "release Updater",
+    true,
+  );
+  await copyReleaseFile(
+    path.join(rustOutput, `codexhost-chrome-host${target.executableSuffix}`),
+    path.join(payloadRoot, "libexec", `codexhost-chrome-host${target.executableSuffix}`),
+    "release Chrome Native Messaging host",
     true,
   );
   if (target.hostPlatform === "darwin") {

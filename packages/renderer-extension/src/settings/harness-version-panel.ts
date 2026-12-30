@@ -1,4 +1,8 @@
-import type { HarnessInstallationState } from "@codexhost/shared-contracts";
+import type {
+  HarnessInstallationErrorDetails,
+  HarnessInstallationErrorKind,
+  HarnessInstallationState,
+} from "@codexhost/shared-contracts";
 
 import type { ExternalRendererAgent } from "../agent-selection-state.js";
 import {
@@ -6,6 +10,7 @@ import {
   type CachedHarnessInstallation,
 } from "./cli-installation-cache.js";
 import { harnessVersionLabel, harnessVersionNote } from "./harness-version-messages.js";
+import { createRendererSettingsIcon } from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
 
 export interface HarnessVersionPanel {
@@ -25,6 +30,7 @@ export interface HarnessVersionSession {
   readonly state: HarnessInstallationState | undefined;
   readonly statusKind: HarnessVersionStatusKind;
   readonly updating: boolean;
+  readonly lastError: HarnessInstallationErrorDetails | null;
   /** Prepares state for a newly mounted panel; returns true when a fresh check should be scheduled. */
   prepareMount(): boolean;
   invalidate(): void;
@@ -51,6 +57,58 @@ function isUnsupportedInstallationError(error: unknown): boolean {
   );
 }
 
+function isHarnessErrorKind(value: unknown): value is HarnessInstallationErrorKind {
+  return (
+    value === "timeout" ||
+    value === "command_failed" ||
+    value === "not_installed" ||
+    value === "version_unconfirmed"
+  );
+}
+
+function extractInstallationErrorDetails(error: unknown): HarnessInstallationErrorDetails | null {
+  if (typeof error !== "object" || error === null) return null;
+  const source =
+    "data" in error && typeof error.data === "object" && error.data !== null
+      ? (error.data as Record<string, unknown>)
+      : (error as Record<string, unknown>);
+  const reason = isHarnessErrorKind(source.reason) ? source.reason : undefined;
+  const detail =
+    typeof source.detail === "string" && source.detail.trim().length > 0
+      ? source.detail.trim().slice(0, 1024)
+      : undefined;
+  const manualUpdateCommand =
+    typeof source.manualUpdateCommand === "string" &&
+    source.manualUpdateCommand.trim().length > 0 &&
+    !/[\r\n]/u.test(source.manualUpdateCommand)
+      ? source.manualUpdateCommand.trim().slice(0, 512)
+      : undefined;
+  if (!reason && !detail && !manualUpdateCommand) return null;
+  return {
+    ...(reason ? { reason } : {}),
+    ...(detail ? { detail } : {}),
+    ...(manualUpdateCommand ? { manualUpdateCommand } : {}),
+  };
+}
+
+function localizedHarnessFailureMessage(
+  reason: HarnessInstallationErrorKind | undefined,
+  messages: RendererSettingsMessages,
+): string {
+  switch (reason) {
+    case "timeout":
+      return messages.harnessVersionErrorTimeout;
+    case "command_failed":
+      return messages.harnessVersionErrorCommandFailed;
+    case "not_installed":
+      return messages.harnessVersionErrorNotInstalled;
+    case "version_unconfirmed":
+      return messages.harnessVersionErrorVersionUnconfirmed;
+    default:
+      return messages.harnessVersionFailed;
+  }
+}
+
 export function createHarnessVersionSession(
   client: {
     run(action: "check" | "update", confirmedVersion?: string): Promise<HarnessInstallationState>;
@@ -60,6 +118,7 @@ export function createHarnessVersionSession(
   let state: HarnessInstallationState | undefined;
   let checkedAt: number | null = null;
   let statusKind: HarnessVersionStatusKind = "checking";
+  let lastError: HarnessInstallationErrorDetails | null = null;
   let checkPromise: Promise<void> | null = null;
   let updatePromise: Promise<HarnessVersionUpdateOutcome> | null = null;
   let checkGeneration = 0;
@@ -102,11 +161,13 @@ export function createHarnessVersionSession(
         state = result;
         checkedAt = now();
         statusKind = "idle";
+        lastError = null;
         options?.onStateChange?.(result, checkedAt);
       } catch (error) {
         if (signal?.aborted || updatePromise || generation !== checkGeneration) return;
         checkedAt = null;
         statusKind = isUnsupportedInstallationError(error) ? "unsupported" : "failed";
+        lastError = extractInstallationErrorDetails(error);
         if (state) state = { ...state, canUpdate: false };
       } finally {
         settled = true;
@@ -133,6 +194,7 @@ export function createHarnessVersionSession(
       ) {
         return false;
       }
+      lastError = null;
       statusKind = "updating";
       notify(true);
       try {
@@ -154,6 +216,7 @@ export function createHarnessVersionSession(
         checkedAt = null;
         options?.onInvalidate?.();
         statusKind = isUnsupportedInstallationError(error) ? "unsupported" : "failed";
+        lastError = extractInstallationErrorDetails(error);
         if (state) state = { ...state, canUpdate: false };
         return false;
       } finally {
@@ -175,6 +238,9 @@ export function createHarnessVersionSession(
     },
     get updating() {
       return statusKind === "updating";
+    },
+    get lastError() {
+      return lastError;
     },
     prepareMount() {
       if (updatePromise || checkPromise) return false;
@@ -243,6 +309,12 @@ export function createHarnessVersionPanel(
   versions.append(current, latest);
   const status = document.createElement("p");
   status.setAttribute("role", "status");
+  const errorDetail = document.createElement("p");
+  errorDetail.className = "settings-harness-version__error-detail";
+  errorDetail.hidden = true;
+  const manualBlock = document.createElement("div");
+  manualBlock.className = "settings-harness-version__manual";
+  manualBlock.hidden = true;
   const actions = document.createElement("div");
   actions.className = "settings-connection-error-actions";
   const update = document.createElement("button");
@@ -256,11 +328,61 @@ export function createHarnessVersionPanel(
     : "settings-connection-issue-note";
   note.textContent = messages.harnessVersionNote;
   actions.append(update);
-  panel.append(heading, versions, status, actions, note);
+  panel.append(heading, versions, status, errorDetail, manualBlock, actions, note);
+
+  let copyResetTimer: number | null = null;
+  const renderManualCommand = (command: string | undefined): void => {
+    manualBlock.replaceChildren();
+    if (!command) {
+      manualBlock.hidden = true;
+      return;
+    }
+    manualBlock.hidden = false;
+    const hint = document.createElement("p");
+    hint.className = "settings-harness-version__manual-hint";
+    hint.textContent = messages.harnessVersionManualUpdateHint;
+    const commandRow = document.createElement("div");
+    commandRow.className = "settings-harness-version__command-bar";
+    const code = document.createElement("code");
+    code.textContent = command;
+    const copyButton = document.createElement("button");
+    copyButton.type = "button";
+    copyButton.className = "settings-command-button settings-command-button--secondary";
+    copyButton.dataset.harnessVersionAction = "copy-manual-command";
+    copyButton.append(
+      createRendererSettingsIcon("copy", 14),
+      document.createTextNode(messages.harnessVersionCopyCommand),
+    );
+    copyButton.addEventListener("click", () => {
+      const clipboard = document.defaultView?.navigator?.clipboard;
+      if (!clipboard?.writeText) return;
+      void clipboard.writeText(command).then(
+        () => {
+          copyButton.replaceChildren(
+            createRendererSettingsIcon("copy", 14),
+            document.createTextNode(messages.harnessVersionCommandCopied),
+          );
+          if (copyResetTimer !== null) document.defaultView?.clearTimeout(copyResetTimer);
+          copyResetTimer =
+            document.defaultView?.setTimeout(() => {
+              copyResetTimer = null;
+              copyButton.replaceChildren(
+                createRendererSettingsIcon("copy", 14),
+                document.createTextNode(messages.harnessVersionCopyCommand),
+              );
+            }, 1_800) ?? null;
+        },
+        () => undefined,
+      );
+    });
+    commandRow.append(code, copyButton);
+    manualBlock.append(hint, commandRow);
+  };
 
   const render = (): void => {
     const state = session.state;
     const statusKind = session.statusKind;
+    const lastError = session.lastError;
     const busy = statusKind === "checking" || statusKind === "updating";
     const desktopDsh =
       dsh &&
@@ -285,7 +407,7 @@ export function createHarnessVersionPanel(
           : statusKind === "unsupported"
             ? messages.harnessVersionUnsupported
             : statusKind === "failed"
-              ? messages.harnessVersionFailed
+              ? localizedHarnessFailureMessage(lastError?.reason, messages)
               : statusKind === "updated"
                 ? !state?.canUpdate
                   ? messages.harnessVersionManual
@@ -293,6 +415,14 @@ export function createHarnessVersionPanel(
                 : state && !state.canUpdate && !(dsh && detail)
                   ? messages.harnessVersionManual
                   : "";
+    if (statusKind === "failed" && lastError?.detail) {
+      errorDetail.textContent = lastError.detail;
+      errorDetail.hidden = false;
+    } else {
+      errorDetail.textContent = "";
+      errorDetail.hidden = true;
+    }
+    renderManualCommand(statusKind === "failed" ? lastError?.manualUpdateCommand : undefined);
     update.disabled = busy || signal.aborted || !state?.canUpdate || !state.updateAvailable;
     const manualUrl =
       !state?.canUpdate && state?.updateAvailable ? state.manualUpdateUrl : undefined;
@@ -359,6 +489,7 @@ export function createHarnessVersionPanel(
       unsubscribe();
       if (checkFrame !== null) owner?.cancelAnimationFrame(checkFrame);
       if (checkTimer !== null) owner?.clearTimeout(checkTimer);
+      if (copyResetTimer !== null) owner?.clearTimeout(copyResetTimer);
       render();
     },
     { once: true },

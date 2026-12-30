@@ -507,6 +507,10 @@ fn shutdown_stop_timeout_covers_escalation_and_tree_cleanup() {
 
 #[test]
 fn tree_cleanup_loop_retries_with_force_terminate_and_exits_within_bound() {
+    // A real sleep can overrun the entire cleanup budget before the first retry.
+    let elapsed = std::cell::Cell::new(Duration::ZERO);
+    let advance = |duration| elapsed.set(elapsed.get() + duration);
+
     let mut forced = 0usize;
     super::wait_for_tree_cleanup_bounded(
         &mut forced,
@@ -514,6 +518,8 @@ fn tree_cleanup_loop_retries_with_force_terminate_and_exits_within_bound() {
         Duration::from_millis(50),
         |_, _| Ok(()),
         |forced| *forced += 1,
+        || elapsed.get(),
+        advance,
     )
     .unwrap();
     assert_eq!(forced, 0);
@@ -532,24 +538,32 @@ fn tree_cleanup_loop_retries_with_force_terminate_and_exits_within_bound() {
             }
         },
         |(_, forced)| *forced += 1,
+        || elapsed.get(),
+        advance,
     )
     .unwrap();
     assert_eq!(state, (2, 1));
 
     let mut forced_stuck = 0usize;
-    let started = Instant::now();
+    elapsed.set(Duration::ZERO);
+    let max_wait = Duration::from_millis(120);
     let err = super::wait_for_tree_cleanup_bounded(
         &mut forced_stuck,
-        Duration::from_millis(120),
+        max_wait,
         Duration::from_millis(40),
         |_, step| {
-            thread::sleep(step.min(Duration::from_millis(25)));
+            advance(step.min(Duration::from_millis(25)));
             Err("descendant wedged".into())
         },
-        |forced| *forced += 1,
+        |forced| {
+            assert!(elapsed.get() < max_wait);
+            *forced += 1;
+        },
+        || elapsed.get(),
+        advance,
     )
     .unwrap_err();
-    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(elapsed.get(), max_wait);
     assert!(forced_stuck >= 1);
     assert!(err.to_string().contains("process-tree cleanup timed out"));
 }

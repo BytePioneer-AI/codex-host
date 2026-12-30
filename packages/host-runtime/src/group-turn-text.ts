@@ -75,16 +75,7 @@ function sameNativeTurnRef(left: NativeTurnRef, right: NativeTurnRef): boolean {
   );
 }
 
-/**
- * Extract public-facing assistant text from wire Turn items.
- * Prefers `final_answer`/`final` then unphased assistant messages; retains the last
- * `commentary` message only as a fallback candidate when no primary answer exists.
- */
-export function groupTurnFinal(
-  items: readonly unknown[],
-  groupSteers?: readonly string[],
-): GroupTurnFinalResult {
-  if (hasPrivateGroupInput(items, groupSteers)) return {};
+function extractWireAssistantEntries(items: readonly unknown[]): AssistantEntry[] {
   const entries: AssistantEntry[] = [];
   for (const item of items) {
     if (!isItem(item)) continue;
@@ -98,7 +89,48 @@ export function groupTurnFinal(
       entries.push({ phase: "commentary", text: item.text });
     }
   }
-  return selectGroupTurnFinal(entries);
+  return entries;
+}
+
+function lastSteeredUserMessageIndex(items: readonly unknown[], hasInitialInput = false): number {
+  let seenInitial = hasInitialInput;
+  let lastSteer = -1;
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (!isItem(item) || item.type !== "userMessage") continue;
+    if (!seenInitial) {
+      seenInitial = true;
+      continue;
+    }
+    lastSteer = i;
+  }
+  return lastSteer;
+}
+
+/**
+ * Extract public-facing assistant text from wire Turn items.
+ * Prefers `final_answer`/`final` then unphased assistant messages; retains the last
+ * `commentary` message only as a fallback candidate when no primary answer exists.
+ * When legitimate same-turn group steers occurred, replies after the latest steered
+ * `userMessage` take precedence over earlier pre-steer answers (even if unphased).
+ */
+export function groupTurnFinal(
+  items: readonly unknown[],
+  groupSteers?: readonly string[],
+): GroupTurnFinalResult {
+  if (hasPrivateGroupInput(items, groupSteers)) return {};
+  const steerIndex = lastSteeredUserMessageIndex(items, false);
+  if (steerIndex >= 0) {
+    const afterSteer = selectGroupTurnFinal(
+      extractWireAssistantEntries(items.slice(steerIndex + 1)),
+    );
+    if (afterSteer.text !== undefined) return afterSteer;
+    const whole = selectGroupTurnFinal(extractWireAssistantEntries(items));
+    if (whole.text !== undefined) return whole;
+    const commentaryFallback = afterSteer.commentaryFallback ?? whole.commentaryFallback;
+    return commentaryFallback !== undefined ? { commentaryFallback } : {};
+  }
+  return selectGroupTurnFinal(extractWireAssistantEntries(items));
 }
 
 /** Use only public-facing assistant items, not reasoning, commentary, or tool items. */
@@ -106,22 +138,9 @@ export function groupFinalText(items: readonly unknown[]): string | undefined {
   return groupTurnFinal(items).text;
 }
 
-/** Extract public-facing assistant text from a completed external HostTurnSnapshot. */
-export function groupSnapshotTurnFinal(
-  turn: HostTurnSnapshot,
-  groupSteers?: readonly string[],
-): GroupTurnFinalResult {
-  if (turn.outcome.status !== "succeeded" && turn.outcome.status !== "unknown") return {};
-  if (
-    hasPrivateGroupInput(
-      turn.items.map(({ item }) => item),
-      groupSteers,
-      turn.input.length > 0,
-    )
-  )
-    return {};
+function extractSnapshotAssistantEntries(items: HostTurnSnapshot["items"]): AssistantEntry[] {
   const entries: AssistantEntry[] = [];
-  for (const { item, outcome } of turn.items) {
+  for (const { item, outcome } of items) {
     if (outcome.status !== "succeeded" || item.type !== "agentMessage" || !item.text.trim()) {
       continue;
     }
@@ -133,7 +152,29 @@ export function groupSnapshotTurnFinal(
       entries.push({ phase: "commentary", text: item.text });
     }
   }
-  return selectGroupTurnFinal(entries);
+  return entries;
+}
+
+/** Extract public-facing assistant text from a completed external HostTurnSnapshot. */
+export function groupSnapshotTurnFinal(
+  turn: HostTurnSnapshot,
+  groupSteers?: readonly string[],
+): GroupTurnFinalResult {
+  if (turn.outcome.status !== "succeeded" && turn.outcome.status !== "unknown") return {};
+  const rawItems = turn.items.map(({ item }) => item);
+  if (hasPrivateGroupInput(rawItems, groupSteers, turn.input.length > 0)) return {};
+  const steerIndex = lastSteeredUserMessageIndex(rawItems, turn.input.length > 0);
+  if (steerIndex >= 0) {
+    const afterSteer = selectGroupTurnFinal(
+      extractSnapshotAssistantEntries(turn.items.slice(steerIndex + 1)),
+    );
+    if (afterSteer.text !== undefined) return afterSteer;
+    const whole = selectGroupTurnFinal(extractSnapshotAssistantEntries(turn.items));
+    if (whole.text !== undefined) return whole;
+    const commentaryFallback = afterSteer.commentaryFallback ?? whole.commentaryFallback;
+    return commentaryFallback !== undefined ? { commentaryFallback } : {};
+  }
+  return selectGroupTurnFinal(extractSnapshotAssistantEntries(turn.items));
 }
 
 export async function readExternalGroupFinalResult(input: {

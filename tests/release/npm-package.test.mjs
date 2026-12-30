@@ -1360,7 +1360,9 @@ syncBuiltinESMExports();
       expect(paths).toContain("licenses/OpenCode-SDK-LICENSE.txt");
       expect(paths).not.toContain("runtime/node");
       expect(paths).toContain("bin/codexhost");
+      expect(paths).toContain("libexec/codexhost-chrome-host");
       expect(paths).toContain("libexec/codexhost-shim");
+      expect(paths).toContain("app/chrome-extension/manifest.json");
       expect(paths).toContain("app/desktop-shell-runtime.json");
       expect(paths).toContain("app/desktop-shell/main.cjs");
       expect(paths).toContain("app/desktop-shell/shell-version.json");
@@ -1386,6 +1388,7 @@ syncBuiltinESMExports();
       expect(paths.some((p) => p.includes("codexhost-shell"))).toBe(false);
       expect(paths.some((p) => p.includes("Electron"))).toBe(false);
       const winPaths = expectedNpmPackagePaths(releaseTarget("windows-x64"));
+      expect(winPaths).toContain("libexec/codexhost-chrome-host.exe");
       expect(winPaths).toContain("libexec/codexhost-node-repl.exe");
       expect(winPaths).toContain("libexec/codexhost-screenshot.exe");
       expect(winPaths).toContain("app/desktop-shell-runtime.json");
@@ -1591,6 +1594,7 @@ syncBuiltinESMExports();
         );
         for (const bin of [
           `codexhost${target.executableSuffix}`,
+          `codexhost-chrome-host${target.executableSuffix}`,
           `codexhost-shim${target.executableSuffix}`,
           `codexhost-updater${target.executableSuffix}`,
           ...(target.hostPlatform === "win32"
@@ -1611,6 +1615,7 @@ syncBuiltinESMExports();
           "app/console-server.mjs",
           "app/renderer-extension.js",
           "app/console-web.js",
+          "app/chrome-extension/manifest.json",
           "app/web-server.mjs",
           "app/web/index.html",
           "app/web/asset-integrity.json",

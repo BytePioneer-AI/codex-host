@@ -1,8 +1,10 @@
 /** Access token RPCs, available when authentication is enabled. */
-import type {
-  WebAccessRouteKind,
-  WebAccessState,
-  WebTailscaleState,
+import {
+  webAccessRouteKind,
+  webAccessRouteKindSchema,
+  type WebAccessRouteKind,
+  type WebAccessState,
+  type WebTailscaleState,
 } from "@codexhost/shared-contracts";
 import { z } from "zod";
 import { setTailscaleServe } from "./tailscale-serve.ts";
@@ -34,7 +36,9 @@ export function registerAccessTokenRpc(
     port(): number;
     projects?: { workspaces: Workspaces; pairingUrl(secret: string): string | undefined };
     activeRoutes?(): WebAccessRouteKind[];
-    routeAccess?(): Promise<Pick<WebAccessState, "networkUrls" | "relay">>;
+    routeAccess?(
+      preferred?: WebAccessRouteKind | null,
+    ): Promise<Pick<WebAccessState, "networkUrls" | "relay">>;
     access(): Promise<
       Pick<
         WebAccessState,
@@ -69,9 +73,31 @@ export function registerAccessTokenRpc(
     managedAccessTokens(tokens);
     return listener.activeRoutes?.() ?? [];
   });
+  async function projectAddress(preferred: WebAccessRouteKind | null) {
+    const { networkUrls, relay } = await (listener.routeAccess ?? listener.access)(preferred);
+    if (!preferred) return { address: networkUrls[0], relay };
+    const address = networkUrls.find(
+      ({ kind }) => webAccessRouteKind(kind, relay?.kind) === preferred,
+    );
+    if (!address)
+      throw new RpcError(
+        "project-share/route-unavailable",
+        "The selected project link channel is unavailable. Choose another in Remote Access.",
+      );
+    return { address, relay };
+  }
   rpc.register("codexhost/projectSharingSet", async (args, context) => {
     requireOwner(context);
     const store = managedAccessTokens(tokens);
+    if ("route" in args) {
+      const { route } = z
+        .object({ route: webAccessRouteKindSchema.nullable() })
+        .strict()
+        .parse(args);
+      if (route) await projectAddress(route);
+      store.projectLinkRoute = route;
+      return { enabled: store.projectSharing };
+    }
     const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(args);
     if (enabled && !(await (listener.routeAccess ?? listener.access)()).networkUrls.length)
       throw new RpcError("project-share/unavailable", "Enable remote access first.");
@@ -92,8 +118,7 @@ export function registerAccessTokenRpc(
       .object({ workspaceId: z.string().min(1), id: z.string().uuid().optional() })
       .strict()
       .parse(args);
-    const { networkUrls, relay } = await (listener.routeAccess ?? listener.access)();
-    const address = networkUrls[0];
+    const { address, relay } = await projectAddress(store.projectLinkRoute);
     const workspace = listener.projects?.workspaces
       .list()
       .find((item) => item.workspaceId === workspaceId);
@@ -113,7 +138,7 @@ export function registerAccessTokenRpc(
     url.hash = new URLSearchParams({ token: secret }).toString();
     return { url: url.href };
   });
-  function projectState(store: AccessTokenStore, context: RpcContext) {
+  function projectState(store: AccessTokenStore, context: RpcContext, includeRoute: unknown) {
     if (!context.auth?.local || context.relay) return {};
     const links = store.projectLinks();
     const titles = new Map(
@@ -123,23 +148,24 @@ export function registerAccessTokenRpc(
     );
     return {
       projectSharing: store.projectSharing,
+      ...(includeRoute === true ? { projectLinkRoute: store.projectLinkRoute } : {}),
       projectLinks: links.map((link) => ({
         ...link,
         title: titles.get(link.workspaceId) ?? link.title,
       })),
     };
   }
-  rpc.register("codexhost/accessTokenGet", async (_args, context): Promise<WebAccessState> => {
+  rpc.register("codexhost/accessTokenGet", async (args, context): Promise<WebAccessState> => {
     const store = managedAccessTokens(tokens);
     return {
       ...store.current(),
       ...(await listener.access()),
-      ...projectState(store, context),
+      ...projectState(store, context, args.includeProjectLinkRoute),
     };
   });
   rpc.register(
     "codexhost/accessTokenRegenerate",
-    async (_args, context): Promise<WebAccessState> => {
+    async (args, context): Promise<WebAccessState> => {
       const store = managedAccessTokens(tokens);
       // A browser may be signed in with the token it replaces; keep its response open and rotate
       // its cookie so the caller stays signed in while every other session is revoked.
@@ -151,7 +177,7 @@ export function registerAccessTokenRpc(
       return {
         ...next,
         ...(await listener.access()),
-        ...projectState(store, context),
+        ...projectState(store, context, args.includeProjectLinkRoute),
       };
     },
   );

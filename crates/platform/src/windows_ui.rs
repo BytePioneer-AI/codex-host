@@ -1,3 +1,5 @@
+mod explorer;
+
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -7,7 +9,7 @@ use std::ptr::null_mut;
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
-use windows::Win32::UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteW};
+use windows::Win32::UI::Shell::{SHParseDisplayName, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::PCWSTR;
 
@@ -78,9 +80,8 @@ pub(super) fn reveal_file(path: &Path) -> io::Result<()> {
             .ok()
             .map_err(io::Error::other)?;
         let mut item = null_mut();
-        // With no child array, Explorer opens the item's parent and selects the item itself.
         let result = SHParseDisplayName(PCWSTR(path.as_ptr()), None, &mut item, 0, None)
-            .and_then(|()| SHOpenFolderAndSelectItems(item, None, 0));
+            .and_then(|()| explorer::reveal(item));
         CoTaskMemFree(Some(item.cast()));
         CoUninitialize();
         result.map_err(io::Error::other)

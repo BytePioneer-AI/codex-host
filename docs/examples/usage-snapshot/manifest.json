@@ -1,0 +1,9 @@
+{
+  "manifestVersion": 1,
+  "id": "snapshot-usage-example",
+  "name": "Usage snapshot example",
+  "version": "1.0.0",
+  "kind": "usage",
+  "adapterApiVersion": 1,
+  "entry": "plugin.mjs"
+}

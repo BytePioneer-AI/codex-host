@@ -5,14 +5,16 @@ import {
   resolveRendererSettingsLocale,
   type RendererSettingsLocale,
 } from "../../settings/localization.js";
-import { createTrainTicketIllustration } from "./charts.js";
+import { OTTO_TRAIN_DAY_URI, OTTO_TRAIN_NIGHT_URI, createOttoImage } from "./otto-assets.js";
 import {
   createAnnualReportDialog,
   type AnnualReportHostTarget,
   type AnnualReportRequestFn,
+  type AnnualReportShareTransport,
 } from "./dialog.js";
 import annualReportCss from "./annual-report.css";
 import promptDialogCss from "./prompt-dialog.css";
+import shareDialogCss from "./share-dialog.css";
 
 export const ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE = "data-codexhost-annual-report-prompt-dialog";
 export const ANNUAL_REPORT_STANDALONE_ATTRIBUTE = "data-codexhost-annual-report-standalone";
@@ -43,6 +45,8 @@ export interface StandaloneAnnualReportOptions {
   readonly colorScheme?: "light" | "dark" | "inherit";
   readonly request: AnnualReportRequestFn;
   readonly getTargets: () => readonly AnnualReportHostTarget[];
+  readonly discoverTargets?: (signal: AbortSignal) => Promise<readonly AnnualReportHostTarget[]>;
+  readonly shareTransport?: AnnualReportShareTransport;
   readonly harnessName?: (id: string) => string;
   readonly fallbackModelName?: (model: string, harness?: string) => string;
   readonly onClose?: () => void;
@@ -83,6 +87,7 @@ function mountShadowHost(
 
   const host = ownerDocument.createElement("div");
   host.setAttribute(attribute, "true");
+  host.style.setProperty("-webkit-app-region", "no-drag");
   if (colorScheme && colorScheme !== "inherit") {
     host.style.colorScheme = colorScheme;
   }
@@ -245,7 +250,13 @@ export function openAnnualReportPromptDialog(
               ownerDocument,
               "div",
               { className: "ar-invite-ticket__art" },
-              createTrainTicketIllustration(ownerDocument, theme),
+              createOttoImage(
+                ownerDocument,
+                theme === "night" ? OTTO_TRAIN_NIGHT_URI : OTTO_TRAIN_DAY_URI,
+                "ar-invite-ticket__img",
+                639,
+                213,
+              ),
             ),
           ),
         ),
@@ -274,6 +285,18 @@ export function openAnnualReportPromptDialog(
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
     settle("dismiss");
+  });
+
+  let pointerDownInsideInvite = false;
+  dialog.addEventListener("pointerdown", (event) => {
+    pointerDownInsideInvite = event.target !== dialog;
+  });
+  dialog.addEventListener("click", (event) => {
+    const startedInside = pointerDownInsideInvite;
+    pointerDownInsideInvite = false;
+    if (!startedInside && event.target === dialog) {
+      settle("dismiss");
+    }
   });
 
   render();
@@ -315,7 +338,7 @@ export function openStandaloneAnnualReportDialog(
   const mounted = mountShadowHost(
     ownerDocument,
     ANNUAL_REPORT_STANDALONE_ATTRIBUTE,
-    annualReportCss,
+    `${annualReportCss}\n${shareDialogCss}`,
     options.colorScheme,
   );
   if (!mounted) return null;
@@ -336,6 +359,8 @@ export function openStandaloneAnnualReportDialog(
     signal: controller.signal,
     request: options.request,
     getTargets: options.getTargets,
+    ...(options.discoverTargets ? { discoverTargets: options.discoverTargets } : {}),
+    ...(options.shareTransport ? { shareTransport: options.shareTransport } : {}),
     harnessName: options.harnessName ?? ((id) => id),
     ...(options.fallbackModelName ? { fallbackModelName: options.fallbackModelName } : {}),
   });

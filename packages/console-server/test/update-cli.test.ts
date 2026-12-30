@@ -51,6 +51,7 @@ describe("update command", () => {
       "codexhost/update/check",
       "codexhost/update/start",
     ]);
+    expect(request).toHaveBeenLastCalledWith("codexhost/update/start", { restartTarget: "web" });
   });
   it("checks and prepares an upgrade without claiming installation succeeded", async () => {
     const updates = fixture();

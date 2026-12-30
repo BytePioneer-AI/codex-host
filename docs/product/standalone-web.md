@@ -92,7 +92,7 @@ Web「设置 → 通用设置 → 应用与通知」为当前浏览器或原生�
 
 Android 壳通过加密 Relay v2 接收后台通知时，点击目标经本地桥接交给配对的 HTTPS 入口页，不写入入口 URL。普通会话和群聊需同时收到点击回执和目标可见消息。关联会话在父会话的右栏打开，Web 端等待父会话就绪、右栏展开且对应标签激活后单独确认。页面重载可重新投递未完成的目标；回到前台或后台订阅重新就绪时，可重试已接收但仍不可见的目标和暂时失败的跳转。用户改选其他目标后取消原跳转。旧版 Web 页若只发接收回执，无法确认关联会话已打开。
 
-独立原生桌面壳（`apps/desktop-shell`）仅在实时 Web 页注入 `window.__codexhostNotifications` 桥接（不注入内置引导／加载页，并跳过浏览器 Service Worker 与 Web Push 订阅流程），将开启状态与提醒方式原子持久化到数据目录下的 `desktop-shell-notifications-v1.json`（Unix 权限 `0600`）。通知相关 IPC 命令仅允许在已认证的本机回环 Web 源（`home_web` 且主窗口、严格匹配活跃登录 origin、无 userinfo）调用，并对标题／正文／标识截断及按 5 秒最多 10 条限流。原生桌面壳在窗口可见、获得焦点且正在查看主视图中的同一会话时抑制弹窗，后台、失焦、停留在其他会话或主区域被面板（群聊、角色库、导入、插件等任一主面板）替换时弹出系统原生通知；点击通知后将主窗口置前并跳转到对应会话。通知开启后可选择提醒方式：系统弹窗（默认，行为不变）、数字角标（屏蔽横幅）或弹窗+角标，选项仅在支持应用图标角标的平台（macOS Dock 与 Windows 任务栏覆盖图标／托盘角标）展示，缺省或未知值回落为系统弹窗；macOS 开启数字角标时，右键 Dock 图标会列出角标所计的会话，分为「等待处理」和「已完成」两组，按最近更新排序，最多 20 条，其余只显示数量；点击一条将主窗口置前并打开该会话，主窗口正显示远程主机时先回到本机，点击组标题只打开主窗口；列表与数字同时更新、同时清空，页面只传数字时不列会话；当提醒方式包含弹窗时，设置页提供默认、静音、经典和自定义音频，macOS 在经典与自定义音频之间另列 Basso、Glass、Ping、Pop、Purr、Tink。默认与经典读取本机 Codex Desktop 的 `codex-notification.wav` 和 `codex-classic.wav`，另六项只读取 `/System/Library/Sounds/` 下的同名 AIFF，不随 codexhost 分发。桌面壳通过媒体通道播放可用的提示音（macOS 使用 `afplay`，Windows 使用隐藏 PowerShell `MediaPlayer`，Linux 依次尝试 `paplay`／`pw-play`／`ffplay`／`aplay`），支持试播及 0–100% 独立音量，横幅此时静音以避免双响。未找到默认音或已选文件丢失时，非零音量下回退到系统通知音，其余缺失的内置音效不可选。静音或音量为零时仅显示横幅。升级后旧版合成音按平台映射到新选项，保留音量和自定义文件路径。macOS 主窗口关闭后，数字角标与弹窗+角标方式保留 Dock 图标以继续显示数字，仅弹窗方式照旧隐藏 Dock 图标。角标数字由 Web 页按会话去重汇总 `sessionStatus` 中的 `completionUnread` 与 `pendingInteraction`，排除归档与空白会话；窗口失焦时后台通知到达的会话也计入，重新聚焦查看对应会话后移除（主区域被任一主面板替换时不视为已查看，通知投递与角标计数采用同一判定）；关闭通知、切回仅弹窗或退出应用时清除。macOS 使用 `CFBundleIdentifier = com.codexhost.shell` 的事件驱动原生 N-API 桥接（`codexhost_macos_bridge.node`，零常驻等待线程与主线程轮询）：打包 `CodexHost.app` 通过 `UNUserNotificationCenter` 解析与请求真实系统权限（`prompt`／`granted`／`denied`）并启用前台横幅展示，同时监测 `NSWindow` 遮挡态；无对应 Bundle ID 的裸开发进程降级为 `unsupported`。Windows 登记进程与安装包开始菜单快捷方式 `AppUserModelId = com.codexhost.shell`，通过 Electron 原生 `Notification` 投递通知并将权限解析为 `granted`，系统通知开关与专注模式仍由操作系统控制；若原生壳返回 `denied` 且提供系统设置入口，设置行展示「打开系统通知设置」按钮。原生壳登出时保留本机壳层通知开关。Electron 渲染进程意外终止（`render-process-gone`）时，主窗口按当前活跃页面自动重载恢复（`Dormant` 与隐藏超时 `Hibernated` 休眠态均不误触发显示或消耗崩溃预算），并在 60 秒窗口内连续触发超过 3 次自动恢复时熔断切回错误提示页等待手动重试，防止崩溃死循环。主窗口在实时 Web 页关闭隐藏持续满 5 分钟且未开启原生通知、无活动下载、无预览窗口或已打开的侧栏浏览器、无未发送内存草稿（普通会话与群聊的未发送附件、批注、引用回复及在途发送）时，自动销毁主窗口释放渲染进程并保留壳进程；再次唤起时自动重建窗口恢复几何尺寸、缩放与会话页，休眠或加载期间点击的通知目标暂存至已认证实时 Web 页就绪后单次派发。
+独立原生桌面壳（`apps/desktop-shell`）仅在实时 Web 页注入 `window.__codexhostNotifications` 桥接（不注入内置引导／加载页，并跳过浏览器 Service Worker 与 Web Push 订阅流程），将开启状态与提醒方式原子持久化到数据目录下的 `desktop-shell-notifications-v1.json`（Unix 权限 `0600`）。通知相关 IPC 命令仅允许在已认证的本机回环 Web 源（`home_web` 且主窗口、严格匹配活跃登录 origin、无 userinfo）调用，并对标题／正文／标识截断及按 5 秒最多 10 条限流。原生桌面壳在窗口可见、获得焦点且正在查看主视图中的同一会话时抑制弹窗，后台、失焦、停留在其他会话或主区域被面板（群聊、角色库、导入、插件等任一主面板）替换时弹出系统原生通知；点击通知后将主窗口置前并跳转到对应会话。通知开启后可选择提醒方式：系统弹窗（默认，行为不变）、数字角标（屏蔽横幅）或弹窗+角标，选项仅在支持应用图标角标的平台（macOS Dock 与 Windows 任务栏覆盖图标／托盘角标）展示，缺省或未知值回落为系统弹窗；macOS 开启数字角标时，右键 Dock 图标会列出角标所计的会话，分为「等待处理」和「已完成」两组，按最近更新排序，最多 20 条，其余只显示数量；点击一条将主窗口置前并打开该会话，主窗口正显示远程主机时先回到本机，点击组标题只打开主窗口；列表与数字同时更新、同时清空，页面只传数字时不列会话；当提醒方式包含弹窗时，设置页提供默认、静音、经典和自定义音频，macOS 在经典与自定义音频之间另列 Basso、Glass、Ping、Pop、Purr、Tink。默认与经典读取本机 Codex Desktop 的 `codex-notification.wav` 和 `codex-classic.wav`，另六项只读取 `/System/Library/Sounds/` 下的同名 AIFF，不随 codexhost 分发。桌面壳通过媒体通道播放可用的提示音（macOS 使用 `afplay`，Windows 使用隐藏 PowerShell `MediaPlayer`，Linux 依次尝试 `paplay`／`pw-play`／`ffplay`／`aplay`），支持试播及 0–100% 独立音量，横幅此时静音以避免双响。未找到默认音或已选文件丢失时，非零音量下回退到系统通知音，其余缺失的内置音效不可选。静音或音量为零时仅显示横幅。升级后旧版合成音按平台映射到新选项，保留音量和自定义文件路径。macOS 主窗口关闭后，数字角标与弹窗+角标方式保留 Dock 图标以继续显示数字，仅弹窗方式照旧隐藏 Dock 图标。角标数字由 Web 页按会话去重汇总 `sessionStatus` 中的 `completionUnread` 与 `pendingInteraction`，排除归档与空白会话；窗口失焦时后台通知到达的会话也计入，重新聚焦查看对应会话后移除（主区域被任一主面板替换时不视为已查看，通知投递与角标计数采用同一判定）；关闭通知、切回仅弹窗或退出应用时清除。macOS 使用 `CFBundleIdentifier = com.codexhost.shell` 的事件驱动原生 N-API 桥接（`codexhost_macos_bridge.node`，零常驻等待线程与主线程轮询）：打包 `CodexHost.app` 通过 `UNUserNotificationCenter` 解析与请求真实系统权限（`prompt`／`granted`／`denied`）并启用前台横幅展示，同时监测 `NSWindow` 遮挡态；无对应 Bundle ID 的裸开发进程降级为 `unsupported`。Windows 登记进程与安装包开始菜单快捷方式 `AppUserModelId = com.codexhost.shell`。通知关闭时，启动和读取设置不触发 Electron 的通知支持检测，避免注册通知时改写同名开始菜单快捷方式。用户请求开启通知或已开启通知时才检测支持情况，此时 Electron 仍可能更新该快捷方式。系统通知开关与专注模式仍由操作系统控制；若原生壳返回 `denied` 且提供系统设置入口，设置行展示「打开系统通知设置」按钮。原生壳登出时保留本机壳层通知开关。Electron 渲染进程意外终止（`render-process-gone`）时，主窗口按当前活跃页面自动重载恢复（`Dormant` 与隐藏超时 `Hibernated` 休眠态均不误触发显示或消耗崩溃预算），并在 60 秒窗口内连续触发超过 3 次自动恢复时熔断切回错误提示页等待手动重试，防止崩溃死循环。主窗口在实时 Web 页关闭隐藏持续满 5 分钟且未开启原生通知、无活动下载、无预览窗口或已打开的侧栏浏览器、无未发送内存草稿（普通会话与群聊的未发送附件、批注、引用回复及在途发送）时，自动销毁主窗口释放渲染进程并保留壳进程；再次唤起时自动重建窗口恢复几何尺寸、缩放与会话页，休眠或加载期间点击的通知目标暂存至已认证实时 Web 页就绪后单次派发。
 
 桌面壳主 Web 页面在 `document_start` 阶段异步注销遗留 Service Worker 并清理 `codexhost-shell-v1` 缓存，不依赖前端应用挂载。在 `#root` 挂载前捕获页面启动期异常，单页最多记录 10 条，并剥离 URL 查询参数与凭据；诊断同时输出到 stderr，并追加写入 `<数据目录>/logs/desktop-shell-<pid>.log`，文件上限 256 KiB，Unix 权限为 `0600`。
 
@@ -790,7 +790,7 @@ Web 侧栏中，受支持会话行的「···」菜单提供“引用会话”�
 
 在触屏设备上，点开聊天图片或图片附件后，用双指缩放大图，放大后可用单指拖动。向内捏合可恢复初始大小。关闭按钮固定在右上角，点图片外的背景也可退出。
 
-聊天回复里的本地文件和 HTTP(S) 链接共用右键菜单。「在 codexhost 中打开」在右侧预览文件并定位到指定行，或在内置浏览器可用时打开网页。「复制链接」保留文件链接的相对路径、编码和行号片段，网页链接复制完整网址。文件的「用默认应用打开」交给运行 Host 的机器上的系统默认应用。「打开所在文件夹」支持文件和目录链接：macOS 和 Windows 在系统文件管理器中打开父目录并选中目标；Linux 只打开父目录。两项系统操作都受原生 Launcher 和连接方式的限制。网页的「在浏览器中打开」使用访问 Web 的浏览器打开新页面。
+聊天回复里的本地文件和 HTTP(S) 链接共用右键菜单。「在 codexhost 中打开」在右侧预览文件并定位到指定行，或在内置浏览器可用时打开网页。「复制链接」保留文件链接的相对路径、编码和行号片段，网页链接复制完整网址。文件的「用默认应用打开」交给运行 Host 的机器上的系统默认应用。「打开所在文件夹」支持文件和目录链接：macOS 和 Windows 在系统文件管理器中打开父目录并选中目标；Linux 只打开父目录。Windows 优先复用已打开的父目录窗口或标签页，恢复最小化窗口并尝试将其置于前台。找不到或无法复用时，由系统打开父目录并选中目标。两项系统操作都受原生 Launcher 和连接方式的限制。网页的「在浏览器中打开」使用访问 Web 的浏览器打开新页面。
 
 纯文本代码块中的框图、箭头流程和符号阵列默认不换行，窄屏可在块内横向滚动。图形符号按一列、中文和表情通常按两列排版，保留原文的空格和换行。工具栏可以手动切换换行。
 
@@ -976,6 +976,10 @@ npm run test:web:distribution
 
 ### 服务器浏览器推流
 
+侧栏浏览器拾取的元素先进入当前草稿，最多 10 条，每条可附 500 字备注。同一页面（忽略 URL 片段）重复拾取相同选择器时更新原条目并保留备注。发送时，回复批注在消息开头，正文之后是独立的 `<browser-elements>` JSON 数组块；页面数据不作为指令，尖括号转义，标签页和草稿 ID 不写入消息。只有完整、通过校验的末尾块才会还原为元素芯片。
+
+拾取在主框架的隔离环境中执行，Host 再次过滤上报字段。隐藏区域、敏感控件和可编辑区域的正文不采集；仅普通文本和搜索输入可附带非敏感值。页面地址、标题和元素标签仍可能包含隐私信息，发送前请检查。
+
 Web 侧栏在服务器浏览器中打开页面，因此 `localhost` 指向运行 Web 服务的机器，开发服务器的绝对路径与热更新按本机访问处理，也不受 iframe 嵌入限制。画面默认经已认证、同源校验的 `/api/sidebar-browser` WebSocket 传输，导航与输入始终使用该 WebSocket；不需要额外转发端口，可经支持 WebSocket 的 HTTPS 反向代理访问。经中转访问时，画面可改走 WebRTC 直连（见下方「直连」）。
 
 收起侧栏（含手机全屏面板，判据为祖先带 `inert`）或切走标签时，服务端立即停止向该查看者推帧；没有其他可见查看者时停止捕获画面。再次可见时恢复并补发当前画面。标签自身的 WebSocket 保留。
@@ -988,7 +992,7 @@ Web 侧栏在服务器浏览器中打开页面，因此 `localhost` 指向运行
 
 ### 本机 Chrome 扩展桥接与原生侧边栏
 
-当需要复用用户真实 Chromium 浏览器（Chrome / Edge / Brave / Arc / Dia / Vivaldi 等）里的已登录会话或现有标签页时，可加载仓库内 `apps/chrome-extension` MV3 扩展，通过原生消息宿主 `codexhost-chrome-host`（`dev.codexhost.browser`）与本地 Web 服务建立 IPC 连接，并经本地 CDP WebSocket 中继接入既有 Playwright 控制栈：
+当需要复用用户真实 Chromium 浏览器（Chrome / Edge / Brave / Arc / Dia / Vivaldi 等）里的已登录会话或现有标签页时，可加载随安装包发行的 `app/chrome-extension`（源码位于 `apps/chrome-extension`）MV3 扩展，通过 `libexec/codexhost-chrome-host` 原生消息宿主（`dev.codexhost.browser`）与本地 Web 服务建立 IPC 连接，并经本地 CDP WebSocket 中继接入既有 Playwright 控制栈：
 
 - **统一 CLI 与能力复用**：`codexhost browser` 全部二级命令（`snapshot`、`run`、`dialog`、`console`、`network`、`screenshot`、`run-code`、`handoff`）直接复用同一套实现；默认仍操作内置侧边栏浏览器，指定 `codexhost browser open <url> --target chrome` 或对 `chrome:<instanceId>:<tabId>` 标签操作时透明路由到本机 Chrome。
 - **空闲自动断开调试（Idle Detach）**：支持 `immediate`、`60s`（默认）、`5m` 和 `manual` 四档策略；Agent 释放控制进入空闲并到达阈值后自动 `chrome.debugger.detach` 收起浏览器顶部调试横幅，下一条命令到来时毫秒级重新 attach，无需人工干预。

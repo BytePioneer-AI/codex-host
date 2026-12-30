@@ -454,7 +454,6 @@
   height: 36px;
   /* Rail hovers share the panel rows' and New Session's 12px rounding. */
   border-radius: var(--dsw-radius-md);
-  corner-shape: var(--dsw-corner-shape);
 }
 
 /* Rail icons ride the primary ink (figma rail spec); expanded keeps the
@@ -770,7 +769,6 @@
 
 .collapsed .navGlidePill {
   border-radius: var(--dsw-radius-md);
-  corner-shape: var(--dsw-corner-shape);
 }
 
 @media (hover: none), (pointer: coarse) {

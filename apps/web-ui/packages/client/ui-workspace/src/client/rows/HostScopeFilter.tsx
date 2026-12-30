@@ -15,13 +15,13 @@ import {
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
-  Add01Icon,
-  ArrowDown01Icon,
-  ArrowRight01Icon,
-  FilterIcon,
-  Settings02Icon,
-  Tick02Icon,
-} from "@hugeicons/core-free-icons";
+  AddIcon,
+  AltArrowDownIcon,
+  AltArrowRightIcon,
+  CheckIcon,
+  SettingsIcon,
+  Tuning2Icon,
+} from "@solar-icons/react/linear";
 import {
   Checkbox,
   MenuSurface,
@@ -199,7 +199,7 @@ function HostScopeWorkspacesEditor({
 }
 
 function FilterFunnelIcon() {
-  return <UiIcon icon={FilterIcon} size={13} />;
+  return <UiIcon icon={Tuning2Icon} size={13} />;
 }
 
 export function HostScopeTabBar({ workspaces, state, onChange, t }: HostScopeFilterProps) {
@@ -493,7 +493,7 @@ export function HostScopeFilter({
             />
           )}
           <span className={css.triggerLabel}>{triggerLabel}</span>
-          <UiIcon icon={ArrowDown01Icon} size={12} className={css.triggerChevron} />
+          <UiIcon icon={AltArrowDownIcon} size={12} className={css.triggerChevron} />
         </button>
       )}
 
@@ -556,7 +556,7 @@ export function HostScopeFilter({
                   >
                     <span className={css.hostName}>{t("hostScope.allHosts")}</span>
                     <span className={css.checkSlot}>
-                      {effective.selectedHost === "all" && <UiIcon icon={Tick02Icon} size={14} />}
+                      {effective.selectedHost === "all" && <UiIcon icon={CheckIcon} size={14} />}
                     </span>
                   </button>
 
@@ -641,7 +641,7 @@ export function HostScopeFilter({
                               <span className={css.hostStatusTag}>{t("host.connecting")}</span>
                             )}
                             <span className={css.checkSlot}>
-                              {selected && <UiIcon icon={Tick02Icon} size={14} />}
+                              {selected && <UiIcon icon={CheckIcon} size={14} />}
                             </span>
                           </button>
 
@@ -668,7 +668,7 @@ export function HostScopeFilter({
                               </span>
                             )}
                             <UiIcon
-                              icon={ArrowRight01Icon}
+                              icon={AltArrowRightIcon}
                               size={12}
                               className={clsx(css.expandChevron, expanded && css.expandChevronOpen)}
                             />
@@ -690,7 +690,7 @@ export function HostScopeFilter({
                     className={css.footerAction}
                     onClick={handleOpenAddRemoteWorkspace}
                   >
-                    <UiIcon icon={Add01Icon} size={14} className={css.footerIcon} />
+                    <UiIcon icon={AddIcon} size={14} className={css.footerIcon} />
                     <span className={css.footerActionLabel}>
                       {t("hostScope.action.addWorkspaceOnHost", {
                         host: hostDisplayLabel(selectedOnlineRemoteHost, t),
@@ -704,7 +704,7 @@ export function HostScopeFilter({
                   className={css.footerAction}
                   onClick={handleOpenRemotePeersSettings}
                 >
-                  <UiIcon icon={Settings02Icon} size={14} className={css.footerIcon} />
+                  <UiIcon icon={SettingsIcon} size={14} className={css.footerIcon} />
                   <span className={css.footerActionLabel}>
                     {t("hostScope.action.manageRemoteHosts")}
                   </span>

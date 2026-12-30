@@ -13,6 +13,7 @@ import { z } from "zod";
 
 import { nativeBrainDirPath } from "./fork.js";
 import type { AntigravityAppDataDir } from "./native-app-data.js";
+import { visiblePlannerText } from "./reply-text.js";
 import { synthesizeAntigravityCommand } from "./tool-projection.js";
 
 export const nativeSubagentIdSchema = z.uuid();
@@ -115,7 +116,11 @@ export function parseSubagentTranscript(
       }
       if (step.content) {
         current.items.push({
-          item: { type: "agentMessage", itemId, text: step.content.slice(0, outputLimit) },
+          item: {
+            type: "agentMessage",
+            itemId,
+            text: visiblePlannerText(step.content).slice(0, outputLimit),
+          },
           outcome,
         });
       }

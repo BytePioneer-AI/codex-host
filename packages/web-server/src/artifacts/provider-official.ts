@@ -183,10 +183,23 @@ function throwMappedHttpError(status: number, detail: string): never {
   );
 }
 
+const OFFICIAL_PROFILE_TIMEOUT_MS = 10_000;
+
+function withOfficialTimeout(signal?: AbortSignal): AbortSignal | undefined {
+  if (typeof AbortSignal.timeout !== "function") return signal;
+  const timeoutSignal = AbortSignal.timeout(OFFICIAL_PROFILE_TIMEOUT_MS);
+  if (!signal) return timeoutSignal;
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any([signal, timeoutSignal]);
+  }
+  return signal;
+}
+
 export async function getOfficialShareProfile(
   ctx: OfficialShareCallContext,
 ): Promise<ArtifactShareOfficialProfile> {
-  const shareToken = await acquireShareToken(ctx);
+  const timedSignal = withOfficialTimeout(ctx.signal);
+  const shareToken = await acquireShareToken({ ...ctx, signal: timedSignal });
   const baseUrl = resolveOfficialShareApiUrl(ctx.apiUrl, ctx.env);
   const fetchImpl = ctx.fetchImpl ?? globalThis.fetch;
 
@@ -195,7 +208,7 @@ export async function getOfficialShareProfile(
     headers: {
       authorization: `Bearer ${shareToken}`,
     },
-    ...(ctx.signal ? { signal: ctx.signal } : {}),
+    ...(timedSignal ? { signal: timedSignal } : {}),
   });
 
   if (!response.ok) {

@@ -6,6 +6,7 @@ import {
   computePreSubmitDistanceFromBottom,
   computeShowReturnButton,
   createFollowPolicyState,
+  didVirtualizerAnchorOffsetChange,
   hasUnseenScrollWrite,
   MAX_PROGRAMMATIC_MARKS,
   OWN_INPUT_FOLLOW_THRESHOLD_PX,
@@ -14,6 +15,7 @@ import {
   recordPassiveClampReflow,
   reduceFollowPolicy,
   shouldAdjustForRowResize,
+  shouldAdjustVirtualizerItemSizeChange,
   shouldSuppressVirtualizerAnchorWrite,
   SHOW_RETURN_BUTTON_DISTANCE_PX,
   type FollowMetrics,
@@ -450,5 +452,237 @@ describe("shouldAdjustForRowResize & TanStack Virtual scrollEndThreshold: -1 con
       metrics: metrics(4200, 4200),
     });
     expect(genPolicy.mode).toBe("following");
+  });
+
+  it("compensates single and multi-row top-overscan measurements during pending anchorTo:end commit (including passive floor clamp) while still blocking real unseen user scroll", () => {
+    const createScenario = (initialRows: string[], estimates: Record<string, number>) => {
+      let keys = [...initialRows];
+      let currentScrollTop = 0;
+      let scrollHeight = 0;
+      const clientHeight = 800;
+      let lastObservedTop: number | null = null;
+      let pendingAnchorCommit = false;
+      const scrollWrites: number[] = [];
+
+      const fakeEl = {
+        get scrollTop() {
+          return currentScrollTop;
+        },
+        set scrollTop(v: number) {
+          const floor = Math.max(0, scrollHeight - clientHeight);
+          currentScrollTop = Math.max(0, Math.min(floor, v));
+        },
+        get scrollHeight() {
+          return scrollHeight;
+        },
+        clientHeight,
+        scrollWidth: 600,
+        clientWidth: 600,
+        scrollTo(opts: { top?: number }) {
+          if (opts.top !== undefined) {
+            fakeEl.scrollTop = opts.top;
+          }
+        },
+      } as unknown as HTMLDivElement;
+
+      const policy = createFollowPolicyState({ initialMode: "released", distanceFromBottom: 25 });
+
+      const baseOptions = () => ({
+        count: keys.length,
+        getScrollElement: () => fakeEl,
+        getItemKey: (index: number) => keys[index]!,
+        estimateSize: (index: number) => estimates[keys[index]!] ?? 100,
+        observeElementRect: (
+          _instance: unknown,
+          cb: (rect: { width: number; height: number }) => void,
+        ) => {
+          cb({ width: 600, height: clientHeight });
+          return () => {};
+        },
+        observeElementOffset: (
+          _instance: unknown,
+          cb: (offset: number, isScrolling: boolean) => void,
+        ) => {
+          cb(currentScrollTop, false);
+          return () => {};
+        },
+        scrollToFn: (
+          offset: number,
+          options: { adjustments?: number; behavior?: "auto" | "smooth" | "instant" },
+        ) => {
+          const target = Math.max(0, offset + (options.adjustments ?? 0));
+          scrollWrites.push(target);
+          fakeEl.scrollTop = target;
+          lastObservedTop = fakeEl.scrollTop;
+        },
+        anchorTo: "end" as const,
+        followOnAppend: false,
+        scrollEndThreshold: -1,
+        useCachedMeasurements: false,
+        useAnimationFrameWithResizeObserver: false,
+        useScrollendEvent: false,
+      });
+
+      const virtualizer = new Virtualizer<HTMLDivElement, HTMLDivElement>(baseOptions());
+      virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) =>
+        shouldAdjustVirtualizerItemSizeChange({
+          policy,
+          item,
+          instance,
+          element: fakeEl,
+          isIOSWebKit: false,
+          syncMeasuringTopOverscan: false,
+          pendingAnchorCommit,
+          lastObservedTop,
+        });
+
+      const dispose = virtualizer._didMount();
+      scrollHeight = virtualizer.getTotalSize();
+      virtualizer._willUpdate();
+      scrollWrites.length = 0;
+
+      const setScrollPosition = (top: number) => {
+        currentScrollTop = top;
+        lastObservedTop = top;
+        virtualizer.scrollOffset = top;
+      };
+
+      const renderFold = (nextKeys: string[], nextDomScrollHeight: number) => {
+        const prevOffset = virtualizer.scrollOffset;
+        keys = [...nextKeys];
+        virtualizer.setOptions(baseOptions());
+        if (didVirtualizerAnchorOffsetChange(prevOffset, virtualizer.scrollOffset)) {
+          pendingAnchorCommit = true;
+        }
+        // Simulate DOM commit: layout updates scrollHeight and passively clamps scrollTop if floor shrank.
+        scrollHeight = nextDomScrollHeight;
+        const newFloor = Math.max(0, scrollHeight - clientHeight);
+        if (currentScrollTop > newFloor) {
+          currentScrollTop = newFloor;
+        }
+      };
+
+      const flushCommit = () => {
+        virtualizer._willUpdate();
+        pendingAnchorCommit = false;
+      };
+
+      return {
+        virtualizer,
+        fakeEl,
+        scrollWrites,
+        setScrollPosition,
+        renderFold,
+        flushCommit,
+        setUnseenDomTop: (top: number) => {
+          currentScrollTop = top;
+        },
+        dispose,
+      };
+    };
+
+    // Case 1: Single unmeasured top-overscan row grows by +4000px during fold commit
+    // (before `_willUpdate()` writes the negative `anchorDelta`).
+    {
+      const rows = ["old-0", "mega-1", "proc-a", "proc-b", "proc-c", "ans-last"];
+      const estimates: Record<string, number> = {
+        "old-0": 2000,
+        "mega-1": 1000, // Actual DOM height will be 5000 (+4000 delta)
+        "proc-a": 1000,
+        "proc-b": 1000,
+        "proc-c": 1000,
+        "ans-last": 1000,
+      };
+      // Initial total = 7000, floor = 6200. Reader released 25px above floor at top = 6175
+      // (anchored on ans-last at start=6000, offsetInRow=175).
+      const s = createScenario(rows, estimates);
+      s.setScrollPosition(6175);
+
+      // Fold removes proc-a/b/c (-3000 estimated). `setOptions` pre-writes scrollOffset = 3175.
+      // Meanwhile newly mounted unmeasured mega-1 actually occupies 5000px in DOM, so real DOM
+      // scrollHeight = 2000 + 5000 + 1000 = 8000 (ans-last real DOM start = 7000, target top = 7175).
+      s.renderFold(["old-0", "mega-1", "ans-last"], 8000);
+      expect(s.virtualizer.scrollOffset).toBe(3175);
+      expect(s.fakeEl.scrollTop).toBe(6175); // Not written yet before `_willUpdate()`.
+
+      // Child ref synchronously measures mega-1 (index 1) BEFORE `_willUpdate()`.
+      s.virtualizer.resizeItem(1, 5000);
+      s.flushCommit();
+
+      // Anchor ans-last stayed at exact offsetInRow=175 (7000 + 175 = 7175), NOT dumped at 3175!
+      expect(s.virtualizer.scrollOffset).toBe(7175);
+      expect(s.fakeEl.scrollTop).toBe(7175);
+      s.dispose();
+    }
+
+    // Case 2: Multiple consecutive top-overscan rows measured in the same commit
+    // AFTER a passive browser floor clamp (`el.scrollTop` clamped down to shrunk floor).
+    {
+      const rows = ["old-0", "mega-1", "hist-2", "proc-a", "proc-b", "proc-c", "ans-last"];
+      const estimates: Record<string, number> = {
+        "old-0": 2000,
+        "mega-1": 1000, // Actual 3800 (+2800)
+        "hist-2": 200, // Actual 320 (+120)
+        "proc-a": 1000,
+        "proc-b": 1000,
+        "proc-c": 1000,
+        "ans-last": 1000,
+      };
+      // Initial total = 7200, floor = 6400. Reader at 6375 (ans-last start=6200, offsetInRow=175).
+      const s = createScenario(rows, estimates);
+      s.setScrollPosition(6375);
+
+      // Fold removes proc-a/b/c (-3000), while actual mega-1 (+2800) + hist-2 (+120) = +2920.
+      // Real DOM scrollHeight = 7200 - 3000 + 2920 = 7120 -> floor = 6320 (< 6375!).
+      // Browser passively clamps el.scrollTop from 6375 down to 6320 before child refs run.
+      s.renderFold(["old-0", "mega-1", "hist-2", "ans-last"], 7120);
+      expect(s.virtualizer.scrollOffset).toBe(3375);
+      expect(s.fakeEl.scrollTop).toBe(6320);
+
+      // Both top-overscan rows measure synchronously in the same commit before `_willUpdate()`.
+      s.virtualizer.resizeItem(1, 3800);
+      s.virtualizer.resizeItem(2, 320);
+      s.flushCommit();
+
+      // Exact compensated target: 3375 + 2800 + 120 = 6295 (ans-last real start=6120, +175 = 6295).
+      expect(s.virtualizer.scrollOffset).toBe(6295);
+      expect(s.fakeEl.scrollTop).toBe(6295);
+
+      // Once `_willUpdate()` clears the pending anchor window, a later unseen user scroll
+      // is blocked again using `offset - holdOffset`.
+      s.setUnseenDomTop(5800);
+      s.scrollWrites.length = 0;
+      s.virtualizer.resizeItem(0, 2400);
+      expect(s.scrollWrites).toHaveLength(0);
+      s.dispose();
+    }
+
+    // Case 3: Genuine unseen user scroll in the same pending anchor commit window
+    // (`el.scrollTop` moved away from `lastObservedTop` without passive floor clamp) is STILL blocked.
+    {
+      const rows = ["old-0", "mega-1", "proc-a", "proc-b", "proc-c", "ans-last"];
+      const estimates: Record<string, number> = {
+        "old-0": 2000,
+        "mega-1": 1000,
+        "proc-a": 1000,
+        "proc-b": 1000,
+        "proc-c": 1000,
+        "ans-last": 1000,
+      };
+      const s = createScenario(rows, estimates);
+      s.setScrollPosition(6175);
+
+      s.renderFold(["old-0", "mega-1", "ans-last"], 8000);
+      // User scrolled upward to 5500 right before commit; scroll event has not yet fired.
+      s.setUnseenDomTop(5500);
+
+      s.scrollWrites.length = 0;
+      s.virtualizer.resizeItem(1, 5000);
+
+      // Compensation write must be blocked to avoid jumping back over the user's unseen scroll.
+      expect(s.scrollWrites).toHaveLength(0);
+      expect(s.virtualizer.scrollOffset).toBe(3175);
+      s.dispose();
+    }
   });
 });

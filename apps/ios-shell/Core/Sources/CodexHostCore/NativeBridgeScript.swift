@@ -564,6 +564,7 @@ public enum NativeBridgeScript {
         """
           if (!window.__codexhostNativeHeaderChrome) {
             var headerChromeActionListeners = [];
+            var headerChromeTransitionListeners = [];
 
             window.__codexhostDispatchHeaderChromeAction = function (ev) {
               if (!ev || typeof ev !== "object" || typeof ev.id !== "string" || !ev.id) return;
@@ -571,6 +572,15 @@ public enum NativeBridgeScript {
               var snapshot = headerChromeActionListeners.slice();
               for (var i = 0; i < snapshot.length; i++) {
                 try { snapshot[i](action); } catch (_e) {}
+              }
+            };
+
+            window.__codexhostDispatchHeaderChromeTransition = function (ev) {
+              if (!ev || typeof ev !== "object" || typeof ev.suspended !== "boolean") return;
+              var state = { suspended: ev.suspended };
+              var snapshot = headerChromeTransitionListeners.slice();
+              for (var i = 0; i < snapshot.length; i++) {
+                try { snapshot[i](state); } catch (_e) {}
               }
             };
 
@@ -595,6 +605,19 @@ public enum NativeBridgeScript {
                   unsubscribed = true;
                   var idx = headerChromeActionListeners.indexOf(listener);
                   if (idx >= 0) headerChromeActionListeners.splice(idx, 1);
+                };
+              },
+              onTransitionState: function (listener) {
+                if (typeof listener !== "function") {
+                  return function () {};
+                }
+                headerChromeTransitionListeners.push(listener);
+                var unsubscribed = false;
+                return function () {
+                  if (unsubscribed) return;
+                  unsubscribed = true;
+                  var idx = headerChromeTransitionListeners.indexOf(listener);
+                  if (idx >= 0) headerChromeTransitionListeners.splice(idx, 1);
                 };
               }
             });
@@ -1169,6 +1192,14 @@ public enum NativeBridgeScript {
 
     public static func makeHeaderChromeActionDispatchScript(actionId: String) -> String {
         "window.__codexhostDispatchHeaderChromeAction && window.__codexhostDispatchHeaderChromeAction({id:\(jsonStringLiteral(actionId))});"
+    }
+
+    public static func makeHeaderChromeTransitionStateScript(suspended: Bool) -> String {
+        "window.__codexhostDispatchHeaderChromeTransition && window.__codexhostDispatchHeaderChromeTransition({suspended:\(suspended ? "true" : "false")});"
+    }
+
+    public static func makeHeaderChromeResyncScript() -> String {
+        "window.dispatchEvent(new Event(\"codexhost:native-header-chrome-resync\"));window.dispatchEvent(new Event(\"resize\"));"
     }
 
     public static func makeRelayEventDispatchScript(payloadJSON: String) -> String {

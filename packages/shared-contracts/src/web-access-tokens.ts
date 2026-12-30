@@ -24,6 +24,12 @@ export const webAccessRouteKindSchema = webNetworkAccessUrlSchema.shape.kind.or(
   z.literal("self-hosted-relay"),
 );
 export type WebAccessRouteKind = z.infer<typeof webAccessRouteKindSchema>;
+export function webAccessRouteKind(
+  kind: WebNetworkAccessUrl["kind"],
+  relayKind: NonNullable<WebAccessState["relay"]>["kind"] | undefined,
+): WebAccessRouteKind {
+  return kind === "relay" && relayKind === "self-hosted" ? "self-hosted-relay" : kind;
+}
 export const webActiveRoutesSchema = z.array(webAccessRouteKindSchema);
 
 export const webTailscaleStateSchema = z.discriminatedUnion("status", [
@@ -212,6 +218,8 @@ export const webAccessStateSchema = z
     lastUsedAt: z.number().nullable(),
     /** Only the local owner can manage single-project links. */
     projectSharing: z.boolean().optional(),
+    /** Requested by clients that support channel selection; null preserves automatic priority. */
+    projectLinkRoute: webAccessRouteKindSchema.nullable().optional(),
     projectLinks: z.array(webProjectLinkSchema).optional(),
     /** Addresses for other devices; empty when Web listens only on this computer. */
     networkUrls: z.array(webNetworkAccessUrlSchema),

@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
 import type { SidebarCookieSiteSummary } from "../../../shared/contracts.js";
-import { isBlockedGoogleSite, registrableSite, sensitiveSiteKind } from "./domain.js";
+import { importTargets, isBlockedGoogleSite, registrableSite, siteGroup } from "./domain.js";
 import { withTempSqliteCopy } from "./sqlite-copy.js";
 import type {
   CookieExtractionResult,
@@ -13,7 +13,6 @@ import type {
 
 const CHROMIUM_EPOCH_OFFSET_SEC = 11_644_473_600;
 const CHROMIUM_EPOCH_OFFSET_MS_BIGINT = BigInt(CHROMIUM_EPOCH_OFFSET_SEC) * 1000n;
-const RECENT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const CHROMIUM_PBKDF2_SALT = Buffer.from("saltysalt", "utf8");
 const CHROMIUM_PBKDF2_ITERATIONS = 1003;
 const CHROMIUM_AES_KEY_LEN = 16;
@@ -288,19 +287,9 @@ export function scanChromiumSites(
           if (!entry.hasHttpOnly) {
             continue;
           }
-          const sensitiveKind = sensitiveSiteKind(site);
-          const group = sensitiveKind
-            ? "sensitive"
-            : entry.lastUsedAt > 0 &&
-                nowMs - entry.lastUsedAt <= RECENT_WINDOW_MS &&
-                entry.hasRecentHttpOnly
-              ? "recent"
-              : "older";
-
           sites.push({
             site,
-            group,
-            ...(sensitiveKind ? { sensitiveKind } : {}),
+            ...siteGroup(site, entry, nowMs),
             cookieCount: entry.cookieCount,
             lastUsedAt: entry.lastUsedAt,
             alreadyImported: alreadyImportedSites?.has(site) ?? false,
@@ -337,13 +326,7 @@ export function hasMatchingChromiumCookies(
   nowMs: number = Date.now(),
   tempRootDir?: string,
 ): boolean {
-  const targetSet = new Set<string>();
-  for (const raw of targetSites) {
-    const normalized = registrableSite(raw) ?? raw.trim().toLowerCase();
-    if (normalized && !isBlockedGoogleSite(normalized)) {
-      targetSet.add(normalized);
-    }
-  }
+  const targetSet = importTargets(targetSites);
   if (targetSet.size === 0) {
     return false;
   }
@@ -400,13 +383,7 @@ export function readChromiumCookiesForSites(
   nowMs: number = Date.now(),
   tempRootDir?: string,
 ): CookieExtractionResult {
-  const targetSet = new Set<string>();
-  for (const raw of targetSites) {
-    const normalized = registrableSite(raw) ?? raw.trim().toLowerCase();
-    if (normalized && !isBlockedGoogleSite(normalized)) {
-      targetSet.add(normalized);
-    }
-  }
+  const targetSet = importTargets(targetSites);
   if (targetSet.size === 0) {
     return { cookies: [], skippedCookieCount: 0 };
   }

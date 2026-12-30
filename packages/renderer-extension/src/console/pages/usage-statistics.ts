@@ -49,7 +49,10 @@ import { renderSessionsPanelView } from "../usage/sessions-panel.js";
 import type { ConsoleMessages } from "../messages.js";
 import { createModelPricesDialog } from "../model-prices.js";
 import { createUsageReceiptDialog } from "../receipt.js";
-import { createAnnualReportEntry } from "../annual-report/dialog.js";
+import {
+  createAnnualReportEntry,
+  type AnnualReportShareTransport,
+} from "../annual-report/dialog.js";
 import { createRendererSettingsIcon } from "../../settings/icons.js";
 import type { RendererSettingsPageDefinition } from "../../settings/core.js";
 import {
@@ -197,6 +200,7 @@ export function createUsageStatisticsPage(
   request: RendererUsageStatisticsRequest,
   pageLocale?: string,
   usageHosts?: RendererUsageStatisticsHostsProvider,
+  annualReportShareTransport?: AnnualReportShareTransport,
 ): RendererSettingsPageDefinition {
   const messages = consoleMessages.usageStatistics;
   return Object.freeze({
@@ -518,11 +522,25 @@ export function createUsageStatisticsPage(
         timeZone,
         signal: mountController.signal,
         request,
-        getTargets: () =>
-          usageHostIds(offeredHosts, view.hostId).map((hostId) => ({
-            hostId,
-            label: hostName(hostId),
+        getTargets: () => [
+          { hostId: LOCAL_USAGE_HOST_ID, label: messages.localHost },
+          ...(offeredHosts ?? []).map((host) => ({
+            hostId: host.hostId,
+            label: host.label ?? host.hostId,
           })),
+        ],
+        ...(usageHosts
+          ? {
+              discoverTargets: async (discoverSignal: AbortSignal) => {
+                const remoteHosts = await usageHosts(discoverSignal);
+                return remoteHosts.map((host) => ({
+                  hostId: host.hostId,
+                  label: host.label ?? host.hostId,
+                }));
+              },
+            }
+          : {}),
+        ...(annualReportShareTransport ? { shareTransport: annualReportShareTransport } : {}),
         harnessName,
         fallbackModelName: modelName,
       });

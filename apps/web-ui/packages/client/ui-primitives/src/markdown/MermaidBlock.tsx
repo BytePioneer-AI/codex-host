@@ -2,11 +2,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
-  FitToScreenIcon,
   FullScreenIcon,
-  ZoomInIcon,
-  ZoomOutIcon,
-} from "@hugeicons/core-free-icons";
+  MagnifierZoomInIcon,
+  MagnifierZoomOutIcon,
+  MaximizeIcon,
+} from "@solar-icons/react/linear";
 import { renderMermaid } from "./mermaid.ts";
 import type { MermaidImage } from "./mermaid.ts";
 import {
@@ -302,9 +302,14 @@ function DiagramPreview({
 }): ReactNode {
   const zoom = useDiagramZoom(image, 0);
   const actions = [
-    { label: labels.zoomOut, icon: ZoomOutIcon, onClick: zoom.zoomOut, disabled: zoom.atMin },
-    { label: labels.zoomIn, icon: ZoomInIcon, onClick: zoom.zoomIn, disabled: zoom.atMax },
-    { label: labels.fit, icon: FitToScreenIcon, onClick: zoom.fit },
+    {
+      label: labels.zoomOut,
+      icon: MagnifierZoomOutIcon,
+      onClick: zoom.zoomOut,
+      disabled: zoom.atMin,
+    },
+    { label: labels.zoomIn, icon: MagnifierZoomInIcon, onClick: zoom.zoomIn, disabled: zoom.atMax },
+    { label: labels.fit, icon: MaximizeIcon, onClick: zoom.fit },
     { label: labels.expand, icon: FullScreenIcon, onClick: onExpand },
   ];
   return (

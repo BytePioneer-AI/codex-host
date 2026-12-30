@@ -406,6 +406,26 @@ fn runtime_json_at(descriptor_path: &Path, data: &Path) -> Value {
     })
 }
 
+fn desktop_shell_json() -> Value {
+    let available = crate::installation_layout::InstalledResources::from_current_executable()
+        .ok()
+        .is_some_and(|installed| installed.desktop_shell_available());
+    desktop_shell_json_at(
+        crate::startup_record::data_directory().as_deref(),
+        available,
+    )
+}
+
+fn desktop_shell_json_at(data: Option<&Path>, available: bool) -> Value {
+    let running = data
+        .and_then(|directory| crate::desktop_shell::running(directory).ok())
+        .unwrap_or(false);
+    json!({
+        "available": available,
+        "running": running,
+    })
+}
+
 /// Machine-readable `inspect`. A missing Codex Desktop is reported in the
 /// document rather than as a command failure so the console can show it.
 pub fn inspect_json(
@@ -429,6 +449,7 @@ pub fn inspect_json(
         "desktop": desktop,
         "desktopError": desktop_error,
         "runtime": runtime_json(),
+        "desktopShell": desktop_shell_json(),
     }))
 }
 
@@ -780,6 +801,43 @@ mod tests {
         assert_eq!(document["schemaVersion"], 1);
         assert!(document["desktop"].is_null());
         assert_eq!(document["desktopError"], "Codex Desktop was not found");
+        assert!(document["desktopShell"]["available"].is_boolean());
+        assert!(document["desktopShell"]["running"].is_boolean());
+    }
+
+    #[test]
+    fn inspect_helpers_report_desktop_shell_state() {
+        let root = env::temp_dir().join(format!(
+            "codexhost-console-shell-inspect-{}-{}",
+            std::process::id(),
+            crate::runtime_instance::random_nonce().expect("fixture nonce")
+        ));
+        std::fs::create_dir_all(&root).expect("create fixture");
+
+        assert_eq!(
+            desktop_shell_json_at(Some(&root), true),
+            json!({ "available": true, "running": false })
+        );
+
+        let live =
+            codexhost_platform::process_snapshot(std::process::id()).expect("current process");
+        std::fs::write(
+            root.join("desktop-shell-ready.json"),
+            serde_json::to_vec(&json!({
+                "pid": live.id,
+                "started_at_micros": live.started_at_micros,
+                "executable": live.executable,
+                "version": env!("CARGO_PKG_VERSION"),
+            }))
+            .expect("serialize ready owner"),
+        )
+        .expect("write ready owner");
+        assert_eq!(
+            desktop_shell_json_at(Some(&root), false),
+            json!({ "available": false, "running": true })
+        );
+
+        std::fs::remove_dir_all(&root).expect("remove fixture");
     }
 
     #[test]

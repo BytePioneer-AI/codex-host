@@ -475,6 +475,7 @@
   "todo.diff.unchanged": "{count} unchanged",
   "todo.diff.updated": "{count} updated",
   "todo.diff.updatedItem": "Status changed",
+  "todo.dismiss": "Dismiss to-do list",
   "todo.progress.active": "{active} in progress",
   "todo.progress.done": "{done} completed",
   "todo.progress.pending": "{pending} pending",

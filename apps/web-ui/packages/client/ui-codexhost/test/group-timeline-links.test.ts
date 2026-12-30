@@ -22,7 +22,11 @@ import {
 import {
   parseThreadIdFromMemoryLink,
   resolveMemoryThreadLink,
+  resolveMemoryThreadLinkTargets,
 } from "../src/client/groups/GroupSharedMemoryView.tsx";
+import { createChatLinks } from "../src/client/chat-links.ts";
+import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import { resolveThreadLinkSessionId } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import { GROUP_MEMORY_TAB_KIND } from "../src/client/groups/register-group-memory-sidebar.tsx";
 import { GroupStore } from "../src/client/groups/store.ts";
@@ -1302,7 +1306,12 @@ describe("openGroupWorkspaceFile", () => {
       resolveMemoryThreadLink(`thread://child-d?hostId=${encodeURIComponent(peerD)}`, peerC),
     ).toBe(expectedPeerDChild);
     expect(resolveMemoryThreadLink("thread://local-1?hostId=local", peerC)).toBe("local-1");
+    expect(resolveMemoryThreadLinkTargets("thread://local-1?hostId=local", peerC)).toEqual({
+      sessionId: resolveThreadLinkSessionId("codex://threads/local-1", peerC),
+      fallbackSessionId: "local-1",
+    });
     expect(resolveMemoryThreadLink("thread://bad?hostId=evil", peerC)).toBeUndefined();
+    expect(resolveMemoryThreadLinkTargets("thread://bad?hostId=evil", peerC)).toBeUndefined();
     expect(resolveMemoryThreadLink("codex://threads/thr_abc123?foo=1", "local")).toBe("thr_abc123");
     expect(resolveMemoryThreadLink("thread://session-42#top", "local")).toBe("session-42");
     expect(
@@ -1343,5 +1352,168 @@ describe("openGroupWorkspaceFile", () => {
     expect(groupRowSizeCache.getSize("room-1", "m-2", 748)).toBe(412.5);
     expect(groupRowSizeCache.getSize("room-1", "m-2", 390)).toBeUndefined();
     groupRowSizeCache.clear();
+  });
+
+  it("disambiguates ?hostId=local links inside remote sessions via catalog knowledge and openSession fallback", () => {
+    const peerHost = "remote-peer:peer-b";
+    const viewingRemote = resolveThreadLinkSessionId(
+      "codex://threads/viewing",
+      peerHost,
+    ) as SessionId;
+    const targetRemote = resolveThreadLinkSessionId(
+      "codex://threads/target-1",
+      peerHost,
+    ) as SessionId;
+    const targetLocal = "target-1" as SessionId;
+    const href = "thread://target-1?hostId=local";
+    const openSession = vi.fn();
+    const sessionsList = createSnapshotStore<SessionListState>({
+      phase: "ready",
+      ids: [],
+      byId: {},
+      hasMore: false,
+      loadingMore: false,
+    });
+    const workspacesList = createSnapshotStore<WorkspaceSnapshot>({
+      phase: "ready",
+      items: [],
+      archivedSessionIds: [],
+      canStartProjectless: true,
+    });
+    const chatLinks = createChatLinks({
+      sessions: { list: sessionsList },
+      workspaces: { list: workspacesList },
+      openSession,
+      saveAs: async () => {},
+    });
+    const resolveForRemote = chatLinks.resolveForSession!(viewingRemote);
+
+    // 1. Neither cached: defaults to remote primary with local fallback (keeping plain single-session href).
+    const uncached = resolveForRemote(href);
+    expect(uncached?.href).toContain(encodeURIComponent(targetRemote));
+    expect(uncached?.href).not.toContain("fallbackSession=");
+    uncached?.open();
+    expect(openSession).toHaveBeenLastCalledWith(targetRemote, undefined, {
+      fallbackSessionId: targetLocal,
+    });
+
+    // 2. Archived local session does NOT shadow an uncached remote candidate.
+    workspacesList.update((draft) => {
+      draft.archivedSessionIds = [targetLocal];
+    });
+    sessionsList.update((draft) => {
+      draft.ids = [targetLocal];
+      draft.byId = {
+        [targetLocal]: {
+          id: targetLocal,
+          blank: false,
+          title: "Archived Local",
+          updatedAt: 1,
+          retainedBy: {},
+          projectionValues: { threadReference: { hostId: "local", threadId: "target-1" } },
+        } as SessionListState["byId"][SessionId],
+      };
+    });
+    const archivedLocal = resolveForRemote(href);
+    expect(archivedLocal?.href).toContain(encodeURIComponent(targetRemote));
+    archivedLocal?.open();
+    expect(openSession).toHaveBeenLastCalledWith(targetRemote, undefined, {
+      fallbackSessionId: targetLocal,
+    });
+    workspacesList.update((draft) => {
+      draft.archivedSessionIds = [];
+    });
+
+    // 3. Remote cached in catalog: resolves directly to remote without fallback.
+    sessionsList.update((draft) => {
+      draft.ids = [targetRemote];
+      draft.byId = {
+        [targetRemote]: {
+          id: targetRemote,
+          blank: false,
+          title: "Remote Target",
+          updatedAt: 1,
+          retainedBy: {},
+          projectionValues: { threadReference: { hostId: peerHost, threadId: "target-1" } },
+        } as SessionListState["byId"][SessionId],
+      };
+    });
+    const remoteCached = resolveForRemote(href);
+    expect(remoteCached?.href).toContain(encodeURIComponent(targetRemote));
+    expect(remoteCached?.href).not.toContain("fallbackSession=");
+    remoteCached?.open();
+    expect(openSession).toHaveBeenLastCalledWith(targetRemote, undefined, undefined);
+
+    // watchTarget strictly honors an explicit hostId (never hijacks explicit local to remote).
+    const watchExplicitLocal = chatLinks.watchTarget?.(viewingRemote, "target-1", "local");
+    expect(watchExplicitLocal?.href).toBe("thread://target-1?hostId=local");
+    expect(watchExplicitLocal?.sessionUrl).toContain(encodeURIComponent(targetLocal));
+    watchExplicitLocal?.open();
+    expect(openSession).toHaveBeenLastCalledWith(targetLocal);
+
+    const watchInherited = chatLinks.watchTarget?.(viewingRemote, "target-1");
+    expect(watchInherited?.href).toBe(`thread://target-1?hostId=${encodeURIComponent(peerHost)}`);
+    expect(chatLinks.describe?.(watchInherited!.href)?.title).toBe("Remote Target");
+    watchInherited?.open();
+    expect(openSession).toHaveBeenLastCalledWith(targetRemote);
+
+    // 4. Only unarchived local cached (one-way unpaired link): resolves directly to local.
+    sessionsList.update((draft) => {
+      draft.ids = [targetLocal];
+      draft.byId = {
+        [targetLocal]: {
+          id: targetLocal,
+          blank: false,
+          title: "Local Target",
+          updatedAt: 1,
+          retainedBy: {},
+          projectionValues: { threadReference: { hostId: "local", threadId: "target-1" } },
+        } as SessionListState["byId"][SessionId],
+      };
+    });
+    const localCached = resolveForRemote(href);
+    expect(localCached?.href).toContain(encodeURIComponent(targetLocal));
+    expect(localCached?.href).not.toContain(encodeURIComponent(targetRemote));
+    expect(localCached?.href).not.toContain("fallbackSession=");
+    localCached?.open();
+    expect(openSession).toHaveBeenLastCalledWith(targetLocal, undefined, undefined);
+  });
+
+  it("syncs returnToGroupThreadId and dismissed state when jumpToMemberThread opens a fallback, ignoring superseded opens", () => {
+    const callbacks: Array<(openedThreadId: string) => void> = [];
+    const openNativeThread = vi.fn(
+      (_threadId: string, _fallbackThreadId?: string, onOpened?: (opened: string) => void) => {
+        if (onOpened !== undefined) callbacks.push(onOpened);
+      },
+    );
+    const store = new GroupStore({
+      selectGroupPanel: () => {},
+      closeGroupPanelIfActive: () => {},
+      openNativeThread,
+      isGroupPanelActive: () => true,
+      markMemberSessionsRead: () => {},
+    });
+    store.store.update((draft) => {
+      draft.rooms = [makeRoom({ roomId: "room-1" }), makeRoom({ roomId: "room-2" })];
+      draft.activeRoomId = "room-1";
+      draft.dismissedReturnKeys = ["room-1:local-fallback"];
+    });
+
+    store.jumpToMemberThread("room-1", "web-remote:peer-a-target", "local-fallback");
+    expect(store.store.getSnapshot().returnToGroupRoomId).toBe("room-1");
+    expect(store.store.getSnapshot().returnToGroupThreadId).toBe("web-remote:peer-a-target");
+
+    // Fallback commit updates returnToGroupThreadId and un-dismisses the fallback key.
+    callbacks[0]?.("local-fallback");
+    expect(store.store.getSnapshot().returnToGroupRoomId).toBe("room-1");
+    expect(store.store.getSnapshot().returnToGroupThreadId).toBe("local-fallback");
+    expect(store.store.getSnapshot().dismissedReturnKeys).not.toContain("room-1:local-fallback");
+
+    // A later room switch supersedes an in-flight fallback callback.
+    store.jumpToMemberThread("room-1", "web-remote:peer-b-target", "local-stale");
+    store.openRoom("room-2");
+    callbacks[1]?.("local-stale");
+    expect(store.store.getSnapshot().returnToGroupRoomId).toBeNull();
+    expect(store.store.getSnapshot().returnToGroupThreadId).toBeNull();
   });
 });

@@ -72,6 +72,7 @@ import {
   orderedFailedTurns,
   pruneLiveFailures,
   withFailedTurns,
+  externalThreadActive,
   hasOpenDetachedCommands,
   type HostFailedTurnStatus,
   type LiveFailedTurn,
@@ -1191,7 +1192,7 @@ export class ExternalThreadRuntime {
           return null;
         const record = await this.#repository.removeFailedTurns(expected, ids);
         const live = this.#liveFailures.get(current.id);
-        const running = this.#hasRunningDescendants(current.id) || hasOpenDetachedCommands(current);
+        const running = externalThreadActive(current, this.#hasRunningDescendants(current.id));
         const thread = applyHostFailedTurnPrune(current, record, live, ids, running);
         if (live?.size === 0) this.#liveFailures.delete(current.id);
         this.#coldHistoryCache.delete(current.id);
@@ -1893,15 +1894,11 @@ export class ExternalThreadRuntime {
           thread.turns = turns;
           thread.hasLoadedHistory = true;
           thread.historyHydrated = thread.pendingIdentityTurns.length === 0;
-          const activeStatus =
-            thread.running ||
-            this.#hasRunningDescendants(thread.id) ||
-            hasOpenDetachedCommands(thread);
           thread.thread = externalThreadValue({
             record: aligned.record,
             turns,
             sessionId: thread.sessionId,
-            running: activeStatus,
+            running: externalThreadActive(thread, this.#hasRunningDescendants(thread.id)),
           });
         });
       } catch {

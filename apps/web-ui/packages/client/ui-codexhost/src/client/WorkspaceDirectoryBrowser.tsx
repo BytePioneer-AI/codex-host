@@ -15,7 +15,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { HardDriveIcon } from "@hugeicons/core-free-icons";
+import { SsdRoundIcon } from "@solar-icons/react/linear";
 import {
   Button,
   IconChevronDownOutlineRegular,
@@ -300,7 +300,7 @@ export function WorkspaceDirectoryBrowser({
                 items={drives.map((drive) => ({
                   id: drive,
                   label: drive.replace(/\\$/u, ""),
-                  icon: <UiIcon icon={HardDriveIcon} size={14} />,
+                  icon: <UiIcon icon={SsdRoundIcon} size={14} />,
                 }))}
                 selectedId={rootDrive}
                 onSelect={(drive) => {

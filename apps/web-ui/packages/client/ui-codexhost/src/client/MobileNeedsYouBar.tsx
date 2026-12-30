@@ -1,6 +1,6 @@
 /** Compact mobile-only cross-session quick jumper for background Sessions awaiting user input. */
 import { useMemo, type ReactNode } from "react";
-import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
+import { AltArrowRightIcon } from "@solar-icons/react/linear";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
@@ -157,7 +157,7 @@ export function MobileNeedsYouBar({
             {summary.count}
           </span>
         )}
-        <UiIcon icon={ArrowRight01Icon} size={15} className={css.chevron} />
+        <UiIcon icon={AltArrowRightIcon} size={15} className={css.chevron} />
       </button>
     </div>
   );

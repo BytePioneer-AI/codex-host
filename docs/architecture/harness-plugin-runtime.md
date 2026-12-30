@@ -133,6 +133,12 @@ Context 包含环境变量快照、平台、是否为受管远程 Host，以及�
 
 预装的 `codex-usage`（显示名 Codex）是这种插件，实现在 `packages/adapters/codex-usage`。官方 `codex` 身份属于 Web 与 Desktop 共用的原生路径，不是执行插件。统计插件只读 rollout，并观察现有官方连接的会话用量与轮次通知，不改变 Codex 的聊天、分叉和恢复操作，也不读取账户配额。统计插件可以脱离 Desktop 加载，私有解析与公共 Host 汇总分离，详见[全局用量统计](../product/usage-statistics.md)。
 
+### 接入外部用量快照
+
+[仅统计插件示例](../examples/usage-snapshot/manifest.json)从同目录的[合成快照](../examples/usage-snapshot/usage.json)读取请求用量。复制示例目录到用户插件目录，在 `enabled.json` 中启用 `snapshot-usage-example`，再在全局用量页选择「全部」时间范围即可查看样例。接入真实来源时，在来源侧导出用量所需的字段，省略对话正文、项目路径和账号配置。[示例入口](../examples/usage-snapshot/plugin.mjs)也只向 Host 返回用量字段。
+
+`listSources(signal)` 为每份快照提供稳定的来源 ID 和随内容变化的指纹，示例用文件元数据生成指纹。`readSource(id, signal)` 返回该来源的请求记录。记录 ID 在重复导出时保持一致，输入 Token 总数包含普通输入、缓存读取和缓存写入。指纹列出后发生变化时可抛出带 `HARNESS_USAGE_SOURCE_CHANGED` 错误码的异常，由 Host 重新列出来源。数据暂时不可读时抛出错误，空来源列表表示来源已移除。
+
 ### 可选的独立会话用量
 
 普通 Adapter 和仅统计 Adapter 均可声明 `sessionUsage?: HarnessSessionUsageCapability`，不要求实现 `inspect/open/execute` 或创建假的 Session。类型从 `@codexhost/harness-adapter/plugin` 导出：

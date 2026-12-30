@@ -1,6 +1,6 @@
 /** Phone-only right-panel iOS Navigation Push motion. The panel owner paints only its docked surface. */
 import type { RightbarOwnerProps } from "./index.ts";
-import { PHONE_BREAKPOINT } from "./columns.ts";
+import { SIDEBAR_AUTO_COLLAPSE } from "./columns.ts";
 import { isPhoneSidebarGestureTarget } from "./phone-sidebar-swipe.ts";
 import {
   computePhoneDrawerSpring,
@@ -315,7 +315,7 @@ export function bindPhoneRightbarMotion(
   const LAYER_SELECTOR = '[aria-modal="true"], [role="menu"], dialog[open]';
   const available = () =>
     frame.hasAttribute("data-phone") &&
-    frameWidth < PHONE_BREAKPOINT &&
+    frameWidth < SIDEBAR_AUTO_COLLAPSE &&
     frame.hasAttribute("data-sidebar-collapsed") &&
     element.isConnected &&
     element.closest("[hidden]") === null &&
@@ -325,7 +325,7 @@ export function bindPhoneRightbarMotion(
   const activeAvailable = () => {
     if (
       !frame.hasAttribute("data-phone") ||
-      frameWidth >= PHONE_BREAKPOINT ||
+      frameWidth >= SIDEBAR_AUTO_COLLAPSE ||
       !frame.hasAttribute("data-sidebar-collapsed") ||
       !element.isConnected ||
       document.getSelection()?.isCollapsed === false

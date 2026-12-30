@@ -102,6 +102,16 @@ describe("Markdown TOC extraction and tree building", () => {
     ]);
   });
 
+  it("strips emphasis with adjacent or repeated markers", () => {
+    const texts = (markdown: string) => extractMarkdownHeadings(markdown).map((h) => h.text);
+    expect(texts("## **aa****bb**")).toEqual(["aabb"]);
+    expect(texts("## *aa**bb*")).toEqual(["aabb"]);
+    expect(texts("## **aa** **bb**")).toEqual(["aa bb"]);
+    expect(texts("## \\**not bold**")).toEqual(["*not bold*"]);
+    expect(texts("## \\*italic\\*")).toEqual(["*italic*"]);
+    expect(texts("## 𠮷_name_ and 𠮷**bold**")).toEqual(["𠮷_name_ and 𠮷bold"]);
+  });
+
   it.each([
     [
       ["Setup", "Setup", "Setup-2", "Setup"],

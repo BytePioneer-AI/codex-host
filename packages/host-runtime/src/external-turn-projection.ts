@@ -290,9 +290,22 @@ export function hasOpenDetachedItems(thread: ExternalThread): boolean {
   return false;
 }
 
+/** Resource lifetime includes independent commands, even while the Thread accepts input. */
 export function hasOpenDetachedCommands(thread: ExternalThread): boolean {
   for (const { projector } of thread.projectedTurns.values()) {
     if (projector.hasOpenDetachedCommands) return true;
+  }
+  return false;
+}
+
+/** One foreground decision for live status, history refresh and queued input. */
+export function externalThreadActive(
+  thread: ExternalThread,
+  hasRunningSubagents: boolean,
+): boolean {
+  if (thread.running || hasRunningSubagents) return true;
+  for (const { projector } of thread.projectedTurns.values()) {
+    if (projector.hasBlockingDetachedCommands) return true;
   }
   return false;
 }
@@ -631,7 +644,7 @@ export class ExternalTurnProjection {
       if (turn?.id === event.turnId) this.#host.onTurnCompleted?.(thread, turn);
       await this.#host.setThreadStatus(
         thread,
-        this.#host.hasRunningSubagents(thread.id) || hasOpenDetachedCommands(thread)
+        externalThreadActive(thread, this.#host.hasRunningSubagents(thread.id))
           ? { type: "active", activeFlags: [] }
           : { type: "idle" },
       );
@@ -658,10 +671,8 @@ export class ExternalTurnProjection {
     } else if (
       event.type === "item.completed" &&
       projection.projector.completed &&
-      !thread.running &&
       !thread.activeTurnId &&
-      !hasOpenDetachedCommands(thread) &&
-      !this.#host.hasRunningSubagents(thread.id) &&
+      !externalThreadActive(thread, this.#host.hasRunningSubagents(thread.id)) &&
       isJsonObject(thread.thread.status) &&
       thread.thread.status.type === "active"
     ) {

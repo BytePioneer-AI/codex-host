@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Copy01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import { CheckIcon, CopyIcon } from "@solar-icons/react/linear";
 import type { WebProjectLink } from "@codexhost/shared-contracts";
 import {
   Button,
@@ -118,7 +118,7 @@ export function ProjectLinkRow({
             disabled={busy || !canCopy}
             onClick={() => void run(copy)}
           >
-            <UiIcon icon={copied ? Tick02Icon : Copy01Icon} size={14} />
+            <UiIcon icon={copied ? CheckIcon : CopyIcon} size={14} />
             {t(copied ? "connectDevices.copied" : "connectDevices.projectCopy")}
           </Button>
           <Button

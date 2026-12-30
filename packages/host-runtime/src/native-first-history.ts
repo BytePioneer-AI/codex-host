@@ -10,6 +10,22 @@ const FIRST_HISTORY_MAX_BACKOFF_MS = 500;
 export const FIRST_HISTORY_NOT_READY_MESSAGE = "First-turn history is not ready yet";
 const NOT_MATERIALIZED_ERROR = (threadId: string) =>
   `thread ${threadId} is not materialized yet; thread/turns/list is unavailable before first user message`;
+/** Official app-server's refusal while a Thread has no persisted Turn history (yet). */
+export const EPHEMERAL_TURNS_UNSUPPORTED_ERROR =
+  "ephemeral threads do not support thread/turns/list";
+
+/** Initial-page `-32600` replies that mean "no readable history yet", not a failed read. */
+export function isUnmaterializedTurnsError(
+  threadId: string,
+  error: { code: number; message: string },
+  options?: { readonly allowEphemeral?: boolean },
+): boolean {
+  if (error.code !== -32600) return false;
+  return (
+    error.message === NOT_MATERIALIZED_ERROR(threadId) ||
+    (options?.allowEphemeral === true && error.message === EPHEMERAL_TURNS_UNSUPPORTED_ERROR)
+  );
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -77,5 +93,8 @@ export function firstHistoryPending(
   if ("result" in reply) return openingPageIsPending(reply.result, mode);
   const { code, message } = reply.error;
   if (code === -32601) return isPaginationUnsupported(message);
-  return mode === "turnSeen" && code === -32600 && message === NOT_MATERIALIZED_ERROR(threadId);
+  return (
+    mode === "turnSeen" &&
+    isUnmaterializedTurnsError(threadId, reply.error, { allowEphemeral: true })
+  );
 }

@@ -446,6 +446,37 @@ describe("installPostMountRecovery", () => {
     disposeThird();
   });
 
+  it("keeps a handled dynamic import local and matches only the original unhandled error", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    const dispose = installPostMountRecovery({ container: h.container, window: h.win });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const handled = new TypeError("Importing a module script failed.");
+    const unhandled = new TypeError(handled.message);
+    try {
+      // Vite rethrows the payload to the caller only if its event is not canceled.
+      expect(h.emitWindowEvent("vite:preloadError", { payload: handled }).prevented).toBe(false);
+      expect(h.emitWindowEvent("unhandledrejection", { reason: unhandled }).prevented).toBe(false);
+      await vi.runAllTimersAsync();
+      expect(h.deletedCaches).toEqual([]);
+      expect(h.swMessages).toEqual([]);
+      expect(h.reloadCount).toBe(0);
+      expect(h.sessionData.has(PRELOAD_RECOVERY_STORAGE_KEY)).toBe(false);
+      expect(findById(h.documentElement, POST_MOUNT_RECOVERY_OVERLAY_ID)).toBeNull();
+
+      // An unrelated optional import may still be pending when another chunk fails.
+      const release = enterOptionalChunkPreload(h.win);
+      h.emitWindowEvent("vite:preloadError", { payload: unhandled });
+      release();
+      h.emitWindowEvent("unhandledrejection", { reason: unhandled });
+      await vi.runAllTimersAsync();
+      expect(h.reloadCount).toBe(1);
+    } finally {
+      dispose();
+      errorSpy.mockRestore();
+    }
+  });
+
   it("prefers native hardReload on mobile/android bridges, clears preload flag on manual reload, and logs diagnostic payload", async () => {
     vi.useFakeTimers();
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -469,6 +500,7 @@ describe("installPostMountRecovery", () => {
       });
       const payload = new TypeError("Importing a module script failed.");
       first.emitWindowEvent("vite:preloadError", { payload });
+      first.emitWindowEvent("unhandledrejection", { reason: payload });
       await vi.runAllTimersAsync();
       expect(errorSpy).toHaveBeenCalledWith("codexhost preload error", payload);
       expect(mobileHardReload).toHaveBeenCalledTimes(1);
@@ -484,7 +516,17 @@ describe("installPostMountRecovery", () => {
         document: second.doc,
         window: second.win,
       });
+      // After the automatic reload, a handled import must not cover the restored chat.
+      const handled = new TypeError(payload.message);
+      second.emitWindowEvent("vite:preloadError", { payload: handled });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(findById(second.documentElement, POST_MOUNT_RECOVERY_OVERLAY_ID)).toBeNull();
+      expect(sharedSession.get(PRELOAD_RECOVERY_STORAGE_KEY)).toBe("1");
+      expect(second.deletedCaches).toEqual([]);
+      expect(mobileHardReload).toHaveBeenCalledTimes(1);
+
       second.emitWindowEvent("vite:preloadError", { payload });
+      second.emitWindowEvent("error", { error: payload });
       await vi.runAllTimersAsync();
       const overlay = findById(second.documentElement, POST_MOUNT_RECOVERY_OVERLAY_ID);
       expect(overlay).not.toBeNull();
@@ -506,6 +548,7 @@ describe("installPostMountRecovery", () => {
         window: third.win,
       });
       third.emitWindowEvent("vite:preloadError", { payload });
+      third.emitWindowEvent("unhandledrejection", { reason: payload });
       await vi.runAllTimersAsync();
       expect(androidHardReload).toHaveBeenCalledTimes(1);
       expect(third.reloadCount).toBe(0);
@@ -550,8 +593,9 @@ describe("installPostMountRecovery", () => {
       release();
 
       // Once outside the optional preload scope, a fatal chunk error still triggers normal recovery.
-      const fatal = h.emitWindowEvent("vite:preloadError", { payload: new Error("fatal chunk") });
-      expect(fatal.prevented).toBe(true);
+      const payload = new Error("fatal chunk");
+      expect(h.emitWindowEvent("vite:preloadError", { payload }).prevented).toBe(false);
+      expect(h.emitWindowEvent("unhandledrejection", { reason: payload }).prevented).toBe(true);
       await vi.runAllTimersAsync();
       expect(h.reloadCount).toBe(1);
       dispose();

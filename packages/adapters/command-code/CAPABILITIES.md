@@ -49,7 +49,7 @@
 | C5 | 自定义启动路径 | 条件必做 | P1 | 支持 | `src/command.ts`、`src/plugin.ts`、Manifest `launchCommand` | 夹具覆盖目录与 npm 包目录解析；真实 Loader 显式命令不回退 | 支持可执行文件、`.cmd`/`.js` 入口、安装目录（含 `bin/`）与 npm 包目录；Windows 拒绝把系统 `cmd.exe` 当作 CLI |
 | C6 | 会话导入 | 可选 | P2 | 不支持 | — | — | ACP 提供 `session/list`，但首版未接入导入界面；可恢复已有原生会话 |
 | C7 | 全局用量统计 | 可选 | P2 | 不支持 | — | — | 未提供只读本地用量统计 |
-| C8 | 账号额度 | 可选 | P2 | 不支持 | — | — | 未调用账户额度接口 |
+| C8 | 账号额度 | 可选 | P2 | 支持 | `src/account-usage.ts`、`inspectAccount` | 正常窗口、仅余额、请求失败与切号 | 活跃账号的只读账单查询，支持滚动窗口和已核实的 Go 月度上限 |
 | C9 | 站内登录/账号槽位 | 可选 | P2 | 受限 | `src/auth.ts` | `command-code-auth.test.ts` | 支持 `secret-form` API Key 槽位与 `COMMAND_CODE_API_KEY` 注入，读取原生 `~/.commandcode/auth.json` 与宿主环境 Key，支持切回原生账号；不发起浏览器登录，不代删原生凭据 |
 | C10 | Taste 配置沿用 | 需求项 | P1 | 支持（原生沿用） | 无 Host 侧改写；`docs/harnesses/command-code/command-code-harness-integration.md` | 启动参数仅附加 `--no-auto-update acp`，不传 `--skip-onboarding` 或 `--config`；真实 CLI 读取原生配置 | Command Code 从 `~/.commandcode/taste/taste.md` 与 `<cwd>/.commandcode/taste/taste.md` 自动加载 Taste，并由 `tasteLearning` 设置控制学习；ACP 不暴露逐 Session Taste 选择器，因此不伪造 Host 选项 |
 | D1 | Workspace / 构建 | 预装时必做 | P1 | 支持 | 根 `tsconfig.json`、`package-lock.json`、包 `tsconfig.json` | `tsc -b packages/adapters/command-code`；`npm run build:typescript` | 依赖 `@agentclientprotocol/sdk`、`@codexhost/adapter-acp`、`harness-discovery`、`diff` |
@@ -68,7 +68,7 @@
 6. **账号登录**：站内只支持 API Key 槽位；浏览器/终端 `command-code login` 仍由用户在终端完成。原生 `auth.json` 账号只读展示且不可在 Host 内删除。
 7. **会话导入与 Fork**：未实现 `session/list` 导入；ACP 没有 Fork/回滚接口（交互式 `/fork` 不是 ACP 能力）。
 8. **子代理**：原生 `agent`/任务工具只投影为工具调用，不提供子会话转写或委派卡片。
-9. **用量**：只发布原生 `usage_update` 的上下文 Token 与 USD 累计成本；没有请求级计量、缓存命中率、全局用量统计或账号额度。
+9. **用量**：只发布原生 `usage_update` 的上下文 Token 与 USD 累计成本；没有请求级计量、缓存命中率或全局用量统计。账号额度由独立的只读账单查询提供。
 10. **版本更新（C3 受限）**：只对可识别的全局 npm 安装查询 registry 并更新原 prefix；通过其他包管理器、手动安装或目录/包入口运行时只展示当前版本并提示 `command-code update` 或原包管理器。
 11. **委派（B15 受限）**：普通可写 Session、环境传播、审批、提问与恢复已由夹具覆盖；未在真实模型额度下验证 `codexhost-delegation` Skill 注入或多成员端到端委派。
 12. **站内登录（C9 受限）**：仅支持 API Key 槽位，不包含浏览器/终端登录流程，也不在 Host 内删除原生 `auth.json` 凭据。

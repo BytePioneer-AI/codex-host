@@ -16,7 +16,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import clsx from "clsx";
-import { Notification01Icon, NotificationOff01Icon } from "@hugeicons/core-free-icons";
+import { BellIcon, BellOffIcon } from "@solar-icons/react/linear";
 import { GROUP_MEMBER_MENTION_ALL_TARGET } from "@codexhost/shared-contracts/group-chat";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type {
@@ -1407,7 +1407,7 @@ export const GroupComposer = memo(function GroupComposer({
                       onClick={() => setReplyWake((prev) => !prev)}
                     >
                       <UiIcon
-                        icon={replyWake ? Notification01Icon : NotificationOff01Icon}
+                        icon={replyWake ? BellIcon : BellOffIcon}
                         size={11}
                         className={css.replyWakeIcon}
                       />

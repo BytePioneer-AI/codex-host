@@ -21,6 +21,8 @@ import {
   type ChromeExtensionSetupResult,
 } from "@codexhost/shared-contracts/chrome-extension-browser";
 
+import { chromeBrowserCatalog } from "./chrome-browser-catalog.ts";
+
 const execFileAsync = promisify(execFile);
 
 export interface NativeHostEnvironment {
@@ -30,7 +32,7 @@ export interface NativeHostEnvironment {
   readonly env: NodeJS.ProcessEnv;
 }
 
-export interface BrowserManifestTarget {
+export interface NativeHostRegistrationTarget {
   readonly browserId: string;
   readonly browserName: string;
   readonly probeDir: string;
@@ -46,8 +48,8 @@ export function chromeExtensionHostDir(dataDirectory: string): string {
   return join(dataDirectory, "chrome-extension-host");
 }
 
-export function chromeExtensionConnectFilePath(dataDirectory: string): string {
-  return join(chromeExtensionHostDir(dataDirectory), "connect.txt");
+export function chromeExtensionEndpointFilePath(dataDirectory: string): string {
+  return join(chromeExtensionHostDir(dataDirectory), "endpoint.json");
 }
 
 export function chromeExtensionUnixSocketPath(dataDirectory: string): string {
@@ -73,6 +75,13 @@ function ancestorCandidates(startDir: string, relativeSegments: readonly string[
   return results;
 }
 
+export interface ChromeExtensionDiscoveryOptions {
+  readonly launcherExecutable?: string | undefined;
+  readonly moduleDir?: string | undefined;
+  readonly cwd?: string | undefined;
+  readonly env?: NodeJS.ProcessEnv | undefined;
+}
+
 export function defaultChromeExtensionDirectory(): string | null {
   const fromEnv = process.env.CODEXHOST_CHROME_EXTENSION_DIR?.trim();
   if (fromEnv) return resolve(fromEnv);
@@ -80,15 +89,35 @@ export function defaultChromeExtensionDirectory(): string | null {
   return ancestorCandidates(here, ["apps", "chrome-extension"])[2] ?? null;
 }
 
-export async function resolveChromeExtensionDirectory(): Promise<string | null> {
-  const fromEnv = process.env.CODEXHOST_CHROME_EXTENSION_DIR?.trim();
-  const here = dirname(fileURLToPath(import.meta.url));
+function launcherRelativeCandidates(
+  launcherExecutable: string | undefined,
+  env: NodeJS.ProcessEnv,
+  relativePaths: ReadonlyArray<readonly string[]>,
+): string[] {
+  const raw = launcherExecutable?.trim() || env.CODEXHOST_LAUNCHER_EXECUTABLE?.trim();
+  if (!raw) return [];
+  const launcherDir = dirname(resolve(raw));
+  return relativePaths.map((segments) => resolve(launcherDir, ...segments));
+}
+
+export async function resolveChromeExtensionDirectory(
+  options?: ChromeExtensionDiscoveryOptions,
+): Promise<string | null> {
+  const env = options?.env ?? process.env;
+  const fromEnv = env.CODEXHOST_CHROME_EXTENSION_DIR?.trim();
+  const here = options?.moduleDir ?? dirname(fileURLToPath(import.meta.url));
+  const cwd = options?.cwd ?? process.cwd();
   const candidates = [
     ...(fromEnv ? [resolve(fromEnv)] : []),
+    ...launcherRelativeCandidates(options?.launcherExecutable, env, [
+      ["..", "Resources", "app", "chrome-extension"],
+      ["..", "app", "chrome-extension"],
+      ["..", "chrome-extension"],
+    ]),
     ...ancestorCandidates(here, ["chrome-extension"]),
     ...ancestorCandidates(here, ["apps", "chrome-extension"]),
-    ...ancestorCandidates(process.cwd(), ["chrome-extension"]),
-    ...ancestorCandidates(process.cwd(), ["apps", "chrome-extension"]),
+    ...ancestorCandidates(cwd, ["chrome-extension"]),
+    ...ancestorCandidates(cwd, ["apps", "chrome-extension"]),
   ];
   for (const candidate of new Set(candidates)) {
     if (await isFile(join(candidate, "manifest.json"))) return candidate;
@@ -96,94 +125,48 @@ export async function resolveChromeExtensionDirectory(): Promise<string | null> 
   return null;
 }
 
-export function nativeMessagingTargets(
-  env: Pick<NativeHostEnvironment, "platform" | "home" | "env">,
-): BrowserManifestTarget[] {
+export function listNativeHostRegistrations({
+  platform,
+  home,
+  env,
+}: Pick<NativeHostEnvironment, "platform" | "home" | "env">): NativeHostRegistrationTarget[] {
   const fileName = `${CHROME_EXTENSION_NATIVE_HOST_NAME}.json`;
-  if (env.platform === "darwin") {
-    const appSupport = join(env.home, "Library", "Application Support");
-    const specs: ReadonlyArray<readonly [string, string, string]> = [
-      ["chrome", "Google Chrome", join(appSupport, "Google", "Chrome")],
-      ["chrome-beta", "Google Chrome Beta", join(appSupport, "Google", "Chrome Beta")],
-      ["chrome-canary", "Google Chrome Canary", join(appSupport, "Google", "Chrome Canary")],
-      ["edge", "Microsoft Edge", join(appSupport, "Microsoft Edge")],
-      ["brave", "Brave", join(appSupport, "BraveSoftware", "Brave-Browser")],
-      ["arc", "Arc", join(appSupport, "Arc", "User Data")],
-      ["dia", "Dia", join(appSupport, "Dia", "User Data")],
-      ["vivaldi", "Vivaldi", join(appSupport, "Vivaldi")],
-      ["chromium", "Chromium", join(appSupport, "Chromium")],
-    ];
-    return specs.map(([browserId, browserName, base]) => ({
+  const targets: NativeHostRegistrationTarget[] = [];
+  for (const {
+    id: browserId,
+    displayName: browserName,
+    darwin,
+    linux,
+    win32,
+  } of chromeBrowserCatalog) {
+    let probeDir: string;
+    if (platform === "darwin" && darwin) {
+      probeDir = join(home, "Library", "Application Support", ...darwin.relativeAppSupportDir);
+    } else if (platform === "linux" && linux) {
+      const config = env.XDG_CONFIG_HOME?.startsWith("/")
+        ? env.XDG_CONFIG_HOME
+        : join(home, ".config");
+      probeDir = join(config, ...linux.relativeConfigDir);
+    } else if (platform === "win32" && win32) {
+      const local =
+        env.LOCALAPPDATA?.trim() || env.APPDATA?.trim() || join(home, "AppData", "Local");
+      targets.push({
+        browserId,
+        browserName,
+        probeDir: join(local, ...win32.relativeLocalAppDataDir),
+        manifestPath: join(local, "CodexHost", "native-host", fileName),
+        registryKey: `HKCU\\Software\\${win32.registryVendorPath}\\NativeMessagingHosts\\${CHROME_EXTENSION_NATIVE_HOST_NAME}`,
+      });
+      continue;
+    } else continue;
+    targets.push({
       browserId,
       browserName,
-      probeDir: base,
-      manifestPath: join(base, "NativeMessagingHosts", fileName),
-    }));
+      probeDir,
+      manifestPath: join(probeDir, "NativeMessagingHosts", fileName),
+    });
   }
-
-  if (env.platform === "linux") {
-    const configHome = env.env.XDG_CONFIG_HOME?.startsWith("/")
-      ? env.env.XDG_CONFIG_HOME
-      : join(env.home, ".config");
-    const specs: ReadonlyArray<readonly [string, string, string]> = [
-      ["chrome", "Google Chrome", join(configHome, "google-chrome")],
-      ["chrome-beta", "Google Chrome Beta", join(configHome, "google-chrome-beta")],
-      ["edge", "Microsoft Edge", join(configHome, "microsoft-edge")],
-      ["brave", "Brave", join(configHome, "BraveSoftware", "Brave-Browser")],
-      ["vivaldi", "Vivaldi", join(configHome, "vivaldi")],
-      ["chromium", "Chromium", join(configHome, "chromium")],
-    ];
-    return specs.map(([browserId, browserName, base]) => ({
-      browserId,
-      browserName,
-      probeDir: base,
-      manifestPath: join(base, "NativeMessagingHosts", fileName),
-    }));
-  }
-
-  const localAppData =
-    env.env.LOCALAPPDATA?.trim() || env.env.APPDATA?.trim() || join(env.home, "AppData", "Local");
-  const manifestDir = join(localAppData, "CodexHost", "native-host");
-  const manifestPath = join(manifestDir, fileName);
-  const winSpecs: ReadonlyArray<readonly [string, string, string, string]> = [
-    [
-      "chrome",
-      "Google Chrome",
-      join(localAppData, "Google", "Chrome", "User Data"),
-      `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${CHROME_EXTENSION_NATIVE_HOST_NAME}`,
-    ],
-    [
-      "edge",
-      "Microsoft Edge",
-      join(localAppData, "Microsoft", "Edge", "User Data"),
-      `HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\${CHROME_EXTENSION_NATIVE_HOST_NAME}`,
-    ],
-    [
-      "brave",
-      "Brave",
-      join(localAppData, "BraveSoftware", "Brave-Browser", "User Data"),
-      `HKCU\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\${CHROME_EXTENSION_NATIVE_HOST_NAME}`,
-    ],
-    [
-      "vivaldi",
-      "Vivaldi",
-      join(localAppData, "Vivaldi", "User Data"),
-      `HKCU\\Software\\Vivaldi\\NativeMessagingHosts\\${CHROME_EXTENSION_NATIVE_HOST_NAME}`,
-    ],
-    [
-      "chromium",
-      "Chromium",
-      join(localAppData, "Chromium", "User Data"),
-      `HKCU\\Software\\Chromium\\NativeMessagingHosts\\${CHROME_EXTENSION_NATIVE_HOST_NAME}`,
-    ],
-  ];
-  return winSpecs.map(([browserId, browserName, probeDir, registryKey]) => ({
-    browserId,
-    browserName,
-    probeDir,
-    manifestPath,
-    registryKey,
-  }));
+  return targets;
 }
 
 async function isFile(filePath: string): Promise<boolean> {
@@ -204,22 +187,32 @@ async function isDirectory(dirPath: string): Promise<boolean> {
 
 async function findSourceChromeHostBinary(
   env: NativeHostEnvironment,
-  explicitSourcePath?: string,
+  options?: {
+    readonly explicitSourcePath?: string | undefined;
+    readonly launcherExecutable?: string | undefined;
+    readonly moduleDir?: string | undefined;
+    readonly cwd?: string | undefined;
+  },
 ): Promise<string | null> {
   const binaryName = chromeHostBinaryName(env.platform);
-  const here = dirname(fileURLToPath(import.meta.url));
+  const here = options?.moduleDir ?? dirname(fileURLToPath(import.meta.url));
+  const cwd = options?.cwd ?? process.cwd();
   const candidates = [
-    explicitSourcePath,
+    options?.explicitSourcePath,
     env.env.CODEXHOST_CHROME_HOST_BIN?.trim(),
-    env.env.CODEXHOST_LAUNCHER_EXECUTABLE
-      ? join(dirname(env.env.CODEXHOST_LAUNCHER_EXECUTABLE), binaryName)
-      : undefined,
+    ...launcherRelativeCandidates(options?.launcherExecutable, env.env, [
+      [binaryName],
+      ["..", "Resources", "libexec", binaryName],
+      ["..", "libexec", binaryName],
+    ]),
+    ...ancestorCandidates(here, ["libexec", binaryName]),
     ...ancestorCandidates(here, ["native", binaryName]),
     ...ancestorCandidates(here, ["target", "release", binaryName]),
     ...ancestorCandidates(here, ["target", "debug", binaryName]),
-    ...ancestorCandidates(process.cwd(), ["native", binaryName]),
-    ...ancestorCandidates(process.cwd(), ["target", "release", binaryName]),
-    ...ancestorCandidates(process.cwd(), ["target", "debug", binaryName]),
+    ...ancestorCandidates(cwd, ["libexec", binaryName]),
+    ...ancestorCandidates(cwd, ["native", binaryName]),
+    ...ancestorCandidates(cwd, ["target", "release", binaryName]),
+    ...ancestorCandidates(cwd, ["target", "debug", binaryName]),
     stableChromeHostBinaryPath(env.dataDirectory, env.platform),
   ];
 
@@ -275,6 +268,9 @@ export function buildNativeMessagingManifest(options: {
 export async function registerChromeNativeMessagingHost(options: {
   readonly dataDirectory: string;
   readonly sourceBinaryPath?: string | undefined;
+  readonly launcherExecutable?: string | undefined;
+  readonly moduleDir?: string | undefined;
+  readonly cwd?: string | undefined;
   readonly extensionIds?: readonly string[] | undefined;
   readonly platform?: NodeJS.Platform | undefined;
   readonly home?: string | undefined;
@@ -288,8 +284,13 @@ export async function registerChromeNativeMessagingHost(options: {
     env: options.env ?? process.env,
   };
 
-  const targets = nativeMessagingTargets(nativeEnv);
-  const sourceBinary = await findSourceChromeHostBinary(nativeEnv, options.sourceBinaryPath);
+  const targets = listNativeHostRegistrations(nativeEnv);
+  const sourceBinary = await findSourceChromeHostBinary(nativeEnv, {
+    explicitSourcePath: options.sourceBinaryPath,
+    launcherExecutable: options.launcherExecutable,
+    moduleDir: options.moduleDir,
+    cwd: options.cwd,
+  });
   if (!sourceBinary) {
     const statuses: ChromeExtensionManifestTargetStatus[] = await Promise.all(
       targets.map(async (target) => ({
@@ -307,7 +308,8 @@ export async function registerChromeNativeMessagingHost(options: {
       hostName: CHROME_EXTENSION_NATIVE_HOST_NAME,
       registeredBrowsers: [],
       targets: statuses,
-      error: `Native messaging host binary "${chromeHostBinaryName(platform)}" was not found. Run "cargo build --package codexhost-launcher --bin codexhost-chrome-host".`,
+      errorCode: "binary_not_found",
+      error: `Native messaging host binary "${chromeHostBinaryName(platform)}" was not found.`,
     };
   }
 
@@ -359,8 +361,21 @@ export async function registerChromeNativeMessagingHost(options: {
     });
   }
 
+  if (registeredBrowsers.length === 0) {
+    return {
+      ok: false,
+      nativeHostPath: destBinary,
+      extensionId: CHROME_EXTENSION_ID,
+      hostName: CHROME_EXTENSION_NATIVE_HOST_NAME,
+      registeredBrowsers,
+      targets: statuses,
+      errorCode: "manifest_write_failed",
+      error: "Could not register the native messaging manifest for any supported browser.",
+    };
+  }
+
   return {
-    ok: registeredBrowsers.length > 0,
+    ok: true,
     nativeHostPath: destBinary,
     extensionId: CHROME_EXTENSION_ID,
     hostName: CHROME_EXTENSION_NATIVE_HOST_NAME,
@@ -445,11 +460,23 @@ export async function openChromeExtensionsPage(
 export async function launchChromeExtensionSetup(options: {
   readonly dataDirectory: string;
   readonly extensionDirectory: string | null;
+  readonly launcherExecutable?: string | undefined;
+  readonly moduleDir?: string | undefined;
+  readonly cwd?: string | undefined;
 }): Promise<ChromeExtensionSetupResult> {
   const registration = await registerChromeNativeMessagingHost({
     dataDirectory: options.dataDirectory,
+    launcherExecutable: options.launcherExecutable,
+    moduleDir: options.moduleDir,
+    cwd: options.cwd,
   });
-  const extDir = options.extensionDirectory ?? (await resolveChromeExtensionDirectory());
+  const extDir =
+    options.extensionDirectory ??
+    (await resolveChromeExtensionDirectory({
+      launcherExecutable: options.launcherExecutable,
+      moduleDir: options.moduleDir,
+      cwd: options.cwd,
+    }));
   if (!registration.ok) {
     return {
       ok: false,
@@ -457,6 +484,7 @@ export async function launchChromeExtensionSetup(options: {
       extensionDirectory: extDir,
       openedExtensionsPage: false,
       revealedFolder: false,
+      errorCode: registration.errorCode,
       error: registration.error,
     };
   }

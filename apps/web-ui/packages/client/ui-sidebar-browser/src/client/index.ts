@@ -93,8 +93,10 @@ export type {
   BrowserCarrierKind,
   BrowserFrame,
   BrowserFrameState,
+  BrowserHostUnavailableState,
   BrowserLoadError,
   BrowserPortForwardInfo,
+  BrowserRemoteHostInfo,
   BrowserSandboxControl,
   BrowserStreamMetrics,
 } from "./browser/BrowserFrame.ts";
@@ -723,14 +725,14 @@ export function apply(ctx: Context): void {
       return;
     }
     const result = sessionInput.addBrowserAnnotation(annotation);
-    if (result.limitReached) {
+    if (result.status === "limit") {
       sessionInput.notify(
         "error",
         t("annotate.limitReached", { max: String(MAX_BROWSER_ANNOTATIONS) }),
       );
       return;
     }
-    if ((result.added || result.updated) && shouldAutoFocusTextInput()) {
+    if (result.status !== "invalid" && shouldAutoFocusTextInput()) {
       sessionInput.focus();
     }
   };

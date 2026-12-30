@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -131,6 +131,51 @@ describe("Harness plugin discovery and loading", () => {
     await registry.close();
     await registry.close();
     expect(await readFile(marker, "utf8")).toBe("closed");
+  });
+
+  it("loads the usage snapshot example and projects replayed records to usage fields", async () => {
+    const id = "snapshot-usage-example";
+    const directory = await root([id]);
+    const location = path.join(directory, id);
+    await cp(new URL("../../../docs/examples/usage-snapshot/", import.meta.url), location, {
+      recursive: true,
+    });
+
+    const registry = await loadHarnessPlugins({ roots: [directory], context });
+    try {
+      const [adapter] = registry.usageAdapters.values();
+      expect(registry.list()).toMatchObject([{ id, kind: "usage" }]);
+      const usage = adapter!.usageStatistics;
+      const signal = new AbortController().signal;
+      const [before] = await usage.listSources(signal);
+      const expected = {
+        id: "sample-request-1",
+        occurredAtMs: 1735689600000,
+        model: "sample-text-v1",
+        inputTokens: 12,
+        outputTokens: 3,
+        cachedInputTokens: 2,
+        cacheWriteInputTokens: 0,
+      };
+      expect(await usage.readSource(before!.id, signal)).toEqual([expected]);
+
+      await writeFile(
+        path.join(location, "usage.json"),
+        JSON.stringify([
+          expected,
+          { ...expected, outputTokens: 5, prompt: "synthetic extra field" },
+        ]),
+      );
+      await expect(usage.readSource(before!.id, signal)).rejects.toMatchObject({
+        code: "HARNESS_USAGE_SOURCE_CHANGED",
+      });
+      const [after] = await usage.listSources(signal);
+      expect(after!.id).toBe(before!.id);
+      expect(after!.fingerprint).not.toBe(before!.fingerprint);
+      expect(await usage.readSource(after!.id, signal)).toEqual([{ ...expected, outputTokens: 5 }]);
+    } finally {
+      await registry.close();
+    }
   });
 
   it("settles statistics before importing Session plugins, including failed statistics plugins", async () => {

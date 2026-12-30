@@ -3,7 +3,7 @@
  * scope popover renders at least two reorderable hosts.
  */
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { DragDropVerticalIcon } from "@hugeicons/core-free-icons";
+import { GripVerticalIcon } from "@solar-icons/react/linear";
 import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   HostScopeSortableListProps,
@@ -96,7 +96,7 @@ export function HostScopeSortableRow({
     <div className={css.sortableHostRow}>
       <div className={css.sortableHostHeader} data-slide-item="">
         <span className={css.dragHandlePlaceholder} aria-hidden="true">
-          <UiIcon icon={DragDropVerticalIcon} size={12} />
+          <UiIcon icon={GripVerticalIcon} size={12} />
         </span>
         {children}
       </div>

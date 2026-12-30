@@ -480,7 +480,9 @@ export class ChHarnessCatalog {
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
-    if (!this.timedOutInspections.has(pending)) {
+    // An invalidation during the wait already retired this inspection. Do not
+    // attach a late result to the new generation, even if it has no entry yet.
+    if (this.inspections.get(key) === pending && !this.timedOutInspections.has(pending)) {
       const pluginsGeneration = this.pluginsGeneration;
       const invalidationGeneration = this.invalidationGenerations.get(id) ?? 0;
       const isCurrentUnreplaced = () =>
@@ -598,6 +600,12 @@ export class ChHarnessCatalog {
         links: undefined,
         inspection: codexInspection,
       });
+    }
+    // A replacement may have finished while this batch was waiting on an
+    // older inspection or another Harness. Reuse only the current global result.
+    for (const value of values) {
+      const current = this.resolvedInspections.get(JSON.stringify([value.id, undefined]));
+      if (current) value.inspection = current;
     }
     const groups = values.flatMap(({ id, name, inspection }) =>
       inspection.status === "ready"

@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   getNativeHeaderChromeBridge,
+  NATIVE_HEADER_CHROME_RESYNC_EVENT,
   startNativeHeaderChromeBridge,
   type NativeHeaderChromeActionId,
   type NativeHeaderChromeBridge,
@@ -46,6 +47,7 @@ function createPanelInfo(initial: string | null = null) {
 function createFakeBridge() {
   const states: NativeHeaderChromeState[] = [];
   const listeners = new Set<(action: { readonly id: NativeHeaderChromeActionId }) => void>();
+  const transitionListeners = new Set<(state: { readonly suspended: boolean }) => void>();
   const bridge: NativeHeaderChromeBridge = {
     version: 1,
     platform: "ios",
@@ -59,6 +61,12 @@ function createFakeBridge() {
         listeners.delete(listener);
       };
     },
+    onTransitionState: (listener) => {
+      transitionListeners.add(listener);
+      return () => {
+        transitionListeners.delete(listener);
+      };
+    },
   };
   return {
     bridge,
@@ -66,7 +74,11 @@ function createFakeBridge() {
     emitAction: (id: NativeHeaderChromeActionId) => {
       for (const listener of listeners) listener({ id });
     },
+    emitTransition: (suspended: boolean) => {
+      for (const listener of transitionListeners) listener({ suspended });
+    },
     listenerCount: () => listeners.size,
+    transitionListenerCount: () => transitionListeners.size,
   };
 }
 
@@ -471,5 +483,59 @@ describe("native-header-chrome", () => {
     });
 
     dispose();
+  });
+
+  it("releases html takeover during iOS transition suspension and forces re-emission on resume even with identical rects", async () => {
+    let pending: FrameRequestCallback | undefined;
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      pending = cb;
+      return 1;
+    });
+    const settle = async () => {
+      await Promise.resolve();
+      const cb = pending;
+      pending = undefined;
+      cb?.(0);
+    };
+
+    mountPhoneHeader();
+    const fake = createFakeBridge();
+    const dispose = startNativeHeaderChromeBridge({
+      panelInfo: createPanelInfo(null),
+      targetWindow: window,
+      bridge: fake.bridge,
+    });
+
+    expect(document.documentElement.getAttribute("data-native-header-chrome")).toBe("active");
+    expect(fake.states).toHaveLength(1);
+    expect(fake.transitionListenerCount()).toBe(1);
+
+    // Native suspends during fold/rotation: Web control immediately becomes interactive again.
+    fake.emitTransition(true);
+    expect(document.documentElement.hasAttribute("data-native-header-chrome")).toBe(false);
+
+    // Any intermediate sync while suspended must not re-hide the Web fallback control.
+    window.dispatchEvent(new Event("resize"));
+    await settle();
+    expect(document.documentElement.hasAttribute("data-native-header-chrome")).toBe(false);
+
+    // Transition completes with identical rects (e.g. 180-degree flip): Web forces bridge.update().
+    fake.emitTransition(false);
+    await settle();
+    expect(document.documentElement.getAttribute("data-native-header-chrome")).toBe("active");
+    expect(fake.states).toHaveLength(2);
+    expect(fake.states.at(-1)?.visible).toBe(true);
+
+    // Explicit resync event and synthetic resize also bypass lastSerialized deduplication.
+    window.dispatchEvent(new Event(NATIVE_HEADER_CHROME_RESYNC_EVENT));
+    await settle();
+    expect(fake.states).toHaveLength(3);
+
+    window.dispatchEvent(new Event("orientationchange"));
+    await settle();
+    expect(fake.states).toHaveLength(4);
+
+    dispose();
+    expect(fake.transitionListenerCount()).toBe(0);
   });
 });

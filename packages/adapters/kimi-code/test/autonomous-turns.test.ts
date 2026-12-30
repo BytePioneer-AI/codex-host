@@ -100,9 +100,7 @@ it("streams autonomous turns from start to settlement without replaying history 
     await vi.waitFor(() => expect(events("turn.autonomous.started")).toHaveLength(1), {
       timeout: 2500,
     });
-    expect(events("turn.autonomous.started")[0]).toMatchObject({
-      input: [{ type: "text", text: "Task 1 finished" }],
-    });
+    expect(events("turn.autonomous.started")[0]).toMatchObject({ input: [] });
     expect(events("turn.started")).toHaveLength(1);
     expect(session.hasActiveTurn).toBe(true);
 
@@ -165,6 +163,12 @@ it("streams autonomous turns from start to settlement without replaying history 
     });
     const history = await session.readSnapshot();
     if (!history.ok) throw new Error(history.error.message);
+    expect(history.value.turns.map((turn) => turn.input)).toEqual([
+      [],
+      [],
+      [{ type: "text", text: "User input" }],
+      [],
+    ]);
     expect(history.value.turns.map((turn) => turn.nativeTurnRef.nativeTurnKey)).toEqual([
       "turn:0",
       "turn:1",

@@ -4,7 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import {
   createInstallationManager,
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
   fetchInstallationText,
+  formatManualUpdateCommand,
   runInstallationCommand,
 } from "@codexhost/harness-discovery";
 import { resolveHermesExecutable } from "./command.js";
@@ -175,6 +177,10 @@ export function createHermesInstallation(environment: NodeJS.ProcessEnv, command
           : "Use the native updater manually. Safe non-interactive updates require a clean source checkout, commit identity, and Gateway restart deferral.",
       };
     },
+    manualUpdateCommand: () =>
+      executable
+        ? formatManualUpdateCommand(executable, ["update", "--no-gateway-restart"])
+        : undefined,
     async update() {
       setHermesInstallStage("update", "installing");
       try {
@@ -182,7 +188,7 @@ export function createHermesInstallation(environment: NodeJS.ProcessEnv, command
           executable,
           ["update", "--yes", "--no-gateway-restart"],
           environment,
-          300_000,
+          DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
         );
       } finally {
         activeInstallProgress = undefined;
@@ -301,7 +307,7 @@ export function createHermesInstaller(environment: NodeJS.ProcessEnv): () => Pro
                 "--skip-computer-use",
               ],
           env,
-          600_000,
+          DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
           (chunk) => parseInstallerScriptStage("install", chunk),
         );
       } finally {

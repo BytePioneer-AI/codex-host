@@ -9,11 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import {
-  ArrowRight01Icon,
-  ArrowTurnBackwardIcon,
-  GitCompareIcon,
-} from "@hugeicons/core-free-icons";
+import { AltArrowRightIcon, GitDiffIcon, UndoLeftIcon } from "@solar-icons/react/linear";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { Button, StateDot, Tag, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -192,13 +188,7 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
           variant="outline"
           size="sm"
           disabled={restoring}
-          icon={
-            restoring ? (
-              <StateDot state="ongoing" />
-            ) : (
-              <UiIcon icon={ArrowTurnBackwardIcon} size={13} />
-            )
-          }
+          icon={restoring ? <StateDot state="ongoing" /> : <UiIcon icon={UndoLeftIcon} size={13} />}
           onClick={() => void handleRestoreDeleted()}
         >
           {t("action.restore")}
@@ -261,7 +251,7 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
                   aria-label={compareTooltip}
                   onClick={handleCompare}
                 >
-                  <UiIcon icon={GitCompareIcon} size={14} />
+                  <UiIcon icon={GitDiffIcon} size={14} />
                 </button>
               </Tooltip>
             )}
@@ -272,7 +262,7 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
               </span>
             ) : (
               <span className={css.openCue} aria-hidden="true">
-                <UiIcon icon={ArrowRight01Icon} size={15} />
+                <UiIcon icon={AltArrowRightIcon} size={15} />
               </span>
             )}
           </div>

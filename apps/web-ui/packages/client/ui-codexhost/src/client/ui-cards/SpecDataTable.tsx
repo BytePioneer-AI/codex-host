@@ -6,7 +6,7 @@
  */
 import { useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
-import { ArrowDown01Icon, ArrowUp01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import { AltArrowDownIcon, AltArrowUpIcon, CheckIcon } from "@solar-icons/react/linear";
 import {
   interpolateSpecText,
   type UiCardSpecPrimitive,
@@ -350,7 +350,7 @@ export function SpecDataTable({
                         <span className={css.headerLabel}>{column.label}</span>
                         <span className={css.sortIcons} aria-hidden="true">
                           <UiIcon
-                            icon={ArrowUp01Icon}
+                            icon={AltArrowUpIcon}
                             size={11}
                             className={clsx(
                               css.sortIcon,
@@ -358,7 +358,7 @@ export function SpecDataTable({
                             )}
                           />
                           <UiIcon
-                            icon={ArrowDown01Icon}
+                            icon={AltArrowDownIcon}
                             size={11}
                             className={clsx(
                               css.sortIcon,
@@ -430,7 +430,7 @@ export function SpecDataTable({
                                 aria-hidden={!selected}
                               >
                                 {selected && (
-                                  <UiIcon icon={Tick02Icon} size={11} strokeWidth={2.2} />
+                                  <UiIcon icon={CheckIcon} size={11} strokeWidth={2.2} />
                                 )}
                               </span>
                             )}

@@ -1,19 +1,19 @@
-/** Gallery card with top-anchored luminous preview canvas, frosted format/version capsule, and compact bottom info bar. */
+/** Matte gallery card with centered miniature preview canvas, subtle format/version pill, and clean bottom info bar. */
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
-  ArrowRight01Icon,
-  ArrowTurnBackwardIcon,
-  ArrowUpRight01Icon,
-  BookOpen01Icon,
-  Comment01Icon,
-  Delete02Icon,
-  FolderLinksIcon,
-  MoreHorizontalIcon,
-  PencilEdit01Icon,
-  Share01Icon,
-  Tick02Icon,
-} from "@hugeicons/core-free-icons";
+  AltArrowRightIcon,
+  ArrowRightUpIcon,
+  BookIcon,
+  ChatRoundIcon,
+  CheckIcon,
+  FolderPathConnectIcon,
+  MenuDotsIcon,
+  Pen2Icon,
+  ShareIcon,
+  TrashBinTrashIcon,
+  UndoLeftIcon,
+} from "@solar-icons/react/linear";
 import type { ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
 import {
   Button,
@@ -102,33 +102,33 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
 
   const menuItems = useMemo<readonly MenuEntry[]>(() => {
     const entries: MenuEntry[] = [
-      { id: "open", label: t("action.open"), icon: <UiIcon icon={ArrowRight01Icon} size={14} /> },
+      { id: "open", label: t("action.open"), icon: <UiIcon icon={AltArrowRightIcon} size={14} /> },
     ];
     if (onOpenInBook !== undefined) {
       entries.push({
         id: "open-book",
         label: t("library.openProjectBook"),
-        icon: <UiIcon icon={BookOpen01Icon} size={14} />,
+        icon: <UiIcon icon={BookIcon} size={14} />,
       });
     }
     if (onOpenOriginSession !== undefined) {
       entries.push({
         id: "open-origin",
         label: t("action.goToOriginSession"),
-        icon: <UiIcon icon={ArrowUpRight01Icon} size={14} />,
+        icon: <UiIcon icon={ArrowRightUpIcon} size={14} />,
       });
     }
     entries.push(
       {
         id: "rename",
         label: t("action.rename"),
-        icon: <UiIcon icon={PencilEdit01Icon} size={14} />,
+        icon: <UiIcon icon={Pen2Icon} size={14} />,
       },
       { type: "separator", id: "sep-danger" },
       {
         id: "delete",
         label: t("action.delete"),
-        icon: <UiIcon icon={Delete02Icon} size={14} />,
+        icon: <UiIcon icon={TrashBinTrashIcon} size={14} />,
         danger: true,
       },
     );
@@ -148,9 +148,6 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
   const previewSection = (
     <div className={css.previewStage}>
       <div className={css.previewMat}>
-        <span className={css.previewAura} aria-hidden="true" />
-        <span className={css.previewDotGrid} aria-hidden="true" />
-        <span className={css.previewHolo} aria-hidden="true" />
         <div className={css.previewPaper}>
           <ArtifactMiniPaper
             artifactId={item.id}
@@ -235,18 +232,18 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
           </span>
           {workspaceSyncPath !== null && (
             <span className={css.syncPathChip} title={workspaceSyncPath} data-artifact-sync-path="">
-              <UiIcon icon={FolderLinksIcon} size={10} />
+              <UiIcon icon={FolderPathConnectIcon} size={10} />
               <span className={css.syncPathText}>{workspaceSyncPath}</span>
             </span>
           )}
           {activeShareCount > 0 && (
             <span className={css.statusBadge} title={t("share.title")}>
-              <UiIcon icon={Share01Icon} size={11} />
+              <UiIcon icon={ShareIcon} size={11} />
             </span>
           )}
           {sentCommentCount > 0 && (
             <span className={css.commentBadge} title={t("annotations.title")}>
-              <UiIcon icon={Comment01Icon} size={11} />
+              <UiIcon icon={ChatRoundIcon} size={11} />
               <span>{sentCommentCount}</span>
             </span>
           )}
@@ -310,7 +307,7 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
             aria-hidden="true"
             data-selected={selected ? "true" : undefined}
           >
-            {selected && <UiIcon icon={Tick02Icon} size={11} strokeWidth={2.5} />}
+            {selected && <UiIcon icon={CheckIcon} size={11} strokeWidth={2.5} />}
           </span>
         </button>
       )}
@@ -343,7 +340,7 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
                   setMenuOpen((prev) => !prev);
                 }}
               >
-                <UiIcon icon={MoreHorizontalIcon} size={15} />
+                <UiIcon icon={MenuDotsIcon} size={15} />
               </button>
             }
           />
@@ -356,7 +353,7 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
             variant="outline"
             size="sm"
             disabled={isBusy}
-            icon={<UiIcon icon={ArrowTurnBackwardIcon} size={13} />}
+            icon={<UiIcon icon={UndoLeftIcon} size={13} />}
             onClick={() => onRestore(item)}
           >
             {t("action.restore")}
@@ -366,7 +363,7 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
             size="sm"
             disabled={isBusy}
             aria-label={t("action.purge")}
-            icon={<UiIcon icon={Delete02Icon} size={14} />}
+            icon={<UiIcon icon={TrashBinTrashIcon} size={14} />}
             onClick={() => onRequestPurge(item)}
           />
         </div>

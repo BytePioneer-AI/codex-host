@@ -404,7 +404,7 @@ export interface NotificationPlatform {
   readonly settingsUrl: string | null;
   /** Prepares OS registration before the first permission request/enable (Windows AUMID). */
   prepare(): void;
-  getPermission(): Promise<NotificationPermissionState>;
+  getPermission(enabled: boolean): Promise<NotificationPermissionState>;
   requestPermission(): Promise<NotificationPermissionState>;
   show(notification: SanitizedNotification): Promise<void>;
   installClickHandler(onClick: (payload: NotificationClickPayload) => void): void;
@@ -446,12 +446,14 @@ export function createElectronNotificationPlatform(
   const retained = new Set<ElectronNotification>();
   let onClick: ((payload: NotificationClickPayload) => void) | null = null;
   let prepared = false;
-  const supported = () => {
+  let lastPermission: NotificationPermissionState = "prompt";
+  const checkSupport = (): NotificationPermissionState => {
     try {
-      return deps.Notification.isSupported();
+      lastPermission = deps.Notification.isSupported() ? "granted" : "unsupported";
     } catch {
-      return false;
+      lastPermission = "unsupported";
     }
+    return lastPermission;
   };
   const release = (notification: ElectronNotification) => {
     retained.delete(notification);
@@ -467,10 +469,13 @@ export function createElectronNotificationPlatform(
       deps.setAppUserModelId?.(WINDOWS_APP_USER_MODEL_ID);
       deps.registerWindowsAumid?.();
     },
-    getPermission: async () => (supported() ? "granted" : "unsupported"),
-    requestPermission: async () => (supported() ? "granted" : "unsupported"),
+    // On Windows even isSupported() initializes Electron's toast activator, which can
+    // replace the installer's Start Menu link. A passive read must not opt the user in.
+    getPermission: async (enabled) => (isWindows && !enabled ? lastPermission : checkSupport()),
+    requestPermission: async () => checkSupport(),
     async show(notification) {
-      if (!supported()) throw new Error("Desktop notifications are not supported on this system");
+      if (checkSupport() !== "granted")
+        throw new Error("Desktop notifications are not supported on this system");
       const instance = new deps.Notification({
         title: notification.title || "CodexHost",
         body: notification.body,
@@ -611,7 +616,7 @@ export function createNotificationController(
 
   const queryPermission = async (): Promise<NotificationPermissionState> => {
     try {
-      return await platform.getPermission();
+      return await platform.getPermission(state.enabled);
     } catch {
       return "unsupported";
     }
@@ -636,8 +641,8 @@ export function createNotificationController(
     },
 
     async getState(includeSounds = false): Promise<NotificationStatePayload> {
-      const permission = await queryPermission();
       const builtinSounds = includeSounds ? await deps.soundPlayer?.builtinSounds() : undefined;
+      const permission = await queryPermission();
       return {
         enabled: state.enabled,
         permission,

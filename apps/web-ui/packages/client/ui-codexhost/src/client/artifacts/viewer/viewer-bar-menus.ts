@@ -1,29 +1,32 @@
 /** Menu entry builders for ArtifactViewerBar (versions, kind-aware export, and overflow menu). */
 import { createElement } from "react";
 import {
-  ArrowUpRight01Icon,
-  BrowserIcon,
-  Clock02Icon,
-  Comment01Icon,
-  Copy01Icon,
-  Delete02Icon,
-  Doc01Icon,
-  Download01Icon,
-  File02Icon,
+  ArrowRightUpIcon,
+  ChatRoundIcon,
+  ClockCircleIcon,
+  CopyIcon,
+  DocumentTextIcon,
+  DownloadIcon,
+  FileIcon,
   FileZipIcon,
-  FolderLinksIcon,
   FolderOpenIcon,
-  Image01Icon,
-  Image02Icon,
-  LeftToRightListBulletIcon,
-  LinkSquare02Icon,
-  Pdf01Icon,
-  PencilEdit01Icon,
-  Share01Icon,
-  WorkflowSquare01Icon,
-} from "@hugeicons/core-free-icons";
+  FolderPathConnectIcon,
+  GalleryIcon,
+  GalleryMinimalisticIcon,
+  LinkSquareIcon,
+  ListUnorderedIcon,
+  Pen2Icon,
+  ShareIcon,
+  TrashBinTrashIcon,
+  WorkflowIcon,
+} from "@solar-icons/react/linear";
 import type { ArtifactKind, ArtifactVersionSummary } from "@codexhost/shared-contracts/artifacts";
-import { UiIcon, type MenuEntry } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  BrowserWindowIcon,
+  PdfFileIcon,
+  UiIcon,
+  type MenuEntry,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { classifyDocumentEntry } from "./artifact-binary-reader.ts";
 import { isSvgDiagramPath } from "./diagram-utils.ts";
@@ -62,7 +65,7 @@ export function buildVersionMenuItems(
       {
         id: "open-history",
         label: t("history.title"),
-        icon: createElement(UiIcon, { icon: Clock02Icon, size: 14 }),
+        icon: createElement(UiIcon, { icon: ClockCircleIcon, size: 14 }),
       },
     );
   }
@@ -86,7 +89,7 @@ export function buildExportMenuItems(
         {
           id: "open-local",
           label: t("action.openLocal"),
-          icon: createElement(UiIcon, { icon: LinkSquare02Icon, size: 14 }),
+          icon: createElement(UiIcon, { icon: LinkSquareIcon, size: 14 }),
           disabled: exporting,
         },
         {
@@ -108,7 +111,7 @@ export function buildExportMenuItems(
         id: "bind-workspace",
         label: t("sync.bindButton"),
         ...(options.projectName ? { value: options.projectName } : {}),
-        icon: createElement(UiIcon, { icon: FolderLinksIcon, size: 14 }),
+        icon: createElement(UiIcon, { icon: FolderPathConnectIcon, size: 14 }),
       }
     : null;
 
@@ -119,7 +122,7 @@ export function buildExportMenuItems(
         id: "download-original",
         label: t("action.exportExcalidraw"),
         value: ".excalidraw",
-        icon: createElement(UiIcon, { icon: Download01Icon, size: 14 }),
+        icon: createElement(UiIcon, { icon: DownloadIcon, size: 14 }),
         disabled: exporting,
       });
     } else if (!isSvgDiagramPath(entryPath)) {
@@ -127,7 +130,7 @@ export function buildExportMenuItems(
         id: "export-mmd",
         label: t("action.exportMmd"),
         value: ".mmd",
-        icon: createElement(UiIcon, { icon: WorkflowSquare01Icon, size: 14 }),
+        icon: createElement(UiIcon, { icon: WorkflowIcon, size: 14 }),
         disabled: exporting,
       });
     }
@@ -136,14 +139,14 @@ export function buildExportMenuItems(
         id: "export-svg",
         label: t("action.exportSvg"),
         value: ".svg",
-        icon: createElement(UiIcon, { icon: Image01Icon, size: 14 }),
+        icon: createElement(UiIcon, { icon: GalleryIcon, size: 14 }),
         disabled: exporting,
       },
       {
         id: "export-png",
         label: t("action.exportPng"),
         value: ".png",
-        icon: createElement(UiIcon, { icon: Image02Icon, size: 14 }),
+        icon: createElement(UiIcon, { icon: GalleryMinimalisticIcon, size: 14 }),
         disabled: exporting,
       },
     );
@@ -181,7 +184,7 @@ export function buildExportMenuItems(
         id: "download-original",
         label: canOpenLocal ? t("action.downloadCopy") : t("action.downloadOriginal"),
         ...(ext !== undefined ? { value: ext } : {}),
-        icon: createElement(UiIcon, { icon: Download01Icon, size: 14 }),
+        icon: createElement(UiIcon, { icon: DownloadIcon, size: 14 }),
         disabled: exporting,
       },
     ];
@@ -198,28 +201,28 @@ export function buildExportMenuItems(
       id: "export-docx",
       label: t("action.exportDocx"),
       value: ".docx",
-      icon: createElement(UiIcon, { icon: Doc01Icon, size: 14 }),
+      icon: createElement(UiIcon, { icon: DocumentTextIcon, size: 14 }),
       disabled: exporting,
     },
     {
       id: "export-pdf",
       label: t("action.exportPdf"),
       value: ".pdf",
-      icon: createElement(UiIcon, { icon: Pdf01Icon, size: 14 }),
+      icon: createElement(UiIcon, { icon: PdfFileIcon, size: 14 }),
       disabled: exporting,
     },
     {
       id: "export-md",
       label: t("action.exportMd"),
       value: ".md",
-      icon: createElement(UiIcon, { icon: File02Icon, size: 14 }),
+      icon: createElement(UiIcon, { icon: FileIcon, size: 14 }),
       disabled: exporting,
     },
     {
       id: "export-html",
       label: t("action.exportHtml"),
       value: ".html",
-      icon: createElement(UiIcon, { icon: BrowserIcon, size: 14 }),
+      icon: createElement(UiIcon, { icon: BrowserWindowIcon, size: 14 }),
       disabled: exporting,
     },
     { type: "separator", id: "sep-export-actions" },
@@ -227,7 +230,7 @@ export function buildExportMenuItems(
     {
       id: "copy-md",
       label: t("action.copyMarkdown"),
-      icon: createElement(UiIcon, { icon: Copy01Icon, size: 14 }),
+      icon: createElement(UiIcon, { icon: CopyIcon, size: 14 }),
     },
   ];
   return items;
@@ -257,21 +260,21 @@ export function buildOverflowMenuItems(options: {
       items.push({
         id: "open-origin-session",
         label: t("action.goToOriginSession"),
-        icon: createElement(UiIcon, { icon: ArrowUpRight01Icon, size: 14 }),
+        icon: createElement(UiIcon, { icon: ArrowRightUpIcon, size: 14 }),
       });
     }
     if (showOutlineToggle) {
       items.push({
         id: "outline",
         label: t("action.outline"),
-        icon: createElement(UiIcon, { icon: LeftToRightListBulletIcon, size: 14 }),
+        icon: createElement(UiIcon, { icon: ListUnorderedIcon, size: 14 }),
       });
     }
     if (!isDeleted) {
       items.push({
         id: "share",
         label: t("share.button"),
-        icon: createElement(UiIcon, { icon: Share01Icon, size: 14 }),
+        icon: createElement(UiIcon, { icon: ShareIcon, size: 14 }),
       });
     }
     items.push(
@@ -281,12 +284,12 @@ export function buildOverflowMenuItems(options: {
           commentsCount > 0
             ? `${t("annotations.title")} (${commentsCount})`
             : t("annotations.title"),
-        icon: createElement(UiIcon, { icon: Comment01Icon, size: 14 }),
+        icon: createElement(UiIcon, { icon: ChatRoundIcon, size: 14 }),
       },
       {
         id: "history",
         label: t("history.title"),
-        icon: createElement(UiIcon, { icon: Clock02Icon, size: 14 }),
+        icon: createElement(UiIcon, { icon: ClockCircleIcon, size: 14 }),
       },
       { type: "separator", id: "sep-narrow-export" },
       ...exportItems,
@@ -296,7 +299,7 @@ export function buildOverflowMenuItems(options: {
     items.push({
       id: "history",
       label: t("history.title"),
-      icon: createElement(UiIcon, { icon: Clock02Icon, size: 14 }),
+      icon: createElement(UiIcon, { icon: ClockCircleIcon, size: 14 }),
     });
   }
   if (!isDeleted) {
@@ -304,13 +307,13 @@ export function buildOverflowMenuItems(options: {
       {
         id: "rename",
         label: t("action.rename"),
-        icon: createElement(UiIcon, { icon: PencilEdit01Icon, size: 14 }),
+        icon: createElement(UiIcon, { icon: Pen2Icon, size: 14 }),
       },
       { type: "separator", id: "sep-danger" },
       {
         id: "delete",
         label: t("action.delete"),
-        icon: createElement(UiIcon, { icon: Delete02Icon, size: 14 }),
+        icon: createElement(UiIcon, { icon: TrashBinTrashIcon, size: 14 }),
         danger: true,
       },
     );

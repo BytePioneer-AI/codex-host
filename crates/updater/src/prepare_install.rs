@@ -10,6 +10,7 @@ const EXECUTABLES: &[&str] = &[
     "runtime/node.exe",
     "libexec/codexhost-shim.exe",
     "libexec/codexhost-shell.exe",
+    "libexec/codexhost-chrome-host.exe",
     "libexec/codexhost-node-repl.exe",
     "libexec/codexhost-screenshot.exe",
     "libexec/codexhost-updater.exe",
@@ -194,6 +195,7 @@ mod tests {
 
     #[test]
     fn selects_only_known_executables_in_the_requested_installation() {
+        assert!(EXECUTABLES.contains(&"libexec/codexhost-chrome-host.exe"));
         let fixture = Fixture::new();
         let mut expected = EXECUTABLES
             .iter()

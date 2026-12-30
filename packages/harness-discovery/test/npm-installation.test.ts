@@ -56,6 +56,9 @@ describe("identified npm installation", () => {
       { successor: "@opencode/cli", allowScripts: "@opencode/cli" },
     );
     await expect(installation?.latest()).resolves.toBe("2.4.1");
+    expect(installation?.manualUpdateCommand).toBe(
+      `npm uninstall -g --prefix ${prefix} opencode-ai && npm install -g --prefix ${prefix} @opencode/cli@latest`,
+    );
     expect(mocks.fetch).toHaveBeenCalledWith("https://registry.npmjs.org/%40opencode%2Fcli/latest");
     await installation?.update("2.4.1");
     expect(mocks.run.mock.calls.map((call) => call[1])).toEqual([
@@ -151,12 +154,17 @@ describe("identified npm installation", () => {
     );
     expect(installation?.prefix).toBe(prefix);
     expect(installation?.canUpdate).toBe(true);
+    expect(installation?.manualUpdateCommand).toBe(
+      `npm install -g --prefix ${prefix} @deepseek-ai/dsh@latest`,
+    );
     await installation?.update("0.2.0-rc.3");
     expect(mocks.run).toHaveBeenCalledWith(
       "/other/npm",
       ["install", "--global", "--prefix", prefix, "@deepseek-ai/dsh@0.2.0-rc.3"],
       expect.any(Object),
-      300_000,
+      1_800_000,
+      undefined,
+      { displayCommand: `npm install -g --prefix ${prefix} @deepseek-ai/dsh@latest` },
     );
   });
 
@@ -209,11 +217,17 @@ describe("identified npm installation", () => {
     const global = await npmInstallation(command, ["@deepseek-ai/dsh"], {});
     expect(global).toMatchObject({ prefix, canUpdate: true });
     await global?.update("0.2.0-rc.3");
+    const quotedPrefix =
+      process.platform === "win32" && !/^[A-Za-z0-9@._/:=+-]+$/u.test(prefix)
+        ? `"${prefix.replace(/"/gu, '\\"')}"`
+        : prefix;
     expect(mocks.run).toHaveBeenCalledWith(
       "/other/npm",
       ["install", "--global", "--prefix", prefix, "@deepseek-ai/dsh@0.2.0-rc.3"],
       expect.any(Object),
-      300_000,
+      1_800_000,
+      undefined,
+      { displayCommand: `npm install -g --prefix ${quotedPrefix} @deepseek-ai/dsh@latest` },
     );
   });
 

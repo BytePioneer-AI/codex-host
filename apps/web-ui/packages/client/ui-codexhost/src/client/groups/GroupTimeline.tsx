@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { MessageMultiple02Icon } from "@hugeicons/core-free-icons";
+import { Dialog2Icon } from "@solar-icons/react/linear";
 import { stripGroupMentionLinks } from "@codexhost/shared-contracts/group-chat";
 import type {
   GroupAttachment,
@@ -67,6 +67,7 @@ import {
   type GroupOpenFileHandler,
   type GroupOpenFileOptions,
 } from "./GroupMessageMarkdown.tsx";
+import type { SessionCatalogLookup } from "../chat-links.ts";
 import {
   collectGroupLightboxEntries,
   leaseGroupAttachmentImage,
@@ -152,7 +153,8 @@ export interface GroupTimelineProps {
   readonly groupStore: GroupStore;
   readonly revealAnnotationRequest?: GroupRevealAnnotationRequest | null | undefined;
   readonly onLoadEarlier: () => void | boolean | Promise<void | boolean>;
-  readonly onJumpThread: (threadId: string) => void;
+  readonly onJumpThread: (threadId: string, fallbackThreadId?: string) => void;
+  readonly sessionCatalog?: SessionCatalogLookup | undefined;
   readonly onStopMember?: ((memberId: string, threadId: string) => void) | undefined;
   readonly stoppingMemberIds?: ReadonlySet<string> | undefined;
   readonly onReply: (message: GroupMessage) => void;
@@ -230,6 +232,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   revealAnnotationRequest = null,
   onLoadEarlier,
   onJumpThread,
+  sessionCatalog,
   onStopMember,
   stoppingMemberIds,
   onReply,
@@ -1067,6 +1070,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         expandCodeLabel={expandCodeLabel}
         collapseCodeLabel={collapseCodeLabel}
         onJumpThread={onJumpThread}
+        sessionCatalog={sessionCatalog}
         onReply={onReply}
         onCopyMessage={copyText}
         onOpenExternalLink={openExternalLink}
@@ -1092,7 +1096,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     const shown = names.slice(0, MAX_FOLD_SENDER_NAMES).join(t("timeline.nameSeparator"));
     return (
       <DisclosureRow
-        icon={<UiIcon icon={MessageMultiple02Icon} size={14} />}
+        icon={<UiIcon icon={Dialog2Icon} size={14} />}
         title={t(
           names.length > MAX_FOLD_SENDER_NAMES ? "timeline.fold.titleMore" : "timeline.fold.title",
           {
@@ -1270,6 +1274,7 @@ export const GroupTimeline = memo(function GroupTimeline({
               cwdOfThread={cwdOfThread}
               stoppingMemberIds={stoppingMemberIds}
               onJumpThread={onJumpThread}
+              sessionCatalog={sessionCatalog}
               onStopMember={onStopMember}
               mdLabels={mdLabels}
               imageLabels={imageLabels}

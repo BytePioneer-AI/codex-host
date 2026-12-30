@@ -12,7 +12,7 @@ export const ARTIFACT_REPLY_ID_PATTERN = /^cmr_[0-9A-HJKMNP-TV-Z]{26}$/u;
 export const ARTIFACT_KINDS = ["document", "diagram", "web", "data", "image"] as const;
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 
-export const ARTIFACT_USER_CREATE_KINDS = ["document", "diagram"] as const;
+export const ARTIFACT_USER_CREATE_KINDS = ["document", "diagram", "web"] as const;
 export type ArtifactUserCreateKind = (typeof ARTIFACT_USER_CREATE_KINDS)[number];
 
 const ARTIFACT_KIND_BY_EXTENSION: Readonly<Record<string, ArtifactKind>> = {

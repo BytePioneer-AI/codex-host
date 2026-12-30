@@ -32,9 +32,9 @@
 }
 
 /* macOS hiddenInset titlebar: the frame's top clearance keeps the head below
-   the window's top strip in both sidebar states so it never jumps, and the head
-   owns the window drag over its own box — clearance included — so this page's
-   top strip drags without a frame band. */
+   the floating top strip when the sidebar column is hidden (0px when expanded),
+   and the head owns the window drag over its own box — clearance included — so
+   this page's top strip drags without a frame band. */
 :global([data-platform="darwin"]) .pageHead {
   padding-top: calc(28px + var(--dsh-frame-top-clearance, 0px));
 }

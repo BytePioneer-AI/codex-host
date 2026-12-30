@@ -1,7 +1,7 @@
 // Ratchet gate for the apps/web-ui styling rules in DESIGN.md.
 //
 // New and changed code must take colors, font sizes, radii, shadows and transition timings from
-// the --dsw-* tokens, take icons from Hugeicons Free (via UiIcon) or ui-primitives instead of inline SVG, and
+// the --dsw-* tokens, take icons from Solar Icons (via UiIcon) or ui-primitives instead of inline SVG, and
 // avoid OS-native <select>. Existing
 // violations are recorded per file in tools/ui-style-baseline.json; a file may never exceed its
 // recorded count, and the count is lowered with --update once violations are removed.
@@ -520,7 +520,7 @@ const ruleHelp = {
   radius: "use a --dsw-radius-* token",
   shadow: "use --dsw-control-shadow or a --dsw-elevation-* token",
   duration: "use --dsw-duration-* with a --dsw-ease-* curve",
-  "inline-svg": "use a Hugeicons Free icon via UiIcon, or add the glyph to ui-primitives/src/icons",
+  "inline-svg": "use Solar Icons via UiIcon, or add the glyph to ui-primitives/src/icons",
   "native-select": "use SelectField or Menu from ui-primitives",
 };
 

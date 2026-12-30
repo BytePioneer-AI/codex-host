@@ -44,6 +44,7 @@ import type { ChatSnapshot } from "./contract/snapshot.ts";
 import { EMPTY_CHAT_SNAPSHOT } from "./contract/snapshot.ts";
 import { ApprovalCommand } from "./chat/ApprovalCommand.tsx";
 import { ChatView } from "./chat/ChatView.tsx";
+import { loadHandoffModelCatalog, registerSidebarHandoffAction } from "./chat/sidebar-handoff.tsx";
 import {
   ReadOnlyChatView,
   ReadOnlySessionPreview,
@@ -155,6 +156,7 @@ export function apply(ctx: Context): void {
       });
     },
   });
+  const sidebarHandoff = registerSidebarHandoffAction(ctx);
   // Each hold is its own token, so a release can only drop the hold it was
   // issued for: one arriving after a dismissal or a later acquisition leaves
   // that newer hold alone.
@@ -462,23 +464,7 @@ export function apply(ctx: Context): void {
             clearMessageRevealRequest: (seq) => {
               ctx.get("conversation")?.clearMessageRevealRequest?.(seq);
             },
-            loadModelCatalog: canHandoff
-              ? async () => {
-                  const modelDirectories = ctx.get("modelDirectories" as never) as
-                    | {
-                        loadCatalog?: () => Promise<
-                          import("@deepseek-ai/dsh-api-remotes/client").ModelCatalog
-                        >;
-                      }
-                    | undefined;
-                  if (typeof modelDirectories?.loadCatalog === "function") {
-                    return modelDirectories.loadCatalog();
-                  }
-                  const response = await ctx.remote.session.modelCatalog(undefined);
-                  if (!response.ok) throw new Error(response.error.message);
-                  return response.value;
-                }
-              : undefined,
+            loadModelCatalog: canHandoff ? () => loadHandoffModelCatalog(ctx) : undefined,
             loadHandoffRoles:
               canHandoff && chatHandoff.loadRoles !== undefined
                 ? () => chatHandoff.loadRoles!()
@@ -495,35 +481,7 @@ export function apply(ctx: Context): void {
                 ? () => chatHandoff.loadGroupMemberships!(sessionId)
                 : undefined,
             handoff: canHandoff
-              ? async ({
-                  atSeq,
-                  targetHarnessId,
-                  targetModel,
-                  targetThinkingOptionId,
-                  targetRoleSlug,
-                  rebindGroupMembers,
-                  rebindWatches,
-                  expectedGroupMember,
-                }) => {
-                  const result = await chatHandoff.handoff({
-                    sessionId,
-                    ...(atSeq === undefined ? {} : { atSeq }),
-                    targetHarnessId,
-                    ...(targetModel === undefined ? {} : { targetModel }),
-                    ...(targetThinkingOptionId === undefined ? {} : { targetThinkingOptionId }),
-                    ...(targetRoleSlug === undefined ? {} : { targetRoleSlug }),
-                    ...(rebindGroupMembers === undefined ? {} : { rebindGroupMembers }),
-                    ...(rebindWatches === undefined ? {} : { rebindWatches }),
-                    ...(expectedGroupMember === undefined ? {} : { expectedGroupMember }),
-                  });
-                  chatHandoff.onHandoffCompleted?.(sessionId, result);
-                  const targetId = result.sessionId as SessionId;
-                  if (ctx.uiWorkspace.continueSession !== undefined) {
-                    await ctx.uiWorkspace.continueSession(sessionId, targetId);
-                  } else {
-                    ctx.uiWorkspace.openSession(targetId);
-                  }
-                }
+              ? (input) => sidebarHandoff.runHandoff(sessionId, input)
               : undefined,
           };
         },

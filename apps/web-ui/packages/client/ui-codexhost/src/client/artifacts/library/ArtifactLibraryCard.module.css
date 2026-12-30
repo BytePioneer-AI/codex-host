@@ -1,101 +1,19 @@
-/* Top-anchored gallery card: luminous framed preview canvas on top, frosted format/version capsule, compact footer below. */
+/* Matte gallery card: borderless dark surface tray with concentric miniature paper and clean footer below. */
 
 .card {
-  --artifact-aura: var(--dsw-static-deepseek-400);
   position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
-  border-radius: var(--dsw-radius-lg);
-  background: var(--dsw-alias-bg-base);
-  box-shadow:
-    inset 0 0 0 var(--dsw-hairline-width)
-      color-mix(in srgb, var(--dsw-alias-border-l2) 75%, transparent),
-    var(--dsw-shadow-lv1);
-  overflow: hidden;
-  transition:
-    transform var(--dsw-duration-fast) var(--dsw-ease-out),
-    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
-}
-
-.card[data-artifact-kind="document"] {
-  --artifact-aura: var(--dsw-static-deepseek-400);
-}
-
-.card[data-artifact-kind="diagram"] {
-  --artifact-aura: var(--dsw-static-green-450);
-}
-
-.card[data-artifact-kind="web"] {
-  --artifact-aura: var(--dsw-static-blue-450);
-}
-
-.card[data-artifact-kind="data"] {
-  --artifact-aura: color-mix(in srgb, var(--dsw-static-green-450) 54%, var(--dsw-static-blue-450));
-}
-
-.card[data-artifact-kind="image"] {
-  --artifact-aura: color-mix(
-    in srgb,
-    var(--dsw-static-red-400) 48%,
-    var(--dsw-static-deepseek-400)
-  );
-}
-
-:global(body[data-ds-dark-theme]) .card {
-  background: var(--dsw-alias-bg-layer-1);
-  box-shadow: inset 0 0 0 var(--dsw-hairline-width)
-    color-mix(in srgb, var(--dsw-alias-border-l2) 58%, transparent);
-}
-
-.card:not(.cardTrashed):hover,
-.card[data-menu-open="true"] {
-  transform: translateY(-2px);
-  background: var(--dsw-alias-bg-base);
-  box-shadow:
-    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3),
-    var(--dsw-elevation-panel-shadow);
-}
-
-:global(body[data-ds-dark-theme]) .card:not(.cardTrashed):hover,
-:global(body[data-ds-dark-theme]) .card[data-menu-open="true"] {
-  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 55%, var(--dsw-alias-bg-layer-1));
-  box-shadow:
-    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3),
-    var(--dsw-shadow-lv2);
+  border-radius: var(--dsw-radius-composer-tray);
+  corner-shape: round;
+  background: transparent;
+  transition: transform var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .card:not(.cardTrashed):has(.cardInteractive:active) {
   transform: scale(var(--dsw-press-scale));
-  transition:
-    transform var(--dsw-duration-instant) var(--dsw-ease-out),
-    background-color var(--dsw-duration-instant) var(--dsw-ease-out),
-    box-shadow var(--dsw-duration-instant) var(--dsw-ease-out);
-}
-
-.card:has(.cardInteractive:focus-visible) {
-  box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 24%, transparent),
-    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-brand-primary);
-}
-
-.cardSelected {
-  box-shadow:
-    inset 0 0 0 1.5px var(--dsw-alias-brand-primary),
-    0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, transparent);
-}
-
-:global(body[data-ds-dark-theme]) .cardSelected {
-  box-shadow:
-    inset 0 0 0 1.5px var(--dsw-alias-brand-primary),
-    0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent);
-}
-
-.cardSelected:not(.cardTrashed):hover {
-  box-shadow:
-    inset 0 0 0 1.5px var(--dsw-alias-brand-primary),
-    var(--dsw-elevation-panel-shadow);
+  transition-duration: var(--dsw-duration-instant);
 }
 
 .cardBody {
@@ -114,236 +32,77 @@
   cursor: pointer;
 }
 
-/* ---- Top preview canvas ---- */
+/* ---- Matte rounded preview tray ---- */
 
 .previewStage {
   width: 100%;
-  padding: 10px 10px 0;
   box-sizing: border-box;
 }
 
 .previewMat {
-  --artifact-tint-rose: color-mix(
-    in srgb,
-    var(--dsw-static-red-400) 48%,
-    var(--dsw-static-deepseek-300)
-  );
-  --artifact-tint-aqua: color-mix(
-    in srgb,
-    var(--dsw-static-blue-300) 60%,
-    var(--dsw-static-green-400)
-  );
-  --artifact-tint-gold: var(--dsw-static-amber-400);
-  --artifact-tint-iris: color-mix(
-    in srgb,
-    var(--dsw-static-red-400) 34%,
-    var(--dsw-static-deepseek-400)
-  );
-
   position: relative;
   width: 100%;
   padding: 10px;
   box-sizing: border-box;
   overflow: hidden;
-  isolation: isolate;
-  border-radius: var(--dsw-radius-md);
-  background: linear-gradient(
-    152deg,
-    color-mix(in srgb, var(--artifact-aura) 14%, var(--dsw-static-neutral-00)) 0%,
-    color-mix(in srgb, var(--artifact-aura) 5%, var(--dsw-static-neutral-50)) 46%,
-    color-mix(in srgb, var(--artifact-aura) 13%, var(--dsw-alias-bg-module-platform)) 100%
-  );
+  border-radius: var(--dsw-radius-composer-tray);
+  corner-shape: round;
+  background: color-mix(in srgb, var(--dsw-alias-bg-module-platform) 82%, var(--dsw-alias-bg-base));
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width)
+    color-mix(in srgb, var(--dsw-alias-border-l1) 72%, transparent);
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 :global(body[data-ds-dark-theme]) .previewMat {
-  background: linear-gradient(
-    158deg,
-    color-mix(
-        in srgb,
-        var(--artifact-aura) 20%,
-        color-mix(in srgb, var(--dsw-static-deepseek-900) 32%, var(--dsw-alias-bg-base))
-      )
-      0%,
-    color-mix(in srgb, var(--dsw-static-deepseek-900) 24%, var(--dsw-static-neutral-900)) 50%,
-    color-mix(in srgb, var(--artifact-aura) 14%, var(--dsw-static-neutral-900)) 100%
-  );
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: none;
 }
 
-.previewMat::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  border-radius: inherit;
-  pointer-events: none;
+.card:not(.cardTrashed):hover .previewMat,
+.card[data-menu-open="true"] .previewMat {
+  background: color-mix(in srgb, var(--dsw-alias-bg-module-platform) 96%, var(--dsw-alias-bg-base));
+}
+
+.card:not(.cardTrashed):not(.cardSelected):not(:has(.cardInteractive:focus-visible)):hover
+  .previewMat,
+.card:not(.cardSelected):not(:has(.cardInteractive:focus-visible))[data-menu-open="true"]
+  .previewMat {
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width)
+    color-mix(in srgb, var(--dsw-alias-border-l2) 72%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .card:not(.cardTrashed):hover .previewMat,
+:global(body[data-ds-dark-theme]) .card[data-menu-open="true"] .previewMat {
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 62%, var(--dsw-alias-bg-layer-1));
+}
+
+:global(body[data-ds-dark-theme])
+  .card:not(.cardTrashed):not(.cardSelected):not(:has(.cardInteractive:focus-visible)):hover
+  .previewMat,
+:global(body[data-ds-dark-theme])
+  .card:not(.cardSelected):not(:has(.cardInteractive:focus-visible))[data-menu-open="true"]
+  .previewMat {
+  box-shadow: none;
+}
+
+.cardSelected .previewMat {
   box-shadow:
-    inset 0 0 0 var(--dsw-hairline-width)
-      color-mix(in srgb, var(--artifact-aura) 14%, var(--dsw-alias-border-l1)),
-    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 72%, transparent);
-  transition: box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
+    inset 0 0 0 1.5px var(--dsw-alias-brand-primary),
+    0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
 }
 
-:global(body[data-ds-dark-theme]) .previewMat::after {
+:global(body[data-ds-dark-theme]) .cardSelected .previewMat {
   box-shadow:
-    inset 0 0 0 var(--dsw-hairline-width)
-      color-mix(in srgb, var(--artifact-aura) 18%, var(--dsw-alias-border-l1)),
-    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 12%, transparent);
+    inset 0 0 0 1.5px var(--dsw-alias-brand-primary),
+    0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent);
 }
 
-.card:not(.cardTrashed):hover .previewMat::after,
-.card[data-menu-open="true"] .previewMat::after {
+.card:has(.cardInteractive:focus-visible) .previewMat {
   box-shadow:
-    inset 0 0 0 var(--dsw-hairline-width)
-      color-mix(in srgb, var(--artifact-aura) 24%, var(--dsw-alias-border-l2)),
-    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 86%, transparent);
-}
-
-:global(body[data-ds-dark-theme]) .card:not(.cardTrashed):hover .previewMat::after,
-:global(body[data-ds-dark-theme]) .card[data-menu-open="true"] .previewMat::after {
-  box-shadow:
-    inset 0 0 0 var(--dsw-hairline-width)
-      color-mix(in srgb, var(--artifact-aura) 28%, var(--dsw-alias-border-l2)),
-    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 16%, transparent);
-}
-
-.previewAura {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(
-      ellipse 72% 58% at 14% 8%,
-      color-mix(in srgb, var(--artifact-aura) 24%, transparent) 0%,
-      color-mix(in srgb, var(--artifact-aura) 10%, transparent) 48%,
-      transparent 76%
-    ),
-    radial-gradient(
-      circle 140px at 90% 10%,
-      color-mix(in srgb, var(--artifact-tint-aqua) 22%, transparent) 0%,
-      transparent 72%
-    ),
-    radial-gradient(
-      circle 135px at 10% 92%,
-      color-mix(in srgb, var(--artifact-tint-rose) 20%, transparent) 0%,
-      transparent 72%
-    ),
-    radial-gradient(
-      circle 125px at 92% 90%,
-      color-mix(in srgb, var(--artifact-tint-gold) 16%, transparent) 0%,
-      transparent 72%
-    );
-  opacity: 0.92;
-  transition: opacity var(--dsw-duration-slow) var(--dsw-ease-out);
-}
-
-:global(body[data-ds-dark-theme]) .previewAura {
-  background:
-    radial-gradient(
-      ellipse 74% 60% at 14% 8%,
-      color-mix(in srgb, var(--artifact-aura) 30%, transparent) 0%,
-      color-mix(in srgb, var(--artifact-aura) 12%, transparent) 48%,
-      transparent 78%
-    ),
-    radial-gradient(
-      circle 148px at 90% 10%,
-      color-mix(in srgb, var(--artifact-tint-aqua) 24%, transparent) 0%,
-      transparent 74%
-    ),
-    radial-gradient(
-      circle 140px at 10% 92%,
-      color-mix(in srgb, var(--artifact-tint-rose) 22%, transparent) 0%,
-      transparent 74%
-    ),
-    radial-gradient(
-      circle 130px at 92% 90%,
-      color-mix(in srgb, var(--artifact-tint-gold) 18%, transparent) 0%,
-      transparent 74%
-    );
-}
-
-.card:not(.cardTrashed):hover .previewAura,
-.card[data-menu-open="true"] .previewAura {
-  opacity: 1;
-}
-
-.previewDotGrid {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  background-image: radial-gradient(
-    color-mix(
-        in srgb,
-        var(--artifact-aura) 34%,
-        color-mix(in srgb, var(--dsw-static-neutral-900) 14%, transparent)
-      )
-      1px,
-    transparent 1px
-  );
-  background-size: 14px 14px;
-  opacity: 0.36;
-  mask-image: radial-gradient(ellipse 96% 94% at 50% 50%, black 48%, transparent 100%);
-  -webkit-mask-image: radial-gradient(ellipse 96% 94% at 50% 50%, black 48%, transparent 100%);
-}
-
-:global(body[data-ds-dark-theme]) .previewDotGrid {
-  background-image: radial-gradient(
-    color-mix(in srgb, var(--dsw-static-neutral-00) 18%, transparent) 1px,
-    transparent 1px
-  );
-  opacity: 0.42;
-}
-
-.previewHolo {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  background: linear-gradient(
-    118deg,
-    transparent 18%,
-    color-mix(in srgb, var(--artifact-tint-rose) 34%, transparent) 34%,
-    color-mix(in srgb, var(--dsw-static-blue-300) 42%, transparent) 46%,
-    color-mix(in srgb, var(--artifact-tint-aqua) 34%, transparent) 56%,
-    color-mix(in srgb, var(--artifact-tint-gold) 32%, transparent) 66%,
-    color-mix(in srgb, var(--artifact-tint-iris) 30%, transparent) 75%,
-    transparent 88%
-  );
-  background-size: 220% 220%;
-  background-position: 18% 18%;
-  mix-blend-mode: overlay;
-  opacity: 0.34;
-  transition:
-    opacity var(--dsw-duration-slow) var(--dsw-ease-out),
-    background-position var(--dsw-duration-slow) var(--dsw-ease-out);
-}
-
-:global(body[data-ds-dark-theme]) .previewHolo {
-  background: linear-gradient(
-    118deg,
-    transparent 16%,
-    color-mix(in srgb, var(--dsw-static-blue-300) 34%, transparent) 34%,
-    color-mix(in srgb, var(--artifact-tint-rose) 34%, transparent) 46%,
-    color-mix(in srgb, var(--dsw-static-green-400) 28%, transparent) 58%,
-    color-mix(in srgb, var(--artifact-tint-gold) 26%, transparent) 70%,
-    transparent 86%
-  );
-  background-size: 220% 220%;
-  background-position: 18% 18%;
-  mix-blend-mode: color-dodge;
-  opacity: 0.24;
-}
-
-.card:not(.cardTrashed):hover .previewHolo,
-.card[data-menu-open="true"] .previewHolo {
-  background-position: 78% 72%;
-  opacity: 0.68;
-}
-
-:global(body[data-ds-dark-theme]) .card:not(.cardTrashed):hover .previewHolo,
-:global(body[data-ds-dark-theme]) .card[data-menu-open="true"] .previewHolo {
-  opacity: 0.56;
+    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-brand-primary),
+    0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 20%, transparent);
 }
 
 .previewPaper {
@@ -352,11 +111,12 @@
   width: 100%;
   aspect-ratio: 16 / 10;
   overflow: hidden;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-md);
+  corner-shape: round;
   background: var(--dsw-alias-bg-base);
   box-shadow:
     inset 0 0 0 var(--dsw-hairline-width)
-      color-mix(in srgb, var(--dsw-alias-border-l2) 78%, transparent),
+      color-mix(in srgb, var(--dsw-alias-border-l2) 66%, transparent),
     var(--dsw-shadow-lv1);
   transition:
     transform var(--dsw-duration-normal) var(--dsw-ease-out),
@@ -365,39 +125,41 @@
 
 :global(body[data-ds-dark-theme]) .previewPaper {
   background: var(--dsw-alias-bg-layer-2);
-  box-shadow:
-    inset 0 0 0 var(--dsw-hairline-width)
-      color-mix(in srgb, var(--dsw-alias-border-l2) 78%, transparent),
-    var(--dsw-shadow-lv1);
+  box-shadow: none;
 }
 
 .card:not(.cardTrashed):hover .previewPaper,
 .card[data-menu-open="true"] .previewPaper {
-  transform: scale(1.012);
+  transform: translateY(-2px);
   box-shadow:
-    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3),
+    inset 0 0 0 var(--dsw-hairline-width)
+      color-mix(in srgb, var(--dsw-alias-border-l2) 86%, transparent),
     var(--dsw-shadow-lv2);
 }
 
-/* Top-right floating frosted capsule for format extension & version */
+:global(body[data-ds-dark-theme]) .card:not(.cardTrashed):hover .previewPaper,
+:global(body[data-ds-dark-theme]) .card[data-menu-open="true"] .previewPaper {
+  box-shadow: none;
+}
+
+/* Discreet top-right format & version pill */
 .formatVersionPill {
   position: absolute;
-  top: 7px;
-  right: 7px;
+  top: 10px;
+  right: 10px;
   z-index: 3;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 20px;
+  height: 19px;
   padding: 0 7px;
   border-radius: var(--dsw-radius-pill);
-  background: color-mix(in srgb, var(--dsw-alias-bg-base) 84%, transparent);
+  corner-shape: round;
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 86%, transparent);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  box-shadow:
-    inset 0 0 0 var(--dsw-hairline-width)
-      color-mix(in srgb, var(--dsw-alias-border-l2) 86%, transparent),
-    var(--dsw-shadow-lv1);
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width)
+    color-mix(in srgb, var(--dsw-alias-border-l2) 72%, transparent);
   font-family: var(--dsw-font-mono);
   font-size: var(--dsw-font-xxxs-11-font-size);
   font-weight: 500;
@@ -409,17 +171,14 @@
 }
 
 :global(body[data-ds-dark-theme]) .formatVersionPill {
-  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 82%, transparent);
-  box-shadow:
-    inset 0 0 0 var(--dsw-hairline-width)
-      color-mix(in srgb, var(--dsw-alias-border-l3) 76%, transparent),
-    var(--dsw-shadow-lv1);
-  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 88%, transparent);
+  box-shadow: none;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .pillFormat {
   color: var(--dsw-alias-label-primary);
-  font-weight: 600;
+  font-weight: 560;
   letter-spacing: var(--dsw-tracking-ui);
 }
 
@@ -428,7 +187,7 @@
 }
 
 .pillVersion {
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
 }
 
 @keyframes updatedPulse {
@@ -457,8 +216,8 @@
 /* Top-left hover / multi-select checkbox */
 .selectCorner {
   position: absolute;
-  top: 15px;
-  left: 15px;
+  top: 10px;
+  left: 10px;
   z-index: 4;
   display: inline-grid;
   place-items: center;
@@ -466,24 +225,23 @@
   height: 24px;
   padding: 0;
   border: none;
-  border-radius: var(--dsw-radius-sm);
-  background: color-mix(in srgb, var(--dsw-alias-bg-base) 82%, transparent);
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 86%, transparent);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  box-shadow:
-    inset 0 0 0 var(--dsw-hairline-width)
-      color-mix(in srgb, var(--dsw-alias-border-l2) 86%, transparent),
-    var(--dsw-shadow-lv1);
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width)
+    color-mix(in srgb, var(--dsw-alias-border-l2) 76%, transparent);
   cursor: pointer;
   opacity: 0;
   transition:
     opacity var(--dsw-duration-fast) var(--dsw-ease-out),
-    transform var(--dsw-duration-instant) var(--dsw-ease-out),
-    background-color var(--dsw-duration-instant) var(--dsw-ease-out);
+    transform var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
 :global(body[data-ds-dark-theme]) .selectCorner {
-  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 84%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 88%, transparent);
+  box-shadow: none;
 }
 
 .card:hover .selectCorner,
@@ -527,14 +285,14 @@
   box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-brand-primary);
 }
 
-/* ---- Compact bottom card footer ---- */
+/* ---- Clean bottom card info area ---- */
 
 .footer {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
-  padding: 10px 12px 11px;
+  padding: 10px 4px 2px;
 }
 
 .titleRow {
@@ -545,7 +303,7 @@
 }
 
 .titleRowWithMenu {
-  padding-right: 26px;
+  padding-right: 28px;
 }
 
 .title {
@@ -554,7 +312,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font: var(--dsw-font-xs-strong-13);
-  font-weight: 580;
+  font-weight: 550;
   letter-spacing: var(--dsw-tracking-ui);
   color: var(--dsw-alias-label-primary);
 }
@@ -606,28 +364,52 @@
   white-space: nowrap;
 }
 
-.kindMark[data-kind="web"] {
-  color: var(--dsw-alias-brand-primary);
+.kindMark[data-kind="document"] > svg {
+  color: var(--dsw-static-blue-600);
 }
 
-.kindMark[data-kind="diagram"] {
-  color: var(--dsw-alias-state-success-primary);
+:global(body[data-ds-dark-theme]) .kindMark[data-kind="document"] > svg {
+  color: var(--dsw-static-blue-400);
 }
 
-.kindMark[data-kind="data"] {
-  color: color-mix(in srgb, var(--dsw-static-green-600) 56%, var(--dsw-static-blue-600));
+.kindMark[data-kind="diagram"] > svg {
+  /* ui-style-allow: expressive artifact category color */
+  color: #7c3aed;
 }
 
-.kindMark[data-kind="image"] {
-  color: color-mix(in srgb, var(--dsw-static-red-500) 48%, var(--dsw-static-deepseek-500));
+:global(body[data-ds-dark-theme]) .kindMark[data-kind="diagram"] > svg {
+  /* ui-style-allow: expressive artifact category color */
+  color: #c4b5fd;
 }
 
-:global(body[data-ds-dark-theme]) .kindMark[data-kind="data"] {
-  color: color-mix(in srgb, var(--dsw-static-green-400) 58%, var(--dsw-static-blue-400));
+.kindMark[data-kind="web"] > svg {
+  /* ui-style-allow: expressive artifact category color */
+  color: #ea580c;
 }
 
-:global(body[data-ds-dark-theme]) .kindMark[data-kind="image"] {
-  color: color-mix(in srgb, var(--dsw-static-red-400) 48%, var(--dsw-static-deepseek-400));
+:global(body[data-ds-dark-theme]) .kindMark[data-kind="web"] > svg {
+  /* ui-style-allow: expressive artifact category color */
+  color: #fdba74;
+}
+
+.kindMark[data-kind="data"] > svg {
+  /* ui-style-allow: expressive artifact category color */
+  color: #059669;
+}
+
+:global(body[data-ds-dark-theme]) .kindMark[data-kind="data"] > svg {
+  /* ui-style-allow: expressive artifact category color */
+  color: #6ee7b7;
+}
+
+.kindMark[data-kind="image"] > svg {
+  /* ui-style-allow: expressive artifact category color */
+  color: #db2777;
+}
+
+:global(body[data-ds-dark-theme]) .kindMark[data-kind="image"] > svg {
+  /* ui-style-allow: expressive artifact category color */
+  color: #f9a8d4;
 }
 
 .syncPathChip {
@@ -668,9 +450,10 @@
   align-items: center;
   gap: 3px;
   height: 18px;
-  padding: 0 5px;
+  padding: 0 6px;
   flex: none;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   font: var(--dsw-font-xxxs-11);
   font-variant-numeric: tabular-nums;
 }
@@ -694,40 +477,17 @@
 
 /* ---- Trashed appearance ---- */
 
-.cardTrashed .previewMat {
-  background: color-mix(in srgb, var(--dsw-alias-bg-module-platform) 82%, var(--dsw-alias-bg-base));
-}
-
-:global(body[data-ds-dark-theme]) .cardTrashed .previewMat {
-  background: color-mix(in srgb, var(--dsw-alias-bg-base) 76%, var(--dsw-alias-bg-layer-1));
-}
-
-.cardTrashed .previewMat::after {
-  box-shadow: inset 0 0 0 var(--dsw-hairline-width)
-    color-mix(in srgb, var(--dsw-alias-border-l1) 90%, transparent);
-}
-
-:global(body[data-ds-dark-theme]) .cardTrashed .previewMat::after {
-  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l1);
-}
-
-.cardTrashed .previewAura,
-.cardTrashed .previewDotGrid,
-.cardTrashed .previewHolo {
-  opacity: 0;
-}
-
 .cardTrashed .previewPaper {
   opacity: 0.62;
   filter: grayscale(0.85);
 }
 
-/* ---- Footer-aligned actions menu (never collides with top-right format pill) ---- */
+/* ---- Footer-aligned actions menu ---- */
 
 .moreWrap {
   position: absolute;
-  right: 8px;
-  bottom: 29px;
+  right: 2px;
+  bottom: 20px;
   z-index: 4;
   opacity: 0;
   transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
@@ -746,7 +506,8 @@
   height: 26px;
   padding: 0;
   border: none;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
@@ -776,7 +537,7 @@
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
-  padding: 0 10px 10px;
+  padding: 8px 2px 0;
 }
 
 @media (pointer: coarse) {
@@ -806,9 +567,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .card,
-  .previewMat::after,
-  .previewAura,
-  .previewHolo,
+  .previewMat,
   .previewPaper,
   .selectCorner,
   .selectBox,
@@ -821,16 +580,8 @@
     animation: none;
   }
 
-  .card:not(.cardTrashed):hover,
-  .card[data-menu-open="true"],
-  .card:not(.cardTrashed):has(.cardInteractive:active),
   .card:not(.cardTrashed):hover .previewPaper,
   .card[data-menu-open="true"] .previewPaper {
     transform: none;
-  }
-
-  .card:not(.cardTrashed):hover .previewHolo,
-  .card[data-menu-open="true"] .previewHolo {
-    background-position: 18% 18%;
   }
 }

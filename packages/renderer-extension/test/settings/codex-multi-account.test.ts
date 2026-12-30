@@ -288,19 +288,24 @@ describe("Codex multi-account settings page UI", () => {
         expect.objectContaining({ harnessId: CODEX_ID, action: "status", refresh: true }),
       );
 
-      // Collapse / expand toggle hides standby slot while keeping active row visible.
+      // Collapse hides both account rows; expanding restores both.
       const collapseToggle = mounted.content.querySelector<HTMLButtonElement>(
-        '[data-codex-slots-toggle="true"]',
+        '[data-account-focus="codex:group:toggle"]',
       );
       expect(collapseToggle?.getAttribute("aria-expanded")).toBe("true");
       collapseToggle!.click();
       expect(mounted.content.querySelector('[data-account-slot-id="chatgpt-bob"]')).toBeNull();
       expect(
         mounted.content.querySelector('.settings-account-slot[data-active="true"]'),
-      ).toBeTruthy();
+      ).toBeNull();
 
-      mounted.content.querySelector<HTMLButtonElement>('[data-codex-slots-toggle="true"]')!.click();
+      mounted.content
+        .querySelector<HTMLButtonElement>('[data-account-focus="codex:group:toggle"]')!
+        .click();
       expect(mounted.content.querySelector('[data-account-slot-id="chatgpt-bob"]')).toBeTruthy();
+      expect(
+        mounted.content.querySelector('.settings-account-slot[data-active="true"]'),
+      ).toBeTruthy();
     } finally {
       mounted.dispose();
     }

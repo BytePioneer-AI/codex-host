@@ -1,19 +1,19 @@
 /** Account & Cloud Sync settings page. */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  Alert02Icon,
+  CheckIcon,
   CloudIcon,
   CloudUploadIcon,
-  Copy01Icon,
-  Globe02Icon,
-  HardDriveIcon,
-  Key01Icon,
-  LinkSquare02Icon,
-  PuzzleIcon,
+  CopyIcon,
+  DangerTriangleIcon,
+  GlobalIcon,
+  KeyIcon,
+  LinkSquareIcon,
   RefreshIcon,
-  Tick02Icon,
+  SsdRoundIcon,
   UserIcon,
-} from "@hugeicons/core-free-icons";
+  Widget2Icon,
+} from "@solar-icons/react/linear";
 import {
   Button,
   Checkbox,
@@ -156,7 +156,7 @@ function DeleteAccountModal({
           <Tag tone="danger">{t("accountSync.deleteModalRisk")}</Tag>
         </div>
         <div className={css.deleteWarning}>
-          <UiIcon icon={Alert02Icon} size={16} className={css.deleteWarningIcon} />
+          <UiIcon icon={DangerTriangleIcon} size={16} className={css.deleteWarningIcon} />
           <p>{t("accountSync.deleteModalDescription")}</p>
         </div>
         <Checkbox
@@ -593,7 +593,7 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
                 className={settingsControlStyles.tintedAction}
                 onClick={() => handleCopyCode(pending.userCode)}
               >
-                <UiIcon icon={codeCopied ? Tick02Icon : Copy01Icon} size={14} />
+                <UiIcon icon={codeCopied ? CheckIcon : CopyIcon} size={14} />
                 <span>{t(codeCopied ? "accountSync.copied" : "accountSync.copyCode")}</span>
               </Button>
             </div>
@@ -605,7 +605,7 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
                 onClick={() => handleOpenBrowser(pending.verificationUriComplete)}
               >
                 <span>{t("accountSync.openBrowser")}</span>
-                <UiIcon icon={LinkSquare02Icon} size={14} />
+                <UiIcon icon={LinkSquareIcon} size={14} />
               </Button>
               <Button
                 variant="outline"
@@ -830,25 +830,25 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
     const localFirstItems = [
       {
         key: "chats",
-        icon: HardDriveIcon,
+        icon: SsdRoundIcon,
         title: t("accountSync.localItemChatsTitle"),
         desc: t("accountSync.localItemChatsDesc"),
       },
       {
         key: "keys",
-        icon: Key01Icon,
+        icon: KeyIcon,
         title: t("accountSync.localItemKeysTitle"),
         desc: t("accountSync.localItemKeysDesc"),
       },
       {
         key: "network",
-        icon: Globe02Icon,
+        icon: GlobalIcon,
         title: t("accountSync.localItemNetworkTitle"),
         desc: t("accountSync.localItemNetworkDesc"),
       },
       {
         key: "agents",
-        icon: PuzzleIcon,
+        icon: Widget2Icon,
         title: t("accountSync.localItemAgentsTitle"),
         desc: t("accountSync.localItemAgentsDesc"),
       },

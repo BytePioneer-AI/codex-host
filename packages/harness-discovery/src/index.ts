@@ -32,12 +32,26 @@ export {
 export { versionManagerBinaryDirectories, type VersionManagerContext } from "./version-managers.js";
 export {
   createInstallationManager,
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
   fetchInstallationText,
+  formatManualUpdateCommand,
+  INSTALLATION_COMMAND_ERROR_BRAND,
+  INSTALLATION_COMMAND_KILL_GRACE_MS,
+  INSTALLATION_DIAGNOSTIC_ERROR_BRAND,
+  InstallationCommandError,
+  InstallationDiagnosticError,
   installationVersion,
   newerInstallationVersion,
+  quoteManualCommandArg,
+  readInstallationCommandError,
+  readInstallationDiagnosticError,
   runInstallationCommand,
+  sanitizeInstallationOutput,
   versionFromOutput,
+  type InstallationCommandErrorDetails,
+  type InstallationErrorReason,
   type InstallationState,
+  type RunInstallationCommandOptions,
 } from "./installation.js";
 export { npmInstallation, type NpmInstallationOptions } from "./npm-installation.js";
 export { createHarnessInstaller, type HarnessInstallerSource } from "./installer.js";

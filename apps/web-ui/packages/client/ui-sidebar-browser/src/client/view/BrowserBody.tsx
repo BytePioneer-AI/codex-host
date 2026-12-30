@@ -391,6 +391,11 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       : undefined;
   const canOpenInCollabStream =
     frame.collabTab !== true && !isCollabParam.current && externalUrl !== undefined;
+  const hostLockedViewport = frame.collabTab === true || isCollabParam.current;
+  const hostViewport =
+    frame.streamMetrics === undefined
+      ? undefined
+      : { width: frame.streamMetrics.sourceWidth, height: frame.streamMetrics.sourceHeight };
   const isFullscreen = sidebar.fullscreen;
   const canToggleFullscreen = toggleFullscreen !== undefined && panel.host !== "float";
   const fullscreenLabel = t(isFullscreen ? "fullscreen.exit" : "fullscreen.enter");
@@ -543,6 +548,8 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             value={effectiveViewportValue}
             defaultViewport={viewportSettings.defaultViewport}
             customViewports={viewportSettings.customViewports}
+            hostLocked={hostLockedViewport}
+            hostViewport={hostViewport}
             onSelect={(value) => {
               const seq = (viewportOverrideSeqRef.current += 1);
               viewportConfirmedRef.current = { seq, value };

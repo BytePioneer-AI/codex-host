@@ -257,6 +257,8 @@
   "viewport.error.dimensions": "Enter whole numbers from {min} to {max}.",
   "viewport.error.name": "Template name is too long.",
   "viewport.error.write": "Couldn't save the viewport setting. Try again.",
+  "viewport.hostLocked": "Viewport is controlled by the Host in shared tabs",
+  "viewport.hostLockedShort": "Host",
   "viewport.range": "{min}–{max} px",
   "viewport.setDefault": "Set as default",
   "viewport.title": "Viewport"

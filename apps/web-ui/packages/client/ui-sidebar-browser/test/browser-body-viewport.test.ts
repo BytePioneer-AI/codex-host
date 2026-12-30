@@ -24,7 +24,12 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve };
 }
 
-function createHarness(initialOverride?: string) {
+interface HarnessOptions {
+  readonly frame?: Record<string, unknown>;
+  readonly navigationParams?: Record<string, unknown>;
+}
+
+function createHarness(initialOverride?: string, options?: HarnessOptions) {
   const state = {
     byTab: {},
     ...(initialOverride === undefined ? {} : { viewportByTab: { "tab-1": initialOverride } }),
@@ -79,7 +84,7 @@ function createHarness(initialOverride?: string) {
     tab: {
       id: "tab-1",
       signal: new AbortController().signal,
-      navigation: { params: {} },
+      navigation: { params: options?.navigationParams ?? {} },
       actions: { bindCommands: () => () => {}, openTab: vi.fn(), close: vi.fn() },
     },
   };
@@ -107,7 +112,9 @@ function createHarness(initialOverride?: string) {
       ),
     useTabInfo: () => tabInfo,
     useBrowserState: () => ({
-      frame: emptyBrowserFrame(),
+      frame: { ...emptyBrowserFrame(), ...(options?.frame ?? {}) } as ReturnType<
+        typeof emptyBrowserFrame
+      >,
       restoreTarget: undefined,
       addressDraft: undefined,
       addressFailure: undefined,
@@ -188,8 +195,8 @@ describe("BrowserBody viewport override confirmation ordering", () => {
     document.body.innerHTML = "";
   });
 
-  function render(initialOverride?: string) {
-    const harness = createHarness(initialOverride);
+  function render(initialOverride?: string, options?: HarnessOptions) {
+    const harness = createHarness(initialOverride, options);
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -370,5 +377,130 @@ describe("BrowserBody viewport override confirmation ordering", () => {
     });
     await flush();
     expect(overrideOf(state)).toBe("1440x900");
+  });
+  it("locks the trigger to the Host viewport in collaborative tabs", async () => {
+    const { saveDeferreds } = render("1440x900", {
+      frame: {
+        collabTab: true,
+        streamMetrics: {
+          scale: 0.5,
+          displayWidth: 640,
+          displayHeight: 360,
+          sourceWidth: 1280,
+          sourceHeight: 720,
+          offsetX: 0,
+          offsetY: 0,
+        },
+      },
+    });
+    const trigger = container!.querySelector(
+      "[data-browser-viewport-trigger]",
+    ) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.hasAttribute("data-browser-viewport-locked")).toBe(true);
+    expect(trigger.textContent).toContain("1280×720");
+    expect(trigger.textContent).not.toContain("1440×900");
+    click(trigger);
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(saveDeferreds).toHaveLength(0);
+  });
+
+  it("shows the Host placeholder when collaborative metrics are unavailable", () => {
+    render("1440x900", { navigationParams: { collabTab: true } });
+    const trigger = container!.querySelector(
+      "[data-browser-viewport-trigger]",
+    ) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.hasAttribute("data-browser-viewport-locked")).toBe(true);
+    expect(trigger.textContent).toContain("viewport.hostLockedShort");
+    expect(trigger.getAttribute("aria-label")).toContain("viewport.hostLocked");
+    expect(trigger.title).toBe("viewport.hostLocked");
+  });
+
+  it("keeps the picker usable outside collaborative tabs", () => {
+    render("1440x900");
+    const trigger = container!.querySelector(
+      "[data-browser-viewport-trigger]",
+    ) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(false);
+    expect(trigger.hasAttribute("data-browser-viewport-locked")).toBe(false);
+    expect(trigger.textContent).toContain("1440×900");
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+
+  it("ignores IME composition Enter and saves after composition ends", async () => {
+    const { saveDeferreds } = render();
+    setInputValue("viewport.custom.width", "800");
+    setInputValue("viewport.custom.height", "600");
+    setInputValue("viewport.custom.name", "IME");
+
+    const dispatchComposition = (type: string): void => {
+      act(() => {
+        document.body.dispatchEvent(new Event(type, { bubbles: true }));
+      });
+    };
+    const enter = (ariaLabel: string): void => {
+      const input = document.body.querySelector(
+        `input[aria-label="${ariaLabel}"]`,
+      ) as HTMLInputElement | null;
+      if (input === null) throw new Error(`missing input ${ariaLabel}`);
+      act(() => {
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+        );
+      });
+    };
+
+    dispatchComposition("compositionstart");
+    enter("viewport.custom.width");
+    enter("viewport.custom.height");
+    enter("viewport.custom.name");
+    await flush();
+    expect(saveDeferreds).toHaveLength(0);
+
+    act(() => {
+      document.body.dispatchEvent(new Event("compositionend", { bubbles: true }));
+      document.body.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+    });
+    enter("viewport.custom.name");
+    await flush();
+    expect(saveDeferreds).toHaveLength(1);
+    await act(async () => {
+      saveDeferreds[0]!.deferred.resolve(true);
+    });
+    await flush();
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("keeps the form open when the draft changes while a save is pending", async () => {
+    const { saveDeferreds } = render();
+    saveTemplate("800", "600");
+    await flush();
+    setInputValue("viewport.custom.name", "Edited later");
+    setInputValue("viewport.custom.width", "1111");
+    await act(async () => {
+      saveDeferreds[0]!.deferred.resolve(true);
+    });
+    await flush();
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+    const nameInput = document.body.querySelector(
+      'input[aria-label="viewport.custom.name"]',
+    ) as HTMLInputElement;
+    const widthInput = document.body.querySelector(
+      'input[aria-label="viewport.custom.width"]',
+    ) as HTMLInputElement;
+    expect(nameInput.value).toBe("Edited later");
+    expect(widthInput.value).toBe("1111");
+  });
+
+  it("resets and closes after an unchanged draft save completes", async () => {
+    const { saveDeferreds } = render();
+    saveTemplate("800", "600");
+    await flush();
+    await act(async () => {
+      saveDeferreds[0]!.deferred.resolve(true);
+    });
+    await flush();
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
   });
 });

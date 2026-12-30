@@ -342,6 +342,53 @@ describe("deriveSidebarGroupRooms", () => {
     ]);
   });
 
+  it("uses only verified viewer routes for third-host sidebar rows, including local seats and former Threads", () => {
+    const owner = "remote-peer:owner";
+    const direct = "remote-peer:direct";
+    const scoped = (peer: string, thread = "shared") =>
+      `web-remote:${btoa(JSON.stringify([owner, `${peer}\0${thread}`])).replace(/=+$/u, "")}`;
+    const target = (thread: string) =>
+      `web-remote:${btoa(JSON.stringify([direct, thread])).replace(/=+$/u, "")}`;
+    const remote = { hostId: direct, displayName: "Direct", state: "connected", online: true };
+    const room = makeRoom(
+      "r",
+      "Remote",
+      [
+        {
+          memberId: "other",
+          hostId: owner,
+          threadId: scoped(owner),
+          formerThreadIds: [scoped(owner, "old")],
+          remote,
+        },
+        { memberId: "self", hostId: "remote-peer:self", threadId: scoped("remote-peer:self") },
+      ],
+      {
+        remote: {
+          hostId: owner,
+          displayName: "Owner",
+          state: "connected",
+          memberHostIds: { [owner]: direct, "remote-peer:self": "local" },
+        },
+      },
+    );
+    const members = () => deriveSidebarGroupRooms([room])[0]!.members!;
+    expect(members()[0]).toMatchObject({
+      threadId: target("shared"),
+      formerThreadIds: [target("old")],
+      openable: true,
+      remote,
+    });
+    expect(members()[1]).toMatchObject({ threadId: "shared", openable: true });
+    expect(members()[1]?.remote).toBeUndefined();
+    expect(room.members[0]?.threadId).toBe(scoped(owner));
+    room.members[0]!.remote = { ...remote, state: "offline", online: false };
+    expect(members()[0]?.openable).toBe(false);
+    room.members[0]!.remote = remote;
+    delete room.remote!.memberHostIds;
+    expect(members().map((m) => m.openable)).toEqual([false, false]);
+  });
+
   it("derives remote member openable from peer online state while keeping transitive foreign-peer members disabled", () => {
     const rooms = deriveSidebarGroupRooms([
       makeRoom(
@@ -418,6 +465,7 @@ describe("deriveSidebarGroupRooms", () => {
         memberId: "m-transitive",
         threadId: SessionId("web-remote:p1-p2-t2"),
         displayName: "m-transitive",
+        directHostId: null,
         openable: false,
         remote: {
           hostId: "remote-peer:p2",

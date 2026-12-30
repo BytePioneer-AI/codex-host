@@ -1783,6 +1783,61 @@ it("preserves full group projection prefixes on Show more overflow keys", () => 
   }
 });
 
+it("matches routed viewer seats against their own forest, never the room owner's cache", () => {
+  const owner = { hostId: "remote-peer:owner", displayName: "Owner", state: "connected" };
+  const direct = { hostId: "remote-peer:direct", displayName: "Direct", state: "connected" };
+  const list = catalog(
+    row("shared"),
+    ...[direct, owner].map((remote) => ({
+      ...row(remote.hostId),
+      projectionValues: { remoteHost: remote },
+    })),
+  );
+  const forest = indexThreadForest(deriveThreadForest(list, state, new Map()));
+  const nodes = resolveGroupMemberNodes(
+    {
+      roomId: "remote",
+      title: "Remote",
+      pinned: false,
+      updatedAt: 1,
+      remote: owner,
+      members: [
+        {
+          memberId: "self",
+          displayName: "Self",
+          threadId: id("shared"),
+          openable: true,
+          directHostId: "local",
+        },
+        {
+          memberId: "other",
+          displayName: "Other",
+          threadId: id(direct.hostId),
+          openable: true,
+          remote: direct,
+          directHostId: direct.hostId,
+        },
+        {
+          memberId: "missing",
+          displayName: "Missing",
+          threadId: id(owner.hostId),
+          openable: false,
+          remote: owner,
+          directHostId: null,
+        },
+      ],
+    },
+    "group",
+    forest,
+    { list },
+  );
+  assert.equal(nodes.length, 3);
+  assert.equal(nodes[0]?.groupMemberFallback, undefined);
+  assert.equal(nodes[0]?.remote, undefined);
+  assert.equal(nodes[1]?.groupMemberFallback, undefined);
+  assert.equal(nodes[2]?.groupMemberFallback?.openable, false);
+});
+
 it("resolves host-matched remote group members with delegated children and former seats while isolating cross-host and transitive seats", () => {
   const remoteRow = (
     sessionId: string,

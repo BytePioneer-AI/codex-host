@@ -148,7 +148,9 @@ export interface SidebarGroupMemberItem {
   /** Earlier Threads previously bound to this seat before reset/rebind, most recent last. */
   readonly formerThreadIds?: readonly SessionId[] | undefined;
   readonly displayName: string;
-  /** Whether this member Thread can be opened from the Web sidebar (false for offline uncached or transitive foreign-peer members). */
+  /** Viewer-side destination of an owner-scoped seat. Null means no usable direct route. */
+  readonly directHostId?: string | null | undefined;
+  /** Whether the fallback row can be opened from the Web sidebar. */
   readonly openable: boolean;
   readonly remote?:
     | {

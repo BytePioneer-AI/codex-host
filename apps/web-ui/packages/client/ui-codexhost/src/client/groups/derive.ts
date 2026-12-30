@@ -6,7 +6,7 @@ import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/c
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SidebarGroupRoomItem } from "@deepseek-ai/dsh-client-ui-workspace/client";
-import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { SessionId } from "@deepseek-ai/dsh-session/types";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import {
   GROUP_MEMORY_BYTES_PER_KB,
@@ -301,7 +301,7 @@ export function resolveMemberHost(
     };
   }
   const peerInfo = peersByHostId?.get(hostId);
-  const memberRemote = member.remote;
+  const memberRemote = member.remote?.hostId === hostId ? member.remote : undefined;
   const roomRemote = room?.remote?.hostId === hostId ? room.remote : undefined;
   const peerWorkspaces =
     workspaces === undefined
@@ -538,30 +538,50 @@ export function deriveSidebarGroupRooms(
             openable: true,
           };
         }
+        if (room.remote && member.hostId) {
+          // The owner's peer IDs are not in the viewer's namespace, even when equal.
+          const direct = room.remote.memberHostIds?.[member.hostId];
+          const remote = member.remote?.hostId === direct ? member.remote : undefined;
+          const online = direct === "local" || remote?.online === true;
+          const resolve = (id: string) => {
+            const target = groupThreadTarget(room, id);
+            if (!target || target === id || (remoteSessionHostIdOf(target) ?? "local") !== direct)
+              return undefined;
+            return SessionId(target);
+          };
+          const target = direct && online ? resolve(member.threadId) : undefined;
+          const history = target ? formerThreadIds.flatMap((id) => resolve(id) ?? []) : [];
+          return {
+            memberId: member.memberId,
+            displayName: member.displayName,
+            threadId: target ?? SessionId(member.threadId),
+            directHostId: target ? direct : null,
+            ...(history.length > 0 ? { formerThreadIds: history } : {}),
+            openable: target !== undefined,
+            ...(target && direct === "local"
+              ? {}
+              : {
+                  remote: remote ?? {
+                    hostId: member.hostId,
+                    displayName: remotePeerIdFromHostId(member.hostId) ?? member.hostId,
+                    online: false,
+                  },
+                }),
+          };
+        }
         const resolvedHost = resolveMemberHost(member, room);
-        const isTransitiveRemote =
-          room.remote !== undefined &&
-          member.hostId !== undefined &&
-          member.hostId !== room.remote.hostId;
-        const memberHostId = isTransitiveRemote ? member.hostId! : remoteHostId;
-        const memberHostDisplayName = isTransitiveRemote
-          ? (member.remote?.displayName ?? remotePeerIdFromHostId(memberHostId) ?? memberHostId)
-          : resolvedHost.displayName;
-        const memberHostColor = isTransitiveRemote ? member.remote?.color : resolvedHost.color;
-        const memberHostState = isTransitiveRemote ? member.remote?.state : resolvedHost.state;
-        const memberOnline = isTransitiveRemote ? false : resolvedHost.online;
         return {
           memberId: member.memberId,
           threadId: member.threadId as SessionId,
           ...(formerThreadIds.length > 0 ? { formerThreadIds } : {}),
           displayName: member.displayName,
-          openable: !isTransitiveRemote && resolvedHost.online,
+          openable: resolvedHost.online,
           remote: {
-            hostId: memberHostId,
-            displayName: memberHostDisplayName,
-            ...(memberHostState !== undefined ? { state: memberHostState } : {}),
-            ...(memberHostColor !== undefined ? { color: memberHostColor } : {}),
-            online: memberOnline,
+            hostId: remoteHostId,
+            displayName: resolvedHost.displayName,
+            ...(resolvedHost.state !== undefined ? { state: resolvedHost.state } : {}),
+            ...(resolvedHost.color !== undefined ? { color: resolvedHost.color } : {}),
+            online: resolvedHost.online,
           },
         };
       }),

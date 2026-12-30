@@ -120,6 +120,7 @@ export type GroupHostClient = Pick<ChHostClient, "request"> & {
 export interface RemoteGroupPeer {
   readonly hostId: string;
   readonly resolveMemberHostId?: (ownerPeerId: string) => string | undefined;
+  readonly memberHostMeta?: (hostId: string) => GroupMemberRemoteHost | undefined;
   readonly displayName: string;
   readonly state: string;
   readonly color?: string | undefined;
@@ -204,7 +205,16 @@ function projectRemoteRoom(peer: RemoteGroupPeer, room: GroupRoom): GroupRoom {
   return {
     ...room,
     roomId: remoteGroupRoomId(peer.hostId, room.roomId),
-    members: room.members.map((member) => projectRemoteMember(peer.hostId, member)),
+    members: room.members.map((member) => {
+      const projected = projectRemoteMember(peer.hostId, member);
+      if (!member.hostId) return projected;
+      // Only the viewer can attest to its direct connection. Keep the seat's owner-scoped hostId.
+      const direct = memberHostIds[member.hostId];
+      const remote = direct && direct !== "local" ? peer.memberHostMeta?.(direct) : undefined;
+      if (remote) projected.remote = remote;
+      else delete projected.remote;
+      return projected;
+    }),
     remote: {
       hostId: peer.hostId,
       ...(Object.keys(memberHostIds).length ? { memberHostIds } : {}),

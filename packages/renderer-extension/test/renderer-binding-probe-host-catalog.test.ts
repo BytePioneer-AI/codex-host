@@ -13,6 +13,10 @@ import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import type * as RendererComposerDom from "../src/renderer-composer-dom.js";
 import { DELEGATION_MENTION_MENU_SELECTOR } from "../src/renderer-delegation-mention.js";
 import {
+  collectHarnessAgentsToInspect,
+  harnessObservationForAgent,
+} from "../src/renderer-refresh-queue.js";
+import {
   CODEX_ACCOUNT_LIST_METHOD,
   createRendererModelClient,
   HARNESS_PLUGIN_LIST_METHOD,
@@ -3067,6 +3071,220 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
       purpose: "availability",
       credentialAccess: "retry",
     });
+  });
+
+  it("reloads a ready Harness model catalog on a targeted refresh", async () => {
+    installFakeBrowser();
+    testState.modelTarget = ["default"];
+    let refreshed = false;
+    const client = {
+      listHarnessPlugins: vi.fn(async () => ({
+        plugins: [{ id: "claude-code", name: "Claude Code", version: "1" }],
+      })),
+      inspectHarness: vi.fn(async (input: { purpose?: string; refresh?: boolean }) => {
+        if (input.purpose === "availability") {
+          if (input.refresh === true) refreshed = true;
+          return readyInspection(refreshed ? "reloaded-model" : "initial-model");
+        }
+        return readyInspection(input.refresh ? "reloaded-model" : "initial-model");
+      }),
+    };
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({
+      enabledAgents: ["codex", "claude-code"],
+      defaultAgent: "claude-code",
+    });
+    probe.setAdapter(
+      { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      undefined,
+      () => true,
+      { currentHostId: () => "local", clientForHost: () => client } as never,
+    );
+    const latest = () => testState.renderedModelViews.at(-1);
+    await vi.waitFor(() => expect(latest()?.catalog?.models[0]?.label).toBe("initial-model"));
+    client.inspectHarness.mockClear();
+
+    await testState.getConnectionDiagnostics?.()?.refreshHarness?.("local", "claude-code");
+
+    await vi.waitFor(() => expect(latest()?.catalog?.models[0]?.label).toBe("reloaded-model"));
+    const catalogInspect = client.inspectHarness.mock.calls
+      .map(([input]) => input as { purpose?: string; refresh?: boolean })
+      .filter((input) => input.purpose !== "availability")
+      .at(-1);
+    expect(catalogInspect).toMatchObject({ refresh: true });
+  });
+
+  it("targeted refresh inspects newly checking Harnesses when recovering from a directory error", async () => {
+    const pi = { id: "pi", name: "Pi", version: "1" };
+    const grok = { id: "grok", name: "Grok", version: "1" };
+    let plugins = [pi];
+    let failNextList = false;
+    const inspectHarness = vi.fn(async () => readyInspection("target-model"));
+    const { diagnostics } = await installChangeNotifyingProbe(inspectHarness, {
+      listHarnessPlugins: async () => {
+        if (failNextList) {
+          failNextList = false;
+          throw new Error("dir down");
+        }
+        return { plugins };
+      },
+    });
+    const snapshot = () => diagnostics.snapshot().hosts[0];
+    await vi.waitFor(() =>
+      expect(snapshot()?.agents.find(({ plugin }) => plugin?.id === "pi")?.availability).toBe(
+        "ready",
+      ),
+    );
+    inspectHarness.mockClear();
+
+    failNextList = true;
+    await diagnostics.refresh("local");
+    expect(snapshot()?.directoryError).toBe("dir down");
+
+    plugins = [pi, grok];
+    await diagnostics.refreshHarness?.("local", "pi", "retry");
+    const availabilityCalls = inspectHarness.mock.calls
+      .map(
+        ([input]) =>
+          input as {
+            harnessId?: string;
+            purpose?: string;
+            refresh?: boolean;
+            credentialAccess?: string;
+          },
+      )
+      .filter((input) => input.purpose === "availability");
+    expect(availabilityCalls).toHaveLength(2);
+    expect(availabilityCalls.find((input) => input.harnessId === "pi")).toEqual({
+      harnessId: "pi",
+      refresh: true,
+      purpose: "availability",
+      credentialAccess: "retry",
+    });
+    expect(availabilityCalls.find((input) => input.harnessId === "grok")).toEqual({
+      harnessId: "grok",
+      refresh: false,
+      purpose: "availability",
+    });
+  });
+
+  it("keeps fallback probes passive when a targeted Harness disappears from the directory", async () => {
+    const pi = { id: "pi", name: "Pi", version: "1" };
+    const claude = { id: "claude-code", name: "Claude Code", version: "1" };
+    const grok = { id: "grok", name: "Grok", version: "1" };
+    let plugins = [pi, claude];
+    let failNextList = false;
+    const inspectHarness = vi.fn(async ({ harnessId }: { harnessId?: string }) =>
+      readyInspection(harnessId === "grok" ? "grok-model" : "claude-model"),
+    );
+    const { diagnostics } = await installChangeNotifyingProbe(inspectHarness, {
+      listHarnessPlugins: async () => {
+        if (failNextList) {
+          failNextList = false;
+          throw new Error("dir down");
+        }
+        return { plugins };
+      },
+    });
+    const snapshot = () => diagnostics.snapshot().hosts[0];
+    await vi.waitFor(() => {
+      const agents = snapshot()?.agents ?? [];
+      expect(agents.find(({ plugin }) => plugin?.id === "pi")?.availability).toBe("ready");
+      expect(agents.find(({ plugin }) => plugin?.id === "claude-code")?.availability).toBe("ready");
+    });
+
+    failNextList = true;
+    await diagnostics.refresh("local");
+    expect(snapshot()?.directoryError).toBe("dir down");
+    inspectHarness.mockClear();
+
+    plugins = [claude, grok];
+    await diagnostics.refreshHarness?.("local", "pi", "retry");
+    const availabilityCalls = inspectHarness.mock.calls
+      .map(
+        ([input]) =>
+          input as {
+            harnessId?: string;
+            purpose?: string;
+            refresh?: boolean;
+            credentialAccess?: string;
+          },
+      )
+      .filter((input) => input.purpose === "availability");
+    expect(availabilityCalls).toEqual([
+      { harnessId: "grok", refresh: false, purpose: "availability" },
+    ]);
+  });
+
+  it("collects targeted refresh agents with pending changes and directory-error recovery", () => {
+    installFakeBrowser();
+    const plugins = [{ id: "pi" }, { id: "claude-code" }, { id: "grok" }];
+    expect(
+      [
+        ...collectHarnessAgentsToInspect({
+          plugins,
+          directoryChanged: "pi",
+          force: true,
+          directoryOnly: false,
+          availability: { pi: "ready", "claude-code": "ready", grok: "notInstalled" },
+          changedDirectoryIds: new Map([["grok", Symbol()]]),
+          recoveredDirectoryError: false,
+          passiveAgents: [],
+        }),
+      ].sort(),
+    ).toEqual(["grok", "pi"]);
+    expect(
+      [
+        ...collectHarnessAgentsToInspect({
+          plugins,
+          directoryChanged: "pi",
+          force: true,
+          directoryOnly: false,
+          availability: { pi: "ready", "claude-code": "checking", grok: "checking" },
+          recoveredDirectoryError: false,
+          passiveAgents: [],
+        }),
+      ].sort(),
+    ).toEqual(["pi"]);
+    expect(
+      [
+        ...collectHarnessAgentsToInspect({
+          plugins,
+          directoryChanged: "pi",
+          force: true,
+          directoryOnly: false,
+          availability: { pi: "ready", "claude-code": "checking", grok: "checking" },
+          recoveredDirectoryError: true,
+          passiveAgents: [],
+        }),
+      ].sort(),
+    ).toEqual(["claude-code", "grok", "pi"]);
+    expect(
+      collectHarnessAgentsToInspect({
+        plugins: [{ id: "grok" }, { id: "claude-code" }],
+        directoryChanged: "pi",
+        force: true,
+        directoryOnly: false,
+        availability: { "claude-code": "ready", grok: "checking" },
+        changedDirectoryIds: new Map([["pi", Symbol()]]),
+        recoveredDirectoryError: true,
+        passiveAgents: [],
+      }),
+    ).toEqual(new Set(["grok"]));
+    expect(
+      harnessObservationForAgent("pi", "pi", {
+        refresh: true,
+        force: true,
+        credentialAccess: "retry",
+      }),
+    ).toEqual({ refresh: true, forcedRefresh: true, credentialAccess: "retry" });
+    expect(
+      harnessObservationForAgent("pi", "grok", {
+        refresh: true,
+        force: true,
+        credentialAccess: "retry",
+      }),
+    ).toEqual({ refresh: false, forcedRefresh: false });
   });
 
   it("preserves refresh and credentialAccess for concurrent targeted refreshes", async () => {

@@ -44,7 +44,9 @@ type ReadyInspection = Extract<HarnessInspection, { status: "ready" }>;
 
 interface InFlightInspection {
   readonly refresh: boolean;
+  readonly invalidationEpoch: number;
   promise: Promise<HarnessInspection>;
+  settled?: boolean;
 }
 
 interface PendingCleanup {
@@ -56,6 +58,7 @@ interface PendingCleanup {
 
 const INSPECTION_TIMEOUT = Symbol("pi-inspection-timeout");
 const CLEANUP_TIMEOUT = Symbol("pi-inspection-cleanup-timeout");
+const QUEUE_TIMEOUT = Symbol("pi-inspection-queue-timeout");
 
 function nativeModelFromState(state: PiSessionState): PiNativeModelRef | null {
   if (state.provider === null && state.modelId === null) return null;
@@ -122,6 +125,7 @@ export class PiInspectionCoordinator {
   readonly #cleanupTimeoutMs: number;
   #defaultInspectCwd: string | undefined;
   #epoch = 0;
+  #invalidationEpoch = 0;
   #closed = false;
 
   constructor(private readonly options: PiInspectionCoordinatorOptions) {
@@ -132,6 +136,7 @@ export class PiInspectionCoordinator {
   clearCache(): void {
     this.#cache.clear();
     this.#epoch += 1;
+    this.#invalidationEpoch += 1;
   }
 
   close(): void {
@@ -140,6 +145,7 @@ export class PiInspectionCoordinator {
     this.#defaultInspectCwd = undefined;
     this.#cache.clear();
     this.#epoch += 1;
+    this.#invalidationEpoch += 1;
     this.#closedGate.resolve(unavailableInspection());
   }
 
@@ -176,43 +182,45 @@ export class PiInspectionCoordinator {
         error: { ...normalized, stage: "startup" },
       });
     }
+    const startedAt = Date.now();
+    const deadline = startedAt + this.#timeoutMs + this.#cleanupTimeoutMs;
+    const existing = this.#inFlight.get(cwd);
+    const currentInvalidation =
+      existing !== undefined && existing.invalidationEpoch === this.#invalidationEpoch;
     if (input.refresh) {
       this.#cache.delete(cwd);
-      const existing = this.#inFlight.get(cwd);
-      if (existing?.refresh) return existing.promise;
+      if (currentInvalidation && existing.refresh) return existing.promise;
       const epoch = ++this.#epoch;
-      if (existing) return this.#chainRefresh(cwd, existing.promise, epoch);
-      return this.#start(cwd, true, epoch);
+      if (existing) {
+        return this.#chainInFlight(cwd, existing, epoch, startedAt, deadline, true);
+      }
+      return this.#start(cwd, true, epoch, startedAt, deadline);
     }
-    const existing = this.#inFlight.get(cwd);
-    if (existing) return existing.promise;
-    const cached = this.#cache.get(cwd);
-    if (cached && !this.#pendingCleanup.has(cwd)) return Promise.resolve(cached);
-    return this.#start(cwd, false, this.#epoch);
+    if (currentInvalidation) return existing.promise;
+    if (existing === undefined) {
+      const cached = this.#cache.get(cwd);
+      if (cached && !this.#pendingCleanup.has(cwd)) return Promise.resolve(cached);
+    }
+    if (existing) {
+      return this.#chainInFlight(cwd, existing, this.#epoch, startedAt, deadline, false);
+    }
+    return this.#start(cwd, false, this.#epoch, startedAt, deadline);
   }
 
-  #start(cwd: string, refresh: boolean, epoch: number): Promise<HarnessInspection> {
-    const entry = { refresh } as InFlightInspection;
-    const promise = Promise.race([this.#runAndCache(cwd, epoch), this.#closedGate.promise]).finally(
-      () => {
-        if (this.#inFlight.get(cwd) === entry) this.#inFlight.delete(cwd);
-      },
-    );
-    entry.promise = promise;
-    this.#inFlight.set(cwd, entry);
-    return promise;
-  }
-
-  #chainRefresh(
+  #start(
     cwd: string,
-    previous: Promise<HarnessInspection>,
+    refresh: boolean,
     epoch: number,
+    startedAt: number,
+    deadline: number,
   ): Promise<HarnessInspection> {
-    const entry = { refresh: true } as InFlightInspection;
+    const invalidationEpoch = this.#invalidationEpoch;
+    const entry = { refresh, invalidationEpoch } as InFlightInspection;
     const promise = Promise.race([
-      previous.catch(() => undefined).then(() => this.#runAndCache(cwd, epoch)),
+      this.#runAndCache(cwd, epoch, invalidationEpoch, startedAt, deadline),
       this.#closedGate.promise,
     ]).finally(() => {
+      entry.settled = true;
       if (this.#inFlight.get(cwd) === entry) this.#inFlight.delete(cwd);
     });
     entry.promise = promise;
@@ -220,15 +228,62 @@ export class PiInspectionCoordinator {
     return promise;
   }
 
-  #runAndCache(cwd: string, epoch: number): Promise<HarnessInspection> {
+  #chainInFlight(
+    cwd: string,
+    previousEntry: InFlightInspection,
+    epoch: number,
+    startedAt: number,
+    deadline: number,
+    refresh: boolean,
+  ): Promise<HarnessInspection> {
+    const invalidationEpoch = this.#invalidationEpoch;
+    const entry = { refresh, invalidationEpoch } as InFlightInspection;
+    const waitBudgetMs = Math.max(0, deadline - Date.now());
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+    const waitDeadline = new Promise<typeof QUEUE_TIMEOUT>((resolve) => {
+      waitTimer = setTimeout(() => resolve(QUEUE_TIMEOUT), waitBudgetMs);
+      waitTimer.unref?.();
+    });
+    const waitForPrevious = (async () => {
+      const outcome = await Promise.race([
+        previousEntry.promise.catch(() => undefined),
+        waitDeadline,
+      ]);
+      if (waitTimer !== undefined) clearTimeout(waitTimer);
+      if (outcome === QUEUE_TIMEOUT) return this.#deadlineExceededInspection(startedAt);
+      if (this.#closed) return unavailableInspection();
+      if (invalidationEpoch !== this.#invalidationEpoch) return this.#invalidatedInspection();
+      if (deadline - Date.now() <= 0) return this.#deadlineExceededInspection(startedAt);
+      return await this.#runAndCache(cwd, epoch, invalidationEpoch, startedAt, deadline);
+    })();
+    const promise = Promise.race([waitForPrevious, this.#closedGate.promise]).finally(() => {
+      if (waitTimer !== undefined) clearTimeout(waitTimer);
+      entry.settled = true;
+      if (this.#inFlight.get(cwd) !== entry) return;
+      if (this.#closed || previousEntry.settled === true) this.#inFlight.delete(cwd);
+      else this.#inFlight.set(cwd, previousEntry);
+    });
+    entry.promise = promise;
+    this.#inFlight.set(cwd, entry);
+    return promise;
+  }
+
+  #runAndCache(
+    cwd: string,
+    epoch: number,
+    invalidationEpoch: number,
+    startedAt: number,
+    deadline: number,
+  ): Promise<HarnessInspection> {
     if (this.#closed) return Promise.resolve(unavailableInspection());
-    const startedAt = Date.now();
-    const deadline = startedAt + this.#timeoutMs + this.#cleanupTimeoutMs;
+    if (invalidationEpoch !== this.#invalidationEpoch)
+      return Promise.resolve(this.#invalidatedInspection());
     const pending = this.#pendingCleanup.get(cwd);
     if (pending === undefined) return this.#runProbeAndCache(cwd, epoch, startedAt, deadline);
     return this.#retryPendingCleanup(cwd, pending, startedAt, deadline).then((failure) => {
       if (failure !== undefined) return failure;
       if (this.#closed) return unavailableInspection();
+      if (invalidationEpoch !== this.#invalidationEpoch) return this.#invalidatedInspection();
       if (deadline - Date.now() <= 0) return this.#deadlineExceededInspection(startedAt);
       return this.#runProbeAndCache(cwd, epoch, startedAt, deadline);
     });
@@ -335,6 +390,18 @@ export class PiInspectionCoordinator {
         retryable: true,
         stage: "cleanup",
         durationMs: Date.now() - startedAt,
+      },
+    };
+  }
+
+  #invalidatedInspection(): HarnessInspection {
+    return {
+      status: "error",
+      error: {
+        code: "invalidState",
+        message: "Pi inspection was invalidated before it started",
+        retryable: true,
+        stage: "startup",
       },
     };
   }

@@ -43,7 +43,7 @@ import {
 import { mapPiSnapshot, type PiSessionHistory } from "../src/pi-history.js";
 import type { PiUsageObservation } from "../src/pi-usage.js";
 import { encodePiModelRef } from "../src/pi-model-catalog.js";
-import { logPiSessionLifecycle } from "../src/pi-inspection.js";
+import { logPiSessionLifecycle, PiInspectionCoordinator } from "../src/pi-inspection.js";
 import type { PiNativeCommand } from "../src/pi-slash-commands.js";
 import {
   PiRpcFaultError,
@@ -1282,6 +1282,188 @@ describe("Pi HarnessAdapter Session", () => {
     expect(dependencies.createTransport).toHaveBeenCalledTimes(2);
     expect(transports[0]?.close).toHaveBeenCalledTimes(1);
     await adapter.close();
+  });
+
+  it.each([false, true])(
+    "does not reuse an invalidated in-flight inspection (refresh: %s)",
+    async (refresh) => {
+      const firstGate = Promise.withResolvers<void>();
+      const transports: FakePiTransport[] = [];
+      let calls = 0;
+      const coordinator = new PiInspectionCoordinator({
+        createTransport: () => {
+          calls += 1;
+          const transport = new FakePiTransport();
+          const modelId = calls === 1 ? "model-1" : "model-2";
+          transport.state = { ...transport.state, provider: "openai", modelId };
+          transport.getAvailableModels.mockResolvedValue([
+            { provider: "openai", id: modelId, reasoning: false },
+          ]);
+          if (calls === 1) transport.start.mockImplementationOnce(() => firstGate.promise);
+          transports.push(transport);
+          return transport;
+        },
+        normalizeError: (error, fallbackCode) => ({
+          code: fallbackCode,
+          message: error instanceof Error ? error.message : String(error),
+          retryable: true,
+        }),
+      });
+      try {
+        const firstInspect = coordinator.inspect({ cwd: "/synthetic", refresh });
+        expect(transports).toHaveLength(1);
+        coordinator.clearCache();
+        const secondInspect = coordinator.inspect({ cwd: "/synthetic", refresh });
+        expect(transports).toHaveLength(1);
+        firstGate.resolve();
+        const [firstResult, secondResult] = await Promise.all([firstInspect, secondInspect]);
+        expect(firstResult).toMatchObject({
+          status: "ready",
+          catalog: { models: [{ label: expect.stringContaining("model-1") }] },
+        });
+        expect(secondResult).toMatchObject({
+          status: "ready",
+          catalog: { models: [{ label: expect.stringContaining("model-2") }] },
+        });
+        expect(transports).toHaveLength(2);
+        const cached = await coordinator.inspect({ cwd: "/synthetic" });
+        expect(cached).toMatchObject({
+          status: "ready",
+          catalog: { models: [{ label: expect.stringContaining("model-2") }] },
+        });
+        expect(transports).toHaveLength(2);
+      } finally {
+        coordinator.close();
+      }
+    },
+  );
+
+  it("skips a queued inspection invalidated before it starts and runs the newer generation", async () => {
+    const firstGate = Promise.withResolvers<void>();
+    const transports: FakePiTransport[] = [];
+    let calls = 0;
+    const coordinator = new PiInspectionCoordinator({
+      createTransport: () => {
+        calls += 1;
+        const transport = new FakePiTransport();
+        const modelId = calls === 1 ? "model-1" : "model-2";
+        transport.state = { ...transport.state, provider: "openai", modelId };
+        transport.getAvailableModels.mockResolvedValue([
+          { provider: "openai", id: modelId, reasoning: false },
+        ]);
+        if (calls === 1) transport.start.mockImplementationOnce(() => firstGate.promise);
+        transports.push(transport);
+        return transport;
+      },
+      normalizeError: (error, fallbackCode) => ({
+        code: fallbackCode,
+        message: error instanceof Error ? error.message : String(error),
+        retryable: true,
+      }),
+    });
+    try {
+      const first = coordinator.inspect({ cwd: "/synthetic" });
+      const queued = coordinator.inspect({ cwd: "/synthetic", refresh: true });
+      coordinator.clearCache();
+      const newer = coordinator.inspect({ cwd: "/synthetic", refresh: true });
+      expect(transports).toHaveLength(1);
+      firstGate.resolve();
+      const [firstResult, queuedResult, newerResult] = await Promise.all([first, queued, newer]);
+      expect(firstResult).toMatchObject({
+        status: "ready",
+        catalog: { models: [{ label: expect.stringContaining("model-1") }] },
+      });
+      expect(queuedResult).toMatchObject({
+        status: "error",
+        error: {
+          retryable: true,
+          stage: "startup",
+          message: expect.stringContaining("invalidated"),
+        },
+      });
+      expect(newerResult).toMatchObject({
+        status: "ready",
+        catalog: { models: [{ label: expect.stringContaining("model-2") }] },
+      });
+      expect(transports).toHaveLength(2);
+      const cached = await coordinator.inspect({ cwd: "/synthetic" });
+      expect(cached).toMatchObject({
+        status: "ready",
+        catalog: { models: [{ label: expect.stringContaining("model-2") }] },
+      });
+      expect(transports).toHaveLength(2);
+    } finally {
+      coordinator.close();
+    }
+  });
+
+  it("counts queued refresh wait against the inspection deadline", async () => {
+    const { adapter, dependencies, transports } = fixture();
+    const firstClose = Promise.withResolvers<void>();
+    const secondClose = Promise.withResolvers<void>();
+    vi.mocked(dependencies.createTransport).mockImplementation((options) => {
+      const transport = new FakePiTransport();
+      transport.options = options;
+      const index = transports.length;
+      if (index === 0) {
+        transport.start.mockReturnValueOnce(new Promise(() => undefined));
+        transport.close.mockImplementation(() => firstClose.promise);
+      } else if (index === 1) {
+        transport.start.mockReturnValueOnce(new Promise(() => undefined));
+        transport.close.mockImplementation(() => secondClose.promise);
+      }
+      transports.push(transport);
+      return transport;
+    });
+    vi.useFakeTimers();
+    try {
+      const first = adapter.inspect({ cwd: "/synthetic" });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(transports[0]?.close).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(7_000);
+      const refreshed = adapter.inspect({ cwd: "/synthetic", refresh: true });
+      let refreshedSettled = false;
+      void refreshed.finally(() => {
+        refreshedSettled = true;
+      });
+      await vi.advanceTimersByTimeAsync(3_000);
+      firstClose.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(first).resolves.toMatchObject({
+        status: "error",
+        error: {
+          retryable: true,
+          message: expect.stringContaining("timed out after 20000ms"),
+        },
+      });
+      expect(dependencies.createTransport).toHaveBeenCalledTimes(2);
+      expect(transports[1]?.close).not.toHaveBeenCalled();
+      expect(refreshedSettled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(transports[1]?.close).toHaveBeenCalledOnce();
+      expect(refreshedSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(11_999);
+      expect(refreshedSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(refreshedSettled).toBe(true);
+      await expect(refreshed).resolves.toMatchObject({
+        status: "error",
+        error: {
+          code: "unavailable",
+          stage: "cleanup",
+          retryable: true,
+          message: expect.stringContaining("cleanup timed out after 12000ms"),
+        },
+      });
+      expect(dependencies.createTransport).toHaveBeenCalledTimes(2);
+      expect(transports[1]?.close).toHaveBeenCalledOnce();
+    } finally {
+      firstClose.resolve();
+      secondClose.resolve();
+      vi.useRealTimers();
+      await adapter.close();
+    }
   });
 
   it("invalidates only the refreshed cwd cache", async () => {

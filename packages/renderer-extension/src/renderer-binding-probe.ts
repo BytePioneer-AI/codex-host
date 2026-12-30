@@ -118,7 +118,12 @@ import {
   type RendererAdapterStatus,
 } from "./versioned-renderer-adapter.js";
 import type { RendererModelClient } from "./renderer-model-client.js";
-import { createHarnessRefreshTarget, HarnessRefreshQueue } from "./renderer-refresh-queue.js";
+import {
+  collectHarnessAgentsToInspect,
+  createHarnessRefreshTarget,
+  HarnessRefreshQueue,
+  harnessObservationForAgent,
+} from "./renderer-refresh-queue.js";
 import {
   clearComposerUsage,
   createComposerUsageSubscriptions,
@@ -4172,6 +4177,7 @@ export function installRendererBindingProbe(
     const generation = ++state.requestGeneration;
     const promise = (async () => {
       let changedDirectoryIds: Map<string, symbol> | undefined;
+      const hadDirectoryError = state.directoryError !== undefined;
       const codexTask =
         !directoryOnly || !state.codex || state.codex.availability === "checking"
           ? refreshCodexForHost(hostId, refresh || (force && !directoryOnly))
@@ -4268,32 +4274,25 @@ export function installRendererBindingProbe(
           return;
         }
       }
-      const targetedAgent =
-        typeof directoryChanged === "string" &&
-        (state.plugins ?? []).some(({ id }) => id === directoryChanged)
-          ? directoryChanged
-          : undefined;
-      const agentsToInspect = new Set(
-        targetedAgent !== undefined
-          ? [targetedAgent]
-          : force || directoryOnly
-            ? (state.plugins ?? [])
-                .filter(({ id }) => !directoryOnly || state.availability[id] === "checking")
-                .map(({ id }) => id)
-            : passiveHarnessAvailabilityAgents(state.availability, state.errors),
-      );
-      if (targetedAgent === undefined) {
-        for (const { id } of state.plugins ?? []) {
-          if (changedDirectoryIds?.has(id)) agentsToInspect.add(id);
-        }
-      }
+      const agentsToInspect = collectHarnessAgentsToInspect({
+        plugins: state.plugins,
+        directoryChanged,
+        force,
+        directoryOnly: Boolean(directoryOnly),
+        availability: state.availability,
+        changedDirectoryIds,
+        recoveredDirectoryError: hadDirectoryError,
+        passiveAgents: passiveHarnessAvailabilityAgents(state.availability, state.errors),
+      });
       await Promise.all([
         codexTask,
         ...[...agentsToInspect].map((agent) =>
           observeHarnessAvailability(state, hostId, client, agent, {
-            refresh,
-            forcedRefresh: refresh && force,
-            ...(credentialAccess ? { credentialAccess } : {}),
+            ...harnessObservationForAgent(directoryChanged, agent, {
+              refresh,
+              force,
+              credentialAccess,
+            }),
             isCurrent: () => generation === state.requestGeneration,
           }),
         ),

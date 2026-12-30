@@ -46,6 +46,69 @@ export class HarnessRefreshQueue {
   }
 }
 
+export interface HarnessAgentsToInspectOptions {
+  readonly plugins: readonly { readonly id: string }[] | null | undefined;
+  readonly directoryChanged?: boolean | string | undefined;
+  readonly force: boolean;
+  readonly directoryOnly: boolean | string;
+  readonly availability: Readonly<Record<string, string | undefined>>;
+  readonly changedDirectoryIds?: ReadonlyMap<string, unknown> | undefined;
+  readonly recoveredDirectoryError: boolean;
+  readonly passiveAgents: readonly string[];
+}
+
+/** Keeps targeted refresh scoped while preserving pending changes and directory-error recovery. */
+export function collectHarnessAgentsToInspect(options: HarnessAgentsToInspectOptions): Set<string> {
+  const plugins = options.plugins ?? [];
+  const requestedTarget =
+    typeof options.directoryChanged === "string" ? options.directoryChanged : undefined;
+  const agents = new Set<string>(
+    requestedTarget !== undefined
+      ? plugins.some(({ id }) => id === requestedTarget)
+        ? [requestedTarget]
+        : []
+      : options.force || options.directoryOnly
+        ? plugins
+            .filter(({ id }) => !options.directoryOnly || options.availability[id] === "checking")
+            .map(({ id }) => id)
+        : options.passiveAgents,
+  );
+  for (const { id } of plugins) {
+    if (options.changedDirectoryIds?.has(id)) agents.add(id);
+  }
+  if (requestedTarget !== undefined && options.recoveredDirectoryError) {
+    for (const { id } of plugins) {
+      if (options.availability[id] === "checking") agents.add(id);
+    }
+  }
+  return agents;
+}
+
+export interface HarnessObservationOptions {
+  readonly refresh: boolean;
+  readonly force: boolean;
+  readonly credentialAccess: "retry" | undefined;
+}
+
+/** Only the explicitly targeted Harness keeps force and credential flags; extra checks stay passive. */
+export function harnessObservationForAgent(
+  directoryChanged: boolean | string | undefined,
+  agent: string,
+  options: HarnessObservationOptions,
+): {
+  readonly refresh: boolean;
+  readonly forcedRefresh: boolean;
+  readonly credentialAccess?: "retry";
+} {
+  const requestedTarget = typeof directoryChanged === "string" ? directoryChanged : undefined;
+  const passive = requestedTarget !== undefined && agent !== requestedTarget;
+  return {
+    refresh: passive ? false : options.refresh,
+    forcedRefresh: passive ? false : options.refresh && options.force,
+    ...(!passive && options.credentialAccess ? { credentialAccess: options.credentialAccess } : {}),
+  };
+}
+
 export interface HarnessRefreshTargetOptions {
   readonly refreshConnectionHosts: (
     hostIds: readonly string[],
@@ -74,7 +137,7 @@ export function createHarnessRefreshTarget(options: HarnessRefreshTargetOptions)
           target,
           true,
           false,
-          false,
+          true,
           credentialAccess,
           agent,
         ),

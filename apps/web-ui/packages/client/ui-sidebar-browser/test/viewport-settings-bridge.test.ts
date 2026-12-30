@@ -216,4 +216,67 @@ describe("createBrowserViewportSettingsBridge", () => {
     expect(harness.snapshot()).toEqual({ defaultViewport: "1440x900", customViewports: [a] });
     harness.dispose();
   });
+  it("absorbs an updated accepted snapshot before the next queued write", async () => {
+    const a = template("a");
+    const b = template("b");
+    const c = template("c");
+    const harness = createHarness({ customViewports: [a] });
+
+    const deleting = harness.bridge.deleteCustomViewport("a");
+    const saving = harness.bridge.saveCustomViewport(b);
+    await flush();
+    expect(harness.writes).toHaveLength(1);
+
+    harness.setExternal({ defaultViewport: "adaptive", customViewports: [a, c] });
+    expect(harness.snapshot().customViewports).toEqual([c, b]);
+    await harness.settle(0, false);
+    expect(harness.snapshot().customViewports).toEqual([a, c, b]);
+
+    expect(harness.writes).toHaveLength(2);
+    expect(harness.writes[1]!.kind).toBe("set");
+    expect(harness.writes[1]!.field).toBe("customViewports");
+    expect(harness.writes[1]!.value).toEqual([a, c, b]);
+    await harness.settle(1, true);
+    expect(await deleting).toBe(false);
+    expect(await saving).toBe(true);
+    expect(harness.snapshot().customViewports).toEqual([a, c, b]);
+    expect(harness.accepted().customViewports).toEqual([a, c, b]);
+  });
+
+  it("rejects setting a default to a template whose save failed", async () => {
+    const a = template("a");
+    const b = template("b");
+    const harness = createHarness({ defaultViewport: "1440x900", customViewports: [a] });
+
+    const saving = harness.bridge.saveCustomViewport(b);
+    const setDefault = harness.bridge.setDefaultViewport("custom:b");
+    await flush();
+    expect(harness.writes).toHaveLength(1);
+
+    await harness.settle(0, false);
+    expect(await saving).toBe(false);
+    expect(await setDefault).toBe(false);
+    expect(harness.writes).toHaveLength(1);
+    expect(harness.snapshot()).toEqual({ defaultViewport: "1440x900", customViewports: [a] });
+    expect(harness.accepted()).toEqual({ defaultViewport: "1440x900", customViewports: [a] });
+  });
+
+  it("sets the default to a saved custom template after its save succeeds", async () => {
+    const b = template("b");
+    const harness = createHarness({});
+
+    const saving = harness.bridge.saveCustomViewport(b);
+    const setDefault = harness.bridge.setDefaultViewport("custom:b");
+    await flush();
+    await harness.settle(0, true);
+    expect(await saving).toBe(true);
+    await flush();
+    expect(harness.writes).toHaveLength(2);
+    expect(harness.writes[1]!.field).toBe("defaultViewport");
+    expect(harness.writes[1]!.value).toBe("custom:b");
+    await harness.settle(1, true);
+    expect(await setDefault).toBe(true);
+    expect(harness.snapshot().defaultViewport).toBe("custom:b");
+    expect(harness.accepted().defaultViewport).toBe("custom:b");
+  });
 });

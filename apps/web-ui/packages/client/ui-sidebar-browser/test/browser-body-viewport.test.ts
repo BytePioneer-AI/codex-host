@@ -89,6 +89,9 @@ function createHarness(initialOverride?: string, options?: HarnessOptions) {
     },
   };
   const mount = (_request: BrowserMountRequest) => () => {};
+  let frame = { ...emptyBrowserFrame(), ...(options?.frame ?? {}) } as ReturnType<
+    typeof emptyBrowserFrame
+  >;
   const props = {
     sessionId: "session-1",
     actions: {
@@ -112,9 +115,7 @@ function createHarness(initialOverride?: string, options?: HarnessOptions) {
       ),
     useTabInfo: () => tabInfo,
     useBrowserState: () => ({
-      frame: { ...emptyBrowserFrame(), ...(options?.frame ?? {}) } as ReturnType<
-        typeof emptyBrowserFrame
-      >,
+      frame,
       restoreTarget: undefined,
       addressDraft: undefined,
       addressFailure: undefined,
@@ -138,7 +139,15 @@ function createHarness(initialOverride?: string, options?: HarnessOptions) {
     viewportBridge: bridge,
     t: (key: string) => key,
   } as unknown as BrowserBodyProps;
-  return { state, props, saveDeferreds, defaultDeferreds };
+  return {
+    state,
+    props,
+    saveDeferreds,
+    defaultDeferreds,
+    setFrame: (next: Record<string, unknown>) => {
+      frame = { ...emptyBrowserFrame(), ...next } as ReturnType<typeof emptyBrowserFrame>;
+    },
+  };
 }
 
 function overrideOf(state: BrowserState): string | undefined {
@@ -502,5 +511,27 @@ describe("BrowserBody viewport override confirmation ordering", () => {
     });
     await flush();
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  });
+  it("closes an open picker when the tab becomes collaborative and stays closed after unlock", () => {
+    const harness = render();
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+
+    harness.setFrame({ collabTab: true });
+    act(() => {
+      root?.render(createElement(BrowserBody, harness.props));
+    });
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    let trigger = container!.querySelector("[data-browser-viewport-trigger]") as HTMLButtonElement;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.hasAttribute("data-browser-viewport-locked")).toBe(true);
+
+    harness.setFrame({});
+    act(() => {
+      root?.render(createElement(BrowserBody, harness.props));
+    });
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    trigger = container!.querySelector("[data-browser-viewport-trigger]") as HTMLButtonElement;
+    expect(trigger.disabled).toBe(false);
+    expect(trigger.hasAttribute("data-browser-viewport-locked")).toBe(false);
   });
 });

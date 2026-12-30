@@ -104,6 +104,10 @@ export function BrowserViewportPicker({
     : `${t("viewport.title")}: ${triggerLabel}`;
 
   useEffect(() => {
+    if (hostLocked) setOpen(false);
+  }, [hostLocked]);
+
+  useEffect(() => {
     if (!open || typeof document === "undefined") return;
     const observer = observeComposition(document);
     compositionRef.current = observer;
@@ -315,6 +319,7 @@ export function BrowserViewportPicker({
         <IconChevronDownOutlineRegular size={13} className={css.triggerChevron} />
       </button>
       {open &&
+        !hostLocked &&
         createPortal(
           <>
             <div

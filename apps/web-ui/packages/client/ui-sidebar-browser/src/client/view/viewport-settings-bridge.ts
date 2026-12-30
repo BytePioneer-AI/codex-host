@@ -3,6 +3,7 @@ import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { SettingsPathOpView } from "@deepseek-ai/dsh-api-remotes/client";
 import { DEFAULT_BROWSER_VIEWPORT } from "../../browser-settings.ts";
 import {
+  CUSTOM_VIEWPORT_PREFIX,
   customViewportSettingValue,
   deleteCustomViewportSettings,
   normalizeCustomViewports,
@@ -60,7 +61,6 @@ export function createBrowserViewportSettingsBridge(
   const pending: PendingWrite[] = [];
   const store = createSnapshotStore<BrowserViewportSettingsSnapshot>(accepted);
   let tail: Promise<void> = Promise.resolve();
-  let refreshQueued = false;
 
   const applyPending = (base: BrowserViewportSettingsSnapshot): BrowserViewportSettingsSnapshot =>
     pending.reduce((state, entry) => entry.transform(state), base);
@@ -70,37 +70,33 @@ export function createBrowserViewportSettingsBridge(
   };
 
   const refresh = (): void => {
-    if (pending.length > 0) {
-      refreshQueued = true;
-      publish();
-      return;
-    }
     accepted = normalizeAccepted(deps.readAccepted());
     publish();
   };
 
   const run = (
     transform: StateTransform,
-    write: (nextState: BrowserViewportSettingsSnapshot) => Promise<boolean>,
+    write: (
+      nextState: BrowserViewportSettingsSnapshot,
+      baseAccepted: BrowserViewportSettingsSnapshot,
+    ) => Promise<boolean>,
   ): Promise<boolean> => {
     const entry: PendingWrite = { transform };
     pending.push(entry);
     publish();
     const result = tail.then(async () => {
-      const nextState = transform(accepted);
+      accepted = normalizeAccepted(deps.readAccepted());
+      const baseAccepted = accepted;
+      const nextState = transform(baseAccepted);
       let ok = false;
       try {
-        ok = await write(nextState);
+        ok = await write(nextState, baseAccepted);
       } catch {
         ok = false;
       }
       if (ok) accepted = nextState;
       const index = pending.indexOf(entry);
       if (index !== -1) pending.splice(index, 1);
-      if (pending.length === 0 && refreshQueued) {
-        refreshQueued = false;
-        accepted = normalizeAccepted(deps.readAccepted());
-      }
       publish();
       return ok;
     });
@@ -118,7 +114,15 @@ export function createBrowserViewportSettingsBridge(
     setDefaultViewport: (value) =>
       run(
         (state) => ({ ...state, defaultViewport: value }),
-        (nextState) => deps.set("defaultViewport", nextState.defaultViewport),
+        (nextState, baseAccepted) => {
+          if (value.startsWith(CUSTOM_VIEWPORT_PREFIX)) {
+            const id = value.slice(CUSTOM_VIEWPORT_PREFIX.length);
+            if (!baseAccepted.customViewports.some((template) => template.id === id)) {
+              return Promise.resolve(false);
+            }
+          }
+          return deps.set("defaultViewport", nextState.defaultViewport);
+        },
       ),
     saveCustomViewport: (template: BrowserCustomViewportTemplate) =>
       run(
@@ -137,8 +141,8 @@ export function createBrowserViewportSettingsBridge(
             customViewports: next.customViewports,
           };
         },
-        (nextState) => {
-          const resetDefault = accepted.defaultViewport === customViewportSettingValue(id);
+        (nextState, baseAccepted) => {
+          const resetDefault = baseAccepted.defaultViewport === customViewportSettingValue(id);
           const ops: SettingsPathOpView[] = [
             { op: "set", path: ["customViewports"], value: nextState.customViewports },
             ...(resetDefault

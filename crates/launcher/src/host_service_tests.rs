@@ -145,6 +145,7 @@ fn service_environment_preserves_opt_in_settings() {
             "CODEXHOST_TRACE_SESSION_LIST",
             "CODEXHOST_EXTERNAL_CLIENT_PORT",
             "CODEXHOST_CLAUDE_CODE_ENTRYPOINT",
+            "CODEXHOST_CLIENT_EVENT_RETENTION_DAYS",
         ] {
             assert!(!command.get_envs().any(|(key, _)| key == setting));
         }
@@ -161,6 +162,7 @@ fn service_environment_preserves_opt_in_settings() {
         .env("CODEXHOST_TRACE_SESSION_LIST", "1")
         .env("CODEXHOST_EXTERNAL_CLIENT_PORT", "4402")
         .env("CODEXHOST_CLAUDE_CODE_ENTRYPOINT", "cli")
+        .env("CODEXHOST_CLIENT_EVENT_RETENTION_DAYS", "30")
         .status()
         .unwrap();
     assert!(status.success());

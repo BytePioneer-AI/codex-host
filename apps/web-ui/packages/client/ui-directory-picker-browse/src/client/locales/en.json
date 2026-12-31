@@ -9,6 +9,7 @@
   "browser.newFolder": "New folder",
   "browser.open": "Open",
   "browser.showHidden": "Show hidden files",
+  "browser.switchDrive": "Switch drive",
   "browser.title": "Select Workspace Directory",
   "browser.truncated": "Too many folders to list; only the beginning is shown.",
   "browser.untitledFolder": "Untitled folder"

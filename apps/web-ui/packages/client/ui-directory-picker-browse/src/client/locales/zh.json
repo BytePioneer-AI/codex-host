@@ -9,6 +9,7 @@
   "browser.newFolder": "新建文件夹",
   "browser.open": "打开",
   "browser.showHidden": "显示隐藏文件",
+  "browser.switchDrive": "切换磁盘",
   "browser.title": "选择工作区目录",
   "browser.truncated": "文件夹过多，仅显示开头部分。",
   "browser.untitledFolder": "未命名文件夹"

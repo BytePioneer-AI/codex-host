@@ -20,6 +20,7 @@ import {
   isIndependentProcessToolNode,
   messageIdOfNode,
 } from "./chat-row-visibility.ts";
+import { hasUnseenScrollWrite } from "./follow-policy.ts";
 import { chatRenderKey } from "./render-entry.ts";
 
 export type PendingInput = PendingSubmission | InboxState["next-step"][number];
@@ -191,7 +192,7 @@ export function resolveDisappearedAnchorFallbackIndex(
     readonly scrollOffset: number | null;
     getVirtualItemForOffset(offset: number): { readonly index: number } | undefined;
   } | null,
-  scrollElement: { readonly scrollTop: number } | null,
+  scrollElement: Pick<HTMLElement, "scrollTop" | "scrollHeight" | "clientHeight"> | null,
   headerInset: number,
   prevRows: readonly ChatVirtualRow[],
   nextRows: readonly ChatVirtualRow[],
@@ -199,13 +200,21 @@ export function resolveDisappearedAnchorFallbackIndex(
 ): number {
   if (virtualizer === null || scrollElement === null || prevRows === nextRows) return -1;
   if (prevRows.length === 0 || nextRows.length === 0) return -1;
+  const fallbackAt = (offset: number): number => {
+    const anchorItem =
+      (headerInset > 0 ? virtualizer.getVirtualItemForOffset(offset + headerInset) : undefined) ??
+      virtualizer.getVirtualItemForOffset(offset);
+    return anchorItem === undefined
+      ? -1
+      : findSurvivingAnchorFallbackIndex(prevRows, anchorItem.index, nextRows, nextRowKeyToIndex);
+  };
   const offset = virtualizer.scrollOffset ?? scrollElement.scrollTop;
-  const anchorItem =
-    (headerInset > 0 ? virtualizer.getVirtualItemForOffset(offset + headerInset) : undefined) ??
-    virtualizer.getVirtualItemForOffset(offset);
-  return anchorItem === undefined
-    ? -1
-    : findSurvivingAnchorFallbackIndex(prevRows, anchorItem.index, nextRows, nextRowKeyToIndex);
+  const fallback = fallbackAt(offset);
+  // A process fold can race the browser's scroll event. Only read live geometry
+  // for a disappearing anchor, and keep passive floor clamps on the old anchor.
+  return fallback >= 0 && hasUnseenScrollWrite(offset, scrollElement)
+    ? fallbackAt(scrollElement.scrollTop)
+    : fallback;
 }
 
 // Bound the work even for a single unbroken code or log line.

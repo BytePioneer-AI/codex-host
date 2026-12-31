@@ -22,6 +22,7 @@ import {
   findAnnotationRevealTarget,
   findMessageRevealTarget,
   findSurvivingAnchorFallbackIndex,
+  resolveDisappearedAnchorFallbackIndex,
 } from "../src/client/chat/virtual-rows.ts";
 import { messageIdOfNode } from "../src/client/chat/chat-row-visibility.ts";
 import {
@@ -939,6 +940,23 @@ describe("SideChatTurnNavigator direct-DOM helpers & WideTableRegistry", () => {
     expect(findSurvivingAnchorFallbackIndex(prevRows, 0, nextRows, nextIndex)).toBe(-1);
     // Disappeared process step in Turn 2 falls back to Turn 2's turn-process header.
     expect(findSurvivingAnchorFallbackIndex(prevRows, 2, nextRows, nextIndex)).toBe(1);
+    // A reply folds the process before the virtualizer observes the reader scrolling up.
+    const virtualizer = {
+      scrollOffset: 210,
+      getVirtualItemForOffset: (offset: number) => ({ index: Math.floor(offset / 100) }),
+    };
+    const fallbackAt = (scrollTop: number, scrollHeight = 500) =>
+      resolveDisappearedAnchorFallbackIndex(
+        virtualizer,
+        { scrollTop, scrollHeight, clientHeight: 250 },
+        20,
+        prevRows,
+        nextRows,
+        nextIndex,
+      );
+    expect(fallbackAt(210)).toBe(1);
+    expect(fallbackAt(30)).toBe(-1);
+    expect(fallbackAt(30, 280)).toBe(1); // Passive floor clamp, not a reader scroll.
     // When no turn-process header exists, falls back to first surviving row of the same Turn.
     const nextWithoutHeader = [mkRow("u1", 1, "user"), mkRow("ans2", 2, "assistant-step")];
     const nextWithoutHeaderIdx = new Map(nextWithoutHeader.map((r, i) => [r.key, i]));

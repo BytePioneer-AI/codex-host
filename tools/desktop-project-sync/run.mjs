@@ -25,7 +25,10 @@ function checkDesktop() {
             String.raw`$ErrorActionPreference='Stop'
 Get-Process | Where-Object {
   $_.Name -eq 'ChatGPT' -or ($_.Name -eq 'Codex' -and
-    (!$_.Path -or $_.Path -notmatch '\\OpenAI\\Codex\\bin\\[a-f0-9]{16}\\codex\.exe$'))
+    (!$_.Path -or (
+      $_.Path -notmatch '\\OpenAI\\Codex\\bin\\(?:[a-f0-9]{16}\\){0,1}codex\.exe$' -and
+      $_.Path -notmatch '\\app\\resources\\codex\.exe$'
+    )))
 } | Select-Object -ExpandProperty Id`,
           ],
           options,

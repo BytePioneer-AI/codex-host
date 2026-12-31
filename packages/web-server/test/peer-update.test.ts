@@ -17,7 +17,7 @@ import { PeerHostStore } from "../src/peer-host-store.ts";
 import { PeerLatestReleaseCache } from "../src/peer-latest-release.ts";
 import { peerEndpoint } from "../src/peer-manifest.ts";
 import {
-  buildRemoteUpgradeCommand,
+  buildRemoteUpgradeScript,
   SSH_INSTALL_VERSION_MARKER,
   SSH_UPGRADE_RESTARTED_MARKER,
 } from "../src/peer-ssh-remote-commands.ts";
@@ -915,13 +915,13 @@ it("falls back to Path C graceful degradation for legacy non-SSH peers returning
 });
 
 it("falls back to Path B SSH upgrade + restart for legacy SSH peers returning 404 and guards version input", async (t) => {
-  // 1. Verify SSH remote command builder & strict version validation prevent command injection.
-  const cmd = buildRemoteUpgradeCommand("0.38.0", "/srv/codexhost data");
-  assert.ok(cmd.includes("'@codexhost/cli@0.38.0'"));
-  assert.ok(cmd.includes("'/srv/codexhost data'"));
-  assert.ok(cmd.includes("web --background"));
-  assert.ok(cmd.includes(SSH_INSTALL_VERSION_MARKER));
-  assert.ok(cmd.includes(SSH_UPGRADE_RESTARTED_MARKER));
+  // 1. Verify SSH remote script builder & strict version validation prevent command injection.
+  const script = buildRemoteUpgradeScript("0.38.0", "/srv/codexhost data");
+  assert.ok(script.includes("'@codexhost/cli@0.38.0'"));
+  assert.ok(script.includes("'/srv/codexhost data'"));
+  assert.ok(script.includes("web --background"));
+  assert.ok(script.includes(SSH_INSTALL_VERSION_MARKER));
+  assert.ok(script.includes(SSH_UPGRADE_RESTARTED_MARKER));
 
   await assert.rejects(
     () =>

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { spawnSync, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -28,8 +28,8 @@ import {
   appendRemoteSshAuthorizedKey,
   generateDedicatedSshKey,
   resolveEffectiveSshTarget,
-  buildRemoteHandshakeCommand,
-  buildRemoteInstallCommand,
+  buildRemoteHandshakeScript,
+  buildRemoteInstallScript,
   buildSshBaseArgs,
   classifySshExecFailure,
   installRemoteCodexhost,
@@ -38,6 +38,7 @@ import {
   SSH_HANDSHAKE_MARKER,
   SshTunnel,
   type SshSpawnFn,
+  upgradeRemoteCodexhost,
 } from "../src/peer-ssh-tunnel.ts";
 import { SshAskpassBroker } from "../src/peer-ssh-askpass.ts";
 import { RequestTrust } from "../src/request-trust.ts";
@@ -1104,8 +1105,9 @@ it(
     mkdirSync(join(home, ".nvm/alias"), { recursive: true });
     writeFileSync(join(home, ".nvm/alias/default"), "22\n", "utf8");
 
-    const handshakeCmd = buildRemoteHandshakeCommand("/srv/codex data");
-    const hsRun = spawnSync("/bin/sh", ["-c", handshakeCmd], {
+    const handshakeScript = buildRemoteHandshakeScript("/srv/codex data");
+    const hsRun = spawnSync("/bin/sh", ["-s"], {
+      input: handshakeScript,
       env: { HOME: home, PATH: basePath },
       encoding: "utf8",
     });
@@ -1133,6 +1135,7 @@ it(
         "#!/bin/sh",
         'if [ "$1" = "prefix" ] && [ "$2" = "-g" ]; then echo "' + v24Prefix + '"; exit 0; fi',
         'if [ "$1" = "install" ] && [ "$2" = "-g" ] && [ "$3" = "--include=optional" ]; then',
+        "  cat >/dev/null",
         '  printf "#!/usr/bin/env node\\n// installed %s\\n" "$4" > "' +
           join(v24Prefix, "bin/codexhost") +
           '"',
@@ -1143,8 +1146,9 @@ it(
       ].join("\n") + "\n",
     );
 
-    const installCmd = buildRemoteInstallCommand("0.33.0");
-    const installRun = spawnSync("/bin/sh", ["-c", installCmd], {
+    const installScript = buildRemoteInstallScript("0.33.0");
+    const installRun = spawnSync("/bin/sh", ["-s"], {
+      input: installScript,
       env: { HOME: home, PATH: basePath },
       encoding: "utf8",
     });
@@ -1163,13 +1167,78 @@ it(
         "exit 1",
       ].join("\n") + "\n",
     );
-    const brokenInstallRun = spawnSync("/bin/sh", ["-c", installCmd], {
+    const brokenInstallRun = spawnSync("/bin/sh", ["-s"], {
+      input: installScript,
       env: { HOME: home, PATH: basePath },
       encoding: "utf8",
     });
     assert.notEqual(brokenInstallRun.status, 0);
     assert.match(brokenInstallRun.stderr, /missing optional platform package/u);
     assert.doesNotMatch(brokenInstallRun.stdout, /__CODEXHOST_SSH_INSTALLED_VERSION__/u);
+  },
+);
+
+it(
+  "sends remote scripts over stdin, not as a multi-line ssh argument",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const home = mkdtempSync(join(tmpdir(), "codexhost-ssh-stdin-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const askpass = new SshAskpassBroker(new EventHub("ssh-stdin"));
+    t.after(() => askpass.close());
+    const bin = join(home, "bin");
+    // Each reads its stdin, as a remote tool may: the script must not be in there.
+    const tool = (name: string, body: string) =>
+      writeExecutable(join(bin, name), `#!/bin/sh\ncat >/dev/null\n${body}\n`);
+    tool("node", 'echo "v24.2.0"');
+    tool("npm", '[ "$1" = "prefix" ] && echo "$HOME"; exit 0');
+    tool(
+      "codexhost",
+      '[ "$1" = "--version" ] && echo "1.2.3" || printf "%s\\n" "$*" >> "$HOME/ran"',
+    );
+
+    const commands: string[] = [];
+    const spawnImpl: SshSpawnFn = (_binary, args, options) => {
+      commands.push(args.at(-1)!);
+      return spawn("/bin/sh", ["-c", args.at(-1)!], {
+        ...options,
+        env: { HOME: home, PATH: `${bin}:/usr/bin:/bin` },
+      });
+    };
+    const config = {
+      host: "gpu.internal",
+      authMode: "auto",
+      remoteDataDir: "/srv/it's data",
+    } as const;
+
+    await runSshHandshake(config, { interactive: false, spawnImpl });
+    const installed = await installRemoteCodexhost(config, { askpass, spawnImpl });
+    const upgraded = await upgradeRemoteCodexhost(config, { spawnImpl });
+    assert.equal(installed.version, "1.2.3");
+    assert.equal(upgraded.version, "1.2.3");
+    assert.equal(
+      readFileSync(join(home, "ran"), "utf8"),
+      [
+        "web ssh-handshake --json --data /srv/it's data",
+        "web ssh-handshake --help",
+        "web --background --data /srv/it's data",
+        "",
+      ].join("\n"),
+    );
+    assert.equal(commands.length, 3);
+
+    // `StdinNull yes` in the SSH config: the remote shell gets no script and exits with 0.
+    const withoutStdin: SshSpawnFn = (binary, args, options) =>
+      spawnImpl(binary, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
+    const notRun = [
+      await installRemoteCodexhost(config, { askpass, spawnImpl: withoutStdin }),
+      await upgradeRemoteCodexhost(config, { spawnImpl: withoutStdin }),
+    ];
+    assert.deepEqual(
+      notRun.map((result) => result.ok),
+      [false, false],
+    );
+    for (const command of commands) assert.doesNotMatch(command, /[\r\n'"]/u);
   },
 );
 
@@ -1206,8 +1275,9 @@ it(
     const sysBin = join(root, "sysbin");
     writeExecutable(join(sysBin, "codexhost"), '#!/bin/sh\nprintf "NATIVE_ARGS=%s\\n" "$*"\n');
 
-    const handshakeCmd = buildRemoteHandshakeCommand();
-    const run = spawnSync("/bin/sh", ["-c", handshakeCmd], {
+    const handshakeScript = buildRemoteHandshakeScript();
+    const run = spawnSync("/bin/sh", ["-s"], {
+      input: handshakeScript,
       env: { HOME: home, PATH: `${sysBin}:/usr/bin:/bin` },
       encoding: "utf8",
     });

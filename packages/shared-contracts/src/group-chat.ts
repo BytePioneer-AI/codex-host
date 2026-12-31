@@ -265,7 +265,6 @@ const groupRoomObjectSchema = z
     leaderSyncedDefaultMember: z.boolean().optional(),
     leaderClearedRosterVersion: positiveInteger.optional(),
     lightweightMode: z.boolean().optional(),
-    notifyLeaderOnFailure: z.boolean().optional(),
     allowAgentMentions: z.boolean().default(true),
     maxAgentHops: maxAgentHopsSchema.default(DEFAULT_GROUP_MAX_AGENT_HOPS),
     relayHopLimit: maxAgentHopsSchema.optional(),
@@ -452,7 +451,6 @@ const roomEdits = {
   maxAgentHops: maxAgentHopsSchema.optional(),
   memoryMaxBytes: memoryMaxBytesSchema.optional(),
   lightweightMode: z.boolean().optional(),
-  notifyLeaderOnFailure: z.boolean().optional(),
 };
 
 export const groupsListParamsSchema = z.strictObject({

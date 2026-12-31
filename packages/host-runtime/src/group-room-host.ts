@@ -5217,7 +5217,7 @@ export class GroupRoomHost {
         ? undefined
         : recordPublicReplyFailure(room, member, wake, used);
       await this.#save(room);
-      if (!flight.isPrivate && room.notifyLeaderOnFailure)
+      if (!flight.isPrivate && room.leaderMemberId)
         this.#clearPending(roomId, (pending) => !isCurrentFailureAlert(room, pending));
       if (
         alert &&

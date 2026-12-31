@@ -8565,13 +8565,13 @@ it("tracks public reply failures separately from the default seat and clears the
   const { fixture, call, create, post, started, answer, read } = await setup();
   const {
     roomId,
-    members: [lead, worker],
+    members: [peer, worker],
   } = await create(
     [
-      { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+      { kind: "harness", harnessId: "pi", handle: "peer", displayName: "Peer" },
       { kind: "harness", harnessId: "pi", handle: "worker", displayName: "Worker" },
     ],
-    { leaderMemberIndex: 0, unmentionedMemberIndex: 1 },
+    { unmentionedMemberIndex: 1 },
   );
   const state = async () =>
     groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room!;
@@ -8591,14 +8591,15 @@ it("tracks public reply failures separately from the default seat and clears the
     );
   }
   expect((await state()).unmentionedMemberId).toBe(worker!.memberId);
-  const leader = await fixture.adapter.sessions[0]!.readSnapshot();
-  if (!leader.ok) throw new Error(leader.error.message);
-  expect(leader.value.turns).toHaveLength(0);
+  const peerSnapshot = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!peerSnapshot.ok) throw new Error(peerSnapshot.error.message);
+  expect(peerSnapshot.value.turns).toHaveLength(0);
   await post(roomId, "check again");
   await answer(await started(worker!.threadId), 1, "back online");
   await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("back online"));
   expect((await state()).members[1]!.replyFailure).toBeUndefined();
-  expect((await state()).leaderMemberId).toBe(lead!.memberId);
+  expect((await state()).leaderMemberId).toBeUndefined();
+  expect(peer!.memberId).toBeDefined();
 });
 
 it("notifies the leader once about a public failure without replay or recursive alerts", async () => {
@@ -8613,10 +8614,6 @@ it("notifies the leader once about a public failure without replay or recursive 
     ],
     { leaderMemberIndex: 0, unmentionedMemberIndex: 1, maxAgentHops: 1 },
   );
-  const { room } = groupsUpdateResultSchema.parse(
-    await call(GROUPS_UPDATE_METHOD, { roomId, notifyLeaderOnFailure: true }),
-  );
-  expect(room.notifyLeaderOnFailure).toBe(true);
   const state = async () =>
     groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room!;
   const fail = async (session: number, threadId: string, seq: number) => {
@@ -8706,7 +8703,6 @@ it("keeps a retrying relay separate from the leader alert across reset", async (
         { kind: "harness", harnessId: "pi", handle: "worker", displayName: "Worker" },
       ],
       leaderMemberIndex: 0,
-      notifyLeaderOnFailure: true,
     });
     const {
       roomId,
@@ -8745,7 +8741,7 @@ it("attributes a failed redelivery to the last packed public message only once",
       { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
       { kind: "harness", harnessId: "pi", handle: "worker", displayName: "Worker" },
     ],
-    { leaderMemberIndex: 0, lightweightMode: true, notifyLeaderOnFailure: true },
+    { leaderMemberIndex: 0, lightweightMode: true },
   );
   await post(roomId, "leader only", { private: true, targetMemberIds: [lead!.memberId] });
   await answer(await started(lead!.threadId), 0, GROUP_NO_REPLY_MARKER);
@@ -8783,7 +8779,7 @@ it("attributes a failed redelivery to the last packed public message only once",
   expect(inputs[3]).toContain("next task");
 });
 
-it.each(["disable", "recover", "pause", "keep"])(
+it.each(["recover", "pause", "keep"])(
   "delivers an ordinary wake before checking for a queued failure alert on %s",
   async (action) => {
     const { fixture, call, create, post, started, answer, read } = await setup();
@@ -8795,7 +8791,7 @@ it.each(["disable", "recover", "pause", "keep"])(
         { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
         { kind: "harness", harnessId: "pi", handle: "worker", displayName: "Worker" },
       ],
-      { leaderMemberIndex: 0, notifyLeaderOnFailure: true },
+      { leaderMemberIndex: 0 },
     );
     const state = async () =>
       groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room!;
@@ -8817,11 +8813,8 @@ it.each(["disable", "recover", "pause", "keep"])(
       await post(roomId, "check", { targetMemberIds: [worker!.memberId] });
       await answer(await started(worker!.threadId), 1, "recovered");
       await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("recovered"));
-    } else if (action !== "keep") {
-      await call(GROUPS_UPDATE_METHOD, {
-        roomId,
-        ...(action === "disable" ? { notifyLeaderOnFailure: false } : { relayPaused: true }),
-      });
+    } else if (action === "pause") {
+      await call(GROUPS_UPDATE_METHOD, { roomId, relayPaused: true });
     }
     expect((await state()).pendingWakes).toEqual(ordinary);
     await answer(busy, 0, "done");

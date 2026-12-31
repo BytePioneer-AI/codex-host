@@ -197,7 +197,6 @@ export function recordPublicReplyFailure(
   member.replyFailure = { count: (member.replyFailure?.count ?? 0) + 1, triggerSeq };
   const max = resolveGroupMaxAgentHops(room);
   if (
-    !room.notifyLeaderOnFailure ||
     !room.leaderMemberId ||
     !room.allowAgentMentions ||
     room.relayPaused ||
@@ -232,7 +231,6 @@ export function isCurrentFailureAlert(room: GroupRoom, wake: Wake): boolean {
   if (!alert) return true;
   const failed = room.members.find((m) => m.memberId === wake.senderMemberId);
   return (
-    room.notifyLeaderOnFailure === true &&
     room.leaderMemberId === wake.memberId &&
     !room.members.find((m) => m.memberId === wake.memberId)?.replyFailure &&
     failed?.status === "active" &&

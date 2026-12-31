@@ -762,7 +762,6 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
       defaultCwd: "/local",
       leaderMemberIndex: 1,
       unmentionedMemberIndex: 0,
-      notifyLeaderOnFailure: true,
       members: [
         { kind: "harness", harnessId: harnessIdSchema.parse("codex"), displayName: "Local" },
         {

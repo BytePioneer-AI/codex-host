@@ -205,8 +205,12 @@ export function ArtifactViewer({
       : null;
   const [bindableScope, setBindableScope] = useState<string | null>(null);
   useEffect(() => {
-    setBindableScope(null);
-    if (!unboundScope) return;
+    if (!unboundScope) {
+      setBindableScope(null);
+      return;
+    }
+    // Retry an inconclusive probe on a fresh detail or reconnect, without polling.
+    if (bindableScope === unboundScope) return;
     const controller = new AbortController();
     void syncArtifactWorkspace({ artifactId, action: "status", hostId }, controller.signal)
       .then((result) => {
@@ -222,7 +226,7 @@ export function ArtifactViewer({
         // Artifacts with no workspace have no binding action.
       });
     return () => controller.abort();
-  }, [artifactId, hostId, unboundScope]);
+  }, [artifactId, hostId, unboundScope, bindableScope, state.detail, state.reconnectRevision]);
 
   const canBindWorkspace =
     hasProjectPath || (unboundScope !== null && bindableScope === unboundScope);

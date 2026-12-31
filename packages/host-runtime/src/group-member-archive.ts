@@ -278,6 +278,8 @@ export function createRemoteGroupMemberHooks(
   maintenanceOperation: <T>(work: () => Promise<T>) => Promise<T>,
 ) {
   return {
+    isPeerKnownOffline: (...args: Parameters<RemoteGroupMemberCoordinator["isPeerKnownOffline"]>) =>
+      remoteGroupMembers.isPeerKnownOffline(...args),
     getRemoteRole: (...args: Parameters<RemoteGroupMemberCoordinator["getRole"]>) =>
       remoteGroupMembers.getRole(...args),
     getRemoteThread: (...args: Parameters<RemoteGroupMemberCoordinator["getThread"]>) =>

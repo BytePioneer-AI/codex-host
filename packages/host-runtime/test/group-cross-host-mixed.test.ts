@@ -383,6 +383,7 @@ async function createMixedTestHarness(options?: {
     activeTurn: (threadKey) =>
       localThreads.get(threadKey)?.activeTurnId ?? coordinator.activeTurn(threadKey),
     isBlocked: (threadKey) => coordinator.isBlocked(threadKey),
+    isPeerKnownOffline: (id) => coordinator.isPeerKnownOffline(id),
     busyRetryDelaysMs: [15, 25, 40],
     transientRetryDelaysMs: [15, 25],
     changed: () => {},
@@ -753,6 +754,53 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
     );
     expect(h.peerA.startTurnCalls).toHaveLength(1);
     expect(h.localTurns).toHaveLength(0);
+  });
+
+  it("skips a known offline leader and delivers the next failure alert after reconnect", async () => {
+    const h = await createHarness();
+    const { room } = await h.host.create({
+      defaultCwd: "/local",
+      leaderMemberIndex: 1,
+      unmentionedMemberIndex: 0,
+      members: [
+        { kind: "harness", harnessId: harnessIdSchema.parse("codex"), displayName: "Local" },
+        {
+          kind: "harness",
+          hostId: PEER_A,
+          harnessId: harnessIdSchema.parse("claude"),
+          displayName: "Leader",
+        },
+      ],
+    });
+    const fail = async (count: number) => {
+      await h.host.post({ roomId: room.roomId, content: "work" });
+      await waitFor(() => h.localTurns.length === count);
+      const { threadId, turnId } = h.localTurns.at(-1)!;
+      h.localThreads.get(threadId)!.activeTurnId = null;
+      h.host.turnCompleted(threadId, turnId, () => undefined, {
+        status: "failed",
+        errorMessage: "failed",
+      });
+      await waitFor(
+        async () =>
+          (await h.store.getGroupRoom(room.roomId))?.members[0]?.replyFailure?.count === count,
+      );
+    };
+    h.peerA.online = false;
+    h.coordinator.observeRemotePeerEvent({ hostId: PEER_A, event: "offline" });
+    await fail(1);
+    expect(h.coordinator.isPeerKnownOffline(PEER_A)).toBe(true);
+    h.peerA.online = true;
+    h.coordinator.observeRemotePeerEvent({ hostId: PEER_A, event: "online" });
+    await fail(2);
+    await waitFor(() => h.peerA.startTurnCalls.length === 1);
+    expect((await h.store.getGroupRoom(room.roomId))?.members[1]?.replyFailure).toBeUndefined();
+    expect((await h.messagesOf(room.roomId)).map((m) => m.senderType)).toEqual([
+      "user",
+      "system",
+      "user",
+      "system",
+    ]);
   });
 
   it("fast-fails when remote Peer is offline before wake without falling back locally or to another host", async () => {

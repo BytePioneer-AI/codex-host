@@ -269,6 +269,7 @@ export async function packGroupContextWithSidebarBrowserPrompt(
     readonly memoryContent: string | undefined;
     readonly compacted: boolean;
     readonly activities: PackGroupContextOptions["activities"];
+    readonly failureAlert?: PackGroupContextOptions["failureAlert"];
     readonly supersededBySelfSeq?: number | undefined;
     readonly hostOptions: {
       readonly store: object;
@@ -301,6 +302,7 @@ export async function packGroupContextWithSidebarBrowserPrompt(
     includeMemory,
     forceRules: input.compacted,
     activities: input.activities,
+    failureAlert: input.failureAlert,
     ...(input.supersededBySelfSeq !== undefined
       ? { supersededBySelfSeq: input.supersededBySelfSeq }
       : {}),

@@ -454,6 +454,8 @@
   "member.reorder": "Reorder {name}",
   "member.reorderHint": "Press Space to pick up, arrow keys to move, Space to drop or Escape to cancel.",
   "member.reorderPosition": "{name}, position {position} of {count}",
+  "member.replyFailed": "Failed replies in a row: {count}",
+  "member.replyWarning": "The default recipient, {name}, failed to reply {count} times in a row. Check the thread or choose another member in group settings.",
   "member.reset": "Reset session",
   "member.resetAll": "Reset all sessions",
   "member.resetAllConfirm": "Reset all sessions",

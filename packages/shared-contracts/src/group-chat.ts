@@ -198,6 +198,10 @@ export const groupMemberSchema = z.object({
   roleSnapshot: threadRoleSnapshotSchema.optional(),
   harnessId: harnessIdSchema,
   status: groupMemberStatusSchema,
+  /** Consecutive terminal public failures on this seat, independent of membership. */
+  replyFailure: z
+    .object({ count: positiveInteger, triggerSeq: positiveInteger.optional() })
+    .optional(),
   projectless: z.boolean().optional(),
   showInSidebar: z.boolean().optional(),
   /** The room's creation flow made this member's Thread; absent for members added from

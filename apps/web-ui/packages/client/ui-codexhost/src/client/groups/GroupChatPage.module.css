@@ -1378,6 +1378,8 @@
 }
 
 .needsYouMemberName {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
   font-weight: 600;
   color: var(--dsw-alias-label-primary);
 }
@@ -1387,8 +1389,11 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-.needsYouAction {
+.needsYouItem > button {
   flex: none;
+}
+
+.needsYouAction {
   height: 26px;
   padding: 0 10px;
   border-radius: var(--dsw-radius-md, 8px);
@@ -1398,6 +1403,12 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  .needsYouItem > button {
+    min-height: 44px;
+  }
 }
 
 .needsYouAction:hover {

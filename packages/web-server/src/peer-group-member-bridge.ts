@@ -10,7 +10,7 @@ import * as c from "@codexhost/shared-contracts";
 import type { PeerChHostClient } from "./peer-ch-host-client.ts";
 import { peerRejectedProjectlessStart, type PeerHostClient } from "./peer-host-client.ts";
 import type { PeerHostManager } from "./peer-host-manager.ts";
-import { translateThreadLinksForPeer } from "./peer-thread-links.ts";
+import { storePeerGroupUnreadFile, translateGroupTextForPeer } from "./peer-group-unread-file.ts";
 import type { RemotePeerAttachments } from "./remote-peer-attachments.ts";
 import { RpcError } from "./transport.ts";
 import { validateGeneratedGroupImage } from "./web-images.ts";
@@ -18,7 +18,10 @@ import { validateGeneratedGroupImage } from "./web-images.ts";
 export interface PeerGroupMemberBridgeDeps {
   readonly peerManager: Pick<PeerHostManager, "client"> &
     Partial<Pick<PeerHostManager, "peerHost" | "nodeIdForHostId" | "peerTokens">>;
-  readonly peerAttachments?: Pick<RemotePeerAttachments, "upload" | "prompt"> | undefined;
+  readonly peerAttachments?:
+    | (Pick<RemotePeerAttachments, "upload" | "prompt"> &
+        Partial<Pick<RemotePeerAttachments, "uploadGroupAttachment">>)
+    | undefined;
   readonly signal?: AbortSignal | undefined;
 }
 
@@ -1270,6 +1273,10 @@ export async function handlePeerGroupMemberBridgeRequest(
         await peerHost.request("turn/interrupt", { threadId, turnId });
         return { ok: true, value: { interrupted: true } };
       }
+      case "storeUnreadFile": {
+        const { client } = requireReadyPeer(deps, hostId);
+        return { ok: true, value: await storePeerGroupUnreadFile(input, hostId, client, deps) };
+      }
       case "steerTurn":
       case "startTurn": {
         const threadId = parseOptionalString(input.threadId);
@@ -1282,13 +1289,8 @@ export async function handlePeerGroupMemberBridgeRequest(
           );
         }
         const { client, peerHost } = requireReadyPeer(deps, hostId);
-        const translatedContext = translateThreadLinksForPeer(context, {
-          targetHostId: hostId,
-          targetNodeId: client.manifest?.nodeId,
-          targetPeerNodes: client.manifest?.peerNodes,
-          nodeIdForHostId: (sourceHostId: string) =>
-            deps.peerManager.nodeIdForHostId?.(sourceHostId),
-        });
+        const { peerManager } = deps;
+        const translatedContext = translateGroupTextForPeer(context, hostId, client, peerManager);
 
         let snapshot: c.ClientThreadSnapshot;
         try {

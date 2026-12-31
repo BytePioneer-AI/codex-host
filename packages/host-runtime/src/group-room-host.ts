@@ -180,6 +180,7 @@ import {
 import { INTERRUPT_STOP_TIMEOUT_MS } from "./delegation-interrupt-send.js";
 import { GroupWakeSuperseded } from "./group-native-turns.js";
 import type { GroupTurnCompletionDetails, GroupTurnFinalResult } from "./group-turn-text.js";
+import type { GroupUnreadFile } from "./group-unread-file.js";
 export {
   extractGroupTurnCompletion,
   extractGroupTurnErrorMessage,
@@ -265,6 +266,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads, ThreadSummaryReader {
     context: string;
     claimWake: () => boolean;
     imagePaths?: readonly string[] | undefined;
+    unreadFile?: GroupUnreadFile | undefined;
   }): Promise<string | null>;
   inspectRemoteCwd?(hostId: RemotePeerHostId, cwd: string): Promise<GroupsInspectCwdResult>;
   trackRemoteMember?(hostId: RemotePeerHostId, threadId: HostThreadId): void;
@@ -4371,6 +4373,7 @@ export class GroupRoomHost {
           member: activeMember,
           context: packed.context,
           imagePaths: packed.imagePaths,
+          unreadFile: packed.unreadFile,
           bindingGeneration,
           routingGeneration: this.#routingGenerations.get(wake.roomId) ?? 0,
           partialDelivery,
@@ -4456,6 +4459,7 @@ export class GroupRoomHost {
             context: prepared.context,
             claimWake,
             imagePaths: prepared.imagePaths,
+            unreadFile: prepared.unreadFile,
           });
         } else {
           turnId = await this.options.startTurn(

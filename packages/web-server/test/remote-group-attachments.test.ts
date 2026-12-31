@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +13,7 @@ import {
   type GroupAttachment,
   type GroupMessage,
   type GroupRoom,
+  type RemotePeerHostId,
 } from "@codexhost/shared-contracts";
 import {
   GROUP_ATTACHMENT_DOWNLOAD_PATH,
@@ -28,6 +30,7 @@ import {
   type PeerAttachmentsDeps,
   type PeerAttachmentsRoute,
 } from "../src/peer-attachments-http.ts";
+import { handlePeerGroupMemberBridgeRequest } from "../src/peer-group-member-bridge.ts";
 import { peerEndpoint } from "../src/peer-manifest.ts";
 import {
   RemotePeerAttachments,
@@ -596,4 +599,62 @@ it("preserves local group upload, image preview, and direct download behavior", 
   );
   assert.equal(imgRes.status, 200);
   assert.deepEqual(Buffer.from(await imgRes.arrayBuffer()), PNG_BYTES);
+});
+
+it("stores a remote wake's unread file on the peer and refuses peers without groupAttachments", async (t) => {
+  const peerRoot = mkdtempSync(join(tmpdir(), "peer-unread-file-"));
+  t.after(() => rmSync(peerRoot, { recursive: true, force: true }));
+  const peerData = new DataDir(peerRoot);
+  const peerImages = new WebImages(peerData);
+  const peerFiles = new WebFiles(peerData, peerImages);
+  const peerServer = await startPeerServer({
+    sessions: {
+      uploadFile: async () => {
+        throw new Error("unexpected thread upload");
+      },
+      localWorkspaceRoot: () => undefined,
+    },
+    files: peerFiles,
+    images: peerImages,
+    rpc: new RpcRegistry(),
+  });
+  t.after(() => peerServer.close());
+
+  const store = (capabilities: { attachments: 1; groupAttachments?: 1 }) => {
+    const endpoint = makePeerEndpoint(peerServer.origin);
+    const client = { ...endpoint, isHttpReady: true };
+    client.manifest = { ...endpoint.manifest!, capabilities };
+    return handlePeerGroupMemberBridgeRequest(
+      {
+        operation: "storeUnreadFile",
+        hostId: REMOTE_HOST_ID as RemotePeerHostId,
+        input: {
+          roomId: randomUUID(),
+          name: "group-unread-seq-1-2.txt",
+          text: `see thread://thr-1?hostId=${REMOTE_HOST_ID} 你好`,
+        },
+      },
+      {
+        peerManager: { client: () => client as never, peerHost: () => ({}) as never },
+        peerAttachments: new RemotePeerAttachments(),
+      },
+    );
+  };
+
+  const legacy = await store({ attachments: 1 });
+  assert.equal(legacy.ok, false);
+  assert.deepEqual(readdirSync(peerFiles.directory), []);
+
+  const first = await store({ attachments: 1, groupAttachments: 1 });
+  assert.ok(first.ok);
+  const { path } = first.value as { path: string };
+  assert.ok(path.startsWith(peerFiles.directory));
+  assert.equal(readFileSync(path, "utf8"), "see thread://thr-1?hostId=local 你好");
+  // A retried wake stores the same content at the same path.
+  const second = await store({ attachments: 1, groupAttachments: 1 });
+  assert.ok(second.ok);
+  assert.deepEqual(second.value, { path });
+
+  await peerServer.close();
+  assert.equal((await store({ attachments: 1, groupAttachments: 1 })).ok, false);
 });

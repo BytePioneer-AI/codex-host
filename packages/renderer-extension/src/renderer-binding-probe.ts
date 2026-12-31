@@ -47,6 +47,7 @@ import {
   DEFAULT_RENDERER_AGENTS,
   DraftAgentController,
   isPickerAgentSelectable,
+  mergePickerGuidanceAvailability,
   type PickerAgentAvailability,
   type ComposerAgentPhase,
   type ExternalRendererAgent,
@@ -1702,16 +1703,11 @@ export function installRendererBindingProbe(
   ): Partial<Record<string, PickerAgentAvailability>> => {
     const availability = composerAvailability(mounted);
     if (!mounted.hostId) return availability;
-    const { errors } = hostHarnessAvailabilityState(mounted.hostId);
     // Selectable is not runnable: submission still needs a confirmed model and permission mode.
-    return {
-      ...availability,
-      ...Object.fromEntries(
-        Object.entries(errors)
-          .filter(([, error]) => error?.code === "credentialAccessRequired")
-          .map(([agent]) => [agent, "credentialAccessRequired" as const]),
-      ),
-    };
+    return mergePickerGuidanceAvailability(
+      availability,
+      hostHarnessAvailabilityState(mounted.hostId).errors,
+    );
   };
   const composerAdapterState = (mounted: MountedComposer): RendererAdapterStatus["state"] => {
     const manager = mounted.hostId

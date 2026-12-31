@@ -15,7 +15,14 @@ import { rendererAgentLabel } from "../renderer-agent-icon.js";
 import type { RemoteConnectionsControl } from "../remote-connections-control.js";
 import { createConnectionEnablementSwitch } from "./connection-enablement.js";
 import {
+  connectionGuidanceCode,
+  connectionGuidanceStatusLabel,
+  createConnectionGuidanceCard,
+  isConnectionGuidanceError,
+} from "./connection-guidance.js";
+import {
   connectionDiagnosticText,
+  connectionItemGuidanceCode,
   connectionStatusLabel,
   connectionStatusTone,
   createConnectionIdentityIcon,
@@ -216,24 +223,23 @@ function createInspectorHeader(
   }
   const status = document.createElement("span");
   status.className = "settings-connection-row__status";
-  status.dataset.connectionTone = connectionStatusTone(item.availability, item.error !== null);
+  const guidanceCode = connectionItemGuidanceCode(item);
+  status.dataset.connectionTone = guidanceCode
+    ? "guidance"
+    : connectionStatusTone(item.availability, item.error);
   status.textContent =
     item.codexSnapshot?.status?.status === "outdated"
       ? messages.codexEngine.statusOutdated.replace(
           "{minimum}",
           item.codexSnapshot.status.minimumVersion,
         )
-      : item.error?.code === "authenticationRequired"
-        ? messages.connectionLoginRequired
-        : item.error?.code === "configurationRequired"
-          ? messages.connectionConfigurationRequired
-          : (item.agentSnapshot || item.codexSnapshot) &&
-              item.availability === "ready" &&
-              !item.error
-            ? item.codexSnapshot
-              ? messages.codexEngine.statusReady
-              : messages.connectionStatusConnected
-            : connectionStatusLabel(item.availability, messages, item.error !== null);
+      : guidanceCode
+        ? connectionGuidanceStatusLabel(guidanceCode, messages)
+        : (item.agentSnapshot || item.codexSnapshot) && item.availability === "ready" && !item.error
+          ? item.codexSnapshot
+            ? messages.codexEngine.statusReady
+            : messages.connectionStatusConnected
+          : connectionStatusLabel(item.availability, messages, item.error !== null);
   header.append(identity, status);
   return header;
 }
@@ -244,6 +250,7 @@ function inspectorRenderSignature(
   messages: RendererSettingsMessages,
   diagnostics: RendererConnectionDiagnostics | null,
   codexVersionPanel?: CodexEngineVersionPanel,
+  authPanelUnavailable = false,
 ): string {
   if (item.codexSnapshot) {
     return JSON.stringify([
@@ -285,6 +292,7 @@ function inspectorRenderSignature(
     Boolean(item.openWebUi),
     hasLaunchControls,
     hasAuthPanel,
+    authPanelUnavailable,
     item.error ? connectionDiagnosticText(hostId, item) : "",
     Boolean(item.enablement),
     item.restartToRelease,
@@ -303,11 +311,7 @@ function shouldMountHarnessAuthPanel(
   if (item.availability === "disabled") return false;
   if (item.agentSnapshot.availability === "notInstalled") return false;
   if (item.error) {
-    return (
-      item.error.code === "authenticationRequired" ||
-      item.error.code === "configurationRequired" ||
-      item.error.code === "credentialAccessRequired"
-    );
+    return isConnectionGuidanceError(item.error);
   }
   return item.agentSnapshot.availability === "ready";
 }
@@ -417,61 +421,72 @@ function renderConnectionInspector(
     });
     body.append(check);
   } else if (item.error) {
-    const summary = document.createElement("div");
-    summary.className = "settings-connection-error-summary";
-    const title = document.createElement("strong");
-    const needsLogin = item.error.code === "authenticationRequired";
-    const needsConfiguration = item.error.code === "configurationRequired";
-    title.textContent = needsLogin
-      ? messages.connectionLoginRequired
-      : needsConfiguration
-        ? messages.connectionConfigurationRequired
-        : messages.connectionErrorTitle;
-    const description = document.createElement("p");
-    description.textContent = needsLogin
-      ? messages.connectionLoginDescription
-      : needsConfiguration
-        ? messages.connectionConfigurationDescription
-        : item.error.message;
-    summary.append(title, description);
+    const guidanceCode = connectionGuidanceCode(item.error);
+    if (guidanceCode) {
+      if (authPanelElement && !authPanelElement.hidden) {
+        if (guidanceCode === "configurationRequired" && item.error.message.trim()) {
+          const note = document.createElement("p");
+          note.className = "settings-connection-guidance-note";
+          note.setAttribute("role", "note");
+          note.textContent = item.error.message;
+          body.append(note);
+        }
+        body.append(authPanelElement);
+      } else {
+        body.append(
+          createConnectionGuidanceCard(document, messages, {
+            code: guidanceCode,
+            onRecheck: refresh,
+            diagnosticText: connectionDiagnosticText(hostId, item),
+          }),
+        );
+      }
+    } else {
+      const summary = document.createElement("div");
+      summary.className = "settings-connection-error-summary";
+      const title = document.createElement("strong");
+      title.textContent = messages.connectionErrorTitle;
+      const description = document.createElement("p");
+      description.textContent = item.error.message;
+      summary.append(title, description);
 
-    const logHeader = document.createElement("div");
-    logHeader.className = "settings-connection-error-log-header";
-    const logTitle = document.createElement("strong");
-    logTitle.textContent = messages.connectionErrorLog;
-    const copy = document.createElement("button");
-    copy.type = "button";
-    copy.className = "settings-command-button settings-command-button--secondary";
-    setCopyButtonLabel(copy, messages.connectionCopyDetails);
-    const report = connectionDiagnosticText(hostId, item);
-    copy.addEventListener("click", () => {
-      copyDiagnosticsToClipboard(document, copy, report, messages, messages.connectionCopyDetails);
-    });
-    logHeader.append(logTitle, copy);
-    const log = document.createElement("pre");
-    log.className = "settings-connection-stderr";
-    log.textContent = report;
+      const logHeader = document.createElement("div");
+      logHeader.className = "settings-connection-error-log-header";
+      const logTitle = document.createElement("strong");
+      logTitle.textContent = messages.connectionErrorLog;
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.className = "settings-command-button settings-command-button--secondary";
+      setCopyButtonLabel(copy, messages.connectionCopyDetails);
+      const report = connectionDiagnosticText(hostId, item);
+      copy.addEventListener("click", () => {
+        copyDiagnosticsToClipboard(
+          document,
+          copy,
+          report,
+          messages,
+          messages.connectionCopyDetails,
+        );
+      });
+      logHeader.append(logTitle, copy);
+      const log = document.createElement("pre");
+      log.className = "settings-connection-stderr";
+      log.textContent = report;
 
-    const actions = document.createElement("div");
-    actions.className = "settings-connection-error-actions";
-    const issue = document.createElement("a");
-    issue.className = "settings-command-button settings-command-button--secondary";
-    issue.href = CODEXHOST_GITHUB_ISSUES_NEW_URL;
-    issue.target = "_blank";
-    issue.rel = "noopener noreferrer";
-    issue.append(messages.connectionOpenIssue, createRendererSettingsIcon("external-link", 14));
-    actions.append(issue);
-    const issueNote = document.createElement("p");
-    issueNote.className = "settings-connection-issue-note";
-    issueNote.textContent = messages.connectionIssueDescription;
-    body.append(summary);
-    if (
-      authPanelElement &&
-      (needsLogin || needsConfiguration || item.error.code === "credentialAccessRequired")
-    ) {
-      body.append(authPanelElement);
+      const actions = document.createElement("div");
+      actions.className = "settings-connection-error-actions";
+      const issue = document.createElement("a");
+      issue.className = "settings-command-button settings-command-button--secondary";
+      issue.href = CODEXHOST_GITHUB_ISSUES_NEW_URL;
+      issue.target = "_blank";
+      issue.rel = "noopener noreferrer";
+      issue.append(messages.connectionOpenIssue, createRendererSettingsIcon("external-link", 14));
+      actions.append(issue);
+      const issueNote = document.createElement("p");
+      issueNote.className = "settings-connection-issue-note";
+      issueNote.textContent = messages.connectionIssueDescription;
+      body.append(summary, logHeader, log, actions, issueNote);
     }
-    body.append(logHeader, log, actions, issueNote);
   } else {
     const status = document.createElement("div");
     status.className = "settings-connection-state-summary";
@@ -1027,12 +1042,18 @@ export function createConnectionsSettingsPage(
           item.codexSnapshot && item.version
             ? (item.version as CodexEngineVersionPanel)
             : undefined;
+        const currentAuthUnavailable = Boolean(
+          authPanel?.hostId === hostId &&
+          authPanel.itemKey === item.key &&
+          authPanel.handle.element.hidden,
+        );
         const signature = inspectorRenderSignature(
           hostId,
           item,
           messages,
           currentDiagnostics,
           codexVersionPanel,
+          currentAuthUnavailable,
         );
         const versionElement = item.version?.element ?? null;
         if (
@@ -1081,6 +1102,7 @@ export function createConnectionsSettingsPage(
                   harnessName: item.name,
                   ...(item.agentSnapshot.plugin ? { plugin: item.agentSnapshot.plugin } : {}),
                   compact: true,
+                  onUnavailable: scheduleRender,
                   onAuthChanged: () => {
                     clearAccountsPageSnapshot(document);
                     invalidateDelegationCatalogCache(document, parsedHarnessId.data);
@@ -1150,7 +1172,21 @@ export function createConnectionsSettingsPage(
         }
         if (restoreSwitchFocus) inspectorSwitch?.input.focus();
         if (versionElement) inspector.append(versionElement);
-        renderedInspector = { signature, versionElement };
+        const finalAuthUnavailable = Boolean(authPanelElement?.hidden);
+        renderedInspector = {
+          signature:
+            finalAuthUnavailable === currentAuthUnavailable
+              ? signature
+              : inspectorRenderSignature(
+                  hostId,
+                  item,
+                  messages,
+                  currentDiagnostics,
+                  codexVersionPanel,
+                  finalAuthUnavailable,
+                ),
+          versionElement,
+        };
       };
 
       const render = (input: RendererConnectionSnapshot | null): void => {
@@ -1396,8 +1432,10 @@ export function createConnectionsSettingsPage(
           }
         }
 
+        const isRealFailureItem = (item: ConnectionListItem): boolean =>
+          item.error !== null && !isConnectionGuidanceError(item.error);
         const isMoreRealError = (item: ConnectionListItem): boolean =>
-          rawItemAvailability(item) !== "notInstalled" && item.error !== null;
+          rawItemAvailability(item) !== "notInstalled" && isRealFailureItem(item);
         const hostPrefix = `${selectedHost.hostId}:`;
         const activeHostMoreErrorKeys = new Set<string>();
         for (const item of moreItems) {
@@ -1418,9 +1456,7 @@ export function createConnectionsSettingsPage(
         }
 
         if (!items.some((item) => item.key === selectedItemKey)) {
-          const visibleErrorItem = [...pinnedItems, ...mainItems].find(
-            (item) => item.error !== null,
-          );
+          const visibleErrorItem = [...pinnedItems, ...mainItems].find(isRealFailureItem);
           const moreErrorItem = visibleErrorItem ? undefined : moreItems.find(isMoreRealError);
           if (moreErrorItem) {
             moreOpen = true;

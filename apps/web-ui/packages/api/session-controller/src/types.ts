@@ -173,12 +173,16 @@ export interface ModelProviderGroup {
   readonly models: readonly ModelCatalogModel[];
 }
 
+export type ModelCatalogSetupReason =
+  "authenticationRequired" | "configurationRequired" | "credentialAccessRequired";
+
 /** One provider whose model catalog lookup failed. */
 export interface ModelCatalogFailure {
   readonly id: string;
   readonly name: string;
   readonly message: string;
   readonly credentialAccessRequired?: true;
+  readonly setupReason?: ModelCatalogSetupReason;
 }
 
 /** One supported Harness plugin that is currently not installed on the Host. */

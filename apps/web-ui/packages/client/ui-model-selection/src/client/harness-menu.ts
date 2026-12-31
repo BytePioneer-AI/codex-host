@@ -2,11 +2,9 @@
 import type {
   ModelCatalogFailure,
   ModelCatalogNotInstalled,
+  ModelCatalogSetupReason,
   ModelProviderGroup,
 } from "@deepseek-ai/dsh-api-session-controller/types";
-
-/** Below this many Harnesses, hide the "Hide unused Agents" CTA (matches Desktop picker). */
-export const HARNESS_GROUP_CTA_THRESHOLD = 5;
 
 export type HarnessMenuEntry =
   | {
@@ -14,6 +12,13 @@ export type HarnessMenuEntry =
       readonly id: string;
       readonly name: string;
       readonly hasModels: boolean;
+    }
+  | {
+      readonly kind: "setup";
+      readonly id: string;
+      readonly name: string;
+      readonly message: string;
+      readonly setupReason: ModelCatalogSetupReason;
     }
   | {
       readonly kind: "error";
@@ -37,8 +42,6 @@ export interface HarnessMenuLayout {
   readonly more: readonly HarnessMenuEntry[];
   /** True in bound-handoff mode when no other Harness is ready, offering same-Harness handoff. */
   readonly showSameHarnessHandoff: boolean;
-  /** True when nothing is folded into More yet and the list is long enough to suggest managing groups. */
-  readonly showHideUnusedCta: boolean;
 }
 
 export interface BuildHarnessMenuLayoutInput {
@@ -84,12 +87,25 @@ export function buildHarnessMenuLayout(input: BuildHarnessMenuLayoutInput): Harn
   for (const failure of input.failures) {
     if (seen.has(failure.id)) continue;
     seen.add(failure.id);
-    all.push({
-      kind: "error",
-      id: failure.id,
-      name: failure.name,
-      message: failure.message,
-    });
+    const setupReason =
+      failure.setupReason ??
+      (failure.credentialAccessRequired ? "credentialAccessRequired" : undefined);
+    if (setupReason !== undefined) {
+      all.push({
+        kind: "setup",
+        id: failure.id,
+        name: failure.name,
+        message: failure.message,
+        setupReason,
+      });
+    } else {
+      all.push({
+        kind: "error",
+        id: failure.id,
+        name: failure.name,
+        message: failure.message,
+      });
+    }
   }
   for (const missing of input.notInstalled) {
     if (seen.has(missing.id)) continue;
@@ -131,6 +147,5 @@ export function buildHarnessMenuLayout(input: BuildHarnessMenuLayoutInput): Harn
     main,
     more,
     showSameHarnessHandoff,
-    showHideUnusedCta: more.length === 0 && all.length > HARNESS_GROUP_CTA_THRESHOLD,
   };
 }

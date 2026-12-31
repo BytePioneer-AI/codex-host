@@ -1,10 +1,16 @@
 /**
- * POSIX remote shell command builders for managed SSH peers.
+ * POSIX remote shell script builders for managed SSH peers.
  *
  * Keeps remote `PATH` untouched for long-lived services and child agents by
  * locating a compatible Node.js binary (`>= 22.19.0`, excluding `23.x`) and
  * invoking Node-based `codexhost` entrypoints with that interpreter directly.
  */
+
+/**
+ * The whole remote command line. The scripts below go to its stdin: as an argument, `ssh.exe` on
+ * Windows cuts a script off at its first line break.
+ */
+export const REMOTE_SCRIPT_COMMAND = "sh -s";
 
 export const SSH_MISSING_MARKER = "__CODEXHOST_SSH_MISSING__";
 export const SSH_NPM_MISSING_MARKER = "__CODEXHOST_SSH_NPM_MISSING__";
@@ -28,8 +34,7 @@ export function parseMarkerValue(stdout: string, marker: string): string | undef
 }
 
 /**
- * Shared POSIX `sh` helpers (written without single quotes so the whole script
- * wraps cleanly inside `sh -c '...'` across bash, zsh, dash, and fish login shells).
+ * Shared POSIX `sh` helpers.
  *
  * Selection priority:
  * 1. `node` already on the user's current `PATH` (if compatible)
@@ -211,14 +216,15 @@ const REMOTE_NODE_HELPERS = [
   "}",
 ].join("\n");
 
-function wrapPosixSh(script: string, args: readonly string[] = []): string {
-  if (args.length === 0) {
-    return `sh -c ${posixShellQuote(script)}`;
-  }
-  return `sh -c ${posixShellQuote(script)} _ ${args.map(posixShellQuote).join(" ")}`;
+/**
+ * One function, called on the last line, so that `sh` has read the script to its end before
+ * anything runs. The commands in it get no stdin, or they would read the script themselves.
+ */
+function stdinScript(script: string, args: readonly string[] = []): string {
+  return `_ch_main() {\n${script}\n}\n${["_ch_main", ...args.map(posixShellQuote)].join(" ")} </dev/null\n`;
 }
 
-export function buildRemoteHandshakeCommand(remoteDataDir?: string): string {
+export function buildRemoteHandshakeScript(remoteDataDir?: string): string {
   const script = [
     REMOTE_NODE_HELPERS,
     "_ch_select_node 0 || true",
@@ -318,10 +324,10 @@ export function buildRemoteHandshakeCommand(remoteDataDir?: string): string {
     "fi",
   ].join("\n");
 
-  return remoteDataDir ? wrapPosixSh(script, [remoteDataDir]) : wrapPosixSh(script);
+  return remoteDataDir ? stdinScript(script, [remoteDataDir]) : stdinScript(script);
 }
 
-export function buildRemoteInstallCommand(version?: string): string {
+export function buildRemoteInstallScript(version?: string): string {
   const pkgSpec = version ? `@codexhost/cli@${version}` : "@codexhost/cli";
   const script = [
     REMOTE_NODE_HELPERS,
@@ -358,14 +364,14 @@ export function buildRemoteInstallCommand(version?: string): string {
     `printf "${SSH_INSTALL_VERSION_MARKER}%s\\n" "$_ch_ver_line"`,
   ].join("\n");
 
-  return wrapPosixSh(script, [pkgSpec]);
+  return stdinScript(script, [pkgSpec]);
 }
 
 /**
  * Upgrade `@codexhost/cli` globally on an SSH-managed remote host and restart its
  * background Web + Host services via the newly installed binary (`codexhost web --background`).
  */
-export function buildRemoteUpgradeCommand(version?: string, remoteDataDir?: string): string {
+export function buildRemoteUpgradeScript(version?: string, remoteDataDir?: string): string {
   const pkgSpec =
     version && version !== "latest" ? `@codexhost/cli@${version}` : "@codexhost/cli@latest";
   const script = [
@@ -420,6 +426,6 @@ export function buildRemoteUpgradeCommand(version?: string, remoteDataDir?: stri
   ].join("\n");
 
   return remoteDataDir
-    ? wrapPosixSh(script, [pkgSpec, remoteDataDir])
-    : wrapPosixSh(script, [pkgSpec]);
+    ? stdinScript(script, [pkgSpec, remoteDataDir])
+    : stdinScript(script, [pkgSpec]);
 }

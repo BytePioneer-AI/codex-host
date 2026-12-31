@@ -14,9 +14,10 @@ import type { SshAskpassBroker, SshAskpassSession } from "./peer-ssh-askpass.ts"
 import { expandSshHomePath } from "./peer-ssh-config.ts";
 import { parsePeerUrl } from "./peer-host-store.ts";
 import {
-  buildRemoteHandshakeCommand,
-  buildRemoteInstallCommand,
-  buildRemoteUpgradeCommand,
+  buildRemoteHandshakeScript,
+  buildRemoteInstallScript,
+  buildRemoteUpgradeScript,
+  REMOTE_SCRIPT_COMMAND,
   parseMarkerValue,
   posixShellQuote,
   SSH_INSTALL_VERSION_MARKER,
@@ -28,9 +29,9 @@ import {
 import { RpcError } from "./transport.ts";
 
 export {
-  buildRemoteHandshakeCommand,
-  buildRemoteInstallCommand,
-  buildRemoteUpgradeCommand,
+  buildRemoteHandshakeScript,
+  buildRemoteInstallScript,
+  buildRemoteUpgradeScript,
   posixShellQuote,
 };
 export const SSH_HANDSHAKE_MARKER = "__CODEXHOST_SSH_HANDSHAKE__=";
@@ -542,7 +543,7 @@ export async function runSshHandshake(
       }),
       "--",
       sshDestination(safe),
-      buildRemoteHandshakeCommand(safe.remoteDataDir),
+      REMOTE_SCRIPT_COMMAND,
     ];
 
     const env: NodeJS.ProcessEnv = {
@@ -551,6 +552,7 @@ export async function runSshHandshake(
     };
 
     const result = await execChild(options.sshBinary ?? "ssh", args, {
+      stdinText: buildRemoteHandshakeScript(safe.remoteDataDir),
       env,
       timeoutMs:
         options.timeoutMs ??
@@ -833,10 +835,11 @@ export async function installRemoteCodexhost(
       }),
       "--",
       sshDestination(safe),
-      buildRemoteInstallCommand(version),
+      REMOTE_SCRIPT_COMMAND,
     ];
 
     const result = await execChild(options.sshBinary ?? "ssh", args, {
+      stdinText: buildRemoteInstallScript(version),
       env: { ...process.env, ...askpassSession.env() },
       timeoutMs: INSTALL_TIMEOUT_MS,
       signal: options.signal,
@@ -926,10 +929,11 @@ export async function upgradeRemoteCodexhost(
       }),
       "--",
       sshDestination(safe),
-      buildRemoteUpgradeCommand(version, safe.remoteDataDir),
+      REMOTE_SCRIPT_COMMAND,
     ];
 
     const result = await execChild(options.sshBinary ?? "ssh", args, {
+      stdinText: buildRemoteUpgradeScript(version, safe.remoteDataDir),
       env: { ...process.env, ...(askpassSession ? askpassSession.env() : {}) },
       timeoutMs: INSTALL_TIMEOUT_MS,
       signal: options.signal,

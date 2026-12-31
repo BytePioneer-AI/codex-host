@@ -29,3 +29,31 @@ export function resolveGroupWorkspaceSessionId(
   const chosen = matchingDefaultCwd ?? activeMembers[0] ?? room.members[0];
   return chosen === undefined ? undefined : (chosen.threadId as SessionId);
 }
+
+export function openGroupExternalLink(
+  options: {
+    readonly linkOpening: "sidebar" | "new-tab";
+    readonly browserAvailable: boolean;
+    readonly openInSidebar: (url: string) => Promise<boolean>;
+    readonly openExternal: (url: string) => void;
+  },
+  url: string,
+): void {
+  if (options.linkOpening !== "sidebar" || !options.browserAvailable) {
+    options.openExternal(url);
+    return;
+  }
+  openGroupLinkInSidebarWithFallback(options.openInSidebar, options.openExternal, url);
+}
+
+export function openGroupLinkInSidebarWithFallback(
+  openInSidebar: (url: string) => Promise<boolean>,
+  openExternal: (url: string) => void,
+  url: string,
+): void {
+  void openInSidebar(url)
+    .then((handled) => {
+      if (!handled) openExternal(url);
+    })
+    .catch(() => openExternal(url));
+}

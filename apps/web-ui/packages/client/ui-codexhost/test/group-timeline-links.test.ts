@@ -18,6 +18,9 @@ import {
 import {
   GroupFileOpenTimeoutError,
   GroupSidebarUnavailableError,
+  openGroupExternalLink,
+  openGroupLinkInSidebar,
+  openGroupLinkInSidebarWithFallback,
   openGroupMemorySidebar,
   openGroupWorkspaceFile,
   openGroupWorkspaceSidebar,
@@ -1248,6 +1251,156 @@ describe("openGroupWorkspaceFile", () => {
         { threadId: sessionId },
       ),
     ).rejects.toBeInstanceOf(GroupSidebarUnavailableError);
+  });
+
+  it("opens Group HTTP links in the backing browser tab and routes fallbacks correctly", async () => {
+    const room = makeRoom({
+      roomId: "room-link",
+      members: [{ ...makeRoom().members[0]!, threadId: "session-link" }],
+    });
+    const sessionId = "session-link" as SessionId;
+    const mounted = createSnapshotStore<SessionId | undefined>(sessionId);
+    const openTabIn = vi.fn();
+    const deps = {
+      getActiveRoom: () => room,
+      getSessionCwd: () => room.defaultCwd,
+      getCurrentSidebarSessionId: () => sessionId,
+      getSidebarRight: () => ({
+        mounted,
+        openTabIn,
+        openResourceIn: vi.fn(),
+        tabsIn: () => [{ id: "guide", kind: "guide" }],
+      }),
+      isNavigationCancelled: () => false,
+    };
+
+    await expect(openGroupLinkInSidebar(deps, "https://example.com/image.png")).resolves.toBe(true);
+    expect(openTabIn).toHaveBeenCalledWith(sessionId, "browser", {
+      params: { url: "https://example.com/image.png" },
+      replaceTab: "guide",
+    });
+
+    const unmounted = createSnapshotStore<SessionId | undefined>(undefined);
+    const summaryDeps = {
+      ...deps,
+      getSidebarRight: () => ({ ...deps.getSidebarRight(), mounted: unmounted }),
+      ensureSessionSummary: async () => unmounted.set(sessionId),
+    };
+    await expect(openGroupLinkInSidebar(summaryDeps, "http://example.com")).resolves.toBe(true);
+
+    const existingTabsDeps = {
+      ...deps,
+      getSidebarRight: () => ({
+        ...deps.getSidebarRight(),
+        tabsIn: () => [{ id: "files", kind: "files" }],
+      }),
+    };
+    openTabIn.mockClear();
+    await expect(
+      openGroupLinkInSidebar(existingTabsDeps, "https://example.com/alongside"),
+    ).resolves.toBe(true);
+    expect(openTabIn).toHaveBeenCalledWith(sessionId, "browser", {
+      params: { url: "https://example.com/alongside" },
+    });
+    await expect(
+      openGroupLinkInSidebar(
+        {
+          ...deps,
+          getSidebarRight: () => ({
+            ...deps.getSidebarRight(),
+            openTabIn: () => {
+              throw new Error("unregistered");
+            },
+          }),
+        },
+        "https://example.com/throws",
+      ),
+    ).resolves.toBe(false);
+
+    await expect(openGroupLinkInSidebar(deps, "mailto:test@example.com")).resolves.toBe(false);
+    await expect(
+      openGroupLinkInSidebar({ ...deps, getSidebarRight: () => undefined }, "https://example.com"),
+    ).resolves.toBe(false);
+    await expect(
+      openGroupLinkInSidebar({ ...deps, isNavigationCancelled: () => true }, "https://example.com"),
+    ).resolves.toBe(true);
+    await expect(
+      openGroupLinkInSidebar(
+        {
+          ...deps,
+          mountTimeoutMs: 1,
+          getSidebarRight: () => ({
+            ...deps.getSidebarRight(),
+            mounted: createSnapshotStore<SessionId | undefined>(undefined),
+          }),
+        },
+        "https://example.com",
+      ),
+    ).resolves.toBe(false);
+
+    const external = vi.fn();
+    const sidebar = vi.fn(async () => true);
+    openGroupExternalLink(
+      {
+        linkOpening: "sidebar",
+        browserAvailable: true,
+        openInSidebar: sidebar,
+        openExternal: external,
+      },
+      "https://sidebar",
+    );
+    await Promise.resolve();
+    expect(sidebar).toHaveBeenCalledWith("https://sidebar");
+    expect(external).not.toHaveBeenCalled();
+    openGroupExternalLink(
+      {
+        linkOpening: "new-tab",
+        browserAvailable: true,
+        openInSidebar: sidebar,
+        openExternal: external,
+      },
+      "https://external",
+    );
+    expect(external).toHaveBeenCalledWith("https://external");
+    openGroupExternalLink(
+      {
+        linkOpening: "sidebar",
+        browserAvailable: false,
+        openInSidebar: sidebar,
+        openExternal: external,
+      },
+      "https://unavailable",
+    );
+    expect(external).toHaveBeenCalledWith("https://unavailable");
+    openGroupExternalLink(
+      {
+        linkOpening: "sidebar",
+        browserAvailable: true,
+        openInSidebar: async () => false,
+        openExternal: external,
+      },
+      "https://fallback",
+    );
+    await Promise.resolve();
+    expect(external).toHaveBeenCalledWith("https://fallback");
+    const forcedSidebar = vi.fn(async () => true);
+    openGroupLinkInSidebarWithFallback(forcedSidebar, external, "https://explicit-sidebar");
+    await Promise.resolve();
+    expect(forcedSidebar).toHaveBeenCalledWith("https://explicit-sidebar");
+    expect(external).not.toHaveBeenCalledWith("https://explicit-sidebar");
+    openGroupLinkInSidebarWithFallback(async () => false, external, "https://explicit-fallback");
+    await Promise.resolve();
+    expect(external).toHaveBeenCalledWith("https://explicit-fallback");
+    openGroupLinkInSidebarWithFallback(
+      async () => {
+        throw new Error("sidebar unavailable");
+      },
+      external,
+      "https://explicit-error",
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(external).toHaveBeenCalledWith("https://explicit-error");
   });
 
   it("opens shared memory as a native right-sidebar tab and falls back cleanly when unavailable", async () => {

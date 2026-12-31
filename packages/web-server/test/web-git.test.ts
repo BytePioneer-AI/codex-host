@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import childProcess, { execFile } from "node:child_process";
+import fs, { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import {
   WEB_GIT_ERROR_CODES,
@@ -22,7 +23,12 @@ import {
 } from "@codexhost/shared-contracts";
 import { DataDir } from "../src/store.ts";
 import { RpcRegistry } from "../src/transport.ts";
-import { disabledReadHooksPath, gitCommand, gitHostPath } from "../src/web-git-command.ts";
+import {
+  disabledReadHooksPath,
+  gitCommand,
+  gitHostPath,
+  isGitExitCode,
+} from "../src/web-git-command.ts";
 import { WebGit } from "../src/web-git.ts";
 
 const execFileAsync = promisify(execFile);
@@ -1790,7 +1796,82 @@ test("WebGit uses the selected WSL distribution for reads and writes without a s
   assert.equal(gitHostPath(root, ".git/MERGE_HEAD", "win32"), ".git/MERGE_HEAD");
 });
 
+// Simulate one UNC directory and the wsl.exe process, leaving native Git calls intact.
+function mockWslProbe(t: TestContext, exitCode: 127 | 128) {
+  const root = "\\\\wsl.localhost\\Debian\\repo";
+  const platform = process.platform;
+  const { stat, realpath, readdir } = fs;
+  const { execFile } = childProcess;
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    Object.defineProperty(process, "platform", { value: platform });
+  });
+  Object.defineProperty(process, "platform", { value: "win32" });
+  t.mock.method(fs, "realpath", async (path: string) => (path === root ? root : realpath(path)));
+  t.mock.method(fs, "stat", (path: string) => stat(path === root ? tmpdir() : path));
+  t.mock.method(fs, "readdir", async (path, options) =>
+    path === root ? [] : readdir(path, options),
+  );
+  t.mock.method(childProcess, "execFile", (file, args, options, callback) => {
+    if (file !== "wsl.exe") return execFile(file, args, options, callback);
+    const stderr =
+      exitCode === 127 ? "/usr/bin/env: git: No such file or directory" : "not a git repository";
+    callback(
+      Object.assign(new Error(stderr), { code: exitCode }),
+      Buffer.alloc(0),
+      Buffer.from(stderr),
+    );
+    return { stdin: null };
+  });
+  syncBuiltinESMExports();
+  return root;
+}
+
+test("WebGit status reports missing Git in WSL (127) as a command failure", async (t) => {
+  const { call } = createHarness({ wsl: mockWslProbe(t, 127) });
+  const result = await call(WEB_GIT_METHODS.status, { sessionId: "wsl" });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, WEB_GIT_ERROR_CODES.commandFailed);
+  assert.match(result.error.message, /git: No such file/);
+});
+
+test("WebGit status treats a non-repository in WSL (128) as an empty result", async (t) => {
+  const { call } = createHarness({ wsl: mockWslProbe(t, 128) });
+  const result = await call(WEB_GIT_METHODS.status, { sessionId: "wsl" });
+  assert.equal(result.ok, true);
+  assert.equal(webGitStatusResultSchema.parse(result.value).isGitRepo, false);
+});
+
+test("WebGit isolates a failed extra WSL root and still discovers later repositories", async (t) => {
+  const primary = await initTempRepo();
+  t.after(() => rm(primary, { recursive: true, force: true }));
+  const last = await initTempRepo();
+  t.after(() => rm(last, { recursive: true, force: true }));
+  const broken = mockWslProbe(t, 127);
+  const git = new WebGit({
+    fileWorkspaceRoot: () => primary,
+    fileWorkspaceRoots: () => [primary, broken, last],
+    ensureLocalWorkspaceRoot: async () => primary,
+  });
+  const result = webGitReposResultSchema.parse(await git.discoverRepos("multi"));
+  assert.equal(result.defaultRepoRoot, await realpath(primary));
+  assert.deepEqual(
+    result.repos.map((repo) => repo.repoRoot),
+    [await realpath(primary), await realpath(last)],
+  );
+  assert.equal(result.rootErrors?.[0]?.root, broken);
+  assert.equal(result.rootErrors?.[0]?.code, WEB_GIT_ERROR_CODES.commandFailed);
+  assert.match(result.rootErrors?.[0]?.message ?? "", /git: No such file/);
+  assert.equal((await git.status("cold", undefined, last)).isGitRepo, true);
+  await assert.rejects(git.status("multi", undefined, broken), {
+    code: WEB_GIT_ERROR_CODES.commandFailed,
+  });
+});
+
 test("WebGit keeps host Git for drives, other UNC shares and POSIX hosts", () => {
+  assert.equal(isGitExitCode("git", 127), true);
+  assert.equal(isGitExitCode("git", "ENOENT"), false);
   for (const root of [
     "C:\\repo",
     "\\\\server\\share\\repo",

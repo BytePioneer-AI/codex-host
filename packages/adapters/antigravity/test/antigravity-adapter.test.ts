@@ -4134,7 +4134,7 @@ describe("inspection and errors", () => {
     });
   });
   it.skipIf(process.platform === "win32")(
-    "checks version without a Session, caches by cwd, and refreshes explicitly",
+    "checks version without a Session, shares cache across cwd, and refreshes explicitly",
     async () => {
       const home = await mkdtemp(path.join(os.tmpdir(), "agy-inspect-"));
       directories.push(home);
@@ -4157,7 +4157,7 @@ describe("inspection and errors", () => {
       ]);
       await adapter.inspect({ cwd: home, refresh: true });
       await adapter.inspect({ cwd: process.cwd() });
-      expect((await readFile(calls, "utf8")).split("models")).toHaveLength(4);
+      expect((await readFile(calls, "utf8")).split("models")).toHaveLength(3);
       expect(transports).toHaveLength(0);
       await writeFile(command, "#!/bin/sh\necho 'agy 1.5.7'\n");
       expect(await adapter.inspect({ cwd: home, refresh: true })).toMatchObject({
@@ -4260,7 +4260,7 @@ describe("inspection and errors", () => {
     },
   );
   it.skipIf(process.platform === "win32")(
-    "refreshing project availability invalidates the default model catalog without mixing directories",
+    "refreshing project availability invalidates the cached model catalog",
     async () => {
       const project = await mkdtemp(path.join(os.tmpdir(), "agy-catalog-"));
       directories.push(project);
@@ -4279,12 +4279,43 @@ describe("inspection and errors", () => {
       await adapter.inspect({ cwd: project });
       await writeModels("new-model");
       await adapter.inspect({ cwd: project, purpose: "availability", refresh: true });
-      expect(await adapter.inspect()).toMatchObject({
+      const defaultCatalog = await adapter.inspect();
+      expect(defaultCatalog).toMatchObject({
         catalog: { models: [{ ref: { id: "new-model" }, label: await realpath(process.cwd()) }] },
       });
-      expect(await adapter.inspect({ cwd: project })).toMatchObject({
-        catalog: { models: [{ ref: { id: "new-model" }, label: await realpath(project) }] },
-      });
+      expect(await adapter.inspect({ cwd: project })).toBe(defaultCatalog);
+    },
+  );
+  it.skipIf(process.platform === "win32")(
+    "shares the inspect catalog cache across working directories and re-probes on refresh",
+    async () => {
+      const dirA = await mkdtemp(path.join(os.tmpdir(), "agy-inspect-a-"));
+      const dirB = await mkdtemp(path.join(os.tmpdir(), "agy-inspect-b-"));
+      directories.push(dirA, dirB);
+      const command = path.join(dirA, "agy");
+      const calls = path.join(dirA, "calls");
+      await writeFile(
+        command,
+        `#!/bin/sh\nprintf '%s\\n' "$1" >> '${calls}'\nif [ "$1" = '--version' ]; then echo 'agy 1.5.8'; else printf 'gemini-high\\tGemini High\\n'; fi\n`,
+      );
+      await chmod(command, 0o755);
+      const { adapter } = fixture({ command });
+      const first = await adapter.inspect({ cwd: dirA });
+      const second = await adapter.inspect({ cwd: dirB });
+      expect(first.status).toBe("ready");
+      expect(second).toBe(first);
+      expect((await readFile(calls, "utf8")).split("\n").filter(Boolean)).toEqual([
+        "--version",
+        "models",
+      ]);
+      const refreshed = await adapter.inspect({ cwd: dirB, refresh: true });
+      expect(refreshed.status).toBe("ready");
+      expect((await readFile(calls, "utf8")).split("\n").filter(Boolean)).toEqual([
+        "--version",
+        "models",
+        "--version",
+        "models",
+      ]);
     },
   );
   it.skipIf(process.platform === "win32")(

@@ -2986,18 +2986,9 @@ export class AntigravityAdapter implements HarnessAdapter {
       probe.abort.abort();
     }
   }
-  #knownCatalog(cwd: string): HarnessModelCatalog | undefined {
-    const exact = this.#cache.get(`${path.resolve(cwd)}\0catalog`);
-    if (exact?.status === "ready" && exact.catalog.models.length > 0) return exact.catalog;
-    for (const [key, entry] of this.#cache) {
-      if (
-        key.endsWith("\0catalog") &&
-        entry.status === "ready" &&
-        entry.catalog.models.length > 0
-      ) {
-        return entry.catalog;
-      }
-    }
+  #knownCatalog(): HarnessModelCatalog | undefined {
+    const entry = this.#cache.get("catalog");
+    if (entry?.status === "ready" && entry.catalog.models.length > 0) return entry.catalog;
     return undefined;
   }
   async inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
@@ -3007,7 +2998,8 @@ export class AntigravityAdapter implements HarnessAdapter {
         error: { code: "invalidState", message: "Adapter is closed", retryable: false },
       };
     const cwd = path.resolve(input.cwd ?? process.cwd());
-    const key = `${cwd}\0${input.purpose ?? "catalog"}`;
+    // Antigravity version and model catalog are global/account-scoped, not cwd-scoped.
+    const key = input.purpose ?? "catalog";
     const cached = this.#cache.get(key);
     const inFlight = this.#inflight.get(key);
     if (!input.refresh && cached) return cached;
@@ -3189,7 +3181,7 @@ export class AntigravityAdapter implements HarnessAdapter {
       unattended,
       adapter: this.options,
       liveAccount: () => this.auth.liveAccountEmail(),
-      knownCatalog: () => this.#knownCatalog(input.cwd),
+      knownCatalog: () => this.#knownCatalog(),
       quota: {
         read: (modelId) => (this.#quota ? projectAntigravityQuota(this.#quota, modelId) : null),
         refresh: (options) => void this.#refreshQuota(false, options).catch(() => undefined),

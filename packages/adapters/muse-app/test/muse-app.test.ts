@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HarnessOutput, HarnessSession } from "@codexhost/harness-adapter";
+import { CodexTurnProjector } from "@codexhost/protocol-core";
 import { hostTurnIdSchema, nativeSessionRefSchema } from "@codexhost/shared-contracts";
 
 import {
@@ -1367,7 +1368,7 @@ describe("Meta Muse HarnessAdapter, Auth, Session, Approvals & Import", () => {
                     },
                   });
                 } else if (caseNo === 2) {
-                  // Authoritative final text that strips to empty must not fall back to "Draft".
+                  // Widget-only final text must not wipe already-streamed assistant text.
                   sub.sendNdjson({
                     type: "event",
                     event: "delta.text_append",
@@ -1468,7 +1469,7 @@ describe("Meta Muse HarnessAdapter, Auth, Session, Approvals & Import", () => {
     );
     expect(t2Done).toMatchObject({
       kind: "event",
-      event: { snapshot: { item: { type: "agentMessage", text: "" } } },
+      event: { snapshot: { item: { type: "agentMessage", text: "Draft" } } },
     });
 
     const t3 = hostTurnIdSchema.parse("turn-flush-bracket");
@@ -1487,6 +1488,236 @@ describe("Meta Muse HarnessAdapter, Auth, Session, Approvals & Import", () => {
       kind: "event",
       event: { snapshot: { item: { type: "agentMessage", text: "Hello [" } } },
     });
+
+    await session.close();
+    await out.done;
+  });
+
+  it("projects streaming links, split widgets, display_text fallbacks, media, duplicates, and cancelled trailing '[' cleanly through CodexTurnProjector", async () => {
+    let streamCount = 0;
+    const { dir, server, adapter } = await setup({
+      adapter: { settleDelayMs: 25, cancelGraceMs: 40 },
+      server: {
+        onGatewayRequest: (ctx) => {
+          const body =
+            ctx.body.byteLength > 0
+              ? (JSON.parse(new TextDecoder().decode(ctx.body)) as Record<string, unknown>)
+              : {};
+          if (ctx.pathname === "/chat/subscribe") {
+            ctx.startNdjson({ ok: true, subscribed: true });
+            return;
+          }
+          if (ctx.pathname === "/chat/stream") {
+            streamCount += 1;
+            const sid = String(body["session_id"] ?? "sess-projector");
+            ctx.startNdjson({ ok: true, session_id: sid, message_id: `u-${streamCount}` }, true);
+            const caseNo = streamCount;
+            setTimeout(() => {
+              const send = (seq: number, event: string, payload: Record<string, unknown>) => {
+                for (const sub of server.activeSubscriptions) {
+                  sub.sendNdjson({
+                    type: "event",
+                    event,
+                    seq,
+                    payload: { session_id: sid, reply_to_message_id: `u-${caseNo}`, ...payload },
+                  });
+                }
+              };
+              if (caseNo === 1) {
+                // Markdown link split right after newline must never trigger text.replace / wireTextStale.
+                send(1, "delta.text_append", { message_id: "p-1", text: "Intro\n" });
+                send(2, "delta.text_append", { message_id: "p-1", text: "[" });
+                send(3, "delta.text_append", {
+                  message_id: "p-1",
+                  text: "Muse](https://muse.ai)\n",
+                });
+                send(4, "delta.text_append", { message_id: "p-1", text: "Tail" });
+                send(5, "delta.message_done", {
+                  message_id: "p-1",
+                  status: "completed",
+                  text: "Intro\n[Muse](https://muse.ai)\nTail",
+                });
+              } else if (caseNo === 2) {
+                // Split widget after already-emitted \n\n keeps live deltas flowing without text.replace.
+                send(11, "delta.text_append", { message_id: "p-2", text: "Part 1\n\n" });
+                send(12, "delta.text_append", { message_id: "p-2", text: "[" });
+                send(13, "delta.text_append", {
+                  message_id: "p-2",
+                  text: "[hatch_widget:widget-pending]]",
+                });
+                send(14, "delta.text_append", { message_id: "p-2", text: "\n\nPart 2" });
+                send(15, "delta.message_done", {
+                  message_id: "p-2",
+                  status: "completed",
+                  text: "Part 1\n\n[[hatch_widget:widget-pending]]\n\nPart 2",
+                });
+              } else if (caseNo === 3) {
+                // Inline widget before punctuation keeps live streaming alive; final reconciles spacing.
+                send(21, "delta.text_append", { message_id: "p-3", text: "Before " });
+                send(22, "delta.text_append", {
+                  message_id: "p-3",
+                  text: "[[hatch_widget:a]]",
+                });
+                send(23, "delta.text_append", { message_id: "p-3", text: ", after" });
+                send(24, "delta.text_append", { message_id: "p-3", text: " and more" });
+                send(25, "delta.message_done", {
+                  message_id: "p-3",
+                  status: "completed",
+                  text: "Before [[hatch_widget:a]], after and more",
+                });
+              } else if (caseNo === 4) {
+                // Widget-only payload.text falls back to display_text; truly widget-only stays empty.
+                send(31, "delta.message_done", {
+                  message_id: "p-4",
+                  status: "completed",
+                  text: "[[hatch_widget:widget-pending]]",
+                  display_text: "From display_text",
+                });
+              } else if (caseNo === 5) {
+                // Truly widget-only message with no streamed text and no display_text stays empty.
+                send(41, "delta.message_done", {
+                  message_id: "p-5",
+                  status: "completed",
+                  text: "[[hatch_widget:widget-pending]]",
+                });
+              } else if (caseNo === 6) {
+                // In-turn delta.presentation survives message_done; late post-done media/duplicate never throw.
+                send(51, "delta.text_append", { message_id: "p-6", text: "Chart attached" });
+                send(52, "delta.presentation", {
+                  message_id: "p-6",
+                  media: [{ path: "/media/raw/chart.png", name: "chart.png" }],
+                });
+                send(53, "delta.message_done", {
+                  message_id: "p-6",
+                  status: "completed",
+                  text: "Chart attached",
+                });
+                send(54, "delta.presentation", {
+                  message_id: "p-6",
+                  media: [{ path: "/media/raw/late.png", name: "late.png" }],
+                });
+                send(55, "message.assistant", {
+                  message_id: "p-6",
+                  status: "completed",
+                  text: "Chart attached",
+                });
+              } else if (caseNo === 7) {
+                // Held-back trailing "[" flushes via #finishTurn when cancelled without message_done.
+                send(61, "delta.text_append", { message_id: "p-7", text: "Answer [" });
+              }
+            }, 10);
+            return;
+          }
+          if (ctx.pathname === "/chat/cancel") {
+            ctx.sendJson(200, { ok: true });
+            return;
+          }
+          if (ctx.pathname === "/chat/history") {
+            ctx.sendJson(200, { ok: true, result: { chat_events: [] } });
+            return;
+          }
+          ctx.sendJson(200, { ok: true });
+        },
+      },
+    });
+
+    await adapter.auth.handle({
+      harnessId: MUSE_APP_HARNESS_ID,
+      action: "loginStart",
+      methodId: MUSE_COOKIE_METHOD_ID,
+      secrets: { cookies: "hatch_sess=sess-alpha" },
+    });
+
+    const opened = await adapter.open({ kind: "create", cwd: dir });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const session = opened.value;
+    const out = collectOutputs(session);
+
+    const runTurn = async (id: string, prompt: string, cancelAfterStart = false) => {
+      const turnId = hostTurnIdSchema.parse(id);
+      const startedCount = out.items.length;
+      await session.execute({
+        type: "turn.start",
+        turnId,
+        input: [{ type: "text", text: prompt }],
+      });
+      if (cancelAfterStart) {
+        await out.waitFor(
+          (o) => o.kind === "event" && o.event.type === "item.updated" && o.event.turnId === turnId,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        await session.execute({ type: "turn.cancel", turnId });
+      }
+      await out.waitFor(
+        (o) => o.kind === "event" && o.event.type === "turn.completed" && o.event.turnId === turnId,
+      );
+      const turnEvents = out.items
+        .slice(startedCount)
+        .flatMap((o) =>
+          o.kind === "event" && "turnId" in o.event && o.event.turnId === turnId ? [o.event] : [],
+        );
+      const projector = new CodexTurnProjector({
+        threadId: "thread-muse",
+        turnId,
+        cwd: dir,
+        startedAtMs: Date.now(),
+      });
+      const wireMessages = turnEvents.flatMap((event) => {
+        if (
+          event.type === "session.state.changed" ||
+          event.type === "session.accountCredits.changed" ||
+          event.type === "turn.autonomous.completed"
+        ) {
+          return [];
+        }
+        return projector.project(event).messages;
+      });
+      const streamedDeltas = wireMessages
+        .filter((msg) => msg.method === "item/agentMessage/delta")
+        .map((msg) => String((msg.params as Record<string, unknown>).delta ?? ""))
+        .join("");
+      const completedAgent = wireMessages.findLast(
+        (msg) =>
+          msg.method === "item/completed" &&
+          (msg.params as { item?: { type?: string } }).item?.type === "agentMessage",
+      );
+      const finalText = String(
+        (completedAgent?.params as { item?: { text?: string } } | undefined)?.item?.text ?? "",
+      );
+      const replaces = turnEvents.filter(
+        (event) => event.type === "item.updated" && event.update.type === "text.replace",
+      );
+      return { streamedDeltas, finalText, replaces };
+    };
+
+    const r1 = await runTurn("proj-1", "1");
+    expect(r1.replaces).toHaveLength(0);
+    expect(r1.streamedDeltas).toBe("Intro\n[Muse](https://muse.ai)\nTail");
+    expect(r1.finalText).toBe("Intro\n[Muse](https://muse.ai)\nTail");
+
+    const r2 = await runTurn("proj-2", "2");
+    expect(r2.replaces).toHaveLength(0);
+    expect(r2.streamedDeltas).toBe("Part 1\n\nPart 2");
+    expect(r2.finalText).toBe("Part 1\n\nPart 2");
+
+    const r3 = await runTurn("proj-3", "3");
+    expect(r3.streamedDeltas).toBe("Before , after and more");
+    expect(r3.finalText).toBe("Before, after and more");
+    expect(r3.replaces).toHaveLength(1);
+
+    const r4 = await runTurn("proj-4", "4");
+    expect(r4.finalText).toBe("From display_text");
+
+    const r5 = await runTurn("proj-5", "5");
+    expect(r5.finalText).toBe("");
+
+    const r6 = await runTurn("proj-6", "6");
+    expect(r6.finalText).toBe("Chart attached\n\n[Media] chart.png (/media/raw/chart.png)");
+
+    const r7 = await runTurn("proj-7", "7", true);
+    expect(r7.replaces).toHaveLength(0);
+    expect(r7.streamedDeltas).toBe("Answer [");
+    expect(r7.finalText).toBe("Answer [");
 
     await session.close();
     await out.done;

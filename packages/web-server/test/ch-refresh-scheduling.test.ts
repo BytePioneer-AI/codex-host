@@ -6,7 +6,7 @@ import { it, type TestContext } from "node:test";
 import { ChRealtime } from "../src/ch-realtime.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { DataDir } from "../src/store.ts";
-import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
+import { EventHub, RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
@@ -28,6 +28,73 @@ it("refreshes usage for a followed thread on compaction", (t) => {
   realtime.follow("thread");
   host.changed("thread", "thread/compacted");
   assert.deepEqual(updates, ["thread"]);
+});
+
+it("keeps an accepted Turn's pending completion when the Host drops during debounce", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const host = new FakeChChannel();
+  const reads: string[] = [];
+  const waiting = new Set(["kept", "gone"]);
+  const realtime = new ChRealtime(host.realtime, {
+    awaitingFirstHistory: (id) => waiting.has(id),
+    thread: async (id) => {
+      reads.push(id);
+    },
+    usage: () => {},
+    catalog: async () => {},
+    connection: () => {},
+    reset: () => {},
+    error: (_, error) => {
+      throw error;
+    },
+  });
+  t.after(() => realtime.close());
+  host.changed("kept", "turn/completed");
+  host.changed("gone", "turn/completed");
+  host.connection(false);
+  waiting.delete("gone");
+  host.connection(true);
+  t.mock.timers.tick(200);
+  await settle();
+  assert.deepEqual(reads, ["kept"]);
+});
+
+it("bounds first history transport retries and resumes on reconnection without another Turn", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const host = new FakeChChannel();
+  const reads: string[] = [];
+  const errors: string[] = [];
+  let offline = true;
+  const realtime = new ChRealtime(host.realtime, {
+    awaitingFirstHistory: () => true,
+    thread: async (id) => {
+      reads.push(id);
+      if (id === "empty") throw new RpcError("host/initial-history-unavailable", "still empty");
+      if (offline) throw new RpcError("host/disconnected", "snapshot interrupted");
+    },
+    usage: () => {},
+    catalog: async () => {},
+    connection: () => {},
+    reset: () => {},
+    error: (id) => {
+      errors.push(id);
+    },
+  });
+  t.after(() => realtime.close());
+  host.changed("empty", "turn/completed");
+  host.changed("pending", "turn/completed");
+  for (const ms of [200, 1000, 5000]) {
+    t.mock.timers.tick(ms);
+    await settle();
+  }
+  assert.deepEqual(reads, ["empty", "pending", "pending"]);
+  assert.deepEqual(errors, ["pending", "pending"]);
+  host.connection(false);
+  offline = false;
+  host.connection(true);
+  t.mock.timers.tick(200);
+  await settle();
+  assert.deepEqual(reads, ["empty", "pending", "pending", "pending"]);
 });
 
 async function settle() {

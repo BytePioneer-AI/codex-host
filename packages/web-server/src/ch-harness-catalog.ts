@@ -740,8 +740,8 @@ export class ChHarnessCatalog {
       const ref = defaultModel ?? models[0]?.ref;
       if (ref) selection = { provider: first.id, model: harnessModelRefKey(ref) };
     }
-    // Keep the targeted authorization action reachable even with no routable Harness.
-    if (!selection && !failures.some((failure) => failure.credentialAccessRequired)) {
+    // Keep login, configuration, and authorization actions reachable even with no routable Harness.
+    if (!selection && !failures.some((failure) => failure.setupReason)) {
       const detail = failures.map((failure) => `${failure.name}: ${failure.message}`).join("; ");
       throw new RpcError("host/no-harness", detail || "CH has no ready session Harness.");
     }

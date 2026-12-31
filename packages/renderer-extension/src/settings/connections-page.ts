@@ -424,6 +424,13 @@ function renderConnectionInspector(
     const guidanceCode = connectionGuidanceCode(item.error);
     if (guidanceCode) {
       if (authPanelElement && !authPanelElement.hidden) {
+        if (guidanceCode === "configurationRequired" && item.error.message.trim()) {
+          const note = document.createElement("p");
+          note.className = "settings-connection-guidance-note";
+          note.setAttribute("role", "note");
+          note.textContent = item.error.message;
+          body.append(note);
+        }
         body.append(authPanelElement);
       } else {
         body.append(

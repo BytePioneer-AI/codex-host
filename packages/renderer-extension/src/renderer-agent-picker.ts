@@ -24,6 +24,7 @@ import { createRendererSettingsBrandGlyph, createRendererSettingsIcon } from "./
 import {
   rendererSettingsMessages,
   resolveRendererSettingsLocale,
+  type RendererSettingsLocale,
 } from "./settings/localization.js";
 import type { RendererAdapterStatus } from "./versioned-renderer-adapter.js";
 
@@ -31,9 +32,14 @@ import type { RendererAdapterStatus } from "./versioned-renderer-adapter.js";
 // English by longstanding convention in this file — only the newer
 // Main/More grouping copy below is localized, since it mirrors text the
 // user already sees (translated) on the Connections settings page.
-function pickerGroupMessages(): Pick<
+function pickerGroupMessages(locale?: RendererSettingsLocale): Pick<
   ReturnType<typeof rendererSettingsMessages>,
-  "locale" | "pickerMoreAgentsLabel" | "pickerManageLink"
+  | "locale"
+  | "pickerMoreAgentsLabel"
+  | "pickerManageLink"
+  | "connectionGoSignIn"
+  | "connectionGoConfigure"
+  | "connectionGoAuthorize"
 > & {
   readonly ownershipErrorLabel: string;
   readonly handoffSectionLabel: string;
@@ -42,7 +48,7 @@ function pickerGroupMessages(): Pick<
   readonly handoffTooltipSuffix: string;
 } {
   const languages = typeof navigator !== "undefined" ? navigator.languages : [];
-  const messages = rendererSettingsMessages(resolveRendererSettingsLocale(languages));
+  const messages = rendererSettingsMessages(locale ?? resolveRendererSettingsLocale(languages));
   const isZh = messages.locale === "zh-CN";
   return {
     ...messages,
@@ -1251,7 +1257,9 @@ export function renderRendererAgentPicker(
   ownershipError = false,
   handoffAvailable = false,
   role?: SidebarThreadRole,
+  locale?: RendererSettingsLocale,
 ): RendererAgentPickerView {
+  const groupMessages = pickerGroupMessages(locale);
   const effectiveHandoff = handoffAvailable && !ownershipError;
   const plugin = control.plugins.find(({ id }) => id === state.agent);
   const view = rendererAgentPickerView(
@@ -1297,13 +1305,13 @@ export function renderRendererAgentPicker(
     control.trigger,
     "aria-label",
     ownershipError
-      ? pickerGroupMessages().ownershipErrorLabel
+      ? groupMessages.ownershipErrorLabel
       : state.phase === "locked" && !effectiveHandoff
         ? `Agent: ${ariaLabelTarget}`
         : `Select Agent, current ${ariaLabelTarget}`,
   );
   const title = ownershipError
-    ? pickerGroupMessages().ownershipErrorLabel
+    ? groupMessages.ownershipErrorLabel
     : rendererAgentPickerTooltip(
         state,
         currentCodexAccount ?? undefined,
@@ -1326,8 +1334,7 @@ export function renderRendererAgentPicker(
     const selected = agent === state.agent && draftRole === undefined;
     const externalAgent = agent !== "codex" ? (agent as ExternalRendererAgent) : null;
     const showInstall = externalAgent !== null && view.downloadVisible[externalAgent] === true;
-    const showSetup =
-      !selected && externalAgent !== null && view.setupVisible[externalAgent] === true;
+    const showSetup = externalAgent !== null && view.setupVisible[externalAgent] === true;
     const showError = externalAgent !== null && view.errorVisible[externalAgent] === true;
     const actionVisible = showInstall || showSetup || showError;
     setDisabled(option.button, view.optionDisabled[agent] ?? true);
@@ -1361,7 +1368,7 @@ export function renderRendererAgentPicker(
       option.actionSlot.style.marginRight = "";
       option.actionSlot.style.pointerEvents = "none";
     }
-    option.check.style.visibility = selected ? "visible" : "hidden";
+    option.check.style.visibility = selected && !showSetup ? "visible" : "hidden";
     option.swap.style.visibility =
       boundHandoff && !selected && !option.button.disabled && !actionVisible ? "visible" : "hidden";
     const action = option.action;
@@ -1378,19 +1385,13 @@ export function renderRendererAgentPicker(
           ? availability[externalAgent]
           : "";
       const mode = showError ? "error" : showSetup ? "setup" : "install";
-      const isZh = pickerGroupMessages().locale === "zh-CN";
+      const isZh = groupMessages.locale === "zh-CN";
       const setupActionText =
         setupKind === "authenticationRequired"
-          ? isZh
-            ? "去登录"
-            : "Sign in"
+          ? groupMessages.connectionGoSignIn
           : setupKind === "configurationRequired"
-            ? isZh
-              ? "去配置"
-              : "Set up"
-            : isZh
-              ? "去授权"
-              : "Authorize";
+            ? groupMessages.connectionGoConfigure
+            : groupMessages.connectionGoAuthorize;
       const nextText = mode === "setup" ? setupActionText : showError ? "!" : "+";
       if (action.dataset.mode !== mode) action.dataset.mode = mode;
       if ((action.dataset.setupKind ?? "") !== setupKind) {

@@ -209,6 +209,56 @@ describe("Connections inspector guidance vs real failure presentation", () => {
     }
   });
 
+  it("keeps actionable configuration note visible alongside the auth panel for configurationRequired", async () => {
+    const harnessAuth = vi.fn(async (): Promise<HarnessAuthStatus> => ({
+      harnessId: "zcode" as never,
+      mode: "external-app",
+      authenticated: true,
+      activeAccountId: "acct-1",
+      accounts: [{ accountId: "acct-1", label: "ZCode User", isActive: true }],
+      methods: [{ id: "zcode-desktop", label: "Open ZCode", primitive: "external-app-handoff" }],
+    }));
+    const reason = "ZCode is signed in, but the account has no active plan or personal provider.";
+    const mounted = mountPage(
+      {
+        adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+        hosts: [
+          {
+            hostId: "local",
+            active: true,
+            agents: [
+              {
+                agent: "zcode",
+                plugin: { id: "zcode", name: "ZCode", version: "1.0.0" },
+                availability: "unavailable",
+                error: {
+                  code: "configurationRequired",
+                  message: reason,
+                  retryable: true,
+                },
+              },
+            ],
+          },
+        ],
+      },
+      { harnessAuth },
+    );
+    try {
+      mounted.root.querySelector<HTMLElement>('[data-connection-item="zcode"]')?.click();
+      await vi.waitFor(() => {
+        expect(mounted.root.querySelector('[data-harness-auth-panel="zcode"]')).not.toBeNull();
+      });
+      const inspector = mounted.root.querySelector(".settings-connection-inspector")!;
+      expect(inspector.querySelector(".settings-connection-guidance-note")?.textContent).toBe(
+        reason,
+      );
+      expect(inspector.querySelector(".settings-connection-error-summary")).toBeNull();
+      expect(inspector.querySelector(`a[href="${CODEXHOST_GITHUB_ISSUES_NEW_URL}"]`)).toBeNull();
+    } finally {
+      mounted.dispose();
+    }
+  });
+
   it("renders calm guidance card with recheck and collapsed diagnostics when no inline auth panel is available or auth returns -32078", async () => {
     const harnessAuth = vi.fn(async () => {
       throw Object.assign(new Error("Unsupported"), { code: -32078 });

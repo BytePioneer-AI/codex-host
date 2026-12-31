@@ -324,6 +324,30 @@ it("honors concurrent refreshes for different Harnesses and deduplicates the sam
   );
 });
 
+it("returns setup guidance instead of host/no-harness when all Harnesses need login or configuration", async (t) => {
+  for (const code of ["authenticationRequired", "configurationRequired"] as const) {
+    const { host, catalog } = fixture();
+    t.after(() => catalog.close());
+    const request = host.request.bind(host);
+    host.request = async <T>(method: string, params: Record<string, unknown>) => {
+      const value = await request<T>(method, params);
+      if (method !== "codexhost/harness/inspect") return value;
+      return {
+        status: "unavailable",
+        error: {
+          code,
+          message: `${code} guidance`,
+          retryable: false,
+        },
+      } as T;
+    };
+    const cold = await catalog.models();
+    assert.equal(cold.default, undefined);
+    assert.deepEqual(cold.routableProviders, []);
+    assert.equal(cold.failures.find(({ id }) => id === "fake")?.setupReason, code);
+  }
+});
+
 it("offers targeted authorization even when no Harness has a model yet", async (t) => {
   const { host, catalog, requests } = fixture();
   t.after(() => catalog.close());
@@ -770,7 +794,7 @@ it("retries model assembly when the directory changes while Codex inspection is 
     if (method === "codexhost/harness/inspect" && params.harnessId === "codex") {
       started.resolve();
       await release.promise;
-      return failed as T;
+      return startupFailure as T;
     }
     return request<T>(method, params);
   };
@@ -797,8 +821,8 @@ it("overlays sessionModels without mutating global failures and works when no gl
   let codexReady = true;
   host.request = async <T>(method: string, params: Record<string, unknown>) => {
     if (method === "codexhost/harness/inspect") {
-      if (params.harnessId === "fake") return failed as T;
-      if (params.harnessId === "codex" && !codexReady) return failed as T;
+      if (params.harnessId === "fake") return startupFailure as T;
+      if (params.harnessId === "codex" && !codexReady) return startupFailure as T;
     }
     return request<T>(method, params);
   };

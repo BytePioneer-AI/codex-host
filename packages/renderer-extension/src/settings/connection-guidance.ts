@@ -125,8 +125,10 @@ export function createConnectionGuidanceCard(
     details.className = "settings-connection-guidance-details";
     const summary = document.createElement("summary");
     summary.className = "settings-connection-guidance-details__summary";
-    const chevron = createRendererSettingsIcon("chevron-right", 13);
-    chevron.classList.add("settings-connection-guidance-details__chevron");
+    const chevron = document.createElement("span");
+    chevron.className = "settings-connection-guidance-details__chevron";
+    chevron.setAttribute("aria-hidden", "true");
+    chevron.append(createRendererSettingsIcon("chevron-right", 13));
     const label = document.createElement("span");
     label.textContent = messages.connectionGuidanceDetailsToggle;
     summary.append(chevron, label);

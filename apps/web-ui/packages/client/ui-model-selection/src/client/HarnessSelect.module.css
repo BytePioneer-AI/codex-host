@@ -414,9 +414,7 @@
   cursor: pointer;
   pointer-events: auto;
   touch-action: manipulation;
-  transition:
-    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
-    background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .setupButton:hover,
@@ -469,9 +467,6 @@
   white-space: nowrap;
   cursor: pointer;
   touch-action: manipulation;
-  transition:
-    color var(--dsw-duration-fast) var(--dsw-ease-out),
-    background-color var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .headerManageButton:hover,
@@ -581,9 +576,14 @@
     min-height: 40px;
   }
 
-  .setupButton,
+  .setupButton {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 4px 10px;
+  }
+
   .headerManageButton {
-    min-height: 32px;
+    min-height: 44px;
     padding: 4px 8px;
   }
 }
@@ -592,8 +592,7 @@
   .trigger,
   .rowButton,
   .handoffIcon,
-  .setupButton,
-  .headerManageButton {
+  .setupButton {
     transition: none;
   }
 }

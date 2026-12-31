@@ -256,6 +256,24 @@ describe("Renderer Agent picker presentation", () => {
       const piAction = picker.options.pi?.action;
       expect(piAction?.dataset.mode).toBe("error");
       expect(piAction?.textContent).toBe("!");
+
+      // Explicit locale overrides navigator.languages for setup action text and tooltip.
+      renderRendererAgentPicker(
+        picker,
+        { agent: "grok", phase: "draft" },
+        "ready",
+        false,
+        { grok: "authenticationRequired" },
+        null,
+        false,
+        false,
+        undefined,
+        "en",
+      );
+      expect(grokAction?.dataset.mode).toBe("setup");
+      expect(grokAction?.textContent).toBe("Sign in");
+      expect(grokAction?.title).toContain("open Settings to sign in");
+      expect(picker.options.grok?.check.style.visibility).toBe("hidden");
     } finally {
       picker.dispose();
     }

@@ -1575,7 +1575,16 @@
   }
 
   .settings-connection-group-divider--toggle,
-  .settings-connection-group-reset {
+  .settings-connection-group-reset,
+  .settings-connection-guidance-details__summary {
+    min-height: 44px;
+  }
+
+  .settings-connection-guidance-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
     min-height: 44px;
   }
 }
@@ -1820,6 +1829,18 @@
   width: fit-content;
 }
 
+.settings-connection-guidance-note {
+  margin: 0;
+  padding: 10px 12px;
+  color: var(--settings-text);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  background: var(--settings-guidance-bg);
+  border: 1px solid var(--settings-guidance-border);
+  border-radius: 8px;
+}
+
 .settings-connection-guidance-card {
   display: flex;
   flex-direction: column;
@@ -1900,6 +1921,10 @@
 }
 
 .settings-connection-guidance-details__chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
   transition: transform 140ms ease;
 }
 

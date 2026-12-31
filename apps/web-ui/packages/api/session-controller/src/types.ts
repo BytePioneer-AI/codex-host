@@ -59,6 +59,8 @@ export interface SessionListMetadata {
   readonly lastPromptAt: number | null;
   /** When false, hide this Session from regular sidebar lists unless pinned or opened directly. */
   readonly showInSidebar?: boolean | undefined;
+  /** A working directory allocated for this Session is not a project. */
+  readonly projectless?: boolean | undefined;
   /** Originating scheduled run metadata for schedule-created Sessions. */
   readonly scheduleRef?:
     | {

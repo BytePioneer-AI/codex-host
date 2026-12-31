@@ -39,6 +39,7 @@ import { createUserArtifact, DEFAULT_BLANK_EXCALIDRAW_CONTENT } from "../artifac
 import { artifactsStore, type ArtifactViewerMode } from "../artifacts-store.ts";
 import {
   groupArtifactsForLibrary,
+  resolveLibraryProjects,
   resolveOriginSession,
   type LibraryGroupBy,
 } from "../session-binding.ts";
@@ -300,7 +301,11 @@ export function ArtifactsLibraryPage({
     [lib.activeShares],
   );
 
-  const availableProjects = useMemo(() => extractLibraryProjects(lib.items), [lib.items]);
+  const libraryItems = useMemo(
+    () => resolveLibraryProjects(lib.items, sessionsState.byId),
+    [lib.items, sessionsState.byId],
+  );
+  const availableProjects = useMemo(() => extractLibraryProjects(libraryItems), [libraryItems]);
 
   const changedIds = useMemo(() => {
     if (isTrash || lastVisitAtMs === null) return new Set<string>();
@@ -317,13 +322,21 @@ export function ArtifactsLibraryPage({
     () =>
       isTrash
         ? lib.items
-        : filterLibraryItems(lib.items, {
+        : filterLibraryItems(libraryItems, {
             filters,
             activeShareArtifactIds,
             showChangedOnly,
             changedIds,
           }),
-    [activeShareArtifactIds, changedIds, filters, isTrash, lib.items, showChangedOnly],
+    [
+      activeShareArtifactIds,
+      changedIds,
+      filters,
+      isTrash,
+      lib.items,
+      libraryItems,
+      showChangedOnly,
+    ],
   );
 
   const groups = useMemo(
@@ -771,7 +784,7 @@ export function ArtifactsLibraryPage({
     <div ref={pageRef} className={css.page} data-artifacts-library="">
       {isBookView ? (
         <ArtifactProjectBookView
-          items={lib.items}
+          items={libraryItems}
           projectKey={bookProjectKey}
           activeArtifactId={bookActiveId}
           changedIds={changedIds}

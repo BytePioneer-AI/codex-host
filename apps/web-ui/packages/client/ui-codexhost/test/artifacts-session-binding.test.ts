@@ -14,6 +14,7 @@ import {
   matchesSessionId,
   parseArtifactSessionIdentity,
   projectShortName,
+  resolveLibraryProjects,
   resolveOriginSession,
   resolveSidebarTabTarget,
   shouldAutoOpenNewArtifact,
@@ -254,6 +255,35 @@ describe("origin session resolution & library grouping", () => {
     expect(resolveOriginSession(null, sessionsById)).toEqual({ status: "unlinked" });
     expect(projectShortName("/Users/demo/code/my-app/")).toBe("my-app");
     expect(projectShortName("C:\\work\\service\\")).toBe("service");
+  });
+
+  it("resolves missing project paths without relinking detached or projectless sessions", () => {
+    const items = [
+      makeArtifact({ id: "old", originThreadId: "thr_alive", projectPath: null }),
+      makeArtifact({ id: "remote", originThreadId: remoteSessionKey, projectPath: " " }),
+      makeArtifact({ id: "saved", originThreadId: "thr_alive", projectPath: "/original" }),
+      makeArtifact({ id: "deleted", originThreadId: "thr_gone", projectPath: null }),
+      makeArtifact({ id: "loose", originThreadId: "scratch", projectPath: null }),
+    ];
+    const sessions: SessionListState["byId"] = {
+      ...sessionsById,
+      ["scratch" as SessionId]: {
+        ...makeSessionSummary("scratch", "Notes", "/temporary/work"),
+        projectionValues: {
+          sessionListMetadata: { blank: false, lastPromptAt: null, projectless: true },
+        },
+      },
+    };
+    expect(resolveOriginSession("scratch", sessions)).not.toHaveProperty("projectPath");
+    const rows = resolveLibraryProjects(items, sessions);
+    expect(rows.map((row) => row.projectPath)).toEqual([
+      "/repo/billing",
+      "/remote/proj",
+      "/original",
+      null,
+      null,
+    ]);
+    expect(items[0]?.projectPath).toBeNull();
   });
 
   it("groups artifacts by session, project, and flat modes with deleted & unlinked handling", () => {

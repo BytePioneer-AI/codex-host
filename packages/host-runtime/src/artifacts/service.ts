@@ -93,9 +93,13 @@ export type ArtifactActiveTurnResolver = (
   threadId: HostThreadId,
 ) => Promise<string | null | undefined> | string | null | undefined;
 
+// An explicitly projectless Thread still has a working directory for file input.
+type ArtifactThreadCwd =
+  string | { readonly cwd: string; readonly projectless: true } | null | undefined;
+
 export type ArtifactThreadCwdResolver = (
   threadId: HostThreadId,
-) => Promise<string | null | undefined> | string | null | undefined;
+) => Promise<ArtifactThreadCwd> | ArtifactThreadCwd;
 
 export interface ResolvedArtifactGroupContext {
   readonly roomId: GroupRoomId;
@@ -467,13 +471,18 @@ export class ArtifactsService {
     return undefined;
   }
 
-  async #resolveThreadCwd(threadId: HostThreadId): Promise<string | null> {
+  async #resolveThreadCwd(
+    threadId: HostThreadId,
+    purpose: "project" | "file" = "project",
+  ): Promise<string | null> {
     for (const resolver of this.#threadCwdResolvers) {
       try {
         const candidate = await resolver(threadId);
-        if (typeof candidate === "string" && candidate.trim().length > 0) {
-          return path.resolve(candidate.trim());
-        }
+        if (!candidate) continue;
+        if (typeof candidate !== "string" && candidate.projectless && purpose === "project")
+          return null;
+        const cwd = typeof candidate === "string" ? candidate : candidate.cwd;
+        if (cwd.trim()) return path.resolve(cwd.trim());
       } catch (error) {
         this.#options.diagnose?.(error);
       }
@@ -559,7 +568,7 @@ export class ArtifactsService {
   }
 
   async #requireWorkspaceRootRealPath(threadId: HostThreadId): Promise<string> {
-    const cwd = await this.#resolveThreadCwd(threadId);
+    const cwd = await this.#resolveThreadCwd(threadId, "file");
     if (!cwd) {
       throw forbidden(
         "Disk file ingestion requires a resolved workspace directory for the calling session",

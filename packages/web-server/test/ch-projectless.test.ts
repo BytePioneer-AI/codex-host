@@ -79,6 +79,22 @@ it("keeps an unselected draft directory-free, commits through the owner, and nev
   assert.equal(new Set(paths).size, 2);
 });
 
+it("keeps a Desktop-only projectless assignment in both the Session list and opened history", async (t) => {
+  const { root, host, call } = setup(t);
+  host.add("scratch", join(root, "scratch"), "Scratch", false);
+  host.projectSnapshot.projectless.push("selected");
+  type Projections = { values: { sessionListMetadata: { projectless?: boolean } } };
+  const list = await call<{ items: Array<{ sessionId: string; projections: Projections }> }>(
+    "session/list",
+  );
+  const metadata = (id: string) =>
+    list.items.find((row) => row.sessionId === id)?.projections.values.sessionListMetadata;
+  assert.equal(metadata("scratch")?.projectless, true);
+  assert.equal(metadata("selected")?.projectless, undefined);
+  const opened = await call<Projections>("session/projections", { sessionId: "scratch" });
+  assert.equal(opened.values.sessionListMetadata.projectless, true);
+});
+
 it("defaults only known local Session terminals to home without assigning a workspace", async (t) => {
   const { root, host, sessions, selected, workspaces, call } = setup(t);
   const noDirectory = host.add("no-directory", root, "No directory", false);

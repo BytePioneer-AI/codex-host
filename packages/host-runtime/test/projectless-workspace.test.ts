@@ -609,6 +609,16 @@ describe("owner-allocated projectless execution directories", () => {
       assignments: {},
       projectless: expect.arrayContaining(threads.map((thread) => thread.id)),
     });
+    // An allocated directory permits file input but must not become a library project.
+    const source = threads[0]!;
+    const diskPath = path.join(source.cwd, "work", "notes.md");
+    await writeFile(diskPath, "# Notes");
+    const { artifact } = await fixture.host.artifacts.createFromCli({
+      threadId: source.id,
+      title: "Notes",
+      diskFiles: [{ path: "document.md", diskPath }],
+    });
+    expect(artifact).toMatchObject({ originThreadId: source.id, projectPath: null });
     expect(await readFile(nativeFile, "utf8")).toBe(native);
     await closeFixture(fixture);
     const store = new MappingStore({ directory: path.join(home, "store") });

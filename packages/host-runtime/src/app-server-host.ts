@@ -608,6 +608,7 @@ type LocalThreadCatalog = {
   sharedOwners?: ReadonlyMap<string, string>;
 };
 
+import { artifactThreadWorkspace, nativeArtifactWorkspace } from "./artifacts/host-bridge.js";
 import { isArtifactsMethod } from "./artifacts/index.js";
 import { ClientChannelEvents } from "./client-channel-events.js";
 import {
@@ -2202,15 +2203,14 @@ export class AppServerHost {
         this.#externalRuntime.get(id)?.admittingTurnId ??
         this.#liveActiveOfficialTurnId(id),
       resolveThreadCwd: async (id) => {
-        const externalCwd = this.#externalRuntime.get(id)?.record.cwd;
-        if (externalCwd) return externalCwd;
-        const stored = await this.#repository.findSummary(id).catch(() => undefined);
-        if (stored?.cwd) return stored.cwd;
-        if (!options.externalOnly) {
-          const official = await this.#readThreadMetadata(id).catch(() => null);
-          if (official?.cwd) return official.cwd;
-        }
-        return undefined;
+        const external =
+          this.#externalRuntime.get(id)?.record ??
+          (await this.#repository.findSummary(id).catch(() => undefined));
+        if (external?.cwd) return artifactThreadWorkspace(external);
+        // The shared owner can read native metadata without an attached Desktop.
+        if (options.externalOnly && !options.officialRuntimeScope) return undefined;
+        const official = await this.#readThreadMetadata(id).catch(() => null);
+        return nativeArtifactWorkspace(id, official, options.environment ?? process.env);
       },
       clientEvents: this.clientEvents,
       writeNotification: (message) => this.#writer.json(message),

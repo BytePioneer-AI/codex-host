@@ -49,7 +49,7 @@ Host 在当前 Runtime 中为源 Thread 设置内存守卫，拟承接订阅的�
 
 ## 双通道注入与边界
 
-由 `packages/host-runtime/src/thread-handoff-executor.ts` 统一执行四向交接（`Codex ↔ 外部 Harness`、`外部 A ↔ 外部 B`、`Codex → Codex`），仅以 `status === "completed"` 的 Turn 作为有效交接边界，且仅当 `livePlan.turnId` 落在边界内才附带实时 Plan：
+由 `packages/host-runtime/src/thread-handoff-executor.ts` 统一执行四向交接（`Codex ↔ 外部 Harness`、`外部 A ↔ 外部 B`、`Codex → Codex`），以任意已结算终态 Turn（`status !== "inProgress"`，包含 `completed`、`interrupted`、`failed` 与 `unknown`）作为有效交接边界，继续拦截进行中（`inProgress`）轮次，且仅当 `livePlan.turnId` 落在边界内才附带实时 Plan：
 
 - **重绑群座位时的目标上下文**：`executeThreadHandoff` 在读取源 Thread 后、构建交接包前，通过 `resolveHandoffTargetContext` 遍历源 Thread 命中的全部本地群成员座位并逐个解析有效工作目录；显式 `expectedGroupMember` 指定房间/座位时校验该座位仍指向源 Thread，未指定时匹配所有包含该本地活动成员的房间。席位目录比较按解析符号链接后的实际路径进行；可解析且含 `..` 路径段的目录复用预检的物理路径创建目标并复核重绑，防止适配器先折叠 `..` 后进入另一个目录，比较键的 Windows 小写形式不用于创建目标。普通目录别名和不可解析路径仍保留原始写法，非群交接不受此规则影响；预检时匹配的席位目录一致时解析结果用于目标创建与标题，交接包的历史目录仍使用源 `sourceCwd`；预检发现目录不一致时抛出冲突错误，不创建目标线程。自动匹配跳过带 `hostId` 的远端席位，显式指定这类席位会被拒绝；远端席位 reset 仍保留其远端工作区。群席位同步路径以严格模式读取群房间列表与锁内房间记录：房间文件损坏或不可读时在创建目标前抛错，与确认没有匹配席位的源上下文回退区分开；非同步交接与普通 `listGroupRooms` 调用保持原有容错行为。目标创建后的严格列表读取失败返回不带房间或席位标识的批次错误，保留目标且不写入席位。锁内校验或交接准备（如读取待投递消息）失败的席位按实际房间计入 `groupRebindFailures` 并标注未更新任何群席位，不写入其他席位。确实没有匹配群或席位时沿用源 Thread 上下文。
 - **目标为官方 Codex**：通过官方 `thread/start` 创建新会话（如指定思考档位则写入 `config.model_reasoning_effort`；若源 Thread 绑定了自定义 Role，则同步传入 `developerInstructions` 并保存 `officialRoleSnapshot`），再调用原生 `thread/inject_items` 写入 `<handoff_context>`；注入失败时回滚清理新建 Thread、角色快照与交接记录。
@@ -57,7 +57,7 @@ Host 在当前 Runtime 中为源 Thread 设置内存守卫，拟承接订阅的�
 
 ## Web 与 Desktop 入口
 
-Web 的 Harness 选择器接受 `completed` 和 `unknown` 两种 `turn/end` 作为交接点。宿主在 Turn 映射中保存外部 Harness 实时报告的成功或取消结果，执行失败仍由 `failedTurns` 记录。如果轮次先成功、原生身份稍后才确定，宿主在匹配到该轮次时保存成功结果。只有原生历史结果为 `unknown` 时，回放才使用映射中的结果。仅有历史时间戳的轮次仍显示「已结束」。如果最近一轮失败或中断，选择器回溯到前一个可交接的轮次。
+Web 的 Harness 选择器与单轮操作栏接受任意已结算终态 `turn/end`（`completed`、`interrupted`、`aborted`、`error`、`failed`、`max-tokens`、`unknown`）作为交接点，并继续拦截尚未结束的进行中轮次。宿主在 Turn 映射中保存外部 Harness 实时报告的成功或取消结果，执行失败仍由 `failedTurns` 记录。如果轮次先成功、原生身份稍后才确定，宿主在匹配到该轮次时保存成功结果。只有原生历史结果为 `unknown` 时，回放才使用映射中的结果。仅有历史时间戳的轮次仍显示「已结束」。
 
 - **Web 网关与前端**（`packages/web-server/src/ch-thread-handoff.ts`、`apps/web-ui`）：
   - `session/handoff` 解析消息边界 `atSeq`（缺省时取最新已完成轮次）并透传 `rebindGroupMembers`、`rebindWatches` 与可选 `expectedGroupMember`，对省略 `rebindWatches` 且非角色交接的请求自动协商 `watchRebindV1` 后调用 `codexhost/thread/handoff`，完成后通过 `refreshAfterCurrent()` 等待并避开交接前在途的旧目录刷新，主动发布新会话及其继承父边投影。若源会话为群成员（或群列表状态尚未确认），交接弹窗默认展示「同步切换群成员会话」开关，本地群聊页成员操作菜单亦提供「交接至其他 Agent」直接入口；席位重绑成功后无需移出重加即可继续在群聊中正常对话，若目标会话已创建但席位重绑部分或全部失败，前端保留目标会话并提示用户打开新会话或进入单独重试重绑恢复流程。

@@ -621,7 +621,7 @@ it("rejects drafts, invalid params, empty histories, and retired views without c
   );
 });
 
-it("falls back to the last completed or unknown Turn when trailing loaded Turns failed or were interrupted", async (t) => {
+it("hands off at the latest settled Turn when trailing loaded Turns failed or were interrupted", async (t) => {
   for (const outcome of [undefined, { status: "unknown" as const }]) {
     const { host, source, makeSessions } = fixture(t, 4);
     if (outcome) defined(source.turns[1]).codexhostTurnOutcome = outcome;
@@ -637,18 +637,17 @@ it("falls back to the last completed or unknown Turn when trailing loaded Turns 
     assert.equal(created.sessionId, "handoff-1");
     assert.deepEqual(host.requests.find((r) => r.method === THREAD_HANDOFF_METHOD)?.params, {
       sourceThreadId: source.id,
-      lastTurnId: "native-1",
+      lastTurnId: "native-3",
       targetHarnessId: "codex",
     });
   }
 });
 
-it("omits lastTurnId when all loaded Turns failed or were interrupted but earlier history exists", async (t) => {
-  // PAGE_TURNS is 5, so 6 Turns leaves the only completed Turn in an unloaded earlier page.
-  const { host, source, makeSessions } = fixture(t, 6);
-  for (let i = 1; i < source.turns.length; i += 1) {
-    defined(source.turns[i]).status = i === source.turns.length - 1 ? "interrupted" : "failed";
-  }
+it("hands off when all loaded Turns failed or were interrupted", async (t) => {
+  const { host, source, makeSessions } = fixture(t, 2);
+  defined(source.turns[0]).status = "failed";
+  defined(source.turns[0]).error = { message: "rate limit exceeded" };
+  defined(source.turns[1]).status = "interrupted";
   const { call } = makeSessions();
 
   const created = await call<{ sessionId: string }>("session/handoff", {
@@ -656,18 +655,16 @@ it("omits lastTurnId when all loaded Turns failed or were interrupted but earlie
     targetHarnessId: "codex",
   });
   assert.equal(created.sessionId, "handoff-1");
-  const params = defined(host.requests.find((r) => r.method === THREAD_HANDOFF_METHOD)).params;
-  assert.deepEqual(params, {
+  assert.deepEqual(host.requests.find((r) => r.method === THREAD_HANDOFF_METHOD)?.params, {
     sourceThreadId: source.id,
+    lastTurnId: "native-1",
     targetHarnessId: "codex",
   });
-  assert.equal("lastTurnId" in params, false);
 });
 
-it("returns session/handoff-unavailable when all Turns failed or were interrupted and no earlier history exists", async (t) => {
-  const { host, source, makeSessions } = fixture(t, 2);
-  defined(source.turns[0]).status = "failed";
-  defined(source.turns[1]).status = "interrupted";
+it("returns session/handoff-unavailable when the only Turn is still in progress and no earlier history exists", async (t) => {
+  const { host, source, makeSessions } = fixture(t, 1);
+  defined(source.turns[0]).status = "inProgress";
   const { rpc } = makeSessions();
 
   const result = await rpc.dispatch("session/handoff", {

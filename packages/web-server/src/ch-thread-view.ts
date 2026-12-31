@@ -382,9 +382,7 @@ function outcome(turn: ChTurn): TurnOutcomeShape {
 }
 
 function isEligibleHandoffTurnEnd(event: WireEvent): boolean {
-  if (event.type !== "turn/end") return false;
-  const kind = (event.data as { reason?: { kind?: unknown } } | undefined)?.reason?.kind;
-  return kind === "completed" || kind === "unknown";
+  return event.type === "turn/end";
 }
 
 export type ChHandoffTurnBoundary =

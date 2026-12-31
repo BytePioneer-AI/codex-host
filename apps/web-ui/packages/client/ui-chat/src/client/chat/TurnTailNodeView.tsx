@@ -76,15 +76,19 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
       }
     }
     if (latestCompletedTurn !== data.turn) return false;
-    if (data.closing === null) return !data.branchUnavailable;
+    if (data.closing === null) return !data.branchUnavailable || handoffAt !== undefined;
     const last = lastContent(snapshot, data.turn, false);
-    if (last?.kind !== "assistant-step") return !data.branchUnavailable;
+    if (last?.kind !== "assistant-step") return !data.branchUnavailable || handoffAt !== undefined;
     const block = last.data.blocks.findLast(
       (candidate) =>
         (candidate.kind !== "text" && candidate.kind !== "reasoning") ||
         candidate.text.trim() !== "",
     );
-    return !data.branchUnavailable || (block !== undefined && hasAssistantReplyContent([block]));
+    return (
+      !data.branchUnavailable ||
+      handoffAt !== undefined ||
+      (block !== undefined && hasAssistantReplyContent([block]))
+    );
   });
   const turn =
     node.location.kind === "turn" || node.location.kind === "step" ? node.location.turn : undefined;
@@ -95,7 +99,7 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
   const tail = readOnly === true ? null : renderSlot("conversation.chat.turnTail", owner);
   const canFork = messageFork !== undefined || forkAt !== undefined;
   const canShowTurnBoundaryActions =
-    closing !== null || (!data.branchUnavailable && (canFork || handoffAt !== undefined));
+    closing !== null || handoffAt !== undefined || (!data.branchUnavailable && canFork);
   if (!canShowTurnBoundaryActions)
     return tail === null ? null : (
       <div className={css.root} data-turn-tail={data.turn}>

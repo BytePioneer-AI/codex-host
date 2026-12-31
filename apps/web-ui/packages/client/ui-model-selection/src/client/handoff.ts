@@ -23,7 +23,7 @@ export interface ResolvedHandoffPoint {
   readonly atSeq?: number;
 }
 
-/** A historical end can bound a handoff even when its execution result is unknown. */
+/** Any settled terminal Turn (`turn/end`) can bound a handoff, while in-progress turns stay blocked. */
 export function resolveHandoffPoint(
   session: HandoffSessionSnapshotLike | undefined,
   window: HandoffEventWindowLike | undefined,
@@ -31,16 +31,11 @@ export function resolveHandoffPoint(
   if (session === undefined || window === undefined || session.openState !== "open") {
     return { status: session?.running === true ? "pending" : "unavailable" };
   }
-  let sawLaterEnd = false;
   for (let i = window.entries.length - 1; i >= 0; i -= 1) {
     const event = window.entries[i]?.event;
-    if (event?.type !== "turn/end") continue;
-    const kind = event.data?.reason?.kind;
-    if (kind === "completed" || kind === "unknown") {
-      if (!sawLaterEnd) return { status: "ready" };
-      if (typeof event.seq === "number") return { status: "ready", atSeq: event.seq };
+    if (event?.type === "turn/end") {
+      return { status: "ready" };
     }
-    sawLaterEnd = true;
   }
   return window.hasMore
     ? { status: "ready" }

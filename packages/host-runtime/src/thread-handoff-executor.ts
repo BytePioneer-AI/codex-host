@@ -152,10 +152,10 @@ function resolveExternalPlan(
   let boundaryIndex = -1;
   if (lastTurnId !== undefined) {
     boundaryIndex = turns.findIndex((turn) => turn.id === lastTurnId);
-    if (boundaryIndex >= 0 && turns[boundaryIndex]?.status !== "completed") return null;
+    if (boundaryIndex >= 0 && turns[boundaryIndex]?.status === "inProgress") return null;
   } else {
     for (let index = turns.length - 1; index >= 0; index -= 1) {
-      if (turns[index]?.status === "completed") {
+      if (turns[index]?.status !== "inProgress") {
         boundaryIndex = index;
         break;
       }
@@ -449,7 +449,8 @@ export async function executeThreadHandoff(
   const latest = turns.at(-1);
   if (
     input.beginWatchRebind &&
-    latest?.status === "completed" &&
+    latest !== undefined &&
+    latest.status !== "inProgress" &&
     (params.lastTurnId === undefined || params.lastTurnId === latest.id)
   ) {
     try {

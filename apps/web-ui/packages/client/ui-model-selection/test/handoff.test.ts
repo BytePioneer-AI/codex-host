@@ -34,19 +34,22 @@ describe("resolveHandoffPoint", () => {
     ).toEqual({ status: "unavailable" });
   });
 
-  it.each(["completed", "unknown"])("accepts a %s end in a single-Turn history", (kind) => {
-    expect(
-      resolveHandoffPoint(
-        { openState: "open", running: false },
-        {
-          hasMore: false,
-          entries: [{ event: { type: "turn/end", seq: 4, data: { reason: { kind } } } }],
-        },
-      ),
-    ).toEqual({ status: "ready" });
-  });
+  it.each(["completed", "unknown", "aborted", "interrupted", "error"])(
+    "accepts a settled %s end in a single-Turn history",
+    (kind) => {
+      expect(
+        resolveHandoffPoint(
+          { openState: "open", running: false },
+          {
+            hasMore: false,
+            entries: [{ event: { type: "turn/end", seq: 4, data: { reason: { kind } } } }],
+          },
+        ),
+      ).toEqual({ status: "ready" });
+    },
+  );
 
-  it("is ready without an explicit cut when the latest ended Turn completed", () => {
+  it("is ready without an explicit cut when an earlier Turn ended while a new Turn is running", () => {
     expect(
       resolveHandoffPoint(
         { openState: "open", running: true },
@@ -62,56 +65,19 @@ describe("resolveHandoffPoint", () => {
     ).toEqual({ status: "ready" });
   });
 
-  it.each(["completed", "unknown"])("cuts at the previous %s end after an error", (kind) => {
+  it("is ready at the latest settled error or aborted Turn without backtracking", () => {
     expect(
       resolveHandoffPoint(
         { openState: "open", running: false },
         {
           hasMore: false,
           entries: [
-            { event: { type: "turn/end", seq: 10, data: { reason: { kind } } } },
+            { event: { type: "turn/end", seq: 10, data: { reason: { kind: "completed" } } } },
             { event: { type: "turn/end", seq: 20, data: { reason: { kind: "error" } } } },
           ],
         },
       ),
-    ).toEqual({ status: "ready", atSeq: 10 });
-  });
-
-  it("distinguishes failed or aborted histories from a running retry", () => {
-    expect(
-      resolveHandoffPoint(
-        { openState: "open", running: false },
-        {
-          hasMore: false,
-          entries: [
-            { event: { type: "turn/end", seq: 20, data: { reason: { kind: "aborted" } } } },
-          ],
-        },
-      ),
-    ).toEqual({ status: "unavailable" });
-
-    expect(
-      resolveHandoffPoint(
-        { openState: "open", running: false },
-        {
-          hasMore: false,
-          entries: [{ event: { type: "turn/end", seq: 20, data: { reason: { kind: "error" } } } }],
-        },
-      ),
-    ).toEqual({ status: "unavailable" });
-
-    expect(
-      resolveHandoffPoint(
-        { openState: "open", running: true },
-        {
-          hasMore: false,
-          entries: [
-            { event: { type: "turn/end", seq: 20, data: { reason: { kind: "error" } } } },
-            { event: { type: "turn/start", seq: 21 } },
-          ],
-        },
-      ),
-    ).toEqual({ status: "pending" });
+    ).toEqual({ status: "ready" });
   });
 
   it("remains ready when older pages exist outside the loaded window", () => {
@@ -120,7 +86,7 @@ describe("resolveHandoffPoint", () => {
         { openState: "open", running: false },
         {
           hasMore: true,
-          entries: [{ event: { type: "turn/end", seq: 20, data: { reason: { kind: "error" } } } }],
+          entries: [{ event: { type: "turn/start", seq: 20 } }],
         },
       ),
     ).toEqual({ status: "ready" });

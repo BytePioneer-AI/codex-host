@@ -24,6 +24,11 @@ import {
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
   VOICE_PREPARE_METHOD,
+  VOICE_INPUT_BUTTON_SET_METHOD,
+  VOICE_LOCAL_MODEL_STATUS_METHOD,
+  VOICE_LOCAL_MODEL_DOWNLOAD_METHOD,
+  VOICE_LOCAL_MODEL_CANCEL_METHOD,
+  VOICE_LOCAL_MODEL_REMOVE_METHOD,
 } from "@codexhost/shared-contracts/constants";
 import type {
   AnnualReportPromptGetParams,
@@ -91,6 +96,7 @@ import type {
   UpdateCheckResult,
   VoiceConfigSnapshot,
   VoiceConfigUpdateParams,
+  VoiceLocalModelStatus,
   VoiceStatusResult,
   VoiceTranscribeResult,
   WebAccessRouteKind,
@@ -648,6 +654,21 @@ export const voiceApi = {
     call<VoiceStatusResult>("codexhost/voice/status", { includeAudioFormat: true }),
   getConfig: async (): Promise<VoiceConfigSnapshot> =>
     call<VoiceConfigSnapshot>(VOICE_CONFIG_GET_METHOD, {}),
+  setInputButtonHidden: async (hidden: boolean): Promise<VoiceConfigSnapshot> => {
+    const saved = await call<VoiceConfigSnapshot>(VOICE_INPUT_BUTTON_SET_METHOD, { hidden });
+    notifyVoiceStatusChanged();
+    return saved;
+  },
+  localModel: {
+    status: async (): Promise<VoiceLocalModelStatus> =>
+      call<VoiceLocalModelStatus>(VOICE_LOCAL_MODEL_STATUS_METHOD, {}),
+    download: async (): Promise<VoiceLocalModelStatus> =>
+      call<VoiceLocalModelStatus>(VOICE_LOCAL_MODEL_DOWNLOAD_METHOD, {}),
+    cancel: async (): Promise<VoiceLocalModelStatus> =>
+      call<VoiceLocalModelStatus>(VOICE_LOCAL_MODEL_CANCEL_METHOD, {}),
+    remove: async (): Promise<VoiceLocalModelStatus> =>
+      call<VoiceLocalModelStatus>(VOICE_LOCAL_MODEL_REMOVE_METHOD, {}),
+  },
   setConfig: async (input: VoiceConfigUpdateParams): Promise<VoiceConfigSnapshot> => {
     const saved = await call<VoiceConfigSnapshot>(
       VOICE_CONFIG_SET_METHOD,

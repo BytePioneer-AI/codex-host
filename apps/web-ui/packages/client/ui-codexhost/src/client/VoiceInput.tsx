@@ -3,6 +3,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
   type MouseEvent,
 } from "react";
@@ -42,6 +43,7 @@ import {
   type VoicePrimaryAction,
 } from "./voice-status-store.ts";
 import css from "./VoiceInput.module.css";
+import { isVoiceButtonVisible, resolveVoiceButtonClick } from "./voice-button-behavior.ts";
 
 export {
   fallbackVoiceTranslate,
@@ -65,6 +67,7 @@ export interface VoiceInputFace {
   voice: VoiceInputLike;
   blocks: ComposerBlocks;
   tray: VoiceTray;
+  openSettings: () => void;
 }
 export interface VoiceActivityFace {
   voice: VoiceInputLike;
@@ -105,6 +108,7 @@ export function VoiceInputButton({
   inputActions,
   useInput,
   useSession,
+  openSettings,
   t,
 }: PropsRuntime<"conversation.input.right"> & Locale & VoiceInputFace) {
   const state = useVoiceState(voice, sessionId);
@@ -113,10 +117,15 @@ export function VoiceInputButton({
     getCachedVoiceStatusSnapshot,
   );
   const available = voiceStatus.available;
+  const [setupOpen, setSetupOpen] = useState(false);
   const stacked = useVoiceTray(tray, sessionId);
   const entryRef = useRef<HTMLSpanElement>(null);
   const live = isLive(state);
-  const visible = live || (available && state.phase === "idle");
+  const visible = isVoiceButtonVisible({
+    live,
+    hidden: voiceStatus.hideInputButton === true,
+    phase: state.phase,
+  });
   const block = useMemo(() => blocks.storeFor(sessionId), [blocks, sessionId]);
   const blocked = useSyncExternalStore(block.subscribe, block.getSnapshot) !== undefined;
   const busy = useInput((s) => s.phase !== "plain");
@@ -183,6 +192,24 @@ export function VoiceInputButton({
   }, [tray, sessionId, visible, live]);
 
   useEffect(() => () => tray.delete(sessionId), [tray, sessionId]);
+  useEffect(() => {
+    if (available || live || voiceStatus.hideInputButton) setSetupOpen(false);
+  }, [available, live, voiceStatus.hideInputButton]);
+  useEffect(() => {
+    if (!setupOpen) return;
+    const closeOutside = (event: PointerEvent): void => {
+      if (!entryRef.current?.contains(event.target as Node)) setSetupOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setSetupOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOutside, true);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside, true);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [setupOpen]);
 
   if (!visible) return null;
   return (
@@ -191,6 +218,7 @@ export function VoiceInputButton({
       className={css.entry}
       data-composer-tray={stacked ? "stacked" : "inline"}
       data-live={live && !stacked ? "" : undefined}
+      data-setup-open={setupOpen ? "" : undefined}
     >
       {live && !stacked ? (
         <VoiceRecorder
@@ -202,18 +230,54 @@ export function VoiceInputButton({
           t={t}
         />
       ) : (
-        <Tooltip portal side="top" label={t("voice.label")} shortcutKeys={VOICE_SHORTCUT_KEYS}>
+        <Tooltip
+          portal
+          side="top"
+          label={t("voice.label")}
+          shortcutKeys={VOICE_SHORTCUT_KEYS}
+          disabled={!available || locked}
+        >
           <button
             type="button"
             className={css.icon}
             aria-label={t("voice.label")}
-            disabled={locked}
+            aria-expanded={available ? undefined : setupOpen}
+            disabled={locked && available}
             onMouseDown={keepDesktopFocus}
-            onClick={() => void voice.start(sessionId)}
+            onClick={() => {
+              if (resolveVoiceButtonClick(available) === "start") void voice.start(sessionId);
+              else setSetupOpen((open) => !open);
+            }}
           >
             <IconMicrophoneOutlineMedium size={16} />
           </button>
         </Tooltip>
+      )}
+      {setupOpen && !available && state.phase === "idle" && (
+        <div
+          className={css.setupPopover}
+          role="dialog"
+          aria-label={t("voice.setup.title")}
+          data-voice-setup-popover
+        >
+          <div className={css.setupTitle}>{t("voice.setup.title")}</div>
+          <p className={css.setupBody}>{t("voice.setup.body")}</p>
+          <div className={css.setupActions}>
+            <button
+              type="button"
+              className={css.primary}
+              onClick={() => {
+                setSetupOpen(false);
+                openSettings();
+              }}
+            >
+              {t("voice.setup.configure")}
+            </button>
+            <button type="button" className={css.quietButton} onClick={() => setSetupOpen(false)}>
+              {t("voice.setup.dismiss")}
+            </button>
+          </div>
+        </div>
       )}
     </span>
   );

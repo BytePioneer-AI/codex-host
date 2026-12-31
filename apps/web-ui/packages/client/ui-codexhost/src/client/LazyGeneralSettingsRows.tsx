@@ -8,6 +8,7 @@ import type {
   ProjectlessWorkspaceRow,
   ShellMenuBarRow,
   ShellZoomRow,
+  VoiceInputButtonRow,
   VoiceSettingsRow,
   WallpaperRow,
 } from "./GeneralSettingsRows.tsx";
@@ -21,6 +22,9 @@ const LoadedNotificationsRow = lazy(async () => ({
 }));
 const LoadedVoiceSettingsRow = lazy(async () => ({
   default: (await loadGeneralSettingsRows()).VoiceSettingsRow,
+}));
+const LoadedVoiceInputButtonRow = lazy(async () => ({
+  default: (await loadGeneralSettingsRows()).VoiceInputButtonRow,
 }));
 const LoadedWallpaperRow = lazy(async () => ({
   default: (await loadGeneralSettingsRows()).WallpaperRow,
@@ -56,6 +60,16 @@ export function LazyVoiceSettingsRow(props: ComponentProps<typeof VoiceSettingsR
   return (
     <Suspense fallback={null}>
       <LoadedVoiceSettingsRow {...props} />
+    </Suspense>
+  );
+}
+
+export function LazyVoiceInputButtonRow(
+  props: ComponentProps<typeof VoiceInputButtonRow>,
+): ReactNode {
+  return (
+    <Suspense fallback={null}>
+      <LoadedVoiceInputButtonRow {...props} />
     </Suspense>
   );
 }

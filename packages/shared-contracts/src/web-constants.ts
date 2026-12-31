@@ -124,6 +124,11 @@ export const ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD =
 export const VOICE_CONFIG_GET_METHOD = "codexhost/voice/config/get";
 export const VOICE_CONFIG_SET_METHOD = "codexhost/voice/config/set";
 export const VOICE_PREPARE_METHOD = "codexhost/voice/prepare";
+export const VOICE_INPUT_BUTTON_SET_METHOD = "codexhost/voice/input-button/set";
+export const VOICE_LOCAL_MODEL_STATUS_METHOD = "codexhost/voice/local-model/status";
+export const VOICE_LOCAL_MODEL_DOWNLOAD_METHOD = "codexhost/voice/local-model/download";
+export const VOICE_LOCAL_MODEL_CANCEL_METHOD = "codexhost/voice/local-model/cancel";
+export const VOICE_LOCAL_MODEL_REMOVE_METHOD = "codexhost/voice/local-model/remove";
 
 export const PROJECTLESS_WORKSPACE_GET_METHOD = "codexhost/projectless-workspace/get";
 export const PROJECTLESS_WORKSPACE_SET_METHOD = "codexhost/projectless-workspace/set";

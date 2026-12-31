@@ -8,6 +8,13 @@ import {
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
   VOICE_PREPARE_METHOD,
+  VOICE_INPUT_BUTTON_SET_METHOD,
+  VOICE_LOCAL_MODEL_STATUS_METHOD,
+  VOICE_LOCAL_MODEL_DOWNLOAD_METHOD,
+  VOICE_LOCAL_MODEL_CANCEL_METHOD,
+  VOICE_LOCAL_MODEL_REMOVE_METHOD,
+  voiceInputButtonSetParamsSchema,
+  voiceLocalModelStatusSchema,
   voiceAudioMimeTypeSchema,
   voiceConfigSnapshotSchema,
   voiceConfigUpdateParamsSchema,
@@ -87,6 +94,59 @@ export function registerVoiceStatus(rpc: RpcRegistry, host: VoiceHost): void {
       throw new RpcError("voice/save-failed", "Could not save voice settings.");
     }
   });
+  rpc.register(VOICE_INPUT_BUTTON_SET_METHOD, async (args) => {
+    const parsed = voiceInputButtonSetParamsSchema.safeParse(args);
+    if (!parsed.success) {
+      throw new RpcError("voice/invalid-config", "Invalid voice input button settings.");
+    }
+    try {
+      return voiceConfigSnapshotSchema.parse(
+        await host.request(VOICE_INPUT_BUTTON_SET_METHOD, parsed.data),
+      );
+    } catch (error) {
+      if (hostIncompatible(error)) {
+        throw new RpcError(
+          "voice/host-incompatible",
+          "The current Host does not support voice settings.",
+        );
+      }
+      throw new RpcError("voice/save-failed", "Could not save voice settings.");
+    }
+  });
+  rpc.register(VOICE_LOCAL_MODEL_STATUS_METHOD, async () => {
+    try {
+      return voiceLocalModelStatusSchema.parse(
+        await host.request(VOICE_LOCAL_MODEL_STATUS_METHOD, {}),
+      );
+    } catch (error) {
+      if (hostIncompatible(error)) {
+        throw new RpcError(
+          "voice/host-incompatible",
+          "The current Host does not support local voice models.",
+        );
+      }
+      throw new RpcError("voice/unavailable", "Could not read the local voice model status.");
+    }
+  });
+  for (const method of [
+    VOICE_LOCAL_MODEL_DOWNLOAD_METHOD,
+    VOICE_LOCAL_MODEL_CANCEL_METHOD,
+    VOICE_LOCAL_MODEL_REMOVE_METHOD,
+  ] as const) {
+    rpc.register(method, async () => {
+      try {
+        return voiceLocalModelStatusSchema.parse(await host.request(method, {}));
+      } catch (error) {
+        if (hostIncompatible(error)) {
+          throw new RpcError(
+            "voice/host-incompatible",
+            "The current Host does not support local voice models.",
+          );
+        }
+        throw new RpcError("voice/unavailable", "Could not update the local voice model.");
+      }
+    });
+  }
 }
 
 /** An unknown method or parameters means an older Host; any other failure is reported as network. */

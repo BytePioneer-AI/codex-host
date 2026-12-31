@@ -1,0 +1,327 @@
+import { EventEmitter } from "node:events";
+import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ChildProcess } from "node:child_process";
+import {
+  LocalVoiceModelManager,
+  VoiceLocalModelError,
+  resetVoiceLocalModelManagersForTest,
+  voiceModelRoot,
+  type LocalVoiceModelDependencies,
+} from "../src/voice-local-model.js";
+import {
+  getVoiceConfig,
+  setVoiceConfig,
+  setVoiceInputButtonHidden,
+  transcribeVoice,
+  voiceStatus,
+} from "../src/voice-transcription.js";
+
+const dirs: string[] = [];
+
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  resetVoiceLocalModelManagersForTest();
+  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function tempDir(): Promise<string> {
+  const dir = join(tmpdir(), `voice-local-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  await mkdir(dir, { recursive: true });
+  dirs.push(dir);
+  return dir;
+}
+
+function byteStream(bytes: number): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(bytes));
+      controller.close();
+    },
+  });
+}
+
+async function fakeExtractor(archive: string, destination: string): Promise<void> {
+  if (archive.includes("runtime")) {
+    await mkdir(join(destination, "bin"), { recursive: true });
+    await writeFile(join(destination, "bin", "sherpa-onnx-offline"), "binary");
+  } else {
+    await writeFile(join(destination, "model.int8.onnx"), "model");
+    await writeFile(join(destination, "tokens.txt"), "tokens");
+  }
+}
+
+function fakeChild(options: { stayAlive?: boolean; text?: string } = {}): EventEmitter & {
+  stdout: EventEmitter;
+  stderr: EventEmitter;
+  kill: ReturnType<typeof vi.fn>;
+} {
+  const child = new EventEmitter() as EventEmitter & {
+    stdout: EventEmitter;
+    stderr: EventEmitter;
+    kill: ReturnType<typeof vi.fn>;
+  };
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.kill = vi.fn();
+  if (!options.stayAlive) {
+    queueMicrotask(() => {
+      child.stdout.emit(
+        "data",
+        Buffer.from(`${JSON.stringify({ text: options.text ?? "hello local" })}\n`),
+      );
+      child.emit("exit", 0, null);
+    });
+  }
+  return child;
+}
+
+async function waitForState(
+  manager: LocalVoiceModelManager,
+  state: string,
+  timeoutMs = 1000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (manager.getStatus().state === state) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error(`Timed out waiting for state ${state}; got ${manager.getStatus().state}`);
+}
+
+function dependencies(env: Record<string, string>, extra: LocalVoiceModelDependencies = {}) {
+  const fetcher = vi.fn(async (input: string | URL | Request) => {
+    const url = String(input);
+    const bytes = url.includes("runtime") ? 11 : 13;
+    return new Response(byteStream(bytes), { status: 200 });
+  });
+  const spawner = vi.fn(() => fakeChild() as unknown as ChildProcess);
+  return {
+    fetcher,
+    spawner,
+    deps: {
+      fetcher: fetcher as unknown as typeof fetch,
+      spawner: spawner as unknown as typeof import("node:child_process").spawn,
+      extractor: fakeExtractor,
+      platform: "darwin" as const,
+      arch: "arm64",
+      idleTimeoutMs: 60_000,
+      assetPlan: {
+        runtimeUrl: "https://example.invalid/runtime.tar.bz2",
+        runtimeBytes: 11,
+        modelUrl: "https://example.invalid/model.tar.bz2",
+        modelBytes: 13,
+      },
+      ...extra,
+    },
+  };
+}
+
+describe("local voice model state machine", () => {
+  it("downloads, verifies, extracts, lazily transcribes, and cleans up", async () => {
+    const dir = await tempDir();
+    const env = { CODEXHOST_DATA_DIR: dir };
+    const { spawner, deps } = dependencies(env);
+    const manager = new LocalVoiceModelManager(env, deps);
+
+    expect(manager.getStatus()).toMatchObject({
+      state: "not-downloaded",
+      ready: false,
+      runtimeActive: false,
+      downloadedBytes: 0,
+      totalBytes: 24,
+    });
+    expect(spawner).not.toHaveBeenCalled();
+
+    const started = await manager.download();
+    expect(["downloading", "ready"]).toContain(started.state);
+    await waitForState(manager, "ready");
+    expect(manager.getStatus()).toMatchObject({
+      state: "ready",
+      ready: true,
+      downloadedBytes: 24,
+    });
+    expect(existsSync(join(voiceModelRoot(env), "runtime", "bin", "sherpa-onnx-offline"))).toBe(
+      true,
+    );
+    expect(existsSync(join(voiceModelRoot(env), "model", "model.int8.onnx"))).toBe(true);
+    // Lazy runtime: downloading does not spawn the inference process.
+    expect(spawner).not.toHaveBeenCalled();
+
+    const audio = join(dir, "sample.wav");
+    await writeFile(audio, "RIFF");
+    await expect(manager.transcribe(audio, "audio/wav")).resolves.toBe("hello local");
+    expect(spawner).toHaveBeenCalledTimes(1);
+    expect(spawner.mock.calls[0]?.[1]).toContain("--sense-voice-language=auto");
+
+    await expect(manager.transcribe(audio, "audio/webm")).rejects.toMatchObject({
+      code: "audio-format",
+    });
+    await manager.remove();
+    expect(manager.getStatus().state).toBe("not-downloaded");
+    expect(existsSync(voiceModelRoot(env))).toBe(false);
+  });
+
+  it("cancels an in-flight download and returns to a retryable cancelled state", async () => {
+    const dir = await tempDir();
+    const env = { CODEXHOST_DATA_DIR: dir };
+    const fetcher = vi.fn(
+      async (_input: string | URL | Request, init?: RequestInit) =>
+        await new Promise<Response>((_resolve, reject) => {
+          const abort = () => {
+            const error = new Error("aborted");
+            error.name = "AbortError";
+            reject(error);
+          };
+          if (init?.signal?.aborted) {
+            abort();
+            return;
+          }
+          init?.signal?.addEventListener("abort", abort, { once: true });
+        }),
+    );
+    const manager = new LocalVoiceModelManager(env, {
+      fetcher: fetcher as unknown as typeof fetch,
+      extractor: fakeExtractor,
+      platform: "darwin",
+      arch: "arm64",
+      assetPlan: {
+        runtimeUrl: "https://example.invalid/runtime.tar.bz2",
+        runtimeBytes: 11,
+        modelUrl: "https://example.invalid/model.tar.bz2",
+        modelBytes: 13,
+      },
+    });
+    await manager.download();
+    expect(manager.getStatus().state).toBe("downloading");
+    const cancelled = await manager.cancel();
+    expect(cancelled.state).toBe("cancelled");
+    expect(cancelled.downloadedBytes).toBe(0);
+    expect(cancelled.ready).toBe(false);
+  });
+
+  it("reports download failures and removes partial files", async () => {
+    const dir = await tempDir();
+    const env = { CODEXHOST_DATA_DIR: dir };
+    const manager = new LocalVoiceModelManager(env, {
+      fetcher: vi.fn(async () => new Response(null, { status: 500 })) as unknown as typeof fetch,
+      extractor: fakeExtractor,
+      platform: "darwin",
+      arch: "arm64",
+      assetPlan: {
+        runtimeUrl: "https://example.invalid/runtime.tar.bz2",
+        runtimeBytes: 11,
+        modelUrl: "https://example.invalid/model.tar.bz2",
+        modelBytes: 13,
+      },
+    });
+    await manager.download();
+    await waitForState(manager, "error");
+    expect(manager.getStatus()).toMatchObject({ state: "error", ready: false });
+    expect(existsSync(join(voiceModelRoot(env), "runtime.tar.bz2.part"))).toBe(false);
+    await manager.remove();
+    expect(manager.getStatus().state).toBe("not-downloaded");
+  });
+
+  it("reclaims idle runtime state without killing an active child and cleans up on dispose", async () => {
+    const dir = await tempDir();
+    const env = { CODEXHOST_DATA_DIR: dir };
+    const child = fakeChild({ stayAlive: true });
+    const spawner = vi.fn(() => child as unknown as ChildProcess);
+    const { deps } = dependencies(env, { spawner: spawner as never, idleTimeoutMs: 20 });
+    const manager = new LocalVoiceModelManager(env, deps);
+    await manager.download();
+    await waitForState(manager, "ready");
+    const audio = join(dir, "sample.wav");
+    await writeFile(audio, "RIFF");
+    const pending = manager.transcribe(audio, "audio/wav");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    // Idle cleanup never interrupts an active transcription; it reschedules.
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(manager.hasScheduledIdleStop()).toBe(true);
+    manager.dispose();
+    expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+    child.emit("exit", null, "SIGTERM");
+    await expect(pending).rejects.toBeInstanceOf(VoiceLocalModelError);
+    expect(manager.getStatus().runtimeActive).toBe(false);
+  });
+
+  it("arms and clears the idle cleanup timer after a completed transcription", async () => {
+    const dir = await tempDir();
+    const env = { CODEXHOST_DATA_DIR: dir };
+    const { deps } = dependencies(env, { idleTimeoutMs: 20 });
+    const manager = new LocalVoiceModelManager(env, deps);
+    await manager.download();
+    await waitForState(manager, "ready");
+    const audio = join(dir, "sample.wav");
+    await writeFile(audio, "RIFF");
+    await manager.transcribe(audio, "audio/wav");
+    expect(manager.hasScheduledIdleStop()).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(manager.hasScheduledIdleStop()).toBe(false);
+  });
+});
+
+describe("local voice config and transcription integration", () => {
+  it("persists the composer hide toggle and keeps local mode selectable", async () => {
+    const dir = await tempDir();
+    const env = { CODEXHOST_DATA_DIR: dir };
+    expect((await getVoiceConfig(env)).hideInputButton ?? false).toBe(false);
+    const hidden = await setVoiceInputButtonHidden(true, env);
+    expect(hidden.hideInputButton).toBe(true);
+    expect(await voiceStatus(env, { includeAudioFormat: true })).toMatchObject({
+      hideInputButton: true,
+    });
+    const local = await setVoiceConfig({ mode: "local" }, env);
+    expect(local.mode).toBe("local");
+    expect(local.hideInputButton).toBe(true);
+    expect(local.audioFormat).toBe("wav");
+    expect(local.available).toBe(false);
+    expect(await voiceStatus(env, { includeAudioFormat: true })).toEqual({
+      available: false,
+      audioFormat: "wav",
+      hideInputButton: true,
+    });
+    const shown = await setVoiceInputButtonHidden(false, env);
+    expect(shown.hideInputButton ?? false).toBe(false);
+    expect(await voiceStatus(env, { includeAudioFormat: true })).toEqual({
+      available: false,
+      audioFormat: "wav",
+    });
+  });
+
+  it("transcribes local wav audio through the lazy binary and reports not-ready errors", async () => {
+    if (process.platform === "win32") return;
+    const dir = await tempDir();
+    const env = { CODEXHOST_DATA_DIR: dir };
+    const audio = join(dir, "speech.wav");
+    await writeFile(audio, "RIFF");
+    await setVoiceConfig({ mode: "local" }, env);
+    expect(await transcribeVoice({ path: audio, mimeType: "audio/wav" }, env)).toEqual({
+      ok: false,
+      error: { code: "local-model-not-ready" },
+    });
+
+    const root = voiceModelRoot(env);
+    await mkdir(join(root, "runtime", "bin"), { recursive: true });
+    await mkdir(join(root, "model"), { recursive: true });
+    const binary = join(root, "runtime", "bin", "sherpa-onnx-offline");
+    await writeFile(binary, `#!/bin/sh\nprintf '%s\\n' '{"text":"local transcript ok"}'\n`);
+    await chmod(binary, 0o755);
+    await writeFile(join(root, "model", "model.int8.onnx"), "model");
+    await writeFile(join(root, "model", "tokens.txt"), "tokens");
+    resetVoiceLocalModelManagersForTest();
+    expect(await voiceStatus(env, { includeAudioFormat: true })).toMatchObject({
+      available: true,
+      audioFormat: "wav",
+    });
+    expect(await transcribeVoice({ path: audio, mimeType: "audio/wav" }, env)).toEqual({
+      ok: true,
+      text: "local transcript ok",
+    });
+  });
+});

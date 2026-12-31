@@ -79,6 +79,7 @@ const SHELL_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-change";
 export interface CachedVoiceStatus {
   readonly available: boolean;
   readonly audioFormat: "native" | "wav";
+  readonly hideInputButton?: boolean;
 }
 
 const INITIAL_VOICE_STATUS: CachedVoiceStatus = {
@@ -144,7 +145,8 @@ function publishCachedVoiceStatus(next: CachedVoiceStatus, fetchedAt: number): v
   voiceStatusFetchedAt = fetchedAt;
   if (
     next.available === cachedVoiceStatus.available &&
-    next.audioFormat === cachedVoiceStatus.audioFormat
+    next.audioFormat === cachedVoiceStatus.audioFormat &&
+    (next.hideInputButton === true) === (cachedVoiceStatus.hideInputButton === true)
   ) {
     return;
   }
@@ -180,6 +182,7 @@ export function refreshCachedVoiceStatus(options?: {
           {
             available: status.available,
             audioFormat: status.audioFormat ?? "native",
+            ...(status.hideInputButton === true ? { hideInputButton: true } : {}),
           },
           Date.now(),
         );

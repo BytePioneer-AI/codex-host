@@ -111,6 +111,7 @@ interface TrackedMemberSlot {
   pendingKind?: GroupPendingInteractionKind | undefined;
   readonly firstObservedAtMs: number;
   baselineSeq: number;
+  latestMemberMessageAtMs: number | null;
   hasSeenOpenTurn: boolean;
   turnEpoch: number;
   unsettledPriorTurns: number;
@@ -246,6 +247,17 @@ function latestSeqOf(messages: readonly GroupMessage[]): number {
   let max = 0;
   for (const msg of messages) {
     if (msg.seq > max) max = msg.seq;
+  }
+  return max;
+}
+
+function latestMessageCreatedAtMsOf(messages: readonly GroupMessage[]): number | null {
+  let max: number | null = null;
+  for (const msg of messages) {
+    const parsed = Date.parse(msg.createdAt);
+    if (Number.isFinite(parsed) && (max === null || parsed > max)) {
+      max = parsed;
+    }
   }
   return max;
 }
@@ -446,7 +458,16 @@ export class GroupLiveObserver {
         // (whether already in grace or before turn/end), settle the current turn only when the
         // message belongs to it — never let a late message from a previous turn hide a newer
         // active turn that has already started streaming.
+        const latestMemberMsgAtMs = latestMessageCreatedAtMsOf(memberMessages);
+        if (
+          latestMemberMsgAtMs !== null &&
+          (slot.latestMemberMessageAtMs === null ||
+            latestMemberMsgAtMs > slot.latestMemberMessageAtMs)
+        ) {
+          slot.latestMemberMessageAtMs = latestMemberMsgAtMs;
+        }
         let messageSettledCurrentTurn = false;
+        let progressSuperseded = false;
         if (newMessages.length > 0) {
           slot.baselineSeq = currentSeq;
           const consumedPrior = Math.min(slot.unsettledPriorTurns, newMessages.length);
@@ -505,11 +526,22 @@ export class GroupLiveObserver {
               slot.turnEpoch += 1;
               messageSettledCurrentTurn = true;
               changed = true;
+            } else if (!messagePredatesOpenTurn && turnInfo !== null && !turnInfo.closed) {
+              // Member published a mid-turn group update (e.g. via CLI `group post`) while
+              // continuing background tool/thinking work; clear superseded pre-post progress text.
+              slot.tracker.clearProgressUpdates();
+              progressSuperseded = true;
             }
           }
         }
 
-        if (messageSettledCurrentTurn || pendingChanged || wasInactive || slot.ref === null) {
+        if (
+          messageSettledCurrentTurn ||
+          progressSuperseded ||
+          pendingChanged ||
+          wasInactive ||
+          slot.ref === null
+        ) {
           needsRecompute.add(memberId);
         }
       } else {
@@ -553,6 +585,7 @@ export class GroupLiveObserver {
     for (const [memberId, { target, rosterIndex }] of targetByMemberId) {
       if (this.slots.has(memberId)) continue;
       const startedAtMs = this.now();
+      const existingMemberMessages = agentMessagesByMember.get(memberId) ?? [];
       const slot: TrackedMemberSlot = {
         memberId,
         threadId: target.member.threadId,
@@ -564,7 +597,8 @@ export class GroupLiveObserver {
         activeTarget: true,
         pendingKind: target.pendingKind,
         firstObservedAtMs: startedAtMs,
-        baselineSeq: latestSeqOf(agentMessagesByMember.get(memberId) ?? []),
+        baselineSeq: latestSeqOf(existingMemberMessages),
+        latestMemberMessageAtMs: latestMessageCreatedAtMsOf(existingMemberMessages),
         hasSeenOpenTurn: false,
         turnEpoch: 0,
         unsettledPriorTurns: 0,
@@ -574,7 +608,7 @@ export class GroupLiveObserver {
         lastOpenActivity: null,
         activity: fallbackActivity(target.pendingKind, startedAtMs),
         ref: null,
-        tracker: new LiveActivityTracker(),
+        tracker: new LiveActivityTracker({ roomId: this.roomId }),
         lastEventRevision: null,
         dirtyDelta: false,
         unsubscribeEvents: null,
@@ -932,7 +966,26 @@ export class GroupLiveObserver {
       slot.settledHidden = false;
     }
 
-    const derived = slot.tracker.derive(slot.pendingKind, slot.firstObservedAtMs);
+    let derived = slot.tracker.derive(slot.pendingKind, slot.firstObservedAtMs);
+
+    if (
+      derived !== null &&
+      turnInfo !== null &&
+      !turnInfo.closed &&
+      derived.progressUpdates !== undefined &&
+      derived.progressUpdates.length > 0 &&
+      slot.latestMemberMessageAtMs !== null &&
+      (turnInfo.startedAtMs === undefined || slot.latestMemberMessageAtMs >= turnInfo.startedAtMs)
+    ) {
+      const cutoffMs = slot.latestMemberMessageAtMs;
+      const freshUpdates = derived.progressUpdates.filter(
+        (update) => update.timestampMs === undefined || update.timestampMs > cutoffMs,
+      );
+      if (freshUpdates.length !== derived.progressUpdates.length) {
+        const { progressUpdates: _dropped, ...rest } = derived;
+        derived = freshUpdates.length > 0 ? { ...rest, progressUpdates: freshUpdates } : rest;
+      }
+    }
 
     if (derived !== null) {
       const isNewTurn =

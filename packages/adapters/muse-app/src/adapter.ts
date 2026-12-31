@@ -13,6 +13,7 @@ import {
   type HarnessSessionImportCandidate,
   type HarnessSessionImportCapability,
   type HarnessSessionImportSource,
+  type InspectHarnessAccountInput,
   type InspectHarnessInput,
   type OpenSessionInput,
 } from "@codexhost/harness-adapter";
@@ -24,6 +25,8 @@ import {
   harnessInspectionSchema,
   harnessModelRefSchema,
   nativeSessionRefSchema,
+  type AccountCreditsSnapshot,
+  type HarnessAccountSnapshot,
   type HarnessId,
 } from "@codexhost/shared-contracts";
 
@@ -33,6 +36,7 @@ import { DEFAULT_MUSE_ORIGIN, MuseControlPlane, type MuseFetch } from "./control
 import { MuseRiskGuard, toHarnessError } from "./errors.js";
 import { MuseNativeGateway, type MuseGatewayOptions } from "./gateway.js";
 import type { LocalBrowserDiscoveryOptions } from "./local-browser-cookies.js";
+import { MuseQuotaController, type MuseQuotaTimingOptions } from "./quota.js";
 import { MUSE_SESSION_CAPABILITIES, MuseAppSession } from "./session.js";
 
 const MUSE_DEFAULT_MODEL_REF = harnessModelRefSchema.parse({ id: "muse-default" });
@@ -69,6 +73,7 @@ export interface MuseAppAdapterOptions {
     | undefined;
   readonly cancelGraceMs?: number | undefined;
   readonly settleDelayMs?: number | undefined;
+  readonly quotaOptions?: MuseQuotaTimingOptions | undefined;
   readonly now?: (() => Date) | undefined;
 }
 
@@ -80,6 +85,7 @@ export class MuseAppAdapter implements HarnessAdapter {
   readonly #controlPlane: MuseControlPlane;
   readonly #riskGuard: MuseRiskGuard;
   readonly #gateway: MuseNativeGateway;
+  readonly #quota: MuseQuotaController;
   readonly #cancelGraceMs?: number | undefined;
   readonly #settleDelayMs?: number | undefined;
   readonly #openSessions = new Set<MuseAppSession>();
@@ -116,10 +122,26 @@ export class MuseAppAdapter implements HarnessAdapter {
       browserLoginTimeoutMs: options.browserLoginTimeoutMs,
       localBrowserDiscovery: options.localBrowserDiscovery,
       now: options.now,
+      onCredentialChanged: () => {
+        this.#quota.invalidate();
+      },
       onAuthChanged: async () => {
         this.#cachedInspection = null;
         await this.#resetTransportForAccountChange();
       },
+    });
+
+    this.#quota = new MuseQuotaController({
+      origin: options.baseUrl ?? DEFAULT_MUSE_ORIGIN,
+      fetch: options.fetch,
+      riskGuard: this.#riskGuard,
+      getActiveSlotSummary: () => this.auth.getActiveSlotSummary(),
+      tryDiscoverPassiveCredential: () =>
+        this.auth.tryDiscoverLocalBrowserCredential({ allowInteractiveKeychain: false }),
+      recordActiveSlotCredits: (slotId, data) => this.auth.recordActiveSlotCredits(slotId, data),
+      notifyCreditsChanged: () => this.#notifyAccountCreditsChanged(),
+      now: options.now,
+      ...options.quotaOptions,
     });
 
     this.sessionImport = {
@@ -135,6 +157,32 @@ export class MuseAppAdapter implements HarnessAdapter {
 
   get controlPlane(): MuseControlPlane {
     return this.#controlPlane;
+  }
+
+  inspectAccount(input?: InspectHarnessAccountInput): Promise<HarnessAccountSnapshot | null> {
+    if (this.#closed) return Promise.resolve(null);
+    return this.#quota.inspectAccount(input);
+  }
+
+  accountCacheVersion(): string | null {
+    if (this.#closed) return null;
+    return `muse:${this.auth.credentialRevision}:${this.#quota.cacheVersion}`;
+  }
+
+  credits(): AccountCreditsSnapshot | null {
+    if (this.#closed) return null;
+    return this.#quota.credits();
+  }
+
+  refreshCredits(): Promise<AccountCreditsSnapshot | null> {
+    if (this.#closed) return Promise.resolve(null);
+    return this.#quota.refreshCredits();
+  }
+
+  #notifyAccountCreditsChanged(): void {
+    for (const session of this.#openSessions) {
+      session.notifyAccountCreditsChanged();
+    }
   }
 
   async #resetTransportForAccountChange(): Promise<void> {
@@ -293,6 +341,9 @@ export class MuseAppAdapter implements HarnessAdapter {
       initialNativeRef,
       cancelGraceMs: this.#cancelGraceMs,
       settleDelayMs: this.#settleDelayMs,
+      onTurnCompleted: () => {
+        void this.#quota.refreshCredits().catch(() => undefined);
+      },
       onClose: () => {
         this.#openSessions.delete(session);
       },
@@ -364,6 +415,7 @@ export class MuseAppAdapter implements HarnessAdapter {
     if (this.#closed) return;
     this.#closed = true;
     this.#cachedInspection = null;
+    this.#quota.close();
     const sessions = [...this.#openSessions];
     this.#openSessions.clear();
     await Promise.all(sessions.map((session) => session.close().catch(() => undefined)));

@@ -817,18 +817,30 @@ function acquireSharedStores(
   };
 }
 
+const DESKTOP_SURFACE_INHERIT_ATTRIBUTE = "data-codexhost-inherit-desktop-surface";
+
 function attachSchemeSync(
   shadowRoot: ShadowRoot,
   adapter: Pick<DesktopSurfacesAdapter, "colorScheme" | "subscribeColorScheme">,
+  inheritDesktopSurface = false,
 ): () => void {
   const hostEl = shadowRoot.host as HTMLElement;
+  if (inheritDesktopSurface) {
+    hostEl.setAttribute(DESKTOP_SURFACE_INHERIT_ATTRIBUTE, "");
+  }
   const applyScheme = (scheme: "light" | "dark"): void => {
     hostEl.style.colorScheme = scheme;
     if (scheme === "dark") hostEl.setAttribute("data-ds-dark-theme", "");
     else hostEl.removeAttribute("data-ds-dark-theme");
   };
   applyScheme(adapter.colorScheme);
-  return adapter.subscribeColorScheme(applyScheme);
+  const unsub = adapter.subscribeColorScheme(applyScheme);
+  return () => {
+    unsub();
+    if (inheritDesktopSurface) {
+      hostEl.removeAttribute(DESKTOP_SURFACE_INHERIT_ATTRIBUTE);
+    }
+  };
 }
 
 const runtime: DesktopSurfacesRuntime = {
@@ -841,7 +853,7 @@ const runtime: DesktopSurfacesRuntime = {
     const doc = shadowRoot.ownerDocument;
     shadowRoot.replaceChildren();
     installShadowStyles(shadowRoot, kind === "group-modal");
-    const unsubScheme = attachSchemeSync(shadowRoot, adapter);
+    const unsubScheme = attachSchemeSync(shadowRoot, adapter, true);
 
     const mountNode = doc.createElement("div");
     mountNode.style.width = "100%";
@@ -900,7 +912,7 @@ const runtime: DesktopSurfacesRuntime = {
     const doc = shadowRoot.ownerDocument;
     shadowRoot.replaceChildren();
     installShadowStyles(shadowRoot, true);
-    const unsubScheme = attachSchemeSync(shadowRoot, adapter);
+    const unsubScheme = attachSchemeSync(shadowRoot, adapter, true);
 
     let active = options?.isGroupMainActive?.() ?? false;
     const activeListeners = new Set<() => void>();
@@ -927,7 +939,7 @@ const runtime: DesktopSurfacesRuntime = {
     portalHostEl.style.zIndex = "2147483100";
     const portalShadow = portalHostEl.attachShadow({ mode: "open" });
     installShadowStyles(portalShadow, true);
-    const unsubPortalScheme = attachSchemeSync(portalShadow, adapter);
+    const unsubPortalScheme = attachSchemeSync(portalShadow, adapter, true);
     const portalNode = doc.createElement("div");
     portalNode.className = css.portalHost;
     portalShadow.append(portalNode);

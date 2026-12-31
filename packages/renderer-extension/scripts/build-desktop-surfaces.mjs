@@ -85,6 +85,113 @@ const SHADOW_BASE_RESET = `
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
+:host([data-codexhost-inherit-desktop-surface]) {
+  --codexhost-resolved-surface-bg: var(
+    --codexhost-desktop-surface-bg,
+    var(
+      --app-color-background-surface,
+      var(
+        --color-token-main-surface-primary,
+        var(--color-background-default, var(--dsw-static-neutral-bluish-00))
+      )
+    )
+  );
+  --codexhost-resolved-elevated-bg: var(
+    --codexhost-desktop-elevated-bg,
+    var(
+      --app-color-background-elevated-primary-opaque,
+      var(--codexhost-resolved-surface-bg)
+    )
+  );
+  --dsw-alias-bg-base: var(--codexhost-resolved-surface-bg);
+  --dsw-alias-bg-layer-1: var(--codexhost-resolved-surface-bg);
+  --dsw-alias-bg-layer-2: var(--codexhost-resolved-elevated-bg);
+  --dsw-alias-bg-layer-3: var(--codexhost-resolved-elevated-bg);
+  --dsw-alias-bg-module-platform: var(
+    --codexhost-desktop-panel-bg,
+    var(
+      --color-background-panel,
+      color-mix(in srgb, var(--dsw-alias-label-primary) 4%, var(--codexhost-resolved-surface-bg))
+    )
+  );
+  --dsw-alias-bg-overlay: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary) 9%,
+    var(--codexhost-resolved-surface-bg)
+  );
+  --dsw-specific-input-major: var(--codexhost-resolved-elevated-bg);
+  --dsw-specific-sidebar-fill: var(
+    --codexhost-desktop-sidebar-bg,
+    var(
+      --app-color-background-surface-under,
+      var(
+        --color-token-side-bar-background,
+        var(--color-background-sidebar, var(--dsw-static-neutral-bluish-50))
+      )
+    )
+  );
+}
+:host([data-codexhost-inherit-desktop-surface][data-ds-dark-theme]) {
+  --codexhost-resolved-surface-bg: var(
+    --codexhost-desktop-surface-bg,
+    var(
+      --app-color-background-surface,
+      var(
+        --color-token-main-surface-primary,
+        var(--color-background-default, var(--dsw-static-neutral-bluish-950))
+      )
+    )
+  );
+  --codexhost-resolved-elevated-bg: var(
+    --codexhost-desktop-elevated-bg,
+    var(
+      --app-color-background-elevated-primary-opaque,
+      var(--codexhost-desktop-surface-bg, var(--dsw-static-neutral-bluish-850))
+    )
+  );
+  --dsw-alias-bg-base: var(--codexhost-resolved-surface-bg);
+  --dsw-alias-bg-layer-1: var(
+    --codexhost-desktop-surface-bg,
+    var(
+      --app-color-background-surface,
+      var(
+        --color-token-main-surface-primary,
+        var(--color-background-default, var(--dsw-static-neutral-bluish-875))
+      )
+    )
+  );
+  --dsw-alias-bg-layer-2: var(--codexhost-resolved-elevated-bg);
+  --dsw-alias-bg-layer-3: var(
+    --codexhost-desktop-elevated-bg,
+    var(
+      --app-color-background-elevated-primary-opaque,
+      var(--codexhost-desktop-surface-bg, var(--dsw-static-neutral-bluish-800))
+    )
+  );
+  --dsw-alias-bg-module-platform: var(
+    --codexhost-desktop-panel-bg,
+    var(
+      --color-background-panel,
+      color-mix(in srgb, var(--dsw-alias-label-primary) 7%, var(--codexhost-resolved-surface-bg))
+    )
+  );
+  --dsw-alias-bg-overlay: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary) 12%,
+    var(--codexhost-resolved-surface-bg)
+  );
+  --dsw-specific-input-major: var(--codexhost-resolved-elevated-bg);
+  --dsw-specific-sidebar-fill: var(
+    --codexhost-desktop-sidebar-bg,
+    var(
+      --app-color-background-surface-under,
+      var(
+        --color-token-side-bar-background,
+        var(--color-background-sidebar, var(--dsw-static-neutral-bluish-950))
+      )
+    )
+  );
+}
 *, *::before, *::after {
   box-sizing: border-box;
 }

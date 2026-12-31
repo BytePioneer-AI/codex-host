@@ -806,18 +806,28 @@ describe("Meta Muse HarnessAdapter, Auth, Session, Approvals & Import", () => {
                 payload: {
                   session_id: sessionId,
                   message_id: `msg-${sessionId}`,
-                  text: `reply:${sessionId}`,
+                  text: `reply:${sessionId}\n\n[[hatch_`,
+                },
+              });
+              sub.sendNdjson({
+                type: "event",
+                event: "delta.text_append",
+                seq: 3,
+                payload: {
+                  session_id: sessionId,
+                  message_id: `msg-${sessionId}`,
+                  text: "widget:widget-pending]]",
                 },
               });
               sub.sendNdjson({
                 type: "event",
                 event: "delta.message_done",
-                seq: 3,
+                seq: 4,
                 payload: {
                   session_id: sessionId,
                   message_id: `msg-${sessionId}`,
                   status: "completed",
-                  text: `reply:${sessionId}`,
+                  text: `reply:${sessionId}\n\n[[hatch_widget:widget-pending]]`,
                 },
               });
             }, 10);
@@ -923,6 +933,27 @@ describe("Meta Muse HarnessAdapter, Auth, Session, Approvals & Import", () => {
         nativeTurnRef: { nativeSessionId: sid2 },
       },
     });
+
+    const completedMsg1 = out1.items.find(
+      (o) =>
+        o.kind === "event" &&
+        o.event.type === "item.completed" &&
+        o.event.snapshot.item.type === "agentMessage",
+    );
+    expect(completedMsg1).toMatchObject({
+      kind: "event",
+      event: {
+        snapshot: { item: { type: "agentMessage", text: `reply:${sid1}` } },
+      },
+    });
+    const streamedTexts1 = out1.items
+      .filter((o) => o.kind === "event" && o.event.type === "item.updated")
+      .map((o) =>
+        o.kind === "event" && o.event.type === "item.updated" ? o.event.update.text : "",
+      )
+      .join("");
+    expect(streamedTexts1).not.toContain("hatch_widget");
+    expect(streamedTexts1).not.toContain("[[");
 
     await opened1.value.close();
     await opened2.value.close();
@@ -1270,6 +1301,189 @@ describe("Meta Muse HarnessAdapter, Auth, Session, Approvals & Import", () => {
     });
     await wentIdle;
     expect(adapter.gateway.isReady()).toBe(false);
+
+    await session.close();
+    await out.done;
+  });
+
+  it("handles split single-'[' widget prefixes, empty-after-strip final text, and trailing '[' flush", async () => {
+    let streamCount = 0;
+    const { dir, server, adapter } = await setup({
+      adapter: { settleDelayMs: 10 },
+      server: {
+        onGatewayRequest: (ctx) => {
+          const body =
+            ctx.body.byteLength > 0
+              ? (JSON.parse(new TextDecoder().decode(ctx.body)) as Record<string, unknown>)
+              : {};
+          if (ctx.pathname === "/chat/subscribe") {
+            ctx.startNdjson({ ok: true, subscribed: true });
+            return;
+          }
+          if (ctx.pathname === "/chat/stream") {
+            streamCount += 1;
+            const sid = String(body["session_id"] ?? "sess-widget");
+            ctx.startNdjson({ ok: true, session_id: sid, message_id: `u-${streamCount}` }, true);
+            const caseNo = streamCount;
+            setTimeout(() => {
+              for (const sub of server.activeSubscriptions) {
+                if (caseNo === 1) {
+                  // Single trailing "[" split across chunks must not flicker before widget marker.
+                  sub.sendNdjson({
+                    type: "event",
+                    event: "delta.text_append",
+                    seq: 1,
+                    payload: {
+                      session_id: sid,
+                      message_id: "a-1",
+                      reply_to_message_id: "u-1",
+                      text: "Keep me\n\n[",
+                    },
+                  });
+                  sub.sendNdjson({
+                    type: "event",
+                    event: "delta.text_append",
+                    seq: 2,
+                    payload: {
+                      session_id: sid,
+                      message_id: "a-1",
+                      reply_to_message_id: "u-1",
+                      text: "[hatch_widget:widget-pending]]",
+                    },
+                  });
+                  sub.sendNdjson({
+                    type: "event",
+                    event: "delta.message_done",
+                    seq: 3,
+                    payload: {
+                      session_id: sid,
+                      message_id: "a-1",
+                      reply_to_message_id: "u-1",
+                      status: "completed",
+                      text: "Keep me\n\n[[hatch_widget:widget-pending]]",
+                    },
+                  });
+                } else if (caseNo === 2) {
+                  // Authoritative final text that strips to empty must not fall back to "Draft".
+                  sub.sendNdjson({
+                    type: "event",
+                    event: "delta.text_append",
+                    seq: 11,
+                    payload: {
+                      session_id: sid,
+                      message_id: "a-2",
+                      reply_to_message_id: "u-2",
+                      text: "Draft",
+                    },
+                  });
+                  sub.sendNdjson({
+                    type: "event",
+                    event: "delta.message_done",
+                    seq: 12,
+                    payload: {
+                      session_id: sid,
+                      message_id: "a-2",
+                      reply_to_message_id: "u-2",
+                      status: "completed",
+                      text: "[[hatch_widget:widget-pending]]",
+                    },
+                  });
+                } else {
+                  // Trailing "[" held back during streaming flushes on completion without text.
+                  sub.sendNdjson({
+                    type: "event",
+                    event: "delta.text_append",
+                    seq: 21,
+                    payload: {
+                      session_id: sid,
+                      message_id: "a-3",
+                      reply_to_message_id: "u-3",
+                      text: "Hello [",
+                    },
+                  });
+                  sub.sendNdjson({
+                    type: "event",
+                    event: "delta.message_done",
+                    seq: 22,
+                    payload: {
+                      session_id: sid,
+                      message_id: "a-3",
+                      reply_to_message_id: "u-3",
+                      status: "completed",
+                    },
+                  });
+                }
+              }
+            }, 10);
+            return;
+          }
+          if (ctx.pathname === "/chat/history") {
+            ctx.sendJson(200, { ok: true, result: { chat_events: [] } });
+            return;
+          }
+          ctx.sendJson(200, { ok: true });
+        },
+      },
+    });
+
+    await adapter.auth.handle({
+      harnessId: MUSE_APP_HARNESS_ID,
+      action: "loginStart",
+      methodId: MUSE_COOKIE_METHOD_ID,
+      secrets: { cookies: "hatch_sess=sess-alpha" },
+    });
+
+    const opened = await adapter.open({ kind: "create", cwd: dir });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const session = opened.value;
+    const out = collectOutputs(session);
+
+    const t1 = hostTurnIdSchema.parse("turn-split-bracket");
+    await session.execute({ type: "turn.start", turnId: t1, input: [{ type: "text", text: "1" }] });
+    await out.waitFor(
+      (o) => o.kind === "event" && o.event.type === "turn.completed" && o.event.turnId === t1,
+    );
+    const t1Updates = out.items
+      .filter((o) => o.kind === "event" && o.event.type === "item.updated" && o.event.turnId === t1)
+      .map((o) =>
+        o.kind === "event" && o.event.type === "item.updated" ? o.event.update.text : "",
+      )
+      .join("");
+    expect(t1Updates).toBe("Keep me");
+
+    const t2 = hostTurnIdSchema.parse("turn-empty-final");
+    await session.execute({ type: "turn.start", turnId: t2, input: [{ type: "text", text: "2" }] });
+    await out.waitFor(
+      (o) => o.kind === "event" && o.event.type === "turn.completed" && o.event.turnId === t2,
+    );
+    const t2Done = out.items.find(
+      (o) =>
+        o.kind === "event" &&
+        o.event.type === "item.completed" &&
+        o.event.turnId === t2 &&
+        o.event.snapshot.item.type === "agentMessage",
+    );
+    expect(t2Done).toMatchObject({
+      kind: "event",
+      event: { snapshot: { item: { type: "agentMessage", text: "" } } },
+    });
+
+    const t3 = hostTurnIdSchema.parse("turn-flush-bracket");
+    await session.execute({ type: "turn.start", turnId: t3, input: [{ type: "text", text: "3" }] });
+    await out.waitFor(
+      (o) => o.kind === "event" && o.event.type === "turn.completed" && o.event.turnId === t3,
+    );
+    const t3Done = out.items.find(
+      (o) =>
+        o.kind === "event" &&
+        o.event.type === "item.completed" &&
+        o.event.turnId === t3 &&
+        o.event.snapshot.item.type === "agentMessage",
+    );
+    expect(t3Done).toMatchObject({
+      kind: "event",
+      event: { snapshot: { item: { type: "agentMessage", text: "Hello [" } } },
+    });
 
     await session.close();
     await out.done;

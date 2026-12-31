@@ -131,7 +131,110 @@ export function extractAckIds(ack: Record<string, unknown>): {
   };
 }
 
-export function extractAssistantText(payload: Record<string, unknown>): string {
+const MUSE_HATCH_WIDGET_MARKER_RE = /\[\[hatch_widget:[^\]\r\n]+\]\]/u;
+const MUSE_HATCH_WIDGET_PREFIX = "[[hatch_widget:";
+
+function findTrailingPendingWidgetMarkerStart(text: string): number {
+  const doubleIdx = text.lastIndexOf("[[");
+  if (doubleIdx >= 0) {
+    const tail = text.slice(doubleIdx);
+    if (!tail.includes("]]") && !tail.includes("\n") && !tail.includes("\r")) {
+      if (MUSE_HATCH_WIDGET_PREFIX.startsWith(tail) || tail.startsWith(MUSE_HATCH_WIDGET_PREFIX)) {
+        return doubleIdx;
+      }
+    }
+  }
+  if (text.endsWith("[")) return text.length - 1;
+  return -1;
+}
+
+function removeSpanWithLocalWhitespace(text: string, start: number, end: number): string {
+  let lineWsStart = start;
+  while (lineWsStart > 0 && (text[lineWsStart - 1] === " " || text[lineWsStart - 1] === "\t")) {
+    lineWsStart -= 1;
+  }
+  let lineWsEnd = end;
+  while (lineWsEnd < text.length && (text[lineWsEnd] === " " || text[lineWsEnd] === "\t")) {
+    lineWsEnd += 1;
+  }
+
+  const atLineStart = lineWsStart === 0 || text[lineWsStart - 1] === "\n";
+  const atLineEnd =
+    lineWsEnd === text.length || text[lineWsEnd] === "\n" || text[lineWsEnd] === "\r";
+
+  if (atLineStart && atLineEnd) {
+    let nlBeforeStart = lineWsStart;
+    let beforeCount = 0;
+    let breakUnit = "\n";
+    while (nlBeforeStart > 0 && text[nlBeforeStart - 1] === "\n") {
+      const step = nlBeforeStart >= 2 && text[nlBeforeStart - 2] === "\r" ? 2 : 1;
+      if (beforeCount === 0) breakUnit = text.slice(nlBeforeStart - step, nlBeforeStart);
+      nlBeforeStart -= step;
+      beforeCount += 1;
+    }
+
+    let nlAfterEnd = lineWsEnd;
+    let afterCount = 0;
+    while (nlAfterEnd < text.length) {
+      if (text[nlAfterEnd] === "\n") {
+        nlAfterEnd += 1;
+        afterCount += 1;
+      } else if (text[nlAfterEnd] === "\r" && text[nlAfterEnd + 1] === "\n") {
+        if (beforeCount === 0 && afterCount === 0) breakUnit = "\r\n";
+        nlAfterEnd += 2;
+        afterCount += 1;
+      } else {
+        break;
+      }
+    }
+
+    if (nlBeforeStart === 0) return text.slice(nlAfterEnd);
+    if (nlAfterEnd === text.length) return text.slice(0, nlBeforeStart);
+    const keptBreaks = breakUnit.repeat(Math.min(Math.max(beforeCount, afterCount), 2));
+    return text.slice(0, nlBeforeStart) + keptBreaks + text.slice(nlAfterEnd);
+  }
+
+  if (atLineStart || atLineEnd) {
+    return text.slice(0, lineWsStart) + text.slice(lineWsEnd);
+  }
+
+  const hasSpaceBefore = lineWsStart < start;
+  const hasSpaceAfter = lineWsEnd > end;
+  if (hasSpaceBefore && hasSpaceAfter) {
+    return text.slice(0, lineWsStart) + " " + text.slice(lineWsEnd);
+  }
+  if (hasSpaceBefore && /^[,.;:!?)\]]/u.test(text[lineWsEnd] ?? "")) {
+    return text.slice(0, lineWsStart) + text.slice(lineWsEnd);
+  }
+  return text.slice(0, start) + text.slice(end);
+}
+
+/**
+ * Strips Meta Muse inline UI widget placeholders (such as `[[hatch_widget:widget-pending]]`)
+ * and only cleans whitespace adjacent to removed markers so normal Markdown (hard line breaks,
+ * blank lines inside code blocks) stays untouched. When `streaming` is true, an incomplete
+ * trailing `[[hatch_widget:...` prefix or single `[` is also held back to avoid UI flicker.
+ */
+export function stripMuseInlinePlaceholders(
+  text: string,
+  options?: { readonly streaming?: boolean | undefined },
+): string {
+  if (!text) return "";
+  let cleaned = text;
+  let match: RegExpExecArray | null;
+  while ((match = MUSE_HATCH_WIDGET_MARKER_RE.exec(cleaned)) !== null) {
+    cleaned = removeSpanWithLocalWhitespace(cleaned, match.index, match.index + match[0].length);
+  }
+  if (options?.streaming) {
+    const pendingStart = findTrailingPendingWidgetMarkerStart(cleaned);
+    if (pendingStart >= 0) {
+      cleaned = removeSpanWithLocalWhitespace(cleaned, pendingStart, cleaned.length);
+    }
+  }
+  return cleaned;
+}
+
+function extractRawAssistantText(payload: Record<string, unknown>): string | undefined {
   const direct = firstStr(payload.text, payload.content, payload.final_text);
   if (direct) return direct;
   const transcript = asObj(payload.transcript);
@@ -156,7 +259,16 @@ export function extractAssistantText(payload: Record<string, unknown>): string {
       }
     }
   }
-  return chunks.join("");
+  return chunks.length > 0 ? chunks.join("") : undefined;
+}
+
+export function extractCleanedAssistantText(payload: Record<string, unknown>): string | undefined {
+  const raw = extractRawAssistantText(payload);
+  return raw === undefined ? undefined : stripMuseInlinePlaceholders(raw);
+}
+
+export function extractAssistantText(payload: Record<string, unknown>): string {
+  return extractCleanedAssistantText(payload) ?? "";
 }
 
 export function applyTextReplace(current: string, payload: Record<string, unknown>): string {
@@ -276,7 +388,8 @@ export function parseHistoryMessages(raw: unknown): MuseHistoryMessage[] {
           row.display_text,
           asObj(Array.isArray(payload.items) ? payload.items[0] : {}).text,
         )
-      : extractAssistantText(payload) || firstStr(payload.display_text, row.display_text);
+      : (extractCleanedAssistantText(payload) ??
+        stripMuseInlinePlaceholders(firstStr(payload.display_text, row.display_text)));
     const media = isAssistant ? extractMediaPresentations(payload) : [];
     const status = firstStr(payload.status, row.status).toLowerCase();
     const completed =

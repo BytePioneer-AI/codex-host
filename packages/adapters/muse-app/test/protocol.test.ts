@@ -9,7 +9,11 @@ import {
   RECONNECT_MIN_DELAY_MS,
   computeReconnectDelayMs,
 } from "../src/index.js";
-import { parseHistoryMessages } from "../src/chat-projection.js";
+import {
+  extractCleanedAssistantText,
+  parseHistoryMessages,
+  stripMuseInlinePlaceholders,
+} from "../src/chat-projection.js";
 import { createWebSocketProxyAgent } from "../src/gateway-handshake.js";
 import { MockMuseServer } from "./mock-muse-server.js";
 
@@ -327,7 +331,7 @@ describe("Meta Muse pure-Node Noise_XX + Protobuf + Gateway protocol", () => {
             message_id: "a-1",
             seq: 11,
             occurred_at_ms: 1_798_619_448_736,
-            display_text: "hi there",
+            display_text: "hi there\n\n[[hatch_widget:widget-pending]]",
             payload: { role: "assistant", status: "completed", message_id: "a-1", seq: 11 },
           },
         ],
@@ -349,5 +353,62 @@ describe("Meta Muse pure-Node Noise_XX + Protobuf + Gateway protocol", () => {
         timestampMs: 1_798_619_448_736,
       }),
     ]);
+
+    expect(stripMuseInlinePlaceholders("Hello\n\n[[hatch_widget:widget-pending]]")).toBe("Hello");
+    expect(
+      stripMuseInlinePlaceholders("Hello\n\n[[hatch_widget:widget-p", { streaming: true }),
+    ).toBe("Hello");
+    expect(
+      stripMuseInlinePlaceholders("See [docs](https://muse.ai) and [[note]]", { streaming: true }),
+    ).toBe("See [docs](https://muse.ai) and [[note]]");
+  });
+
+  it("preserves unrelated markdown whitespace and holds back trailing single '[' only while streaming", () => {
+    expect(
+      stripMuseInlinePlaceholders("First line  \nSecond line\n\n[[hatch_widget:widget-pending]]"),
+    ).toBe("First line  \nSecond line");
+    expect(
+      stripMuseInlinePlaceholders("```\nline1\n\n\nline2\n```\n\n[[hatch_widget:widget-pending]]"),
+    ).toBe("```\nline1\n\n\nline2\n```");
+    expect(stripMuseInlinePlaceholders("First line  \n\n[[hatch_widget:a]]\n\nSecond line")).toBe(
+      "First line  \n\nSecond line",
+    );
+    expect(
+      stripMuseInlinePlaceholders("Hello\n\n[[hatch_widget:a]]\n\n[[hatch_widget:b]]\n\nWorld"),
+    ).toBe("Hello\n\nWorld");
+    expect(stripMuseInlinePlaceholders("Before [[hatch_widget:a]] after")).toBe("Before after");
+    expect(stripMuseInlinePlaceholders("Before [[hatch_widget:a]], after")).toBe("Before, after");
+    expect(stripMuseInlinePlaceholders("Hello\n\n[", { streaming: true })).toBe("Hello");
+    expect(stripMuseInlinePlaceholders("Hello [", { streaming: true })).toBe("Hello");
+    expect(stripMuseInlinePlaceholders("Hello [")).toBe("Hello [");
+    expect(stripMuseInlinePlaceholders("Hello\n\n[note", { streaming: true })).toBe(
+      "Hello\n\n[note",
+    );
+    expect(
+      stripMuseInlinePlaceholders("Hello\n\n[[hatch_widget:a]]\n\n[", { streaming: true }),
+    ).toBe("Hello");
+    expect(extractCleanedAssistantText({ status: "completed" })).toBeUndefined();
+    expect(extractCleanedAssistantText({ text: "[[hatch_widget:widget-pending]]" })).toBe("");
+
+    const parsed = parseHistoryMessages({
+      result: {
+        chat_events: [
+          {
+            event_name: "message.assistant",
+            role: "assistant",
+            message_id: "a-empty-widget",
+            seq: 1,
+            display_text: "Draft",
+            payload: {
+              role: "assistant",
+              status: "completed",
+              message_id: "a-empty-widget",
+              text: "[[hatch_widget:widget-pending]]",
+            },
+          },
+        ],
+      },
+    });
+    expect(parsed[0]?.text).toBe("");
   });
 });

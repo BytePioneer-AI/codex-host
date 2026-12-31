@@ -1882,7 +1882,7 @@ export class AppServerHost {
       codexhostHome,
       diagnose: (message) => this.#diagnose(message),
       onCatalogRefreshed: (result) => {
-        void this.#refreshRolesSummary(result.roles);
+        void this.#refreshRolesSummary(result.roles, result.fetchedAt);
       },
     });
     this.#roles = new RoleStore({
@@ -3010,11 +3010,14 @@ export class AppServerHost {
     this.#appliedPreferenceRevision = snapshot.revision;
   }
 
-  async #refreshRolesSummary(catalogRoles?: readonly SummaryRole[]): Promise<void> {
+  async #refreshRolesSummary(
+    catalogRoles?: readonly SummaryRole[],
+    catalogFetchedAt?: string,
+  ): Promise<void> {
     if (this.#closeRequested) return;
     await writeRolesSummary({
       codexhostHome: codexhostDataDirectory(this.#options.environment ?? process.env),
-      ...(catalogRoles ? { catalogRoles } : {}),
+      ...(catalogRoles ? { catalogRoles, catalogFetchedAt } : {}),
       onError: (error: unknown) => this.#diagnose(`Roles summary: ${errorMessage(error)}`),
     });
   }

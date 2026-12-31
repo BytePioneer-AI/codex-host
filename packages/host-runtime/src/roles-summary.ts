@@ -133,21 +133,32 @@ async function readJson(file: string): Promise<unknown> {
   }
 }
 
-async function readCatalogRoles(codexhostHome: string): Promise<SummaryRole[]> {
+interface CatalogSnapshot {
+  readonly fetchedAt: string;
+  readonly roles: SummaryRole[];
+}
+
+const lastKnownCatalog = new Map<string, CatalogSnapshot>();
+
+async function readCatalogSnapshot(codexhostHome: string): Promise<CatalogSnapshot | undefined> {
   const cached = (await readJson(join(codexhostHome, "roles", ".catalog-cache.json"))) as
     { fetchedAt?: unknown; document?: unknown } | undefined;
-  if (typeof cached?.fetchedAt !== "string") return [];
+  if (typeof cached?.fetchedAt !== "string") return undefined;
   const fetchedAtMs = Date.parse(cached.fetchedAt);
-  if (!Number.isFinite(fetchedAtMs) || Date.now() - fetchedAtMs > CACHE_MAX_AGE_MS) return [];
+  if (!Number.isFinite(fetchedAtMs) || Date.now() - fetchedAtMs > CACHE_MAX_AGE_MS)
+    return undefined;
   const document = roleCatalogDocumentSchema.safeParse(cached.document);
-  if (!document.success) return [];
-  return document.data.roles.map((role) => ({
-    slug: role.slug,
-    name: role.name,
-    description: role.description,
-    ...(role.recommendedHarnessId ? { recommendedHarnessId: role.recommendedHarnessId } : {}),
-    updatedAt: role.updatedAt,
-  }));
+  if (!document.success) return undefined;
+  return {
+    fetchedAt: cached.fetchedAt,
+    roles: document.data.roles.map((role) => ({
+      slug: role.slug,
+      name: role.name,
+      description: role.description,
+      ...(role.recommendedHarnessId ? { recommendedHarnessId: role.recommendedHarnessId } : {}),
+      updatedAt: role.updatedAt,
+    })),
+  };
 }
 
 async function readInstalledRoles(codexhostHome: string): Promise<SummaryRole[]> {
@@ -205,12 +216,14 @@ export interface RolesSummaryWriteHooks {
 export async function writeRolesSummary({
   codexhostHome,
   catalogRoles,
+  catalogFetchedAt,
   installedRoles,
   onError,
   hooks,
 }: {
   codexhostHome: string;
   catalogRoles?: readonly SummaryRole[];
+  catalogFetchedAt?: string | undefined;
   installedRoles?: readonly SummaryRole[];
   onError?: (error: unknown) => void;
   hooks?: RolesSummaryWriteHooks;
@@ -218,12 +231,23 @@ export async function writeRolesSummary({
   const file = join(codexhostHome, ROLES_SUMMARY_RELATIVE_PATH);
   await enqueueSummaryWrite(file, async () => {
     try {
-      const [catalog, installed] = await Promise.all([
-        catalogRoles ? Promise.resolve(catalogRoles) : readCatalogRoles(codexhostHome),
+      const [diskSnapshot, installed] = await Promise.all([
+        catalogRoles ? Promise.resolve(undefined) : readCatalogSnapshot(codexhostHome),
         installedRoles ? Promise.resolve(installedRoles) : readInstalledRoles(codexhostHome),
       ]);
+      const memorySnapshot = lastKnownCatalog.get(codexhostHome);
+      const explicitSnapshot: CatalogSnapshot | undefined = catalogRoles
+        ? { fetchedAt: catalogFetchedAt ?? new Date().toISOString(), roles: catalogRoles }
+        : undefined;
+      const newerDisk =
+        diskSnapshot && memorySnapshot
+          ? Date.parse(diskSnapshot.fetchedAt) >= Date.parse(memorySnapshot.fetchedAt)
+          : Boolean(diskSnapshot);
+      const chosen =
+        explicitSnapshot ?? (newerDisk ? diskSnapshot : (memorySnapshot ?? diskSnapshot));
+      if (chosen) lastKnownCatalog.set(codexhostHome, chosen);
       const content = buildRolesSummaryMarkdown({
-        catalog,
+        catalog: chosen?.roles ?? [],
         installed,
         generatedAt: new Date().toISOString(),
       });

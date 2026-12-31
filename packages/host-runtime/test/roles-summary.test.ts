@@ -231,6 +231,39 @@ describe("writeRolesSummary", () => {
     expect(text).not.toContain("**Alpha**");
   });
 
+  it("retains the last known catalog when the disk cache is unreadable", async () => {
+    const home = await tempDir();
+    await mkdir(join(home, "roles"), { recursive: true });
+    await writeRolesSummary({
+      codexhostHome: home,
+      catalogRoles: [
+        {
+          slug: "cached",
+          name: { en: "Cached", "zh-CN": "缓存角色" },
+          description: { en: "From memory", "zh-CN": "来自内存" },
+          updatedAt: "2026-12-29T10:00:00.000Z",
+        },
+      ],
+      catalogFetchedAt: "2026-12-29T10:00:00.000Z",
+    });
+    await writeFile(join(home, "roles", ".catalog-cache.json"), "{invalid json");
+    await writeRolesSummary({
+      codexhostHome: home,
+      installedRoles: [
+        {
+          slug: "local",
+          name: "本地角色",
+          description: "本机",
+          harnessId: "pi",
+          updatedAt: "2026-12-29T00:00:00.000Z",
+        },
+      ],
+    });
+    const text = await readFile(join(home, ROLES_SUMMARY_RELATIVE_PATH), "utf8");
+    expect(text).toContain("**缓存角色** (cached) | status: 未安装");
+    expect(text).toContain("**本地角色** (local) | harness: pi | status: 已安装");
+  });
+
   it("never throws when the summary cannot be written", async () => {
     const home = await tempDir();
     const blocked = join(home, "blocked");

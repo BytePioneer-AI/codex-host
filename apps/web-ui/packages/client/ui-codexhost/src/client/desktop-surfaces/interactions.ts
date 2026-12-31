@@ -160,16 +160,23 @@ export function encodeClientInteractionResult(
   if (value === null && method === "mcpServer/elicitation/request") {
     return { action: "cancel" };
   }
-  const answers = Object.create(null) as Record<string, { answers: string[] }>;
+  // Keep Object.prototype so strict IPC serializers (e.g. capnweb) accept the payload,
+  // while defining properties directly to prevent __proto__ mutation.
+  const answers: Record<string, { answers: string[] }> = {};
   for (const answer of value?.answers ?? []) {
     const question = interaction.questions.find((item) => item.id === answer.id);
     if (!question) throw new Error("Unknown native question");
     if (question.type === "choice" && answer.custom && !question.allowOther) {
       throw new Error("This native question only accepts its listed choices");
     }
-    answers[answer.id] = {
-      answers: [...answer.selected, ...(answer.custom ? [answer.custom] : [])],
-    };
+    Object.defineProperty(answers, answer.id, {
+      value: {
+        answers: [...answer.selected, ...(answer.custom ? [answer.custom] : [])],
+      },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return { answers };
 }

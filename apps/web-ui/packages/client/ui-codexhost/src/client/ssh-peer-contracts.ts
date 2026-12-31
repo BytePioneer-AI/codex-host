@@ -100,6 +100,17 @@ export function isSshCodexhostInstallRequired(errorCode: string | undefined): bo
 
 export const DEFAULT_SSH_USER = "root";
 
+export function sshConfigHostFields(entry: RemotePeerSshConfigHost) {
+  return {
+    host: entry.alias,
+    user: entry.user ?? "",
+    port: String(entry.port ?? 22),
+    identityFile: entry.identityFile ?? "",
+    // A password from the previous target would override the selected identity file.
+    password: "",
+  };
+}
+
 /**
  * Resolve the effective SSH username from the form input and any `user@host` prefix
  * parsed out of the host field. A `user@host` prefix overrides an empty or untouched

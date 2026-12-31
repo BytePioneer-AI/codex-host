@@ -23,6 +23,7 @@ import {
   parseSshTestResult,
   REMOTE_PEER_SSH_ERROR_CODES,
   resolveSshUser,
+  sshConfigHostFields,
 } from "../src/client/ssh-peer-contracts.ts";
 
 const VALID_RELAY_V2_HOST_ID = "abcdefghijklmnop2345672345";
@@ -428,6 +429,24 @@ describe("parseSshListConfigHostsResult", () => {
     expect(parseSshListConfigHostsResult(payload)).toEqual(
       remotePeerListSshConfigHostsResultSchema.parse(payload),
     );
+  });
+
+  it("replaces the previous SSH login when selecting a configured host", () => {
+    const previous = { user: "other", port: "22", password: "previous input" };
+    const selected = sshConfigHostFields({
+      alias: "studio",
+      hostName: "studio.example.test",
+      user: "tester",
+      port: 2202,
+      identityFile: "C:\\Demo Keys\\id_ed25519",
+    });
+    expect({ ...previous, ...selected }).toEqual({
+      host: "studio",
+      user: "tester",
+      port: "2202",
+      identityFile: "C:\\Demo Keys\\id_ed25519",
+      password: "",
+    });
   });
 
   it("omits out-of-range ports and skips invalid host entries", () => {

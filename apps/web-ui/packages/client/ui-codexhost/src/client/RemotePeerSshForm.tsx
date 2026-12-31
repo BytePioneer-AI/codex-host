@@ -1,5 +1,5 @@
 /** SSH remote peer connection fields, test feedback, and focused remote setup view. */
-import { useId, type ReactNode } from "react";
+import { useId, type ReactNode, type Ref } from "react";
 import { CloseIcon, DangerCircleIcon, DownloadMinimalisticIcon } from "@solar-icons/react/linear";
 import type { RemotePeerColor } from "@codexhost/shared-contracts";
 import {
@@ -208,6 +208,7 @@ export function RemotePeerSshForm({
   onInstallAuthorizedKeyChange,
   disabled,
   testResult,
+  testResultRef,
   autoFocusHost = true,
   managedKeyActive = false,
   onClearManagedKey,
@@ -232,6 +233,7 @@ export function RemotePeerSshForm({
   onInstallAuthorizedKeyChange: (checked: boolean) => void;
   disabled: boolean;
   testResult: RemotePeerSshTestResult | null;
+  testResultRef?: Ref<HTMLDivElement>;
   autoFocusHost?: boolean;
   managedKeyActive?: boolean;
   onClearManagedKey?: () => void;
@@ -425,6 +427,7 @@ export function RemotePeerSshForm({
 
       {testResult !== null && sshTestSummary !== null && (
         <div
+          ref={testResultRef}
           className={css.testInline}
           data-ok={testResult.ok && testResult.codexhostInstalled}
           role={testResult.ok && testResult.codexhostInstalled ? "status" : "alert"}

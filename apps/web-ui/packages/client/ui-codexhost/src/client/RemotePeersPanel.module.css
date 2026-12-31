@@ -934,6 +934,12 @@
   width: min(460px, 100%);
 }
 
+/* Keep the footer still as probe feedback and password options appear or clear.
+   Modal caps this on small screens and scrolls only the body. */
+.addModal.sshConfigModal {
+  height: 632px;
+}
+
 .sshAuthModal.sshAuthModal {
   width: min(440px, 100%);
 }
@@ -2730,6 +2736,10 @@
 }
 
 @media (max-width: 640px) {
+  .addModal.sshConfigModal {
+    height: 100%;
+  }
+
   .title {
     font-size: 19px;
   }

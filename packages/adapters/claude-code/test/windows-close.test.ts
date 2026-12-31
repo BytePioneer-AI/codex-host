@@ -17,7 +17,11 @@ type ExecFileError = Error & {
   signal?: NodeJS.Signals | null;
 };
 
-type TaskkillCallback = (error: ExecFileError | null, stdout: string, stderr: string) => void;
+type TaskkillCallback = (
+  error: ExecFileError | null,
+  stdout: string | Buffer,
+  stderr: string | Buffer,
+) => void;
 
 const mocked = vi.hoisted(() => ({
   children: [] as FakeChild[],
@@ -71,6 +75,40 @@ function exitFakeChild(child: FakeChild, code = 1): void {
 function accessDenied(): ExecFileError {
   return Object.assign(new Error("Command failed"), { code: 5, killed: false, signal: null });
 }
+
+function taskkillExit(code: number): ExecFileError {
+  return Object.assign(new Error("Command failed"), { code, killed: false, signal: null });
+}
+
+function cp936(hex: string): Buffer {
+  return Buffer.from(hex, "hex");
+}
+
+function cp936Success(root: number, parent: number): Buffer {
+  return Buffer.concat([
+    cp936("b3c9b9a63a20d2d1d6d5d6b920"),
+    Buffer.from(`PID ${root} `),
+    cp936("28caf4d3da20"),
+    Buffer.from(`PID ${parent}`),
+    cp936("20d7d3bdf8b3cc29b5c4bdf8b3cca1a3"),
+  ]);
+}
+
+function cp936ErrorWithReason(pid: number, parent: number, reasonHex: string): Buffer {
+  return Buffer.concat([
+    cp936("b4edcef33a20cedeb7a8d6d5d6b920"),
+    Buffer.from(`PID ${pid} `),
+    cp936("28caf4d3da20"),
+    Buffer.from(`PID ${parent}`),
+    cp936("20d7d3bdf8b3cc29b5c4bdf8b3cca1a3"),
+    Buffer.from("\r\n"),
+    cp936(reasonHex),
+    Buffer.from("\r\n"),
+  ]);
+}
+
+const CP936_ABSENT_REASON = "d4add2f23a20c3bbd3d0b4cbc8cecef1b5c4cab5c0fdd4dad4cbd0d0a1a3";
+const CP936_DENIED_REASON = "d4add2f23a20bedcbef8b7c3cecaa1a3";
 
 /** Held `taskkill` callbacks: released by the test, or by afterEach so the queue never stalls. */
 const held: TaskkillCallback[] = [];
@@ -164,6 +202,7 @@ describe("Claude Code Windows process-tree close", () => {
     vi.useRealTimers();
     mocked.children.length = 0;
     mocked.execFile.mockReset();
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
     for (const cleanup of cleanups.splice(0).reverse()) cleanup();
   });
@@ -352,6 +391,316 @@ describe("Claude Code Windows process-tree close", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(second.status).toBe("resolved");
     });
+  });
+
+  it.each([255, 128] as const)(
+    "confirms Windows tree exit on taskkill status %i across English, CP936, and UTF-8",
+    async (code) => {
+      const child = createFakeChild(34364);
+      const probe = vi.spyOn(process, "kill").mockImplementation(() => {
+        throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      });
+      const englishRoot = Buffer.from(
+        `SUCCESS: The process with PID 34364 (child process of PID ${process.pid}) has been terminated.\r\n`,
+      );
+      const englishMissing = Buffer.from(
+        "ERROR: The process with PID 11580 (child process of PID 34364) could not be terminated.\r\nReason: There is no running instance of the task.\r\n",
+      );
+      const utf8Root = Buffer.from(
+        `成功: 已终止 PID 34364 (属于 PID ${process.pid} 子进程)的进程。\r\n`,
+        "utf8",
+      );
+      const utf8Missing = Buffer.from(
+        "错误: 无法终止 PID 11580 (属于 PID 34364 子进程)的进程。\r\n原因: 没有此任务的实例在运行。\r\n",
+        "utf8",
+      );
+      const cp936Root = cp936Success(34364, process.pid);
+      const cp936Missing = cp936ErrorWithReason(11580, 34364, CP936_ABSENT_REASON);
+
+      for (const [stdout, stderr] of [
+        [englishRoot, englishMissing],
+        [utf8Root, utf8Missing],
+        [cp936Root, cp936Missing],
+      ] as const) {
+        mocked.execFile.mockImplementationOnce((_file, _args, _options, callback) => {
+          callback(taskkillExit(code), stdout, stderr);
+        });
+        await expect(closeGroup(child).closing).resolves.toBeUndefined();
+        const options = mocked.execFile.mock.calls.at(-1)?.[2];
+        expect(options?.encoding).toBe("buffer");
+      }
+      expect(probe).toHaveBeenCalledWith(11580, 0);
+      expect(probe).toHaveBeenCalledWith(34364, 0);
+    },
+  );
+
+  it.each([255, 128] as const)(
+    "rejects Windows tree exit on taskkill status %i when the failed descendant or root survives",
+    async (code) => {
+      vi.useFakeTimers();
+      const stdout = Buffer.from(
+        `SUCCESS: The process with PID 34364 (child process of PID ${process.pid}) has been terminated.\r\n`,
+      );
+      const stderr = Buffer.from(
+        "ERROR: The process with PID 11580 (child process of PID 34364) could not be terminated.\r\nReason: There is no running instance of the task.\r\n",
+      );
+      mocked.execFile.mockImplementation((_file, _args, _options, callback) => {
+        callback(taskkillExit(code), stdout, stderr);
+      });
+
+      vi.spyOn(process, "kill").mockImplementation((pid) => {
+        if (pid === 11580) return true;
+        throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      });
+      await expect(closeGroup(createFakeChild(34364)).closing).rejects.toThrow(
+        "Claude process tree did not stop: taskkill failed (code=" + String(code),
+      );
+
+      vi.restoreAllMocks();
+      vi.spyOn(process, "kill").mockImplementation((pid) => {
+        if (pid === 34364) return true;
+        throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      });
+      const rootSurvives = closeGroup(createFakeChild(34364), 40);
+      const rootState = track(rootSurvives.closing);
+      await vi.advanceTimersByTimeAsync(39);
+      expect(rootState.status).toBe("pending");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rootState).toMatchObject({
+        status: "rejected",
+        message:
+          "Claude process tree did not stop: taskkill failed (code=" +
+          String(code) +
+          ", killed=false, stderr=ERROR: The process with PID 11580 (child process of PID 34364) could not be terminated. Reason: There is no running instance of the task.)",
+      });
+    },
+  );
+
+  it.each([255, 128] as const)(
+    "waits for the Windows root to exit within the remaining budget on taskkill status %i",
+    async (code) => {
+      vi.useFakeTimers();
+      const child = createFakeChild(34364);
+      let rootAlive = true;
+      vi.spyOn(process, "kill").mockImplementation((pid) => {
+        if (pid === 34364 && rootAlive) return true;
+        throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      });
+      mocked.execFile.mockImplementationOnce((_file, _args, _options, callback) => {
+        callback(
+          taskkillExit(code),
+          Buffer.from(
+            `SUCCESS: The process with PID 34364 (child process of PID ${process.pid}) has been terminated.\r\n`,
+          ),
+          Buffer.from(
+            "ERROR: The process with PID 11580 (child process of PID 34364) could not be terminated.\r\nReason: There is no running instance of the task.\r\n",
+          ),
+        );
+      });
+      const { closing, exited } = closeGroup(child, 100);
+      const state = track(closing);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(state.status).toBe("pending");
+      rootAlive = false;
+      child.exitCode = 1;
+      child.emit("exit", 1, null);
+      exited.resolve();
+      await expect(closing).resolves.toBeUndefined();
+    },
+  );
+
+  it.each([255, 128] as const)(
+    "waits for SUCCESS-reported descendants within the remaining budget on taskkill status %i",
+    async (code) => {
+      vi.useFakeTimers();
+      const stdout = Buffer.from(
+        [
+          `SUCCESS: The process with PID 34364 (child process of PID ${process.pid}) has been terminated.`,
+          "SUCCESS: The process with PID 11580 (child process of PID 34364) has been terminated.",
+          "",
+        ].join("\r\n"),
+      );
+      const stderr = Buffer.from(
+        "ERROR: The process with PID 11581 (child process of PID 34364) could not be terminated.\r\nReason: There is no running instance of the task.\r\n",
+      );
+      let childAlive = true;
+      vi.spyOn(process, "kill").mockImplementation((pid) => {
+        if (pid === 11580 && childAlive) return true;
+        throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      });
+      mocked.execFile.mockImplementation((_file, _args, _options, callback) => {
+        callback(taskkillExit(code), stdout, stderr);
+      });
+      const child = createFakeChild(34364);
+      const accepted = closeGroup(child, 100);
+      const acceptedState = track(accepted.closing);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(acceptedState.status).toBe("pending");
+      childAlive = false;
+      await vi.advanceTimersByTimeAsync(10);
+      await expect(accepted.closing).resolves.toBeUndefined();
+
+      childAlive = true;
+      const survivingChild = createFakeChild(34364);
+      const rejected = closeGroup(survivingChild, 40);
+      const rejectedState = track(rejected.closing);
+      await vi.advanceTimersByTimeAsync(39);
+      expect(rejectedState.status).toBe("pending");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rejectedState.status).toBe("rejected");
+      expect(rejectedState.message).toContain("taskkill failed (code=" + String(code));
+    },
+  );
+
+  it.each([255, 128] as const)(
+    "keeps waiting after root exit until SUCCESS descendants exit on status %i",
+    async (code) => {
+      vi.useFakeTimers();
+      const child = createFakeChild(34364);
+      let rootAlive = true;
+      let descendantAlive = true;
+      vi.spyOn(process, "kill").mockImplementation((pid) => {
+        if (pid === 34364 && rootAlive) return true;
+        if (pid === 11580 && descendantAlive) return true;
+        throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      });
+      mocked.execFile.mockImplementationOnce((_file, _args, _options, callback) => {
+        callback(
+          taskkillExit(code),
+          Buffer.from(
+            [
+              `SUCCESS: The process with PID 34364 (child process of PID ${process.pid}) has been terminated.`,
+              "SUCCESS: The process with PID 11580 (child process of PID 34364) has been terminated.",
+              "",
+            ].join("\r\n"),
+          ),
+          Buffer.from(
+            "ERROR: The process with PID 11581 (child process of PID 34364) could not be terminated.\r\nReason: There is no running instance of the task.\r\n",
+          ),
+        );
+      });
+      const { closing, exited } = closeGroup(child, 100);
+      const state = track(closing);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(state.status).toBe("pending");
+
+      rootAlive = false;
+      child.exitCode = 1;
+      child.emit("exit", 1, null);
+      exited.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(state.status).toBe("pending");
+
+      descendantAlive = false;
+      await vi.advanceTimersByTimeAsync(10);
+      await expect(closing).resolves.toBeUndefined();
+    },
+  );
+
+  it("requires exact absent-process reason templates with matching PIDs", async () => {
+    vi.spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    });
+    const rootSuccess = Buffer.from(
+      `SUCCESS: The process with PID 34364 (child process of PID ${process.pid}) has been terminated.\r\n`,
+    );
+    const englishError =
+      "ERROR: The process with PID 11580 (child process of PID 34364) could not be terminated.";
+    const chineseError = "错误: 无法终止 PID 11580 (属于 PID 34364 子进程)的进程。";
+    const run = (errorLine: string, reasonLine: string): Promise<void> => {
+      mocked.execFile.mockImplementationOnce((_file, _args, _options, callback) => {
+        callback(taskkillExit(255), rootSuccess, Buffer.from(`${errorLine}\r\n${reasonLine}\r\n`));
+      });
+      return closeGroup(createFakeChild(34364), 100).closing;
+    };
+    await expect(run(englishError, "Reason: Element not found.")).rejects.toThrow(
+      "taskkill failed",
+    );
+    await expect(run(englishError, 'Reason: The process "99999" not found.')).rejects.toThrow(
+      "taskkill failed",
+    );
+    await expect(run(chineseError, '原因: 没有找到进程 "99999"。')).rejects.toThrow(
+      "taskkill failed",
+    );
+    await expect(
+      run(englishError, 'Reason: The process "11580" not found.'),
+    ).resolves.toBeUndefined();
+    await expect(run(chineseError, '原因: 没有找到进程 "11580"。')).resolves.toBeUndefined();
+  });
+
+  it.each([255, 128] as const)(
+    "rejects Access denied on taskkill status %i while decoding CP936 diagnostics",
+    async (code) => {
+      const stdout = Buffer.from(
+        `SUCCESS: The process with PID 34364 (child process of PID ${process.pid}) has been terminated.\r\n`,
+      );
+      vi.spyOn(process, "kill").mockImplementation(() => {
+        throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      });
+      const englishDenied = Buffer.from(
+        "ERROR: The process with PID 11580 (child process of PID 34364) could not be terminated.\r\nReason: Access is denied.\r\n",
+      );
+      mocked.execFile.mockImplementationOnce((_file, _args, _options, callback) => {
+        callback(taskkillExit(code), stdout, englishDenied);
+      });
+      await expect(closeGroup(createFakeChild(34364)).closing).rejects.toThrow("Access is denied");
+
+      const cp936Denied = cp936ErrorWithReason(11580, 34364, CP936_DENIED_REASON);
+      mocked.execFile.mockImplementationOnce((_file, _args, _options, callback) => {
+        callback(taskkillExit(code), cp936Success(34364, process.pid), cp936Denied);
+      });
+      const rejected = await closeGroup(createFakeChild(34364)).closing.catch(
+        (error: unknown) => error as Error,
+      );
+      expect(rejected.message).toContain("taskkill failed");
+      expect(rejected.message).toContain("拒绝访问");
+      expect(rejected.message).not.toContain("\uFFFD");
+    },
+  );
+
+  it("rejects forged parents, cycles, duplicate PIDs, and truncated output on exit 255", async () => {
+    const stdoutFor = (parent: number): Buffer =>
+      Buffer.from(
+        `SUCCESS: The process with PID 34364 (child process of PID ${parent}) has been terminated.\r\n`,
+      );
+    const missing = (pid: number, parent: number): string =>
+      [
+        `ERROR: The process with PID ${pid} (child process of PID ${parent}) could not be terminated.`,
+        "Reason: There is no running instance of the task.",
+      ].join("\r\n");
+    vi.spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    });
+    const reject = async (stdout: Buffer, stderr: Buffer): Promise<string> => {
+      mocked.execFile.mockImplementationOnce((_file, _args, _options, callback) => {
+        callback(taskkillExit(255), stdout, stderr);
+      });
+      const error = await closeGroup(createFakeChild(34364)).closing.catch(
+        (reason: unknown) => reason as Error,
+      );
+      expect(error).toBeInstanceOf(Error);
+      return error.message;
+    };
+    await expect(
+      reject(stdoutFor(process.pid + 1), Buffer.from([missing(11580, 34364), ""].join("\r\n"))),
+    ).resolves.toContain("taskkill failed");
+    await expect(
+      reject(
+        stdoutFor(process.pid),
+        Buffer.from([missing(100, 200), missing(200, 100), ""].join("\r\n")),
+      ),
+    ).resolves.toContain("taskkill failed");
+    await expect(
+      reject(stdoutFor(process.pid), Buffer.from([missing(34364, process.pid), ""].join("\r\n"))),
+    ).resolves.toContain("taskkill failed");
+    const truncatedSuccess = cp936Success(34364, process.pid).subarray(0, -4);
+    await expect(
+      reject(truncatedSuccess, cp936ErrorWithReason(11580, 34364, CP936_ABSENT_REASON)),
+    ).resolves.toContain("taskkill failed");
+    const truncatedReason = cp936ErrorWithReason(11580, 34364, CP936_ABSENT_REASON).subarray(0, -4);
+    await expect(reject(cp936Success(34364, process.pid), truncatedReason)).resolves.toContain(
+      "taskkill failed",
+    );
   });
 
   describe("ClaudeSdkTransport shutdown", () => {

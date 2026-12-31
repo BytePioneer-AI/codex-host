@@ -440,6 +440,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   #faulted?: HarnessError;
   #faultMayHaveNativeWork = false;
   #closeStopUnconfirmed = false;
+  #flushFailure: unknown;
   #localClosePromise?: Promise<void>;
   readonly #pumpPromise: Promise<void>;
 
@@ -705,6 +706,18 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       case "permissionMode.select":
         return this.#selectPermissionMode(command);
     }
+  }
+
+  get sessionId(): string {
+    return this.#sessionId;
+  }
+
+  get closeStopUnconfirmed(): boolean {
+    return this.#closeStopUnconfirmed;
+  }
+
+  get flushFailure(): unknown {
+    return this.#flushFailure;
   }
 
   close(): Promise<void> {
@@ -3148,6 +3161,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
         this.#nativeCloseTerminal = undefined;
       }
     }
+    if (stopFailure) this.#closeStopUnconfirmed = true;
     if (this.#faulted) {
       // A fault can close admission while this Promise already owns cleanup.
       try {
@@ -3215,17 +3229,16 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       await this.#flushSession?.();
     } catch (error) {
       flushFailure = error;
+      this.#flushFailure = error;
       stopFailure ??= error;
     }
+    if (stopFailure) this.#closeStopUnconfirmed = !flushFailure;
     try {
       await this.#notifyClosed();
     } catch (error) {
       throw sessionCloseFailure(stopFailure, error);
     }
-    if (stopFailure) {
-      this.#closeStopUnconfirmed = !flushFailure;
-      throw stopFailure;
-    }
+    if (stopFailure) throw stopFailure;
   }
 
   #abortOperations(): void {

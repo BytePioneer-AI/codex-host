@@ -36,6 +36,25 @@ function windowsTaskkillPath(): string {
   return path.win32.join(root, "System32", "taskkill.exe");
 }
 
+function decodeWindowsTaskkillOutput(value: Buffer): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(value);
+  } catch {
+    try {
+      return new TextDecoder("gb18030").decode(value);
+    } catch {
+      return value.toString("latin1");
+    }
+  }
+}
+
+function toTaskkillBuffer(value: unknown): Buffer {
+  if (Buffer.isBuffer(value)) return value;
+  if (typeof value === "string") return Buffer.from(value, "utf8");
+  if (value instanceof Uint8Array) return Buffer.from(value);
+  return Buffer.alloc(0);
+}
+
 /** Keeps the underlying `taskkill` outcome inspectable instead of a bare timeout. */
 function taskkillFailureDetail(error: unknown, stderr?: string | Buffer): string {
   const info = (
@@ -54,10 +73,12 @@ function taskkillFailureDetail(error: unknown, stderr?: string | Buffer): string
     typeof stderr === "string"
       ? stderr
       : Buffer.isBuffer(stderr)
-        ? stderr.toString("utf8")
+        ? decodeWindowsTaskkillOutput(stderr)
         : typeof info.stderr === "string"
           ? info.stderr
-          : "";
+          : Buffer.isBuffer(info.stderr)
+            ? decodeWindowsTaskkillOutput(info.stderr)
+            : "";
   const detail = compactCloseDiagnostic(rawStderr);
   if (detail) {
     parts.push(`stderr=${detail}`);
@@ -76,6 +97,176 @@ function taskkillFailureDetail(error: unknown, stderr?: string | Buffer): string
 function windowsRootExited(child: ChildProcess): boolean {
   return child.exitCode !== null || child.signalCode !== null;
 }
+
+function isClaudeProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code !== "ESRCH";
+  }
+}
+
+const WINDOWS_EN_SUCCESS =
+  /^SUCCESS:\s*The process with PID (\d+) \(child process of PID (\d+)\) has been terminated\.$/u;
+const WINDOWS_EN_ERROR =
+  /^ERROR:\s*The process with PID (\d+) \(child process of PID (\d+)\) could not be terminated\.$/u;
+const WINDOWS_ZH_SUCCESS =
+  /^成功\s*[:：]\s*已终止\s+PID\s*(?:为\s*)?(\d+)\s*\(\s*属于\s+PID\s*(?:为\s*)?(\d+)\s+子进程\s*\)的进程。$/u;
+const WINDOWS_ZH_ERROR =
+  /^错误\s*[:：]\s*无法终止\s+PID\s*(?:为\s*)?(\d+)\s*\(\s*属于\s+PID\s*(?:为\s*)?(\d+)\s+子进程\s*\)的进程。$/u;
+const WINDOWS_REASON_EN = /^Reason:\s+(.+)$/u;
+const WINDOWS_REASON_ZH = /^原因\s*[:：]\s*(.+)$/u;
+
+function matchClaudeWindowsReason(line: string): string | null {
+  const match = WINDOWS_REASON_EN.exec(line) ?? WINDOWS_REASON_ZH.exec(line);
+  const reason = match?.[1]?.trim();
+  if (!reason || !/[.。]$/u.test(reason)) return null;
+  return reason;
+}
+
+function isAbsentClaudeProcessReason(reason: string, pid: number): boolean {
+  if (/^There is no running instance of the task\.$/u.test(reason)) return true;
+  if (/^没有此任务的实例在运行。$/u.test(reason)) return true;
+  const english = /^The process "(\d+)" not found\.$/u.exec(reason);
+  if (english) return Number(english[1]) === pid;
+  const chinese = /^没有找到进程\s*"(\d+)"。$/u.exec(reason);
+  return chinese !== null && Number(chinese[1]) === pid;
+}
+
+interface ClaudeWindowsProcessReport {
+  readonly pid: number;
+  readonly parent: number;
+  readonly failed: boolean;
+}
+
+function parseClaudeWindowsProcessReports(
+  stdout: Buffer,
+  stderr: Buffer,
+): ClaudeWindowsProcessReport[] | null {
+  const stdoutLines = decodeWindowsTaskkillOutput(stdout)
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const stderrLines = decodeWindowsTaskkillOutput(stderr)
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (stderrLines.length === 0 || stderrLines.length % 2 !== 0) return null;
+  const reports = new Map<number, ClaudeWindowsProcessReport>();
+  const addReport = (report: ClaudeWindowsProcessReport): boolean => {
+    if (report.pid <= 0 || report.pid > 0x7fffffff || reports.has(report.pid)) return false;
+    reports.set(report.pid, report);
+    return true;
+  };
+  for (const line of stdoutLines) {
+    const match = WINDOWS_EN_SUCCESS.exec(line) ?? WINDOWS_ZH_SUCCESS.exec(line);
+    if (!match) return null;
+    if (!addReport({ pid: Number(match[1]), parent: Number(match[2]), failed: false })) {
+      return null;
+    }
+  }
+  for (let index = 0; index < stderrLines.length; index += 2) {
+    const line = stderrLines[index]!;
+    const reason = matchClaudeWindowsReason(stderrLines[index + 1]!);
+    const match = WINDOWS_EN_ERROR.exec(line) ?? WINDOWS_ZH_ERROR.exec(line);
+    if (!match || !reason) return null;
+    const pid = Number(match[1]);
+    if (!isAbsentClaudeProcessReason(reason, pid)) return null;
+    if (!addReport({ pid, parent: Number(match[2]), failed: true })) return null;
+  }
+  return reports.size === 0 ? null : [...reports.values()];
+}
+
+function claudeWindowsReportsAllExited(
+  child: ChildProcess,
+  root: number,
+  reports: readonly ClaudeWindowsProcessReport[],
+): boolean {
+  for (const report of reports) {
+    if (report.pid === root) {
+      if (!windowsRootExited(child) && isClaudeProcessAlive(root)) return false;
+    } else if (isClaudeProcessAlive(report.pid)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function waitForClaudeWindowsTreeExit(
+  child: ChildProcess,
+  root: number,
+  reports: readonly ClaudeWindowsProcessReport[],
+  deadline: number,
+  exited: Promise<void>,
+): Promise<boolean> {
+  const check = (): boolean => claudeWindowsReportsAllExited(child, root, reports);
+  if (check()) return Promise.resolve(true);
+  const remainingMs = deadline - Date.now();
+  if (remainingMs <= 0) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (value: boolean): void => {
+      if (settled) return;
+      settled = true;
+      clearInterval(pollTimer);
+      clearTimeout(deadlineTimer);
+      if (typeof child.off === "function") child.off("exit", onExit);
+      resolve(value);
+    };
+    const checkAndFinish = (): void => {
+      if (check()) finish(true);
+    };
+    const onExit = (): void => checkAndFinish();
+    const pollTimer = setInterval(checkAndFinish, Math.min(10, Math.max(1, remainingMs)));
+    pollTimer.unref?.();
+    const deadlineTimer = setTimeout(() => {
+      checkAndFinish();
+      finish(false);
+    }, remainingMs);
+    deadlineTimer.unref?.();
+    if (typeof child.once === "function") child.once("exit", onExit);
+    void exited.then(onExit, onExit);
+    checkAndFinish();
+  });
+}
+
+async function confirmedClaudeWindowsTreeExit(
+  child: ChildProcess,
+  root: number,
+  stdout: Buffer,
+  stderr: Buffer,
+  deadline: number,
+  exited: Promise<void>,
+): Promise<boolean> {
+  const reports = parseClaudeWindowsProcessReports(stdout, stderr);
+  if (!reports) return false;
+  const byPid = new Map(reports.map((report) => [report.pid, report]));
+  const rootReport = byPid.get(root);
+  if (!rootReport || rootReport.parent !== process.pid) return false;
+  for (const report of reports) {
+    const visited = new Set<number>();
+    let current = report;
+    while (current.pid !== root) {
+      if (visited.has(current.pid)) return false;
+      visited.add(current.pid);
+      const parent = byPid.get(current.parent);
+      if (!parent) return false;
+      current = parent;
+    }
+  }
+  for (const report of reports) {
+    if (report.failed && report.pid !== root && isClaudeProcessAlive(report.pid)) return false;
+  }
+  if (!(await waitForClaudeWindowsTreeExit(child, root, reports, deadline, exited))) return false;
+  return claudeWindowsReportsAllExited(child, root, reports);
+}
+
+type ExecFileFailure = Error & {
+  code?: string | number | null;
+  killed?: boolean;
+  signal?: NodeJS.Signals | null;
+};
 
 /**
  * Nothing was killed, so nothing is confirmed. A dying root proves neither that `/T` enumerated the
@@ -139,24 +330,62 @@ async function taskkillWindowsProcessTree(
   // Wait for `taskkill` itself. The root's exit only says its own process ended: `/T` may still be
   // enumerating the tree, descendants may still hold inherited pipes, and a late `Access is denied`
   // would be lost — so the root exiting first must not be mistaken for a finished kill.
-  const detail = await new Promise<string | undefined>((resolve) => {
+  const result = await new Promise<{
+    error: ExecFileFailure | null;
+    stdout: Buffer;
+    stderr: Buffer;
+  }>((resolve) => {
+    let settled = false;
+    const finish = (error: ExecFileFailure | null, stdout?: unknown, stderr?: unknown): void => {
+      if (settled) return;
+      settled = true;
+      releaseSlot();
+      resolve({
+        error,
+        stdout: toTaskkillBuffer(stdout),
+        stderr: toTaskkillBuffer(stderr),
+      });
+    };
     try {
       // `timeout: 0` disables the bound, so the last millisecond of the budget is still a bound.
       execFile(
         windowsTaskkillPath(),
         ["/PID", String(pid), "/T", "/F"],
-        { timeout: Math.max(1, deadline - Date.now()), windowsHide: true },
-        (error, _stdout, stderr) => {
-          releaseSlot();
-          resolve(error ? taskkillFailureDetail(error, stderr) : undefined);
+        {
+          timeout: Math.max(1, deadline - Date.now()),
+          windowsHide: true,
+          encoding: "buffer",
+        },
+        (error, stdout, stderr) => {
+          finish(error as ExecFileFailure | null, stdout, stderr);
         },
       );
     } catch (error) {
-      releaseSlot();
-      resolve(taskkillFailureDetail(error));
+      finish(error as ExecFileFailure);
     }
   });
-  if (detail) throw new Error(`Claude process tree did not stop: taskkill failed (${detail})`);
+  if (!result.error) return;
+  const detail = taskkillFailureDetail(result.error, result.stderr);
+  const numericCode =
+    typeof result.error.code === "number"
+      ? result.error.code
+      : typeof result.error.code === "string" && /^\d+$/u.test(result.error.code)
+        ? Number(result.error.code)
+        : undefined;
+  if (
+    (numericCode === 128 || numericCode === 255) &&
+    (await confirmedClaudeWindowsTreeExit(
+      child,
+      pid,
+      result.stdout,
+      result.stderr,
+      deadline,
+      exited,
+    ))
+  ) {
+    return;
+  }
+  throw new Error(`Claude process tree did not stop: taskkill failed (${detail})`);
 }
 
 /**

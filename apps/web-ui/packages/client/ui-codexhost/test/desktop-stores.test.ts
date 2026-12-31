@@ -14,6 +14,7 @@ import {
   groupAvatarUrl,
   harnessIconSources,
   harnessIconSourcesVersion,
+  markPreOptimizedImageFile,
   subscribeHarnessIconSources,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
@@ -27,6 +28,7 @@ import { createDesktopStores } from "../src/client/desktop-surfaces/stores.ts";
 import { isPendingQuestionLike } from "../src/client/shared/PendingInteractionBody.tsx";
 import {
   GroupRequestError,
+  bytesToBase64,
   isGroupAttachmentsEnabled,
   setGroupRpcTransport,
   uploadGroupAttachment,
@@ -1306,6 +1308,84 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       name: "fake.png",
       dataBase64: "aGk=",
     });
+
+    // Pre-optimized annotator exports (> 4 MiB, <= 10 MiB) bypass re-encoding completely.
+    rpcCalls.length = 0;
+    const createBitmapSpy = vi.fn();
+    vi.stubGlobal("createImageBitmap", createBitmapSpy);
+    try {
+      const largeAnnotatedBytes = new Uint8Array(40_000);
+      for (let i = 0; i < largeAnnotatedBytes.length; i += 1) {
+        largeAnnotatedBytes[i] = i & 0xff;
+      }
+      expect(bytesToBase64(largeAnnotatedBytes)).toBe(
+        Buffer.from(largeAnnotatedBytes).toString("base64"),
+      );
+      const annotatedFile = markPreOptimizedImageFile(
+        new File([pngBytes], "annotated-hd.png", { type: "image/png" }),
+      );
+      Object.defineProperty(annotatedFile, "size", { value: 5 * 1024 * 1024 });
+      await uploadGroupAttachment(roomId, annotatedFile);
+      expect(createBitmapSpy).not.toHaveBeenCalled();
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0]?.args.name).toBe("annotated-hd.png");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // Unmarked high-megapixel photo (< 4 MiB, 4000x3000 = 12 MP) still enforces the 6.6 MP budget in group chat.
+    rpcCalls.length = 0;
+    const drawnGroupSizes: Array<{ w: number; h: number }> = [];
+    const closeBitmap = vi.fn();
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({ width: 4000, height: 3000, close: closeBitmap })),
+    );
+    class FakeGroupOffscreenCanvas {
+      constructor(
+        public width: number,
+        public height: number,
+      ) {}
+      getContext() {
+        return {
+          imageSmoothingEnabled: false,
+          imageSmoothingQuality: "low",
+          drawImage: (_img: unknown, _x: number, _y: number, w: number, h: number) => {
+            drawnGroupSizes.push({ w, h });
+          },
+        };
+      }
+      async convertToBlob(opts?: { type?: string }) {
+        return new Blob([new Uint8Array(64)], { type: opts?.type ?? "image/jpeg" });
+      }
+    }
+    vi.stubGlobal("OffscreenCanvas", FakeGroupOffscreenCanvas);
+    try {
+      const highResUnder4MiB = new File([new Uint8Array(512)], "camera-12mp.jpg", {
+        type: "image/jpeg",
+      });
+      await uploadGroupAttachment(roomId, highResUnder4MiB);
+      expect(closeBitmap).toHaveBeenCalledTimes(1);
+      expect(drawnGroupSizes).toHaveLength(1);
+      expect(drawnGroupSizes[0]!.w * drawnGroupSizes[0]!.h).toBeLessThanOrEqual(6_650_000);
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0]?.args.mediaType).toBe("image/jpeg");
+
+      // High-resolution transparent WebP (< 4 MiB, 4000x3000) stays WebP rather than dropping alpha to JPEG.
+      rpcCalls.length = 0;
+      drawnGroupSizes.length = 0;
+      const highResWebp = new File([new Uint8Array(512)], "transparent-12mp.webp", {
+        type: "image/webp",
+      });
+      await uploadGroupAttachment(roomId, highResWebp);
+      expect(drawnGroupSizes).toHaveLength(1);
+      expect(drawnGroupSizes[0]!.w * drawnGroupSizes[0]!.h).toBeLessThanOrEqual(6_650_000);
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0]?.args.mediaType).toBe("image/webp");
+      expect(rpcCalls[0]?.args.name).toBe("transparent-12mp.webp");
+    } finally {
+      vi.unstubAllGlobals();
+    }
 
     // Oversized file (> 10 MiB) is rejected before reading or sending RPC.
     rpcCalls.length = 0;

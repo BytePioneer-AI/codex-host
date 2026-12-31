@@ -358,12 +358,18 @@ export function ImageLightboxGalleryProvider({
   }, [containerRef, openImage]);
 
   const activeEntry = session !== null ? (session.items[session.index] ?? null) : null;
+  const originalReadyPromiseRef = useRef<Promise<string | null> | null>(null);
+  const ensureOriginalReady = useCallback(
+    () => originalReadyPromiseRef.current ?? Promise.resolve(null),
+    [],
+  );
 
   // Lazily load base URL (when scrolled out or RPC-backed) and upgrade to high-res original lease.
   useEffect(() => {
     setResolvedUrl(null);
     setOriginalUrl(null);
     setRetryUrl(null);
+    originalReadyPromiseRef.current = null;
     if (activeEntry === null) {
       setLoadStatus("idle");
       return;
@@ -412,29 +418,34 @@ export function ImageLightboxGalleryProvider({
     }
 
     if (activeEntry.loadOriginal !== undefined) {
-      void activeEntry
+      const pendingOriginal = activeEntry
         .loadOriginal()
         .then((resolved) => {
           if (!alive) {
             resolved.release();
-            return;
+            return null;
           }
           originalLease = resolved;
           setOriginalUrl(resolved.url);
           setRetryUrl(null);
           setLoadStatus("idle");
+          return resolved.url;
         })
         .catch(() => {
-          if (!alive) return;
+          if (!alive) return null;
           if (coldOriginalOnly) {
             setLoadStatus("error");
           }
           // Otherwise keep thumbnail or base URL if original fetch fails.
+          return null;
         });
+      originalReadyPromiseRef.current = pendingOriginal;
+      void pendingOriginal;
     }
 
     return () => {
       alive = false;
+      originalReadyPromiseRef.current = null;
       if (urlLease !== null) {
         urlLease.release();
         urlLease = null;
@@ -536,6 +547,8 @@ export function ImageLightboxGalleryProvider({
                 fileName: activeEntry.fileName ?? activeEntry.alt,
                 onInsert: insertDisabled ? undefined : handleInsertAnnotated,
                 onReplace: activeEntry.onReplace,
+                ensureOriginalReady:
+                  activeEntry.loadOriginal !== undefined ? ensureOriginalReady : undefined,
               }
             : undefined
         }

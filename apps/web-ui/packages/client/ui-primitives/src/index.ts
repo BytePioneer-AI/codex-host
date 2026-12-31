@@ -158,6 +158,18 @@ export {
   withOptionalChunkPreload,
 } from "./optional-chunk-preload.ts";
 export {
+  COMPOSER_ANNOTATOR_MAX_LONG_EDGE,
+  COMPOSER_ANNOTATOR_PIXEL_BUDGET,
+  COMPOSER_PNG_SOFT_LIMIT_BYTES,
+  MAX_ANNOTATOR_EXPORT_EDGE,
+  MAX_ANNOTATOR_LONG_EXPORT_EDGE,
+  isPreOptimizedImageFile,
+  markPreOptimizedImageFile,
+  resolveAnnotatorExportDimensions,
+  resolveComposerAnnotatorDimensions,
+} from "./image-annotator-export.ts";
+export type { AnnotatorExportProfile } from "./image-annotator-export.ts";
+export {
   ANNOTATED_IMAGE_INSERT_EVENT,
   ANNOTATION_COLORS,
   ANNOTATION_SIZE_PRESETS,

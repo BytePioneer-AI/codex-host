@@ -19,7 +19,15 @@ import {
   type AnnotatedImageInsertDetail,
 } from "../src/index.ts";
 import { layoutTextAnnotation } from "../src/image-annotator-core.ts";
-import { resolveAnnotatorExportDimensions } from "../src/image-annotator-export.ts";
+import {
+  ExportCancelledError,
+  exportCompositePng,
+  isPreOptimizedImageFile,
+  markPreOptimizedImageFile,
+  resolveAnnotatorExportDimensions,
+  resolveComposerAnnotatorDimensions,
+  resolveOriginalExportSource,
+} from "../src/image-annotator-export.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -51,6 +59,178 @@ describe("image-annotator core helpers", () => {
       height: 2048,
       scale: 2048 / 9600,
     });
+    // Tall screenshot slightly over 16.7MP preserves crisp width via area scaling instead of collapsing to 4096 height.
+    const tallOverBudget = resolveAnnotatorExportDimensions(1920, 9500);
+    expect(tallOverBudget.width).toBeGreaterThan(1800);
+    expect(tallOverBudget.height).toBeGreaterThan(9000);
+  });
+
+  it("computes balanced composer export dimensions preserving 2K/3K and tall screenshots while bounding 4K/6K pixel load", () => {
+    expect(resolveComposerAnnotatorDimensions(2560, 1440)).toEqual({
+      width: 2560,
+      height: 1440,
+      scale: 1,
+    });
+    expect(resolveComposerAnnotatorDimensions(1440, 4500)).toEqual({
+      width: 1440,
+      height: 4500,
+      scale: 1,
+    });
+    const scaled4k = resolveComposerAnnotatorDimensions(3840, 2160);
+    expect(scaled4k.width).toBeGreaterThan(3300);
+    expect(scaled4k.height).toBeGreaterThan(1900);
+    expect(scaled4k.width * scaled4k.height).toBeLessThanOrEqual(6_650_000);
+    const scaledTall = resolveComposerAnnotatorDimensions(1200, 12000);
+    expect(scaledTall.height).toBeLessThanOrEqual(8192);
+    expect(scaledTall.width * scaledTall.height).toBeLessThanOrEqual(6_650_000);
+  });
+
+  it("tracks pre-optimized annotator File instances and selects fast opaque JPEG fallback only when composer PNG exceeds soft limit", async () => {
+    const file = new File([new Uint8Array(16)], "annotated.png", { type: "image/png" });
+    expect(isPreOptimizedImageFile(file)).toBe(false);
+    expect(markPreOptimizedImageFile(file)).toBe(file);
+    expect(isPreOptimizedImageFile(file)).toBe(true);
+
+    const contextOptions: Array<unknown> = [];
+    const convertCalls: Array<{ type: string; quality?: number }> = [];
+    const opaquePixels = new Uint8ClampedArray(64 * 64 * 4).fill(255);
+    class FakeOffscreenCanvas {
+      constructor(
+        public width: number,
+        public height: number,
+      ) {}
+      getContext(_kind: string, opts?: unknown) {
+        contextOptions.push(opts);
+        return {
+          imageSmoothingEnabled: false,
+          imageSmoothingQuality: "low",
+          clearRect: vi.fn(),
+          drawImage: vi.fn(),
+          getImageData: () => ({ data: opaquePixels }),
+          save: vi.fn(),
+          restore: vi.fn(),
+          strokeRect: vi.fn(),
+        };
+      }
+      async convertToBlob(opts?: { type?: string; quality?: number }) {
+        const type = opts?.type ?? "image/png";
+        convertCalls.push({ type, quality: opts?.quality });
+        if (type === "image/png") {
+          return new Blob([new Uint8Array(5 * 1024 * 1024)], { type: "image/png" });
+        }
+        return new Blob([new Uint8Array(900 * 1024)], { type: "image/jpeg" });
+      }
+    }
+
+    vi.stubGlobal("OffscreenCanvas", FakeOffscreenCanvas);
+    try {
+      const fakeImg = {
+        naturalWidth: 2560,
+        naturalHeight: 1440,
+        currentSrc: "blob:test-2k",
+        src: "blob:test-2k",
+      } as unknown as HTMLImageElement;
+
+      const exported = await exportCompositePng({
+        img: fakeImg,
+        fallbackSrc: "blob:test-2k",
+        readableSource: null,
+        items: [{ type: "rect", x1: 10, y1: 10, x2: 100, y2: 100, color: "#ef4444", width: 4 }],
+        profile: "composer",
+        pngSoftLimitBytes: 4 * 1024 * 1024,
+      });
+
+      expect(contextOptions[0]).toBeUndefined();
+      expect(exported.mimeType).toBe("image/jpeg");
+      expect(exported.blob.type).toBe("image/jpeg");
+      expect(exported.width).toBe(2560);
+      expect(exported.height).toBe(1440);
+      expect(convertCalls).toEqual([
+        { type: "image/png", quality: undefined },
+        { type: "image/jpeg", quality: 0.94 },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("resolveOriginalExportSource upgrades to full-res original, bounds hung fetches with timeout, and cancels stale navigated exports", async () => {
+    const thumbImg = {
+      src: "blob:thumb-A",
+      currentSrc: "blob:thumb-A",
+      complete: true,
+      naturalWidth: 480,
+      naturalHeight: 270,
+    } as unknown as HTMLImageElement;
+    const originalImg = {
+      src: "blob:orig-A",
+      currentSrc: "blob:orig-A",
+      complete: true,
+      naturalWidth: 2560,
+      naturalHeight: 1440,
+    } as unknown as HTMLImageElement;
+
+    // 1. Waits for ensureOriginalReady and loads full-res image when active.
+    const upgraded = await resolveOriginalExportSource({
+      initialImg: thumbImg,
+      initialSrc: "blob:thumb-A",
+      getCurrentImg: () => thumbImg,
+      isStillActive: () => true,
+      ensureOriginalReady: async () => "blob:orig-A",
+      loadImage: async (url) => (url === "blob:orig-A" ? originalImg : null),
+    });
+    expect(upgraded).toEqual({ img: originalImg, fallbackSrc: "blob:orig-A" });
+
+    // 2. Enforces timeout directly on a hung ensureOriginalReady() Promise and falls back cleanly.
+    const timedOut = await resolveOriginalExportSource({
+      initialImg: thumbImg,
+      initialSrc: "blob:thumb-A",
+      getCurrentImg: () => thumbImg,
+      isStillActive: () => true,
+      ensureOriginalReady: () => new Promise<string | null>(() => {}),
+      timeoutMs: 25,
+    });
+    expect(timedOut).toEqual({ img: thumbImg, fallbackSrc: "blob:thumb-A" });
+
+    // 3. Cancels cleanly when the annotator unmounts / navigates away during await.
+    let active = true;
+    await expect(
+      resolveOriginalExportSource({
+        initialImg: thumbImg,
+        initialSrc: "blob:thumb-A",
+        getCurrentImg: () => thumbImg,
+        isStillActive: () => active,
+        ensureOriginalReady: async () => {
+          active = false;
+          return null;
+        },
+      }),
+    ).rejects.toBeInstanceOf(ExportCancelledError);
+
+    // 4. Cancels cleanly if the mutable DOM <img> switched to image B before fallback runs.
+    const mutableImg = {
+      src: "blob:thumb-A",
+      currentSrc: "blob:thumb-A",
+      complete: true,
+      naturalWidth: 480,
+      naturalHeight: 270,
+    } as unknown as HTMLImageElement;
+    await expect(
+      resolveOriginalExportSource({
+        initialImg: mutableImg,
+        initialSrc: "blob:thumb-A",
+        getCurrentImg: () => mutableImg,
+        isStillActive: () => true,
+        ensureOriginalReady: async () => {
+          mutableImg.src = "blob:image-B";
+          Object.defineProperty(mutableImg, "currentSrc", {
+            configurable: true,
+            value: "blob:image-B",
+          });
+          return null;
+        },
+      }),
+    ).rejects.toBeInstanceOf(ExportCancelledError);
   });
 
   it("scales stroke widths with image natural dimensions and enforces a 2px floor", () => {

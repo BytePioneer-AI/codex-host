@@ -186,6 +186,9 @@ export class ChHarnessCatalog {
           this.refreshing.clear();
           this.inFlightModels = undefined;
           this.events.emit("codexhost/harness-inspection-changed");
+        } else if (sameResumeEpoch && this.clearFailedInspections()) {
+          this.inFlightModels = undefined;
+          this.events.emit("codexhost/harness-inspection-changed");
         }
       }
     });
@@ -271,6 +274,35 @@ export class ChHarnessCatalog {
     if (cleared) {
       this.invalidationGenerations.set(id, (this.invalidationGenerations.get(id) ?? 0) + 1);
     }
+  }
+
+  /** Clears failed or timed-out caches on same-epoch reconnect while keeping ready and notInstalled entries warm. */
+  private clearFailedInspections(): boolean {
+    const clearedIds = new Set<string>();
+    for (const [key, result] of this.resolvedInspections) {
+      if (result.status === "ready" || result.status === "notInstalled") continue;
+      const inspection = this.inspections.get(key);
+      this.inspections.delete(key);
+      this.resolvedInspections.delete(key);
+      if (inspection) this.timedOutInspections.delete(inspection);
+      clearedIds.add(JSON.parse(key)[0] as string);
+    }
+    for (const [key, inspection] of this.inspections) {
+      if (!this.timedOutInspections.has(inspection)) continue;
+      this.inspections.delete(key);
+      this.timedOutInspections.delete(inspection);
+      clearedIds.add(JSON.parse(key)[0] as string);
+    }
+    for (const [key, result] of this.settledTimedOutInspections) {
+      if (result.status === "ready" || result.status === "notInstalled") continue;
+      this.settledTimedOutInspections.delete(key);
+      clearedIds.add(JSON.parse(key)[0] as string);
+    }
+    for (const id of clearedIds) {
+      this.cancelModelRecovery(id);
+      this.invalidationGenerations.set(id, (this.invalidationGenerations.get(id) ?? 0) + 1);
+    }
+    return clearedIds.size > 0;
   }
 
   private cancelModelRecovery(id: string): void {

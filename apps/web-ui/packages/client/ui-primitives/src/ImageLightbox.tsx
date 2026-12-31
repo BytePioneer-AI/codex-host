@@ -447,10 +447,7 @@ export function ImageLightbox({
   );
   const progressive = snapshot?.fallback !== undefined || !!snapshot?.thumbnailSrc;
   const showOriginal = !!snapshot?.src && (!progressive || original.ready);
-  const preview = useLightboxImage(
-    !mounted || showOriginal ? "" : (snapshot?.thumbnailSrc ?? ""),
-    true,
-  );
+  const preview = useLightboxImage(mounted ? (snapshot?.thumbnailSrc ?? "") : "", true);
   const hasImage = showOriginal || (!!preview.props.src && preview.ready);
   const annotatable = snapshot?.annotate !== undefined && showOriginal;
   const annotatorMounted = annotatable && annotatorActive;
@@ -616,16 +613,18 @@ export function ImageLightbox({
           <img
             key={snapshot.src}
             {...original.props}
+            style={preview.fitStyle}
             className={css.image}
             hidden={!showOriginal}
             alt={snapshot.alt}
             draggable={false}
           />
         )}
-        {preview.props.src !== "" && (
+        {!showOriginal && preview.props.src !== "" && (
           <img
             key={`preview:${preview.props.src}`}
             {...preview.props}
+            style={preview.fitStyle}
             className={css.image}
             hidden={!preview.ready}
             alt={snapshot.alt}

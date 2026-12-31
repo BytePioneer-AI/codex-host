@@ -30,11 +30,11 @@ export function useLightboxImage(src: string, thumbnail: boolean, onError?: () =
     });
   };
 
-  // A small list thumbnail should occupy the same fitted area as the original.
+  // Keep one box across the swap, even if downsampling rounded the aspect ratio.
   const ready = loaded?.src === src;
-  const style =
+  const fitStyle =
     thumbnail && ready
-      ? { width: `calc(var(--lightbox-max-height) * ${loaded.ratio})` }
+      ? { width: `calc(var(--lightbox-max-height) * ${loaded.ratio})`, aspectRatio: loaded.ratio }
       : undefined;
-  return { ready, props: { ref, src, onLoad, onError, style } };
+  return { ready, fitStyle, props: { ref, src, onLoad, onError } };
 }

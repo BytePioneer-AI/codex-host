@@ -1520,12 +1520,12 @@ describe("ArtifactsService, RPC, CLI, and Control Routes", () => {
 });
 
 describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel Compat", () => {
-  it("installs concise v8 SKILL.md plus references idempotently, upgrades cleanly from v7, and protects user edits", async () => {
+  it("installs concise v9 SKILL.md plus references idempotently, upgrades cleanly from v8, and protects user edits", async () => {
     const dataDir = await makeTempDir("codexhost-artifacts-skill-");
     const first = await ensureArtifactsSkill({ dataDirectory: dataDir });
     expect(first.status).toBe("installed");
     expect(first.version).toBe(ARTIFACTS_SKILL_VERSION);
-    expect(ARTIFACTS_SKILL_VERSION).toBe(8);
+    expect(ARTIFACTS_SKILL_VERSION).toBe(9);
     expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toEqual([
       "d0197d667ce107c07a5668e9ac57e5a3ecb2f7708a33945165f20eb8b15943c4",
       "d1d341459d4af4b547e1cfa8537d9ebd2e7802927d9901bad736fcf2e8746aaf",
@@ -1534,6 +1534,7 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
       "c88830fa223fa032e5a1a431542aa49dc023ae1057de08d8402298b20e382652",
       "cf4052aa5221362cc50c7a9df2dd722d70d11860ca169ce9c853a6bb027ebaba",
       "e9f16acda103fe6492395512c338aad8f5bcd49cc3935a11fb52a1a197627aab",
+      "74e9646bdba7050ce5b164a20cfc95435846f44a847badfd98b96871a875dde0",
     ]);
     const skillDir = path.join(dataDir, "skills", "codexhost-artifacts");
     expect(first.path).toBe(path.join(skillDir, "SKILL.md"));
@@ -1541,10 +1542,14 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
     // Main SKILL.md stays concise (progressive disclosure) and links all 3 reference docs
     const content = await readFile(first.path, "utf8");
     expect(content.trimEnd().split("\n").length).toBeLessThanOrEqual(80);
-    expect(content).toContain("version: 8");
+    expect(content).toContain("version: 9");
     expect(content).toContain("codexhost artifact");
     expect(content).toContain("`delete`");
     expect(content).toContain("codexhost://artifact/<id>");
+    expect(content).toContain("## When to Create an Artifact");
+    expect(content).toContain("Explicit user request only");
+    expect(content).toContain("UI/frontend screenshots");
+    expect(content).toContain("when genuinely in doubt, keep it in chat");
     expect(content).toContain(".pdf");
     expect(content).toContain(".docx");
     expect(content).toContain(".pptx");
@@ -1607,17 +1612,75 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
     );
     expect(await readFile(webRefPath, "utf8")).toBe("# custom web reference\n");
 
-    // Exact v7 managed SKILL.md upgrades cleanly to v8 via PREVIOUS_MANAGED_DIGESTS (no conflict)
-    const v7Content = content
-      .replace("version: 8\n", "version: 7\n")
-      .replace(
-        "- **Inspect & manage**: `read`, `list`, `versions`, `restore`, `delete` (unregisters\n  workspace-bound artifacts immediately without deleting local files, or moves self-hosted\n  artifacts to Trash), `comments` — call `create` / `update` directly with the flags above (no\n  need to probe `--help` or `list` first unless you need extra options or must locate an existing\n  artifact).",
-        "- **Inspect & manage**: `read`, `list`, `versions`, `restore`, `comments` — call `create` /\n  `update` directly with the flags above (no need to probe `--help` or `list` first unless you\n  need extra options or must locate an existing artifact).",
-      );
-    await writeFile(first.path, v7Content, "utf8");
-    const upgradedFromV7 = await ensureArtifactsSkill({ dataDirectory: dataDir });
-    expect(upgradedFromV7.status).toBe("updated");
-    expect(upgradedFromV7.version).toBe(8);
+    // Exact v8 managed SKILL.md upgrades cleanly to v9 via PREVIOUS_MANAGED_DIGESTS (no conflict)
+    const v8Content = `---
+name: codexhost-artifacts
+version: 8
+description: >
+  Create, read, patch, version, restore, and respond to comments on standalone durable
+  CodexHost Artifacts (documents, diagrams/whiteboards, offline web bundles, data
+  reports/schemas, and visual images) via \`codexhost artifact\`.
+---
+
+# CodexHost Artifacts
+
+Use only inside a CodexHost-managed session (\`CODEXHOST_CLI_PATH\`, \`CODEXHOST_RUNTIME_TOKEN\`,
+and \`CODEXHOST_THREAD_ID\` / \`CODEX_THREAD_ID\` set).
+
+## Deliverable Kinds
+
+Proactively register substantial, self-contained deliverables the user will read, annotate,
+revise, diff, sync, export, or share (even if they do not say "artifact"):
+
+| Kind | Extensions | Use for |
+| --- | --- | --- |
+| \`document\` | \`.md\`/\`.markdown\`, \`.pdf\`, \`.docx\`, \`.pptx\` | Specs, RFCs, PRDs, audits, runbooks, slide decks, formal reports (>15–20 lines for Markdown) |
+| \`diagram\` | \`.mmd\`/\`.mermaid\`, \`.svg\`, \`.excalidraw\` | Standalone Mermaid, pure-SVG, or editable Excalidraw whiteboards |
+| \`web\` | \`.html\`/\`.htm\`, \`.jsx\`/\`.tsx\` | Offline interactive HTML or React JSX/TSX pages, dashboards, prototypes |
+| \`data\` | \`.csv\`/\`.tsv\`, \`.xlsx\`/\`.xls\`, \`.json\`, \`.yaml\`/\`.yml\`, \`.toml\`, \`.xml\` | Analysis outputs, benchmark spreadsheets, exported datasets, standalone API schemas |
+| \`image\` | \`.png\`, \`.jpg\`/\`.jpeg\`, \`.webp\`, \`.gif\` | Generated visual images, rendered charts, mockups, illustrations |
+
+\`--kind\` and \`--entry\` infer automatically from \`--file <path>\`. Only write into the project
+directory and pass \`--bind-workspace\` (or \`--bind-workspace <relPath>\`) when the user asks to
+save to a project path or the deliverable belongs in the repository; otherwise pass \`--file -\`
+or a temporary file without \`--bind-workspace\` so standalone deliverables do not clutter the repo.
+
+## Do NOT Auto-Register
+
+Keep artifacts focused on standalone deliverables: never auto-register repository source code,
+lockfiles, project configs (\`package.json\`, \`tsconfig.json\`, linter/bundler/CI files), meta
+files (\`README.md\`, \`CHANGELOG.md\`, \`CONTRIBUTING.md\`, \`LICENSE*\`, \`AGENTS.md\`, \`SKILL.md\`,
+\`.github/**\`, \`dist/**\`, \`node_modules/**\`), icon assets, test fixtures/snapshots, small
+edits to unbound files, short chat answers, or ephemeral interactive cards (use \`codexhost-ui\`).
+
+## Core Commands
+
+- **Create**:
+  \`"$CODEXHOST_CLI_PATH" artifact create --title "<Title>" --file <path|-> [--kind <kind>] [--entry <relPath>] [--files-dir <dir>] [--bind-workspace [relPath]] [--json]\`
+- **Update** (always pass current \`--base-version <N>\`):
+  \`"$CODEXHOST_CLI_PATH" artifact update <id> --base-version <N> --patch-file <relPath> --old "<exact>" --new "<replacement>" [--json]\`
+  Use \`--patches-stdin\` for atomic multi-patch JSON, or \`--file <path|relPath=localPath>\` / \`--files-dir <dir>\` to replace or add files.
+- **Inspect & manage**: \`read\`, \`list\`, \`versions\`, \`restore\`, \`delete\` (unregisters
+  workspace-bound artifacts immediately without deleting local files, or moves self-hosted
+  artifacts to Trash), \`comments\` — call \`create\` / \`update\` directly with the flags above (no
+  need to probe \`--help\` or \`list\` first unless you need extra options or must locate an existing
+  artifact).
+- **Delivery**: revise existing artifacts in place via \`artifact update\` instead of spawning
+  duplicates; reply with a 2–3 line summary and \`[Title](codexhost://artifact/<id>)\` (or
+  \`?v=N\`) rather than pasting the full content back into chat.
+
+## Mode-Specific References
+
+Read only the reference needed for the current task:
+
+- Creating or revising \`--kind diagram\` (Mermaid, SVG, or Excalidraw whiteboard) → read [\`references/diagrams.md\`](references/diagrams.md)
+- Creating or revising \`--kind web\` (offline HTML or React JSX/TSX sandbox) → read [\`references/web-offline.md\`](references/web-offline.md)
+- Addressing \`<artifact-annotations>\` user comments or resolving \`ARTIFACT_VERSION_CONFLICT\` → read [\`references/comments-and-revisions.md\`](references/comments-and-revisions.md)
+`;
+    await writeFile(first.path, v8Content, "utf8");
+    const upgradedFromV8 = await ensureArtifactsSkill({ dataDirectory: dataDir });
+    expect(upgradedFromV8.status).toBe("updated");
+    expect(upgradedFromV8.version).toBe(9);
     expect(await readFile(first.path, "utf8")).toBe(content);
 
     // User-customized SKILL.md returns conflict without overwriting SKILL.md or references
@@ -1628,23 +1691,23 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
     expect(await readFile(first.path, "utf8")).toBe("# custom user skill\n");
     await expect(stat(diagramsRefPath)).rejects.toMatchObject({ code: "ENOENT" });
 
-    // Known prior managed digest upgrades cleanly to v8 and restores references
+    // Known prior managed digest upgrades cleanly to v9 and restores references
     const upgraded = await ensureArtifactsSkill({
       dataDirectory: dataDir,
       previousManagedDigests: [conflict.digest],
     });
     expect(upgraded.status).toBe("updated");
-    expect(upgraded.version).toBe(8);
+    expect(upgraded.version).toBe(9);
     expect(await readFile(diagramsRefPath, "utf8")).toBe(
       CODEXHOST_ARTIFACTS_SKILL_REFERENCES["references/diagrams.md"],
     );
   });
 
-  it("folds codexhost-artifacts into <codexhost_skills> with concise 5-kind pointers and injects ZERO prompt for native Desktop/ephemeral/delegated/schedule origins", async () => {
+  it("folds codexhost-artifacts into <codexhost_skills> with balanced criteria and explicit-only image rule, injecting ZERO prompt for native Desktop/ephemeral/delegated/schedule origins", async () => {
     const dataDir = "/tmp/test-codexhost-data";
     const env = { CODEXHOST_DATA_DIR: dataDir };
 
-    // Single <codexhost_skills> block with deduplication and concise 5-kind coverage
+    // Single <codexhost_skills> block with deduplication and balanced trigger criteria
     const initial = formatHostSkillsPrompt({ uiCards: true, dataDirectory: dataDir });
     const merged = mergeDeveloperInstructionsWithHostSkills(initial, {
       artifacts: true,
@@ -1663,35 +1726,45 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
       .split("\n")
       .find((line) => line.startsWith("- codexhost-artifacts ("))!;
     const artifactEntryBody = artifactEntryLine.slice(artifactEntryLine.indexOf("): ") + 3);
-    expect(artifactEntryBody.length).toBeGreaterThanOrEqual(320);
-    expect(artifactEntryBody.length).toBeLessThanOrEqual(460);
+    expect(artifactEntryBody.length).toBeGreaterThanOrEqual(520);
+    expect(artifactEntryBody.length).toBeLessThanOrEqual(760);
     for (const token of [
+      "substantial (>15-20 lines)",
+      "self-contained",
       "Markdown/PDF/Word/PPT",
       "Excalidraw",
       "React",
       "CSV/Excel/JSON/YAML",
-      "visual images",
       "project-path",
+      "explicitly asks to save an image as an artifact",
+      "never register screenshots",
+      "When in doubt, keep it in chat",
       "ephemeral in-chat interactive cards",
     ]) {
       expect(artifactEntryBody).toContain(token);
     }
+    expect(artifactEntryBody).not.toContain("visual images");
     expect(artifactEntryBody).not.toContain("codexhost-ui");
     expect(artifactEntryBody).not.toContain("codexhost://artifact/");
     expect(artifactEntryBody).not.toContain("artifact update");
 
     const groupRule = formatGroupArtifactsRule({ dataDirectory: dataDir, platform: "linux" });
     for (const token of [
+      "substantial (>15-20 lines)",
+      "self-contained",
       "Markdown/PDF/Word/PPT",
       "Excalidraw",
       "React",
       "CSV/Excel/JSON/YAML",
-      "visual images",
       "project-path",
+      "explicitly asks to save an image as an artifact",
+      "never register screenshots",
+      "when in doubt, keep it in chat",
       "ephemeral in-chat interactive cards",
     ]) {
       expect(groupRule).toContain(token);
     }
+    expect(groupRule).not.toContain("visual images");
     expect(groupRule).not.toContain("codexhost-ui");
     expect(groupRule).not.toContain("codexhost://artifact/");
     expect(groupRule).not.toContain("artifact update");

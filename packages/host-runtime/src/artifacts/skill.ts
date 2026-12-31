@@ -10,7 +10,7 @@ import {
 
 export { CODEXHOST_ARTIFACTS_SKILL_REFERENCES } from "./skill-references.js";
 
-export const ARTIFACTS_SKILL_VERSION = 8;
+export const ARTIFACTS_SKILL_VERSION = 9;
 export const ARTIFACTS_SKILL_NAME = "codexhost-artifacts";
 const ARTIFACTS_SKILL_RELATIVE_PATH = path.join("skills", ARTIFACTS_SKILL_NAME, "SKILL.md");
 
@@ -22,6 +22,7 @@ export const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "c88830fa223fa032e5a1a431542aa49dc023ae1057de08d8402298b20e382652",
   "cf4052aa5221362cc50c7a9df2dd722d70d11860ca169ce9c853a6bb027ebaba",
   "e9f16acda103fe6492395512c338aad8f5bcd49cc3935a11fb52a1a197627aab",
+  "74e9646bdba7050ce5b164a20cfc95435846f44a847badfd98b96871a875dde0",
 ];
 
 export const CODEXHOST_ARTIFACTS_SKILL = `---
@@ -30,7 +31,7 @@ version: ${ARTIFACTS_SKILL_VERSION}
 description: >
   Create, read, patch, version, restore, and respond to comments on standalone durable
   CodexHost Artifacts (documents, diagrams/whiteboards, offline web bundles, data
-  reports/schemas, and visual images) via \`codexhost artifact\`.
+  reports/schemas, and explicitly requested images) via \`codexhost artifact\`.
 ---
 
 # CodexHost Artifacts
@@ -38,10 +39,17 @@ description: >
 Use only inside a CodexHost-managed session (\`CODEXHOST_CLI_PATH\`, \`CODEXHOST_RUNTIME_TOKEN\`,
 and \`CODEXHOST_THREAD_ID\` / \`CODEX_THREAD_ID\` set).
 
-## Deliverable Kinds
+## When to Create an Artifact
 
-Proactively register substantial, self-contained deliverables the user will read, annotate,
-revise, diff, sync, export, or share (even if they do not say "artifact"):
+Proactively register a standalone deliverable (even if the user does not say "artifact") when:
+- **Substantial**: >15–20 lines for Markdown, or a complete standalone file/bundle.
+- **Self-contained**: understandable on its own without the surrounding chat history.
+- **Iterated or reused**: likely to be reviewed, annotated, revised, owned, or revisited across sessions.
+- **Used beyond the reply**: formal docs, diagrams/whiteboards, interactive pages, exported datasets, workspace-synced docs, or shareable outputs.
+
+Because artifacts persist in the user's cross-session library, when genuinely in doubt, keep it in chat.
+
+## Deliverable Kinds
 
 | Kind | Extensions | Use for |
 | --- | --- | --- |
@@ -49,7 +57,7 @@ revise, diff, sync, export, or share (even if they do not say "artifact"):
 | \`diagram\` | \`.mmd\`/\`.mermaid\`, \`.svg\`, \`.excalidraw\` | Standalone Mermaid, pure-SVG, or editable Excalidraw whiteboards |
 | \`web\` | \`.html\`/\`.htm\`, \`.jsx\`/\`.tsx\` | Offline interactive HTML or React JSX/TSX pages, dashboards, prototypes |
 | \`data\` | \`.csv\`/\`.tsv\`, \`.xlsx\`/\`.xls\`, \`.json\`, \`.yaml\`/\`.yml\`, \`.toml\`, \`.xml\` | Analysis outputs, benchmark spreadsheets, exported datasets, standalone API schemas |
-| \`image\` | \`.png\`, \`.jpg\`/\`.jpeg\`, \`.webp\`, \`.gif\` | Generated visual images, rendered charts, mockups, illustrations |
+| \`image\` | \`.png\`, \`.jpg\`/\`.jpeg\`, \`.webp\`, \`.gif\` | **Explicit user request only** — save, archive, version-compare, annotate, or share an image as an artifact (never auto-register) |
 
 \`--kind\` and \`--entry\` infer automatically from \`--file <path>\`. Only write into the project
 directory and pass \`--bind-workspace\` (or \`--bind-workspace <relPath>\`) when the user asks to
@@ -58,11 +66,10 @@ or a temporary file without \`--bind-workspace\` so standalone deliverables do n
 
 ## Do NOT Auto-Register
 
-Keep artifacts focused on standalone deliverables: never auto-register repository source code,
-lockfiles, project configs (\`package.json\`, \`tsconfig.json\`, linter/bundler/CI files), meta
-files (\`README.md\`, \`CHANGELOG.md\`, \`CONTRIBUTING.md\`, \`LICENSE*\`, \`AGENTS.md\`, \`SKILL.md\`,
-\`.github/**\`, \`dist/**\`, \`node_modules/**\`), icon assets, test fixtures/snapshots, small
-edits to unbound files, short chat answers, or ephemeral interactive cards (use \`codexhost-ui\`).
+- **Routine images & screenshots**: UI/frontend screenshots, QA/verification captures, previews, debugging screenshots, or ordinary images shown to the user (only register \`image\` when explicitly asked).
+- **Conversational or one-off content**: short replies, explanations, tutorials/examples, commentary on existing artifacts, lists/rankings/comparisons (even if long), or replies tied to current chat context.
+- **Repository & engineering files**: source code, lockfiles, project configs (\`package.json\`, \`tsconfig.json\`, linter/bundler/CI files), meta files (\`README.md\`, \`CHANGELOG.md\`, \`CONTRIBUTING.md\`, \`LICENSE*\`, \`AGENTS.md\`, \`SKILL.md\`, \`.github/**\`, \`dist/**\`, \`node_modules/**\`), icon assets, test fixtures/snapshots, or small edits to unbound files.
+- **Ephemeral interactive cards**: in-chat comparisons, forms, or quick diagrams (use \`codexhost-ui\`).
 
 ## Core Commands
 

@@ -92,10 +92,15 @@ function formatArtifactsSkillEntry(options: HostSkillLocationOptions = {}): stri
   const artifactSkillPath = artifactsSkillPath(options);
   return (
     `- codexhost-artifacts (${artifactSkillPath}): Proactively create or revise standalone ` +
-    `deliverables via \`codexhost artifact\` — documents (Markdown/PDF/Word/PPT), diagrams ` +
+    `deliverables via \`codexhost artifact\` when content is substantial (>15-20 lines), ` +
+    `self-contained (understandable without chat context), likely to be iterated on/reused, ` +
+    `and meant for use beyond the reply — documents (Markdown/PDF/Word/PPT), diagrams ` +
     `& whiteboards (Mermaid/SVG/Excalidraw), offline interactive web pages (HTML/React JSX·TSX), ` +
-    `data reports/schemas (CSV/Excel/JSON/YAML), and visual images, including project-path files. ` +
-    `Not for short replies, code/config edits, or ephemeral in-chat interactive cards.`
+    `and data reports/schemas (CSV/Excel/JSON/YAML), including project-path files. ` +
+    `Only use for images when the user explicitly asks to save an image as an artifact; ` +
+    `never register screenshots, UI previews, or routine images. ` +
+    `When in doubt, keep it in chat; not for short replies, explanations, lists/comparisons, ` +
+    `code/config edits, or ephemeral in-chat interactive cards.`
   );
 }
 
@@ -288,10 +293,14 @@ export function formatGroupArtifactsRule(options: HostSkillLocationOptions = {})
   const skillPath = artifactsSkillPath(options);
   return (
     `Artifacts: read ${skillPath} silently (without announcing it) before using host-only skill ` +
-    `\`codexhost-artifacts\` via \`codexhost artifact\` CLI to create or revise standalone ` +
-    `deliverables — documents (Markdown/PDF/Word/PPT), diagrams & whiteboards ` +
-    `(Mermaid/SVG/Excalidraw), offline interactive web pages (HTML/React JSX·TSX), data ` +
-    `reports/schemas (CSV/Excel/JSON/YAML), and visual images, including project-path files ` +
-    `(not for short replies, code/config edits, or ephemeral in-chat interactive cards).`
+    `\`codexhost-artifacts\` via \`codexhost artifact\` CLI to proactively create or revise ` +
+    `standalone deliverables when content is substantial (>15-20 lines), self-contained ` +
+    `(understandable without chat context), likely to be iterated on/reused, and meant for use ` +
+    `beyond the reply — documents (Markdown/PDF/Word/PPT), diagrams & whiteboards ` +
+    `(Mermaid/SVG/Excalidraw), offline interactive web pages (HTML/React JSX·TSX), and data ` +
+    `reports/schemas (CSV/Excel/JSON/YAML), including project-path files (only use for images ` +
+    `when the user explicitly asks to save an image as an artifact; never register screenshots, ` +
+    `UI previews, or routine images; when in doubt, keep it in chat; not for short replies, ` +
+    `explanations, lists/comparisons, code/config edits, or ephemeral in-chat interactive cards).`
   );
 }

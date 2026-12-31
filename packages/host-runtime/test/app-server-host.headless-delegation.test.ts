@@ -25,7 +25,17 @@ it("supports native and saved defaults for headless Codex delegations and export
   const directory = mkdtempSync(path.join(tmpdir(), "headless-delegation-"));
   writeFileSync(
     path.join(directory, ".codex-global-state.json"),
-    JSON.stringify({ "projectless-thread-ids": ["native-scratch"] }),
+    JSON.stringify({
+      "projectless-thread-ids": ["native-scratch", "native-moved"],
+      "project-order": ["atlas"],
+      "local-projects": {
+        atlas: { id: "atlas", name: "Atlas", rootPaths: [path.join(directory, "atlas")] },
+      },
+      "thread-project-assignments": {
+        "native-moved": { projectId: "atlas", projectKind: "local" },
+        "native-missing": { projectId: "missing", projectKind: "local" },
+      },
+    }),
   );
   const stdin = new PassThrough();
   const stdout = new PassThrough();
@@ -92,11 +102,21 @@ it("supports native and saved defaults for headless Codex delegations and export
             thread: {
               id: (request.params as JsonObject).threadId,
               cwd: directory,
+              ...((request.params as JsonObject).threadId === "native-explicit"
+                ? { projectId: "official" }
+                : {}),
               title: "Native",
               status: { type: "active" },
               turns,
             },
           },
+        };
+      } else if (
+        request.method === "project/read" &&
+        (request.params as JsonObject).projectId === "official"
+      ) {
+        response = {
+          result: { project: { id: "official", roots: [{ path: path.join(directory, "atlas") }] } },
         };
       } else if (request.method === "turn/start") {
         turnStarts.push(request.params);
@@ -192,6 +212,23 @@ it("supports native and saved defaults for headless Codex delegations and export
       inlineFiles: [{ path: "document.md", content: "Notes" }],
     });
     expect(scratch.artifact.projectPath).toBeNull();
+
+    // Assigning a project doesn't move the working directory used by --file.
+    writeFileSync(path.join(directory, "notes.md"), "Written in the original cwd");
+    for (const threadId of ["native-moved", "native-explicit"]) {
+      const moved = await host.artifacts.createFromCli({
+        threadId,
+        title: "Assigned notes",
+        diskFiles: [{ path: "document.md", diskPath: "notes.md" }],
+      });
+      expect(moved.artifact.projectPath).toBe(path.join(directory, "atlas"));
+    }
+    const unresolved = await host.artifacts.createFromCli({
+      threadId: "native-missing",
+      title: "Unavailable project",
+      inlineFiles: [{ path: "document.md", content: "Waiting for project data" }],
+    });
+    expect(unresolved.artifact.projectPath).toBeNull();
     const exported = await api.exportThread?.({ threadId: "native-child" });
     expect(exported).toMatchObject({
       threadId: "native-child",

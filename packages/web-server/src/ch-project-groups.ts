@@ -2,6 +2,7 @@
 import { resolve, relative, isAbsolute, sep } from "node:path";
 import { desktopProjectPathKey } from "@codexhost/shared-contracts";
 import type { ChProjectSnapshot } from "./ch-host-client.ts";
+import type { ChThread } from "./ch-thread-types.ts";
 
 export function insideProjectFolder(root: string, cwd: string): boolean {
   const path = relative(resolve(root), resolve(cwd));
@@ -18,9 +19,8 @@ export function projectGroupRoot(
   snapshot: ChProjectSnapshot,
   threadId: string,
   cwd: string,
+  project = snapshot.projects.find((item) => item.id === snapshot.assignments[threadId]),
 ): string | undefined {
-  const assigned = snapshot.assignments[threadId];
-  const project = snapshot.projects.find((item) => item.id === assigned);
   const roots = project?.rootPaths ?? snapshot.projects.flatMap((item) => item.rootPaths);
   if (!project && snapshot.projectless.includes(threadId)) return undefined;
   const matches = roots
@@ -38,6 +38,30 @@ export function projectGroupRoot(
   }
   // An explicitly assigned worktree may live outside its parent project's root.
   return project?.rootPaths[0];
+}
+
+/** Resolve membership for both catalog rows and independent thread/read snapshots. */
+export function listWorkspaceResolver(
+  snapshot: ChProjectSnapshot,
+  projectless: ReadonlySet<string>,
+) {
+  const projects = new Map(snapshot.projects.map((project) => [project.id, project]));
+  const selected = new Map<string, { id: string; cwd: string; root: string | null }>();
+  return (row: ChThread): ChThread => {
+    const id =
+      row.projectId && projects.has(row.projectId)
+        ? row.projectId
+        : snapshot.assignments[row.id] || row.projectId;
+    if (!id) return projectless.has(row.id) ? { ...row, workspaceKind: "projectless" } : row;
+    let entry = selected.get(row.id);
+    if (!entry || entry.id !== id || entry.cwd !== row.cwd) {
+      const project = projects.get(id);
+      const root = project && projectGroupRoot(snapshot, row.id, row.cwd, project);
+      entry = { id, cwd: row.cwd, root: root ?? null };
+      selected.set(row.id, entry);
+    }
+    return { ...row, projectId: id, projectPath: entry.root };
+  };
 }
 
 /** Only a registered root can infer native project membership from an ordinary local cwd. */

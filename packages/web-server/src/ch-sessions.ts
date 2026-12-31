@@ -82,6 +82,7 @@ import type { Inspection } from "./harnesses.ts";
 import { nativePermissionView } from "./session-presentation.ts";
 import {
   insideProjectFolder,
+  listWorkspaceResolver,
   nativeProjectRootOwners,
   projectGroupRoot,
 } from "./ch-project-groups.ts";
@@ -1262,17 +1263,11 @@ export class ChSessions {
     const { projects, assignments, pinnedProjects } = snapshot;
     timing.count("projects", projects.length);
     if (this.closed) return;
+    const previous = this.workspaceForList;
     timing.measureSync("workspace_sync", () => {
       const groups = new Map<string, string | undefined>();
       const projectless = new Set(snapshot.projectless.filter((id) => !assignments[id]));
-      // An opened history replaces the list projection with another thread/read.
-      // Use the same Desktop assignment for both, without changing execution cwd.
-      this.workspaceForList = (row) => {
-        if (row.projectId) return row;
-        const assigned = assignments[row.id];
-        if (row.workspaceKind === "projectless" && assigned) return { ...row, projectId: assigned };
-        return projectless.has(row.id) ? { ...row, workspaceKind: "projectless" } : row;
-      };
+      this.workspaceForList = listWorkspaceResolver(snapshot, projectless);
       if (snapshot.nativeProjects) {
         const roots = nativeProjectRootOwners(projects);
         const projectFor = this.nativeProjectResolver(snapshot, roots);
@@ -1326,6 +1321,48 @@ export class ChSessions {
       this.workspaces.syncReferencedSessions(sessions, groups, projectless, projects, assignments);
       this.workspaces.setReferencePinnedProjects(projects, pinnedProjects);
     });
+    const changed: ChThread[] = [];
+    for (const row of this.rows.values()) {
+      const workspace = this.workspaceForList(row);
+      const value = this.threads.syncListWorkspace(workspace);
+      if (value && this.controls.size) {
+        const seq = this.threads.reserveDroppedProjectionSeq(row.id);
+        if (seq !== undefined)
+          for (const sink of this.controls)
+            sink.push({
+              type: "projection",
+              sessionId: row.id,
+              key: "sessionListMetadata",
+              value,
+              seq,
+            });
+      }
+      // A periodic Desktop refresh has no accompanying catalog diff for unopened rows.
+      if (
+        provided ||
+        !this.publishedCatalog?.has(row.id) ||
+        this.threads.view(row.id) ||
+        this.threads.get(row.id)?.retiredListMetadata
+      )
+        continue;
+      const before = previous(row);
+      if (
+        before.projectPath !== workspace.projectPath ||
+        before.projectId !== workspace.projectId ||
+        before.workspaceKind !== workspace.workspaceKind
+      )
+        changed.push(row);
+    }
+    if (!changed.length) return;
+    const counts = this.computeDescendantCounts();
+    await Promise.all(
+      changed.map(async (row) => {
+        const summary = await this.summary(row, undefined, counts);
+        if (this.closed || this.rows.get(row.id) !== row) return;
+        this.publishedCatalog?.set(row.id, this.catalogKey(row, counts));
+        this.events.emit("api-session/added", summary);
+      }),
+    );
   }
   private nativeProjectResolver(
     projects: ChProjectSnapshot,
@@ -1364,6 +1401,7 @@ export class ChSessions {
       this.tree.continuation(row.id),
       row.cwd,
       workspace.workspaceKind === "projectless" && !workspace.projectId,
+      workspace.projectPath === undefined ? false : workspace.projectPath,
       threadRecencyMs(row),
       row.status.type,
       activeFlagsOf(row.status),
@@ -4624,6 +4662,9 @@ export class ChSessions {
         const row = this.rows.get(id);
         const seq = row ? this.threads.reserveDroppedProjectionSeq(id) : undefined;
         if (!row || seq === undefined) continue;
+        const value = this.threads.get(id)?.retiredListMetadata;
+        if (value)
+          sink.push({ type: "projection", sessionId: id, key: "sessionListMetadata", value, seq });
         for (const [key, value] of Object.entries(
           this.catalogProjections(row, droppedDescendantCounts),
         ))

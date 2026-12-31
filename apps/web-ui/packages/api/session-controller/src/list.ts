@@ -30,6 +30,7 @@ const sessionListMetadataSchema: z.ZodType<SessionListMetadata> = z.object({
   lastPromptAt: z.number().nullable(),
   showInSidebar: z.boolean().optional(),
   projectless: z.boolean().optional(),
+  projectPath: z.string().nullable().optional(),
   scheduleRef: z
     .object({
       scheduleId: z.string(),

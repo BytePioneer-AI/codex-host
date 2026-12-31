@@ -33,6 +33,8 @@ export interface ChThread {
   archived?: boolean;
   workspaceKind?: "projectless";
   projectId?: string | null;
+  /** Derived for the Web list only. Does not replace the execution cwd. */
+  projectPath?: string | null | undefined;
   name?: string | null | undefined;
   preview?: string | undefined;
   createdAt: number;

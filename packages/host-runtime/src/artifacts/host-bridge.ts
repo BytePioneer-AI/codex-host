@@ -4,6 +4,7 @@ import type { GroupRoomStore, GroupRoomHost } from "../group-room-host.js";
 import type { ClientChannelEvents } from "../client-channel-events.js";
 import { codexhostDataDirectory } from "../external-clients.js";
 import { readNativeWorkspaceSnapshot } from "../native-workspace-snapshot.js";
+import type { ProjectRootsResolver } from "../external-thread-cwd.js";
 import type { ExternalThreadRepository } from "../external-thread-repository.js";
 import {
   ArtifactsService,
@@ -13,8 +14,8 @@ import {
   type ResolvedArtifactGroupContext,
 } from "./service.js";
 
-/** Only explicit no-project metadata rules out a legacy Thread's cwd. */
-export function artifactThreadWorkspace(
+/** Project membership can change without moving a Thread's execution directory. */
+export async function artifactThreadWorkspace(
   thread:
     | {
         readonly cwd?: string | undefined;
@@ -24,25 +25,41 @@ export function artifactThreadWorkspace(
       }
     | null
     | undefined,
-) {
-  if (!thread?.cwd?.trim()) return undefined;
-  return !thread.projectId && (thread.projectlessWorkspace || thread.projectless)
-    ? { cwd: thread.cwd, projectless: true as const }
-    : thread.cwd;
-}
-
-/** Desktop may only record the no-project choice in its local workspace snapshot. */
-export async function nativeArtifactWorkspace(
-  id: string,
-  thread: Parameters<typeof artifactThreadWorkspace>[0],
   environment: NodeJS.ProcessEnv,
+  nativeId?: string,
+  readRoots?: ProjectRootsResolver,
 ) {
-  if (thread?.cwd && !thread.projectId) {
-    const snapshot = await readNativeWorkspaceSnapshot(environment).catch(() => null);
-    if (snapshot?.assignments[id]) return thread.cwd;
-    if (snapshot?.projectless.includes(id)) return { cwd: thread.cwd, projectless: true as const };
+  const cwd = thread?.cwd?.trim();
+  if (!cwd || !thread) return undefined;
+  const snapshot =
+    nativeId || thread.projectId
+      ? await readNativeWorkspaceSnapshot(environment).catch(() => null)
+      : null;
+  const projectId = thread.projectId || (nativeId && snapshot?.assignments[nativeId]);
+  if (projectId) {
+    const official = await readRoots?.(projectId).catch(() => undefined);
+    const project = snapshot?.projects.find((item) => item.id === projectId);
+    const roots = official?.length ? official : project?.rootPaths;
+    if (roots?.length) {
+      const match = roots
+        .filter((root) => {
+          const relative = path.relative(root, cwd);
+          return (
+            relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative)
+          );
+        })
+        .sort((a, b) => b.length - a.length)[0];
+      const owner = match && snapshot?.projects.find((item) => item.rootPaths[0] === match);
+      return { cwd, projectPath: match && (!owner || owner.id === projectId) ? match : roots[0]! };
+    }
+    // An unavailable project may be resolvable by the next shared owner.
+    return { cwd, projectPath: null };
   }
-  return artifactThreadWorkspace(thread);
+  const unassigned =
+    thread.projectlessWorkspace ||
+    thread.projectless ||
+    (nativeId && snapshot?.projectless.includes(nativeId));
+  return unassigned ? { cwd, projectless: true as const } : cwd;
 }
 
 export interface CreateHostArtifactsBindingInput {
@@ -125,12 +142,15 @@ export function createHostArtifactsService(
             (await input.repository!.find(threadId))?.turnMappings.at(-1)?.hostTurnId,
         }
       : {}),
-    resolveThreadCwd: async (threadId) => {
+    resolveThreadCwd: async (threadId, purpose) => {
       if (input.resolveThreadCwd) {
-        const direct = await input.resolveThreadCwd(threadId);
+        const direct = await input.resolveThreadCwd(threadId, purpose);
         if (typeof direct === "string" ? direct.trim() : direct) return direct;
       }
-      return artifactThreadWorkspace(await input.repository?.find(threadId));
+      return artifactThreadWorkspace(
+        await input.repository?.find(threadId),
+        input.environment ?? process.env,
+      );
     },
     resolveGroupContextForThread: async (
       threadId,

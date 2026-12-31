@@ -93,12 +93,17 @@ export type ArtifactActiveTurnResolver = (
   threadId: HostThreadId,
 ) => Promise<string | null | undefined> | string | null | undefined;
 
-// An explicitly projectless Thread still has a working directory for file input.
+// File input always uses cwd, including projectless Threads and worktrees.
 type ArtifactThreadCwd =
-  string | { readonly cwd: string; readonly projectless: true } | null | undefined;
+  | string
+  | { readonly cwd: string; readonly projectless: true }
+  | { readonly cwd: string; readonly projectPath: string | null }
+  | null
+  | undefined;
 
 export type ArtifactThreadCwdResolver = (
   threadId: HostThreadId,
+  purpose?: "project" | "file",
 ) => Promise<ArtifactThreadCwd> | ArtifactThreadCwd;
 
 export interface ResolvedArtifactGroupContext {
@@ -477,10 +482,13 @@ export class ArtifactsService {
   ): Promise<string | null> {
     for (const resolver of this.#threadCwdResolvers) {
       try {
-        const candidate = await resolver(threadId);
+        const candidate = await resolver(threadId, purpose);
         if (!candidate) continue;
-        if (typeof candidate !== "string" && candidate.projectless && purpose === "project")
-          return null;
+        if (typeof candidate !== "string" && purpose === "project") {
+          if ("projectless" in candidate) return null;
+          if (candidate.projectPath?.trim()) return path.resolve(candidate.projectPath.trim());
+          continue;
+        }
         const cwd = typeof candidate === "string" ? candidate : candidate.cwd;
         if (cwd.trim()) return path.resolve(cwd.trim());
       } catch (error) {

@@ -1,5 +1,7 @@
 /** Per-Thread Web gateway state, keyed once by canonical Thread id. */
 import type { ChThreadHistory } from "./ch-thread-history.ts";
+import { isRecord } from "./ch-thread-time.ts";
+import type { ChThread } from "./ch-thread-types.ts";
 import {
   MAX_IDLE_VIEW_BYTES,
   MAX_LIVE_VIEWS,
@@ -53,6 +55,8 @@ export interface WebThreadState {
   harnessId?: string;
   /** First sequence a rebuilt journal may use. */
   viewOrigin?: number;
+  /** Preserve the browser's last list metadata, without retaining the history journal. */
+  retiredListMetadata?: Record<string, unknown>;
   /** Foreground read hint for a just-created local official Thread, until its first non-empty
    * history is installed. `new`: nothing sent; `turnSeen`: a Turn is known to exist. */
   nativeFirstHistory?: "new" | "turnSeen";
@@ -131,6 +135,33 @@ export class WebThreadStates {
       if (state.view?.log.hasFollowers) return true;
     }
     return false;
+  }
+
+  /** Update only membership. History owns blank, recency, visibility and schedule fields.
+   * Live journals notify followers directly. A dropped view needs a control frame. */
+  syncListWorkspace(row: ChThread): Record<string, unknown> | undefined {
+    const state = this.states.get(row.id);
+    if (!state || (state.view && !state.view.isLoaded)) return;
+    const log = state.view?.log;
+    const current = log ? log.projections.sessionListMetadata : state.retiredListMetadata;
+    if (!isRecord(current)) return;
+    const projectless = row.workspaceKind === "projectless" && !row.projectId;
+    if (
+      current.projectless === (projectless || undefined) &&
+      current.projectPath === row.projectPath
+    )
+      return;
+    const next = { ...current };
+    delete next.projectless;
+    delete next.projectPath;
+    if (projectless) next.projectless = true;
+    else if (row.projectPath !== undefined) next.projectPath = row.projectPath;
+    if (log) {
+      log.setProjection("sessionListMetadata", next);
+      return;
+    }
+    state.retiredListMetadata = next;
+    return next;
   }
 
   /** Thread ids whose view was dropped and still have a reserved sequence floor. */
@@ -243,6 +274,9 @@ export class WebThreadStates {
     this.viewCreatedAt.delete(view);
     this.retire(id, view);
     const state = this.ensure(id);
+    const metadata = view.log.projections.sessionListMetadata;
+    // A newly allocated journal carries a placeholder until the first history read.
+    if (view.isLoaded && isRecord(metadata)) state.retiredListMetadata = metadata;
     delete state.view;
     delete state.historyReadAt;
     delete state.followedOnce;
@@ -323,6 +357,7 @@ export class WebThreadStates {
     const retired: ChThreadHistory[] = [];
     for (const [id, state] of this.states) {
       const { view } = state;
+      delete state.retiredListMetadata;
       delete state.view;
       delete state.reading;
       delete state.swrReading;

@@ -996,3 +996,543 @@ it("notifies cached command queries when an earlier uncached query's in-flight r
   expect(listener).toHaveBeenCalledTimes(1);
   unsub?.();
 });
+
+it("drills from Delegation Agents into on-demand Models (including Fast) and Thinking with retry support", async () => {
+  const sessionId = "local:main" as SessionId;
+  const row = {
+    blank: false,
+    running: false,
+    cwd: "/repo/app",
+    projectionValues: {
+      nativeDiscovery: true,
+      harnessIdentity: { id: "codex" },
+      threadReference: { hostId: "local" },
+    },
+  };
+  const inspectCalls: Array<Record<string, unknown>> = [];
+  let failOnce = true;
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    const { method, payload } = JSON.parse(String(init.body));
+    if (method === "codexhost/harness/inspect") {
+      const args = payload.args as Record<string, unknown>;
+      inspectCalls.push(args);
+      if (failOnce) {
+        failOnce = false;
+        return Response.json({
+          result: {
+            ok: true,
+            value: {
+              harnessId: args.harnessId,
+              status: "error",
+              error: { code: "unavailable", message: "catalog timed out", retryable: true },
+            },
+          },
+        });
+      }
+      return Response.json({
+        result: {
+          ok: true,
+          value: {
+            harnessId: args.harnessId,
+            status: "ready",
+            capabilities: {
+              configuration: {
+                selectModel: true,
+                selectThinkingOption: true,
+              },
+            },
+            catalog: {
+              defaultModel: { id: "claude-opus-4-6" },
+              defaultThinkingOptionId: "high",
+              thinkingOptionsScope: "activeModel",
+              thinkingOptions: [
+                { id: "medium", label: "Medium" },
+                { id: "high", label: "High" },
+                { id: "xhigh", label: "Extra High" },
+              ],
+              models: [
+                {
+                  ref: { id: "claude-opus-4-6" },
+                  label: "Opus 5.5",
+                  fastModel: { id: "claude-opus-4-6", serviceTier: "priority" },
+                  supportedThinkingOptionIds: ["high", "xhigh"],
+                },
+                {
+                  ref: { id: "claude-sonnet-4-6" },
+                  label: "Sonnet 4.6",
+                  // Omitted supportedThinkingOptionIds under activeModel scope must NOT inherit
+                  // active-model thinking options for an unobserved model.
+                },
+                {
+                  ref: { id: "provider-a/m1" },
+                  label: "Model A (1m)",
+                  supportedThinkingOptionIds: [],
+                },
+                {
+                  ref: { id: "provider-b/m2" },
+                  label: "Model A [1m]",
+                  supportedThinkingOptionIds: [],
+                },
+                {
+                  ref: { id: "ollama/qwen2.5:32b" },
+                  label: "Qwen 2.5 32B",
+                  supportedThinkingOptionIds: [],
+                },
+              ],
+            },
+          },
+        },
+      });
+    }
+    return Response.json({ result: { ok: true, value: {} } });
+  });
+
+  const noopSubscribe = () => () => {};
+  const sources = new Map<string, InputTriggerSource>();
+  registerHarnessDiscovery({
+    get: () => ({ generation: { getSnapshot: () => ({}), subscribe: noopSubscribe } }),
+    locale: {
+      bind: () => (key: string, params?: Record<string, string>) =>
+        params ? `${key}:${JSON.stringify(params)}` : key,
+    },
+    sessions: {
+      list: { getSnapshot: () => ({ byId: { [sessionId]: row } }), subscribe: noopSubscribe },
+      subagentAddress: () => undefined,
+      scope: () => undefined,
+    },
+    modelDirectories: {
+      harnessCatalog: {
+        getSnapshot: () => ({
+          value: {
+            groups: [
+              { id: "claude-code", name: "Claude Code" },
+              { id: "qoder", name: "Qoder" },
+            ],
+          },
+        }),
+        subscribe: noopSubscribe,
+      },
+    },
+    commandUi: { reservedNames: async () => new Set() },
+    effect: (start: () => void) => start(),
+    remote: { $on: noopSubscribe },
+    inputTriggers: {
+      registerSource: (source: InputTriggerSource) => sources.set(source.name, source),
+    },
+  } as unknown as Context);
+
+  const agents = sources.get("codexhost-delegation")!;
+  const session = { sessionId };
+  const req = (query = "", drilled = false) => ({
+    menuEpoch: {},
+    query,
+    position: "inline" as const,
+    drilled,
+    signal: new AbortController().signal,
+  });
+
+  // 1. Opening the root menu does NOT pre-inspect any Harness.
+  const rootRows = await agents.candidates(session, req());
+  expect(inspectCalls).toHaveLength(0);
+  expect(rootRows.map((item) => ({ id: item.value, drill: item.drill }))).toEqual([
+    { id: "claude-code", drill: true },
+    { id: "qoder", drill: true },
+  ]);
+
+  // 2. Picking an Agent directly preserves default behavior (no model/thinking override).
+  const directPick = agents.onPick({
+    trigger: "@",
+    candidate: rootRows[0]!,
+    session,
+    position: "inline",
+    via: "menu",
+    action: "pick",
+    span: { start: 0, end: 1, draftRev: 1 },
+  });
+  expect(directPick).toEqual({
+    insert: {
+      source: "codexhost-delegation",
+      ref: "[@Claude Code](subagent://codexhost.claude-code)",
+      label: "Claude Code",
+      appearance: "session",
+      clipboardText: "[@Claude Code](subagent://codexhost.claude-code)",
+    },
+  });
+
+  // 3. Drilling into Claude Code triggers on-demand inspect with cwd; first call fails with retry row.
+  const drillToModel = agents.onPick({
+    trigger: "#",
+    candidate: rootRows[0]!,
+    session,
+    position: "inline",
+    via: "menu",
+    action: "drill",
+    span: { start: 0, end: 4, draftRev: 1 },
+  });
+  expect(drillToModel).toEqual({ text: "#", continue: true });
+  expect(agents.header?.(session, { trigger: "#", drilled: true })).toEqual([
+    { label: "discovery.agents", value: "__agents_root__" },
+    { label: "Claude Code", value: "__agent_models__", current: true },
+  ]);
+  const errorRows = await agents.candidates(session, req("", true));
+  expect(inspectCalls).toEqual([{ harnessId: "claude-code", cwd: "/repo/app" }]);
+  const retryRow = errorRows.find((item) => item.value === "__retry_models__");
+  expect(retryRow?.description).toBe("catalog timed out");
+
+  // 4. Picking retry calls inspect with refresh: true and lists Default + Models + Fast variant.
+  expect(
+    agents.onPick({
+      trigger: "#",
+      candidate: retryRow!,
+      session,
+      position: "inline",
+      via: "menu",
+      action: "pick",
+      span: { start: 0, end: 1, draftRev: 2 },
+    }),
+  ).toBe("refresh");
+  const modelRows = await agents.candidates(session, req("", true));
+  expect(inspectCalls).toEqual([
+    { harnessId: "claude-code", cwd: "/repo/app" },
+    { harnessId: "claude-code", cwd: "/repo/app", refresh: true },
+  ]);
+  expect(
+    modelRows.map((item) => ({ value: item.value, label: item.label, drill: item.drill })),
+  ).toEqual([
+    {
+      value: "__default_model__",
+      label: 'discovery.defaultModel:{"agent":"Claude Code"}',
+      drill: undefined,
+    },
+    { value: "model:claude-opus-4-6", label: "Opus 5.5", drill: true },
+    { value: "model:claude-opus-4-6~fast", label: "Opus 5.5 · Fast", drill: true },
+    { value: "model:claude-sonnet-4-6", label: "Sonnet 4.6", drill: undefined },
+    { value: "model:provider-a/m1", label: "Model A (1m) · provider-a/m1", drill: undefined },
+    { value: "model:provider-b/m2", label: "Model A [1m] · provider-b/m2", drill: undefined },
+    { value: "model:ollama/qwen2.5:32b", label: "Qwen 2.5 32B", drill: undefined },
+  ]);
+
+  // 5. Filtering at model level narrows only models (safe with ':' and '/').
+  const filteredModels = await agents.candidates(session, req("qwen2.5:32b", true));
+  expect(filteredModels.map((item) => item.value)).toEqual(["model:ollama/qwen2.5:32b"]);
+
+  // 6. Drilling into Opus 5.5 · Fast shows Thinking level with 3 breadcrumbs and inserts full carrier.
+  const opusFastRow = modelRows.find((item) => item.value === "model:claude-opus-4-6~fast")!;
+  expect(
+    agents.onPick({
+      trigger: "#",
+      candidate: opusFastRow,
+      session,
+      position: "inline",
+      via: "menu",
+      action: "drill",
+      span: { start: 0, end: 1, draftRev: 2 },
+    }),
+  ).toBe("refresh");
+  expect(agents.header?.(session, { trigger: "#", drilled: true })).toEqual([
+    { label: "discovery.agents", value: "__agents_root__" },
+    { label: "Claude Code", value: "__agent_models__" },
+    { label: "Opus 5.5 · Fast", value: "__agent_thinking__", current: true },
+  ]);
+  const thinkingRows = await agents.candidates(session, req("", true));
+  expect(thinkingRows.map((item) => item.value)).toEqual([
+    "__default_thinking__",
+    "thinking:high",
+    "thinking:xhigh",
+  ]);
+  const xhighRow = thinkingRows.find((item) => item.value === "thinking:xhigh")!;
+  expect(
+    agents.onPick({
+      trigger: "#",
+      candidate: xhighRow,
+      session,
+      position: "inline",
+      via: "menu",
+      action: "pick",
+      span: { start: 0, end: 1, draftRev: 2 },
+    }),
+  ).toEqual({
+    insert: {
+      source: "codexhost-delegation",
+      ref: "[@Claude Code · Opus 5.5 · Fast · Extra High](subagent://codexhost.claude-code/m/claude-opus-4-6~fast/t/xhigh)",
+      label: "Claude Code · Opus 5.5 · Fast · Extra High",
+      appearance: "session",
+      clipboardText:
+        "[@Claude Code · Opus 5.5 · Fast · Extra High](subagent://codexhost.claude-code/m/claude-opus-4-6~fast/t/xhigh)",
+    },
+  });
+
+  // 7. Re-drilling into Claude Code reuses the cached catalog and lets unobserved activeModel models pick directly.
+  agents.onPick({
+    trigger: "#",
+    candidate: rootRows[0]!,
+    session,
+    position: "inline",
+    via: "menu",
+    action: "drill",
+    span: { start: 0, end: 1, draftRev: 3 },
+  });
+  const cachedModels = await agents.candidates(session, req("", true));
+  expect(inspectCalls).toHaveLength(2);
+  const sonnetRow = cachedModels.find((item) => item.value === "model:claude-sonnet-4-6")!;
+  expect(sonnetRow.drill).toBeUndefined();
+  expect(
+    agents.onPick({
+      trigger: "#",
+      candidate: sonnetRow,
+      session,
+      position: "inline",
+      via: "menu",
+      action: "pick",
+      span: { start: 0, end: 1, draftRev: 3 },
+    }),
+  ).toEqual({
+    insert: {
+      source: "codexhost-delegation",
+      ref: "[@Claude Code · Sonnet 4.6](subagent://codexhost.claude-code/m/claude-sonnet-4-6)",
+      label: "Claude Code · Sonnet 4.6",
+      appearance: "session",
+      clipboardText:
+        "[@Claude Code · Sonnet 4.6](subagent://codexhost.claude-code/m/claude-sonnet-4-6)",
+    },
+  });
+
+  // 8. Drilling via command launcher with a non-empty text selection preserves the selection ("refresh").
+  expect(
+    agents.onPick({
+      trigger: "/",
+      launcher: "command",
+      candidate: rootRows[0]!,
+      session,
+      position: "inline",
+      via: "menu",
+      action: "drill",
+      span: { start: 2, end: 9, draftRev: 4 },
+    }),
+  ).toBe("refresh");
+  expect(
+    agents.onPick({
+      trigger: "/",
+      launcher: "command",
+      candidate: { name: "Agents", value: "__agents_root__" },
+      session,
+      position: "inline",
+      via: "menu",
+      action: "drill",
+      span: { start: 2, end: 9, draftRev: 4 },
+    }),
+  ).toBe("refresh");
+  expect(inspectCalls).toHaveLength(2);
+});
+
+it("drills from Remote Hosts through Agent, Model, and Thinking without leaking local cwd", async () => {
+  const sessionId = "local:main" as SessionId;
+  const row = {
+    blank: false,
+    running: false,
+    cwd: "/local/only/path",
+    projectionValues: {
+      nativeDiscovery: true,
+      harnessIdentity: { id: "codex" },
+      threadReference: { hostId: "local" },
+    },
+  };
+  const inspectCalls: Array<Record<string, unknown>> = [];
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    const { method, payload } = JSON.parse(String(init.body));
+    if (method === "codexhost/delegation/remoteHosts") {
+      return Response.json({
+        result: {
+          ok: true,
+          value: {
+            hosts: [{ hostId: "remote-peer:peer-studio", name: "Mac Studio", isLocal: false }],
+          },
+        },
+      });
+    }
+    if (method === "codexhost/delegation/hostHarnesses") {
+      return Response.json({
+        result: {
+          ok: true,
+          value: { harnesses: [{ id: "pi", name: "Pi" }] },
+        },
+      });
+    }
+    if (method === "codexhost/harness/inspect") {
+      inspectCalls.push(payload.args as Record<string, unknown>);
+      return Response.json({
+        result: {
+          ok: true,
+          value: {
+            harnessId: "pi",
+            status: "ready",
+            capabilities: { configuration: { selectModel: true, selectThinkingOption: true } },
+            catalog: {
+              thinkingOptions: [{ id: "high", label: "High" }],
+              models: [
+                {
+                  ref: { id: "codex-alice/gpt-5.4" },
+                  label: "GPT-5.4",
+                  fastModel: { id: "codex-alice/gpt-5.4", serviceTier: "priority" },
+                  supportedThinkingOptionIds: ["high"],
+                },
+              ],
+            },
+          },
+        },
+      });
+    }
+    return Response.json({ result: { ok: true, value: {} } });
+  });
+
+  const noopSubscribe = () => () => {};
+  const sources = new Map<string, InputTriggerSource>();
+  registerHarnessDiscovery({
+    get: () => ({ generation: { getSnapshot: () => ({}), subscribe: noopSubscribe } }),
+    locale: { bind: () => (key: string) => key },
+    sessions: {
+      list: { getSnapshot: () => ({ byId: { [sessionId]: row } }), subscribe: noopSubscribe },
+      subagentAddress: () => undefined,
+      scope: () => undefined,
+    },
+    modelDirectories: {
+      harnessCatalog: { getSnapshot: () => ({ value: { groups: [] } }), subscribe: noopSubscribe },
+    },
+    commandUi: { reservedNames: async () => new Set() },
+    effect: (start: () => void) => start(),
+    remote: { $on: noopSubscribe },
+    inputTriggers: {
+      registerSource: (source: InputTriggerSource) => sources.set(source.name, source),
+    },
+  } as unknown as Context);
+
+  const remote = sources.get("codexhost-remote-hosts")!;
+  const session = { sessionId };
+  const req = (query = "", drilled = false) => ({
+    menuEpoch: {},
+    query,
+    position: "inline" as const,
+    drilled,
+    signal: new AbortController().signal,
+  });
+
+  const hosts = await remote.candidates(session, req());
+  expect(hosts.map((item) => item.value)).toEqual(["host:remote-peer:peer-studio"]);
+
+  expect(
+    remote.onPick({
+      trigger: "/",
+      launcher: "command",
+      candidate: hosts[0]!,
+      session,
+      position: "inline",
+      via: "menu",
+      action: "drill",
+      span: { start: 2, end: 9, draftRev: 1 },
+    }),
+  ).toBe("refresh");
+  const remoteAgents = await remote.candidates(session, req("", true));
+  const piRow = remoteAgents.find((item) => item.value === "harness:remote-peer:peer-studio:pi")!;
+  expect(piRow.drill).toBe(true);
+
+  remote.onPick({
+    trigger: "@",
+    candidate: piRow,
+    session,
+    position: "inline",
+    via: "menu",
+    action: "drill",
+    span: { start: 0, end: 1, draftRev: 1 },
+  });
+  const remoteModels = await remote.candidates(session, req("", true));
+  expect(inspectCalls).toEqual([{ harnessId: "pi", hostId: "remote-peer:peer-studio" }]);
+  const fastRow = remoteModels.find((item) => item.value === "model:codex-alice/gpt-5.4~fast")!;
+
+  remote.onPick({
+    trigger: "@",
+    candidate: fastRow,
+    session,
+    position: "inline",
+    via: "menu",
+    action: "drill",
+    span: { start: 0, end: 1, draftRev: 1 },
+  });
+  const remoteThinking = await remote.candidates(session, req("", true));
+  const highRow = remoteThinking.find((item) => item.value === "thinking:high")!;
+  expect(
+    remote.onPick({
+      trigger: "@",
+      candidate: highRow,
+      session,
+      position: "inline",
+      via: "menu",
+      action: "pick",
+      span: { start: 0, end: 1, draftRev: 1 },
+    }),
+  ).toEqual({
+    insert: {
+      source: "codexhost-remote-hosts",
+      ref: "[@Mac Studio · Pi · GPT-5.4 · Fast · High](subagent://codexhost-remote/remote-peer%3Apeer-studio/pi/m/codex-alice%2Fgpt-5.4~fast/t/high)",
+      label: "Mac Studio · Pi · GPT-5.4 · Fast · High",
+      appearance: "session",
+      clipboardText:
+        "[@Mac Studio · Pi · GPT-5.4 · Fast · High](subagent://codexhost-remote/remote-peer%3Apeer-studio/pi/m/codex-alice%2Fgpt-5.4~fast/t/high)",
+    },
+  });
+});
+
+it("prevents an older failed Retry refresh from overwriting a newer ready model catalog", async () => {
+  const { HarnessModelCatalogCache } = await import("../src/client/harness-model-drill.ts");
+  const resolvers: Array<(res: Response) => void> = [];
+  vi.stubGlobal(
+    "fetch",
+    () =>
+      new Promise<Response>((resolve) => {
+        resolvers.push(resolve);
+      }),
+  );
+
+  const cache = new HarnessModelCatalogCache();
+  const target = { hostId: "local", harnessId: "claude-code", cwd: "/repo/app" };
+
+  // Start retry #1 (slow, will fail later) and immediately start retry #2 (will succeed first).
+  const firstRetry = cache.load(target, { refresh: true });
+  const secondRetry = cache.load(target, { refresh: true });
+  expect(resolvers).toHaveLength(2);
+
+  resolvers[1]!(
+    Response.json({
+      result: {
+        ok: true,
+        value: {
+          harnessId: "claude-code",
+          status: "ready",
+          capabilities: { configuration: { selectModel: true, selectThinkingOption: false } },
+          catalog: {
+            models: [{ ref: { id: "claude-opus-4-6" }, label: "Opus 5.5" }],
+          },
+        },
+      },
+    }),
+  );
+  const secondResult = await secondRetry;
+  expect(secondResult.status).toBe("ready");
+  expect(cache.peek(target)?.status).toBe("ready");
+
+  // Now the older retry #1 settles with an error; it must NOT clobber the cached ready catalog.
+  resolvers[0]!(
+    Response.json({
+      result: {
+        ok: true,
+        value: {
+          harnessId: "claude-code",
+          status: "error",
+          error: { code: "unavailable", message: "stale retry timeout", retryable: true },
+        },
+      },
+    }),
+  );
+  const firstResult = await firstRetry;
+  expect(firstResult.status).toBe("error");
+  expect(cache.peek(target)).toEqual(secondResult);
+});

@@ -10,6 +10,7 @@
 | [`project/README.zh-CN.md`](project/README.zh-CN.md) | 中文项目介绍、安装方式和功能概览；维护中文用户入口时阅读。根目录 `README.md` 为英文默认入口。 |
 | [`project/领域术语表.md`](project/领域术语表.md) | Harness、Model、Provider、Account、Thread 等领域术语；命名产品和代码概念前阅读。 |
 | [`../DESIGN.md`](../DESIGN.md) | 跨端 UI 设计底线、两层表面策略（冷静工作面 / 克制光晕舞台）、共享组件目录与参考实现；修改 Web / Renderer / Console 界面前阅读。 |
+| [`development/performance-and-responsiveness.md`](development/performance-and-responsiveness.md) | 本地页面秒开、HTTP/1.1 并发预算、前后端 SWR、60–120fps 交互流畅度规范与可复用原语目录；新增设置页、列表、拖拽/滚动或并发 RPC 前阅读。 |
 
 ## Harness 架构与公共能力
 
@@ -22,6 +23,9 @@
 | [`architecture/skill-library.md`](architecture/skill-library.md) | Host 统一发现全局与项目 Skill 的目录清单、扫描与刷新、`codexhost/skills/list` 接口，以及 Web/Desktop 以带路径文本引用选用 Skill；修改 Skill 发现或选用时阅读。 |
 | [`architecture/custom-agent-roles.md`](architecture/custom-agent-roles.md) | 自定义角色（`角色 / Roles`）的 YAML+Markdown 存储、内置播种、Host RPC、首轮指令注入、不可变 `roleSnapshot`、`--role`/`@role` 委派改写及头像上传与 Web UI 边界；修改角色能力时阅读。 |
 | [`architecture/multi-harness-group-chat.md`](architecture/multi-harness-group-chat.md) | 多 Harness 对等群聊（`群聊 / Group Chat`）的房间持久化、`@handle` 代码块免疫路由、16 KiB 游标增量注入、可配置的接力上限、忙时合并与按成员插话、`group read/post` CLI 及 CH Web 侧栏与直跳交互边界；修改群聊能力时阅读。 |
+| [`architecture/schedules.md`](architecture/schedules.md) | 共享 Host 定时任务（`Schedules`）的纯函数时区/Cron 契约、本地文件存储、单聊排队合并、首次新建复用与每次新建收纳、群聊解除暂停投递、`codexhost schedule` CLI 与 Agent 防呆护栏、Peer Hub 聚合及 CH Web UI 边界；修改定时能力时阅读。 |
+| [`architecture/interactive-ui-cards.md`](architecture/interactive-ui-cards.md) | 会话内交互卡片（`codexhost ui decide` 视觉对比决策卡与 `ui render --mode html` 离线沙箱微应用卡）的契约与独立存储、私有 Skill 与三路首轮轻提示、1:1 节点桥接与群聊内嵌、断网沙箱与受控资产代理及唯一回传边界；修改交互卡片能力时阅读。 |
+| [`architecture/artifacts.md`](architecture/artifacts.md) | 持久化产物系统（`Artifacts`）的独立 SQLite/CAS 存储、乐观锁与追加回滚、`codexhost artifact` CLI 与私有 Skill 零污染注入、双容器单 Viewer/视觉并排与卷帘对比/攒批批注/工作区同步及官方 `*.chost.page` 与自带 Cloudflare 双通道分享边界；修改产物能力时阅读。 |
 | [`architecture/harness-executable-discovery.md`](architecture/harness-executable-discovery.md) | Harness CLI 的跨平台发现、连接页安装指引和 DSH 特殊连接范围；修改安装指引、发现或启动逻辑时阅读。 |
 | [`architecture/harness-session-import.md`](architecture/harness-session-import.md) | 原生会话的本地/远程 Host 导入契约、Broker 转发和恢复边界；扩展导入能力时阅读。 |
 | [`architecture/harness-questions.md`](architecture/harness-questions.md) | 外部 Harness 多选提问卡片、原生单选分流、回答归属与生命周期；修改提问交互时阅读。 |
@@ -69,6 +73,7 @@
 | [`harnesses/claude-code/claude-code-edit-recovery.md`](harnesses/claude-code/claude-code-edit-recovery.md) | 最后一条消息编辑后的独立 Session、空历史保留和关闭语义；修改编辑恢复时阅读。 |
 | [`harnesses/claude-code/claude-code-background-terminals.md`](harnesses/claude-code/claude-code-background-terminals.md) | Claude 后台命令作为 Desktop 后台终端：原生通知结算、实时输出、历史叠加与所有权；修改后台命令时阅读。 |
 | [`harnesses/claude-code/claude-code-steer.md`](harnesses/claude-code/claude-code-steer.md) | Claude Code `priority: "next"` 同轮插入、接受条件和历史分轮；修改运行中插入时阅读。 |
+| [`harnesses/claude-code/claude-code-native-title.md`](harnesses/claude-code/claude-code-native-title.md) | Claude Code 原生标题读取、`nativeAutoTitle` 与 `session.title.changed` 发布时机；修改会话标题时阅读。 |
 
 ### CodeBuddy、WorkBuddy 与 Cursor
 
@@ -109,11 +114,23 @@
 | --- | --- |
 | [`harnesses/hermes/hermes-capabilities.md`](harnesses/hermes/hermes-capabilities.md) | Hermes Gateway-only 会话、提问、Thinking、精确派生、协作发现及原生只读导入边界；维护 Hermes Adapter 时阅读。 |
 
+### Kiro CLI
+
+| 文档 | 内容与阅读时机 |
+| --- | --- |
+| [`harnesses/kiro/kiro-harness-integration.md`](harnesses/kiro/kiro-harness-integration.md) | Kiro CLI ACP v3 预装插件：轻量可用性探测、站内社交/Pro 登录与 `auth_kv` 隔离、流式思考、原生 Fork/回滚、无状态历史快照、账号额度、`update` 更新管理与无人值守边界；维护 Kiro Adapter 时阅读。 |
+
 ### MiniMax Code
 
 | 文档 | 内容与阅读时机 |
 | --- | --- |
 | [`harnesses/minimax-code/minimax-code-harness-integration.md`](harnesses/minimax-code/minimax-code-harness-integration.md) | MiniMax Code 独立 ACP 用户插件、原生 Turn 身份与只读历史；构建插件或维护 Adapter 时阅读。 |
+
+### Meta Muse (`muse-app`)
+
+| 文档 | 内容与阅读时机 |
+| --- | --- |
+| [`harnesses/muse-app/muse-app-harness-integration.md`](harnesses/muse-app/muse-app-harness-integration.md) | Meta Muse（`muse.ai`）纯 Node 预装云端插件：HTTPS 控制面、`Noise_XX` 加密网关、多账号 Cookie/临时浏览器登录、Sentinel 出网审批、会话导入与无本地 `cwd` 边界；维护 `muse-app` Adapter 时阅读。 |
 
 ### OpenCode 与 Pi
 
@@ -127,6 +144,7 @@
 | [`harnesses/pi/pi-fast.md`](harnesses/pi/pi-fast.md) | Pi Codex Fast 闪电开关、别名 Provider 能力判定、自动加载和 priority 请求边界。 |
 | [`harnesses/pi/pi-progress.md`](harnesses/pi/pi-progress.md) | Pi 可见通知、重试状态、流式完成态核对及历史恢复边界。 |
 | [`harnesses/pi/pi-steer.md`](harnesses/pi/pi-steer.md) | Pi 原生插话窗口、拒绝与未知回执、历史和实机 Gate。 |
+| [`harnesses/pi/pi-native-title.md`](harnesses/pi/pi-native-title.md) | Pi 原生会话名（`get_state.sessionName` / `session_info_changed`）透传为侧栏标题、不声明 `nativeAutoTitle` 的原因与发布时机；修改会话标题时阅读。 |
 
 ### OMP
 
@@ -142,6 +160,12 @@
 | [`harnesses/grok/subagent-status-and-model.md`](harnesses/grok/subagent-status-and-model.md) | Grok Subagent 状态、Model、Transcript 与 Desktop 投影；修改 Grok Subagent 时阅读。 |
 | [`harnesses/grok/questions.md`](harnesses/grok/questions.md) | Grok 原生单选、多选和自由输入的 ACP 接线、答案回传、撤回与验证边界。 |
 | [`harnesses/grok/permission-modes.md`](harnesses/grok/permission-modes.md) | Grok 会话内权限切换、原生生效确认、失败处理与验证范围。 |
+
+### Grok Bot
+
+| 文档 | 内容与阅读时机 |
+| --- | --- |
+| [`harnesses/grok-bot/grok-bot-harness-integration.md`](harnesses/grok-bot/grok-bot-harness-integration.md) | Grok Bot（`grok.com/bot`）纯 Node ConnectRPC 预装插件：PKCE/双租户刷新、账号级共享 Watch 流与降级轮询、4 类审批与提问、多 Bot 导入及云端边界；维护 Grok Bot Adapter 时阅读。 |
 
 ### Copilot
 
@@ -165,17 +189,18 @@
 
 | 文档 | 内容与阅读时机 |
 | --- | --- |
+| [`product/network-proxy.md`](product/network-proxy.md) | 设置页中的应用级 HTTP(S) 代理：优先级、绕过名单、生效时机与覆盖范围。 |
 | [`product/web-remote-access.md`](product/web-remote-access.md) | 局域网、Tailscale、Relay 与自备隧道连接（2×2 主方式网格）、移动端引导（Android APK / iOS Safari）、自动证书、可信代理与信任边界。 |
 | [`product/multi-remote-peers.md`](product/multi-remote-peers.md) | 多远端 `codexhost web` 主机聚合（Peer Hub）：`/api/peer/v1/*` 契约、`remote-peers-v1.json` 存储、本机管理权限与 SSRF 防护、事件流过滤与统一多主机 UI。 |
 | [`product/self-hosted-relay.md`](product/self-hosted-relay.md) | 自建 Relay：Compose 从源码构建、通配 DNS、443 自动证书与电脑端连接。 |
 | [`product/web-ui-extensions.md`](product/web-ui-extensions.md) | DSH Web 插件安装、原生前后端运行、资源路由、启停、依赖检查、恢复与原包验证边界；使用或维护界面扩展时阅读。 |
 | [`proposals/ui-extension-plugins.md`](proposals/ui-extension-plugins.md) | 界面扩展目标方案与分步状态：Harness 与界面插件分类、统一管理、DSH 纯 Web 首期范围，以及原生插件和 Codex GUI 分端接入背景。 |
 | [`proposals/web-native-extensions.md`](proposals/web-native-extensions.md) | Web 原生扩展 Phase 1 契约：v2 清单、双轨管理、浏览器宿主、Node 后端和市场索引；包含三路并行实现的分工与接口。 |
-| [`product/standalone-web.md`](product/standalone-web.md) | 同仓库 Web/PWA、Tauri v2 独立原生桌面壳、桌面壳缩放、全局后退/前进历史、默认桌面路由、Desktop 已有 SSH/Remote Control 会话、GUI/Web 共享偏好、源码构建、启动隔离及验收限制；开发 Web 或桌面入口时阅读。 |
+| [`product/standalone-web.md`](product/standalone-web.md) | 同仓库 Web/PWA、Electron 独立原生桌面壳、桌面壳缩放、全局后退/前进历史、默认桌面路由、Desktop 已有 SSH / Remote Control / WSL 会话、GUI/Web 共享偏好、源码构建、启动隔离及验收限制；开发 Web 或桌面入口时阅读。 |
 | [`../apps/android-shell/README.md`](../apps/android-shell/README.md) | Android 轻量原生 APK 壳：免 GMS、多电脑管理、扫码配对、同源 WebView 隔离、构建与安全说明。 |
 | [`product/web-ios-keyboard-composer-alignment.md`](product/web-ios-keyboard-composer-alignment.md) | 待解决问题：iOS Safari 软键盘下输入框与屏幕底部不贴合的实测数据、根因（页面被 iOS 多滚、`visualViewport` 不可用）、无效做法与备选方向；处理手机键盘布局前阅读。 |
 | [`../packages/remote-relay/README.md`](../packages/remote-relay/README.md) | 独立 Relay 的启动参数、部署要求、控制证书重载、协议与流量限制、元数据日志和本机验证；自建 Docker 部署见产品文档。 |
-| [`proposals/herdr-core-terminal-backend.md`](proposals/herdr-core-terminal-backend.md) | 暂缓实施的终端后台调研：现有 DSH/xterm 路径、Alma 证据、Herdr Core 原生契约、输入确认缺口、独立进程生命周期及候选迁移与验收边界。 |
+| [`proposals/herdr-core-terminal-backend.md`](proposals/herdr-core-terminal-backend.md) | 暂缓实施的终端后台调研：现有 DSH/xterm 路径、Herdr Core 原生契约、输入确认缺口、独立进程生命周期及候选迁移与验收边界。 |
 
 ## 账号与 Desktop 产品接入
 
@@ -230,6 +255,8 @@
 | [`proposals/Reasoning 实时预览与持久 Transcript 的后续方案.md`](proposals/Reasoning%20实时预览与持久%20Transcript%20的后续方案.md) | Reasoning 实时预览与持久留痕方案；规划 Reasoning 展示时阅读。 |
 | [`proposals/外部 Harness 回合文件变更汇总问题与后续方案.md`](proposals/外部%20Harness%20回合文件变更汇总问题与后续方案.md) | Turn 文件变更重复汇总问题、语义分层和候选方案；设计净 diff 时阅读。 |
 | [`proposals/独立 Web 控制台方案.md`](proposals/独立%20Web%20控制台方案.md) | 不依赖 Codex 启动的本地控制台：方案、第一阶段实现与后续阶段；扩展控制台时阅读。 |
+| [`proposals/relay-v2-pinned-ip-mobile-nodes.md`](proposals/relay-v2-pinned-ip-mobile-nodes.md) | Relay v2 移动端免备案裸 IP 高位端口 SPKI 节点方案：双轨分流、`pinnedNodes[]` 目录安全边界、`window.__codexhostNativeRelayTransport` v1 跨端契约、iOS `Network.framework` / Android OkHttp 实现与四阶段路线。 |
+| [`proposals/account-and-cloud-sync.md`](proposals/account-and-cloud-sync.md) | 轻量账号体系（CF Workers + D1 + R2，纯 OAuth + Device Code）与基础配置云同步方案：Ed25519 离线验签 `relayToken`、Relay v2 `u:<userId>` / `h:<hostId>` 双轨配额、可插拔 `SyncStorageBackend` 与 Web UI 账号同步设置。 |
 | [`proposals/unified-client-entrypoints-roadmap.md`](proposals/unified-client-entrypoints-roadmap.md) | 统一用户入口收口、单安装包双桌面模式（自有薄壳 + 托盘 + 官方 Codex Desktop 共存）、Console 退居幕后及 Android 轻量 APK / iOS PWA 移动端路线图；路线图与分阶段边界参考。 |
 
 ## 历史归档

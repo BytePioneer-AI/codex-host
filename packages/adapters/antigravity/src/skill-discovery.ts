@@ -204,17 +204,20 @@ async function workspaceAncestors(cwd: string, io: IoRunner): Promise<string[]> 
   return ancestors;
 }
 
-function resolveConfiguredPath(
-  configured: string,
-  baseDir: string,
-  repoRoot: string,
-  home: string,
-): string {
-  if (configured.startsWith("~/") || configured === "~") {
-    return path.join(home, configured.slice(1));
+function isHomeRelativePath(value: string): boolean {
+  return value === "~" || value.startsWith("~/") || value.startsWith("~\\");
+}
+
+function resolveConfiguredPath(configured: string, baseDir: string, home: string): string {
+  if (isHomeRelativePath(configured)) {
+    if (configured === "~") return home;
+    const rest = configured.startsWith("~\\")
+      ? configured.slice(2).replaceAll("\\", "/")
+      : configured.slice(2);
+    return path.join(home, rest);
   }
   if (path.isAbsolute(configured)) return configured;
-  return path.resolve(baseDir, configured) || path.resolve(repoRoot, configured);
+  return path.resolve(baseDir, configured);
 }
 
 interface JsonConfigFile {
@@ -267,9 +270,9 @@ async function collectConfiguredRoots(
   }
   const baseDir = path.dirname(path.dirname(canonical));
   const resolveTarget = async (rawPath: string): Promise<string> => {
-    const primary = resolveConfiguredPath(rawPath, baseDir, repoRoot, home);
+    const primary = resolveConfiguredPath(rawPath, baseDir, home);
     if (await pathExists(primary, io)) return primary;
-    if (!path.isAbsolute(rawPath) && !rawPath.startsWith("~")) {
+    if (!path.isAbsolute(rawPath) && !isHomeRelativePath(rawPath)) {
       const fallback = path.resolve(repoRoot, rawPath);
       if (await pathExists(fallback, io)) return fallback;
     }

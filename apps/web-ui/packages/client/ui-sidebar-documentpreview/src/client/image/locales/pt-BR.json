@@ -1,0 +1,13 @@
+{
+  "failed": "Não foi possível exibir esta imagem.",
+  "loading": "Carregando imagem...",
+  "preview": "Visualização de imagem: {name}",
+  "title": "Imagem",
+  "unsupported": "A visualização de imagem requer o conteúdo completo do arquivo.",
+  "zoomControls": "Controles de zoom",
+  "zoomFitWidth": "Ajustar à largura",
+  "zoomIn": "Ampliar",
+  "zoomMenu": "Escolher zoom",
+  "zoomOut": "Reduzir",
+  "zoomValue": "{percent}%"
+}

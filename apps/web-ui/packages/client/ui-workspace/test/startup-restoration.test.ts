@@ -222,13 +222,14 @@ function createHarness(options: {
     },
   };
 
+  const notices: unknown[] = [];
   const service = new UiWorkspaceService(
     ctx,
     {} as never,
     workspaces as IWorkspaces,
     sessions as ISessions,
     { pinSessionOrder: () => {} },
-    () => {},
+    (notice) => notices.push(notice),
   );
 
   return {
@@ -238,6 +239,7 @@ function createHarness(options: {
     workspacesStore,
     statusStore,
     retainedMain,
+    notices,
     createdCalls,
     loadSummaryCalls,
     get initializeDefaultCalls() {
@@ -298,7 +300,8 @@ it("keeps a newer main session when a cached related child verifies late, and op
   });
   const ready = createSnapshotStore<SessionId | undefined>(undefined);
   const aside: string[] = [];
-  let settled: Promise<void> | undefined;
+  let settled: ReturnType<typeof navigateRelatedLink> | undefined;
+  const parentOpening = Promise.withResolvers<void>();
   h.service.setRelatedThreadRedirect((target, signal) => {
     assert.notEqual(target.kind, "unavailable");
     if (target.kind === "unavailable") return;
@@ -307,7 +310,8 @@ it("keeps a newer main session when a cached related child verifies late, and op
       showUnavailable: () => assert.fail("unexpected related navigation notice"),
       openRelated: (verified, navigation) => {
         h.service.openSession(SessionId(verified.parentId), navigation);
-        waitForRelatedParent(
+        parentOpening.resolve();
+        return waitForRelatedParent(
           verified.parentId,
           ready,
           navigation,
@@ -322,7 +326,7 @@ it("keeps a newer main session when a cached related child verifies late, and op
   h.service.openSession(child);
   h.service.openSession(other);
   gate.resolve();
-  await settled;
+  assert.equal(await settled, "cancelled");
   ready.set(parent);
   assert.deepEqual(h.retainedMain, [home, other]);
   assert.deepEqual(aside, []);
@@ -334,10 +338,11 @@ it("keeps a newer main session when a cached related child verifies late, and op
 
   ready.set(undefined);
   h.service.openSession(child);
-  await settled;
+  await parentOpening.promise;
   assert.deepEqual(h.retainedMain, [home, other, parent]);
   assert.deepEqual(aside, []);
   ready.set(parent);
+  assert.equal(await settled, "related");
   assert.deepEqual(aside, [child]);
   assert.ok(!h.service.recentVisits.entries.getSnapshot().some((x) => x.sessionId === child));
 });
@@ -1067,6 +1072,74 @@ it("does not eagerly retain never-visited running sessions and bounds visited ba
   }
 });
 
+it("reports accurate read-only SessionKeepalive diagnostics across held, running, speculative, and stopped states", () => {
+  const [stoppedA, runningB, coldC] = ["diag-stopped", "diag-running", "diag-cold"].map((id) =>
+    SessionId(id),
+  ) as [SessionId, SessionId, SessionId];
+  const harness = createKeepaliveHarness({
+    sessionIds: [stoppedA, runningB, coldC],
+    runningIds: [runningB],
+    bytesById: {
+      [stoppedA]: 10_000,
+      [runningB]: 25_000,
+      [coldC]: 8_000,
+    },
+  });
+  try {
+    assert.deepEqual(harness.keepalive.getDiagnostics(), {
+      heldCount: 0,
+      runningCount: 0,
+      estimatedBytes: 0,
+      speculativeActive: false,
+    });
+
+    harness.openInMain(stoppedA);
+    harness.openInMain(runningB);
+    assert.deepEqual(harness.keepalive.getDiagnostics(), {
+      heldCount: 2,
+      runningCount: 1,
+      estimatedBytes: 35_000,
+      speculativeActive: false,
+    });
+
+    harness.keepalive.speculativeWarm(coldC);
+    assert.deepEqual(harness.keepalive.getDiagnostics(), {
+      heldCount: 2,
+      runningCount: 1,
+      estimatedBytes: 43_000,
+      speculativeActive: true,
+    });
+
+    harness.keepalive.cancelSpeculativeWarm();
+    assert.deepEqual(harness.keepalive.getDiagnostics(), {
+      heldCount: 2,
+      runningCount: 1,
+      estimatedBytes: 35_000,
+      speculativeActive: false,
+    });
+
+    // Sustained hidden evicts stopped warm sessions + speculative warm while keeping active/running ones.
+    harness.keepalive.speculativeWarm(coldC);
+    assert.equal(harness.keepalive.evictStoppedWarmSessions(), 1);
+    assert.deepEqual(harness.keepalive.getDiagnostics(), {
+      heldCount: 1,
+      runningCount: 1,
+      estimatedBytes: 25_000,
+      speculativeActive: false,
+    });
+  } finally {
+    harness.releaseMain();
+    harness.stop();
+  }
+
+  assert.deepEqual(harness.keepalive.getDiagnostics(), {
+    heldCount: 0,
+    runningCount: 0,
+    estimatedBytes: 0,
+    speculativeActive: false,
+  });
+});
+
 it("opens a handed-off source session itself and restores it on startup without redirecting", async () => {
   const source = SessionId("agy-source");
   const successor = SessionId("codex-successor");
@@ -1203,4 +1276,247 @@ it("continues a confirmed handoff in-place in the current tab via continueSessio
     h.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
     [before, coldTarget, after],
   );
+});
+
+it("openSession with fallbackSessionId prefers the primary remote target, falls back to local when missing/offline, and preserves primary errors on double failure", async () => {
+  const current = SessionId("current");
+  const cachedLocal = SessionId("cached-local");
+  const cachedRemoteMissing = SessionId("web-remote:cached-local-on-peer");
+  const coldRemoteOk = SessionId("web-remote:cold-remote-ok");
+  const coldLocalUnused = SessionId("cold-remote-ok");
+  const coldRemoteMissing = SessionId("web-remote:cold-unpaired-local");
+  const coldLocalPresent = SessionId("cold-unpaired-local");
+  const coldRemoteOffline = SessionId("web-remote:cold-offline-both-missing");
+  const coldLocalMissing = SessionId("cold-offline-both-missing");
+  const summary = (id: SessionId) => ({
+    id,
+    displayTitle: id,
+    running: false,
+    blank: false,
+    updatedAt: 1,
+    retainedBy: {},
+  });
+  const loaded: SessionId[] = [];
+  let offlineResolved = false;
+
+  const h = createHarness({
+    savedSessionId: current,
+    initialSessions: {
+      [current]: summary(current),
+      [cachedLocal]: summary(cachedLocal),
+    },
+    loadSummary: async (id, listStore) => {
+      loaded.push(id);
+      if (
+        id === coldRemoteOk ||
+        id === coldLocalPresent ||
+        (offlineResolved && id === coldRemoteOffline)
+      ) {
+        listStore.update((draft) => {
+          draft.byId[id] = summary(id);
+          if (!draft.ids.includes(id)) draft.ids.push(id);
+        });
+        return;
+      }
+      if (id === coldRemoteMissing) {
+        throw remoteError("host/rejected", `thread not loaded: ${id}`);
+      }
+      if (id === coldRemoteOffline) {
+        throw remoteError("remote/offline", "Peer offline");
+      }
+      throw remoteError("host/rejected", `thread not loaded: ${id}`);
+    },
+  });
+  await flushMicrotasks();
+
+  // 1. Cached local fallback opens immediately without hitting remote loadSummary.
+  loaded.length = 0;
+  h.service.openSession(cachedRemoteMissing, undefined, { fallbackSessionId: cachedLocal });
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), cachedLocal);
+  assert.deepEqual(loaded, []);
+
+  // 2. Off-page remote primary succeeds in one load without querying local fallback.
+  h.service.openSession(coldRemoteOk, undefined, { fallbackSessionId: coldLocalUnused });
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), coldRemoteOk);
+  assert.deepEqual(loaded, [coldRemoteOk]);
+
+  // 3. Off-page remote primary missing falls back to local (one-way unpaired link).
+  loaded.length = 0;
+  h.service.openSession(coldRemoteMissing, undefined, { fallbackSessionId: coldLocalPresent });
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), coldLocalPresent);
+  assert.deepEqual(loaded, [coldRemoteMissing, coldLocalPresent]);
+  assert.deepEqual(h.service.opening.getSnapshot(), { state: "idle" });
+
+  // 4. When both fail, surface the primary error (remote/offline) and let retry re-attempt.
+  loaded.length = 0;
+  h.service.openSession(coldRemoteOffline, undefined, { fallbackSessionId: coldLocalMissing });
+  await flushMicrotasks();
+  assert.deepEqual(loaded, [coldRemoteOffline, coldLocalMissing]);
+  assert.deepEqual(h.service.opening.getSnapshot(), {
+    state: "error",
+    sessionId: coldRemoteOffline,
+    message: "Peer offline",
+  });
+
+  offlineResolved = true;
+  loaded.length = 0;
+  h.service.retryOpening();
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), coldRemoteOffline);
+  assert.deepEqual(loaded, [coldRemoteOffline]);
+  assert.deepEqual(h.service.opening.getSnapshot(), { state: "idle" });
+});
+
+it("openSession keeps primary errors on unavailable hidden fallbacks, isolates archive checks across candidates, and reports the committed target via onOpened", async () => {
+  const current = SessionId("current");
+  const remoteOnline = SessionId("web-remote:archived-local-online-remote");
+  const archivedLocalCached = SessionId("archived-local-online-remote");
+  const remoteMissing = SessionId("web-remote:archived-local-missing-remote");
+  const archivedLocalOnly = SessionId("archived-local-missing-remote");
+  const archivedRemotePrimary = SessionId("web-remote:archived-remote-live-local");
+  const liveLocalFallback = SessionId("archived-remote-live-local");
+  const remoteOffline = SessionId("web-remote:offline-with-hidden-fallback");
+  const hiddenUnavailableFallback = SessionId("offline-with-hidden-fallback");
+  const remoteOfflineRedirectFail = SessionId("web-remote:offline-with-redirect-fail-fallback");
+  const hiddenRedirectFailFallback = SessionId("offline-with-redirect-fail-fallback");
+  const slowRemote = SessionId("web-remote:superseded-remote");
+  const slowFallback = SessionId("superseded-remote");
+  const summary = (id: SessionId) => ({
+    id,
+    displayTitle: id,
+    running: false,
+    blank: false,
+    updatedAt: 1,
+    retainedBy: {},
+  });
+  let releaseSlow: (() => void) | undefined;
+  let failNextRedirect = false;
+  const redirects: unknown[] = [];
+
+  const h = createHarness({
+    savedSessionId: current,
+    initialSessions: {
+      [current]: summary(current),
+      [archivedLocalCached]: summary(archivedLocalCached),
+    },
+    loadSummary: async (id, listStore) => {
+      if (id === slowRemote) {
+        await new Promise<void>((resolve) => {
+          releaseSlow = resolve;
+        });
+        throw remoteError("host/rejected", `thread not loaded: ${id}`);
+      }
+      if (id === remoteOnline || id === liveLocalFallback || id === slowFallback) {
+        listStore.update((draft) => {
+          draft.byId[id] = summary(id);
+          if (!draft.ids.includes(id)) draft.ids.push(id);
+        });
+        return;
+      }
+      if (id === remoteOffline || id === remoteOfflineRedirectFail) {
+        throw remoteError("remote/offline", "Peer offline");
+      }
+      if (id === hiddenUnavailableFallback) {
+        throw remoteError("session/related-thread-hidden", "Hidden child without parent");
+      }
+      if (id === hiddenRedirectFailFallback) {
+        throw Object.assign(new Error("Hidden child"), {
+          name: "RemoteError",
+          isDSHRemoteError: true as const,
+          code: "session/related-thread-hidden",
+          details: {
+            relatedThread: {
+              hostId: "local",
+              parentId: "archived-parent",
+              childId: hiddenRedirectFailFallback,
+              kind: "subagent",
+            },
+          },
+        });
+      }
+      throw remoteError("host/rejected", `thread not loaded: ${id}`);
+    },
+  });
+  h.service.setRelatedThreadRedirect((target, _signal, onUnavailable) => {
+    redirects.push(target);
+    if (failNextRedirect) {
+      failNextRedirect = false;
+      onUnavailable?.();
+    }
+  });
+  h.workspacesStore.update((draft) => {
+    draft.archivedSessionIds = [archivedLocalCached, archivedLocalOnly, archivedRemotePrimary];
+  });
+  await flushMicrotasks();
+
+  // 1. Archived cached local fallback must NOT block checking an uncached online remote primary.
+  const opened: SessionId[] = [];
+  h.service.openSession(remoteOnline, undefined, {
+    fallbackSessionId: archivedLocalCached,
+    onOpened: (id) => opened.push(id),
+  });
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), remoteOnline);
+  assert.deepEqual(opened, [remoteOnline]);
+  assert.deepEqual(h.notices, []);
+
+  // 2. When remote primary is missing and local fallback is archived, notify archivedNotOpenable.
+  h.service.openSession(remoteMissing, undefined, { fallbackSessionId: archivedLocalOnly });
+  await flushMicrotasks();
+  assert.deepEqual(h.notices, [{ kind: "archivedNotOpenable" }]);
+
+  // 3. When primary is archived and an unarchived fallback exists, open the fallback and report it.
+  h.notices.length = 0;
+  opened.length = 0;
+  h.service.openSession(archivedRemotePrimary, undefined, {
+    fallbackSessionId: liveLocalFallback,
+    onOpened: (id) => opened.push(id),
+  });
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), liveLocalFallback);
+  assert.deepEqual(opened, [liveLocalFallback]);
+  assert.deepEqual(h.notices, []);
+
+  // 4. Non-redirectable hidden fallback (`unavailable`) must preserve primary error & retry.
+  h.service.openSession(remoteOffline, undefined, {
+    fallbackSessionId: hiddenUnavailableFallback,
+  });
+  await flushMicrotasks();
+  assert.deepEqual(redirects, []);
+  assert.deepEqual(h.service.opening.getSnapshot(), {
+    state: "error",
+    sessionId: remoteOffline,
+    message: "Peer offline",
+  });
+
+  // 4b. Redirectable hidden fallback whose verification fails restores primary error & retry.
+  failNextRedirect = true;
+  h.service.openSession(remoteOfflineRedirectFail, undefined, {
+    fallbackSessionId: hiddenRedirectFailFallback,
+  });
+  await flushMicrotasks();
+  assert.equal(redirects.length, 1);
+  assert.deepEqual(h.service.opening.getSnapshot(), {
+    state: "error",
+    sessionId: remoteOfflineRedirectFail,
+    message: "Peer offline",
+  });
+  h.service.retryOpening();
+  await flushMicrotasks();
+  assert.equal(redirects.length, 2);
+
+  // 5. Superseded open never invokes stale onOpened.
+  opened.length = 0;
+  h.service.openSession(slowRemote, undefined, {
+    fallbackSessionId: slowFallback,
+    onOpened: (id) => opened.push(id),
+  });
+  h.service.openSession(current);
+  releaseSlow?.();
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), current);
+  assert.deepEqual(opened, []);
 });

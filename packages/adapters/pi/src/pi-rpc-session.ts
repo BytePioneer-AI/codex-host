@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
@@ -46,6 +46,7 @@ import {
   type PiNativeModel,
   type PiNativeModelRef,
 } from "./pi-model-catalog.js";
+import { signalProcessTree, waitForExit } from "./pi-process.js";
 import { verifyPiSessionCwd } from "./pi-session-file.js";
 import { isWindowsUncDirectory, piUncNodeInvocation } from "./pi-unc-launch.js";
 import { PiContentStream, PiContentStreamConflictError } from "./pi-content-stream.js";
@@ -62,6 +63,8 @@ import {
 export interface PiSessionState {
   sessionId: string;
   sessionFile: string | null;
+  /** Native Session name set in Pi (`/name`, `--name`, `setSessionName`); null when unnamed. */
+  sessionName?: string | null;
   provider: string | null;
   modelId: string | null;
   /** Native reasoning capability of the effective Model when Pi reports its full Model object. */
@@ -327,6 +330,7 @@ interface ActiveTurn {
   resolve(value: PiTurnResult): void;
   reject(error: Error): void;
   failure: Error | null;
+  lengthLimited?: boolean;
   sawTool: boolean;
   tools: Map<string, string>;
   interactions: Map<string, { request: PiInteractionRequest; timeout: NodeJS.Timeout | null }>;
@@ -390,6 +394,7 @@ function parseSessionState(response: Record<string, unknown>): PiSessionState {
   return {
     sessionId: data.sessionId,
     sessionFile: typeof data.sessionFile === "string" ? data.sessionFile : null,
+    sessionName: typeof data.sessionName === "string" ? data.sessionName : null,
     provider: model?.provider ?? null,
     modelId: model?.id ?? null,
     ...(modelReasoning === null ? {} : { modelReasoning }),
@@ -538,30 +543,6 @@ function assistantFailure(value: unknown): Error | null | undefined {
   return new Error(nonBlankString(value.errorMessage) ? value.errorMessage : fallback);
 }
 
-function signalProcessTree(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
-  if (!child.pid) return;
-  if (process.platform === "win32") {
-    spawnSync("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"], {
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    return;
-  }
-  try {
-    process.kill(-child.pid, signal);
-  } catch (error) {
-    if (!isRecord(error) || error.code !== "ESRCH") throw error;
-  }
-}
-
-function waitForExit(child: ChildProcessWithoutNullStreams, timeoutMs: number): Promise<boolean> {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
-  return Promise.race([
-    new Promise<boolean>((resolve) => child.once("exit", () => resolve(true))),
-    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), timeoutMs)),
-  ]);
-}
-
 interface PiProcessCommandDependencies {
   platform: NodeJS.Platform;
   homeDirectory: string;
@@ -679,6 +660,7 @@ export class PiRpcSession {
   #autonomousTurnHandler: ((turn: PiAutonomousTurn) => void) | null = null;
   #autonomousLifecycleHandler: ((update: PiAutonomousTurnLifecycle) => void) | null = null;
   #usageHandler: ((observation: PiUsageObservation) => void) | null = null;
+  #sessionTitleHandler: ((name: string | null) => void) | null = null;
   #usageRequestStartedAtMs: number | null = null;
   #usageRequestTimingUnavailable = false;
   // Pieces of the unterminated frame; joined once at its newline so a large frame (a long
@@ -745,11 +727,11 @@ export class PiRpcSession {
       this.#fast = null;
     return this.#fast ? { ...this.#state, fast: true } : this.#state;
   }
-
+  // prettier-ignore
+  get processId(): number | null { return this.#child?.pid ?? null; }
   get stderrTail(): string {
     return this.#stderrTail;
   }
-
   get isBusy(): boolean {
     return (
       this.#activeTurn !== null ||
@@ -787,6 +769,11 @@ export class PiRpcSession {
 
   setUsageHandler(handler: (observation: PiUsageObservation) => void): void {
     this.#usageHandler = handler;
+  }
+
+  /** Called with the new name, or null once cleared, whenever Pi emits `session_info_changed`. */
+  setSessionTitleHandler(handler: (name: string | null) => void): void {
+    this.#sessionTitleHandler = handler;
   }
 
   /** Every finished assistant message is one model request, with or without an active Turn. */
@@ -851,7 +838,6 @@ export class PiRpcSession {
     this.#autonomousLifecycleHandler = handler;
     this.#autonomousTurnHandler = null;
   }
-
   async start(): Promise<this> {
     if (this.#child || this.#closed) throw new Error("Pi RPC Session cannot be started twice");
     const fastExtension =
@@ -862,6 +848,7 @@ export class PiRpcSession {
       this.#processAdapter === nodeProcessAdapter
         ? await ensureGotgenesExtension({ ...process.env, ...this.#options.environment })
         : undefined;
+    if (this.#closed) throw new Error("Pi RPC Session closed during startup");
     const child = this.#processAdapter.spawn({
       cwd: this.#options.cwd,
       ...(fastExtension ? { fastExtension } : {}),
@@ -1640,9 +1627,9 @@ export class PiRpcSession {
     if (!child) return;
     if (child.stdin.writable) child.stdin.end();
     if (await waitForExit(child, this.#options.closeTimeoutMs)) return;
-    signalProcessTree(child, "SIGTERM");
+    await signalProcessTree(child, "SIGTERM");
     if (await waitForExit(child, this.#options.closeTimeoutMs)) return;
-    signalProcessTree(child, "SIGKILL");
+    await signalProcessTree(child, "SIGKILL");
     if (!(await waitForExit(child, this.#options.closeTimeoutMs))) {
       throw new Error("Pi RPC process tree did not exit within cleanup bounds");
     }
@@ -1696,6 +1683,12 @@ export class PiRpcSession {
       return;
     }
     if (this.#closed || this.#failed) return;
+    if (value.type === "session_info_changed") {
+      const sessionName = typeof value.name === "string" ? value.name : null;
+      if (this.#state) this.#state = { ...this.#state, sessionName };
+      this.#sessionTitleHandler?.(sessionName);
+      return;
+    }
     if (value.type === "response") {
       this.#handleResponse(value);
       return;
@@ -2406,6 +2399,12 @@ export class PiRpcSession {
       return;
     }
     this.#activeTurn = null;
+    if (!active.failure && !active.text.trim() && !active.sawTool) {
+      const origin = active.origin === "autonomous" ? " autonomous Turn" : "";
+      const reason = active.lengthLimited ? " (stopReason=length)" : "";
+      active.failure = new Error(`Pi RPC${origin} settled without displayable output${reason}`);
+    }
+
     if (active.origin === "autonomous") {
       if (active.cancellation === "accepted") {
         this.#emitAutonomousTurn(active, {
@@ -2424,12 +2423,6 @@ export class PiRpcSession {
               }
             : { status: "failed", text: active.text, error: active.failure },
         );
-      } else if (active.text.trim().length === 0 && !active.sawTool) {
-        this.#emitAutonomousTurn(active, {
-          status: "failed",
-          text: active.text,
-          error: new Error("Pi RPC autonomous Turn settled without displayable output"),
-        });
       } else {
         this.#emitAutonomousTurn(active, { status: "succeeded", text: active.text });
       }
@@ -2440,8 +2433,6 @@ export class PiRpcSession {
       active.resolve({ text: active.text, cancelled: true });
     } else if (active.failure) {
       active.reject(active.failure);
-    } else if (active.text.trim().length === 0 && !active.sawTool) {
-      active.reject(new Error("Pi RPC settled without displayable output"));
     } else {
       active.resolve({ text: active.text, cancelled: false });
     }
@@ -2520,6 +2511,7 @@ export class PiRpcSession {
     }
 
     active.failure = failure;
+    active.lengthLimited = isRecord(value) && value.stopReason === "length";
     const nativeAborted = piAssistantWasAborted(value);
     if (active.origin === "autonomous" && nativeAborted) {
       active.nativeCancellationObserved = true;

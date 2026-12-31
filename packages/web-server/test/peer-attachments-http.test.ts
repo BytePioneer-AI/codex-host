@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { it } from "node:test";
 import * as c from "@codexhost/shared-contracts";
 import { ChFileInputs } from "../src/ch-file-inputs.ts";
+import { ChSessions } from "../src/ch-sessions.ts";
 import {
   readVerifiedAttachmentFile,
   servePeerAttachments,
@@ -24,11 +25,13 @@ import {
 } from "../src/peer-attachments-http.ts";
 import { peerEndpoint } from "../src/peer-manifest.ts";
 import { DataDir } from "../src/store.ts";
-import { RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
+import { EventHub, RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { WebFiles } from "../src/web-files.ts";
 import { WebImages, WEB_IMAGE_LIMITS } from "../src/web-images.ts";
 import { Workspaces } from "../src/workspaces.ts";
+import { FakeChHost } from "./support/ch-host.ts";
 import { PNG } from "./support/image.ts";
+import { nativeCodex } from "./support/native-codex.ts";
 
 const PNG_BYTES = Buffer.from(PNG, "base64");
 
@@ -106,6 +109,71 @@ it("advertises attachments capability in manifest only when enabled", async (t) 
     ),
   );
   assert.deepEqual(enabledManifest.capabilities, { attachments: 1 });
+});
+
+it("delivers peer image receipts as local images only for native Codex group wakes", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "peer-group-images-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = new DataDir(root);
+  const images = new WebImages(data);
+  const files = new WebFiles(data, images);
+  const host = nativeCodex(new FakeChHost());
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(data, root, true),
+    new EventHub(root),
+    images,
+    files,
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  const srv = await startAttachmentServer({ sessions, files, images, rpc });
+  t.after(() => srv.close());
+
+  for (const [threadId, requestId, mode, expectImage] of [
+    ["native-group", `group-wake:${randomUUID()}`, undefined, true],
+    ["native-direct", randomUUID(), undefined, false],
+    ["native-queue", `group-wake:${randomUUID()}`, "queue", false],
+    ["external-group", `group-wake:${randomUUID()}`, undefined, false],
+  ] as const) {
+    host.add(threadId, root);
+    const upload = await fetch(
+      `${srv.origin}/api/peer/v1/uploads?threadId=${threadId}&name=photo.png&imageMediaType=image%2Fpng`,
+      { method: "POST", headers: { "content-type": "application/octet-stream" }, body: PNG_BYTES },
+    );
+    const receipt = c.remotePeerUploadResultSchema.parse(await upload.json());
+    assert.ok(receipt.ok);
+    const response = await fetch(`${srv.origin}/api/peer/v1/prompt`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        threadId,
+        requestId,
+        mode,
+        content: [
+          { type: "text", text: "Describe the image" },
+          { type: "file", receiptId: receipt.value.receiptId },
+        ],
+      }),
+    });
+    assert.ok(c.remotePeerPromptResultSchema.parse(await response.json()).ok);
+    const sent = host.requests.find(
+      (r) => r.method === "turn/start" && r.params.clientUserMessageId === requestId,
+    );
+    assert.ok(sent);
+    const input = sent.params.input as Array<{ type: string; text?: string; path?: string }>;
+    assert.match(input[0]?.text ?? "", /Describe the image/);
+    assert.deepEqual(
+      input.map((part) => part.type),
+      expectImage ? ["text", "localImage"] : ["text"],
+    );
+    if (expectImage) {
+      const path = input[1]?.path;
+      assert.ok(path);
+      assert.equal(images.idForPath(path), receipt.value.file.attachmentId);
+    }
+  }
 });
 
 it("handles uploads, scope binding, prompt dispatch, and validation errors", async (t) => {
@@ -410,14 +478,26 @@ it("serves verified images within workspace or Web storage and blocks escapes, n
   assert.equal(conditionalHead.status, 304);
   assert.equal(conditionalHead.headers.get("etag"), etag);
 
-  // 200 for WebImages, WebFiles, and outside-workspace absolute PNG paths (including projectless known thread)
-  for (const [threadId, targetPath] of [
+  // 200 for WebImages, WebFiles, outside-workspace paths (including `..` and symlinks), and projectless known thread
+  const outsideSibling = join(root, "sibling.png");
+  writeFileSync(outsideSibling, PNG_BYTES);
+  const allowedCases: Array<[string, string]> = [
     ["thread-1", storedImage],
     ["projectless-1", storedImage],
     ["thread-1", uploadedFilePngPath],
     ["thread-1", outsidePng],
     ["projectless-1", outsidePng],
-  ] as const) {
+    ["thread-1", "../sibling.png"],
+    ["thread-1", `${outside}/../${outside.split(/[/\\]/u).at(-1)}/secret.png`],
+    ...(process.platform !== "win32"
+      ? ([
+          ["thread-1", "escape-file.png"],
+          ["thread-1", "escape-dir/secret.png"],
+          ["thread-1", outsideSymlinkPng],
+        ] as Array<[string, string]>)
+      : []),
+  ];
+  for (const [threadId, targetPath] of allowedCases) {
     const res = await fetch(
       `${srv.origin}/api/peer/v1/file?${new URLSearchParams({ threadId, path: targetPath })}`,
     );
@@ -450,9 +530,7 @@ it("serves verified images within workspace or Web storage and blocks escapes, n
     ["unknown-thread", storedImage],
     ["unknown-thread", outsidePng],
     ["projectless-1", "sub/diagram.png"],
-    ["thread-1", join("..", "..", "etc", "passwd")],
-    ["thread-1", "../secret.png"],
-    ["thread-1", `${outside}/../secret.png`],
+    ["thread-1", "//server/share/secret.png"],
     ["thread-1", "sub/missing.png"],
     ["thread-1", insideTxt],
     ["thread-1", insideFakePng],
@@ -460,13 +538,6 @@ it("serves verified images within workspace or Web storage and blocks escapes, n
     ["thread-1", outsideTxt],
     ["thread-1", outsideFakePng],
     ["thread-1", uploadedFileTxtPath],
-    ...(process.platform !== "win32"
-      ? ([
-          ["thread-1", "escape-file.png"],
-          ["thread-1", "escape-dir/secret.png"],
-          ["thread-1", outsideSymlinkPng],
-        ] as Array<[string, string]>)
-      : []),
   ];
   for (const [threadId, targetPath] of forbiddenCases) {
     const res = await fetch(
@@ -483,11 +554,11 @@ it("serves verified images within workspace or Web storage and blocks escapes, n
   }
 });
 
-it("blocks parent-directory symlink replacement TOCTOU between realpath and open", async (t) => {
+it("rejects non-regular files and files replaced between lstat and open", async (t) => {
   if (process.platform === "win32") return;
-  const root = mkdtempSync(join(tmpdir(), "peer-file-toctou-"));
+  const root = mkdtempSync(join(tmpdir(), "peer-file-swap-"));
   const workspace = join(root, "workspace");
-  const outside = mkdtempSync(join(tmpdir(), "peer-file-toctou-out-"));
+  const outside = mkdtempSync(join(tmpdir(), "peer-file-swap-out-"));
   t.after(() => {
     rmSync(root, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
@@ -503,7 +574,10 @@ it("blocks parent-directory symlink replacement TOCTOU between realpath and open
   const images = new WebImages(data);
   const files = new WebFiles(data, images);
 
-  // Swap `workspace/sub` to a symlink pointing outside right before `open` (after `realpath` & `preStat`).
+  // Directory cannot be read as an image
+  assert.equal(await readVerifiedAttachmentFile(subDir, workspace, { files, images }), "missing");
+
+  // Replacing the resolved file with another inode between lstat and open returns missing
   let swapped = false;
   const result = await readVerifiedAttachmentFile(
     insidePng,
@@ -517,8 +591,8 @@ it("blocks parent-directory symlink replacement TOCTOU between realpath and open
       open: async (targetPath, flags) => {
         if (!swapped) {
           swapped = true;
-          renameSync(subDir, join(workspace, "sub-original"));
-          symlinkSync(outside, subDir);
+          renameSync(insidePng, join(subDir, "diagram-original.png"));
+          writeFileSync(insidePng, PNG_BYTES);
         }
         return open(targetPath, flags);
       },
@@ -526,72 +600,4 @@ it("blocks parent-directory symlink replacement TOCTOU between realpath and open
   );
   assert.equal(swapped, true);
   assert.equal(result, "missing");
-
-  // Also test swapping before preStat (right after realpath check)
-  const subDir2 = join(workspace, "sub2");
-  mkdirSync(subDir2, { recursive: true });
-  const insidePng2 = join(subDir2, "diagram.png");
-  writeFileSync(insidePng2, PNG_BYTES);
-  let swappedAfterRealpath = false;
-  let realpathCalls = 0;
-  const resultAfterRealpath = await readVerifiedAttachmentFile(
-    insidePng2,
-    workspace,
-    { files, images },
-    {
-      lstat,
-      stat,
-      open,
-      platform: process.platform,
-      realpath: (async (targetPath, options) => {
-        const resolved =
-          options === "buffer" || (typeof options === "object" && options?.encoding === "buffer")
-            ? await realpath(targetPath, { encoding: "buffer" })
-            : await realpath(targetPath, options);
-        realpathCalls++;
-        if (realpathCalls === 2 && !swappedAfterRealpath) {
-          swappedAfterRealpath = true;
-          renameSync(subDir2, join(workspace, "sub2-original"));
-          symlinkSync(outside, subDir2);
-        }
-        return resolved;
-      }) as typeof realpath,
-    },
-  );
-  assert.equal(swappedAfterRealpath, true);
-  assert.equal(resultAfterRealpath, "missing");
-
-  // Swapping the workspace root itself to a symlink pointing outside right after realpath must also be rejected.
-  const workspaceToSwap = join(root, "workspace-root-swap");
-  mkdirSync(workspaceToSwap, { recursive: true });
-  const rootInsidePng = join(workspaceToSwap, "diagram.png");
-  writeFileSync(rootInsidePng, PNG_BYTES);
-  let swappedWorkspaceRoot = false;
-  let rootSwapRealpathCalls = 0;
-  const resultRootSwap = await readVerifiedAttachmentFile(
-    rootInsidePng,
-    workspaceToSwap,
-    { files, images },
-    {
-      lstat,
-      stat,
-      open,
-      platform: process.platform,
-      realpath: (async (targetPath, options) => {
-        const resolved =
-          options === "buffer" || (typeof options === "object" && options?.encoding === "buffer")
-            ? await realpath(targetPath, { encoding: "buffer" })
-            : await realpath(targetPath, options);
-        rootSwapRealpathCalls++;
-        if (rootSwapRealpathCalls === 2 && !swappedWorkspaceRoot) {
-          swappedWorkspaceRoot = true;
-          renameSync(workspaceToSwap, join(root, "workspace-root-swap-original"));
-          symlinkSync(outside, workspaceToSwap);
-        }
-        return resolved;
-      }) as typeof realpath,
-    },
-  );
-  assert.equal(swappedWorkspaceRoot, true);
-  assert.equal(resultRootSwap, "missing");
 });

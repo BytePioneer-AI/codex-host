@@ -262,7 +262,10 @@ export function ImageAnnotatorToolbar({
               data-tip={labels.copy}
               title={labels.copy}
               aria-label={labels.copy}
-              onClick={onCopyPng}
+              aria-disabled={committing || undefined}
+              onClick={() => {
+                if (!committing) onCopyPng();
+              }}
             >
               <ActionGlyph kind="copy" />
             </button>
@@ -272,7 +275,10 @@ export function ImageAnnotatorToolbar({
               data-tip={labels.save}
               title={labels.save}
               aria-label={labels.save}
-              onClick={onSavePng}
+              aria-disabled={committing || undefined}
+              onClick={() => {
+                if (!committing) onSavePng();
+              }}
             >
               <ActionGlyph kind="save" />
             </button>
@@ -283,7 +289,10 @@ export function ImageAnnotatorToolbar({
                 data-tip={labels.addAsNewTip}
                 title={labels.addAsNewTip}
                 aria-label={labels.addAsNewTip}
-                onClick={() => onCommitToComposer("insert")}
+                aria-disabled={committing || undefined}
+                onClick={() => {
+                  if (!committing) onCommitToComposer("insert");
+                }}
               >
                 <ActionGlyph kind="plus" />
               </button>
@@ -294,7 +303,11 @@ export function ImageAnnotatorToolbar({
                 className={clsx(css.btn, css.primaryBtn)}
                 data-tip={primaryMode === "replace" ? labels.replaceTip : labels.insertTip}
                 title={primaryMode === "replace" ? labels.replaceTip : labels.insertTip}
-                onClick={() => onCommitToComposer(primaryMode)}
+                aria-disabled={committing || undefined}
+                aria-busy={committing || undefined}
+                onClick={() => {
+                  if (!committing) onCommitToComposer(primaryMode);
+                }}
               >
                 <ActionGlyph kind="check" />
                 <span>{primaryMode === "replace" ? labels.replace : labels.insert}</span>

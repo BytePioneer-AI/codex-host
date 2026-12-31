@@ -1,0 +1,175 @@
+/* Adapted from AffectUI Time Picker (MIT) onto --dsw-* design tokens. */
+.root {
+  position: relative;
+  display: inline-flex;
+  min-width: 132px;
+}
+
+.box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 6px 0 10px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-sm);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l3);
+  background: var(--dsw-specific-input-major);
+  color: var(--dsw-alias-label-primary);
+  transition:
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.box:hover:not(.boxDisabled) {
+  border-color: var(--dsw-alias-border-l4);
+}
+
+.box:focus-within,
+.boxOpen {
+  border-color: var(--dsw-alias-brand-primary);
+  box-shadow: var(--dsw-control-shadow-active);
+}
+
+.boxDisabled {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.leadingIcon {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-family);
+  font-size: var(--dsw-font-s-14-font-size);
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.input::placeholder {
+  color: var(--dsw-alias-label-caption);
+}
+
+.toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-xs);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.toggle:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.chevron {
+  transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.chevronOpen {
+  transform: rotate(180deg);
+}
+
+.popover {
+  z-index: 1200;
+  padding: 4px;
+  box-shadow: var(--dsw-elevation-prominent);
+}
+
+.options {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 232px;
+  overflow-y: auto;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-family);
+  font-size: var(--dsw-font-xs-13-font-size);
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.optionActive,
+.option:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.optionSelected {
+  font-weight: 500;
+  color: var(--dsw-alias-link);
+}
+
+.optionText {
+  flex: 1;
+  min-width: 0;
+}
+
+.checkIcon {
+  flex: none;
+  color: var(--dsw-alias-brand-primary);
+}
+
+@media (pointer: coarse) {
+  .box {
+    min-height: 44px;
+  }
+
+  .input {
+    font-size: var(--dsw-font-base-16-font-size);
+  }
+
+  .toggle {
+    width: 34px;
+    height: 34px;
+  }
+
+  .option {
+    min-height: 44px;
+    font-size: var(--dsw-font-s-14-font-size);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .box,
+  .toggle,
+  .chevron,
+  .option {
+    transition: none;
+  }
+}

@@ -98,9 +98,13 @@ export async function restartDevelopmentPreview(
         ? dirname(resolve(options["ch-control-directory"]))
         : join(homedir(), ".codexhost")),
   );
-  const payload = await snapshot(distribution, data);
-  const runtime = resolve(options["ch-host-runtime"] ?? join(payload, "app/host-runtime.mjs"));
   const owner = await readHost(data);
+  const payload = await snapshot(
+    distribution,
+    data,
+    owner?.runtime ? { activeBuildDirs: [owner.runtime] } : undefined,
+  );
+  const runtime = resolve(options["ch-host-runtime"] ?? join(payload, "app/host-runtime.mjs"));
   const restart = await decide({
     running: owner !== null,
     changed: owner?.runtime !== runtime,

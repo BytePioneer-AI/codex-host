@@ -19,7 +19,7 @@ export async function listUserProcesses({
       "-Command",
       String.raw`$ErrorActionPreference = 'Stop'
 $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-Get-CimInstance Win32_Process -Filter "Name = 'node.exe' OR Name = 'codexhost.exe' OR Name = 'codexhost-shim.exe' OR Name = 'codexhost-shell.exe'" |
+Get-CimInstance Win32_Process -Filter "Name = 'node.exe' OR Name = 'codexhost.exe' OR Name = 'codexhost-shim.exe' OR Name = 'codexhost-shell.exe' OR Name = 'electron.exe'" |
   Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid).Sid -eq $sid } |
   Select-Object @{n='pid';e={$_.ProcessId}},@{n='parentPid';e={$_.ParentProcessId}},@{n='created';e={$_.CreationDate.ToString('o')}},@{n='command';e={$_.CommandLine}} |
   ConvertTo-Json -Compress`,
@@ -89,15 +89,33 @@ export function launcherProcess(candidate) {
 export function desktopShellProcess(candidate) {
   if (typeof candidate?.command !== "string") return null;
   const direct = executable(candidate.command, "codexhost-shell");
-  if (direct) return direct;
-  const match =
+  if (direct) {
+    if (/(?:^|\s)--type=/u.test(direct.rest)) return null;
+    return direct;
+  }
+  const bundleMatch =
     /^(?:"([^"\r\n]*\/CodexHost\.app\/Contents\/MacOS\/CodexHost)"|((?:(?!\s-)[^"\r\n])*?\/CodexHost\.app\/Contents\/MacOS\/CodexHost))(?:\s+|$)/u.exec(
       candidate.command,
     );
-  if (!match) return null;
-  const file = match[1] ?? match[2];
-  if (!match[1] && /\s/u.test(file) && !existsSync(file)) return null;
-  return { file, rest: candidate.command.slice(match[0].length) };
+  if (bundleMatch) {
+    const file = bundleMatch[1] ?? bundleMatch[2];
+    if (!bundleMatch[1] && /\s/u.test(file) && !existsSync(file)) return null;
+    const rest = candidate.command.slice(bundleMatch[0].length);
+    if (/(?:^|\s)--type=/u.test(rest)) return null;
+    return { file, rest };
+  }
+  // Match only the workspace's local development Electron under apps/desktop-shell/node_modules/electron/dist/
+  // so official Codex Desktop and unrelated Electron apps are never matched.
+  const devElectronMatch =
+    /^(?:"([^"\r\n]*[\\/]apps[\\/]desktop-shell[\\/]node_modules[\\/]electron[\\/]dist[\\/](?:Electron\.app[\\/]Contents[\\/]MacOS[\\/]Electron|electron(?:\.exe)?))"|((?:(?!\s-)[^"\r\n])*?[\\/]apps[\\/]desktop-shell[\\/]node_modules[\\/]electron[\\/]dist[\\/](?:Electron\.app[\\/]Contents[\\/]MacOS[\\/]Electron|electron(?:\.exe)?)))(?:\s+|$)/iu.exec(
+      candidate.command,
+    );
+  if (!devElectronMatch) return null;
+  const file = devElectronMatch[1] ?? devElectronMatch[2];
+  if (!devElectronMatch[1] && /\s/u.test(file) && !existsSync(file)) return null;
+  const rest = candidate.command.slice(devElectronMatch[0].length);
+  if (/(?:^|\s)--type=/u.test(rest)) return null;
+  return { file, rest };
 }
 
 const sourceEntries = [

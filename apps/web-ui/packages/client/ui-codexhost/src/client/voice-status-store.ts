@@ -19,6 +19,19 @@ export function roomIdFromGroupVoiceKey(key: string): string | undefined {
     : undefined;
 }
 
+export const SIDE_CHAT_VOICE_KEY_PREFIX = "sidechat:";
+
+/** Synthetic voice coordinator key for one Side Chat create or reply composer. */
+export function sideChatVoiceKey(parentId: string, childId?: string): string {
+  const parent = `${SIDE_CHAT_VOICE_KEY_PREFIX}${encodeURIComponent(parentId)}`;
+  return childId === undefined ? parent : `${parent}:${encodeURIComponent(childId)}`;
+}
+
+export function parentIdFromSideChatVoiceKey(key: string): string | undefined {
+  if (!key.startsWith(SIDE_CHAT_VOICE_KEY_PREFIX)) return undefined;
+  return decodeURIComponent(key.slice(SIDE_CHAT_VOICE_KEY_PREFIX.length).split(":", 1)[0]!);
+}
+
 export const IDLE_VOICE_STATE: VoiceInputState = Object.freeze({ phase: "idle", seconds: 0 });
 
 /** Public voice coordinator contract shared by eager `VoiceInput` and lazy `LazyVoiceInput`. */
@@ -59,6 +72,9 @@ const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigat
 export const VOICE_SHORTCUT_KEYS = isMac ? ["⌘", "⇧", "Space"] : ["Ctrl", "Shift", "Space"];
 
 const VOICE_VISIBILITY_REFRESH_THROTTLE_MS = 30_000;
+const VOICE_STATUS_RETRY_DELAYS_MS = [2_000, 5_000, 15_000] as const;
+const WINDOW_HIDDEN_ATTR = "data-codexhost-window-hidden";
+const SHELL_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-change";
 
 export interface CachedVoiceStatus {
   readonly available: boolean;
@@ -74,9 +90,55 @@ let cachedVoiceStatus: CachedVoiceStatus = INITIAL_VOICE_STATUS;
 let voiceStatusFetchedAt = 0;
 let voiceStatusRevision = 0;
 let voiceStatusInFlight: Promise<void> | null = null;
+let voiceStatusNeedsRetry = false;
+let voiceStatusRetryAttempt = 0;
+let voiceStatusRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let voiceStatusWatchDispose: (() => void) | null = null;
 let voiceStatusWatchRetainers = 0;
 const voiceStatusSubscribers = new Set<() => void>();
+
+function hasActiveVoiceStatusObservers(): boolean {
+  return voiceStatusWatchRetainers > 0 || voiceStatusSubscribers.size > 0;
+}
+
+function isVoiceStatusWindowVisible(): boolean {
+  if (typeof document === "undefined") return true;
+  return (
+    document.visibilityState === "visible" &&
+    document.documentElement?.hasAttribute(WINDOW_HIDDEN_ATTR) !== true
+  );
+}
+
+function clearVoiceStatusRetryTimer(): void {
+  if (voiceStatusRetryTimer !== null) {
+    clearTimeout(voiceStatusRetryTimer);
+    voiceStatusRetryTimer = null;
+  }
+}
+
+function resetVoiceStatusRetryState(): void {
+  clearVoiceStatusRetryTimer();
+  voiceStatusNeedsRetry = false;
+  voiceStatusRetryAttempt = 0;
+}
+
+function scheduleVoiceStatusRetry(): void {
+  if (
+    voiceStatusRetryTimer !== null ||
+    !hasActiveVoiceStatusObservers() ||
+    !isVoiceStatusWindowVisible() ||
+    voiceStatusRetryAttempt >= VOICE_STATUS_RETRY_DELAYS_MS.length
+  ) {
+    return;
+  }
+  const delay = VOICE_STATUS_RETRY_DELAYS_MS[voiceStatusRetryAttempt]!;
+  voiceStatusRetryAttempt += 1;
+  voiceStatusRetryTimer = setTimeout(() => {
+    voiceStatusRetryTimer = null;
+    if (!hasActiveVoiceStatusObservers() || !isVoiceStatusWindowVisible()) return;
+    void refreshCachedVoiceStatus();
+  }, delay);
+}
 
 function publishCachedVoiceStatus(next: CachedVoiceStatus, fetchedAt: number): void {
   voiceStatusFetchedAt = fetchedAt;
@@ -90,14 +152,30 @@ function publishCachedVoiceStatus(next: CachedVoiceStatus, fetchedAt: number): v
   for (const listener of [...voiceStatusSubscribers]) listener();
 }
 
-export function refreshCachedVoiceStatus(options?: { readonly force?: boolean }): Promise<void> {
+export function hasPendingVoiceStatusRetry(): boolean {
+  return voiceStatusNeedsRetry;
+}
+
+export function refreshCachedVoiceStatus(options?: {
+  readonly force?: boolean;
+  readonly resetRetry?: boolean;
+}): Promise<void> {
+  if (options?.resetRetry && !options?.force) {
+    voiceStatusRetryAttempt = 0;
+  }
   if (voiceStatusInFlight !== null && !options?.force) return voiceStatusInFlight;
+  clearVoiceStatusRetryTimer();
+  if (options?.force) {
+    voiceStatusNeedsRetry = false;
+    voiceStatusRetryAttempt = 0;
+  }
   const request = ++voiceStatusRevision;
   const run = voiceApi
     .status()
     .then(
       (status) => {
         if (request !== voiceStatusRevision) return;
+        resetVoiceStatusRetryState();
         publishCachedVoiceStatus(
           {
             available: status.available,
@@ -108,13 +186,8 @@ export function refreshCachedVoiceStatus(options?: { readonly force?: boolean })
       },
       () => {
         if (request !== voiceStatusRevision) return;
-        publishCachedVoiceStatus(
-          {
-            available: false,
-            audioFormat: "native",
-          },
-          Date.now(),
-        );
+        voiceStatusNeedsRetry = true;
+        scheduleVoiceStatusRetry();
       },
     )
     .finally(() => {
@@ -127,6 +200,16 @@ export function refreshCachedVoiceStatus(options?: { readonly force?: boolean })
 function ensureVoiceStatusWatchers(): void {
   if (voiceStatusWatchDispose !== null || typeof document === "undefined") return;
   let prevSettingsOpen = settingsOpenStore.getSnapshot();
+  const win = typeof window !== "undefined" ? window : undefined;
+  const maybeRefreshOnResume = (): void => {
+    if (!isVoiceStatusWindowVisible()) return;
+    if (
+      voiceStatusNeedsRetry ||
+      Date.now() - voiceStatusFetchedAt >= VOICE_VISIBILITY_REFRESH_THROTTLE_MS
+    ) {
+      void refreshCachedVoiceStatus({ resetRetry: true });
+    }
+  };
   const unsubscribeStatus = voiceApi.subscribeStatusChange(() => {
     void refreshCachedVoiceStatus({ force: true });
   });
@@ -134,21 +217,38 @@ function ensureVoiceStatusWatchers(): void {
     const nextOpen = settingsOpenStore.getSnapshot();
     const wasOpen = prevSettingsOpen;
     prevSettingsOpen = nextOpen;
-    if (wasOpen && !nextOpen && document.visibilityState === "visible") {
+    if (wasOpen && !nextOpen && isVoiceStatusWindowVisible()) {
       void refreshCachedVoiceStatus({ force: true });
     }
   });
   const onVisibilityChange = (): void => {
-    if (document.visibilityState !== "visible") return;
-    if (Date.now() - voiceStatusFetchedAt >= VOICE_VISIBILITY_REFRESH_THROTTLE_MS) {
-      void refreshCachedVoiceStatus();
+    if (!isVoiceStatusWindowVisible()) {
+      clearVoiceStatusRetryTimer();
+      return;
     }
+    maybeRefreshOnResume();
+  };
+  const onWindowHiddenChange = (event: Event): void => {
+    const hidden = (event as CustomEvent<{ hidden?: unknown }>).detail?.hidden;
+    if (hidden === true || !isVoiceStatusWindowVisible()) {
+      clearVoiceStatusRetryTimer();
+      return;
+    }
+    maybeRefreshOnResume();
+  };
+  const onOnline = (): void => {
+    maybeRefreshOnResume();
   };
   document.addEventListener("visibilitychange", onVisibilityChange);
+  win?.addEventListener("online", onOnline);
+  win?.addEventListener(SHELL_WINDOW_HIDDEN_EVENT, onWindowHiddenChange);
   voiceStatusWatchDispose = () => {
+    resetVoiceStatusRetryState();
     unsubscribeStatus();
     unsubscribeSettings();
     document.removeEventListener("visibilitychange", onVisibilityChange);
+    win?.removeEventListener("online", onOnline);
+    win?.removeEventListener(SHELL_WINDOW_HIDDEN_EVENT, onWindowHiddenChange);
     voiceStatusWatchDispose = null;
   };
 }
@@ -159,10 +259,41 @@ function maybeDisposeVoiceStatusWatchers(): void {
   }
 }
 
+/** Retry pending voice status checks on host connection recovery and reset events. */
+export function watchVoiceStatusLifecycle(
+  onReset: (listener: () => void) => () => void,
+  state: { getSnapshot(): string; subscribe(listener: () => void): () => void } | undefined,
+): () => void {
+  const offWatch = retainVoiceStatusWatchers();
+  const offReset = onReset(() => {
+    void refreshCachedVoiceStatus({ force: true });
+  });
+  let offState = () => {};
+  if (state !== undefined) {
+    let prevState = state.getSnapshot();
+    offState = state.subscribe(() => {
+      const nextState = state.getSnapshot();
+      const wasConnected = prevState === "connected";
+      prevState = nextState;
+      if (!wasConnected && nextState === "connected" && voiceStatusNeedsRetry) {
+        void refreshCachedVoiceStatus({ resetRetry: true });
+      }
+    });
+  }
+  return () => {
+    offWatch();
+    offReset();
+    offState();
+  };
+}
+
 /** Keep module-level voice status watchers active for the plugin scope lifetime. */
 export function retainVoiceStatusWatchers(): () => void {
   voiceStatusWatchRetainers += 1;
   ensureVoiceStatusWatchers();
+  if (voiceStatusNeedsRetry && voiceStatusInFlight === null) {
+    scheduleVoiceStatusRetry();
+  }
   let disposed = false;
   return () => {
     if (disposed) return;
@@ -175,7 +306,7 @@ export function retainVoiceStatusWatchers(): () => void {
 export function subscribeCachedVoiceStatus(listener: () => void): () => void {
   ensureVoiceStatusWatchers();
   voiceStatusSubscribers.add(listener);
-  if (voiceStatusFetchedAt === 0) {
+  if (voiceStatusFetchedAt === 0 || voiceStatusNeedsRetry) {
     void refreshCachedVoiceStatus();
   }
   return () => {
@@ -192,6 +323,7 @@ export function getCachedVoiceStatusSnapshot(): CachedVoiceStatus {
 const FALLBACK_VOICE_COPY: Partial<Record<ImportLocaleKey, string>> = {
   "voice.label": "Voice input",
   "voice.permission": "Waiting for microphone permission…",
+  "voice.paused": "Stopped",
   "voice.stop": "Stop and insert into draft",
   "voice.send": "Transcribe and send",
   "voice.done": "Done",
@@ -256,6 +388,7 @@ export function resetCachedVoiceStatusForTest(): void {
   voiceStatusInFlight = null;
   voiceStatusWatchRetainers = 0;
   voiceStatusWatchDispose?.();
+  resetVoiceStatusRetryState();
   voiceStatusFetchedAt = 0;
   cachedVoiceStatus = INITIAL_VOICE_STATUS;
 }
@@ -328,8 +461,12 @@ export function useVoiceTray(tray: VoiceTray, sessionId: string): boolean {
   return useSyncExternalStore(subscribe, getSnapshot);
 }
 
+export function canFinishVoiceClip(phase: VoiceInputState["phase"]): boolean {
+  return phase === "recording" || phase === "paused";
+}
+
 export function isVoicePhaseLive(phase: VoiceInputState["phase"]): boolean {
-  return phase === "permission" || phase === "recording" || phase === "transcribing";
+  return phase === "permission" || canFinishVoiceClip(phase) || phase === "transcribing";
 }
 
 export const isVoiceLive = (state: VoiceInputState): boolean => isVoicePhaseLive(state.phase);
@@ -342,7 +479,7 @@ export interface VoicePrimaryAction {
 
 /**
  * Shared primary-action rule for both ordinary and group composers while voice
- * input is live (`permission`, `recording`, or `transcribing`): recording sends
+ * input is live: a recording or paused clip sends
  * after transcription completes; permission and transcribing block premature send.
  */
 export function resolveVoicePrimaryAction(
@@ -352,7 +489,7 @@ export function resolveVoicePrimaryAction(
 ): VoicePrimaryAction | undefined {
   if (voice === undefined || !isVoicePhaseLive(phase)) return undefined;
   return {
-    disabled: phase !== "recording",
+    disabled: !canFinishVoiceClip(phase),
     run: () => {
       voice.send(targetId);
     },

@@ -9,6 +9,7 @@ import {
   ApprovalCard,
   Button,
   observeComposition,
+  triggerMobileHapticNotification,
   type ApprovalCardAction,
   type ApprovalCardActionEffect,
   type ApprovalCardFileDiff,
@@ -237,6 +238,7 @@ export function PendingInteractionBody({
             }
           })
           .catch((cause: unknown) => {
+            triggerMobileHapticNotification("error");
             setBusy(false);
             const msg = cause instanceof Error ? cause.message : String(cause);
             setError(labels.answerFailed(msg));
@@ -278,6 +280,7 @@ export function PendingInteractionBody({
             }
           })
           .catch((cause: unknown) => {
+            triggerMobileHapticNotification("error");
             setBusy(false);
             const msg = cause instanceof Error ? cause.message : String(cause);
             setError(labels.answerFailed(msg));
@@ -487,6 +490,7 @@ export function PendingInteractionBody({
     setError(null);
     const outcome = action.effect === "deny" ? "rejected" : "allowed-once";
     void pending.answer(outcome).catch((cause: unknown) => {
+      triggerMobileHapticNotification("error");
       setBusy(false);
       const msg = cause instanceof Error ? cause.message : String(cause);
       setError(labels.answerFailed(msg));

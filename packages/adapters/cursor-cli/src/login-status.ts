@@ -14,14 +14,30 @@ export async function cursorNativeLogin(
     const output = await runInstallationCommand(
       status.command,
       status.arguments,
-      environment,
+      { ...environment, NO_OPEN_BROWSER: "1" },
       Math.min(timeoutMs, 5_000),
       cwd,
     );
     const login = JSON.parse(output);
     if (login?.isAuthenticated !== true || login.hasAccessToken !== true) return null;
-    const email = login.userInfo?.email;
-    return { email: typeof email === "string" ? email.trim().toLowerCase() : undefined };
+    const userInfo = login.userInfo;
+    if (!userInfo || typeof userInfo !== "object" || Array.isArray(userInfo)) return null;
+    const record = userInfo as Record<string, unknown>;
+    const email =
+      typeof record.email === "string" && record.email.trim()
+        ? record.email.trim().toLowerCase()
+        : undefined;
+    const hasIdentity =
+      email !== undefined ||
+      ["id", "sub", "userId", "name"].some((field) => {
+        const value = record[field];
+        return (
+          (typeof value === "string" && value.trim().length > 0) ||
+          (typeof value === "number" && Number.isFinite(value))
+        );
+      });
+    if (!hasIdentity) return null;
+    return { email };
   } catch {
     // Older CLIs may lack JSON status. Preserve the original ACP error.
     return null;

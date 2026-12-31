@@ -1,7 +1,11 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { UpdateStatus } from "@codexhost/shared-contracts";
 
-import { inspectInstallation, resolveInstallation } from "./installation.js";
+import {
+  inspectInstallation,
+  resolveConsoleRestartTarget,
+  resolveInstallation,
+} from "./installation.js";
 import { createConsoleHostClient, createHostUpdates } from "./host-client.js";
 import { consolePaths } from "./paths.js";
 import { createConsoleUpdates, type ConsoleUpdates, type ConsoleUpdateTarget } from "./updates.js";
@@ -109,7 +113,7 @@ export async function updateFromCommand(appDirectory: string, arguments_: string
         runtimeDescriptorPath: inspected.runtime.descriptorPath,
         codexhostRunning: inspected.runtime.running,
         dataDirectory: paths.dataDirectory,
-        restartTarget: inspected.desktop === null ? "web" : "desktop",
+        ...resolveConsoleRestartTarget(inspected),
       },
       updates,
       (message, live) => {

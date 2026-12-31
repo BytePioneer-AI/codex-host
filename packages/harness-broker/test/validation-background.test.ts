@@ -8,6 +8,51 @@ it("accepts native Session title and quota updates without accepting unknown fie
   expect(valid({ type: "session.title.changed", title: 42 })).toBe(false);
   expect(valid({ type: "session.accountCredits.changed" })).toBe(true);
   expect(valid({ type: "session.accountCredits.changed", credits: {} })).toBe(false);
+  expect(valid({ type: "turn.suggestion", turnId: "turn-1", text: "run the tests" })).toBe(true);
+  expect(valid({ type: "turn.suggestion", turnId: "turn-1", text: null })).toBe(false);
+});
+
+it("accepts an optional boolean sharedCard on question interactions only", () => {
+  const output = (fields: Record<string, unknown>) => ({
+    kind: "interaction",
+    interaction: {
+      type: "question",
+      interactionId: "ask-1",
+      turnId: "turn-1",
+      questions: [],
+      ...fields,
+    },
+  });
+  expect(harnessOutputSchema.safeParse(output({})).success).toBe(true);
+  expect(harnessOutputSchema.safeParse(output({ sharedCard: true })).success).toBe(true);
+  expect(harnessOutputSchema.safeParse(output({ sharedCard: false })).success).toBe(true);
+  expect(harnessOutputSchema.safeParse(output({ sharedCard: "yes" })).success).toBe(false);
+});
+
+it("accepts only an explicit non-blocking opt-in on a detached command", () => {
+  const event = { type: "item.detached", turnId: "turn-1", itemId: "item-1" };
+  const accepts = (fields: object) =>
+    harnessOutputSchema.safeParse({ kind: "event", event: { ...event, ...fields } }).success;
+  expect(accepts({})).toBe(true);
+  expect(accepts({ nonBlocking: true })).toBe(true);
+  expect(accepts({ nonBlocking: "true" })).toBe(false);
+});
+
+it("validates explicit compaction receipts", () => {
+  const valid = (compactionResult: string) =>
+    harnessOutputSchema.safeParse({
+      kind: "event",
+      event: {
+        type: "item.completed",
+        turnId: "turn",
+        snapshot: {
+          item: { type: "contextCompaction", itemId: "item", compactionResult },
+          outcome: { status: "succeeded" },
+        },
+      },
+    }).success;
+  expect(valid("committed")).toBe(true);
+  expect(valid("invalid")).toBe(false);
 });
 
 describe("background output validation", () => {
@@ -84,6 +129,30 @@ describe("completed autonomous Turn validation", () => {
               },
               outcome: { status: "succeeded" },
             },
+            {
+              item: {
+                type: "mcpToolCall",
+                itemId: "mcp-1",
+                server: "docs",
+                tool: "search",
+                arguments: { query: "broker" },
+                output: { content: [{ type: "text", text: "matched" }] },
+                durationMs: 12,
+              },
+              outcome: { status: "succeeded" },
+            },
+            {
+              item: {
+                type: "webSearch",
+                itemId: "search-1",
+                query: "codexhost",
+                output: { content: [{ type: "text", text: "timed out" }] },
+              },
+              outcome: {
+                status: "failed",
+                error: { code: "unavailable", message: "timed out", retryable: true },
+              },
+            },
           ],
         },
       }),
@@ -109,6 +178,23 @@ describe("completed autonomous Turn validation", () => {
       { snapshot: { ...snapshot, input: [{ type: "text", text: 123 }] } },
       { snapshot: { ...snapshot, items: [entry, entry] } },
       { snapshot: { ...snapshot, items: [{ ...entry, item: { ...entry.item, extra: true } }] } },
+      {
+        snapshot: {
+          ...snapshot,
+          items: [
+            {
+              item: {
+                type: "mcpToolCall",
+                itemId: "mcp-bad",
+                server: "docs",
+                toolName: "search",
+                arguments: {},
+              },
+              outcome: { status: "succeeded" },
+            },
+          ],
+        },
+      },
       { snapshot: { ...snapshot, items: [{ ...entry, outcome: { status: "unknown" } }] } },
       { snapshot: { ...snapshot, outcome: { status: "failed" } } },
       { snapshot: { ...snapshot, completedAtMs: 0 } },

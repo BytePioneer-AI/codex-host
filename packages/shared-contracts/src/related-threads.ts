@@ -7,6 +7,7 @@ export {
   RELATED_THREADS_LIST_METHOD,
   RELATED_THREADS_READ_METHOD,
   RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
+  RELATED_THREADS_SIDE_CHAT_DELETE_METHOD,
   RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD,
   RELATED_THREADS_SIDE_CHAT_SEND_METHOD,
   RELATED_THREADS_TURN_DIFFS_METHOD,
@@ -314,6 +315,7 @@ export const relatedThreadHostReadResultSchema = z.union([
     owner: z.enum(["codex", "external"]),
     bodyAvailable: z.boolean(),
     reason: relatedThreadBodyUnavailableReasonSchema.optional(),
+    observedSubagentModel: z.string().min(1).max(256).optional(),
     data: z.array(z.unknown()),
     nextCursor: z.unknown().nullable(),
   }),
@@ -381,6 +383,7 @@ export type RelatedSideChatCreateResponse = z.infer<typeof relatedSideChatCreate
 export const relatedSideChatQuoteSchema = z.object({
   text: z.string().min(1).max(16_000),
   source: z.string().max(200).optional(),
+  annotation: z.string().max(4_000).optional(),
 });
 export type RelatedSideChatQuote = z.infer<typeof relatedSideChatQuoteSchema>;
 
@@ -429,19 +432,18 @@ export const relatedSideChatSendResponseSchema = z.object({
 });
 export type RelatedSideChatSendResponse = z.infer<typeof relatedSideChatSendResponseSchema>;
 
-export const relatedSideChatInterruptRequestSchema = z.object({
+export const relatedSideChatTargetSchema = z.object({
   hostId: z.string().min(1),
   parentId: z.string().min(1),
   childId: z.string().min(1),
 });
+export type RelatedSideChatTarget = z.infer<typeof relatedSideChatTargetSchema>;
+export const relatedSideChatInterruptRequestSchema = relatedSideChatTargetSchema;
 export type RelatedSideChatInterruptRequest = z.infer<typeof relatedSideChatInterruptRequestSchema>;
 
-export const relatedSideChatInterruptResponseSchema = z.object({
-  hostId: z.string().min(1),
-  parentId: z.string().min(1),
-  childId: z.string().min(1),
+export const relatedSideChatActionResponseSchema = relatedSideChatTargetSchema.extend({
   accepted: z.literal(true),
 });
-export type RelatedSideChatInterruptResponse = z.infer<
-  typeof relatedSideChatInterruptResponseSchema
->;
+export type RelatedSideChatActionResponse = z.infer<typeof relatedSideChatActionResponseSchema>;
+export const relatedSideChatInterruptResponseSchema = relatedSideChatActionResponseSchema;
+export type RelatedSideChatInterruptResponse = RelatedSideChatActionResponse;

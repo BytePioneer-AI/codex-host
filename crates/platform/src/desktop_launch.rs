@@ -417,6 +417,16 @@ pub fn reveal_file(path: &Path) -> Result<(), PlatformError> {
 }
 
 #[cfg(target_os = "windows")]
+pub fn allow_set_foreground_any() -> bool {
+    super::windows_ui::allow_set_foreground_any()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn allow_set_foreground_any() -> bool {
+    true
+}
+
+#[cfg(target_os = "windows")]
 pub fn reveal_file(path: &Path) -> Result<(), PlatformError> {
     super::windows_ui::reveal_file(path).map_err(PlatformError::Io)
 }

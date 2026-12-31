@@ -111,6 +111,22 @@
   }
 }
 
+/* Phone/narrow toolbar: compact shield icon only, keeping danger tone and menu trigger. */
+:global([data-phone-toolbar]) .trigger:has(.triggerIcon) {
+  gap: 0;
+  padding: 0 6px;
+}
+
+:global([data-phone-toolbar]) .trigger:has(.triggerIcon) .triggerIcon svg {
+  width: 15px;
+  height: 15px;
+}
+
+:global([data-phone-toolbar]) .trigger:has(.triggerIcon) .triggerLabel,
+:global([data-phone-toolbar]) .trigger:has(.triggerIcon) .chevron {
+  display: none;
+}
+
 .chevronOpen {
   transform: rotate(180deg);
 }

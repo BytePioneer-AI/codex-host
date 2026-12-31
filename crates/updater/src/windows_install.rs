@@ -1,15 +1,53 @@
 //! Keep a complete, same-volume copy until Windows finishes activation.
+#[cfg(target_os = "windows")]
 use std::error::Error;
+#[cfg(target_os = "windows")]
 use std::fs;
 use std::io;
+#[cfg(target_os = "windows")]
 use std::os::windows::fs::MetadataExt;
+#[cfg(target_os = "windows")]
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "windows")]
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(target_os = "windows")]
+use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(target_os = "windows")]
 use crate::install::{installed_version, verify_installation};
+#[cfg(target_os = "windows")]
 use crate::request::{UpdateRequest, WindowsInstallation};
 
+const TRANSIENT_FILE_RETRY_DELAYS_MS: &[u64] = &[25, 50, 100, 200, 400, 800, 1000];
+
+fn is_transient_windows_file_error(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+fn retry_transient_file_op<T>(
+    mut operation: impl FnMut() -> io::Result<T>,
+    delays_ms: &[u64],
+    mut sleep: impl FnMut(Duration),
+) -> io::Result<T> {
+    let mut delays = delays_ms.iter().copied();
+    loop {
+        match operation() {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                if is_transient_windows_file_error(&error)
+                    && let Some(delay) = delays.next()
+                {
+                    sleep(Duration::from_millis(delay));
+                    continue;
+                }
+                return Err(error);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 pub(crate) struct WindowsUpdate {
     root: PathBuf,
     backup: PathBuf,
@@ -17,6 +55,7 @@ pub(crate) struct WindowsUpdate {
     pub(crate) previous_version: String,
 }
 
+#[cfg(target_os = "windows")]
 impl WindowsUpdate {
     pub(crate) fn inspect(
         request: &UpdateRequest,
@@ -181,6 +220,7 @@ impl WindowsUpdate {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn copy_contents(source: &Path, destination: &Path) -> io::Result<()> {
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     for entry in fs::read_dir(source)? {
@@ -198,39 +238,103 @@ fn copy_contents(source: &Path, destination: &Path) -> io::Result<()> {
             fs::create_dir(&to)?;
             copy_contents(&from, &to)?;
         } else {
-            fs::copy(&from, &to)
-                .map_err(|error| io::Error::other(format!("Copy {}: {error}", from.display())))?;
+            copy_with_retry(&from, &to)?;
         }
     }
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+fn copy_with_retry(source: &Path, destination: &Path) -> io::Result<()> {
+    retry_transient_file_op(
+        || fs::copy(source, destination).map(|_| ()),
+        TRANSIENT_FILE_RETRY_DELAYS_MS,
+        thread::sleep,
+    )
+    .map_err(|error| io::Error::other(format!("Copy {}: {error}", source.display())))
+}
+
+#[cfg(target_os = "windows")]
 fn rename_with_retry(source: &Path, destination: &Path) -> io::Result<()> {
-    let mut delays = [25, 50, 100, 200, 400, 800, 1000].into_iter();
-    loop {
-        match fs::rename(source, destination) {
-            Ok(()) => return Ok(()),
-            Err(error) => {
-                if matches!(error.raw_os_error(), Some(5 | 32 | 33))
-                    && let Some(delay) = delays.next()
-                {
-                    thread::sleep(Duration::from_millis(delay));
-                    continue;
-                }
-                return Err(io::Error::other(format!(
-                    "Rename {} to {}: {error}",
-                    source.display(),
-                    destination.display()
-                )));
-            }
-        }
-    }
+    retry_transient_file_op(
+        || fs::rename(source, destination),
+        TRANSIENT_FILE_RETRY_DELAYS_MS,
+        thread::sleep,
+    )
+    .map_err(|error| {
+        io::Error::other(format!(
+            "Rename {} to {}: {error}",
+            source.display(),
+            destination.display()
+        ))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn retries_transient_windows_sharing_errors_with_backoff_until_success() {
+        let mut errors = [5, 32, 33].into_iter();
+        let mut sleeps = Vec::new();
+        let value = retry_transient_file_op(
+            || match errors.next() {
+                Some(code) => Err(io::Error::from_raw_os_error(code)),
+                None => Ok("copied"),
+            },
+            TRANSIENT_FILE_RETRY_DELAYS_MS,
+            |delay| sleeps.push(delay),
+        )
+        .expect("transient sharing errors should recover");
+        assert_eq!(value, "copied");
+        assert_eq!(
+            sleeps,
+            vec![
+                Duration::from_millis(25),
+                Duration::from_millis(50),
+                Duration::from_millis(100),
+            ]
+        );
+    }
+
+    #[test]
+    fn does_not_retry_non_transient_errors_and_stops_when_retries_are_exhausted() {
+        let mut attempts = 0;
+        let mut sleeps = Vec::new();
+        let error = retry_transient_file_op::<()>(
+            || {
+                attempts += 1;
+                Err(io::Error::from_raw_os_error(2))
+            },
+            TRANSIENT_FILE_RETRY_DELAYS_MS,
+            |delay| sleeps.push(delay),
+        )
+        .expect_err("non-transient error must fail immediately");
+        assert_eq!(error.raw_os_error(), Some(2));
+        assert_eq!(attempts, 1);
+        assert!(sleeps.is_empty());
+
+        let mut exhausted_attempts = 0;
+        let mut exhausted_sleeps = Vec::new();
+        let exhausted = retry_transient_file_op::<()>(
+            || {
+                exhausted_attempts += 1;
+                Err(io::Error::from_raw_os_error(32))
+            },
+            &[10, 20],
+            |delay| exhausted_sleeps.push(delay),
+        )
+        .expect_err("persistent sharing error must fail after exhausting retries");
+        assert_eq!(exhausted.raw_os_error(), Some(32));
+        assert_eq!(exhausted_attempts, 3);
+        assert_eq!(
+            exhausted_sleeps,
+            vec![Duration::from_millis(10), Duration::from_millis(20)]
+        );
+    }
+
+    #[cfg(target_os = "windows")]
     #[test]
     fn restores_the_complete_old_tree_after_partial_installation() {
         let parent =

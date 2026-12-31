@@ -523,6 +523,16 @@ export class ExtensionActivity {
               }
               return;
             }
+            if (snapshot.thread.ephemeral === true) {
+              if (this.#versions.get(id) === request.version) {
+                this.#clearRetryTimer(id);
+                this.#versions.delete(id);
+                this.#pending.delete(id);
+                this.#metadataPending.delete(id);
+              }
+              if (this.#entries.delete(id)) this.#revision++;
+              return;
+            }
             if (this.#versions.get(id) !== request.version) {
               const pending = this.#pending.get(id);
               // Only a request without completion information inherits this read's; a newer

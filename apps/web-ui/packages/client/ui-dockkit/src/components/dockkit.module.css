@@ -983,6 +983,14 @@
   pointer-events: auto;
 }
 
+/* Paints nothing and takes no pointer: it only removes a float's box from the
+   desktop window's drag region (TabLayout mounts it after every strip). */
+.floatDragGuard {
+  position: fixed;
+  pointer-events: none;
+  -webkit-app-region: no-drag;
+}
+
 /* The active panel keeps the same frame: it is already on top of the z order
    and casts the same shadow, and a heavier or darker frame read as a defect.
    `data-dockkit-float-active` stays on the element for tests. */

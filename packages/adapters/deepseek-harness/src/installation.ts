@@ -3,6 +3,7 @@ import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   createInstallationManager,
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
   fetchInstallationText,
   installationVersion,
   newerInstallationVersion,
@@ -23,9 +24,34 @@ import {
 } from "./generation-selector.js";
 
 const DESKTOP_UPDATE_NOTICE = {
-  en: "This CLI is bundled with the DeepSeek Harness desktop app. Check for updates inside DeepSeek Harness.",
-  "zh-CN": "此 CLI 内置于 DeepSeek Harness 桌面应用，请在 DeepSeek Harness 应用内检查更新。",
+  en: "Quit CodexHost and any DSH commands. Update in the DeepSeek Harness desktop app, then reopen CodexHost.",
+  "zh-CN":
+    "如需更新，请退出 CodexHost 并结束其他 DSH 命令。在 DeepSeek Harness 桌面端更新后，重新打开 CodexHost。",
 } as const;
+
+function installationNotice(
+  version: string,
+  invocation: DeepSeekCommandInvocation,
+  canUpdate: boolean,
+) {
+  const verified = DEEPSEEK_VERIFIED_VERSIONS.includes(version);
+  const desktop = invocation.desktopBundle;
+  const source = desktop
+    ? "Bundled desktop CLI"
+    : invocation.kind === "npx"
+      ? "npx"
+      : "Standalone CLI";
+  const zhSource = desktop ? "桌面端内置 CLI" : invocation.kind === "npx" ? "npx" : "独立 CLI";
+  const guidance = desktop
+    ? DESKTOP_UPDATE_NOTICE
+    : canUpdate
+      ? undefined
+      : { en: "Update with the original installer.", "zh-CN": "请使用原安装方式更新。" };
+  return {
+    en: `${source} · ${verified ? "verified" : "not verified"}${guidance ? "\n" + guidance.en : ""}`,
+    "zh-CN": `${zhSource} · ${verified ? "已验证" : "尚未验证"}${guidance ? "\n" + guidance["zh-CN"] : ""}`,
+  };
+}
 
 async function checkDesktopInstallation(
   invocation: DeepSeekCommandInvocation,
@@ -47,7 +73,7 @@ async function checkDesktopInstallation(
     updateAvailable: false,
     canUpdate: false,
     messageCode: "deepseek-desktop-updater",
-    notice: { ...DESKTOP_UPDATE_NOTICE },
+    notice: installationNotice(currentVersion, invocation, false),
     message: DESKTOP_UPDATE_NOTICE.en,
   };
 }
@@ -57,6 +83,7 @@ export function createDeepSeekInstallation(
   command?: string,
 ): (action: "check" | "update", confirmedVersion?: string) => Promise<HarnessInstallationState> {
   let update: ((version: string) => Promise<void>) | undefined;
+  let manualUpdateCommand: string | undefined;
   let desktopChecking: Promise<HarnessInstallationState> | undefined;
   const manager = createInstallationManager({
     async check() {
@@ -79,6 +106,9 @@ export function createDeepSeekInstallation(
       const npm = isNpx
         ? null
         : await npmInstallation(invocation.command, ["@deepseek-ai/dsh"], commandEnvironment);
+      manualUpdateCommand = isNpx
+        ? "npx --yes --prefer-online @deepseek-ai/dsh@latest --version"
+        : npm?.manualUpdateCommand;
       update = isNpx
         ? async (version) => {
             const specifier = `@deepseek-ai/dsh@${version}`;
@@ -86,7 +116,7 @@ export function createDeepSeekInstallation(
               invocation.command,
               ["--yes", "--prefer-online", specifier, "--version"],
               commandEnvironment,
-              600_000,
+              DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
             );
             if (versionFromOutput(output) !== version)
               throw new Error("DSH npx update did not select the requested version");
@@ -120,20 +150,17 @@ export function createDeepSeekInstallation(
         ...(updateAvailable && !DEEPSEEK_VERIFIED_VERSIONS.includes(latestVersion)
           ? { latestVerifiedVersion: DEEPSEEK_NEWEST_VERIFIED_VERSION }
           : {}),
+        notice: installationNotice(currentVersion, invocation, canUpdate),
         ...(!canUpdate
           ? {
               messageCode: "deepseek-original-installer",
-              notice: {
-                en: "Update with the original installer. Python, desktop, and project-local installations are not upgraded through global npm.",
-                "zh-CN":
-                  "请使用原安装方式更新。Python、桌面应用及项目内安装不会通过全局 npm 更新。",
-              },
               message:
                 "Update with the original installer. Python, desktop, and project-local installations are not upgraded through global npm.",
             }
           : {}),
       };
     },
+    manualUpdateCommand: () => manualUpdateCommand,
     async update(state) {
       if (!update) throw new Error("This DeepSeek installation requires a manual update");
       await update(state.latestVersion);

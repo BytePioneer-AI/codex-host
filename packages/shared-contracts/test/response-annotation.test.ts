@@ -123,6 +123,18 @@ describe("parsing a logged message", () => {
     expect(responseAnnotationsOf(text)).toEqual([{ text: "a", annotation: "note" }, { text: "b" }]);
   });
 
+  it.each([
+    ["LF", "\n"],
+    ["CRLF", "\r\n"],
+  ])("parses an annotated message with %s line endings", (_name, eol) => {
+    const annotations = [{ text: "a", annotation: "note" }, { text: "b" }];
+    const text = composeAnnotatedMessage(annotations, "first\nsecond").replaceAll("\n", eol);
+    const expected = { annotations, body: `first${eol}second` };
+    expect(responseAnnotationsOf(text)).toEqual(annotations);
+    expect(splitAnnotatedMessage(text)).toEqual(expected);
+    expect(parseAnnotatedMessage(text)).toEqual(expected);
+  });
+
   it("rejects a malformed block as a whole instead of renumbering it", () => {
     for (const json of [
       "{ not json",

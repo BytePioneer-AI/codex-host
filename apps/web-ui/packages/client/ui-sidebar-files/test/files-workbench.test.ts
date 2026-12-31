@@ -1,18 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { WebGitStatusResult } from "@codexhost/shared-contracts";
+import { fileAddressFor, parseFileAddress } from "@deepseek-ai/dsh-util-workspace-path";
+import { DirectoryNode } from "../src/client/directory-node.ts";
 import {
   extractLatestTurnChangedFiles,
   filterItemsByPath,
   flattenLoadedTreeEntries,
   gitStatusShortLabel,
+  isPathWithinRoot,
   normalizeGitChangedFiles,
   parseFilesSearchQuery,
   parseWorkspaceFileDrag,
   relativePathFor,
   resolveGitChangedEntry,
   resolvePathUnderRoot,
+  searchLoadedTreeEntries,
   serializeWorkspaceFileDrag,
 } from "../src/client/files-workbench.ts";
+import { childPath, filesRoot } from "../src/client/root.ts";
 
 describe("files-workbench search & filter state", () => {
   it("parses empty, path filter, and ?-prefixed content search queries", () => {
@@ -205,5 +210,168 @@ describe("files-workbench search & filter state", () => {
     // 4. Browsing a subdirectory (state.root != cwd) still resolves mentions/search relative to cwd
     expect(relativePathFor("/repo", "/repo/apps/web/src/a.ts")).toBe("apps/web/src/a.ts");
     expect(resolvePathUnderRoot("/repo", "docs/readme.md")).toBe("/repo/docs/readme.md");
+  });
+
+  it("handles outside-workspace roots, nested expansion, child paths, and file addresses without prepending cwd", async () => {
+    const cwd = "/Users/dev/project";
+    const outsideRoot = filesRoot(cwd, "/tmp/host-settings/after/", false);
+    expect(outsideRoot).toBe("/tmp/host-settings/after");
+    expect(filesRoot(cwd, "/", false)).toBe("/");
+    expect(filesRoot("C:\\repo", "D:\\outside\\dir\\", false)).toBe("D:\\outside\\dir");
+    expect(filesRoot("C:\\repo", "D:\\", false)).toBe("D:\\");
+
+    expect(isPathWithinRoot(cwd, outsideRoot!)).toBe(false);
+    expect(isPathWithinRoot(cwd, "/Users/dev/project-other")).toBe(false);
+    expect(isPathWithinRoot(cwd, "/Users/dev/project/../outside")).toBe(false);
+    expect(isPathWithinRoot(cwd, "/Users/dev/project/src")).toBe(true);
+    expect(isPathWithinRoot(".", "../outside")).toBe(false);
+    expect(isPathWithinRoot(".", "src/sub")).toBe(true);
+
+    // Expanding nested directories under an outside-workspace root produces exact absolute paths
+    const listed: string[] = [];
+    const controller = new AbortController();
+    const rootNode = new DirectoryNode(
+      outsideRoot!,
+      async (dirPath) => {
+        listed.push(dirPath);
+        if (dirPath === "/tmp/host-settings/after") {
+          return {
+            entries: [
+              { name: "nested", type: "directory" },
+              { name: "shot.png", type: "file", size: 10 },
+            ],
+            truncated: false,
+          };
+        }
+        if (dirPath === "/tmp/host-settings/after/nested") {
+          return {
+            entries: [{ name: "notes.md", type: "file", size: 20 }],
+            truncated: false,
+          };
+        }
+        return { entries: [], truncated: false };
+      },
+      async function* () {
+        yield "ready";
+      },
+      () => {},
+      controller.signal,
+      ["/tmp/host-settings/after/nested"],
+    );
+    rootNode.open();
+    await vi.waitFor(() => {
+      expect(listed).toEqual(["/tmp/host-settings/after", "/tmp/host-settings/after/nested"]);
+    });
+    await rootNode.close();
+
+    // Clicking files under an outside-workspace tree keeps their absolute path in fileAddressFor
+    const nestedDir = childPath(outsideRoot!, "nested");
+    const nestedFile = childPath(nestedDir, "notes.md");
+    expect(nestedFile).toBe("/tmp/host-settings/after/nested/notes.md");
+    const addr = fileAddressFor("s1", cwd, nestedFile);
+    expect(parseFileAddress(addr)).toEqual({
+      scope: "session",
+      sessionId: "s1",
+      path: "/tmp/host-settings/after/nested/notes.md",
+    });
+
+    // POSIX root and Windows cross-drive child paths
+    expect(childPath("/", "tmp")).toBe("/tmp");
+    expect(childPath("D:\\", "logs")).toBe("D:/logs");
+    expect(parseFileAddress(fileAddressFor("s1", "C:\\repo", "D:\\outside\\dir/a.txt"))).toEqual({
+      scope: "session",
+      sessionId: "s1",
+      path: "D:/outside/dir/a.txt",
+    });
+
+    // Flattening outside-workspace loaded levels computes display paths relative to state.root while keeping absolute paths
+    const flattened = flattenLoadedTreeEntries(outsideRoot!, {
+      "/tmp/host-settings/after": {
+        kind: "ready",
+        level: {
+          entries: [
+            { name: "nested", type: "directory" },
+            { name: "shot.png", type: "file" },
+          ],
+          truncated: false,
+        },
+      },
+      "/tmp/host-settings/after/nested": {
+        kind: "ready",
+        level: {
+          entries: [{ name: "notes.md", type: "file" }],
+          truncated: false,
+        },
+      },
+    });
+    expect(flattened).toEqual([
+      {
+        path: "/tmp/host-settings/after/nested",
+        relativePath: "nested",
+        kind: "directory",
+      },
+      {
+        path: "/tmp/host-settings/after/shot.png",
+        relativePath: "shot.png",
+        kind: "file",
+      },
+      {
+        path: "/tmp/host-settings/after/nested/notes.md",
+        relativePath: "nested/notes.md",
+        kind: "file",
+      },
+    ]);
+
+    // Searching outside workspace keeps short display paths while dragging absolute reference paths
+    const outsideLevels = {
+      "/tmp/host-settings/after": {
+        kind: "ready" as const,
+        level: {
+          entries: [
+            { name: "nested", type: "directory" as const },
+            { name: "shot.png", type: "file" as const },
+          ],
+          truncated: false,
+        },
+      },
+      "/tmp/host-settings/after/nested": {
+        kind: "ready" as const,
+        level: {
+          entries: [{ name: "notes.md", type: "file" as const }],
+          truncated: false,
+        },
+      },
+    };
+    expect(searchLoadedTreeEntries(outsideRoot!, cwd, outsideLevels, "notes")).toEqual([
+      {
+        path: "/tmp/host-settings/after/nested/notes.md",
+        relativePath: "nested/notes.md",
+        referencePath: "/tmp/host-settings/after/nested/notes.md",
+        kind: "file",
+      },
+    ]);
+    expect(
+      searchLoadedTreeEntries(
+        cwd,
+        cwd,
+        {
+          [cwd]: {
+            kind: "ready",
+            level: {
+              entries: [{ name: "notes.md", type: "file" }],
+              truncated: false,
+            },
+          },
+        },
+        "notes",
+      ),
+    ).toEqual([
+      {
+        path: `${cwd}/notes.md`,
+        relativePath: "notes.md",
+        referencePath: "notes.md",
+        kind: "file",
+      },
+    ]);
   });
 });

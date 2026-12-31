@@ -356,12 +356,12 @@ describe("console updates", () => {
     });
     expect(npmRegistry.latest).not.toHaveBeenCalled();
 
-    // When BOTH GitHub and CNB fail, npm fallback still resolves the release.
+    // When BOTH GitHub and CNB fail on a forced check, npm fallback still resolves the release.
     discovery.http.mockRejectedValueOnce(
       new Error("GitHub latest Release request failed with HTTP 403"),
     );
     discovery.cnb.mockRejectedValueOnce(new Error("CNB unavailable"));
-    const fallbackResult = await updates.check(target);
+    const fallbackResult = await updates.check(target, { force: true });
     expect(updateCheckResultSchema.parse(fallbackResult)).toMatchObject({
       currentVersion: "1.0.0",
       installation: "npm",
@@ -623,6 +623,39 @@ describe("console updates", () => {
     await expect(updates.status()).resolves.toMatchObject({
       status: { phase: "waiting-for-exit", error: null },
     });
+  });
+
+  it("defaults console update requests to web and forwards restartDesktopShell", async () => {
+    const { target, environment } = await npmLayout("linux");
+    const observedRequests: Record<string, unknown>[] = [];
+    const spawnUpdater = vi.fn<(executable: string, requestPath: string) => never>(
+      (_executable, requestPath) => {
+        const request = JSON.parse(readFileSync(requestPath, "utf8")) as Record<string, unknown>;
+        observedRequests.push(request);
+        const status = JSON.parse(readFileSync(String(request.status_path), "utf8"));
+        writeFileSync(
+          String(request.status_path),
+          JSON.stringify({ ...status, phase: "waiting-for-exit" }),
+        );
+        return Object.assign(new EventEmitter(), { pid: process.pid, kill: vi.fn() }) as never;
+      },
+    );
+    const updates = createConsoleUpdates({
+      onHandedOff: vi.fn(),
+      waitForHandoff: true,
+      environment,
+      platform: "linux",
+      stateDirectory: path.join(root, "state-shell"),
+      fetchLatest: async () => release,
+      manager: createBackgroundUpdateManager({
+        platform: "linux",
+        spawnUpdater,
+      }),
+    });
+    await updates.start({ ...target, restartDesktopShell: true });
+    expect(observedRequests).toHaveLength(1);
+    expect(observedRequests[0]?.restart_target).toBe("web");
+    expect(observedRequests[0]?.restart_desktop_shell).toBe(true);
   });
 
   it.each(["error", "exit"])("does not hand off after an Updater %s", async (event) => {

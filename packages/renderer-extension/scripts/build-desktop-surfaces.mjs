@@ -175,7 +175,7 @@ export async function buildDesktopSurfaces(packageRoot, options = {}) {
   const themeFiles = [
     "base.css",
     "design-platform.css",
-    "corner-shape.css",
+    "gradient-shadow-text.css",
     "focus.css",
     "scrollbar.css",
     "shiki.css",

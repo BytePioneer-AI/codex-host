@@ -158,6 +158,8 @@ fn run_parsed_native_harness_broker_cli(cli: NativeHarnessBrokerCli) -> Result<(
     };
     let proxy_environment = launcher_proxy_environment()
         .into_iter()
+        // The launch agent accepts standard proxy variables only, not provenance markers.
+        .filter(|(name, _)| !name.to_string_lossy().starts_with("CODEXHOST_"))
         .map(|(name, value)| {
             let name = name
                 .into_string()

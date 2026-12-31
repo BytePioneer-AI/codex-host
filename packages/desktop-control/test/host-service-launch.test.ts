@@ -163,12 +163,30 @@ it("never takes over a healthy legacy Desktop owner", async () => {
   expect(native).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["missing", "no usable Host descriptor found"],
+  ["legacy", "non-service Host descriptor"],
+])("reports a %s descriptor after host ensure", async (kind, reason) => {
+  const f = await fixture();
+  native.mockImplementationOnce((_file, _args, _options, callback) => {
+    if (kind === "missing") return callback(null, "", "");
+    const legacy = { ...f.descriptor };
+    delete legacy.owner;
+    void f.save(legacy).then(() => callback(null, "", ""), callback);
+  });
+  await expect(ensureHostService(f.launch)).rejects.toMatchObject({
+    message: `Independent CH Host did not publish a ready authenticated endpoint (${reason})`,
+  });
+});
+
 it("does not mistake a live PID or wrong epoch for a ready service", async () => {
   const f = await fixture();
   await f.save({ ...f.descriptor, epoch: randomUUID() });
   expect(await isHostClientChannelOnline({ ...f.descriptor, token: "0".repeat(64) })).toBe(false);
   native.mockImplementation((_file, _args, _options, callback) => callback(null, "", ""));
-  await expect(ensureHostService(f.launch)).rejects.toThrow("ready authenticated endpoint");
+  await expect(ensureHostService(f.launch)).rejects.toThrow(
+    "ready authenticated endpoint (event channel probe failed)",
+  );
   expect(native).toHaveBeenCalledOnce();
 });
 
@@ -183,7 +201,10 @@ it.each([
     native.mockImplementation((_file, _args, _options, callback) => callback(null, "", ""));
     const ready = ensureHostService(f.launch, { probeMs: 100, busyWaitMs: 500 });
     if (outcome === "resolves") await expect(ready).resolves.toBeUndefined();
-    else await expect(ready).rejects.toThrow("ready authenticated endpoint");
+    else
+      await expect(ready).rejects.toThrow(
+        "ready authenticated endpoint (timed out waiting for the event channel)",
+      );
     expect(native).toHaveBeenCalledOnce();
   },
 );
@@ -200,6 +221,7 @@ it.each(["0", "1"])(
     vi.stubEnv("CODEXHOST_WEB_SERVICE", webService);
     vi.stubEnv("CODEXHOST_EXTERNAL_CLIENT_PORT", "4402");
     vi.stubEnv("CODEXHOST_CLAUDE_CODE_ENTRYPOINT", "cli");
+    vi.stubEnv("CODEXHOST_CLIENT_EVENT_RETENTION_DAYS", "30");
     const npmPaths = {
       CODEXHOST_NPM_NODE_PATH: path.join(f.root, "node"),
       CODEXHOST_NPM_CLI_PATH: path.join(f.root, "npm-cli.js"),
@@ -241,6 +263,7 @@ it.each(["0", "1"])(
       CODEXHOST_WEB_SERVICE: webService,
       CODEXHOST_EXTERNAL_CLIENT_PORT: "4402",
       CODEXHOST_CLAUDE_CODE_ENTRYPOINT: "cli",
+      CODEXHOST_CLIENT_EVENT_RETENTION_DAYS: "30",
     });
     expect(options.env.PATH).toBe(process.env.PATH);
   },
@@ -252,6 +275,7 @@ it("lets a cold Host discover its own system proxy without losing explicit setti
   vi.stubEnv("HTTP_PROXY", url);
   vi.stubEnv("CODEXHOST_SYSTEM_HTTP_PROXY", createHash("sha256").update(url).digest("hex"));
   vi.stubEnv("HTTPS_PROXY", url);
+  vi.stubEnv("CODEXHOST_APP_PROXY_URL", url);
   native.mockImplementation((_file, _args, _options, callback) => {
     void f.save(f.descriptor).then(() => callback(null, "", ""), callback);
   });
@@ -260,6 +284,7 @@ it("lets a cold Host discover its own system proxy without losing explicit setti
   expect(env).not.toHaveProperty("HTTP_PROXY");
   expect(env).not.toHaveProperty("CODEXHOST_SYSTEM_HTTP_PROXY");
   expect(env.HTTPS_PROXY).toBe(url);
+  expect(env.CODEXHOST_APP_PROXY_URL).toBe(url);
 });
 
 it("does not preserve relative npm installation paths", async () => {

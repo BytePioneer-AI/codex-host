@@ -5,6 +5,7 @@ import {
   harnessInstallationRequestTimeoutMs,
   HOST_EXTENSIONS_RPC,
   updateCheckResultSchema,
+  updateReleaseHistoryResultSchema,
   updateStartResultSchema,
   updateStatusResultSchema,
 } from "@codexhost/shared-contracts";
@@ -159,16 +160,35 @@ export function createConsoleHostClient(
 }
 
 export function createHostUpdates(host: ConsoleHostClient): ConsoleUpdates {
-  const request = async (method: string): Promise<unknown> => {
-    const reply = await host.request(method, {});
+  const request = async (
+    method: string,
+    params: Record<string, unknown> = {},
+  ): Promise<unknown> => {
+    const reply = await host.request(method, params);
     if ("error" in reply) throw new Error(reply.error.message);
     if (reply.result === null)
       throw new Error("Application updates are unavailable on the running Host");
     return reply.result;
   };
   return {
-    check: async () => updateCheckResultSchema.parse(await request("codexhost/update/check")),
-    start: async () => updateStartResultSchema.parse(await request("codexhost/update/start")),
+    check: async (_target, signalOrOptions) => {
+      const force =
+        signalOrOptions && !("aborted" in signalOrOptions) ? signalOrOptions.force === true : false;
+      return updateCheckResultSchema.parse(
+        await request("codexhost/update/check", force ? { force: true } : {}),
+      );
+    },
+    releases: async (options) =>
+      updateReleaseHistoryResultSchema.parse(
+        await request("codexhost/update/releases", {
+          ...(options?.force ? { force: true } : {}),
+          ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+        }),
+      ),
+    start: async () =>
+      updateStartResultSchema.parse(
+        await request("codexhost/update/start", { restartTarget: "web" }),
+      ),
     status: async () => updateStatusResultSchema.parse(await request("codexhost/update/status")),
   };
 }

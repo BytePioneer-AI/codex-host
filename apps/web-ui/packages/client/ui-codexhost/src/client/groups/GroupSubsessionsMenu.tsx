@@ -156,7 +156,7 @@ export const GroupSubsessionsMenu = memo(function GroupSubsessionsMenu({
   const now = Date.now();
 
   const anchor = isActive ? (
-    <Tooltip label={tooltipLabel} side="bottom" align="end">
+    <Tooltip label={tooltipLabel} side="bottom" align="end" portal>
       <button
         type="button"
         className={clsx(
@@ -182,7 +182,7 @@ export const GroupSubsessionsMenu = memo(function GroupSubsessionsMenu({
       </button>
     </Tooltip>
   ) : (
-    <Tooltip label={tooltipLabel} side="bottom" align="end">
+    <Tooltip label={tooltipLabel} side="bottom" align="end" portal>
       <button
         type="button"
         className={clsx(css.idleBtn, open && css.idleBtnOpen)}

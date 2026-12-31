@@ -5,6 +5,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import {
   IconCheckOutlineMedium,
   IconSettingsOutlineMedium,
+  StateDot,
   Tooltip,
   useAnchoredPosition,
   useDismissOnOutsidePointer,
@@ -21,15 +22,20 @@ import { CliUpdatesPopover } from "./CliUpdatesPopover.tsx";
 import { preloadHostSettings } from "./host-settings-loader.ts";
 import { dismissCliUpdateVersions, opsPreferencesStore } from "./ops-preferences-store.ts";
 import { setSettingsOpen } from "./settings-open-store.ts";
+import { SidebarAccountBar } from "./SidebarAccountBar.tsx";
 import { setHostUpdateAvailable } from "./update-badge-store.ts";
 import css from "./SettingsLauncher.module.css";
 
 export interface SettingsLauncherFace {
   connection: Pick<ConnectionHandle, "state">;
   openSection: (id: string) => void;
+  openAnnualReport?: () => void;
 }
 
 const UPDATE_REFRESH_INTERVAL_MS = 15 * 60_000;
+const UPDATE_WAITING_REFRESH_INTERVAL_MS = 3_000;
+const UPDATE_WAITING_CHANGED_EVENT = "codexhost:update-waiting-changed";
+const UPDATE_RECONNECT_COOLDOWN_MS = 60_000;
 const CLI_INITIAL_FETCH_DELAY_MS = 4_000;
 const CLI_REFRESH_INTERVAL_MS = CLI_INSTALLATION_CACHE_TTL_MS;
 const CLI_DONE_DWELL_MS = 2_000;
@@ -89,6 +95,7 @@ export function SettingsLauncher({
   openSettings,
   connection,
   openSection,
+  openAnnualReport,
   t,
 }: PropsRuntime<"settings.launcher"> & PropsLocale<"codexhostImport"> & SettingsLauncherFace) {
   const connected =
@@ -103,6 +110,7 @@ export function SettingsLauncher({
   );
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [readyVersion, setReadyVersion] = useState<string | null>(null);
+  const [waitingForIdle, setWaitingForIdle] = useState(false);
   const [cliPopoverOpen, setCliPopoverOpen] = useState(false);
   const [cliRefreshing, setCliRefreshing] = useState(false);
   const [pillFading, setPillFading] = useState(false);
@@ -112,6 +120,8 @@ export function SettingsLauncher({
   const cliControllerRef = useRef<AbortController | null>(null);
   const cliLastFetchedAtRef = useRef(0);
   const prevSettingsOpenRef = useRef(settingsOpen);
+  const updateLastCheckedAtRef = useRef(0);
+  const prevUpdateSettingsOpenRef = useRef(settingsOpen);
 
   useEffect(() => {
     sharedCliUpdateRunner.setPopoverOpen(cliPopoverOpen);
@@ -132,10 +142,12 @@ export function SettingsLauncher({
   }, [settingsOpen]);
 
   useEffect(() => {
+    const wasSettingsOpen = prevUpdateSettingsOpenRef.current;
+    prevUpdateSettingsOpenRef.current = settingsOpen;
     if (!connected || settingsOpen) return;
     let activeController: AbortController | null = null;
     const refresh = (): void => {
-      activeController?.abort();
+      if (activeController !== null) return;
       const controller = new AbortController();
       activeController = controller;
       // Closing settings or periodic polling refreshes the badge as background staging completes.
@@ -162,20 +174,49 @@ export function SettingsLauncher({
             setUpdateAvailable(available);
             setHostUpdateAvailable(available);
             setReadyVersion(staged);
+            const nextWaiting = result.restartWhenIdle ?? null;
+            setWaitingForIdle(nextWaiting !== null);
+            window.dispatchEvent(
+              new CustomEvent(UPDATE_WAITING_CHANGED_EVENT, {
+                detail: {
+                  restartWhenIdle: nextWaiting,
+                  version: result.latestVersion ?? null,
+                },
+              }),
+            );
           }
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+          if (activeController === controller) {
+            activeController = null;
+          }
+          if (!controller.signal.aborted) {
+            updateLastCheckedAtRef.current = Date.now();
+          }
+        });
     };
-    refresh();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "hidden") return;
+    if (
+      wasSettingsOpen ||
+      waitingForIdle ||
+      updateLastCheckedAtRef.current === 0 ||
+      Date.now() - updateLastCheckedAtRef.current >= UPDATE_RECONNECT_COOLDOWN_MS
+    ) {
       refresh();
-    }, UPDATE_REFRESH_INTERVAL_MS);
+    }
+    const timer = window.setInterval(
+      () => {
+        if (document.visibilityState === "hidden" || activeController !== null) return;
+        refresh();
+      },
+      waitingForIdle ? UPDATE_WAITING_REFRESH_INTERVAL_MS : UPDATE_REFRESH_INTERVAL_MS,
+    );
     return () => {
       window.clearInterval(timer);
       activeController?.abort();
+      activeController = null;
     };
-  }, [connected, settingsOpen]);
+  }, [connected, settingsOpen, waitingForIdle]);
 
   const refreshCliUpdates = useCallback((force = false, showSpinner = false) => {
     if (opsPreferencesStore.getSnapshot().cliUpdatesMuted) return;
@@ -349,89 +390,104 @@ export function SettingsLauncher({
       ? t("settings.updateAvailable")
       : t("settings.open");
 
-  return (
-    <div className={css.row} data-wide={wide}>
-      <Tooltip disabled={settingsOpen} label={label} shortcutKeys={settingsShortcut?.keys}>
+  const cliHintNode = showInlineCliHint ? (
+    <span ref={cliAnchorRef} className={css.cliHintAnchor}>
+      <Tooltip
+        disabled={cliPopoverOpen}
+        label={shortTooltip}
+        side="top"
+        align="end"
+        maxWidth={220}
+        portal
+      >
         <button
           type="button"
-          className={css.trigger}
-          data-wide={wide}
-          data-update-available={updateAvailable || undefined}
-          data-update-ready={readyVersion ? "true" : undefined}
-          aria-label={label}
-          aria-keyshortcuts={settingsShortcut?.aria}
+          className={css.cliHint}
+          data-cli-updates-hint=""
+          data-state={pillState.mode}
+          data-fading={pillFading || undefined}
           aria-haspopup="dialog"
-          aria-expanded={settingsOpen}
-          onClick={() => {
-            if (updateAvailable) openSection("codexhost-updates");
-            else openSettings();
-          }}
+          aria-expanded={cliPopoverOpen}
+          aria-label={shortTooltip}
+          onClick={() => setCliPopoverOpen((open) => !open)}
         >
-          <span className={css.icon}>
-            <IconSettingsOutlineMedium size={wide ? 16 : 18} />
-            {updateAvailable ? <span className={css.badge} aria-hidden="true" /> : null}
+          <span className={css.cliHintPill}>
+            {pillState.mode === "updating" ? (
+              <>
+                <StateDot state="ongoing" size={12} inheritColor />
+                <span className={css.cliHintCount}>
+                  {pillState.done}/{pillState.total}
+                </span>
+              </>
+            ) : pillState.mode === "failed" ? (
+              <>
+                <span className={css.cliHintDot} aria-hidden="true" />
+                <svg className={css.cliHintAlert} viewBox="0 0 12 12" aria-hidden="true">
+                  <path d="M6 2.5v4.2" />
+                  <circle cx="6" cy="9.25" r="0.75" fill="currentColor" stroke="none" />
+                </svg>
+                <span className={css.cliHintCount}>{pillState.count}</span>
+              </>
+            ) : pillState.mode === "done" ? (
+              <IconCheckOutlineMedium size={12} className={css.cliHintCheck} />
+            ) : (
+              <>
+                <span className={css.cliHintDot} aria-hidden="true" />
+                <svg className={css.cliHintArrow} viewBox="0 0 12 12" aria-hidden="true">
+                  <path d="M6 9.25V2.75M3.5 5.25L6 2.75l2.5 2.5" />
+                </svg>
+                <span className={css.cliHintCount}>{pillState.count}</span>
+              </>
+            )}
           </span>
-          {wide ? <span className={css.label}>{t("settings.open")}</span> : null}
         </button>
       </Tooltip>
+    </span>
+  ) : null;
 
-      {showInlineCliHint ? (
-        <span ref={cliAnchorRef} className={css.cliHintAnchor}>
-          <Tooltip
-            disabled={cliPopoverOpen}
-            label={shortTooltip}
-            side="top"
-            align="end"
-            maxWidth={220}
-            portal
+  const handleOpenSettings = (): void => {
+    if (updateAvailable) openSection("codexhost-updates");
+    else openSettings();
+  };
+
+  return (
+    <div className={css.row} data-wide={wide}>
+      {wide ? (
+        <SidebarAccountBar
+          connected={connected}
+          settingsOpen={settingsOpen}
+          settingsLabel={label}
+          settingsShortcut={settingsShortcut}
+          updateAvailable={updateAvailable}
+          readyVersion={readyVersion}
+          onOpenAccount={() => openSection("codexhost-account-sync")}
+          {...(openAnnualReport ? { onOpenAnnualReport: openAnnualReport } : {})}
+          onOpenRemoteAccess={() => openSection("codexhost-connect-devices")}
+          onOpenSettings={handleOpenSettings}
+          trailing={cliHintNode}
+          t={t}
+        />
+      ) : (
+        <Tooltip disabled={settingsOpen} label={label} shortcutKeys={settingsShortcut?.keys}>
+          <button
+            type="button"
+            className={css.trigger}
+            data-wide={wide}
+            data-update-available={updateAvailable || undefined}
+            data-update-ready={readyVersion ? "true" : undefined}
+            aria-label={label}
+            aria-keyshortcuts={settingsShortcut?.aria}
+            aria-haspopup="dialog"
+            aria-expanded={settingsOpen}
+            onClick={handleOpenSettings}
           >
-            <button
-              type="button"
-              className={css.cliHint}
-              data-cli-updates-hint=""
-              data-state={pillState.mode}
-              data-fading={pillFading || undefined}
-              aria-haspopup="dialog"
-              aria-expanded={cliPopoverOpen}
-              aria-label={shortTooltip}
-              onClick={() => setCliPopoverOpen((open) => !open)}
-            >
-              <span className={css.cliHintPill}>
-                {pillState.mode === "updating" ? (
-                  <>
-                    <svg className={css.cliHintSpinner} viewBox="0 0 12 12" aria-hidden="true">
-                      <circle cx="6" cy="6" r="4.25" className={css.cliHintSpinnerTrack} />
-                      <path d="M6 1.75A4.25 4.25 0 0 1 10.25 6" className={css.cliHintSpinnerArc} />
-                    </svg>
-                    <span className={css.cliHintCount}>
-                      {pillState.done}/{pillState.total}
-                    </span>
-                  </>
-                ) : pillState.mode === "failed" ? (
-                  <>
-                    <span className={css.cliHintDot} aria-hidden="true" />
-                    <svg className={css.cliHintAlert} viewBox="0 0 12 12" aria-hidden="true">
-                      <path d="M6 2.5v4.2" />
-                      <circle cx="6" cy="9.25" r="0.75" fill="currentColor" stroke="none" />
-                    </svg>
-                    <span className={css.cliHintCount}>{pillState.count}</span>
-                  </>
-                ) : pillState.mode === "done" ? (
-                  <IconCheckOutlineMedium size={12} className={css.cliHintCheck} />
-                ) : (
-                  <>
-                    <span className={css.cliHintDot} aria-hidden="true" />
-                    <svg className={css.cliHintArrow} viewBox="0 0 12 12" aria-hidden="true">
-                      <path d="M6 9.25V2.75M3.5 5.25L6 2.75l2.5 2.5" />
-                    </svg>
-                    <span className={css.cliHintCount}>{pillState.count}</span>
-                  </>
-                )}
-              </span>
-            </button>
-          </Tooltip>
-        </span>
-      ) : null}
+            <span className={css.icon}>
+              <IconSettingsOutlineMedium size={18} />
+              {updateAvailable ? <span className={css.badge} aria-hidden="true" /> : null}
+            </span>
+          </button>
+        </Tooltip>
+      )}
 
       <CliUpdatesPopover
         open={cliPopoverOpen && showInlineCliHint}

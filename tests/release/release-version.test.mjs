@@ -149,6 +149,53 @@ describe("release version preparation", () => {
   });
 
   it(
+    "synchronizes apps/desktop-shell/package.json and package-lock.json without requiring src-tauri",
+    { timeout: 20_000 },
+    async () => {
+      const root = await createRepositoryFixture();
+      try {
+        const shellDir = path.join(root, "apps/desktop-shell");
+        await mkdir(shellDir, { recursive: true });
+        await writeFile(
+          path.join(shellDir, "package.json"),
+          `${JSON.stringify({ name: "@codexhost/desktop-shell", version: "0.0.0", private: true }, null, 2)}\n`,
+        );
+        await writeFile(
+          path.join(shellDir, "package-lock.json"),
+          `${JSON.stringify(
+            {
+              name: "@codexhost/desktop-shell",
+              version: "0.0.0",
+              lockfileVersion: 3,
+              packages: {
+                "": { name: "@codexhost/desktop-shell", version: "0.0.0" },
+              },
+            },
+            null,
+            2,
+          )}\n`,
+        );
+
+        const prepared = await prepareReleaseVersion({ root, version: "0.58.0" });
+        expect(prepared.changedFiles).toEqual([
+          "package.json",
+          "package-lock.json",
+          "Cargo.toml",
+          "Cargo.lock",
+          "apps/desktop-shell/package.json",
+          "apps/desktop-shell/package-lock.json",
+        ]);
+        expect((await readJson(path.join(shellDir, "package.json"))).version).toBe("0.58.0");
+        const lock = await readJson(path.join(shellDir, "package-lock.json"));
+        expect(lock.version).toBe("0.58.0");
+        expect(lock.packages[""].version).toBe("0.58.0");
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it(
     "synchronizes the standalone desktop-shell Cargo manifest, lockfile, and tauri config when present",
     { timeout: 20_000 },
     async () => {

@@ -160,7 +160,9 @@ export class ClaudeToolLifecycle {
       !event.isError &&
       !cancellationRequested
     ) {
-      this.#emit({ type: "item.detached", turnId, itemId: tool.item.itemId });
+      // Only a confirmed native task ID releases the foreground. A request flag alone
+      // does not prove Claude has handed the command off to its background runner.
+      this.#emit({ type: "item.detached", turnId, itemId: tool.item.itemId, nonBlocking: true });
       this.#onDetached({
         turnId,
         callId: event.callId,

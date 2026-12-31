@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUpRight, ChevronDown } from "lucide-react";
+import { AltArrowDownIcon, ArrowRightUpIcon } from "@solar-icons/react/linear";
 import type { GroupMember } from "@codexhost/shared-contracts";
 import type { ISessions, SessionReference } from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type { PropsRenderSlots, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { Button, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
 import css from "./GroupMemberPreview.module.css";
 
@@ -20,6 +20,7 @@ export interface MemberPreviewControl {
 interface Props extends PreviewSlot {
   readonly panelId: string;
   readonly member: GroupMember;
+  readonly target: string | undefined;
   readonly sessions: ISessions;
   readonly offline: boolean;
   readonly onCollapse: () => void;
@@ -31,6 +32,7 @@ interface Props extends PreviewSlot {
 export function GroupMemberPreview({
   panelId,
   member,
+  target,
   sessions,
   offline,
   onCollapse,
@@ -39,7 +41,7 @@ export function GroupMemberPreview({
   renderSlot,
   t,
 }: Props): ReactNode {
-  const id = SessionId(member.threadId);
+  const id = target === undefined ? undefined : SessionId(target);
   const panel = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const opener = document.activeElement;
@@ -55,7 +57,7 @@ export function GroupMemberPreview({
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (offline) {
+    if (offline || id === undefined) {
       setReference(undefined);
       return;
     }
@@ -85,7 +87,7 @@ export function GroupMemberPreview({
         variant="outline"
         size="sm"
         onClick={() => {
-          if (reference) void sessions.retryHistory(id).catch(() => setAttempt((n) => n + 1));
+          if (reference && id) void sessions.retryHistory(id).catch(() => setAttempt((n) => n + 1));
           else setAttempt((n) => n + 1);
         }}
       >
@@ -117,9 +119,9 @@ export function GroupMemberPreview({
             type="button"
             className={css.action}
             aria-label={t("member.openThread")}
-            onClick={() => onJumpThread(id)}
+            onClick={() => onJumpThread(member.threadId)}
           >
-            <ArrowUpRight size={16} strokeWidth={1.7} aria-hidden="true" />
+            <UiIcon icon={ArrowRightUpIcon} size={16} />
           </button>
         </Tooltip>
         <Tooltip portal label={t("member.previewCollapse")}>
@@ -129,13 +131,13 @@ export function GroupMemberPreview({
             aria-label={t("member.previewCollapse")}
             onClick={onCollapse}
           >
-            <ChevronDown size={16} strokeWidth={1.7} aria-hidden="true" />
+            <UiIcon icon={AltArrowDownIcon} size={16} />
           </button>
         </Tooltip>
       </div>
-      {offline ? (
+      {offline || id === undefined ? (
         <div className={css.message} role="status">
-          {t("host.state.offline")}
+          {offline ? t("host.state.offline") : t("member.previewFailed")}
         </div>
       ) : reference === undefined ? (
         loading

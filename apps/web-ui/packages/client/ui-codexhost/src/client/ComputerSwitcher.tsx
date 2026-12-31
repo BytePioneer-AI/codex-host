@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ChevronsUpDown, Plus } from "lucide-react";
+import { AddIcon, ChevronsUpDownIcon } from "@solar-icons/react/linear";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type { CodexhostRelayV2Global } from "@deepseek-ai/dsh-client-store";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
@@ -7,11 +7,14 @@ import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots
 import {
   Menu,
   OsPlatformIcon,
+  TextShimmer,
   Toast,
   Tooltip,
   type MenuEntry,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { remotePeersApi } from "./api.ts";
+import { DotGridLoader } from "./DotGridLoader.tsx";
 import { detectFallbackHostPlatform } from "./RemoteHostIcon.tsx";
 import {
   REMOTE_PEERS_SERVER_CHANGED_EVENT,
@@ -23,7 +26,7 @@ import type {
 } from "./ssh-peer-contracts.ts";
 import css from "./ComputerSwitcher.module.css";
 
-interface AndroidHostSwitcherBridge {
+interface MobileHostSwitcherBridge {
   openHostSwitcher?: () => void;
   getCurrentHostName?: () => string;
   registerMounted?: () => void;
@@ -34,28 +37,45 @@ interface DesktopHostSwitchState {
   readonly homeName?: string | null;
   readonly homePlatform?: string | null;
   readonly homeOrigin?: string | null;
+  readonly homeNodeId?: string | null;
 }
 
 interface DesktopHostSwitcherBridge {
   getState?: () => Promise<DesktopHostSwitchState>;
   navigate?: (
     url: string,
-    homeMeta?: { readonly homeName?: string; readonly homePlatform?: string },
+    homeMeta?: {
+      readonly homeName?: string;
+      readonly homePlatform?: string;
+      readonly homeNodeId?: string;
+    },
   ) => Promise<void>;
   returnHome?: () => Promise<void>;
 }
 
 declare global {
   interface Window {
-    __codexhostAndroidHostSwitcher?: AndroidHostSwitcherBridge;
+    __codexhostMobileHostSwitcher?: MobileHostSwitcherBridge;
+    __codexhostAndroidHostSwitcher?: MobileHostSwitcherBridge;
     __codexhostDesktopHostSwitcher?: DesktopHostSwitcherBridge;
     __CODEXHOST_RELAY_V2__?: CodexhostRelayV2Global;
   }
 }
 
+export const COMPUTER_SWITCHER_PEERS_INITIAL_DELAY_MS = 1_200;
+export const HOST_SWITCH_FAILED_EVENT = "codexhost:host-switch-failed";
+export const HOST_SWITCH_INDICATOR_DELAY_MS = 150;
+export const HOST_SWITCH_SLOW_LABEL_MS = 1500;
+export const HOST_SWITCH_TIMEOUT_MS = 15_000;
+
+export interface HostSwitchFailedEventDetail {
+  readonly reason?: string;
+}
+
 export interface ComputerSwitcherFace {
   connection: Pick<ConnectionHandle, "state">;
   openConnectDevices: () => void;
+  navigateToUrl?: (url: string) => void;
 }
 
 interface BrowserReturnTarget {
@@ -168,19 +188,38 @@ function peerMatchesOrigin(peer: RemotePeerSummaryWithSsh, origin: string | null
 
 interface SwitchAction {
   readonly kind: "current" | "return-home" | "browser-return" | "peer" | "relay-saved";
+  readonly name?: string;
+  readonly platform?: string | null;
   readonly peer?: RemotePeerSummaryWithSsh;
   readonly origin?: string;
   readonly hostId?: string;
   readonly relayUrl?: string;
 }
 
+interface PendingSwitchTarget {
+  readonly key: string;
+  readonly name: string;
+  readonly platform?: string | null;
+  readonly phase: "resolving" | "navigating";
+}
+
+function stopBrowserNavigation(): void {
+  try {
+    window.stop();
+  } catch {
+    // Ignore environments where window.stop is unavailable.
+  }
+}
+
 export function ComputerSwitcher({
   wide,
   connection,
   openConnectDevices,
+  navigateToUrl,
   t,
 }: PropsRuntime<"sidebar.footer.action"> & PropsLocale<"codexhostImport"> & ComputerSwitcherFace) {
-  const androidBridge = window.__codexhostAndroidHostSwitcher;
+  const mobileBridge =
+    window.__codexhostMobileHostSwitcher ?? window.__codexhostAndroidHostSwitcher;
   const desktopBridge = window.__codexhostDesktopHostSwitcher;
   const relayBridge = window.__CODEXHOST_RELAY_V2__;
 
@@ -188,20 +227,177 @@ export function ComputerSwitcher({
     useSyncExternalStore(connection.state.subscribe, connection.state.getSnapshot) === "connected";
 
   const [menuOpen, setMenuOpen] = useState(false);
-  const [switching, setSwitching] = useState(false);
+  const [pendingTarget, setPendingTarget] = useState<PendingSwitchTarget | null>(null);
+  const [showSlowIndicator, setShowSlowIndicator] = useState(false);
+  const [showConnectingHint, setShowConnectingHint] = useState(false);
   const [peerList, setPeerList] = useState<RemotePeerListResultWithSsh | null>(null);
   const [desktopState, setDesktopState] = useState<DesktopHostSwitchState | null>(null);
   const [returnTarget] = useState<BrowserReturnTarget | null>(() => readBrowserReturnTarget());
   const [toast, setToast] = useState<{ seq: number; text: string } | null>(null);
   const fetchGenerationRef = useRef(0);
+  const attemptIdRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const pendingTargetRef = useRef<PendingSwitchTarget | null>(null);
+  const indicatorTimerRef = useRef<number | null>(null);
+  const slowHintTimerRef = useRef<number | null>(null);
+  const timeoutTimerRef = useRef<number | null>(null);
 
   const showError = useCallback((text: string) => {
     setToast((prev) => ({ seq: (prev?.seq ?? 0) + 1, text }));
   }, []);
 
+  const clearTimers = useCallback(() => {
+    if (indicatorTimerRef.current !== null) {
+      window.clearTimeout(indicatorTimerRef.current);
+      indicatorTimerRef.current = null;
+    }
+    if (slowHintTimerRef.current !== null) {
+      window.clearTimeout(slowHintTimerRef.current);
+      slowHintTimerRef.current = null;
+    }
+    if (timeoutTimerRef.current !== null) {
+      window.clearTimeout(timeoutTimerRef.current);
+      timeoutTimerRef.current = null;
+    }
+  }, []);
+
+  const resetPendingSwitch = useCallback(
+    (options?: { readonly abort?: boolean; readonly stopNavigation?: boolean }) => {
+      attemptIdRef.current += 1;
+      if (options?.abort !== false) {
+        abortControllerRef.current?.abort();
+      }
+      abortControllerRef.current = null;
+      if (options?.stopNavigation) {
+        stopBrowserNavigation();
+      }
+      clearTimers();
+      pendingTargetRef.current = null;
+      setPendingTarget(null);
+      setShowSlowIndicator(false);
+      setShowConnectingHint(false);
+    },
+    [clearTimers],
+  );
+
+  const beginSwitch = useCallback(
+    (
+      target: Omit<PendingSwitchTarget, "phase">,
+      initialPhase: PendingSwitchTarget["phase"],
+    ): { readonly attemptId: number; readonly signal: AbortSignal } => {
+      const previous = pendingTargetRef.current;
+      abortControllerRef.current?.abort();
+      if (previous?.phase === "navigating") {
+        stopBrowserNavigation();
+      }
+      clearTimers();
+
+      const attemptId = ++attemptIdRef.current;
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      const nextTarget: PendingSwitchTarget = {
+        ...target,
+        phase: initialPhase,
+      };
+      pendingTargetRef.current = nextTarget;
+      setPendingTarget(nextTarget);
+      setShowSlowIndicator(false);
+      setShowConnectingHint(false);
+
+      indicatorTimerRef.current = window.setTimeout(() => {
+        indicatorTimerRef.current = null;
+        if (attemptIdRef.current !== attemptId) return;
+        setShowSlowIndicator(true);
+      }, HOST_SWITCH_INDICATOR_DELAY_MS);
+
+      slowHintTimerRef.current = window.setTimeout(() => {
+        slowHintTimerRef.current = null;
+        if (attemptIdRef.current === attemptId) {
+          setShowConnectingHint(true);
+        }
+      }, HOST_SWITCH_SLOW_LABEL_MS);
+
+      timeoutTimerRef.current = window.setTimeout(() => {
+        timeoutTimerRef.current = null;
+        if (attemptIdRef.current !== attemptId) return;
+        const wasNavigating = pendingTargetRef.current?.phase === "navigating";
+        resetPendingSwitch({ abort: true, stopNavigation: wasNavigating });
+        showError(t("computerSwitcher.switchTimedOut", { name: target.name }));
+      }, HOST_SWITCH_TIMEOUT_MS);
+
+      return { attemptId, signal: controller.signal };
+    },
+    [clearTimers, resetPendingSwitch, showError, t],
+  );
+
+  const markNavigating = useCallback((attemptId: number): boolean => {
+    if (attemptIdRef.current !== attemptId || pendingTargetRef.current === null) {
+      return false;
+    }
+    const updated: PendingSwitchTarget = {
+      ...pendingTargetRef.current,
+      phase: "navigating",
+    };
+    pendingTargetRef.current = updated;
+    setPendingTarget(updated);
+    return true;
+  }, []);
+
   useEffect(() => {
-    androidBridge?.registerMounted?.();
-  }, [androidBridge]);
+    if (showSlowIndicator) {
+      document.documentElement.setAttribute("data-host-switching", "true");
+    } else {
+      document.documentElement.removeAttribute("data-host-switching");
+    }
+    return () => {
+      document.documentElement.removeAttribute("data-host-switching");
+    };
+  }, [showSlowIndicator]);
+
+  useEffect(() => {
+    const onHostSwitchFailed = (event: Event): void => {
+      if (pendingTargetRef.current === null) return;
+      const detail =
+        event instanceof CustomEvent && event.detail && typeof event.detail === "object"
+          ? (event.detail as HostSwitchFailedEventDetail)
+          : undefined;
+      const reason = typeof detail?.reason === "string" ? detail.reason.trim() : "";
+      resetPendingSwitch({ abort: true, stopNavigation: false });
+      showError(
+        reason
+          ? t("computerSwitcher.switchFailedDetail", { detail: reason })
+          : t("computerSwitcher.switchFailed"),
+      );
+    };
+
+    const onPageHide = (): void => {
+      document.documentElement.removeAttribute("data-host-switching");
+      if (pendingTargetRef.current !== null) {
+        resetPendingSwitch({ abort: false, stopNavigation: false });
+      }
+    };
+
+    window.addEventListener(HOST_SWITCH_FAILED_EVENT, onHostSwitchFailed);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener(HOST_SWITCH_FAILED_EVENT, onHostSwitchFailed);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, [resetPendingSwitch, showError, t]);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      clearTimers();
+      document.documentElement.removeAttribute("data-host-switching");
+    };
+  }, [clearTimers]);
+
+  useEffect(() => {
+    mobileBridge?.registerMounted?.();
+  }, [mobileBridge]);
 
   useEffect(() => {
     if (desktopBridge?.getState === undefined) return;
@@ -219,7 +415,17 @@ export function ComputerSwitcher({
     };
   }, [desktopBridge]);
 
+  const initialPeersTimerRef = useRef<number | null>(null);
+
+  const cancelInitialPeersTimer = useCallback(() => {
+    if (initialPeersTimerRef.current !== null) {
+      window.clearTimeout(initialPeersTimerRef.current);
+      initialPeersTimerRef.current = null;
+    }
+  }, []);
+
   const refreshPeers = useCallback(() => {
+    cancelInitialPeersTimer();
     const generation = ++fetchGenerationRef.current;
     void remotePeersApi
       .list()
@@ -229,19 +435,25 @@ export function ComputerSwitcher({
         }
       })
       .catch(() => undefined);
-  }, []);
+  }, [cancelInitialPeersTimer]);
 
   useEffect(() => {
     if (!connected) return;
-    refreshPeers();
+    initialPeersTimerRef.current = window.setTimeout(() => {
+      initialPeersTimerRef.current = null;
+      refreshPeers();
+    }, COMPUTER_SWITCHER_PEERS_INITIAL_DELAY_MS);
     const onChanged = (): void => refreshPeers();
     window.addEventListener(REMOTE_PEERS_SERVER_CHANGED_EVENT, onChanged);
     window.addEventListener(REMOTE_PEERS_UPDATED_EVENT, onChanged);
     return () => {
+      cancelInitialPeersTimer();
       window.removeEventListener(REMOTE_PEERS_SERVER_CHANGED_EVENT, onChanged);
       window.removeEventListener(REMOTE_PEERS_UPDATED_EVENT, onChanged);
     };
-  }, [connected, refreshPeers]);
+  }, [cancelInitialPeersTimer, connected, refreshPeers]);
+
+  const isDesktopRemoteLocked = desktopBridge !== undefined && desktopBridge.navigate === undefined;
 
   const isRemoteContext = Boolean(
     desktopState?.isRemote ||
@@ -251,7 +463,7 @@ export function ComputerSwitcher({
 
   const currentName =
     peerList?.localHostname?.trim() ||
-    androidBridge?.getCurrentHostName?.()?.trim() ||
+    mobileBridge?.getCurrentHostName?.()?.trim() ||
     relayBridge?.getCurrentHostName?.()?.trim() ||
     t("computerSwitcher.thisComputer");
 
@@ -259,6 +471,11 @@ export function ComputerSwitcher({
     peerList?.localPlatform ?? (isRemoteContext ? undefined : detectFallbackHostPlatform());
 
   const canUseLocalSshTunnel = peerList?.localClient === true;
+
+  const pendingKey = pendingTarget?.key ?? null;
+  const pendingMenuSubtitle = t(
+    showConnectingHint ? "computerSwitcher.connecting" : "computerSwitcher.switching",
+  );
 
   const { items, actionsById } = useMemo(() => {
     const entries: MenuEntry[] = [
@@ -286,6 +503,13 @@ export function ComputerSwitcher({
       </span>
     );
 
+    const renderPendingValue = (itemId: string) =>
+      pendingKey === itemId ? (
+        <span className={css.optionSpinner} aria-hidden="true">
+          <DotGridLoader className={css.optionDotGrid} />
+        </span>
+      ) : undefined;
+
     entries.push({
       id: "current",
       role: "menuitemradio",
@@ -303,52 +527,83 @@ export function ComputerSwitcher({
 
     if (desktopState?.isRemote && desktopBridge?.returnHome !== undefined) {
       const homeLabel = desktopState.homeName?.trim() || t("computerSwitcher.thisComputer");
+      const isPending = pendingKey === "home";
       entries.push({
         id: "home",
         role: "menuitemradio",
-        disabled: switching,
+        value: renderPendingValue("home"),
         label: renderOptionLabel(
           desktopState.homePlatform,
           homeLabel,
-          t("computerSwitcher.thisComputer"),
+          isPending ? pendingMenuSubtitle : t("computerSwitcher.thisComputer"),
         ),
       });
-      actions.set("home", { kind: "return-home" });
+      actions.set("home", {
+        kind: "return-home",
+        name: homeLabel,
+        platform: desktopState.homePlatform,
+      });
     } else if (returnTarget !== null && desktopBridge === undefined) {
       const returnLabel = returnTarget.name || t("computerSwitcher.thisComputer");
+      const isPending = pendingKey === "browser-return";
       entries.push({
         id: "browser-return",
         role: "menuitemradio",
-        disabled: switching,
+        value: renderPendingValue("browser-return"),
         label: renderOptionLabel(
           returnTarget.platform,
           returnLabel,
-          t("computerSwitcher.thisComputer"),
+          isPending ? pendingMenuSubtitle : t("computerSwitcher.thisComputer"),
         ),
       });
-      actions.set("browser-return", { kind: "browser-return", origin: returnTarget.origin });
+      actions.set("browser-return", {
+        kind: "browser-return",
+        name: returnLabel,
+        platform: returnTarget.platform,
+        origin: returnTarget.origin,
+      });
     }
 
     const activeRelayHostId =
       relayBridge?.hostId?.trim() || relayBridge?.getState?.()?.hostId?.trim() || "";
     const seenRelayKeys = new Set<string>();
-    const enabledPeers = (peerList?.peers ?? []).filter((peer) => peer.enabled);
+    const enabledPeers = isDesktopRemoteLocked
+      ? []
+      : (peerList?.peers ?? []).filter((peer) => peer.enabled);
 
+    const homeNodeId =
+      desktopState?.isRemote && desktopBridge?.returnHome ? desktopState.homeNodeId : undefined;
     for (const peer of enabledPeers) {
-      if (homeOrigin !== null && peerMatchesOrigin(peer, homeOrigin)) continue;
+      // A reverse SSH peer can reach home through a different loopback port.
+      const isHome =
+        homeNodeId && peer.nodeId
+          ? peer.nodeId === homeNodeId
+          : peerMatchesOrigin(peer, homeOrigin);
+      if (isHome) continue;
       if (peer.relayV2) {
         if (activeRelayHostId && peer.relayV2.hostId === activeRelayHostId) continue;
         seenRelayKeys.add(`${peer.relayV2.hostId}@${normalizeRelayUrl(peer.relayV2.relayUrl)}`);
       }
       const { subtitle, disabled } = formatPeerSubtitle(peer, canUseLocalSshTunnel, t);
       const itemId = `peer:${peer.peerId}`;
+      const isPending = pendingKey === itemId;
       entries.push({
         id: itemId,
         role: "menuitemradio",
-        disabled: disabled || switching,
-        label: renderOptionLabel(peer.platform, peer.name, subtitle),
+        disabled: isPending ? false : disabled,
+        value: renderPendingValue(itemId),
+        label: renderOptionLabel(
+          peer.platform,
+          peer.name,
+          isPending ? pendingMenuSubtitle : subtitle,
+        ),
       });
-      actions.set(itemId, { kind: "peer", peer });
+      actions.set(itemId, {
+        kind: "peer",
+        name: peer.name,
+        platform: peer.platform,
+        peer,
+      });
     }
 
     const savedRelayHosts = relayBridge?.listSavedHosts?.() ?? [];
@@ -359,14 +614,21 @@ export function ComputerSwitcher({
       if (seenRelayKeys.has(key)) continue;
       seenRelayKeys.add(key);
       const itemId = `relay:${saved.hostId}:${saved.relayUrl}`;
+      const isPending = pendingKey === itemId;
       entries.push({
         id: itemId,
         role: "menuitemradio",
-        disabled: switching,
-        label: renderOptionLabel(saved.platform, saved.name, t("computerSwitcher.relaySaved")),
+        value: renderPendingValue(itemId),
+        label: renderOptionLabel(
+          saved.platform,
+          saved.name,
+          isPending ? pendingMenuSubtitle : t("computerSwitcher.relaySaved"),
+        ),
       });
       actions.set(itemId, {
         kind: "relay-saved",
+        name: saved.name,
+        platform: saved.platform,
         hostId: saved.hostId,
         relayUrl: saved.relayUrl,
       });
@@ -379,11 +641,13 @@ export function ComputerSwitcher({
     currentPlatform,
     desktopBridge,
     desktopState,
+    isDesktopRemoteLocked,
     isRemoteContext,
     peerList,
+    pendingKey,
+    pendingMenuSubtitle,
     relayBridge,
     returnTarget,
-    switching,
     t,
   ]);
 
@@ -392,10 +656,21 @@ export function ComputerSwitcher({
       {
         id: "add-computer",
         label: t("computerSwitcher.addComputer"),
-        icon: <Plus size={14} strokeWidth={1.7} />,
+        icon: <UiIcon icon={AddIcon} size={14} />,
       },
     ],
     [t],
+  );
+
+  const assignLocation = useCallback(
+    (url: string) => {
+      if (navigateToUrl !== undefined) {
+        navigateToUrl(url);
+        return;
+      }
+      window.location.assign(url);
+    },
+    [navigateToUrl],
   );
 
   const handleSelect = useCallback(
@@ -406,35 +681,101 @@ export function ComputerSwitcher({
         return;
       }
       const action = actionsById.get(id);
-      if (!action || action.kind === "current") {
+      if (!action) {
+        setMenuOpen(false);
+        return;
+      }
+      if (action.kind === "current") {
+        setMenuOpen(false);
+        if (pendingTargetRef.current !== null) {
+          resetPendingSwitch({
+            abort: true,
+            stopNavigation: pendingTargetRef.current.phase === "navigating",
+          });
+        }
+        return;
+      }
+      if (pendingTargetRef.current?.key === id) {
         setMenuOpen(false);
         return;
       }
       if (action.kind === "return-home") {
         setMenuOpen(false);
-        setSwitching(true);
-        void desktopBridge
-          ?.returnHome?.()
-          .catch((error: unknown) => {
-            const detail = formatSwitchErrorDetail(error);
-            showError(
-              detail
-                ? t("computerSwitcher.switchFailedDetail", { detail })
-                : t("computerSwitcher.switchFailed"),
-            );
-          })
-          .finally(() => setSwitching(false));
+        const { attemptId } = beginSwitch(
+          {
+            key: id,
+            name: action.name ?? t("computerSwitcher.thisComputer"),
+            platform: action.platform,
+          },
+          "navigating",
+        );
+        if (desktopBridge?.returnHome === undefined) {
+          resetPendingSwitch({ abort: false });
+          showError(t("computerSwitcher.switchFailed"));
+          return;
+        }
+        void desktopBridge.returnHome().catch((error: unknown) => {
+          if (attemptIdRef.current !== attemptId) return;
+          resetPendingSwitch({ abort: false });
+          const detail = formatSwitchErrorDetail(error);
+          showError(
+            detail
+              ? t("computerSwitcher.switchFailedDetail", { detail })
+              : t("computerSwitcher.switchFailed"),
+          );
+        });
         return;
       }
       if (action.kind === "browser-return" && action.origin) {
         setMenuOpen(false);
-        window.location.assign(`${action.origin}/`);
+        const { attemptId } = beginSwitch(
+          {
+            key: id,
+            name: action.name ?? t("computerSwitcher.thisComputer"),
+            platform: action.platform,
+          },
+          "navigating",
+        );
+        try {
+          assignLocation(`${action.origin}/`);
+        } catch (error: unknown) {
+          if (attemptIdRef.current !== attemptId) return;
+          resetPendingSwitch({ abort: false });
+          const detail = formatSwitchErrorDetail(error);
+          showError(
+            detail
+              ? t("computerSwitcher.switchFailedDetail", { detail })
+              : t("computerSwitcher.switchFailed"),
+          );
+        }
         return;
       }
       if (action.kind === "relay-saved" && action.hostId) {
         setMenuOpen(false);
-        const ok = relayBridge?.connectSavedHost?.(action.hostId, action.relayUrl);
-        if (!ok) {
+        const { attemptId } = beginSwitch(
+          {
+            key: id,
+            name: action.name ?? action.hostId,
+            platform: action.platform,
+          },
+          "navigating",
+        );
+        let ok = false;
+        try {
+          ok = Boolean(relayBridge?.connectSavedHost?.(action.hostId, action.relayUrl));
+        } catch (error: unknown) {
+          if (attemptIdRef.current !== attemptId) return;
+          resetPendingSwitch({ abort: false });
+          const detail = formatSwitchErrorDetail(error);
+          showError(
+            detail
+              ? t("computerSwitcher.switchFailedDetail", { detail })
+              : t("computerSwitcher.switchFailed"),
+          );
+          return;
+        }
+        if (!ok && attemptIdRef.current === attemptId) {
+          resetPendingSwitch({ abort: false });
           showError(t("computerSwitcher.switchFailed"));
         }
         return;
@@ -442,11 +783,25 @@ export function ComputerSwitcher({
       if (action.kind === "peer" && action.peer) {
         const peer = action.peer;
         setMenuOpen(false);
-        setSwitching(true);
+        if (desktopBridge !== undefined && desktopBridge.navigate === undefined) {
+          resetPendingSwitch({ abort: false });
+          showError(t("computerSwitcher.switchFailed"));
+          return;
+        }
+        const { attemptId, signal } = beginSwitch(
+          {
+            key: id,
+            name: peer.name,
+            platform: peer.platform,
+          },
+          "resolving",
+        );
         void remotePeersApi
-          .switchTarget(peer.peerId)
+          .switchTarget(peer.peerId, { signal })
           .then(async (result) => {
+            if (attemptIdRef.current !== attemptId || signal.aborted) return;
             if (!result.ok || !result.url) {
+              resetPendingSwitch({ abort: false });
               if (result.reason === "requires-remote-access") {
                 showError(t("computerSwitcher.requiresRemoteAccess"));
               } else if (result.reason === "tunnel-unavailable") {
@@ -462,9 +817,17 @@ export function ComputerSwitcher({
               }
               return;
             }
-            if (desktopBridge?.navigate !== undefined) {
-              await desktopBridge.navigate(result.url, {
+            if (!markNavigating(attemptId)) return;
+            const activeDesktopBridge = window.__codexhostDesktopHostSwitcher ?? desktopBridge;
+            if (activeDesktopBridge !== undefined) {
+              if (activeDesktopBridge.navigate === undefined) {
+                resetPendingSwitch({ abort: false });
+                showError(t("computerSwitcher.switchFailed"));
+                return;
+              }
+              await activeDesktopBridge.navigate(result.url, {
                 homeName: currentName,
+                ...(peerList?.localNodeId ? { homeNodeId: peerList.localNodeId } : {}),
                 ...(currentPlatform ? { homePlatform: currentPlatform } : {}),
               });
               return;
@@ -474,66 +837,100 @@ export function ComputerSwitcher({
               name: currentName,
               ...(currentPlatform ? { platform: currentPlatform } : {}),
             });
-            window.location.assign(nextUrl);
+            assignLocation(nextUrl);
           })
           .catch((error: unknown) => {
+            if (attemptIdRef.current !== attemptId || signal.aborted) return;
+            resetPendingSwitch({ abort: false });
             const detail = formatSwitchErrorDetail(error);
             showError(
               detail
                 ? t("computerSwitcher.switchFailedDetail", { detail })
                 : t("computerSwitcher.switchFailed"),
             );
-          })
-          .finally(() => setSwitching(false));
+          });
       }
     },
     [
       actionsById,
+      assignLocation,
+      beginSwitch,
       currentName,
       currentPlatform,
       desktopBridge,
+      markNavigating,
       openConnectDevices,
+      peerList?.localNodeId,
       relayBridge,
+      resetPendingSwitch,
       showError,
       t,
     ],
   );
 
   const handleTriggerClick = useCallback(() => {
-    if (androidBridge !== undefined) {
-      androidBridge.openHostSwitcher?.();
+    if (mobileBridge !== undefined) {
+      mobileBridge.openHostSwitcher?.();
       return;
     }
     const next = !menuOpen;
     setMenuOpen(next);
     if (next && connected) refreshPeers();
-  }, [androidBridge, connected, menuOpen, refreshPeers]);
+  }, [connected, menuOpen, mobileBridge, refreshPeers]);
+
+  const isSwitching = pendingTarget !== null;
+  const displayName = pendingTarget?.name ?? currentName;
+  const displayPlatform = pendingTarget !== null ? pendingTarget.platform : currentPlatform;
+  const triggerAriaLabel =
+    pendingTarget !== null
+      ? t(showConnectingHint ? "computerSwitcher.connectingTo" : "computerSwitcher.switchingTo", {
+          name: pendingTarget.name,
+        })
+      : currentName;
 
   const triggerButton = (
-    <Tooltip disabled={wide || menuOpen} label={currentName}>
+    <Tooltip disabled={wide || menuOpen} label={triggerAriaLabel}>
       <button
         type="button"
         className={css.trigger}
         data-wide={wide}
+        data-switching={isSwitching ? "true" : undefined}
         data-computer-switcher-trigger=""
-        aria-label={currentName}
-        aria-haspopup={androidBridge !== undefined ? "dialog" : "menu"}
-        aria-expanded={androidBridge !== undefined ? undefined : menuOpen}
-        disabled={switching}
+        aria-label={triggerAriaLabel}
+        aria-busy={isSwitching || undefined}
+        aria-haspopup={mobileBridge !== undefined ? "dialog" : "menu"}
+        aria-expanded={mobileBridge !== undefined ? undefined : menuOpen}
         onClick={handleTriggerClick}
       >
         <span className={css.triggerBadge} aria-hidden="true">
-          <OsPlatformIcon platform={currentPlatform} size={wide ? 14 : 16} />
+          {!wide && isSwitching ? (
+            <DotGridLoader className={css.collapsedDotGrid} />
+          ) : (
+            <OsPlatformIcon platform={displayPlatform} size={wide ? 14 : 16} />
+          )}
         </span>
         {wide ? (
           <>
-            <span className={css.triggerName}>{currentName}</span>
-            <ChevronsUpDown
-              size={14}
-              strokeWidth={1.7}
-              className={css.triggerChevron}
-              aria-hidden="true"
-            />
+            <span className={css.triggerLabelGroup}>
+              {isSwitching ? (
+                <TextShimmer
+                  active
+                  className={css.triggerShimmer}
+                  contentClassName={css.triggerShimmerContent}
+                >
+                  {displayName}
+                </TextShimmer>
+              ) : (
+                <span className={css.triggerName}>{displayName}</span>
+              )}
+            </span>
+            <span className={css.triggerTrailing} aria-hidden="true">
+              {isSwitching ? (
+                <DotGridLoader className={css.triggerDotGrid} />
+              ) : (
+                <UiIcon icon={ChevronsUpDownIcon} size={14} className={css.triggerChevron} />
+              )}
+            </span>
           </>
         ) : null}
       </button>
@@ -542,7 +939,7 @@ export function ComputerSwitcher({
 
   return (
     <div className={css.root} data-wide={wide}>
-      {androidBridge !== undefined ? (
+      {mobileBridge !== undefined ? (
         triggerButton
       ) : (
         <Menu

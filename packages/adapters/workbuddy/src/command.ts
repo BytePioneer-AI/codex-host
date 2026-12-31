@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { lstatSync, statSync } from "node:fs";
+import { lstatSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { CodeBuddyError, type CodeBuddyInvocationFactory } from "@codexhost/adapter-codebuddy";
 import {
@@ -56,7 +56,10 @@ interface WorkBuddyInvocationDependencies {
     mode: number;
     size: number;
     uid: number;
+    mtimeMs?: number;
   };
+  readDirectory?: (directory: string) => string[];
+  realpath?: (candidate: string) => string;
   getuid?: () => number | undefined;
   isFile?: (candidate: string) => boolean;
 }
@@ -112,9 +115,18 @@ function forwardableRootFile(
   const paths = targetPath(platform);
   try {
     const inspect = dependencies.lstat ?? lstatSync;
+    const resolveRealPath = dependencies.realpath ?? realpathSync;
     const uid = (dependencies.getuid ?? (() => process.getuid?.()))();
-    const parent = paths.dirname(candidate);
-    for (const directory of [paths.dirname(parent), parent]) {
+    const initialParent = paths.dirname(candidate);
+    let root = paths.dirname(initialParent);
+    // Windows users commonly relocate .workbuddy off C: via an NTFS junction (reported by lstat as a symlink).
+    // Resolve the root directory itself on win32, while still rejecting symlinks on auth/cache or target files.
+    if (platform === "win32" && inspect(root).isSymbolicLink()) {
+      root = resolveRealPath(root);
+    }
+    const parent = paths.join(root, paths.basename(initialParent));
+    const resolvedCandidate = paths.join(parent, paths.basename(candidate));
+    for (const directory of [root, parent]) {
       const metadata = inspect(directory);
       if (!metadata.isDirectory() || metadata.isSymbolicLink()) return;
       if (platform !== "win32") {
@@ -122,13 +134,13 @@ function forwardableRootFile(
         if (uid !== undefined && metadata.uid !== uid) return;
       }
     }
-    const metadata = inspect(candidate);
+    const metadata = inspect(resolvedCandidate);
     if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size <= 0) return;
     if (platform !== "win32") {
       if ((metadata.mode & 0o077) !== 0) return;
       if (uid !== undefined && metadata.uid !== uid) return;
     }
-    return candidate;
+    return resolvedCandidate;
   } catch {
     return;
   }
@@ -147,7 +159,8 @@ function migratedChinaAuthPath(
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
     // After logout the migrated root remains authoritative even without a session file.
     for (const suffix of [".migrated", ".logged-out"]) {
-      if (forwardableRootFile(auth + suffix, platform, dependencies)) return auth;
+      const resolvedMarker = forwardableRootFile(auth + suffix, platform, dependencies);
+      if (resolvedMarker) return resolvedMarker.slice(0, -suffix.length);
     }
     return;
   }
@@ -399,6 +412,8 @@ export function workBuddyInvocation(
     distribution,
     platform,
     readText,
+    undefined,
+    { readDirectory: dependencies.readDirectory, stat: dependencies.lstat },
   );
   const productConfigPath =
     bundle && rootSnapshot && !hasExplicitProductConfiguration(configuredEnvironment, platform)
@@ -429,6 +444,10 @@ export function workBuddyInvocation(
           : {}),
         ...(productConfigPath ? { [WORKBUDDY_PRODUCT_CONFIG_PATH_ENV]: productConfigPath } : {}),
         ...(liteOnly ? { CODEBUDDY_FORCE_LITE_WB_BUNDLE: "1" } : {}),
+        // The bundled CLI generates its `ai-title` only for a TTY or when this flag is set.
+        // ACP runs on pipes, so without the flag (which WorkBuddy Desktop passes to the same
+        // CLI) sessions never get a generated title and report the first prompt as the title.
+        CODEBUDDY_INCLUDE_TOPIC_MESSAGE: "1",
         ...(serve
           ? {
               CODEBUDDY_GATEWAY_AUTH: "password",

@@ -1,3 +1,7 @@
+:global([data-composer-chip]) {
+  user-select: none;
+}
+
 /* Shared inline reference treatment; hover does not change text metrics. */
 .reference {
   padding: 0 4px;

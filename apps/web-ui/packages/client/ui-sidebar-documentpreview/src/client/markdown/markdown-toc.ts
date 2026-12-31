@@ -37,19 +37,100 @@ const FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/u;
 const ATX_HEADING_RE = /^[ ]{0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/u;
 const SETEXT_UNDERLINE_RE = /^[ ]{0,3}(=+|-+)[ \t]*$/u;
 const BLOCKQUOTE_RE = /^[ ]{0,3}>/u;
-const LIST_OR_RULE_RE = /^[ ]{0,3}(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+|(?:[*_-][ \t]*){3,})$/u;
+const LIST_OR_RULE_RE = /^[ ]{0,3}(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+|(?:[*_-][ \t]*){3,}$)/u;
+
+function previousCodePoint(input: string, index: number): string {
+  const low = input.charCodeAt(index - 1);
+  if (low >= 0xdc00 && low <= 0xdfff && index >= 2) {
+    const high = input.charCodeAt(index - 2);
+    if (high >= 0xd800 && high <= 0xdbff) return input.slice(index - 2, index);
+  }
+  return input[index - 1] ?? "";
+}
+
+/**
+ * Replace global matches while testing the preceding code point without consuming it.
+ * Used in place of RegExp lookbehind assertions, which Safari 15 does not support.
+ */
+function replaceWithPreviousCheck(
+  input: string,
+  marker: string,
+  pattern: RegExp,
+  isBlockedPrevious: (previous: string) => boolean,
+  replace: (match: RegExpExecArray) => string,
+): string {
+  const sticky = new RegExp(pattern.source, `${pattern.flags.replace("g", "")}y`);
+  let output = "";
+  let cursor = 0;
+  let searchFrom = 0;
+  while (searchFrom <= input.length) {
+    const start = input.indexOf(marker, searchFrom);
+    if (start === -1) break;
+    if (isBlockedPrevious(previousCodePoint(input, start))) {
+      // Filter rejected boundaries before matching content so long runs of
+      // rejected markers stay linear instead of rescanning to the end each time.
+      searchFrom = start + 1;
+      continue;
+    }
+    sticky.lastIndex = start;
+    const match = sticky.exec(input);
+    if (match === null) {
+      // Retry from the next character so overlapping candidates can still match.
+      searchFrom = start + 1;
+      continue;
+    }
+    output += input.slice(cursor, start) + replace(match);
+    cursor = start + match[0].length;
+    searchFrom = cursor;
+  }
+  return output + input.slice(cursor);
+}
+
+const blockedByBackslash = (previous: string): boolean => previous === "\\";
+const blockedByWordOrBackslash = (previous: string): boolean => /[\p{L}\p{N}_\\]/u.test(previous);
 
 /** Strip common inline Markdown formatting so TOC labels read cleanly. */
 export function stripInlineMarkdown(raw: string): string {
-  return raw
+  // Code spans are set aside: `__init__` is literal text, not emphasis.
+  const code: string[] = [];
+  let text = raw
+    .replace(/`([^`]+)`/gu, (_, span: string) => `\u0000${code.push(span) - 1}\u0000`)
     .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
-    .replace(/\[([^\]]+)\]\[[^\]]*\]/gu, "$1")
-    .replace(/`([^`]+)`/gu, "$1")
-    .replace(/(\*\*|__)(.*?)\1/gu, "$2")
-    .replace(/(\*|_)(.*?)\1/gu, "$2")
+    .replace(/\[([^\]]+)\]\[[^\]]*\]/gu, "$1");
+  text = replaceWithPreviousCheck(
+    text,
+    "**",
+    /\*\*(?=\S)(.*?[^\s\\])\*\*/gu,
+    blockedByBackslash,
+    (match) => match[1]!,
+  );
+  text = replaceWithPreviousCheck(
+    text,
+    "*",
+    /\*(?=\S)(.*?[^\s\\])\*/gu,
+    blockedByBackslash,
+    (match) => match[1]!,
+  );
+  // Underscores inside a word, as in `foo_bar_baz`, are not emphasis.
+  text = replaceWithPreviousCheck(
+    text,
+    "__",
+    /__(?=\S)(.*?[^\s\\])__(?![\p{L}\p{N}])/gu,
+    blockedByWordOrBackslash,
+    (match) => match[1]!,
+  );
+  text = replaceWithPreviousCheck(
+    text,
+    "_",
+    /_(?=\S)(.*?[^\s\\])_(?![\p{L}\p{N}_])/gu,
+    blockedByWordOrBackslash,
+    (match) => match[1]!,
+  );
+  return text
     .replace(/~~(.*?)~~/gu, "$1")
     .replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/gu, "$1")
+    .replace(/\u0000(\d+)\u0000/gu, (_, index: string) => code[Number(index)] ?? "")
     .replace(/\s+/gu, " ")
     .trim();
 }
@@ -98,9 +179,16 @@ export function extractMarkdownHeadings(markdown: string): readonly MarkdownHead
     const text = stripInlineMarkdown(rawText);
     if (!text) return;
     const base = slugifyHeading(text);
-    const count = (seenSlugs.get(base) ?? 0) + 1;
-    seenSlugs.set(base, count);
-    const id = count === 1 ? base : `${base}-${count}`;
+    let id = base;
+    let suffix = seenSlugs.get(base);
+    if (suffix !== undefined) {
+      do {
+        id = `${base}-${++suffix}`;
+      } while (seenSlugs.has(id));
+      seenSlugs.set(base, suffix);
+    }
+    // Literal titles such as "Setup-2" share the namespace with generated suffixes.
+    seenSlugs.set(id, 1);
     headings.push({
       id,
       depth,

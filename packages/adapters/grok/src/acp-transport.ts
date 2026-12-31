@@ -1,9 +1,10 @@
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 
 import { sanitizeDiagnosticTail } from "@codexhost/harness-adapter";
+import { terminateWindowsProcessTree } from "@codexhost/harness-discovery";
 import type { HarnessPermissionModeId } from "@codexhost/shared-contracts";
 import {
   ClientSideConnection,
@@ -57,9 +58,11 @@ import {
 
 import {
   GROK_ASK_USER_QUESTION_METHOD,
+  GROK_EXIT_PLAN_MODE_METHOD,
+  parseGrokPlanApprovalRequest,
   parseGrokQuestionRequest,
-  type GrokQuestionRequest,
   type GrokQuestionResponse,
+  type GrokReverseRequest,
 } from "./grok-questions.js";
 import {
   grokHomeDir,
@@ -211,7 +214,7 @@ export interface GrokOpenResult {
   signals?: unknown;
 }
 interface ActivePrompt {
-  onQuestion(request: GrokQuestionRequest): Promise<GrokQuestionResponse>;
+  onQuestion(request: GrokReverseRequest): Promise<GrokQuestionResponse>;
   onEvent(event: GrokTransportEvent): void;
   onPermission(request: GrokPermissionRequest): Promise<RequestPermissionResponse>;
 }
@@ -282,12 +285,14 @@ function waitForExit(child: ChildProcessWithoutNullStreams, timeoutMs: number): 
   ]);
 }
 
-function signalProcessTree(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
+async function signalProcessTree(
+  child: ChildProcessWithoutNullStreams,
+  signal: NodeJS.Signals,
+): Promise<void> {
   if (!child.pid) return;
   if (process.platform === "win32") {
-    spawnSync("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"], {
-      stdio: "ignore",
-      windowsHide: true,
+    await terminateWindowsProcessTree(child.pid, {
+      hasExited: () => child.exitCode !== null || child.signalCode !== null,
     });
     return;
   }
@@ -1064,9 +1069,9 @@ export class GrokAcpTransport {
     }
     if (child?.stdin.writable) child.stdin.end();
     if (child && !(await waitForExit(child, this.#options.closeTimeoutMs))) {
-      signalProcessTree(child, "SIGTERM");
+      await signalProcessTree(child, "SIGTERM");
       if (!(await waitForExit(child, this.#options.closeTimeoutMs))) {
-        signalProcessTree(child, "SIGKILL");
+        await signalProcessTree(child, "SIGKILL");
         await waitForExit(child, this.#options.closeTimeoutMs);
       }
     }
@@ -1115,10 +1120,14 @@ export class GrokAcpTransport {
     method: string,
     params: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    if (method !== GROK_ASK_USER_QUESTION_METHOD) throw RequestError.methodNotFound(method);
-    let request: GrokQuestionRequest;
+    const planApproval = method === GROK_EXIT_PLAN_MODE_METHOD;
+    if (!planApproval && method !== GROK_ASK_USER_QUESTION_METHOD)
+      throw RequestError.methodNotFound(method);
+    let request: GrokReverseRequest;
     try {
-      request = parseGrokQuestionRequest(params);
+      request = planApproval
+        ? parseGrokPlanApprovalRequest(params)
+        : parseGrokQuestionRequest(params);
     } catch (error) {
       throw RequestError.invalidParams(undefined, errorText(error));
     }

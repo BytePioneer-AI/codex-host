@@ -304,12 +304,13 @@ export function hasUnseenScrollWrite(
  *
  * - Never compensates while `following` (the follow layout effect owns the floor)
  *   or while explicit navigation owns scroll position.
- * - On first measurement (`isFirstMeasure: true`), matches `@tanstack/virtual-core`'s
- *   built-in `item.start < scrollOffset` rule so an unmeasured row straddling the top
- *   fold on narrow mobile viewports does not yank every visible message below it.
- * - On re-measurement, skips during backward scroll and only compensates rows completely
- *   above the viewport (`item.end <= scrollOffset + 0.5`), preventing partially-visible
- *   streaming rows from pushing the reader downward.
+ * - On first measurement (`isFirstMeasure: true`), compensates any row starting
+ *   above the fold (`item.start < scrollOffset`) so estimate-to-actual deltas
+ *   above or straddling the top edge do not shift visible rows below it.
+ * - On re-measurement, compensates rows completely above the viewport
+ *   (`item.end <= scrollOffset + 0.5`) regardless of scroll direction, while
+ *   skipping rows straddling the top fold (`item.start < offset < item.end`)
+ *   so partially visible streaming or expanding content does not push the reader down.
  */
 export function shouldAdjustForRowResize(
   policy: Pick<FollowPolicyState, "mode" | "navigationOwnsPosition">,
@@ -327,10 +328,114 @@ export function shouldAdjustForRowResize(
   if (options?.isFirstMeasure) {
     return (item.start ?? item.end) < offset;
   }
-  if (options?.scrollDirection === "backward") {
+  return item.end <= offset + 0.5;
+}
+
+export function didVirtualizerAnchorOffsetChange(
+  prevOffset: number | null,
+  nextOffset: number | null,
+): boolean {
+  return prevOffset !== null && nextOffset !== null && Math.abs(nextOffset - prevOffset) > 0.01;
+}
+
+export interface VirtualizerResizeAdjustmentInput {
+  readonly policy: Pick<FollowPolicyState, "mode" | "inputHeld" | "navigationOwnsPosition">;
+  readonly item: {
+    readonly key: string | number | bigint;
+    readonly start?: number;
+    readonly end: number;
+  };
+  readonly instance: {
+    readonly scrollOffset: number | null;
+    readonly isScrolling: boolean;
+    readonly scrollDirection: "forward" | "backward" | null;
+    readonly itemSizeCache: ReadonlyMap<string | number | bigint, number>;
+    getMaxScrollOffset(): number;
+  };
+  readonly element: Pick<HTMLElement, "scrollTop" | "scrollHeight" | "clientHeight"> | null;
+  readonly isIOSWebKit: boolean;
+  readonly syncMeasuringTopOverscan: boolean;
+  readonly pendingAnchorCommit?: boolean;
+  readonly lastObservedTop?: number | null;
+}
+
+/**
+ * Shared `shouldAdjustScrollPositionOnItemSizeChange` predicate for Chat and Group Chat
+ * virtualizers.
+ *
+ * - Skips DOM unseen-scroll checks while iOS WebKit is holding adjustments in `_holdOffset`
+ *   (where `applyScrollAdjustment` never writes `el.scrollTop`).
+ * - Between `setOptions()` pre-writing `scrollOffset` for `anchorTo: "end"` and `_willUpdate()`
+ *   writing it to the DOM, compares `element.scrollTop` against `lastObservedTop` so newly
+ *   mounted top-overscan rows are not misclassified as unseen user scrolls while genuine
+ *   unseen scrolls remain blocked.
+ */
+export function shouldAdjustVirtualizerItemSizeChange(
+  input: VirtualizerResizeAdjustmentInput,
+): boolean {
+  const { instance, element, policy } = input;
+  const offset = instance.scrollOffset ?? 0;
+  if (
+    !shouldAdjustForRowResize(policy, input.item, offset, {
+      isFirstMeasure: !instance.itemSizeCache.has(input.item.key),
+      scrollDirection: instance.scrollDirection,
+    })
+  ) {
     return false;
   }
-  return item.end <= offset + 0.5;
+  const iosHoldingGesture =
+    input.isIOSWebKit &&
+    (instance.isScrolling || input.syncMeasuringTopOverscan || policy.inputHeld);
+  if (!iosHoldingGesture) {
+    let expectedDomTop: number;
+    if (input.pendingAnchorCommit && input.lastObservedTop != null) {
+      expectedDomTop = input.lastObservedTop;
+    } else {
+      const elementMax =
+        element === null ? 0 : Math.max(0, element.scrollHeight - element.clientHeight);
+      const holdOffset = element === null ? 0 : instance.getMaxScrollOffset() - elementMax;
+      expectedDomTop = offset - holdOffset;
+    }
+    if (hasUnseenScrollWrite(expectedDomTop, element)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * While tail-follow owns the scrollport, suppress implicit TanStack Virtual anchor/adjustment
+ * writes (`anchorTo: "end"` with `followOnAppend: false`) so folding process rows or replacing
+ * tail rows cannot yank `scrollTop` upward ahead of the follow layout effect.
+ */
+export function shouldSuppressVirtualizerAnchorWrite(
+  policy: Pick<FollowPolicyState, "mode">,
+  activeWriteCause: Exclude<ScrollCause, "reader"> | null,
+  options: { readonly adjustments?: number | undefined; readonly behavior?: string | undefined },
+): boolean {
+  return (
+    policy.mode === "following" &&
+    activeWriteCause === null &&
+    (options.adjustments !== undefined || options.behavior === undefined)
+  );
+}
+
+/**
+ * Record a `reflow` mark when a passive browser floor shrink (e.g. process folding) clamped
+ * `scrollTop` below `lastObservedTop`. Prevents a delayed async `scroll` event from being
+ * misclassified as upward reader input if `floor` grows before that event fires.
+ */
+export function recordPassiveClampReflow(
+  marks: ProgrammaticScrollMarks,
+  lastObservedTop: number | null,
+  currentTop: number,
+  generation: number,
+): boolean {
+  if (lastObservedTop !== null && Math.abs(currentTop - lastObservedTop) > 0.5) {
+    marks.record(currentTop, "reflow", generation);
+    return true;
+  }
+  return false;
 }
 
 export interface ProgrammaticScrollMark {
@@ -357,11 +462,20 @@ export class ProgrammaticScrollMarks {
 
   /**
    * Match an observed `scrollTop` against recorded targets within tolerance.
+   * When `generation` is provided, skips marks recorded under a different follow generation
+   * so stale passive reflow marks cannot swallow later reader scrolls.
    * Consumes the matching mark and any older stale marks preceding it.
    */
-  consume(observedTop: number, floor: number): Exclude<ScrollCause, "reader"> | null {
+  consume(
+    observedTop: number,
+    floor: number,
+    generation?: number,
+  ): Exclude<ScrollCause, "reader"> | null {
     for (let i = this.marks.length - 1; i >= 0; i -= 1) {
       const mark = this.marks[i]!;
+      if (generation !== undefined && mark.generation !== generation) {
+        continue;
+      }
       const clampedTarget = Math.max(0, Math.min(floor, mark.target));
       if (
         Math.abs(observedTop - mark.target) <= PROGRAMMATIC_SCROLL_TOLERANCE_PX ||

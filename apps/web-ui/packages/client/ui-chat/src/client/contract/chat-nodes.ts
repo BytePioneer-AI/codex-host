@@ -39,6 +39,8 @@ export interface AssistantChatData {
   readonly step: number;
   readonly blocks: readonly AssistantBlock[];
   readonly time: number;
+  /** True while at least one reply block is open before its `block-end` or settlement. */
+  readonly hasOpenReplyBlock?: boolean;
   readonly usage?: unknown;
   readonly finalNode?: AssistantMessageNode;
 }
@@ -95,7 +97,7 @@ export interface TurnTailChatData {
   readonly time: number;
   /** Last finalized content-bearing Assistant in this Turn. */
   readonly closing: FinalAssistantChatData | null;
-  /** Whether non-rendered later evidence makes the closing seq non-tail. */
+  /** Whether this Turn's end reason disallows branching/handoff at the turn boundary. */
   readonly branchUnavailable: boolean;
   /** Exact per-Turn accounting; absent when the loaded evidence is incomplete. */
   readonly tokenUsage?: TurnTokenUsage;

@@ -28,6 +28,22 @@ def digest(rows):
 def config(value):
     return json.loads(value) if isinstance(value, str) else dict(value or {})
 
+def derived_source(exported, policy):
+    # Canonical local rows rewrite source to 'local' on peer refresh while keeping the
+    # creating surface in created_source/policy; unrouted derived rows must carry an
+    # adoptable local surface so session.resume can bind them.
+    source = exported.get('source')
+    if isinstance(source, str) and source and source != 'local':
+        return source
+    for candidate in (
+        exported.get('created_source'),
+        policy.get('source') if isinstance(policy, dict) else None,
+        policy.get('platform') if isinstance(policy, dict) else None,
+    ):
+        if isinstance(candidate, str) and candidate in LEGACY_LOCAL_SOURCES:
+            return candidate
+    return 'cli'
+
 def user_text(row):
     view = user_originated_turn_view(row)
     if view is None: return None
@@ -53,6 +69,8 @@ def capture(db):
         conn.row_factory = sqlite3.Row
         rows = []
         native_rows = {}
+        original_ids = dict(conn.execute('SELECT display_identity, MIN(id) FROM messages WHERE session_id IN (' + ','.join('?' for _ in lineage) + ') AND display_identity IS NOT NULL GROUP BY display_identity',
+            tuple(lineage)).fetchall())
         for msg in display:
             row = conn.execute('SELECT * FROM messages WHERE id = ?', (msg['_row_id'],)).fetchone()
             if row is None:
@@ -61,11 +79,7 @@ def capture(db):
             if owner not in native_rows:
                 native_rows[owner] = {r['id']: r for r in db.get_messages(owner, include_inactive=True)}
             raw = dict(native_rows[owner][row['id']])
-            original = row['id']
-            if row['display_identity'] is not None:
-                original = conn.execute('SELECT MIN(id) FROM messages WHERE session_id IN (' + ','.join('?' for _ in lineage) + ') AND display_identity = ?',
-                    (*lineage, row['display_identity'])).fetchone()[0] or row['id']
-            raw['original_id'] = original
+            raw['original_id'] = original_ids.get(row['display_identity']) or row['id']
             if raw['role'] == 'user': raw['user_text'] = user_text(raw)
             elif raw['role'] == 'assistant':
                 visible = _history_to_messages([raw])
@@ -129,6 +143,7 @@ try:
         try:
             sid = db.resolve_resume_session_id(public_sid)
             exported, snapshot = capture(db)
+            policy = source_policy(db, sid) if p['operation'] == 'derive' else None
         finally: db.close()
         if p['operation'] in ('read', 'resolve'):
             result = snapshot
@@ -147,10 +162,21 @@ try:
                     raise HistoryFailure('checkpointNotFound', 'Hermes checkpoint no longer matches native history')
                 messages = messages[:boundary['count']]
             child = new_session_id()
+            source = derived_source(exported, policy)
             model_config = config(exported.get('model_config'))
             model_config['_branched_from'] = sid
-            payload = {**exported, 'id': child, 'parent_session_id': sid, 'model_config': model_config,
-                'messages': messages, 'title': None, 'ended_at': None, 'end_reason': None, 'archived': False}
+            if 'reasoning_config' not in model_config and isinstance(policy, dict):
+                policy_cfg = config(policy.get('config_json'))
+                agent_cfg = policy_cfg.get('agent')
+                effort = agent_cfg.get('reasoning_effort') if isinstance(agent_cfg, dict) else None
+                if isinstance(effort, str) and effort:
+                    from hermes_constants import parse_reasoning_effort
+                    reasoning = parse_reasoning_effort(effort)
+                    if reasoning is not None:
+                        model_config['reasoning_config'] = reasoning
+            payload = {**exported, 'id': child, 'source': source, 'parent_session_id': sid,
+                'model_config': model_config, 'messages': messages, 'title': None,
+                'ended_at': None, 'end_reason': None, 'archived': False}
             db = SessionDB()
             imported = False
             try:
@@ -160,7 +186,7 @@ try:
                 imported = True
                 # Native import resets ownership. Fill this NEW row only through the
                 # native COALESCE upsert, preserving source profile and working dir.
-                db.create_session(session_id=child, source=exported.get('source') or 'cli',
+                db.create_session(session_id=child, source=source,
                     cwd=exported.get('cwd'), profile_name=exported.get('profile_name'), parent_session_id=sid)
                 tools = exported.get('tool_names')
                 if isinstance(tools, str): tools = json.loads(tools)

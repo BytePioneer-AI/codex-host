@@ -18,7 +18,7 @@ import { startServer } from "../support/server.ts";
 
 it(
   "previews DOCX and PPTX using an official engine download from a relocated release",
-  { timeout: 240_000 },
+  { timeout: 840_000 },
   async (t) => {
     assert.ok(process.argv[2], "Pass the built npm platform package directory");
     const root = mkdtempSync(join(tmpdir(), "office-release-smoke-"));
@@ -122,7 +122,8 @@ it(
     await page.getByRole("button", { name: "sample.docx", exact: true }).click();
     await page.getByText(/正在下载 Office|Downloading the Office/u).waitFor();
     await page.goto("about:blank");
-    const deadline = Date.now() + 150_000;
+    // Bound this smoke test even though a progressing download has no total deadline.
+    const deadline = Date.now() + 660_000;
     while (!installedAt) {
       assert.ok(Date.now() < deadline, "download did not complete after leaving the page");
       await new Promise((done) => setTimeout(done, 50));

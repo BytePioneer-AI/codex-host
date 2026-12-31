@@ -1,4 +1,4 @@
-/** Busy-Enter preference stored in the Host user-settings document. */
+/** Composer preferences stored in the Host user-settings document. */
 
 import z from "@deepseek-ai/schemastery";
 
@@ -17,15 +17,22 @@ export type BusyEnterBehavior = (typeof BUSY_ENTER_BEHAVIORS)[number];
 /** Default preserves Enter-as-Queue for running conversations. */
 export const DEFAULT_BUSY_ENTER_BEHAVIOR: BusyEnterBehavior = "queue";
 
+export const PASTE_MARKDOWN_FIELD = "pasteMarkdownMode";
+export const PASTE_MARKDOWN_MODES = ["rendered", "plain"] as const;
+export type PasteMarkdownMode = (typeof PASTE_MARKDOWN_MODES)[number];
+export const DEFAULT_PASTE_MARKDOWN_MODE: PasteMarkdownMode = "rendered";
+
 /** Durable conversation section shared by the Host schema and the browser scope. */
 export interface ConversationSettings {
   /** Delivery mode for plain Enter while the addressed agent is busy. */
   busyEnter: BusyEnterBehavior;
+  pasteMarkdownMode: PasteMarkdownMode;
 }
 
 /** Durable conversation schema; also the wire envelope the browser scope validates against. */
 export const ConversationSettingsFields = {
   [BUSY_ENTER_FIELD]: z.union([...BUSY_ENTER_BEHAVIORS]).default(DEFAULT_BUSY_ENTER_BEHAVIOR),
+  [PASTE_MARKDOWN_FIELD]: z.union([...PASTE_MARKDOWN_MODES]).default(DEFAULT_PASTE_MARKDOWN_MODE),
 };
 
 /** Schema for shared configuration values. */

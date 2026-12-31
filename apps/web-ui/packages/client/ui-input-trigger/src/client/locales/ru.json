@@ -1,0 +1,14 @@
+{
+  "command": "Команды",
+  "crumbs.aria": "Навигация по папкам",
+  "drill.aria": "Открыть папку",
+  "drill.hint": "Открыть папку",
+  "drill.key": "Tab",
+  "loading": "Загрузка…",
+  "search.aria": "Меню поиска",
+  "search.empty": "Нет совпадений",
+  "search.placeholder": "Поиск команд, навыков, Session или агентов…",
+  "skill": "Навыки",
+  "subagent": "Субагенты",
+  "suggestions.aria": "Подсказки триггера"
+}

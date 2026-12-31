@@ -23,7 +23,7 @@
 - **模型速度**：`model` 可带速度后缀，`gpt-5.4~fast` 对应 Codex 原生 `/fast`（`serviceTier: "priority"`），`~ultrafast` 对应 Ultrafast；Harness 通过 `fastModel` 声明非分级的 Fast 变体时，直接保存该变体的模型 ID。角色编辑器在「思考强度」旁提供「速度」选择：只有所选模型在目录中声明了 Fast 或 Ultrafast 变体时才可选，否则置灰并说明原因（Harness 没有任何支持快速模式的模型、尚未选择具体模型、所选模型不支持）；切换到不支持当前速度的模型时回到「标准」；已保存的速度若不在当前目录能力内（例如手写 `~fast` 或模型下线），保留该值并标记「不可用」、显示原因，用户可手动改回「标准」，编辑器不会静默改写。Web 目录与 Desktop 目录（Codex `model/list` 的 `serviceTiers` 与插件目录的 `fastModel` / Ultrafast 引用）提供相同的 `fastModel` / `ultrafastModel` 字段。速度与思考强度相互独立，随 `model` 一起在 `thread/start`、群聊成员与委派创建时生效。
 - **原子写入与容错**：`packages/host-runtime/src/role-store.ts` 以临时文件加 `rename` 原子写入，跳过格式损坏的单个文件并在诊断日志记录原因，不阻塞其余角色读取。
 - **目录监听与热刷新**：Host 启动时通过 `RoleStore.watch` 监听 `<codexhost-data-dir>/roles/` 目录中的非隐藏 `.md` 文件变更（防抖 120ms，忽略 `.write.lock`、`.initialized.json`、`.catalog-cache.json`、`.likes.json` 与 `.tmp` 临时文件），在磁盘增删改或 Host RPC 保存/删除角色后广播 `codexhost/roles/changed`（Client Channel `roles-changed` 事件与 JSON-RPC 通知），Web Server 透传至 `EventHub`，Desktop `renderer-extension` 同步刷新角色画廊与选择器。
-- **一次性内置播种**：目录首次初始化时写入 `.initialized.json` 并按当前语言环境（`zh*` 中文，其余英文）播种 3 个可自由编辑和删除的内置角色（`lead` 总控工程师 / Lead Engineer、`reviewer` 代码审查员 / Code Reviewer、`frontend-designer` 前端设计师 / Frontend Designer）；后续删除或修改不会重新复活。
+- **一次性内置播种**：目录首次初始化时写入 `.initialized.json` 并按当前语言环境（`zh*` 中文，其余英文）播种 5 个可自由编辑和删除的内置角色（`lead` 总控工程师 / Lead Engineer、`group-lead` 群聊总控 / Group Lead、`group-moderator` 群聊主持 / Group Moderator、`reviewer` 代码审查员 / Code Reviewer、`frontend-designer` 前端设计师 / Frontend Designer）；后续删除或修改不会重新复活。其中前三个角色按场景互斥划分：`lead` 面向 1:1 单聊并行委派，`group-lead` 面向领队模式工程/项目群聊交付，`group-moderator` 面向多模型方案评审与选型讨论。
 
 ## 角色只读与校验 CLI
 
@@ -48,7 +48,7 @@
 - **数据源与镜像**：复用 `BytePioneer-AI/codexhost-extensions-registry` 仓库中的 `roles-catalog.json` 与 `roles/assets/`，Host 端 `RoleCatalogService`（`packages/host-runtime/src/role-catalog.ts`）与 Web 端 `serveCatalogRoleAvatar`（`packages/web-server/src/role-avatars-http.ts`）并行竞速拉取 GitHub Raw 与多个 jsDelivr 节点（`cdn`、`fastly`、`gcore`），首个通过校验的响应胜出后立即中止其余请求，并用 `roleCatalogDocumentSchema` / 图片魔数严格校验（每条角色的 `name` 与 `description` 须同时提供 `en` 与 `zh-CN`，支持可选 `recommendedHarnessId`，`instructions` 正文不限语种）。
 - **点赞计数与额度保护**：复用现有插件统计服务 `https://ext-stats.chost.dev`（`GET /roles/likes.json` 走 D1 + 5 分钟 Cloudflare Edge Cache，`POST /roles/like` 仅存匿名聚合计数、无设备 ID/IP）；Host 端以 `<codexhost-data-dir>/roles/.likes.json` 记录当前用户对每个角色的已点次数（上限 5 次），并在拉取角色库时非阻塞并发附带点赞数。
 - **缓存与降级**：内存与磁盘缓存（`<codexhost-data-dir>/roles/.catalog-cache.json`）5 分钟内直接命中；网络不可用时回退至 7 天内的磁盘缓存并标记 `stale: true`。
-- **不静默覆盖与更新对比**：本地默认三角色仍仅在首次初始化时播种一次；精选角色库中的官方或社区角色由用户按需预览并手动添加（若作者指定了 `recommendedHarnessId` 且本机已安装则自动预选，未安装时回退至本机默认 Harness）。遇到本地已有同 `slug` 角色且线上存在较新改动时，卡片显示「有更新」提示，预览弹窗默认展示基础信息与指令正文的行级 Diff，由用户明确选择「更新覆盖」（保留当前绑定的 Harness/Model/Thinking）或「另存为副本」。
+- **不静默覆盖与更新对比**：本地默认五角色仍仅在首次初始化时播种一次；精选角色库中的官方或社区角色由用户按需预览并手动添加（若作者指定了 `recommendedHarnessId` 且本机已安装则自动预选，未安装时回退至本机默认 Harness）。遇到本地已有同 `slug` 角色且线上存在较新改动时，卡片显示「有更新」提示，预览弹窗默认展示基础信息与指令正文的行级 Diff，由用户明确选择「更新覆盖」（保留当前绑定的 Harness/Model/Thinking）或「另存为副本」。
 
 ## Thread 创建、首轮注入与不可变快照
 

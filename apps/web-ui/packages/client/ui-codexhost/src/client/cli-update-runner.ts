@@ -7,6 +7,7 @@ import type {
   CodexInstallationReasonCode,
   CodexInstallationState,
   CodexInstallationTask,
+  HarnessInstallationErrorKind,
   HarnessInstallationState,
   HarnessInstallationTask,
 } from "@codexhost/shared-contracts";
@@ -25,7 +26,7 @@ import {
 
 export const CLI_UPDATE_POLL_INTERVAL_MS = 500;
 const CLI_UPDATE_RPC_TIMEOUT_MS = 15_000;
-const CLI_UPDATE_DIRECT_TIMEOUT_MS = 660_000;
+const CLI_UPDATE_DIRECT_TIMEOUT_MS = 1_860_000;
 const CLI_CHECK_CONCURRENCY = 1;
 const CLI_CHECK_RPC_TIMEOUT_MS = 12_000;
 
@@ -156,7 +157,10 @@ export async function fetchCliUpdates(
 }
 
 export type CliUpdateErrorKind =
-  Exclude<CodexInstallationReasonCode, "ok" | "alreadyInstalled"> | "unsupported" | "failed";
+  | Exclude<CodexInstallationReasonCode, "ok" | "alreadyInstalled">
+  | HarnessInstallationErrorKind
+  | "unsupported"
+  | "failed";
 
 export type CliUpdateItemStatus = "idle" | "updating" | "confirming" | "updated" | "failed";
 
@@ -172,6 +176,8 @@ export interface CliUpdateRow {
   readonly verifiedVersion?: string;
   readonly errorKind?: CliUpdateErrorKind;
   readonly errorMessage?: string;
+  readonly errorDetail?: string;
+  readonly manualUpdateCommand?: string;
 }
 
 export interface CliUpdateRunnerSnapshot {
@@ -223,6 +229,8 @@ interface TrackedItemState {
   readonly verifiedVersion?: string;
   readonly errorKind?: CliUpdateErrorKind;
   readonly errorMessage?: string;
+  readonly errorDetail?: string;
+  readonly manualUpdateCommand?: string;
 }
 
 function isMethodNotFoundError(error: unknown): boolean {
@@ -301,7 +309,17 @@ export function createCliUpdateTransport(options?: {
         }
       }
       if (task.status === "failed") {
-        throw new HostRpcError(task.error.message, task.error.code);
+        const data =
+          task.error.reason || task.error.detail || task.error.manualUpdateCommand
+            ? {
+                ...(task.error.reason ? { reason: task.error.reason } : {}),
+                ...(task.error.detail ? { detail: task.error.detail } : {}),
+                ...(task.error.manualUpdateCommand
+                  ? { manualUpdateCommand: task.error.manualUpdateCommand }
+                  : {}),
+              }
+            : undefined;
+        throw new HostRpcError(task.error.message, task.error.code, data);
       }
       return task.result;
     },
@@ -331,7 +349,17 @@ export function createCliUpdateTransport(options?: {
         }
       }
       if (task.status === "failed") {
-        throw new HostRpcError(task.error.message, task.error.code);
+        const data =
+          task.error.reason || task.error.detail || task.error.manualUpdateCommand
+            ? {
+                ...(task.error.reason ? { reason: task.error.reason } : {}),
+                ...(task.error.detail ? { detail: task.error.detail } : {}),
+                ...(task.error.manualUpdateCommand
+                  ? { manualUpdateCommand: task.error.manualUpdateCommand }
+                  : {}),
+              }
+            : undefined;
+        throw new HostRpcError(task.error.message, task.error.code, data);
       }
       return task.result;
     },
@@ -419,9 +447,48 @@ function normalizeCodexErrorKind(
 
 function sanitizeErrorMessage(value: unknown): string | undefined {
   const raw = value instanceof Error ? value.message : typeof value === "string" ? value : "";
-  const trimmed = raw.trim().replace(/\s+/gu, " ");
+  const trimmed = raw
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join("\n");
   if (trimmed.length === 0) return undefined;
-  return trimmed.length > 140 ? `${trimmed.slice(0, 137)}…` : trimmed;
+  return trimmed.length > 360 ? `${trimmed.slice(0, 357)}…` : trimmed;
+}
+
+function isHarnessErrorKind(value: unknown): value is HarnessInstallationErrorKind {
+  return (
+    value === "timeout" ||
+    value === "command_failed" ||
+    value === "not_installed" ||
+    value === "version_unconfirmed"
+  );
+}
+
+function extractStructuredErrorDetails(error: unknown): {
+  readonly reason?: HarnessInstallationErrorKind;
+  readonly detail?: string;
+  readonly manualUpdateCommand?: string;
+} {
+  if (typeof error !== "object" || error === null) return {};
+  const source =
+    "data" in error && typeof error.data === "object" && error.data !== null
+      ? (error.data as Record<string, unknown>)
+      : (error as Record<string, unknown>);
+  const reason = isHarnessErrorKind(source.reason) ? source.reason : undefined;
+  const detail =
+    typeof source.detail === "string" ? sanitizeErrorMessage(source.detail) : undefined;
+  const rawCommand =
+    typeof source.manualUpdateCommand === "string" ? source.manualUpdateCommand.trim() : "";
+  const manualUpdateCommand =
+    rawCommand.length > 0 && rawCommand.length <= 512 && !/[\r\n]/u.test(rawCommand)
+      ? rawCommand
+      : undefined;
+  return {
+    ...(reason ? { reason } : {}),
+    ...(detail ? { detail } : {}),
+    ...(manualUpdateCommand ? { manualUpdateCommand } : {}),
+  };
 }
 
 export function createCliUpdateRunner(options?: {
@@ -461,6 +528,8 @@ export function createCliUpdateRunner(options?: {
           ...(state.verifiedVersion ? { verifiedVersion: state.verifiedVersion } : {}),
           ...(state.errorKind ? { errorKind: state.errorKind } : {}),
           ...(state.errorMessage ? { errorMessage: state.errorMessage } : {}),
+          ...(state.errorDetail ? { errorDetail: state.errorDetail } : {}),
+          ...(state.manualUpdateCommand ? { manualUpdateCommand: state.manualUpdateCommand } : {}),
         });
       } else {
         rows.push({
@@ -489,6 +558,8 @@ export function createCliUpdateRunner(options?: {
         ...(state.verifiedVersion ? { verifiedVersion: state.verifiedVersion } : {}),
         ...(state.errorKind ? { errorKind: state.errorKind } : {}),
         ...(state.errorMessage ? { errorMessage: state.errorMessage } : {}),
+        ...(state.errorDetail ? { errorDetail: state.errorDetail } : {}),
+        ...(state.manualUpdateCommand ? { manualUpdateCommand: state.manualUpdateCommand } : {}),
       });
     }
 
@@ -677,6 +748,12 @@ export function createCliUpdateRunner(options?: {
             result.reasonCode !== "ok" &&
             result.reasonCode !== "alreadyInstalled"
           ) {
+            const errorKind: CliUpdateErrorKind =
+              result.reasonCode === "failed" && result.errorReason
+                ? result.errorReason
+                : normalizeCodexErrorKind(result.reasonCode);
+            const errorDetail = sanitizeErrorMessage(result.errorDetail);
+            const errorMessage = sanitizeErrorMessage(result.message);
             tracked.set(harnessId, {
               harnessId: target.harnessId,
               harnessName: target.harnessName,
@@ -684,15 +761,19 @@ export function createCliUpdateRunner(options?: {
               latestVersion: result.latestVersion || target.latestVersion,
               status: "failed",
               fromVersion,
-              errorKind: normalizeCodexErrorKind(result.reasonCode),
-              ...(sanitizeErrorMessage(result.message)
-                ? { errorMessage: sanitizeErrorMessage(result.message) }
+              errorKind,
+              ...(errorMessage ? { errorMessage } : {}),
+              ...(errorDetail ? { errorDetail } : {}),
+              ...(result.manualUpdateCommand
+                ? { manualUpdateCommand: result.manualUpdateCommand }
                 : {}),
             });
             cache.notify();
             return "failed";
           }
           if (result.updateAvailable) {
+            const errorDetail = sanitizeErrorMessage(result.errorDetail);
+            const errorMessage = sanitizeErrorMessage(result.message);
             tracked.set(harnessId, {
               harnessId: target.harnessId,
               harnessName: target.harnessName,
@@ -700,9 +781,11 @@ export function createCliUpdateRunner(options?: {
               latestVersion: result.latestVersion || target.latestVersion,
               status: "failed",
               fromVersion,
-              errorKind: "failed",
-              ...(sanitizeErrorMessage(result.message)
-                ? { errorMessage: sanitizeErrorMessage(result.message) }
+              errorKind: result.errorReason ?? "version_unconfirmed",
+              ...(errorMessage ? { errorMessage } : {}),
+              ...(errorDetail ? { errorDetail } : {}),
+              ...(result.manualUpdateCommand
+                ? { manualUpdateCommand: result.manualUpdateCommand }
                 : {}),
             });
             cache.notify();
@@ -771,6 +854,10 @@ export function createCliUpdateRunner(options?: {
         return "updated";
       } catch (error) {
         const message = sanitizeErrorMessage(error);
+        const structured = extractStructuredErrorDetails(error);
+        const errorKind: CliUpdateErrorKind = isUnsupportedInstallationError(error)
+          ? "unsupported"
+          : (structured.reason ?? "failed");
         tracked.set(harnessId, {
           harnessId: target.harnessId,
           harnessName: target.harnessName,
@@ -778,8 +865,12 @@ export function createCliUpdateRunner(options?: {
           latestVersion: target.latestVersion,
           status: "failed",
           fromVersion,
-          errorKind: isUnsupportedInstallationError(error) ? "unsupported" : "failed",
+          errorKind,
           ...(message ? { errorMessage: message } : {}),
+          ...(structured.detail ? { errorDetail: structured.detail } : {}),
+          ...(structured.manualUpdateCommand
+            ? { manualUpdateCommand: structured.manualUpdateCommand }
+            : {}),
         });
         return "failed";
       } finally {

@@ -14,6 +14,7 @@ import {
 } from "@codexhost/desktop-control/renderer-bindings";
 import { createRendererHostClients } from "./renderer-host-clients.js";
 import { installIdleReleasePreferenceSync } from "./renderer-idle-release-preference.js";
+import { installDesktopProjectSync } from "./desktop-project-sync.js";
 import { installRendererHarnessPreferenceSync } from "./renderer-harness-preferences.js";
 import {
   encodeHarnessPluginRoute,
@@ -755,6 +756,7 @@ export function installCurrentRendererAdapter(): {
   const usageSubscription = createThreadUsageSubscriptionRelay();
   const harnessAccountsSubscription = createHarnessAccountsSubscriptionRelay();
   const idleReleaseSync = installIdleReleasePreferenceSync(window);
+  const desktopProjectSync = installDesktopProjectSync(window);
   const preferencesSync = installRendererHarnessPreferenceSync(window);
   const clients = createRendererHostClients(() => window.__codexhostHostRoutingV1, window);
   // Each Host owns its Harness order and Main/More layout. Settings → Connections edits the
@@ -797,6 +799,7 @@ export function installCurrentRendererAdapter(): {
     // client keeps updating a page that stays open.
     harnessAccountsSubscription.connect(client ?? localClient);
     idleReleaseSync.connect(localClient);
+    desktopProjectSync.connect(localClient);
     if (!disposed) {
       // Existing syncs reconnect too, so a Host that left discovery drops its stale client and
       // its store stops reporting "ready".
@@ -925,8 +928,49 @@ export function installCurrentRendererAdapter(): {
     selectThreadPermissionMode: (input: ThreadPermissionModeSelectParams) =>
       currentModelClient().selectThreadPermissionMode(input),
     checkUpdate: () => settingsModelClient().checkUpdate(),
-    startUpdate: () => settingsModelClient().startUpdate(),
+    startUpdate: (params?: Parameters<RendererModelClient["startUpdate"]>[0]) =>
+      settingsModelClient().startUpdate({ ...params, restartTarget: "desktop" }),
     readUpdateStatus: () => settingsModelClient().readUpdateStatus(),
+    restartWhenIdle: async (
+      params?: Parameters<NonNullable<RendererModelClient["restartWhenIdle"]>>[0],
+    ) => {
+      const client = settingsModelClient();
+      if (!client.restartWhenIdle) {
+        throw new Error("Restart when idle is unavailable");
+      }
+      return client.restartWhenIdle({ ...params, restartTarget: "desktop" });
+    },
+    cancelRestartWhenIdle: async () => {
+      const client = settingsModelClient();
+      if (!client.cancelRestartWhenIdle) {
+        throw new Error("Cancel restart when idle is unavailable");
+      }
+      return client.cancelRestartWhenIdle();
+    },
+    readUpdateRecovery: async () => {
+      const client = settingsModelClient();
+      return (await client.readUpdateRecovery?.()) ?? null;
+    },
+    dismissUpdateRecovery: async () => {
+      const client = settingsModelClient();
+      return (await client.dismissUpdateRecovery?.()) ?? { dismissed: false };
+    },
+    readUpdatePreferences: async () => {
+      const client = settingsModelClient();
+      if (!client.readUpdatePreferences) {
+        throw new Error("Update preferences are unavailable");
+      }
+      return client.readUpdatePreferences();
+    },
+    setUpdatePreferences: async (
+      params: Parameters<NonNullable<RendererModelClient["setUpdatePreferences"]>>[0],
+    ) => {
+      const client = settingsModelClient();
+      if (!client.setUpdatePreferences) {
+        throw new Error("Update preferences are unavailable");
+      }
+      return client.setUpdatePreferences(params);
+    },
     async getGitHubStarStatus() {
       const client = disposed ? null : clients.forHost("local");
       return (await client?.getGitHubStarStatus?.()) ?? { ghAvailable: false, starred: false };
@@ -1193,6 +1237,7 @@ export function installCurrentRendererAdapter(): {
         () => usageSubscription.dispose(),
         () => harnessAccountsSubscription.dispose(),
         () => idleReleaseSync.dispose(),
+        () => desktopProjectSync.dispose(),
         () => preferencesSync.dispose(),
       ];
       selectedPolicies.clear();

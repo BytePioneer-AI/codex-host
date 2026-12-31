@@ -69,7 +69,18 @@ import type { ModelSelectInjected } from "./slots.ts";
 import css from "./ModelSelect.module.css";
 import { orderModelProviders } from "./provider-order.ts";
 import { isModelRoute, modelRowSelection } from "./fast-model.ts";
-import { en, type ModelKey } from "./locales.ts";
+import type { ModelKey } from "./locales.ts";
+
+const CODEX_EFFORT_KEYS: ReadonlySet<string> = new Set([
+  "codex.effort.none",
+  "codex.effort.minimal",
+  "codex.effort.low",
+  "codex.effort.medium",
+  "codex.effort.high",
+  "codex.effort.xhigh",
+  "codex.effort.max",
+  "codex.effort.ultra",
+]);
 
 /** The primary Thinking card stays mounted while its Model sibling is open. */
 type Pane = "root" | "model";
@@ -242,7 +253,7 @@ export function ModelSelect({
                 key: `effort:${effort.id}`,
                 effort: effort.id,
                 label:
-                  currentChoice?.group.id === "codex" && Object.hasOwn(en, key)
+                  currentChoice?.group.id === "codex" && CODEX_EFFORT_KEYS.has(key)
                     ? t(key)
                     : effort.name,
               };
@@ -257,11 +268,27 @@ export function ModelSelect({
         : undefined
       : (effortChoices.find((level) => level.effort === effectiveEffort)?.label ?? effectiveEffort);
   const { pending } = state;
-  const busy = pending !== null;
+  const optimisticDraft = state.isBlank && state.optimistic === true;
+  const busy = pending !== null && state.pendingSource !== "harness" && !optimisticDraft;
 
   const reload = (): void => {
     lastActionRef.current = "load";
     load();
+  };
+
+  const retryLoad = (): void => {
+    lastActionRef.current = "load";
+    if (!refreshModels) {
+      load();
+      return;
+    }
+    if (refreshingModels || busy) return;
+    setRefreshingModels(true);
+    void refreshModels(state.current?.provider ?? state.boundHarnessId ?? undefined)
+      .catch(() => {
+        /* surfaced on the store */
+      })
+      .finally(() => setRefreshingModels(false));
   };
 
   useEffect(() => {
@@ -397,7 +424,7 @@ export function ModelSelect({
     if (state.current === null) paneFocus.current = "model";
     setPane(state.current === null ? "model" : "root");
     setOpen(true);
-    reload();
+    if (state.status === "idle") reload();
   };
 
   const changeQuery = (next: string): void => {
@@ -633,20 +660,35 @@ export function ModelSelect({
     if (!setFavorite || favoritePending || state.preferencesAvailable === false) return;
     setFavoritePending(true);
     void setFavorite(provider, model, !favorites.has(key))
-      .catch((error) =>
-        report(
-          t("error.action", { message: error instanceof Error ? error.message : String(error) }),
-        ),
-      )
+      .catch((error) => {
+        toastSeq.current += 1;
+        setToast({
+          seq: toastSeq.current,
+          text: t("error.action", {
+            message: error instanceof Error ? error.message : String(error),
+          }),
+        });
+      })
       .finally(() => setFavoritePending(false));
   };
 
+  const visibleFailures = state.failures.filter((failure) => {
+    if (failure.id === state.current?.provider) return true;
+    if (refreshModels && failure.credentialAccessRequired) return true;
+    if (state.current === null && choices.length === 0) {
+      return state.boundHarnessId === null || failure.id === state.boundHarnessId;
+    }
+    return false;
+  });
   const waiting = state.current === null && state.status === "loading";
+  const loadFailed =
+    state.current === null &&
+    (state.status === "error" || (choices.length === 0 && visibleFailures.length > 0));
   const modelLabel = waiting
     ? t("trigger.loading")
     : (currentChoice?.model.name ??
       (state.current === null
-        ? t("trigger.fallback")
+        ? t(loadFailed ? "trigger.loadFailed" : "trigger.fallback")
         : `${state.current.provider}/${state.current.model}`));
   const triggerLabel = effortLabel === undefined ? modelLabel : `${modelLabel} · ${effortLabel}`;
   const triggerAria = waiting
@@ -778,7 +820,9 @@ export function ModelSelect({
                         if (refreshingModels || busy) return;
                         lastActionRef.current = "load";
                         setRefreshingModels(true);
-                        void refreshModels(state.current?.provider)
+                        void refreshModels(
+                          state.current?.provider ?? state.boundHarnessId ?? undefined,
+                        )
                           .catch(() => {
                             /* surfaced on the store */
                           })
@@ -849,65 +893,62 @@ export function ModelSelect({
                 {state.error !== null && lastActionRef.current === "load" && (
                   <div className={css.error}>
                     <span>{t("error.action", { message: state.error })}</span>
-                    <button type="button" className={css.retry} onClick={reload}>
+                    <button
+                      type="button"
+                      className={css.retry}
+                      disabled={refreshingModels}
+                      onClick={retryLoad}
+                    >
                       {t("action.reload")}
                     </button>
                   </div>
                 )}
-                {state.failures
-                  .filter(
-                    (failure) =>
-                      failure.id === state.current?.provider ||
-                      (refreshModels && failure.credentialAccessRequired),
-                  )
-                  .map((failure) => (
-                    <div className={css.warning} key={failure.id}>
-                      <span>
-                        {t("warning.groupLoad", {
-                          name:
-                            failure.id === "deepseek-account"
-                              ? t("provider.account")
-                              : failure.name,
-                          message: failure.message,
-                        })}
-                      </span>
-                      {failure.credentialAccessRequired && refreshModels ? (
-                        <button
-                          type="button"
-                          className={css.retry}
-                          disabled={refreshingModels}
-                          onClick={() => {
-                            lastActionRef.current = "load";
-                            setRefreshingModels(true);
-                            void refreshModels(failure.id)
-                              .catch(() => undefined)
-                              .finally(() => setRefreshingModels(false));
-                          }}
-                        >
-                          {t("action.refreshModels")}
-                        </button>
-                      ) : refreshModels ? (
-                        <button
-                          type="button"
-                          className={css.retry}
-                          disabled={refreshingModels}
-                          onClick={() => {
-                            lastActionRef.current = "load";
-                            setRefreshingModels(true);
-                            void refreshModels(failure.id)
-                              .catch(() => undefined)
-                              .finally(() => setRefreshingModels(false));
-                          }}
-                        >
-                          {t("action.reload")}
-                        </button>
-                      ) : (
-                        <button type="button" className={css.retry} onClick={reload}>
-                          {t("action.reload")}
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                {visibleFailures.map((failure) => (
+                  <div className={css.warning} key={failure.id}>
+                    <span>
+                      {t("warning.groupLoad", {
+                        name:
+                          failure.id === "deepseek-account" ? t("provider.account") : failure.name,
+                        message: failure.message,
+                      })}
+                    </span>
+                    {failure.credentialAccessRequired && refreshModels ? (
+                      <button
+                        type="button"
+                        className={css.retry}
+                        disabled={refreshingModels}
+                        onClick={() => {
+                          lastActionRef.current = "load";
+                          setRefreshingModels(true);
+                          void refreshModels(failure.id)
+                            .catch(() => undefined)
+                            .finally(() => setRefreshingModels(false));
+                        }}
+                      >
+                        {t("action.refreshModels")}
+                      </button>
+                    ) : refreshModels ? (
+                      <button
+                        type="button"
+                        className={css.retry}
+                        disabled={refreshingModels}
+                        onClick={() => {
+                          lastActionRef.current = "load";
+                          setRefreshingModels(true);
+                          void refreshModels(failure.id)
+                            .catch(() => undefined)
+                            .finally(() => setRefreshingModels(false));
+                        }}
+                      >
+                        {t("action.reload")}
+                      </button>
+                    ) : (
+                      <button type="button" className={css.retry} onClick={reload}>
+                        {t("action.reload")}
+                      </button>
+                    )}
+                  </div>
+                ))}
                 <SlidingListHighlight
                   id={`${id}-models`}
                   className={clsx(css.groups, "scrollable")}
@@ -975,7 +1016,8 @@ export function ModelSelect({
                               <span className={css.modelName}>{model.name}</span>
                             </span>
                             <span className={css.check}>
-                              {pending?.provider === group.id &&
+                              {busy &&
+                              pending?.provider === group.id &&
                               isModelRoute(model, pending.model) ? (
                                 <StateDot state="ongoing" />
                               ) : selected ? (
@@ -1005,11 +1047,14 @@ export function ModelSelect({
                     }),
                   )}
                 </SlidingListHighlight>
-                {state.status === "ready" && filteredGroups.length === 0 && (
-                  <div className={css.empty} role="status">
-                    {t(choices.length === 0 ? "empty.models" : "search.empty")}
-                  </div>
-                )}
+                {state.status === "ready" &&
+                  filteredGroups.length === 0 &&
+                  (choices.length > 0 ||
+                    (visibleFailures.length === 0 && state.error === null)) && (
+                    <div className={css.empty} role="status">
+                      {t(choices.length === 0 ? "empty.models" : "search.empty")}
+                    </div>
+                  )}
               </MenuSurface>
             )}
 
@@ -1030,7 +1075,12 @@ export function ModelSelect({
                 {state.error !== null && lastActionRef.current === "load" && (
                   <div className={css.error}>
                     <span>{t("error.action", { message: state.error })}</span>
-                    <button type="button" className={css.retry} onClick={reload}>
+                    <button
+                      type="button"
+                      className={css.retry}
+                      disabled={refreshingModels}
+                      onClick={retryLoad}
+                    >
                       {t("action.reload")}
                     </button>
                   </div>
@@ -1056,7 +1106,8 @@ export function ModelSelect({
                         <span className={css.modelName}>{level.label}</span>
                       </span>
                       <span className={css.check}>
-                        {pending !== null &&
+                        {busy &&
+                        pending !== null &&
                         pending.provider === state.current?.provider &&
                         pending.model === state.current.model &&
                         pending.reasoningEffort === level.effort ? (

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -52,6 +52,7 @@ import { RemoteSessions, remoteSessionId } from "../src/remote-sessions.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { Workspaces } from "../src/workspaces.ts";
+import { PNG } from "./support/image.ts";
 
 interface MockPeerThread {
   readonly id: string;
@@ -82,6 +83,7 @@ interface MockPeerNode {
   readonly rpcLog: Array<{ method: string; params: Record<string, unknown> }>;
   online: boolean;
   remoteRooms: GroupRoom[];
+  noConfirmedSteer?: boolean;
   loseNextSteerReceipt?: boolean;
   steerOutcomeUnknown?: boolean;
   completeNextTurnWith?: (thread: MockPeerThread, turnId: string, prompt: string) => string | null;
@@ -100,6 +102,8 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 async function startMockPeerNode(options: {
   peerId: string;
   displayName: string;
+  nodeId?: string;
+  peerNodes?: Record<string, string>;
   legacyPeer?: boolean;
   initialThreads?: Array<{ id: string; harnessId: string; cwd: string; title: string }>;
 }): Promise<MockPeerNode> {
@@ -151,6 +155,8 @@ async function startMockPeerNode(options: {
       res.writeHead(200, { "content-type": "application/json" }).end(
         JSON.stringify({
           version: options.legacyPeer ? "0.40.0" : "0.42.0",
+          nodeId: options.nodeId,
+          peerNodes: options.peerNodes,
           epoch,
           platform: process.platform,
           hostname: options.displayName,
@@ -239,7 +245,7 @@ async function startMockPeerNode(options: {
               modelProvider: thread.harnessId === "codex" ? "openai" : "codexhost",
               cliVersion: "codexhost",
               codexhostSupportsStrictSteer: true,
-              codexhostSupportsConfirmedSteer: true,
+              codexhostSupportsConfirmedSteer: !node.noConfirmedSteer,
               createdAt: 1700000000,
               updatedAt: 1700000000,
               name: thread.title,
@@ -415,6 +421,16 @@ async function startMockPeerNode(options: {
         return;
       }
 
+      if (method === "turn/interrupt") {
+        const thread = threads.get(String(params.threadId));
+        const turn = thread?.turns.at(-1);
+        if (!thread || !turn || turn.id !== params.turnId) return replyErr(-32074, "Turn changed");
+        turn.status = "interrupted";
+        thread.running = false;
+        thread.activeTurnId = null;
+        replyOk({});
+        return;
+      }
       if (method === "turn/steer") {
         const thread = threads.get(String(params.threadId));
         const turn = thread?.turns.at(-1);
@@ -535,6 +551,11 @@ it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Pe
   const SHARED_RAW_ID = "shared-thread-99";
   const peerA = await startMockPeerNode({
     peerId: "peer-a",
+    peerNodes: {
+      "remote-peer:b-on-a": "node-b",
+      "remote-peer:hub-on-a": "node-hub",
+      "remote-peer:unpaired": "node-unknown",
+    },
     displayName: "Mac Studio A",
     legacyPeer: false,
     initialThreads: [
@@ -548,6 +569,7 @@ it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Pe
   });
   const peerB = await startMockPeerNode({
     peerId: "peer-b",
+    nodeId: "node-b",
     displayName: "Legacy Linux B",
     legacyPeer: true,
     initialThreads: [
@@ -570,6 +592,7 @@ it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Pe
   const events = new EventHub(hubDataPath);
   const peers = new PeerHostManager(new PeerHostStore(dataDir), async () => [], events, {
     allowLoopback: true,
+    localNodeId: "node-hub",
   });
   t.after(() => peers.close());
   const rpc = new RpcRegistry();
@@ -663,8 +686,8 @@ it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Pe
       localTurns.push({ threadId, turnId, context });
       return turnId;
     },
-    steerTurn: (member, turnId, context, images) =>
-      coordinator.steerTurn(member, turnId, context, images),
+    steerTurn: (...args) => coordinator.steerTurn(...args),
+    interruptTurn: (...args) => coordinator.interruptTurn(...args),
     startRemoteTurn: (input) => coordinator.startTurn(input),
     inspectRemoteCwd: (hostId, cwd) => coordinator.inspectCwd(hostId, cwd),
     trackRemoteMember: (hostId, threadId) => coordinator.trackMember(hostId, threadId),
@@ -929,6 +952,43 @@ it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Pe
     );
   }
 
+  assert.equal(
+    peerA.rpcLog.some((r) => r.method === "turn/interrupt"),
+    false,
+  );
+  peerA.noConfirmedSteer = true;
+  await callWebRpc(GROUPS_POST_MESSAGE_METHOD, {
+    roomId: room.roomId,
+    content: "busy peer",
+    targetMemberIds: [memberId],
+  });
+  await waitFor(
+    async () =>
+      (
+        await callWebRpc<{ room: GroupRoom }>(GROUPS_GET_METHOD, { roomId: room.roomId })
+      ).room.steerTargets?.some((t) => t.memberId === memberId) === true,
+  );
+  const current = (
+    await callWebRpc<{ room: GroupRoom }>(GROUPS_GET_METHOD, { roomId: room.roomId })
+  ).room.steerTargets!.find((t) => t.memberId === memberId)!;
+  peerA.completeNextTurnWith = () => "Replacement reply";
+  await callWebRpc(GROUPS_POST_MESSAGE_METHOD, {
+    roomId: room.roomId,
+    content: formatGroupMemberMentionLink("!Studio Antigravity", memberId) + " replace peer work",
+  });
+  await waitFor(
+    async () =>
+      (
+        await callWebRpc<{ messages: GroupMessage[] }>(GROUPS_READ_MESSAGES_METHOD, {
+          roomId: room.roomId,
+        })
+      ).messages.at(-1)?.content === "Replacement reply",
+  );
+  assert.deepEqual(peerA.rpcLog.find((r) => r.method === "turn/interrupt")?.params, {
+    threadId: steer?.params.threadId,
+    turnId: current.expectedTurnId,
+  });
+
   // 8. Verify existing remote-owned room on Peer A coexists cleanly with local mixed room in `groups/list`.
   const remoteNativeRoomId = "99999999-9999-4999-8999-999999999999";
   peerA.remoteRooms.push({
@@ -962,11 +1022,33 @@ it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Pe
       },
     ],
   });
+  // A's peer IDs are not the viewer's. All seats intentionally share a native ID.
+  const remoteRoom = peerA.remoteRooms[0]!;
+  for (const name of ["b-on-a", "hub-on-a", "unpaired"]) {
+    remoteRoom.members.push({
+      ...remoteRoom.members[0]!,
+      memberId: randomUUID(),
+      hostId: `remote-peer:${name}`,
+      handle: name,
+      displayName: name,
+    });
+  }
   const listedBeforeDelete = await callWebRpc<{ rooms: GroupRoom[] }>(GROUPS_LIST_METHOD);
   assert.ok(
     listedBeforeDelete.rooms.some((r) => r.roomId === room.roomId && r.remote === undefined),
   );
   const expectedRemoteRoomId = remoteGroupRoomId(peerAHostId, remoteNativeRoomId);
+  const projected = listedBeforeDelete.rooms.find((r) => r.roomId === expectedRemoteRoomId)!;
+  assert.deepEqual(projected.remote?.memberHostIds, {
+    "remote-peer:b-on-a": peerBHostId,
+    "remote-peer:hub-on-a": "local",
+  });
+  assert.equal(projected.members[1]?.hostId, "remote-peer:b-on-a");
+  assert.equal(projected.members[1]?.remote?.hostId, peerBHostId);
+  assert.equal(projected.members[1]?.remote?.online, true);
+  assert.equal(projected.members[2]?.remote, undefined);
+  assert.equal(projected.members[3]?.remote, undefined);
+  assert.equal(new Set(projected.members.map((m) => m.threadId)).size, 4);
   assert.ok(
     listedBeforeDelete.rooms.some(
       (r) =>
@@ -1308,31 +1390,29 @@ it("attachPeerWatchNudge preserves queued compacted and deleted lifecycle events
   }
 });
 
-it("readTurnState requests itemsView:'full' on thread/turns/list, suppresses 1:1 follow-up leaks, and rejects summary turns (#13)", async () => {
+it("readTurnState recovers text and generated images only from full public turns (#13)", async () => {
   const seenParams: Array<Record<string, unknown>> = [];
+  const output = { id: "img", type: "imageGeneration", status: "completed", result: PNG };
+  const prompt = { id: "u1", type: "userMessage", content: [{ type: "text", text: "Group ask" }] };
   let pageTurn: Record<string, unknown> = {
     id: "turn-priv-1",
     status: "completed",
     itemsView: "full",
     items: [
-      {
-        id: "u1",
-        type: "userMessage",
-        clientId: "group-wake:priv-1",
-        content: [{ type: "text", text: "Group ask" }],
-      },
+      { ...prompt, clientId: "group-wake:priv-1" },
       { id: "a1", type: "agentMessage", text: "Group answer" },
       { id: "u2", type: "userMessage", content: [{ type: "text", text: "Private 1:1 follow-up" }] },
+      output,
       { id: "a2", type: "agentMessage", text: "Secret 1:1 answer" },
     ],
   };
 
-  const runRead = () =>
-    handlePeerGroupMemberBridgeRequest(
+  const runRead = async (modelProvider = "openai", groupSteerDigests: string[] = []) => {
+    const res = await handlePeerGroupMemberBridgeRequest(
       {
         operation: "readTurnState",
         hostId: "remote-peer:peer-priv" as RemotePeerHostId,
-        input: { threadId: "t-priv", turnId: "turn-priv-1" },
+        input: { threadId: "t-priv", turnId: "turn-priv-1", groupSteerDigests },
       },
       {
         peerManager: {
@@ -1342,7 +1422,7 @@ it("readTurnState requests itemsView:'full' on thread/turns/list, suppresses 1:1
             ({
               realtime: {
                 snapshot: async () => ({
-                  thread: { id: "t-priv", status: { type: "idle" } },
+                  thread: { id: "t-priv", modelProvider, status: { type: "idle" } },
                   activeTurnId: null,
                   turnsPage: { data: [], nextCursor: null },
                   interactions: [],
@@ -1359,47 +1439,59 @@ it("readTurnState requests itemsView:'full' on thread/turns/list, suppresses 1:1
         },
       },
     );
+    assert.equal(res.ok, true);
+    return (res.value as { turn?: { finalResult?: unknown } }).turn?.finalResult;
+  };
 
-  // 1. Full turn with a 1:1 follow-up user message -> must NOT publish private 1:1 reply
-  const res1 = await runRead();
-  assert.equal(res1.ok, true);
+  // Full turns with a private follow-up and incomplete views cannot be published.
+  assert.deepEqual(await runRead(), {});
   assert.equal(seenParams[0]?.itemsView, "full");
-  const final1 = (
-    res1.value as { turn?: { finalResult?: { text?: string; commentaryFallback?: string } } }
-  ).turn?.finalResult;
-  assert.equal(final1?.text, undefined);
-  assert.equal(final1?.commentaryFallback, undefined);
-
-  // 2. Legacy/non-compliant Peer returns itemsView:'summary' -> must NOT publish from summary
   pageTurn = {
-    id: "turn-priv-1",
-    status: "completed",
+    ...pageTurn,
     itemsView: "summary",
-    items: [
-      { id: "u1", type: "userMessage", content: [{ type: "text", text: "Group ask" }] },
-      { id: "a2", type: "agentMessage", text: "Could be 1:1 answer" },
-    ],
+    items: [prompt, output, { id: "a2", type: "agentMessage", text: "Could be 1:1 answer" }],
   };
-  const res2 = await runRead();
-  assert.equal(res2.ok, true);
-  assert.equal((res2.value as { turn?: { finalResult?: unknown } }).turn?.finalResult, undefined);
+  assert.equal(await runRead(), undefined);
 
-  // 3. Clean full turn without 1:1 follow-up -> recovers reply normally
+  const text = "Clean recovered group reply";
   pageTurn = {
-    id: "turn-priv-1",
-    status: "completed",
+    ...pageTurn,
     itemsView: "full",
-    items: [
-      { id: "u1", type: "userMessage", content: [{ type: "text", text: "Group ask" }] },
-      { id: "a1", type: "agentMessage", text: "Clean recovered group reply" },
-    ],
+    items: [prompt, output, { id: "a1", type: "agentMessage", text }],
   };
-  const res3 = await runRead();
-  assert.equal(res3.ok, true);
-  assert.equal(
-    (res3.value as { turn?: { finalResult?: { text?: string } } }).turn?.finalResult?.text,
-    "Clean recovered group reply",
-  );
+  assert.deepEqual(await runRead(), { text, generatedImages: [PNG] });
+  assert.deepEqual(await runRead("codexhost"), { text });
+  pageTurn.items = [prompt, output];
+  assert.deepEqual(await runRead(), { generatedImages: [PNG] });
+  const silence = { id: "a2", type: "agentMessage", text: "[[NO_REPLY]]" };
+  pageTurn.items = [prompt, output, { ...silence, phase: "commentary" }];
+  assert.deepEqual(await runRead(), { commentaryFallback: "[[NO_REPLY]]" });
+  const digest = createHash("sha256").update("draw").digest("hex");
+  const steer = { ...prompt, id: "u2", content: [{ type: "text", text: "draw" }] };
+  const quiet = { ...silence, phase: "commentary" };
+  const bad = { ...output, result: Buffer.from("not an image").toString("base64") };
+  pageTurn.items = [prompt, { id: "a1", type: "agentMessage", text }, steer, bad];
+  assert.deepEqual(await runRead("openai", [digest]), { text });
+  const outputs = Array.from({ length: 13 }, (_, index) => ({
+    ...output,
+    id: String(index),
+    result: Buffer.concat([Buffer.from(PNG, "base64"), Buffer.from([index])]).toString("base64"),
+  }));
+  pageTurn.items = [prompt, bad, ...outputs];
+  assert.deepEqual(await runRead(), {
+    generatedImages: outputs.slice(0, 12).map((image) => image.result),
+  });
+  pageTurn.items = [prompt, quiet, steer, output];
+  assert.deepEqual(await runRead(), {});
+  assert.deepEqual(await runRead("openai", [digest]), { generatedImages: [PNG] });
+  pageTurn.items = [prompt, steer, output, quiet];
+  assert.deepEqual(await runRead("openai", [digest]), { commentaryFallback: "[[NO_REPLY]]" });
+  pageTurn.items = [prompt, output, silence];
+  assert.deepEqual(await runRead(), { text: "[[NO_REPLY]]", trailingNoReply: true });
+  pageTurn.items = [prompt, output, { id: "a1", type: "agentMessage", text }, silence];
+  assert.deepEqual(await runRead(), { text, trailingNoReply: true });
+  pageTurn.status = "failed";
+  assert.equal(await runRead(), undefined);
 });
 
 it("legacy createThread enforces Harness owner confirmation and distinguishes archive failure (#14/#15)", async () => {
@@ -1814,6 +1906,9 @@ it("WebGroups projects nested Peer C Thread IDs consistently for remote rebind, 
   const events = new EventHub(mkdtempSync(join(tmpdir(), "codexhost-nested-proj-")));
   const peerB = "remote-peer:peer-b" as RemotePeerHostId;
   const peerC = "remote-peer:peer-c" as RemotePeerHostId;
+  // B calls another peer by the same ID the viewer uses for B.
+  const peerDOnB = peerB;
+  const peerDOnViewer = "remote-peer:peer-d" as RemotePeerHostId;
   const rawRoomId = randomUUID();
   const memberId = randomUUID();
   const baseMember = {
@@ -1845,10 +1940,20 @@ it("WebGroups projects nested Peer C Thread IDs consistently for remote rebind, 
     pinned: false,
     createdAt: "2026-12-01T00:00:00.000Z",
     updatedAt: "2026-12-01T00:00:00.000Z",
-    members: [baseMember],
+    members: [
+      baseMember,
+      {
+        ...baseMember,
+        memberId: randomUUID(),
+        hostId: peerDOnB,
+        handle: "worker-d",
+        displayName: "Worker D",
+      },
+    ],
   };
   const peerRecord = {
     hostId: peerB,
+    resolveMemberHostId: (id: string) => (id === peerDOnB ? peerDOnViewer : undefined),
     displayName: "Peer B",
     state: "connected",
     online: true,
@@ -1907,6 +2012,9 @@ it("WebGroups projects nested Peer C Thread IDs consistently for remote rebind, 
     });
     assert.equal(resetReply.ok, true);
     assert.equal((resetReply.value as { previousThreadId: string }).previousThreadId, expectedOldC);
+    const { room } = resetReply.value as { room: GroupRoom };
+    assert.equal(room.members[1]?.threadId, remoteSessionId(peerB, `${peerDOnB}\0thr-shared`));
+    assert.equal(room.remote?.memberHostIds?.[peerDOnB], peerDOnViewer);
 
     const configReply = await rpc.dispatch(GROUPS_UPDATE_MEMBER_CONFIG_METHOD, {
       args: { roomId: projectedRoomId, memberId, thinkingOptionId: "high" },

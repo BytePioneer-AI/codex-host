@@ -79,7 +79,7 @@ export function createRemoteConnectionsControl(
       if (!hostId || hostId === "local") throw new Error("Choose an explicit remote Host");
       const client = getClient(hostId);
       if (!client?.readDelegationThread)
-        throw new Error("Remote Thread reading is unavailable; update codexhost and reconnect");
+        throw new Error("Remote Thread reading is unavailable; update CodexHost and reconnect");
       return bounded(client.readDelegationThread(input), REMOTE_THREAD_READ_TIMEOUT_MS);
     },
     async setup(connection, action, version, uninstallPackage) {

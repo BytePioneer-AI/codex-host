@@ -13,6 +13,7 @@ import accountsCss from "../src/settings/accounts.css?raw";
 import { createRendererModelClient } from "../src/renderer-model-client.js";
 import { createAccountsSettingsPage } from "../src/settings/accounts-page.js";
 import {
+  ACCOUNTS_SNAPSHOT_FRESH_MS,
   clearAccountsPageSnapshot,
   clearPausedAccountProbes,
   readAccountsPageSnapshot,
@@ -1603,6 +1604,185 @@ describe("Harness Auth client bridge and unified UI", () => {
   });
 
   it.each(["progressive", "legacy"])(
+    "keeps standby quota refresh scoped to its account (%s Host)",
+    async (host) => {
+      const doc = makeDoc("standby-quota-refresh");
+      const content = doc.createElement("div");
+      doc.body.append(content);
+      const controller = new AbortController();
+      const harnessId = "antigravity" as HarnessId;
+      const otherId = "grok" as HarnessId;
+      const initialStatus: HarnessAuthStatus = {
+        harnessId,
+        mode: "single-slot",
+        authenticated: true,
+        activeAccountId: "active",
+        accounts: [
+          { id: "active", label: "Active", authKind: "oauth", active: true },
+          {
+            id: "standby",
+            label: "Standby",
+            authKind: "oauth",
+            active: false,
+            cachedCredits: { usedPercent: 30, periodType: "five_hour" },
+            cachedQuotaUpdatedAt: "2026-12-12T16:30:00.000Z",
+          },
+        ],
+        methods: [{ id: "oauth", label: "OAuth", primitive: "browser-oauth" }],
+      };
+      const updatedStatus: HarnessAuthStatus = {
+        ...initialStatus,
+        accounts: [
+          initialStatus.accounts[0]!,
+          {
+            ...initialStatus.accounts[1]!,
+            cachedCredits: { usedPercent: 19, periodType: "five_hour" },
+            cachedQuotaUpdatedAt: "2026-12-12T16:40:00.000Z",
+          },
+        ],
+      };
+      const harnessAuth = vi.fn(async (params: HarnessAuthParams) => {
+        if (params.harnessId === harnessId) return initialStatus;
+        throw Object.assign(new Error("Unsupported"), { code: -32078 });
+      });
+      const listHarnessAccountSources = vi.fn(async () => ({
+        sources: [
+          { harnessId, harnessName: "Antigravity" },
+          { harnessId: otherId, harnessName: "Grok" },
+        ],
+      }));
+      const inspectHarnessAccount = vi.fn(
+        async (input: { harnessId: HarnessId; refresh?: boolean }) => ({
+          harnessId: input.harnessId,
+          harnessName: input.harnessId === harnessId ? "Antigravity" : "Grok",
+          account: null,
+        }),
+      );
+      const listHarnessAccounts = vi.fn(async (_input?: { refresh?: boolean }) => ({
+        accounts: [{ harnessId, harnessName: "Antigravity", label: "Active" }],
+      }));
+      const page = createAccountsSettingsPage(
+        rendererSettingsMessages("en-US"),
+        () => ({
+          listCodexAccounts: async () => ({
+            version: 2 as const,
+            currentAccountId: null,
+            phase: "ready" as const,
+            revision: 1,
+            instanceId: "host",
+            accounts: [],
+          }),
+          ...(host === "progressive" ? { listHarnessAccountSources, inspectHarnessAccount } : {}),
+          listHarnessAccounts,
+          harnessAuth,
+        }),
+        () => ({
+          snapshot: () => ({
+            adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+            hosts: [
+              {
+                hostId: "local",
+                active: true,
+                agents: [
+                  { agent: harnessId, availability: "ready", error: null },
+                  { agent: otherId, availability: "ready", error: null },
+                ],
+              },
+            ],
+          }),
+          refresh: async () => undefined,
+          subscribe: () => () => undefined,
+        }),
+      );
+      const cleanup = page.mount({
+        content,
+        signal: controller.signal,
+        runLatest: async (task, handlers) => {
+          try {
+            handlers.success(await task());
+          } catch (error) {
+            handlers.failure(error);
+          }
+        },
+      });
+      const row = () => content.querySelector<HTMLElement>('[data-account-slot-id="standby"]');
+      const refreshButton = () =>
+        content.querySelector<HTMLButtonElement>(
+          '[data-accounts-refresh-harness="antigravity"][data-accounts-refresh-slot="standby"]',
+        )!;
+      // Wait until initial account requests and rendering have settled.
+      await vi.waitFor(() => {
+        expect(row()?.textContent).toContain("70%");
+        expect(refreshButton()?.disabled).toBe(false);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const clearRequests = () => {
+        harnessAuth.mockClear();
+        listHarnessAccountSources.mockClear();
+        inspectHarnessAccount.mockClear();
+        listHarnessAccounts.mockClear();
+      };
+      const expectNoTelemetryRequests = () => {
+        expect(listHarnessAccountSources).not.toHaveBeenCalled();
+        expect(inspectHarnessAccount).not.toHaveBeenCalled();
+        expect(listHarnessAccounts).not.toHaveBeenCalled();
+      };
+
+      clearRequests();
+      harnessAuth.mockResolvedValueOnce(updatedStatus);
+      refreshButton().click();
+      await vi.waitFor(() => {
+        expect(row()?.textContent).toContain("81%");
+        expect(refreshButton()?.disabled).toBe(false);
+      });
+      expect(harnessAuth.mock.calls.map(([params]) => params)).toEqual([
+        { harnessId, action: "status", refresh: true, accountId: "standby" },
+      ]);
+      expectNoTelemetryRequests();
+
+      clearRequests();
+      // A returned error keeps the existing quota snapshot instead of refreshing other accounts.
+      harnessAuth.mockResolvedValueOnce({ ...updatedStatus, error: "Quota unavailable" });
+      refreshButton().click();
+      await vi.waitFor(() => {
+        expect(row()?.textContent).toContain("Quota unavailable");
+        expect(row()?.textContent).toContain("Previous result");
+        expect(row()?.textContent).toContain("81%");
+        expect(refreshButton()?.disabled).toBe(false);
+      });
+      expectNoTelemetryRequests();
+
+      clearRequests();
+      harnessAuth.mockRejectedValueOnce(new Error("Quota request failed"));
+      refreshButton().click();
+      await vi.waitFor(() => expect(content.textContent).toContain("Quota request failed"));
+      expectNoTelemetryRequests();
+
+      clearRequests();
+      // The native account may change while the refresh is in flight. Preserve the live
+      // telemetry refresh when that happens rather than leaving the old identity's data.
+      harnessAuth.mockResolvedValueOnce({
+        ...updatedStatus,
+        activeAccountId: "standby",
+        accounts: updatedStatus.accounts.map((account) => ({
+          ...account,
+          active: account.id === "standby",
+        })),
+      });
+      refreshButton().click();
+      await vi.waitFor(() => {
+        if (host === "progressive") {
+          expect(inspectHarnessAccount.mock.calls).toEqual([[{ harnessId, refresh: true }]]);
+        } else {
+          expect(listHarnessAccounts.mock.calls).toEqual([[{ refresh: true }]]);
+        }
+      });
+      cleanup?.();
+      controller.abort();
+    },
+  );
+
+  it.each(["progressive", "legacy"])(
     "filters account rows and picker by capabilities and switches slots (%s Host)",
     async (host) => {
       const doc = makeDoc("unified-accounts");
@@ -1989,6 +2169,11 @@ describe("Harness Auth client bridge and unified UI", () => {
     firstCleanup?.();
     firstCtrl.abort();
 
+    // Age the cached snapshot past the fresh-skip window so reopen exercises stale-while-revalidate.
+    const saved = readAccountsPageSnapshot(document);
+    expect(saved).not.toBeNull();
+    writeAccountsPageSnapshot(document, saved!, Date.now() - ACCOUNTS_SNAPSHOT_FRESH_MS - 1_000);
+
     // 2. Reopen page while all live RPCs are still pending: cached accounts & quotas paint synchronously!
     const reopenCodex = makeDeferred<CodexList>();
     const reopenUsage = makeDeferred<CodexUsage>();
@@ -2241,11 +2426,28 @@ describe("Harness Auth client bridge and unified UI", () => {
     expect(content.textContent).not.toContain("DeepSeek Harness");
 
     // Pause Codex Alt, Antigravity standby ag-2, and Grok (via overflow menu).
-    const pauseCodexAlt = content.querySelector<HTMLButtonElement>(
-      '[data-accounts-probe-toggle="codex:cx-2"]',
-    );
-    expect(pauseCodexAlt).toBeTruthy();
-    pauseCodexAlt!.click();
+    const refreshRow = (id: string) =>
+      content.querySelector<HTMLButtonElement>(`[data-accounts-refresh-slot="${id}"]`)!;
+    const paused = (key: string) =>
+      content.querySelector<HTMLElement>(`[data-accounts-probe-toggle="${key}"]`)!.dataset.paused;
+
+    // Pausing while an explicit read is in flight must not discard that response.
+    inspectCodexAccountUsage.mockClear();
+    inspectCodexAccountUsage.mockResolvedValueOnce({
+      accountId: "cx-2",
+      accountCredits: { usedPercent: 9, periodType: "five_hour" },
+      freshness: "live",
+      observedAt: null,
+    });
+    refreshRow("cx-2").click();
+    expect(refreshRow("cx-2").dataset.loading).toBe("true");
+    content.querySelector<HTMLButtonElement>('[data-accounts-probe-toggle="codex:cx-2"]')!.click();
+    await vi.waitFor(() => expect(refreshRow("cx-2").disabled).toBe(false));
+    const refreshed = refreshRow("cx-2").closest(".settings-account-slot");
+    expect(refreshed?.textContent).toContain("刷新成功");
+    expect(refreshed?.textContent).toContain("91%");
+    expect(paused("codex:cx-2")).toBe("true");
+    expect(inspectCodexAccountUsage.mock.calls).toEqual([[{ accountId: "cx-2", refresh: true }]]);
 
     const pauseStandbyAgy = content.querySelector<HTMLButtonElement>(
       '[data-accounts-probe-toggle="harness:antigravity:slot:ag-2"]',
@@ -2265,12 +2467,38 @@ describe("Harness Auth client bridge and unified UI", () => {
     grokPauseItem!.click();
 
     expect(content.textContent).toContain("已暂停探查");
-    // Standby refresh icon is hidden while paused.
-    expect(
-      content.querySelector(
-        '[data-accounts-refresh-harness="antigravity"][data-accounts-refresh-slot="ag-2"]',
-      ),
-    ).toBeNull();
+    // A one-shot check does not resume a paused slot or fan out to other accounts.
+    inspectCodexAccountUsage.mockClear();
+    inspectHarnessAccount.mockClear();
+    harnessAuth.mockClear();
+    refreshRow("ag-2").click();
+    expect(refreshRow("ag-2").closest(".settings-account-slot")?.textContent).toContain("刷新中");
+    await vi.waitFor(() => expect(refreshRow("ag-2").disabled).toBe(false));
+    expect(harnessAuth.mock.calls.map(([params]) => params)).toEqual([
+      { harnessId: "antigravity", action: "status", accountId: "ag-2", refresh: true },
+    ]);
+    expect(paused("harness:antigravity:slot:ag-2")).toBe("true");
+    // This fixture returned the old snapshot with the same observation timestamp.
+    expect(refreshRow("ag-2").closest(".settings-account-slot")?.textContent).toContain("上次结果");
+    expect(inspectHarnessAccount).not.toHaveBeenCalled();
+    expect(inspectCodexAccountUsage).not.toHaveBeenCalled();
+
+    harnessAuth.mockClear();
+    refreshRow("ag-1").click();
+    await vi.waitFor(() => expect(refreshRow("ag-1").disabled).toBe(false));
+    expect(inspectHarnessAccount.mock.calls).toEqual([
+      [{ harnessId: "antigravity", refresh: true }],
+    ]);
+    expect(refreshRow("ag-1").closest(".settings-account-slot")?.textContent).toContain("刷新成功");
+    expect(harnessAuth).not.toHaveBeenCalled();
+
+    inspectHarnessAccount.mockClear();
+    refreshRow("cx-2").click();
+    await vi.waitFor(() => expect(refreshRow("cx-2").disabled).toBe(false));
+    expect(inspectCodexAccountUsage.mock.calls).toEqual([[{ accountId: "cx-2", refresh: true }]]);
+    expect(paused("codex:cx-2")).toBe("true");
+    expect(inspectHarnessAccount).not.toHaveBeenCalled();
+    expect(harnessAuth).not.toHaveBeenCalled();
 
     inspectCodexAccountUsage.mockClear();
     inspectHarnessAccount.mockClear();
@@ -2761,9 +2989,9 @@ describe("Harness Auth client bridge and unified UI", () => {
     c3.abort();
   });
 
-  it("keeps multi-account slot quota probe controls accessible at <= 680px container widths", async () => {
+  it("keeps multi-account slot quota probe controls accessible at <= 560px container widths", async () => {
     const narrowBlockMatch = accountsCss.match(
-      /@container\s*\(max-width:\s*680px\)\s*\{([\s\S]*?)\n\}/u,
+      /@container\s*\(max-width:\s*560px\)\s*\{([\s\S]*?)\n\}/u,
     );
     expect(narrowBlockMatch).toBeTruthy();
     const narrowBlock = narrowBlockMatch![1]!;
@@ -3539,5 +3767,506 @@ describe("Harness Auth client bridge and unified UI", () => {
 
     controller.abort();
     root.remove();
+  });
+
+  it("keeps multi-scope columns aligned across grouped accounts and preserves snapshot labels during account switch until live telemetry resolves", async () => {
+    const doc = makeDoc("switch-snapshot-order");
+    const content = doc.createElement("div");
+    doc.body.append(content);
+    const controller = new AbortController();
+
+    const geminiScope = {
+      id: "Gemini Models",
+      label: "Gemini Models",
+      localizations: { "zh-CN": { label: "Gemini 模型" } },
+    };
+    const claudeScope = {
+      id: "Claude and GPT models",
+      label: "Claude and GPT models",
+      localizations: { "zh-CN": { label: "Claude 与 GPT 模型" } },
+    };
+
+    const aliceCredits = {
+      usedPercent: 100,
+      periodType: "five_hour" as const,
+      label: "Gemini Models · 5-hour window",
+      scope: geminiScope,
+      productUsage: [
+        {
+          product: "Gemini Models · Weekly window",
+          periodType: "weekly" as const,
+          scope: geminiScope,
+          usagePercent: 83,
+        },
+        {
+          product: "Claude and GPT models · 5-hour window",
+          periodType: "five_hour" as const,
+          scope: claudeScope,
+          usagePercent: 20,
+        },
+        {
+          product: "Claude and GPT models · Weekly window",
+          periodType: "weekly" as const,
+          scope: claudeScope,
+          usagePercent: 100,
+        },
+      ],
+    };
+    // Standby slot's cached snapshot leads with Claude instead of Gemini.
+    const bobCachedCredits = {
+      usedPercent: 100,
+      periodType: "five_hour" as const,
+      label: "Claude and GPT models · 5-hour window",
+      scope: claudeScope,
+      productUsage: [
+        {
+          product: "Claude and GPT models · Weekly window",
+          periodType: "weekly" as const,
+          scope: claudeScope,
+          usagePercent: 100,
+        },
+        {
+          product: "Gemini Models · 5-hour window",
+          periodType: "five_hour" as const,
+          scope: geminiScope,
+          usagePercent: 99,
+        },
+        {
+          product: "Gemini Models · Weekly window",
+          periodType: "weekly" as const,
+          scope: geminiScope,
+          usagePercent: 38,
+        },
+      ],
+    };
+    const bobLiveCredits = {
+      usedPercent: 0,
+      periodType: "five_hour" as const,
+      label: "Gemini Models · 5-hour window",
+      scope: geminiScope,
+      productUsage: [
+        {
+          product: "Gemini Models · Weekly window",
+          periodType: "weekly" as const,
+          scope: geminiScope,
+          usagePercent: 55,
+        },
+        {
+          product: "Claude and GPT models · Weekly window",
+          periodType: "weekly" as const,
+          scope: claudeScope,
+          usagePercent: 100,
+        },
+      ],
+    };
+
+    let activeId = "ag-alice";
+    const slots = [
+      {
+        id: "ag-alice",
+        label: "alice@example.com",
+        email: "alice@example.com",
+        plan: "AI Pro",
+        provider: "google",
+        authKind: "oauth",
+        cachedCredits: aliceCredits,
+        cachedQuotaUpdatedAt: "2026-12-26T11:45:00.000Z",
+      },
+      {
+        id: "ag-bob",
+        label: "bob@example.com",
+        email: "bob@example.com",
+        plan: "AI Pro",
+        provider: "google",
+        authKind: "oauth",
+        cachedCredits: bobCachedCredits,
+        cachedQuotaUpdatedAt: "2026-12-25T16:28:00.000Z",
+      },
+    ];
+
+    let resolveBobLive: ((value: unknown) => void) | null = null;
+    let inspectCalls = 0;
+    const inspectHarnessAccount = vi.fn(async ({ harnessId }: { harnessId: HarnessId }) => {
+      inspectCalls += 1;
+      if (inspectCalls === 1) {
+        return {
+          harnessId,
+          harnessName: "Antigravity CLI",
+          account: {
+            email: "alice@example.com",
+            plan: "AI Pro",
+            credits: aliceCredits,
+          },
+        };
+      }
+      return new Promise((resolve) => {
+        resolveBobLive = resolve;
+      });
+    });
+
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "switchAccount") {
+        activeId = params.accountId;
+      }
+      return {
+        harnessId: "antigravity" as HarnessId,
+        mode: "single-slot",
+        authenticated: true,
+        activeAccountId: activeId,
+        accounts: slots.map((slot) => ({ ...slot, active: slot.id === activeId })),
+        methods: [{ id: "agy-oauth", label: "Google OAuth", primitive: "browser-oauth" }],
+      };
+    });
+
+    const page = createAccountsSettingsPage(
+      rendererSettingsMessages("zh-CN"),
+      () => ({
+        listCodexAccounts: async () => ({
+          version: 2 as const,
+          currentAccountId: null,
+          phase: "ready" as const,
+          revision: 1,
+          instanceId: "host-1",
+          accounts: [],
+        }),
+        listHarnessAccountSources: async () => ({
+          sources: [{ harnessId: "antigravity" as HarnessId, harnessName: "Antigravity CLI" }],
+        }),
+        inspectHarnessAccount: inspectHarnessAccount as never,
+        harnessAuth,
+      }),
+      () => ({
+        snapshot: () => ({
+          adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+          hosts: [
+            {
+              hostId: "local",
+              active: true,
+              agents: [{ agent: "antigravity", availability: "ready", error: null }],
+            },
+          ],
+        }),
+        refresh: async () => undefined,
+        subscribe: () => () => undefined,
+      }),
+    );
+
+    const cleanup = page.mount({
+      content,
+      signal: controller.signal,
+      runLatest: async (task, handlers) => {
+        try {
+          handlers.success(await task());
+        } catch (error) {
+          handlers.failure(error);
+        }
+      },
+    });
+
+    const rowFor = (slotId: string) =>
+      content.querySelector<HTMLElement>(
+        `[data-harness-id="antigravity"][data-account-slot-id="${slotId}"]`,
+      );
+    const windowTitles = (slotId: string) =>
+      [...(rowFor(slotId)?.querySelectorAll(".settings-account-usage__title") ?? [])].map(
+        (el) => el.textContent,
+      );
+
+    await vi.waitFor(() => {
+      expect(rowFor("ag-alice")?.textContent).toContain("当前");
+      expect(rowFor("ag-bob")?.textContent).toContain("快照 ·");
+    });
+
+    const expectedAlignedOrder = [
+      "Claude 与 GPT 模型 · 5 小时",
+      "Gemini 模型 · 5 小时",
+      "Claude 与 GPT 模型 · 周额度",
+      "Gemini 模型 · 周额度",
+    ];
+
+    // Before switch: Alice has live telemetry (no snapshot badge); both rows share the same
+    // canonical column order even though Alice's snapshot leads with Gemini and Bob's leads with Claude.
+    expect(rowFor("ag-alice")?.querySelector(".settings-account-snapshot")).toBeNull();
+    expect(windowTitles("ag-alice")).toEqual(expectedAlignedOrder);
+    expect(windowTitles("ag-bob")).toEqual(expectedAlignedOrder);
+
+    // Switch to Bob while post-switch live inspection is still pending.
+    rowFor("ag-bob")
+      ?.querySelector<HTMLButtonElement>('[data-accounts-switch-slot="ag-bob"]')
+      ?.click();
+
+    await vi.waitFor(() => {
+      expect(rowFor("ag-bob")?.dataset.active).toBe("true");
+      expect(resolveBobLive).not.toBeNull();
+    });
+
+    // Immediately after switching (before live telemetry resolves):
+    // - Group heading preserves the source name instead of reverting to raw harness ID.
+    // - Column order remains unchanged across rows.
+    // - Bob shows both Current and its cached snapshot timestamp.
+    // - Alice (now standby) drops stale live telemetry and displays its own snapshot timestamp.
+    expect(content.querySelector(".settings-account-group__name")?.textContent).toBe(
+      "Antigravity CLI",
+    );
+    expect(windowTitles("ag-bob")).toEqual(expectedAlignedOrder);
+    expect(windowTitles("ag-alice")).toEqual(expectedAlignedOrder);
+    expect(rowFor("ag-bob")?.textContent).toContain("当前");
+    expect(rowFor("ag-bob")?.querySelector(".settings-account-snapshot")?.textContent).toContain(
+      "快照 ·",
+    );
+    expect(rowFor("ag-alice")?.querySelector(".settings-account-snapshot")?.textContent).toContain(
+      "快照 ·",
+    );
+
+    // Once Bob's live inspection finishes, Bob updates to live credits and clears its snapshot label.
+    resolveBobLive!({
+      harnessId: "antigravity" as HarnessId,
+      harnessName: "Antigravity CLI",
+      account: {
+        email: "bob@example.com",
+        plan: "AI Pro",
+        credits: bobLiveCredits,
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(rowFor("ag-bob")?.querySelector(".settings-account-snapshot")).toBeNull();
+      expect(rowFor("ag-bob")?.textContent).toContain("45%");
+    });
+
+    cleanup();
+    controller.abort();
+    content.remove();
+  });
+
+  it("localizes auth method, field, option, and active login instructions across zh-CN and en with backward-compatible fallback", async () => {
+    const localizedStatus: HarnessAuthStatus = {
+      harnessId: "kimi-code" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [
+        {
+          id: "api-key",
+          label: "API Key",
+          description: "Authenticate with a token",
+          primitive: "secret-form",
+          localizations: {
+            "zh-CN": { label: "API 密钥", description: "使用令牌完成认证" },
+          },
+          fields: [
+            {
+              id: "region",
+              label: "Region",
+              type: "select",
+              defaultValue: "cn",
+              localizations: { "zh-CN": { label: "服务区域" } },
+              options: [
+                {
+                  value: "cn",
+                  label: "China Mainland",
+                  description: "Domestic endpoint",
+                  localizations: {
+                    "zh-CN": { label: "中国大陆", description: "国内接入点" },
+                  },
+                },
+                {
+                  value: "global",
+                  label: "Global",
+                },
+              ],
+            },
+            {
+              id: "token",
+              label: "Access Token",
+              type: "secret",
+              placeholder: "Paste token",
+              helpUrl: "https://example.com/keys",
+              required: true,
+              localizations: { "zh-CN": { label: "访问令牌" } },
+              placeholderLocalizations: {
+                en: "Paste token",
+                "zh-CN": "请粘贴访问令牌",
+              },
+            },
+          ],
+        },
+        {
+          id: "device",
+          label: "Device Login",
+          description: "Sign in on another device",
+          primitive: "device-code",
+          localizations: {
+            "zh-CN": { label: "设备码登录", description: "在另一台设备完成授权" },
+          },
+        },
+      ],
+    };
+
+    const mountWithLocale = async (
+      status: HarnessAuthStatus,
+      messages: typeof harnessAuthChinese | typeof harnessAuthEnglish,
+    ) => {
+      const doc = makeDoc(`auth-i18n-${messages.locale}`);
+      const root = doc.createElement("div");
+      const controller = new AbortController();
+      const panel = mountHarnessAuthPanel(
+        root,
+        controller.signal,
+        () => ({ harnessAuth: async () => status }),
+        messages,
+        { harnessId: status.harnessId },
+      );
+      root.append(panel.element);
+      await panel.refresh();
+      return { panel, controller };
+    };
+
+    const zh = await mountWithLocale(localizedStatus, harnessAuthChinese);
+    expect(
+      zh.panel.element.querySelector('[data-harness-auth-method-tab="api-key"]')?.textContent,
+    ).toBe("API 密钥");
+    expect(
+      zh.panel.element.querySelector('[data-harness-auth-method-tab="device"]')?.textContent,
+    ).toBe("设备码登录");
+    expect(zh.panel.element.textContent).toContain("使用令牌完成认证");
+    expect(
+      [...zh.panel.element.querySelectorAll("label")].map((label) => label.textContent),
+    ).toEqual(["服务区域", "访问令牌"]);
+    expect(
+      zh.panel.element
+        .querySelector('a[href="https://example.com/keys"]')
+        ?.getAttribute("aria-label"),
+    ).toBe("访问令牌");
+    expect(
+      zh.panel.element.querySelector<HTMLInputElement>('input[data-harness-auth-field="token"]')
+        ?.placeholder,
+    ).toBe("请粘贴访问令牌");
+    const zhOptions = [
+      ...zh.panel.element.querySelectorAll("select option"),
+    ] as HTMLOptionElement[];
+    expect(zhOptions.map((option) => option.textContent)).toEqual(["中国大陆", "Global"]);
+    expect(zhOptions[0]?.title).toBe("国内接入点");
+
+    // Required-field error uses localized field label.
+    zh.panel.element
+      .querySelector<HTMLFormElement>("form[data-harness-auth-method]")
+      ?.dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(zh.panel.element.querySelector('[role="alert"]')?.textContent).toContain("访问令牌");
+    zh.controller.abort();
+
+    const en = await mountWithLocale(localizedStatus, harnessAuthEnglish);
+    expect(
+      en.panel.element.querySelector('[data-harness-auth-method-tab="api-key"]')?.textContent,
+    ).toBe("API Key");
+    expect(en.panel.element.textContent).toContain("Authenticate with a token");
+    expect(
+      en.panel.element.querySelector<HTMLInputElement>('input[data-harness-auth-field="token"]')
+        ?.placeholder,
+    ).toBe("Paste token");
+    const enOptions = [
+      ...en.panel.element.querySelectorAll("select option"),
+    ] as HTMLOptionElement[];
+    expect(enOptions[0]?.textContent).toBe("China Mainland");
+    expect(enOptions[0]?.title).toBe("Domestic endpoint");
+    en.controller.abort();
+
+    // Single-method button + activeLogin instructionsLocalizations switch cleanly across locales.
+    const singleMethodStatus: HarnessAuthStatus = {
+      harnessId: "grok" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [
+        {
+          id: "device",
+          label: "Continue with Device Code",
+          primitive: "device-code",
+          localizations: { "zh-CN": { label: "使用设备码继续" } },
+        },
+      ],
+    };
+    const singleZh = await mountWithLocale(singleMethodStatus, harnessAuthChinese);
+    expect(
+      singleZh.panel.element.querySelector('[data-harness-auth-action="start-login"]')?.textContent,
+    ).toBe("使用设备码继续");
+    singleZh.controller.abort();
+
+    const waitingStatus: HarnessAuthStatus = {
+      ...singleMethodStatus,
+      activeLogin: {
+        loginId: "login-wait-1",
+        methodId: "device",
+        primitive: "device-code",
+        state: "waiting",
+        userCode: "CODE-1234",
+        instructions: "Enter the code on the verification page.",
+        instructionsLocalizations: {
+          en: "Enter the code on the verification page.",
+          "zh-CN": "请在验证页面输入下方验证码。",
+        },
+      },
+    };
+    const waitZh = await mountWithLocale(waitingStatus, harnessAuthChinese);
+    expect(waitZh.panel.element.textContent).toContain("请在验证页面输入下方验证码。");
+    waitZh.controller.abort();
+
+    const waitEn = await mountWithLocale(waitingStatus, harnessAuthEnglish);
+    expect(waitEn.panel.element.textContent).toContain("Enter the code on the verification page.");
+    waitEn.controller.abort();
+
+    // External-app handoff button falls back to localized method label when externalAppName is omitted.
+    const handoffStatus: HarnessAuthStatus = {
+      harnessId: "workbuddy" as HarnessId,
+      mode: "external-app",
+      authenticated: false,
+      accounts: [],
+      methods: [
+        {
+          id: "handoff",
+          label: "Open Official Client",
+          primitive: "external-app-handoff",
+          localizations: { "zh-CN": { label: "打开官方客户端" } },
+        },
+      ],
+    };
+    const handoffZh = await mountWithLocale(handoffStatus, harnessAuthChinese);
+    expect(
+      handoffZh.panel.element.querySelector('[data-harness-auth-action="open-external-app"]')
+        ?.textContent,
+    ).toContain("打开官方客户端");
+    handoffZh.controller.abort();
+
+    // Legacy plugins without localizations stay 100% backward compatible.
+    const legacyStatus: HarnessAuthStatus = {
+      harnessId: "pi" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [
+        {
+          id: "legacy",
+          label: "Legacy Token",
+          description: "Legacy description",
+          primitive: "secret-form",
+          fields: [
+            {
+              id: "key",
+              label: "Legacy Key",
+              type: "secret",
+              placeholder: "sk-legacy",
+            },
+          ],
+        },
+      ],
+    };
+    const legacyZh = await mountWithLocale(legacyStatus, harnessAuthChinese);
+    expect(legacyZh.panel.element.textContent).toContain("Legacy description");
+    expect(legacyZh.panel.element.querySelector("label")?.textContent).toBe("Legacy Key");
+    expect(
+      legacyZh.panel.element.querySelector<HTMLInputElement>('input[data-harness-auth-field="key"]')
+        ?.placeholder,
+    ).toBe("sk-legacy");
+    legacyZh.controller.abort();
   });
 });

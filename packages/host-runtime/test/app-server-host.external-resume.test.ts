@@ -1,14 +1,27 @@
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import { MappingStore } from "@codexhost/mapping-store";
-import { hostThreadIdSchema } from "@codexhost/shared-contracts";
-import { describe, expect, it } from "vitest";
+import {
+  UPDATE_RECOVERY_GET_METHOD,
+  harnessIdSchema,
+  hostThreadIdSchema,
+} from "@codexhost/shared-contracts";
+import { describe, expect, it, vi } from "vitest";
 
 import { projectExternalSnapshot } from "../src/external-subagent-threads.js";
 import { EXTERNAL_RESUME_INTERRUPTED_UNSUPPORTED } from "../src/external-turn-input.js";
+import {
+  UPDATE_RECOVERY_MANIFEST_VERSION,
+  writeUpdateRecoveryManifest,
+} from "../src/update-recovery-manifest.js";
 import {
   closeFixture,
   createFixture,
   method,
   requestId,
+  startExternalThread,
   startPiThread,
   startPiTurn,
   stopFixture,
@@ -287,6 +300,252 @@ describe("External Thread toolOutput carrier when input is empty", () => {
       });
     } finally {
       await stopFixture(fixture);
+    }
+  });
+
+  it("preserves additionalDirectories across in-place revive, cold turn/start, and clears stale roots when shrunk", async () => {
+    const fixture = createFixture();
+    (fixture.adapter as { supportsAdditionalDirectories?: boolean }).supportsAdditionalDirectories =
+      true;
+    const openSpy = vi.spyOn(fixture.adapter, "open");
+    try {
+      const rootA = path.join(fixture.mappingStoreDirectory, "alpha");
+      const rootB = path.join(fixture.mappingStoreDirectory, "beta");
+      const rootC = path.join(fixture.mappingStoreDirectory, "gamma");
+      mkdirSync(rootA, { recursive: true });
+      mkdirSync(rootB, { recursive: true });
+      mkdirSync(rootC, { recursive: true });
+      writeRequest(fixture.desktopInput, {
+        id: 1,
+        method: "thread/start",
+        params: {
+          model: "codexhost/pi-native",
+          cwd: rootA,
+          runtimeWorkspaceRoots: [rootA, rootB],
+        },
+      });
+      const started = await fixture.collector.waitFor((message) => requestId(message, 1));
+      const threadId = (started.result as { thread: { id: string } }).thread.id;
+      expect(openSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ kind: "create", additionalDirectories: [rootB] }),
+      );
+
+      // Fault the live idle session and force in-place #reviveIdleSession via thread/read.
+      const firstSession = fixture.adapter.sessions[0]!;
+      vi.spyOn(firstSession, "readSnapshot").mockResolvedValueOnce({
+        ok: false,
+        error: { code: "invalidState", message: "session closed", retryable: true },
+      });
+      writeRequest(fixture.desktopInput, {
+        id: 2,
+        method: "thread/read",
+        params: { threadId, includeTurns: true },
+      });
+      await fixture.collector.waitFor((message) => requestId(message, 2));
+      expect(openSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ kind: "resume", additionalDirectories: [rootB] }),
+      );
+
+      // Reopen storage in a fresh AppServerHost (cold restore) and send turn/start with updated roots [A, C].
+      const savedRef = fixture.adapter.sessions.at(-1)!.initialState.nativeRef!;
+      await closeFixture(fixture);
+      const reopenedAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+      (
+        reopenedAdapter as { supportsAdditionalDirectories?: boolean }
+      ).supportsAdditionalDirectories = true;
+      const openSpy2 = vi.spyOn(reopenedAdapter, "open").mockImplementation(async (input) => {
+        const session = new FakeHarnessSession(
+          reopenedAdapter.harnessId,
+          reopenedAdapter.catalog,
+          "model" in input ? input.model : undefined,
+          savedRef,
+        );
+        reopenedAdapter.sessions.push(session);
+        return { ok: true, value: session };
+      });
+      const reopened = createFixture({
+        externalAdapters: new Map([["pi", reopenedAdapter]]),
+        mappingStoreDirectory: fixture.mappingStoreDirectory,
+      });
+      try {
+        writeRequest(reopened.desktopInput, {
+          id: 10,
+          method: "turn/start",
+          params: {
+            threadId,
+            input: [{ type: "text", text: "follow-up with C" }],
+            runtimeWorkspaceRoots: [rootA, rootC],
+          },
+        });
+        const reply10 = await reopened.collector.waitFor((message) => requestId(message, 10));
+        expect(reply10).not.toHaveProperty("error");
+        expect(openSpy2).toHaveBeenLastCalledWith(
+          expect.objectContaining({ kind: "resume", additionalDirectories: [rootC] }),
+        );
+        const turn10Id = (reply10.result as { turn: { id: string } }).turn.id;
+        await reopened.collector.waitFor((message) => turnEvent(message, "turn/started", turn10Id));
+        reopened.adapter.sessions.at(-1)!.succeedTurn();
+        await reopened.collector.waitFor((message) =>
+          turnEvent(message, "turn/completed", turn10Id),
+        );
+
+        // Shrinking to single-root [A] clears persisted runtimeWorkspaceRoots on disk.
+        writeRequest(reopened.desktopInput, {
+          id: 11,
+          method: "turn/start",
+          params: {
+            threadId,
+            input: [{ type: "text", text: "now single root" }],
+            runtimeWorkspaceRoots: [rootA],
+          },
+        });
+        const reply11 = await reopened.collector.waitFor((message) => requestId(message, 11));
+        expect(reply11).not.toHaveProperty("error");
+        const reopenedWithoutRemovedRoot = openSpy2.mock.calls.at(-1)?.[0];
+        expect(reopenedWithoutRemovedRoot?.kind).toBe("resume");
+        expect(reopenedWithoutRemovedRoot?.additionalDirectories ?? []).toEqual([]);
+        const turn11Id = (reply11.result as { turn: { id: string } }).turn.id;
+        await reopened.collector.waitFor((message) => turnEvent(message, "turn/started", turn11Id));
+        reopened.adapter.sessions.at(-1)!.succeedTurn();
+        await reopened.collector.waitFor((message) =>
+          turnEvent(message, "turn/completed", turn11Id),
+        );
+        const storedAfterShrink = await reopened.mappingStore.getThread(
+          hostThreadIdSchema.parse(threadId),
+        );
+        expect(storedAfterShrink?.runtimeWorkspaceRoots).toBeUndefined();
+      } finally {
+        await stopFixture(reopened);
+      }
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("cancels pending auto-resume when Desktop sends turn/start directly to #startExternalTurn without self-cancelling runner turns", async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), "codexhost-desktop-cancel-recovery-"));
+    const first = createFixture();
+    try {
+      const manualThreadId = await startExternalThread(first, "codexhost/pi-native", 1);
+      const manualRef = first.adapter.sessions[0]!.initialState.nativeRef!;
+      const autoThreadId = await startExternalThread(first, "codexhost/pi-native", 2);
+      const autoRef = first.adapter.sessions[1]!.initialState.nativeRef!;
+      const mappingDir = first.mappingStoreDirectory;
+      await closeFixture(first);
+
+      const now = Date.now();
+      await writeUpdateRecoveryManifest(dataDir, {
+        version: UPDATE_RECOVERY_MANIFEST_VERSION,
+        fromVersion: "1.0.0",
+        toVersion: "1.1.0",
+        createdAtMs: now,
+        autoResume: true,
+        threads: [
+          {
+            threadId: manualThreadId,
+            harnessId: "pi",
+            title: "Manual override",
+            turnId: "prev-manual",
+            parentThreadId: null,
+            wasWaitingForInteraction: false,
+            interruptedAtMs: now,
+          },
+          {
+            threadId: autoThreadId,
+            harnessId: "pi",
+            title: "Auto resumed",
+            turnId: "prev-auto",
+            parentThreadId: null,
+            wasWaitingForInteraction: false,
+            interruptedAtMs: now,
+          },
+        ],
+      });
+
+      const manualSession = new FakeHarnessSession(
+        harnessIdSchema.parse("pi"),
+        first.adapter.catalog,
+        undefined,
+        manualRef,
+      );
+      const autoSession = new FakeHarnessSession(
+        harnessIdSchema.parse("pi"),
+        first.adapter.catalog,
+        undefined,
+        autoRef,
+      );
+      const manualResumeStarted = Promise.withResolvers<void>();
+      const releaseManualResume = Promise.withResolvers<void>();
+      const manualAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+      let manualOpens = 0;
+      vi.spyOn(manualAdapter, "open").mockImplementation(async (input) => {
+        if (
+          input.kind === "resume" &&
+          input.nativeRef.nativeSessionId === manualRef.nativeSessionId
+        ) {
+          manualOpens += 1;
+          if (manualOpens === 1) {
+            manualResumeStarted.resolve();
+            await releaseManualResume.promise;
+          }
+          return { ok: true, value: manualSession };
+        }
+        return { ok: true, value: autoSession };
+      });
+
+      const reopened = createFixture({
+        externalAdapters: new Map([["pi", manualAdapter]]),
+        mappingStoreDirectory: mappingDir,
+        environment: { ...process.env, CODEXHOST_DATA_DIR: dataDir },
+      });
+      try {
+        await reopened.ready;
+        await manualResumeStarted.promise;
+
+        // Send a manual turn/start directly over Desktop input while auto-resume is resuming.
+        writeRequest(reopened.desktopInput, {
+          id: 99,
+          method: "turn/start",
+          params: {
+            threadId: manualThreadId,
+            input: [{ type: "text", text: "manual Desktop turn" }],
+          },
+        });
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        releaseManualResume.resolve();
+        const manualReply = await reopened.collector.waitFor((message) => requestId(message, 99));
+        expect(manualReply).not.toHaveProperty("error");
+
+        await vi.waitFor(async () => {
+          const state = await reopened.host.handleConsoleRequest(UPDATE_RECOVERY_GET_METHOD, {});
+          expect("result" in state).toBe(true);
+          const threads =
+            (state as { result: { recovery: { threads: { threadId: string; status: string }[] } } })
+              .result.recovery?.threads ?? [];
+          expect(threads).toEqual([
+            expect.objectContaining({ threadId: autoThreadId, status: "resumed" }),
+          ]);
+        });
+
+        const manualTurnId = (manualReply.result as { turn: { id: string } }).turn.id;
+        await reopened.collector.waitFor((message) =>
+          turnEvent(message, "turn/started", manualTurnId),
+        );
+        manualSession.succeedTurn();
+        await reopened.collector.waitFor((message) =>
+          turnEvent(message, "turn/completed", manualTurnId),
+        );
+        const manualSnapshot = await manualSession.readSnapshot();
+        if (!manualSnapshot.ok) throw new Error(manualSnapshot.error.message);
+        expect(manualSnapshot.value.turns.map((turn) => turn.input[0]?.text)).toEqual([
+          "manual Desktop turn",
+        ]);
+      } finally {
+        await stopFixture(reopened);
+      }
+    } finally {
+      await stopFixture(first);
+      rmSync(dataDir, { recursive: true, force: true });
     }
   });
 });

@@ -74,12 +74,19 @@ export const CONSOLE_HOST_METHODS = Object.freeze([
   "codexhost/usage/model-prices/set",
   "codexhost/usage/model-prices/default",
   "codexhost/usage/statistics/get",
+  "codexhost/usage/annual-report/get",
+  "codexhost/usage/annual-report/prompt/get",
+  "codexhost/usage/annual-report/prompt/acknowledge",
   "codexhost/update/check",
+  "codexhost/update/releases",
   "codexhost/update/start",
   "codexhost/update/status",
-  "codexhost/update/macos-signing/status",
-  "codexhost/update/macos-signing/setup",
-  "codexhost/update/macos-signing/remove",
+  "codexhost/update/restartWhenIdle",
+  "codexhost/update/cancelRestartWhenIdle",
+  "codexhost/update/preferences/get",
+  "codexhost/update/preferences/set",
+  "codexhost/update/recovery/get",
+  "codexhost/update/recovery/dismiss",
 ] as const);
 
 export type ConsoleHostMethod = (typeof CONSOLE_HOST_METHODS)[number];

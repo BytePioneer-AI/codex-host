@@ -121,18 +121,32 @@ function sameAgents(actual: readonly string[], expected: readonly string[] | und
   return actual.length === expected.length && actual.every((agent) => expectedSet.has(agent));
 }
 
-function isPrimaryRendererUrl(value: string): boolean {
+const LOCAL_CONVERSATION_ROUTE_PATTERN = /^\/local\/[A-Za-z0-9._-]+$/;
+
+function isLocalConversationInitialRoute(route: string): boolean {
+  if (!LOCAL_CONVERSATION_ROUTE_PATTERN.test(route)) return false;
+  const threadId = route.slice("/local/".length);
+  return threadId !== "." && threadId !== "..";
+}
+
+function classifyRendererTargetUrl(value: string): "primary" | "initial-route" | null {
   try {
     const url = new URL(value);
-    return (
-      url.protocol === "app:" &&
-      url.hostname === "-" &&
-      url.pathname === "/index.html" &&
-      url.search === "" &&
-      url.hash === ""
-    );
+    if (
+      url.protocol !== "app:" ||
+      url.hostname !== "-" ||
+      url.pathname !== "/index.html" ||
+      url.hash !== ""
+    ) {
+      return null;
+    }
+    if (url.search === "") return value.includes("?") ? null : "primary";
+    const entries = [...url.searchParams.entries()];
+    const entry = entries.length === 1 ? entries[0] : undefined;
+    if (!entry || entry[0] !== "initialRoute") return null;
+    return isLocalConversationInitialRoute(entry[1]) ? "initial-route" : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -140,10 +154,26 @@ export function selectPrimaryRendererTarget(
   targets: readonly CdpTarget[],
   preferredTargetId?: string,
 ): CdpTarget | null {
-  const candidates = targets.filter(
-    (target) => target.type === "page" && isPrimaryRendererUrl(target.url),
+  const primaryCandidates: CdpTarget[] = [];
+  const initialRouteCandidates: CdpTarget[] = [];
+  for (const target of targets) {
+    if (target.type !== "page") continue;
+    const kind = classifyRendererTargetUrl(target.url);
+    if (kind === "primary") primaryCandidates.push(target);
+    else if (kind === "initial-route") initialRouteCandidates.push(target);
+  }
+  if (primaryCandidates.length > 0) {
+    return (
+      primaryCandidates.find((target) => target.id === preferredTargetId) ??
+      primaryCandidates[0] ??
+      null
+    );
+  }
+  const preferredFallback = initialRouteCandidates.find(
+    (target) => target.id === preferredTargetId,
   );
-  return candidates.find((target) => target.id === preferredTargetId) ?? candidates.at(0) ?? null;
+  if (preferredFallback) return preferredFallback;
+  return initialRouteCandidates.length === 1 ? (initialRouteCandidates[0] ?? null) : null;
 }
 
 class RendererAdapterReadinessError extends Error {
@@ -512,7 +542,13 @@ class InstalledRendererCdpControlSession implements RendererCdpControlSession {
     );
     try {
       if (!this.#closed) {
-        await this.disposeModules(target.id !== this.currentSnapshot.target.id);
+        const switchingTarget = target.id !== this.currentSnapshot.target.id;
+        await this.disposeModules(switchingTarget);
+        if (switchingTarget && !this.#closed) {
+          await this.renderer
+            .evaluate("window.__codexhostRendererBindingProbeV1?.dispose?.()", 1_000)
+            .catch(() => undefined);
+        }
         this.#unsubscribeRenderer?.();
         this.#unsubscribeRenderer = undefined;
         this.renderer.close();

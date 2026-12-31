@@ -3,8 +3,10 @@ import type {
   VoiceErrorCode,
   VoiceTranscribeResult,
 } from "@codexhost/shared-contracts";
+import { triggerMobileHapticImpact } from "@deepseek-ai/dsh-client-ui-primitives";
 import { isNativeShell } from "./shell-notifications.ts";
 import {
+  canFinishVoiceClip,
   GROUP_VOICE_KEY_PREFIX,
   groupVoiceKey,
   IDLE_VOICE_STATE,
@@ -14,6 +16,86 @@ import {
 export { GROUP_VOICE_KEY_PREFIX, groupVoiceKey, roomIdFromGroupVoiceKey };
 
 const WAV_MIME_PATTERN = /^audio\/(?:x-)?wav(?:;|$)/i;
+
+export interface MobileVoiceRecorderStartOptions {
+  readonly audioFormat?: "native" | "wav";
+}
+
+export interface MobileVoiceRecorderStopResult {
+  readonly audioBase64: string;
+  readonly mimeType: string;
+}
+
+export interface MobileVoiceRecorderErrorPayload {
+  readonly code: string;
+  readonly message?: string;
+}
+
+export interface MobileVoiceRecorderBridge {
+  readonly version: 1;
+  start(options?: MobileVoiceRecorderStartOptions): Promise<void>;
+  stop(): Promise<MobileVoiceRecorderStopResult>;
+  cancel(): Promise<void>;
+  onLevel(listener: (level: number) => void): () => void;
+  onCaptureFinished?(listener: (seconds: number) => void): () => void;
+  onError?(listener: (error: MobileVoiceRecorderErrorPayload) => void): () => void;
+}
+
+function getMobileVoiceRecorderBridge(): MobileVoiceRecorderBridge | undefined {
+  if (typeof window === "undefined") return undefined;
+  const candidate = (window as unknown as { __codexhostMobileVoiceRecorder?: unknown })
+    .__codexhostMobileVoiceRecorder;
+  if (typeof candidate !== "object" || candidate === null) return undefined;
+  const bridge = candidate as Partial<MobileVoiceRecorderBridge>;
+  if (
+    bridge.version !== 1 ||
+    typeof bridge.start !== "function" ||
+    typeof bridge.stop !== "function" ||
+    typeof bridge.cancel !== "function" ||
+    typeof bridge.onLevel !== "function"
+  ) {
+    return undefined;
+  }
+  return bridge as MobileVoiceRecorderBridge;
+}
+
+function decodeBase64ToBytes(raw: unknown): Uint8Array<ArrayBuffer> | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return new Uint8Array(new ArrayBuffer(0));
+  try {
+    const binary = atob(trimmed);
+    const buffer = new ArrayBuffer(binary.length);
+    const bytes = new Uint8Array(buffer);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+function mapNativeVoiceError(error: unknown, stage: string): VoiceInputError {
+  const err = error as { code?: unknown; message?: unknown; name?: unknown } | null | undefined;
+  const code = typeof err?.code === "string" ? err.code : "";
+  switch (code) {
+    case "permission_denied":
+      return "shell-permission-denied";
+    case "no_microphone":
+      return "no-microphone";
+    case "audio_empty":
+      return "audio-empty";
+    case "too_large":
+      return "audio-too-large";
+    default:
+      logVoiceRecordFailure(stage, {
+        name: code || (typeof err?.name === "string" ? err.name : "NativeVoiceError"),
+        message: typeof err?.message === "string" ? err.message : undefined,
+      });
+      return "record-failed";
+  }
+}
 
 /** Cursor or end-of-draft range captured before asynchronous transcription. */
 export interface VoiceInsertionSpan {
@@ -58,11 +140,21 @@ export const VOICE_LEVEL_BARS = 24;
 /** Seconds of recording after which a cancel can be undone instead of discarding at once. */
 export const VOICE_UNDO_AFTER_SECONDS = 15;
 const UNDO_WINDOW_MS = 5000;
+/** Browsers default to 128 kbps, four times the upload with no better transcript for speech. */
+const SPEECH_OPUS_BITS_PER_SECOND = 32_000;
 const SILENCE_MS = 3000;
 const SLOW_TRANSCRIPTION_MS = 10_000;
 
 export interface VoiceInputState {
-  phase: "idle" | "permission" | "recording" | "transcribing" | "failed" | "text" | "cancelled";
+  phase:
+    | "idle"
+    | "permission"
+    | "recording"
+    | "paused"
+    | "transcribing"
+    | "failed"
+    | "text"
+    | "cancelled";
   seconds: number;
   /** Recent microphone levels in 0..1, oldest first; display only. */
   levels?: readonly number[];
@@ -79,6 +171,11 @@ export interface VoiceInputSessionRetention {
 }
 
 export interface VoiceInputOptions {
+  /** The user is about to speak; a transcription follows when they finish. */
+  onRecordingStart?: () => void;
+  /** Another voice mode can reserve the microphone before asking for permission. */
+  isMicrophoneReserved?: () => boolean;
+  onMicrophoneCaptureChange?: (capturing: boolean) => void;
   /** Retain the originating Session binding while background transcription is in flight. */
   retainSession?: (sessionId: string) => VoiceInputSessionRetention | undefined;
   /** Return false when the Session has been deleted or archived. */
@@ -132,8 +229,12 @@ export class VoiceInput {
   private readonly mountOrder: string[] = [];
   private readonly listeners = new Map<string, Set<() => void>>();
 
-  /** Single hardware microphone owner (`permission` or `recording`). */
+  /** Owns the recorder until the active or paused clip is handled. */
   private activeMicSessionId: string | null = null;
+  private activeNativeBridge?: MobileVoiceRecorderBridge;
+  private unsubscribeNativeLevel?: () => void;
+  private unsubscribeNativeError?: () => void;
+  private unsubscribeNativeFinished?: () => void;
   private recorder?: MediaRecorder;
   private stream?: MediaStream;
   private timer?: ReturnType<typeof setInterval>;
@@ -247,14 +348,52 @@ export class VoiceInput {
     this.meter = undefined;
   }
 
+  private clearNativeSubscriptions(): void {
+    try {
+      this.unsubscribeNativeLevel?.();
+    } catch {
+      // Native bridge teardown failed.
+    }
+    this.unsubscribeNativeLevel = undefined;
+    try {
+      this.unsubscribeNativeError?.();
+    } catch {
+      // Native bridge teardown failed.
+    }
+    this.unsubscribeNativeError = undefined;
+    try {
+      this.unsubscribeNativeFinished?.();
+    } catch {
+      // Native bridge teardown failed.
+    }
+    this.unsubscribeNativeFinished = undefined;
+  }
+
+  private setActiveMicrophone(sessionId: string | null): void {
+    const wasCapturing =
+      this.activeMicSessionId !== null &&
+      this.getSnapshot(this.activeMicSessionId).phase !== "paused";
+    this.activeMicSessionId = sessionId;
+    const capturing = sessionId !== null;
+    if (capturing !== wasCapturing) this.options.onMicrophoneCaptureChange?.(capturing);
+  }
+
   private releaseActiveMic(): void {
     clearInterval(this.timer);
     this.timer = undefined;
     this.stopMeter();
+    this.clearNativeSubscriptions();
+    this.activeNativeBridge = undefined;
     stopStream(this.stream);
     this.stream = undefined;
     this.recorder = undefined;
-    this.activeMicSessionId = null;
+    this.setActiveMicrophone(null);
+  }
+
+  private isActiveRecording(sessionId: string, entry: SessionVoiceEntry): boolean {
+    if (this.activeMicSessionId !== sessionId) return false;
+    if (this.recorder?.state === "recording") return true;
+    return this.activeNativeBridge !== undefined && canFinishVoiceClip(entry.state.phase);
   }
 
   /**
@@ -291,7 +430,7 @@ export class VoiceInput {
 
       const entry = this.entries.get(sessionId);
       if (!entry || this.activeMicSessionId !== sessionId) return;
-      if (entry.state.phase === "recording") {
+      if (canFinishVoiceClip(entry.state.phase)) {
         this.stop(sessionId);
       } else if (entry.state.phase === "permission") {
         this.discard(sessionId);
@@ -333,11 +472,17 @@ export class VoiceInput {
   async start(sessionId: string): Promise<void> {
     const binding = this.bindings.get(sessionId);
     const currentPhase = this.getSnapshot(sessionId).phase;
-    if (!binding || binding.locked || currentPhase !== "idle") return;
+    if (
+      !binding ||
+      binding.locked ||
+      currentPhase !== "idle" ||
+      this.options.isMicrophoneReserved?.()
+    )
+      return;
 
     if (this.activeMicSessionId !== null && this.activeMicSessionId !== sessionId) {
       const otherPhase = this.getSnapshot(this.activeMicSessionId).phase;
-      if (otherPhase === "recording") {
+      if (canFinishVoiceClip(otherPhase)) {
         this.stop(this.activeMicSessionId);
       } else {
         return;
@@ -352,11 +497,18 @@ export class VoiceInput {
     entry.sendAfter = false;
     entry.cancelling = false;
     const generation = ++entry.generation;
-    this.activeMicSessionId = sessionId;
+    this.setActiveMicrophone(sessionId);
     this.updateEntry(sessionId, entry, { phase: "permission", seconds: 0 });
+    this.options.onRecordingStart?.();
+
+    const nativeBridge = getMobileVoiceRecorderBridge();
+    if (nativeBridge !== undefined) {
+      await this.startNative(sessionId, entry, generation, nativeBridge);
+      return;
+    }
 
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      this.activeMicSessionId = null;
+      this.setActiveMicrophone(null);
       const error: VoiceInputError =
         typeof window !== "undefined" && !window.isSecureContext
           ? "browser-unsupported"
@@ -390,7 +542,12 @@ export class VoiceInput {
       let recorder: MediaRecorder;
       if (selectedMimeType) {
         try {
-          recorder = new MediaRecorder(stream, { mimeType: selectedMimeType });
+          recorder = new MediaRecorder(stream, {
+            mimeType: selectedMimeType,
+            ...(selectedMimeType.includes("opus")
+              ? { audioBitsPerSecond: SPEECH_OPUS_BITS_PER_SECOND }
+              : {}),
+          });
         } catch (error) {
           if ((error as { name?: string })?.name !== "NotSupportedError") throw error;
           selectedMimeType = undefined;
@@ -443,6 +600,7 @@ export class VoiceInput {
         }, UNDO_WINDOW_MS);
       };
       recorder.start();
+      triggerMobileHapticImpact("light");
       // Retain before reporting `recording` so navigating away cannot evict this SessionBinding
       // before unmount cleanup runs `stop(sessionId)`.
       this.ensureRetain(sessionId, entry);
@@ -481,6 +639,181 @@ export class VoiceInput {
         error: mappedError,
       });
     }
+  }
+
+  private async startNative(
+    sessionId: string,
+    entry: SessionVoiceEntry,
+    generation: number,
+    bridge: MobileVoiceRecorderBridge,
+  ): Promise<void> {
+    this.activeNativeBridge = bridge;
+    let heardAt = Date.now();
+    try {
+      this.unsubscribeNativeLevel = bridge.onLevel((rawLevel) => {
+        if (
+          generation !== entry.generation ||
+          this.entries.get(sessionId) !== entry ||
+          entry.state.phase !== "recording"
+        ) {
+          return;
+        }
+        const level = Number.isFinite(rawLevel) ? Math.min(1, Math.max(0, rawLevel)) : 0;
+        if (level > 0.06) heardAt = Date.now();
+        const levels = [...(entry.state.levels ?? []), level].slice(-VOICE_LEVEL_BARS);
+        this.updateEntry(sessionId, entry, {
+          ...entry.state,
+          levels,
+          silent: Date.now() - heardAt > SILENCE_MS,
+        });
+      });
+      this.unsubscribeNativeFinished = bridge.onCaptureFinished?.((seconds) => {
+        if (
+          generation !== entry.generation ||
+          this.entries.get(sessionId) !== entry ||
+          entry.state.phase !== "recording"
+        )
+          return;
+        clearInterval(this.timer);
+        this.timer = undefined;
+        this.clearNativeSubscriptions();
+        this.updateEntry(sessionId, entry, { phase: "paused", seconds });
+        this.options.onMicrophoneCaptureChange?.(false);
+      });
+      if (typeof bridge.onError === "function") {
+        this.unsubscribeNativeError = bridge.onError((err) => {
+          if (generation !== entry.generation || this.entries.get(sessionId) !== entry) return;
+          const mappedError = mapNativeVoiceError(err, "native.onError");
+          if (this.activeMicSessionId === sessionId && this.activeNativeBridge === bridge) {
+            this.releaseActiveMic();
+          }
+          this.discard(sessionId);
+          const failed = this.getOrCreateEntry(sessionId);
+          this.updateEntry(sessionId, failed, {
+            phase: "idle",
+            seconds: 0,
+            error: mappedError,
+          });
+        });
+      }
+      await bridge.start({ audioFormat: this.audioFormat });
+      if (generation !== entry.generation || this.entries.get(sessionId) !== entry) {
+        if (this.activeNativeBridge === bridge) {
+          this.releaseActiveMic();
+        }
+        void bridge.cancel().catch(() => {});
+        return;
+      }
+      triggerMobileHapticImpact("light");
+      this.ensureRetain(sessionId, entry);
+      const started = Date.now();
+      heardAt = started;
+      this.updateEntry(sessionId, entry, { phase: "recording", seconds: 0 });
+      this.timer = setInterval(() => {
+        if (generation !== entry.generation || entry.state.phase !== "recording") return;
+        const seconds = Math.floor((Date.now() - started) / 1000);
+        this.updateEntry(sessionId, entry, {
+          ...entry.state,
+          phase: "recording",
+          seconds,
+          silent: Date.now() - heardAt > SILENCE_MS,
+        });
+        if (seconds >= 300) this.stop(sessionId);
+      }, 1000);
+    } catch (error) {
+      if (generation !== entry.generation || this.entries.get(sessionId) !== entry) {
+        if (this.activeNativeBridge === bridge) {
+          this.releaseActiveMic();
+        }
+        return;
+      }
+      if (this.activeMicSessionId === sessionId) this.releaseActiveMic();
+      this.releaseRetain(entry);
+      const mappedError = mapNativeVoiceError(error, "native.start");
+      this.updateEntry(sessionId, entry, {
+        phase: "idle",
+        seconds: 0,
+        error: mappedError,
+      });
+    }
+  }
+
+  private finishNativeRecording(
+    sessionId: string,
+    entry: SessionVoiceEntry,
+    cancelling: boolean,
+  ): void {
+    const bridge = this.activeNativeBridge;
+    if (!bridge) return;
+    const generation = entry.generation;
+    const recordedSeconds = entry.state.seconds;
+    if (!cancelling) {
+      this.ensureRetain(sessionId, entry);
+    }
+    clearInterval(this.timer);
+    this.timer = undefined;
+    this.clearNativeSubscriptions();
+    this.activeNativeBridge = undefined;
+    this.setActiveMicrophone(null);
+    entry.cancelling = cancelling;
+    if (!cancelling) {
+      this.updateEntry(sessionId, entry, { phase: "transcribing", seconds: recordedSeconds });
+      triggerMobileHapticImpact("light");
+    }
+    void bridge.stop().then(
+      (result) => {
+        if (generation !== entry.generation || this.entries.get(sessionId) !== entry) return;
+        const bytes = decodeBase64ToBytes(result?.audioBase64);
+        if (bytes === null) {
+          this.releaseRetain(entry);
+          logVoiceRecordFailure("native.stop", new Error("Invalid base64 audio payload"));
+          this.updateEntry(sessionId, entry, {
+            phase: "idle",
+            seconds: 0,
+            error: "record-failed",
+          });
+          return;
+        }
+        const mimeType =
+          typeof result?.mimeType === "string" && result.mimeType.trim().length > 0
+            ? result.mimeType
+            : this.audioFormat === "wav"
+              ? "audio/wav"
+              : "audio/mp4";
+        const audio = new Blob([bytes], { type: mimeType });
+        if (audio.size === 0) {
+          this.releaseRetain(entry);
+          this.updateEntry(sessionId, entry, {
+            phase: "idle",
+            seconds: 0,
+            error: "audio-empty",
+          });
+          return;
+        }
+        entry.audio = audio;
+        if (!entry.cancelling) {
+          void this.retry(sessionId);
+          return;
+        }
+        this.releaseRetain(entry);
+        this.updateEntry(sessionId, entry, { phase: "cancelled", seconds: recordedSeconds });
+        entry.undoTimer = setTimeout(() => {
+          if (generation === entry.generation && entry.state.phase === "cancelled") {
+            this.discard(sessionId);
+          }
+        }, UNDO_WINDOW_MS);
+      },
+      (error: unknown) => {
+        if (generation !== entry.generation || this.entries.get(sessionId) !== entry) return;
+        this.releaseRetain(entry);
+        const mappedError = mapNativeVoiceError(error, "native.stop");
+        this.updateEntry(sessionId, entry, {
+          phase: "idle",
+          seconds: 0,
+          error: mappedError,
+        });
+      },
+    );
   }
 
   /** Sample the stream's loudness for the waveform; recording works without it. */
@@ -526,11 +859,16 @@ export class VoiceInput {
 
   stop(sessionId: string): void {
     const entry = this.entries.get(sessionId);
-    if (!entry || this.activeMicSessionId !== sessionId || this.recorder?.state !== "recording") {
+    if (!entry || !this.isActiveRecording(sessionId, entry)) {
       return;
     }
-    this.ensureRetain(sessionId, entry);
+    if (this.activeNativeBridge !== undefined) {
+      this.finishNativeRecording(sessionId, entry, false);
+      return;
+    }
     const recorder = this.recorder;
+    if (recorder?.state !== "recording") return;
+    this.ensureRetain(sessionId, entry);
     const stream = this.stream;
     clearInterval(this.timer);
     this.timer = undefined;
@@ -541,8 +879,9 @@ export class VoiceInput {
     }
     this.stream = undefined;
     this.recorder = undefined;
-    this.activeMicSessionId = null;
+    this.setActiveMicrophone(null);
     this.updateEntry(sessionId, entry, { phase: "transcribing", seconds: entry.state.seconds });
+    triggerMobileHapticImpact("light");
     recorder.stop();
   }
 
@@ -552,7 +891,7 @@ export class VoiceInput {
     const binding = this.bindings.get(sessionId);
     if (state.phase === "idle" && binding?.available && !binding.locked) {
       void this.start(sessionId);
-    } else if (state.phase === "recording") {
+    } else if (canFinishVoiceClip(state.phase)) {
       this.stop(sessionId);
     }
   }
@@ -561,27 +900,35 @@ export class VoiceInput {
   cancel(sessionId: string): void {
     const entry = this.entries.get(sessionId);
     if (!entry) return;
+    if (canFinishVoiceClip(entry.state.phase)) {
+      triggerMobileHapticImpact("light");
+    }
     if (
-      entry.state.phase === "recording" &&
+      canFinishVoiceClip(entry.state.phase) &&
       entry.state.seconds >= VOICE_UNDO_AFTER_SECONDS &&
-      this.activeMicSessionId === sessionId &&
-      this.recorder?.state === "recording"
+      this.isActiveRecording(sessionId, entry)
     ) {
-      const recorder = this.recorder;
-      const stream = this.stream;
-      clearInterval(this.timer);
-      this.timer = undefined;
-      this.stopMeter();
-      if (stream) {
-        this.drainingStreams.add(stream);
-        entry.drainingStream = stream;
+      if (this.activeNativeBridge !== undefined) {
+        this.finishNativeRecording(sessionId, entry, true);
+        return;
       }
-      this.stream = undefined;
-      this.recorder = undefined;
-      this.activeMicSessionId = null;
-      entry.cancelling = true;
-      recorder.stop();
-      return;
+      const recorder = this.recorder;
+      if (recorder?.state === "recording") {
+        const stream = this.stream;
+        clearInterval(this.timer);
+        this.timer = undefined;
+        this.stopMeter();
+        if (stream) {
+          this.drainingStreams.add(stream);
+          entry.drainingStream = stream;
+        }
+        this.stream = undefined;
+        this.recorder = undefined;
+        this.setActiveMicrophone(null);
+        entry.cancelling = true;
+        recorder.stop();
+        return;
+      }
     }
     this.discard(sessionId);
   }
@@ -599,11 +946,11 @@ export class VoiceInput {
   /** Drop the kept audio and record again only when a fresh recording can start. */
   rerecord(sessionId: string): void {
     const binding = this.bindings.get(sessionId);
-    if (!binding || binding.locked) return;
+    if (!binding || binding.locked || this.options.isMicrophoneReserved?.()) return;
     if (
       this.activeMicSessionId !== null &&
       this.activeMicSessionId !== sessionId &&
-      this.getSnapshot(this.activeMicSessionId).phase !== "recording"
+      !canFinishVoiceClip(this.getSnapshot(this.activeMicSessionId).phase)
     ) {
       return;
     }
@@ -615,13 +962,7 @@ export class VoiceInput {
   send(sessionId: string): void {
     const entry = this.entries.get(sessionId);
     const binding = this.bindings.get(sessionId);
-    if (
-      !entry ||
-      this.activeMicSessionId !== sessionId ||
-      this.recorder?.state !== "recording" ||
-      !binding ||
-      binding.locked
-    ) {
+    if (!entry || !this.isActiveRecording(sessionId, entry) || !binding || binding.locked) {
       return;
     }
     entry.insertion = {
@@ -742,8 +1083,12 @@ export class VoiceInput {
     entry.abort?.abort();
     entry.abort = undefined;
     if (this.activeMicSessionId === sessionId) {
+      const nativeBridge = this.activeNativeBridge;
       if (this.recorder?.state === "recording") this.recorder.stop();
       this.releaseActiveMic();
+      if (nativeBridge !== undefined) {
+        void nativeBridge.cancel().catch(() => {});
+      }
     }
     if (entry.drainingStream) {
       this.drainingStreams.delete(entry.drainingStream);

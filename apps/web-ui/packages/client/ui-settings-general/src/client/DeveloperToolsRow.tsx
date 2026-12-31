@@ -1,9 +1,8 @@
 /** General Settings control for shared developer-tool visibility and previews. */
 import { useState } from "react";
-import { Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import { SettingsRow, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import css from "./DeveloperToolsRow.module.css";
 
 /** Accepted setting and ordered mutation supplied by the settings owner. */
 export interface DeveloperToolsRowInjected {
@@ -27,32 +26,29 @@ export function DeveloperToolsRow({
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   return (
-    <div className={css.row}>
-      <div className={css.text}>
-        <div className={css.title}>{t("developerTools.title")}</div>
-        <div className={css.description}>{t("developerTools.description")}</div>
-        {failed && (
-          <div className={css.error} role="alert">
-            {t("developerTools.error")}
-          </div>
-        )}
-      </div>
-      <Switch
-        checked={enabled}
-        disabled={busy}
-        label={t("developerTools.title")}
-        onChange={(next) => {
-          setFailed(false);
-          setBusy(true);
-          void setEnabled(next)
-            .catch(() => {
-              setFailed(true);
-            })
-            .finally(() => {
-              setBusy(false);
-            });
-        }}
-      />
-    </div>
+    <SettingsRow
+      title={t("developerTools.title")}
+      description={failed ? t("developerTools.error") : t("developerTools.description")}
+      descriptionTone={failed ? "error" : "default"}
+      descriptionRole={failed ? "alert" : undefined}
+      control={
+        <Switch
+          checked={enabled}
+          disabled={busy}
+          label={t("developerTools.title")}
+          onChange={(next) => {
+            setFailed(false);
+            setBusy(true);
+            void setEnabled(next)
+              .catch(() => {
+                setFailed(true);
+              })
+              .finally(() => {
+                setBusy(false);
+              });
+          }}
+        />
+      }
+    />
   );
 }

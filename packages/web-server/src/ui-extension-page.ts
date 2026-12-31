@@ -1,7 +1,7 @@
 /** Recovery management stays available without the DSH shell or any installed extension. */
 export const UI_EXTENSION_PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Web extensions · codexhost</title><style>
+<title>Web extensions · CodexHost</title><style>
 :root{color-scheme:light dark;font:16px/1.5 system-ui}body{max-width:850px;margin:40px auto;padding:0 20px}a{color:LinkText}input,button,select{font:inherit;padding:8px 12px}input{min-width:0}form{display:grid;gap:12px}label{display:grid;gap:4px}label[hidden]{display:none}article{padding:16px 0;border-bottom:1px solid #8885}article p{margin:6px 0;overflow-wrap:anywhere}.actions{display:flex;gap:8px}#error{color:light-dark(#a02020,#ff9d9d);white-space:pre-wrap}.muted{opacity:.75}button{cursor:pointer}button:disabled{cursor:wait}h2{font-size:1.1rem}
 </style></head><body><main><h1>界面扩展 / Web extensions</h1>
 <p>此页面不加载第三方插件。This page works independently of installed extensions.</p>

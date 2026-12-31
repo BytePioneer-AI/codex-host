@@ -1,0 +1,18 @@
+{
+  "busy": "L'aperçu Office est occupé. Réessayez dans un instant.",
+  "changed": "Le fichier a été modifié pendant la lecture. Rouvrez l'aperçu.",
+  "closeDetails": "Fermer les détails des polices",
+  "downloading": "Téléchargement du composant d'aperçu Office. L'aperçu s'affichera automatiquement.",
+  "failed": "La conversion Office n'a pas produit de PDF exploitable. Vérifiez le fichier et réessayez.",
+  "invalid": "Impossible de prévisualiser ce fichier Office. Il est peut-être endommagé, protégé par mot de passe ou doté d'une mauvaise extension.",
+  "loading": "Rendu du document...",
+  "missingFontsCount": "Polices : {count}",
+  "missingFontsDescription": "Ces polices ne sont pas disponibles pour cet aperçu. Le texte et la mise en page peuvent différer du document original.",
+  "missingFontsTitle": "Polices manquantes",
+  "retry": "Réessayer",
+  "timeout": "Délai dépassé lors de la conversion Office. Réessayez.",
+  "title": "Document Office",
+  "tooLarge": "Le fichier Office ou le PDF converti dépasse la limite de taille d'aperçu. Réduisez la taille du fichier ou ajustez la configuration d'aperçu.",
+  "unavailable": "Le composant d'aperçu Office est indisponible ou son téléchargement a échoué. Vérifiez le réseau sur l'ordinateur exécutant Web et réessayez.",
+  "viewMissingFonts": "Polices manquantes : {count}. Cliquer pour voir."
+}

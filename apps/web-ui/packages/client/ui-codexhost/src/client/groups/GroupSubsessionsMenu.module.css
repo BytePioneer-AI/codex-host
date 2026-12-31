@@ -54,12 +54,14 @@
   width: 6px;
   height: 6px;
   border-radius: 999px;
+  corner-shape: round;
   flex: none;
 }
 
 .triggerDotRunning {
   background: var(--dsw-alias-state-business-primary);
   animation: subsession-dot-pulse 1.5s ease-in-out infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .triggerDotWarning {
@@ -275,6 +277,7 @@
   width: 5.5px;
   height: 5.5px;
   border-radius: 999px;
+  corner-shape: round;
   flex: none;
 }
 
@@ -285,6 +288,7 @@
 .dotRunning {
   background: var(--dsw-alias-state-business-primary);
   animation: subsession-dot-pulse 1.5s ease-in-out infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .dotCompleted {
@@ -340,14 +344,31 @@
   }
 
   .activePill {
-    height: auto;
+    position: relative;
+    height: 26px;
     min-width: 44px;
-    min-height: 44px;
+    padding: 0 9px 0 8px;
+    touch-action: manipulation;
+  }
+
+  .activePill::after {
+    content: "";
+    position: absolute;
+    inset-block: -9px;
+    inset-inline: 0;
   }
 
   .idleBtn {
-    min-width: 44px;
-    min-height: 44px;
+    position: relative;
+    width: 28px;
+    height: 28px;
+    touch-action: manipulation;
+  }
+
+  .idleBtn::after {
+    content: "";
+    position: absolute;
+    inset: -8px;
   }
 }
 

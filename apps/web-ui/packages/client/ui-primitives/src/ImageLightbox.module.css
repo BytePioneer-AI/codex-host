@@ -1,10 +1,14 @@
 .backdrop {
+  --lightbox-titlebar-offset: var(--dsh-windows-titlebar-height, 0px);
+  --lightbox-top-inset: calc(
+    var(--lightbox-titlebar-offset) + max(20px, env(safe-area-inset-top, 20px))
+  );
   position: fixed;
   inset: 0;
   z-index: 1020;
   display: grid;
   place-items: center;
-  padding: 40px;
+  padding: calc(40px + var(--lightbox-titlebar-offset)) 40px 40px;
   overflow: hidden;
   touch-action: none;
 }
@@ -15,19 +19,59 @@
 
 .backdropAnnotatable {
   padding-bottom: var(--dsh-annotator-clearance, 92px);
+  /* Resolved length the annotator reads to fit the image below the title bar. */
+  scroll-padding-top: var(--lightbox-titlebar-offset);
+  overscroll-behavior: contain;
 }
 
 .backdropAnnotatable .image {
-  max-height: calc(100vh - var(--dsh-annotator-clearance, 92px) - 52px);
+  max-height: calc(
+    100vh - var(--dsh-annotator-clearance, 92px) - 52px - var(--lightbox-titlebar-offset)
+  );
   user-select: none;
   -webkit-user-drag: none;
+}
+
+.backdropAnnotatable .image[data-reader-stage="true"] {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  margin: 0;
+  max-width: none;
+  max-height: none;
+  min-width: 0;
+  min-height: 0;
+  transform-origin: 0 0;
+  animation: none;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.backdropAnnotatable[data-leaving="true"] .image[data-reader-stage="true"] {
+  animation: lightbox-fade-out var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
+.backdropAnnotatable .counter {
+  top: var(--lightbox-top-inset);
+  left: 20px;
+  bottom: auto;
+  transform: none;
+}
+
+@media (max-width: 640px) {
+  .backdropAnnotatable .counter {
+    top: calc(var(--lightbox-titlebar-offset) + max(16px, env(safe-area-inset-top, 16px)) + 48px);
+    left: 50%;
+    transform: translateX(-50%);
+  }
 }
 
 /* Shared dimming mask below the preview and its controls. */
 .mask {
   position: absolute;
   inset: 0;
-  background: var(--dsw-alias-bg-mask-1);
+  background: var(--dsw-alias-bg-mask-photo);
   backdrop-filter: var(--dsw-mask-blur);
   animation: lightbox-fade var(--dsw-duration-normal) var(--dsw-ease-out) both;
 }
@@ -39,7 +83,7 @@
 .image {
   position: relative;
   max-width: min(100%, 1600px);
-  max-height: calc(100vh - 80px);
+  max-height: calc(100vh - 80px - var(--lightbox-titlebar-offset));
   object-fit: contain;
   border-radius: var(--dsw-radius-lg);
   background: var(--dsw-specific-input-major);
@@ -48,11 +92,36 @@
   animation: lightbox-zoom 220ms var(--dsw-ease-out) backwards;
 }
 
+.image[data-zoomed="true"] {
+  cursor: grab;
+  user-select: none;
+  will-change: transform;
+  animation: none;
+}
+
+.image[data-panning="true"] {
+  cursor: grabbing;
+}
+
 .fallback {
   position: relative;
   z-index: 1;
   display: grid;
   place-items: center;
+}
+
+.fallbackCard {
+  max-width: min(420px, calc(100vw - 96px));
+  padding: 12px 18px;
+  border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-specific-input-major);
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
+  text-align: center;
+  overflow-wrap: break-word;
+  box-shadow: var(--dsw-elevation-panel);
 }
 
 .backdrop[data-leaving="true"] .fallback {
@@ -86,8 +155,35 @@
 }
 
 .close {
-  top: max(20px, env(safe-area-inset-top, 20px));
+  top: var(--lightbox-top-inset);
   right: 20px;
+}
+
+.annotateButton {
+  position: fixed;
+  top: var(--lightbox-top-inset);
+  right: 66px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2-darkmode-thin);
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-specific-input-major);
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: var(--dsw-elevation-panel);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .navButton {
@@ -124,6 +220,7 @@
 }
 
 .backdrop[data-leaving="true"] .close,
+.backdrop[data-leaving="true"] .annotateButton,
 .backdrop[data-leaving="true"] .navButton,
 .backdrop[data-leaving="true"] .counter {
   animation: lightbox-fade-out 160ms var(--dsw-ease-in) both;
@@ -135,16 +232,24 @@
     width: 44px;
     height: 44px;
   }
+
+  .annotateButton {
+    right: 74px;
+    min-height: 44px;
+    padding: 0 14px;
+  }
 }
 
 @media (hover: hover) and (pointer: fine) {
   .close:hover,
+  .annotateButton:hover,
   .navButton:hover {
     background: var(--dsw-alias-interactive-bg-hover-solid);
   }
 }
 
-.close:active {
+.close:active,
+.annotateButton:active {
   transform: scale(var(--dsw-press-scale-sm));
 }
 
@@ -153,6 +258,7 @@
 }
 
 .close:focus-visible,
+.annotateButton:focus-visible,
 .navButton:focus-visible {
   outline: var(--dsw-focus-ring-width) solid
     var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
@@ -198,14 +304,17 @@
   .fallback,
   .backdrop[data-leaving="true"] .mask,
   .backdrop[data-leaving="true"] .image,
+  .backdropAnnotatable[data-leaving="true"] .image[data-reader-stage="true"],
   .backdrop[data-leaving="true"] .fallback,
   .backdrop[data-leaving="true"] .close,
+  .backdrop[data-leaving="true"] .annotateButton,
   .backdrop[data-leaving="true"] .navButton,
   .backdrop[data-leaving="true"] .counter {
     animation: none;
   }
 
   .close,
+  .annotateButton,
   .navButton {
     transition: none;
   }

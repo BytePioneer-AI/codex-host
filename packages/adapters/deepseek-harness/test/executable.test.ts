@@ -1,10 +1,13 @@
-import { spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, spawnSync, type ChildProcess } from "node:child_process";
+import type * as childProcess from "node:child_process";
 import { accessSync, constants, readlinkSync, statSync, type Stats } from "node:fs";
 import type * as filesystem from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   deepSeekEnvironment,
+  deepSeekNpxVersionFile,
   deepSeekProcessInvocation,
   killDeepSeekProcessTree,
   resolveDeepSeekCommand,
@@ -16,13 +19,55 @@ vi.mock("node:fs", async (importOriginal) => {
   const overrides = { accessSync: vi.fn(), readlinkSync: vi.fn(), statSync: vi.fn() };
   return { ...original, ...overrides, default: { ...original, ...overrides } };
 });
-vi.mock("node:child_process", () => ({ spawnSync: vi.fn() }));
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof childProcess>()),
+  spawnSync: vi.fn(),
+  execFile: vi.fn(),
+}));
 
 const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
 const entries = new Map<string, "file" | "directory">();
 
 function platform(value: NodeJS.Platform): void {
   Object.defineProperty(process, "platform", { value, configurable: true });
+}
+
+type ExecFileFailure = Error & {
+  code?: string | number | null;
+  signal?: NodeJS.Signals | null;
+  killed?: boolean;
+};
+type ExecFileFinish = (
+  error: ExecFileFailure | null,
+  stdout: Buffer | string,
+  stderr: Buffer | string,
+) => void;
+
+function queueExecFileResult(result: {
+  error?: ExecFileFailure;
+  stdout?: Buffer;
+  stderr?: Buffer;
+  beforeFinish?: () => void;
+}): void {
+  vi.mocked(execFile).mockImplementationOnce(((
+    _command: string,
+    _args: string[],
+    _options: unknown,
+    finish: ExecFileFinish,
+  ) => {
+    queueMicrotask(() => {
+      result.beforeFinish?.();
+      finish(
+        result.error ?? null,
+        result.stdout ?? Buffer.alloc(0),
+        result.stderr ?? Buffer.alloc(0),
+      );
+    });
+  }) as typeof execFile);
+}
+
+function cp936(hex: string): Buffer {
+  return Buffer.from(hex, "hex");
 }
 
 beforeEach(() => {
@@ -43,6 +88,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.mocked(execFile).mockReset();
   Object.defineProperty(process, "platform", originalPlatform);
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -164,6 +210,43 @@ describe("DeepSeek executable helpers", () => {
       command: String.raw`C:\npm\npx.cmd`,
       kind: "npx",
     });
+  });
+
+  it("discovers dsh.cmd under Windows APPDATA\\npm after version-manager roots", () => {
+    platform("win32");
+    const appData = String.raw`C:\Users\alice\AppData\Roaming`;
+    const globalShim = String.raw`C:\Users\alice\AppData\Roaming\npm\dsh.cmd`;
+    const pnpmHome = String.raw`D:\pnpm`;
+    const versionManagerShim = String.raw`D:\pnpm\dsh.cmd`;
+    entries.set(globalShim, "file");
+
+    expect(
+      resolveDeepSeekCommand(undefined, {
+        APPDATA: appData,
+        PNPM_HOME: pnpmHome,
+        USERPROFILE: String.raw`C:\Users\alice`,
+        PATH: "",
+      }),
+    ).toEqual({
+      command: globalShim,
+      arguments: [],
+      kind: "dsh",
+    });
+
+    entries.set(versionManagerShim, "file");
+    expect(
+      resolveDeepSeekCommand(undefined, {
+        APPDATA: appData,
+        PNPM_HOME: pnpmHome,
+        USERPROFILE: String.raw`C:\Users\alice`,
+        PATH: "",
+      }),
+    ).toEqual({
+      command: versionManagerShim,
+      arguments: [],
+      kind: "dsh",
+    });
+    expect(spawnSync).not.toHaveBeenCalled();
   });
 
   it("discovers the Windows DeepSeek Harness desktop CLI in registry and default-folder priority order", () => {
@@ -479,33 +562,34 @@ describe("DeepSeek executable helpers", () => {
     expect(deepSeekProcessInvocation("dsh", [], {}).windowsVerbatimArguments).toBe(false);
   });
 
-  it("never starts taskkill for a child that has no process id", () => {
+  it("never starts taskkill for a child that has no process id", async () => {
     const kill = vi.fn();
     for (const state of [
       { exitCode: 0, signalCode: null },
       { exitCode: null, signalCode: "SIGTERM" },
     ]) {
-      killDeepSeekProcessTree({ ...state, kill } as unknown as ChildProcess, "win32", 5);
+      await killDeepSeekProcessTree({ ...state, kill } as unknown as ChildProcess, "win32", 5);
     }
     expect(kill).not.toHaveBeenCalled();
-    killDeepSeekProcessTree(
+    await killDeepSeekProcessTree(
       { exitCode: null, signalCode: null, kill } as unknown as ChildProcess,
       "win32",
       5,
     );
     expect(kill).toHaveBeenCalledExactlyOnceWith("SIGKILL");
     expect(spawnSync).not.toHaveBeenCalled();
+    expect(execFile).not.toHaveBeenCalled();
   });
 
-  it("targets only the owned POSIX process group and propagates permission failures", () => {
+  it("targets only the owned POSIX process group and propagates permission failures", async () => {
     const kill = vi.spyOn(process, "kill").mockReturnValue(true);
     const child = { pid: 1234 } as ChildProcess;
-    killDeepSeekProcessTree(child, "linux", 5);
+    await killDeepSeekProcessTree(child, "linux", 5);
     expect(kill).toHaveBeenCalledWith(-1234, "SIGKILL");
     kill.mockImplementationOnce(() => {
       throw Object.assign(new Error("gone"), { code: "ESRCH" });
     });
-    expect(() => killDeepSeekProcessTree(child, "darwin", 5)).not.toThrow();
+    await expect(killDeepSeekProcessTree(child, "darwin", 5)).resolves.toBeUndefined();
     for (const error of [
       Object.assign(new Error("permission"), { code: "EPERM" }),
       null,
@@ -514,36 +598,391 @@ describe("DeepSeek executable helpers", () => {
       kill.mockImplementationOnce(() => {
         throw error;
       });
-      expect(() => killDeepSeekProcessTree(child, "linux", 5)).toThrow();
+      await expect(killDeepSeekProcessTree(child, "linux", 5)).rejects.toThrow();
     }
   });
 
-  it("uses bounded hidden taskkill for the owned Windows tree and reports failures", () => {
+  it("accepts a partial Windows tree stop only for confirmed missing descendants of the terminated root", async () => {
     vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
-    vi.mocked(spawnSync).mockReturnValue({ status: 0, signal: null } as ReturnType<
-      typeof spawnSync
-    >);
-    const child = { pid: 1234 } as ChildProcess;
-    killDeepSeekProcessTree(child, "win32", 50);
-    expect(spawnSync).toHaveBeenCalledWith(
-      String.raw`C:\Windows\System32\taskkill.exe`,
-      ["/pid", "1234", "/t", "/f"],
-      { stdio: "ignore", windowsHide: true, timeout: 50 },
+    const child = { pid: 1234, exitCode: null, signalCode: null } as ChildProcess;
+    const around = cp936("28caf4d3da20"); // "(属于 "
+    const suffix = cp936("20d7d3bdf8b3cc29b5c4bdf8b3cca1a3"); // " 子进程)的进程。"
+    const success = (root: number, parent: number): Buffer =>
+      Buffer.concat([
+        cp936("b3c9b9a63a20d2d1d6d5d6b920"), // "成功: 已终止 "
+        Buffer.from(`PID ${root} `),
+        around,
+        Buffer.from(`PID ${parent}`),
+        suffix,
+      ]);
+    const errorLine = (pid: number, parent: number): Buffer =>
+      Buffer.concat([
+        cp936("b4edcef33a20cedeb7a8d6d5d6b920"), // "错误: 无法终止 "
+        Buffer.from(`PID ${pid} `),
+        around,
+        Buffer.from(`PID ${parent}`),
+        suffix,
+      ]);
+    const reason = cp936("d4add2f23a20b2d9d7f7b2bbb1bbd6a7b3d6a1a3"); // "原因: 操作不被支持。"
+    const stderr = Buffer.concat([
+      errorLine(3456, 2345),
+      Buffer.from("\r\n"),
+      reason,
+      Buffer.from("\r\n"),
+      errorLine(2345, 1234),
+      Buffer.from("\r\n"),
+      reason,
+    ]);
+    const stop = (
+      out = success(1234, process.pid),
+      err = stderr,
+      beforeFinish?: () => void,
+    ): Promise<void> => {
+      queueExecFileResult({
+        error: Object.assign(new Error("taskkill failed"), { code: 128, killed: false }),
+        stdout: out,
+        stderr: err,
+        ...(beforeFinish ? { beforeFinish } : {}),
+      });
+      return killDeepSeekProcessTree(child, "win32", 50);
+    };
+    const gone = () => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    };
+    const probe = vi.spyOn(process, "kill").mockImplementation(gone);
+    await expect(stop()).resolves.toBeUndefined();
+    expect(probe).toHaveBeenCalledWith(3456, 0);
+    expect(probe).toHaveBeenCalledWith(2345, 0);
+    const englishSuccess = Buffer.from(
+      `SUCCESS: The process with PID 1234 (child process of PID ${process.pid}) has been terminated.`,
     );
-    vi.mocked(spawnSync).mockReturnValue({ status: 128, signal: null } as ReturnType<
-      typeof spawnSync
-    >);
-    expect(() => killDeepSeekProcessTree(child, "win32", 50)).toThrow("status 128");
-    vi.mocked(spawnSync).mockReturnValue({ status: 1, signal: null } as ReturnType<
-      typeof spawnSync
-    >);
-    expect(() => killDeepSeekProcessTree(child, "win32", 50)).toThrow("status 1");
-    vi.mocked(spawnSync).mockReturnValue({ status: null, signal: "SIGTERM" } as ReturnType<
-      typeof spawnSync
-    >);
-    expect(() => killDeepSeekProcessTree(child, "win32", 50)).toThrow("signal SIGTERM");
+    const englishStderr = Buffer.from(
+      [
+        "ERROR: The process with PID 3456 (child process of PID 2345) could not be terminated.",
+        "Reason: Access is denied.",
+        "ERROR: The process with PID 2345 (child process of PID 1234) could not be terminated.",
+        "Reason: Access is denied.",
+      ].join("\r\n"),
+    );
+    const truncatedSuccess = Buffer.concat([
+      cp936("b3c9b9a63a20d2d1d6d5d6b920"),
+      Buffer.from("PID 1234 "),
+      around,
+      Buffer.from(`PID ${process.pid}`),
+    ]);
+    await expect(stop(truncatedSuccess)).rejects.toThrow("status 128");
+    const truncatedReason = reason.subarray(0, reason.length - 2);
+    const truncatedReasonStderr = Buffer.concat([
+      errorLine(3456, 2345),
+      Buffer.from("\r\n"),
+      truncatedReason,
+      Buffer.from("\r\n"),
+      errorLine(2345, 1234),
+      Buffer.from("\r\n"),
+      reason,
+    ]);
+    await expect(stop(success(1234, process.pid), truncatedReasonStderr)).rejects.toThrow(
+      "status 128",
+    );
+    await expect(stop(englishSuccess, englishStderr)).resolves.toBeUndefined();
+    await expect(stop(Buffer.alloc(0))).rejects.toThrow("status 128");
+    await expect(stop(success(1234, process.pid), Buffer.alloc(0))).rejects.toThrow("status 128");
+    await expect(
+      stop(success(1234, process.pid), stderr, () => Object.assign(child, { exitCode: 1 })),
+    ).resolves.toBeUndefined();
+    Object.assign(child, { exitCode: null });
+    await expect(stop(success(9876, process.pid))).rejects.toThrow("status 128");
+    await expect(
+      stop(success(1234, process.pid), Buffer.concat([stderr, Buffer.from("\r\nunknown failure")])),
+    ).rejects.toThrow("status 128");
+    const unknownFormat = Buffer.concat([
+      cp936("b3c9b9a63a20d2d1d6d5d6b920"),
+      Buffer.from("PID は 1234 (PID は "),
+      Buffer.from(String(process.pid)),
+      suffix,
+    ]);
+    await expect(stop(unknownFormat)).rejects.toThrow("status 128");
+    probe.mockImplementation((pid) => (pid === 3456 ? true : gone()));
+    await expect(stop()).rejects.toThrow("status 128");
+    probe.mockImplementation(() => {
+      throw Object.assign(new Error("denied"), { code: "EPERM" });
+    });
+    await expect(stop()).rejects.toThrow("status 128");
+  });
+
+  it("classifies Windows taskkill exit 128 root-not-found output without reporting unconfirmed tree exit as stopped", async () => {
+    vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
+    const child = { pid: 1234, exitCode: null, signalCode: null } as ChildProcess;
+    const enNotFound = Buffer.from('ERROR: The process "1234" not found.\r\n');
+    const cp936NotFound = Buffer.concat([
+      cp936("b4edcef33a20c3bbd3d0d5d2b5bdbdf8b3cc2022"), // 错误: 没有找到进程 "
+      Buffer.from("1234"),
+      cp936("22a1a3"), // "。
+      Buffer.from("\r\n"),
+    ]);
+    const utf8NotFound = Buffer.from('错误: 没有找到进程 "1234"。\r\n', "utf8");
+    const run = (
+      stderr: Buffer,
+      stdout: Buffer = Buffer.alloc(0),
+      beforeFinish?: () => void,
+    ): Promise<void> => {
+      queueExecFileResult({
+        error: Object.assign(new Error("taskkill failed"), { code: 128, killed: false }),
+        stdout,
+        stderr,
+        ...(beforeFinish ? { beforeFinish } : {}),
+      });
+      return killDeepSeekProcessTree(child, "win32", 50);
+    };
+
+    const probe = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    });
+    await expect(run(enNotFound)).rejects.toThrow("status 128 (reason=rootNotFound,");
+    await expect(run(cp936NotFound)).rejects.toThrow("status 128 (reason=rootNotFound,");
+    await expect(run(utf8NotFound)).rejects.toThrow("status 128 (reason=rootNotFound,");
+    await expect(
+      run(enNotFound, Buffer.alloc(0), () => Object.assign(child, { exitCode: 0 })),
+    ).rejects.toThrow("status 128 (reason=rootNotFound,");
+    Object.assign(child, { exitCode: null });
+
+    probe.mockReturnValue(true);
+    await expect(run(enNotFound)).rejects.toThrow("status 128 (reason=rootNotFound,");
+    probe.mockImplementation(() => {
+      throw Object.assign(new Error("denied"), { code: "EPERM" });
+    });
+    await expect(run(cp936NotFound)).rejects.toThrow("status 128 (reason=rootNotFound,");
+    expect(probe).not.toHaveBeenCalled();
+
+    await expect(run(Buffer.from('ERROR: The process "9876" not found.\r\n'))).rejects.toThrow(
+      "status 128 (reason=unmatchedOutput,",
+    );
+    await expect(run(enNotFound, Buffer.from("unexpected stdout"))).rejects.toThrow(
+      "status 128 (reason=unmatchedOutput,",
+    );
+    await expect(
+      run(Buffer.from('ERROR: The process "1234" not found.\r\nextra line')),
+    ).rejects.toThrow("status 128 (reason=unmatchedOutput,");
+    await expect(run(Buffer.from("unknown failure"))).rejects.toThrow(
+      "status 128 (reason=unmatchedOutput,",
+    );
+    await expect(run(Buffer.alloc(0))).rejects.toThrow("status 128 (reason=emptyOutput,");
+  });
+
+  it("uses bounded hidden async taskkill for the owned Windows tree and reports failures", async () => {
+    vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
+    const child = { pid: 1234, exitCode: null, signalCode: null } as ChildProcess;
+    queueExecFileResult({});
+    await expect(killDeepSeekProcessTree(child, "win32", 50)).resolves.toBeUndefined();
+    expect(execFile).toHaveBeenCalledWith(
+      String.raw`C:\Windows\System32\taskkill.exe`,
+      ["/PID", "1234", "/T", "/F"],
+      expect.objectContaining({ windowsHide: true, encoding: "buffer" }),
+      expect.any(Function),
+    );
+    const timeoutOption = (vi.mocked(execFile).mock.calls[0]![2] as { timeout: number }).timeout;
+    expect(timeoutOption).toBeGreaterThan(0);
+    expect(timeoutOption).toBeLessThanOrEqual(50);
+    queueExecFileResult({
+      error: Object.assign(new Error("taskkill failed"), { code: 128, killed: false }),
+    });
+    await expect(killDeepSeekProcessTree(child, "win32", 50)).rejects.toThrow("status 128");
+    queueExecFileResult({
+      error: Object.assign(new Error("taskkill failed"), { code: 1, killed: false }),
+    });
+    await expect(killDeepSeekProcessTree(child, "win32", 50)).rejects.toThrow("status 1");
+    queueExecFileResult({
+      error: Object.assign(new Error("taskkill failed"), { code: 1, killed: false }),
+      stderr: cp936("bedcbef8b7c3cecaa1a3"), // "拒绝访问。"
+    });
+    const decodedFailure = await killDeepSeekProcessTree(child, "win32", 50).catch(
+      (error: unknown) => error,
+    );
+    expect(decodedFailure).toBeInstanceOf(Error);
+    expect((decodedFailure as Error).message).toContain("拒绝访问");
+    expect((decodedFailure as Error).message).not.toContain("\uFFFD");
+    queueExecFileResult({
+      error: Object.assign(new Error("taskkill failed"), { code: 1, killed: false }),
+      stderr: Buffer.from(`stderr ${"x".repeat(600)}`),
+    });
+    const longFailure = await killDeepSeekProcessTree(child, "win32", 50).catch(
+      (error: unknown) => error,
+    );
+    const longMessage = (longFailure as Error).message;
+    const longDetail = longMessage.slice(longMessage.indexOf("stderr=") + "stderr=".length);
+    expect(longDetail.replace(/\)$/u, "").length).toBe(400);
+    expect(longDetail.replace(/\)$/u, "").endsWith("...")).toBe(true);
+    queueExecFileResult({
+      error: Object.assign(new Error("taskkill failed"), {
+        code: null,
+        signal: "SIGTERM",
+        killed: false,
+      }),
+    });
+    await expect(killDeepSeekProcessTree(child, "win32", 50)).rejects.toThrow("signal SIGTERM");
+    queueExecFileResult({
+      error: Object.assign(new Error("taskkill failed"), {
+        code: null,
+        signal: "SIGTERM",
+        killed: true,
+      }),
+    });
+    await expect(killDeepSeekProcessTree(child, "win32", 50)).rejects.toThrow(
+      "Windows taskkill timed out after 50ms (stage=taskkill",
+    );
     const error = new Error("taskkill could not start");
-    vi.mocked(spawnSync).mockReturnValue({ error } as ReturnType<typeof spawnSync>);
-    expect(() => killDeepSeekProcessTree(child, "win32", 50)).toThrow(error);
+    queueExecFileResult({ error });
+    await expect(killDeepSeekProcessTree(child, "win32", 50)).rejects.toBe(error);
+  });
+
+  it("serializes Windows taskkill calls", async () => {
+    vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
+    const pending: ExecFileFinish[] = [];
+    vi.mocked(execFile).mockImplementation(((
+      _command: string,
+      _args: string[],
+      _options: unknown,
+      finish: ExecFileFinish,
+    ) => {
+      pending.push(finish);
+    }) as typeof execFile);
+    const first = { pid: 101, exitCode: null, signalCode: null } as ChildProcess;
+    const second = { pid: 102, exitCode: null, signalCode: null } as ChildProcess;
+    const firstStop = killDeepSeekProcessTree(first, "win32", 5_000);
+    const secondStop = killDeepSeekProcessTree(second, "win32", 5_000);
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    pending.shift()!(null, Buffer.alloc(0), Buffer.alloc(0));
+    await expect(firstStop).resolves.toBeUndefined();
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    pending.shift()!(new Error("failed"), Buffer.alloc(0), Buffer.alloc(0));
+    await expect(secondStop).rejects.toThrow("failed");
+    expect(execFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("honors the taskkill timeout budget and releases the queue after a timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
+      interface Task {
+        readonly timeout: number;
+        readonly finish: ExecFileFinish;
+        readonly timer: ReturnType<typeof setTimeout>;
+        completed: boolean;
+      }
+      const tasks: Task[] = [];
+      const complete = (
+        task: Task,
+        error: Error | null,
+        stdout = Buffer.alloc(0),
+        stderr = Buffer.alloc(0),
+      ): void => {
+        if (task.completed) return;
+        task.completed = true;
+        clearTimeout(task.timer);
+        task.finish(error, stdout, stderr);
+      };
+      vi.mocked(execFile).mockImplementation(((
+        _command: string,
+        _args: string[],
+        options: unknown,
+        callback: ExecFileFinish,
+      ) => {
+        const timeout = Number((options as { timeout?: unknown }).timeout);
+        let task!: Task;
+        const timer = setTimeout(() => {
+          if (task.completed) return;
+          complete(
+            task,
+            Object.assign(new Error("Command failed"), {
+              code: null,
+              signal: "SIGTERM",
+              killed: true,
+            }),
+          );
+        }, timeout);
+        task = { timeout, finish: callback, timer, completed: false };
+        tasks.push(task);
+      }) as typeof execFile);
+
+      const slowChild = { pid: 301, exitCode: null, signalCode: null } as ChildProcess;
+      const slow = killDeepSeekProcessTree(slowChild, "win32", 45_000);
+      void slow.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]!.timeout).toBe(45_000);
+      expect(tasks[0]!.completed).toBe(false);
+      complete(tasks[0]!, null);
+      await expect(slow).resolves.toBeUndefined();
+
+      const timedChild = { pid: 302, exitCode: null, signalCode: null } as ChildProcess;
+      const timed = killDeepSeekProcessTree(timedChild, "win32", 3_000);
+      const timedOutcome = timed.then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tasks).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(3_000);
+      const timeoutError = await timedOutcome;
+      expect(timeoutError).toBeInstanceOf(Error);
+      expect((timeoutError as Error).message).toContain("timed out after 3000ms (stage=taskkill");
+
+      const nextChild = { pid: 303, exitCode: null, signalCode: null } as ChildProcess;
+      const next = killDeepSeekProcessTree(nextChild, "win32", 45_000);
+      void next.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tasks).toHaveLength(3);
+      complete(tasks[2]!, null);
+      await expect(next).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses Windows taskkill when the root exits before dequeuing or is already exited", async () => {
+    vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
+    const alreadyExited = { pid: 401, exitCode: 0, signalCode: null } as ChildProcess;
+    await expect(killDeepSeekProcessTree(alreadyExited, "win32", 50)).rejects.toThrow(
+      "could not be confirmed",
+    );
+    expect(execFile).not.toHaveBeenCalled();
+    const pending: ExecFileFinish[] = [];
+    vi.mocked(execFile).mockImplementation(((
+      _command: string,
+      _args: string[],
+      _options: unknown,
+      finish: ExecFileFinish,
+    ) => {
+      pending.push(finish);
+    }) as typeof execFile);
+    const first = { pid: 402, exitCode: null, signalCode: null } as ChildProcess;
+    const second = { pid: 403, exitCode: null, signalCode: null } as ChildProcess;
+    const firstStop = killDeepSeekProcessTree(first, "win32", 5_000);
+    const secondStop = killDeepSeekProcessTree(second, "win32", 5_000);
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    Object.assign(second, { exitCode: 1 });
+    pending.shift()!(null, Buffer.alloc(0), Buffer.alloc(0));
+    await expect(firstStop).resolves.toBeUndefined();
+    await expect(secondStop).rejects.toThrow("could not be confirmed");
+    expect(execFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("trims CODEXHOST_DATA_DIR and falls back for blank env values in deepSeekNpxVersionFile", () => {
+    expect(deepSeekNpxVersionFile({ CODEXHOST_DATA_DIR: "", HOME: "/home/alice" })).toBe(
+      path.join("/home/alice", ".codexhost", "deepseek-npx-version"),
+    );
+    expect(deepSeekNpxVersionFile({ CODEXHOST_DATA_DIR: "   ", HOME: "/home/alice" })).toBe(
+      path.join("/home/alice", ".codexhost", "deepseek-npx-version"),
+    );
+    expect(
+      deepSeekNpxVersionFile({
+        CODEXHOST_DATA_DIR: "   ",
+        HOME: "   ",
+        USERPROFILE: " C:\\Users\\alice ",
+      }),
+    ).toBe(path.join("C:\\Users\\alice", ".codexhost", "deepseek-npx-version"));
+    expect(
+      deepSeekNpxVersionFile({ CODEXHOST_DATA_DIR: " /custom/data ", HOME: "/home/alice" }),
+    ).toBe(path.join("/custom/data", "deepseek-npx-version"));
   });
 });

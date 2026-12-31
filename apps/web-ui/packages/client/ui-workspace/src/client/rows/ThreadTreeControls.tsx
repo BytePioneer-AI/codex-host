@@ -68,13 +68,7 @@ export function GroupThreadTreeBranch({
           hidden={!expanded}
           data-thread-guide={expanded ? "" : undefined}
           className={css.children}
-          style={
-            {
-              "--dsh-thread-guide-indent": "0px",
-              "--dsh-thread-parent-icon-size": "22px",
-              "--dsh-thread-guide-parent-gap": "11px",
-            } as CSSProperties
-          }
+          style={{ "--dsh-thread-guide-indent": "0px" } as CSSProperties}
         >
           {expanded && (
             <ThreadTreeRows roots={memberNodes} rowKeyOf={rowKeyOf}>

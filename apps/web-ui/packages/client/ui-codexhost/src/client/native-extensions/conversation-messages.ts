@@ -184,13 +184,52 @@ function getDocumentCoordinator(doc: Document): DocumentConversationCoordinator 
     }
   };
 
+  const documentHidden = (): boolean => doc.hidden || doc.visibilityState === "hidden";
+  let scheduledFrame: number | undefined;
+  let cancelScheduledNotify: (() => void) | undefined;
+  const scheduleMicrotaskNotify = (): void => {
+    let cancelled = false;
+    cancelScheduledNotify = () => {
+      cancelled = true;
+    };
+    queueMicrotask(() => {
+      if (cancelled || observer === undefined) return;
+      cancelScheduledNotify = undefined;
+      notifyAll();
+    });
+  };
+  const scheduleNotify = (): void => {
+    if (cancelScheduledNotify !== undefined) return;
+    if (!documentHidden() && typeof globalThis.requestAnimationFrame === "function") {
+      const frame = globalThis.requestAnimationFrame(() => {
+        if (scheduledFrame !== frame) return;
+        scheduledFrame = undefined;
+        cancelScheduledNotify = undefined;
+        if (observer !== undefined) notifyAll();
+      });
+      scheduledFrame = frame;
+      cancelScheduledNotify = () => {
+        if (scheduledFrame === frame) scheduledFrame = undefined;
+        globalThis.cancelAnimationFrame?.(frame);
+      };
+      return;
+    }
+    scheduleMicrotaskNotify();
+  };
+  const migrateScheduledNotify = (): void => {
+    if (scheduledFrame === undefined || !documentHidden()) return;
+    cancelScheduledNotify?.();
+    cancelScheduledNotify = undefined;
+    scheduleMicrotaskNotify();
+  };
+
   const ensureObserving = (): void => {
     if (observer !== undefined || typeof MutationObserver !== "function") return;
     const root = doc.body ?? doc.documentElement;
     if (root === null) return;
     observer = new MutationObserver((records) => {
       if (!shouldReconcileMutations(records)) return;
-      notifyAll();
+      scheduleNotify();
     });
     observer.observe(root, {
       childList: true,
@@ -198,9 +237,14 @@ function getDocumentCoordinator(doc: Document): DocumentConversationCoordinator 
       attributes: true,
       attributeFilter: OBSERVED_ATTRIBUTES,
     });
+    doc.addEventListener("visibilitychange", migrateScheduledNotify);
   };
 
   const stopObserving = (): void => {
+    cancelScheduledNotify?.();
+    cancelScheduledNotify = undefined;
+    scheduledFrame = undefined;
+    doc.removeEventListener("visibilitychange", migrateScheduledNotify);
     observer?.disconnect();
     observer = undefined;
   };

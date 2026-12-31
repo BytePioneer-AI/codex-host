@@ -21,7 +21,8 @@
     color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent) 50%,
     transparent 100%
   );
-  animation: dsh-skeleton-shimmer calc(var(--dsw-duration-slow) * 5) var(--dsw-ease-out) infinite;
+  animation: dsh-skeleton-shimmer calc(var(--dsw-duration-slow) * 5) ease-in-out infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 @keyframes dsh-skeleton-shimmer {

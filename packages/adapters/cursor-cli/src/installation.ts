@@ -1,15 +1,22 @@
 import {
   createInstallationManager,
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+  formatManualUpdateCommand,
   installationVersion,
   runInstallationCommand,
 } from "@codexhost/harness-discovery";
-import { cursorInvocation } from "./command.js";
+import { cursorInvocation, resolveCursorExecutable } from "./command.js";
 
 export function createCursorInstallation(environment: NodeJS.ProcessEnv) {
   const run = (args: string[], timeout?: number) => {
     const invocation = cursorInvocation(environment, undefined, args);
     // The Windows launcher resolves to its bundled Node entrypoint; retain that prefix.
-    return runInstallationCommand(invocation.command, invocation.arguments, environment, timeout);
+    return runInstallationCommand(
+      invocation.command,
+      invocation.arguments,
+      { ...environment, NO_OPEN_BROWSER: "1" },
+      timeout,
+    );
   };
   return createInstallationManager({
     async check() {
@@ -23,8 +30,17 @@ export function createCursorInstallation(environment: NodeJS.ProcessEnv) {
         canUpdate: true,
       };
     },
+    manualUpdateCommand: () => {
+      try {
+        return formatManualUpdateCommand(resolveCursorExecutable(environment).executable, [
+          "update",
+        ]);
+      } catch {
+        return undefined;
+      }
+    },
     async update() {
-      await run(["update"], 300_000);
+      await run(["update"], DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS);
     },
   });
 }

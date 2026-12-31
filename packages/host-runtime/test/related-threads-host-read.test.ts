@@ -116,6 +116,7 @@ describe("Related Threads Host Read-Only RPC", () => {
     const readSnapshot = vi.fn(async ({ parent }: { parent: NativeSessionRef }) => ({
       ok: true as const,
       value: {
+        observedSubagentModel: "fixture-child-model",
         turns: [
           {
             nativeTurnRef: {
@@ -218,6 +219,7 @@ describe("Related Threads Host Read-Only RPC", () => {
       expect(reply.result).toMatchObject({
         owner: "external",
         bodyAvailable: true,
+        observedSubagentModel: "fixture-child-model",
         nextCursor: null,
         data: [
           {
@@ -324,7 +326,14 @@ describe("Related Threads Host Read-Only RPC", () => {
       });
       const sideId = ((forked.result as JsonObject).thread as JsonObject).id as string;
       const sideSession = fixture.adapter.sessions[1]!;
-      await runTurn(fixture, 4, sideId, sideSession, "Side chat question", "Side chat answer");
+      const sideHistoryTurnId = await runTurn(
+        fixture,
+        4,
+        sideId,
+        sideSession,
+        "Side chat question",
+        "Side chat answer",
+      );
 
       const sideSnap = await sideSession.readSnapshot();
       expect(sideSnap.ok).toBe(true);
@@ -385,16 +394,19 @@ describe("Related Threads Host Read-Only RPC", () => {
       });
       const turnId = ((started.result as JsonObject).turn as JsonObject).id as string;
       await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
-      const partial = await fixture.host.handleClientRequest(RELATED_THREADS_HOST_READ_METHOD, {
+      const loaded = await fixture.host.handleClientRequest(RELATED_THREADS_HOST_READ_METHOD, {
         mode: "readHistory",
         parentId,
         childId: sideId,
         kind: "sidechat",
       });
-      expect(partial.result).toMatchObject({
-        bodyAvailable: false,
-        reason: "cold-read-unsupported",
+      expect(loaded.result).toMatchObject({
+        bodyAvailable: true,
+        data: [{ id: turnId }, { id: sideHistoryTurnId }],
+        nextCursor: null,
       });
+      expect(JSON.stringify(loaded.result)).toContain("Side chat answer");
+      expect(turnAdapter.sessions).toHaveLength(1);
       turnAdapter.sessions[0]!.succeedTurn();
       await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
     } finally {

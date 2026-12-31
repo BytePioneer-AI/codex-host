@@ -11,16 +11,23 @@ import {
   buildUiFontFamilyStack,
   CODE_FONT_VARIABLE,
   DEFAULT_ACCENT_COLOR,
+  DEFAULT_APP_ICON,
   DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
+  DEFAULT_MENU_BAR_ICON,
   DEFAULT_PREFERENCE,
   DEFAULT_UI_FONT,
+  MONO_FONT_VARIABLE,
   normalizeAccentColor,
+  normalizeAppIcon,
   normalizeFontName,
+  normalizeMenuBarIcon,
   resolveAccentColorTokens,
   UI_FONT_OVERRIDE_VARIABLE,
   UI_FONT_VARIABLE,
   type AccentColorPreference,
+  type AppIconPreset,
+  type MenuBarIconPreset,
   type ThemePreference,
 } from "./theme-settings.ts";
 
@@ -40,17 +47,21 @@ function safeScriptJson(value: unknown): string {
   return JSON.stringify(value).replaceAll("<", "\\u003c");
 }
 
-/** Build the body script that installs the palette selector, content size, fonts, and accent color. */
+/** Build the body script that installs the palette selector, content size, fonts, accent color, and app icon. */
 function bootThemeBodyScript(
   preference: ThemePreference,
   fontSize: number,
   uiFont: string,
   codeFont: string,
   accentColor: AccentColorPreference,
+  appIcon: AppIconPreset,
+  menuBarIcon: MenuBarIconPreset,
 ): string {
   const normalizedUiFont = normalizeFontName(uiFont);
   const normalizedCodeFont = normalizeFontName(codeFont);
   const normalizedAccent = normalizeAccentColor(accentColor);
+  const normalizedAppIcon = normalizeAppIcon(appIcon);
+  const normalizedMenuBarIcon = normalizeMenuBarIcon(menuBarIcon);
   const uiStack = buildUiFontFamilyStack(normalizedUiFont);
   const codeStack = buildCodeFontFamilyStack(normalizedCodeFont);
   const extraLines: string[] = [];
@@ -64,6 +75,7 @@ function bootThemeBodyScript(
   if (codeStack !== undefined) {
     extraLines.push(
       `  document.documentElement.dataset.dshCodeFont = ${safeScriptJson(normalizedCodeFont)}`,
+      `  document.documentElement.style.setProperty(${safeScriptJson(MONO_FONT_VARIABLE)}, ${safeScriptJson(codeStack)})`,
       `  document.documentElement.style.setProperty(${safeScriptJson(CODE_FONT_VARIABLE)}, ${safeScriptJson(codeStack)})`,
     );
   }
@@ -74,6 +86,16 @@ function bootThemeBodyScript(
       `  document.documentElement.dataset.dshAccentColor = ${safeScriptJson(normalizedAccent)}`,
       `  const accentTokens = dark ? ${safeScriptJson(darkAccentTokens)} : ${safeScriptJson(lightAccentTokens)}`,
       `  for (const [k, v] of Object.entries(accentTokens)) document.body.style.setProperty(k, v)`,
+    );
+  }
+  if (normalizedAppIcon !== DEFAULT_APP_ICON) {
+    extraLines.push(
+      `  document.documentElement.dataset.dshAppIcon = ${safeScriptJson(normalizedAppIcon)}`,
+    );
+  }
+  if (normalizedMenuBarIcon !== DEFAULT_MENU_BAR_ICON) {
+    extraLines.push(
+      `  document.documentElement.dataset.dshMenuBarIcon = ${safeScriptJson(normalizedMenuBarIcon)}`,
     );
   }
   return `(() => {
@@ -106,13 +128,23 @@ export function bootThemeInjections(
   uiFont: string = DEFAULT_UI_FONT,
   codeFont: string = DEFAULT_CODE_FONT,
   accentColor: AccentColorPreference = DEFAULT_ACCENT_COLOR,
+  appIcon: AppIconPreset = DEFAULT_APP_ICON,
+  menuBarIcon: MenuBarIconPreset = DEFAULT_MENU_BAR_ICON,
 ): IndexInjection[] {
   return [
     { kind: "style", text: bootThemeStyle(preference) },
     {
       kind: "script",
       placement: "body",
-      text: bootThemeBodyScript(preference, fontSize, uiFont, codeFont, accentColor),
+      text: bootThemeBodyScript(
+        preference,
+        fontSize,
+        uiFont,
+        codeFont,
+        accentColor,
+        appIcon,
+        menuBarIcon,
+      ),
     },
   ];
 }

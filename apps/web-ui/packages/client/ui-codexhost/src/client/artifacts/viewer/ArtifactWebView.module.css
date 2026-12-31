@@ -1,0 +1,167 @@
+/* Sandboxed Web Artifact viewer: responsive scaled viewport, runtime error strip, source pane, and floating dock. */
+
+.stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  background: var(--dsw-specific-sidebar-fill);
+  overflow: hidden;
+}
+
+.errorBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 14px;
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, transparent);
+  box-shadow: inset 0 calc(var(--dsw-hairline-width) * -1) 0
+    color-mix(in srgb, var(--dsw-alias-state-error-primary) 24%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+  font: var(--dsw-font-xxs-12);
+  flex: none;
+}
+
+.errorLead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.errorText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewportArea {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px 12px 68px;
+  overflow: auto;
+  box-sizing: border-box;
+}
+
+.viewportAreaFull {
+  padding: 0 0 60px;
+}
+
+.frameShell {
+  position: relative;
+  flex: none;
+  background: var(--dsw-alias-bg-base);
+  overflow: hidden;
+}
+
+.frameShellFramed {
+  border-radius: var(--dsw-radius-md);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  box-shadow: var(--dsw-elevation-panel-shadow);
+}
+
+.iframe {
+  display: block;
+  border: none;
+  background: var(--dsw-alias-bg-base);
+  transform-origin: top left;
+}
+
+.compareIframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: var(--dsw-alias-bg-base);
+}
+
+.sourcePane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  background: var(--dsw-alias-bg-base);
+  overflow: hidden;
+}
+
+.sourceHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  flex: none;
+}
+
+.fileSelect {
+  max-width: 280px;
+}
+
+.sourceScroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px 72px;
+}
+
+.stateBox {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  gap: 8px;
+  padding: 32px 20px;
+  text-align: center;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xs-13);
+}
+
+.dock {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 18;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 24px);
+  padding: 4px 6px;
+  border-radius: var(--dsw-radius-xl);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-menu-surface-fill);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  box-shadow: var(--dsw-elevation-prominent-shadow);
+  overflow-x: auto;
+}
+
+.dock :global(button) {
+  white-space: nowrap;
+  flex: none;
+}
+
+.dockDivider {
+  width: var(--dsw-hairline-width);
+  height: 16px;
+  background: var(--dsw-alias-border-l2);
+  flex: none;
+}
+
+@media (pointer: coarse) {
+  .dock :global(button) {
+    min-height: 40px;
+  }
+}

@@ -10,6 +10,7 @@ import {
   resolveInstalledUpdateContext,
   resolveNpmRuntimePaths,
 } from "@codexhost/update-manager";
+import { buildInstalledUpdateContext, ordinaryWindowsPath } from "../src/distribution.js";
 
 const roots: string[] = [];
 afterEach(async () => Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true }))));
@@ -433,6 +434,138 @@ describe("installed update context", () => {
       ).rejects.toThrow(expectedError);
     },
   );
+
+  it("strips safe Windows verbatim prefixes while preserving verbatim-only and over-MAX_PATH paths", () => {
+    expect(ordinaryWindowsPath("\\\\?\\D:\\Programs\\codexhost")).toBe("D:\\Programs\\codexhost");
+    expect(ordinaryWindowsPath("\\\\?\\c:\\")).toBe("c:\\");
+    expect(ordinaryWindowsPath("\\\\?\\D:\\Programs\\codexhost\\")).toBe(
+      "D:\\Programs\\codexhost\\",
+    );
+    expect(ordinaryWindowsPath("\\\\?\\UNC\\server\\share\\codexhost")).toBe(
+      "\\\\server\\share\\codexhost",
+    );
+    expect(ordinaryWindowsPath("\\\\?\\unc\\server\\share")).toBe("\\\\server\\share");
+    expect(ordinaryWindowsPath("D:\\Programs\\codexhost")).toBe("D:\\Programs\\codexhost");
+
+    const maxSafe = `\\\\?\\D:\\${"a".repeat(256)}`;
+    expect(ordinaryWindowsPath(maxSafe)).toBe(`D:\\${"a".repeat(256)}`);
+    const overMaxPath = `\\\\?\\D:\\${"a".repeat(257)}`;
+    expect(ordinaryWindowsPath(overMaxPath)).toBe(overMaxPath);
+
+    for (const preserved of [
+      "\\\\?\\UNC\\",
+      "\\\\?\\UNC\\server",
+      "\\\\?\\UNC\\server\\",
+      "\\\\?\\UNC\\\\share\\codexhost",
+      "\\\\?\\C:relative",
+      "\\\\?\\C:\\\\",
+      "\\\\?\\C:\\foo\\\\bar",
+      "\\\\?\\C:\\foo\\.\\bar",
+      "\\\\?\\C:\\foo\\..\\bar",
+      "\\\\?\\C:\\foo.\\bar",
+      "\\\\?\\C:\\foo \\bar",
+      "\\\\?\\C:\\foo.",
+      "\\\\?\\C:\\foo ",
+      "\\\\?\\C:\\foo/bar",
+      "\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}\\codexhost",
+    ]) {
+      expect(ordinaryWindowsPath(preserved)).toBe(preserved);
+    }
+  });
+
+  it.each([
+    [
+      "drive",
+      "\\\\?\\D:\\Programs\\codexhost",
+      "D:\\Programs\\codexhost",
+      "\\\\?\\D:\\Users\\Alice\\AppData\\Local",
+      "D:\\Users\\Alice\\AppData\\Local\\codexhost\\updates",
+    ],
+    [
+      "UNC",
+      "\\\\?\\UNC\\server\\share\\codexhost",
+      "\\\\server\\share\\codexhost",
+      "\\\\?\\UNC\\server\\share\\local",
+      "\\\\server\\share\\local\\codexhost\\updates",
+    ],
+  ] as const)(
+    "normalizes %s verbatim paths for windows-installer update contexts",
+    async (_label, rawRoot, expectedRoot, rawLocalAppData, expectedStateDir) => {
+      const resolved = await buildInstalledUpdateContext({
+        hostRuntimePath: `${rawRoot}\\app\\host-runtime.mjs`,
+        metadata: {
+          schemaVersion: 1,
+          version: "1.2.3",
+          distribution: "installer",
+          target: "windows-x64",
+        },
+        platform: "win32",
+        architecture: "x64",
+        environment: {
+          LOCALAPPDATA: rawLocalAppData,
+          [UPDATE_RUNTIME_ENV.launcherPid]: "4321",
+          [UPDATE_RUNTIME_ENV.launcherExecutable]: `${rawRoot}\\bin\\codexhost.exe`,
+          [UPDATE_RUNTIME_ENV.runtimeDescriptorPath]: `${rawLocalAppData}\\codexhost\\desktop-runtime-v1.json`,
+          [UPDATE_RUNTIME_ENV.serviceManaged]: "1",
+          CODEXHOST_DATA_DIR: `${rawLocalAppData}\\codexhost\\data`,
+        },
+      });
+
+      expect(resolved).toMatchObject({
+        common: {
+          launcherExecutable: `${expectedRoot}\\bin\\codexhost.exe`,
+          runtimeDescriptorPath: `${expectedStateDir.slice(0, -8)}\\desktop-runtime-v1.json`,
+          updaterExecutable: `${expectedRoot}\\libexec\\codexhost-updater.exe`,
+          stateDirectory: expectedStateDir,
+          dataDirectory: `${expectedStateDir.slice(0, -8)}\\data`,
+        },
+        installation: {
+          kind: "windows-installer",
+          options: {
+            installRoot: expectedRoot,
+          },
+        },
+      });
+    },
+  );
+
+  it("preserves verbatim-only and over-MAX_PATH installRoot for windows-installer", async () => {
+    const metadata = {
+      schemaVersion: 1 as const,
+      version: "1.2.3",
+      distribution: "installer" as const,
+      target: "windows-x64" as const,
+    };
+    const baseEnv = {
+      LOCALAPPDATA: "C:\\Users\\Alice\\AppData\\Local",
+      [UPDATE_RUNTIME_ENV.launcherPid]: "4321",
+      [UPDATE_RUNTIME_ENV.launcherExecutable]: "C:\\Programs\\codexhost\\bin\\codexhost.exe",
+      [UPDATE_RUNTIME_ENV.runtimeDescriptorPath]:
+        "C:\\Users\\Alice\\AppData\\Local\\codexhost\\desktop-runtime-v1.json",
+    };
+
+    for (const verbatimRoot of [
+      "\\\\?\\D:\\Programs \\codexhost",
+      "\\\\?\\D:\\Programs\\..\\codexhost",
+      `\\\\?\\D:\\${"a".repeat(260)}`,
+    ]) {
+      const resolved = await buildInstalledUpdateContext({
+        hostRuntimePath: `${verbatimRoot}\\app\\host-runtime.mjs`,
+        metadata,
+        platform: "win32",
+        architecture: "x64",
+        environment: baseEnv,
+      });
+
+      expect(resolved.installation).toMatchObject({
+        kind: "windows-installer",
+        options: {
+          installRoot: verbatimRoot,
+          updaterExecutable: `${verbatimRoot}\\libexec\\codexhost-updater.exe`,
+        },
+      });
+    }
+  });
 });
 
 it.skipIf(process.platform !== "win32")(

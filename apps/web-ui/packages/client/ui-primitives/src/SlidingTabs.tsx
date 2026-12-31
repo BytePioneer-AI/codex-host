@@ -21,6 +21,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { createLayoutTask, layoutMotionFor } from "./layout-motion-gate.ts";
 import css from "./SlidingTabs.module.css";
 
 export type SlidingTabsSize = "sm" | "md" | "lg";
@@ -128,6 +129,7 @@ export function SlidingTabs<T extends string = string>({
   const root = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLDivElement>(null);
+  const motion = useRef<ReturnType<typeof layoutMotionFor> | null>(null);
   const pill = useRef<HTMLSpanElement>(null);
 
   // Track latest value synchronously so fast pointer drags can step through multiple options per frame.
@@ -182,12 +184,17 @@ export function SlidingTabs<T extends string = string>({
     const widths = els.map((btn) => {
       const cs = getComputedStyle(btn);
       const maxWidth = parseFloat(cs.maxWidth);
-      const rectWidth = btn.getBoundingClientRect().width;
-      const baseWidth = rectWidth > 0 ? rectWidth : btn.offsetWidth;
-      if (baseWidth <= 0) return 0;
-      // Add a sub-pixel safety cushion before ceil so text-overflow: ellipsis never
-      // fires on fractional DPR/font glyph widths, while respecting explicit max-width.
-      const desired = Math.ceil(baseWidth + 0.5);
+      // Use unscaled layout width (`offsetWidth`) rather than `getBoundingClientRect().width`
+      // so tabs mounted inside a CSS-scaled enter animation (e.g. Modal `scale(0.965)`) never
+      // freeze at a shrunk inline width and trigger false ellipsis once the scale reaches 1.
+      let desired = 0;
+      if (btn.offsetWidth > 0) {
+        desired = btn.offsetWidth + 1;
+      } else {
+        const rectWidth = btn.getBoundingClientRect().width;
+        if (rectWidth > 0) desired = Math.ceil(rectWidth + 0.5);
+      }
+      if (desired <= 0) return 0;
       return Number.isFinite(maxWidth) && maxWidth > 0 ? Math.min(desired, maxWidth) : desired;
     });
 
@@ -239,17 +246,22 @@ export function SlidingTabs<T extends string = string>({
         w = content.offsetWidth;
       }
     }
-    const instant = !p.dataset.ready || (!animate && !gliding.current);
+    const moving = motion.current?.active;
+    const instant = !moving && (!p.dataset.ready || (!animate && !gliding.current));
     const prev = parseFloat(p.style.left) || 0;
-    if (!instant && x !== prev) p.dataset.dir = x > prev ? "right" : "left";
+    if (!moving && !instant && x !== prev) p.dataset.dir = x > prev ? "right" : "left";
     if (instant) p.style.transition = "none";
-    p.style.opacity = "1";
-    p.style.left = `${x}px`;
-    p.style.right = `${t.clientWidth - x - w}px`;
+    if (p.style.opacity !== "1") p.style.opacity = "1";
+    const nextLeft = `${x}px`;
+    const nextRight = `${t.clientWidth - x - w}px`;
+    if (p.style.left !== nextLeft) p.style.left = nextLeft;
+    if (p.style.right !== nextRight) p.style.right = nextRight;
     if (instant) {
       p.dataset.ready = "1";
       void p.offsetWidth;
       p.style.transition = "";
+    } else if (moving && !p.dataset.ready) {
+      p.dataset.ready = "1";
     }
   };
 
@@ -282,24 +294,54 @@ export function SlidingTabs<T extends string = string>({
     const s = scroller.current;
     if (!t || !s) return;
     let cancelled = false;
-    const sync = (): void => {
+    motion.current = layoutMotionFor(t);
+    let pendingFullMeasure = false;
+    const syncFull = (): void => {
       if (cancelled) return;
       measure();
       place(false);
       fades();
     };
-    sync();
+    const syncLayout = (): void => {
+      if (cancelled) return;
+      place(false);
+      if (!motion.current?.active) fades();
+    };
+    syncFull();
     const ready = requestAnimationFrame(() => {
       if (!cancelled) root.current?.setAttribute("data-ready", "");
     });
     let frame = 0;
-    const scheduleSync = (): void => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(sync);
+    const scheduleSync = (needsMeasure: boolean): void => {
+      if (needsMeasure) pendingFullMeasure = true;
+      if (frame !== 0) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const full = pendingFullMeasure;
+        pendingFullMeasure = false;
+        if (full) syncFull();
+        else syncLayout();
+      });
     };
+    const layoutTask = createLayoutTask(t, () => {
+      if (!cancelled) scheduleSync(true);
+    });
     let ro: ResizeObserver | undefined;
     if (typeof ResizeObserver === "function") {
-      ro = new ResizeObserver(scheduleSync);
+      ro = new ResizeObserver((entries) => {
+        if (layoutTask.deferIfMoving()) {
+          // `.pill` is positioned via `left` + `right` relative to `.track`, so
+          // keep it aligned directly inside ResizeObserver (post-layout, zero
+          // forced reflow) while deferring `measure()` and `fades()` until release.
+          place(false);
+          return;
+        }
+        const contentResized = entries.some(
+          (entry) =>
+            entry.target instanceof Element && entry.target.hasAttribute("data-st-content"),
+        );
+        scheduleSync(contentResized);
+      });
       ro.observe(s);
       ro.observe(t);
       t.querySelectorAll("[data-st-opt], [data-st-content]").forEach((el) => ro?.observe(el));
@@ -307,11 +349,12 @@ export function SlidingTabs<T extends string = string>({
     const fontSet = typeof document !== "undefined" ? document.fonts : undefined;
     if (fontSet?.ready) {
       void fontSet.ready.then(() => {
-        if (!cancelled) scheduleSync();
+        if (!cancelled) scheduleSync(true);
       });
     }
     return () => {
       cancelled = true;
+      layoutTask.dispose();
       ro?.disconnect();
       cancelAnimationFrame(frame);
       cancelAnimationFrame(ready);

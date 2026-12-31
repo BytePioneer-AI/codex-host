@@ -1,15 +1,241 @@
+import {
+  groupMemberThreadKey,
+  resolveGroupMaxAgentHops,
+  isGroupMessageVisibleToMember,
+  maskGroupMentionCode,
+  splitGroupMentionSegments,
+  type GroupMember,
+  type GroupMessage,
+  type GroupRoom,
+} from "@codexhost/shared-contracts";
+import { isRoutedToGroupMember, receivesOnlyRoutedMessages } from "./group-context-packer.js";
+import { canonicalizeAgentGroupMentions } from "./group-mention-parser.js";
+
+/** Messages skipped by lightweight-mode routing during a wake so an overlapping switch to full delivery keeps them unread. */
+export interface PartialWakeDelivery {
+  readonly firstFilteredOutSeq: number;
+  readonly deliveredSeqs: readonly number[];
+}
+
+/** Tracks a teammate woken by a CLI post during an active Flight so only immediate wrap-up echoes are suppressed. */
+export interface CliAwakenedMember {
+  readonly seq: number;
+  readonly atMs: number;
+}
+
+export interface CliWakeSuppressionFlight {
+  readonly wake: Wake;
+  readonly previousDeliveredSeq: number;
+  lastSteerSeq?: number | undefined;
+  readonly cliAwakenedMembers: ReadonlyMap<string, CliAwakenedMember>;
+}
+
+export const CLI_WAKE_SUPPRESS_WINDOW_MS = 5_000;
+
+export const memberThreadKey = (member: Pick<GroupMember, "hostId" | "threadId">): string =>
+  groupMemberThreadKey(member.hostId, member.threadId);
+export const roomMemberKey = (roomId: string, memberId: string): string => `${roomId}:${memberId}`;
+export const roomThreadKey = (roomId: string, threadId: string): string => `${roomId}\0${threadId}`;
+export const threadTurnKey = (threadId: string, turnId: string): string => `${threadId}\0${turnId}`;
+export const roomThreadTurnKey = (roomId: string, threadId: string, turnId: string): string =>
+  `${roomId}\0${threadId}\0${turnId}`;
+export const relayBudgetKey = (roomId: string, relayGeneration: number, epoch: number): string =>
+  `${roomId}:${relayGeneration}:${epoch}`;
+export const wakeKey = (wake: Wake): string =>
+  roomMemberKey(wake.roomId, wake.memberId) +
+  (wake.failureAlert ? ":failure:" + wake.triggerSeq : wake.priority ? ":" + wake.triggerSeq : "");
+
+export function normalizeComparableGroupText(
+  text: string,
+  members: readonly GroupMember[],
+  senderMemberId?: string,
+): string {
+  const canonical = canonicalizeAgentGroupMentions(text, members, senderMemberId);
+  const byMemberId = new Set<string>();
+  const byHandle = new Map<string, string>();
+  for (const member of members) {
+    if (member.status === "removed") continue;
+    byMemberId.add(member.memberId);
+    const handle = member.handle.trim().toLowerCase();
+    if (handle.length > 0) byHandle.set(handle, member.memberId);
+  }
+  for (const member of members) {
+    if (member.status !== "removed") continue;
+    byMemberId.add(member.memberId);
+    const handle = member.handle.trim().toLowerCase();
+    if (handle.length > 0 && !byHandle.has(handle)) byHandle.set(handle, member.memberId);
+  }
+  let normalized = "";
+  let offset = 0;
+  for (const segment of splitGroupMentionSegments(maskGroupMentionCode(canonical))) {
+    if (segment.kind === "mention") {
+      const target = segment.target.trim();
+      const resolved = byMemberId.has(target)
+        ? target
+        : (byHandle.get(target.toLowerCase()) ?? target);
+      normalized += `\0mention:${resolved}\0`;
+      offset += segment.raw.length;
+    } else {
+      normalized += canonical.slice(offset, offset + segment.text.length);
+      offset += segment.text.length;
+    }
+  }
+  return normalized.replace(/\r\n?/gu, "\n").trim();
+}
+
+export function recordCliAwakenedMembers(
+  cliAwakenedMembers: Map<string, CliAwakenedMember>,
+  targets: readonly Pick<GroupMember, "memberId">[],
+  seq: number,
+  atMs: number,
+): void {
+  for (const member of targets) {
+    cliAwakenedMembers.set(member.memberId, { seq, atMs });
+  }
+}
+
+/** Update flight steer tracking and reset relay authority when a human message steers an active agent turn. */
+export function applyConfirmedSteerToFlight(
+  flight: Pick<CliWakeSuppressionFlight, "wake" | "lastSteerSeq">,
+  wake: Pick<Wake, "epoch" | "hop" | "relayGeneration">,
+  seq: number,
+): void {
+  flight.lastSteerSeq = Math.max(flight.lastSteerSeq ?? 0, seq);
+  if (wake.hop === 0) {
+    flight.wake.epoch = wake.epoch;
+    flight.wake.hop = 0;
+    flight.wake.relayGeneration = wake.relayGeneration;
+  }
+}
+
+/**
+ * Determine which teammates previously woken by a mid-turn CLI post should be suppressed from
+ * duplicate waking on the Flight's final completion message. Suppression applies only to an
+ * immediate wrap-up echo (< 5s, no intervening steer) while the target is still running or queued
+ * for that same CLI message sequence.
+ */
+export function resolveCliSuppressedMemberIds(
+  room: GroupRoom,
+  flight: Pick<CliWakeSuppressionFlight, "cliAwakenedMembers" | "lastSteerSeq">,
+  nowMs: number,
+  flights: ReadonlyMap<
+    string,
+    Pick<CliWakeSuppressionFlight, "wake" | "previousDeliveredSeq" | "lastSteerSeq"> & {
+      readonly completing?: boolean | undefined;
+    }
+  >,
+  pending: ReadonlyMap<string, ReadonlyMap<string, Wake>>,
+): Set<string> {
+  const suppressed = new Set<string>();
+  if (flight.cliAwakenedMembers.size === 0) return suppressed;
+  const lastSteerSeq = flight.lastSteerSeq ?? 0;
+  for (const [targetId, entry] of flight.cliAwakenedMembers) {
+    if (lastSteerSeq > entry.seq) continue;
+    if (nowMs - entry.atMs >= CLI_WAKE_SUPPRESS_WINDOW_MS) continue;
+    const target = room.members.find((m) => m.memberId === targetId && m.status !== "removed");
+    if (!target) continue;
+    const targetThreadId = groupMemberThreadKey(target.hostId, target.threadId);
+    const targetFlight = flights.get(targetThreadId);
+    if (
+      targetFlight &&
+      !targetFlight.completing &&
+      targetFlight.wake.roomId === room.roomId &&
+      targetFlight.wake.memberId === targetId &&
+      (targetFlight.wake.triggerSeq === entry.seq ||
+        (targetFlight.previousDeliveredSeq < entry.seq && target.lastDeliveredSeq >= entry.seq) ||
+        (targetFlight.lastSteerSeq ?? 0) >= entry.seq)
+    ) {
+      suppressed.add(targetId);
+      continue;
+    }
+    const threadPending = pending.get(targetThreadId);
+    if (
+      threadPending &&
+      [...threadPending.values()].some(
+        (pendingWake) =>
+          pendingWake.roomId === room.roomId &&
+          pendingWake.memberId === targetId &&
+          [...wakeTriggers(pendingWake)].some((trigger) => trigger.triggerSeq === entry.seq),
+      )
+    ) {
+      suppressed.add(targetId);
+    }
+  }
+  return suppressed;
+}
+
 /** Each pending trigger keeps its own routing authority. Newest first for manual steering. */
 export interface Wake {
   roomId: string;
   memberId: string;
   senderMemberId?: string | undefined;
+  byCreator?: boolean | undefined;
   epoch: number;
   hop: number;
   relayGeneration: number;
   triggerSeq?: number | undefined;
+  /** A standalone leader alert must never consume or replay the normal unread batch. */
+  failureAlert?: { triggerSeq: number; handle: string; noticeSeq: number };
+  /** Relays descending from an alert cannot generate more alerts. */
+  fromFailureAlert?: boolean;
   /** Coalesced work that must remain queued if only the newest trigger is steered. */
   previous?: Wake;
+  /** Selected for independent delivery ahead of the ordinary unread batch. */
+  priority?: boolean;
   private?: boolean | undefined;
+  scheduleOriginated?: boolean | undefined;
+}
+
+export function recordPublicReplyFailure(
+  room: GroupRoom,
+  member: GroupMember,
+  wake: Wake,
+  usedRelays: number,
+): { leader: GroupMember; wake: Wake } | undefined {
+  const { triggerSeq, epoch, relayGeneration, hop } = wake;
+  if (triggerSeq !== undefined && member.replyFailure?.triggerSeq === triggerSeq) return;
+  member.replyFailure = { count: (member.replyFailure?.count ?? 0) + 1, triggerSeq };
+  const max = resolveGroupMaxAgentHops(room);
+  if (
+    !room.leaderMemberId ||
+    !room.allowAgentMentions ||
+    room.relayPaused ||
+    member.status !== "active" ||
+    member.memberId === room.leaderMemberId ||
+    triggerSeq === undefined ||
+    wake.failureAlert ||
+    wake.fromFailureAlert ||
+    (max > 0 && (hop >= max || usedRelays >= max))
+  )
+    return;
+  const leader = room.members.find((m) => m.memberId === room.leaderMemberId);
+  if (!leader || leader.status !== "active" || leader.replyFailure) return;
+  return {
+    leader,
+    wake: {
+      roomId: room.roomId,
+      memberId: leader.memberId,
+      senderMemberId: member.memberId,
+      epoch,
+      relayGeneration,
+      hop: hop + 1,
+      triggerSeq: room.lastSeq,
+      failureAlert: { triggerSeq, handle: member.handle, noticeSeq: room.lastSeq },
+      scheduleOriginated: wake.scheduleOriginated,
+    },
+  };
+}
+
+export function isCurrentFailureAlert(room: GroupRoom, wake: Wake): boolean {
+  const alert = wake.failureAlert;
+  if (!alert) return true;
+  const failed = room.members.find((m) => m.memberId === wake.senderMemberId);
+  return (
+    room.leaderMemberId === wake.memberId &&
+    !room.members.find((m) => m.memberId === wake.memberId)?.replyFailure &&
+    failed?.status === "active" &&
+    failed.replyFailure?.triggerSeq === alert.triggerSeq
+  );
 }
 
 export function preferWake(candidate: Wake, existing: Wake): boolean {
@@ -21,7 +247,10 @@ export function preferWake(candidate: Wake, existing: Wake): boolean {
   if (candidate.epoch !== existing.epoch) {
     return candidate.epoch > existing.epoch;
   }
-  return candidate.hop <= existing.hop;
+  if (candidate.hop !== existing.hop) {
+    return candidate.hop < existing.hop;
+  }
+  return Boolean(candidate.byCreator) || !existing.byCreator;
 }
 
 export function* wakeTriggers(head: Wake): Generator<Wake> {
@@ -72,4 +301,105 @@ export function retainWakes(
       ? retained
       : retained.map((wake) => ({ ...wake, relayGeneration: generation })),
   );
+}
+
+export function nextWake(wakes: ReadonlyMap<string, Wake>) {
+  for (const entry of wakes) if (entry[1].priority) return entry;
+  return wakes.entries().next().value;
+}
+
+export function wakeMessages(
+  room: GroupRoom,
+  unread: GroupMessage[],
+  member: GroupMember,
+  threadId: string,
+  pending: Wake,
+  wake: Wake,
+) {
+  if (wake.priority) return { messages: unread.filter((m) => m.seq === wake.triggerSeq) };
+  const delivered = new Set(member.steeredSeqs);
+  const triggerSeqs = new Set<number>();
+  // A refusal whose reservation rollback could not be saved is still explicitly pending.
+  for (const trigger of wakeTriggers(pending)) {
+    if (trigger.triggerSeq === undefined) continue;
+    delivered.delete(trigger.triggerSeq);
+    triggerSeqs.add(trigger.triggerSeq);
+  }
+  const messages: GroupMessage[] = [];
+  let firstFilteredOutSeq: number | undefined;
+  for (const m of unread) {
+    if (delivered.has(m.seq)) continue;
+    if (triggerSeqs.has(m.seq) || isRoutedToGroupMember(room, member, m)) {
+      messages.push(m);
+    } else if (
+      firstFilteredOutSeq === undefined &&
+      isGroupMessageVisibleToMember(m, member.memberId)
+    ) {
+      firstFilteredOutSeq = m.seq;
+    }
+  }
+  const partialDelivery: PartialWakeDelivery | undefined =
+    firstFilteredOutSeq !== undefined
+      ? { firstFilteredOutSeq, deliveredSeqs: messages.map((m) => m.seq) }
+      : undefined;
+  let latestSelfSeq = 0;
+  let latestUnreadOtherSeq = 0;
+  for (const msg of messages) {
+    if (msg.senderType === "system") continue;
+    if (!isGroupMessageVisibleToMember(msg, member.memberId)) continue;
+    const sameThread =
+      msg.senderThreadId !== undefined &&
+      groupMemberThreadKey(msg.senderHostId, msg.senderThreadId) === threadId;
+    if (sameThread || msg.senderMemberId === member.memberId) {
+      if (msg.seq > latestSelfSeq) latestSelfSeq = msg.seq;
+    } else if (msg.seq > latestUnreadOtherSeq) {
+      latestUnreadOtherSeq = msg.seq;
+    }
+  }
+  const supersededBySelfSeq =
+    wake.hop > 0 &&
+    wake.triggerSeq !== undefined &&
+    latestSelfSeq > 0 &&
+    latestUnreadOtherSeq > 0 &&
+    latestUnreadOtherSeq < latestSelfSeq
+      ? latestSelfSeq
+      : undefined;
+  return { messages, supersededBySelfSeq, partialDelivery };
+}
+
+export function recordWakeDelivery(
+  member: GroupMember,
+  wake: Wake,
+  lastSeq: number,
+  options?: {
+    readonly room: GroupRoom;
+    readonly partialDelivery?: PartialWakeDelivery | undefined;
+  },
+) {
+  if (wake.failureAlert) return;
+  if (wake.priority && wake.triggerSeq !== undefined) {
+    if (!member.steeredSeqs?.includes(wake.triggerSeq))
+      (member.steeredSeqs ??= []).push(wake.triggerSeq);
+    return;
+  }
+  const partial = options?.partialDelivery;
+  if (
+    partial !== undefined &&
+    options !== undefined &&
+    !receivesOnlyRoutedMessages(options.room, member)
+  ) {
+    const safeLastSeq = Math.max(member.lastDeliveredSeq, partial.firstFilteredOutSeq - 1);
+    member.lastDeliveredSeq = safeLastSeq;
+    const retained = new Set<number>(member.steeredSeqs?.filter((seq) => seq > safeLastSeq));
+    for (const seq of partial.deliveredSeqs) {
+      if (seq > safeLastSeq) retained.add(seq);
+    }
+    if (retained.size > 0) member.steeredSeqs = [...retained].sort((a, b) => a - b);
+    else delete member.steeredSeqs;
+    return;
+  }
+  member.lastDeliveredSeq = lastSeq;
+  const subsequent = member.steeredSeqs?.filter((seq) => seq > lastSeq);
+  if (subsequent?.length) member.steeredSeqs = subsequent;
+  else delete member.steeredSeqs;
 }

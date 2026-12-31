@@ -1,4 +1,16 @@
+import {
+  CODEX_STANDBY_AUTH_EXPIRED_SUMMARY,
+  localizeHarnessPresentation,
+  localizeHarnessText,
+  type HarnessAuthActiveLogin,
+  type HarnessAuthField,
+  type HarnessAuthFieldOption,
+  type HarnessAuthMethod,
+  type HarnessId,
+} from "@codexhost/shared-contracts";
+
 export const harnessAuthEnglish = {
+  locale: "en",
   sectionTitle: "Sign-in & Accounts",
   accountsSectionTitle: "Agent Sign-in & Accounts",
   manageAction: "Manage",
@@ -65,9 +77,17 @@ export const harnessAuthEnglish = {
   addNewAccount: "Add new account",
   moreActions: "More actions",
   reloginAction: "Sign in again",
+  reloginHint: "This account needs verification.",
+  recheckHint: "We couldn’t verify your sign-in just now.",
   connectedNoQuota: "Connected · no quota data",
   standbyAccount: "Standby",
   refreshQuota: "Refresh quota",
+  quotaRefreshing: "Refreshing…",
+  quotaRefreshed: "Refreshed",
+  quotaRefreshFailed: "Refresh failed · {reason}",
+  quotaPreviousResult: "Previous result",
+  quotaNoFreshResult: "No fresh quota data returned",
+  quotaAccountChanged: "The account changed during refresh",
   quotaSnapshotAt: "Snapshot · {time}",
   pickerTitle: "Add account",
   pickerSearchPlaceholder: "Search installed Agents…",
@@ -103,14 +123,15 @@ export const harnessAuthEnglish = {
   codexEnvOverrideNotice:
     "Environment variable override ({vars}) is active; live Codex credential changes are disabled.",
   codexReloadingWindow: "Codex account updated. Reloading window…",
-  codexSlotsCollapse: "Collapse saved Codex accounts",
-  codexSlotsExpand: "Expand saved Codex accounts",
+  accountGroupCollapse: "Collapse {harness} accounts",
+  accountGroupExpand: "Expand {harness} accounts",
   codexStandbyAuthExpired: "Sign-in expired · switch to refresh",
 };
 
 export type HarnessAuthMessages = typeof harnessAuthEnglish;
 
 export const harnessAuthChinese: HarnessAuthMessages = {
+  locale: "zh-CN",
   sectionTitle: "登录与账号",
   accountsSectionTitle: "Agent 登录与账号",
   manageAction: "管理",
@@ -176,9 +197,17 @@ export const harnessAuthChinese: HarnessAuthMessages = {
   addNewAccount: "添加新账号",
   moreActions: "更多操作",
   reloginAction: "重新登录",
+  reloginHint: "当前账号需要重新验证。",
+  recheckHint: "暂时无法验证登录状态。",
   connectedNoQuota: "已连接 · 暂无额度数据",
   standbyAccount: "备用账号",
   refreshQuota: "刷新额度",
+  quotaRefreshing: "刷新中…",
+  quotaRefreshed: "刷新成功",
+  quotaRefreshFailed: "刷新失败 · {reason}",
+  quotaPreviousResult: "上次结果",
+  quotaNoFreshResult: "未获取到新的额度数据",
+  quotaAccountChanged: "刷新期间账号已变更",
   quotaSnapshotAt: "快照 · {time}",
   pickerTitle: "添加账号",
   pickerSearchPlaceholder: "搜索已安装的 Agent…",
@@ -212,7 +241,90 @@ export const harnessAuthChinese: HarnessAuthMessages = {
     'Codex 当前凭据存储模式为 "{mode}"，请在 config.toml 中设置 cli_auth_credentials_store = "file" 以启用多账号切换。',
   codexEnvOverrideNotice: "检测到环境变量覆盖（{vars}），已暂停修改当前 Codex 登录凭据。",
   codexReloadingWindow: "已更新 Codex 账号，正在刷新窗口…",
-  codexSlotsCollapse: "收起已保存的 Codex 账号",
-  codexSlotsExpand: "展开已保存的 Codex 账号",
+  accountGroupCollapse: "收起 {harness} 账号",
+  accountGroupExpand: "展开 {harness} 账号",
   codexStandbyAuthExpired: "凭证已过期，切换后刷新",
 };
+
+function authLocale(messages: HarnessAuthMessages): string {
+  return messages.locale || "en";
+}
+
+export function localizeHarnessAuthMethod(
+  method: HarnessAuthMethod,
+  messages: HarnessAuthMessages,
+): { readonly label: string; readonly description: string | undefined } {
+  return localizeHarnessPresentation(method, authLocale(messages));
+}
+
+export function localizeHarnessAuthMethodDescription(
+  method: HarnessAuthMethod,
+  messages: HarnessAuthMessages,
+): string | undefined {
+  return (
+    localizeHarnessAuthMethod(method, messages).description ??
+    (method.primitive === "browser-oauth" ? messages.browserOAuthMethodHint : undefined)
+  );
+}
+
+export function localizeHarnessAuthField(
+  field: HarnessAuthField,
+  messages: HarnessAuthMessages,
+): { readonly label: string; readonly placeholder: string } {
+  const locale = authLocale(messages);
+  const { label } = localizeHarnessPresentation(field, locale);
+  const placeholder = field.placeholderLocalizations
+    ? localizeHarnessText(field.placeholderLocalizations, locale) || field.placeholder || ""
+    : (field.placeholder ?? "");
+  return { label, placeholder };
+}
+
+export function localizeHarnessAuthOption(
+  option: HarnessAuthFieldOption,
+  messages: HarnessAuthMessages,
+): { readonly label: string; readonly description: string | undefined } {
+  return localizeHarnessPresentation(option, authLocale(messages));
+}
+
+export function localizeHarnessAuthInstructions(
+  active: HarnessAuthActiveLogin,
+  messages: HarnessAuthMessages,
+  fallback: string,
+): string {
+  if (active.instructionsLocalizations) {
+    const localized = localizeHarnessText(active.instructionsLocalizations, authLocale(messages));
+    if (localized) return localized;
+  }
+  return active.instructions ?? fallback;
+}
+
+/** Localizes well-known Codex multi-account guard messages while preserving other sanitized errors. */
+export function resolveCachedQuotaSummary(
+  summary: string | null | undefined,
+  messages: HarnessAuthMessages,
+): { readonly text: string; readonly expired: boolean } | null {
+  if (!summary) return null;
+  if (summary === CODEX_STANDBY_AUTH_EXPIRED_SUMMARY) {
+    return { text: messages.codexStandbyAuthExpired, expired: true };
+  }
+  return { text: summary, expired: false };
+}
+
+export function formatHarnessAuthError(
+  rawError: string,
+  messages: HarnessAuthMessages,
+  harnessId?: HarnessId,
+): string {
+  if (harnessId !== "codex") return rawError;
+  const storeMatch = /Codex credential storage is (?:configured as|currently) "([^"]+)"/iu.exec(
+    rawError,
+  );
+  if (storeMatch?.[1]) {
+    return messages.codexStoreModeUnsupported.replace("{mode}", storeMatch[1]);
+  }
+  const envMatch = /environment variable override \(([^)]+)\)/iu.exec(rawError);
+  if (envMatch?.[1]) {
+    return messages.codexEnvOverrideNotice.replace("{vars}", envMatch[1]);
+  }
+  return rawError;
+}

@@ -7,9 +7,10 @@ import { defineConfig } from "vite";
 import type { Alias, Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { pdfCollections } from "../../packages/client/ui-sidebar-documentpreview/pdf-collections.ts";
+import { bundleArtifactReactRuntimeIife } from "../../scripts/artifact-react-runtime.ts";
 import { clientBuildEnvironmentDefines } from "../../scripts/client-build-environment.ts";
+import { windowPowerGatePostcssPlugin } from "./power-gate-postcss.ts";
 import { productWebBundleIsolation } from "./product-isolation.ts";
-import { splitBilingualLocales } from "./locale-split-plugin.ts";
 
 const src = (rel: string): string => fileURLToPath(new URL(rel, import.meta.url));
 const WEB_UI_ROOT = src("../..");
@@ -18,7 +19,7 @@ const STANDALONE_ERROR =
   "apps/web is not a standalone application: bare Vite cannot inject window.__DSH_BOOT__. " +
   "From a repository checkout, run `pnpm dsh web`; an installed package uses `dsh web`. " +
   "For client-plugin HMR, run `pnpm run dev:web`, which starts `dsh web` and the rebuild watchers together.";
-const DEFAULT_CLIENT_TITLE = "DSH Local Build";
+const DEFAULT_CLIENT_TITLE = "CodexHost";
 
 const EXTERNAL_BRIDGE_QUERY = "?dsh-external-bridge";
 /**
@@ -52,7 +53,30 @@ function clientDocumentTitle(): Plugin {
   return {
     name: "dsh-client-document-title",
     transformIndexHtml(html) {
-      return html.replace("<title>DSH Local Build</title>", `<title>${title}</title>`);
+      return html.replace("<title>CodexHost</title>", `<title>${title}</title>`);
+    },
+  };
+}
+
+/**
+ * Populate the lazy-loaded `web-react-runtime-chunk.ts` module with the minified offline
+ * React 19 + ReactDOMClient + JSX runtime IIFE so it ships as a standard hashed `/assets/`
+ * dynamic chunk with zero main-bundle bloat and universal distribution (local Web, Desktop
+ * Shell, Relay v2, subpath reverse proxies, PWA Service Worker, and Vite watch/dev).
+ */
+function inlineArtifactReactRuntimeChunk(): Plugin {
+  const TARGET_SUFFIX =
+    "/packages/client/ui-codexhost/src/client/artifacts/viewer/web-react-runtime-chunk.ts";
+  let cachedRuntime: Promise<string> | undefined;
+  return {
+    name: "dsh-artifact-react-runtime",
+    enforce: "pre",
+    async load(id) {
+      const clean = (id.split("?")[0] ?? "").replaceAll("\\", "/");
+      if (!clean.endsWith(TARGET_SUFFIX)) return null;
+      cachedRuntime ??= bundleArtifactReactRuntimeIife(WEB_UI_ROOT);
+      const code = await cachedRuntime;
+      return `export const ARTIFACT_REACT_RUNTIME_CODE = ${JSON.stringify(code)};\n`;
     },
   };
 }
@@ -123,7 +147,7 @@ function isolateExternalUiPrimitivesBridge(): Plugin {
 
 /**
  * Strip legacy `.woff` and `.ttf` `@font-face` entries from KaTeX stylesheets so
- * modern browsers (`target: "es2022"`) ship only compressed `.woff2` math fonts
+ * modern browsers (`target: "safari15"`) ship only compressed `.woff2` math fonts
  * (saving ~816 KB of redundant font assets on disk).
  */
 function stripLegacyKatexFonts(): Plugin {
@@ -296,45 +320,46 @@ function npmPackageOf(id: string): string | undefined {
   return first;
 }
 
-/** Assign split bilingual locale modules into Tier-0 core vs deferred feature chunks. */
+/** Assign per-language locale JSON modules into Tier-0 core vs deferred feature chunks. */
 function localeChunkOf(id: string): string | undefined {
-  const normalized = id.replaceAll("\\", "/");
-  const match = /\?dsh-locale=(zh|en)(?:&|$)/u.exec(normalized);
-  if (match !== null) {
-    const lang = match[1]!;
-    if (normalized.includes("&tier=deferred")) return `locale-settings-${lang}`;
-    if (normalized.includes("/packages/client/ui-codexhost/src/client/groups/")) {
-      return `locale-groups-${lang}`;
-    }
-    if (normalized.includes("/packages/client/ui-codexhost/src/client/roles/")) {
-      return `locale-roles-${lang}`;
-    }
-    if (normalized.includes("/packages/client/ui-codexhost/src/client/git/")) {
-      return `locale-git-${lang}`;
-    }
-    if (
-      normalized.includes("/packages/client/ui-sidebar-files/") ||
-      normalized.includes("/packages/client/ui-sidebar-documentpreview/") ||
-      normalized.includes("/packages/client/ui-sidebar-terminal/") ||
-      normalized.includes("/packages/client/ui-sidebar-browser/")
-    ) {
-      return `locale-sidebar-${lang}`;
-    }
-    if (
-      normalized.includes("/packages/client/ui-sidebar-right/") ||
-      normalized.includes("/packages/client/ui-settings-general/") ||
-      normalized.includes("/packages/client/ui-shortcuts/") ||
-      normalized.includes("/packages/client/ui-subagent/") ||
-      normalized.includes("/packages/client/ui-plan/") ||
-      normalized.includes("/packages/client/ui-plugin-manager/")
-    ) {
-      return `locale-deferred-${lang}`;
-    }
-    return `locale-${lang}`;
+  const normalized = (id.split("?")[0] ?? id).replaceAll("\\", "/");
+  if (!normalized.includes("/packages/client/")) return undefined;
+  const match =
+    /\/(locales\/common|locales\/settings|settings-locales|access-locales|shortcut-locales|locales)\/([A-Za-z0-9-]+)\.json$/u.exec(
+      normalized,
+    );
+  if (match === null) return undefined;
+  const folder = match[1]!;
+  const lang = match[2]!;
+  if (folder === "settings-locales") return `locale-settings-${lang}`;
+  if (normalized.includes("/packages/client/ui-codexhost/src/client/groups/")) {
+    return `locale-groups-${lang}`;
   }
-  if (normalized.endsWith("/packages/client/locale/src/locales/zh.ts")) return "locale-zh";
-  if (normalized.endsWith("/packages/client/locale/src/locales/en.ts")) return "locale-en";
-  return undefined;
+  if (normalized.includes("/packages/client/ui-codexhost/src/client/roles/")) {
+    return `locale-roles-${lang}`;
+  }
+  if (normalized.includes("/packages/client/ui-codexhost/src/client/git/")) {
+    return `locale-git-${lang}`;
+  }
+  if (
+    normalized.includes("/packages/client/ui-sidebar-files/") ||
+    normalized.includes("/packages/client/ui-sidebar-documentpreview/") ||
+    normalized.includes("/packages/client/ui-sidebar-terminal/") ||
+    normalized.includes("/packages/client/ui-sidebar-browser/")
+  ) {
+    return `locale-sidebar-${lang}`;
+  }
+  if (
+    normalized.includes("/packages/client/ui-sidebar-right/") ||
+    normalized.includes("/packages/client/ui-settings-general/") ||
+    normalized.includes("/packages/client/ui-shortcuts/") ||
+    normalized.includes("/packages/client/ui-subagent/") ||
+    normalized.includes("/packages/client/ui-plan/") ||
+    normalized.includes("/packages/client/ui-plugin-manager/")
+  ) {
+    return `locale-deferred-${lang}`;
+  }
+  return `locale-${lang}`;
 }
 
 const REACT_CORE_PACKAGES: ReadonlySet<string> = new Set(["react", "react-dom", "scheduler"]);
@@ -356,19 +381,24 @@ const MARKDOWN_PACKAGES: ReadonlySet<string> = new Set([
 
 export default defineConfig({
   base: "./",
+  css: {
+    postcss: {
+      plugins: [windowPowerGatePostcssPlugin()],
+    },
+  },
   plugins: [
     rejectStandaloneServe(),
     clientDocumentTitle(),
+    inlineArtifactReactRuntimeChunk(),
     isolateExternalUiPrimitivesBridge(),
     stripLegacyKatexFonts(),
     pdfCollections,
-    splitBilingualLocales(),
     react(),
     productWebBundleIsolation(WEB_UI_ROOT, src(".")),
     emitSriAndIntegrityManifest(),
   ],
   build: {
-    target: "es2022",
+    target: "safari15",
     // Emit .map files without appending sourceMappingURL comments so dev and release builds
     // produce identical chunk bytes and SHA-256 SRI digests.
     sourcemap: "hidden",
@@ -404,7 +434,7 @@ export default defineConfig({
           if (REACT_CORE_PACKAGES.has(pkg)) return "react";
           if (MARKDOWN_PACKAGES.has(pkg)) return "markdown";
           if (pkg === "katex") return "katex";
-          // Keep external-ui-bridge, shiki, @shikijs/*, mermaid, lexical, fortune-sheet,
+          // Keep external-ui-bridge, shiki, @shikijs/*, mermaid, prosemirror-*, fortune-sheet,
           // pdfjs-dist, and xterm unassigned so dynamic imports split cleanly into lazy chunks.
           return undefined;
         },
@@ -436,6 +466,10 @@ export default defineConfig({
     alias: [
       { find: /^node:module$/, replacement: src("./src/node-module-stub.ts") },
       { find: /^bowser$/, replacement: src("./src/bowser-stub.ts") },
+      {
+        find: /^@excalidraw\/mermaid-to-excalidraw$/,
+        replacement: src("./src/stubs/mermaid-to-excalidraw.ts"),
+      },
       {
         find: /^lodash$/,
         replacement: src(

@@ -236,83 +236,163 @@ export function createUsageColdLoadingView(
     matrix,
   );
 
-  // Layout-matched summary tiles skeleton (3 cards matching summaryTiles).
+  // Unified AffectUI Clean Hero Card skeleton (3-column hairline KPI strip + trend bars in one card).
   const tilesSkeleton = h(
     document,
     "div",
-    { className: "console-usage-tiles console-usage-skel-tiles", "aria-hidden": "true" },
+    {
+      className: "console-usage-tiles console-usage-skel-tiles",
+      "aria-hidden": "true",
+    },
     h(
       document,
       "div",
       { className: "console-usage-tile" },
-      skeletonBar(document, "34%", "11px", { line: true }),
-      skeletonBar(document, "52%", "22px", { radius: "6px" }),
+      skeletonBar(document, "30%", "11px", { line: true }),
+      skeletonBar(document, "58%", "26px", { radius: "6px" }),
+      skeletonBar(document, "72%", "11px", { line: true }),
     ),
     h(
       document,
       "div",
       { className: "console-usage-tile" },
-      skeletonBar(document, "40%", "11px", { line: true }),
-      skeletonBar(document, "64%", "22px", { radius: "6px" }),
-      h(
-        document,
-        "div",
-        { className: "console-usage-tile__breakdown" },
-        skeletonBar(document, "78%", "10px", { line: true }),
-        skeletonBar(document, "72%", "10px", { line: true }),
-        skeletonBar(document, "70%", "10px", { line: true }),
-      ),
+      skeletonBar(document, "36%", "11px", { line: true }),
+      skeletonBar(document, "50%", "26px", { radius: "6px" }),
+      skeletonBar(document, "86%", "11px", { line: true }),
     ),
     h(
       document,
       "div",
       { className: "console-usage-tile" },
-      skeletonBar(document, "46%", "11px", { line: true }),
-      skeletonBar(document, "44%", "22px", { radius: "6px" }),
+      skeletonBar(document, "44%", "11px", { line: true }),
+      skeletonBar(document, "40%", "26px", { radius: "6px" }),
+      skeletonBar(document, "74%", "11px", { line: true }),
     ),
   );
 
-  // Trend panel skeleton (hidden for `today`, matching renderTrendPanel).
+  // Trend sub-section inside the Hero Card (hidden for `today`, matching renderTrendPanel).
   const trendBars = [34, 52, 40, 68, 56, 82, 62, 48, 76, 60, 44, 70];
   const trendSkeleton = h(
     document,
-    "section",
-    { className: "console-panel console-usage-skel-panel", "aria-hidden": "true" },
+    "div",
+    { className: "console-usage-hero__trend console-usage-skel-panel", "aria-hidden": "true" },
     h(
       document,
       "div",
-      { className: "console-panel__header" },
-      skeletonBar(document, "88px", "14px", { line: true }),
-      skeletonBar(document, "112px", "26px", { radius: "8px" }),
+      { className: "console-usage-card__header is-inset" },
+      skeletonBar(document, "64px", "14px", { line: true }),
+      skeletonBar(document, "148px", "26px", { radius: "7px" }),
     ),
     h(
       document,
       "div",
-      { className: "console-usage-skel-bars" },
-      ...trendBars.map((heightPct) =>
-        skeletonBar(document, "100%", `${heightPct}%`, { radius: "4px 4px 2px 2px" }),
+      { className: "console-usage-card__body" },
+      h(
+        document,
+        "div",
+        { className: "console-usage-skel-bars" },
+        ...trendBars.map((heightPct) =>
+          skeletonBar(document, "100%", `${heightPct}%`, { radius: "3px 3px 1px 1px" }),
+        ),
       ),
     ),
   );
 
-  // List / sessions card skeleton (4 rows matching the calm list rhythm).
-  const rowWidths = [
-    ["34%", "62%"],
-    ["28%", "54%"],
-    ["40%", "66%"],
-    ["31%", "58%"],
-  ] as const;
-  const listSkeleton = h(
+  const heroSkeleton = h(
     document,
     "section",
-    { className: "console-panel console-usage-skel-list", "aria-hidden": "true" },
-    ...rowWidths.map(([primary, secondary]) =>
+    { className: "console-usage-card", "aria-hidden": "true" },
+    tilesSkeleton,
+    trendSkeleton,
+  );
+
+  // Breakdown single-layer card skeleton.
+  const breakdownRows = [
+    ["34%", "72px"],
+    ["28%", "64px"],
+    ["40%", "78px"],
+    ["30%", "60px"],
+  ] as const;
+  const breakdownSkeleton = h(
+    document,
+    "section",
+    { className: "console-usage-card", "aria-hidden": "true" },
+    h(
+      document,
+      "div",
+      { className: "console-usage-card__header" },
+      skeletonBar(document, "210px", "18px", { radius: "5px" }),
+    ),
+    h(
+      document,
+      "div",
+      { className: "console-usage-skel-list" },
+      ...breakdownRows.map(([primary, right]) =>
+        h(
+          document,
+          "div",
+          { className: "console-usage-skel-row" },
+          skeletonBar(document, primary, "12px", { line: true }),
+          skeletonBar(document, right, "12px", { line: true }),
+        ),
+      ),
+    ),
+  );
+
+  // Heatmap single-layer card skeleton.
+  const heatmapSkeleton = h(
+    document,
+    "section",
+    { className: "console-usage-card", "aria-hidden": "true" },
+    h(
+      document,
+      "div",
+      { className: "console-usage-card__header" },
+      skeletonBar(document, "72px", "14px", { line: true }),
+    ),
+    h(
+      document,
+      "div",
+      { className: "console-usage-card__body" },
       h(
         document,
         "div",
-        { className: "console-usage-skel-row" },
-        skeletonBar(document, primary, "12px", { line: true }),
-        skeletonBar(document, secondary, "9px", { line: true }),
+        { className: "console-usage-skel-heatmap" },
+        ...Array.from({ length: 24 }, () =>
+          skeletonBar(document, "100%", "18px", { radius: "4px" }),
+        ),
+      ),
+    ),
+  );
+
+  // Sessions single-layer card skeleton.
+  const sessionRows = [
+    ["44%", "72px"],
+    ["36%", "64px"],
+    ["40%", "68px"],
+  ] as const;
+  const sessionsSkeleton = h(
+    document,
+    "section",
+    { className: "console-usage-card", "aria-hidden": "true" },
+    h(
+      document,
+      "div",
+      { className: "console-usage-card__header" },
+      skeletonBar(document, "164px", "18px", { radius: "5px" }),
+    ),
+    h(
+      document,
+      "div",
+      { className: "console-usage-skel-list" },
+      ...sessionRows.map(([primary, right]) =>
+        h(
+          document,
+          "div",
+          { className: "console-usage-skel-row" },
+          skeletonBar(document, primary, "12px", { line: true }),
+          skeletonBar(document, right, "12px", { line: true }),
+        ),
       ),
     ),
   );
@@ -326,9 +406,10 @@ export function createUsageColdLoadingView(
       "aria-label": messages.loading,
     },
     card,
-    tilesSkeleton,
-    trendSkeleton,
-    listSkeleton,
+    heroSkeleton,
+    breakdownSkeleton,
+    heatmapSkeleton,
+    sessionsSkeleton,
   );
 
   let lastFrontierCol = -2;

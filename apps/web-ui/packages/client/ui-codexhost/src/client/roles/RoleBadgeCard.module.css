@@ -486,6 +486,7 @@
   position: absolute;
   inset: -18px;
   border-radius: 50%;
+  corner-shape: round;
   background: radial-gradient(
     circle,
     color-mix(in srgb, var(--role-accent, #8e8a84) 44%, transparent) 0%,
@@ -876,6 +877,10 @@
   background: rgb(255 255 255 / 72%);
   backdrop-filter: blur(10px);
   overflow: hidden;
+}
+
+.preview .dossierBox {
+  min-height: 0;
 }
 
 :global(body[data-ds-dark-theme]) .dossierBox {

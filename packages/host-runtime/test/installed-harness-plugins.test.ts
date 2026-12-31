@@ -21,6 +21,7 @@ const classes = {
   "deepseek-harness": "DeepSeekHarnessAdapter",
   opencode: "OpenCodeAdapter",
   grok: "GrokAdapter",
+  "grok-bot": "GrokBotAdapter",
   omp: "OmpAdapter",
   "qwen-code": "QwenCodeAdapter",
   antigravity: "AntigravityAdapter",
@@ -39,6 +40,7 @@ const classes = {
   "qoder-cn": "QoderAdapter",
   zcode: "ZcodeAdapter",
   muse: "MuseAdapter",
+  "muse-app": "MuseAppAdapter",
 };
 
 const unavailable: HarnessInspection = {

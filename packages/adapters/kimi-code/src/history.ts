@@ -145,9 +145,17 @@ export async function locateKimiSession(
 
   const sessionDir = path.resolve(targetEntry.sessionDir);
   const normalizedKimiHome = path.resolve(kimiHome);
-  const relativeToHome = path.relative(normalizedKimiHome, sessionDir);
+  const normHome =
+    process.platform === "win32" ? normalizedKimiHome.toLowerCase() : normalizedKimiHome;
+  const normSessionDir = process.platform === "win32" ? sessionDir.toLowerCase() : sessionDir;
+  const relativeToHome = path.relative(normHome, normSessionDir);
 
-  if (relativeToHome.startsWith("..") || path.isAbsolute(relativeToHome)) {
+  if (
+    relativeToHome === "" ||
+    relativeToHome === ".." ||
+    relativeToHome.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relativeToHome)
+  ) {
     throw new Error(`Session directory ${sessionDir} is outside KIMI_CODE_HOME`);
   }
 
@@ -220,6 +228,19 @@ export interface KimiNativeTurnBuilder {
   fileHistoryCheckpoint: Map<string, { key: string; version: number; size?: number }>;
 }
 
+function parseTurnId(raw: unknown): number | undefined {
+  if (typeof raw === "number") {
+    return Number.isSafeInteger(raw) && raw >= 0 ? raw : undefined;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!/^\d+$/u.test(trimmed)) return undefined;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
 function collectKimiWireTurns(wireContent: string): Map<number, KimiNativeTurnBuilder> {
   const turns = new Map<number, KimiNativeTurnBuilder>();
   let eventOrder = 0;
@@ -249,7 +270,7 @@ function collectKimiWireTurns(wireContent: string): Map<number, KimiNativeTurnBu
     }
 
     if (typeof record.time === "number") {
-      const rawTurnId = typeof record.turnId === "number" ? record.turnId : undefined;
+      const rawTurnId = parseTurnId(record.turnId);
       const turn = rawTurnId === undefined ? undefined : turns.get(rawTurnId);
       if (turn) turn.lastSeenTimeMs = Math.max(turn.lastSeenTimeMs ?? 0, record.time);
     }
@@ -267,7 +288,9 @@ function collectKimiWireTurns(wireContent: string): Map<number, KimiNativeTurnBu
       if (typeof record.promptId === "string") turn.promptId = record.promptId;
       if (typeof record.time === "number") turn.startedAtMs = record.time;
 
-      if (Array.isArray(record.input)) {
+      // Both live observation and history consume this input. A task prompt can lack a trigger.
+      const origin = record.origin as Record<string, unknown> | undefined;
+      if (!turn.autonomous && origin?.kind !== "task" && Array.isArray(record.input)) {
         for (const item of record.input) {
           if (typeof item === "object" && item !== null) {
             const raw = item as Record<string, unknown>;
@@ -401,13 +424,7 @@ function collectKimiWireTurns(wireContent: string): Map<number, KimiNativeTurnBu
       if (!event) continue;
 
       const eventType = event.type;
-      const rawTurnId = event.turnId;
-      const turnId =
-        typeof rawTurnId === "number"
-          ? rawTurnId
-          : typeof rawTurnId === "string"
-            ? Number.parseInt(rawTurnId, 10)
-            : (Array.from(turns.keys()).pop() ?? 0);
+      const turnId = parseTurnId(event.turnId) ?? Array.from(turns.keys()).pop() ?? 0;
       const turn = getOrCreateTurn(turnId);
 
       if (eventType === "content.part") {
@@ -731,7 +748,7 @@ export async function parseKimiWireLog(
     snapshots.push({
       nativeTurnRef: createKimiNativeTurnRef(sessionId, turnId),
       checkpoint: createKimiNativeCheckpointRef(sessionId, turnId),
-      input: turn.input.length > 0 ? turn.input : [{ type: "text", text: "" }],
+      input: turn.input,
       items,
       outcome,
       ...(turn.model ? { model: kimiModelRef(turn.model) } : {}),
@@ -833,8 +850,9 @@ export function extractKimiUsageFromWireLog(
     cachedInputTokens,
     cacheWriteInputTokens,
     totalTokens,
-    contextWindowTokens: windowTokens,
-    ...(effectiveUsedTokens !== undefined ? { contextUsedTokens: effectiveUsedTokens } : {}),
+    ...(effectiveUsedTokens !== undefined
+      ? { contextWindowTokens: windowTokens, contextUsedTokens: effectiveUsedTokens }
+      : {}),
     ...(contextUsagePercent !== undefined ? { contextUsagePercent } : {}),
     ...(cacheHitRatePercent !== undefined ? { cacheHitRatePercent } : {}),
   });

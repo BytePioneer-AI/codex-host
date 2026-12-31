@@ -8,7 +8,7 @@
 
 预装 Adapter 通过同样的 `manifest.json` 和 `createHarnessAdapter` 工厂加载；`adapter-composition.ts` 已删除，Host 源码、包依赖和 TypeScript references 不再直接引用具体 Adapter 包。预装集合仅由发行清单 [`scripts/release/harness-plugins.json`](../../scripts/release/harness-plugins.json) 决定。原生构造参数、预取和 Claude Code 的直接/Broker 选择仍由相应插件负责。
 
-本地会话导入已使用公共 `sessionImport` 契约、Host 映射事务与动态设置页；Claude Code、Pi、Hermes 和 DSH 已提供实际实现。DSH 通过本机托管 Web 接入，只对接 V4；`0.1.7-rc.1` / `0.1.7-rc.2` / `0.2.0-rc.1` / `0.2.0-rc.2` / `0.2.1-rc.1` / `0.2.1-rc.2` / `0.2.1-rc.3` / `0.2.1-rc.4` / `0.2.1-rc.5` / `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5` / `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3` 已通过对应验证，低于 `0.1.7-rc.1` 的版本明确拒绝，其他 SemVer 版本可尝试连接，但仍须通过原生协议校验。Legacy 协议与 V0/V3 已移除。完整原生引用只在 Adapter 与 Host 间流转，详见[会话导入](harness-session-import.md)。普通 Agent Picker、Sidebar 和连接设置也读取同一 Host 的插件描述，不再内置外部 Harness 名单或图标。
+本地会话导入已使用公共 `sessionImport` 契约、Host 映射事务与动态设置页；Claude Code、Pi、Hermes 和 DSH 已提供实际实现。DSH 通过本机托管 Web 接入，只对接 V4；`0.1.7-rc.1` / `0.1.7-rc.2` / `0.2.0-rc.1` / `0.2.0-rc.2` / `0.2.1-rc.1` / `0.2.1-rc.2` / `0.2.1-rc.3` / `0.2.1-rc.4` / `0.2.1-rc.5` / `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5` / `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3` / `0.3.0-rc.4` / `0.3.0-rc.5` / `0.4.0-rc.1` / `0.4.0-rc.2` 已通过对应验证，低于 `0.1.7-rc.1` 的版本明确拒绝，其他 SemVer 版本可尝试连接，但仍须通过原生协议校验。Legacy 协议与 V0/V3 已移除。完整原生引用只在 Adapter 与 Host 间流转，详见[会话导入](harness-session-import.md)。普通 Agent Picker、Sidebar 和连接设置也读取同一 Host 的插件描述，不再内置外部 Harness 名单或图标。
 
 尚未实现的目标包括：
 
@@ -133,6 +133,12 @@ Context 包含环境变量快照、平台、是否为受管远程 Host，以及�
 
 预装的 `codex-usage`（显示名 Codex）是这种插件，实现在 `packages/adapters/codex-usage`。官方 `codex` 身份属于 Web 与 Desktop 共用的原生路径，不是执行插件。统计插件只读 rollout，并观察现有官方连接的会话用量与轮次通知，不改变 Codex 的聊天、分叉和恢复操作，也不读取账户配额。统计插件可以脱离 Desktop 加载，私有解析与公共 Host 汇总分离，详见[全局用量统计](../product/usage-statistics.md)。
 
+### 接入外部用量快照
+
+[仅统计插件示例](../examples/usage-snapshot/manifest.json)从同目录的[合成快照](../examples/usage-snapshot/usage.json)读取请求用量。复制示例目录到用户插件目录，在 `enabled.json` 中启用 `snapshot-usage-example`，再在全局用量页选择「全部」时间范围即可查看样例。接入真实来源时，在来源侧导出用量所需的字段，省略对话正文、项目路径和账号配置。[示例入口](../examples/usage-snapshot/plugin.mjs)也只向 Host 返回用量字段。
+
+`listSources(signal)` 为每份快照提供稳定的来源 ID 和随内容变化的指纹，示例用文件元数据生成指纹。`readSource(id, signal)` 返回该来源的请求记录。记录 ID 在重复导出时保持一致，输入 Token 总数包含普通输入、缓存读取和缓存写入。指纹列出后发生变化时可抛出带 `HARNESS_USAGE_SOURCE_CHANGED` 错误码的异常，由 Host 重新列出来源。数据暂时不可读时抛出错误，空来源列表表示来源已移除。
+
 ### 可选的独立会话用量
 
 普通 Adapter 和仅统计 Adapter 均可声明 `sessionUsage?: HarnessSessionUsageCapability`，不要求实现 `inspect/open/execute` 或创建假的 Session。类型从 `@codexhost/harness-adapter/plugin` 导出：
@@ -204,7 +210,7 @@ RPC 的 `action: "install"` 调用可选 `HarnessAdapter.install()`，不会把 
 | CodeBuddy | `--version`；识别的 npm 安装查询 `@tencent-ai/codebuddy-code`，只有全局安装允许在原 prefix 更新。原生安装只显示已安装版本，最新版本和更新交给原安装器；macOS 受管远程 Broker 尚不转发该能力。 |
 | Doubao | 原生 `--version`；识别的 npm 安装查询 `@bytedance/doubao-cli`，只有全局安装允许在原 prefix 更新，并允许其下载原生运行时的安装脚本。其他安装只显示已安装版本，提示使用 `doubao update` 或原包管理器。 |
 | Command Code | 原生 `--version`；识别的全局 npm 安装查询 `command-code` 并更新原 prefix。其他安装只显示已安装版本，提示使用 `command-code update` 或原包管理器。 |
-| Kiro CLI | 只通过 `--version` 显示当前版本；最新版本未知，不检查更新源、不执行更新。Kiro 的更新策略与发布源选择交给原生安装器，设置页提示使用原生更新器或安装方式。 |
+| Kiro CLI | 原生 `--version`、`update --check` / `update`；可写独立安装支持直接更新并回读版本，包管理器或只读路径回退手动更新指引，检查失败返回 `latestVersionKind: "unknown"`。 |
 | DeepSeek Harness | 原生 `--version`，独立查询 npm `@deepseek-ai/dsh` 的 `latest`，不受安装渠道限制。识别的全局安装更新原 prefix；npx 安装下载明确的版本，验证离线启动后才保存该版本供后续进程使用。复用常驻进程的新会话可能继续使用旧版本，直到该进程重建。Python wheel、桌面载体及项目安装仍使用原安装方式更新，不创建或更新另一份全局安装。 |
 | Hermes | 原生 `--version`、`update --plan`、`update --check`；使用原生渠道判定和提交标识而非普通 SemVer 比较。仅可原地更新且能报告提交标识、支持非交互与 Gateway 重启延后的干净 Git 安装执行 `update --yes --no-gateway-restart`；桌面包、Docker、Nix 等仍由原生安装所有者更新。 |
 
@@ -248,7 +254,8 @@ Windows Shim 在启动本地 Host Runtime 前也会检查旧租约和 `store.loc
 - 诊断仅包含稳定错误码和公开 ID，不透传插件抛出的路径、环境值或异常正文。
 - Manifest 最大 32 KiB，图标最大 128 KiB，总候选插件最多 128；加载器 API 最多接受 8 个根目录，当前启动组合使用预装和用户两个根目录。
 - 最多 4 个加载 worker；每个插件的异步导入和工厂有独立的默认 10 秒超时，后加载的插件不会分到前一个插件剩下的时间。文件系统发现、同步代码和关闭操作不保证可被超时中断。
-- 插件模块导入在同步求值，worker 之间逐个执行导入，每次导入前先让出一次事件循环，使后台加载期间最长停顿限于单个插件，Host 端点仍能响应健康检查；工厂与预取仍并发。排队时间计入该插件的超时，超时或取消的插件轮到时不再执行其模块。客户端健康检查的 5 秒上限与事件通道连接期限一致：已停止的 Host 会立即拒绝连接，上限只约束仍在启动的繁忙 Host。
+- 插件模块导入在同步求值，worker 之间逐个执行导入，每次导入前先让出一次事件循环，使后台加载期间最长停顿限于单个插件，Host 端点仍能响应健康检查；工厂与预取仍并发。超时计时在取得导入槽位并让出一次事件循环之后才启动，排队时间不计入该插件的 10 秒预算；超时或取消会幂等释放槽位，使挂起的顶层 `await` 不会阻塞后续插件。超时/取消后迟到的 `import()` 不调用工厂，迟到的工厂实例由原尝试关闭一次；排队中被取消的插件不再执行模块。同一 Host 连接的批量加载可共享外部传入的串行导入槽位。客户端健康检查的 5 秒上限与事件通道连接期限一致：已停止的 Host 会立即拒绝连接，上限只约束仍在启动的繁忙 Host。
+- `loadTimeout` 占位 Adapter 标记为 `retryable: true`，其他加载失败仍为不可重试；超时插件需重启 Host 重新加载。连接级 `loadTimeout` 占位在 `purpose: "availability"` 检查时绕过共享可用性缓存，避免污染其他连接；可用性缓存不会读写 `loadTimeout` 条目，并会淘汰 0.65.0 旧版落盘的此类缓存项。
 - Host 先初始化官方 app-server，再后台整体加载已启用插件。涉及外部 Harness 的查询、创建、恢复及委派等待同一批加载完成，不采用按需加载或按 Harness 独立等待，原有同步 Adapter 注册表保持不变。
 - Desktop 请求在读取循环之外派发，同 Thread 的请求路由和 Session 打开按接收顺序执行；不同 Thread 及无 Thread 的请求独立处理。命令列表、创建或恢复等待插件时，不阻塞后续官方请求。官方初始化仍在读取循环内完成；运行中 Turn、命令及中断维持原有异步处理方式，不把整个 Turn 串行排队。
 - 关闭或 Desktop 输入 EOF 时先取消插件加载，再等待已接收的路由和 Session 打开任务完成，最后取 Session 快照并关闭资源，避免遗漏迟到的 Session。取消后迟到的 Adapter 仍会关闭；未加载或不可用的外部 Harness 不回退到官方 Codex。
@@ -307,9 +314,17 @@ Composer 配置按动态插件 ID 存储，不再为每个 Harness 增加字段�
 - Model Ref 的 `id` 接受任何非空、无控制字符、最长 512 个 UTF-16 单元的字符串。原生用一个值标识 Model 的 Harness，`id` 直接等于原生 Model ID，不裁剪、不编码。Pi、OMP、OpenCode、DeepSeek、ZCode 由 Provider 和 Model 两部分确定身份，`id` 是 `<provider>/<model>`；两部分都可能含 `/`，所以 Adapter 用 `harness-adapter` 的 `compositeModelRefIds` 按原生模型列表整串查找，不切分字符串。两个身份拼出同一字符串时，只有这几个条目改用 Adapter 的编码 ID。
 - 同一 Model 的速度档位放在可选的 `serviceTier` 字段，`fastModel` 与普通条目共用 `id`。目录匹配、收藏、偏好和委派去重比较完整的 Ref（`sameHarnessModelRef`、`catalogModelForRef`），不只比较 `id`。
 - 旧版本保存的编码 Ref 不在当前目录时，Host 调用该 Adapter 的 `normalizeStoredModelRef(ref, catalog)`（Codex 用内置转换）。
-  - 对支持旧 Model Ref 转换的 Harness，偏好文件（收藏、新会话默认值、委派默认值）只迁移一次。拿到目录后把转换结果写回 `harness-preferences-v1.json`，并在 `model-ref-migration-v1` 条目记下该 Harness，后续读取直接使用已保存的偏好。目录暂时读不到时保留原值，下次读取时重试。
-  - 恢复 Thread 时，如果旧 Model Ref 已迁移且没有单独保存 Thinking，Adapter 可以从旧 Ref 恢复目标模型仍支持的档位。
+  - 偏好文件 `harness-preferences-v1.json` 在 `model-ref-migration-v1` 中分开记录 `<harnessId>:model:<版本>` 和 `<harnessId>:thinking:<版本>`，旧的裸 Harness ID 仅代表 Model v1。Host 的 `stored-harness-preferences.ts` 默认启用 Model v1，Thinking 默认关闭。Adapter 切换输出时，在对应版本表登记版本号。导入旧偏好会清除该 Harness 的迁移标记。
+  - 先核对收藏及新会话、委派默认值的完整 Model Ref，再用目标模型验证 Thinking。只有该类别全部匹配时才记录完成。目录不可用、无法匹配或仅观测到其他模型的 Thinking 时保留原值，下次读取重试。
   - 转换后仍不能唯一对应目录中 Model 的值保留在文件里，使用方按 Harness 默认 Model 处理。前缀加 base64url 的旧编码共用 `harness-adapter` 的 `normalizeLegacyBase64ModelRef`。
+
+### Thinking ID
+
+Thinking ID 最长 128 个 UTF-16 单元，须含非空白字符，禁止控制字符与孤立代理项。保留空格、大小写和 Unicode 原文。新路由使用通用插件载体，旧的分隔符载体仅供读取。
+
+Host 优先采用目标 Model 目录中的原值，再调用 Adapter 的 `normalizeStoredThinkingOptionId(id, catalog, model)`，包括通过 Broker 运行的 Adapter。只有缺少独立 Thinking 时才从已迁移的历史 Model 通过 `recoverStoredThinkingOption` 恢复。Thread 迁移分别跟踪尚未确认的 Model 和 Thinking。仅保存 Thinking 的 Thread 在恢复前无法确定实际 Model，保留档位并交给原生 Session 确认。只修改权限时保留未确认的选择。只读历史投影仅使用缓存目录。Role 在使用时解析，Web 草稿通过 `codexhost/harness/selection/normalize` 向目标 Host 查询，远端选择遵循 Peer 目录。Group 切换 Model 后由所属 Session 校验显式 Thinking，不支持时返回错误。
+
+多机环境先升级读取端再切换输出。新 ID 写入后，降级版本也须支持这些值。
 
 ### 只读账号额度
 
@@ -333,9 +348,11 @@ Desktop 使用同一浏览器安全的解析函数展示菜单、当前选择和
 
 `HarnessSession.readAccountCredits?()` 是会话级可选接口，用于按当前 Session 实际归属账号读取额度。当 Session 实现该接口时，`thread/usage/inspect` 优先使用它而非 `Adapter.credits()`，不触发 `Adapter.refreshCredits()`，并将 `accountCreditsSupported` 标为 `true`。Session 可在 `outputs` 发出 `session.accountCredits.changed` 事件以失效额度投影而不改动 Token 用量；Host 收到后发出 `thread/usage/updated` 通知并广播客户端失效事件。
 
-`HarnessAdapter.balance?()` / `refreshBalance?()` 是同样语义的预付费余额缓存，用于只报告金额、没有百分比额度的 Billing Source（当前为 DeepSeek Harness）。只在 `credits()` 没有有效快照时读取；Host 用 `accountBalanceSnapshotSchema` 校验并以可选 `accountBalance` 返回，异常与刷新拒绝同样隔离。
+`HarnessAdapter.balance?()` / `refreshBalance?()` 是同样语义的预付费余额缓存，用于只报告金额、没有百分比额度的 Billing Source（当前为 DeepSeek Harness 与 WorkBuddy 国际版/国内版）。只在 `credits()` 没有有效快照时读取；Host 用 `accountBalanceSnapshotSchema` 校验并以可选 `accountBalance` 返回，异常与刷新拒绝同样隔离。`accountBalanceSnapshotSchema` 以 `currency: "credits"` 表示原生积分数而非法币（不新增协议字段，旧版严格 schema 仍可解析），展示层使用 `formatAccountBalance` / `formatAccountBalanceAmount` 输出 `355.14 积分` / `355.14 credits` 而不带货币符号；WorkBuddy 企业版无限额度仍通过 `credits()` 的 `creditBalance.unlimited` 投影。
 
 `thread/usage/inspect` 的结果通过可选 `accountCreditsSupported` 告诉客户端是否应在会话用量已到达后继续等待额度（百分比额度或预付费余额任一到达即停止等待；会话用量已到达而两者都没有返回时，只按退避节奏重试一轮，不持续轮询）；无需 Harness 名单。停止定时重试不影响用量更新通知触发的读取。旧 Host 未给此字段时不额外等待账号额度。Broker 插件通过构造选项 `accountCredits` 声明是否暴露缓存能力，不支持的 CodeBuddy/WorkBuddy/Cursor 路径不会假报可用；为兼容既有调用方该选项默认 true。Broker 的 Credits 转发保留刷新合并、无数据清空、失败保留最近值的既有行为，不等于其他可选能力已经全部转发。
+
+Codex Desktop 按 Host 订阅用量通知。只有该 Host 仍有挂载的输入框对应目标 Thread 时，才会因通知读取用量。切换 Thread 后，旧请求的迟到结果和排队的补查都要重新核对归属。窗口可见时，隐藏但仍挂载的输入框继续接收更新。整个窗口隐藏时，通知触发的读取按 Host 和 Thread 合并，恢复可见后只为仍挂载且收到过通知的 Thread 补查。显式打开浮窗和初始加载不经过此队列。最后一个输入框移除后释放该 Host 的订阅和待补查记录。用量、额度和余额都未变化时，保留当前控件，只刷新已打开额度浮窗的倒计时，原有的额度重试仍然生效。权限模式控件暂时移除时，保留最近一次待展示的额度或余额，重新定位后恢复显示。若暂时无法识别输入框归属，待确认为 Codex 输入框后再显示最新状态，期间已清空的额度不会重新出现。带角色的草稿转为 Thread 后，即使首次或恢复后的归属查询失败，也会独立读取新 Thread 的用量，发送仍受归属检查约束。
 
 以上字段对新 Host 是可选扩展，旧插件仍可加载。新增元数据须配合同版本 Host/客户端共享 schema 部署；旧版严格 schema 不保证接受新字段。本阶段没有引入 API 版本范围协商、插件热替换或原生会话迁移。安装未知 ID 的插件，经真实 Loader、Host RPC 和共享展示函数的测试覆盖权限、命令、更新说明、额度，以及缺失/失败能力；模拟验收不等于所有 Harness 的原生或 GUI 验收。
 
@@ -355,9 +372,19 @@ Host 按 Thread 串行处理配置 RPC（包括观察确认状态和写入映射
 
 外部 Thread 的「调整方向」使用公共 `turn.cancel` → 等待旧轮终态 → `turn.start`，不要求插件新增 steer 命令。Host 负责替换协调，Renderer 复用正常发送展示；官方 Codex Thread 保留原生 steer。执行、版本化绑定、输入限制和验证边界见[外部 Thread 调整方向](external-thread-steering.md)。
 
+## 输入框下一步建议
+
+能自行预测用户下一条消息的 Harness，在 Session 能力中声明 `composerSuggestions: true`。Host 只向声明了该能力的 Session 在 `turn.start` 和命令调用中传入可选的 `composerSuggestions`：`true` 表示发送消息的页面会显示建议，`false` 表示不要生成；省略表示沿用上次的选择。Adapter 在 Turn 成功结束后发送 `turn.suggestion`，携带该 Turn 的 ID 和文本。Host 仅在线程空闲、没有排队消息且仍有页面订阅时转发，不写入历史。
+
+自身不做预测的 Harness 可以改为实现 `HarnessSession.sample(request)`：用 Session 的账号和模型单独回答一次请求，不使用工具，不改变也不显示在原生会话中，`request.signal` 取消或 Session 关闭时停止原生请求并拒绝，Session 关闭时等清理完成。提示词、触发时机、取消、超时和结果解析由 Host 负责。Broker 不转发此方法。
+
+产品行为见[下一步建议](../product/standalone-web.md#下一步建议)。
+
 ## 无状态冷读历史
 
-`HarnessAdapter.readSnapshot?(input)` 是可选的无状态只读入口，允许支持本地历史解析的 Adapter（当前包括 Pi、OMP、Antigravity、Claude Code）直接从原生历史文件/数据库投影 `HostThreadSnapshot`，无需 `open({ kind: "resume" })` 或拉起 Harness 子进程；Broker 通过 `adapter.readSnapshot` 转发该方法，未实现时返回 `unsupported`。Host 在 `thread/read`、`thread/turns/list`、`thread/items/list`、`ClientChannelHost.clientSnapshot` 以及委派 `/v1/thread/read`、`exportThread` 中对未加载（或已故障空闲）的外部 Thread 优先走冷读（未运行的 Subagent Thread 同样优先走 `adapter.subagents.readSnapshot` 无状态冷读，不常驻 `ReadonlySnapshotSession`），且只读路径不重置已加载会话的 `idleRelease` 空闲计时器、不因补齐历史 Turn 映射或迁移 `transportModelId` 而改写 `updatedAt`。当 Adapter 返回 `unsupported` 时：委派 `/v1/thread/read` 与 `exportThread` 走受并发上限约束的临时恢复-读取-释放回退（经 `ExternalThreadLifecycle.release()` 确认关闭，不注册进常驻 `#threads`）；Desktop/Web 交互式读取（`thread/read`、`thread/turns/list`、`clientSnapshot`）则回退到热恢复以便复用会话。父会话空闲释放时同步回收其已加载的子 Agent 会话。冷读返回 `persistentPlan: true` 的快照在 `thread/read` 时同样重放 `turn/plan/updated`，挂靠 Side Chat 仍按 `ownTurns` 裁剪父会话历史。
+`HarnessAdapter.readSnapshot?(input)` 是可选的无状态只读入口，允许支持本地历史解析的 Adapter（如 Pi、OMP、Antigravity、Claude Code、CodeBuddy、WorkBuddy 国际版与国内版、Kiro 等）直接从原生历史文件/数据库投影 `HostThreadSnapshot`，无需 `open({ kind: "resume" })` 或拉起 Harness 子进程；Broker 通过 `adapter.readSnapshot` 转发该方法，未实现时返回 `unsupported`。Host 在 `thread/read`、`thread/turns/list`、`thread/items/list`、`ClientChannelHost.clientSnapshot` 以及委派 `/v1/thread/read`、`exportThread` 中对未加载（或已故障空闲）的外部 Thread 优先走冷读（未运行的 Subagent Thread 同样优先走 `adapter.subagents.readSnapshot` 无状态冷读，不常驻 `ReadonlySnapshotSession`），且只读路径不重置已加载会话的 `idleRelease` 空闲计时器、不因补齐历史 Turn 映射或迁移 `transportModelId` 而改写 `updatedAt`。当 Adapter 返回 `unsupported` 时：委派 `/v1/thread/read` 与 `exportThread` 走受并发上限约束的临时恢复-读取-释放回退（经 `ExternalThreadLifecycle.release()` 确认关闭，不注册进常驻 `#threads`）；Desktop/Web 交互式读取（`thread/read`、`thread/turns/list`、`clientSnapshot`）则回退到热恢复以便复用会话。父会话空闲释放时同步回收其已加载的子 Agent 会话。冷读返回 `persistentPlan: true` 的快照在 `thread/read` 时同样重放 `turn/plan/updated`，挂靠 Side Chat 仍按 `ownTurns` 裁剪父会话历史。
+
+Broker 打开会话时通过 `supportsIndependentSnapshotRead` 报告独立读取能力。底层 Adapter 提供独立读取方法且 Session 未显式禁用时，此字段为 `true`。旧 Broker 省略此字段时，Host 在启动新 Turn 前通过已打开的 Session 恢复历史。
 
 Web 右栏读取未加载的原生 Subagent 时，只有声明 `subagents.supportsAvailableOnly: true` 的 Adapter 才会收到 `readSnapshot({ ..., availableOnly: true })`。无论子任务是否仍在运行，Adapter 都只能读取已有的父进程或持久化记录；若需新建、恢复进程或写入状态，必须返回 `unsupported`，右栏仅显示摘要。旧版插件和未声明此能力的 Broker 不会被调用。子任务尚未映射的尾部 Turn 按子 Thread 和 Native Turn 身份在内存中生成稳定 ID；后续常规读取沿用相同 ID，已有 Host ID 不变。此规则不适用于 Side Chat 的继承边界。
 

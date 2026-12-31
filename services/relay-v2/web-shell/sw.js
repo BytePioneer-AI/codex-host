@@ -28,13 +28,34 @@ const MAX_CAS_ENTRIES = 200;
 const MAX_HOST_MEDIA_ENTRIES = 200;
 const DEFAULT_MEDIA_MAX_AGE_SECONDS = 300;
 const DEFAULT_MEDIA_SWR_SECONDS = 7 * 24 * 60 * 60;
-const DEFAULT_REBIND_TIMEOUT_MS = 2000;
+const DEFAULT_REBIND_TIMEOUT_MS = 5000;
 const DEFAULT_PENDING_HEAD_TIMEOUT_MS = 30_000;
+const RETRYABLE_READONLY_POST_PATHS = new Set([
+  "/api/session/list",
+  "/api/session/page",
+  "/api/session/projections",
+  "/api/session/modelCatalog",
+  "/api/commands/list",
+  "/api/skills/list",
+  "/api/codexhost/skills/list",
+  "/api/codexhost/groups/list",
+  "/api/codexhost/roles/list",
+  "/api/codexhost/schedules/list",
+  "/api/codexhost/relatedThreads/list",
+  "/api/codexhost/uiExtensions/list",
+  "/api/settings/describe",
+  "/api/codexhost/preferences/get",
+  "/api/codexhost/display-settings/get",
+]);
 const SHELL_PATHS = new Set([
+  "/",
+  "/index.html",
   "/sw.js",
   "/boot.js",
   "/crypto.js",
   "/mux.js",
+  "/native-transport.js",
+  "/push-routing.js",
   "/qr.js",
   "/styles.css",
   "/cove-otter-day.webp",
@@ -310,6 +331,7 @@ self.addEventListener("message", (event) => {
       activeStreams: new Map(),
       inFlightMediaFetches: new Map(),
       inFlightMediaRevalidations: new Set(),
+      lastActivityAt: Date.now(),
       nextReqId: 1,
     };
     applyIntegrityMap(entry.assetIntegrity, data.assetIntegrity, true);
@@ -318,6 +340,7 @@ self.addEventListener("message", (event) => {
       if (clientTunnels.get(clientId) !== entry) return;
       const msg = portEvent.data;
       if (!msg || typeof msg !== "object" || typeof msg.id !== "number") return;
+      entry.lastActivityAt = Date.now();
 
       if (msg.type === "RES_STREAM_HEAD") {
         const pending = entry.pendingRequests.get(msg.id);
@@ -509,11 +532,18 @@ function getHostCacheScope(entry) {
 }
 
 function isBuiltinImmutableAvatarPath(url) {
-  return url.pathname.startsWith("/role-avatars/builtin/") && Boolean(url.searchParams.get("v"));
+  return (
+    (url.pathname.startsWith("/role-avatars/builtin/") ||
+      url.pathname.startsWith("/group-avatars/builtin/")) &&
+    Boolean(url.searchParams.get("v"))
+  );
 }
 
 function isHostScopedImmutableAvatarPath(url) {
-  return url.pathname.startsWith("/role-avatars/custom/");
+  return (
+    url.pathname.startsWith("/role-avatars/custom/") ||
+    url.pathname.startsWith("/group-avatars/custom/")
+  );
 }
 
 function isHostMediaCacheablePath(url) {
@@ -525,7 +555,11 @@ function isHostMediaCacheablePath(url) {
 }
 
 function isCoalescedMediaPath(url) {
-  return url.pathname.startsWith("/harness-icons/") || url.pathname.startsWith("/role-avatars/");
+  return (
+    url.pathname.startsWith("/harness-icons/") ||
+    url.pathname.startsWith("/role-avatars/") ||
+    url.pathname.startsWith("/group-avatars/")
+  );
 }
 
 function isCasEligiblePath(url, entry = null) {
@@ -694,20 +728,33 @@ async function resolveClientTunnelForFetch(clientId) {
   return null;
 }
 
-function canRetryAfterTunnelRebind(entry, request, retried) {
+function isRetryableReadOnlyPost(request, url) {
+  return request.method === "POST" && RETRYABLE_READONLY_POST_PATHS.has(url.pathname);
+}
+
+function canRetryAfterTunnelRebind(entry, request, retried, url) {
   if (retried || !entry) return null;
-  if (request.method !== "GET" && request.method !== "HEAD") return null;
+  const isReadOnlyMethod =
+    request.method === "GET" || request.method === "HEAD" || isRetryableReadOnlyPost(request, url);
+  if (!isReadOnlyMethod) return null;
   const replacement = clientTunnels.get(entry.clientId);
   if (!replacement || replacement === entry) return null;
   if (replacement.hostId !== entry.hostId) return null;
   return replacement;
 }
 
-async function fetchViaTunnel(entry, request, overridePath = null, retried = false) {
+async function fetchViaTunnel(
+  entry,
+  request,
+  overridePath = null,
+  retried = false,
+  prefetchedBodyBuf = undefined,
+) {
+  const url = new URL(request.url);
   if (!entry || clientTunnels.get(entry.clientId) !== entry) {
-    const replacement = canRetryAfterTunnelRebind(entry, request, retried);
+    const replacement = canRetryAfterTunnelRebind(entry, request, retried, url);
     if (replacement) {
-      return await fetchViaTunnel(replacement, request, overridePath, true);
+      return await fetchViaTunnel(replacement, request, overridePath, true, prefetchedBodyBuf);
     }
     return new Response("Remote host tunnel is not connected.", {
       status: 503,
@@ -715,7 +762,6 @@ async function fetchViaTunnel(entry, request, overridePath = null, retried = fal
     });
   }
 
-  const url = new URL(request.url);
   const path = overridePath || `${url.pathname}${url.search}`;
   const reqHeaders = {};
   request.headers.forEach((value, key) => {
@@ -738,13 +784,19 @@ async function fetchViaTunnel(entry, request, overridePath = null, retried = fal
 
   let bodyBuf = null;
   if (request.method !== "GET" && request.method !== "HEAD") {
-    bodyBuf = await request.arrayBuffer();
-    if (bodyBuf.byteLength > 0) {
+    bodyBuf = prefetchedBodyBuf !== undefined ? prefetchedBodyBuf : await request.arrayBuffer();
+    if (bodyBuf && bodyBuf.byteLength > 0) {
       reqHeaders["content-length"] = String(bodyBuf.byteLength);
     } else {
       bodyBuf = null;
     }
   }
+  const retryBodyBuf =
+    !retried && isRetryableReadOnlyPost(request, url)
+      ? bodyBuf
+        ? bodyBuf.slice(0)
+        : null
+      : undefined;
 
   const id = entry.nextReqId++;
   const signal = request.signal;
@@ -789,14 +841,29 @@ async function fetchViaTunnel(entry, request, overridePath = null, retried = fal
             if (!client) {
               destroyClientTunnel(entry.clientId, new Error("Client tab closed"), entry);
               reject(new Error("Client tab closed"));
-            } else {
-              try {
-                client.postMessage({ type: "SW_NEED_BIND" });
-              } catch {
-                // ignore
-              }
-              reject(new Error("Tunnel response head timed out"));
+              return;
             }
+            if (clientTunnels.get(entry.clientId) === entry) {
+              try {
+                entry.port.postMessage({ type: "HTTP_ABORT", id });
+              } catch (err) {
+                destroyClientTunnel(entry.clientId, err, entry);
+                void requestTunnelRebind(entry.clientId);
+                reject(new Error("Tunnel response head timed out"));
+                return;
+              }
+              const tunnelSilent =
+                entry.activeStreams.size === 0 &&
+                Date.now() - entry.lastActivityAt >= headTimeoutMs;
+              if (tunnelSilent) {
+                try {
+                  client.postMessage({ type: "SW_PROBE_TUNNEL" });
+                } catch {
+                  // ignore
+                }
+              }
+            }
+            reject(new Error("Tunnel response head timed out"));
           })
           .catch(() => {
             destroyClientTunnel(entry.clientId, new Error("Tunnel response head timed out"), entry);
@@ -839,9 +906,9 @@ async function fetchViaTunnel(entry, request, overridePath = null, retried = fal
     });
   } catch (err) {
     if (err?.code === "TUNNEL_REBOUND") {
-      const replacement = canRetryAfterTunnelRebind(entry, request, retried);
+      const replacement = canRetryAfterTunnelRebind(entry, request, retried, url);
       if (replacement) {
-        return await fetchViaTunnel(replacement, request, overridePath, true);
+        return await fetchViaTunnel(replacement, request, overridePath, true, retryBodyBuf);
       }
     }
     throw err;
@@ -1203,6 +1270,7 @@ function isShellNavigation(request, url) {
     !url.pathname.startsWith("/plugins/") &&
     !url.pathname.startsWith("/preview/") &&
     !url.pathname.startsWith("/role-avatars/") &&
+    !url.pathname.startsWith("/group-avatars/") &&
     !url.pathname.startsWith("/harness-icons/") &&
     !url.pathname.startsWith("/__codexhost_") &&
     url.pathname !== "/codexhost-settings.js"
@@ -1292,6 +1360,22 @@ self.addEventListener("fetch", (event) => {
 
 /* =========================== Web Push Handlers =========================== */
 
+function buildScopedPushUrl(rawUrl, hostId, hostName) {
+  const target = new URL(
+    typeof rawUrl === "string" && rawUrl.length > 0 ? rawUrl : "./",
+    self.registration.scope,
+  );
+  if (hostId) {
+    target.searchParams.set("hostId", hostId);
+    if (hostName) {
+      target.searchParams.set("hostName", hostName);
+    }
+  } else {
+    target.searchParams.set("pushMissingHost", "1");
+  }
+  return target;
+}
+
 self.addEventListener("push", (event) => {
   let message = {};
   try {
@@ -1299,19 +1383,30 @@ self.addEventListener("push", (event) => {
   } catch {
     message = { title: "CodexHost", body: event.data ? event.data.text() : "" };
   }
+  const hostId = typeof message.hostId === "string" ? message.hostId.trim() : "";
+  const hostName = typeof message.hostName === "string" ? message.hostName.trim() : "";
+  const title =
+    typeof message.title === "string" && message.title.length > 0 ? message.title : "CodexHost";
+  const rawBody = typeof message.body === "string" ? message.body : "";
+  const body =
+    hostName && title !== hostName && !rawBody.includes(hostName)
+      ? rawBody
+        ? `${hostName} · ${rawBody}`
+        : hostName
+      : rawBody;
+  const scopedUrl = buildScopedPushUrl(message.url, hostId, hostName);
   const notificationData = {
-    url: typeof message.url === "string" && message.url.length > 0 ? message.url : "./",
+    url: `${scopedUrl.pathname}${scopedUrl.search}${scopedUrl.hash}`,
     sessionId: message.sessionId,
     roomId: message.roomId,
-    ...(typeof message.hostId === "string" && message.hostId.length > 0
-      ? { hostId: message.hostId }
-      : {}),
+    ...(hostId ? { hostId } : {}),
+    ...(hostName ? { hostName } : {}),
   };
   event.waitUntil(
     (async () => {
       // Web Push requires a visible notification even while the app is in the foreground.
-      await self.registration.showNotification(message.title || "CodexHost", {
-        body: message.body || "",
+      await self.registration.showNotification(title, {
+        body,
         tag: message.tag || undefined,
         renotify: Boolean(message.tag),
         icon: "/icon-192.png",
@@ -1326,32 +1421,59 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const data = event.notification.data || {};
-  const target = new URL(data.url || "./", self.registration.scope).href;
+  const hostId = typeof data.hostId === "string" ? data.hostId.trim() : "";
+  const hostName = typeof data.hostName === "string" ? data.hostName.trim() : "";
+  const targetUrl = buildScopedPushUrl(data.url, hostId, hostName);
   event.waitUntil(
     (async () => {
       const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       const matchingScope = windows.filter((client) =>
         client.url.startsWith(self.registration.scope),
       );
-      const preferred =
-        typeof data.hostId === "string" && data.hostId.length > 0
-          ? matchingScope.find((client) => clientTunnels.get(client.id)?.hostId === data.hostId) ||
-            matchingScope[0]
-          : matchingScope[0];
-      if (preferred) {
-        await preferred.focus();
-        const roomId = data.roomId;
-        const hostId = data.hostId;
-        preferred.postMessage({
+      if (hostId) {
+        const sameHostWindow = matchingScope.find(
+          (client) => clientTunnels.get(client.id)?.hostId === hostId,
+        );
+        const targetWindow =
+          sameHostWindow ||
+          matchingScope.find((client) => !clientTunnels.has(client.id)) ||
+          matchingScope[0];
+        if (targetWindow) {
+          await targetWindow.focus();
+          targetWindow.postMessage({
+            type: "codexhost/open-session",
+            hostId,
+            ...(hostName ? { hostName } : {}),
+            sessionId: data.sessionId,
+            ...(typeof data.roomId === "string" && data.roomId.length > 0
+              ? { roomId: data.roomId }
+              : {}),
+            url: `${targetUrl.pathname}${targetUrl.search}${targetUrl.hash}`,
+          });
+          return;
+        }
+        await self.clients.openWindow(targetUrl.href);
+        return;
+      }
+
+      // Legacy notification without hostId: never blindly route into another computer's session.
+      const shellWindow =
+        matchingScope.find((client) => !clientTunnels.has(client.id)) || matchingScope[0];
+      if (shellWindow) {
+        await shellWindow.focus();
+        shellWindow.postMessage({
           type: "codexhost/open-session",
+          hostId: "",
+          hostBindingMissing: true,
           sessionId: data.sessionId,
-          ...(typeof roomId === "string" && roomId.length > 0 ? { roomId } : {}),
-          ...(typeof hostId === "string" && hostId.length > 0 ? { hostId } : {}),
-          ...(typeof data.url === "string" && data.url.length > 0 ? { url: data.url } : {}),
+          ...(typeof data.roomId === "string" && data.roomId.length > 0
+            ? { roomId: data.roomId }
+            : {}),
+          url: `${targetUrl.pathname}${targetUrl.search}${targetUrl.hash}`,
         });
         return;
       }
-      await self.clients.openWindow(target);
+      await self.clients.openWindow(targetUrl.href);
     })(),
   );
 });

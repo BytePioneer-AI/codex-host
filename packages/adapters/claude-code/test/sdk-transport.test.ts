@@ -1800,6 +1800,129 @@ describe("ClaudeSdkTransport Model control", () => {
     expect(spawnedChild).toBeDefined();
     expect(exited).toBe(true);
   });
+
+  it("spawns a non-executable .cjs script via Node in both transport and inspector spawn hooks", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "codexhost-claude-cjs-spawn-"));
+    const script = path.join(dir, "cli.cjs");
+    await writeFile(
+      script,
+      [
+        'process.stdout.write("spawned:" + process.argv.slice(2).join(",") + "\\n");',
+        'if (process.argv.includes("--transport")) setInterval(() => {}, 10_000);',
+      ].join("\n"),
+      {
+        mode: 0o600,
+      },
+    );
+    const collectStdout = (
+      child: {
+        stdout: NodeJS.ReadableStream;
+        once: (event: string, listener: () => void) => unknown;
+      },
+      waitForExit: boolean,
+    ) =>
+      new Promise<string>((resolve) => {
+        let output = "";
+        let stdoutEnded = false;
+        let exited = false;
+        let settled = false;
+        const finish = (value: string) => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+        };
+        const maybeResolve = () => {
+          if (!waitForExit) {
+            const newline = output.indexOf("\n");
+            if (newline >= 0) finish(output.slice(0, newline));
+            return;
+          }
+          if (stdoutEnded && exited) finish(output.trimEnd());
+        };
+        child.stdout.on("data", (chunk: Buffer | string) => {
+          output += chunk.toString();
+          maybeResolve();
+        });
+        child.stdout.once("end", () => {
+          stdoutEnded = true;
+          maybeResolve();
+        });
+        child.once("exit", () => {
+          exited = true;
+          maybeResolve();
+        });
+      });
+
+    try {
+      let inspectorOutput: Promise<string> | undefined;
+      const inspector = new ClaudeSdkModelInspector({
+        command: process.execPath,
+        environment: process.env,
+        cwd: dir,
+        closeTimeoutMs: 200,
+        inspectTimeoutMs: 2_000,
+        queryFactory: (params) => {
+          const child = params.options!.spawnClaudeCodeProcess!({
+            command: script,
+            args: ["--inspector"],
+            cwd: dir,
+            env: process.env,
+            signal: new AbortController().signal,
+          });
+          inspectorOutput = collectStdout(child, true);
+          return {
+            initializationResult: async () => {
+              await inspectorOutput;
+              return { models: [] };
+            },
+            close: () => undefined,
+          } as unknown as ReturnType<typeof query>;
+        },
+      });
+      await inspector.inspect();
+      await expect(inspectorOutput).resolves.toBe("spawned:--inspector");
+
+      let transportOutput: Promise<string> | undefined;
+      const transport = new ClaudeSdkTransport({
+        sessionId: "00000000-0000-4000-8000-000000000099",
+        openMode: "new",
+        cwd: dir,
+        command: process.execPath,
+        environment: process.env,
+        permissionMode: "default",
+        thinkingOptionId: "high",
+        closeTimeoutMs: 2_000,
+        abortTimeoutMs: 200,
+        onPermissionModeChanged: () => undefined,
+        onPlanLimit: () => undefined,
+        onFault: () => undefined,
+        queryFactory: (params) => {
+          const child = params.options!.spawnClaudeCodeProcess!({
+            command: script,
+            args: ["--transport"],
+            cwd: dir,
+            env: process.env,
+            signal: new AbortController().signal,
+          });
+          transportOutput = collectStdout(child, false);
+          return {
+            initializationResult: async () => {
+              await transportOutput;
+              return { commands: [] };
+            },
+            accountInfo: async () => undefined,
+            close: () => undefined,
+            async *[Symbol.asyncIterator]() {},
+          } as unknown as ReturnType<typeof query>;
+        },
+      });
+      await transport.start();
+      await expect(transportOutput).resolves.toBe("spawned:--transport");
+      await transport.close();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("ClaudeSdkTransport abort", () => {
@@ -2295,7 +2418,95 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
     },
   );
 
-  it("resolves independent Edit and Bash callbacks with exact one-shot SDK results", async () => {
+  const shellApprovalCases = [
+    { shell: "Bash", command: "printf hello", displayedCommand: "printf hello" },
+    {
+      shell: "PowerShell",
+      command: "Remove-Item -LiteralPath ./example.tmp\nWrite-Output done",
+      displayedCommand: "Remove-Item -LiteralPath ./example.tmp\nWrite-Output done",
+    },
+    {
+      shell: "PowerShell",
+      command: `Write-Output ${"x".repeat(8200)}`,
+      displayedCommand: `Write-Output ${"x".repeat(486)}…`,
+    },
+    {
+      shell: "Bash",
+      command: "ls",
+      sdkDescription: "x".repeat(600),
+      displayedCommand: `ls\n\n${"x".repeat(495)}…`,
+    },
+    {
+      shell: "Bash",
+      command: "ls",
+      sdkDescription: `${"x".repeat(494)}😀${"x".repeat(110)}`,
+      displayedCommand: `ls\n\n${"x".repeat(494)}…`,
+    },
+    {
+      shell: "Bash",
+      command:
+        "API_TOKEN=synthetic-credential curl https://example.test/?token=synthetic-url\nprintf done",
+      displayedCommand:
+        "API_TOKEN=[redacted] curl https://example.test/?token=[redacted]\nprintf done",
+    },
+    {
+      shell: "PowerShell",
+      command: "Invoke-Example -Token 'synthetic-token' -Password:'synthetic-password'",
+      displayedCommand: "Invoke-Example -Token [redacted] -Password:[redacted]",
+    },
+    {
+      shell: "Bash",
+      command:
+        "curl https://example.test/?x=one;printf done && curl https://example.test/?x=two&printf again",
+      displayedCommand:
+        "curl https://example.test/?x=[redacted];printf done && curl https://example.test/?x=[redacted]&printf again",
+    },
+    {
+      shell: "Bash",
+      command: "curl 'https://example.test/?x=one;y=two&z=three';printf done",
+      displayedCommand: "curl 'https://example.test/?x=[redacted]&z=[redacted]';printf done",
+    },
+    {
+      shell: "Bash",
+      command: "example-cli --token 'prefix''synthetic-secret' --password \\\n  synthetic-password",
+      displayedCommand: "example-cli --token [redacted] --password \\\n  [redacted]",
+    },
+    {
+      shell: "PowerShell",
+      command:
+        "Invoke-Example -Token 'prefix''synthetic-secret' -Password `\r\n  synthetic-password",
+      displayedCommand: "Invoke-Example -Token [redacted] -Password `\n  [redacted]",
+    },
+    {
+      shell: "PowerShell",
+      command:
+        "$env:API_TOKEN = 'synthetic-token'; $env:API_KEY= 'synthetic-key'; Write-Output done",
+      displayedCommand: "$env:API_TOKEN = [redacted]; $env:API_KEY= [redacted]; Write-Output done",
+    },
+    {
+      shell: "Bash",
+      command: "curl -u 'demo:synthetic-password' -Udemo:synthetic-proxy https://example.test/",
+      sdkDescription: "Use the -auth option before running",
+      displayedCommand:
+        "curl -u [redacted] -U[redacted] https://example.test/\n\nUse the -auth option before running",
+    },
+    {
+      shell: "Bash",
+      command: "curl -u demo:synthetic-password https://example.test/",
+      sdkTitle: "Run curl -u demo:synthetic-password https://example.test/",
+      displayedTitle: "Run curl -u [redacted] https://example.test/",
+      sdkDescription: "curl -u demo:synthetic-password https://example.test/",
+      displayedCommand: "curl -u [redacted] https://example.test/",
+    },
+    {
+      shell: "Bash",
+      command: "example-cli Bearer synthetic-token; printf done",
+      displayedCommand: "example-cli Bearer [redacted]; printf done",
+    },
+  ];
+
+  it.each(shellApprovalCases)("$shell approvals show the command", async (example) => {
+    const { shell, command, sdkTitle, sdkDescription, displayedTitle, displayedCommand } = example;
     const value = fixture();
     await value.transport.start();
     const canUseTool = options(value).canUseTool;
@@ -2323,14 +2534,15 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
         },
       ],
     });
-    const bashPermission = canUseTool(
-      "Bash",
-      { command: "synthetic-command" },
+    const shellPermission = canUseTool(
+      shell,
+      { command },
       {
         signal: new AbortController().signal,
         toolUseID: "native-bash-tool",
         requestId: "native-bash-control",
-        displayName: "Run command",
+        title: sdkTitle ?? shell,
+        ...(sdkDescription ? { description: sdkDescription } : {}),
       },
     );
 
@@ -2350,7 +2562,8 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
       {
         type: "approval",
         requestId: "claude-approval-2",
-        title: "Run command",
+        title: displayedTitle ?? shell,
+        description: displayedCommand,
       },
     ]);
     const exposed = JSON.stringify(requests);
@@ -2380,13 +2593,13 @@ describe("ClaudeSdkTransport Tool Approval callbacks", () => {
     await value.transport.respondToInteraction({
       type: "approval",
       requestId: "claude-approval-2",
-      decision: "deny",
+      decision: "allowOnce",
     });
-    await expect(bashPermission).resolves.toEqual({
-      behavior: "deny",
-      message: "User denied the Tool request",
+    await expect(shellPermission).resolves.toEqual({
+      behavior: "allow",
+      updatedInput: { command },
       toolUseID: "native-bash-tool",
-      decisionClassification: "user_reject",
+      decisionClassification: "user_temporary",
     });
     await value.transport.respondToInteraction({
       type: "approval",
@@ -3903,7 +4116,7 @@ describe("ClaudeSdkTransport Workflow agent Interactions", () => {
         type: "approval",
         requestId: "claude-approval-1",
         title: "count:a.txt: Bash",
-        description: "Count lines",
+        description: "wc -l a.txt\n\nCount lines",
       },
       agentScoped: true,
     });
@@ -3971,7 +4184,12 @@ describe("ClaudeSdkTransport Workflow agent Interactions", () => {
       },
       {
         type: "interaction.requested",
-        request: { type: "approval", requestId: "claude-approval-2", title: "Bash" },
+        request: {
+          type: "approval",
+          requestId: "claude-approval-2",
+          title: "Bash",
+          description: "ls",
+        },
         agentScoped: true,
       },
     ]);
@@ -4364,5 +4582,31 @@ describe("ClaudeSdkTransport steer", () => {
     await lostReceipt;
     expect(takeovers).toEqual([false]);
     await expect(steered).rejects.not.toBeInstanceOf(ClaudeSteerMissedTurnError);
+  });
+
+  it("forwards additionalDirectories to Claude SDK query options when non-empty", async () => {
+    const fakeQuery = new FakeQuery();
+    let captured: QueryInput | undefined;
+    const transport = new ClaudeSdkTransport({
+      command: process.execPath,
+      cwd: process.cwd(),
+      additionalDirectories: ["/tmp/extra-a", "/tmp/extra-b"],
+      sessionId: "00000000-0000-4000-8000-000000000042",
+      openMode: "create",
+      permissionMode: "default",
+      thinkingOptionId: harnessThinkingOptionIdSchema.parse("auto"),
+      allowDangerouslySkipPermissions: true,
+      closeTimeoutMs: 100,
+      onPermissionModeChanged: vi.fn(),
+      onFault: vi.fn(),
+      onPlanLimit: vi.fn(),
+      queryFactory: vi.fn((input) => {
+        captured = input;
+        return fakeQuery as unknown as Query;
+      }),
+    });
+    await transport.start();
+    expect(captured?.options?.additionalDirectories).toEqual(["/tmp/extra-a", "/tmp/extra-b"]);
+    await transport.close();
   });
 });

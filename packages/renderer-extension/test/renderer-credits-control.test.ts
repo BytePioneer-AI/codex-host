@@ -1,5 +1,5 @@
 import { JSDOM } from "jsdom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   creditsPeriodLabel,
@@ -36,6 +36,8 @@ describe("Renderer credits control", () => {
     expect(formatRendererBalance({ amount: 12.34, currency: "CNY" }, "zh-CN")).toBe("¥12.34");
     expect(formatRendererBalance({ amount: 3, currency: "USD" })).toBe("$3.00");
     expect(formatRendererBalance({ amount: 1.5, currency: "not-a-code" })).toBe("1.50 not-a-code");
+    expect(formatRendererBalance({ amount: 355.14, currency: "credits" }, "zh-CN")).toBe("355.14");
+    expect(formatRendererBalance({ amount: 0, currency: "credits" }, "en")).toBe("0");
   });
 
   it("maps used percent into a status tone", () => {
@@ -122,26 +124,73 @@ describe("Renderer credits control", () => {
     );
   });
 
-  describe("Desktop injected credits popover with monthly limit and creditBalance", () => {
+  describe("Desktop credits placement and popover", () => {
     const originalWindow = globalThis.window;
     const originalDocument = globalThis.document;
 
+    let dom: JSDOM;
+    let control: RendererCreditsControl;
+    let anchor: HTMLElement;
+
+    beforeEach(() => {
+      dom = new JSDOM("<!doctype html><body><span id='anchor'></span></body>");
+      globalThis.window = dom.window as unknown as Window & typeof globalThis;
+      globalThis.document = dom.window.document;
+      control = mountRendererCreditsControl("composer-1");
+      anchor = document.getElementById("anchor")!;
+      control.place(anchor);
+    });
+
     afterEach(() => {
+      control.dispose();
+      dom.window.close();
+      vi.useRealTimers();
       globalThis.window = originalWindow;
       globalThis.document = originalDocument;
     });
 
-    it("renders monthly window with coexisting Credits balance and credits-only mode", () => {
-      const dom = new JSDOM(
-        "<!doctype html><html><body><div id='host'><span id='anchor'></span></div></body></html>",
-      );
-      globalThis.window = dom.window as unknown as Window & typeof globalThis;
-      globalThis.document = dom.window.document;
-
-      const control = mountRendererCreditsControl("composer-1");
-      const anchor = dom.window.document.getElementById("anchor")!;
+    it("restores the latest credits when the permission anchor comes back", () => {
+      renderRendererCreditsControl(control, { periodType: "monthly", usedPercent: 20 });
+      control.root.remove();
+      control.anchor = null;
+      renderRendererCreditsControl(control, { periodType: "monthly", usedPercent: 45 });
       control.place(anchor);
+      expect(control.root.style.display).toBe("inline-flex");
+      expect(control.trigger.textContent).toContain("55%");
+      control.root.remove();
+      control.anchor = null;
+      renderRendererCreditsControl(control, null, "en", { amount: 12, currency: "USD" });
+      renderRendererCreditsControl(control, null);
+      control.place(anchor);
+      expect(control.root.style.display).toBe("none");
+    });
 
+    it("updates only the open countdown when the snapshot stays the same", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-23T11:58:00Z"));
+      renderRendererCreditsControl(control, {
+        periodType: "monthly",
+        usedPercent: 12,
+        resetsAt: "2026-12-23T12:00:00Z",
+      });
+      control.trigger.click();
+      const line = control.popover.querySelector("[data-codexhost-reset-at]")!;
+      expect(line.textContent).toBe("Resets in 2m");
+      vi.advanceTimersByTime(60_000);
+      control.refreshCountdown();
+      expect(line.textContent).toBe("Resets in 1m");
+      const text = line.firstChild;
+      control.refreshCountdown();
+      expect(line.firstChild).toBe(text);
+      control.trigger.click();
+      vi.advanceTimersByTime(60_000);
+      control.refreshCountdown();
+      expect(line.textContent).toBe("Resets in 1m");
+      control.trigger.click();
+      expect(line.textContent).toBe("Resets soon");
+    });
+
+    it("renders monthly window with coexisting Credits balance and credits-only mode", () => {
       expect(
         renderRendererCreditsControl(
           control,
@@ -176,8 +225,46 @@ describe("Renderer credits control", () => {
       expect(
         control.popover.querySelector("[data-codexhost-credit-balance]")?.textContent,
       ).toContain("Unlimited");
+    });
 
-      control.dispose();
+    it("renders a credits-denominated balance pill and popover without currency symbols", () => {
+      const balance = { amount: 355.14, currency: "credits", label: "WorkBuddy" };
+      expect(renderRendererCreditsControl(control, null, "zh-CN", balance)).toBe(true);
+      expect(control.root.getAttribute("data-codexhost-credits-mode")).toBe("balance");
+      expect(control.root.style.display).toBe("inline-flex");
+      expect(control.trigger.textContent?.trim()).toBe("355.14");
+      expect(control.trigger.title).toBe("WorkBuddy 余额 355.14 积分");
+      expect(control.trigger.getAttribute("aria-label")).toBe("WorkBuddy 余额 355.14 积分");
+      expect(control.popover.textContent).toContain("WorkBuddy");
+      expect(control.popover.textContent).toContain("余额 · 积分");
+      expect(control.popover.textContent).toContain("355.14");
+      expect(control.popover.textContent).not.toMatch(/[¥$]/u);
+
+      expect(renderRendererCreditsControl(control, null, "en", balance)).toBe(true);
+      expect(control.trigger.textContent?.trim()).toBe("355.14");
+      expect(control.trigger.title).toBe("WorkBuddy Balance 355.14 Credits");
+      expect(control.popover.textContent).toContain("Balance · Credits");
+      expect(control.popover.textContent).not.toMatch(/[¥$]/u);
+
+      expect(
+        renderRendererCreditsControl(control, null, "zh-CN", {
+          amount: 0,
+          currency: "credits",
+          label: "WorkBuddy",
+        }),
+      ).toBe(true);
+      expect(control.trigger.textContent?.trim()).toBe("0");
+      expect(control.trigger.title).toBe("WorkBuddy 余额 0 积分");
+
+      // Enterprise unlimited uses the creditBalance branch and still renders Unlimited.
+      expect(
+        renderRendererCreditsControl(
+          control,
+          { periodType: "unknown", creditBalance: { unlimited: true } },
+          "zh-CN",
+        ),
+      ).toBe(true);
+      expect(control.trigger.textContent).toContain("无限额度");
     });
   });
 });

@@ -10,7 +10,7 @@ import {
 } from "./delegation-types.js";
 import { threadRoleFields } from "./role-threads.js";
 
-const DEFAULT_TURN_COUNT = 10;
+export const DEFAULT_DELEGATION_TURN_COUNT = 10;
 const MAX_TURN_COUNT = 50;
 
 function isRecord(value: unknown): value is JsonObject {
@@ -182,9 +182,12 @@ export function validateReadOptions(input: ThreadReadInput): void {
   }
 }
 
-function turnRange(totalTurns: number, options: Pick<ThreadReadInput, "from" | "to">) {
+export function resolveDelegationTurnRange(
+  totalTurns: number,
+  options: Pick<ThreadReadInput, "from" | "to">,
+) {
   const to = Math.min(options.to ?? totalTurns, totalTurns);
-  const from = options.from ?? Math.max(1, to - DEFAULT_TURN_COUNT + 1);
+  const from = options.from ?? Math.max(1, to - DEFAULT_DELEGATION_TURN_COUNT + 1);
   if (from > to) return { from: null, to: null };
   if (to - from + 1 > MAX_TURN_COUNT) {
     throw new DelegationControlError(
@@ -254,13 +257,26 @@ export function projectDelegationThreadSnapshot(
     snapshot.matchedTurns = [];
     for (const turn of input.turns) {
       if (!wanted.size) break;
-      if (typeof turn?.id === "string" && wanted.delete(turn.id))
-        snapshot.matchedTurns.push({ turnId: turn.id, status: turnStatus(turn.status) });
+      if (typeof turn?.id === "string" && wanted.delete(turn.id)) {
+        const turnFinal = latestAgentMessages(turn)
+          .filter((message) => message.phase === "final")
+          .at(-1);
+        const turnErrorMessage =
+          isRecord(turn.error) && typeof turn.error.message === "string"
+            ? turn.error.message
+            : undefined;
+        snapshot.matchedTurns.push({
+          turnId: turn.id,
+          status: turnStatus(turn.status),
+          ...(turnFinal ? { text: turnFinal.text } : {}),
+          ...(turnErrorMessage !== undefined ? { errorMessage: turnErrorMessage } : {}),
+        });
+      }
     }
   }
   if (input.view === "messages") {
     const totalTurns = input.turns.length;
-    const range = turnRange(totalTurns, input);
+    const range = resolveDelegationTurnRange(totalTurns, input);
     const turns: DelegationMessageTurn[] = [];
     if (range.from !== null && range.to !== null) {
       for (let number = range.to; number >= range.from; number -= 1) {

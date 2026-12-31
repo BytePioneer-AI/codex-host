@@ -35,6 +35,7 @@ import { Notifier } from "./notifier.ts";
 import { ProjectionValueStore } from "./projection-store.ts";
 import { Session } from "./session.ts";
 import { RecentSessionViews } from "./recent-views.ts";
+import { InitialListRetryController, isTransientSessionListError } from "./list-retry.ts";
 import type { SessionRemotes } from "./remotes.ts";
 import type { SessionTarget } from "../contract/sessions.ts";
 
@@ -170,6 +171,7 @@ const LIST_IGNORED_PROJECTION_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const SYNC_BRIDGE_KEY = Symbol.for("codexhost.connection.sync-bridge.v1");
+const SUSTAINED_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-sustained";
 
 interface LatestConnectionGeneration {
   readonly id: number;
@@ -246,10 +248,59 @@ export class SessionManager {
   private readonly notifier = new Notifier(() => {
     this.listSnapshotCache = this.buildListSnapshot();
   });
+  private readonly initialListRetry: InitialListRetryController;
+  private readonly stopSustainedHiddenTrim: (() => void) | undefined;
 
   /** @param remote - generated Remote namespaces used by catalog and history readers. */
   constructor(private readonly remote: SessionRemotes) {
     this.listSnapshotCache = this.buildListSnapshot();
+    this.initialListRetry = new InitialListRetryController({
+      isDisposed: () => this.disposed,
+      canAutoRetry: () => this.listPhase === "pending" && this.listInflight === null,
+      canRecover: () =>
+        this.listPhase === "pending" &&
+        this.listState === "error" &&
+        this.listError !== null &&
+        this.listInflight === null &&
+        isTransientSessionListError(this.listError),
+      triggerRetry: () => {
+        void this.executeRefreshList(undefined, undefined, true);
+      },
+    });
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      const onSustainedHidden = (): void => {
+        this.trimDetachedViews();
+        // Also sweep detached views created synchronously by downstream listeners
+        // (e.g. SessionKeepalive releasing stopped warm sessions on the same event).
+        queueMicrotask(() => {
+          if (!this.disposed) this.trimDetachedViews();
+        });
+      };
+      window.addEventListener(SUSTAINED_WINDOW_HIDDEN_EVENT, onSustainedHidden);
+      this.stopSustainedHiddenTrim = () => {
+        window.removeEventListener(SUSTAINED_WINDOW_HIDDEN_EVENT, onSustainedHidden);
+      };
+    }
+  }
+
+  /**
+   * Drop detached cached session views and their follow-scoped projection keys
+   * while leaving currently resident sessions intact.
+   */
+  trimDetachedViews(): number {
+    if (this.disposed) return 0;
+    const evicted = this.recentViews.clear();
+    let invalidated = false;
+    for (const sessionId of evicted) {
+      if (!this.sessions.has(sessionId)) {
+        if (this.projectionStores.get(sessionId)?.discard(WEB_FOLLOW_PROJECTION_KEYS) === true) {
+          this.projectionLoads.delete(sessionId);
+          invalidated = true;
+        }
+      }
+    }
+    if (invalidated) this.notifier.markDirty();
+    return evicted.length;
   }
 
   /**
@@ -331,6 +382,8 @@ export class SessionManager {
    */
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.initialListRetry.dispose();
+    this.stopSustainedHiddenTrim?.();
     this.resetListQueries();
     this.engagedSessions.clear();
     const reads = [...this.projectionInflight.values()];
@@ -498,7 +551,14 @@ export class SessionManager {
         if (controller.signal.aborted) return;
         if (result.ok) {
           if (result.value !== null) {
-            store.seed({ ...result.value, asOfSeq: sessionSeqCursor(result.value.asOfSeq) });
+            // A concurrent frame may have updated same-seq keys while the RPC was in flight;
+            // only let a fresh baseline override equal-seq rows.
+            store.seed(
+              { ...result.value, asOfSeq: sessionSeqCursor(result.value.asOfSeq) },
+              undefined,
+              undefined,
+              store.revision === initialRevision,
+            );
           } else if (store.revision === initialRevision) {
             // A later frame proves existence independently of an earlier missing read.
             store.clear();
@@ -548,6 +608,7 @@ export class SessionManager {
   }
 
   private resetListQueries(): void {
+    this.initialListRetry.reset();
     this.nextCursor = undefined;
     this.workspaceStartCursor = undefined;
     this.workspaceHistory = new Map();
@@ -662,7 +723,20 @@ export class SessionManager {
 
   /** Refresh the head or an explicit page, single-flight within this browser and scope. */
   refreshList(cursor?: string, workspaceId?: WorkspaceId): Promise<void> {
+    return this.executeRefreshList(cursor, workspaceId, false);
+  }
+
+  private executeRefreshList(
+    cursor: string | undefined,
+    workspaceId: WorkspaceId | undefined,
+    fromAutoRetry: boolean,
+  ): Promise<void> {
     if (this.disposed) return Promise.resolve();
+    const isHeadRefresh = cursor === undefined && workspaceId === undefined;
+    if (isHeadRefresh) {
+      if (fromAutoRetry) this.initialListRetry.cancelTimer();
+      else this.initialListRetry.reset();
+    }
     if (this.listInflight !== null) {
       if (workspaceId === this.activeWorkspacePage && cursor === this.activeListCursor)
         return this.listInflight;
@@ -683,11 +757,13 @@ export class SessionManager {
       this.listError = null;
       this.listRequestIsMore = cursor !== undefined;
     }
+    let failedHeadError: RemoteFailure | null = null;
     const reportError = (error: RemoteFailure): void => {
       if (workspacePage) workspacePage.state = "retry";
       else {
         this.listState = "error";
         this.listError = error;
+        if (isHeadRefresh) failedHeadError = error;
       }
     };
     const established = this.summaries;
@@ -757,6 +833,7 @@ export class SessionManager {
           if (!workspacePage) {
             this.listState = "idle";
             this.listPhase = "ready";
+            this.initialListRetry.reset();
           }
           this.updateParentAvailability();
           // Resident Sessions and list rows share one display blank, reconciled with the metadata projection.
@@ -790,6 +867,9 @@ export class SessionManager {
           this.activeListCursor = undefined;
           this.listMutations = null;
           this.listInflight = null;
+          if (failedHeadError !== null && this.listPhase === "pending") {
+            this.initialListRetry.scheduleAfterFailure(failedHeadError);
+          }
           this.notifier.markDirty();
         }
       }
@@ -1311,6 +1391,10 @@ function applyMutation(
       );
       if (index === -1) return [mutation.summary, ...summaries];
       const existing = summaries[index]!;
+      const nextUpdatedAt =
+        mutation.kind === "upsert" && mutation.summary.updatedAt > existing.updatedAt
+          ? mutation.summary.updatedAt
+          : existing.updatedAt;
       const filled: SessionSummary = {
         ...existing,
         // Blank only lowers: a stale true (session-added racing the local
@@ -1320,6 +1404,7 @@ function applyMutation(
           ? {
               agentAvailable: mutation.summary.agentAvailable,
               running: mutation.summary.running,
+              updatedAt: nextUpdatedAt,
             }
           : {}),
         ...(existing.cwd === undefined && mutation.summary.cwd !== undefined
@@ -1338,7 +1423,8 @@ function applyMutation(
         filled.origin === existing.origin &&
         filled.blank === existing.blank &&
         filled.agentAvailable === existing.agentAvailable &&
-        filled.running === existing.running
+        filled.running === existing.running &&
+        filled.updatedAt === existing.updatedAt
       )
         return summaries as SessionSummary[];
       const next = [...summaries];

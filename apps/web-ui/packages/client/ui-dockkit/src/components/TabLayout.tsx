@@ -280,6 +280,21 @@ export function TabLayout(props: LayoutProps): ReactNode {
           }}
         />
       )}
+      {/* Window drag regions resolve in document order, not by z-index: each float
+          is subtracted last so the strips above stay draggable around it. */}
+      {active &&
+        state.floats.map((paneId) => {
+          const lifted = floats.preview?.paneId === paneId ? floats.preview.rect : undefined;
+          const rect = floats.clamp(lifted ?? floatRect(getPane(state, paneId)));
+          return (
+            <div
+              key={`drag-guard:${paneId}`}
+              className={css.floatDragGuard}
+              aria-hidden="true"
+              style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
+            />
+          );
+        })}
     </div>
   );
 }

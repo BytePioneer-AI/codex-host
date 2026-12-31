@@ -1,0 +1,7 @@
+{
+  "quota.local": "This device",
+  "quota.offline": "Offline",
+  "quota.partial": "Some quotas unavailable",
+  "quota.remote": "Paired devices",
+  "quota.unavailable": "Unavailable"
+}

@@ -1,7 +1,6 @@
 /** DOM and keymap bindings installed by the InputBar's existing effects. */
 import type { MouseEvent, MutableRefObject, RefObject } from "react";
-import type { LexicalEditor } from "lexical";
-import type { ComposerKeyboard } from "../../contract/draft-editor.ts";
+import type { ComposerKeyboard, DraftEditorHandle } from "../../contract/draft-editor.ts";
 import type { ComposerPrimaryAction } from "../../contract/input.ts";
 import type { ComposerBarProps, DroppedDirectories } from "../../contract/slots.ts";
 import type { BusyEnterBehavior } from "../../contract/composer-submission.ts";
@@ -12,6 +11,7 @@ import { registerComposerKeymap } from "./keymap.ts";
 
 interface DraftViewGate {
   locked: boolean;
+  suggestionKey: (key: "Tab" | "Escape") => boolean;
   canPasteText: boolean;
   machineBusy: boolean;
   primaryAction: ComposerPrimaryAction | undefined;
@@ -55,15 +55,11 @@ export function revealDraftSelection(scrollRef: RefObject<HTMLDivElement | null>
 /**
  * Focus the borrowed editor and reveal its restored selection.
  * @param editor - the Session-owned editor.
- * @param revealSelection - reveal the selection after Lexical restores it.
+ * @param revealSelection - reveal the selection after the editor restores it.
  */
-export function focusDraftEditor(editor: LexicalEditor, revealSelection: () => void): void {
-  // Lexical's focus() restores the editor selection but never calls the DOM
-  // focus itself; preventScroll keeps the conversation scrollport still.
-  editor.getRootElement()?.focus({ preventScroll: true });
-  editor.focus(() => {
-    revealSelection();
-  });
+export function focusDraftEditor(editor: DraftEditorHandle, revealSelection: () => void): void {
+  editor.focus();
+  revealSelection();
 }
 
 /**
@@ -72,7 +68,7 @@ export function focusDraftEditor(editor: LexicalEditor, revealSelection: () => v
  * or collapsing the attachment rail above the draft).
  * @param editor - the Session-owned editor.
  */
-export function refreshDraftCaret(editor: LexicalEditor): void {
+export function refreshDraftCaret(editor: DraftEditorHandle): void {
   const root = editor.getRootElement();
   if (root === null || editor.isComposing()) return;
   const doc = root.ownerDocument;
@@ -149,11 +145,13 @@ export function installDraftFilePicker(
  * @returns the keymap disposer.
  */
 export function installDraftKeymap(
-  editor: LexicalEditor,
+  editor: DraftEditorHandle,
   keyboard: ComposerKeyboard,
   gate: MutableRefObject<DraftViewGate>,
 ): () => void {
   return registerComposerKeymap(editor, {
+    suggestionKey: (key) =>
+      !gate.current.locked && !gate.current.machineBusy && gate.current.suggestionKey(key),
     arbitrate: (key, composing) =>
       key === "enter" && gate.current.primaryAction !== undefined
         ? "pass"
@@ -189,7 +187,7 @@ export function installDraftKeymap(
       // Empty-draft accelerated Enter acts on the queue instead of the
       // (empty) draft: the machine rejects empty drafts, so the gesture
       // steers every still-pending queued message into the running turn.
-      if (accelerated && g.canSteerQueue) {
+      if (accelerated && g.canSteerQueue && keyboard.snapshot.draft.trim() === "") {
         keyboard.steerQueue();
         return;
       }
@@ -241,7 +239,7 @@ export function blurActiveAnnotationEditor(doc: Document): boolean {
  * @param editor - the borrowed editor, absent in the inert view.
  * @returns whether editor focus was cleared.
  */
-export function blurDraftEditor(editor: LexicalEditor | null): boolean {
+export function blurDraftEditor(editor: DraftEditorHandle | null): boolean {
   const root = editor?.getRootElement() ?? null;
   if (root === null) return false;
   const active = root.ownerDocument.activeElement;
@@ -264,7 +262,7 @@ export function blurDraftEditor(editor: LexicalEditor | null): boolean {
  */
 export function keepDraftFocus(
   event: MouseEvent<HTMLButtonElement>,
-  editor: LexicalEditor | null,
+  editor: DraftEditorHandle | null,
 ): void {
   if (!shouldAutoFocusTextInput()) return;
   event.preventDefault();

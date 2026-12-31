@@ -3,11 +3,12 @@
  * only. Three-tier visibility: business packages see InputState via the
  * InputZone currency; the scoped input events carry the mutation verbs; the
  * conversation wiring layer alone sees the full SessionInput. The draft text
- * and its reference chips live in the shell's Lexical editor; the machine
+ * and its reference chips live in the shell's draft editor; the machine
  * here is the submit plane (phase, claim, attempt) alone.
  */
 import type { Context } from "@deepseek-ai/cordis";
 import type { ResponseAnnotation } from "@codexhost/shared-contracts";
+import type { BrowserElementAnnotation } from "@codexhost/shared-contracts/browser-annotation";
 import type { SessionBinding } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { InboxState } from "@deepseek-ai/dsh-agent/types";
 import type { ObservableSnapshot, SnapshotStore } from "@deepseek-ai/dsh-client-store";
@@ -21,6 +22,9 @@ import type {
 } from "./draft-editor.ts";
 import type { InputSubmitMode, MessageSubmission } from "./composer-submission.ts";
 import type { ResponseAnnotationAnchor } from "./response-annotation-anchor.ts";
+import type { AddBrowserAnnotationResult } from "../input/browser-annotations.ts";
+
+export type { AddBrowserAnnotationResult };
 
 /** Attachment payload passed to a claimed command submission. */
 export type SubmitAttachment =
@@ -221,6 +225,14 @@ export interface SessionInput extends InputTarget {
   clearResponseAnnotations(): boolean;
   /** Mark one attached annotation as hovered so transcript and tray stay linked. */
   hoverResponseAnnotation(id: DraftAttachmentId | null): void;
+  /** Attach one picked sidebar-browser element to the next message; busy phases refuse. */
+  addBrowserAnnotation(annotation: BrowserElementAnnotation): AddBrowserAnnotationResult;
+  /** Update the optional note on one attached browser element; busy phases refuse. */
+  updateBrowserAnnotationNote(id: string, note: string | undefined): boolean;
+  /** Remove one attached browser element by id; busy phases refuse. */
+  removeBrowserAnnotation(id: string): boolean;
+  /** Remove every attached browser element; busy phases refuse. */
+  clearBrowserAnnotations(): boolean;
   /**
    * THE complexity sink: enter adjudication, submit transaction, and the default sink live inside.
    * @param mode - delivery intent retained through asynchronous adjudication and serialization.
@@ -348,6 +360,14 @@ export interface InputActions {
   clearResponseAnnotations(): void;
   /** Highlight one attached annotation across tray and transcript while hovered. */
   hoverResponseAnnotation(id: DraftAttachmentId | null): void;
+  /** Attach one picked sidebar-browser element to the next message. */
+  addBrowserAnnotation(annotation: BrowserElementAnnotation): AddBrowserAnnotationResult;
+  /** Update the optional note on one attached browser element. */
+  updateBrowserAnnotationNote(id: string, note: string | undefined): void;
+  /** Remove one attached browser element by id. */
+  removeBrowserAnnotation(id: string): void;
+  /** Remove every attached browser element. */
+  clearBrowserAnnotations(): void;
   /** Enter submission (adjudication / claim transaction / default sink inside). */
   submit(): void;
 }
@@ -376,6 +396,10 @@ export interface InputState {
   readonly responseAnnotations: readonly DraftResponseAnnotation[];
   /** Attached annotation currently hovered in the tray or transcript margin. */
   readonly hoveredResponseAnnotationId?: DraftAttachmentId;
+  /** Picked sidebar-browser elements attached to the next message, in pick order. */
+  readonly browserAnnotations: readonly BrowserElementAnnotation[];
+  /** Whether an external feature plugin (e.g. Artifact annotations) has pending drafts for this session. */
+  readonly hasExternalDrafts?: boolean;
   /** Monotonic editor revision (span CAS compares against this). */
   readonly draftRev: number;
   /** Mounted input extension's primary-send action; absent restores the default button. */

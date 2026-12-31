@@ -1,6 +1,7 @@
 /** Safe Markdown anchors and owner-selected bare application links. */
 import { Fragment, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
+import { parseArtifactLink } from "@codexhost/shared-contracts/artifacts";
 import { LinkIconMedium } from "../LinkIcon.tsx";
 import { useMarkdownDelegate } from "./MarkdownDelegate.tsx";
 import { linkContextMenuProps } from "./link-context-menu.ts";
@@ -19,6 +20,11 @@ export function sanitizeMarkdownUrl(url: string): string {
   } catch {
     return "";
   }
+}
+
+/** Allow a resolved `codexhost://artifact/<id>` destination strictly for in-app navigation. */
+export function isSafeArtifactResolvedHref(url: string | undefined): boolean {
+  return url !== undefined && parseArtifactLink(url) !== null;
 }
 
 const noLinkChanges = () => () => {};
@@ -72,10 +78,15 @@ export function MarkdownAnchor({
     destination,
     destination,
   );
-  const safeHref = sanitizeMarkdownUrl(resolvedHref ?? href);
+  const artifactResolved = isSafeArtifactResolvedHref(resolvedHref);
+  const safeHref = artifactResolved
+    ? (resolvedHref as string)
+    : sanitizeMarkdownUrl(resolvedHref ?? href);
   if (safeHref === "") return <>{children}</>;
   const external =
-    resolvedHref === undefined && ["http:", "https:"].includes(new URL(safeHref).protocol);
+    !artifactResolved &&
+    resolvedHref === undefined &&
+    ["http:", "https:"].includes(new URL(safeHref).protocol);
   const open =
     resolvedHref !== undefined
       ? () => resolveLink?.(href)?.open()
@@ -84,7 +95,8 @@ export function MarkdownAnchor({
         : undefined;
   return (
     <a
-      href={safeHref}
+      href={artifactResolved ? `#artifact-${encodeURIComponent(safeHref)}` : safeHref}
+      {...(artifactResolved ? { "data-artifact-link": safeHref } : {})}
       {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
       {...linkContextMenuProps(external ? onLinkContextMenu : undefined, {
         kind: "web",
@@ -94,6 +106,11 @@ export function MarkdownAnchor({
         open === undefined
           ? undefined
           : (event) => {
+              if (artifactResolved) {
+                event.preventDefault();
+                if (event.button === 0) open();
+                return;
+              }
               if (
                 event.button !== 0 ||
                 event.metaKey ||
@@ -109,7 +126,11 @@ export function MarkdownAnchor({
     >
       {glyph
         ? withLeadingGlyph(
-            <LinkIconMedium kind="url" href={safeHref} className={css.linkIcon} />,
+            <LinkIconMedium
+              kind={artifactResolved ? "document" : "url"}
+              href={safeHref}
+              className={css.linkIcon}
+            />,
             children,
           )
         : children}
@@ -125,15 +146,16 @@ export function MarkdownTextLinks({ value }: { readonly value: string }): ReactN
   const parts: ReactNode[] = [];
   let offset = 0;
   for (const match of value.matchAll(pattern)) {
-    const href = match[0];
+    const href = match[1] ?? match[0];
     if (!href) continue;
-    parts.push(value.slice(offset, match.index));
+    const start = match.index + (match[0].length - href.length);
+    parts.push(value.slice(offset, start));
     parts.push(
-      <MarkdownAnchor key={match.index} href={href} glyph={false}>
+      <MarkdownAnchor key={start} href={href} glyph={false}>
         {[href]}
       </MarkdownAnchor>,
     );
-    offset = match.index + href.length;
+    offset = start + href.length;
   }
   if (offset === 0) return value;
   parts.push(value.slice(offset));

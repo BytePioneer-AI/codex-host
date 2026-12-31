@@ -17,8 +17,17 @@ import {
   type HostEvent,
 } from "@codexhost/harness-adapter";
 import { CodexTurnProjector } from "@codexhost/protocol-core";
-import { hostTurnIdSchema, nativeCheckpointRefSchema } from "@codexhost/shared-contracts";
-import { encodeOpenCodeModelRef, encodeOpenCodeVariant } from "../src/model-catalog.js";
+import { projectTokenUsage } from "@codexhost/session-runtime/usage-projection";
+import {
+  harnessThinkingOptionIdSchema,
+  hostTurnIdSchema,
+  nativeCheckpointRefSchema,
+} from "@codexhost/shared-contracts";
+import {
+  OPENCODE_DEFAULT_VARIANT_ID,
+  encodeOpenCodeModelRef,
+  encodeOpenCodeVariant,
+} from "../src/model-catalog.js";
 import { openCodeMajor, openCodeVersion } from "../src/version.js";
 import { assistantItems, projectHistory, readHistory, readMessages } from "../src/v2/history.js";
 import { v2Catalog, v2Locator, v2Permissions, v2Ref, v2State } from "../src/v2/state.js";
@@ -63,7 +72,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-function fixture() {
+function fixture(sessionInfo: SessionInfo = info, catalog = models) {
   const native = new HarnessOutputChannel<OpenCodeEvent>();
   const messages: SessionMessageInfo[] = [];
   const events: HarnessOutput[] = [];
@@ -84,7 +93,7 @@ function fixture() {
     },
     message: { list: vi.fn(async () => ({ data: structuredClone(messages), cursor: {} })) },
     session: {
-      get: vi.fn(async () => structuredClone(info)),
+      get: vi.fn(async () => structuredClone(sessionInfo)),
       active: vi.fn(async () => ({})),
       prompt,
       compact,
@@ -98,8 +107,8 @@ function fixture() {
   const session = new V2Session(
     client as unknown as OpenCodeClient,
     connection,
-    info,
-    models,
+    sessionInfo,
+    catalog,
     "default",
     64_000,
     () => {},
@@ -199,7 +208,7 @@ describe("OpenCode v2 Thinking state", () => {
 
   it("reads the native default variant as the catalog's Default option", () => {
     const state = stateFor(["high", "low"], "default");
-    expect(state.effectiveThinkingOptionId).toBe(encodeOpenCodeVariant(undefined));
+    expect(state.effectiveThinkingOptionId).toBe(OPENCODE_DEFAULT_VARIANT_ID);
     expect(state.availableThinkingOptions?.map((option) => option.id)).toContain(
       state.effectiveThinkingOptionId,
     );
@@ -207,13 +216,56 @@ describe("OpenCode v2 Thinking state", () => {
 
   it("keeps a variant the model itself names default", () => {
     const state = stateFor(["default", "high"], "default");
-    expect(state.effectiveThinkingOptionId).toBe(encodeOpenCodeVariant("default"));
+    expect(state.effectiveThinkingOptionId).toBe("default");
+    expect(state.availableThinkingOptions?.map((option) => option.id)).toEqual([
+      "ocv.default",
+      "default",
+      "high",
+    ]);
   });
 
-  it("keeps an explicit variant's own option", () => {
-    expect(stateFor(["high", "low"], "high").effectiveThinkingOptionId).toBe(
-      encodeOpenCodeVariant("high"),
+  it("keeps an explicit variant's own option and escapes native ocv.* variants", () => {
+    expect(stateFor(["high", "low"], "high").effectiveThinkingOptionId).toBe("high");
+    expect(stateFor(["default", "ocv.default", "ocv.aGlnaA"], "ocv.default")).toMatchObject({
+      effectiveThinkingOptionId: "ocv.esc:ocv.default",
+    });
+    expect(stateFor(["default", "ocv.default", "ocv.aGlnaA"], "ocv.aGlnaA")).toMatchObject({
+      effectiveThinkingOptionId: "ocv.esc:ocv.aGlnaA",
+    });
+    expect(stateFor(["default", "ocv.default"], undefined).effectiveThinkingOptionId).toBe(
+      "ocv.default",
     );
+  });
+
+  it("omits effectiveThinkingOptionId when readback carries a variant unsupported by the model", () => {
+    const state = stateFor(["high"], "low");
+    expect(state.effectiveThinkingOptionId).toBeUndefined();
+    expect(state.availableThinkingOptions?.map((option) => option.id)).toEqual([
+      "ocv.default",
+      "high",
+    ]);
+  });
+
+  it("skips v2 variants whose escaped ocv.esc: ID exceeds 128 characters without failing v2Catalog", () => {
+    const overlong = `ocv.${"高".repeat(14)}`;
+    const snapshot = v2Catalog([model("model", ["high", overlong, "ocv.default"])], null);
+    expect(snapshot.catalog.thinkingOptions.map((option) => option.id)).toEqual([
+      "ocv.default",
+      "high",
+      "ocv.esc:ocv.default",
+    ]);
+    expect(snapshot.catalog.models[0]?.supportedThinkingOptionIds).toEqual([
+      "ocv.default",
+      "high",
+      "ocv.esc:ocv.default",
+    ]);
+    expect(
+      v2State(
+        { ...info, model: { providerID: "test", id: "model", variant: overlong } },
+        snapshot,
+        "default",
+      ).effectiveThinkingOptionId,
+    ).toBeUndefined();
   });
 });
 
@@ -234,6 +286,44 @@ describe("OpenCode v2 native history", () => {
     expect(
       projectHistory(info, [user(), assistant("stop is not idle")], 100).turns[0]?.outcome.status,
     ).toBe("unknown");
+  });
+  it("preserves idle failure error.message and falls back when missing or blank", () => {
+    const failedIdle = (id: string, extra: Record<string, unknown> = {}): SessionMessageInfo =>
+      ({ ...idle("failed", id), ...extra }) as SessionMessageInfo;
+    const snapshot = projectHistory(
+      info,
+      [
+        user("u1", "turn-1"),
+        failedIdle("idle-1", { error: { type: "provider", message: "quota exceeded" } }),
+        user("u2", "turn-2"),
+        failedIdle("idle-2"),
+        user("u3", "turn-3"),
+        failedIdle("idle-3", { error: { type: "provider", message: "   " } }),
+      ],
+      100,
+    );
+    expect(snapshot.turns.map((turn) => turn.outcome)).toEqual([
+      {
+        status: "failed",
+        error: { code: "nativeFailure", message: "quota exceeded", retryable: true },
+      },
+      {
+        status: "failed",
+        error: {
+          code: "nativeFailure",
+          message: "OpenCode v2 execution failed",
+          retryable: true,
+        },
+      },
+      {
+        status: "failed",
+        error: {
+          code: "nativeFailure",
+          message: "OpenCode v2 execution failed",
+          retryable: true,
+        },
+      },
+    ]);
   });
   it("preserves a failed tool even when the execution succeeds and bounds its output", () => {
     const message = assistant("done");
@@ -505,6 +595,54 @@ describe("OpenCode v2 Session lifecycle", () => {
     },
   );
 
+  it("keeps a background wake after idle separate while the foreground Turn settles", async () => {
+    const f = fixture();
+    await f.start();
+    await f.turn();
+    const notice = {
+      type: "synthetic" as const,
+      id: "job",
+      text: "job completed",
+      time: { created: 4 },
+      metadata: { source: "shell", jobID: "j1" },
+    };
+    f.messages.push({ ...notice, id: "during" }, assistant("first"), idle(), notice);
+    f.client.session.active.mockResolvedValue({ session: { type: "running" } });
+    f.emit("session.execution.succeeded");
+    f.emit("session.execution.started");
+    f.emit("session.step.started", { assistantMessageID: "reply" });
+    f.emit("session.text.delta", { assistantMessageID: "reply", ordinal: 0, delta: "follow-up" });
+    await vi.waitFor(() => expect(f.completed()).toHaveLength(1));
+    expect(f.session.hasBackgroundWork()).toBe(true);
+    expect(f.completed()[0]).toMatchObject({
+      event: { nativeTurnRef: { nativeTurnKey: "user" }, outcome: { status: "succeeded" } },
+    });
+    expect(
+      f.events.flatMap((output) =>
+        output.kind === "event" && output.event.type === "item.completed"
+          ? [output.event.snapshot.item]
+          : [],
+      ),
+    ).toMatchObject([{ type: "agentMessage", text: "first" }]);
+    f.messages.push({ ...assistant("follow-up"), id: "reply" }, idle("succeeded", "wake-idle"));
+    f.emit("session.execution.succeeded");
+    await vi.waitFor(() => expect(f.session.hasBackgroundWork()).toBe(false));
+    // A new execution can be active before its start event reaches the Adapter.
+    expect(await f.session.readBackgroundWork()).toBe(true);
+    f.client.session.active.mockResolvedValue({});
+    expect(await f.session.readBackgroundWork()).toBe(false);
+    const snapshot = await f.session.readSnapshot();
+    expect(snapshot.ok && snapshot.value.turns).toMatchObject([
+      { input: [{ text: "user" }], items: [{ item: { text: "first" } }] },
+      {
+        nativeTurnRef: { nativeTurnKey: "job" },
+        checkpoint: { checkpointId: "wake-idle" },
+        input: [],
+        items: [{ item: { type: "agentMessage", text: "follow-up" } }],
+      },
+    ]);
+  });
+
   it("keeps native cancellation when transient text was not committed", async () => {
     const f = fixture();
     await f.start();
@@ -574,6 +712,197 @@ describe("OpenCode v2 Session lifecycle", () => {
       f.events.filter((e) => e.kind === "event" && e.event.type === "item.updated"),
     ).toHaveLength(1);
   });
+  it("replaces streamed text and reasoning with authoritative durable history", async () => {
+    const f = fixture();
+    await f.start();
+    await f.turn();
+    f.emit("session.step.started", { assistantMessageID: "assistant" });
+    for (const [type, delta] of [
+      ["reasoning", "Draft thought"],
+      ["text", "Draft answer"],
+    ] as const)
+      f.emit(`session.${type}.delta`, {
+        assistantMessageID: "assistant",
+        ordinal: 0,
+        delta,
+      });
+    await vi.waitFor(() => expect(JSON.stringify(f.events)).toContain("Draft answer"));
+    const message = assistant("Final answer.");
+    message.content.unshift({ type: "reasoning", text: "Final thought." });
+    f.messages.push(message);
+    f.emit("session.reasoning.ended", {
+      assistantMessageID: "assistant",
+      ordinal: 0,
+      text: "Final thought.",
+    });
+    f.emit("session.text.ended", {
+      assistantMessageID: "assistant",
+      ordinal: 0,
+      text: "Final answer.",
+    });
+    await vi.waitFor(() =>
+      expect(f.events).toContainEqual(
+        expect.objectContaining({
+          kind: "event",
+          event: expect.objectContaining({
+            type: "item.updated",
+            update: { type: "text.replace", text: "Final answer." },
+          }),
+        }),
+      ),
+    );
+    expect(f.events).toContainEqual(
+      expect.objectContaining({
+        kind: "event",
+        event: expect.objectContaining({
+          type: "item.updated",
+          update: { type: "text.replace", text: "Final thought." },
+        }),
+      }),
+    );
+    f.messages.push(idle());
+    f.emit("session.execution.succeeded");
+    await vi.waitFor(() => expect(f.completed()).toHaveLength(1));
+    expect(f.completed()[0]).toMatchObject({ event: { outcome: { status: "succeeded" } } });
+    expect(f.events.some((e) => e.kind === "event" && e.event.type === "session.faulted")).toBe(
+      false,
+    );
+
+    const ui = new CodexTurnProjector({
+      threadId: "thread",
+      turnId: hostTurnIdSchema.parse("host-turn"),
+      cwd: "/workspace",
+      startedAtMs: 1,
+    });
+    const wire: unknown[] = [];
+    let completedTurn: unknown;
+    for (const output of f.events) {
+      if (output.kind !== "event") continue;
+      const event = output.event;
+      if (
+        event.type === "turn.started" ||
+        event.type === "item.started" ||
+        event.type === "item.updated" ||
+        event.type === "item.completed" ||
+        event.type === "turn.completed"
+      ) {
+        const projected = ui.project(event);
+        wire.push(...projected.messages);
+        completedTurn = projected.completedTurn;
+      }
+    }
+    expect(ui.completed).toBe(true);
+    expect(completedTurn).toMatchObject({
+      status: "completed",
+      items: expect.arrayContaining([
+        expect.objectContaining({
+          id: "assistant:text:0",
+          type: "agentMessage",
+          text: "Final answer.",
+        }),
+        expect.objectContaining({
+          id: "assistant:reasoning:0",
+          type: "commandExecution",
+          aggregatedOutput: "Final thought.",
+        }),
+      ]),
+    });
+    expect(wire).toContainEqual(
+      expect.objectContaining({
+        method: "item/completed",
+        params: expect.objectContaining({
+          item: expect.objectContaining({
+            id: "assistant:text:0",
+            text: "Final answer.",
+          }),
+        }),
+      }),
+    );
+  });
+  it("does not let missed-delta transient SSE events overwrite authoritative durable text", async () => {
+    const f = fixture();
+    await f.start();
+    await f.turn();
+    f.emit("session.step.started", { assistantMessageID: "assistant" });
+    // Receive the first delta, while a middle delta (" world") is dropped on the SSE stream.
+    f.emit("session.text.delta", { assistantMessageID: "assistant", ordinal: 0, delta: "Hello" });
+    await vi.waitFor(() => expect(JSON.stringify(f.events)).toContain("Hello"));
+
+    // Durable history catches up with the complete text including the dropped middle chunk.
+    const msg = assistant("Hello world");
+    f.messages.push(msg);
+    f.emit("session.step.started", { assistantMessageID: "assistant" });
+    await vi.waitFor(() =>
+      expect(f.events).toContainEqual(
+        expect.objectContaining({
+          kind: "event",
+          event: expect.objectContaining({
+            type: "item.updated",
+            update: { type: "text.append", text: " world" },
+          }),
+        }),
+      ),
+    );
+
+    // Subsequent transient delta produces a lagging/divergent fragment ("Hello!"); it must NOT
+    // emit text.replace and clobber the authoritative durable text ("Hello world").
+    f.emit("session.text.delta", { assistantMessageID: "assistant", ordinal: 0, delta: "!" });
+    expect(
+      f.events.some(
+        (e) =>
+          e.kind === "event" &&
+          e.event.type === "item.updated" &&
+          e.event.update.type === "text.replace",
+      ),
+    ).toBe(false);
+
+    // Next durable reconcile advances cleanly from "Hello world" to "Hello world!".
+    msg.content = [{ type: "text", text: "Hello world!" }];
+    f.emit("session.text.ended", {
+      assistantMessageID: "assistant",
+      ordinal: 0,
+      text: "Hello world!",
+    });
+    f.messages.push(idle());
+    f.emit("session.execution.succeeded");
+    await vi.waitFor(() => expect(f.completed()).toHaveLength(1));
+    expect(f.completed()[0]).toMatchObject({ event: { outcome: { status: "succeeded" } } });
+    expect(f.events).toContainEqual(
+      expect.objectContaining({
+        kind: "event",
+        event: expect.objectContaining({
+          type: "item.updated",
+          update: { type: "text.append", text: "!" },
+        }),
+      }),
+    );
+    expect(f.events).toContainEqual(
+      expect.objectContaining({
+        kind: "event",
+        event: expect.objectContaining({
+          type: "item.completed",
+          snapshot: expect.objectContaining({
+            item: expect.objectContaining({
+              itemId: "assistant:text:0",
+              text: "Hello world!",
+            }),
+          }),
+        }),
+      }),
+    );
+    expect(
+      f.events.some(
+        (e) =>
+          e.kind === "event" &&
+          e.event.type === "item.updated" &&
+          e.event.update.type === "text.replace",
+      ),
+    ).toBe(false);
+    expect(f.events.some((e) => e.kind === "event" && e.event.type === "session.faulted")).toBe(
+      false,
+    );
+  });
+
   it("does not finish on interrupt acknowledgement and ignores late old-turn deltas", async () => {
     const f = fixture();
     await f.start();
@@ -591,13 +920,60 @@ describe("OpenCode v2 Session lifecycle", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(f.events).toHaveLength(length);
   });
+  it("publishes safely representable cumulative counts when their sum overflows", () => {
+    const f = fixture({
+      ...info,
+      tokens: {
+        input: Number.MAX_SAFE_INTEGER,
+        output: 1,
+        reasoning: 0,
+        cache: { read: 0, write: 0 },
+      },
+    });
+    expect(f.session.initialUsage).toMatchObject({
+      inputTokens: Number.MAX_SAFE_INTEGER,
+      outputTokens: 1,
+      reasoningOutputTokens: 0,
+      cachedInputTokens: 0,
+      cacheWriteInputTokens: 0,
+    });
+    expect(f.session.initialUsage?.totalTokens).toBeUndefined();
+
+    const overflowingOutput = fixture({
+      ...info,
+      tokens: {
+        input: 1,
+        output: Number.MAX_SAFE_INTEGER,
+        reasoning: 1,
+        cache: { read: 0, write: 0 },
+      },
+    }).session.initialUsage;
+    expect(overflowingOutput?.outputTokens).toBeUndefined();
+    expect(overflowingOutput?.totalTokens).toBeUndefined();
+    expect(overflowingOutput).toMatchObject({ inputTokens: 1, reasoningOutputTokens: 1 });
+  });
   it("replays metered history on open and meters each finished step once", async () => {
-    const f = fixture();
+    const tokens = { input: 10, output: 4, reasoning: 2, cache: { read: 30, write: 5 } };
+    const f = fixture({ ...info, tokens });
+    expect(projectTokenUsage(f.session.initialUsage)).toEqual({
+      uncachedInputTokens: 10,
+      outputTokens: 6,
+      cacheReadTokens: 30,
+      cacheWriteTokens: 5,
+    });
+    expect(f.session.initialUsage).toMatchObject({
+      inputTokens: 45,
+      outputTokens: 6,
+      reasoningOutputTokens: 2,
+      cachedInputTokens: 30,
+      cacheWriteInputTokens: 5,
+      totalTokens: 51,
+    });
     f.messages.push(user("earlier"), {
       ...assistant("earlier answer"),
       id: "assistant-earlier",
       time: { created: 2, streamed: 3, completed: 9 },
-      tokens: { input: 10, output: 4, reasoning: 2, cache: { read: 30, write: 5 } },
+      tokens,
     });
     // An unfinished step has no Tokens and no usage.
     f.messages.push({ ...assistant("cut off"), id: "assistant-unfinished" });
@@ -639,10 +1015,40 @@ describe("OpenCode v2 Session lifecycle", () => {
       time: { created: beforeOutput - 5_000, streamed, completed },
       tokens: { input: 1, output: 8, reasoning: 0, cache: { read: 0, write: 0 } },
     });
+    f.client.session.get.mockResolvedValue({
+      ...info,
+      tokens: { ...tokens, input: 11, output: 12 },
+    });
     f.emit("session.step.ended", { assistantMessageID: "assistant-live" });
     f.messages.push(idle());
     f.emit("session.execution.succeeded");
     await vi.waitFor(() => expect(f.completed()).toHaveLength(1));
+    expect(f.events).toContainEqual(
+      expect.objectContaining({
+        event: expect.objectContaining({
+          type: "session.usage.changed",
+          usage: expect.objectContaining({
+            inputTokens: 46,
+            outputTokens: 14,
+            reasoningOutputTokens: 2,
+            cachedInputTokens: 30,
+            cacheWriteInputTokens: 5,
+            totalTokens: 60,
+          }),
+        }),
+      }),
+    );
+    const updated = f.events
+      .map((entry) => (entry.kind === "event" ? entry.event : null))
+      .findLast((event) => event?.type === "session.usage.changed");
+    expect(
+      projectTokenUsage(updated?.type === "session.usage.changed" ? updated.usage : null),
+    ).toEqual({
+      uncachedInputTokens: 11,
+      outputTokens: 14,
+      cacheReadTokens: 30,
+      cacheWriteTokens: 5,
+    });
     const live = f.usage.filter(
       (event) => event.type === "usage.request" && event.request.requestId === "assistant-live",
     );
@@ -780,8 +1186,20 @@ describe("OpenCode v2 Session lifecycle", () => {
     await vi.waitFor(() => expect(f.completed()).toHaveLength(1));
   });
 
-  it("restores recent CH and updates it before tool waits end, retaining it at Turn completion", async () => {
-    const f = fixture();
+  it("restores recent CH and context, updating both before tool waits end and at Turn completion", async () => {
+    const model = (providerID: string, context: number) =>
+      ({
+        providerID,
+        id: "model",
+        name: "Model",
+        enabled: true,
+        variants: [],
+        limit: { context },
+      }) as unknown as ModelInfo;
+    const f = fixture(
+      { ...info, model: { providerID: "other", id: "model" } },
+      v2Catalog([model("other", 2_000), model("test", 1_000)], null),
+    );
     f.messages.push(
       user("history"),
       {
@@ -791,38 +1209,74 @@ describe("OpenCode v2 Session lifecycle", () => {
       },
       {
         ...assistant("latest"),
-        tokens: { input: 20, output: 1, reasoning: 0, cache: { read: 60, write: 20 } },
+        tokens: { input: 20, output: 3, reasoning: 2, cache: { read: 60, write: 20 } },
       },
       idle(),
     );
-    const cacheEvents = () =>
-      f.events.filter((e) => e.kind === "event" && e.event.type === "session.usage.changed");
+    const latestUsage = () =>
+      f.events.findLast((e) => e.kind === "event" && e.event.type === "session.usage.changed");
     await f.start();
     await vi.waitFor(() =>
-      expect(cacheEvents().at(-1)).toMatchObject({
-        event: { usage: { cacheHitRatePercent: 60 } },
+      expect(latestUsage()).toMatchObject({
+        event: {
+          usage: { cacheHitRatePercent: 60, contextUsedTokens: 105, contextWindowTokens: 1_000 },
+        },
       }),
     );
     await f.turn();
     f.messages.push({
       ...assistant("tool call"),
       id: "live",
+      model: { providerID: "other", id: "model" },
       tokens: { input: 100, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
     });
     f.emit("session.step.ended", { assistantMessageID: "live" });
     await vi.waitFor(() =>
-      expect(cacheEvents().at(-1)).toMatchObject({
-        event: { usage: { cacheHitRatePercent: 0 } },
+      expect(latestUsage()).toMatchObject({
+        event: {
+          usage: { cacheHitRatePercent: 0, contextUsedTokens: 101, contextWindowTokens: 2_000 },
+        },
+      }),
+    );
+    f.messages.push({
+      type: "compaction",
+      id: "compact",
+      reason: "auto",
+      status: "completed",
+      time: { created: 4 },
+      summary: "summary",
+      recent: "",
+    });
+    f.emit("session.compaction.ended");
+    await vi.waitFor(() => {
+      expect(latestUsage()).toMatchObject({ event: { usage: { cacheHitRatePercent: 0 } } });
+      expect(latestUsage()).not.toHaveProperty("event.usage.contextUsedTokens");
+      expect(latestUsage()).not.toHaveProperty("event.usage.contextWindowTokens");
+    });
+    // The first post-compaction step restores context even with an unchanged cache hit rate.
+    f.messages.push({
+      ...assistant("next step"),
+      id: "next",
+      model: { providerID: "other", id: "model" },
+      tokens: { input: 120, output: 2, reasoning: 0, cache: { read: 0, write: 0 } },
+    });
+    f.emit("session.step.ended", { assistantMessageID: "next" });
+    await vi.waitFor(() =>
+      expect(latestUsage()).toMatchObject({
+        event: { usage: { contextUsedTokens: 122, contextWindowTokens: 2_000 } },
       }),
     );
     expect(f.completed()).toHaveLength(0);
     f.messages.push({ ...idle(), id: "live-idle" });
     f.emit("session.execution.succeeded");
     await vi.waitFor(() => expect(f.completed()).toHaveLength(1));
-    expect(cacheEvents().at(-1)).toMatchObject({
-      event: { usage: { cacheHitRatePercent: 0 }, observedForTurnId: "host-turn" },
+    expect(latestUsage()).toMatchObject({
+      event: {
+        usage: { cacheHitRatePercent: 0, contextUsedTokens: 122, contextWindowTokens: 2_000 },
+        observedForTurnId: "host-turn",
+      },
     });
-    expect(f.usage.filter((e) => e.type === "usage.request")).toHaveLength(3);
+    expect(f.usage.filter((e) => e.type === "usage.request")).toHaveLength(4);
   });
 
   it("keeps CH in native order when an older request's usage arrives late", async () => {
@@ -1060,6 +1514,74 @@ describe("OpenCode v2 Session lifecycle", () => {
       "unknown",
       "succeeded",
     ]);
+  });
+
+  it("waits for structured tool arguments and completes the tool before the turn goes idle", async () => {
+    const f = fixture();
+    await f.start();
+    expect((await f.turn()).ok).toBe(true);
+    const message = assistant("Checking");
+    const tool = { type: "tool" as const, name: "webfetch", id: "fetch", time: { created: 2 } };
+    const input = { url: "https://example.org/" };
+    message.content.push({ ...tool, state: { status: "streaming", input: "" } });
+    f.messages.push(message);
+    f.emit("session.tool.input.started");
+    const starts = () =>
+      f.events.flatMap((o) =>
+        o.kind === "event" && o.event.type === "item.started" ? [o.event.item] : [],
+      );
+    const ends = () =>
+      f.events.flatMap((o) =>
+        o.kind === "event" && o.event.type === "item.completed" ? [o.event.snapshot] : [],
+      );
+    await vi.waitFor(() => expect(starts()).toMatchObject([{ type: "agentMessage" }]));
+
+    message.content[1] = { ...tool, state: { status: "running", input, metadata: {} } };
+    f.emit("session.tool.called");
+    await vi.waitFor(() =>
+      expect(starts()[1]).toMatchObject({
+        type: "toolExecution",
+        toolName: "webfetch",
+        arguments: input,
+      }),
+    );
+    expect(ends()).toHaveLength(0);
+
+    const result = { type: "text" as const, text: "response" };
+    message.content[1] = { ...tool, state: { status: "completed", input, content: [result] } };
+    f.emit("session.tool.success");
+    await vi.waitFor(() =>
+      expect(ends()).toMatchObject([
+        {
+          item: { itemId: "assistant:tool:fetch", arguments: input, output: { content: [result] } },
+          outcome: { status: "succeeded" },
+        },
+      ]),
+    );
+    // A fast parallel tool can already be terminal on its first observation.
+    message.content.push({
+      ...tool,
+      name: "shell",
+      id: "cmd",
+      state: {
+        status: "error",
+        input: { command: "false" },
+        error: { type: "tool", message: "exit 1" },
+      },
+    });
+    f.emit("session.tool.failed");
+    await vi.waitFor(() =>
+      expect(ends()[1]).toMatchObject({
+        item: { itemId: "assistant:tool:cmd" },
+        outcome: { status: "failed", error: { message: "exit 1" } },
+      }),
+    );
+    expect(starts()[2]).toMatchObject({ toolName: "shell", arguments: { command: "false" } });
+    expect(f.completed()).toHaveLength(0);
+    f.messages.push(idle());
+    f.emit("session.execution.succeeded");
+    await vi.waitFor(() => expect(f.completed()).toHaveLength(1));
+    expect(ends().filter(({ item }) => item.type === "toolExecution")).toHaveLength(2);
   });
 
   it("completes contextCompaction live once completed or failed while keeping running compactions open", async () => {
@@ -1384,9 +1906,221 @@ describe("OpenCode v2 Adapter open", () => {
       });
       await expect(
         resumed.value.execute({ type: "model.select", model: missingRef }),
-      ).resolves.toMatchObject({ ok: false });
+      ).resolves.toMatchObject({ ok: false, error: { code: "invalidRequest" } });
       expect(client.model.list).toHaveBeenCalledTimes(3);
       await resumed.value.close();
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("handles v2 create, live switch, readback, and per-Model Thinking validation", async () => {
+    const cwd = fs.realpathSync(os.tmpdir());
+    const modelWithDefault = {
+      id: "model-with-default",
+      providerID: "provider-1",
+      name: "Model With Default",
+      enabled: true,
+      variants: [{ id: "default" }, { id: "high" }, { id: "ocv.default" }],
+    };
+    const modelWithoutDefault = {
+      id: "model-without-default",
+      providerID: "provider-1",
+      name: "Model Without Default",
+      enabled: true,
+      variants: [{ id: "low" }],
+    };
+    const refWithDefault = encodeOpenCodeModelRef({
+      providerID: "provider-1",
+      modelID: "model-with-default",
+    });
+    const refWithoutDefault = encodeOpenCodeModelRef({
+      providerID: "provider-1",
+      modelID: "model-without-default",
+    });
+    let currentInfo: SessionInfo = {
+      ...info,
+      location: { directory: cwd },
+      model: { providerID: "provider-1", id: "model-with-default" },
+    };
+    const client = adapterClient(currentInfo, []);
+    client.model.list = vi.fn(async () => ({
+      data: structuredClone([modelWithDefault, modelWithoutDefault]),
+    }));
+    client.model.default = vi.fn(async () => ({ data: structuredClone(modelWithDefault) }));
+    const createCalls: Array<{ model?: { providerID: string; id: string; variant?: string } }> = [];
+    const switchCalls: Array<{
+      sessionID: string;
+      model: { providerID: string; id: string; variant?: string };
+    }> = [];
+    let defaultCreatedVariant: string | undefined;
+    (client.session as Record<string, unknown>).create = vi.fn(
+      async (input: { model?: { providerID: string; id: string; variant?: string } }) => {
+        createCalls.push(structuredClone(input));
+        currentInfo = {
+          ...info,
+          location: { directory: cwd },
+          model: input.model
+            ? {
+                providerID: input.model.providerID,
+                id: input.model.id,
+                ...(input.model.variant
+                  ? { variant: input.model.variant }
+                  : defaultCreatedVariant
+                    ? { variant: defaultCreatedVariant }
+                    : {}),
+              }
+            : undefined,
+        };
+        return structuredClone(currentInfo);
+      },
+    );
+    client.session.get = vi.fn(async () => structuredClone(currentInfo));
+    client.session.switchModel = vi.fn(
+      async (input: {
+        sessionID: string;
+        model: { providerID: string; id: string; variant?: string };
+      }) => {
+        switchCalls.push(structuredClone(input));
+        currentInfo = {
+          ...currentInfo,
+          model: {
+            providerID: input.model.providerID,
+            id: input.model.id,
+            ...(input.model.variant ? { variant: input.model.variant } : {}),
+          },
+        };
+        return structuredClone(currentInfo);
+      },
+    );
+
+    const adapter = new V2Adapter({});
+    try {
+      // 1. Unspecified thinking preserves server's native default variant ("high").
+      defaultCreatedVariant = "high";
+      const unspec = await adapter.open({ kind: "create", cwd, model: refWithDefault });
+      if (!unspec.ok) throw new Error(unspec.error.message);
+      expect(createCalls.at(-1)?.model).toEqual({
+        providerID: "provider-1",
+        id: "model-with-default",
+      });
+      expect(switchCalls).toHaveLength(0);
+      expect(unspec.value.initialState.effectiveThinkingOptionId).toBe("high");
+      await unspec.value.close();
+
+      // 2. Explicit ocv.default clears a server-provided default variant via switchModel.
+      const cleared = await adapter.open({
+        kind: "create",
+        cwd,
+        model: refWithDefault,
+        thinkingOptionId: OPENCODE_DEFAULT_VARIANT_ID,
+      });
+      if (!cleared.ok) throw new Error(cleared.error.message);
+      expect(createCalls.at(-1)?.model).toEqual({
+        providerID: "provider-1",
+        id: "model-with-default",
+      });
+      expect(switchCalls.at(-1)).toEqual({
+        sessionID: info.id,
+        model: { providerID: "provider-1", id: "model-with-default" },
+      });
+      expect(cleared.value.initialState.effectiveThinkingOptionId).toBe("ocv.default");
+      await cleared.value.close();
+
+      // 3. Explicit literal "default" sends variant: "default" and reads back as literal "default".
+      defaultCreatedVariant = undefined;
+      const literal = await adapter.open({
+        kind: "create",
+        cwd,
+        model: refWithDefault,
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("default"),
+      });
+      if (!literal.ok) throw new Error(literal.error.message);
+      expect(createCalls.at(-1)?.model).toEqual({
+        providerID: "provider-1",
+        id: "model-with-default",
+        variant: "default",
+      });
+      expect(literal.value.initialState.effectiveThinkingOptionId).toBe("default");
+
+      // 4. Live switch between escaped native "ocv.default", clear ("ocv.default"), and literal "default".
+      await expect(
+        literal.value.execute({
+          type: "thinking.select",
+          thinkingOptionId: encodeOpenCodeVariant("ocv.default"),
+        }),
+      ).resolves.toEqual({ ok: true, value: { completed: true } });
+      expect(switchCalls.at(-1)?.model).toEqual({
+        providerID: "provider-1",
+        id: "model-with-default",
+        variant: "ocv.default",
+      });
+      await expect(
+        literal.value.execute({
+          type: "thinking.select",
+          thinkingOptionId: OPENCODE_DEFAULT_VARIANT_ID,
+        }),
+      ).resolves.toEqual({ ok: true, value: { completed: true } });
+      expect(switchCalls.at(-1)?.model).toEqual({
+        providerID: "provider-1",
+        id: "model-with-default",
+      });
+      await expect(
+        literal.value.execute({
+          type: "thinking.select",
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("default"),
+        }),
+      ).resolves.toEqual({ ok: true, value: { completed: true } });
+      expect(switchCalls.at(-1)?.model).toEqual({
+        providerID: "provider-1",
+        id: "model-with-default",
+        variant: "default",
+      });
+
+      // 5. Reject variants supported only by another model, arbitrary strings, and legacy IDs on live select.
+      const switchCountBefore = switchCalls.length;
+      for (const rejectedId of ["low", "bogus-variant", "ocv.aGlnaA"]) {
+        await expect(
+          literal.value.execute({
+            type: "thinking.select",
+            thinkingOptionId: harnessThinkingOptionIdSchema.parse(rejectedId),
+          }),
+        ).resolves.toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+      }
+      expect(switchCalls).toHaveLength(switchCountBefore);
+      await literal.value.close();
+
+      // 6. Reject cross-model, arbitrary, and legacy variants on create without calling session.create.
+      const createCountBefore = createCalls.length;
+      for (const [modelRef, rejectedId] of [
+        [refWithDefault, "low"],
+        [refWithDefault, "bogus-variant"],
+        [refWithDefault, "ocv.aGlnaA"],
+        [refWithoutDefault, "default"],
+        [refWithoutDefault, "high"],
+      ] as const) {
+        await expect(
+          adapter.open({
+            kind: "create",
+            cwd,
+            model: modelRef,
+            thinkingOptionId: harnessThinkingOptionIdSchema.parse(rejectedId),
+          }),
+        ).resolves.toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+      }
+      expect(createCalls).toHaveLength(createCountBefore);
+
+      // 7. Readback for a model without literal "default" interprets native "default" as ocv.default.
+      defaultCreatedVariant = "default";
+      const withoutDefault = await adapter.open({
+        kind: "create",
+        cwd,
+        model: refWithoutDefault,
+        thinkingOptionId: OPENCODE_DEFAULT_VARIANT_ID,
+      });
+      if (!withoutDefault.ok) throw new Error(withoutDefault.error.message);
+      expect(withoutDefault.value.initialState.effectiveThinkingOptionId).toBe("ocv.default");
+      await withoutDefault.value.close();
     } finally {
       await adapter.close();
     }
@@ -1445,5 +2179,77 @@ describe("OpenCode v2 forms", () => {
       { action: "shell", resource: "rm *", effect: "deny" },
       { action: "*", resource: "*", effect: "allow" },
     ]);
+  });
+
+  it.each([
+    {
+      label: "below minimum",
+      field: { key: "count", type: "integer" as const, required: true, minimum: 1, maximum: 10 },
+      value: "0",
+    },
+    {
+      label: "above maximum",
+      field: { key: "count", type: "integer" as const, required: true, minimum: 1, maximum: 10 },
+      value: "11",
+    },
+    {
+      label: "unsafe integer",
+      field: { key: "count", type: "integer" as const, required: true },
+      value: "9007199254740993",
+    },
+    {
+      label: "non-decimal literal",
+      field: { key: "count", type: "integer" as const, required: true },
+      value: "0x10",
+    },
+    {
+      label: "float above maximum",
+      field: { key: "ratio", type: "number" as const, required: true, minimum: 0, maximum: 1 },
+      value: "1.5",
+    },
+  ])("rejects invalid numeric form answer ($label) before replying", async ({ field, value }) => {
+    const form = {
+      id: "form",
+      sessionID: "session",
+      title: "Configure",
+      fields: [field] as [typeof field],
+    };
+    const pending = formInteraction(form, hostTurnIdSchema.parse("turn"));
+    const reply = vi.fn();
+    await expect(
+      replyInteraction({ session: { form: { reply } } } as unknown as OpenCodeClient, pending, {
+        type: "interaction.respond",
+        interactionId: pending.interaction.interactionId,
+        response: { type: "question", answers: { [field.key]: [value] } },
+      }),
+    ).rejects.toThrow(`Invalid number for ${field.key}`);
+    expect(reply).not.toHaveBeenCalled();
+  });
+
+  it("accepts numeric form answers on inclusive bounds", async () => {
+    const form = {
+      id: "form",
+      sessionID: "session",
+      title: "Configure",
+      fields: [
+        { key: "count", type: "integer" as const, required: true, minimum: 1, maximum: 10 },
+        { key: "ratio", type: "number" as const, required: true, minimum: 0, maximum: 1 },
+      ] as [
+        { key: string; type: "integer"; required: boolean; minimum: number; maximum: number },
+        { key: string; type: "number"; required: boolean; minimum: number; maximum: number },
+      ],
+    };
+    const pending = formInteraction(form, hostTurnIdSchema.parse("turn"));
+    const reply = vi.fn();
+    await replyInteraction({ session: { form: { reply } } } as unknown as OpenCodeClient, pending, {
+      type: "interaction.respond",
+      interactionId: pending.interaction.interactionId,
+      response: { type: "question", answers: { count: ["10"], ratio: ["0.5"] } },
+    });
+    expect(reply).toHaveBeenCalledWith({
+      sessionID: "session",
+      formID: "form",
+      answer: { count: 10, ratio: 0.5 },
+    });
   });
 });

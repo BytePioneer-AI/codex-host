@@ -185,12 +185,27 @@ pub fn discover_codex_desktop() -> Result<DesktopInstallation, PlatformError> {
     )
 }
 
+/// Resolve a helper's official CLI from the validated official Linux Desktop package, never PATH.
+pub fn discover_desktop_managed_codex_cli() -> Result<PathBuf, PlatformError> {
+    discover_desktop_managed_codex_cli_at(
+        Path::new(LINUX_INSTALL_ROOT),
+        Path::new(LINUX_DESKTOP_LAUNCHER),
+    )
+}
+
+fn discover_desktop_managed_codex_cli_at(
+    root: &Path,
+    launcher_path: &Path,
+) -> Result<PathBuf, PlatformError> {
+    linux_installation(root, launcher_path).map(|installation| installation.executable_codex_cli)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    use super::linux_installation;
+    use super::{discover_desktop_managed_codex_cli_at, linux_installation};
     use crate::{DesktopIdentity, PlatformError, temporary_directory};
 
     fn elf(machine: u16) -> Vec<u8> {
@@ -263,8 +278,24 @@ mod tests {
             installation.packaged_codex_cli,
             installation.executable_codex_cli
         );
+        assert_eq!(
+            discover_desktop_managed_codex_cli_at(&root, &launcher)
+                .expect("discover managed Linux CLI"),
+            root.join("resources/codex")
+        );
         fs::remove_dir_all(root).expect("remove fixture");
         fs::remove_file(launcher).expect("remove launcher");
+    }
+
+    #[test]
+    fn rejects_missing_linux_package_for_managed_cli_discovery() {
+        let missing = temporary_directory("codexhost-linux-missing");
+        let missing_launcher = missing.join("chatgpt");
+        assert!(matches!(
+            discover_desktop_managed_codex_cli_at(&missing.join("absent"), &missing_launcher),
+            Err(PlatformError::NotFound(_))
+        ));
+        fs::remove_dir_all(missing).expect("remove missing fixture");
     }
 
     #[test]

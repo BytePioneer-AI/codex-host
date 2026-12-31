@@ -135,13 +135,17 @@ it("prepares the payload, stops Web, then restarts the selected Host with its sn
     { "ch-data": data, port: "4401", "ch-codex-home": resolve("codex-home") },
     {},
     {
-      snapshot: async (source, target) => {
+      snapshot: async (source, target, options) => {
         assert.equal(source, distribution);
         assert.equal(target, data);
+        assert.deepEqual(options, { activeBuildDirs: ["/old/host.mjs"] });
         calls.push("snapshot");
         return payload;
       },
-      readHost: async () => ({ runtime: "/old/host.mjs" }),
+      readHost: async () => {
+        calls.push("read-host");
+        return { runtime: "/old/host.mjs" };
+      },
       desktopRunning: async () => false,
       stopWeb: async (entry, port) => {
         assert.equal(entry, join(distribution, "app/server.mjs"));
@@ -165,7 +169,7 @@ it("prepares the payload, stops Web, then restarts the selected Host with its sn
       },
     },
   );
-  assert.deepEqual(calls, ["snapshot", "stop-web", "restart-host"]);
+  assert.deepEqual(calls, ["read-host", "snapshot", "stop-web", "restart-host"]);
   let stopped = false;
   await assert.rejects(
     restartDevelopmentPreview(

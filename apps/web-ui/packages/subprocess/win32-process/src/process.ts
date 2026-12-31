@@ -344,12 +344,18 @@ export function waitForProcessExit(api: Win32ProcessBindings, process: NativePtr
   }
 }
 
-function createKillOnCloseJob(api: Win32ProcessBindings): NativePtr {
+/**
+ * Create a kill-on-close Job Object that still permits explicitly detached
+ * descendants (`CREATE_BREAKAWAY_FROM_JOB`, e.g. background services or GUI
+ * apps) to break away instead of failing with `ERROR_ACCESS_DENIED` or being
+ * terminated when the managed command finishes. Mirrors `crates/platform/src/windows_process.rs`.
+ */
+export function createKillOnCloseJob(api: Win32ProcessBindings): NativePtr {
   const job = api.createJobObjectW(null, null);
   if (isNullPtr(job)) throwLastError(api, "CreateJobObjectW");
   const information = Buffer.alloc(abi.JOBOBJECT_EXTENDED_LIMIT_SIZE);
   information.writeUInt32LE(
-    abi.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    abi.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | abi.JOB_OBJECT_LIMIT_BREAKAWAY_OK,
     abi.JOBOBJECT_EXTENDED_LIMIT_FLAGS_OFFSET,
   );
   if (

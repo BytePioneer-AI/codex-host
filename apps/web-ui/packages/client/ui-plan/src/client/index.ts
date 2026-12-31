@@ -31,7 +31,7 @@ import { planAddress, parsePlanAddress } from "./plan.ts";
 import { isReviewPreviewAddress, reviewPreviewAddress } from "./review-preview.ts";
 import { createPlanReviewStore } from "./review-store.ts";
 import { PlanChip } from "./PlanModeControl.tsx";
-import { en, zh, type PlanKey } from "./locales.ts";
+import { type PlanKey, loaders as localeLoaders } from "./locales.ts";
 
 export type { PlanKey } from "./locales.ts";
 
@@ -73,7 +73,7 @@ export const inject = [
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-plan: dictionaries");
+  ctx.effect(() => ctx.locale.registerLazy(NS, localeLoaders), "ui-plan: dictionaries");
 
   const previewId = "@deepseek-ai/dsh-client-ui-plan";
   const t = ctx.locale.bind(NS);

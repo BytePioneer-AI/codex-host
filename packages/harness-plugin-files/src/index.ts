@@ -52,11 +52,14 @@ export {
 } from "./host-extension-files.js";
 export {
   DEFAULT_HOST_EXTENSION_STATS_URL,
+  clearCatalogIconMemoryCache,
   fetchCachedCatalogIcon,
   fetchCachedCatalogScreenshot,
   fetchHostExtensionCatalog,
   installHostExtension,
+  peekHostExtensionCatalogMemory,
   prepareHostExtension,
+  readHostExtensionCatalogDiskCache,
   releaseHostExtensionCatalog,
   reportHostExtensionInstall,
   resolveHostExtensionStatsUrl,

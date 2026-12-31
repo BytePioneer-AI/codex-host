@@ -2,6 +2,7 @@ import {
   accountCreditsWindowLabel,
   formatAccountCreditBalance,
   type AccountCreditsSnapshot,
+  type CodexAccountSummary,
 } from "@codexhost/shared-contracts";
 
 import { formatRendererCreditsReset, rendererCreditsTone } from "../renderer-credits-control.js";
@@ -146,28 +147,55 @@ export function accountUsageColumnLabel(
     : messages.accountCreditsUsedQuota;
 }
 
-/** Sort by native period, regardless of where the window is stored in the snapshot. */
-function orderedUsageWindows(
-  credits: AccountCreditsSnapshot,
+export function codexUsageFilter(account: CodexAccountSummary): AccountUsageWindowFilter {
+  return account.planType === "pro" ? "weekly-only" : "all";
+}
+
+export function hasVisibleCodexUsage(
+  account: CodexAccountSummary,
+  state: AccountUsageViewState | undefined,
   messages: RendererSettingsMessages,
-  filter: AccountUsageWindowFilter,
-): AccountUsageWindow[] {
+): boolean {
+  return (
+    state?.status === "ready" &&
+    (visibleUsageWindows(state.credits, codexUsageFilter(account)).length > 0 ||
+      Boolean(formatAccountCreditBalance(state.credits.creditBalance, messages.locale)))
+  );
+}
+
+function visibleUsageWindows(credits: AccountCreditsSnapshot, filter: AccountUsageWindowFilter) {
   const windows = [
     ...(credits.usedPercent !== undefined
       ? [{ source: credits, usedPercent: credits.usedPercent }]
       : []),
     ...(credits.productUsage ?? []).map((source) => ({ source, usedPercent: source.usagePercent })),
   ];
-  return windows
-    .filter(
-      ({ source }) =>
-        filter === "all" || source.periodType === "weekly" || source.periodType === "seven_day",
-    )
-    .sort(
-      (a, b) =>
+  return windows.filter(
+    ({ source }) =>
+      filter === "all" || source.periodType === "weekly" || source.periodType === "seven_day",
+  );
+}
+
+/** Sort by native period, and align shared scopes consistently across a group when provided. */
+function orderedUsageWindows(
+  credits: AccountCreditsSnapshot,
+  messages: RendererSettingsMessages,
+  filter: AccountUsageWindowFilter,
+  scopeOrder?: ReadonlyMap<string, number>,
+): AccountUsageWindow[] {
+  return visibleUsageWindows(credits, filter)
+    .sort((a, b) => {
+      const periodDiff =
         quotaPeriodOrder[a.source.periodType ?? "unknown"] -
-        quotaPeriodOrder[b.source.periodType ?? "unknown"],
-    )
+        quotaPeriodOrder[b.source.periodType ?? "unknown"];
+      if (periodDiff !== 0) return periodDiff;
+      if (!scopeOrder) return 0;
+      const aScope = a.source.scope?.id.toLowerCase();
+      const bScope = b.source.scope?.id.toLowerCase();
+      const aRank = aScope === undefined ? -1 : (scopeOrder.get(aScope) ?? Number.MAX_SAFE_INTEGER);
+      const bRank = bScope === undefined ? -1 : (scopeOrder.get(bScope) ?? Number.MAX_SAFE_INTEGER);
+      return aRank - bRank;
+    })
     .map(({ source, usedPercent }) => ({
       label: accountCreditsWindowLabel(source, messages.locale, (period) =>
         creditsPeriodLabel(period, messages),
@@ -255,6 +283,7 @@ export function renderAccountUsage(
   display: AccountUsageDisplay,
   onRetry: () => void,
   filter: AccountUsageWindowFilter = "all",
+  scopeOrder?: ReadonlyMap<string, number>,
 ): {
   cells: HTMLTableCellElement[];
   continuationCells: HTMLTableCellElement[][];
@@ -288,7 +317,7 @@ export function renderAccountUsage(
     cell.append(usage);
     return { cells: [cell], continuationCells: [] };
   }
-  const windows = orderedUsageWindows(state.credits, messages, filter);
+  const windows = orderedUsageWindows(state.credits, messages, filter, scopeOrder);
   const packed: HTMLTableCellElement[][] = [];
   for (let index = 0; index < windows.length; index += 2) {
     const pair = windows.slice(index, index + 2);
@@ -331,6 +360,7 @@ export function renderAccountUsageGrid(
   display: AccountUsageDisplay,
   onRetry: () => void,
   filter: AccountUsageWindowFilter = "all",
+  scopeOrder?: ReadonlyMap<string, number>,
 ): HTMLElement {
   const container = document.createElement("div");
   container.className = "settings-account-quotas";
@@ -359,7 +389,7 @@ export function renderAccountUsageGrid(
     return container;
   }
 
-  const windows = orderedUsageWindows(state.credits, messages, filter);
+  const windows = orderedUsageWindows(state.credits, messages, filter, scopeOrder);
   if (windows.length === 0) {
     const creditReadout = renderAccountCreditBalanceReadout(document, state.credits, messages);
     if (creditReadout) {

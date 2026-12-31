@@ -728,11 +728,12 @@ export async function resolveEffectiveSshTarget(
   return normalizeIntroducedSshTarget(parsed.data, options.allowLoopback === true);
 }
 
-/** Generate a dedicated `ed25519` key pair under `<keysDir>/<peerId>` and append its public key remotely. */
+/** Generate a dedicated `ed25519` key pair under `<keysDir>/<keyId>` and append its public key remotely. */
 export async function installSshAuthorizedKey(
   config: c.RemotePeerSshConfig,
   options: SshRuntimeOverrides & {
     peerId: string;
+    keyId?: string | undefined;
     keysDir: string;
     askpass: SshAskpassBroker;
     password?: string | undefined;
@@ -743,7 +744,7 @@ export async function installSshAuthorizedKey(
   const safe = validateSshConfig(config);
   const { keyPath, publicKey } = await generateDedicatedSshKey({
     ...options,
-    keyId: options.peerId,
+    keyId: options.keyId ?? options.peerId,
   });
   let askpassSession: SshAskpassSession | undefined;
   try {
@@ -1030,7 +1031,7 @@ export interface SshTunnelOptions extends SshRuntimeOverrides {
  */
 export class SshTunnel {
   private child: ChildProcess | undefined;
-  private activePort: number | undefined;
+  private active: { port: number; controller: AbortController } | undefined;
   private activeAskpass: SshAskpassSession | undefined;
   private connectInFlight: Promise<number> | undefined;
   private closed = false;
@@ -1055,11 +1056,18 @@ export class SshTunnel {
     ) {
       return undefined;
     }
-    return this.activePort;
+    return this.active?.port;
+  }
+
+  /** A new forwarding process can reuse the same port after reconnecting. */
+  liveSignal(): AbortSignal | undefined {
+    return this.livePort() === undefined ? undefined : this.active?.controller.signal;
   }
 
   private stopCurrentChild(): void {
-    this.activePort = undefined;
+    const active = this.active;
+    this.active = undefined;
+    active?.controller.abort();
     const askpass = this.activeAskpass;
     this.activeAskpass = undefined;
     askpass?.close();
@@ -1182,12 +1190,13 @@ export class SshTunnel {
         exitCode = code;
         exited = true;
         if (this.child === child) {
-          const wasActive = this.activePort !== undefined;
+          const active = this.active;
           this.child = undefined;
-          this.activePort = undefined;
+          this.active = undefined;
+          active?.controller.abort();
           askpassSession?.close();
           if (this.activeAskpass === askpassSession) this.activeAskpass = undefined;
-          if (wasActive && !this.closed) {
+          if (active && !this.closed) {
             this.options.onDisconnect?.(firstSanitizedLine(stderr, "SSH tunnel disconnected"));
           }
         }
@@ -1216,7 +1225,7 @@ export class SshTunnel {
         // Tunnel is up; close askpass session so no one-time token or password lingers.
         askpassSession?.close();
         if (this.activeAskpass === askpassSession) this.activeAskpass = undefined;
-        this.activePort = localPort;
+        this.active = { port: localPort, controller: new AbortController() };
         return localPort;
       }
 

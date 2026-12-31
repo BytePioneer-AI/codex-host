@@ -6,6 +6,8 @@ import {
   IconCopyOutlineRegular,
   IconRightUpOutlineRegular,
   Modal,
+  SettingsGroup,
+  SettingsRow,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { copyTextToClipboard, type ExtensionLocale } from "./web-extensions-helpers.ts";
 import css from "./CreateWebExtensionDialog.module.css";
@@ -33,7 +35,7 @@ type CreateExtensionCopyKey =
 const CREATE_EXTENSION_COPY: Record<ExtensionLocale, Record<CreateExtensionCopyKey, string>> = {
   en: {
     "extensions.close": "Close",
-    "extensions.create.title": "Create a codexhost plugin",
+    "extensions.create.title": "Create a CodexHost plugin",
     "extensions.create.step1":
       "Copy the prompt below, replace the idea placeholder, and send it to your AI assistant.",
     "extensions.create.step2":
@@ -42,10 +44,10 @@ const CREATE_EXTENSION_COPY: Record<ExtensionLocale, Record<CreateExtensionCopyK
       "Publish a public GitHub repository or Release .zip and submit your plugin to the official Marketplace.",
     "extensions.create.promptLabel": "Prompt for your AI assistant",
     "extensions.create.promptTemplate": [
-      "Please read the codexhost plugin authoring guide:",
+      "Please read the CodexHost plugin authoring guide:",
       "https://raw.githubusercontent.com/BytePioneer-AI/codex-host/main/.agents/skills/codexhost-add-desktop-extension/SKILL.md",
       "",
-      "Build a codexhost plugin (manifestVersion: 2) for me with this goal:",
+      "Build a CodexHost plugin (manifestVersion: 2) for me with this goal:",
       "[Describe what you want the plugin to do, e.g. a standalone page with a floating timer widget]",
       "",
       "Requirements:",
@@ -62,17 +64,17 @@ const CREATE_EXTENSION_COPY: Record<ExtensionLocale, Record<CreateExtensionCopyK
   },
   "zh-CN": {
     "extensions.close": "关闭",
-    "extensions.create.title": "制作 codexhost 插件",
+    "extensions.create.title": "制作 CodexHost 插件",
     "extensions.create.step1": "复制下方提示词，把【】里的需求换成你的想法，直接发给你的 AI。",
     "extensions.create.step2":
       "打包成 .zip（或直接选择本地目录），点击「导入插件」在本地测试效果。",
     "extensions.create.step3": "发布公开的 GitHub 仓库或 Release .zip，再投稿到官方插件市场。",
     "extensions.create.promptLabel": "发给 AI 的提示词（可直接编辑后复制）",
     "extensions.create.promptTemplate": [
-      "请先阅读 codexhost 插件开发规范：",
+      "请先阅读 CodexHost 插件开发规范：",
       "https://raw.githubusercontent.com/BytePioneer-AI/codex-host/main/.agents/skills/codexhost-add-desktop-extension/SKILL.md",
       "",
-      "帮我开发一个 codexhost 插件（manifestVersion: 2），需求如下：",
+      "帮我开发一个 CodexHost 插件（manifestVersion: 2），需求如下：",
       "【在这里描述你想做的插件功能，例如：带悬浮计时挂件的独立页面】",
       "",
       "要求：",
@@ -184,29 +186,35 @@ export function CreateWebExtensionDialog({ open, onClose, contentLocale }: Props
           <li>{copy("extensions.create.step3")}</li>
         </ol>
 
-        <div className={css.field}>
-          <label htmlFor={promptId} className={css.label}>
-            {copy("extensions.create.promptLabel")}
-          </label>
-          <textarea
-            id={promptId}
-            className={css.textarea}
-            rows={10}
-            spellCheck={false}
-            value={prompt}
-            onChange={(event) => setPrompt(event.currentTarget.value)}
-          />
-          {copyState === "copied" && (
-            <p className={css.status} data-tone="success" role="status">
-              {copy("extensions.create.copiedHint")}
-            </p>
-          )}
-          {copyState === "failed" && (
-            <p className={css.status} data-tone="danger" role="alert">
-              {copy("extensions.create.copyFailed")}
-            </p>
-          )}
-        </div>
+        <SettingsGroup aria-label={copy("extensions.create.promptLabel")}>
+          <SettingsRow
+            layout="vertical"
+            title={
+              <label htmlFor={promptId} className={css.label}>
+                {copy("extensions.create.promptLabel")}
+              </label>
+            }
+          >
+            <textarea
+              id={promptId}
+              className={css.textarea}
+              rows={10}
+              spellCheck={false}
+              value={prompt}
+              onChange={(event) => setPrompt(event.currentTarget.value)}
+            />
+            {copyState === "copied" && (
+              <p className={css.status} data-tone="success" role="status">
+                {copy("extensions.create.copiedHint")}
+              </p>
+            )}
+            {copyState === "failed" && (
+              <p className={css.status} data-tone="danger" role="alert">
+                {copy("extensions.create.copyFailed")}
+              </p>
+            )}
+          </SettingsRow>
+        </SettingsGroup>
       </div>
     </Modal>
   );

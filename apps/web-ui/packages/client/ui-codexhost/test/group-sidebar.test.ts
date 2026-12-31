@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GroupRoom } from "@codexhost/shared-contracts";
+import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
+
+vi.mock("@deepseek-ai/dsh-client-ui-workspace/client", () => ({
+  ReferenceSessionMenuItem: () => null,
+}));
+
+import { apply as applyUiCodexhost } from "../src/client/index.ts";
 import {
   GROUP_REQUEST_TIMEOUT_MS,
   GroupRequestError,
@@ -27,7 +34,11 @@ import {
   startGroupListRecovery,
 } from "../src/client/groups/recovery.ts";
 import { resolveSessionGroupPrefixRoom } from "../src/client/groups/SessionGroupPrefix.tsx";
-import { GroupStore, mergeRoomSnapshot } from "../src/client/groups/store.ts";
+import {
+  copyGroupConfiguration,
+  resolveCopiedDefaultMemberIndex,
+} from "../src/client/groups/group-create-seed.ts";
+import { GroupStore, GroupStoreCore, mergeRoomSnapshot } from "../src/client/groups/store.ts";
 
 function makeRoom(
   roomId: string,
@@ -37,6 +48,8 @@ function makeRoom(
     readonly threadId: string;
     readonly formerThreadIds?: string[];
     readonly status?: "active" | "muted" | "removed";
+    readonly hostId?: GroupRoom["members"][number]["hostId"];
+    readonly remote?: GroupRoom["members"][number]["remote"];
     readonly showInSidebar?: boolean;
   }>,
   overrides: Partial<GroupRoom> = {},
@@ -59,6 +72,8 @@ function makeRoom(
     members: members.map((member) => ({
       memberId: member.memberId,
       threadId: member.threadId,
+      ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
+      ...(member.remote !== undefined ? { remote: member.remote } : {}),
       ...(member.formerThreadIds !== undefined ? { formerThreadIds: member.formerThreadIds } : {}),
       handle: member.memberId,
       displayName: member.memberId,
@@ -78,12 +93,15 @@ function makeRoom(
 function makeGroupStore(
   rooms: readonly GroupRoom[],
   showInSidebar = true,
-  options?: { readonly isGroupPanelActive?: () => boolean },
+  options?: {
+    readonly isGroupPanelActive?: () => boolean;
+    readonly openNativeThread?: (id: string) => void;
+  },
 ): GroupStore {
   const groupStore = new GroupStore({
     selectGroupPanel: () => {},
     closeGroupPanelIfActive: () => {},
-    openNativeThread: () => {},
+    openNativeThread: options?.openNativeThread ?? (() => {}),
     isGroupPanelActive: options?.isGroupPanelActive ?? (() => false),
     markMemberSessionsRead: () => {},
   });
@@ -94,6 +112,104 @@ function makeGroupStore(
   });
   return groupStore;
 }
+
+describe("copy group configuration", () => {
+  it("prefills fresh member definitions and keeps a leader hidden from the sidebar", () => {
+    const source = makeRoom(
+      "old-room",
+      "Design Sync",
+      [
+        { memberId: "retired", threadId: "old-removed", status: "removed" },
+        { memberId: "leader", threadId: "old-leader", showInSidebar: false },
+        { memberId: "reviewer", threadId: "old-reviewer" },
+      ],
+      {
+        leaderMemberId: "leader",
+        lightweightMode: true,
+        allowAgentMentions: false,
+        maxAgentHops: 20,
+        relayHopLimit: 0,
+      },
+    );
+    source.members[2]!.roleSlug = "reviewer";
+    const store = makeGroupStore([source]);
+
+    store.openCreateModal(source);
+    expect(store.store.getSnapshot().createModalOpen).toBe(true);
+    expect(store.store.getSnapshot().createSeed).toEqual({
+      title: "Design Sync",
+      defaultCwd: "/workspace/demo",
+      leaderIndex: 0,
+      lightweightMode: true,
+      unmentionedPolicy: "none",
+      unmentionedMemberIndex: null,
+      allowAgentMentions: false,
+      maxAgentHops: 0,
+      members: [
+        { displayName: "leader", harnessId: "claude-code" },
+        { displayName: "reviewer", harnessId: "claude-code", roleSlug: "reviewer" },
+      ],
+    });
+    store.closeCreateModal();
+    store.openCreateModal();
+    expect(store.store.getSnapshot().createSeed).toBeNull();
+  });
+
+  it("maps an explicit fixed recipient through draft removal or reordering without copying IDs", () => {
+    const source = makeRoom(
+      "source",
+      "Review",
+      [
+        { memberId: "gone", threadId: "old-gone", status: "removed" },
+        { memberId: "lead", threadId: "old-lead" },
+        { memberId: "peer", threadId: "old-peer" },
+      ],
+      { leaderMemberId: "lead", unmentionedMemberId: "peer" },
+    );
+    const seed = copyGroupConfiguration(source);
+    expect(seed.unmentionedMemberIndex).toBe(1);
+    expect(resolveCopiedDefaultMemberIndex(seed, [{ copyIndex: 1 }, { copyIndex: 0 }])).toBe(0);
+    expect(resolveCopiedDefaultMemberIndex(seed, [{ copyIndex: 0 }, {}])).toBeNull();
+    expect(
+      copyGroupConfiguration({ ...source, unmentionedMemberId: "lead" }).unmentionedMemberIndex,
+    ).toBe(0);
+    expect(
+      copyGroupConfiguration({
+        ...source,
+        unmentionedMemberId: "lead",
+        leaderSyncedDefaultMember: true,
+      }).unmentionedMemberIndex,
+    ).toBeUndefined();
+  });
+
+  it("does not reuse a projectless room's generated workspace or copy remote participants locally", () => {
+    const source = makeRoom("room-a", "Projectless", [{ memberId: "a", threadId: "old-a" }], {
+      projectlessWorkspace: { workspaceRoot: "/generated", outputDirectory: "/generated/output" },
+      defaultCwd: "/generated",
+    });
+    // The Web shell instantiates Core directly, before attaching the lazy chat runtime.
+    const store = new GroupStoreCore({
+      selectGroupPanel: () => {},
+      closeGroupPanelIfActive: () => {},
+      openNativeThread: () => {},
+      isGroupPanelActive: () => false,
+      markMemberSessionsRead: () => {},
+    });
+
+    store.openCreateModal(source);
+    expect(store.store.getSnapshot().createSeed?.defaultCwd).toBe("");
+    store.closeCreateModal();
+    const remoteRooms: GroupRoom[] = [
+      { ...source, remote: { hostId: "remote-a", displayName: "Remote" } },
+      { ...source, members: [{ ...source.members[0]!, hostId: "remote-a" }] },
+    ];
+    for (const room of remoteRooms) {
+      store.openCreateModal(room);
+      expect(store.store.getSnapshot().createModalOpen).toBe(false);
+      expect(store.store.getSnapshot().createSeed).toBeNull();
+    }
+  });
+});
 
 describe("resolveSessionGroupPrefixRoom", () => {
   it("omits prefix for removed members, hidden sidebar setting, and standalone threads", () => {
@@ -229,13 +345,159 @@ describe("deriveSidebarGroupRooms", () => {
     ]);
   });
 
-  it("retains openable=false and remote metadata on members of remote or mixed rooms", () => {
+  it("uses only verified viewer routes for third-host sidebar rows, including local seats and former Threads", () => {
+    const owner = "remote-peer:owner";
+    const direct = "remote-peer:direct";
+    const scoped = (peer: string, thread = "shared") =>
+      `web-remote:${btoa(JSON.stringify([owner, `${peer}\0${thread}`])).replace(/=+$/u, "")}`;
+    const target = (thread: string) =>
+      `web-remote:${btoa(JSON.stringify([direct, thread])).replace(/=+$/u, "")}`;
+    const remote = { hostId: direct, displayName: "Direct", state: "connected", online: true };
+    const room = makeRoom(
+      "r",
+      "Remote",
+      [
+        {
+          memberId: "other",
+          hostId: owner,
+          threadId: scoped(owner),
+          formerThreadIds: [scoped(owner, "old")],
+          remote,
+        },
+        { memberId: "self", hostId: "remote-peer:self", threadId: scoped("remote-peer:self") },
+      ],
+      {
+        remote: {
+          hostId: owner,
+          displayName: "Owner",
+          state: "connected",
+          memberHostIds: { [owner]: direct, "remote-peer:self": "local" },
+        },
+      },
+    );
+    const members = deriveSidebarGroupRooms([room])[0]!.members!;
+    expect(members[0]).toMatchObject({
+      threadId: target("shared"),
+      formerThreadIds: [target("old")],
+      openable: true,
+      remote,
+    });
+    expect(members[1]).toMatchObject({ threadId: "shared", openable: true });
+    expect(members[1]?.remote).toBeUndefined();
+    expect(room.members[0]?.threadId).toBe(scoped(owner));
+    // The selected row, native session and return banner must share the viewer's ID.
+    const openNativeThread = vi.fn();
+    const store = makeGroupStore([room], true, { openNativeThread });
+    for (const { threadId } of members) {
+      store.jumpToMemberThread(room.roomId, threadId);
+      expect(openNativeThread).toHaveBeenLastCalledWith(threadId);
+      expect(store.store.getSnapshot().returnToGroupThreadId).toBe(threadId);
+    }
+    const hidden = { ...room.members[0]!, showInSidebar: false };
+    const offline = { ...hidden, remote: { ...remote, state: "offline", online: false } };
+    const [disconnected, unmapped] = deriveSidebarGroupRooms([
+      { ...room, members: [offline] },
+      {
+        ...room,
+        members: [hidden, room.members[1]!],
+        remote: { ...room.remote!, memberHostIds: {} },
+      },
+    ]);
+    expect(disconnected?.members?.[0]?.openable).toBe(false);
+    expect(unmapped?.members?.map((m) => m.openable)).toEqual([false, false]);
+    for (const item of [disconnected, unmapped]) {
+      expect(item?.members?.[0]?.threadId).toBe(scoped(owner));
+      expect(item?.memberThreadIds?.[0]).toBe(scoped(owner));
+      expect(item?.hiddenMemberThreadIds).toEqual([scoped(owner)]);
+    }
+  });
+
+  it("derives remote member openable from peer online state while keeping transitive foreign-peer members disabled", () => {
     const rooms = deriveSidebarGroupRooms([
-      makeRoom("room-remote", "Remote", [{ memberId: "m-r", threadId: "t-r", status: "active" }], {
-        remote: { hostId: "remote-peer:p1", displayName: "Peer One", state: "offline" },
-      }),
+      makeRoom(
+        "room-remote-online",
+        "Remote Online",
+        [
+          { memberId: "m-online", threadId: "web-remote:p1-t1", status: "active" },
+          {
+            memberId: "m-transitive",
+            threadId: "web-remote:p1-p2-t2",
+            hostId: "remote-peer:p2",
+            status: "active",
+          },
+        ],
+        {
+          remote: {
+            hostId: "remote-peer:p1",
+            displayName: "Peer One",
+            state: "connected",
+            color: "#123456",
+          },
+        },
+      ),
+      makeRoom(
+        "room-remote-offline",
+        "Remote Offline",
+        [{ memberId: "m-r", threadId: "t-r", status: "active" }],
+        {
+          remote: { hostId: "remote-peer:p1", displayName: "Peer One", state: "offline" },
+        },
+      ),
+      makeRoom("room-local-mixed", "Local Mixed", [
+        {
+          memberId: "m-mixed-on",
+          threadId: "web-remote:p1-t3",
+          hostId: "remote-peer:p1",
+          remote: {
+            hostId: "remote-peer:p1",
+            displayName: "Peer One",
+            state: "connected",
+            online: true,
+          },
+          status: "active",
+        },
+        {
+          memberId: "m-mixed-off",
+          threadId: "web-remote:p2-t4",
+          hostId: "remote-peer:p2",
+          remote: {
+            hostId: "remote-peer:p2",
+            displayName: "Peer Two",
+            state: "offline",
+            online: false,
+          },
+          status: "active",
+        },
+      ]),
     ]);
     expect(rooms[0]?.members).toEqual([
+      {
+        memberId: "m-online",
+        threadId: SessionId("web-remote:p1-t1"),
+        displayName: "m-online",
+        openable: true,
+        remote: {
+          hostId: "remote-peer:p1",
+          displayName: "Peer One",
+          state: "connected",
+          color: "#123456",
+          online: true,
+        },
+      },
+      {
+        memberId: "m-transitive",
+        threadId: SessionId("web-remote:p1-p2-t2"),
+        displayName: "m-transitive",
+        directHostId: null,
+        openable: false,
+        remote: {
+          hostId: "remote-peer:p2",
+          displayName: "p2",
+          online: false,
+        },
+      },
+    ]);
+    expect(rooms[1]?.members).toEqual([
       {
         memberId: "m-r",
         threadId: SessionId("t-r"),
@@ -244,6 +506,32 @@ describe("deriveSidebarGroupRooms", () => {
         remote: {
           hostId: "remote-peer:p1",
           displayName: "Peer One",
+          state: "offline",
+          online: false,
+        },
+      },
+    ]);
+    expect(rooms[2]?.members).toEqual([
+      {
+        memberId: "m-mixed-on",
+        threadId: SessionId("web-remote:p1-t3"),
+        displayName: "m-mixed-on",
+        openable: true,
+        remote: {
+          hostId: "remote-peer:p1",
+          displayName: "Peer One",
+          state: "connected",
+          online: true,
+        },
+      },
+      {
+        memberId: "m-mixed-off",
+        threadId: SessionId("web-remote:p2-t4"),
+        displayName: "m-mixed-off",
+        openable: false,
+        remote: {
+          hostId: "remote-peer:p2",
+          displayName: "Peer Two",
           state: "offline",
           online: false,
         },
@@ -1931,5 +2219,170 @@ describe("GroupStore leader selection queue", () => {
     expect(store.store.getSnapshot().hasMoreByRoom[room.roomId]).toBe(true);
 
     store.dispose();
+  });
+
+  it("registers group sidebar and visibility slots when ui-codexhost mounts uiSession + modelDirectories", () => {
+    const disposers: Array<() => void> = [];
+    const registeredSlots: Array<{ name: string; id?: string }> = [];
+    const injectors: Array<{ deps: readonly string[]; fn: (scope: unknown) => void }> = [];
+    const noopSub = () => () => {};
+    const makeStore = <T>(value: T) => ({
+      getSnapshot: () => value,
+      subscribe: noopSub,
+    });
+
+    vi.stubGlobal("window", {
+      navigator: {},
+      location: { href: "http://127.0.0.1:4400/", pathname: "/", search: "", hash: "" },
+      history: { replaceState: () => {} },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }),
+    });
+    vi.stubGlobal("document", {
+      visibilityState: "hidden",
+      hasFocus: () => false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      documentElement: { style: { setProperty: () => {}, removeProperty: () => {} } },
+    });
+    vi.stubGlobal("fetch", async () => Response.json({ result: { ok: true, value: {} } }));
+
+    const ctx: Record<string, unknown> = {
+      locale: {
+        register: () => () => {},
+        registerLazy: () => () => {},
+        registerTieredLazy: () => () => {},
+        bind: () => (key: string) => key,
+        subscribe: noopSub,
+        getSnapshot: () => "zh",
+      },
+      slots: {
+        inject: (_name: string, fn: () => unknown) => {
+          const dispose = fn();
+          if (typeof dispose === "function") disposers.push(dispose as () => void);
+          return () => {};
+        },
+        register: (meta: { name: string; id?: string }) => {
+          registeredSlots.push({
+            name: meta.name,
+            ...(meta.id === undefined ? {} : { id: meta.id }),
+          });
+          return () => {};
+        },
+      },
+      layout: {
+        panelInfo: makeStore({ activePanelId: null }),
+        selectPanel: () => {},
+        beginNavigation: () => new AbortController().signal,
+        registerPanelRightbarDefault: () => () => {},
+      },
+      uiWorkspace: {
+        openSession: () => {},
+        startSession: () => {},
+        startSessionInFolder: async () => {},
+        registerPanelSubView: () => () => {},
+        setGroupSidebarSource: () => () => {},
+        setRelatedThreadRedirect: () => () => {},
+      },
+      workspaces: {
+        list: makeStore<WorkspaceSnapshot>({
+          items: [],
+          archivedSessionIds: [],
+          pinnedSessionIds: [],
+          state: "idle",
+          phase: "ready",
+          error: null,
+        }),
+        archiveSession: async () => {},
+      },
+      sessions: {
+        list: makeStore({ byId: {}, order: [] }),
+        search: async () => ({ ok: true, value: { items: [] } }),
+        loadSummary: async () => {},
+        loadMore: async () => {},
+        syncSummary: () => false,
+      },
+      uiSession: {
+        sessionStatus: makeStore({}),
+        markCompletionsRead: () => {},
+      },
+      modelDirectories: {
+        roles: { store: makeStore({ items: [] }), load: async () => {} },
+        harnessCatalog: makeStore({ harnesses: [] }),
+      },
+      remote: {
+        $on: noopSub,
+        session: {
+          modelCatalog: async () => ({ ok: true, value: { harnesses: [] } }),
+          openWorkspacePath: async () => ({ ok: true, value: undefined }),
+        },
+        commands: {},
+        workspaceFiles: {},
+      },
+      inputTriggers: { registerSource: () => () => {} },
+      theme: {
+        mode: makeStore("dark"),
+        resolved: makeStore("dark"),
+        subscribe: noopSub,
+      },
+      connection: {
+        state: makeStore({ status: "connected" }),
+        generation: makeStore({ id: 1 }),
+        rpc: { call: async () => ({ ok: true, value: {} }) },
+      },
+      on: noopSub,
+      get: (name: string) => ctx[name],
+      provide: () => () => {},
+      effect: (fn: () => unknown) => {
+        const cleanup = fn();
+        if (typeof cleanup === "function") disposers.push(cleanup as () => void);
+        return () => {};
+      },
+      inject: (deps: readonly string[], fn: (scope: unknown) => void) => {
+        injectors.push({ deps, fn });
+        return () => {};
+      },
+    };
+
+    try {
+      applyUiCodexhost(ctx as never);
+      const groupInjector = injectors.find(
+        (entry) =>
+          entry.deps.length === 2 &&
+          entry.deps.includes("uiSession") &&
+          entry.deps.includes("modelDirectories"),
+      );
+      expect(groupInjector).toBeDefined();
+      groupInjector!.fn(ctx);
+
+      expect(registeredSlots).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "sidebar.workspaces.groups.section" }),
+          expect.objectContaining({ name: "sidebar.workspaces.groups.row" }),
+          expect.objectContaining({
+            name: "settings.general.item",
+            id: "codexhost.group-chats-visibility",
+          }),
+        ]),
+      );
+    } finally {
+      for (const dispose of disposers.reverse()) {
+        try {
+          dispose();
+        } catch {
+          // ignore stub cleanup errors
+        }
+      }
+      vi.unstubAllGlobals();
+    }
   });
 });

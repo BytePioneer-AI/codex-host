@@ -466,3 +466,49 @@ fn update_rejects_same_data_active_desktop_from_different_installation() {
         assert!(error.contains("different installation"), "{error}");
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn verifies_live_launcher_after_in_place_executable_replacement() {
+    use std::io::BufRead;
+
+    const TEST: &str =
+        "desktop_lifecycle::tests::verifies_live_launcher_after_in_place_executable_replacement";
+    const HELPER: &str = "CODEXHOST_TEST_UNLINKED_LAUNCHER";
+    const READY: &str = "codexhost-unlinked-launcher-ready";
+    if std::env::var_os(HELPER).is_some() {
+        println!("{READY}");
+        std::io::stdout().flush().unwrap();
+        let _ = std::io::stdin().read_to_end(&mut Vec::new());
+        return;
+    }
+
+    let temp = Temp::new();
+    let binary = temp.0.join("codexhost-helper");
+    fs::copy(std::env::current_exe().unwrap(), &binary).unwrap();
+    let mut child = ChildGuard(
+        Command::new(&binary)
+            .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+            .env(HELPER, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let ready = std::io::BufReader::new(child.0.stdout.take().unwrap())
+        .lines()
+        .map_while(std::result::Result::ok)
+        .any(|line| line.ends_with(READY));
+    assert!(ready, "unlinked launcher fixture never became ready");
+
+    let recorded = Instance::from(&snapshot(child.0.id()));
+
+    // Simulate an in-place npm/app update unlinking the running launcher binary.
+    fs::remove_file(&binary).unwrap();
+
+    assert!(matches!(
+        process_snapshot(recorded.pid),
+        Err(PlatformError::NotFound(_))
+    ));
+    recorded.verify_recorded_image().unwrap();
+}

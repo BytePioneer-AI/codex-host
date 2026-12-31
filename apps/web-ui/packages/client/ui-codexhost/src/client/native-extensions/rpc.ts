@@ -14,8 +14,12 @@ import {
   type JsonObject,
   type JsonValue,
   type ThreadTreeSnapshot,
+  type WebGitReadonlyMethod,
+  type WebGitReadonlyParams,
+  type WebGitReadonlyResult,
 } from "@codexhost/shared-contracts";
-import { groupsApi } from "../groups/api.ts";
+import { GroupRequestError, groupsApi } from "../groups/api.ts";
+import { callWebExtensionGitRpc } from "./git-readonly.ts";
 
 /** Structured RPC failure preserving the server's error code. */
 export class WebExtensionRpcError extends Error {
@@ -103,6 +107,11 @@ export interface WebNativeExtensionRpcClient {
   ): Promise<JsonValue>;
   threadTree?(signal?: AbortSignal): Promise<ThreadTreeSnapshot>;
   groupsList?(signal?: AbortSignal): Promise<GroupsListResult>;
+  gitReadonly?<M extends WebGitReadonlyMethod>(
+    method: M,
+    params: WebGitReadonlyParams<M>,
+    signal?: AbortSignal,
+  ): Promise<WebGitReadonlyResult<M>>;
 }
 
 /** Default same-origin RPC client backed by `HOST_EXTENSIONS_RPC` on `POST api/ch/v1/rpc`. */
@@ -130,5 +139,14 @@ export const webNativeExtensionRpcClient: WebNativeExtensionRpcClient = {
     return reply.result;
   },
   threadTree: (signal) => callHostExtensionsRpc(HOST_EXTENSIONS_RPC.threadTree, {}, signal),
-  groupsList: (signal) => groupsApi.list({}, signal === undefined ? undefined : { signal }),
+  groupsList: async (signal) => {
+    const options = signal === undefined ? undefined : { signal };
+    try {
+      return await groupsApi.list({ includeThreads: true }, options);
+    } catch (error) {
+      if (!(error instanceof GroupRequestError) || error.code !== "groups/invalid") throw error;
+      return groupsApi.list({}, options);
+    }
+  },
+  gitReadonly: (method, params, signal) => callWebExtensionGitRpc(method, params, signal),
 };

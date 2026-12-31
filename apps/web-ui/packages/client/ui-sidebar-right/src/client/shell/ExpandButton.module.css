@@ -26,8 +26,8 @@
 }
 
 .button svg {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
 }
 
 .expanded {
@@ -68,8 +68,8 @@
 }
 
 :global([data-phone]) .button svg {
-  width: 17px;
-  height: 17px;
+  width: 18px;
+  height: 18px;
 }
 
 :global([data-phone]) .button:hover:not(:disabled) {

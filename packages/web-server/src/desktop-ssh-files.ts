@@ -58,10 +58,13 @@ export class DesktopSshFiles {
 
     const life = new AbortController();
     life.signal.addEventListener("abort", () => this.connections.delete(hostId), { once: true });
-    const endpoint = this.open(hostId, life).catch(() => {
+    const endpoint = this.open(hostId, life).catch((error: unknown) => {
       if (!life.signal.aborted) {
         this.retryAfter.set(hostId, Date.now() + 15_000);
         life.abort();
+      }
+      if (error instanceof RpcError && error.code === "remote/auth-error") {
+        throw error;
       }
       throw new RpcError(
         "remote/offline",

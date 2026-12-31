@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { HarnessId } from "@codexhost/shared-contracts";
+import { beginOrbDeviceRead, withRemoteQuotas } from "../src/client/use-orb-device-quotas.ts";
 import {
   CLI_UPDATES_DISMISSED_VERSIONS_KEY,
   CLI_UPDATES_MUTED_KEY,
   DEFAULT_ORB_POSITION,
+  QUOTA_ORB_ACCOUNT_ORDER_KEY,
   QUOTA_ORB_HIDDEN_ACCOUNTS_KEY,
   QUOTA_ORB_HIDDEN_KEY,
   QUOTA_ORB_POSITION_KEY,
@@ -11,15 +14,22 @@ import {
   dismissCliUpdateVersions,
   opsPreferencesStore,
   reloadOpsPreferences,
+  resetQuotaOrbAccountOrder,
   setCliUpdatesMuted,
   setQuotaOrbAccountHidden,
+  setQuotaOrbAccountOrder,
   setQuotaOrbAccountVisible,
   setQuotaOrbHidden,
   setQuotaOrbPosition,
   syncKnownHarnessAccountKeys,
   type HiddenQuotaOrbAccount,
 } from "../src/client/ops-preferences-store.ts";
-import { harnessReportedAccountKeys } from "../src/client/quota-orb-visibility.ts";
+import {
+  harnessReportedAccountKeys,
+  isSortableQuotaAccount,
+  orderQuotaOrbAccounts,
+  reorderQuotaOrbAccountKeys,
+} from "../src/client/quota-orb-visibility.ts";
 import {
   getLiveQuotaEntry,
   publishOrbLiveQuota,
@@ -36,11 +46,14 @@ import {
   QUOTA_POPOVER_WIDTH,
   buildDroppedOrbPosition,
   buildQuotaProbeFilter,
+  clampDraggedOrbCenter,
+  clampOrbRailTopPx,
   codexAccountKey,
   codexInstallationToCliCheckInput,
   computeMaxVisibleOrbs,
   computeQuotaPopoverLayout,
   detectOrbSnapEdge,
+  formatCompactBalance,
   formatCompactPercent,
   formatOrbPairLabels,
   harnessAccountKey,
@@ -105,6 +118,22 @@ describe("ops-strip-model", () => {
     expect(quotaTone(95)).toBe("critical");
     expect(formatCompactPercent(0.4)).toBe("<1%");
     expect(formatCompactPercent(32.4)).toBe("32%");
+  });
+
+  it("formats credits-denominated account balances without dropping fractional credits", () => {
+    expect(formatCompactBalance({ amount: 355.14, currency: "credits" }, "zh-CN")).toBe(
+      "355.14 积分",
+    );
+    expect(formatCompactBalance({ amount: 355.14, currency: "credits" }, "en-US")).toBe(
+      "355.14 credits",
+    );
+    expect(formatCompactBalance({ amount: 166.9, currency: "credits" }, "zh-CN")).toBe(
+      "166.9 积分",
+    );
+    expect(formatCompactBalance({ amount: 0, currency: "credits" }, "zh-CN")).toBe("0 积分");
+    // Fiat balances keep their compact currency formatting (0 decimals >= 100).
+    expect(formatCompactBalance({ amount: 355.14, currency: "USD" }, "en-US")).toBe("$355");
+    expect(formatCompactBalance({ amount: 12.34, currency: "USD" }, "en-US")).toBe("$12.34");
   });
 
   it("summarizes Codex and Harness accounts, picks tightest window, and sorts tightest first", () => {
@@ -724,15 +753,35 @@ describe("ops-strip-model", () => {
     expect(updates.map((item) => item.harnessId)).toEqual(["claude-code", "gemini-cli"]);
   });
 
+  it("replaces an in-flight device read when visibility or the current Codex identity changes", () => {
+    const current = { accountId: "current", label: "Codex", email: "a@example.org" };
+    const hidden = beginOrbDeviceRead(null, false, current, new Set(["codex:current"]))!;
+    expect(hidden.hiddenIds).toEqual(["current"]);
+    const shown = beginOrbDeviceRead(hidden, false, current, new Set())!;
+    expect(shown.hiddenIds).toEqual([]);
+    expect(hidden.controller.signal.aborted).toBe(true);
+    expect(beginOrbDeviceRead(shown, false, { ...current })).toBeUndefined();
+    expect(shown.controller.signal.aborted).toBe(false);
+    const switched = beginOrbDeviceRead(shown, false, { ...current, email: "b@example.org" })!;
+    expect(switched.current?.email).toBe("b@example.org");
+    expect(shown.controller.signal.aborted).toBe(true);
+  });
+
   it("reconciles quota fetches without wiping existing quotas on total or partial RPC failure", () => {
+    const account = {
+      accountId: "current",
+      label: "Codex",
+      email: "a@example.org",
+      planType: "plus" as const,
+    };
     const previous = summarizeAccountQuotas({
       locale: "en-US",
       labels: LABELS,
       codexAccounts: [
         {
-          account: { accountId: "acc-1", label: "Codex" },
+          account,
           usage: {
-            accountId: "acc-1",
+            accountId: "current",
             usage: { planFiveHourUsedPercent: 40 },
             freshness: "live",
             observedAt: "2026-12-04T10:00:00Z",
@@ -763,6 +812,106 @@ describe("ops-strip-model", () => {
     });
     expect(codexOnlyFailure.accounts.map((item) => item.harnessId)).toEqual(["codex"]);
     expect(codexOnlyFailure.shouldAdvanceTimestamp).toBe(false);
+
+    // A failed local refresh can retain A while the device query already matches B.
+    const subscriptionKey = "a".repeat(64);
+    const merge = (email: string) =>
+      withRemoteQuotas(
+        codexOnlyFailure.accounts,
+        [
+          {
+            deviceId: "peer",
+            name: "Peer",
+            state: "ready",
+            localCodexMatch: subscriptionKey,
+            rows: [
+              {
+                harnessId: "codex" as HarnessId,
+                harnessName: "Codex",
+                subscriptionKey,
+                credits: { periodType: "five_hour", usedPercent: 80 },
+              },
+            ],
+          },
+        ],
+        "en-US",
+        LABELS,
+        "Local",
+        { ...account, email },
+      );
+    expect(
+      merge("b@example.org").map((a) => [a.deviceSources, a.tightest?.remainingPercent]),
+    ).toEqual([
+      ["Peer", 20],
+      ["Local", 60],
+    ]);
+    expect(merge(account.email).map((a) => a.deviceSources)).toEqual(["Local · Peer"]);
+
+    // Non-Codex Harness accounts with concrete email match locally and avoid duplicate rows.
+    const agKey = "b".repeat(64);
+    const localAg = summarizeAccountQuotas({
+      locale: "en-US",
+      labels: LABELS,
+      codexAccounts: [],
+      harnessInspections: [
+        {
+          harnessId: "antigravity" as HarnessId,
+          harnessName: "Antigravity",
+          account: {
+            email: "alice@example.org",
+            plan: "Pro",
+            credits: { periodType: "weekly", usedPercent: 25 },
+          },
+        },
+      ],
+    });
+    const agId = {
+      key: localAg[0]!.accountKey,
+      harnessId: "antigravity",
+      email: "alice@example.org",
+      plan: "Pro",
+    };
+    const agDevices = [
+      {
+        deviceId: "peer",
+        name: "Peer",
+        state: "ready" as const,
+        localHarnessMatches: { [agKey]: localAg[0]!.accountKey },
+        rows: [
+          {
+            harnessId: "antigravity" as HarnessId,
+            harnessName: "Antigravity",
+            plan: "Pro",
+            subscriptionKey: agKey,
+            credits: { periodType: "weekly" as const, usedPercent: 55 },
+          },
+          {
+            harnessId: "claude-code" as HarnessId,
+            harnessName: "Claude Code",
+            credits: { periodType: "weekly" as const, usedPercent: 70 },
+          },
+        ],
+      },
+    ];
+    expect(
+      withRemoteQuotas(localAg, agDevices, "en-US", LABELS, "Local", undefined, [agId]).map((a) => [
+        a.harnessId,
+        a.deviceSources,
+        a.tightest?.remainingPercent,
+      ]),
+    ).toEqual([
+      ["claude-code", "Peer", 30],
+      ["antigravity", "Local · Peer", 75],
+    ]);
+    expect(
+      withRemoteQuotas(localAg, agDevices, "en-US", LABELS, "Local", undefined, [
+        { ...agId, email: "bob@example.org" },
+      ]).map((a) => [a.harnessId, a.deviceSources]),
+    ).toEqual([
+      ["claude-code", "Peer"],
+      ["antigravity", "Peer"],
+      ["antigravity", "Local"],
+    ]);
 
     const fullEmptySuccess = reconcileFetchedAccountQuotas(previous, {
       codexOk: true,
@@ -879,6 +1028,72 @@ describe("ops-strip-model", () => {
     const shortMobile = computeQuotaPopoverLayout({ cx: 195, cy: 300, edge: null }, 390, 420, true);
     expect(shortMobile.top).toBe(68);
     expect(shortMobile.top + shortMobile.maxHeight).toBeLessThanOrEqual(420 - 16);
+
+    const iosMobile = computeQuotaPopoverLayout(
+      { cx: 373, cy: 270, edge: "right" },
+      390,
+      844,
+      true,
+      155,
+    );
+    expect(iosMobile.top).toBeGreaterThanOrEqual(155);
+    expect(iosMobile.top + iosMobile.maxHeight).toBeLessThanOrEqual(844 - 16);
+  });
+
+  it("keeps mobile docked, dragged, and default orbs clear of top safe-area and header bars", () => {
+    const topClearance = 155; // iOS safe-area (~59px) + 2-row header/tabs (88px) + 8px gap
+    const threeOrbRailHeight = 110;
+
+    // Default mobile position clears the 2-row header cleanly.
+    const defaultAnchor = resolveOrbAnchor(
+      DEFAULT_ORB_POSITION,
+      390,
+      844,
+      true,
+      false,
+      topClearance,
+    );
+    expect(defaultAnchor.edge).toBe("right");
+    expect(
+      clampOrbRailTopPx(defaultAnchor.cy, threeOrbRailHeight, 844, topClearance),
+    ).toBeGreaterThanOrEqual(topClearance);
+
+    // Even a custom position saved near the very top is pushed below the mobile top chrome.
+    const highCustom = resolveOrbAnchor(
+      { xRatio: 1, yRatio: 0.04, edge: "right" },
+      390,
+      844,
+      true,
+      true,
+      topClearance,
+    );
+    expect(highCustom.cy).toBeGreaterThanOrEqual(topClearance + 17);
+    expect(clampOrbRailTopPx(highCustom.cy, threeOrbRailHeight, 844, topClearance)).toBe(
+      topClearance,
+    );
+
+    // Dragging into the header band clamps below topClearance and round-trips without jumping.
+    const dragged = clampDraggedOrbCenter(380, 40, 390, 844, topClearance);
+    expect(dragged.cy).toBe(topClearance + 17);
+    const dropped = buildDroppedOrbPosition(380, 40, 390, 844, topClearance, true);
+    const resolvedDrop = resolveOrbAnchor(dropped, 390, 844, true, true, topClearance);
+    expect(resolvedDrop.cy).toBeGreaterThanOrEqual(topClearance + 17);
+
+    // Top-edge docking respects topClearance instead of overlapping status bar at y=0.
+    const topDocked = resolveOrbAnchor(
+      { xRatio: 0.5, yRatio: 0.02, edge: "top" },
+      390,
+      844,
+      true,
+      true,
+      topClearance,
+    );
+    expect(topDocked.cy).toBe(topClearance + 17);
+
+    // Very short viewports still prevent bottom overflow.
+    const shortTop = clampOrbRailTopPx(180, threeOrbRailHeight, 220, topClearance);
+    expect(shortTop + threeOrbRailHeight).toBeLessThanOrEqual(220 - 10);
+    expect(shortTop).toBe(100);
   });
 });
 
@@ -913,6 +1128,7 @@ describe("ops-preferences-store", () => {
       hasCustomOrbPosition: false,
       quotaOrbHiddenAccounts: [],
       knownHarnessAccountKeys: {},
+      quotaOrbAccountOrder: [],
     });
 
     setCliUpdatesMuted(true);
@@ -934,6 +1150,7 @@ describe("ops-preferences-store", () => {
       hasCustomOrbPosition: true,
       quotaOrbHiddenAccounts: [],
       knownHarnessAccountKeys: {},
+      quotaOrbAccountOrder: [],
     });
 
     setCliUpdatesMuted(false);
@@ -1455,6 +1672,15 @@ describe("quota orb account visibility model", () => {
         knownKeys,
       ),
     ).toBe(false);
+    // A hidden remote subscription must not suppress a new local session.
+    expect(
+      shouldBlockLiveQuotaMerge(
+        [],
+        { harnessId: "codex" },
+        [{ key: "device:peer", harnessId: "codex" }],
+        {},
+      ),
+    ).toBe(false);
     // Nothing hidden: merges always flow.
     expect(shouldBlockLiveQuotaMerge([], { harnessId: "codex" }, [], {})).toBe(false);
     expect(shouldBlockLiveQuotaMerge([], { harnessId: "grok" }, hidden, knownKeys)).toBe(false);
@@ -1600,6 +1826,153 @@ describe("quota orb hidden-account preferences", () => {
     reloadOpsPreferences();
     expect(opsPreferencesStore.getSnapshot().quotaOrbHiddenAccounts).toEqual([]);
   });
+
+  it("persists custom ring order, resets cleanly, and ignores corrupt values", () => {
+    setQuotaOrbAccountOrder([
+      "harness:deepseek-harness:default",
+      "codex:acct-1",
+      "harness:deepseek-harness:default",
+      "  ",
+    ]);
+    expect(opsPreferencesStore.getSnapshot().quotaOrbAccountOrder).toEqual([
+      "harness:deepseek-harness:default",
+      "codex:acct-1",
+    ]);
+    expect(JSON.parse(storage.get(QUOTA_ORB_ACCOUNT_ORDER_KEY) ?? "[]")).toEqual([
+      "harness:deepseek-harness:default",
+      "codex:acct-1",
+    ]);
+
+    reloadOpsPreferences();
+    expect(opsPreferencesStore.getSnapshot().quotaOrbAccountOrder).toEqual([
+      "harness:deepseek-harness:default",
+      "codex:acct-1",
+    ]);
+
+    resetQuotaOrbAccountOrder();
+    expect(opsPreferencesStore.getSnapshot().quotaOrbAccountOrder).toEqual([]);
+    expect(storage.get(QUOTA_ORB_ACCOUNT_ORDER_KEY)).toBeUndefined();
+
+    storage.set(QUOTA_ORB_ACCOUNT_ORDER_KEY, "{bad");
+    reloadOpsPreferences();
+    expect(opsPreferencesStore.getSnapshot().quotaOrbAccountOrder).toEqual([]);
+  });
+
+  it("applies custom ring order ahead of newly observed accounts and preserves hidden slots", () => {
+    const accounts = [
+      { accountKey: "codex:acct-1" },
+      { accountKey: "harness:antigravity:default" },
+      { accountKey: "harness:deepseek-harness:default" },
+      { accountKey: "harness:workbuddy-cn:default" },
+    ];
+
+    expect(orderQuotaOrbAccounts(accounts, [])).toBe(accounts);
+    expect(
+      orderQuotaOrbAccounts(accounts, [
+        "harness:workbuddy-cn:default",
+        "harness:deepseek-harness:default",
+      ]).map((item) => item.accountKey),
+    ).toEqual([
+      "harness:workbuddy-cn:default",
+      "harness:deepseek-harness:default",
+      "codex:acct-1",
+      "harness:antigravity:default",
+    ]);
+
+    const firstMove = reorderQuotaOrbAccountKeys(
+      accounts.map((item) => item.accountKey),
+      [],
+      "harness:workbuddy-cn:default",
+      "codex:acct-1",
+    );
+    expect(firstMove).toEqual([
+      "harness:workbuddy-cn:default",
+      "codex:acct-1",
+      "harness:antigravity:default",
+      "harness:deepseek-harness:default",
+    ]);
+
+    // Reordering while Antigravity is hidden keeps Antigravity in its saved slot.
+    const moveWithHidden = reorderQuotaOrbAccountKeys(
+      ["harness:workbuddy-cn:default", "codex:acct-1", "harness:deepseek-harness:default"],
+      firstMove,
+      "harness:deepseek-harness:default",
+      "harness:workbuddy-cn:default",
+    );
+    expect(moveWithHidden).toEqual([
+      "harness:deepseek-harness:default",
+      "harness:workbuddy-cn:default",
+      "harness:antigravity:default",
+      "codex:acct-1",
+    ]);
+
+    // First reorder when a hidden account exists preserves its slot from the default order.
+    const firstMoveWithHidden = reorderQuotaOrbAccountKeys(
+      ["codex:acct-1", "harness:deepseek-harness:default", "harness:workbuddy-cn:default"],
+      accounts.map((item) => item.accountKey),
+      "harness:workbuddy-cn:default",
+      "codex:acct-1",
+    );
+    expect(firstMoveWithHidden).toEqual([
+      "harness:workbuddy-cn:default",
+      "harness:antigravity:default",
+      "codex:acct-1",
+      "harness:deepseek-harness:default",
+    ]);
+  });
+
+  it("distinguishes live placeholders by flag and keeps their default slots during ordering", () => {
+    const labels = {
+      fiveHour: "5 小时额度",
+      fiveHourShort: "5 小时",
+      sevenDay: "7 天额度",
+      sevenDayShort: "7 天",
+      daily: "日额度",
+      dailyShort: "日额度",
+      weekly: "周额度",
+      weeklyShort: "周额度",
+      monthly: "月额度",
+      monthlyShort: "月额度",
+      fallback: "额度",
+    };
+
+    const liveMerged = mergeLiveQuotaCredits(
+      [],
+      {
+        harnessId: "codex",
+        harnessName: "Codex",
+        accountCredits: { periodType: "unknown", creditBalance: { balance: 100 } },
+      },
+      "zh-CN",
+      labels,
+    );
+    expect(liveMerged[0]?.isLivePlaceholder).toBe(true);
+    expect(isSortableQuotaAccount(liveMerged[0]!)).toBe(false);
+
+    // A real account whose id happens to end with ":live" remains sortable.
+    const realLiveNamed = {
+      id: "codex:live",
+      accountKey: "codex:live",
+    };
+    expect(isSortableQuotaAccount(realLiveNamed)).toBe(true);
+
+    const mixed = [
+      { id: "codex:a", accountKey: "codex:a" },
+      { id: "pi:live", accountKey: "harness:pi:default", isLivePlaceholder: true },
+      { id: "codex:live", accountKey: "codex:live" },
+      { id: "harness:grok:0", accountKey: "harness:grok:default" },
+    ];
+    // Placeholder stays at index 1 even if its key appears in customOrder;
+    // unordered stable accounts follow ordered ones in their default relative order.
+    expect(
+      orderQuotaOrbAccounts(mixed, ["harness:pi:default", "codex:live", "codex:a"]).map(
+        (item) => item.id,
+      ),
+    ).toEqual(["codex:live", "pi:live", "codex:a", "harness:grok:0"]);
+
+    // When no stable account matches customOrder, input order is returned as-is.
+    expect(orderQuotaOrbAccounts(mixed, ["harness:pi:default"])).toBe(mixed);
+  });
 });
 
 describe("Codex Free monthly quota and creditBalance summarization", () => {
@@ -1692,5 +2065,47 @@ describe("Codex Free monthly quota and creditBalance summarization", () => {
     );
     expect(merged).toHaveLength(1);
     expect(merged[0]?.creditBalance).toEqual({ unlimited: true });
+
+    const balance = { amount: 355.14, currency: "credits", label: "WorkBuddy" };
+    // A finite balance replaces a previously unlimited credits snapshot on the same Harness.
+    const replacedByBalance = mergeLiveQuotaCredits(
+      merged,
+      { harnessId: "codex", harnessName: "Codex", accountBalance: balance },
+      "zh-CN",
+      labels,
+    );
+    expect(replacedByBalance[0]?.creditBalance).toBeUndefined();
+    expect(replacedByBalance[0]?.balance).toEqual(balance);
+    expect(replacedByBalance[0]?.tightest).toBeUndefined();
+    expect(replacedByBalance[0]?.windows).toEqual([]);
+
+    // New credits replace the finite balance again.
+    const replacedByCredits = mergeLiveQuotaCredits(
+      replacedByBalance,
+      {
+        harnessId: "codex",
+        harnessName: "Codex",
+        accountCredits: { periodType: "unknown", creditBalance: { unlimited: true } },
+      },
+      "zh-CN",
+      labels,
+    );
+    expect(replacedByCredits[0]?.balance).toBeUndefined();
+    expect(replacedByCredits[0]?.creditBalance).toEqual({ unlimited: true });
+
+    // A single snapshot carrying both keeps both values.
+    const both = mergeLiveQuotaCredits(
+      [],
+      {
+        harnessId: "workbuddy",
+        harnessName: "WorkBuddy",
+        accountCredits: { periodType: "unknown", creditBalance: { unlimited: true } },
+        accountBalance: balance,
+      },
+      "zh-CN",
+      labels,
+    );
+    expect(both[0]?.creditBalance).toEqual({ unlimited: true });
+    expect(both[0]?.balance).toEqual(balance);
   });
 });

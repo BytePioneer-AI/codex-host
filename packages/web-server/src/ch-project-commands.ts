@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { basename, isAbsolute, resolve } from "node:path";
 import type { ClientWorkspaceSnapshot } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { RpcError } from "./transport.ts";
+import { assertWorkspaceRootRevision, normalizeAsyncLocalRootPaths } from "./workspace-roots.ts";
 import { nativeProjectWorkspaceId, type ProjectCommands, type Workspaces } from "./workspaces.ts";
 
 /** Project mutations share the native catalog and never edit the Web workspace file. */
@@ -42,30 +41,37 @@ export function nativeProjectCommands(
     }
   };
   return {
-    create: (path) =>
+    create: (path, options) =>
       mutate(async () => {
-        const expanded = path.startsWith("~") ? join(homedir(), path.slice(1)) : path;
-        if (!isAbsolute(expanded) || !(await stat(expanded).catch(() => undefined))?.isDirectory())
-          throw new RpcError("workspace/invalid-path", "Choose an existing absolute folder.", {
-            path,
-          });
-        const absolute = resolve(expanded);
-        const existing = workspaces.byExactPath(absolute);
-        if (existing) return { workspace: existing, created: false };
-        const legacy = await host.request<ClientWorkspaceSnapshot>("codexhost/workspace/read", {});
-        if (
-          legacy.projects.some(({ rootPaths }) =>
-            rootPaths.some((root) => isAbsolute(root) && resolve(root) === absolute),
-          )
-        )
-          throw new RpcError(
-            "workspace/legacy-project-conflict",
-            "This folder is already registered in Codex Desktop but has not synced to the native project list. Check the project in Codex Desktop, then refresh the Web project list.",
-            { path: absolute },
+        const normalized = options?.rootPaths?.length
+          ? await normalizeAsyncLocalRootPaths(options.rootPaths)
+          : await normalizeAsyncLocalRootPaths([path]);
+        const absolute = normalized[0]!;
+        const customTitle = options?.title?.trim();
+        if (options?.title !== undefined && !customTitle) {
+          throw new RpcError("workspace/invalid-request", "Workspace name cannot be empty.");
+        }
+        if (normalized.length === 1) {
+          const existing = workspaces.byExactPath(absolute);
+          if (existing) return { workspace: existing, created: false };
+          const legacy = await host.request<ClientWorkspaceSnapshot>(
+            "codexhost/workspace/read",
+            {},
           );
+          if (
+            legacy.projects.some(({ rootPaths }) =>
+              rootPaths.some((root) => isAbsolute(root) && resolve(root) === absolute),
+            )
+          )
+            throw new RpcError(
+              "workspace/legacy-project-conflict",
+              "This folder is already registered in Codex Desktop but has not synced to the native project list. Check the project in Codex Desktop, then refresh the Web project list.",
+              { path: absolute },
+            );
+        }
         const { project } = await host.request<{ project: { id: string } }>("project/create", {
-          name: basename(absolute) || absolute,
-          roots: [{ path: absolute }],
+          name: customTitle || basename(absolute) || absolute,
+          roots: normalized.map((rootPath) => ({ path: rootPath })),
           idempotencyKey: randomUUID(),
         });
         await refreshCommitted();
@@ -80,12 +86,48 @@ export function nativeProjectCommands(
       }),
     rename: (workspaceId, title) =>
       mutate(async () => {
-        await host.request("project/update", { projectId: projectId(workspaceId), name: title });
+        const trimmed = title.trim();
+        if (!trimmed)
+          throw new RpcError("workspace/invalid-name", "Workspace name cannot be empty.");
+        await host.request("project/update", { projectId: projectId(workspaceId), name: trimmed });
+        workspaces.removeNativeTitleOverride(workspaceId);
         await refreshCommitted();
         const workspace = workspaces.get(workspaceId);
         if (!workspace)
           throw new RpcError("workspace/not-found", "The Codex project is no longer available.");
+        if (workspace.title !== trimmed) {
+          return {
+            workspace: workspaces.setNativeTitleOverride(workspaceId, workspace.title, trimmed),
+          };
+        }
         return { workspace };
+      }),
+    update: (workspaceId, patch) =>
+      mutate(async () => {
+        const name = patch.title !== undefined ? patch.title.trim() : undefined;
+        if (name !== undefined && !name) {
+          throw new RpcError("workspace/invalid-request", "Workspace name cannot be empty.");
+        }
+        const roots =
+          patch.rootPaths !== undefined
+            ? (await normalizeAsyncLocalRootPaths(patch.rootPaths)).map((path) => ({ path }))
+            : undefined;
+        assertWorkspaceRootRevision(patch.expectedRootPaths, workspaces.rootPathsOf(workspaceId));
+        if (name !== undefined || roots !== undefined) {
+          await host.request("project/update", {
+            projectId: projectId(workspaceId),
+            ...(name !== undefined ? { name } : {}),
+            ...(roots !== undefined ? { roots } : {}),
+          });
+          if (name !== undefined) workspaces.removeNativeTitleOverride(workspaceId);
+          await refreshCommitted();
+        }
+        const workspace = workspaces.get(workspaceId);
+        if (!workspace)
+          throw new RpcError("workspace/not-found", "The Codex project is no longer available.");
+        return name !== undefined && workspace.title !== name
+          ? { workspace: workspaces.setNativeTitleOverride(workspaceId, workspace.title, name) }
+          : { workspace };
       }),
     delete: (workspaceId) =>
       mutate(async () => {
@@ -98,6 +140,7 @@ export function nativeProjectCommands(
           );
         workspaces.removeFromDisplayOrder(workspaceId);
         workspaces.removePinnedWorkspaceOverride(workspaceId);
+        workspaces.removeNativeTitleOverride(workspaceId);
         workspaces.removeHarnessPreference(workspaceId);
         return { deleted: true };
       }),

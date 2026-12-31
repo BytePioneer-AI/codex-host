@@ -1,0 +1,17 @@
+{
+  "failed": "PDF를 표시할 수 없습니다: {message}",
+  "loading": "문서 렌더링 중...",
+  "pageImage": "PDF {page}페이지",
+  "password": "이 PDF는 암호가 필요합니다. 암호로 보호된 미리보기는 지원되지 않습니다.",
+  "rendering": "페이지 렌더링 중…",
+  "retry": "다시 시도",
+  "title": "PDF",
+  "unsupported": "PDF 미리보기에는 전체 파일 내용이 필요합니다.",
+  "workerFailed": "PDF 렌더링 프로세스를 계속할 수 없습니다. 다시 시도해 주세요.",
+  "zoomControls": "확대/축소 컨트롤",
+  "zoomFitWidth": "너비에 맞춤",
+  "zoomIn": "확대",
+  "zoomMenu": "확대/축소 비율 선택",
+  "zoomOut": "축소",
+  "zoomValue": "{percent}%"
+}

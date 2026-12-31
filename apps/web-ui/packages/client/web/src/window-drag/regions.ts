@@ -1,12 +1,12 @@
 /**
  * The window drag-region contract for the macOS desktop shell: Electron hands
  * the page's `-webkit-app-region` boxes to the native window, which hit-tests
- * them by geometry in DOM order, ignoring stacking. The property does not inherit:
- * Blink collects one box per element whose own computed value is not `none`,
- * skipping subtrees that are not visible, and the window applies them in that
- * order: `drag` adds geometry, `no-drag` removes it. The composition is therefore
- * equivalent to "the last matching box decides" — a point is draggable when the
- * last collected box containing it is `drag`.
+ * them by geometry in DOM order, ignoring stacking and `pointer-events: none`.
+ * Blink inherits `-webkit-app-region` and collects one box per element whose
+ * computed value is not `none`, skipping subtrees that are not visible, and the
+ * window applies them in that order: `drag` adds geometry, `no-drag` removes it.
+ * The composition is therefore equivalent to "the last matching box decides" — a
+ * point is draggable when the last collected box containing it is `drag`.
  *
  * This module is the executable statement of that rule. Production CSS authors
  * the boxes; tests and the browser coverage scenario both decide points through

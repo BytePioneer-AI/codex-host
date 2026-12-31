@@ -37,6 +37,7 @@ export function computeNodeProcessState(
   storedEntry: Readonly<TurnProcessViewEntry> | undefined,
   foldCompleted: boolean,
   groupPart?: string | undefined,
+  forceOpen = false,
 ): NodeProcessState {
   const processSpec = processPresentation?.spec;
   const processEntry =
@@ -45,7 +46,7 @@ export function computeNodeProcessState(
       : undefined;
   const liveProcess = processPresentation !== undefined && !processPresentation.turnClosed;
   const alwaysOpen = processPresentation?.alwaysOpen === true;
-  const processOpen = alwaysOpen || processEntry !== undefined;
+  const processOpen = alwaysOpen || processEntry !== undefined || forceOpen;
   // A loaded end makes a partial historical Turn eligible without its start.
   const processWindowReady =
     processSpec !== undefined &&
@@ -98,7 +99,9 @@ export function computeGroupOuterHidden(
   firstNodeProcess: ChatTurnProcessPresentation | undefined,
   storedEntry: Readonly<TurnProcessViewEntry> | undefined,
   foldCompleted: boolean,
+  forceOpen = false,
 ): boolean {
+  if (forceOpen) return false;
   const spec = firstNodeProcess?.spec;
   const alwaysOpen = firstNodeProcess?.alwaysOpen === true;
   return (
@@ -110,10 +113,19 @@ export function computeGroupOuterHidden(
   );
 }
 
-/** Resolve the stable external `data-message-id` carried by a user, steering, or final assistant node. */
+const UI_CARD_MESSAGE_ID_PREFIX = "ui-card:";
+
+/** Resolve the stable external `data-message-id` carried by a user, steering, final assistant, or UI card node. */
 export function messageIdOfNode(node: ChatNode | undefined): string | undefined {
   if (node === undefined) return undefined;
   if (node.kind === "user" || node.kind === "steering") return node.id || undefined;
   if (node.kind === "assistant-step") return node.data.finalNode?.messageId || undefined;
+  if ((node.kind as string) === "ui-card") {
+    const cardId = (node.data as { readonly cardId?: unknown } | undefined)?.cardId;
+    if (typeof cardId === "string" && cardId.length > 0) {
+      return `${UI_CARD_MESSAGE_ID_PREFIX}${cardId}`;
+    }
+    return node.id || undefined;
+  }
   return undefined;
 }

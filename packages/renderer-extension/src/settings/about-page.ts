@@ -3,6 +3,7 @@ import {
   CONTRIBUTORS_DATA_URL,
   contributorsFingerprint,
   fetchRemoteContributorsData,
+  getCachedRemoteContributorsData,
   type ContributorEntry,
   type ContributorsDataset,
 } from "./contributors-data.js";
@@ -14,6 +15,8 @@ import { createGitHubStarControl } from "./github-star-control.js";
 import { createRendererSettingsIcon } from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
 import type { RendererUpdateClient } from "./pages.js";
+import { mountSponsorSection, type SponsorSettingsPageOptions } from "./sponsor-page.js";
+import type { SponsorCreditEntry } from "./sponsor-messages.js";
 import { runBoundedRendererUpdateRequest } from "./update-request.js";
 
 const FEATURED_ROSTER_LIMIT = 8;
@@ -29,6 +32,8 @@ export interface AboutPageLinkConfig {
   ) => HTMLElement | null;
   readonly remoteContributorsUrl?: string | null;
   readonly fetchImpl?: typeof fetch;
+  readonly sponsorCredits?: readonly SponsorCreditEntry[];
+  readonly sponsorOptions?: SponsorSettingsPageOptions;
 }
 
 function createAboutLinkRow(
@@ -255,25 +260,26 @@ export function createAboutSettingsPage(
 
       const client = getClient();
       const brandActions = createGitHubStarControl(doc, messages, client, context.signal, true);
-      if (context.navigateToPage) {
-        const navigateToSponsor = context.navigateToPage;
-        const sponsorButton = doc.createElement("button");
-        sponsorButton.type = "button";
-        sponsorButton.className = "settings-github-pill";
-        const heartWrap = doc.createElement("span");
-        heartWrap.style.display = "inline-flex";
-        heartWrap.style.alignItems = "center";
-        heartWrap.style.color = "light-dark(#e11d48, #fb7185)";
-        heartWrap.setAttribute("aria-hidden", "true");
-        heartWrap.append(createRendererSettingsIcon("heart", 14));
-        const sponsorLabel = doc.createElement("span");
-        sponsorLabel.textContent = messages.aboutSponsorButton;
-        sponsorButton.append(heartWrap, sponsorLabel);
-        sponsorButton.addEventListener("click", () => {
-          navigateToSponsor("sponsor");
-        });
-        brandActions.append(sponsorButton);
-      }
+      const sponsorSection = doc.createElement("section");
+      sponsorSection.className = "about-sponsor-section";
+      sponsorSection.dataset.aboutSponsorSection = "true";
+
+      const sponsorButton = doc.createElement("button");
+      sponsorButton.type = "button";
+      sponsorButton.className = "settings-github-pill";
+      const heartWrap = doc.createElement("span");
+      heartWrap.style.display = "inline-flex";
+      heartWrap.style.alignItems = "center";
+      heartWrap.style.color = "light-dark(#e11d48, #fb7185)";
+      heartWrap.setAttribute("aria-hidden", "true");
+      heartWrap.append(createRendererSettingsIcon("heart", 14));
+      const sponsorLabel = doc.createElement("span");
+      sponsorLabel.textContent = messages.aboutSponsorButton;
+      sponsorButton.append(heartWrap, sponsorLabel);
+      sponsorButton.addEventListener("click", () => {
+        sponsorSection.scrollIntoView?.({ behavior: "smooth", block: "start" });
+      });
+      brandActions.append(sponsorButton);
       brand.append(mark, brandMeta, brandActions);
 
       const heroSummary = doc.createElement("p");
@@ -286,7 +292,13 @@ export function createAboutSettingsPage(
       // 3. Visual Hero Stage: Interactive 2D Gravity Contributors Pool
       const poolHost = doc.createElement("div");
       poolHost.className = "about-pool-host";
-      let activeDataset: ContributorsDataset = BUNDLED_CONTRIBUTORS_DATA;
+      const remoteUrl =
+        config.remoteContributorsUrl === undefined
+          ? CONTRIBUTORS_DATA_URL
+          : config.remoteContributorsUrl;
+      let activeDataset: ContributorsDataset =
+        (!config.fetchImpl && remoteUrl ? getCachedRemoteContributorsData(remoteUrl) : null) ??
+        BUNDLED_CONTRIBUTORS_DATA;
       const poolController = mountContributorsPool(
         poolHost,
         activeDataset,
@@ -407,7 +419,20 @@ export function createAboutSettingsPage(
       linksPanel.append(linksTitle, linksList);
       linksShell.append(linksPanel);
 
-      page.append(header, heroShell, poolHost, rosterShell, linksShell);
+      const disposeSponsor = mountSponsorSection(
+        {
+          ...context,
+          content: sponsorSection,
+        },
+        messages,
+        config.sponsorCredits,
+        {
+          ...config.sponsorOptions,
+          embedded: true,
+        },
+      );
+
+      page.append(header, heroShell, poolHost, rosterShell, linksShell, sponsorSection);
       context.content.append(page);
 
       // Async version badge check (preserves existing contract)
@@ -422,10 +447,6 @@ export function createAboutSettingsPage(
       }
 
       // Silent background refresh from Cloudflare R2 contributors.json
-      const remoteUrl =
-        config.remoteContributorsUrl === undefined
-          ? CONTRIBUTORS_DATA_URL
-          : config.remoteContributorsUrl;
       if (remoteUrl) {
         const currentFp = contributorsFingerprint(activeDataset);
         void fetchRemoteContributorsData(remoteUrl, context.signal, config.fetchImpl).then(
@@ -441,6 +462,7 @@ export function createAboutSettingsPage(
 
       return () => {
         poolController.destroy();
+        disposeSponsor();
       };
     },
   });

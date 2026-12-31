@@ -1,7 +1,17 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { RefObject } from "react";
+import { createLayoutTask } from "@deepseek-ai/dsh-client-ui-primitives";
 import { applyMarkedReflowScroll } from "./scroll-metrics.ts";
 import { useChatVirtualState } from "./virtual-state-context.tsx";
+
+const NOOP_SUBSCRIBE = (): (() => void) => () => {};
 
 /** Maximum visible height (px) of a collapsed user message bubble body (~10 lines). */
 export const USER_BUBBLE_COLLAPSED_MAX_HEIGHT = 220;
@@ -92,6 +102,24 @@ export function useUserBubbleCollapse(
       ? virtualState.isBubbleExpanded(bubbleKey)
       : false,
   );
+  const searchForcedOpen = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        virtualState === null || bubbleKey === undefined
+          ? NOOP_SUBSCRIBE()
+          : virtualState.subscribeNodeSearchReveal(bubbleKey, listener),
+      [virtualState, bubbleKey],
+    ),
+    useCallback(
+      () =>
+        virtualState !== null &&
+        bubbleKey !== undefined &&
+        virtualState.isBubbleSearchRevealed(bubbleKey),
+      [virtualState, bubbleKey],
+    ),
+    () => false,
+  );
+  const effectiveExpanded = expanded || searchForcedOpen;
   const measuredRef = useRef<{ key: string; width: number; height: number } | null>(null);
 
   useEffect(() => {
@@ -118,6 +146,8 @@ export function useUserBubbleCollapse(
           return;
         }
         measuredRef.current = { key: contentKey, width: inlineSize, height: blockSize };
+      } else {
+        measuredRef.current = null;
       }
       const height = contentEl.scrollHeight;
       setCollapsible((current) => {
@@ -130,17 +160,23 @@ export function useUserBubbleCollapse(
       measure();
       return;
     }
+    const layoutTask = createLayoutTask(contentEl, () => measure());
+    const onResize = (entry: ResizeObserverEntry) => {
+      if (layoutTask.deferIfMoving()) return;
+      measure(entry);
+    };
     const coordinator = sharedBubbleResizeCoordinator(contentEl.ownerDocument);
-    coordinator.listeners.set(contentEl, measure);
+    coordinator.listeners.set(contentEl, onResize);
     coordinator.observer.observe(contentEl);
     return () => {
+      layoutTask.dispose();
       coordinator.listeners.delete(contentEl);
       coordinator.observer.unobserve(contentEl);
     };
   }, [enabled, contentKey]);
 
   useLayoutEffect(() => {
-    if (expanded || !restoreTopOnCollapseRef.current) return;
+    if (effectiveExpanded || !restoreTopOnCollapseRef.current) return;
     restoreTopOnCollapseRef.current = false;
     const bubbleEl = bubbleRef.current;
     if (bubbleEl === null) return;
@@ -152,36 +188,46 @@ export function useUserBubbleCollapse(
       const delta = bubbleTop - (scrollerTop + COLLAPSE_SCROLL_TOP_OFFSET);
       applyMarkedReflowScroll(scroller, Math.max(0, scroller.scrollTop + delta));
     }
-  }, [expanded]);
+  }, [effectiveExpanded]);
 
   const toggle = useCallback(() => {
+    const prepareCollapseScroll = (): void => {
+      const bubbleEl = bubbleRef.current;
+      const scroller = bubbleEl === null ? null : findScrollContainer(bubbleEl);
+      if (bubbleEl !== null && scroller !== null) {
+        const scrollerTop = scroller.getBoundingClientRect().top;
+        const bubbleTop = bubbleEl.getBoundingClientRect().top;
+        restoreTopOnCollapseRef.current = bubbleTop < scrollerTop + COLLAPSE_SCROLL_TOP_OFFSET;
+      }
+    };
+    if (searchForcedOpen && bubbleKey !== undefined && virtualState !== null) {
+      virtualState.clearSearchRevealBubble(bubbleKey);
+      if (!expanded) {
+        prepareCollapseScroll();
+        return;
+      }
+    }
     setExpanded((current) => {
       const next = !current;
       if (bubbleKey !== undefined && virtualState !== null) {
         virtualState.setBubbleExpanded(bubbleKey, next);
       }
       if (current) {
-        const bubbleEl = bubbleRef.current;
-        const scroller = bubbleEl === null ? null : findScrollContainer(bubbleEl);
-        if (bubbleEl !== null && scroller !== null) {
-          const scrollerTop = scroller.getBoundingClientRect().top;
-          const bubbleTop = bubbleEl.getBoundingClientRect().top;
-          restoreTopOnCollapseRef.current = bubbleTop < scrollerTop + COLLAPSE_SCROLL_TOP_OFFSET;
-        }
+        prepareCollapseScroll();
       } else {
         restoreTopOnCollapseRef.current = false;
       }
       return next;
     });
-  }, [bubbleKey, virtualState]);
+  }, [bubbleKey, expanded, searchForcedOpen, virtualState]);
 
   return {
     bubbleRef,
     contentRef,
     collapsible: enabled && collapsible === true,
-    expanded,
+    expanded: effectiveExpanded,
     // An unmeasured body stays capped; the decision lands before paint.
-    collapsed: enabled && collapsible !== false && !expanded,
+    collapsed: enabled && collapsible !== false && !effectiveExpanded,
     toggle,
   };
 }

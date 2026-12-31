@@ -1,5 +1,28 @@
 /** Per-Thread Web gateway state, keyed once by canonical Thread id. */
 import type { ChThreadHistory } from "./ch-thread-history.ts";
+import {
+  MAX_IDLE_VIEW_BYTES,
+  MAX_LIVE_VIEWS,
+  VIEW_OPEN_GRACE_MS,
+  createViewPressureDiagnostics,
+  recordPressureEviction,
+  resolveViewMemoryBudget,
+  selectPressureEvictions,
+  type PressureEvictionCandidate,
+  type PressureEvictionResult,
+  type ResolvedViewMemoryBudget,
+  type ViewMemoryBudgetOptions,
+  type ViewPressureDiagnostics,
+} from "./view-memory-budget.ts";
+
+export {
+  MAX_IDLE_VIEW_BYTES,
+  MAX_LIVE_VIEWS,
+  VIEW_OPEN_GRACE_MS,
+  type PressureEvictionResult,
+  type ViewMemoryBudgetOptions,
+  type ViewPressureDiagnostics,
+};
 
 export interface UsageLoad {
   view: ChThreadHistory;
@@ -54,6 +77,22 @@ export class WebThreadStates {
   private readonly unfollowedSince = new WeakMap<ChThreadHistory, number>();
   /** Active `session/page` reads holding each view against idle eviction. */
   private readonly paging = new WeakMap<ChThreadHistory, number>();
+  /** When each live view was first installed or observed (protects pre-first-follow grace window). */
+  private readonly viewCreatedAt = new WeakMap<ChThreadHistory, number>();
+  private readonly budget: ResolvedViewMemoryBudget;
+  private readonly diagnostics = createViewPressureDiagnostics();
+
+  constructor(budget?: ViewMemoryBudgetOptions) {
+    this.budget = resolveViewMemoryBudget(budget);
+  }
+
+  markViewInstalled(view: ChThreadHistory, now = Date.now()): void {
+    this.viewCreatedAt.set(view, now);
+  }
+
+  pressureDiagnostics(): ViewPressureDiagnostics {
+    return { ...this.diagnostics };
+  }
 
   get(id: string): WebThreadState | undefined {
     return this.states.get(id);
@@ -200,6 +239,8 @@ export class WebThreadStates {
   /** The view's history was rewritten, or nobody follows it: drop it and what was
    * derived from it. An in-flight `reading` settles on its own. */
   discardView(id: string, view: ChThreadHistory): void {
+    this.unfollowedSince.delete(view);
+    this.viewCreatedAt.delete(view);
     this.retire(id, view);
     const state = this.ensure(id);
     delete state.view;
@@ -221,7 +262,7 @@ export class WebThreadStates {
       if (!view) continue;
       if (
         view.log.hasFollowers ||
-        (state.reading && !state.swrReading) ||
+        Boolean(state.reading) ||
         (this.paging.get(view) ?? 0) > 0 ||
         running(id)
       ) {
@@ -234,6 +275,45 @@ export class WebThreadStates {
       if (now - Math.max(since, state.historyReadAt ?? 0) >= IDLE_VIEW_MS)
         this.discardView(id, view);
     }
+  }
+
+  /**
+   * Under byte or live-view count pressure, evict whole unprotected idle views
+   * ordered by `historyReadAt` (oldest first) via `discardView`. Never evicts
+   * followed, running, paging, any in-flight reading (including SWR), or newly
+   * created views awaiting first follow within `openGraceMs`.
+   */
+  evictUnderPressure(now: number, running: (id: string) => boolean): PressureEvictionResult {
+    const candidates: PressureEvictionCandidate[] = [];
+    for (const [id, state] of this.states) {
+      const { view } = state;
+      if (!view) continue;
+      let createdAt = this.viewCreatedAt.get(view);
+      if (createdAt === undefined) {
+        createdAt = now;
+        this.viewCreatedAt.set(view, createdAt);
+      }
+      const awaitingFirstFollow = !state.followedOnce && now - createdAt < this.budget.openGraceMs;
+      const isProtected =
+        view.log.hasFollowers ||
+        running(id) ||
+        Boolean(state.reading) ||
+        (this.paging.get(view) ?? 0) > 0 ||
+        awaitingFirstFollow;
+      candidates.push({
+        id,
+        bytes: view.estimatedBytes(),
+        lastAccessedAt: state.historyReadAt ?? 0,
+        protected: isProtected,
+      });
+    }
+    const result = selectPressureEvictions(candidates, this.budget);
+    for (const id of result.evictedIds) {
+      const view = this.states.get(id)?.view;
+      if (view) this.discardView(id, view);
+    }
+    recordPressureEviction(this.diagnostics, result);
+    return result;
   }
 
   /** A new Host generation supersedes every view and in-flight read. Confirmed

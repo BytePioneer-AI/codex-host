@@ -302,6 +302,7 @@ export async function fetchPiAccounts(
     fetch?: typeof fetch;
     readApiKey?: () => Promise<string | undefined>;
     readProviders?: () => Promise<readonly Sub2ApiProviderKey[]>;
+    billingSourceId?: string | undefined;
   } = {},
 ): Promise<HarnessAccountSnapshot[]> {
   try {
@@ -310,21 +311,43 @@ export async function fetchPiAccounts(
     const signal = input.signal
       ? AbortSignal.any([input.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
       : AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const target = input.billingSourceId;
+    const nativeId = "native:deepseek";
+    const loadProviders = input.readProviders ?? (() => configuredSub2ApiProviders(environment));
     const [providers, deepseek] = await Promise.all([
-      input.readProviders ? input.readProviders() : configuredSub2ApiProviders(environment),
-      fetchPiAccountBalance({ ...input, environment, fetch: fetchImpl, signal }),
+      target === nativeId ? [] : loadProviders(),
+      target === undefined || target === nativeId
+        ? fetchPiAccountBalance({
+            ...input,
+            environment,
+            fetch: fetchImpl,
+            signal,
+            verifyCurrent: target === nativeId,
+          })
+        : null,
     ]);
     const wallets = await Promise.all(
       providers
+        .filter((provider) => target === undefined || target === `provider:${provider.id}`)
         .filter((provider) => provider.apiKey.trim() && endpointAt(provider.baseUrl, "/"))
-        .map((provider) =>
-          (isBigModelProviderHost(provider.baseUrl)
-            ? fetchBigModelQuota(provider, fetchImpl, signal)
-            : fetchSub2ApiBalance(provider, fetchImpl, signal)
-          ).catch(() => null),
-        ),
+        .map(async (provider): Promise<HarnessAccountSnapshot | null> => {
+          const result = await (
+            isBigModelProviderHost(provider.baseUrl)
+              ? fetchBigModelQuota(provider, fetchImpl, signal)
+              : fetchSub2ApiBalance(provider, fetchImpl, signal)
+          ).catch(() => null);
+          if (!result) return null;
+          if (target) {
+            // The Provider can be removed or signed into a different account during HTTP.
+            const current = (await loadProviders()).find((entry) => entry.id === provider.id);
+            if (current?.baseUrl !== provider.baseUrl || current.apiKey !== provider.apiKey)
+              return null;
+          }
+          return { ...result, billingSourceId: `provider:${provider.id}` };
+        }),
     );
-    return [...wallets, deepseek]
+    if (deepseek) wallets.push({ ...deepseek, billingSourceId: nativeId });
+    return wallets
       .filter((account): account is HarnessAccountSnapshot => account !== null)
       .slice(0, MAX_PI_ACCOUNTS);
   } catch {
@@ -337,16 +360,20 @@ async function fetchPiAccountBalance(input: {
   signal: AbortSignal;
   fetch: typeof fetch;
   readApiKey?: () => Promise<string | undefined>;
+  verifyCurrent: boolean;
 }): Promise<HarnessAccountSnapshot | null> {
   try {
-    const key = await (input.readApiKey ? input.readApiKey() : deepSeekApiKey(input.environment));
+    const readKey = input.readApiKey ?? (() => deepSeekApiKey(input.environment));
+    const key = await readKey();
     if (!key) return null;
     const response = await input.fetch(DEEPSEEK_BALANCE_ENDPOINT, {
       headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
       signal: input.signal,
     });
     if (!response.ok) return null;
-    return projectDeepSeekBalance(await response.json());
+    const snapshot = projectDeepSeekBalance(await response.json());
+    if (input.verifyCurrent && key !== (await readKey())) return null;
+    return snapshot;
   } catch {
     return null;
   }

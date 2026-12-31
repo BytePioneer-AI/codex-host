@@ -54,7 +54,7 @@ describe("Antigravity installation updates", () => {
     expect(commands).toEqual([
       { args: ["--version"] },
       { args: ["--version"] },
-      { args: ["update"], timeout: 300_000 },
+      { args: ["update"], timeout: 1_800_000 },
       { args: ["--version"] },
     ]);
   });

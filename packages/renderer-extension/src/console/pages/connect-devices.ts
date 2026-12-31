@@ -36,8 +36,8 @@ export function createConnectDevicesPage(locale: string): RendererSettingsPageDe
       "Anyone on the Internet can reach the sign-in page. An access token is still required.",
     ),
     "tailscale-https": t(
-      "全程加密，支持通知和添加到主屏幕。手机需开着 Tailscale。",
-      "Encrypted, and supports notifications and installing to the home screen. Your phone needs Tailscale on.",
+      "全程加密，支持推送通知。手机需开着 Tailscale。",
+      "Encrypted, with push notification support. Your phone needs Tailscale on.",
     ),
     tailscale: t(
       "手机也登录 Tailscale 后，在任意网络都能连接。",

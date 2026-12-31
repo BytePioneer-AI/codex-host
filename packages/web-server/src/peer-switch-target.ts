@@ -120,14 +120,15 @@ function resolveShareOriginTarget(
 async function ensureConnectedForSwitch(
   client: PeerHostClient,
   signal?: AbortSignal,
-): Promise<c.RemotePeerState> {
-  if (client.state === "connected") return client.state;
+): Promise<"ready" | "auth-error" | "offline"> {
+  if (client.isHttpReady) return "ready";
   try {
     await client.probe(signal);
   } catch {
     // probe() updates client.state and client.lastError.
   }
-  return client.state;
+  if (client.state === "auth-error") return "auth-error";
+  return client.isHttpReady ? "ready" : "offline";
 }
 
 export interface ResolvePeerSwitchTargetOptions {
@@ -190,7 +191,7 @@ export async function resolvePeerSwitchTarget({
           };
         }
         const livePort = tunnel?.livePort() ?? port;
-        if (nextState === "connected" && livePort !== undefined) {
+        if (nextState === "ready" && livePort !== undefined) {
           const latestRecord = client.record;
           const localOrigin = `http://127.0.0.1:${String(livePort)}`;
           return {
@@ -202,7 +203,7 @@ export async function resolvePeerSwitchTarget({
           };
         }
       }
-      if (client.state === "connected") {
+      if (client.isHttpReady) {
         const external = resolveShareOriginTarget(
           client.manifest?.shareOrigins,
           client.record,
@@ -231,7 +232,7 @@ export async function resolvePeerSwitchTarget({
         error: client.lastError ?? "Remote computer rejected the access token",
       };
     }
-    if (sshRemoteState !== "connected") {
+    if (sshRemoteState !== "ready") {
       return {
         ok: false,
         reason: "offline",
@@ -289,7 +290,7 @@ export async function resolvePeerSwitchTarget({
           };
         }
         const livePort = relayV2Tunnel.livePort() ?? port;
-        if (nextState === "connected" && livePort !== undefined) {
+        if (nextState === "ready" && livePort !== undefined) {
           const latestRecord = client.record;
           const localOrigin = `http://127.0.0.1:${String(livePort)}`;
           return {
@@ -321,7 +322,7 @@ export async function resolvePeerSwitchTarget({
         error: client.lastError ?? "Remote computer rejected the access token",
       };
     }
-    if (nextState !== "connected") {
+    if (nextState !== "ready") {
       return {
         ok: false,
         reason: "offline",
@@ -343,7 +344,7 @@ export async function resolvePeerSwitchTarget({
       error: client.lastError ?? "Remote computer rejected the access token",
     };
   }
-  if (nextState !== "connected") {
+  if (nextState !== "ready") {
     return {
       ok: false,
       reason: "offline",

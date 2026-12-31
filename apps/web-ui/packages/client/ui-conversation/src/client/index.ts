@@ -4,6 +4,7 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
     /** Confirmed native Codex mode, or the selection for an unstarted draft. */
     codexPlanMode: boolean | null;
     codexhostResumableTurnId: string | null;
+    compacting: boolean;
   }
 }
 
@@ -166,9 +167,9 @@ export type {
   ConvViewProps,
   EmptyWorkspaceOwnerProps,
   HeroAgentPresetOwnerProps,
-  HeroBrandMarkOwnerProps,
   InputControlOwnerProps,
   InputZone,
+  HistoricalImageLease,
   MessageImageLoader,
   MessageImageSource,
   MessageImagesOwnerProps,
@@ -178,6 +179,7 @@ export type {
   UseConversationViews,
 } from "./contract/slots.ts";
 export type {
+  AddBrowserAnnotationResult,
   BeginCommandRequest,
   CommandClaim,
   ComposerPrimaryAction,
@@ -209,6 +211,11 @@ export type {
   TokenSpan,
 } from "./contract/draft-editor.ts";
 export type { ComposerBlock, ComposerBlocks } from "./contract/composer-blocks.ts";
+export {
+  registerComposerExternalDraftProvider,
+  type ComposerExternalDraftPayload,
+  type ComposerExternalDraftProvider,
+} from "./input/composer-submission-pipeline.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {

@@ -1,6 +1,7 @@
 /** Theme preferences stored in the Host user-settings document. */
 
 import z from "@deepseek-ai/schemastery";
+import { APP_ICON_DATA_URIS, MENU_BAR_OBSIDIAN_DATA_URIS } from "./app-icon-data.ts";
 
 /** Built-in preferences accepted at the registry and settings boundaries. */
 export const THEME_PREFERENCES = ["light", "dark", "system"] as const;
@@ -22,6 +23,37 @@ export const CODE_FONT_FIELD = "codeFont";
 
 /** Field carrying the accent color preset or custom 6-digit hex. */
 export const ACCENT_COLOR_FIELD = "accentColor";
+
+/** Field carrying the selected application brand icon preset. */
+export const APP_ICON_FIELD = "appIcon";
+
+/** Built-in selectable application brand icons. */
+export const APP_ICON_PRESETS = [
+  "obsidian",
+  "otter-white",
+  "otter-wave",
+  "otter-midnight",
+] as const;
+
+/** Built-in application icon preset id. */
+export type AppIconPreset = (typeof APP_ICON_PRESETS)[number];
+
+/** Default application icon when the user-settings document has no override. */
+export const DEFAULT_APP_ICON: AppIconPreset = "obsidian";
+
+/** Field carrying the selected menu bar / tray icon choice. */
+export const MENU_BAR_ICON_FIELD = "menuBarIcon";
+
+/** Built-in menu bar icon choices. */
+export const MENU_BAR_ICON_PRESETS = ["follow", "obsidian", "otter"] as const;
+
+/** Built-in menu bar icon choice id. */
+export type MenuBarIconPreset = (typeof MENU_BAR_ICON_PRESETS)[number];
+
+/** Default menu bar icon choice (follows the active application icon). */
+export const DEFAULT_MENU_BAR_ICON: MenuBarIconPreset = "follow";
+
+export { APP_ICON_DATA_URIS, MENU_BAR_OBSIDIAN_DATA_URIS };
 
 /** Built-in accent color presets matching Codex Desktop's Appearance picker. */
 export const ACCENT_COLOR_PRESETS = [
@@ -296,6 +328,7 @@ export const ACCENT_COLOR_TOKEN_NAMES = [
   "--dsw-alias-brand-primary-new-colorprimary-new-color",
   "--dsw-alias-button-primary-fill",
   "--dsw-alias-button-primary-hover",
+  "--dsw-alias-button-tinted-label",
   "--dsw-alias-label-primary-foreground",
   "--dsw-alias-state-business-primary",
   "--dsw-alias-state-business-tertiary",
@@ -307,13 +340,85 @@ export const ACCENT_COLOR_TOKEN_NAMES = [
   "--dsw-specific-bubble-text",
 ] as const;
 
-function hexNeedsDarkForeground(hex: string): boolean {
-  const r = Number.parseInt(hex.slice(1, 3), 16) / 255;
-  const g = Number.parseInt(hex.slice(3, 5), 16) / 255;
-  const b = Number.parseInt(hex.slice(5, 7), 16) / 255;
+type SrgbTuple = readonly [number, number, number];
+
+const LIGHT_SURFACE_RGB: SrgbTuple = [1, 1, 1];
+const DARK_SURFACE_RGB: SrgbTuple = [0x24 / 255, 0x24 / 255, 0x24 / 255];
+const BLACK_RGB: SrgbTuple = [0, 0, 0];
+const WHITE_RGB: SrgbTuple = [1, 1, 1];
+const MIN_TINTED_CONTRAST = 4.5;
+
+function parseHexRgb(hex: string): SrgbTuple {
+  return [
+    Number.parseInt(hex.slice(1, 3), 16) / 255,
+    Number.parseInt(hex.slice(3, 5), 16) / 255,
+    Number.parseInt(hex.slice(5, 7), 16) / 255,
+  ];
+}
+
+function formatHexRgb([r, g, b]: SrgbTuple): `#${string}` {
+  const channel = (value: number) =>
+    Math.max(0, Math.min(255, Math.round(value * 255)))
+      .toString(16)
+      .padStart(2, "0");
+  return `#${channel(r)}${channel(g)}${channel(b)}`;
+}
+
+function relativeLuminance([r, g, b]: SrgbTuple): number {
   const linear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-  const luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
-  return luminance > 0.36;
+  return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+}
+
+function contrastRatio(a: SrgbTuple, b: SrgbTuple): number {
+  const lumA = relativeLuminance(a);
+  const lumB = relativeLuminance(b);
+  return (Math.max(lumA, lumB) + 0.05) / (Math.min(lumA, lumB) + 0.05);
+}
+
+function mixSrgb(a: SrgbTuple, b: SrgbTuple, weightA: number): SrgbTuple {
+  const weightB = 1 - weightA;
+  return [
+    a[0] * weightA + b[0] * weightB,
+    a[1] * weightA + b[1] * weightB,
+    a[2] * weightA + b[2] * weightB,
+  ];
+}
+
+function hexNeedsDarkForeground(hex: string): boolean {
+  return relativeLuminance(parseHexRgb(hex)) > 0.36;
+}
+
+/**
+ * Derive a legible link/tinted-button label color for a custom `#rrggbb` accent.
+ * Starts from the standard light/dark link mix and darkens (light) or lightens
+ * (dark) only as far as needed to guarantee WCAG AA (>= 4.5:1) contrast on the
+ * tinted button's resting and hover surfaces.
+ */
+function resolveCustomAccentLink(hex: string, scheme: "light" | "dark"): `#${string}` {
+  const rgb = parseHexRgb(hex);
+  const target = scheme === "light" ? BLACK_RGB : WHITE_RGB;
+  const baseWeight = scheme === "light" ? 0.82 : 0.72;
+  const surface = scheme === "light" ? LIGHT_SURFACE_RGB : DARK_SURFACE_RGB;
+  const restBg = mixSrgb(rgb, surface, scheme === "light" ? 0.1 : 0.16);
+  const hoverBg = mixSrgb(rgb, surface, scheme === "light" ? 0.15 : 0.23);
+  const meetsContrast = (weight: number): boolean => {
+    const quantized = parseHexRgb(formatHexRgb(mixSrgb(rgb, target, weight)));
+    return (
+      contrastRatio(quantized, restBg) >= MIN_TINTED_CONTRAST &&
+      contrastRatio(quantized, hoverBg) >= MIN_TINTED_CONTRAST
+    );
+  };
+  if (meetsContrast(baseWeight)) {
+    return formatHexRgb(mixSrgb(rgb, target, baseWeight));
+  }
+  let lo = 0;
+  let hi = baseWeight;
+  for (let i = 0; i < 16; i += 1) {
+    const mid = (lo + hi) / 2;
+    if (meetsContrast(mid)) lo = mid;
+    else hi = mid;
+  }
+  return formatHexRgb(mixSrgb(rgb, target, lo));
 }
 
 /** CSS custom property carrying the interface font stack. */
@@ -325,6 +430,9 @@ export const UI_FONT_VARIABLE = "--dsw-font-family";
  * the user's choice take precedence and restore their original stack on clear.
  */
 export const UI_FONT_OVERRIDE_VARIABLE = "--dsh-ui-font-family";
+
+/** CSS custom property carrying the canonical monospace / code font stack. */
+export const MONO_FONT_VARIABLE = "--dsw-font-mono";
 
 /** CSS custom property carrying the code font stack. */
 export const CODE_FONT_VARIABLE = "--ds-font-family-code";
@@ -363,11 +471,11 @@ export const FONT_NAME_PATTERN = /^[^\u0000-\u001f\u007f;{},\\"'><]*$/u;
 
 /** Built-in interface font fallback stack (mirrors styles/base.css). */
 export const DEFAULT_UI_FONT_STACK =
-  '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif';
+  '-apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif';
 
 /** Built-in code font fallback stack (mirrors styles/base.css, preserves CJK fallback). */
 export const DEFAULT_CODE_FONT_STACK =
-  '"SF Mono", "JetBrains Mono", "Fira Code", Consolas, "Liberation Mono", Menlo, Courier, "PingFang SC", "Microsoft YaHei"';
+  '"JetBrains Mono", "Cascadia Mono", Consolas, "SF Mono", "SFMono-Regular", Menlo, "Liberation Mono", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei"';
 
 /** Durable theme section shared by the Host schema and the browser scope. */
 export interface ThemeSettings {
@@ -381,6 +489,10 @@ export interface ThemeSettings {
   codeFont: string;
   /** Accent color preset id or normalized `#rrggbb` custom hex. */
   accentColor: AccentColorPreference;
+  /** Selected application icon preset id. */
+  appIcon: AppIconPreset;
+  /** Selected menu bar / tray icon choice. */
+  menuBarIcon: MenuBarIconPreset;
 }
 
 const fontFieldSchema = z
@@ -406,7 +518,44 @@ export const ThemeSettingsSchema: z<ThemeSettings> = z.object({
   [UI_FONT_FIELD]: fontFieldSchema,
   [CODE_FONT_FIELD]: fontFieldSchema,
   [ACCENT_COLOR_FIELD]: accentColorFieldSchema,
+  [APP_ICON_FIELD]: z.union([...APP_ICON_PRESETS]).default(DEFAULT_APP_ICON),
+  [MENU_BAR_ICON_FIELD]: z.union([...MENU_BAR_ICON_PRESETS]).default(DEFAULT_MENU_BAR_ICON),
 });
+
+/** Return whether a candidate value is a built-in application icon preset id. */
+export function isAppIconPreset(value: unknown): value is AppIconPreset {
+  return APP_ICON_PRESETS.some((preset) => preset === value);
+}
+
+/**
+ * Normalize one application icon preset id from storage, DOM bootstrap, or
+ * user input; invalid values fall back to {@link DEFAULT_APP_ICON}.
+ */
+export function normalizeAppIcon(value: unknown): AppIconPreset {
+  if (typeof value !== "string") return DEFAULT_APP_ICON;
+  const trimmed = value.trim().toLowerCase();
+  return isAppIconPreset(trimmed) ? trimmed : DEFAULT_APP_ICON;
+}
+
+/** Return the compact lossless PNG data URI for a built-in application icon. */
+export function getAppIconDataUri(value: unknown): string {
+  return APP_ICON_DATA_URIS[normalizeAppIcon(value)];
+}
+
+/** Return whether a candidate value is a built-in menu bar icon choice id. */
+export function isMenuBarIconPreset(value: unknown): value is MenuBarIconPreset {
+  return MENU_BAR_ICON_PRESETS.some((preset) => preset === value);
+}
+
+/**
+ * Normalize one menu bar icon choice id from storage, DOM bootstrap, or user
+ * input; invalid values fall back to {@link DEFAULT_MENU_BAR_ICON}.
+ */
+export function normalizeMenuBarIcon(value: unknown): MenuBarIconPreset {
+  if (typeof value !== "string") return DEFAULT_MENU_BAR_ICON;
+  const trimmed = value.trim().toLowerCase();
+  return isMenuBarIconPreset(trimmed) ? trimmed : DEFAULT_MENU_BAR_ICON;
+}
 
 /** Return whether a candidate value is a built-in accent preset id. */
 export function isAccentColorPreset(value: unknown): value is AccentColorPreset {
@@ -463,6 +612,7 @@ export function resolveAccentColorTokens(
       "--dsw-alias-brand-primary-new-colorprimary-new-color": mode.primary,
       "--dsw-alias-button-primary-fill": mode.submitFill,
       "--dsw-alias-button-primary-hover": mode.submitHover,
+      "--dsw-alias-button-tinted-label": normalized === "black" ? mode.primary : mode.link,
       "--dsw-alias-label-primary-foreground": mode.submitText,
       "--dsw-alias-state-business-primary": mode.primary,
       "--dsw-alias-state-business-tertiary": mode.soft,
@@ -476,16 +626,18 @@ export function resolveAccentColorTokens(
   }
   const hex = normalized;
   const foreground = hexNeedsDarkForeground(hex) ? "#1a1c1f" : "#ffffff";
+  const link = resolveCustomAccentLink(hex, scheme);
   if (scheme === "light") {
     return {
       "--dsw-alias-brand-primary": hex,
       "--dsw-alias-brand-primary-new-colorprimary-new-color": hex,
       "--dsw-alias-button-primary-fill": hex,
       "--dsw-alias-button-primary-hover": `color-mix(in srgb, ${hex} 86%, #000000)`,
+      "--dsw-alias-button-tinted-label": link,
       "--dsw-alias-label-primary-foreground": foreground,
       "--dsw-alias-state-business-primary": hex,
       "--dsw-alias-state-business-tertiary": `color-mix(in srgb, ${hex} 12%, #ffffff)`,
-      "--dsw-alias-link": `color-mix(in srgb, ${hex} 82%, #000000)`,
+      "--dsw-alias-link": link,
       "--dsw-alias-button-info-fill": `color-mix(in srgb, ${hex} 88%, #000000)`,
       "--dsw-alias-button-info-hover": `color-mix(in srgb, ${hex} 76%, #000000)`,
       "--dsw-specific-bubble": `color-mix(in srgb, ${hex} 12%, #ffffff)`,
@@ -498,10 +650,11 @@ export function resolveAccentColorTokens(
     "--dsw-alias-brand-primary-new-colorprimary-new-color": `color-mix(in srgb, ${hex} 76%, #ffffff)`,
     "--dsw-alias-button-primary-fill": hex,
     "--dsw-alias-button-primary-hover": `color-mix(in srgb, ${hex} 86%, #ffffff)`,
+    "--dsw-alias-button-tinted-label": link,
     "--dsw-alias-label-primary-foreground": foreground,
     "--dsw-alias-state-business-primary": `color-mix(in srgb, ${hex} 76%, #ffffff)`,
     "--dsw-alias-state-business-tertiary": `color-mix(in srgb, ${hex} 24%, #181818)`,
-    "--dsw-alias-link": `color-mix(in srgb, ${hex} 72%, #ffffff)`,
+    "--dsw-alias-link": link,
     "--dsw-alias-button-info-fill": `color-mix(in srgb, ${hex} 84%, #ffffff)`,
     "--dsw-alias-button-info-hover": `color-mix(in srgb, ${hex} 74%, #ffffff)`,
     "--dsw-specific-bubble": `color-mix(in srgb, ${hex} 34%, #181818)`,

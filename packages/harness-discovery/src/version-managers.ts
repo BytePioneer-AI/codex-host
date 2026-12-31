@@ -25,6 +25,20 @@ export function versionManagerBinaryDirectories(context: VersionManagerContext):
   const value = (name: string): string | undefined => environmentValue(environment, name);
   const directories: string[] = [];
 
+  // Since version 11, pnpm links global commands into the bin folder of its home.
+  const pnpm = (homes: readonly (string | undefined)[]): void => {
+    for (const root of homes) {
+      if (!root) continue;
+      for (const directory of [pathFlavor.join(root, "bin"), root]) {
+        const known =
+          platform === "win32"
+            ? directories.some((existing) => existing.toLowerCase() === directory.toLowerCase())
+            : directories.includes(directory);
+        if (!known) directories.push(directory);
+      }
+    }
+  };
+
   const versioned = (root: string, ...tail: string[]): void => {
     for (const version of newestFirst(list(root))) {
       directories.push(pathFlavor.join(root, version, ...tail));
@@ -43,9 +57,11 @@ export function versionManagerBinaryDirectories(context: VersionManagerContext):
     );
     directories.push(pathFlavor.join(localAppData, "Volta", "bin"));
     directories.push(pathFlavor.join(home, ".bun", "bin"));
-    const pnpmHome = value("PNPM_HOME");
-    if (pnpmHome) directories.push(pnpmHome);
-    directories.push(pathFlavor.join(localAppData, "pnpm"));
+    pnpm([
+      value("PNPM_HOME"),
+      pathFlavor.join(localAppData, "pnpm"),
+      pathFlavor.join(appData, "pnpm"),
+    ]);
     return directories;
   }
 
@@ -71,6 +87,13 @@ export function versionManagerBinaryDirectories(context: VersionManagerContext):
   versioned(pathFlavor.join(asdfHome, "installs", "nodejs"), "bin");
   directories.push(pathFlavor.join(asdfHome, "shims"));
 
+  const xdgDataHome = value("XDG_DATA_HOME")?.trim();
+  const miseHome =
+    value("MISE_DATA_DIR") ??
+    pathFlavor.join(xdgDataHome || pathFlavor.join(home, ".local", "share"), "mise");
+  versioned(pathFlavor.join(miseHome, "installs", "node"), "bin");
+  directories.push(pathFlavor.join(miseHome, "shims"));
+
   const nodenvHome = value("NODENV_ROOT") ?? pathFlavor.join(home, ".nodenv");
   versioned(pathFlavor.join(nodenvHome, "versions"), "bin");
   directories.push(pathFlavor.join(nodenvHome, "shims"));
@@ -79,10 +102,12 @@ export function versionManagerBinaryDirectories(context: VersionManagerContext):
 
   directories.push(pathFlavor.join(home, ".bun", "bin"));
 
-  const pnpmHome = value("PNPM_HOME");
-  if (pnpmHome) directories.push(pnpmHome);
-  directories.push(pathFlavor.join(home, "Library", "pnpm"));
-  directories.push(pathFlavor.join(home, ".local", "share", "pnpm"));
+  pnpm([
+    value("PNPM_HOME"),
+    xdgDataHome ? pathFlavor.join(xdgDataHome, "pnpm") : undefined,
+    pathFlavor.join(home, "Library", "pnpm"),
+    pathFlavor.join(home, ".local", "share", "pnpm"),
+  ]);
 
   // Homebrew keg-only Node.js formulae (node@22, node@24) are never on PATH.
   for (const prefix of ["/opt/homebrew/opt", "/usr/local/opt"]) {

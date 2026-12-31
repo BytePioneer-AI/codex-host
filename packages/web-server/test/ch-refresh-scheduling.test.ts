@@ -3,12 +3,32 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
+import { ChRealtime } from "../src/ch-realtime.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
+
+it("refreshes usage for a followed thread on compaction", (t) => {
+  const host = new FakeChChannel();
+  const updates: string[] = [];
+  const realtime = new ChRealtime(host.realtime, {
+    thread: async () => {},
+    usage: (id) => updates.push(id),
+    catalog: async () => {},
+    connection: () => {},
+    reset: () => {},
+    error: (_, error) => {
+      throw error;
+    },
+  });
+  t.after(() => realtime.close());
+  realtime.follow("thread");
+  host.changed("thread", "thread/compacted");
+  assert.deepEqual(updates, ["thread"]);
+});
 
 async function settle() {
   for (let i = 0; i < 8; i++) await new Promise<void>((resolve) => setImmediate(resolve));
@@ -147,6 +167,28 @@ it("refreshes on lifecycle notifications and reconnect instead of waiting for th
     await b.tick(100);
     assert.equal(b.directoryReads().length, 1, method);
   }
+  const waitForAdded = (sessionId: string) => {
+    const origEmit = b.events.emit.bind(b.events);
+    let resolve = () => {};
+    let settled = false;
+    const done = new Promise<void>((res) => {
+      resolve = res;
+    });
+    b.events.emit = (event, ...args) => {
+      origEmit(event, ...args);
+      if (
+        !settled &&
+        event === "api-session/added" &&
+        (args[0] as { sessionId?: string } | undefined)?.sessionId === sessionId
+      ) {
+        settled = true;
+        b.events.emit = origEmit;
+        resolve();
+      }
+    };
+    return done;
+  };
+  const newUnsectionedAdded = waitForAdded("new-unsectioned");
   host.add("new-unsectioned", b.root);
   host.changed("new-unsectioned", "thread/started");
   for (const listener of host.listeners) {
@@ -156,6 +198,8 @@ it("refreshes on lifecycle notifications and reconnect instead of waiting for th
     });
   }
   await b.tick(100);
+  await newUnsectionedAdded;
+  await settle();
   assert.ok(b.workspaces.ownerOf("new-unsectioned"));
   const projectPath = join(b.root, "moved-project");
   host.projectSnapshot.projects.push({ id: "moved", name: "Moved", rootPaths: [projectPath] });

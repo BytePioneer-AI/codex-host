@@ -151,6 +151,9 @@ func TestServeFlagValidation(t *testing.T) {
 		{"--monthly-quota", "-10GB"},
 		{"--daily-quota", "10XB"},
 		{"--rate", "bad"},
+		{"--soft-max-conns", "-1"},
+		{"--soft-bandwidth", "-3Mbps"},
+		{"--soft-bandwidth", "not-a-rate"},
 		{"--billing-day", "0"},
 		{"--billing-day", "29"},
 		{"--open", "--data-dir", t.TempDir(), "--status-path", "/v2/status"},
@@ -172,5 +175,15 @@ func TestServeFlagValidation(t *testing.T) {
 		if err := run(args, &stdout, &stderr); err == nil {
 			t.Fatalf("expected error for args %v, got nil", args)
 		}
+	}
+}
+
+func TestSelfUpdateHelpReturnsNil(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"self-update", "--help"}, &stdout, &stderr); err != nil {
+		t.Fatalf("self-update --help returned error: %v (stderr=%s)", err, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "Usage of codexhost-relay-v2 self-update:") {
+		t.Fatalf("expected usage output on stderr, got %q", stderr.String())
 	}
 }

@@ -86,12 +86,27 @@ type Children = PropsRenderSlots<
 
 /** What the panel reports to the frame: drawn or not, and whether it wants a track. */
 export interface SidebarRightPresentation {
+  /** The session whose seat is reporting this presentation, when known. */
+  readonly sessionId?: SessionId;
   /** Whether the panel is drawn at all. */
   readonly shown: boolean;
   /** Whether the drawn panel wants the conversation to make room for it. */
   readonly track: boolean;
   /** Whether the panel fills the viewport, independently of its retained track. */
   readonly fullscreen: boolean;
+}
+
+/**
+ * Guard rightbar presentation updates so a departing seat's layout cleanup only
+ * closes the frame when no other session has already taken over as active.
+ */
+export function shouldApplyRightbarPresentation(
+  presentation: Pick<SidebarRightPresentation, "sessionId" | "shown">,
+  mountedSessionId: SessionId | undefined,
+): boolean {
+  if (presentation.sessionId === undefined) return true;
+  if (presentation.shown) return mountedSessionId === presentation.sessionId;
+  return mountedSessionId === undefined || mountedSessionId === presentation.sessionId;
 }
 
 /** What this package needs from its host beyond the framework shares. */
@@ -454,7 +469,7 @@ function PanelChrome({
             actions.toggleExpanded(sessionId);
           }}
         >
-          <IconPanelLeftOutlineRegular className={css.collapseGlyph} />
+          <IconPanelLeftOutlineRegular size={18} className={css.collapseGlyph} />
         </button>
       </Tooltip>
     </>
@@ -609,6 +624,7 @@ export function RightbarSeat({
   viewportWidth,
   canShow,
   trackedCenterWidth,
+  phone,
   bindSwipeNavigation,
   setExpandedFromSwipe,
   useStore,
@@ -636,7 +652,7 @@ export function RightbarSeat({
   const splitWorkspace = useSplitWorkspace((snapshot) => snapshot);
   const surface = useStore((state) => state.bySession[sessionId]);
   const shown = active && surface !== undefined && surface.layout.expanded;
-  const autoFullscreen = viewportWidth < 768;
+  const autoFullscreen = phone === true || viewportWidth < 768;
   const fullscreen = autoFullscreen || surface?.layout.mode === "fullscreen";
   const visiblePaneCount = splitWorkspace.panes.length;
   const effectiveTrackedCenterWidth = trackedCenterWidth ?? Math.max(0, viewportWidth - width);
@@ -685,7 +701,9 @@ export function RightbarSeat({
         }
       }
       for (const target of nextTargets) {
-        target.setAttribute("data-sidebar-right-motion-target", "");
+        if (!target.hasAttribute("data-sidebar-right-motion-target")) {
+          target.setAttribute("data-sidebar-right-motion-target", "");
+        }
       }
       motionTargets = nextTargets;
       lastOffset = Number.NaN;
@@ -807,7 +825,7 @@ export function RightbarSeat({
               )
           : [];
       if (entering.length === 0) {
-        syncPresentation({ shown, track, fullscreen });
+        syncPresentation({ sessionId, shown, track, fullscreen });
         return;
       }
       // Cancellation can replace the transition or remove it for reduced motion.
@@ -826,10 +844,10 @@ export function RightbarSeat({
     () =>
       active
         ? () => {
-            syncPresentation({ shown: false, track: false, fullscreen: false });
+            syncPresentation({ sessionId, shown: false, track: false, fullscreen: false });
           }
         : undefined,
-    [syncPresentation, active],
+    [syncPresentation, active, sessionId],
   );
 
   // The Tab domain is not synced here: the controller adopted this session's

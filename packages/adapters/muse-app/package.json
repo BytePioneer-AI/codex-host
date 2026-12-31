@@ -1,0 +1,27 @@
+{
+  "name": "@codexhost/adapter-muse-app",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist",
+    "manifest.json",
+    "assets",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./plugin": {
+      "types": "./dist/plugin.d.ts",
+      "import": "./dist/plugin.js"
+    }
+  },
+  "dependencies": {
+    "@codexhost/harness-adapter": "0.0.0",
+    "@codexhost/shared-contracts": "0.0.0",
+    "ws": "^8.19.0"
+  }
+}

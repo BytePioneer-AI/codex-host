@@ -227,13 +227,14 @@
   width: 100%;
 }
 
+/* Always-visible actions (touch or fit-to-width) need their own row so
+   they cannot cover the last column heading. */
 .tableActions {
-  position: absolute;
-  top: 4px;
-  right: 0;
-  z-index: 2;
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-bottom: 4px;
 }
 
 .tableCopyButton {
@@ -245,6 +246,7 @@
   padding: 0;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-button-floating-fill);
   color: var(--dsw-alias-label-secondary);
   box-shadow: var(--dsw-control-shadow);
@@ -271,6 +273,24 @@
   color: var(--dsw-alias-state-success-primary);
 }
 
+.tableFitButtonActive {
+  color: var(--dsw-alias-brand-primary);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary) 12%,
+    var(--dsw-alias-button-floating-fill)
+  );
+}
+
+.tableFitButtonActive:hover {
+  color: var(--dsw-alias-brand-primary);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary) 18%,
+    var(--dsw-alias-button-floating-hover)
+  );
+}
+
 .tableCopyButton:focus-visible {
   outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 2px;
@@ -292,6 +312,13 @@
 }
 
 @media (hover: hover) {
+  .tableBlock:not([data-fit-width="true"]) > .tableActions {
+    position: absolute;
+    top: 4px;
+    right: 0;
+    z-index: 2;
+  }
+
   .tableActions {
     opacity: 0;
     pointer-events: none;
@@ -300,16 +327,17 @@
 
   .tableBlock:hover .tableActions,
   .tableBlock:focus-within .tableActions,
-  .tableBlock[data-copied="true"] .tableActions {
+  .tableBlock[data-copied="true"] .tableActions,
+  .tableBlock[data-fit-width="true"] .tableActions {
     opacity: 1;
     pointer-events: auto;
   }
 }
 
-@media (hover: none) {
-  /* Reserve space for the always-visible 28px copy button on touch devices. */
-  .markdown:not(.compact) .tableScroll.tableFill th:last-child {
-    padding-right: 36px;
+@media (pointer: coarse) {
+  .tableCopyButton {
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 
@@ -330,33 +358,12 @@
   overscroll-behavior-x: contain;
 }
 
-/* Hover-capable inputs reveal wide-table bars on hover or keyboard focus;
-   touch inputs retain native horizontal scrolling. Chromium never repaints state-conditioned
-   scrollbar STYLES (neither hover-conditioned `::-webkit-scrollbar*` rules
-   nor a :hover `scrollbar-color` change reaches the painted bar), so the
-   toggle is `overflow-x` itself — a layout change repaints reliably. The
-   resting padding matches the themed bar's height on the WebKit scrollbar
-   path. There, `scroll` reserves that height even when the table fits.
-   Other engines and overlay scrollbars may reserve a different height.
-   Wheel and trackpad scrolling need the pointer over the table, which is
-   already the hover that re-enables scrolling. */
+/* Hide only the thumb. Swapping padding for a scrollbar shifts the text
+   below the table when zoom rounds their heights differently. */
 @media (hover: hover) {
-  .tableScroll:global(.md-table-wide) {
-    overflow-x: hidden;
-    padding-bottom: var(--dsh-scrollbar-width, 5px);
+  .tableBlock:not(:hover, :focus-within) > .tableScroll:global(.md-table-wide) {
+    --dsh-scrollbar-thumb: transparent;
   }
-
-  .tableScroll:global(.md-table-wide):hover {
-    overflow-x: scroll;
-    padding-bottom: 0;
-  }
-}
-
-/* Keep this after the hover-capable resting rule so keyboard focus also wins
-   when the pointer is outside the table. */
-.tableScroll:global(.md-table-wide):focus-visible {
-  overflow-x: scroll;
-  padding-bottom: 0;
 }
 
 /* Chromium keyboard-focuses scrollable containers by default; the ring uses
@@ -415,6 +422,42 @@
 
 .tableScroll table code {
   font-size: 11px;
+}
+
+.tableScroll.tableFit {
+  overflow-x: hidden;
+}
+
+.tableScroll.tableFit table {
+  width: 100%;
+  max-width: 100%;
+  table-layout: fixed;
+}
+
+.tableScroll.tableFit th,
+.tableScroll.tableFit td {
+  min-width: 0;
+  max-width: none;
+  padding: 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.tableScroll.tableFit th:first-child,
+.tableScroll.tableFit td:first-child {
+  padding-left: 0;
+}
+
+.tableScroll.tableFit th:last-child,
+.tableScroll.tableFit td:last-child {
+  padding-right: 0;
+}
+
+.tableScroll.tableFit table code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .markdown > *:first-child,
@@ -668,10 +711,6 @@
   pointer-events: none;
   user-select: none;
 }
-.imageSpinner {
-  flex: none;
-  animation: markdown-image-spin 0.9s linear infinite;
-}
 .markdown > p:first-child > .imageButton:first-child {
   margin-top: 0;
 }
@@ -726,11 +765,6 @@
     transform: translateX(100%);
   }
 }
-@keyframes markdown-image-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 @keyframes markdown-image-reveal {
   from {
     opacity: 0;
@@ -742,7 +776,6 @@
 @media (prefers-reduced-motion: reduce) {
   .imageButtonLoading::before,
   .imageFrameLoading::before,
-  .imageSpinner,
   .imageReveal {
     animation: none;
   }
@@ -760,6 +793,32 @@
   margin: 12px 0;
 }
 .imageGrid .imageButton {
+  margin: 0;
+}
+.video {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: min(320px, 50vh);
+  margin: 12px 0;
+  box-sizing: border-box;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-skeleton);
+  object-fit: contain;
+}
+.markdown > p:first-child > .video:first-child {
+  margin-top: 0;
+}
+.markdown > p:last-child > .video:last-child {
+  margin-bottom: 0;
+}
+.markdown li:not(:last-child) > .video:last-child,
+.markdown li:not(:last-child) > p:last-child > .video:last-child {
+  margin-bottom: 12px;
+}
+.imageGrid .video {
   margin: 0;
 }
 .markdown li:not(:last-child) > .imageGrid:last-child {

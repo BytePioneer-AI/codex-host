@@ -86,10 +86,15 @@ describe("UI style scanning", () => {
   it("rejects libraries that overlap the library table", () => {
     expect(
       findOverlappingDependencies({
-        dependencies: { "lucide-react": "^1.0.0", "framer-motion": "^12.0.0" },
+        dependencies: {
+          "@solar-icons/react": "^2.8.0",
+          "lucide-react": "^1.0.0",
+          "framer-motion": "^12.0.0",
+        },
         devDependencies: { tailwindcss: "^4.0.0" },
       }),
     ).toEqual([
+      { name: "lucide-react", concern: "icons" },
       { name: "framer-motion", concern: "animation" },
       { name: "tailwindcss", concern: "components and styling" },
     ]);

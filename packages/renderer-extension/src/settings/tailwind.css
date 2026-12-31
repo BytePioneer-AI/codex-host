@@ -10,6 +10,8 @@
   --color-black: #000000;
   --color-settings-bg: var(--settings-bg);
   --color-settings-panel: var(--settings-panel);
+  --color-settings-control-fill: var(--settings-control-fill);
+  --color-settings-subpanel-fill: var(--settings-subpanel-fill);
   --color-settings-surface: var(--settings-surface);
   --color-settings-surface-hover: var(--settings-surface-hover);
   --color-settings-inset: var(--settings-inset);
@@ -23,7 +25,13 @@
   --color-settings-focus: var(--settings-focus);
   --color-settings-primary: var(--settings-primary);
   --color-settings-primary-text: var(--settings-primary-text);
+  --color-settings-tinted-fill: var(--settings-tinted-fill);
+  --color-settings-tinted-hover: var(--settings-tinted-hover);
+  --color-settings-tinted-label: var(--settings-tinted-label);
   --color-settings-warning: var(--settings-warning);
   --color-settings-danger: var(--settings-danger);
   --color-settings-success: var(--settings-success);
+  --shadow-settings-card: var(--settings-card-shadow);
+  --shadow-settings-control: var(--settings-control-shadow);
+  --shadow-settings-control-hover: var(--settings-control-shadow-hover);
 }

@@ -1,4 +1,5 @@
 import {
+  link,
   lstat,
   mkdir,
   open,
@@ -7,10 +8,12 @@ import {
   realpath,
   rename,
   rm,
+  unlink,
   writeFile,
   type FileHandle,
 } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import type { BigIntStats } from "node:fs";
 import path from "node:path";
 
 import {
@@ -25,6 +28,12 @@ const STATUS_FILE = "status-v1.json";
 const UPDATER_LOG_FILE = "updater.log";
 const TERMINAL_PHASES = new Set(["succeeded", "failed"]);
 const WINDOWS_RENAME_RETRY_DELAYS_MS = [10, 30, 70, 150, 300] as const;
+
+export const OPERATION_ARTIFACT_FILES = {
+  "windows-installer": "update.exe",
+  "macos-dmg": "update.dmg",
+  "linux-archive": "update.tar.gz",
+} as const;
 
 export interface DiscoveredUpdateStatus {
   statusPath: string;
@@ -122,6 +131,7 @@ export async function cleanupTerminalUpdateState(
 ): Promise<void> {
   const now = Math.floor((options.now ?? Date.now()) / 1000);
   const retentionSeconds = options.retentionSeconds ?? 7 * 24 * 60 * 60;
+  const artifacts: { file: string; updatedAt: number }[] = [];
   let entries;
   try {
     entries = await readdir(stateDirectory, { withFileTypes: true });
@@ -135,13 +145,27 @@ export async function cleanupTerminalUpdateState(
     const directory = path.join(stateDirectory, entry.name);
     const statusPath = path.join(directory, STATUS_FILE);
     try {
+      if (!(await regularFile(statusPath))) continue;
       const status = parseUpdateStatus(JSON.parse(await readFile(statusPath, "utf8")));
-      if (TERMINAL_PHASES.has(status.phase) && now - status.updatedAt > retentionSeconds) {
+      if (!TERMINAL_PHASES.has(status.phase)) continue;
+      if (now - status.updatedAt > retentionSeconds) {
         await rm(directory, { recursive: true, force: true });
+        continue;
       }
+      if (status.installation === "npm" || !entry.name.startsWith(`update-${status.version}-`))
+        continue;
+      const file = path.join(directory, OPERATION_ARTIFACT_FILES[status.installation]);
+      if (await regularFile(file)) artifacts.push({ file, updatedAt: status.updatedAt });
     } catch {
       // Preserve malformed state for bounded diagnostics rather than deleting unknown files.
     }
+  }
+
+  // Keep one installer for manual recovery. A failed download may have no package at all.
+  artifacts.sort((a, b) => b.updatedAt - a.updatedAt || a.file.localeCompare(b.file));
+  for (const { file } of artifacts.slice(1)) {
+    // A busy installer can be retried on the next check.
+    await unlink(file).catch(() => undefined);
   }
 }
 
@@ -212,7 +236,58 @@ function processIsAlive(processId: number): boolean {
     process.kill(processId, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+// Host and standalone Console can both recover the same pre-preparation lock. Pin the
+// inspected inode so a late contender cannot unlink the next update's live lock.
+async function removeUnpreparedLock(
+  file: string,
+  inspected: string,
+  original: BigIntStats,
+): Promise<void> {
+  const directory = path.dirname(file);
+  const prefix = `${path.basename(file)}.recover-`;
+  for (const entry of await readdir(directory)) {
+    if (!entry.startsWith(prefix)) continue;
+    const pid = Number(entry.slice(prefix.length).split("-")[0]);
+    if (Number.isSafeInteger(pid) && pid > 0 && !processIsAlive(pid)) {
+      try {
+        await rm(path.join(directory, entry), { force: true });
+      } catch {
+        // A claim we cannot remove still pins the lock. Leave it busy until the next recovery.
+        return;
+      }
+    }
+  }
+  const claim = `${file}.recover-${process.pid}-${randomUUID()}`;
+  try {
+    await link(file, claim);
+  } catch {
+    // If we cannot own a claim (e.g. hard links are unsupported), leave the lock busy.
+    return;
+  }
+  try {
+    const pinned = await lstat(claim, { bigint: true });
+    if (
+      !pinned.isFile() ||
+      pinned.ino === 0n ||
+      pinned.ino !== original.ino ||
+      pinned.dev !== original.dev ||
+      pinned.nlink !== 2n ||
+      (await readFile(claim, "utf8")) !== inspected
+    ) {
+      return;
+    }
+    const current = await lstat(file, { bigint: true });
+    if (current.ino !== pinned.ino || current.dev !== pinned.dev) return;
+    await unlink(file);
+  } catch (error) {
+    // If the lock vanished, a different contender already recovered it.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  } finally {
+    await rm(claim, { force: true });
   }
 }
 
@@ -310,8 +385,17 @@ export async function recoverUpdateOperationLock(stateDirectory: string): Promis
     let ownerPid: unknown;
     let statusPath: unknown;
     let remoteUpdate = false;
+    let inspected: string;
+    let original: BigIntStats;
     try {
-      const value = JSON.parse(await readFile(lockPath, "utf8")) as Record<string, unknown>;
+      const handle = await open(lockPath, "r");
+      try {
+        original = await handle.stat({ bigint: true });
+        inspected = await handle.readFile("utf8");
+      } finally {
+        await handle.close();
+      }
+      const value = JSON.parse(inspected) as Record<string, unknown>;
       ownerPid = value.ownerPid;
       statusPath = value.statusPath;
       remoteUpdate = value.remoteUpdate === true;
@@ -319,13 +403,14 @@ export async function recoverUpdateOperationLock(stateDirectory: string): Promis
       return;
     }
     if (
-      remoteUpdate &&
+      (remoteUpdate || statusPath === null) &&
       typeof ownerPid === "number" &&
       Number.isSafeInteger(ownerPid) &&
       ownerPid > 0 &&
       !processIsAlive(ownerPid)
     ) {
-      await rm(lockPath, { force: true });
+      if (remoteUpdate) await rm(lockPath, { force: true });
+      else await removeUnpreparedLock(lockPath, inspected, original);
     } else {
       if (typeof statusPath !== "string" || !path.isAbsolute(statusPath)) return;
       try {

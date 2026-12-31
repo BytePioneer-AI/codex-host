@@ -1,0 +1,14 @@
+{
+  "history.back": "Back",
+  "history.forward": "Forward",
+  "panels.customizeHeading": "Show in sidebar",
+  "panels.label": "Global panels",
+  "panels.settings.description": "Drag the handles to reorder entries. Click a name to show or hide it.",
+  "panels.settings.reorder": "Reorder {label}",
+  "panels.settings.reset": "Reset defaults",
+  "panels.settings.title": "Sidebar navigation entries",
+  "session.new": "New Session",
+  "session.new.label": "New session",
+  "toggle.collapse": "Collapse sidebar",
+  "toggle.open": "Open sidebar"
+}

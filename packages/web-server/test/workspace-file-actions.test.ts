@@ -7,6 +7,7 @@ import { getActiveResourcesInfo } from "node:process";
 import { test } from "node:test";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { DshWebServices } from "../src/dsh-web-services.ts";
+import { ProjectAccess } from "../src/project-access.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcRegistry, StreamRegistry, type StreamSink } from "../src/transport.ts";
 import {
@@ -35,12 +36,18 @@ test("a missing Launcher does not leave a timer keeping Node alive", async () =>
 
 test("downloads original binary, HTML and empty files with attachment headers; refuses unknown sessions and directories", async () => {
   const root = await mkdtemp(join(tmpdir(), "ch-file-actions-"));
+  const deletedRoot = join(root, "deleted-cwd");
   const server = createServer((request, response) => {
     void downloadWorkspaceFile(
       request,
       response,
       new URL(request.url ?? "/", "http://localhost"),
-      (id) => (id === "known" ? root : undefined),
+      (id) => {
+        if (id === "known") return root;
+        if (id === "projectless") return "";
+        if (id === "deleted-cwd") return deletedRoot;
+        return undefined;
+      },
     );
   });
   try {
@@ -68,8 +75,17 @@ test("downloads original binary, HTML and empty files with attachment headers; r
       assert.equal(head.headers.get("content-length"), String(bytes.length));
       assert.equal((await head.arrayBuffer()).byteLength, 0);
     }
+    // Projectless and deleted-cwd sessions can download absolute paths while refusing relative paths & unknown sessions
+    const absFile = join(root, "index.html");
+    for (const sessionId of ["projectless", "deleted-cwd"] as const) {
+      const ok = await fetch(`${base}/?${new URLSearchParams({ sessionId, path: absFile })}`);
+      assert.equal(ok.status, 200);
+      assert.equal(await ok.text(), "<script>alert(1)</script>");
+    }
     for (const query of [
       { sessionId: "unknown", path: "index.html" },
+      { sessionId: "unknown", path: absFile },
+      { sessionId: "projectless", path: "index.html" },
       { sessionId: "known", path: "." },
       { sessionId: "known", path: "missing" },
     ])
@@ -80,6 +96,37 @@ test("downloads original binary, HTML and empty files with attachment headers; r
     );
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("project links follow source folders added and removed in Web workspace settings", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "ch-shared-roots-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const primary = join(root, "primary");
+  const extra = join(root, "extra");
+  await mkdir(primary);
+  await mkdir(extra);
+  const file = join(extra, "notes.txt");
+  await writeFile(file, "notes");
+  const workspaces = new Workspaces(new DataDir(root), primary);
+  const { workspaceId } = workspaces.create(primary).workspace;
+  workspaces.attachSession("member", workspaceId, primary);
+  const project = new ProjectAccess(workspaces, workspaceId);
+  await workspaces.updateWorkspace(workspaceId, { rootPaths: [primary, extra] });
+  assert.equal(await project.resolveFile("member", primary, file), await realpath(file));
+  await workspaces.updateWorkspace(workspaceId, { rootPaths: [primary] });
+  assert.equal(await project.resolveFile("member", primary, file), undefined);
+});
+
+test("project ticket churn only evicts downloads from that link", () => {
+  const tickets = new WorkspaceDownloadTickets();
+  const issue = (owner: string) => tickets.issue({ owner, sessionId: "s", path: "file.txt" });
+  const full = issue("full");
+  const sibling = issue("project:b");
+  const oldest = issue("project:a");
+  for (let i = 0; i < 256; i++) issue("project:a");
+  assert.ok(tickets.resolve(full));
+  assert.ok(tickets.resolve(sibling));
+  assert.equal(tickets.resolve(oldest), undefined);
 });
 
 test("download tickets stay scoped to one file, expire, and drop when their owner is revoked", async () => {
@@ -95,7 +142,7 @@ test("download tickets stay scoped to one file, expire, and drop when their owne
         void issueWorkspaceDownloadTicket(
           response,
           Buffer.concat(chunks).toString("utf8"),
-          (id) => (id === "known" ? root : undefined),
+          (id) => (id === "known" ? root : id === "projectless" ? "" : undefined),
           tickets,
           "token-a",
         );
@@ -112,7 +159,7 @@ test("download tickets stay scoped to one file, expire, and drop when their owne
       request,
       response,
       url,
-      (id) => (id === "known" ? root : undefined),
+      (id) => (id === "known" ? root : id === "projectless" ? "" : undefined),
       grant,
     );
   });
@@ -165,11 +212,25 @@ test("download tickets stay scoped to one file, expire, and drop when their owne
       401,
     );
 
-    // Missing files and directories cannot mint tickets.
+    // Known projectless sessions can mint and redeem download tickets for absolute paths
+    const absTicketRes = await fetch(`${base}/ticket`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: "projectless", path: join(root, "dialogue.mp3") }),
+    });
+    assert.equal(absTicketRes.status, 200);
+    const { ticket: absTicket } = (await absTicketRes.json()) as { ticket: string };
+    const absRedeem = await fetch(`${base}/download?ticket=${encodeURIComponent(absTicket)}`);
+    assert.equal(absRedeem.status, 200);
+    assert.equal(await absRedeem.text(), "audio-bytes");
+
+    // Missing files, directories, projectless relative paths, and unknown sessions cannot mint tickets.
     for (const bad of [
       { sessionId: "known", path: "missing.mp3" },
       { sessionId: "known", path: "." },
+      { sessionId: "projectless", path: "dialogue.mp3" },
       { sessionId: "unknown", path: "dialogue.mp3" },
+      { sessionId: "unknown", path: join(root, "dialogue.mp3") },
     ]) {
       const reply = await fetch(`${base}/ticket`, {
         method: "POST",
@@ -320,7 +381,30 @@ test(
         "reveal-file",
         await realpath(sibling),
       ]);
-      await assert.rejects(openWorkspaceFile(launcher, sibling), /regular files/u);
+      // Non-reveal open supports directories and macOS bundle-style directories (.xcodeproj/.rtfd/.app)
+      assert.deepEqual(await openWorkspaceFile(launcher, sibling), { opened: true });
+      assert.deepEqual(JSON.parse(await readFile(receipt, "utf8")), [
+        "open-file",
+        await realpath(sibling),
+      ]);
+      const bundleDir = join(root, "Demo.xcodeproj");
+      await mkdir(bundleDir);
+      assert.deepEqual(await openWorkspaceFile(launcher, bundleDir), { opened: true });
+      assert.deepEqual(JSON.parse(await readFile(receipt, "utf8")), [
+        "open-file",
+        await realpath(bundleDir),
+      ]);
+      // Selecting a specific application remains restricted to regular files.
+      await assert.rejects(openWorkspaceFile(launcher, sibling, undefined, "/Apps/Viewer.app"), {
+        code: "gateway/bad-request",
+      });
+      await assert.rejects(openWorkspaceFile(launcher, bundleDir, undefined, "/Apps/Xcode.app"), {
+        code: "gateway/bad-request",
+      });
+      // Special non-file, non-directory nodes (e.g. character device /dev/null) remain rejected
+      await assert.rejects(openWorkspaceFile(launcher, "/dev/null"), {
+        code: "gateway/bad-request",
+      });
       await assert.rejects(openWorkspaceFile(launcher, join(root, "missing"), "reveal"), /ENOENT/u);
       await assert.rejects(openWorkspaceFile(launcher, "relative.html"), /absolute/u);
     } finally {

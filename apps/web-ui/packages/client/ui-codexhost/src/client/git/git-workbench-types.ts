@@ -45,6 +45,7 @@ export {
   type WebGitPullParams,
   type WebGitPushParams,
   type WebGitRemoveRepoParams,
+  type WebGitRemoveWorktreeParams,
   type WebGitReposParams,
   type WebGitReposResult,
   type WebGitStageParams,

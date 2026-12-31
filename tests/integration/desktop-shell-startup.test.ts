@@ -1,8 +1,13 @@
-import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import path from "node:path";
 
 import { describe, expect, it } from "vitest";
+
+import {
+  installMainWorldBridge,
+  type MainWorldShellEvent,
+  type MainWorldWindow,
+  type PreloadBridgeTransport,
+} from "../../apps/desktop-shell/src/preload/main-world-bridge.ts";
 
 // `jsdom` ships without type declarations and this project has no `@types/jsdom`,
 // so resolve it through CommonJS and type the small surface the tests use.
@@ -30,22 +35,20 @@ type JsdomConstructor = new (
 
 const { JSDOM } = createRequire(import.meta.url)("jsdom") as { JSDOM: JsdomConstructor };
 
-const root = path.resolve(import.meta.dirname, "../..");
-const SHELL_SCRIPT = readFileSync(
-  path.join(root, "apps/desktop-shell/src-tauri/src/init_script.js"),
-  "utf8",
-);
 const MAIN_PAGE = "http://127.0.0.1:4400/?token=secret";
 
 const HOME_ORIGIN = "http://127.0.0.1:4400";
 const HOME_ORIGIN_NONCE = "test-home-origin-nonce";
 
 const CONFIG = {
-  appOrigin: "tauri://localhost",
+  appOrigin: "codexhost-app://localhost",
   onboarding: "/onboarding.html",
   loading: "/loading.html",
   isWindows: false,
   isMacos: false,
+  supportsNativeDownloads: true,
+  supportsSidebarBrowser: false,
+  sidebarBrowserVersion: 1,
   zoomLadder: [100],
   initialZoomPercent: 100,
   bootId: "",
@@ -76,6 +79,7 @@ interface Harness {
   readonly fallbackLookups: string[];
   readonly registrations: Registration[];
   readonly invokeCalls: string[];
+  emit(event: MainWorldShellEvent): void;
   report(details: {
     message?: string;
     filename?: string;
@@ -116,17 +120,25 @@ function createHarness(options: HarnessOptions): Harness {
   const cacheDeletes: string[] = [];
   const fallbackLookups: string[] = [];
   const registrations: Registration[] = [];
+  const transportListeners = new Set<(event: MainWorldShellEvent) => void>();
 
-  (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
-    invoke: (command: string, args: { diagnostic?: Diagnostic }) => {
+  const transport: PreloadBridgeTransport = {
+    invoke: (command: string, args?: Record<string, unknown>) => {
       invokeCalls.push(command);
       if (options.invoke === "throw") throw new Error("ipc boom");
       if (options.invoke === "reject") return Promise.reject(new Error("ipc rejected"));
-      if (command === "startup_diagnostic_report" && args.diagnostic) {
-        diagnostics.push(args.diagnostic);
+      if (command === "startup_diagnostic_report" && args?.diagnostic) {
+        diagnostics.push(args.diagnostic as Diagnostic);
       }
       return Promise.resolve(undefined);
     },
+    subscribe: (listener) => {
+      transportListeners.add(listener);
+      return () => {
+        transportListeners.delete(listener);
+      };
+    },
+    getFolderPath: () => "",
   };
 
   Object.defineProperty(window, "caches", {
@@ -192,13 +204,16 @@ function createHarness(options: HarnessOptions): Harness {
     document.getElementById("root")?.appendChild(document.createElement("span"));
   }
 
-  window.eval(
-    `${SHELL_SCRIPT}\n__codexhostDesktopShellInit(${JSON.stringify({
+  installMainWorldBridge(
+    window as unknown as MainWorldWindow,
+    window.document as unknown as Document,
+    transport,
+    {
       ...CONFIG,
       isMacos: options.isMacos ?? false,
       homeOrigin: options.homeOrigin === undefined ? CONFIG.homeOrigin : options.homeOrigin,
       homeOriginNonce: options.homeOriginNonce ?? CONFIG.homeOriginNonce,
-    })});\n`,
+    },
   );
 
   return {
@@ -209,6 +224,9 @@ function createHarness(options: HarnessOptions): Harness {
     fallbackLookups,
     registrations,
     warns,
+    emit(event) {
+      for (const listener of [...transportListeners]) listener(event);
+    },
     report(details) {
       const event = new window.ErrorEvent("error", {
         message: details.message ?? "Uncaught Error: boom",
@@ -274,8 +292,8 @@ describe("desktop shell startup script", () => {
   });
 
   it.each([
-    ["onboarding page", "tauri://localhost/onboarding.html"],
-    ["loading page", "tauri://localhost/loading.html"],
+    ["onboarding page", "codexhost-app://localhost/onboarding.html"],
+    ["loading page", "codexhost-app://localhost/loading.html"],
     ["blank document", "about:blank"],
     ["media preview route", "http://127.0.0.1:4400/api/file?path=%2Ftmp%2Fpreview.png"],
   ])("does nothing on the %s", async (_label, url) => {
@@ -306,8 +324,7 @@ describe("desktop shell startup script", () => {
     ).body.appendChild(frame);
     const frameWindow = frame.contentWindow as unknown as JsdomWindowLike & {
       top: unknown;
-      __TAURI_INTERNALS__: unknown;
-      __codexhostDesktopShellInit?: (config: unknown) => void;
+      __CODEXHOST_DESKTOP_SHELL__?: unknown;
     };
     expect(frameWindow.top).not.toBe(frameWindow);
 
@@ -316,12 +333,21 @@ describe("desktop shell startup script", () => {
       configurable: true,
       value: { delete: (name: string) => cacheDeletes.push(name) },
     });
-    frameWindow.__TAURI_INTERNALS__ = { invoke: () => Promise.resolve(undefined) };
-    frameWindow.eval(`${SHELL_SCRIPT}\n__codexhostDesktopShellInit(${JSON.stringify(CONFIG)});`);
+    const transport: PreloadBridgeTransport = {
+      invoke: () => Promise.resolve(undefined),
+      subscribe: () => () => {},
+      getFolderPath: () => "",
+    };
+    installMainWorldBridge(
+      frameWindow as unknown as MainWorldWindow,
+      frameWindow.document as unknown as Document,
+      transport,
+      CONFIG,
+    );
     await settle();
 
     expect(cacheDeletes).toEqual([]);
-    expect(frameWindow.__codexhostDesktopShellInit).toBeTypeOf("function");
+    expect(frameWindow.__CODEXHOST_DESKTOP_SHELL__).toBeUndefined();
   });
 
   it("reports startup errors with the loopback origin and without the token", () => {
@@ -421,14 +447,43 @@ describe("desktop shell startup script", () => {
   it.each([["reject"], ["throw"]] as const)(
     "keeps a failing %s report from escaping into the page",
     async (mode) => {
-      const harness = createHarness({ url: MAIN_PAGE, invoke: mode });
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason);
+      };
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const harness = createHarness({ url: MAIN_PAGE, invoke: mode });
 
-      expect(() => harness.report({ message: "startup failed" })).not.toThrow();
-      await settle();
+        expect(() => harness.report({ message: "startup failed" })).not.toThrow();
+        await settle();
 
-      expect(harness.warns).toEqual(["Desktop startup diagnostic could not be reported"]);
+        expect(unhandled).toEqual([]);
+        expect(
+          harness.invokeCalls.filter((command) => command === "startup_diagnostic_report"),
+        ).toHaveLength(1);
+        expect(harness.diagnostics).toEqual([]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
     },
   );
+
+  it("uninstalls local bridges and stops diagnostics when host switches away from homeOrigin", () => {
+    const harness = createHarness({ url: MAIN_PAGE });
+    const win = harness.window as unknown as Record<string, unknown>;
+    expect(win.__codexhostNotifications).toBeDefined();
+    expect(win.__codexhostFonts).toBeDefined();
+    expect(win.__DSH_HOST_PATHS__).toBeDefined();
+
+    harness.emit({ type: "home-origin", origin: "http://127.0.0.1:54321" });
+    harness.report({ message: "after remote host switch" });
+
+    expect(win.__codexhostNotifications).toBeUndefined();
+    expect(win.__codexhostFonts).toBeUndefined();
+    expect(win.__DSH_HOST_PATHS__).toBeUndefined();
+    expect(harness.diagnostics).toEqual([]);
+  });
 
   it("does not install local diagnostics or bridges on a different loopback origin", () => {
     const harness = createHarness({ url: "http://127.0.0.1:54321/?token=remote" });

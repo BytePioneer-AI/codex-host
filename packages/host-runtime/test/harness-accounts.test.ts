@@ -6,6 +6,8 @@ import {
   inspectHarnessAccount,
   inspectHarnessAccounts,
   listHarnessAccountSources,
+  listedHarnessAccounts,
+  projectAccountInspection,
 } from "../src/harness-accounts.js";
 
 const snapshot: HarnessAccountSnapshot = {
@@ -16,6 +18,33 @@ const snapshot: HarnessAccountSnapshot = {
 const adapter = (id: string) => new FakeHarnessAdapter(harnessIdSchema.parse(id));
 
 describe("read-only Harness accounts", () => {
+  it("drops both account caches and pending reads when the native login changes", async () => {
+    const pending = Promise.withResolvers<HarnessAccountSnapshot | null>();
+    let version = "first";
+    const inspectAccount = vi.fn(async () => (version === "first" ? snapshot : null));
+    const native = Object.assign(adapter("grok"), {
+      inspectAccount,
+      accountCacheVersion: () => version,
+    });
+    const cache = new HarnessAccountInspectionCache();
+    const silent = { allowCredentialRefresh: false };
+    expect((await cache.inspect(native, [], true)).account).toEqual(snapshot);
+    expect((await cache.inspect(native, [], false, silent)).account).toEqual(snapshot);
+    inspectAccount.mockReturnValueOnce(pending.promise);
+    const previous = cache.inspect(native, [], true);
+    version = "second";
+    expect((await cache.inspect(native, [], false, silent)).account).toBeNull();
+    expect((await cache.inspect(native, [])).account).toBeNull();
+    pending.resolve(snapshot);
+    expect((await previous).account).toBeNull();
+    expect((await cache.inspect(native, [])).account).toBeNull();
+    native.accountCacheVersion = () => {
+      throw new Error("unavailable login metadata");
+    };
+    inspectAccount.mockResolvedValue(snapshot);
+    expect((await cache.inspect(native, [])).account).toBeNull();
+  });
+
   it("lists only progressive account sources with their plugin display names", () => {
     const ready = Object.assign(adapter("sample-agent"), {
       inspectAccount: vi.fn(async () => snapshot),
@@ -150,6 +179,44 @@ describe("read-only Harness accounts", () => {
     const native = Object.assign(adapter("sample-agent"), { inspectAccount });
     expect((await inspectHarnessAccounts([native], [])).accounts).toHaveLength(1);
     expect(await inspectHarnessAccounts([native], [])).toEqual({ accounts: [] });
+  });
+
+  it("carries a cached fallback through inspection without changing legacy list rows", async () => {
+    const cached = { ...snapshot, freshness: "cached" as const, billingSourceId: "provider:A" };
+    const native = Object.assign(adapter("workbuddy"), { inspectAccounts: async () => [cached] });
+    const result = await inspectHarnessAccount(native, [], 12_000, { refresh: true });
+    expect(result.account).toEqual(cached);
+    const group = { ...result, accounts: [cached, { ...cached, billingSourceId: "provider:B" }] };
+    const legacy = projectAccountInspection(group);
+    expect(legacy.account).toEqual(snapshot);
+    expect(legacy.accounts).toEqual([snapshot, snapshot]);
+    expect(projectAccountInspection(group, true).accounts?.[0]).toEqual(cached);
+    expect(listedHarnessAccounts(result)).toEqual([
+      { ...snapshot, harnessId: "workbuddy", harnessName: "workbuddy" },
+    ]);
+  });
+
+  it("isolates source reads from aggregate snapshots, including invalidation during a read", async () => {
+    const cache = new HarnessAccountInspectionCache();
+    const a = { ...snapshot, billingSourceId: "provider:A" };
+    const b = { ...snapshot, billingSourceId: "provider:B" };
+    const newer = { ...a, plan: "new" };
+    const held = Promise.withResolvers<HarnessAccountSnapshot[]>();
+    const inspectAccounts = vi.fn(async (): Promise<HarnessAccountSnapshot[]> => [a, b]);
+    const native = Object.assign(adapter("pi"), { inspectAccounts });
+    const target = { billingSourceId: a.billingSourceId };
+    await cache.inspect(native, []);
+    inspectAccounts.mockResolvedValueOnce([newer]);
+    expect((await cache.inspect(native, [], true, target)).account).toEqual(newer);
+    expect(inspectAccounts).toHaveBeenLastCalledWith({ refresh: true, ...target });
+    expect((await cache.inspect(native, [])).accounts).toEqual([newer, b]);
+    inspectAccounts.mockReturnValueOnce(held.promise);
+    const pending = cache.inspect(native, [], true, target);
+    cache.invalidate(native.harnessId);
+    await cache.inspect(native, [], true);
+    held.resolve([newer]);
+    await pending;
+    expect((await cache.inspect(native, [])).accounts).toEqual([a, b]);
   });
 
   it("keeps every Billing Source reported by one Harness", async () => {
@@ -432,5 +499,29 @@ describe("Harness Account cache invalidation and change notification", () => {
     await expect(cache.inspect(native, [], true)).resolves.toMatchObject({ account: snapshot });
     expect(healthy).toHaveBeenCalledOnce();
     expect(last).toHaveBeenCalledOnce();
+  });
+
+  it("reuses a fresh credential-enabled cached snapshot for read-only callers while explicit refresh probes again", async () => {
+    let now = 1_000;
+    const inspectAccount = vi
+      .fn<() => Promise<HarnessAccountSnapshot | null>>()
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce(next);
+    const native = Object.assign(adapter("pi"), { inspectAccount });
+    const cache = new HarnessAccountInspectionCache(15_000, () => now);
+
+    expect((await cache.inspect(native, [])).account).toEqual(snapshot);
+    expect(inspectAccount).toHaveBeenCalledTimes(1);
+
+    // Within TTL, a read-only caller reuses the fresh credential-enabled snapshot without probing again.
+    now += 2_000;
+    expect(
+      (await cache.inspect(native, [], false, { allowCredentialRefresh: false })).account,
+    ).toEqual(snapshot);
+    expect(inspectAccount).toHaveBeenCalledTimes(1);
+
+    // Explicit refresh still bypasses cache and probes the adapter.
+    expect((await cache.inspect(native, [], true)).account).toEqual(next);
+    expect(inspectAccount).toHaveBeenCalledTimes(2);
   });
 });

@@ -11,6 +11,7 @@ import {
   IconMicrophoneOutlineMedium,
   IconStopFillMedium,
   shouldAutoFocusTextInput,
+  StateDot,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
@@ -21,6 +22,7 @@ import {
   type VoiceInputState,
 } from "./voice-input.ts";
 import {
+  canFinishVoiceClip,
   fallbackVoiceTranslate,
   getCachedVoiceStatusSnapshot,
   isVoiceLive,
@@ -265,7 +267,7 @@ export function VoiceRecorder({
   locked: boolean;
   layout: "inline" | "strip";
 }) {
-  const recording = state.phase === "recording";
+  const canFinish = canFinishVoiceClip(state.phase);
   const levels = state.levels ?? [];
   const status = t(
     state.phase === "permission"
@@ -291,10 +293,10 @@ export function VoiceRecorder({
         </button>
       </Tooltip>
       <span className={css.meter}>
-        {recording ? (
-          state.silent ? (
+        {canFinish ? (
+          state.phase === "paused" || state.silent ? (
             <span className={css.quiet} role="status">
-              {t("voice.silent")}
+              {t(state.phase === "paused" ? "voice.paused" : "voice.silent")}
             </span>
           ) : (
             <svg className={css.wave} viewBox="0 0 96 24" aria-hidden="true">
@@ -312,7 +314,7 @@ export function VoiceRecorder({
           )
         ) : (
           <span className={css.status} role="status" title={status}>
-            <span className={css.spinner} aria-hidden="true" />
+            <StateDot state="ongoing" size={12} inheritColor />
             <span className={css.statusText}>{status}</span>
           </span>
         )}
@@ -326,7 +328,7 @@ export function VoiceRecorder({
             type="button"
             className={css.send}
             aria-label={t("voice.send")}
-            disabled={locked || !recording}
+            disabled={locked || !canFinish}
             onMouseDown={keepDesktopFocus}
             onClick={(event) => {
               blurFocusedComposerOnTouch(event.currentTarget.ownerDocument);
@@ -344,7 +346,7 @@ export function VoiceRecorder({
           type="button"
           className={css.done}
           aria-label={t("voice.stop")}
-          disabled={!recording}
+          disabled={!canFinish}
           onMouseDown={keepDesktopFocus}
           onClick={(event) => {
             blurFocusedComposerOnTouch(event.currentTarget.ownerDocument);

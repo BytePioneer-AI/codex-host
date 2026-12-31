@@ -21,6 +21,7 @@
  * SOFTWARE.
  */
 import {
+  Fragment,
   useRef,
   useState,
   type ComponentPropsWithRef,
@@ -29,10 +30,19 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import clsx from "clsx";
+import { Tooltip } from "./Tooltip.tsx";
 import css from "./ColorPickerPanel.module.css";
 
 /** A preset swatch: hex value or value + display/accessible label. */
-export type ColorPreset = string | { value: string; label: string; active?: boolean };
+export type ColorPreset =
+  | string
+  | {
+      value: string;
+      label: string;
+      active?: boolean;
+      /** Draw a subtle hairline divider after this swatch (e.g. separating Default from named colors). */
+      separatorAfter?: boolean;
+    };
 
 export type ColorPickerPanelProps = Omit<
   ComponentPropsWithRef<"div">,
@@ -224,8 +234,8 @@ export function ColorPickerPanel({
 
   const presetList = (presets ?? []).map((entry) =>
     typeof entry === "string"
-      ? { value: entry, label: entry.toUpperCase(), active: undefined }
-      : entry,
+      ? { value: entry, label: entry.toUpperCase(), active: undefined, separatorAfter: false }
+      : { ...entry, separatorAfter: entry.separatorAfter ?? false },
   );
   const activePresetIndex = presetList.findIndex((entry) => {
     if (entry.active !== undefined) return entry.active;
@@ -259,65 +269,71 @@ export function ColorPickerPanel({
             const isLight = parsed ? isLightColor(parsed) : false;
             const checked = index === activePresetIndex;
             return (
-              <button
-                key={`${preset.value}-${index}`}
-                type="button"
-                role="radio"
-                className={clsx(css.preset, isLight && css.presetLight)}
-                aria-checked={checked}
-                aria-label={preset.label}
-                title={preset.label}
-                tabIndex={index === (activePresetIndex >= 0 ? activePresetIndex : 0) ? 0 : -1}
-                style={{ "--clp-preset": preset.value } as CSSProperties}
-                onClick={() => {
-                  if (onPresetSelect) {
-                    onPresetSelect(preset, index);
-                    const parsedPreset = parseColor(preset.value);
-                    if (parsedPreset) setHsv(toHsva(parsedPreset, hsv.h, hsv.s));
-                    return;
-                  }
-                  const parsedPreset = parseColor(preset.value);
-                  if (parsedPreset) updateHsv(toHsva(parsedPreset, hsv.h, hsv.s));
-                }}
-                onKeyDown={(event) => {
-                  const dir =
-                    event.key === "ArrowRight" || event.key === "ArrowDown"
-                      ? 1
-                      : event.key === "ArrowLeft" || event.key === "ArrowUp"
-                        ? -1
-                        : null;
-                  const target =
-                    event.key === "Home"
-                      ? 0
-                      : event.key === "End"
-                        ? presetList.length - 1
-                        : dir !== null
-                          ? (index + dir + presetList.length) % presetList.length
-                          : null;
-                  if (target === null) return;
-                  event.preventDefault();
-                  const next = event.currentTarget.parentElement?.children[target] as
-                    HTMLButtonElement | undefined;
-                  next?.focus();
-                  next?.click();
-                }}
-              >
-                {checked && (
-                  <svg
-                    viewBox="0 0 16 16"
-                    width="14"
-                    height="14"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
+              <Fragment key={`${preset.value}-${index}`}>
+                <Tooltip label={preset.label} side="top" portal delayMs={100}>
+                  <button
+                    type="button"
+                    role="radio"
+                    className={clsx(css.preset, isLight && css.presetLight)}
+                    aria-checked={checked}
+                    aria-label={preset.label}
+                    tabIndex={index === (activePresetIndex >= 0 ? activePresetIndex : 0) ? 0 : -1}
+                    style={{ "--clp-preset": preset.value } as CSSProperties}
+                    onClick={() => {
+                      if (onPresetSelect) {
+                        onPresetSelect(preset, index);
+                        const parsedPreset = parseColor(preset.value);
+                        if (parsedPreset) setHsv(toHsva(parsedPreset, hsv.h, hsv.s));
+                        return;
+                      }
+                      const parsedPreset = parseColor(preset.value);
+                      if (parsedPreset) updateHsv(toHsva(parsedPreset, hsv.h, hsv.s));
+                    }}
+                    onKeyDown={(event) => {
+                      const dir =
+                        event.key === "ArrowRight" || event.key === "ArrowDown"
+                          ? 1
+                          : event.key === "ArrowLeft" || event.key === "ArrowUp"
+                            ? -1
+                            : null;
+                      const target =
+                        event.key === "Home"
+                          ? 0
+                          : event.key === "End"
+                            ? presetList.length - 1
+                            : dir !== null
+                              ? (index + dir + presetList.length) % presetList.length
+                              : null;
+                      if (target === null) return;
+                      event.preventDefault();
+                      const radios =
+                        event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+                          'button[role="radio"]',
+                        );
+                      const next = radios?.[target];
+                      next?.focus();
+                      next?.click();
+                    }}
                   >
-                    <path d="M3.5 8.5L6.5 11.5L12.5 5" />
-                  </svg>
-                )}
-              </button>
+                    {checked && (
+                      <svg
+                        viewBox="0 0 16 16"
+                        width="11"
+                        height="11"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M3.5 8.5L6.5 11.5L12.5 5" />
+                      </svg>
+                    )}
+                  </button>
+                </Tooltip>
+                {preset.separatorAfter && <span className={css.presetDivider} aria-hidden="true" />}
+              </Fragment>
             );
           })}
         </div>

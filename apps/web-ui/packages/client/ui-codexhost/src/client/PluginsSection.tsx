@@ -1,12 +1,5 @@
-import {
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type KeyboardEvent,
-} from "react";
+import { useId, useMemo, useState, useSyncExternalStore } from "react";
+import { SlidingTabs, type SlidingTabOption } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import { PluginsIcon } from "./PluginsIcon.tsx";
 import { PanelCloseButton } from "./PanelCloseButton.tsx";
@@ -16,7 +9,7 @@ import {
   type WebExtensionsFace,
 } from "./WebExtensionsSection.tsx";
 import { HostExtensionPageView } from "./HostExtensionPageView.tsx";
-import { ExtensionIcon } from "./WebExtensionCard.tsx";
+import { ExtensionIcon, IconLoadsPaused } from "./WebExtensionCard.tsx";
 import {
   DESKTOP_CONTENT_LOCALE_STORAGE_KEY,
   WEB_CONTENT_LOCALE_STORAGE_KEY,
@@ -25,12 +18,15 @@ import {
   writeStoredContentLocalePreference,
 } from "./extensions-host-adapter.ts";
 import type { PluginsNavigation } from "./plugins-navigation.ts";
+import { pluginPageKey, usePluginPageSwitch } from "./use-plugin-page-switch.ts";
 import {
   extensionPageIconUrl,
   extensionPageTitle,
   toExtensionLocale,
 } from "./web-extensions-helpers.ts";
 import css from "./PluginsSection.module.css";
+
+const CENTER_TAB_VALUE = "__center__";
 
 export interface PluginsSectionFace extends Pick<WebExtensionsFace, "locale" | "colorScheme"> {
   navigation: PluginsNavigation;
@@ -55,6 +51,7 @@ export function PluginsSection({
     navigation.store.subscribe,
     navigation.store.getSnapshot,
   );
+  const { shownPage, pendingPage, showPage } = usePluginPageSwitch(selectedPage, pages);
   const systemLocale = toExtensionLocale(useSyncExternalStore(locale.subscribe, locale.get));
   const [contentLocalePref, setContentLocalePref] = useState(readContentLocalePreference);
   const contentLocale = contentLocalePref === "system" ? systemLocale : contentLocalePref;
@@ -73,89 +70,68 @@ export function PluginsSection({
 
   const id = useId();
   const panelId = `${id}-panel`;
-  const tabId = (pageId?: string) =>
-    pageId === undefined ? `${id}-center` : `${id}-page-${pageId}`;
-  const selectedTabId = tabId(selectedPage?.id);
-  const activeTab = useRef<HTMLButtonElement>(null);
   const hasTabs = pages.length > 0;
-  useEffect(() => {
-    if (hasTabs) activeTab.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [hasTabs, selectedTabId]);
+  const activeTabValue = selectedPage?.id ?? CENTER_TAB_VALUE;
+  const activeTabLabel =
+    selectedPage === null
+      ? t("extensions.centerTab")
+      : extensionPageTitle(selectedPage.manifest, contentLocale);
 
-  const tabs = [null, ...pages];
-  const moveTab = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    let next: number;
-    switch (event.key) {
-      case "ArrowLeft":
-        next = (index + tabs.length - 1) % tabs.length;
-        break;
-      case "ArrowRight":
-        next = (index + 1) % tabs.length;
-        break;
-      case "Home":
-        next = 0;
-        break;
-      case "End":
-        next = tabs.length - 1;
-        break;
-      default:
-        return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    event.currentTarget.parentElement
-      ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
-      .item(next)
-      ?.focus({ preventScroll: true });
-    navigation.selectPage(tabs[next] ?? null);
-  };
+  const tabOptions = useMemo<readonly SlidingTabOption<string>[]>(
+    () => [
+      {
+        value: CENTER_TAB_VALUE,
+        label: t("extensions.centerTab"),
+        icon: <PluginsIcon size={16} updateAvailable={hasUpdates} />,
+        title: t("extensions.centerTab"),
+        controls: panelId,
+      },
+      ...pages.map((page) => {
+        const title = extensionPageTitle(page.manifest, contentLocale);
+        return {
+          value: page.id,
+          label: title,
+          icon: <ExtensionIcon src={extensionPageIconUrl(page)} size="sidebar" />,
+          title,
+          controls: panelId,
+        };
+      }),
+    ],
+    [contentLocale, hasUpdates, pages, panelId, t],
+  );
 
   return (
     <div
       className={css.root}
       data-plugins-section
-      data-standalone={selectedPage !== null || undefined}
+      data-standalone={shownPage !== null || undefined}
     >
       {/* The head row owns the window drag over its own box: the strip above the
           content, plus the page tabs when there are any. */}
       <div className={css.head} data-window-drag>
         {hasTabs && (
           <div className={css.tabBar}>
-            <div className={css.tabList} role="tablist" aria-label={t("extensions.pageTabsLabel")}>
-              {tabs.map((page, index) => {
-                const selected = page?.id === selectedPage?.id;
-                const title =
-                  page === null
-                    ? t("extensions.centerTab")
-                    : extensionPageTitle(page.manifest, contentLocale);
-                return (
-                  <button
-                    key={tabId(page?.id)}
-                    id={tabId(page?.id)}
-                    ref={selected ? activeTab : undefined}
-                    type="button"
-                    className={css.tab}
-                    role="tab"
-                    aria-selected={selected}
-                    aria-controls={panelId}
-                    tabIndex={selected ? 0 : -1}
-                    title={title}
-                    onClick={() => navigation.selectPage(page)}
-                    onKeyDown={(event) => moveTab(event, index)}
-                  >
-                    <span className={css.tabIcon} aria-hidden="true">
-                      {page === null ? (
-                        <PluginsIcon size={16} updateAvailable={hasUpdates} />
-                      ) : (
-                        <ExtensionIcon src={extensionPageIconUrl(page)} size="sidebar" />
-                      )}
-                    </span>
-                    <span className={css.tabLabel}>{title}</span>
-                  </button>
-                );
-              })}
-            </div>
-            {onClose !== undefined && <PanelCloseButton label={t("close")} onClose={onClose} />}
+            <SlidingTabs
+              className={css.pageTabs}
+              variant="underline"
+              size="md"
+              kind="tabs"
+              itemMaxWidth={240}
+              aria-label={t("extensions.pageTabsLabel")}
+              value={activeTabValue}
+              options={tabOptions}
+              onChange={(nextValue) => {
+                if (nextValue === CENTER_TAB_VALUE) {
+                  navigation.selectPage(null);
+                  return;
+                }
+                const target = pages.find((page) => page.id === nextValue) ?? null;
+                navigation.selectPage(target);
+              }}
+            />
+            {onClose !== undefined && (
+              <PanelCloseButton className={css.closeButton} label={t("close")} onClose={onClose} />
+            )}
           </div>
         )}
       </div>
@@ -163,34 +139,50 @@ export function PluginsSection({
         className={css.panel}
         id={hasTabs ? panelId : undefined}
         role={hasTabs ? "tabpanel" : undefined}
-        aria-labelledby={hasTabs ? selectedTabId : undefined}
+        aria-label={hasTabs ? activeTabLabel : undefined}
         tabIndex={hasTabs ? 0 : undefined}
       >
-        <WebExtensionsSection
-          t={t}
-          adapter={webAdapter}
-          locale={locale}
-          colorScheme={colorScheme}
-          contentLocale={contentLocale}
-          contentLocalePref={contentLocalePref}
-          selectContentLocale={selectContentLocale}
-          selectedPage={selectedPage}
-          selectPage={navigation.selectPage}
-          renderStandalonePage={(page, catalogIcon) => (
-            <HostExtensionPageView
-              key={`${page.id}:${page.activationId}:${page.digest}`}
-              item={page}
-              catalogIcon={catalogIcon}
-              locale={locale}
-              colorScheme={colorScheme}
-              contentLocale={contentLocale}
-              t={t}
-            />
-          )}
-          hasPageTabs={hasTabs}
-          onClose={hasTabs ? undefined : onClose}
-          onUpdatesChange={navigation.setHasUpdates}
-        />
+        <IconLoadsPaused.Provider value={pendingPage !== null}>
+          <WebExtensionsSection
+            t={t}
+            adapter={webAdapter}
+            locale={locale}
+            colorScheme={colorScheme}
+            contentLocale={contentLocale}
+            contentLocalePref={contentLocalePref}
+            selectContentLocale={selectContentLocale}
+            selectedPage={shownPage}
+            selectPage={navigation.selectPage}
+            renderStandalonePages={(catalogIcon) =>
+              [shownPage, pendingPage].map(
+                (page) =>
+                  page && (
+                    <div
+                      key={pluginPageKey(page)}
+                      className={css.standalone}
+                      data-web-extensions
+                      data-page-open={page.id}
+                      data-pending={page === pendingPage || undefined}
+                    >
+                      <HostExtensionPageView
+                        item={page}
+                        pending={page === pendingPage}
+                        catalogIcon={catalogIcon(page.id)}
+                        locale={locale}
+                        colorScheme={colorScheme}
+                        contentLocale={contentLocale}
+                        onMounted={showPage}
+                        t={t}
+                      />
+                    </div>
+                  ),
+              )
+            }
+            hasPageTabs={hasTabs}
+            onClose={hasTabs ? undefined : onClose}
+            onUpdatesChange={navigation.setHasUpdates}
+          />
+        </IconLoadsPaused.Provider>
       </div>
     </div>
   );

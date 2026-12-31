@@ -1,8 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { mergeThreadListPages, listSortSeconds } from "./delegation-thread-list-merge.js";
-import { jsonValueSchema } from "@codexhost/shared-contracts";
+import { hostThreadIdSchema, jsonValueSchema } from "@codexhost/shared-contracts";
 import type { JsonObject } from "@codexhost/protocol-core";
+import type { ExternalThreadRepository } from "./external-thread-repository.js";
 import type { SharedThreadBridge } from "./shared-thread-bridge.js";
 import {
   DelegationControlError,
@@ -12,6 +13,46 @@ import {
 } from "./delegation-types.js";
 
 export const SHARED_DELEGATION_METHOD = "codexhost/shared-threads/delegation";
+
+const DELEGATION_ADMISSION_OPERATIONS: ReadonlySet<string> = new Set(["start", "send"]);
+
+/** Returns true when a shared delegation RPC request starts or sends new work. */
+export function isSharedDelegationAdmissionOperation(params: unknown): boolean {
+  if (!params || typeof params !== "object" || Array.isArray(params)) return false;
+  const operation = (params as { operation?: unknown }).operation;
+  return typeof operation === "string" && DELEGATION_ADMISSION_OPERATIONS.has(operation);
+}
+
+/** Repository-backed lineage and idempotency lookup hooks for `DelegationControlRegistration`. */
+export function delegationMetadataLookupHooks(
+  repository: Pick<
+    ExternalThreadRepository,
+    "getDelegationByChild" | "findDelegationByRequest" | "find"
+  >,
+): Pick<DelegationControlRegistration, "delegationParent" | "findDelegationByRequest"> {
+  return {
+    delegationParent: async (threadId) => {
+      const parsed = hostThreadIdSchema.safeParse(threadId);
+      if (!parsed.success) return undefined;
+      const record = await repository.getDelegationByChild(parsed.data);
+      return record?.parentHostThreadId;
+    },
+    findDelegationByRequest: async (requestId) => {
+      const record = await repository.findDelegationByRequest(requestId);
+      if (!record) return null;
+      const thread = await repository.find(record.childHostThreadId);
+      return {
+        delegationId: record.delegationId,
+        parentHostThreadId: record.parentHostThreadId,
+        childHostThreadId: record.childHostThreadId,
+        targetHarnessId: record.targetHarnessId as PersistedDelegationLookup["targetHarnessId"],
+        status: record.status,
+        taskDigest: record.taskDigest,
+        ...(thread ? { cwd: thread.cwd, title: thread.title } : {}),
+      };
+    },
+  };
+}
 const operations = [
   "listHarnesses",
   "inspect",

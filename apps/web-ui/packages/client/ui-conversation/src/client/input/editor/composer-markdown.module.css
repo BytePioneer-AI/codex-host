@@ -1,0 +1,433 @@
+/* Compact, restrained Markdown and ProseMirror surface styles for the main
+ * chat composer (desktop + 390px mobile, light + dark).
+ *
+ * All colors, font sizes, radii, and motion timings flow through --dsw-* and
+ * --dsh-content-font-size tokens so this module stays compliant with DESIGN.md. */
+
+.surface {
+  --composer-md-body-size: var(--dsh-content-font-size, var(--dsw-font-s-14-font-size));
+  --composer-md-sub-size: var(--dsh-content-font-size-secondary, var(--dsw-font-xs-13-font-size));
+  --composer-md-code-size: var(--dsw-font-markdown-code-font-size);
+  --composer-md-code-line-height: var(--dsw-font-markdown-code-block-line-height);
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* ==========================================================================
+ * 1. ProseMirror editor root & node-selection primitives
+ * ========================================================================== */
+
+.surface :global(.ProseMirror),
+.surface:global(.ProseMirror) {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--dsw-alias-label-primary);
+  caret-color: var(--dsw-alias-label-primary);
+  font-variant-ligatures: none;
+  white-space: break-spaces;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  outline: none;
+}
+
+.surface :global(.ProseMirror-hideselection) {
+  caret-color: transparent;
+}
+
+.surface :global(.ProseMirror-hideselection) *::selection {
+  background: transparent;
+}
+
+.surface :global(img.ProseMirror-separator) {
+  display: inline !important;
+  border: none !important;
+  margin: 0 !important;
+}
+
+.surface :global(.ProseMirror-selectednode) {
+  outline: 1.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 48%, transparent);
+  outline-offset: 1px;
+  border-radius: var(--dsw-radius-xs);
+  background-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  transition:
+    outline-color var(--dsw-duration-instant) var(--dsw-ease-out),
+    background-color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+/* ==========================================================================
+ * 2. Compact Markdown typography (sized for the ~14-line composer scrollport)
+ * ========================================================================== */
+
+.surface :global(.ProseMirror[data-composer-markdown]) p,
+.surface:global(.ProseMirror[data-composer-markdown]) p {
+  margin: 0 0 6px;
+}
+
+.surface :global(.ProseMirror) :where(h1, h2, h3, h4, h5, h6),
+.surface:global(.ProseMirror) :where(h1, h2, h3, h4, h5, h6) {
+  margin: 10px 0 4px;
+  font-family: var(--dsw-font-family);
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.surface :global(.ProseMirror) h1,
+.surface:global(.ProseMirror) h1 {
+  font-size: calc(var(--composer-md-body-size) + 2px);
+  line-height: 1.35;
+  letter-spacing: var(--dsw-tracking-heading);
+}
+
+.surface :global(.ProseMirror) h2,
+.surface:global(.ProseMirror) h2 {
+  margin: 9px 0 4px;
+  font-size: calc(var(--composer-md-body-size) + 1px);
+  line-height: 1.38;
+  letter-spacing: var(--dsw-tracking-heading);
+}
+
+.surface :global(.ProseMirror) h3,
+.surface:global(.ProseMirror) h3 {
+  margin: 8px 0 3px;
+  font-size: var(--composer-md-body-size);
+  line-height: 1.42;
+  letter-spacing: var(--dsw-tracking-ui);
+}
+
+.surface :global(.ProseMirror) h4,
+.surface:global(.ProseMirror) h4 {
+  margin: 6px 0 2px;
+  font-size: var(--composer-md-body-size);
+  font-weight: 500;
+  line-height: 1.42;
+}
+
+.surface :global(.ProseMirror) h5,
+.surface:global(.ProseMirror) h5,
+.surface :global(.ProseMirror) h6,
+.surface:global(.ProseMirror) h6 {
+  margin: 6px 0 2px;
+  font-size: var(--composer-md-sub-size);
+  line-height: 1.42;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.surface :global(.ProseMirror) h6,
+.surface:global(.ProseMirror) h6 {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.surface :global(.ProseMirror) :where(h1, h2, h3, h4, h5, h6) strong,
+.surface:global(.ProseMirror) :where(h1, h2, h3, h4, h5, h6) strong {
+  font-weight: inherit;
+}
+
+.surface :global(.ProseMirror) :where(h1, h2, h3, h4, h5, h6) code,
+.surface:global(.ProseMirror) :where(h1, h2, h3, h4, h5, h6) code {
+  font-size: inherit;
+}
+
+/* Lists (compact indents preserve reading width on 390px viewports) */
+
+.surface :global(.ProseMirror) :where(ul, ol),
+.surface:global(.ProseMirror) :where(ul, ol) {
+  margin: 4px 0 6px;
+  padding-inline-start: 20px;
+}
+
+.surface :global(.ProseMirror) ul,
+.surface:global(.ProseMirror) ul {
+  list-style-type: disc;
+}
+
+.surface :global(.ProseMirror) ul ul,
+.surface:global(.ProseMirror) ul ul {
+  list-style-type: circle;
+}
+
+.surface :global(.ProseMirror) ul ul ul,
+.surface:global(.ProseMirror) ul ul ul {
+  list-style-type: square;
+}
+
+.surface :global(.ProseMirror) ol,
+.surface:global(.ProseMirror) ol {
+  list-style-type: decimal;
+}
+
+.surface :global(.ProseMirror) li,
+.surface:global(.ProseMirror) li {
+  margin: 0;
+}
+
+.surface :global(.ProseMirror) li + li,
+.surface:global(.ProseMirror) li + li {
+  margin-top: 2px;
+}
+
+.surface :global(.ProseMirror) li::marker,
+.surface:global(.ProseMirror) li::marker {
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.surface :global(.ProseMirror) li > :where(ul, ol),
+.surface:global(.ProseMirror) li > :where(ul, ol) {
+  margin: 2px 0 0;
+  padding-inline-start: 16px;
+}
+
+.surface :global(.ProseMirror) li > p,
+.surface:global(.ProseMirror) li > p {
+  margin: 0 0 3px;
+}
+
+/* Blockquote */
+
+.surface :global(.ProseMirror) blockquote,
+.surface:global(.ProseMirror) blockquote {
+  margin: 6px 0;
+  padding: 1px 0 1px 10px;
+  border-inline-start: 2px solid var(--dsw-alias-border-l4);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.surface :global(.ProseMirror) blockquote blockquote,
+.surface:global(.ProseMirror) blockquote blockquote {
+  margin: 4px 0;
+  border-inline-start-color: var(--dsw-alias-border-l3);
+}
+
+/* Inline code */
+
+.surface :global(.ProseMirror) :not(pre) > code,
+.surface:global(.ProseMirror) :not(pre) > code {
+  display: inline;
+  box-sizing: border-box;
+  padding: 1px 5px;
+  border-radius: var(--dsw-radius-xs);
+  background-color: var(--dsw-alias-markdown-inline-code);
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-mono);
+  font-size: var(--composer-md-code-size);
+  font-variant-ligatures: none;
+  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* Code blocks */
+
+.surface :global(.ProseMirror) pre,
+.surface:global(.ProseMirror) pre {
+  box-sizing: border-box;
+  max-width: 100%;
+  margin: 6px 0;
+  padding: 8px 10px;
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background-color: var(--dsw-alias-markdown-code-block);
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-mono);
+  font-size: var(--composer-md-code-size);
+  line-height: var(--composer-md-code-line-height);
+  font-variant-ligatures: none;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+  tab-size: 2;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+}
+
+.surface :global(.ProseMirror) pre code,
+.surface:global(.ProseMirror) pre code {
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-ligatures: none;
+  white-space: inherit;
+  word-break: inherit;
+  overflow-wrap: inherit;
+}
+
+/* Horizontal rule */
+
+.surface :global(.ProseMirror) hr,
+.surface:global(.ProseMirror) hr {
+  display: block;
+  height: 0;
+  margin: 8px 0;
+  padding: 0;
+  border: 0;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+
+.surface :global(.ProseMirror) hr:global(.ProseMirror-selectednode),
+.surface:global(.ProseMirror) hr:global(.ProseMirror-selectednode) {
+  border-top-color: var(--dsw-alias-state-business-primary);
+  outline-offset: 2px;
+}
+
+/* Inline text semantics */
+
+.surface :global(.ProseMirror) a,
+.surface:global(.ProseMirror) a {
+  color: var(--dsw-alias-link);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--dsw-alias-link) 45%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  cursor: text;
+  transition: text-decoration-color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.surface :global(.ProseMirror) a:hover,
+.surface:global(.ProseMirror) a:hover {
+  text-decoration-color: var(--dsw-alias-link);
+}
+
+.surface :global(.ProseMirror) :where(strong, b),
+.surface:global(.ProseMirror) :where(strong, b) {
+  font-weight: 600;
+}
+
+.surface :global(.ProseMirror) :where(em, i),
+.surface:global(.ProseMirror) :where(em, i) {
+  font-style: italic;
+}
+
+.surface :global(.ProseMirror) :where(s, del),
+.surface:global(.ProseMirror) :where(s, del) {
+  color: var(--dsw-alias-label-secondary);
+  text-decoration: line-through;
+  text-decoration-color: var(--dsw-alias-label-tertiary);
+}
+
+/* Edge margin trims for root and nested block containers */
+
+.surface :global(.ProseMirror) > *:first-child,
+.surface:global(.ProseMirror) > *:first-child,
+.surface :global(.ProseMirror) blockquote > *:first-child,
+.surface:global(.ProseMirror) blockquote > *:first-child,
+.surface :global(.ProseMirror) li > *:first-child,
+.surface:global(.ProseMirror) li > *:first-child {
+  margin-top: 0;
+}
+
+.surface :global(.ProseMirror) > *:last-child,
+.surface:global(.ProseMirror) > *:last-child,
+.surface :global(.ProseMirror) blockquote > *:last-child,
+.surface:global(.ProseMirror) blockquote > *:last-child,
+.surface :global(.ProseMirror) li > *:last-child,
+.surface:global(.ProseMirror) li > *:last-child {
+  margin-bottom: 0;
+}
+
+/* ==========================================================================
+ * 3. Composer inline decorations (claimed /command & inline @/# references)
+ * ========================================================================== */
+
+.surface :global(.ProseMirror) [data-composer-claim],
+.surface:global(.ProseMirror) [data-composer-claim] {
+  color: var(--dsw-alias-state-business-primary);
+  font-weight: 500;
+  text-decoration: none;
+  border-radius: var(--dsw-radius-xs);
+}
+
+.surface :global(.ProseMirror) pre [data-composer-text-ref],
+.surface:global(.ProseMirror) pre [data-composer-text-ref] {
+  padding: 0;
+}
+
+/* ==========================================================================
+ * 4. Mobile & touch adaptation (>= 16px input floor prevents iOS Safari zoom)
+ * ========================================================================== */
+
+:global([data-phone]) .surface {
+  --composer-md-body-size: max(
+    var(--dsw-font-base-16-font-size),
+    var(--dsh-content-font-size, var(--dsw-font-s-14-font-size))
+  );
+  --composer-md-sub-size: var(--composer-md-body-size);
+  --composer-md-code-size: var(--composer-md-body-size);
+  --composer-md-code-line-height: 1.45;
+}
+
+:global([data-phone]) .surface :global(.ProseMirror),
+:global([data-phone]) .surface:global(.ProseMirror) {
+  font-size: var(--composer-md-body-size);
+}
+
+:global([data-phone]) .surface :global(.ProseMirror) :where(ul, ol),
+:global([data-phone]) .surface:global(.ProseMirror) :where(ul, ol) {
+  padding-inline-start: 18px;
+}
+
+:global([data-phone]) .surface :global(.ProseMirror) li > :where(ul, ol),
+:global([data-phone]) .surface:global(.ProseMirror) li > :where(ul, ol) {
+  padding-inline-start: 14px;
+}
+
+@media (max-width: 600px), (pointer: coarse) {
+  .surface {
+    --composer-md-body-size: max(
+      var(--dsw-font-base-16-font-size),
+      var(--dsh-content-font-size, var(--dsw-font-s-14-font-size))
+    );
+    --composer-md-sub-size: var(--composer-md-body-size);
+    --composer-md-code-size: var(--composer-md-body-size);
+    --composer-md-code-line-height: 1.45;
+  }
+
+  .surface :global(.ProseMirror),
+  .surface:global(.ProseMirror) {
+    font-size: var(--composer-md-body-size);
+  }
+
+  .surface :global(.ProseMirror) :where(ul, ol),
+  .surface:global(.ProseMirror) :where(ul, ol) {
+    padding-inline-start: 18px;
+  }
+
+  .surface :global(.ProseMirror) li > :where(ul, ol),
+  .surface:global(.ProseMirror) li > :where(ul, ol) {
+    padding-inline-start: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .surface :global(.ProseMirror-selectednode),
+  .surface :global(.ProseMirror) a,
+  .surface:global(.ProseMirror) a {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .surface :global(.ProseMirror-selectednode) {
+    outline-color: Highlight;
+    background-color: transparent;
+  }
+
+  .surface :global(.ProseMirror) blockquote,
+  .surface:global(.ProseMirror) blockquote {
+    border-inline-start-color: CanvasText;
+  }
+
+  .surface :global(.ProseMirror) pre,
+  .surface:global(.ProseMirror) pre,
+  .surface :global(.ProseMirror) :not(pre) > code,
+  .surface:global(.ProseMirror) :not(pre) > code {
+    border: 1px solid CanvasText;
+  }
+}

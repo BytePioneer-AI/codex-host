@@ -47,6 +47,8 @@ type Scenario =
   | "manual-compaction"
   | "manual-compaction-stalled"
   | "empty"
+  | "length-thinking"
+  | "length-text"
   | "tools"
   | "long-running"
   | "cancel"
@@ -89,6 +91,7 @@ class FakePiRpcProcess extends EventEmitter {
   holdAborts = false;
   holdPrompts = false;
   holdSteers = false;
+  sessionName: string | undefined = undefined;
   nativeStartAfterState: "agent_start" | "compaction_start" | null = null;
   #heldAborts: Record<string, unknown>[] = [];
   #heldStates: Record<string, unknown>[] = [];
@@ -365,6 +368,7 @@ class FakePiRpcProcess extends EventEmitter {
       this.#respond(command, {
         ...(this.#scenario === "missing-session-id" ? {} : { sessionId: this.#sessionId }),
         sessionFile: this.#sessionFile,
+        ...(this.sessionName === undefined ? {} : { sessionName: this.sessionName }),
         model: {
           provider: this.#provider,
           id:
@@ -523,7 +527,7 @@ class FakePiRpcProcess extends EventEmitter {
       this.#respond(command, {
         levels:
           this.#scenario === "malformed-thinking"
-            ? ["off", "invalid option"]
+            ? ["off", "invalid\noption"]
             : ["off", "low", "high"],
       });
       return;
@@ -864,6 +868,22 @@ class FakePiRpcProcess extends EventEmitter {
       this.#settleAgent();
       return;
     }
+    if (this.#scenario === "length-thinking" || this.#scenario === "length-text") {
+      const message = {
+        role: "assistant",
+        content: [
+          this.#scenario === "length-thinking"
+            ? { type: "thinking", thinking: "internal" }
+            : { type: "text", text: "partial" },
+        ],
+        stopReason: "length",
+      };
+      this.#output({ type: "message_start", message });
+      this.#output({ type: "message_end", message });
+      this.#output({ type: "turn_end", message, toolResults: [] });
+      this.#settleAgent();
+      return;
+    }
     if (this.#scenario === "empty") {
       this.#settleAgent();
       return;
@@ -1064,6 +1084,41 @@ function session(
     processAdapter,
   );
 }
+
+describe("Pi native session name", () => {
+  it("reads sessionName from get_state and forwards session_info_changed to the title handler", async () => {
+    const fake = new FakePiRpcProcess("manual-run");
+    fake.sessionName = "Refactor auth module";
+    const rpc = new PiRpcSession(
+      { cwd: process.cwd(), commandTimeoutMs: 2_000, closeTimeoutMs: 500 },
+      { spawn: () => fake as unknown as ChildProcessWithoutNullStreams },
+    );
+    const names: Array<string | null> = [];
+    rpc.setSessionTitleHandler((name) => names.push(name));
+    await rpc.start();
+    try {
+      expect(rpc.state.sessionName).toBe("Refactor auth module");
+      fake.emitFrame({ type: "session_info_changed", name: "Renamed session" });
+      fake.emitFrame({ type: "session_info_changed", name: "Renamed again" });
+      fake.emitFrame({ type: "session_info_changed" });
+      await waitFor(() => names.length === 3);
+      expect(names).toEqual(["Renamed session", "Renamed again", null]);
+      expect(rpc.state.sessionName).toBeNull();
+    } finally {
+      await rpc.close();
+    }
+  });
+
+  it("reports an unset sessionName as null rather than an absent state", async () => {
+    const rpc = session("manual-run");
+    await rpc.start();
+    try {
+      expect(rpc.state.sessionName).toBeNull();
+    } finally {
+      await rpc.close();
+    }
+  });
+});
 
 describe("Pi RPC child stdin", () => {
   it("faults the Session instead of throwing when the child closes stdin", async () => {
@@ -3000,13 +3055,26 @@ describe("Pi RPC Turn aggregation", () => {
     await rpc.close();
   });
 
-  it("rejects a settled Turn that has no displayable text, Tool, or native error", async () => {
-    const rpc = session("empty");
-    await rpc.start();
+  it.each([
+    ["empty", "settled without displayable output"],
+    ["length-thinking", "stopReason=length"],
+  ] as const)(
+    "reports the cause of a Turn with no displayable output (%s)",
+    async (scenario, reason) => {
+      const rpc = session(scenario);
+      await rpc.start();
+      await expect(rpc.runTurn("synthetic", () => undefined)).rejects.toThrow(reason);
+      await rpc.close();
+    },
+  );
 
-    await expect(rpc.runTurn("synthetic", () => undefined)).rejects.toThrow(
-      "settled without displayable output",
-    );
+  it("preserves displayable Pi text when the response hits the length limit", async () => {
+    const rpc = session("length-text");
+    await rpc.start();
+    await expect(rpc.runTurn("synthetic", () => undefined)).resolves.toMatchObject({
+      text: "partial",
+      cancelled: false,
+    });
     await rpc.close();
   });
 

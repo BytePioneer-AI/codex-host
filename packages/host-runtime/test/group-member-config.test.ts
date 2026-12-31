@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   groupRoomSchema,
+  harnessModelRefSchema,
+  harnessThinkingOptionIdSchema,
   harnessInspectionSchema,
   type GroupMember,
   type GroupRoom,
@@ -291,53 +293,44 @@ describe("group-member-config", () => {
     expect(idleAccess.selectPermissionMode).toHaveBeenCalledTimes(1);
   });
 
-  it("skips selectThinking when selectModel returns incompatible availableThinkingOptions, while preserving direct thinking-only updates", async () => {
-    const room = makeRoom();
-    const selectThinking = vi.fn(async (_threadId: string, thinkingOptionId: string) => ({
-      effectiveThinkingOptionId: thinkingOptionId as never,
-    }));
+  it("normalizes Thinking only after selecting the full explicit Model", async () => {
+    const model = harnessModelRefSchema.parse({ id: "alpha[thinking=true,context=1m,effort=low]" });
+    const base = harnessModelRefSchema.parse({ id: "alpha" });
+    let selected = false;
     const access: GroupMemberConfigAccess = {
-      inspectThread: vi.fn(async () => ({
-        effectiveModel: { id: "gemini-2.5-pro" as never },
-      })),
+      inspectThread: vi.fn(),
       inspectHarness: vi.fn(),
       isBusy: () => false,
-      selectModel: vi.fn(async (_threadId, model) => ({
-        effectiveModel: model,
-        availableThinkingOptions: [],
-      })),
-      selectThinking,
+      normalizeSelection: async () => ({
+        model: base,
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse(selected ? "high" : "legacy-high"),
+      }),
+      selectModel: async (_id, ref) => {
+        expect(ref).toEqual(model);
+        selected = true;
+        return {
+          effectiveModel: base,
+          availableThinkingOptions: [
+            { id: harnessThinkingOptionIdSchema.parse("high"), label: "High" },
+          ],
+        };
+      },
+      selectThinking: async (_id, id) => ({
+        effectiveThinkingOptionId: harnessThinkingOptionIdSchema.parse(id),
+      }),
       selectPermissionMode: vi.fn(),
     };
-
     const updated = await updateGroupMemberConfig(
-      room,
+      makeRoom(),
       {
         roomId: ROOM_ID,
-        memberId: MEMBER_CODEX_ID,
-        model: { id: "orchestrator-neon" as never },
-        thinkingOptionId: "high" as never,
+        memberId: MEMBER_PI_ID,
+        model,
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("legacy-high"),
       },
       access,
     );
-
-    expect(updated.configuration).toEqual({
-      effectiveModel: { id: "orchestrator-neon" },
-      availableThinkingOptions: [],
-    });
-    expect(selectThinking).not.toHaveBeenCalled();
-
-    // Explicit thinking-only update without model switch still calls selectThinking.
-    await updateGroupMemberConfig(
-      room,
-      {
-        roomId: ROOM_ID,
-        memberId: MEMBER_CODEX_ID,
-        thinkingOptionId: "high" as never,
-      },
-      access,
-    );
-    expect(selectThinking).toHaveBeenCalledTimes(1);
+    expect(updated.configuration.effectiveThinkingOptionId).toBe("high");
   });
 
   it("still forwards selectThinking errors when RPC passes the unchanged model with an unsupported thinkingOptionId", async () => {

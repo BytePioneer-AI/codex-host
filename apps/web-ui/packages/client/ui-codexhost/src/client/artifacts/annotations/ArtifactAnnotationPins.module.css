@@ -1,0 +1,109 @@
+/* 18px numbered annotation pins and floating inline note composer for diagram and web stages. */
+
+.layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 12;
+}
+
+.pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-bg-base);
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+  background: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-primary-foreground);
+  font: var(--dsw-font-xxxs-11);
+  font-variant-numeric: tabular-nums;
+  box-shadow: var(--dsw-elevation-panel-shadow);
+  cursor: pointer;
+  pointer-events: auto;
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.pin:hover {
+  transform: translate(-50%, -50%) scale(1.14);
+}
+
+.pin:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+
+.pinSent {
+  background: var(--dsw-alias-label-secondary);
+}
+
+.pinResolved {
+  background: var(--dsw-alias-state-success-primary);
+  opacity: 0.72;
+}
+
+.pinSelected {
+  transform: translate(-50%, -50%) scale(1.18);
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+
+.composer {
+  position: absolute;
+  z-index: 20;
+  width: min(320px, calc(100% - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--dsw-radius-lg);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: var(--dsw-elevation-prominent-shadow);
+  pointer-events: auto;
+}
+
+.composerContext {
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composerInput {
+  width: 100%;
+  min-height: 60px;
+  box-sizing: border-box;
+  padding: 7px 9px;
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-13);
+  resize: vertical;
+  outline: none;
+}
+
+.composerInput:focus {
+  border-color: var(--dsw-alias-brand-primary);
+}
+
+.composerActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pin {
+    transition: none;
+  }
+}

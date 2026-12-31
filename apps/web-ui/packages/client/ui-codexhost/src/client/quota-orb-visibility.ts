@@ -1,4 +1,43 @@
-import type { KnownHarnessAccountKeys } from "./ops-preferences-store.ts";
+import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
+import type { KnownHarnessAccountKeys, QuotaOrbEdge } from "./ops-preferences-store.ts";
+
+/**
+ * Whether a right-edge resting quota capsule should gently recess into a slim edge handle
+ * so it never overlaps the right edge of an expanded right sidebar (e.g. Sidebar Browser).
+ */
+export function shouldAvoidRightSidebarEdge(params: {
+  readonly rightSidebarExpanded: boolean;
+  readonly edge: QuotaOrbEdge | null;
+  readonly dockMode: "dragging" | "compact" | "expanded" | "tucked" | "floating";
+}): boolean {
+  return params.rightSidebarExpanded && params.edge === "right" && params.dockMode === "tucked";
+}
+
+/**
+ * Per-context mirror of `sidebarRight.expanded` so the floating quota orb can subscribe eagerly
+ * without delaying registration when `sidebarRight` binds asynchronously.
+ */
+export function createRightSidebarMirror(): {
+  readonly expanded: ObservableSnapshot<boolean>;
+  readonly bind: (source: ObservableSnapshot<boolean>) => () => void;
+} {
+  const store = createSnapshotStore<boolean>(false);
+  return {
+    expanded: store,
+    bind: (source) => {
+      const sync = (): void => {
+        const next = source.getSnapshot();
+        if (store.getSnapshot() !== next) store.set(next);
+      };
+      sync();
+      const off = source.subscribe(sync);
+      return () => {
+        off();
+        if (store.getSnapshot()) store.set(false);
+      };
+    },
+  };
+}
 
 /** Vertical pixels one orb occupies on the rail (28px orb + 8px list gap, module.css). */
 export const ORB_ROW_STEP_PX = 36;
@@ -127,7 +166,7 @@ export function buildQuotaProbeFilter(
   return {
     hiddenCodexKeys: new Set(
       hiddenAccounts
-        .filter((account) => account.harnessId === "codex")
+        .filter((account) => account.key.startsWith("codex:"))
         .map((account) => account.key),
     ),
     skippedHarnessIds,
@@ -150,8 +189,87 @@ export function shouldBlockLiveQuotaMerge(
   if (shouldSkipHarnessProbe(entry.harnessId, hiddenKeys, knownHarnessAccountKeys)) {
     return true;
   }
-  if (entry.harnessId === "codex" && hiddenAccounts.some((a) => a.harnessId === "codex")) {
+  if (entry.harnessId === "codex" && hiddenAccounts.some((a) => a.key.startsWith("codex:"))) {
     return !previous.some((account) => account.harnessId === "codex");
   }
   return false;
+}
+
+/**
+ * Placeholders and indistinguishable remote billing sources have no stable preference key.
+ */
+export function isSortableQuotaAccount(account: {
+  readonly isLivePlaceholder?: boolean;
+  readonly unstableKey?: boolean;
+}): boolean {
+  return !account.isLivePlaceholder && !account.unstableKey;
+}
+
+/**
+ * Applies a user-defined account key order on top of the default quota sort. Temporary live
+ * placeholders keep their default slots; only stable accounts are reordered into the remaining
+ * stable slots, with newly observed stable accounts following in their default relative order.
+ */
+export function orderQuotaOrbAccounts<
+  T extends { readonly accountKey: string; readonly isLivePlaceholder?: boolean },
+>(accounts: readonly T[], customOrder: readonly string[]): readonly T[] {
+  if (customOrder.length === 0 || accounts.length <= 1) return accounts;
+  const rankByKey = new Map<string, number>();
+  customOrder.forEach((key, index) => {
+    if (!rankByKey.has(key)) rankByKey.set(key, index);
+  });
+  if (rankByKey.size === 0) return accounts;
+  const stableAccounts = accounts.filter(isSortableQuotaAccount);
+  if (stableAccounts.length <= 1) return accounts;
+  if (!stableAccounts.some((account) => rankByKey.has(account.accountKey))) return accounts;
+  const sortedStable = [...stableAccounts].sort((left, right) => {
+    const leftRank = rankByKey.get(left.accountKey);
+    const rightRank = rankByKey.get(right.accountKey);
+    if (leftRank !== undefined && rightRank !== undefined) return leftRank - rightRank;
+    if (leftRank !== undefined) return -1;
+    if (rightRank !== undefined) return 1;
+    return 0;
+  });
+  let stableCursor = 0;
+  return accounts.map((account) =>
+    isSortableQuotaAccount(account) ? sortedStable[stableCursor++]! : account,
+  );
+}
+
+/**
+ * Computes the next persisted account order after moving `activeKey` to `overKey`'s slot among
+ * `visibleKeys`, preserving any hidden or temporarily absent keys in their saved positions.
+ */
+export function reorderQuotaOrbAccountKeys(
+  visibleKeys: readonly string[],
+  existingOrder: readonly string[],
+  activeKey: string,
+  overKey: string,
+): readonly string[] {
+  const from = visibleKeys.indexOf(activeKey);
+  const to = visibleKeys.indexOf(overKey);
+  if (from < 0 || to < 0 || from === to) return existingOrder;
+
+  const nextVisible = [...visibleKeys];
+  nextVisible.splice(from, 1);
+  nextVisible.splice(to, 0, activeKey);
+
+  const visibleSet = new Set(visibleKeys);
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  for (const key of existingOrder) {
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(key);
+    }
+  }
+  for (const key of visibleKeys) {
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(key);
+    }
+  }
+
+  let visibleCursor = 0;
+  return merged.map((key) => (visibleSet.has(key) ? nextVisible[visibleCursor++]! : key));
 }

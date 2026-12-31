@@ -1,5 +1,5 @@
 /** The fork action: one `sidebar.workspaces.session.menu.item` row. */
-import { IconBranchOutlineRegular, MenuItemButton } from "@deepseek-ai/dsh-client-ui-primitives";
+import { IconForkOutlineRegular, MenuItemButton } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ForkSessionInjected, SessionMenuItemProps } from "../contract/slots.ts";
 import { canForkSession } from "./capabilities.ts";
 
@@ -24,7 +24,7 @@ export function ForkSessionMenuItem({
   return (
     <MenuItemButton
       shortcut={shortcut}
-      icon={<IconBranchOutlineRegular />}
+      icon={<IconForkOutlineRegular />}
       onSelect={() => {
         setMenuOpen(false);
         forkSession(sessionId);

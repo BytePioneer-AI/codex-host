@@ -22,7 +22,11 @@ import { createHostWebOpener } from "./web-opener.js";
 import type { HostUpdateCoordinator } from "./update-coordinator.js";
 import type { HostReleaseAnnouncement } from "./release-announcement.js";
 import type { HostProductTelemetry } from "./product-telemetry.js";
-import { isDesktopContextVariable, withoutDesktopContext } from "./desktop-context-environment.js";
+import {
+  isDesktopContextVariable,
+  isHostBootstrapDiscoveryVariable,
+  withoutDesktopContext,
+} from "./desktop-context-environment.js";
 import type { HarnessAvailabilityCache } from "./availability-cache.js";
 import type { HarnessAccountInspectionCache } from "./harness-accounts.js";
 
@@ -53,6 +57,7 @@ function desktopContext(
   for (const [key, entry] of Object.entries(envelope.environment)) {
     if (!isDesktopContextVariable(key) || typeof entry !== "string")
       throw new Error("Invalid Desktop runtime context field");
+    if (isHostBootstrapDiscoveryVariable(key)) continue;
     context[key] = entry;
   }
   return {
@@ -74,8 +79,11 @@ export function sharedHostDesktop(
     runtimeUrl: string;
     stockCodex: string;
     official: PreparedLocalCodex;
+    projectSync?: AppServerHostOptions["projectSync"];
     owner: SharedThreadOwner;
     sharedExternalStoreOwner?: AppServerHostOptions["sharedExternalStoreOwner"];
+    delegatedThreadActivity?: AppServerHostOptions["delegatedThreadActivity"];
+    sharedArtifacts?: AppServerHostOptions["sharedArtifacts"];
     hostExtensions?: HostExtensionManager | undefined;
     store: ExternalThreadStore;
     prices: ModelPriceCatalog;
@@ -88,13 +96,14 @@ export function sharedHostDesktop(
     register(api: DelegationControlRegistration): (() => void) | undefined;
     connected: Set<AppServerHost>;
     running: Set<Promise<number>>;
+    onActiveWorkChanged?(): void;
   },
   streams: RemoteAppServerSessionStreams,
   request?: IncomingMessage,
 ): RemoteAppServerSession {
   const { environment, arguments: nativeArguments } = desktopContext(options.environment, request);
   const stockCodexPath = environment.CODEXHOST_STOCK_CODEX_PATH ?? options.stockCodex;
-  if (nativeArguments && !path.isAbsolute(stockCodexPath))
+  if (nativeArguments && stockCodexPath && !path.isAbsolute(stockCodexPath))
     throw new Error("Desktop requires an absolute native Codex executable");
   const runtime = environment.CODEXHOST_HOST_RUNTIME_PATH;
   const runtimePath = runtime && path.isAbsolute(runtime) ? runtime : undefined;
@@ -107,6 +116,8 @@ export function sharedHostDesktop(
       stockCodexPath: options.stockCodex,
       arguments: [],
       environment,
+      projectSync: request ? options.projectSync : undefined,
+      ...(options.sharedArtifacts ? { sharedArtifacts: options.sharedArtifacts } : {}),
       hostExtensions: options.hostExtensions,
       desktopInput: streams.input,
       desktopOutput: streams.output,
@@ -129,6 +140,9 @@ export function sharedHostDesktop(
       }),
       ...(options.sharedExternalStoreOwner
         ? { sharedExternalStoreOwner: options.sharedExternalStoreOwner }
+        : {}),
+      ...(options.delegatedThreadActivity
+        ? { delegatedThreadActivity: options.delegatedThreadActivity }
         : {}),
       ...(delegation ? { sharedDelegation: delegation } : {}),
       ...installedHarnessPluginOptions(
@@ -158,6 +172,7 @@ export function sharedHostDesktop(
   return {
     run: async () => {
       let running: Promise<number> | undefined;
+      let unsubscribeActivity: (() => void) | undefined;
       try {
         if (nativeArguments) {
           await options.official.configureStartup(
@@ -169,14 +184,20 @@ export function sharedHostDesktop(
         options.productTelemetry?.recordSurface("codex-desktop");
         host = createHost();
         options.connected.add(host);
+        if (options.onActiveWorkChanged) {
+          unsubscribeActivity = host.subscribeActiveWorkChanged(options.onActiveWorkChanged);
+          options.onActiveWorkChanged();
+        }
         void options.hostExtensions?.seedDefaultDesktopExtensions(undefined, environment);
         running = host.run();
         options.running.add(running);
         return await running;
       } finally {
         attachment.abort();
+        unsubscribeActivity?.();
         if (host) options.connected.delete(host);
         if (running) options.running.delete(running);
+        options.onActiveWorkChanged?.();
       }
     },
     disconnect: () => {

@@ -28,7 +28,7 @@ export const UPDATE_FAILURE_CHINESE: Readonly<Record<string, string>> = Object.f
   "npm could not download the update": "npm 无法下载更新，未进行安装，请检查网络后重试。",
   "Could not identify the global npm installation": "无法识别全局 npm 安装位置，未进行安装。",
   "npm uses a different global installation than":
-    "当前 npm 的全局目录不是 codexhost 的安装位置，无法自动更新。请用安装 codexhost 的那个 npm 手动更新。",
+    "当前 npm 的全局目录不是 CodexHost 的安装位置，无法自动更新。请用安装 CodexHost 的那个 npm 手动更新。",
   "Launcher did not exit before the update timeout": "应用未能按时退出，未进行安装。",
   "Launcher exited before the background Updater started":
     "应用在后台更新程序启动前已退出，未进行安装。",
@@ -38,8 +38,8 @@ export const UPDATE_FAILURE_CHINESE: Readonly<Record<string, string>> = Object.f
     "应用所在目录没有写入权限，未进行安装。请确认当前账号可写入「应用程序」目录，或手动下载安装包替换。",
   "macOS application bundle is not writable":
     "当前应用文件没有修改权限，未进行安装。请确认应用归当前账号所有，或手动下载安装包替换。",
-  "pre-update service shutdown failed": "更新前停止 codexhost 服务失败，未进行安装。",
-  "pre-update service shutdown timed out": "更新前停止 codexhost 服务超时，未进行安装。",
+  "pre-update service shutdown failed": "更新前停止 CodexHost 服务失败，未进行安装。",
+  "pre-update service shutdown timed out": "更新前停止 CodexHost 服务超时，未进行安装。",
   // While installing.
   "Background Updater stopped unexpectedly during": "后台更新程序意外中止，请查看更新日志后重试。",
   "npm update failed with": "npm 安装失败，请检查网络和全局 npm 目录的写入权限。",
@@ -47,11 +47,11 @@ export const UPDATE_FAILURE_CHINESE: Readonly<Record<string, string>> = Object.f
     "npm 安装已完成，但重启要用的平台包没有被替换为新版本。",
   "installed distribution metadata does not match": "安装后的版本与目标版本不一致。",
   // While restarting.
-  "codexhost restart exited with": "新版本已安装，但重新启动 codexhost 失败。",
+  "codexhost restart exited with": "新版本已安装，但重新启动 CodexHost 失败。",
   "codexhost services did not become ready after restart":
     "新版本已安装，但服务未能在 2 分钟内以新版本就绪。",
-  "another installation owns the running services": "正在运行的服务属于另一份 codexhost 安装。",
-  "another installation owns the running Desktop": "正在运行的 Desktop 属于另一份 codexhost 安装。",
+  "another installation owns the running services": "正在运行的服务属于另一份 CodexHost 安装。",
+  "another installation owns the running Desktop": "正在运行的 Desktop 属于另一份 CodexHost 安装。",
 });
 
 type UpdateFailure = Pick<UpdateStatus, "error" | "rollback" | "serviceRecovery">;

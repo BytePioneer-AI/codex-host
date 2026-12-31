@@ -116,6 +116,8 @@ ESM 模块（`.mjs`），导出 `activate(api)` 并可返回清理函数（也�
   - 通过 `message.element` 读取消息渲染结果（严禁直接修改其内部由 React 托管的文本节点），使用 `message.mount({ position?: "append" | "prepend" })` 在宿主托管容器内挂载自定义卡片或操作条，并监听 `message.signal` 或返回清理函数以在消息卸载、重建、切换会话或扩展卸载时释放资源；
   - 扩展不得假定跨扩展状态共享，且应保持单消息回调幂等、无副作用泄露。
 
+- **读取宿主菜单 / 列表 DOM 时跳过装饰节点**：宿主列表容器首位可能有 `aria-hidden="true"` 的装饰元素（如 `SlidingListHighlight` 的滑动高亮 `<span>`），它不是条目。只用语义选择器取真实条目（选中状态与选择操作取内部的 `[role="menuitemradio"]` 按钮，`[role="none"]` 只是行包装节点），不要按 `children[i]` 固定下标取值；无法识别结构时回退宿主原生界面，不要把菜单解析失败当成致命错误。
+
 ### 2.5 单实例 Node 后端（`backend`）
 
 包内 ESM（`.mjs`，≤ 2 MiB，自行打包运行依赖），导出 `activate(ctx)` 或 `default.activate(ctx)`：

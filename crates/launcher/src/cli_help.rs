@@ -48,8 +48,13 @@ pub(crate) fn subcommand_usage(arguments: &[String]) -> Option<&'static str> {
             Some(&["--json"]),
         ),
         "app" => (
-            "codexhost app [--onboarding]",
-            Some(&["--onboarding", "--update-recovery"]),
+            "codexhost app [--onboarding | --install-runtime [--force]]",
+            Some(&[
+                "--onboarding",
+                "--update-recovery",
+                "--install-runtime",
+                "--force",
+            ]),
         ),
         "stop" => (
             "codexhost stop [--node <absolute-file>] [--host-runtime <absolute-file>]\n    \
@@ -64,10 +69,6 @@ pub(crate) fn subcommand_usage(arguments: &[String]) -> Option<&'static str> {
         "status" => ("codexhost status", None),
         "autostart" => ("codexhost autostart on|off|status", None),
         "shortcut" => (crate::shortcut::USAGE, None),
-        "macos-signing" => (
-            "codexhost macos-signing status|setup|remove [--app <path>] [--json]",
-            None,
-        ),
         "console" => ("codexhost console", None),
         "update" => ("codexhost update", None),
         "launch-prefs" => (

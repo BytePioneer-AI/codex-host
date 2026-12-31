@@ -42,6 +42,10 @@ import type {
 } from "./contract/input.ts";
 import type { InputSubmitMode } from "./contract/composer-submission.ts";
 import type { ConversationMessageRevealRequest } from "./contract/views.ts";
+import {
+  registerComposerExternalDraftProvider,
+  type ComposerExternalDraftProvider,
+} from "./input/composer-submission-pipeline.ts";
 import { isPreparablePhotoType, preparePhoto } from "./prepare-photo.ts";
 
 /** Minimal read-only summary of one visible split conversation pane. */
@@ -123,6 +127,22 @@ export interface IConversation {
   readonly messageRevealRequest?: ObservableSnapshot<ConversationMessageRevealRequest | null>;
   /** Acknowledge and clear a handled message-reveal request by sequence number. */
   clearMessageRevealRequest?(seq: number): void;
+  /**
+   * Hand off an unsent composer draft (and any open split pane) when a
+   * temporary draft session binds to its canonical Host thread.
+   * Optional so minimal test fakes remain compatible.
+   * @returns true when handoff completed synchronously; false when deferred or refused.
+   */
+  handoffDraft?(
+    sourceId: SessionId,
+    targetId: SessionId,
+    options?: { readonly onDeferredComplete?: () => void },
+  ): boolean;
+  /**
+   * Register an external draft provider (such as Artifact annotations) for 1:1 session composers.
+   * Optional so minimal test fakes remain compatible.
+   */
+  registerExternalDraftProvider?(provider: ComposerExternalDraftProvider): () => void;
 }
 
 /** Create one browser-only image draft descriptor; only its id enters input state. */
@@ -244,6 +264,13 @@ export class ConversationController extends Service implements IConversation {
     ((sessionId: SessionId, side?: "split-left" | "split-right") => void) | undefined;
   private readonly onFocusSplitSession?: ((sessionId: SessionId) => void) | undefined;
   private readonly onActivateChatView?: ((sessionId: SessionId) => void) | undefined;
+  private readonly onHandoffDraft?:
+    | ((
+        sourceId: SessionId,
+        targetId: SessionId,
+        options?: { readonly onDeferredComplete?: () => void },
+      ) => boolean)
+    | undefined;
   private readonly messageRevealStore: SnapshotStore<ConversationMessageRevealRequest | null> =
     createSnapshotStore<ConversationMessageRevealRequest | null>(null);
   private messageRevealSeq = 0;
@@ -269,6 +296,11 @@ export class ConversationController extends Service implements IConversation {
       splitWorkspace?: ObservableSnapshot<SplitWorkspaceSummary>;
       focusSplitSession?: (sessionId: SessionId) => void;
       activateChatView?: (sessionId: SessionId) => void;
+      handoffDraft?: (
+        sourceId: SessionId,
+        targetId: SessionId,
+        options?: { readonly onDeferredComplete?: () => void },
+      ) => boolean;
     },
   ) {
     super(ctx, "conversation");
@@ -281,6 +313,7 @@ export class ConversationController extends Service implements IConversation {
     this.splitWorkspace = config.splitWorkspace;
     this.onFocusSplitSession = config.focusSplitSession;
     this.onActivateChatView = config.activateChatView;
+    this.onHandoffDraft = config.handoffDraft;
     ctx.effect(() => {
       if (typeof document === "undefined") return;
       const retry = (): void => {
@@ -400,6 +433,21 @@ export class ConversationController extends Service implements IConversation {
         const result = await session.prompt(content, mode, signal);
         return result.ok ? { kind: "success" } : { kind: "error" };
       }
+      if (snapshot.blank) {
+        const modelDirectories = (
+          this.ctx.get as (name: string) =>
+            | {
+                waitForPendingSelection?: (
+                  sessionId: SessionId,
+                ) => Promise<{ readonly ok: boolean }>;
+              }
+            | undefined
+        )("modelDirectories");
+        if (modelDirectories?.waitForPendingSelection !== undefined) {
+          const settled = await modelDirectories.waitForPendingSelection(session.sessionId);
+          if (!settled.ok) return { kind: "error" };
+        }
+      }
       const canAutoReuploadAll =
         attachments.length > 0 && attachments.every((attachment) => "file" in attachment);
       const runAttempt = async (
@@ -509,32 +557,6 @@ export class ConversationController extends Service implements IConversation {
       this.beginFileUpload(sessionId, attachment);
       return attachment;
     });
-  }
-
-  /**
-   * Stage and upload one replacement attachment outside the sendable draft until ready.
-   * Callers either atomically swap `draft.id` into the draft on success or release it.
-   */
-  async stageAndUploadReplacement(
-    sessionId: SessionId,
-    file: File,
-  ): Promise<
-    | { readonly ok: true; readonly draft: ComposerAttachment }
-    | { readonly ok: false; readonly message: string | undefined }
-  > {
-    const [draft] = this.createDrafts(sessionId, [file]);
-    if (draft === undefined) return { ok: false, message: undefined };
-    const operation = this.fileUploadOperations.get(draft.id);
-    if (operation !== undefined) {
-      await operation.done;
-    }
-    const upload = this.fileUploads.getSnapshot()[draft.id];
-    if (upload?.status === "ready") {
-      return { ok: true, draft };
-    }
-    const message = upload?.status === "error" ? upload.message : undefined;
-    this.releaseDraftAttachments([draft]);
-    return { ok: false, message };
   }
 
   /**
@@ -948,6 +970,18 @@ export class ConversationController extends Service implements IConversation {
     if (this.messageRevealStore.getSnapshot()?.seq === seq) {
       this.messageRevealStore.set(null);
     }
+  }
+
+  handoffDraft(
+    sourceId: SessionId,
+    targetId: SessionId,
+    options?: { readonly onDeferredComplete?: () => void },
+  ): boolean {
+    return this.onHandoffDraft?.(sourceId, targetId, options) ?? false;
+  }
+
+  registerExternalDraftProvider(provider: ComposerExternalDraftProvider): () => void {
+    return registerComposerExternalDraftProvider(provider);
   }
 
   /** Resolve the caller scope's session face or throw on root contexts. */

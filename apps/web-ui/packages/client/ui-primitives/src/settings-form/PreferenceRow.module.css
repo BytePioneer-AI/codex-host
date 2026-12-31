@@ -32,13 +32,16 @@
 }
 
 .choices {
+  box-sizing: border-box;
   display: inline-flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 2px;
   max-width: 100%;
-  padding: 3px;
+  min-height: 32px;
+  padding: 2px;
   border: 0;
-  border-radius: var(--dsw-radius-md);
+  border-radius: var(--dsw-radius-sm);
   background: var(--dsw-alias-bg-module-platform);
 }
 
@@ -48,15 +51,16 @@
   grid-auto-flow: column;
   grid-auto-columns: 1fr;
   flex-wrap: nowrap;
+  height: 32px;
 }
 
 .choiceIndicator {
   position: absolute;
-  top: 3px;
-  left: 3px;
-  width: calc((100% - 6px - 2px * (var(--dsh-choice-count) - 1)) / var(--dsh-choice-count));
-  height: calc(100% - 6px);
-  border-radius: var(--dsw-radius-sm);
+  top: 2px;
+  left: 2px;
+  width: calc((100% - 4px - 2px * (var(--dsh-choice-count) - 1)) / var(--dsh-choice-count));
+  height: calc(100% - 4px);
+  border-radius: calc(var(--dsw-radius-sm) - 2px);
   background: var(--dsw-alias-bg-layer-1);
   box-shadow: var(--dsw-control-shadow);
   transform: translateX(calc(var(--dsh-choice-index) * (100% + 2px)));
@@ -70,10 +74,15 @@
 }
 
 .choice {
-  min-height: 30px;
-  padding: 4px 12px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 11px;
   border: 0;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: calc(var(--dsw-radius-sm) - 2px);
   background: transparent;
   font: inherit;
   font-size: var(--dsw-font-xs-13-font-size);
@@ -165,21 +174,30 @@
   }
 
   .choices {
-    border-radius: 10px;
-    padding: 3px;
+    border-radius: var(--dsw-radius-sm);
+    padding: 2px;
   }
 
   .choice {
-    min-height: 32px;
-    padding: 4px 12px;
-    border-radius: 7px;
-    font-size: 13.5px;
+    min-height: 28px;
+    padding: 0 11px;
+    border-radius: calc(var(--dsw-radius-sm) - 2px);
+    font-size: var(--dsw-font-xs-13-font-size);
   }
 }
 
 @media (pointer: coarse) {
+  .choices {
+    min-height: 44px;
+  }
+
+  .choicesSliding {
+    height: 44px;
+  }
+
   .choice {
-    min-height: 32px;
+    height: 40px;
+    min-height: 40px;
   }
 }
 

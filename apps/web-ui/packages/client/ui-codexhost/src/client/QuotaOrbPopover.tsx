@@ -1,7 +1,12 @@
 import { useState, type CSSProperties, type RefObject } from "react";
-import { ChevronRight, EyeOff, RefreshCw } from "lucide-react";
+import {
+  AltArrowRightIcon,
+  EyeOffIcon,
+  GripVerticalIcon,
+  RefreshIcon,
+} from "@solar-icons/react/linear";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import { DisclosureRow, MenuSurface, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import { DisclosureRow, MenuSurface, Switch, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   formatAccountCreditBalance,
   formatAccountCreditsCompactCountdown,
@@ -13,6 +18,12 @@ import {
   type QuotaTone,
 } from "./ops-strip-model.ts";
 import type { HiddenQuotaOrbAccount } from "./ops-preferences-store.ts";
+import { isSortableQuotaAccount } from "./quota-orb-visibility.ts";
+import {
+  QuotaOrbSortableItem,
+  QuotaOrbSortableList,
+  type QuotaOrbItemDrag,
+} from "./QuotaOrbSortableList.tsx";
 import { RoleHarnessIcon } from "./roles/RoleHarnessIcon.tsx";
 import css from "./QuotaFloatingOrb.module.css";
 
@@ -37,6 +48,13 @@ type QuotaOrbPopoverProps = Pick<PropsLocale<"codexhostImport">, "t"> & {
   readonly hideOrb: () => void;
   readonly hideAccount: (account: OpsAccountQuota) => void;
   readonly showAccount: (entry: HiddenQuotaOrbAccount) => void;
+  readonly hasCustomOrder: boolean;
+  readonly reorderAccounts: (
+    visibleKeys: readonly string[],
+    activeKey: string,
+    overKey: string,
+  ) => void;
+  readonly resetAccountOrder: () => void;
   readonly openAccounts: () => void;
 };
 
@@ -74,9 +92,142 @@ export function QuotaOrbPopover({
   hideOrb,
   hideAccount,
   showAccount,
+  hasCustomOrder,
+  reorderAccounts,
+  resetAccountOrder,
   openAccounts,
 }: QuotaOrbPopoverProps) {
   const [hiddenSectionOpen, setHiddenSectionOpen] = useState(false);
+  const sortableKeys = enabledAccounts
+    .filter(isSortableQuotaAccount)
+    .map((account) => account.accountKey);
+  const canReorder = sortableKeys.length >= 2;
+
+  const renderAccountSection = (account: OpsAccountQuota, drag?: QuotaOrbItemDrag) => {
+    const detail = accountHeadingDetail(account, duplicateHarnessIds);
+    // Placeholder entries from a session live merge carry no stable identity; hiding or
+    // sorting one would persist a bogus key, so they expose neither switch nor drag handle.
+    const sortable = isSortableQuotaAccount(account);
+    const labelWithDetail = `${account.harnessName}${detail ? ` ${detail}` : ""}`;
+    return (
+      <section
+        key={account.id}
+        ref={drag?.ref}
+        style={drag?.style}
+        className={css.accountBlock}
+        data-quota-orb-account-key={account.accountKey}
+        data-dragging={drag?.dragging || undefined}
+      >
+        <div className={css.accountHead}>
+          {canReorder && sortable && drag ? (
+            <button
+              type="button"
+              {...drag.handle}
+              className={css.accountDragHandle}
+              data-quota-orb-drag-handle={account.accountKey}
+              aria-label={t("opsStrip.orbReorderAccount", { name: labelWithDetail })}
+              title={t("opsStrip.orbReorderHint")}
+            >
+              <UiIcon icon={GripVerticalIcon} size={12} />
+            </button>
+          ) : null}
+          <span className={css.accountIcon} aria-hidden="true">
+            <RoleHarnessIcon harnessId={account.harnessId} size={14} />
+          </span>
+          <span className={css.accountName}>{account.harnessName}</span>
+          {detail ? <span className={css.accountMeta}>{detail}</span> : null}
+          {sortable ? (
+            <span
+              className={css.accountHeadSwitch}
+              data-quota-orb-account-toggle={account.accountKey}
+            >
+              <Switch
+                checked
+                label={`${labelWithDetail} · ${t("opsStrip.orbAccountShow")}`}
+                onChange={() => hideAccount(account)}
+              />
+            </span>
+          ) : null}
+        </div>
+
+        {account.deviceSources ? (
+          <div className={css.deviceSources}>{account.deviceSources}</div>
+        ) : null}
+        {account.windows.length > 0 ? (
+          <div className={css.windowList}>
+            {account.windows.map((window, index) => {
+              const resetCountdown =
+                window.resetsAt === undefined
+                  ? null
+                  : formatAccountCreditsCompactCountdown(window.resetsAt, locale, nowMs);
+              const labelText = window.scopeLabel
+                ? `${window.scopeLabel} · ${window.label}`
+                : window.label;
+              return (
+                <div
+                  key={`${window.scopeLabel ?? ""}:${window.label}:${String(index)}`}
+                  className={css.windowRow}
+                  data-tone={window.tone}
+                  style={{ "--orb-row-tone": toneCssVar(window.tone) } as CSSProperties}
+                >
+                  <div className={css.windowMeta}>
+                    <span className={css.windowLabelGroup}>
+                      <span className={css.windowLabel}>{labelText}</span>
+                      {resetCountdown ? (
+                        <span className={css.windowReset}>{resetCountdown}</span>
+                      ) : null}
+                    </span>
+                    <span className={css.windowValue}>
+                      {window.emptyCap ? "—" : formatCompactPercent(window.remainingPercent)}
+                    </span>
+                  </div>
+                  <div
+                    className={css.progressTrack}
+                    role="progressbar"
+                    aria-label={`${account.harnessName} ${labelText}`}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(window.remainingPercent)}
+                  >
+                    <span
+                      className={css.progressFill}
+                      style={{
+                        width: window.emptyCap
+                          ? "0%"
+                          : `${Math.min(100, Math.max(0, window.remainingPercent))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+
+        {(() => {
+          const creditBalanceText = formatAccountCreditBalance(account.creditBalance, locale);
+          return creditBalanceText ? (
+            <div className={css.balanceRow} data-quota-orb-credit-balance="">
+              <span className={css.windowLabel}>{t("usage.creditBalance")}</span>
+              <span className={css.balanceValue}>{creditBalanceText}</span>
+            </div>
+          ) : null;
+        })()}
+
+        {account.balance ? (
+          <div className={css.balanceRow}>
+            <span className={css.windowLabel}>
+              {account.balance.label ?? t("opsStrip.balance")}
+            </span>
+            <span className={css.balanceValue}>
+              {formatCompactBalance(account.balance, locale)}
+            </span>
+          </div>
+        ) : null}
+      </section>
+    );
+  };
+
   return (
     <MenuSurface
       ref={popoverRef}
@@ -104,128 +255,42 @@ export function QuotaOrbPopover({
             disabled={refreshing}
             onClick={() => runFetch({ refresh: true })}
           >
-            <RefreshCw size={13} strokeWidth={1.7} aria-hidden="true" />
+            <span className={css.iconActionSpin} aria-hidden="true">
+              <UiIcon icon={RefreshIcon} size={13} />
+            </span>
           </button>
           <button type="button" className={css.linkAction} onClick={openAccounts}>
             <span>{t("opsStrip.manageAccounts")}</span>
-            <ChevronRight size={12} strokeWidth={1.7} className={css.chevron} aria-hidden="true" />
+            <UiIcon icon={AltArrowRightIcon} size={12} className={css.chevron} />
           </button>
         </div>
       </div>
 
       <div className={css.accountList}>
-        {enabledAccounts.map((account) => {
-          const detail = accountHeadingDetail(account, duplicateHarnessIds);
-          // Placeholder entries from a session live merge carry no stable identity; hiding
-          // one would persist a bogus key, so they expose no switch.
-          const isLivePlaceholder = account.id.endsWith(":live");
-          return (
-            <section key={account.id} className={css.accountBlock}>
-              <div className={css.accountHead}>
-                <span className={css.accountIcon} aria-hidden="true">
-                  <RoleHarnessIcon harnessId={account.harnessId} size={14} />
-                </span>
-                <span className={css.accountName}>{account.harnessName}</span>
-                {detail ? <span className={css.accountMeta}>{detail}</span> : null}
-                {isLivePlaceholder ? null : (
-                  <span
-                    className={css.accountHeadSwitch}
-                    data-quota-orb-account-toggle={account.accountKey}
-                  >
-                    <Switch
-                      checked
-                      label={`${account.harnessName}${detail ? ` ${detail}` : ""} · ${t("opsStrip.orbAccountShow")}`}
-                      onChange={() => hideAccount(account)}
-                    />
-                  </span>
-                )}
-              </div>
-
-              {account.windows.length > 0 ? (
-                <div className={css.windowList}>
-                  {account.windows.map((window, index) => {
-                    const resetCountdown =
-                      window.resetsAt === undefined
-                        ? null
-                        : formatAccountCreditsCompactCountdown(window.resetsAt, locale, nowMs);
-                    const labelText = window.scopeLabel
-                      ? `${window.scopeLabel} · ${window.label}`
-                      : window.label;
-                    return (
-                      <div
-                        key={`${window.scopeLabel ?? ""}:${window.label}:${String(index)}`}
-                        className={css.windowRow}
-                        data-tone={window.tone}
-                        style={{ "--orb-row-tone": toneCssVar(window.tone) } as CSSProperties}
-                      >
-                        <div className={css.windowMeta}>
-                          <span className={css.windowLabelGroup}>
-                            <span className={css.windowLabel}>{labelText}</span>
-                            {resetCountdown ? (
-                              <span className={css.windowReset}>{resetCountdown}</span>
-                            ) : null}
-                          </span>
-                          <span className={css.windowValue}>
-                            {window.emptyCap ? "—" : formatCompactPercent(window.remainingPercent)}
-                          </span>
-                        </div>
-                        <div
-                          className={css.progressTrack}
-                          role="progressbar"
-                          aria-label={`${account.harnessName} ${labelText}`}
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          aria-valuenow={Math.round(window.remainingPercent)}
-                        >
-                          <span
-                            className={css.progressFill}
-                            style={{
-                              width: window.emptyCap
-                                ? "0%"
-                                : `${Math.min(100, Math.max(0, window.remainingPercent))}%`,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : null}
-
-              {(() => {
-                const creditBalanceText = formatAccountCreditBalance(account.creditBalance, locale);
-                return creditBalanceText ? (
-                  <div className={css.balanceRow} data-quota-orb-credit-balance="">
-                    <span className={css.windowLabel}>{t("usage.creditBalance")}</span>
-                    <span className={css.balanceValue}>{creditBalanceText}</span>
-                  </div>
-                ) : null;
-              })()}
-
-              {account.balance ? (
-                <div className={css.balanceRow}>
-                  <span className={css.windowLabel}>
-                    {account.balance.label ?? t("opsStrip.balance")}
-                  </span>
-                  <span className={css.balanceValue}>
-                    {formatCompactBalance(account.balance, locale)}
-                  </span>
-                </div>
-              ) : null}
-            </section>
-          );
-        })}
+        {canReorder ? (
+          <QuotaOrbSortableList
+            t={t}
+            accounts={enabledAccounts}
+            sortableKeys={sortableKeys}
+            onReorder={(activeKey, overKey) => reorderAccounts(sortableKeys, activeKey, overKey)}
+          >
+            {enabledAccounts.map((account) =>
+              isSortableQuotaAccount(account) ? (
+                <QuotaOrbSortableItem key={account.id} id={account.accountKey}>
+                  {(drag) => renderAccountSection(account, drag)}
+                </QuotaOrbSortableItem>
+              ) : (
+                renderAccountSection(account)
+              ),
+            )}
+          </QuotaOrbSortableList>
+        ) : (
+          enabledAccounts.map((account) => renderAccountSection(account))
+        )}
         {hiddenEntries.length > 0 ? (
           <div className={css.hiddenSection} data-quota-orb-hidden-section="">
             <DisclosureRow
-              icon={
-                <EyeOff
-                  size={13}
-                  strokeWidth={1.7}
-                  className={css.hiddenSectionIcon}
-                  aria-hidden="true"
-                />
-              }
+              icon={<UiIcon icon={EyeOffIcon} size={13} className={css.hiddenSectionIcon} />}
               title={t("opsStrip.orbHiddenSection")}
               // With every account hidden this section is the only content, so it opens
               // expanded and the recovery list is one step away.
@@ -259,7 +324,18 @@ export function QuotaOrbPopover({
       </div>
 
       <div className={css.popoverFooter}>
-        <span className={css.dragHint}>{t("opsStrip.orbDragHint")}</span>
+        {hasCustomOrder ? (
+          <button
+            type="button"
+            className={css.muteAction}
+            data-quota-orb-reset-order=""
+            onClick={resetAccountOrder}
+          >
+            {t("opsStrip.orbResetOrder")}
+          </button>
+        ) : (
+          <span className={css.dragHint}>{t("opsStrip.orbDragHint")}</span>
+        )}
         <button type="button" className={css.muteAction} data-quota-orb-hide="" onClick={hideOrb}>
           {t("opsStrip.orbHide")}
         </button>

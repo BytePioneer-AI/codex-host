@@ -11,7 +11,14 @@ BIN_PATH="${BIN_DIR}/${BIN_NAME}"
 SERVICE_NAME="codexhost-relay-v2"
 SERVICE_USER="codexhost-relay-v2"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+SUDOERS_FILE="${SUDOERS_FILE:-/etc/sudoers.d/${SERVICE_NAME}-self-update}"
+UPDATER_SERVICE_NAME="${SERVICE_NAME}-updater"
+UPDATER_SERVICE_FILE="/etc/systemd/system/${UPDATER_SERVICE_NAME}.service"
+UPDATER_TIMER_FILE="/etc/systemd/system/${UPDATER_SERVICE_NAME}.timer"
 SYSTEMD_DIR="/run/systemd/system"
+DOCKERENV_FILE="/.dockerenv"
+CONTAINERENV_FILE="/.containerenv"
+CGROUP_FILE="/proc/1/cgroup"
 
 DOMAIN=""
 PROXY_TARGET=""
@@ -20,6 +27,10 @@ PUBLIC_URL=""
 VERSION="latest"
 DATA_DIR="/var/lib/codexhost-relay-v2"
 ACME_EMAIL=""
+REMOTE_SELF_UPDATE=1
+REMOTE_SELF_UPDATE_ACTIVE=0
+UPGRADE=0
+UPGRADE_HEALTH_WAIT_SEC="${UPGRADE_HEALTH_WAIT_SEC:-1}"
 UNINSTALL=0
 TMP_BIN=""
 WORK_DIR=""
@@ -73,7 +84,9 @@ Options:
   --acme-email <email>    Optional ACME contact email (used with --domain)
   --version <tag>         Release version tag to install (default: latest)
   --data-dir <dir>        Persistent data directory (default: /var/lib/codexhost-relay-v2)
-  --uninstall             Stop service and remove binary, unit file, data directory, and user
+  --no-remote-update      Disable 1-click remote update from CodexHost Settings
+  --upgrade               Upgrade binary in-place while preserving existing systemd unit and config
+  --uninstall             Stop service and remove binary, unit files, data directory, and user
   -h, --help              Show this help message
 EOF
 }
@@ -100,6 +113,16 @@ init_colors() {
 
 is_systemd_active() {
   command -v systemctl >/dev/null 2>&1 && [[ -d "${SYSTEMD_DIR}" ]]
+}
+
+is_container_env() {
+  if [[ -n "${container:-}" || -f "${DOCKERENV_FILE}" || -f "${CONTAINERENV_FILE}" ]]; then
+    return 0
+  fi
+  if [[ -r "${CGROUP_FILE}" ]] && grep -qiE '(docker|kubepods|containerd|podman|lxc)' "${CGROUP_FILE}" 2>/dev/null; then
+    return 0
+  fi
+  return 1
 }
 
 warn() {
@@ -771,6 +794,14 @@ parse_args() {
         DATA_DIR="${1#*=}"
         shift
         ;;
+      --no-remote-update)
+        REMOTE_SELF_UPDATE=0
+        shift
+        ;;
+      --upgrade)
+        UPGRADE=1
+        shift
+        ;;
       --uninstall)
         UNINSTALL=1
         shift
@@ -787,6 +818,15 @@ parse_args() {
 
   if [[ -n "${DOMAIN}" && -n "${PROXY_TARGET}" ]]; then
     die "--domain and --proxy cannot be used together"
+  fi
+  if (( UPGRADE == 1 && UNINSTALL == 1 )); then
+    die "--upgrade and --uninstall cannot be used together"
+  fi
+  if (( UPGRADE == 1 )); then
+    if [[ -n "${DOMAIN}" || -n "${PROXY_TARGET}" || -n "${PORT}" || -n "${PUBLIC_URL}" || -n "${ACME_EMAIL}" || "${DATA_DIR}" != "/var/lib/codexhost-relay-v2" ]]; then
+      die "--upgrade preserves the existing service configuration; remove install flags (--domain, --proxy, --port, --public-url, --acme-email, --data-dir)"
+    fi
+    return 0
   fi
 
   if [[ -n "${DOMAIN}" ]]; then
@@ -927,6 +967,11 @@ uninstall_relay() {
   local has_systemd=0
   if is_systemd_active; then
     has_systemd=1
+    if [[ -f "${UPDATER_TIMER_FILE}" || -f "${UPDATER_SERVICE_FILE}" ]]; then
+      systemctl stop "${UPDATER_SERVICE_NAME}.timer" 2>/dev/null || true
+      systemctl disable "${UPDATER_SERVICE_NAME}.timer" 2>/dev/null || true
+      systemctl stop "${UPDATER_SERVICE_NAME}.service" 2>/dev/null || true
+    fi
     local stop_err=""
     if ! stop_err="$(systemctl stop "${SERVICE_NAME}" 2>&1)"; then
       local active_state=""
@@ -949,7 +994,7 @@ uninstall_relay() {
     systemctl disable "${SERVICE_NAME}" 2>/dev/null || true
   fi
 
-  rm -f "${SERVICE_FILE}" "${BIN_PATH}"
+  rm -f "${SERVICE_FILE}" "${SUDOERS_FILE}" "${UPDATER_SERVICE_FILE}" "${UPDATER_TIMER_FILE}" "${BIN_PATH}" "${BIN_PATH}.bak" "${BIN_PATH}.update.lock"
   rm -rf "${DATA_DIR}"
 
   if (( has_systemd == 1 )); then
@@ -1014,6 +1059,13 @@ print_summary() {
 
   if (( has_systemd == 1 )); then
     printf '  %sLogs:      journalctl -u %s -f%s\n' "${C_DIM}" "${SERVICE_NAME}" "${C_RESET}"
+    if (( REMOTE_SELF_UPDATE_ACTIVE == 1 )); then
+      printf '  %sUpdates:   1-click update enabled in CodexHost Settings (CLI: curl -fsSL https://app.chost.dev/install.sh | sudo bash -s -- --upgrade)%s\n' \
+        "${C_DIM}" "${C_RESET}"
+    else
+      printf '  %sUpgrade:   curl -fsSL https://app.chost.dev/install.sh | sudo bash -s -- --upgrade%s\n' \
+        "${C_DIM}" "${C_RESET}"
+    fi
   else
     printf '  %sStart:     %s%s\n' "${C_DIM}" "$(format_exec_start)" "${C_RESET}"
   fi
@@ -1022,6 +1074,166 @@ print_summary() {
   printf '  %sUninstall: curl -fsSL https://dl.chost.dev/install.sh | sudo bash -s -- --uninstall --data-dir %s%s\n' \
     "${C_DIM}" "${escaped_data_dir}" "${C_RESET}"
   return 0
+}
+
+binary_supports_self_update() {
+  local bin="$1"
+  [[ -x "${bin}" ]] || return 1
+  if ! grep -qa 'codexhost-relay-v2 self-update' "${bin}" 2>/dev/null; then
+    return 1
+  fi
+  "${bin}" self-update --help >/dev/null 2>&1
+}
+
+configure_remote_self_update() {
+  REMOTE_SELF_UPDATE_ACTIVE=0
+  if is_container_env; then
+    return 0
+  fi
+  if (( REMOTE_SELF_UPDATE == 0 )); then
+    rm -f "${SUDOERS_FILE}"
+    return 0
+  fi
+  if ! binary_supports_self_update "${BIN_PATH}"; then
+    rm -f "${SUDOERS_FILE}"
+    return 0
+  fi
+  if ! command -v sudo >/dev/null 2>&1 || ! command -v systemd-run >/dev/null 2>&1; then
+    return 0
+  fi
+
+  local sudoers_dir
+  sudoers_dir="$(dirname "${SUDOERS_FILE}")"
+  if [[ ! -d "${sudoers_dir}" ]]; then
+    return 0
+  fi
+
+  local rule_line
+  rule_line="${SERVICE_USER} ALL=(root) NOPASSWD: ${BIN_PATH} self-update --service-name ${SERVICE_NAME} --apply-detached"
+  local tmp_sudoers
+  tmp_sudoers="$(mktemp "${sudoers_dir}/.${SERVICE_NAME}-self-update.tmp.XXXXXX")"
+  printf '%s\n' "${rule_line}" > "${tmp_sudoers}"
+  chmod 0440 "${tmp_sudoers}"
+
+  if command -v visudo >/dev/null 2>&1; then
+    if ! visudo -cf "${tmp_sudoers}" >/dev/null 2>&1; then
+      rm -f "${tmp_sudoers}" "${SUDOERS_FILE}"
+      warn "Skipping remote self-update: visudo validation failed for ${SUDOERS_FILE}"
+      return 0
+    fi
+  fi
+
+  mv -f "${tmp_sudoers}" "${SUDOERS_FILE}"
+  chmod 0440 "${SUDOERS_FILE}"
+  REMOTE_SELF_UPDATE_ACTIVE=1
+}
+
+upgrade_relay() {
+  if [[ ! -x "${BIN_PATH}" ]]; then
+    die "${BIN_PATH} not found. Run install.sh without --upgrade for a fresh install."
+  fi
+
+  local raw_arch arch
+  raw_arch="$(uname -m)"
+  case "${raw_arch}" in
+    x86_64|amd64)
+      arch="amd64"
+      ;;
+    aarch64|arm64)
+      arch="arm64"
+      ;;
+    *)
+      die "Unsupported CPU architecture: ${raw_arch} (supported: amd64, arm64)"
+      ;;
+  esac
+
+  if ! command -v curl >/dev/null 2>&1; then
+    die "curl is required. Install curl and retry."
+  fi
+
+  local lock_file="${BIN_PATH}.update.lock"
+  local lock_held=0
+  if command -v flock >/dev/null 2>&1; then
+    if [[ ! -e "${lock_file}" ]]; then
+      (umask 077 && : >> "${lock_file}")
+    fi
+    exec 9>>"${lock_file}"
+    if ! flock -n 9; then
+      exec 9>&-
+      die "Another update is already in progress (lock: ${lock_file})."
+    fi
+    lock_held=1
+  fi
+
+  local old_ver=""
+  old_ver="$("${BIN_PATH}" --version 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
+  old_ver="${old_ver#v}"
+
+  WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/codexhost-relay-v2.XXXXXX")"
+  ASSET_NAME="${BIN_NAME}-linux-${arch}"
+
+  resolve_release_metadata
+
+  local expected_sha=""
+  if [[ -f "${WORK_DIR}/release-manifest.json" ]]; then
+    expected_sha="$(extract_manifest_asset_sha256 "${WORK_DIR}/release-manifest.json" "${ASSET_NAME}" || true)"
+  fi
+
+  race_binary_mirrors "${RELEASE_TAG}" "${ASSET_NAME}"
+
+  mkdir -p "${BIN_DIR}"
+  TMP_BIN="$(mktemp "${BIN_DIR}/.${BIN_NAME}.tmp.XXXXXX")"
+  download_binary_with_fallback "${TMP_BIN}" "${expected_sha}"
+  chmod 0755 "${TMP_BIN}"
+  chown root:root "${TMP_BIN}" 2>/dev/null || true
+
+  local new_ver=""
+  if ! new_ver="$("${TMP_BIN}" --version 2>/dev/null | head -n 1 | tr -d '[:space:]')" || [[ -z "${new_ver}" ]]; then
+    die "Downloaded binary failed --version smoke check."
+  fi
+  new_ver="${new_ver#v}"
+
+  cp -p "${BIN_PATH}" "${BIN_PATH}.bak"
+  chmod 0755 "${BIN_PATH}.bak"
+  mv -f "${TMP_BIN}" "${BIN_PATH}"
+  TMP_BIN=""
+
+  if is_systemd_active && [[ -f "${SERVICE_FILE}" ]]; then
+    printf '[2/3] Restarting %s...' "${SERVICE_NAME}"
+    local healthy=1
+    if ! systemctl restart "${SERVICE_NAME}" >/dev/null 2>&1; then
+      healthy=0
+    else
+      if [[ "${UPGRADE_HEALTH_WAIT_SEC}" != "0" ]]; then
+        sleep "${UPGRADE_HEALTH_WAIT_SEC}"
+      fi
+      if ! systemctl is-active --quiet "${SERVICE_NAME}"; then
+        healthy=0
+      fi
+    fi
+
+    if (( healthy == 0 )); then
+      printf ' %s✗%s\n' "${C_RED}" "${C_RESET}"
+      mv -f "${BIN_PATH}.bak" "${BIN_PATH}"
+      systemctl restart "${SERVICE_NAME}" >/dev/null 2>&1 || true
+      die "Service ${SERVICE_NAME} failed health check after upgrade; rolled back to previous binary."
+    fi
+    printf ' %s✓%s\n' "${C_GREEN}" "${C_RESET}"
+    printf '[3/3] Verifying service active... %s✓%s\n' "${C_GREEN}" "${C_RESET}"
+  else
+    printf '[2/3] Restarting service... %sskipped (no systemd unit)%s\n' "${C_DIM}" "${C_RESET}"
+    printf '[3/3] Verifying service active... %sskipped%s\n' "${C_DIM}" "${C_RESET}"
+  fi
+
+  if [[ -n "${old_ver}" ]]; then
+    printf '%s✓%s Upgraded %s v%s -> v%s\n' "${C_GREEN}" "${C_RESET}" "${BIN_NAME}" "${old_ver}" "${new_ver}"
+  else
+    printf '%s✓%s Upgraded %s to v%s\n' "${C_GREEN}" "${C_RESET}" "${BIN_NAME}" "${new_ver}"
+  fi
+
+  if (( lock_held == 1 )); then
+    exec 9>&-
+  fi
 }
 
 main() {
@@ -1045,6 +1257,11 @@ main() {
 
   if (( UNINSTALL == 1 )); then
     uninstall_relay
+    return 0
+  fi
+
+  if (( UPGRADE == 1 )); then
+    upgrade_relay
     return 0
   fi
 
@@ -1083,6 +1300,7 @@ main() {
   TMP_BIN="$(mktemp "${BIN_DIR}/.${BIN_NAME}.tmp.XXXXXX")"
   download_binary_with_fallback "${TMP_BIN}" "${expected_sha}"
   chmod 0755 "${TMP_BIN}"
+  chown root:root "${TMP_BIN}" 2>/dev/null || true
   mv -f "${TMP_BIN}" "${BIN_PATH}"
   TMP_BIN=""
 
@@ -1140,6 +1358,11 @@ main() {
     ensure_service_user
     chown -R "${SERVICE_USER}:${SERVICE_USER}" "${DATA_DIR}"
     chmod 0700 "${DATA_DIR}"
+
+    configure_remote_self_update
+    if (( REMOTE_SELF_UPDATE_ACTIVE == 1 )); then
+      SERVE_ARGS+=(--remote-self-update)
+    fi
 
     local cap_line=""
     if [[ "${MODE}" == "domain" ]] || (( PORT < 1024 )); then

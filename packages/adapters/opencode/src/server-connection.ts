@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -9,6 +9,7 @@ import type * as OpencodeV2ClientSdk from "@opencode-ai/sdk/v2/client";
 import type { OpencodeClient } from "@opencode-ai/sdk/v2/client";
 
 import { sanitizeDiagnosticTail } from "@codexhost/harness-adapter";
+import { terminateWindowsProcessTree } from "@codexhost/harness-discovery";
 
 import {
   OpenCodeExecutableError,
@@ -134,12 +135,14 @@ function waitForExit(child: ChildProcessWithoutNullStreams, timeoutMs: number): 
   ]);
 }
 
-function signalProcessTree(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
+async function signalProcessTree(
+  child: ChildProcessWithoutNullStreams,
+  signal: NodeJS.Signals,
+): Promise<void> {
   if (!child.pid) return;
   if (process.platform === "win32") {
-    spawnSync("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"], {
-      stdio: "ignore",
-      windowsHide: true,
+    await terminateWindowsProcessTree(child.pid, {
+      hasExited: () => child.exitCode !== null || child.signalCode !== null,
     });
     return;
   }
@@ -427,9 +430,9 @@ export class OpenCodeServerConnection implements OpenCodeServerConnectionLike {
 
   async #stopChild(child: ChildProcessWithoutNullStreams): Promise<void> {
     if (child.exitCode !== null || child.signalCode !== null) return;
-    signalProcessTree(child, "SIGTERM");
+    await signalProcessTree(child, "SIGTERM");
     if (await waitForExit(child, this.#closeTimeoutMs)) return;
-    signalProcessTree(child, "SIGKILL");
+    await signalProcessTree(child, "SIGKILL");
     if (!(await waitForExit(child, this.#closeTimeoutMs))) {
       throw new OpenCodeTransportError(
         "processExited",

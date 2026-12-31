@@ -10,7 +10,8 @@ import clsx from "clsx";
 import { resolveGroupRoomAvatar } from "@codexhost/shared-contracts/group-chat";
 import type {
   GroupMember,
-  GroupRoomAvatar,
+  GroupRoom,
+  GroupRoomAvatar as GroupRoomAvatarRef,
   RoleAccentColor,
   RoleAvatar as RoleAvatarRef,
 } from "@codexhost/shared-contracts";
@@ -208,7 +209,8 @@ export function MemberAvatar({
 
 export interface GroupAvatarStackProps {
   readonly members: readonly GroupMember[];
-  readonly avatar?: GroupRoomAvatar | string | null | undefined;
+  readonly avatar?: GroupRoomAvatarRef | string | null | undefined;
+  readonly hostId?: string | undefined;
   readonly size?: "xs" | "sm" | "md" | "lg";
   readonly className?: string | undefined;
 }
@@ -239,34 +241,39 @@ export function partitionGroupMosaicRows<T>(members: readonly T[]): readonly (re
   ];
 }
 
-/** Group Chat avatar supporting square-grid 1–4 mosaic (default), classic overlapping stack, and curated presets. */
+/** Group Chat avatar supporting square-grid 1–4 mosaic (default), classic overlapping stack, curated presets, and custom images. */
 export function GroupAvatarStack({
   members,
   avatar,
+  hostId,
   size = "xs",
   className,
 }: GroupAvatarStackProps): ReactNode {
   useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion, roleAvatarsVersion);
   const resolvedMode = resolveGroupRoomAvatar(avatar);
-  const presetSrc = resolvedMode.startsWith("builtin:") ? groupAvatarUrl(resolvedMode) : "";
+  const isCustomImage = resolvedMode.startsWith("custom:");
+  const imageSrc =
+    resolvedMode.startsWith("builtin:") || isCustomImage
+      ? groupAvatarUrl(resolvedMode, hostId)
+      : "";
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
 
   useEffect(() => {
     setFailedSrc(null);
-  }, [presetSrc]);
+  }, [imageSrc]);
 
   const metrics = BOX_METRICS[size];
 
-  if (presetSrc !== "" && failedSrc !== presetSrc) {
+  if (imageSrc !== "" && failedSrc !== imageSrc) {
     return (
       <span
         className={clsx(css.preset, css[size], className)}
-        data-group-avatar-mode="preset"
+        data-group-avatar-mode={isCustomImage ? "custom" : "preset"}
         data-group-avatar-id={resolvedMode}
         aria-hidden="true"
       >
         <img
-          src={presetSrc}
+          src={imageSrc}
           alt=""
           width={metrics.box}
           height={metrics.box}
@@ -274,7 +281,7 @@ export function GroupAvatarStack({
           draggable={false}
           loading="lazy"
           decoding="async"
-          onError={() => setFailedSrc(presetSrc)}
+          onError={() => setFailedSrc(imageSrc)}
         />
       </span>
     );
@@ -363,5 +370,29 @@ export function GroupAvatarStack({
         </span>
       ))}
     </span>
+  );
+}
+
+export interface GroupRoomAvatarProps {
+  readonly room: Pick<GroupRoom, "members" | "avatar" | "remote">;
+  readonly members?: readonly GroupMember[] | undefined;
+  readonly size?: GroupAvatarStackProps["size"];
+  readonly className?: string | undefined;
+}
+
+export function GroupRoomAvatar({
+  room,
+  members = room.members,
+  size,
+  className,
+}: GroupRoomAvatarProps): ReactNode {
+  return (
+    <GroupAvatarStack
+      members={members}
+      avatar={room.avatar}
+      hostId={room.remote?.hostId}
+      size={size}
+      className={className}
+    />
   );
 }

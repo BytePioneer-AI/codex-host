@@ -163,13 +163,21 @@ Launcher 启动的本地 Host Runtime 在 `127.0.0.1` 的随机端口开放控�
 
 共享 Host 为 Web、Desktop 和 Console 提供同一份更新协调器。对于打包安装，共享 Host 还会按周期静默检查更新并在独立的 `staged/` 目录与 `staging-v1.lock` 中预下载安装包或预热 npm 缓存，不触碰 `active-update-v1.lock`、`request-v1.json` 和 `status-v1.json`，也不会自动停止服务。静默预下载完成后，设置入口与更新页提示「重启以更新」，点击后直接复用已校验的安装包或已验证配置摘要与 `_cacache` 内容的 npm 缓存；若暂存包缺失、损坏、npm 缓存被清理或全局 npm 配置已变化，则自动回退到在线下载。静默下载失败时不隐藏有新版本提示，自动重试达到上限后在更新页展示失败原因、重试入口及手动更新命令 / Release 链接，且不污染 `status-v1.json`。点击更新或重试前会重新读取当前活跃任务数（涵盖原生 Codex 与外部 Harness），存在运行中任务时先弹出二次确认再交接。原生 Host 监管进程接管同一份已准备请求，在受监管的 Node 子进程树外启动 Updater。Updater 校验所有者身份并确认全局更新锁已转移给自身后，通过当前安装的旧 Launcher `stop-for-update` 依次停止受管理 GUI、Web 和 Host，再安装。安装阶段其他客户端不能重新拉起服务；Updater 的恢复进程可以启动目标服务。请求使用明确的数据目录，停止和恢复都拒绝接管另一安装的运行服务。
 
+安全重启与恢复清单：
+
+- `codexhost/update/restartWhenIdle`（Console 代理 `POST /api/update/restart-when-idle`）与 `codexhost/update/cancelRestartWhenIdle`（`POST /api/update/cancel-restart-when-idle`）提供“空闲时开始更新”的武装与取消能力。空闲判定监听活动变更并每 3 秒兜底轮询，连续两次空闲（间隔至少一个轮询周期）且当前无暂存或更新操作时触发 `start()`。可等待工作包含活跃外部 Turn、已注册或未加载的活跃子代理、活跃原生 Codex Turn 以及待确认的原生 `turn/start` 请求。当前空闲门控仅覆盖“开始更新”，不保证下载完成后实际重启瞬间仍为空闲。
+- `codexhost/update/status` 与 `codexhost/update/check` 可附带 `runningTasks`（线程级快照）与 `restartWhenIdle` 状态；未登录的 Console HTTP 代理会保留 `status`、`runningTaskCount` 与 `restartWhenIdle`，但移除包含线程标识/标题或首条输入预览的 `runningTasks` 以守住原有数据边界。
+- 触发更新停服时（`--reason update` 或存在仍有效的更新意图），共享 Host 会先将活跃任务快照以原子写入方式持久化到 `<数据目录>/update-recovery-v1.json`（POSIX 上为 `0600` 仅所有者可读；Windows 上继承数据目录的 ACL，使用自定义 `CODEXHOST_DATA_DIR` 时应确保该目录 ACL 限制其他本地用户访问；上限 512 KiB，超出时拒绝写入），并在 4 秒总预算内并行向捕获到的固定 `turnId` 发送 `turn.cancel`（即使清单写入失败也会尝试取消）；Launcher 停止共享 Host 时在 8 秒优雅等待后再强制终止并预留进程树清理时间。
+- 共享 Host 启动时由 `UpdateRecoveryRunner` 原子认领并消费 `<数据目录>/update-recovery-v1.json`，跟踪每个中断线程的恢复状态（`pending` / `resuming` / `resumed` / `failed` / `manual`），并通过 `codexhost/update/recovery/get` 与 `codexhost/update/recovery/dismiss` 暴露给 Web 与前端。当清单 `autoResume` 为真且未超过 10 分钟有效期（`UPDATE_RECOVERY_STALE_MANIFEST_MS`）时，Host 以最多 2 并发的隐式自动续跑 Turn（在对话视图与 Markdown 导出中隐藏）恢复中断线程；若清单超过 10 分钟、`autoResume` 为假，或线程停服前正在等待用户交互（`wasWaitingForInteraction: true`，如审批/提问），则降级为 `manual`，不自动续跑，保留手动恢复入口。自动恢复处于 `pending` / `resuming` 期间，委派 `thread watch` / watch-set 推迟上报中断，恢复启动新 Turn 后将固定 `requestedTurnId` 重定向至新的 `resumedTurnId` 以区分新恢复轮次的真正完成与旧中断轮次；Web 端在 `pending` / `resuming` 期间不提前暴露手动续跑按钮，若手动 `turn/start` 仍并发到达，Host 会取消或跳过重复的自动续跑。
+- 外部线程待发送队列在停服前持久化，启动时按恢复清单决定行为：仅在有效 `autoResume` 清单下自动继续消费空闲线程队列（并发上限 2，中断恢复中的线程等待其续跑完成后再排空）；`autoResume` 为假、清单过期（超过 10 分钟）或线程属于 `manual` 交互等待集合时，恢复的队列保持暂停（`paused`），需用户显式恢复或发送。
+
 macOS 和 Linux 上，`stop` 和更新停服由仍在运行的 Launcher 停止其托管进程，兼容有 Launcher 的 v1 实例。新版生成的孤儿只有在原 Launcher 和 Desktop 均已退出，并确认安装、数据目录和端点身份后，才通过本地鉴权通道自行退出；不向孤儿 PID 发送信号。
 
 如果升级前已留下没有归属记录的 v1 Controller，需要一次性手动恢复：先完全退出 Codex Desktop，再用 `lsof -nP -iTCP:<提示中的端口> -sTCP:LISTEN` 找到监听 PID，用 `ps -ww -p <PID> -o command=` 检查命令。仅当命令是旧安装的 Node `desktop-controller.mjs` 且 `--attachment-port` 与提示一致时，才在进程管理器中退出该进程或执行 `kill -TERM <PID>`，然后重试。不要终止无法辨认的监听进程。
 
 npm 的 Launcher 和 Node 分别来自更新请求的平台包根目录与 `node_path`；Windows 安装包从安装根目录的 `bin` 和 `runtime` 定位；macOS 的 Launcher 位于 `.app/Contents/MacOS/codexhost`，Node 位于 `.app/Contents/Resources/runtime/node`；Linux 压缩包从解压目录的 `bin` 和 `runtime` 定位，更新时整体替换该目录，失败则恢复原目录。Host `--stop` 的标准输出作为不透明文本保存在更新状态中，不由 Rust 解析任务数。更新后按原使用方式恢复：纯 Web 只恢复后台 Host 和 Web；受管理 GUI 在线时恢复 GUI 并沿用 Web 的启用设置。恢复检查服务的版本、运行入口、进程身份和监听状态。GUI 恢复由 Launcher 先确保共享 Host 运行，再启动 Desktop，因此不依赖 LaunchServices 保留父子进程关系。
 
-停止服务后安装或启动失败时，Updater 尝试一次恢复同一安装，更新状态保持失败并附带恢复结果；不保证损坏的安装可以回滚。会话记录保留，被中断任务不自动继续。浏览器在更新期间断线时有界重试状态查询，不重发开始更新；10 分钟内无法确认结果时显示未知，不推断安装失败。
+停止服务后安装或启动失败时，Updater 尝试一次恢复同一安装，更新状态保持失败并附带恢复结果；不保证损坏的安装可以回滚。会话记录保留，重启后是否自动续跑按上方恢复清单规则执行（过期超过 10 分钟或等待用户交互的任务保持手动恢复）。浏览器在更新期间断线时有界重试状态查询，不重发开始更新；10 分钟内无法确认结果时显示未知，不推断安装失败。
 
 `codexhost update` 提供不打开浏览器的终端入口，适用于 npm、macOS DMG、Windows 安装包和 Linux 压缩包。命令检查最新 Release，已是最新版本时成功退出。有可用 Host 时，验证它属于当前安装后复用 Host 的更新接口；不同安装或缺少安装身份的旧 Host 会被明确拒绝。终端显示请求已接受不代表安装已经完成，应查看重连后的更新状态和当前版本。
 
@@ -177,6 +185,7 @@ npm 的 Launcher 和 Node 分别来自更新请求的平台包根目录与 `node
 
 没有可用 Host 时，Console/CLI 使用独立更新流程，下载、准备后等待 Updater 校验进程身份并确认就绪，转移更新锁，再退出；Updater 等发起进程退出后安装。没有安装 Desktop 时恢复 Web，否则沿用 Desktop 启动方式。创建子进程或获得 PID 不代表交接成功；启动报错、提前退出或交接超时都会报告失败。源码构建不支持自更新。
 
+- Host 和 Console 检查更新时（包括 Host 后台静默检查），会清理已成功或失败的更新工作目录。状态和日志默认保留 7 天。期间，所有已结束的更新合计只留一份安装包，供手动恢复。清理按更新时间选择仍有安装包的最近一次记录，跳过未生成安装包的失败尝试。此规则不涉及进行中的更新、`staged/` 预下载、npm 缓存和回滚备份。
 - Windows 安装包更新以 `/DIR` 固定当前安装目录，启动安装器前由 Updater 关闭仍从该安装目录运行的 Launcher、内置 Node（包括独立控制台）、Shim 和 node_repl 包装器，规则与下文的覆盖安装相同；npm 更新前关闭仍从该平台包运行的 codexhost 可执行文件，不关闭共享的系统 Node。安装器和 npm 的输出分别写入本次更新目录的 `installer.log`、`npm-install.log`。失败时保留手动更新入口。
 - npm 安装保留 Node、npm CLI、wrapper 和平台包根目录的绝对路径。Updater 在交接并停止服务之前执行 `npm root --global`，确认平台包位于该全局目录下的 CLI 子目录，或作为独立全局包安装。使用其他 npm 全局目录的安装会在交接前被拒绝。更新时在同一条 npm 命令中显式安装同版本的 CLI 和本机平台包，让平台包下载或解包失败时 npm 返回错误并恢复旧安装。平台包可能移到全局目录。Updater 校验新位置的 `codexhost-distribution.json` 后，用实际加载的平台包路径重启服务。远程 SSH Host 的更新仍使用更新前的平台包路径。
 - 官方安装包的更新版本发现会并发查询 GitHub Releases 与官方 CNB 镜像（`BytePioneer-AI/codex-host`），并在两者之间并发测速择优下载目标安装包（失败时自动回退另一源，均经过 SHA-256 校验）；npm 安装的版本发现同样结合 GitHub / CNB（在 GitHub 与 CNB 均不可用时回退 npm registry），实际包检查、缓存预热与安装仍从 npm CLI 所在目录以全局模式执行 `npm view`、`npm cache add`、prefix 校验与安装，统一使用用户和全局 npm 配置（含 npm / npmmirror 等镜像、代理和缓存）。更新固定预热使用的 registry、cache 和 prefix，并在停服前验证配置未变化；更新请求（`request-v1.json`）只保存配置摘要的哈希。`npm view` 用于确认 CLI 和本机平台包的该版本都已可装，才显示更新按钮和“有新版本”提示；镜像尚未同步时设置页说明需等待同步，查询失败时报告错误。确认可装的结果在 Host 内保留，未同步的结果 5 分钟后重新查询。点击更新后，更新管理器在交接前用 `npm cache add` 把两个包下载并校验到 npm 缓存，失败则不停止任何服务；Updater 停止服务后以 `--prefer-offline` 从缓存安装。
@@ -188,6 +197,12 @@ npm 的 Launcher 和 Node 分别来自更新请求的平台包根目录与 `node
 - 检查、准备或交接失败时 CLI 返回非零退出码；安装后的最终结果保留在本地状态文件中。
 
 ### Windows 安装包覆盖安装
+
+首次安装默认勾选「创建桌面快捷方式」。覆盖安装会沿用上次选择。若手动删除了桌面图标，后续原目录升级默认取消勾选，应用内静默更新也会保留这一选择。需要恢复时，重新运行安装器并勾选该项即可。开始菜单中的 CodexHost 和 CodexHost Console 始终安装。
+
+启动时若提示 `An update is installing; wait for it to restore the services`，表示更新仍在进行，本次启动未能继续。安装期间控制台可能断线或退出，无法实时显示进度；请先等待更新完成并恢复服务后再查看结果，期间不要重复运行安装器。更新完成后若 CodexHost 没有自动打开，请手动打开一次。
+
+若确认更新已结束但仍无法启动，可从 [GitHub Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) 下载对应架构的 Windows 安装包，覆盖安装到原目录。若问题仍在，请按下方“诊断包与 Issue”导出诊断包，分享前检查并移除敏感信息。
 
 用户点击“安装”后、覆盖文件之前，安装器使用包内提取到临时目录的原生 Updater 自动关闭目标安装的 Launcher、内置 Node（包括独立控制台）、Shim 和 Updater 进程。关闭目标按完整可执行文件路径筛选，以 PID 和创建时间标识进程实例；优先通过 Windows Restart Manager 关闭，不支持该机制的无界面进程按原进程实例终止。运行中的任务可能被中断。
 
@@ -205,5 +220,5 @@ codexhost 未运行时，“连接”页列出已安装的插件（读取 `manif
 ## 其他命令
 
 - `codexhost inspect --json` 输出 Codex Desktop 安装信息与 Launcher 运行状态；未找到 Codex Desktop 时在 `desktopError` 中说明，不以失败退出。
-- `codexhost app [--onboarding]` 启动独立 Tauri v2 原生桌面壳（可选展示启动选择页）；无图形会话且未指定 `--onboarding` 时回退到后台 Web，写入 `$CODEXHOST_DATA_DIR/desktop-shell-ready.json`（`0600`）。桌面壳按规范化数据目录单实例：同一目录再次启动只激活已有窗口并保留其当前页面（会话、加载页或选择页），带 `--onboarding` 时也仅在窗口闲置（休眠态，没有加载页面）时显示选择页；桌面壳另支持 `--tray` 静默常驻托盘模式（冷启动不建主窗口、不加载页面，已有实例时为无操作），由 macOS/Windows 图形会话下的官方 Desktop 路由、`codexhost launch` 与交互式 `codexhost web` 自动拉起；托盘「打开启动引导页」可随时切到选择页。不同数据目录可同时运行。
+- `codexhost app [--onboarding | --install-runtime]` 启动独立 Electron 原生桌面壳（可选展示启动选择页）；npm 渠道首次在 macOS／Windows 图形会话启动时自动下载并校验缓存 Electron 运行时骨架包（失败时自动回退浏览器 Web，`--install-runtime` 仅预装运行时不打开窗口）；无图形会话且未指定 `--onboarding` 时回退到后台 Web，写入 `$CODEXHOST_DATA_DIR/desktop-shell-ready.json`（`0600`）。桌面壳按规范化数据目录单实例：同一目录再次启动只激活已有窗口并保留其当前页面（会话、加载页或选择页），带 `--onboarding` 时也仅在窗口闲置（休眠态，没有加载页面）时显示选择页；桌面壳另支持 `--tray` 静默常驻托盘模式（冷启动不建主窗口、不加载页面，已有实例时为无操作），由 macOS/Windows 图形会话下的官方 Desktop 路由、`codexhost launch` 与交互式 `codexhost web` 自动拉起；托盘「打开启动引导页」可随时切到选择页。不同数据目录可同时运行。
 - `codexhost launch-prefs get --json` 与 `codexhost launch-prefs set --surface <native-shell|codex-desktop> [--onboarding-completed true|false]` 读取或保存桌面默认启动方式（`$CODEXHOST_DATA_DIR/launch-preferences-v1.json`，`0600`）。

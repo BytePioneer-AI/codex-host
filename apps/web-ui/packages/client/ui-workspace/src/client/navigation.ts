@@ -9,7 +9,6 @@ import type {
 } from "@deepseek-ai/dsh-api-remotes/client";
 import type {
   ISessions,
-  SessionCreateError,
   SessionReference,
   SessionTarget,
   SessionListState,
@@ -38,8 +37,18 @@ import { SessionKeepalive } from "./session-keepalive.ts";
 import { RecentVisits } from "./recent-visits.ts";
 import { NavigationHistoryController, type PanelSubView } from "./navigation-history-controller.ts";
 import type { NavigationHistoryState } from "./navigation-history.ts";
+import {
+  classifyCreationFailure,
+  creationFailureDetail,
+  creationFailureMessage,
+  hiddenRelatedThreadOf,
+  isMissingSessionError,
+  remoteFailureCode,
+  sessionCreateErrorOf,
+  WorkspaceRequiredError,
+} from "./navigation-errors.ts";
 
-type HiddenRelatedThread =
+export type HiddenRelatedThread =
   | {
       readonly hostId: string;
       readonly parentId: string;
@@ -124,6 +133,14 @@ export type SessionCreationState =
       readonly initialPrompt?: string;
     };
 
+/** Options for opening a Session when the target link can belong to a fallback Host. */
+export interface OpenSessionOptions {
+  /** Secondary SessionId tried when the primary target is missing or unreachable. */
+  readonly fallbackSessionId?: SessionId | undefined;
+  /** Invoked with the committed SessionId (primary or fallback) once this open succeeds. */
+  readonly onOpened?: ((sessionId: SessionId) => void) | undefined;
+}
+
 /** Workspace archive and directory operations consumed by Client UI domains. */
 export interface UiWorkspace {
   /**
@@ -131,8 +148,13 @@ export interface UiWorkspace {
    * Unknown IDs resolve through their own summary read; failures surface in `opening`.
    * @param target - Session identity or durable direct-parent subagent address to display.
    * @param continuation - existing layout navigation when revealing the verified parent of a related Thread.
+   * @param options - optional fallback Session identity for ambiguous remote/local links.
    */
-  openSession(target: SessionTarget, continuation?: AbortSignal): void;
+  openSession(
+    target: SessionTarget,
+    continuation?: AbortSignal,
+    options?: OpenSessionOptions,
+  ): void;
   /** Replace the selected conversation tab after a confirmed handoff. */
   continueSession?(sourceId: SessionId, targetId: SessionId): Promise<void>;
   /** Read-only single-slot speculative prewarm for pointerdown/hover; never alters selection. */
@@ -185,12 +207,14 @@ export interface UiWorkspace {
   /**
    * Archive a Session and clear it when it is the current selection.
    * @param sessionId - Session to archive.
-   * @param options - `stopActivity` asks the Host to stop the Session's running work instead of refusing.
+   * @param options - `stopActivity` asks the Host to stop the Session's running work instead of
+   *   refusing; `scope: "tree"` archives the delegation tree in one write.
+   * @returns the Host archive set; `failedSessionIds` names the descendants a tree archive left unarchived.
    */
   archiveSession(
     sessionId: SessionId,
-    options?: { readonly stopActivity?: boolean },
-  ): Promise<void>;
+    options?: { readonly stopActivity?: boolean; readonly scope?: "single" | "tree" },
+  ): Promise<Awaited<ReturnType<IWorkspaces["archiveSession"]>>>;
   /**
    * Unarchive a Session, restoring it to its recorded Workspace position.
    * @param sessionId - Session to unarchive.
@@ -511,7 +535,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         !summary.blank ||
         summary.cwd !== workspace.path ||
         !workspace.sessionIds.includes(id) ||
-        archived.includes(id)
+        archived.includes(id) ||
+        this.removedSessionIds.has(id)
       )
         continue;
       const reused = await this.tryReuseBlank(workspace.workspaceId, id, {
@@ -543,6 +568,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         summary.origin !== undefined ||
         this.isRemoteSession(id) ||
         workspaces.archivedSessionIds.includes(id) ||
+        this.removedSessionIds.has(id) ||
         workspaces.items.some((workspace) => workspace.sessionIds.includes(id))
       )
         return false;
@@ -740,8 +766,40 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     return true;
   }
 
-  openSession(target: SessionTarget, continuation?: AbortSignal): void {
-    this.startOpen(target, continuation);
+  openSession(
+    target: SessionTarget,
+    continuation?: AbortSignal,
+    options?: OpenSessionOptions,
+  ): void {
+    this.startOpen(target, continuation, undefined, options);
+  }
+
+  private tryRedirectLocalSubagent(sessionId: SessionId, navigation: AbortSignal): boolean {
+    if (sessionId.startsWith("web-remote:") || this.relatedThreadRedirect === undefined) {
+      return false;
+    }
+    const cached = this.sessions.list.getSnapshot().byId[sessionId];
+    if (cached?.origin !== "subagent") return false;
+    const parentId = cached.parentId;
+    if (typeof parentId === "string" && parentId.length > 0 && parentId !== sessionId) {
+      this.relatedThreadRedirect(
+        { hostId: "local", parentId, childId: sessionId, kind: "subagent" },
+        navigation,
+      );
+    } else {
+      this.relatedThreadRedirect(
+        { kind: "unavailable", childId: sessionId, reason: "missing-parent" },
+        navigation,
+      );
+    }
+    return true;
+  }
+
+  private hasCachedSession(sessionId: SessionId): boolean {
+    return (
+      this.sessions.list.getSnapshot().byId[sessionId] !== undefined ||
+      this.sessions.syncSummary?.(sessionId) === true
+    );
   }
 
   /**
@@ -753,12 +811,19 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     target: SessionTarget,
     continuation?: AbortSignal,
     cancelSignal?: AbortSignal,
+    options?: OpenSessionOptions,
   ): AbortSignal | undefined {
     if (continuation?.aborted || cancelSignal?.aborted) return undefined;
-    if (
+    const fallback =
       typeof target === "string" &&
-      this.workspaces.list.getSnapshot().archivedSessionIds.includes(target)
-    ) {
+      options?.fallbackSessionId !== undefined &&
+      options.fallbackSessionId !== target
+        ? options.fallbackSessionId
+        : undefined;
+    const onOpened = options?.onOpened;
+    const archived = this.workspaces.list.getSnapshot().archivedSessionIds;
+    const primaryArchived = typeof target === "string" && archived.includes(target);
+    if (primaryArchived && (fallback === undefined || archived.includes(fallback))) {
       this.notify({ kind: "archivedNotOpenable" });
       return undefined;
     }
@@ -767,52 +832,62 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         ? [continuation ?? this.ctx.layout.beginNavigation(), this.lifetime.signal]
         : [continuation ?? this.ctx.layout.beginNavigation(), this.lifetime.signal, cancelSignal],
     );
-    const openInMain = (): void => {
-      this.replaceMain(target, navigation, continuation === undefined ? "reveal" : "preserve");
+    const openInMain = (resolvedTarget: SessionTarget): void => {
+      this.replaceMain(
+        resolvedTarget,
+        navigation,
+        continuation === undefined ? "reveal" : "preserve",
+      );
       if (continuation !== undefined) this.ctx.layout.selectPanel(null, navigation);
     };
-    this.clearOpening();
-    if (
-      typeof target !== "string" ||
-      this.sessions.list.getSnapshot().byId[target] !== undefined ||
-      this.sessions.syncSummary?.(target) === true
-    ) {
-      if (
-        typeof target === "string" &&
-        !target.startsWith("web-remote:") &&
-        this.relatedThreadRedirect !== undefined
-      ) {
-        const cached = this.sessions.list.getSnapshot().byId[target];
-        if (cached?.origin === "subagent") {
-          const parentId = cached.parentId;
-          if (typeof parentId === "string" && parentId.length > 0 && parentId !== target) {
-            this.relatedThreadRedirect(
-              { hostId: "local", parentId, childId: target, kind: "subagent" },
-              navigation,
-            );
-          } else {
-            this.relatedThreadRedirect(
-              { kind: "unavailable", childId: target, reason: "missing-parent" },
-              navigation,
-            );
-          }
-          return navigation;
-        }
+    const openResolvedId = (sessionId: SessionId): void => {
+      if (navigation.aborted) return;
+      if (this.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId)) {
+        this.notify({ kind: "archivedNotOpenable" });
+        return;
       }
-      openInMain();
+      if (this.tryRedirectLocalSubagent(sessionId, navigation)) return;
+      openInMain(sessionId);
+      onOpened?.(sessionId);
+    };
+    this.clearOpening();
+    if (typeof target !== "string") {
+      openInMain(target);
+      return navigation;
+    }
+    if (primaryArchived && fallback !== undefined) {
+      if (this.hasCachedSession(fallback)) {
+        openResolvedId(fallback);
+        return navigation;
+      }
+      void this.resolveSession(
+        fallback,
+        navigation,
+        () => openResolvedId(fallback),
+        () => this.openSession(target, undefined, options),
+        () => {
+          this.notify({ kind: "archivedNotOpenable" });
+        },
+      );
+      return navigation;
+    }
+    if (this.hasCachedSession(target)) {
+      openResolvedId(target);
+      return navigation;
+    }
+    if (fallback !== undefined && !archived.includes(fallback) && this.hasCachedSession(fallback)) {
+      openResolvedId(fallback);
       return navigation;
     }
     void this.resolveSession(
       target,
       navigation,
-      () => {
-        if (this.workspaces.list.getSnapshot().archivedSessionIds.includes(target)) {
-          this.notify({ kind: "archivedNotOpenable" });
-          return;
-        }
-        openInMain();
-      },
-      () => this.openSession(target),
+      () => openResolvedId(target),
+      () => this.openSession(target, undefined, options),
+      undefined,
+      fallback === undefined
+        ? undefined
+        : { sessionId: fallback, resolved: () => openResolvedId(fallback) },
     );
     return navigation;
   }
@@ -888,6 +963,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     resolved: () => void,
     retry: () => void,
     onMissing?: (offline?: { readonly message: string }) => void,
+    fallback?: { readonly sessionId: SessionId; readonly resolved: () => void },
   ): Promise<void> {
     if (signal.aborted) return;
     this.openingLoad?.stop();
@@ -938,6 +1014,51 @@ class UiWorkspaceService extends Service implements UiWorkspace {
               },
         );
         return;
+      }
+      if (fallback !== undefined && onMissing === undefined) {
+        if (this.workspaces.list.getSnapshot().archivedSessionIds.includes(fallback.sessionId)) {
+          clear();
+          this.notify({ kind: "archivedNotOpenable" });
+          return;
+        }
+        try {
+          await this.sessions.loadSummary(fallback.sessionId);
+          if (signal.aborted || this.openingLoad !== load) return;
+          if (this.sessions.list.getSnapshot().byId[fallback.sessionId] !== undefined) {
+            fallback.resolved();
+            clear();
+            return;
+          }
+        } catch (fallbackError: unknown) {
+          if (signal.aborted || this.openingLoad !== load) return;
+          const fallbackHidden = hiddenRelatedThreadOf(fallbackError, fallback.sessionId);
+          if (
+            fallbackHidden !== undefined &&
+            fallbackHidden.kind !== "unavailable" &&
+            this.relatedThreadRedirect !== undefined
+          ) {
+            const primaryMessage = creationFailureMessage(error);
+            clear();
+            this.relatedThreadRedirect(fallbackHidden, signal, () => {
+              if (signal.aborted || this.openingLoad !== undefined) return;
+              const clearRestored = (): void => {
+                restored.stop();
+                if (this.openingLoad !== restored) return;
+                this.openingLoad = undefined;
+                this.opening.set({ state: "idle" });
+                this.retryOpen = undefined;
+              };
+              const restored = {
+                stop: (): void => signal.removeEventListener("abort", clearRestored),
+              };
+              signal.addEventListener("abort", clearRestored, { once: true });
+              this.openingLoad = restored;
+              this.retryOpen = retry;
+              this.opening.set({ state: "error", sessionId, message: primaryMessage });
+            });
+            return;
+          }
+        }
       }
       const offline = remoteFailureCode(error) === "remote/offline";
       if (onMissing !== undefined && (offline || isMissingSessionError(error))) {
@@ -1241,10 +1362,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
 
   async archiveSession(
     sessionId: SessionId,
-    options: { readonly stopActivity?: boolean } = {},
-  ): Promise<void> {
-    await this.workspaces.archiveSession(sessionId, options);
-    if (this.mainReference?.sessionId === sessionId) this.clearMain();
+    options: { readonly stopActivity?: boolean; readonly scope?: "single" | "tree" } = {},
+  ): Promise<Awaited<ReturnType<IWorkspaces["archiveSession"]>>> {
+    const value = await this.workspaces.archiveSession(sessionId, options);
+    if (this.mainReference?.sessionId === sessionId) this.startSession();
+    return value;
   }
 
   async unarchiveSession(sessionId: SessionId): Promise<void> {
@@ -1252,11 +1374,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   }
 
   async deleteSession(sessionId: SessionId): Promise<void> {
-    if (!this.workspaces.deleteSession) {
-      throw new Error("Session deletion is unavailable");
-    }
+    if (!this.workspaces.deleteSession) throw new Error("Session deletion is unavailable");
     await this.workspaces.deleteSession(sessionId);
-    if (this.mainReference?.sessionId === sessionId) this.clearMain();
+    this.removedSessionIds.add(sessionId);
+    if (this.mainReference?.sessionId === sessionId) this.startSession();
   }
 
   async pinSession(sessionId: SessionId): Promise<void> {
@@ -1513,9 +1634,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       !this.workspaces.list.getSnapshot().archivedSessionIds.includes(current)
     )
       return false;
-    this.history.replacing(() => {
-      this.clearMain();
-    });
+    this.history.replacing(() => this.startSession());
     return true;
   }
 
@@ -1653,123 +1772,6 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     // Pass the open's own signal: revealing its result must not abort it as if superseded.
     if (panel === "reveal") this.ctx.layout.selectPanel(null, signal);
   }
-}
-
-/**
- * `error` as the Session Controller's creation failure, or undefined when it
- * is not one. Client plugin bundles do not share error-class identity, so the
- * name decides.
- */
-function sessionCreateErrorOf(error: unknown): SessionCreateError | undefined {
-  return error instanceof Error && error.name === "SessionCreateError"
-    ? (error as SessionCreateError)
-    : undefined;
-}
-
-function hiddenRelatedThreadOf(error: unknown, sessionId: string): HiddenRelatedThread | undefined {
-  if (remoteFailureCode(error) !== "session/related-thread-hidden") return undefined;
-  const details =
-    typeof error === "object" && error !== null && "details" in error
-      ? (error as { details?: unknown }).details
-      : undefined;
-  const target =
-    typeof details === "object" && details !== null && "relatedThread" in details
-      ? (details as { relatedThread?: unknown }).relatedThread
-      : undefined;
-  const reason =
-    typeof details === "object" &&
-    details !== null &&
-    "reason" in details &&
-    typeof (details as { reason?: unknown }).reason === "string"
-      ? (details as { reason: string }).reason
-      : undefined;
-  if (typeof target !== "object" || target === null) {
-    return {
-      kind: "unavailable",
-      childId: sessionId,
-      ...(reason ? { reason } : {}),
-    };
-  }
-  const record = target as Record<string, unknown>;
-  if (
-    typeof record.hostId === "string" &&
-    typeof record.parentId === "string" &&
-    typeof record.childId === "string" &&
-    (record.kind === "subagent" || record.kind === "sidechat")
-  ) {
-    return {
-      hostId: record.hostId,
-      parentId: record.parentId,
-      childId: record.childId,
-      kind: record.kind,
-    };
-  }
-  return {
-    kind: "unavailable",
-    childId: sessionId,
-    ...(reason ? { reason } : {}),
-  };
-}
-
-function remoteFailureCode(error: unknown): unknown {
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "isDSHRemoteError" in error &&
-    error.isDSHRemoteError === true &&
-    "code" in error
-  )
-    return error.code;
-}
-
-function isMissingSessionError(error: unknown): boolean {
-  const code = remoteFailureCode(error);
-  return (
-    code === "session/not-found" ||
-    code === "session/related-thread-hidden" ||
-    code === "remote/not-found" ||
-    code === "remote/identity-invalid"
-  );
-}
-
-class WorkspaceRequiredError extends Error {
-  override readonly name = "WorkspaceRequiredError";
-
-  constructor() {
-    super("This Host requires a Workspace.");
-  }
-}
-
-/** Map a creation failure to a product-facing failure category without leaking wire codes. */
-function classifyCreationFailure(error: unknown): SessionCreationFailureReason {
-  const refused = sessionCreateErrorOf(error);
-  const code: string | undefined = refused?.rpcError.code;
-  if (code === "host/no-harness") return "no-harness";
-  if (error instanceof WorkspaceRequiredError) return "workspace-required";
-  return "unknown";
-}
-
-/** Extract a clean failure detail without wire-code prefixes for unknown creation errors. */
-function creationFailureDetail(error: unknown): string | undefined {
-  const refused = sessionCreateErrorOf(error);
-  const raw =
-    refused !== undefined
-      ? refused.rpcError.message
-      : error instanceof Error
-        ? error.message
-        : String(error);
-  const trimmed = raw.trim();
-  return trimmed === "" ? undefined : trimmed;
-}
-
-/**
- * The words a failed Session creation is reported in: a Host refusal keeps its
- * stable code and message; any other failure keeps its own message.
- */
-function creationFailureMessage(error: unknown): string {
-  const refused = sessionCreateErrorOf(error);
-  if (refused !== undefined) return `${refused.rpcError.code}: ${refused.rpcError.message}`;
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** Stable tie-breaking follows Host Workspace order. */

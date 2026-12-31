@@ -148,11 +148,8 @@ function fixture(t: TestContext, count = 6, watchCapability?: () => unknown) {
   };
 
   const makeSessions = () => {
-    const sessions = new ChSessions(
-      host,
-      new Workspaces(new DataDir(root), root),
-      new EventHub(root),
-    );
+    const events = new EventHub(root);
+    const sessions = new ChSessions(host, new Workspaces(new DataDir(root), root), events);
     t.after(() => sessions.close());
     const rpc = new RpcRegistry();
     const handlers = new Map<string, StreamHandler>();
@@ -168,7 +165,7 @@ function fixture(t: TestContext, count = 6, watchCapability?: () => unknown) {
       assert.ok(result.ok, result.ok ? undefined : result.error.message);
       return result.value as T;
     };
-    return { sessions, rpc, streams, handlers, call };
+    return { sessions, events, rpc, streams, handlers, call };
   };
 
   return { root, host, handoffs, source, makeSessions };
@@ -682,4 +679,210 @@ it("returns session/handoff-unavailable when all Turns failed or were interrupte
     host.requests.some((r) => r.method === THREAD_HANDOFF_METHOD),
     false,
   );
+});
+
+it("refreshes Web threadTreeParent and threadTreeDescendantCount projections after session/handoff reparents direct children", async (t) => {
+  const { host, source, makeSessions } = fixture(t, 2);
+  const child = host.add("child-1", source.cwd, "Worker Child", false);
+  const grandchild = host.add("grandchild-1", source.cwd, "Grandchild", false);
+  const treeParents: Record<string, string> = {
+    [child.id]: source.id,
+    [grandchild.id]: child.id,
+  };
+  const handoffEdges: Record<string, { sourceThreadId: string; createdAtMs: number }> = {};
+
+  const prevRequest = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/tree/read") {
+      return {
+        parents: { ...treeParents },
+        ...(params.includeHandoffs ? { handoffs: { ...handoffEdges } } : {}),
+      } as T;
+    }
+    const result = await prevRequest<T>(method, params);
+    if (method === THREAD_HANDOFF_METHOD) {
+      const targetId = (result as { threadId: string; handoff: ThreadHandoffMetadata }).threadId;
+      const meta = (result as { threadId: string; handoff: ThreadHandoffMetadata }).handoff;
+      for (const [childId, parentId] of Object.entries(treeParents)) {
+        if (parentId === String(params.sourceThreadId)) {
+          treeParents[childId] = targetId;
+        }
+      }
+      handoffEdges[targetId] = {
+        sourceThreadId: String(params.sourceThreadId),
+        createdAtMs: meta.createdAtMs,
+      };
+    }
+    return result;
+  };
+
+  const { call, handlers } = makeSessions();
+  type ListItem = {
+    sessionId: string;
+    projections: {
+      values: {
+        threadTreeParent?: string | null;
+        threadTreeDescendantCount?: number;
+        codexhostHandoffTarget?: string | null;
+      };
+    };
+  };
+  const listBefore = await call<{ items: ListItem[] }>("session/list", {});
+  const beforeById = new Map(
+    listBefore.items.map((item) => [item.sessionId, item.projections.values]),
+  );
+  assert.equal(beforeById.get(child.id)?.threadTreeParent, source.id);
+  assert.equal(beforeById.get(grandchild.id)?.threadTreeParent, child.id);
+  assert.equal(beforeById.get(source.id)?.threadTreeDescendantCount, 2);
+
+  // Also subscribe to live control projections for an already-opened child session.
+  const pushed: Array<{ type?: string; key?: string; value?: unknown; sessionId?: string }> = [];
+  const sink: StreamSink = {
+    id: "reparent-sink",
+    push(event: unknown) {
+      pushed.push(event as { type?: string; key?: string; value?: unknown; sessionId?: string });
+    },
+    end() {},
+    fail() {},
+    onClose() {},
+    closed: false,
+  };
+  await defined(handlers.get("session/control"))({}, sink);
+  await call("session/page", {
+    address: { sessionId: child.id },
+    throughSeq: Number.MAX_SAFE_INTEGER,
+  });
+
+  const created = await call<{ sessionId: string }>("session/handoff", {
+    sessionId: source.id,
+    targetHarnessId: "codex",
+  });
+  const targetId = created.sessionId;
+
+  // Verify live control projection updated during session/handoff's own refresh before any session/list call.
+  assert.equal(
+    pushed.findLast((entry) => entry.sessionId === child.id && entry.key === "threadTreeParent")
+      ?.value,
+    targetId,
+  );
+
+  const listAfter = await call<{ items: ListItem[] }>("session/list", {});
+  const afterById = new Map(
+    listAfter.items.map((item) => [item.sessionId, item.projections.values]),
+  );
+  assert.equal(afterById.get(child.id)?.threadTreeParent, targetId);
+  assert.equal(afterById.get(grandchild.id)?.threadTreeParent, child.id);
+  assert.equal(afterById.get(source.id)?.threadTreeDescendantCount, 0);
+  assert.equal(afterById.get(targetId)?.threadTreeDescendantCount, 2);
+  assert.equal(afterById.get(source.id)?.codexhostHandoffTarget, targetId);
+});
+
+it("hands off an unopened delegated child session during an in-flight stale refresh and proactively publishes the successor under the same parent", async (t) => {
+  const { host, source, makeSessions } = fixture(t, 2);
+  const parent = host.add("parent-root", source.cwd, "Parent Task", false);
+  const treeParents: Record<string, string> = {
+    [source.id]: parent.id,
+  };
+  const handoffEdges: Record<string, { sourceThreadId: string; createdAtMs: number }> = {};
+
+  let gateNextThreadList = false;
+  let markStaleListStarted!: () => void;
+  const staleListStarted = new Promise<void>((resolve) => {
+    markStaleListStarted = resolve;
+  });
+  let releaseStaleList!: () => void;
+  const staleListGate = new Promise<void>((resolve) => {
+    releaseStaleList = resolve;
+  });
+  let markHandoffRpcDone!: () => void;
+  const handoffRpcDone = new Promise<void>((resolve) => {
+    markHandoffRpcDone = resolve;
+  });
+
+  const prevRequest = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/catalog/read" && gateNextThreadList) {
+      gateNextThreadList = false;
+      // Capture the pre-handoff thread snapshot before suspending so releasing after handoff
+      // simulates a stale in-flight refresh that predates the new target thread.
+      const staleResult = await prevRequest<T>(method, params);
+      markStaleListStarted();
+      await staleListGate;
+      return staleResult;
+    }
+    if (method === "codexhost/thread/tree/read") {
+      return {
+        parents: { ...treeParents },
+        ...(params.includeHandoffs ? { handoffs: { ...handoffEdges } } : {}),
+      } as T;
+    }
+    const result = await prevRequest<T>(method, params);
+    if (method === THREAD_HANDOFF_METHOD) {
+      const targetId = (result as { threadId: string; handoff: ThreadHandoffMetadata }).threadId;
+      const meta = (result as { threadId: string; handoff: ThreadHandoffMetadata }).handoff;
+      const sourceParent = treeParents[String(params.sourceThreadId)];
+      if (sourceParent !== undefined) {
+        treeParents[targetId] = sourceParent;
+      }
+      handoffEdges[targetId] = {
+        sourceThreadId: String(params.sourceThreadId),
+        createdAtMs: meta.createdAtMs,
+      };
+      markHandoffRpcDone();
+    }
+    return result;
+  };
+
+  const { call, events } = makeSessions();
+  // Prime publishedCatalog so subsequent catalog diffs emit api-session/added proactively.
+  await call("session/list", {});
+
+  type SummaryEvent = {
+    sessionId: string;
+    projections?: {
+      values?: {
+        threadTreeParent?: string | null;
+        threadTreeDescendantCount?: number;
+        codexhostHandoffTarget?: string | null;
+      };
+    };
+  };
+  const addedSummaries: SummaryEvent[] = [];
+  const origEmit = events.emit.bind(events);
+  events.emit = ((event: string, ...args: unknown[]) => {
+    if (event === "api-session/added" && args[0] && typeof args[0] === "object") {
+      addedSummaries.push(args[0] as SummaryEvent);
+    }
+    return origEmit(event, ...args);
+  }) as typeof events.emit;
+
+  // Start a stale catalog refresh before session/handoff begins.
+  gateNextThreadList = true;
+  const staleListPromise = call("session/list", { refresh: true });
+  await staleListStarted;
+
+  // Hand off directly from sidebar without ever opening source via session/page.
+  const handoffPromise = call<{ sessionId: string }>("session/handoff", {
+    sessionId: source.id,
+    targetHarnessId: "codex",
+  });
+  await handoffRpcDone;
+
+  // Release the stale pre-handoff refresh; session/handoff must NOT settle on that stale snapshot
+  // and must run a follow-up refreshAfterCurrent() that proactively publishes the successor.
+  releaseStaleList();
+  await staleListPromise;
+  const created = await handoffPromise;
+  const targetId = created.sessionId;
+
+  // Verify proactive api-session/added publication WITHOUT making another session/list request.
+  const publishedTarget = addedSummaries.findLast((row) => row.sessionId === targetId);
+  assert.ok(publishedTarget, "expected target session to be proactively published after handoff");
+  assert.equal(publishedTarget.projections?.values?.threadTreeParent, parent.id);
+
+  const publishedSource = addedSummaries.findLast((row) => row.sessionId === source.id);
+  assert.equal(publishedSource?.projections?.values?.codexhostHandoffTarget, targetId);
+
+  const publishedParent = addedSummaries.findLast((row) => row.sessionId === parent.id);
+  assert.equal(publishedParent?.projections?.values?.threadTreeDescendantCount, 2);
 });

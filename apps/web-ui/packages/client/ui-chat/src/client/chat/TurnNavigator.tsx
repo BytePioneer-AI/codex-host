@@ -22,6 +22,7 @@ import {
   useVirtualizer,
   type Range,
 } from "@tanstack/react-virtual";
+import { createLayoutTask } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewSlotProps } from "../contract/slots.ts";
 import type { TurnRailItem } from "./turn-rail-items.ts";
 import css from "./TurnNavigator.module.css";
@@ -192,6 +193,9 @@ function TurnNavigatorRail(
         }
         lastColumnW = colW;
         lastScrollerW = scrW;
+      } else {
+        lastColumnW = -1;
+        lastScrollerW = -1;
       }
       const bounds = scroller.getBoundingClientRect();
       const scale = scroller.offsetWidth > 0 ? bounds.width / scroller.offsetWidth : 1;
@@ -200,10 +204,17 @@ function TurnNavigatorRail(
       nav.style.setProperty("--turn-gutter", `${Math.floor(gutter)}px`);
     };
     if (typeof ResizeObserver !== "undefined") {
-      const observer = new ResizeObserver((entries) => measure(entries));
+      const layoutTask = createLayoutTask(scroller, () => measure());
+      const observer = new ResizeObserver((entries) => {
+        if (layoutTask.deferIfMoving()) return;
+        measure(entries);
+      });
       observer.observe(column);
       observer.observe(scroller);
-      return () => observer.disconnect();
+      return () => {
+        layoutTask.dispose();
+        observer.disconnect();
+      };
     }
     measure();
     return undefined;

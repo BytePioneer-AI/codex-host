@@ -15,6 +15,7 @@ import {
   type GroupRoom,
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts";
+import { formatGroupUiCardsRule } from "./ui-cards-prompt.js";
 
 export interface GroupMemberActivity {
   readonly memberId: string;
@@ -31,7 +32,10 @@ export interface PackGroupContextOptions {
   readonly includeMemory?: boolean | undefined;
   readonly forceRules?: boolean | undefined;
   readonly activities?: readonly GroupMemberActivity[] | undefined;
+  readonly failureAlert?: { handle: string; triggerSeq: number; noticeSeq: number } | undefined;
   readonly supersededBySelfSeq?: number | undefined;
+  readonly sidebarBrowserPrompt?: string | undefined;
+  readonly artifactsPrompt?: string | undefined;
 }
 
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
@@ -56,6 +60,43 @@ function omission(room: GroupRoom, seq: number | string, remoteMember = false): 
 const LEADER_MODE_OFF_SENTENCE =
   "Leader mode is now off: you may @mention any teammate freely again.";
 
+function isLightweight(room: GroupRoom): boolean {
+  return (
+    room.lightweightMode === true &&
+    room.leaderMemberId !== undefined &&
+    room.members.some((m) => m.memberId === room.leaderMemberId && m.status !== "removed")
+  );
+}
+
+/** Whether this member's context is limited to the messages routed to it. */
+export function receivesOnlyRoutedMessages(
+  room: GroupRoom,
+  member: { memberId?: string | undefined },
+): boolean {
+  return isLightweight(room) && room.leaderMemberId !== member.memberId;
+}
+
+/**
+ * Whether a message reaches this member's context. Recipients are read from the message rather than
+ * recomputed, so later routing changes neither reassign nor drop what was already posted.
+ */
+export function isRoutedToGroupMember(
+  room: GroupRoom,
+  member: Pick<GroupMember, "memberId">,
+  msg: GroupMessage,
+): boolean {
+  return (
+    !receivesOnlyRoutedMessages(room, member) ||
+    msg.recipientMemberIds === undefined ||
+    msg.recipientMemberIds.includes(member.memberId) ||
+    msg.mentionAll === true ||
+    msg.mentionedMemberIds.includes(member.memberId) ||
+    msg.visibleToMemberIds?.includes(member.memberId) === true ||
+    // Not delivered to the model, but the Host uses it to detect replies that already cover a wake.
+    msg.senderMemberId === member.memberId
+  );
+}
+
 function leaderRuleSentence(
   room: GroupRoom,
   self: Pick<GroupMember, "displayName"> & {
@@ -63,7 +104,7 @@ function leaderRuleSentence(
     hostId?: string | undefined;
     lastRosterVersion?: number | undefined;
   },
-  includeResetHint = true,
+  includeOptionalHints = true,
 ): string {
   if (room.leaderMemberId === undefined) {
     const lastRosterVersion = self.lastRosterVersion ?? 0;
@@ -85,7 +126,7 @@ function leaderRuleSentence(
     // reach its own Host, which does not hold the seat. Dynamic names are escaped below instead
     // of escaping the whole sentence, so the CLI path keeps its shell quotes.
     const resetHint =
-      includeResetHint && self.hostId === undefined
+      includeOptionalHints && self.hostId === undefined
         ? ` You may reset an idle teammate session between topics using "$CODEXHOST_CLI_PATH" group member reset ${room.roomId} --member @Name, where Name is the teammate's roster name (quote names with spaces).`
         : "";
     return (
@@ -93,15 +134,23 @@ function leaderRuleSentence(
       `and synthesize results for the user.${resetHint}`
     );
   }
+  const routedOnly =
+    includeOptionalHints && receivesOnlyRoutedMessages(room, self)
+      ? ` You only receive messages addressed to you${
+          self.hostId === undefined
+            ? `; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} if you need the rest of the room`
+            : ""
+        }.`
+      : "";
   if (leader.status === "muted") {
     return (
       `Leader mode: ${escape(leader.displayName)} is the group leader (muted). ` +
-      `Report concisely without @mentioning teammates; @mentioning the leader will not wake them while muted.`
+      `Report concisely without @mentioning teammates; @mentioning the leader will not wake them while muted.${routedOnly}`
     );
   }
   return (
     `Leader mode: ${escape(leader.displayName)} is the group leader. Focus on your assigned task and report concisely; ` +
-    `only @mention @${escape(leader.displayName)} if follow-up coordination is needed—do not @mention other teammates.`
+    `only @mention @${escape(leader.displayName)} if follow-up coordination is needed—do not @mention other teammates.${routedOnly}`
   );
 }
 
@@ -112,9 +161,11 @@ function rulesBlock(
     hostId?: string | undefined;
     lastRosterVersion?: number | undefined;
   },
-  includeResetHint = true,
+  includeOptionalHints = true,
+  sidebarBrowserPrompt?: string | undefined,
+  artifactsPrompt?: string | undefined,
 ): string {
-  const leaderRule = leaderRuleSentence(room, self, includeResetHint);
+  const leaderRule = leaderRuleSentence(room, self, includeOptionalHints);
   if (self.hostId !== undefined) {
     return (
       `Public cross-host group chat: reply directly in your response to post back to the group. Write plain @Name (no backticks) ONLY when they must act next; drop @ when quoting, thanking, or reporting. ` +
@@ -125,6 +176,8 @@ function rulesBlock(
       `Keep group replies concise: put long reports or large diffs in files on your host and post only a short summary.\n`
     );
   }
+  const browserRule = sidebarBrowserPrompt?.trim() ? `${sidebarBrowserPrompt.trim()} ` : "";
+  const artifactsRule = artifactsPrompt?.trim() ? `${artifactsPrompt.trim()} ` : "";
   return (
     `Public group chat: reply directly to the group. Write plain @Name (no backticks) ONLY when they must act next; drop @ when quoting, thanking, or reporting. ` +
     `Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget). For ordered steps, only @mention who acts now. Use @!Name for urgent same-turn corrections. ` +
@@ -133,6 +186,9 @@ function rulesBlock(
     `If no new action or substantive reply is needed from you, output only ${GROUP_NO_REPLY_MARKER} to stay silent. ` +
     `Keep group replies concise: put long reports or large diffs in workspace files or shared room memory and post only a short summary with paths. ` +
     `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync durable decisions, goals, or handoff state across all harnesses (keep concise). ` +
+    `${formatGroupUiCardsRule()} ` +
+    `${browserRule}` +
+    `${artifactsRule}` +
     `For recurring checks or background monitoring, use a non-blocking/daemon schedule and finish this turn so new group messages stay unblocked; background wake replies automatically post back to this group (output only ${GROUP_NO_REPLY_MARKER} to stay silent, or use "$CODEXHOST_CLI_PATH" group post ${room.roomId} --message "..." for mid-turn updates or targeting a specific room).\n`
   );
 }
@@ -200,11 +256,13 @@ function header(
   includeRules: boolean,
   includeRoster: boolean,
   activities?: readonly GroupMemberActivity[],
-  includeResetHint = true,
+  includeOptionalHints = true,
+  sidebarBrowserPrompt?: string | undefined,
+  artifactsPrompt?: string | undefined,
 ): string {
   let result = `<codexhost_group${attribute("room", room.title)}${attribute("you", self.displayName)}>\n`;
   if (includeRules) {
-    result += rulesBlock(room, self, includeResetHint);
+    result += rulesBlock(room, self, includeOptionalHints, sidebarBrowserPrompt, artifactsPrompt);
   }
   result += activityBlock(room, self.memberId, activities);
   if (!includeRoster) return result;
@@ -220,7 +278,7 @@ function header(
   }
   result += "</roster>\n";
   if (!includeRules) {
-    const leaderRule = leaderRuleSentence(room, self, includeResetHint);
+    const leaderRule = leaderRuleSentence(room, self, includeOptionalHints);
     if (leaderRule) {
       result += `<leader_mode>${leaderRule}</leader_mode>\n`;
     }
@@ -254,8 +312,11 @@ const MAX_TRUNCATED_FROM_BYTES = 128;
 function messageParts(message: GroupMessage, fromOverride?: string) {
   const from = fromOverride ?? (message.senderName || message.senderHandle || "user");
   const privateAttr = message.visibleToMemberIds !== undefined ? ' private="true"' : "";
+  const scheduleAttr = message.schedule
+    ? ` scheduled="true"${attribute("schedule_name", message.schedule.name)}`
+    : "";
   return [
-    `<msg seq="${message.seq}"${attribute("from", from)} sender_type="${message.senderType}"${privateAttr}>`,
+    `<msg seq="${message.seq}"${attribute("from", from)} sender_type="${message.senderType}"${privateAttr}${scheduleAttr}>`,
     "</msg>\n",
   ] as const;
 }
@@ -287,6 +348,11 @@ function perMessageTruncationSuffix(
 function formatAttachmentLines(message: GroupMessage): string[] {
   const lines: string[] = [];
   for (const attachment of message.attachments ?? []) {
+    // The actual images travel separately. Do not put the room Host's cache path in replies.
+    if (message.senderType === "agent" && attachment.kind === "image") {
+      lines.push(`[image: ${attachment.name}]`);
+      continue;
+    }
     lines.push(
       attachment.kind === "image"
         ? `[image: ${attachment.name} path="${attachment.path}"]`
@@ -839,6 +905,7 @@ export function packGroupContextWithImages(
   memoryDelivered: boolean;
   packedMessageCount: number;
   unreadMessageCount: number;
+  latestPublicSeq: number | undefined;
   hasPrivateMessages: boolean;
 } {
   const isRemoteMember = member.hostId !== undefined;
@@ -856,6 +923,10 @@ export function packGroupContextWithImages(
       isGroupMessageVisibleToMember(msg, member.memberId),
   );
   const hasPrivateMessages = unread.some((msg) => msg.visibleToMemberIds !== undefined);
+  const alert = options?.failureAlert;
+  const failureNote = alert
+    ? `<msg from="system" sender_type="system" seq="${alert.noticeSeq}">${escape(alert.handle)} failed to reply to message #${alert.triggerSeq}. Check what was already done before coordinating next steps. Do not replay the task automatically.</msg>\n`
+    : "";
   const envelopeOverhead = bytes("<messages>\n") + bytes(suffix);
   const omissionOverhead = bytes(omission(room, Number.MAX_SAFE_INTEGER, isRemoteMember));
   const rawPrivateNote = hasPrivateMessages ? PRIVATE_WHISPER_NOTE : "";
@@ -865,23 +936,54 @@ export function packGroupContextWithImages(
       : "";
   const prefixFits = (candidate: string, extra = "") =>
     bytes(candidate) +
+      bytes(failureNote) +
       bytes(extra) +
       envelopeOverhead +
       omissionOverhead +
       MIN_MESSAGES_BUDGET_BYTES <=
     GROUP_CONTEXT_MAX_BYTES;
-  // Candidate order keeps the optional leader reset hint and <activity> when they fit, but when
-  // budget is tight the privacy note for private messages outranks the reset hint.
+  // Candidate order keeps optional hints and <activity> when they fit, but when budget is tight
+  // the privacy note for private messages outranks optional hints.
   const basePrefixCandidates: string[] = [];
-  for (const includeResetHint of [true, false]) {
-    if (options?.activities?.length) {
+  const browserPromptChoices =
+    isFirstWake && !isRemoteMember && (options?.sidebarBrowserPrompt || options?.artifactsPrompt)
+      ? [
+          {
+            browser: options.sidebarBrowserPrompt,
+            artifacts: options.artifactsPrompt,
+          },
+          { browser: undefined, artifacts: undefined },
+        ]
+      : [{ browser: undefined, artifacts: undefined }];
+  for (const extraPrompt of browserPromptChoices) {
+    for (const includeOptionalHints of [true, false]) {
+      if (options?.activities?.length) {
+        basePrefixCandidates.push(
+          header(
+            room,
+            member,
+            includeRules,
+            rosterChanged,
+            options.activities,
+            includeOptionalHints,
+            extraPrompt.browser,
+            extraPrompt.artifacts,
+          ),
+        );
+      }
       basePrefixCandidates.push(
-        header(room, member, includeRules, rosterChanged, options.activities, includeResetHint),
+        header(
+          room,
+          member,
+          includeRules,
+          rosterChanged,
+          undefined,
+          includeOptionalHints,
+          extraPrompt.browser,
+          extraPrompt.artifacts,
+        ),
       );
     }
-    basePrefixCandidates.push(
-      header(room, member, includeRules, rosterChanged, undefined, includeResetHint),
-    );
   }
   const requiredNoteCandidates: string[] = [];
   if (rawSupersededNote) {
@@ -915,6 +1017,7 @@ export function packGroupContextWithImages(
     0,
     GROUP_CONTEXT_MAX_BYTES -
       bytes(basePrefix) -
+      bytes(failureNote) -
       bytes(supersededNote) -
       bytes(privateNote) -
       envelopeOverhead -
@@ -934,7 +1037,7 @@ export function packGroupContextWithImages(
     (options.memory.content.trim().length > 0 || options.memory.version > 0);
   const memoryDelivered = !memoryExpected || memorySection.length > 0;
   const prefix = `${basePrefix}${memorySection}${supersededNote}${privateNote}`;
-  const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - envelopeOverhead;
+  const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - bytes(failureNote) - envelopeOverhead;
   const packed: string[] = [];
   const packedMessages: GroupMessage[] = [];
   let remaining = available;
@@ -968,7 +1071,7 @@ export function packGroupContextWithImages(
     }
     break;
   }
-  const context = `${prefix}${omittedThrough ? omission(room, omittedThrough, isRemoteMember) : ""}<messages>\n${packed.reverse().join("")}${suffix}`;
+  const context = `${prefix}${omittedThrough ? omission(room, omittedThrough, isRemoteMember) : ""}<messages>\n${failureNote}${packed.reverse().join("")}${suffix}`;
   if (bytes(context) > GROUP_CONTEXT_MAX_BYTES)
     throw new Error("Group roster exceeds the context budget");
 
@@ -991,6 +1094,7 @@ export function packGroupContextWithImages(
     memoryDelivered,
     packedMessageCount: packedMessages.length,
     unreadMessageCount: unread.length,
+    latestPublicSeq: hasPrivateMessages ? undefined : packedMessages[0]?.seq,
     hasPrivateMessages,
   };
 }

@@ -159,6 +159,7 @@ export async function sendAsset(
 
 export interface ShellIndexSources {
   url: string;
+  builtInOnly?: boolean;
   assets: { index(): AssetResponse };
   recoveryAssets: { index(): AssetResponse };
   renderIndex?: (html: string) => string;
@@ -171,6 +172,7 @@ export async function sendShellIndex(
   sources: ShellIndexSources,
 ): Promise<void> {
   const builtInOnly =
+    sources.builtInOnly ||
     new URL(sources.url, "http://localhost").searchParams.get("extensions") === "off";
   const source = (builtInOnly ? sources.recoveryAssets : sources.assets).index();
   const rendered =

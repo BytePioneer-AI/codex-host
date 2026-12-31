@@ -19,6 +19,15 @@ import {
   type AnnotatedImageInsertDetail,
 } from "../src/index.ts";
 import { layoutTextAnnotation } from "../src/image-annotator-core.ts";
+import {
+  ExportCancelledError,
+  exportCompositePng,
+  isPreOptimizedImageFile,
+  markPreOptimizedImageFile,
+  resolveAnnotatorExportDimensions,
+  resolveComposerAnnotatorDimensions,
+  resolveOriginalExportSource,
+} from "../src/image-annotator-export.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -29,6 +38,201 @@ class MockResizeObserver {
 }
 
 describe("image-annotator core helpers", () => {
+  it("preserves native resolution for tall screenshots within the pixel budget and caps oversized photos", () => {
+    expect(resolveAnnotatorExportDimensions(1200, 9600)).toEqual({
+      width: 1200,
+      height: 9600,
+      scale: 1,
+    });
+    expect(resolveAnnotatorExportDimensions(6000, 4000)).toEqual({
+      width: 4096,
+      height: 2731,
+      scale: 4096 / 6000,
+    });
+    expect(resolveAnnotatorExportDimensions(500, 20000)).toEqual({
+      width: 102,
+      height: 4096,
+      scale: 4096 / 20000,
+    });
+    expect(resolveAnnotatorExportDimensions(1200, 9600, 2048)).toEqual({
+      width: 256,
+      height: 2048,
+      scale: 2048 / 9600,
+    });
+    // Tall screenshot slightly over 16.7MP preserves crisp width via area scaling instead of collapsing to 4096 height.
+    const tallOverBudget = resolveAnnotatorExportDimensions(1920, 9500);
+    expect(tallOverBudget.width).toBeGreaterThan(1800);
+    expect(tallOverBudget.height).toBeGreaterThan(9000);
+  });
+
+  it("computes balanced composer export dimensions preserving 2K/3K and tall screenshots while bounding 4K/6K pixel load", () => {
+    expect(resolveComposerAnnotatorDimensions(2560, 1440)).toEqual({
+      width: 2560,
+      height: 1440,
+      scale: 1,
+    });
+    expect(resolveComposerAnnotatorDimensions(1440, 4500)).toEqual({
+      width: 1440,
+      height: 4500,
+      scale: 1,
+    });
+    const scaled4k = resolveComposerAnnotatorDimensions(3840, 2160);
+    expect(scaled4k.width).toBeGreaterThan(3300);
+    expect(scaled4k.height).toBeGreaterThan(1900);
+    expect(scaled4k.width * scaled4k.height).toBeLessThanOrEqual(6_650_000);
+    const scaledTall = resolveComposerAnnotatorDimensions(1200, 12000);
+    expect(scaledTall.height).toBeLessThanOrEqual(8192);
+    expect(scaledTall.width * scaledTall.height).toBeLessThanOrEqual(6_650_000);
+  });
+
+  it("tracks pre-optimized annotator File instances and selects fast opaque JPEG fallback only when composer PNG exceeds soft limit", async () => {
+    const file = new File([new Uint8Array(16)], "annotated.png", { type: "image/png" });
+    expect(isPreOptimizedImageFile(file)).toBe(false);
+    expect(markPreOptimizedImageFile(file)).toBe(file);
+    expect(isPreOptimizedImageFile(file)).toBe(true);
+
+    const contextOptions: Array<unknown> = [];
+    const convertCalls: Array<{ type: string; quality?: number }> = [];
+    const opaquePixels = new Uint8ClampedArray(64 * 64 * 4).fill(255);
+    class FakeOffscreenCanvas {
+      constructor(
+        public width: number,
+        public height: number,
+      ) {}
+      getContext(_kind: string, opts?: unknown) {
+        contextOptions.push(opts);
+        return {
+          imageSmoothingEnabled: false,
+          imageSmoothingQuality: "low",
+          clearRect: vi.fn(),
+          drawImage: vi.fn(),
+          getImageData: () => ({ data: opaquePixels }),
+          save: vi.fn(),
+          restore: vi.fn(),
+          strokeRect: vi.fn(),
+        };
+      }
+      async convertToBlob(opts?: { type?: string; quality?: number }) {
+        const type = opts?.type ?? "image/png";
+        convertCalls.push({ type, quality: opts?.quality });
+        if (type === "image/png") {
+          return new Blob([new Uint8Array(5 * 1024 * 1024)], { type: "image/png" });
+        }
+        return new Blob([new Uint8Array(900 * 1024)], { type: "image/jpeg" });
+      }
+    }
+
+    vi.stubGlobal("OffscreenCanvas", FakeOffscreenCanvas);
+    try {
+      const fakeImg = {
+        naturalWidth: 2560,
+        naturalHeight: 1440,
+        currentSrc: "blob:test-2k",
+        src: "blob:test-2k",
+      } as unknown as HTMLImageElement;
+
+      const exported = await exportCompositePng({
+        img: fakeImg,
+        fallbackSrc: "blob:test-2k",
+        readableSource: null,
+        items: [{ type: "rect", x1: 10, y1: 10, x2: 100, y2: 100, color: "#ef4444", width: 4 }],
+        profile: "composer",
+        pngSoftLimitBytes: 4 * 1024 * 1024,
+      });
+
+      expect(contextOptions[0]).toBeUndefined();
+      expect(exported.mimeType).toBe("image/jpeg");
+      expect(exported.blob.type).toBe("image/jpeg");
+      expect(exported.width).toBe(2560);
+      expect(exported.height).toBe(1440);
+      expect(convertCalls).toEqual([
+        { type: "image/png", quality: undefined },
+        { type: "image/jpeg", quality: 0.94 },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("resolveOriginalExportSource upgrades to full-res original, bounds hung fetches with timeout, and cancels stale navigated exports", async () => {
+    const thumbImg = {
+      src: "blob:thumb-A",
+      currentSrc: "blob:thumb-A",
+      complete: true,
+      naturalWidth: 480,
+      naturalHeight: 270,
+    } as unknown as HTMLImageElement;
+    const originalImg = {
+      src: "blob:orig-A",
+      currentSrc: "blob:orig-A",
+      complete: true,
+      naturalWidth: 2560,
+      naturalHeight: 1440,
+    } as unknown as HTMLImageElement;
+
+    // 1. Waits for ensureOriginalReady and loads full-res image when active.
+    const upgraded = await resolveOriginalExportSource({
+      initialImg: thumbImg,
+      initialSrc: "blob:thumb-A",
+      getCurrentImg: () => thumbImg,
+      isStillActive: () => true,
+      ensureOriginalReady: async () => "blob:orig-A",
+      loadImage: async (url) => (url === "blob:orig-A" ? originalImg : null),
+    });
+    expect(upgraded).toEqual({ img: originalImg, fallbackSrc: "blob:orig-A" });
+
+    // 2. Enforces timeout directly on a hung ensureOriginalReady() Promise and falls back cleanly.
+    const timedOut = await resolveOriginalExportSource({
+      initialImg: thumbImg,
+      initialSrc: "blob:thumb-A",
+      getCurrentImg: () => thumbImg,
+      isStillActive: () => true,
+      ensureOriginalReady: () => new Promise<string | null>(() => {}),
+      timeoutMs: 25,
+    });
+    expect(timedOut).toEqual({ img: thumbImg, fallbackSrc: "blob:thumb-A" });
+
+    // 3. Cancels cleanly when the annotator unmounts / navigates away during await.
+    let active = true;
+    await expect(
+      resolveOriginalExportSource({
+        initialImg: thumbImg,
+        initialSrc: "blob:thumb-A",
+        getCurrentImg: () => thumbImg,
+        isStillActive: () => active,
+        ensureOriginalReady: async () => {
+          active = false;
+          return null;
+        },
+      }),
+    ).rejects.toBeInstanceOf(ExportCancelledError);
+
+    // 4. Cancels cleanly if the mutable DOM <img> switched to image B before fallback runs.
+    const mutableImg = {
+      src: "blob:thumb-A",
+      currentSrc: "blob:thumb-A",
+      complete: true,
+      naturalWidth: 480,
+      naturalHeight: 270,
+    } as unknown as HTMLImageElement;
+    await expect(
+      resolveOriginalExportSource({
+        initialImg: mutableImg,
+        initialSrc: "blob:thumb-A",
+        getCurrentImg: () => mutableImg,
+        isStillActive: () => true,
+        ensureOriginalReady: async () => {
+          mutableImg.src = "blob:image-B";
+          Object.defineProperty(mutableImg, "currentSrc", {
+            configurable: true,
+            value: "blob:image-B",
+          });
+          return null;
+        },
+      }),
+    ).rejects.toBeInstanceOf(ExportCancelledError);
+  });
+
   it("scales stroke widths with image natural dimensions and enforces a 2px floor", () => {
     expect(scaleStrokeWidth(4.0, 1000, 800)).toBe(4);
     expect(scaleStrokeWidth(4.0, 2000, 1200)).toBe(8);
@@ -351,15 +555,28 @@ describe("ImageLightbox inline annotation integration", () => {
     });
 
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.hasAttribute("data-image-annotator-native")).toBe(false);
+    expect(document.querySelector('[role="toolbar"]')).toBeNull();
+
+    // Clicking the Annotate trigger activates and mounts the lazy annotator dock on demand.
+    const triggerBtn = document.querySelector<HTMLButtonElement>("[data-image-annotator-trigger]");
+    expect(triggerBtn).not.toBeNull();
+    await act(async () => {
+      triggerBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
     expect(dialog?.hasAttribute("data-image-annotator-native")).toBe(true);
+    expect(document.querySelector("[data-image-annotator-trigger]")).toBeNull();
 
     const toolbar = document.querySelector<HTMLElement>('[role="toolbar"]');
     expect(toolbar).not.toBeNull();
 
-    // Default tool is rect; pressing "a" switches to arrow via shortcut.
-    const rectBtn = document.querySelector<HTMLButtonElement>('[data-tool-btn="rect"]');
+    // Default tool is view (Pan & Read); pressing "a" switches to arrow via shortcut.
+    const viewBtn = document.querySelector<HTMLButtonElement>('[data-tool-btn="view"]');
     const arrowBtn = document.querySelector<HTMLButtonElement>('[data-tool-btn="arrow"]');
-    expect(rectBtn?.getAttribute("aria-pressed")).toBe("true");
+    expect(viewBtn?.getAttribute("aria-pressed")).toBe("true");
     expect(arrowBtn?.getAttribute("aria-pressed")).toBe("false");
 
     await act(async () => {
@@ -368,7 +585,7 @@ describe("ImageLightbox inline annotation integration", () => {
       );
     });
     expect(arrowBtn?.getAttribute("aria-pressed")).toBe("true");
-    expect(rectBtn?.getAttribute("aria-pressed")).toBe("false");
+    expect(viewBtn?.getAttribute("aria-pressed")).toBe("false");
 
     // Opening the style popover and pressing Escape closes the popover without closing the lightbox.
     const styleTrigger = document.querySelector<HTMLButtonElement>("[data-style-trigger]");
@@ -660,6 +877,10 @@ describe("ImageLightbox inline annotation integration", () => {
       await act(async () => {
         root.render(renderLightbox(true));
         await Promise.resolve();
+      });
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>("[data-image-annotator-trigger]")?.click();
+        await Promise.resolve();
         await Promise.resolve();
       });
 
@@ -673,7 +894,8 @@ describe("ImageLightbox inline annotation integration", () => {
         "true",
       );
 
-      // Close and reopen before the 160ms exit timer expires: annotator must remount cleanly.
+      // Close and reopen before the 160ms exit timer expires: lightbox returns to plain preview,
+      // and clicking Annotate again mounts a fresh annotator session cleanly.
       await act(async () => {
         root.render(renderLightbox(false));
       });
@@ -681,10 +903,19 @@ describe("ImageLightbox inline annotation integration", () => {
         vi.advanceTimersByTime(50);
         root.render(renderLightbox(true));
         await Promise.resolve();
+      });
+      expect(document.querySelector('[role="toolbar"]')).toBeNull();
+      const reopenedTrigger = document.querySelector<HTMLButtonElement>(
+        "[data-image-annotator-trigger]",
+      );
+      expect(reopenedTrigger).not.toBeNull();
+      await act(async () => {
+        reopenedTrigger!.click();
+        await Promise.resolve();
         await Promise.resolve();
       });
 
-      expect(document.querySelector('[data-tool-btn="rect"]')?.getAttribute("aria-pressed")).toBe(
+      expect(document.querySelector('[data-tool-btn="view"]')?.getAttribute("aria-pressed")).toBe(
         "true",
       );
       expect(document.querySelector('[data-tool-btn="arrow"]')?.getAttribute("aria-pressed")).toBe(
@@ -693,6 +924,207 @@ describe("ImageLightbox inline annotation integration", () => {
     } finally {
       window.matchMedia = originalMatchMedia;
       vi.useRealTimers();
+    }
+  });
+
+  it("mounts the reader Zoom HUD, stretches small images, handles hotkeys/wheel/Space-pan, and cleans up multi-touch pinch safely", async () => {
+    const onClose = vi.fn();
+    await import("../src/ImageAnnotator.tsx");
+    const originalInnerWidth = window.innerWidth;
+    const originalInnerHeight = window.innerHeight;
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query.includes("prefers-reduced-motion"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(ImageLightbox, {
+            src: "data:image/png;base64,iVBORw0KGgo=",
+            alt: "small-shot.png",
+            labels: { dialog: "Image preview", close: "Close preview" },
+            onClose,
+            annotate: {
+              fileName: "small-shot.png",
+              onInsert: () => true,
+            },
+          }),
+        );
+        await Promise.resolve();
+      });
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>("[data-image-annotator-trigger]")?.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      const img = dialog.querySelector<HTMLImageElement>("img")!;
+      const canvas = dialog.querySelector<HTMLCanvasElement>("[data-image-annotator-canvas]")!;
+      const zoomHud = dialog.querySelector<HTMLElement>("[data-image-reader-zoom-hud]");
+      expect(zoomHud).not.toBeNull();
+
+      // Simulate a loaded small 300x180 screenshot: auto-stretches to 300% and marks data-reader-stage.
+      Object.defineProperty(img, "naturalWidth", { configurable: true, value: 300 });
+      Object.defineProperty(img, "naturalHeight", { configurable: true, value: 180 });
+      Object.defineProperty(img, "complete", { configurable: true, value: true });
+      await act(async () => {
+        img.dispatchEvent(new Event("load"));
+      });
+
+      expect(img.dataset.readerStage).toBe("true");
+      expect(zoomHud?.querySelector("[data-zoom-action='readout']")?.textContent).toBe("300%");
+      expect(zoomHud?.querySelector("[data-zoom-dimensions]")?.textContent).toBe("300×180");
+
+      // Pressing "1" snaps to 1:1 (100%); pressing "f" fits stage (>300%).
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }));
+      });
+      expect(zoomHud?.querySelector("[data-zoom-action='readout']")?.textContent).toBe("100%");
+      expect(
+        zoomHud?.querySelector("[data-zoom-preset='actual']")?.getAttribute("aria-pressed"),
+      ).toBe("true");
+
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", bubbles: true }));
+      });
+      expect(zoomHud?.querySelector("[data-zoom-preset='fit']")?.getAttribute("aria-pressed")).toBe(
+        "true",
+      );
+
+      // Wheel zoom changes zoom cleanly without closing the dialog.
+      const beforeWheel = zoomHud?.querySelector("[data-zoom-action='readout']")?.textContent;
+      await act(async () => {
+        dialog.dispatchEvent(
+          new WheelEvent("wheel", {
+            deltaY: -120,
+            clientX: 720,
+            clientY: 450,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(zoomHud?.querySelector("[data-zoom-action='readout']")?.textContent).not.toBe(
+        beforeWheel,
+      );
+
+      // Switching to rect tool and holding Space toggles grab cursor; blur clears it.
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true }));
+      });
+      await act(async () => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true }),
+        );
+      });
+      expect(canvas.dataset.cursor).toBe("grab");
+      await act(async () => {
+        window.dispatchEvent(new Event("blur"));
+      });
+      expect(canvas.dataset.cursor).not.toBe("grab");
+
+      // Multi-touch pinch captures every touch pointer (including 2nd finger) and recovers when
+      // a finger lifts on window instead of the canvas.
+      const capturedIds: number[] = [];
+      canvas.setPointerCapture = vi.fn((id: number) => {
+        capturedIds.push(id);
+      });
+      canvas.hasPointerCapture = vi.fn(() => false);
+      canvas.releasePointerCapture = vi.fn();
+
+      const PointerEventCtor = window.PointerEvent ?? MouseEvent;
+      await act(async () => {
+        canvas.dispatchEvent(
+          new PointerEventCtor("pointerdown", {
+            pointerId: 11,
+            pointerType: "touch",
+            button: 0,
+            clientX: 680,
+            clientY: 450,
+            bubbles: true,
+          } as PointerEventInit),
+        );
+        canvas.dispatchEvent(
+          new PointerEventCtor("pointerdown", {
+            pointerId: 12,
+            pointerType: "touch",
+            button: 0,
+            clientX: 760,
+            clientY: 450,
+            bubbles: true,
+          } as PointerEventInit),
+        );
+      });
+      expect(Array.from(new Set(capturedIds))).toEqual([11, 12]);
+
+      // Lift 2nd finger on window (simulating release over toolbar/outside canvas).
+      await act(async () => {
+        window.dispatchEvent(
+          new PointerEventCtor("pointerup", {
+            pointerId: 12,
+            pointerType: "touch",
+            bubbles: true,
+          } as PointerEventInit),
+        );
+        window.dispatchEvent(
+          new PointerEventCtor("pointerup", {
+            pointerId: 11,
+            pointerType: "touch",
+            bubbles: true,
+          } as PointerEventInit),
+        );
+      });
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Reset to 1:1 (300x180 centered in 1440x900) so (5, 5) is clearly on the dimmed backdrop.
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }));
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "v", bubbles: true }));
+      });
+      await act(async () => {
+        canvas.dispatchEvent(
+          new PointerEventCtor("pointerdown", {
+            pointerId: 21,
+            pointerType: "mouse",
+            button: 0,
+            clientX: 5,
+            clientY: 5,
+            bubbles: true,
+          } as PointerEventInit),
+        );
+        canvas.dispatchEvent(
+          new PointerEventCtor("pointerup", {
+            pointerId: 21,
+            pointerType: "mouse",
+            button: 0,
+            clientX: 5,
+            clientY: 5,
+            bubbles: true,
+          } as PointerEventInit),
+        );
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      window.matchMedia = originalMatchMedia;
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: originalInnerWidth,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        value: originalInnerHeight,
+      });
     }
   });
 });

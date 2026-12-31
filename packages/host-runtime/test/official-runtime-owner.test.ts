@@ -1363,6 +1363,9 @@ describe("single official runtime owner", () => {
       await a.client.request("thread/start", {
         cwd: "/repo",
         model: "gpt-5.4",
+        permissions: ":danger-full-access",
+        approvalPolicy: "never",
+        approvalsReviewer: "user",
         config: { model_reasoning_effort: "low", futureSetting: true },
       });
       f.connection(0).emit({
@@ -1752,6 +1755,7 @@ describe("single official runtime owner", () => {
       const { client } = f.attach();
       const threadId = "thread-one";
       const turn = { id: "turn-one", status: "inProgress", items: [] };
+      let completedInHistory = false;
       try {
         await f.owner.start();
         await client.initialize(initialization);
@@ -1762,7 +1766,15 @@ describe("single official runtime owner", () => {
           if (method === "thread/read")
             return {
               id: id ?? null,
-              result: { thread: { id: threadId, status: { type: "idle" } } },
+              result: {
+                thread: {
+                  id: threadId,
+                  status: { type: "idle" },
+                  ...(completedInHistory
+                    ? { turns: [{ id: turn.id, status: "completed", completedAt: 10 }] }
+                    : {}),
+                },
+              },
             };
           if (method === "thread/turns/list") {
             connection.emit({ method: "turn/started", params: { threadId, turn } });
@@ -1784,8 +1796,13 @@ describe("single official runtime owner", () => {
         expect(f.owner.activeTurnId(threadId)).toBe(turn.id);
         await client.request("thread/turns/list", { threadId, sortDirection: "desc" });
         expect(f.owner.activeTurnId(threadId)).toBe(turn.id);
-        // A fresh idle read can still reconcile a missed completion.
+        // A lightweight idle read cannot prove that a live Turn completed when it omits history.
         await read();
+        expect(f.owner.activeTurnId(threadId)).toBe(turn.id);
+
+        // A full history snapshot provides the terminal evidence needed to clear it.
+        completedInHistory = true;
+        await client.request("thread/read", { threadId, includeTurns: true });
         expect(f.owner.hasActiveWork).toBe(false);
         expect(f.owner.isTurnCompleted(threadId, turn.id)).toBe(true);
       } finally {
@@ -1794,6 +1811,70 @@ describe("single official runtime owner", () => {
       }
     },
   );
+
+  it("ignores older rollout residue beside a live turn without choosing between independent starts", async () => {
+    const f = fixture();
+    const { client } = f.attach();
+    const threadId = "thread-one";
+    const current = { id: "current", startedAt: 200, status: "inProgress" };
+    const older = { id: "previous", startedAt: 100, status: "inProgress" };
+    try {
+      await f.owner.start();
+      await client.initialize(initialization);
+      f.gate.initialized();
+      await client.request("thread/start", {});
+      const connection = f.connection();
+      connection.emit({ method: "turn/started", params: { threadId, turn: current } });
+      await vi.waitFor(() => expect(f.owner.activeTurnId(threadId)).toBe(current.id));
+      const read = (other: JsonObject, latest: JsonObject = current, status = "active") => {
+        connection.setResponse(({ id }) => ({
+          id: id ?? null,
+          result: { thread: { id: threadId, status: { type: status }, turns: [other, latest] } },
+        }));
+        return client.request("thread/read", { threadId, includeTurns: true });
+      };
+      await read(older);
+      expect(f.owner.activeTurnId(threadId)).toBe(current.id);
+      // Equal timestamps give no evidence to discard a candidate.
+      await read({ ...older, startedAt: 200 });
+      expect(f.owner.activeTurnId(threadId)).toBeUndefined();
+      await read(older);
+      expect(f.owner.activeTurnId(threadId)).toBe(current.id);
+      connection.emit({ method: "turn/started", params: { threadId, turn: older } });
+      await vi.waitFor(() => expect(f.owner.activeTurnId(threadId)).toBeUndefined());
+      await read(older);
+      expect(f.owner.activeTurnId(threadId)).toBeUndefined();
+      for (const turn of [older, current]) {
+        connection.emit({
+          method: "turn/completed",
+          params: { threadId, turn: { ...turn, status: "completed" } },
+        });
+      }
+      await vi.waitFor(() => expect(f.owner.hasActiveTurn(threadId)).toBe(false));
+      // Re-reading the last page after completion must not re-introduce an orphan as active.
+      await read(
+        { ...older, id: "leftover" },
+        { ...current, status: "completed", completedAt: 210 },
+      );
+      expect(f.owner.hasActiveTurn(threadId)).toBe(false);
+      // A completion discovered by this snapshot also supersedes the stale turn.
+      await read(
+        { ...older, id: "previous-process" },
+        { ...current, id: "first-seen-done", status: "completed", completedAt: 210 },
+      );
+      expect(f.owner.hasActiveTurn(threadId)).toBe(false);
+      const stale = { ...older, id: "stale" };
+      const next = { ...current, id: "next" };
+      await read(stale, next);
+      expect(f.owner.activeTurnId(threadId)).toBeUndefined();
+      expect(f.owner.hasActiveTurn(threadId)).toBe(true);
+      await read(stale, { ...next, status: "completed", completedAt: 220 }, "idle");
+      expect(f.owner.hasActiveTurn(threadId)).toBe(false);
+    } finally {
+      await f.owner.stop();
+      client.close();
+    }
+  });
 
   it("does not clear a successor Turn when a stale turn/completed arrives on another connection", async () => {
     const f = fixture();
@@ -1963,6 +2044,39 @@ describe("single official runtime owner", () => {
       expect(f.owner.hasActiveWork).toBe(false);
     } finally {
       await f.owner.stop();
+      b.client.close();
+    }
+  });
+
+  it("trusts a previously observed native start on the first resume but not a detached read", async () => {
+    const f = fixture();
+    const a = f.attach();
+    const b = f.attach();
+    const threadId = "thread-reconnect";
+    const current = { id: "running", startedAt: 200, status: "inProgress" };
+    try {
+      await f.owner.start();
+      await a.client.initialize(initialization);
+      await b.client.initialize(initialization);
+      f.gate.initialized();
+      f.connection(0, 0).emit({ method: "turn/started", params: { threadId, turn: current } });
+      await vi.waitFor(() => expect(f.owner.activeTurnId(threadId)).toBe(current.id));
+      a.client.close();
+
+      const turns = [{ id: "orphan", startedAt: 100, status: "inProgress" }, current];
+      f.connection(0, 1).setResponse(({ id }) => ({
+        id: id ?? null,
+        result: { thread: { id: threadId, status: { type: "active" }, turns } },
+      }));
+      await b.client.request("thread/read", { threadId, includeTurns: true });
+      expect(f.owner.activeTurnId(threadId)).toBeUndefined();
+      expect(f.owner.hasLiveActiveTurn(threadId)).toBe(false);
+      await b.client.request("thread/resume", { threadId });
+      expect(f.owner.activeTurnId(threadId)).toBe(current.id);
+      expect(f.owner.hasLiveActiveTurn(threadId)).toBe(true);
+    } finally {
+      await f.owner.stop();
+      a.client.close();
       b.client.close();
     }
   });
@@ -2281,6 +2395,113 @@ describe("single official runtime owner", () => {
       }
     },
   );
+
+  it("keeps an active Turn when a notLoaded lightweight snapshot omits Turn history", async () => {
+    const f = fixture();
+    const a = f.attach();
+    const b = f.attach();
+    try {
+      await f.owner.start();
+      await a.client.initialize(initialization);
+      await b.client.initialize(initialization);
+      f.gate.initialized();
+
+      f.connection(0, 0).emit({
+        method: "turn/started",
+        params: {
+          threadId: "thread-lightweight",
+          turn: { id: "turn-live", status: "inProgress" },
+        },
+      });
+      await vi.waitFor(() => expect(f.owner.hasActiveTurn("thread-lightweight")).toBe(true));
+      a.client.close();
+
+      f.connection(0, 1).setResponse((request) =>
+        request.method === "thread/read"
+          ? {
+              id: request.id ?? null,
+              result: {
+                thread: {
+                  id: "thread-lightweight",
+                  status: { type: "notLoaded" },
+                  turns: [],
+                },
+              },
+            }
+          : { id: request.id ?? null, result: {} },
+      );
+
+      await b.client.request("thread/read", {
+        threadId: "thread-lightweight",
+        includeTurns: false,
+      });
+      expect(f.owner.activeTurnId("thread-lightweight")).toBe("turn-live");
+      expect(f.owner.hasActiveWork).toBe(true);
+
+      await b.client.request("thread/read", {
+        threadId: "thread-lightweight",
+        includeTurns: true,
+      });
+      expect(f.owner.hasActiveTurn("thread-lightweight")).toBe(false);
+    } finally {
+      await f.owner.stop();
+      b.client.close();
+    }
+  });
+
+  it("does not complete a live Turn before a lightweight idle snapshot's history arrives", async () => {
+    const f = fixture();
+    const { client } = f.attach();
+    const threadId = "thread-live-idle-snapshot";
+    try {
+      await f.owner.start();
+      await client.initialize(initialization);
+      f.gate.initialized();
+
+      await client.request("thread/start", { threadId });
+      f.connection().emit({
+        method: "turn/started",
+        params: { threadId, turn: { id: "turn-live", status: "inProgress" } },
+      });
+      await vi.waitFor(() => expect(f.owner.hasLiveActiveTurn(threadId)).toBe(true));
+
+      f.connection().setResponse((request) => {
+        if (request.method === "thread/read") {
+          return {
+            id: request.id ?? null,
+            result: {
+              thread: { id: threadId, status: { type: "idle" }, turns: [] },
+            },
+          };
+        }
+        if (request.method === "thread/turns/list") {
+          return {
+            id: request.id ?? null,
+            result: { data: [{ id: "turn-live", status: "inProgress" }] },
+          };
+        }
+        return { id: request.id ?? null, result: {} };
+      });
+
+      await client.request("thread/read", { threadId, includeTurns: false });
+      expect(f.owner.hasLiveActiveTurn(threadId)).toBe(true);
+
+      // Omitting includeTurns requests the same lightweight snapshot.
+      await client.request("thread/read", { threadId });
+      expect(f.owner.hasLiveActiveTurn(threadId)).toBe(true);
+
+      await client.request("thread/turns/list", {
+        threadId,
+        limit: 1,
+        sortDirection: "desc",
+        itemsView: "notLoaded",
+      });
+      expect(f.owner.activeTurnId(threadId)).toBe("turn-live");
+    } finally {
+      await f.owner.stop();
+      client.close();
+    }
+  });
 
   it("reconciles a long Thread snapshot without evicting recent completed Turns of other Threads", async () => {
     const f = fixture();

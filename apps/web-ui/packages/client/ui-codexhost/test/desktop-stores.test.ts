@@ -14,6 +14,7 @@ import {
   groupAvatarUrl,
   harnessIconSources,
   harnessIconSourcesVersion,
+  markPreOptimizedImageFile,
   subscribeHarnessIconSources,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
@@ -22,10 +23,12 @@ import {
   GROUPS_LIST_METHOD,
   GROUPS_RESPOND_INTERACTION_METHOD,
 } from "@codexhost/shared-contracts/group-chat";
+import { encodeClientInteractionResult } from "../src/client/desktop-surfaces/interactions.ts";
 import { createDesktopStores } from "../src/client/desktop-surfaces/stores.ts";
 import { isPendingQuestionLike } from "../src/client/shared/PendingInteractionBody.tsx";
 import {
   GroupRequestError,
+  bytesToBase64,
   isGroupAttachmentsEnabled,
   setGroupRpcTransport,
   uploadGroupAttachment,
@@ -35,9 +38,15 @@ import {
   configureGroupAttachmentImageCacheLimits,
   getGroupAttachmentImageCacheStats,
   loadGroupAttachmentImage,
+  loadGroupAttachmentOriginalImage,
   peekGroupAttachmentImage,
   retainGroupAttachmentImage,
 } from "../src/client/groups/attachment-images.ts";
+import { GroupTimelineRow } from "../src/client/groups/GroupTimelineRow.tsx";
+import {
+  clearControlledImageThumbnailCache,
+  resetControlledImageViewportObservers,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import { AgentMessageMarkdown } from "../src/client/groups/GroupMessageMarkdown.tsx";
 import { resolveHarnessDefaultModelLabel } from "../src/client/groups/GroupEditorModal.tsx";
 import { isRoleAvatarUploadEnabled } from "../src/client/roles/api.ts";
@@ -51,6 +60,8 @@ import type {
 describe("createDesktopStores harnessCatalog lifecycle", () => {
   afterEach(() => {
     clearGroupAttachmentImageCache();
+    clearControlledImageThumbnailCache();
+    resetControlledImageViewportObservers();
     configureGroupAttachmentImageCacheLimits();
     setGroupRpcTransport(undefined);
     vi.restoreAllMocks();
@@ -737,6 +748,10 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
           result: { answers: { q1: { answers: ["Compact", "Extra note"] } } },
         },
       ]);
+      // Strict RPC serializers (e.g. Codex Desktop capnweb) reject null-prototype objects.
+      const encodedAnswers = (respondCalls[0]?.result as { answers?: unknown } | undefined)
+        ?.answers;
+      expect(Object.getPrototypeOf(encodedAnswers)).toBe(Object.prototype);
       // Must be cleared immediately without flashing back to a non-interactive stub.
       expect(
         stores.sessionStatus.getSnapshot().get(threadId as never)?.pendingInteraction,
@@ -773,6 +788,109 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       release();
       stores.dispose();
     }
+  });
+
+  it("encodes Desktop interaction results as strict Object.prototype plain objects without __proto__ pollution", () => {
+    const assertPlainObjectTree = (value: unknown): void => {
+      if (value === null || typeof value !== "object") return;
+      if (Array.isArray(value)) {
+        for (const item of value) assertPlainObjectTree(item);
+        return;
+      }
+      if (Object.getPrototypeOf(value) !== Object.prototype) {
+        let repr: string;
+        try {
+          repr = `${String(value)}`;
+        } catch {
+          repr = "(couldn't stringify value)";
+        }
+        throw new TypeError(`Cannot serialize value: ${repr}`);
+      }
+      for (const key of Object.keys(value)) {
+        assertPlainObjectTree((value as Record<string, unknown>)[key]);
+      }
+    };
+
+    const questionInteraction = {
+      requestId: "req-proto",
+      threadId: "thread-proto",
+      kind: "question" as const,
+      interaction: {
+        type: "question" as const,
+        questions: [
+          {
+            type: "choice" as const,
+            id: "__proto__",
+            prompt: "Proto key?",
+            multiple: false,
+            allowOther: false,
+            options: [{ value: "A", label: "A" }],
+          },
+          {
+            type: "text" as const,
+            id: "constructor",
+            prompt: "Constructor key?",
+          },
+        ],
+      },
+      request: { method: "request_user_input_async", params: {} },
+    };
+
+    const encodedQuestion = encodeClientInteractionResult(questionInteraction, {
+      answers: [
+        { id: "__proto__", selected: ["A"] },
+        { id: "constructor", selected: [], custom: "safe" },
+      ],
+    });
+    expect(() => assertPlainObjectTree(encodedQuestion)).not.toThrow();
+    const answersMap = encodedQuestion.answers as Record<string, { answers: string[] }>;
+    expect(Object.getPrototypeOf(answersMap)).toBe(Object.prototype);
+    expect(Object.hasOwn(answersMap, "__proto__")).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(answersMap, "__proto__")).toMatchObject({
+      value: { answers: ["A"] },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    expect(answersMap.constructor).toEqual({ answers: ["safe"] });
+    expect(Object.hasOwn(Object.prototype, "answers")).toBe(false);
+
+    // Dismissals and approval results must also stay strictly plain-object serializable.
+    expect(() =>
+      assertPlainObjectTree(encodeClientInteractionResult(questionInteraction, null)),
+    ).not.toThrow();
+    expect(() =>
+      assertPlainObjectTree(
+        encodeClientInteractionResult(
+          {
+            ...questionInteraction,
+            request: { method: "mcpServer/elicitation/request", params: {} },
+          },
+          null,
+        ),
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertPlainObjectTree(
+        encodeClientInteractionResult(
+          {
+            requestId: "req-approve",
+            threadId: "thread-proto",
+            kind: "approval",
+            interaction: {
+              type: "approval",
+              title: "Run command",
+              actions: [
+                { id: "accept", label: "Allow", effect: "allowOnce" },
+                { id: "decline", label: "Deny", effect: "deny" },
+              ],
+            },
+            request: { method: "item/commandExecution/requestApproval", params: {} },
+          },
+          { answers: [{ id: "approval", selected: ["Allow"] }] },
+        ),
+      ),
+    ).not.toThrow();
   });
 
   it("gracefully falls back to legacy non-interactive stubs when Host returns -32601 for groups/interactions/list", async () => {
@@ -1191,6 +1309,84 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       dataBase64: "aGk=",
     });
 
+    // Pre-optimized annotator exports (> 4 MiB, <= 10 MiB) bypass re-encoding completely.
+    rpcCalls.length = 0;
+    const createBitmapSpy = vi.fn();
+    vi.stubGlobal("createImageBitmap", createBitmapSpy);
+    try {
+      const largeAnnotatedBytes = new Uint8Array(40_000);
+      for (let i = 0; i < largeAnnotatedBytes.length; i += 1) {
+        largeAnnotatedBytes[i] = i & 0xff;
+      }
+      expect(bytesToBase64(largeAnnotatedBytes)).toBe(
+        Buffer.from(largeAnnotatedBytes).toString("base64"),
+      );
+      const annotatedFile = markPreOptimizedImageFile(
+        new File([pngBytes], "annotated-hd.png", { type: "image/png" }),
+      );
+      Object.defineProperty(annotatedFile, "size", { value: 5 * 1024 * 1024 });
+      await uploadGroupAttachment(roomId, annotatedFile);
+      expect(createBitmapSpy).not.toHaveBeenCalled();
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0]?.args.name).toBe("annotated-hd.png");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // Unmarked high-megapixel photo (< 4 MiB, 4000x3000 = 12 MP) still enforces the 6.6 MP budget in group chat.
+    rpcCalls.length = 0;
+    const drawnGroupSizes: Array<{ w: number; h: number }> = [];
+    const closeBitmap = vi.fn();
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({ width: 4000, height: 3000, close: closeBitmap })),
+    );
+    class FakeGroupOffscreenCanvas {
+      constructor(
+        public width: number,
+        public height: number,
+      ) {}
+      getContext() {
+        return {
+          imageSmoothingEnabled: false,
+          imageSmoothingQuality: "low",
+          drawImage: (_img: unknown, _x: number, _y: number, w: number, h: number) => {
+            drawnGroupSizes.push({ w, h });
+          },
+        };
+      }
+      async convertToBlob(opts?: { type?: string }) {
+        return new Blob([new Uint8Array(64)], { type: opts?.type ?? "image/jpeg" });
+      }
+    }
+    vi.stubGlobal("OffscreenCanvas", FakeGroupOffscreenCanvas);
+    try {
+      const highResUnder4MiB = new File([new Uint8Array(512)], "camera-12mp.jpg", {
+        type: "image/jpeg",
+      });
+      await uploadGroupAttachment(roomId, highResUnder4MiB);
+      expect(closeBitmap).toHaveBeenCalledTimes(1);
+      expect(drawnGroupSizes).toHaveLength(1);
+      expect(drawnGroupSizes[0]!.w * drawnGroupSizes[0]!.h).toBeLessThanOrEqual(6_650_000);
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0]?.args.mediaType).toBe("image/jpeg");
+
+      // High-resolution transparent WebP (< 4 MiB, 4000x3000) stays WebP rather than dropping alpha to JPEG.
+      rpcCalls.length = 0;
+      drawnGroupSizes.length = 0;
+      const highResWebp = new File([new Uint8Array(512)], "transparent-12mp.webp", {
+        type: "image/webp",
+      });
+      await uploadGroupAttachment(roomId, highResWebp);
+      expect(drawnGroupSizes).toHaveLength(1);
+      expect(drawnGroupSizes[0]!.w * drawnGroupSizes[0]!.h).toBeLessThanOrEqual(6_650_000);
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0]?.args.mediaType).toBe("image/webp");
+      expect(rpcCalls[0]?.args.name).toBe("transparent-12mp.webp");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
     // Oversized file (> 10 MiB) is rejected before reading or sending RPC.
     rpcCalls.length = 0;
     const oversized = new File(["x"], "huge.bin", { type: "application/octet-stream" });
@@ -1545,6 +1741,350 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       expect(getVisible()).toBe(true);
     } finally {
       stores.dispose();
+    }
+  });
+
+  it("downsamples Group RPC attachment previews while leasing full-resolution originals for lightbox and deferring revoke of pinned URLs on clear", async () => {
+    const roomId = "11111111-1111-4111-8111-111111111111";
+    let seq = 0;
+    const createdBlobs: Blob[] = [];
+    const revoked: string[] = [];
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      createdBlobs.push(blob);
+      return `blob:grp-rpc-${String(++seq)}`;
+    });
+    URL.revokeObjectURL = vi.fn((url: string) => {
+      revoked.push(url);
+    });
+    try {
+      vi.stubGlobal("devicePixelRatio", 2);
+      vi.stubGlobal(
+        "createImageBitmap",
+        vi.fn(async (_src: ImageBitmapSource, opts?: ImageBitmapOptions) => ({
+          width: opts?.resizeWidth ?? 2400,
+          height: Math.round((1600 * (opts?.resizeWidth ?? 2400)) / 2400),
+          close: vi.fn(),
+        })),
+      );
+      class MockCanvas {
+        constructor(
+          readonly width: number,
+          readonly height: number,
+        ) {}
+        getContext(kind: string) {
+          return kind === "2d" ? { drawImage: vi.fn() } : null;
+        }
+        async convertToBlob() {
+          return new Blob([new Uint8Array(77)], { type: "image/webp" });
+        }
+      }
+      vi.stubGlobal("OffscreenCanvas", MockCanvas);
+
+      const rpc = vi.fn(async () => ({
+        mediaType: "image/png",
+        dataBase64: "iVBORw0KGgo=",
+        bytes: 120_000,
+      }));
+      setGroupRpcTransport(rpc as never);
+
+      const source = { roomId, attachmentId: "web-image:big.png" } as const;
+      const releasePin = retainGroupAttachmentImage(source);
+      const thumbUrl = await loadGroupAttachmentImage(source);
+      expect(thumbUrl).toBe("blob:grp-rpc-1");
+      expect(createdBlobs[0]?.type).toBe("image/webp");
+      expect(createdBlobs[0]?.size).toBe(77);
+
+      // Lightbox original lease fetches full-resolution original PNG and revokes ONLY on release().
+      const originalLease = await loadGroupAttachmentOriginalImage(source);
+      expect(rpc).toHaveBeenCalledTimes(2);
+      expect(originalLease.url).toBe("blob:grp-rpc-2");
+      expect(createdBlobs[1]?.type).toBe("image/png");
+      originalLease.release();
+      expect(revoked).toEqual(["blob:grp-rpc-2"]);
+
+      // Sustained hidden evicts unpinned cached entries while keeping pinned entries intact.
+      const unpinnedSource = { roomId, attachmentId: "web-image:unpinned.png" } as const;
+      const unpinnedUrl = await loadGroupAttachmentImage(unpinnedSource);
+      expect(unpinnedUrl).toBe("blob:grp-rpc-3");
+      window.dispatchEvent(new Event("codexhost:window-hidden-sustained"));
+      expect(revoked).toEqual(["blob:grp-rpc-2", "blob:grp-rpc-3"]);
+      expect(peekGroupAttachmentImage(source)).toBe("blob:grp-rpc-1");
+      expect(peekGroupAttachmentImage(unpinnedSource)).toBeUndefined();
+
+      // Clearing the cache while thumbnail is still pinned marks it pendingRevoke instead of revoking early.
+      clearGroupAttachmentImageCache();
+      expect(revoked).toEqual(["blob:grp-rpc-2", "blob:grp-rpc-3"]);
+      releasePin();
+      expect(revoked).toEqual(["blob:grp-rpc-2", "blob:grp-rpc-3", "blob:grp-rpc-1"]);
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+
+  it("recovers immediately when a new loadGroupAttachmentImage starts right after the last subscriber aborts and deduplicates concurrent original RPC loads", async () => {
+    const roomId = "11111111-1111-4111-8111-111111111111";
+    let seq = 0;
+    const revoked: string[] = [];
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => `blob:grp-dedupe-${String(++seq)}`);
+    URL.revokeObjectURL = vi.fn((url: string) => {
+      revoked.push(url);
+    });
+    try {
+      const firstPreview = Promise.withResolvers<{
+        mediaType: string;
+        dataBase64: string;
+        bytes: number;
+      }>();
+      const secondPreview = Promise.withResolvers<{
+        mediaType: string;
+        dataBase64: string;
+        bytes: number;
+      }>();
+      const origDeferred = Promise.withResolvers<{
+        mediaType: string;
+        dataBase64: string;
+        bytes: number;
+      }>();
+      let previewCalls = 0;
+      let originalCalls = 0;
+      const rpc = vi.fn(
+        (_method: string, args: Record<string, unknown>, opts?: { signal?: AbortSignal }) => {
+          if (args.attachmentId === "web-image:abort-race.png") {
+            previewCalls += 1;
+            const current = previewCalls === 1 ? firstPreview : secondPreview;
+            opts?.signal?.addEventListener(
+              "abort",
+              () => {
+                const err = new Error("Aborted");
+                err.name = "AbortError";
+                current.reject(err);
+              },
+              { once: true },
+            );
+            return current.promise;
+          }
+          originalCalls += 1;
+          return origDeferred.promise;
+        },
+      );
+      setGroupRpcTransport(rpc as never);
+
+      // 1. P1-01: abort last subscriber and synchronously re-acquire -> must start fresh RPC and resolve.
+      const raceSource = { roomId, attachmentId: "web-image:abort-race.png" } as const;
+      const ctrl = new AbortController();
+      const p1 = loadGroupAttachmentImage(raceSource, { signal: ctrl.signal });
+      expect(previewCalls).toBe(1);
+      ctrl.abort();
+      const p2 = loadGroupAttachmentImage(raceSource);
+      expect(previewCalls).toBe(2);
+
+      await expect(p1).rejects.toMatchObject({ name: "AbortError" });
+      secondPreview.resolve({ mediaType: "image/png", dataBase64: "iVBORw==", bytes: 4 });
+      await expect(p2).resolves.toBe("blob:grp-dedupe-1");
+
+      // 2. P1-03: concurrent original reads share 1 RPC + 1 ObjectURL and revoke only when every caller releases.
+      const coldSource = { roomId, attachmentId: "web-image:cold-orig.png" } as const;
+      const o1 = loadGroupAttachmentOriginalImage(coldSource);
+      const o2 = loadGroupAttachmentOriginalImage(coldSource);
+      expect(originalCalls).toBe(1);
+      origDeferred.resolve({ mediaType: "image/png", dataBase64: "iVBORw==", bytes: 4 });
+      const [lease1, lease2] = await Promise.all([o1, o2]);
+      expect(lease1.url).toBe("blob:grp-dedupe-2");
+      expect(lease2.url).toBe("blob:grp-dedupe-2");
+      lease1.release();
+      expect(revoked).toEqual([]);
+      lease2.release();
+      expect(revoked).toEqual(["blob:grp-dedupe-2"]);
+
+      // 3. P0-01: Group RPC reads wait on sharedImageDecodeQueue raw-byte budget before firing RPC.
+      const { sharedImageDecodeQueue } = await import("@deepseek-ai/dsh-client-ui-primitives");
+      const blocker = await sharedImageDecodeQueue.acquireRawByteBudget(16 * 1024 * 1024);
+      const gatedCallsBefore = rpc.mock.calls.length;
+      const gatedPromise = loadGroupAttachmentImage({
+        roomId,
+        attachmentId: "web-image:budget-gated.png",
+      });
+      await Promise.resolve();
+      expect(rpc.mock.calls.length).toBe(gatedCallsBefore);
+      blocker.release();
+      const gatedUrl = await gatedPromise;
+      expect(gatedUrl).toBe("blob:grp-dedupe-3");
+      expect(sharedImageDecodeQueue.stats().reservedRawBytes).toBe(0);
+      expect(sharedImageDecodeQueue.stats().activeDownloads).toBe(0);
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+
+  it("downsamples Group HTTP attachment images on viewport intersection while passing original HTTP URL to lightbox preview", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    let seq = 0;
+    const revoked: string[] = [];
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    const origBaseUriDesc = Object.getOwnPropertyDescriptor(document, "baseURI");
+    Object.defineProperty(document, "baseURI", {
+      value: "http://localhost:4400/",
+      configurable: true,
+    });
+    URL.createObjectURL = vi.fn(() => `blob:grp-http-${String(++seq)}`);
+    URL.revokeObjectURL = vi.fn((url: string) => {
+      revoked.push(url);
+    });
+    vi.stubGlobal("devicePixelRatio", 2);
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async (_src: ImageBitmapSource, opts?: ImageBitmapOptions) => ({
+        width: opts?.resizeWidth ?? 2000,
+        height: Math.round((1200 * (opts?.resizeWidth ?? 2000)) / 2000),
+        close: vi.fn(),
+      })),
+    );
+    class MockCanvas {
+      constructor(
+        readonly width: number,
+        readonly height: number,
+      ) {}
+      getContext(kind: string) {
+        return kind === "2d" ? { drawImage: vi.fn() } : null;
+      }
+      async convertToBlob() {
+        return new Blob([new Uint8Array(64)], { type: "image/webp" });
+      }
+    }
+    vi.stubGlobal("OffscreenCanvas", MockCanvas);
+
+    let ioCallback: ((entries: IntersectionObserverEntry[]) => void) | null = null;
+    class MockIO {
+      constructor(cb: (entries: IntersectionObserverEntry[]) => void) {
+        ioCallback = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("IntersectionObserver", MockIO);
+
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-type": "image/png" }),
+      blob: async () => new Blob([new Uint8Array(1000)], { type: "image/png" }),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onPreviewImage = vi.fn();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const msg = {
+      roomId: "room-http-1",
+      seq: 1,
+      senderType: "user" as const,
+      content: "check image",
+      createdAt: "2026-06-01T10:00:00.000Z",
+      attachments: [
+        {
+          kind: "image" as const,
+          attachmentId: "web-image:http-shot.png",
+          name: "http-shot.png",
+          path: "/tmp/http-shot.png",
+          bytes: 120_000,
+        },
+      ],
+    };
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(GroupTimelineRow, {
+            msg: msg as never,
+            memberVisual: undefined,
+            fallbackAccent: "#888",
+            resolvedThreadId: undefined,
+            harnessLabel: "Codex",
+            messageCwd: "/tmp",
+            replyToSender: undefined,
+            replyToExcerpt: undefined,
+            defaultCwd: "/tmp",
+            isRemoteRoom: false,
+            remoteFilePreview: false,
+            remoteProxySessionId: undefined,
+            canOpenFiles: true,
+            effectiveHideLocalFileActions: false,
+            mdLabels: {
+              code: { copyLabel: "Copy", copiedLabel: "Copied" },
+              footnotes: "Footnotes",
+            },
+            annotationLabels: {} as never,
+            imageLabels: {
+              open: "Open",
+              loading: "Loading",
+              failed: "Failed",
+              dialog: "Preview",
+              close: "Close",
+            },
+            expandCodeLabel: () => "Expand",
+            collapseCodeLabel: "Collapse",
+            onJumpThread: () => {},
+            onReply: () => {},
+            onOpenExternalLink: () => {},
+            onOpenFileLink: () => {},
+            onOpenAttachmentContextMenu: () => {},
+            onOpenContextMenu: () => {},
+            onPreviewImage,
+            onImageLoad: () => {},
+            t: ((key: string) => key) as never,
+          }),
+        );
+      });
+
+      // Off-screen HTTP attachment must NOT fetch yet.
+      expect(fetchMock).not.toHaveBeenCalled();
+      const btn = container.querySelector('button[title="http-shot.png"]') as HTMLButtonElement;
+      expect(btn).not.toBeNull();
+      expect(btn.querySelector("img")?.getAttribute("src")).toBeNull();
+
+      // Entering viewport triggers bounded fetch + downsample -> inline <img> renders thumbnail ObjectURL.
+      await act(async () => {
+        ioCallback?.([
+          { target: btn, isIntersecting: true } as unknown as IntersectionObserverEntry,
+        ]);
+      });
+      await vi.waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(btn.querySelector("img")?.getAttribute("src")).toBe("blob:grp-http-1");
+      });
+
+      // Clicking image MUST open lightbox with the ORIGINAL HTTP URL, not the thumbnail ObjectURL!
+      await act(async () => {
+        btn.click();
+      });
+      expect(onPreviewImage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          url: "api/codexhost/groups/image?id=web-image%3Ahttp-shot.png",
+          name: "http-shot.png",
+        }),
+      );
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+      if (origBaseUriDesc) {
+        Object.defineProperty(document, "baseURI", origBaseUriDesc);
+      } else {
+        delete (document as { baseURI?: unknown }).baseURI;
+      }
     }
   });
 });

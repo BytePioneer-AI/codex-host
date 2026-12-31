@@ -700,6 +700,24 @@ export async function verifyPersistedHarnessCache(
   cache: HarnessUsageCache,
 ): Promise<boolean> {
   if (!cache.persistedOnDisk) return true;
+  // Fast path: a single stat() detects deletions, truncation, in-place edits, and inode
+  // replacements without opening and reading the 16-byte SQLite header on every warm read.
+  if (cache.diskFileIno !== null && cache.diskFileSignature !== "") {
+    try {
+      const info = await stat(filePath);
+      if (
+        info.isFile() &&
+        info.size >= SQLITE_HEADER.length &&
+        info.ino === cache.diskFileIno &&
+        formatDiskFileSignature(info) === cache.diskFileSignature
+      ) {
+        return true;
+      }
+    } catch {
+      dropUnstagedFingerprints(cache);
+      return false;
+    }
+  }
   const identity = await readSqliteFileIdentity(filePath);
   if (identity === null) {
     dropUnstagedFingerprints(cache);
@@ -1158,4 +1176,119 @@ export function forEachDeduplicatedHarnessEntry(
     stagedIdx += 1;
   }
   return status;
+}
+
+const MIN_OCCURRED_YEAR = 2020;
+const MAX_OCCURRED_YEAR = 2100;
+
+/**
+ * Collect distinct calendar years present in a Harness cache without loading full rows when the
+ * persisted SQLite `idx_canonical_occurred` index can be probed directly.
+ */
+export function collectHarnessOccurredYears(
+  filePath: string,
+  cache: HarnessUsageCache,
+  yearOfMs: (ms: number) => number,
+  startOfLocalYearMs: (year: number) => number,
+): { readonly years: Set<number>; readonly status: HarnessScanStatus } {
+  const years = new Set<number>();
+  if (cache.persistedOnDisk && cache.stagedUpserts.size === 0 && cache.stagedDeletes.size === 0) {
+    let db: DatabaseSync | null = null;
+    try {
+      db = openUsageDatabase(filePath, true);
+      const minStmt = db.prepare("SELECT MIN(occurred_at_ms) AS ms FROM canonical_entries");
+      const nextStmt = db.prepare(
+        "SELECT MIN(occurred_at_ms) AS ms FROM canonical_entries WHERE occurred_at_ms >= ?",
+      );
+      let row = minStmt.get() as { ms?: unknown } | undefined;
+      while (typeof row?.ms === "number" && Number.isSafeInteger(row.ms) && row.ms > 0) {
+        const year = yearOfMs(row.ms);
+        if (year > MAX_OCCURRED_YEAR) break;
+        if (year >= MIN_OCCURRED_YEAR) years.add(year);
+        const nextBoundary = startOfLocalYearMs(Math.max(year + 1, MIN_OCCURRED_YEAR));
+        const threshold = nextBoundary > row.ms ? nextBoundary : row.ms + 1;
+        row = nextStmt.get(threshold) as { ms?: unknown } | undefined;
+      }
+      return { years, status: "complete" };
+    } catch (error) {
+      if (isSqliteBusyError(error)) return { years, status: "busy" };
+      dropUnstagedFingerprints(cache);
+      return { years, status: "corrupt" };
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        // Ignore close failures.
+      }
+    }
+  }
+
+  const status = forEachDeduplicatedHarnessEntry(filePath, cache, null, (entry) => {
+    const year = yearOfMs(entry.occurredAtMs);
+    if (year >= MIN_OCCURRED_YEAR && year <= MAX_OCCURRED_YEAR) {
+      years.add(year);
+    }
+  });
+  return { years, status };
+}
+
+/**
+ * Lists distinct native session IDs present anywhere in a Harness's local usage cache (persisted
+ * SQLite + staged upserts, excluding staged deletes). Used when rolling up subagents so sessions
+ * merely filtered out by date/model/project are never mistaken for missing local data.
+ */
+export function listCachedSessionIds(
+  filePath: string,
+  cache: HarnessUsageCache,
+): { readonly sessionIds: Set<string>; readonly complete: boolean } {
+  const sessionIds = new Set<string>();
+  let complete = true;
+  const overriddenIds = new Set<string>([
+    ...cache.stagedDeletes.keys(),
+    ...cache.stagedUpserts.keys(),
+  ]);
+  if (cache.persistedOnDisk) {
+    let db: DatabaseSync | null = null;
+    try {
+      db = openUsageDatabase(filePath, true);
+      if (overriddenIds.size === 0) {
+        const rows = db
+          .prepare("SELECT DISTINCT session_id FROM canonical_entries WHERE session_id IS NOT NULL")
+          .all() as Array<{ session_id?: unknown }>;
+        for (const row of rows) {
+          if (typeof row.session_id === "string" && row.session_id.length > 0) {
+            sessionIds.add(row.session_id);
+          }
+        }
+      } else {
+        const rows = db
+          .prepare(
+            "SELECT DISTINCT source_id, session_id FROM entries WHERE session_id IS NOT NULL",
+          )
+          .all() as Array<{ source_id?: unknown; session_id?: unknown }>;
+        for (const row of rows) {
+          if (typeof row.source_id === "string" && overriddenIds.has(row.source_id)) {
+            continue;
+          }
+          if (typeof row.session_id === "string" && row.session_id.length > 0) {
+            sessionIds.add(row.session_id);
+          }
+        }
+      }
+    } catch {
+      complete = false;
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        // Ignore close failures.
+      }
+    }
+  }
+  for (const staged of cache.stagedUpserts.values()) {
+    for (const entry of staged.entries) {
+      if (entry.sessionId) sessionIds.add(entry.sessionId);
+    }
+  }
+  return { sessionIds, complete };
 }

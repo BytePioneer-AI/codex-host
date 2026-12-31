@@ -28,6 +28,7 @@ import {
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError, type DelegationControlErrorCode } from "./delegation-types.js";
+import { parseGeneratedGroupImages } from "./group-attachments.js";
 import type { InspectedGroupMemberThread } from "./group-member-config.js";
 import type { CompactGroupMemberOutcome, InspectedGroupMemberUsage } from "./group-member-usage.js";
 import { GroupWakeSuperseded } from "./group-native-turns.js";
@@ -70,13 +71,15 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export interface RemoteGroupMemberBridge {
+  /** The loopback bridge can finish async discovery before claiming the send. */
+  readonly checksBeforeSend?: true;
   call(
     input: {
       hostId: RemotePeerHostId;
       operation: PeerGroupMemberOperation;
       input: JsonObject;
     },
-    options?: { timeoutMs?: number; signal?: AbortSignal },
+    options?: { timeoutMs?: number; signal?: AbortSignal; beforeSend?: () => void },
   ): Promise<unknown>;
 }
 
@@ -299,6 +302,7 @@ export function createRemoteGroupMemberBridge(
   } = {},
 ): RemoteGroupMemberBridge {
   return {
+    checksBeforeSend: true,
     async call(input, callOptions) {
       const bridges = await readPeerDelegationBridges(environment);
       if (bridges.length === 0) {
@@ -358,6 +362,7 @@ export function createRemoteGroupMemberBridge(
         timeoutMs,
         input: input.input,
       };
+      callOptions?.beforeSend?.();
       return requestBridge(target.endpoint, target.token, PEER_GROUP_MEMBER_BRIDGE_ROUTE, payload, {
         fetchImpl: options.fetchImpl,
         timeoutMs,
@@ -374,11 +379,18 @@ function parseFinalResult(raw: unknown): GroupTurnFinalResult | undefined {
   const commentaryFallback =
     typeof raw.commentaryFallback === "string" ? raw.commentaryFallback : undefined;
   const trailingNoReply = raw.trailingNoReply === true ? true : undefined;
-  if (text === undefined && commentaryFallback === undefined && trailingNoReply === undefined) {
+  const generatedImages = parseGeneratedGroupImages(raw.generatedImages);
+  if (
+    !generatedImages.length &&
+    text === undefined &&
+    commentaryFallback === undefined &&
+    !trailingNoReply
+  ) {
     return undefined;
   }
   return {
     ...(text !== undefined ? { text } : {}),
+    ...(generatedImages.length ? { generatedImages } : {}),
     ...(commentaryFallback !== undefined ? { commentaryFallback } : {}),
     ...(trailingNoReply !== undefined ? { trailingNoReply } : {}),
   };
@@ -864,11 +876,28 @@ export class RemoteGroupMemberCoordinator {
     };
   }
 
+  async interruptTurn(member: GroupMember, turnId: string) {
+    const { hostId, threadId } = member;
+    if (!hostId) return;
+    const key = groupMemberThreadKey(hostId, threadId);
+    const flight = this.#flights.get(key);
+    if (!flight) this.#scheduleBusyRecovery(key, hostId, threadId);
+    if (flight && flight.turnId !== turnId) return;
+    const expectedTurnId = flight ? flight.remoteTurnId : turnId;
+    if (!expectedTurnId || expectedTurnId === "remote-busy") return;
+    await this.options.bridge.call({
+      hostId,
+      operation: "interruptTurn",
+      input: { threadId, expectedTurnId },
+    });
+  }
+
   async steerTurn(
     member: GroupMember,
     turnId: string,
     context: string,
     imagePaths: readonly string[],
+    beforeSend: () => void = () => {},
   ) {
     const flight = this.#flights.get(groupMemberThreadKey(member.hostId, member.threadId));
     if (
@@ -881,18 +910,23 @@ export class RemoteGroupMemberCoordinator {
     )
       return false;
     const expectedTurnId = flight.remoteTurnId;
-    flight.steering = this.options.bridge
-      .call({
-        hostId: flight.hostId,
-        operation: "steerTurn",
-        input: {
-          threadId: member.threadId,
-          harnessId: member.harnessId,
-          expectedTurnId,
-          context,
-          clientUserMessageId: "group-steer:" + randomUUID(),
+    const { bridge } = this.options;
+    if (!bridge.checksBeforeSend) beforeSend();
+    flight.steering = bridge
+      .call(
+        {
+          hostId: flight.hostId,
+          operation: "steerTurn",
+          input: {
+            threadId: member.threadId,
+            harnessId: member.harnessId,
+            expectedTurnId,
+            context,
+            clientUserMessageId: "group-steer:" + randomUUID(),
+          },
         },
-      })
+        bridge.checksBeforeSend ? { beforeSend } : undefined,
+      )
       .then((raw) => {
         if (!isPlainRecord(raw) || raw.turnId !== expectedTurnId || typeof raw.digest !== "string")
           return false;

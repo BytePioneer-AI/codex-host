@@ -49,7 +49,8 @@ import {
   WIDE_LAYOUT_BREAKPOINT,
 } from "./git-workbench-layout.ts";
 import { buildGitCommitGraphLabels, buildGitDiffViewLabels } from "./git-locales.ts";
-import type { AddRepoOutcome, GitWorkbenchStore } from "./git-store.ts";
+import type { GitWorkbenchStore } from "./git-store.ts";
+import { useGitRepoActions } from "./useGitRepoActions.ts";
 import type {
   GitApplyPatchMode,
   GitDiffLineComment,
@@ -523,23 +524,31 @@ export function GitWorkbench({
     repoByRoot,
   ]);
 
-  // Initial fetch & fetch when the Git tab becomes visible.
+  // Initial fetch & throttled refresh when an already-loaded Git tab becomes visible again.
   useEffect(() => {
     if (!isVisible) return;
+    const controller = new AbortController();
     const current = store.getSnapshot(sessionId);
-    void store
-      .refreshStatus(sessionId, {
-        silent: current.status !== undefined,
-        refreshDiff: current.selectedTarget !== undefined,
-      })
-      .then((st) => {
-        if (st?.isGitRepo && !store.getSnapshot(sessionId).stashesLoaded) {
-          void store.loadStashes(sessionId, { silent: true });
-        }
-      });
+    const request =
+      current.status !== undefined
+        ? store.refreshStatusThrottled(sessionId, { signal: controller.signal })
+        : store.refreshStatus(sessionId, {
+            silent: false,
+            refreshDiff: current.selectedTarget !== undefined,
+            signal: controller.signal,
+          });
+    void request.then((st) => {
+      if (controller.signal.aborted) return;
+      if (st?.isGitRepo && !store.getSnapshot(sessionId).stashesLoaded) {
+        void store.loadStashes(sessionId, { silent: true });
+      }
+    });
     if (current.activeSection === "commits" && !current.commitsLoaded && !current.commitsLoading) {
       void store.loadCommits(sessionId);
     }
+    return () => {
+      controller.abort();
+    };
   }, [isVisible, sessionId, store]);
 
   // Register right-sidebar native refresh command (Cmd/Ctrl+R).
@@ -863,26 +872,10 @@ export function GitWorkbench({
     [store, sessionId, t],
   );
 
-  const handleAddRepo = useCallback(
-    async (rawPath: string): Promise<AddRepoOutcome> => {
-      const outcome = await store.addRepo(sessionId, rawPath);
-      if (outcome.ok) {
-        store.showNotice(sessionId, "success", t("repos.addedNotice", { name: outcome.repo.name }));
-      }
-      return outcome;
-    },
-    [store, sessionId, t],
-  );
-
-  const handleRemoveRepo = useCallback(
-    (repo: GitRepoDescriptor) => {
-      void store.removeRepo(sessionId, repo.repoRoot).then((ok) => {
-        if (ok) {
-          store.showNotice(sessionId, "info", t("repos.removedNotice", { name: repo.name }));
-        }
-      });
-    },
-    [store, sessionId, t],
+  const { handleAddRepo, handleRemoveRepo, handleRemoveWorktree } = useGitRepoActions(
+    store,
+    sessionId,
+    t,
   );
 
   const handleDraftCommitMessageWithAi = useCallback(
@@ -1308,6 +1301,7 @@ export function GitWorkbench({
 
       {!hasAnyRepo || state.activeSection !== "commits" ? (
         <GitSourceControl
+          key={sessionId}
           repos={state.repos}
           activeRepoRoot={state.activeRepoRoot}
           expandedRepos={state.expandedRepos}
@@ -1335,6 +1329,7 @@ export function GitWorkbench({
           onActivateRepo={(repoRoot) => store.setActiveRepo(sessionId, repoRoot)}
           onOpenAddRepo={() => setAddRepoOpen(true)}
           onRemoveRepo={handleRemoveRepo}
+          onRemoveWorktree={handleRemoveWorktree}
           onRefresh={handleRefresh}
           onSelectFile={handleSelectWorkingFile}
           onStageFiles={(paths, repoRoot) => void store.stage(sessionId, paths, repoRoot)}

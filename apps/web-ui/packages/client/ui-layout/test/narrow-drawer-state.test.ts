@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SIDEBAR_DEFAULT, SIDEBAR_MAX } from "../src/client/columns.ts";
+import {
+  isMobileNativeShell,
+  isTouchDrawerEnvironment,
+  shouldUsePhoneDrawer,
+  TOUCH_DRAWER_MEDIA_QUERY,
+} from "../src/client/phone-mode.ts";
 import { createLayoutStore, saveSidebarWidth } from "../src/client/stores.ts";
 import { isPhoneSidebarGestureTarget } from "../src/client/phone-sidebar-swipe.ts";
 
@@ -76,6 +82,42 @@ describe("phone drawer state and gesture hit-testing", () => {
     expect(store.getSnapshot().layoutInfo.sidebar).toBe(before.sidebar);
   });
 
+  it.each([
+    ["fold closed (890 -> 466)", 890, 466],
+    ["unfolded landscape to portrait (890 -> 626)", 890, 626],
+  ] as const)(
+    "resets narrowExpanded when crossing down into phone width (%s)",
+    (_label, from, to) => {
+      const store = createLayoutStore().create();
+      store.actions.setViewportWidth(from);
+      store.actions.toggleSidebar();
+      expect(store.getSnapshot().layoutInfo.narrowExpanded).toBe(true);
+
+      store.actions.setViewportWidth(to);
+      expect(store.getSnapshot().layoutInfo.narrowExpanded).toBe(false);
+    },
+  );
+
+  it("keeps narrowExpanded when unfolding from phone drawer to mid-width and preserves 1280 <-> 890 semantics", () => {
+    const store = createLayoutStore().create();
+    store.actions.setViewportWidth(466);
+    store.actions.setNarrowExpanded(true);
+
+    // Unfolding from phone drawer into mid-width (640..1023) keeps the sidebar open inline.
+    store.actions.setViewportWidth(890);
+    expect(store.getSnapshot().layoutInfo.narrowExpanded).toBe(true);
+
+    // Widening across SIDEBAR_AUTO_COLLAPSE (1024) still drops narrowExpanded and keeps desktop preference.
+    store.actions.setViewportWidth(1280);
+    expect(store.getSnapshot().layoutInfo.narrowExpanded).toBe(false);
+    expect(store.getSnapshot().layoutInfo.sidebarCollapsed).toBe(false);
+
+    // Shrinking back to 890 stays auto-collapsed without mutating desktop sidebarCollapsed.
+    store.actions.setViewportWidth(890);
+    expect(store.getSnapshot().layoutInfo.narrowExpanded).toBe(false);
+    expect(store.getSnapshot().layoutInfo.sidebarCollapsed).toBe(false);
+  });
+
   it("respects protected elements inside inert subtrees via elementsFromPoint", () => {
     const frame = document.createElement("div");
     const surface = document.createElement("div");
@@ -99,5 +141,49 @@ describe("phone drawer state and gesture hit-testing", () => {
       document.elementsFromPoint = orig;
       frame.remove();
     }
+  });
+
+  it.each([
+    ["outer screen 466px (touch)", 466, true, true],
+    ["unfolded portrait 626px (touch)", 626, true, true],
+    ["unfolded landscape 890px (touch)", 890, true, true],
+    ["tablet wide 1024px (touch)", 1024, true, false],
+    ["narrow desktop 500px (fine pointer)", 500, false, true],
+    ["desktop mid-width 640px (fine pointer)", 640, false, false],
+    ["desktop mid-width 890px (fine pointer)", 890, false, false],
+  ] as const)("resolves drawer presentation for %s", (_label, width, touch, expected) => {
+    expect(shouldUsePhoneDrawer(width, touch)).toBe(expected);
+  });
+
+  it("detects mobile native shells without misclassifying desktop shells", () => {
+    const fakeWin = (props: Record<string, unknown>) =>
+      ({
+        matchMedia: vi.fn((query: string) => ({
+          matches: false,
+          media: query,
+        })),
+        ...props,
+      }) as unknown as Window;
+
+    expect(isMobileNativeShell(fakeWin({ __codexhostNativeHeaderChrome: { version: 1 } }))).toBe(
+      true,
+    );
+    expect(isMobileNativeShell(fakeWin({ __codexhostMobileHostSwitcher: {} }))).toBe(true);
+    expect(
+      isMobileNativeShell(
+        fakeWin({ __CODEXHOST_DESKTOP_SHELL__: true, __codexhostMobileHostSwitcher: {} }),
+      ),
+    ).toBe(false);
+    expect(
+      isTouchDrawerEnvironment(
+        fakeWin({
+          matchMedia: vi.fn((query: string) => ({
+            matches: query === TOUCH_DRAWER_MEDIA_QUERY,
+            media: query,
+          })),
+        }),
+      ),
+    ).toBe(true);
+    expect(isTouchDrawerEnvironment(fakeWin({}))).toBe(false);
   });
 });

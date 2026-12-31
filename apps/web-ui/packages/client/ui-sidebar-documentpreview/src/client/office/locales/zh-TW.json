@@ -1,0 +1,18 @@
+{
+  "busy": "Office 預覽任務較多，請稍後重試。",
+  "changed": "檔案在讀取時已更改，請重新開啟預覽。",
+  "closeDetails": "關閉字型詳細資料",
+  "downloading": "正在下載 Office 預覽元件，完成後將自動顯示預覽。",
+  "failed": "Office 轉換失敗，未產生可用的 PDF。請檢查該檔案後重試。",
+  "invalid": "無法預覽此 Office 檔案。檔案可能已損壞、受密碼保護，或與副檔名不符。",
+  "loading": "檔案渲染中...",
+  "missingFontsCount": "{count} 種字型",
+  "missingFontsDescription": "本次預覽無法使用以下字型，預覽中的文字和排版可能與原檔案不同。",
+  "missingFontsTitle": "缺失的字型",
+  "retry": "重試",
+  "timeout": "Office 轉換逾時，請重試。",
+  "title": "Office 檔案",
+  "tooLarge": "Office 檔案或轉換後的 PDF 超過預覽大小上限，請縮小檔案或調整預覽設定。",
+  "unavailable": "Office 預覽元件無法使用或下載失敗，請檢查執行 Web 的電腦的網路後重試。",
+  "viewMissingFonts": "缺失 {count} 種字型，點選檢視"
+}

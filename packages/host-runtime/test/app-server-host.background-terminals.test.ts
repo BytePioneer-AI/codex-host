@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { JsonObject } from "@codexhost/protocol-core";
 import type { FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import {
+  DELEGATION_READ_METHOD,
   harnessIdSchema,
   hostItemIdSchema,
   hostThreadIdSchema,
@@ -239,6 +240,72 @@ describe("AppServerHost background terminals", () => {
       expect(await clean(fixture, threadId, 5)).toMatchObject({
         error: { code: -32083, message: "native stop rejected" },
       });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("accepts a follow-up while an independent background command keeps its original owner", async () => {
+    const fixture = createFixture();
+    try {
+      const threadId = await startPiThread(fixture);
+      const turnId = hostTurnIdSchema.parse(await startPiTurn(fixture, threadId, 2));
+      const session = fixture.adapter.sessions[0]!;
+      const itemId = hostItemIdSchema.parse("independent-command");
+      const command = { session, turnId, itemId };
+      session.emitEvent({
+        type: "item.started",
+        turnId,
+        item: { type: "commandExecution", itemId, command: "sleep 100", cwd: "/synthetic" },
+      });
+      session.emitEvent({ type: "item.detached", turnId, itemId, nonBlocking: true });
+      session.appendText("Started in the background.");
+      session.succeedTurn();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+
+      expect(await readHistory(fixture, threadId, 3)).toMatchObject([
+        { id: itemId, status: "inProgress" },
+      ]);
+      expect((await fixture.host.clientSnapshot(threadId)).thread.status.type).toBe("idle");
+      writeRequest(fixture.desktopInput, {
+        id: 5,
+        method: DELEGATION_READ_METHOD,
+        params: { threadId, view: "result" },
+      });
+      expect(await fixture.collector.waitFor((entry) => requestId(entry, 5))).toMatchObject({
+        result: {
+          status: "completed",
+          turn: { turnId, status: "completed" },
+          result: { availability: "available", text: "Started in the background." },
+        },
+      });
+      writeRequest(fixture.desktopInput, { id: 6, method: LOADED_SESSIONS_METHOD, params: {} });
+      const loaded = await fixture.collector.waitFor((entry) => requestId(entry, 6));
+      expect(loaded.result).toContainEqual(
+        expect.objectContaining({ threadId, state: "busy", reason: "background" }),
+      );
+
+      writeRequest(fixture.desktopInput, {
+        id: 4,
+        method: "thread/queue/add",
+        params: { threadId, input: [{ type: "text", text: "continue now" }] },
+      });
+      const started = await fixture.collector.waitFor(
+        (entry) =>
+          entry.method === "turn/started" &&
+          ((entry.params as JsonObject).turn as JsonObject).id !== turnId,
+      );
+      const nextId = ((started.params as JsonObject).turn as JsonObject).id as string;
+      appendOutput(command, "late output\n");
+      settle(command);
+      expect((await completedItem(fixture, itemId)).params).toMatchObject({
+        turnId,
+        item: { id: itemId, status: "completed", aggregatedOutput: "late output\n" },
+      });
+      expect((await fixture.host.clientSnapshot(threadId)).thread.status.type).toBe("active");
+      session.appendText("Follow-up complete.");
+      session.succeedTurn();
+      await fixture.collector.waitFor((entry) => turnEvent(entry, "turn/completed", nextId));
     } finally {
       await stopFixture(fixture);
     }

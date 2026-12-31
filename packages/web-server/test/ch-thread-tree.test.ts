@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
@@ -26,6 +27,7 @@ class TreeHost extends FakeChChannel {
   handoffs: Record<string, { sourceThreadId: string; createdAtMs: number }> = {};
   pageIds: Set<string> | undefined;
   failures = new Set<string>();
+  pathOnlyArchives = new Set<string>();
   override async request<T>(method: string, params: Record<string, unknown>): Promise<T> {
     if (method === "codexhost/thread/tree/read") {
       this.requests.push({ method, params: structuredClone(params) });
@@ -68,7 +70,13 @@ class TreeHost extends FakeChChannel {
     }
     if (method === "thread/read") {
       const value = result as { thread: { archived?: boolean } };
-      value.thread.archived = this.archivedIds.has(String(params.threadId));
+      const id = String(params.threadId);
+      if (this.pathOnlyArchives.has(id)) {
+        delete value.thread.archived;
+        Object.assign(value.thread, { path: "C:\\codex\\archived_sessions\\rollout.jsonl" });
+      } else {
+        value.thread.archived = this.archivedIds.has(id);
+      }
     }
     return result;
   }
@@ -128,6 +136,7 @@ function fixture(t: TestContext) {
     sessions,
     rpc,
     handlers,
+    streams,
     dispatch,
     call,
     list,
@@ -550,6 +559,64 @@ it("uses the same cascade for sidebar Workspace archive and restore commands", a
   assert.equal(host.archivedIds.size, 0);
 });
 
+it("reports unloaded and running descendants of a Workspace tree archive in the response", async (t) => {
+  const { host, add, list, call, mutations } = fixture(t);
+  for (const id of ["root", "child", "rejected"]) add(id);
+  add("grandchild").status = { type: "active" };
+  host.parents = { child: "root", grandchild: "child", rejected: "root" };
+  host.pageIds = new Set(["root"]);
+  host.failures.add("rejected");
+  await list();
+  const result = await call<{ archivedSessionIds: string[]; failedSessionIds?: string[] }>(
+    "workspace/archiveSession",
+    { sessionId: "root", scope: "tree" },
+  );
+  assert.deepEqual(result.archivedSessionIds, ["child", "root"]);
+  assert.deepEqual(result.failedSessionIds, ["rejected", "grandchild"]);
+  assert.deepEqual(
+    mutations().map((request) => request.params.threadId),
+    ["root", "child", "rejected"],
+  );
+});
+
+it("leaves a loaded running descendant out of a Workspace tree archive", async (t) => {
+  const { host, add, list, call, mutations } = fixture(t);
+  for (const id of ["root", "child"]) add(id);
+  add("child").status = { type: "active" };
+  host.parents = { child: "root" };
+  await list();
+  const result = await call<{ failedSessionIds?: string[] }>("workspace/archiveSession", {
+    sessionId: "root",
+    scope: "tree",
+  });
+  assert.deepEqual(result.failedSessionIds, ["child"]);
+  assert.deepEqual(
+    mutations().map((request) => request.params.threadId),
+    ["root"],
+  );
+});
+
+it("archives discovered unpinned Fork children with a Workspace tree archive", async (t) => {
+  const { host, add, list, call, mutations } = fixture(t);
+  nativeCodex(host);
+  for (const id of ["root", "native-fork", "native-fork-child", "native-pinned-fork"]) add(id);
+  add("native-fork").forkedFromId = "root";
+  add("native-pinned-fork").forkedFromId = "root";
+  host.parents = { "native-fork-child": "native-fork" };
+  host.pinnedIds = ["native-pinned-fork"];
+  await list();
+  const result = await call<{ archivedSessionIds: string[]; failedSessionIds?: string[] }>(
+    "workspace/archiveSession",
+    { sessionId: "root", scope: "tree" },
+  );
+  assert.deepEqual(result.archivedSessionIds, ["native-fork", "native-fork-child", "root"]);
+  assert.equal(result.failedSessionIds, undefined);
+  assert.deepEqual(
+    mutations().map((request) => request.params.threadId),
+    ["root", "native-fork", "native-fork-child"],
+  );
+});
+
 it("refreshes the catalog once per cascade rather than once per descendant", async (t) => {
   const { host, add, list, call, mutations } = fixture(t);
   add("root");
@@ -709,6 +776,148 @@ it("supplements historical native ancestors via ownership/list without calling t
   );
   assert.equal(host.snapshots, snapshotsBefore);
   assert.equal(host.threads.get(parent.id)?.name, "Renamed native parent");
+});
+
+it("hides a path-only archived Codex ancestor from the root page while retaining its edge", async (t) => {
+  const { host, add, list, workspaces } = fixture(t);
+  nativeCodex(host);
+  const parent = add("native-parent");
+  const child = add("native-child");
+  host.parents[child.id] = parent.id;
+  host.pathOnlyArchives.add(parent.id);
+  host.pageIds = new Set([child.id]);
+  const page = await list();
+  assert.ok(workspaces.archivedSessionIds().includes(parent.id));
+  assert.ok(!page.items.some((item) => item.sessionId === parent.id));
+  assert.equal(
+    page.items.find((item) => item.sessionId === child.id)?.projections.values.threadTreeParent,
+    parent.id,
+  );
+});
+
+it("counts off-page archived children before expansion and returns their IDs on cold lists", async (t) => {
+  const { host, add, call, workspaces, handlers, streams } = fixture(t);
+  workspaces.register(new RpcRegistry(), streams);
+  const follow = handlers.get("workspace/follow");
+  assert.ok(follow);
+  const frames: unknown[] = [];
+  const sink: StreamSink = {
+    id: "archives",
+    push(frame) {
+      frames.push(frame);
+    },
+    end() {},
+    fail() {},
+    onClose() {},
+    closed: false,
+  };
+  await follow({}, sink);
+  nativeCodex(host);
+  const parent = add("native-parent");
+  const live = add("native-live");
+  const archived = add("native-archived");
+  const other = add("native-unrelated");
+  host.parents = { [live.id]: parent.id, [archived.id]: parent.id };
+  host.pageIds = new Set([parent.id]);
+  const home = mkdtempSync(join(tmpdir(), "cold-archives-"));
+  const before = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = home;
+  t.after(() => {
+    if (before === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = before;
+    db.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const db = new DatabaseSync(join(home, "state_5.sqlite"));
+  db.exec("CREATE TABLE threads(id TEXT PRIMARY KEY, archived INTEGER)");
+  const write = db.prepare("INSERT OR REPLACE INTO threads VALUES (?, ?)");
+  write.run(archived.id, 1);
+  write.run(other.id, 1);
+  write.run(live.id, 0);
+  const head = () => call<{ items: Summary[]; archivedSessionIds: string[] }>("session/list");
+  const first = await head();
+  assert.equal(first.items[0]?.projections.values.threadTreeDescendantCount, 1);
+  assert.deepEqual(first.archivedSessionIds, [archived.id]);
+  assert.deepEqual(workspaces.localArchivedSessionIds(), []);
+  assert.deepEqual(workspaces.archivedSessionIds(), [archived.id]);
+  const latestArchive = () =>
+    frames.findLast((frame) => (frame as { type: string }).type === "archived");
+  assert.deepEqual(latestArchive(), { type: "archived", archivedSessionIds: [archived.id] });
+  await follow({}, { ...sink, id: "reconnect" });
+  const baseline = frames.at(-1) as { value: { archivedSessionIds: string[] } };
+  assert.deepEqual(baseline.value.archivedSessionIds, [archived.id]);
+  assert.ok(
+    !host.requests.some((r) => r.method === "thread/read" && r.params.threadId === archived.id),
+  );
+  const children = await call<{ items: Summary[] }>("session/list", { parentSessionId: parent.id });
+  assert.ok(children.items.some((r) => r.sessionId === live.id));
+  assert.ok(!children.items.some((r) => r.sessionId === archived.id));
+  write.run(archived.id, 0);
+  host.changed(archived.id, "thread/unarchived");
+  assert.deepEqual(workspaces.archivedSessionIds(), []);
+  const next = await head();
+  assert.equal(next.items[0]?.projections.values.threadTreeDescendantCount, 2);
+  assert.ok(!next.archivedSessionIds.includes(archived.id));
+  assert.deepEqual(latestArchive(), { type: "archived", archivedSessionIds: [] });
+  write.run(archived.id, 1);
+  await call("session/list", { parentSessionId: parent.id });
+  assert.deepEqual(workspaces.archivedSessionIds(), [archived.id]);
+  host.changed(archived.id, "thread/deleted");
+  assert.deepEqual(workspaces.archivedSessionIds(), []);
+});
+
+it("keeps path-only Codex archives out of cold and cached child pages without losing their parent", async (t) => {
+  const { host, add, list, workspaces } = fixture(t);
+  nativeCodex(host);
+  const parent = add("native-parent");
+  const archived = add("native-z-archived");
+  const live = add("native-a-live");
+  host.parents = { [archived.id]: parent.id, [live.id]: parent.id };
+  host.pageIds = new Set([parent.id]);
+  host.pathOnlyArchives.add(archived.id);
+  await list();
+  const query = { parentSessionId: parent.id };
+  const first = await list(query);
+  assert.ok(!first.items.some((item) => item.sessionId === archived.id));
+  assert.ok(first.items.some((item) => item.sessionId === live.id));
+  assert.equal(
+    first.items.find((item) => item.sessionId === parent.id)?.projections.values
+      .threadTreeDescendantCount,
+    1,
+  );
+  assert.ok(workspaces.archivedSessionIds().includes(archived.id));
+  const cached = await list(query);
+  assert.ok(!cached.items.some((item) => item.sessionId === archived.id));
+  const all = await list({ ...query, includeArchived: true });
+  assert.equal(
+    all.items.find((item) => item.sessionId === archived.id)?.projections.values.threadTreeParent,
+    parent.id,
+  );
+});
+
+it("restores an off-page archived child and its count after an unarchive notification", async (t) => {
+  const { host, add, list, workspaces } = fixture(t);
+  nativeCodex(host);
+  const parent = add("native-parent");
+  const child = add("native-child");
+  host.parents[child.id] = parent.id;
+  host.pageIds = new Set([parent.id]);
+  host.pathOnlyArchives.add(child.id);
+  await list();
+  const query = { parentSessionId: parent.id };
+  await list(query);
+  assert.ok(workspaces.archivedSessionIds().includes(child.id));
+
+  host.pathOnlyArchives.delete(child.id);
+  host.changed(child.id, "thread/unarchived");
+  const head = await list();
+  const restored = await list(query);
+  assert.ok(restored.items.some((item) => item.sessionId === child.id));
+  assert.equal(
+    head.items.find((item) => item.sessionId === parent.id)?.projections.values
+      .threadTreeDescendantCount,
+    1,
+  );
 });
 
 it("paginates local descendants stably across archived discoveries without skipping live rows and propagates transient read errors", async (t) => {

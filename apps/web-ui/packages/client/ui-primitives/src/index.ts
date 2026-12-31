@@ -10,6 +10,12 @@ export type { ButtonVariant } from "./Button.tsx";
 export { Input } from "./Input.tsx";
 export { NumberInput } from "./NumberInput.tsx";
 export type { NumberInputProps } from "./NumberInput.tsx";
+export { Slider } from "./Slider.tsx";
+export type { SliderPreset, SliderProps } from "./Slider.tsx";
+export { DateField } from "./DateField.tsx";
+export type { DateFieldProps } from "./DateField.tsx";
+export { FormField } from "./FormField.tsx";
+export type { FormFieldProps } from "./FormField.tsx";
 export { ColorPickerPanel } from "./ColorPickerPanel.tsx";
 export type { ColorPickerPanelProps, ColorPreset } from "./ColorPickerPanel.tsx";
 export { Textarea } from "./Textarea.tsx";
@@ -38,6 +44,8 @@ export type { SlidingListHighlightProps } from "./SlidingListHighlight.tsx";
 /* ==================== Overlays, Menus & Feedback ==================== */
 
 export { Menu, MenuItemButton } from "./Menu.tsx";
+export { MenuSubmenu, resolveSubmenuPlacement } from "./MenuSubmenu.tsx";
+export type { MenuSubmenuProps, SubmenuPlacement } from "./MenuSubmenu.tsx";
 export type {
   MenuItemButtonProps,
   MenuEntry,
@@ -49,6 +57,8 @@ export type {
 export { MenuSurface } from "./MenuSurface.tsx";
 export type { MenuSurfaceProps } from "./MenuSurface.tsx";
 export { MenuGroup, observeStickyMenuGroups, useStickyMenuGroups } from "./MenuGroup.tsx";
+export { BottomSheet } from "./BottomSheet.tsx";
+export type { BottomSheetProps } from "./BottomSheet.tsx";
 export { Modal } from "./Modal.tsx";
 export { RiskConfirmation } from "./RiskConfirmation.tsx";
 export type { RiskConfirmationProps } from "./RiskConfirmation.tsx";
@@ -57,9 +67,108 @@ export type { TooltipSide } from "./Tooltip.tsx";
 export { HoverCard } from "./HoverCard.tsx";
 export { Toast } from "./Toast.tsx";
 export { ImageLightbox } from "./ImageLightbox.tsx";
-export type { ImageLightboxLabels } from "./ImageLightbox.tsx";
+export type { ImageLightboxLabels, ImageLightboxNavigation } from "./ImageLightbox.tsx";
+export { ImageCompareStage } from "./ImageCompareStage.tsx";
+export type {
+  ImageCompareItem,
+  ImageCompareMode,
+  ImageCompareStageLabels,
+  ImageCompareStageProps,
+} from "./ImageCompareStage.tsx";
+export {
+  ImageLightboxGalleryProvider,
+  OPEN_IMAGE_LIGHTBOX_EVENT,
+  dedupeAdjacentGalleryEntries,
+  findGalleryEntryIndex,
+  useImageLightboxGallery,
+} from "./ImageLightboxGallery.tsx";
+export type {
+  ImageLightboxGalleryContextValue,
+  ImageLightboxGalleryLabels,
+  ImageLightboxGalleryProviderProps,
+  LightboxGalleryEntry,
+  LightboxOriginalLease,
+  OpenImageLightboxEventDetail,
+  OpenLightboxImageRequest,
+} from "./ImageLightboxGallery.tsx";
+export {
+  extractMarkdownImages,
+  isLightboxRenderableImagePath,
+  lightboxImageNameOf,
+  normalizeGalleryFilePath,
+  normalizeLightboxImageUrl,
+} from "./markdown/extract-images.ts";
+export type {
+  ExtractMarkdownImagesOptions,
+  ExtractedMarkdownImage,
+} from "./markdown/extract-images.ts";
+export {
+  BoundedImageDecodeQueue,
+  ControlledImageThumbnailCache,
+  clearControlledImageThumbnailCache,
+  computeThumbnailDimensions,
+  computeThumbnailTargetMaxEdge,
+  createAbortError,
+  currentDevicePixelRatio,
+  currentImageCacheHostIdentity,
+  defaultDecodeConcurrency,
+  defaultDownloadConcurrency,
+  detectAnimatedImageHeader,
+  downsampleImageBlob,
+  estimateDecodedImageBytes,
+  isAbortError,
+  isAnimatedImageHeader,
+  isControlledSameOriginImageUrl,
+  isMobileDecodeEnvironment,
+  isMutableControlledImageUrl,
+  normalizeImageMediaType,
+  normalizePositiveBytes,
+  normalizePositiveDimension,
+  observeControlledImageViewport,
+  quantizeTargetWidthSpec,
+  resetControlledImageViewportObservers,
+  resolveControlledImageUrl,
+  sharedControlledImageThumbnailCache,
+  sharedImageDecodeQueue,
+  shouldAttemptImageDownsample,
+  supportsBrowserImageDownsample,
+  useControlledImagePreview,
+} from "./image-downsample/index.ts";
+export { evictUnleasedControlledImageThumbnails } from "./image-downsample/thumbnail-cache.ts";
+export type {
+  AcquireControlledImageOptions,
+  AnimatedImageHeaderStatus,
+  BoundedImageDecodeQueueOptions,
+  ControlledImageCacheOptions,
+  ControlledImageCacheStats,
+  ControlledImageLease,
+  ControlledImagePreviewState,
+  DecodeQueueStats,
+  ImageDownsampleOptions,
+  PreparedImageBlob,
+  RawByteBudgetLease,
+  UseControlledImagePreviewOptions,
+} from "./image-downsample/index.ts";
 export { ImageAnnotatorOverlay } from "./ImageAnnotatorOverlay.tsx";
+export type { ImageAnnotatorOverlayProps } from "./ImageAnnotatorOverlay.tsx";
 export type { ImageAnnotatorProps } from "./ImageAnnotator.tsx";
+export {
+  enterOptionalChunkPreload,
+  isOptionalChunkPreloadActive,
+  withOptionalChunkPreload,
+} from "./optional-chunk-preload.ts";
+export {
+  COMPOSER_ANNOTATOR_MAX_LONG_EDGE,
+  COMPOSER_ANNOTATOR_PIXEL_BUDGET,
+  COMPOSER_PNG_SOFT_LIMIT_BYTES,
+  MAX_ANNOTATOR_EXPORT_EDGE,
+  MAX_ANNOTATOR_LONG_EXPORT_EDGE,
+  isPreOptimizedImageFile,
+  markPreOptimizedImageFile,
+  resolveAnnotatorExportDimensions,
+  resolveComposerAnnotatorDimensions,
+} from "./image-annotator-export.ts";
+export type { AnnotatorExportProfile } from "./image-annotator-export.ts";
 export {
   ANNOTATED_IMAGE_INSERT_EVENT,
   ANNOTATION_COLORS,
@@ -85,8 +194,57 @@ export type {
   ImageAnnotatorLabels,
   ImageLightboxAnnotateProps,
 } from "./image-annotator-core.ts";
+export {
+  PAN_EDGE_PADDING,
+  SMALL_AUTO_MAX_ZOOM,
+  TALL_IMAGE_MIN_RATIO,
+  ZOOM_STEPS,
+  clamp,
+  clampPan,
+  clientToImagePoint,
+  computeActualTarget,
+  computeDoubleClickTarget,
+  computeFitTarget,
+  computeFitWidthTarget,
+  computeInitialViewport,
+  computeStageBounds,
+  computeWheelZoom,
+  computeZoomLimits,
+  detectZoomPreset,
+  getImageVisualRect,
+  isPointInRect,
+  normalizeWheelDelta,
+  stepZoom,
+  zoomAtAnchor,
+} from "./image-viewport-math.ts";
+export type {
+  InitialViewportMode,
+  InitialViewportResult,
+  StageBounds,
+  ViewportState,
+  VisualRect,
+  ZoomLimits,
+  ZoomPreset,
+} from "./image-viewport-math.ts";
 export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
-export { PhoneSidebarProvider, usePhoneSidebar } from "./PhoneSidebarView.tsx";
+export { PhoneSidebarProvider, usePhoneSidebar, usePhoneSidebarOpen } from "./PhoneSidebarView.tsx";
+export {
+  MOBILE_DOWNLOAD_CHUNK_BYTES,
+  bytesToBase64,
+  getMobileDownloadBridge,
+  registerUnifiedBlobDownloadHandler,
+  saveExportedBlob,
+  streamBlobToMobileBridge,
+} from "./mobile-download-bridge.ts";
+export type {
+  MobileDownloadBeginParams,
+  MobileDownloadBridge,
+  MobileDownloadFinishResult,
+  MobileDownloadWriteChunkParams,
+  SaveBlobDownloadRequest,
+  StreamBlobToMobileBridgeOptions,
+  UnifiedBlobDownloadHandler,
+} from "./mobile-download-bridge.ts";
 
 /* ==================== Data Display, Status & Conversation ==================== */
 
@@ -102,6 +260,16 @@ export { DisclosureRow } from "./DisclosureRow.tsx";
 export type { DisclosureRowProps } from "./DisclosureRow.tsx";
 export { TextShimmer } from "./TextShimmer.tsx";
 export type { TextShimmerProps } from "./TextShimmer.tsx";
+export {
+  LoadingSurfaceRegistry,
+  LoadingSurfaceRegistryProvider,
+  RowRunningFocusProvider,
+  SUPPRESSED_ROW_RUNNING_FOCUS,
+  useLoadingSurfaceIds,
+  useRegisterLoadingSurface,
+  useRowRunningFocus,
+} from "./RowRunningFocus.tsx";
+export type { RowRunningFocusValue } from "./RowRunningFocus.tsx";
 export { Skeleton } from "./Skeleton.tsx";
 export type { SkeletonProps } from "./Skeleton.tsx";
 export { ShortcutKeys } from "./ShortcutKeys.tsx";
@@ -136,7 +304,11 @@ export type {
   ResponseAnnotationMarksProps,
 } from "./ResponseAnnotationMarks.tsx";
 export { SelectionActions, selectionAnswerClassName } from "./SelectionActions.tsx";
-export type { SelectionActionsLabels, SelectionAnnotationDraft } from "./SelectionActions.tsx";
+export type {
+  SelectionActionsLabels,
+  SelectionAnnotationDraft,
+  SelectionExtraAction,
+} from "./SelectionActions.tsx";
 export { COMMENT_CARD_HEIGHT, SelectionCommentCard } from "./SelectionCommentCard.tsx";
 export type { SelectionCommentLabels } from "./SelectionCommentCard.tsx";
 export {
@@ -151,9 +323,12 @@ export {
 export type { ResponseAnnotationAnchor } from "./response-selection.ts";
 export { projectUserText, type UserTextReferences } from "./user-text.tsx";
 
-/* ==================== Settings Form ==================== */
+/* ==================== Settings Form & Layout ==================== */
 
 export { default as preferenceRowStyles } from "./settings-form/PreferenceRow.module.css";
+export { default as settingsControlStyles } from "./SettingsLayout.module.css";
+export { SettingsGroup, SettingsPage, SettingsRow } from "./SettingsLayout.tsx";
+export type { SettingsGroupProps, SettingsPageProps, SettingsRowProps } from "./SettingsLayout.tsx";
 export { SettingsForm } from "./settings-form/SettingsForm.tsx";
 export type { SettingsFormLabels, SettingsFormProps } from "./settings-form/SettingsForm.tsx";
 export { SettingsSecretField, SettingsValueField } from "./settings-form/fields.tsx";
@@ -211,6 +386,8 @@ export type {
 } from "./WebBlock.tsx";
 export { CodeBlock } from "./markdown/CodeBlock.tsx";
 export type { CodeBlockProps } from "./markdown/CodeBlock.tsx";
+export { clearHighlightResultCaches } from "./markdown/highlight.ts";
+export { clearSettledMarkdownAstCache } from "./markdown/parse.ts";
 export { JsonBlock } from "./markdown/JsonBlock.tsx";
 export { MarkdownDelegateProvider, useMarkdownDelegate } from "./markdown/MarkdownDelegate.tsx";
 export type {
@@ -222,6 +399,10 @@ export type {
 export type { MarkdownLinkMenuTarget } from "./markdown/link-context-menu.ts";
 export { MarkdownText } from "./markdown/MarkdownText.tsx";
 export { MarkdownAnchor } from "./markdown/MarkdownAnchor.tsx";
+export { useDiagramZoom } from "./markdown/DiagramViewer.tsx";
+export { diagramPng } from "./markdown/diagram-png.ts";
+export { renderMermaid } from "./markdown/mermaid.ts";
+export type { MermaidImage } from "./markdown/mermaid.ts";
 export type {
   MarkdownCodeLabels,
   MarkdownFileMentions,
@@ -234,10 +415,24 @@ export type { MarkdownPlainTextMode, MarkdownPlainTextOptions } from "./markdown
 
 /* ==================== Brand, Avatars & Icons ==================== */
 
+export { UiIcon, DEFAULT_UI_ICON_STROKE_WIDTH } from "./UiIcon.tsx";
+export type { UiIconData, UiIconProps } from "./UiIcon.tsx";
+export {
+  BrowserWindowIcon,
+  CornerLeftUpIcon,
+  Heading1Icon,
+  Heading2Icon,
+  Heading3Icon,
+  PdfFileIcon,
+} from "./icons/solar-extras.tsx";
 export { FishLogo, FISH_LOGO_PATH, FISH_LOGO_VIEWBOX } from "./FishLogo.tsx";
 export { BrandWordmark } from "./BrandWordmark.tsx";
 export type { BrandWordmarkProps } from "./BrandWordmark.tsx";
-export { RemotePluginIcon } from "./RemotePluginIcon.tsx";
+export {
+  RemotePluginIcon,
+  hasPendingRemotePeerIconRecovery,
+  syncRemotePeerIconAvailability,
+} from "./RemotePluginIcon.tsx";
 export {
   harnessIconSources,
   harnessIconSourcesVersion,
@@ -248,6 +443,8 @@ export {
 export type { HarnessIconSources } from "./harness-icon-sources.ts";
 export { RoleAvatar } from "./RoleAvatar.tsx";
 export type { RoleAvatarProps } from "./RoleAvatar.tsx";
+export { EmptyCalendarIllustration } from "./EmptyCalendarIllustration.tsx";
+export type { EmptyCalendarIllustrationProps } from "./EmptyCalendarIllustration.tsx";
 export {
   ROLE_ACCENT_SWATCHES,
   knownRoleAvatar,
@@ -272,7 +469,6 @@ export {
   IconSettingsExtensionsOutline,
   IconSettingsRemoteOutline,
   IconSettingsResourcesOutline,
-  IconSettingsSponsorOutline,
   IconSettingsUpdatesOutline,
   IconSettingsUsageOutline,
 } from "./icons/settings-nav.tsx";
@@ -298,6 +494,7 @@ export type {
   FileTypeKind,
   FileTypeProjectContext,
 } from "./FileTypeIcon.tsx";
+export { isKnownCodeFileName } from "./code-file-types.ts";
 export {
   PluginArtworkTerminal,
   PluginArtworkLoop,
@@ -331,9 +528,20 @@ export {
   useModalLayer,
 } from "./useModalLayer.ts";
 export { hasCoarsePrimaryPointer, pointerModality } from "./input-modality.ts";
+export {
+  triggerMobileHapticImpact,
+  triggerMobileHapticNotification,
+  triggerMobileHapticSelection,
+} from "./mobile-haptics.ts";
+export type {
+  MobileHapticImpactStyle,
+  MobileHapticNotificationType,
+  MobileHapticsBridge,
+} from "./mobile-haptics.ts";
 export { useSustainedRecovery } from "./useSustainedRecovery.ts";
 export { fileSizeText } from "./file-size.ts";
-export { writeClipboard } from "./clipboard.ts";
+export { writeAsyncClipboard, writeClipboard } from "./clipboard.ts";
+export type { AsyncClipboardResult } from "./clipboard.ts";
 export { relativeTime } from "./relative-time.ts";
 export type { RelativeTime, RelativeTimeUnit } from "./relative-time.ts";
 export { rankByName } from "./rank-by-name.ts";
@@ -347,14 +555,18 @@ export {
   computePreSubmitDistanceFromBottom,
   computeShowReturnButton,
   createFollowPolicyState,
+  didVirtualizerAnchorOffsetChange,
   hasUnseenScrollWrite,
   MAX_PROGRAMMATIC_MARKS,
   OWN_INPUT_FOLLOW_THRESHOLD_PX,
   PROGRAMMATIC_SCROLL_TOLERANCE_PX,
   ProgrammaticScrollMarks,
   REATTACH_DISTANCE_PX,
+  recordPassiveClampReflow,
   reduceFollowPolicy,
   shouldAdjustForRowResize,
+  shouldAdjustVirtualizerItemSizeChange,
+  shouldSuppressVirtualizerAnchorWrite,
   SHOW_RETURN_BUTTON_DISTANCE_PX,
 } from "./chat-scroll/follow-policy.ts";
 export type {
@@ -365,6 +577,7 @@ export type {
   ProgrammaticScrollMark,
   ScrollCause,
   ScrollDirection,
+  VirtualizerResizeAdjustmentInput,
 } from "./chat-scroll/follow-policy.ts";
 export {
   applyMarkedReflowScroll,
@@ -385,10 +598,23 @@ export {
 export type { SessionRowSizeEntry } from "./chat-scroll/session-row-sizes.ts";
 export {
   estimateMarkdownVisualLines,
+  installTopOverscanMeasureSync,
   isEditableScrollTarget,
   isIOSWebKitBrowser,
   measureExactBlockHeight,
+  measureRowWithTopOverscanSync,
+  measureVirtualRowHeight,
   OLDER_HISTORY_PREFETCH_PX,
+  readResizeObserverBoxSize,
   useRetainedKeySequence,
   VIRTUAL_WINDOW_OVERSCAN,
+  type TopOverscanSyncVirtualizer,
 } from "./chat-scroll/virtual-helpers.ts";
+export type { VirtualRowMeasurerInstance } from "./chat-scroll/virtual-helpers.ts";
+export {
+  acquireMotionLease,
+  createLayoutTask,
+  createVerticalViewportObserver,
+  layoutMotionFor,
+  replaceMotionLease,
+} from "./layout-motion-gate.ts";

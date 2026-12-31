@@ -12,7 +12,7 @@ import { FakeChChannel } from "./support/ch-channel.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { nativeCodex } from "./support/native-codex.ts";
 
-it("buffers a native browser completion until the commentary settles and replays only its title", () => {
+it("hides standalone browser completions during streaming and replay", () => {
   const row = new FakeChHost().add("native-browser", "/demo");
   const turn = row.turns[0]!;
   const marker = '::browser-complete{title="Checked browser host availability"}';
@@ -49,13 +49,14 @@ it("buffers a native browser completion until the commentary settles and replays
     const messages = JSON.stringify(
       result.log.events.filter((e) => e.type === "assistant/message"),
     );
-    assert.match(messages, /Checked browser host availability/);
+    assert.doesNotMatch(messages, /Checked browser host availability/);
+    assert.match(messages, /Done\./);
     assert.doesNotMatch(messages, /browser-complete/);
     assert.equal(result.thread.turns[0]?.items[0]?.text, marker);
   }
 });
 
-it("resumes the latest interrupted Turn using native Codex context or external Harness text", async (t) => {
+it("resumes the latest interrupted Turn with replayable native text or external Harness text", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "web-codex-resume-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const host = nativeCodex(new FakeChHost());
@@ -87,19 +88,26 @@ it("resumes the latest interrupted Turn using native Codex context or external H
   readOnly.canAcceptDirectInput = false;
   readOnly.turns[0]!.status = "interrupted";
   assert.equal((await resume(readOnly.id, readOnly.turns[0]!.id)).ok, false);
+  const instruction =
+    "The user selected Resume for the interrupted task. Continue the unfinished request in this conversation from its last confirmed progress, checking pending operations before retrying them.";
   assert.deepEqual(
     host.requests.filter((entry) => entry.method === "turn/start").map((r) => r.params),
     [
       {
         threadId: thread.id,
-        input: [],
         turnTrigger: "resume_interrupted_task",
-        toolOutput: {
-          namespace: "codexhost",
-          name: "resume_interrupted_task",
-          output:
-            "The user selected Resume for the interrupted task. Continue the unfinished request in this conversation from its last confirmed progress, checking pending operations before retrying them.",
-        },
+        input: [
+          {
+            type: "text",
+            text: instruction,
+            text_elements: [
+              {
+                byteRange: { start: 0, end: Buffer.byteLength(instruction) },
+                placeholder: "codexhost:resume-interrupted-task",
+              },
+            ],
+          },
+        ],
       },
       {
         threadId: external.id,
@@ -107,7 +115,7 @@ it("resumes the latest interrupted Turn using native Codex context or external H
         input: [
           {
             type: "text",
-            text: "[CodexHost Resume] The user selected Resume for the interrupted task. Continue the unfinished request in this conversation from its last confirmed progress, checking pending operations before retrying them.",
+            text: `[CodexHost Resume] ${instruction}`,
             text_elements: [],
           },
         ],
@@ -162,12 +170,14 @@ it("lists native and external Threads and continues native history with its orig
     sessionId: "native-existing",
     requestId: "native-followup",
     content: [{ type: "text", text: "continue here" }],
+    composerSuggestions: true,
   });
   const starts = host.requests.filter((r) => r.method === "turn/start");
   assert.equal(starts.length, 1);
   assert.equal(starts[0]?.params.threadId, "native-existing");
   assert.equal(starts[0]?.params.model, undefined);
   assert.equal(starts[0]?.params.approvalPolicy, undefined);
+  assert.equal(starts[0]?.params.composerSuggestions, undefined);
   assert.equal(host.threads.get("native-existing")?.turns.length, 2);
   assert.equal(
     host.requests.some(
@@ -473,21 +483,28 @@ it("keeps draft Plan Mode coherent across capability reads, selection changes an
   assert.ok(
     (await call("session/selectModel", { sessionId, provider: "codex", model: "gpt-5.4" })).ok,
   );
-  for (const change of [
-    () => sessions.discardUnsubmittedDraft(sessionId),
-    () => sessions.close(),
-  ]) {
-    // Reuse the caller-provided draft identity to exercise replacement/removal as well as shutdown.
-    await sessions.prepareDraft(
+  for (const kind of ["discard", "close"] as const) {
+    // Use a fresh ChSessions per race case because supportsCodexPlanMode() caches per hostEpoch.
+    const raceSessions = new ChSessions(
+      host,
+      new Workspaces(new DataDir(root), root),
+      new EventHub(root),
+    );
+    t.after(() => raceSessions.close());
+    const raceRpc = new RpcRegistry();
+    raceSessions.register(raceRpc, new StreamRegistry());
+    raceSessions.registerCommands(raceRpc);
+    await raceSessions.prepareDraft(
       { sessionId, cwd: root },
       { selection: { provider: "codex", model: "gpt-5.4" } },
     );
     const commandGate = held();
-    const command = rpc.dispatch("commands/execute", {
+    const command = raceRpc.dispatch("commands/execute", {
       args: { agentId: sessionId, line: "/plan" },
     });
     await commandGate.started;
-    await change();
+    if (kind === "discard") await raceSessions.discardUnsubmittedDraft(sessionId);
+    else await raceSessions.close();
     commandGate.release();
     assert.equal((await command).ok, false, "a removed or closed draft cannot confirm plan mode");
   }

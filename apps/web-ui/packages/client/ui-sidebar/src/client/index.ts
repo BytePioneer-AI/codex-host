@@ -18,16 +18,13 @@ import type {
   SidebarRootInjected,
 } from "./contract/slots.ts";
 import { HeaderLeadingControls } from "./HeaderLeadingControls.tsx";
-import {
-  createNavigationVisibilityStore,
-  HIDDEN_ENTRIES_STORAGE_KEY,
-} from "./NavigationVisibility.tsx";
+import { createNavigationVisibilityStore } from "./NavigationVisibility.tsx";
 import {
   NavigationVisibilityRow,
   type NavigationVisibilityRowInjected,
 } from "./NavigationVisibilityRow.tsx";
 import { SidebarRoot } from "./SidebarRoot.tsx";
-import { en, zh, type SidebarKey } from "./locales.ts";
+import { type SidebarKey, loaders as localeLoaders } from "./locales.ts";
 
 export type {
   SidebarBrandMarkOwnerProps,
@@ -69,7 +66,7 @@ export const inject = ["slots", "layout", "uiWorkspace", "locale", "shortcuts"];
  */
 export function apply(ctx: ClientContext): void {
   const workspaceNavigation = ctx.get("uiWorkspace") as unknown as WorkspaceNavigation;
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-sidebar: dictionaries");
+  ctx.effect(() => ctx.locale.registerLazy(NS, localeLoaders), "ui-sidebar: dictionaries");
   // Both navigation lists mirror their slot registrations as id/order/label
   // snapshots: panel rows render from it, and the visibility menu lists both.
   const mirrorEntries = <T extends SidebarNavigationEntry>(
@@ -113,9 +110,7 @@ export function apply(ctx: ClientContext): void {
     createSnapshotStore<NavigationHistoryState>({ canGoBack: false, canGoForward: false });
   ctx.effect(() => {
     const onStorage = (event: StorageEvent): void => {
-      if (event.key === null || event.key === HIDDEN_ENTRIES_STORAGE_KEY) {
-        visibility.syncFromStorage();
-      }
+      visibility.syncFromStorage(event.key);
     };
     window.addEventListener("storage", onStorage);
     return () => {
@@ -150,6 +145,7 @@ export function apply(ctx: ClientContext): void {
       panels: panels.store,
       primaryActions: primaryActions.store,
       hiddenEntries: visibility.store,
+      entryOrder: visibility.order,
       shortcuts: ctx.shortcuts.catalog,
       navigationHistory,
     },
@@ -162,12 +158,14 @@ export function apply(ctx: ClientContext): void {
         order: 27,
         locale: NS,
         inject: (): NavigationVisibilityRowInjected => ({
+          setEntryOrder: visibility.setOrder,
           setEntryVisible: visibility.setVisible,
           resetEntries: visibility.reset,
           hooks: {
             panels: panels.store,
             primaryActions: primaryActions.store,
             hiddenEntries: visibility.store,
+            entryOrder: visibility.order,
           },
         }),
       },

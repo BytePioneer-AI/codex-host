@@ -1,4 +1,11 @@
 import type { ConnectionEnablementControl } from "./connection-enablement.js";
+import {
+  connectionGuidanceActionLabel,
+  connectionGuidanceCode,
+  connectionGuidanceStatusLabel,
+  isConnectionGuidanceError,
+  type ConnectionGuidanceCode,
+} from "./connection-guidance.js";
 import type { CodexhostError } from "@codexhost/shared-contracts";
 
 import type { AgentGroupSection } from "../agent-group-preference.js";
@@ -16,7 +23,7 @@ import type { RendererSettingsMessages } from "./localization.js";
 
 export type ConnectionAvailability =
   RendererAgentAvailability | RendererAdapterStatus["state"] | "updating" | "disabled";
-export type ConnectionTone = "ready" | "checking" | "setup" | "failed" | "disabled";
+export type ConnectionTone = "ready" | "guidance" | "checking" | "setup" | "failed" | "disabled";
 
 export interface ConnectionListItem {
   readonly key: string;
@@ -60,6 +67,30 @@ export interface ConnectionRowView {
   setSelected(selected: boolean): void;
 }
 
+export function connectionDiagnosticText(
+  hostId: string,
+  item: Pick<ConnectionListItem, "name" | "availability" | "error">,
+): string {
+  const error = item.error;
+  return [
+    "CodexHost connection diagnostics",
+    `host: ${hostId}`,
+    `agent: ${item.name}`,
+    `status: ${item.availability}`,
+    ...(error
+      ? [
+          `error.code: ${error.code}`,
+          `error.message: ${error.message}`,
+          `retryable: ${error.retryable}`,
+          ...(error.stage ? [`stage: ${error.stage}`] : []),
+          ...(error.durationMs !== undefined ? [`durationMs: ${error.durationMs}`] : []),
+          ...(error.diagnostic ? [`diagnostic: ${error.diagnostic}`] : []),
+          ...(error.stderrTail ? [`stderr:\n${error.stderrTail}`] : []),
+        ]
+      : []),
+  ].join("\n");
+}
+
 export function connectionStatusLabel(
   availability: ConnectionAvailability,
   messages: RendererSettingsMessages,
@@ -81,13 +112,38 @@ export function connectionStatusLabel(
     : messages.connectionStatusUnsupported;
 }
 
+export function connectionItemGuidanceCode(
+  item: Pick<ConnectionListItem, "availability" | "error" | "codexSnapshot">,
+): ConnectionGuidanceCode | null {
+  if (
+    item.availability === "disabled" ||
+    item.availability === "notInstalled" ||
+    item.availability === "installing" ||
+    item.availability === "updating" ||
+    item.availability === "checking"
+  ) {
+    return null;
+  }
+  const errorCode = connectionGuidanceCode(item.error);
+  if (errorCode) return errorCode;
+  if (item.codexSnapshot?.status?.status === "authenticationRequired") {
+    return "authenticationRequired";
+  }
+  return null;
+}
+
 export function connectionStatusTone(
   availability: ConnectionAvailability,
-  hasError = false,
+  errorOrHasError: CodexhostError | boolean | null = false,
 ): ConnectionTone {
   if (availability === "disabled") return "disabled";
   if (availability === "updating") return "checking";
-  if (hasError && availability !== "notInstalled") return "failed";
+  if (availability !== "notInstalled") {
+    if (typeof errorOrHasError === "object" && isConnectionGuidanceError(errorOrHasError)) {
+      return "guidance";
+    }
+    if (errorOrHasError) return "failed";
+  }
   if (availability === "ready") return "ready";
   if (availability === "checking" || availability === "installing") return "checking";
   if (availability === "notInstalled") return "setup";
@@ -197,6 +253,7 @@ export function createConnectionRowView(
   let currentGroup: ConnectionRowGroupController | null = null;
 
   let installButton: HTMLButtonElement | null = null;
+  let guidanceActionButton: HTMLButtonElement | null = null;
   let viewErrorButton: HTMLButtonElement | null = null;
   let versionAvailableBadge: HTMLElement | null = null;
   let updateButton: HTMLButtonElement | null = null;
@@ -264,18 +321,17 @@ export function createConnectionRowView(
         label.textContent = item.name;
       }
 
-      const tone = connectionStatusTone(item.availability, item.error !== null);
+      const guidanceCode = connectionItemGuidanceCode(item);
+      const tone = guidanceCode ? "guidance" : connectionStatusTone(item.availability, item.error);
       if (status.dataset.connectionTone !== tone) {
         status.dataset.connectionTone = tone;
       }
       const statusText =
         item.codexSnapshot?.status?.status === "outdated"
           ? messages.codexEngine.statusOutdatedShort
-          : item.error?.code === "authenticationRequired"
-            ? messages.connectionLoginRequired
-            : item.error?.code === "configurationRequired"
-              ? messages.connectionConfigurationRequired
-              : connectionStatusLabel(item.availability, messages, item.error !== null);
+          : guidanceCode
+            ? connectionGuidanceStatusLabel(guidanceCode, messages)
+            : connectionStatusLabel(item.availability, messages, item.error !== null);
       if (status.textContent !== statusText) {
         status.textContent = statusText;
       }
@@ -309,6 +365,22 @@ export function createConnectionRowView(
           installButton.title = installLabel;
         }
         nextActions.push(installButton);
+      } else if (guidanceCode) {
+        if (!guidanceActionButton) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "settings-connection-guidance-action";
+          button.addEventListener("click", (event) => {
+            event.stopPropagation();
+            currentSelect();
+          });
+          guidanceActionButton = button;
+        }
+        const actionLabel = connectionGuidanceActionLabel(guidanceCode, messages);
+        if (guidanceActionButton.textContent !== actionLabel) {
+          guidanceActionButton.textContent = actionLabel;
+        }
+        nextActions.push(guidanceActionButton);
       } else if (item.error) {
         if (!viewErrorButton) {
           const button = document.createElement("button");
@@ -320,13 +392,8 @@ export function createConnectionRowView(
           });
           viewErrorButton = button;
         }
-        const actionLabel =
-          item.error.code === "authenticationRequired" ||
-          item.error.code === "configurationRequired"
-            ? messages.connectionViewDetails
-            : messages.connectionViewError;
-        if (viewErrorButton.textContent !== actionLabel) {
-          viewErrorButton.textContent = actionLabel;
+        if (viewErrorButton.textContent !== messages.connectionViewError) {
+          viewErrorButton.textContent = messages.connectionViewError;
         }
         nextActions.push(viewErrorButton);
       }

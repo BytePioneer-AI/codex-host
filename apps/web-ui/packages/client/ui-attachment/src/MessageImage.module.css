@@ -88,22 +88,6 @@
   object-fit: contain;
 }
 
-.spinner {
-  animation: spinner-rotate 0.9s linear infinite;
-}
-
-@keyframes spinner-rotate {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .spinner {
-    animation: none;
-  }
-}
-
 .frame:focus-visible,
 .error:focus-visible {
   outline: var(--dsw-focus-ring-width) solid

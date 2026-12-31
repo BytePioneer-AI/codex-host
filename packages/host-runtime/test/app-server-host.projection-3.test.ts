@@ -473,38 +473,93 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await stopFixture(fixture);
   });
 
-  it("binds a selected Pi Model and Thinking carrier to create and later Turn routing", async () => {
+  it("keeps explicit parameterized Models when converting a Thinking alias", async () => {
     const fixture = createFixture();
-    const model = fixture.adapter.catalog.models[1]?.ref;
-    if (!model) throw new Error("Fake catalog has no secondary Model");
-    const low = fixture.adapter.catalog.thinkingOptions.find(({ id }) => id === "low")?.id;
-    if (!low) throw new Error("Fake catalog has no Low Thinking option");
-    const carrier = encodeExternalTransportSelection("pi", { model, thinkingOptionId: low });
-    const threadId = await startPiThread(fixture, carrier);
-
-    expect(fixture.adapter.sessions[0]?.initialState).toMatchObject({
-      effectiveModel: model,
-      effectiveThinkingOptionId: low,
+    const model = harnessModelRefSchema.parse({ id: "alpha[thinking=true,context=1m,effort=low]" });
+    const base = fixture.adapter.catalog.models[1]!.ref;
+    const nativeOpen = fixture.adapter.open.bind(fixture.adapter);
+    const open = vi
+      .spyOn(fixture.adapter, "open")
+      .mockImplementation((input) =>
+        nativeOpen(input.kind === "create" ? { ...input, model: base } : input),
+      );
+    Object.assign(fixture.adapter, {
+      normalizeStoredModelRef: () => base,
+      normalizeStoredThinkingOptionId: () => harnessThinkingOptionIdSchema.parse("low"),
     });
-    expect(
-      (fixture.collector.messages.find((message) => requestId(message, 1))?.result as JsonObject)
-        .model,
-    ).toBe(carrier);
-    writeRequest(fixture.desktopInput, {
-      id: 33,
-      method: "turn/start",
-      params: {
-        threadId,
-        model: carrier,
-        input: [{ type: "text", text: "selected" }],
-      },
-    });
-    await expect(
-      fixture.collector.waitFor((message) => requestId(message, 33)),
-    ).resolves.toMatchObject({ result: { turn: { status: "inProgress" } } });
-    fixture.adapter.sessions[0]?.succeedTurn();
-    await stopFixture(fixture);
+    try {
+      await startPiThread(
+        fixture,
+        encodeExternalTransportSelection("pi", {
+          model,
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("legacy-low"),
+        }),
+      );
+      expect(open).toHaveBeenCalledWith(
+        expect.objectContaining({ model, thinkingOptionId: "low" }),
+      );
+    } finally {
+      await stopFixture(fixture);
+    }
   });
+
+  it.each([false, true])(
+    "binds the canonical Thinking carrier to create and later Turn routing (legacy=%s)",
+    async (legacy) => {
+      const fixture = createFixture();
+      const model = fixture.adapter.catalog.models[1]?.ref;
+      if (!model) throw new Error("Fake catalog has no secondary Model");
+      const low = fixture.adapter.catalog.thinkingOptions.find(({ id }) => id === "low")?.id;
+      if (!low) throw new Error("Fake catalog has no Low Thinking option");
+      const carrier = encodeExternalTransportSelection("pi", { model, thinkingOptionId: low });
+      Object.assign(fixture.adapter, {
+        normalizeStoredThinkingOptionId: (id: string) => (id === "legacy-low" ? low : undefined),
+      });
+      const threadId = await startPiThread(
+        fixture,
+        legacy
+          ? encodeExternalTransportSelection("pi", {
+              model,
+              thinkingOptionId: harnessThinkingOptionIdSchema.parse("legacy-low"),
+            })
+          : carrier,
+      );
+
+      expect(fixture.adapter.sessions[0]?.initialState).toMatchObject({
+        effectiveModel: model,
+        effectiveThinkingOptionId: low,
+      });
+      expect(
+        (fixture.collector.messages.find((message) => requestId(message, 1))?.result as JsonObject)
+          .model,
+      ).toBe(carrier);
+      if (legacy) {
+        const session = fixture.adapter.sessions[0]!;
+        const execute = vi.spyOn(session, "execute");
+        expect(
+          await fixture.host.handleClientRequest("codexhost/thread/thinking/select", {
+            threadId,
+            thinkingOptionId: "legacy-low",
+          }),
+        ).toMatchObject({ result: { effectiveThinkingOptionId: low } });
+        expect(execute).not.toHaveBeenCalled();
+      }
+      writeRequest(fixture.desktopInput, {
+        id: 33,
+        method: "turn/start",
+        params: {
+          threadId,
+          model: carrier,
+          input: [{ type: "text", text: "selected" }],
+        },
+      });
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 33)),
+      ).resolves.toMatchObject({ result: { turn: { status: "inProgress" } } });
+      fixture.adapter.sessions[0]?.succeedTurn();
+      await stopFixture(fixture);
+    },
+  );
 
   it("rejects malformed selected Pi carriers without forwarding or stopping Host", async () => {
     const fixture = createFixture();
@@ -2343,7 +2398,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await stopFixture(fixture);
   });
 
-  it("preserves unavailable stored model and Thinking across fallback Thinking, Permission Mode, and passive state updates", async () => {
+  it.each(["model", "thinking", "thinking only"])("preserves %s on resume", async (variant) => {
     const directory = mkdtempSync(path.join(tmpdir(), "codexhost-fallback-preserve-"));
     const claudeId = harnessIdSchema.parse("claude-code");
     const seed = new FakeHarnessAdapter(claudeId);
@@ -2388,8 +2443,11 @@ describe("AppServerHost HarnessAdapter projection", () => {
     }
 
     const savedCarrier = encodeExternalTransportSelection("claude-code", {
-      model: unavailableModel,
-      thinkingOptionId: lowThinking,
+      ...(variant === "thinking only"
+        ? {}
+        : { model: variant === "model" ? unavailableModel : fallbackModel }),
+      thinkingOptionId:
+        variant === "model" ? lowThinking : harnessThinkingOptionIdSchema.parse("legacy-off"),
       permissionModeId: defaultMode,
     });
     const threadId = hostThreadIdSchema.parse("fallback-preserve-thread");
@@ -2418,7 +2476,10 @@ describe("AppServerHost HarnessAdapter projection", () => {
     });
 
     try {
-      // 1. Resume triggers fallback to fallbackModel/high while preserving stored unavailableModel/low.
+      if (variant === "thinking only") {
+        vi.spyOn(adapter, "inspect").mockRejectedValueOnce(new Error("offline"));
+      }
+      // Resume shows the native fallback while preserving the unconfirmed stored IDs.
       writeRequest(fixture.desktopInput, {
         id: 70,
         method: "thread/resume",
@@ -2439,6 +2500,81 @@ describe("AppServerHost HarnessAdapter projection", () => {
         transportModelId: savedCarrier,
       });
 
+      if (variant !== "model") {
+        expect(
+          await fixture.host.handleClientRequest("codexhost/thread/model/select", {
+            threadId,
+            model: fallbackModel,
+          }),
+        ).toMatchObject({
+          result: { effectiveModel: fallbackModel, effectiveThinkingOptionId: highThinking },
+        });
+        expect((await fixture.mappingStore.getThread(threadId))?.transportModelId).toBe(
+          savedCarrier,
+        );
+        const expected = encodeExternalTransportSelection("claude-code", {
+          ...(variant === "thinking" ? { model: fallbackModel } : {}),
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("legacy-off"),
+          permissionModeId: autoMode,
+        });
+        expect(
+          await fixture.host.handleClientRequest("codexhost/thread/permission-mode/select", {
+            threadId,
+            permissionModeId: autoMode,
+          }),
+        ).toMatchObject({ result: { effectivePermissionModeId: autoMode } });
+        expect((await fixture.mappingStore.getThread(threadId))?.transportModelId).toBe(expected);
+        fakeSource.emitEvent({
+          type: "session.state.changed",
+          state: { ...fakeSource.state, effectiveThinkingOptionId: offThinking },
+        });
+        await vi.waitFor(async () => {
+          expect(
+            await fixture.host.handleClientRequest("thread/resume", { threadId }),
+          ).toMatchObject({
+            result: {
+              model: encodeExternalTransportSelection("claude-code", {
+                model: fallbackModel,
+                thinkingOptionId: offThinking,
+                permissionModeId: autoMode,
+              }),
+            },
+          });
+        });
+        expect((await fixture.mappingStore.getThread(threadId))?.transportModelId).toBe(expected);
+        const open = vi.spyOn(adapter, "open");
+        // The next native Session still reports the default, not the migrated option.
+        const fresh = await seed.open({ kind: "create", cwd: "/persisted", model: fallbackModel });
+        if (!fresh.ok) throw new Error(fresh.error.message);
+        open.mockResolvedValueOnce(fresh);
+        Object.assign(adapter, {
+          normalizeStoredThinkingOptionId: (id: string) =>
+            id === "legacy-off" ? offThinking : undefined,
+        });
+        writeRequest(fixture.desktopInput, {
+          id: 86,
+          method: "codexhost/sessions/recycle",
+          params: { harnessId: "claude-code" },
+        });
+        await fixture.collector.waitFor((message) => requestId(message, 86));
+        writeRequest(fixture.desktopInput, {
+          id: 87,
+          method: "thread/resume",
+          params: { threadId },
+        });
+        expect(await fixture.collector.waitFor((message) => requestId(message, 87))).toHaveProperty(
+          "result",
+        );
+        expect(open).toHaveBeenCalledWith(
+          expect.objectContaining({
+            kind: "resume",
+            thinkingOptionId: offThinking,
+            permissionModeId: autoMode,
+          }),
+        );
+        expect((await fixture.mappingStore.getThread(threadId))?.transportModelId).toBe(expected);
+        return;
+      }
       // 2. Changing Thinking on the live fallback model updates live state without touching stored model/Thinking.
       writeRequest(fixture.desktopInput, {
         id: 71,

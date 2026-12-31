@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import type * as FsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -11,7 +12,13 @@ import {
   discoverRecentCompletedUpdateStatus,
   isUpdateOperationActive,
   recoverUpdateOperationLock,
+  type BackgroundUpdateInstallation,
 } from "@codexhost/update-manager";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof FsPromises>();
+  return { ...actual, link: vi.fn(actual.link), rm: vi.fn(actual.rm) };
+});
 
 const roots: string[] = [];
 afterEach(async () => Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true }))));
@@ -22,6 +29,7 @@ async function status(
   phase: "prepared" | "waiting-for-exit" | "installing" | "restarting" | "succeeded" | "failed",
   updatedAt: number,
   serviceStopOutput?: string,
+  installation: BackgroundUpdateInstallation = "npm",
 ): Promise<string> {
   const directory = path.join(root, name);
   await mkdir(directory, { recursive: true });
@@ -31,7 +39,7 @@ async function status(
     JSON.stringify({
       schemaVersion: 1,
       version: "1.2.3",
-      installation: "npm",
+      installation,
       phase,
       updatedAt,
       ...(serviceStopOutput === undefined ? {} : { serviceStopOutput }),
@@ -60,22 +68,101 @@ describe("update operation state", () => {
     expect(await acquireUpdateOperationLock(root)).toBeNull();
     await operation.release();
   });
-  it("recovers a crashed remote updater lock but preserves a live remote updater", async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-remote-"));
+  it.each([{}, { remoteUpdate: true }])(
+    "recovers an unprepared lock only when its owner has exited: %j",
+    async (extra) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-unprepared-"));
+      roots.push(root);
+      const lock = path.join(root, "active-update-v1.lock");
+      await writeFile(lock, JSON.stringify({ ownerPid: process.pid, statusPath: null, ...extra }));
+      await recoverUpdateOperationLock(root);
+      expect(await isUpdateOperationActive(root)).toBe(true);
+
+      await writeFile(lock, JSON.stringify({ ownerPid: 999_999_999, statusPath: null, ...extra }));
+      await recoverUpdateOperationLock(root);
+      expect(await isUpdateOperationActive(root)).toBe(false);
+    },
+  );
+
+  it.each(["ENOTSUP", "EPERM"])(
+    "keeps the update busy when hard links fail with %s",
+    async (code) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-no-hardlink-"));
+      roots.push(root);
+      const lock = path.join(root, "active-update-v1.lock");
+      const record = JSON.stringify({ ownerPid: 999_999_999, statusPath: null });
+      await writeFile(lock, record);
+      vi.mocked(link).mockRejectedValueOnce(
+        Object.assign(new Error("cannot create hard link"), { code }),
+      );
+
+      await recoverUpdateOperationLock(root);
+
+      expect(await readFile(lock, "utf8")).toBe(record);
+      expect(await isUpdateOperationActive(root)).toBe(true);
+      expect(await acquireUpdateOperationLock(root)).toBeNull();
+    },
+  );
+
+  it.each(["EACCES", "EBUSY"])(
+    "keeps the update busy until an abandoned recovery claim can be removed after %s",
+    async (code) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-busy-claim-"));
+      roots.push(root);
+      const lock = path.join(root, "active-update-v1.lock");
+      const claim = `${lock}.recover-999999999-interrupted`;
+      const record = JSON.stringify({ ownerPid: 999_999_999, statusPath: null });
+      await writeFile(lock, record);
+      await link(lock, claim);
+      vi.mocked(rm).mockRejectedValueOnce(
+        Object.assign(new Error("cannot remove claim"), { code }),
+      );
+
+      await recoverUpdateOperationLock(root);
+      expect(await readFile(lock, "utf8")).toBe(record);
+      expect(await readFile(claim, "utf8")).toBe(record);
+      expect(await acquireUpdateOperationLock(root)).toBeNull();
+
+      await recoverUpdateOperationLock(root);
+      expect(await isUpdateOperationActive(root)).toBe(false);
+      await expect(readFile(claim)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it("leaves a replacement lock with identical contents untouched", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-lock-replaced-"));
     roots.push(root);
     const lock = path.join(root, "active-update-v1.lock");
-    await writeFile(
-      lock,
-      JSON.stringify({ ownerPid: process.pid, statusPath: null, remoteUpdate: true }),
-    );
+    const record = JSON.stringify({ ownerPid: 999_999_999, statusPath: null });
+    await writeFile(lock, record);
+    const fs = await vi.importActual<typeof FsPromises>("node:fs/promises");
+    vi.mocked(link).mockImplementationOnce(async (source, claim) => {
+      await writeFile(`${lock}.new`, record);
+      await fs.rename(`${lock}.new`, lock);
+      await fs.link(source, claim);
+    });
+
     await recoverUpdateOperationLock(root);
-    expect(await isUpdateOperationActive(root)).toBe(true);
-    await writeFile(
-      lock,
-      JSON.stringify({ ownerPid: 999_999_999, statusPath: null, remoteUpdate: true }),
-    );
+
+    expect(await readFile(lock, "utf8")).toBe(record);
+  });
+
+  it("preserves a concurrent local recovery claim but removes one left by an exited contender", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-contended-"));
+    roots.push(root);
+    const lock = path.join(root, "active-update-v1.lock");
+    await writeFile(lock, JSON.stringify({ ownerPid: 999_999_999, statusPath: null }));
+    const peer = `${lock}.recover-${process.pid}-peer`;
+    await link(lock, peer);
     await recoverUpdateOperationLock(root);
-    expect(await isUpdateOperationActive(root)).toBe(false);
+    expect(await acquireUpdateOperationLock(root)).toBeNull();
+
+    await rm(peer);
+    await link(lock, `${lock}.recover-999999999-peer`);
+    await recoverUpdateOperationLock(root);
+    const next = await acquireUpdateOperationLock(root);
+    expect(next).not.toBeNull();
+    await next?.release();
   });
 
   it("discovers the latest valid status and ignores malformed state", async () => {
@@ -233,6 +320,39 @@ describe("update operation state", () => {
       error: "Background Updater stopped unexpectedly during installing; retry the update",
     });
   });
+
+  it.each([
+    ["windows-installer", "update.exe"],
+    ["macos-dmg", "update.dmg"],
+    ["linux-archive", "update.tar.gz"],
+  ] as const)(
+    "keeps only the latest completed %s package without losing diagnostics",
+    async (kind, file) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-packages-"));
+      roots.push(root);
+      const previous = await status(root, "update-1.2.3-old", "succeeded", 10, undefined, kind);
+      const log = path.join(path.dirname(previous), "updater.log");
+      await writeFile(log, "diagnostics");
+      const retry = await status(root, "update-1.2.3-retry", "failed", 20, undefined, kind);
+      const latest = await status(root, "update-1.2.3-latest", "failed", 30, undefined, kind);
+      const active = await status(root, "update-1.2.3-active", "installing", 5, undefined, kind);
+      await status(root, "update-1.2.3-incomplete", "failed", 40, undefined, kind);
+      const installer = (record: string) => path.join(path.dirname(record), file);
+      for (const record of [previous, retry, latest, active])
+        await writeFile(installer(record), "package");
+
+      await cleanupTerminalUpdateState(root, { now: 50_000 });
+
+      for (const record of [previous, retry]) {
+        await expect(readFile(installer(record))).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(readFile(record, "utf8")).resolves.toContain("1.2.3");
+      }
+      await expect(readFile(log, "utf8")).resolves.toBe("diagnostics");
+      for (const record of [latest, active]) {
+        await expect(readFile(installer(record), "utf8")).resolves.toBe("package");
+      }
+    },
+  );
 
   it("cleans only old terminal operation directories", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-clean-"));

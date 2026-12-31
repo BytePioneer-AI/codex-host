@@ -458,6 +458,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       next: t("markdown.image.next"),
       loading: t("markdown.image.loading"),
       failed: t("markdown.image.failed"),
+      retry: t("retry"),
       annotator: annotatorLabels,
     }),
     [annotatorLabels, t],
@@ -535,6 +536,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       fallbackEntry: {
         key: fallbackKey,
         src: directUrl ?? rpcPeeked ?? "",
+        thumbnailSrc: rpcSource !== undefined ? image.url : image.thumbnailSrc,
         alt: image.name,
         fileName: image.name,
         filePath: image.filePath,

@@ -1295,6 +1295,7 @@ function LoadedMarkdownImage({
               fallbackEntry: {
                 key: `url:${normalizeLightboxImageUrl(effectiveSrc)}`,
                 src: effectiveSrc,
+                thumbnailSrc: useThumbnailUrl ? displaySrc : undefined,
                 alt,
                 fileName: alt || destination,
                 returnFocusTarget: buttonRef.current,
@@ -1318,6 +1319,7 @@ function LoadedMarkdownImage({
         <ImageLightbox
           open={open}
           src={effectiveSrc}
+          thumbnailSrc={useThumbnailUrl ? displaySrc : undefined}
           alt={alt}
           labels={preview.labels}
           onClose={close}

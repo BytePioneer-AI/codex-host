@@ -36,6 +36,7 @@ import css from "./GroupChatPage.module.css";
 
 export interface GroupPreviewImageState {
   readonly url?: string | undefined;
+  readonly thumbnailSrc?: string | undefined;
   readonly rpcSource?: GroupAttachmentImageSource | undefined;
   readonly name: string;
   readonly galleryKey?: string | undefined;
@@ -69,6 +70,7 @@ export function GroupImageLightbox({
     <ImageLightbox
       open={image !== null}
       src={resolvedUrl ?? ""}
+      thumbnailSrc={image?.thumbnailSrc}
       alt={image?.name ?? ""}
       labels={{
         dialog: image?.name ?? closeLabel,

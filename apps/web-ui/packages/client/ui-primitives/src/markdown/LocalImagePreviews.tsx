@@ -138,6 +138,7 @@ const LocalImagePreviewTile = memo(function LocalImagePreviewTile({
         fallbackEntry: {
           key: resolvedKey,
           src: effectiveSrc,
+          thumbnailSrc: useThumbnailUrl ? displaySrc : undefined,
           alt: item.alt,
           fileName: item.fileName,
           filePath: resolvedFilePath,
@@ -218,6 +219,7 @@ const LocalImagePreviewTile = memo(function LocalImagePreviewTile({
         <ImageLightbox
           open={open}
           src={effectiveSrc}
+          thumbnailSrc={useThumbnailUrl ? displaySrc : undefined}
           alt={item.alt}
           labels={fileImages.labels}
           onClose={close}

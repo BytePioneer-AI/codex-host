@@ -191,6 +191,7 @@
   "image.next": "Next image · →",
   "image.open": "View full image",
   "image.previous": "Previous image · ←",
+  "image.retry": "Retry",
   "json.truncated": "… truncated, {total} characters total",
   "linkMenu.copy": "Copy link",
   "linkMenu.copyFailed": "Couldn’t copy link",

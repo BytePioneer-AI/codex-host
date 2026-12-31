@@ -1000,6 +1000,7 @@ describe("GrokBotAdapter & GrokBotSession end-to-end against local Mock ConnectR
 
   it("toggles Watch health across proactive reconnects without losing replies and avoids swallowing first-turn replies on prewarmed agents", async () => {
     let lastSentMessageId = "";
+    let watchDelivered = false;
     server.onUnary = (method, body) => {
       if (method === "ListGrokBotAgents") return { body: { agents: [] } };
       if (method === "CreateGrokBotAgent") {
@@ -1021,16 +1022,20 @@ describe("GrokBotAdapter & GrokBotSession end-to-end against local Mock ConnectR
                 client_nonce: lastSentMessageId,
                 text: "First message",
               },
-              {
-                id: "a-prewarm-1",
-                seq: "2",
-                updated_seq: "2",
-                role: "assistant",
-                text: "First reply must not be swallowed",
-                is_streaming: false,
-              },
+              ...(watchDelivered
+                ? [
+                    {
+                      id: "a-prewarm-1",
+                      seq: "2",
+                      updated_seq: "2",
+                      role: "assistant",
+                      text: "First reply delivered across reconnect",
+                      is_streaming: false,
+                    },
+                  ]
+                : []),
             ],
-            current_updated_seq: "2",
+            current_updated_seq: watchDelivered ? "2" : "1",
             generation: 1,
             has_more: false,
           },
@@ -1079,6 +1084,7 @@ describe("GrokBotAdapter & GrokBotSession end-to-end against local Mock ConnectR
     const stream2 = await server.waitForWatchStream(1);
     await new Promise((r) => setTimeout(r, 30));
 
+    watchDelivered = true;
     stream2.sendFrame({
       rows: {
         agent_id: "bot-prewarm-1",
@@ -1108,6 +1114,17 @@ describe("GrokBotAdapter & GrokBotSession end-to-end against local Mock ConnectR
       1_000,
     );
 
+    expect(
+      out.received.some(
+        (o) =>
+          o.kind === "event" &&
+          o.event.type === "item.completed" &&
+          o.event.turnId === turn1 &&
+          o.event.snapshot.item.type === "agentMessage" &&
+          o.event.snapshot.item.text === "First reply delivered across reconnect",
+      ),
+    ).toBe(true);
+
     // Health transitioned from true -> false (during proactive reconnect) -> true (on stream2 open)
     expect(healthTransitions).toContain(false);
     expect(healthTransitions.at(-1)).toBe(true);
@@ -1115,6 +1132,358 @@ describe("GrokBotAdapter & GrokBotSession end-to-end against local Mock ConnectR
     expect(healthTransitions.slice(firstFalse + 1)).toContain(true);
 
     unsubProbe();
+    await session.close();
+    await out.done;
+  });
+
+  it("blocks settlement for older streaming messages, streaming reasoning, and out-of-order newer tools, and re-arms after reasoning finishes", async () => {
+    server.onUnary = (method) => {
+      if (method === "ListGrokBotAgents") return { body: { agents: [] } };
+      if (method === "ListGrokBotTranscriptEntries") {
+        return { body: { entries: [], current_updated_seq: "1", generation: 1, has_more: false } };
+      }
+      if (method === "SendGrokBotUserMessage") return { body: { dispatched: true, delivery: 1 } };
+      return { body: { ok: true } };
+    };
+
+    await signIn();
+    const opened = await adapter.open({
+      kind: "resume",
+      nativeRef: nativeSessionRefSchema.parse({
+        harnessId: GROK_BOT_HARNESS_ID,
+        nativeSessionId: "bot-settle-guards",
+        formatVersion: 1,
+      }),
+      cwd: emptyCwd,
+    });
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    const session = opened.value;
+    const out = collectOutputs(session);
+    const watch = await server.waitForWatchStream(0);
+
+    // Turn 1: older streaming assistant message (seq=2) must NOT be truncated when seq=3 completes first
+    const turn1 = hostTurnIdSchema.parse("turn-older-streaming-msg");
+    expect(
+      await session.execute({
+        type: "turn.start",
+        turnId: turn1,
+        input: [{ type: "text", text: "Stream two messages" }],
+      }),
+    ).toEqual({ ok: true, value: { turnId: turn1 } });
+
+    watch.sendFrame({
+      rows: {
+        agent_id: "bot-settle-guards",
+        generation: 1,
+        entries: [
+          {
+            id: "a-partial",
+            seq: "2",
+            updated_seq: "2",
+            role: "assistant",
+            text: "partial",
+            is_streaming: true,
+          },
+          {
+            id: "a-later-done",
+            seq: "3",
+            updated_seq: "3",
+            role: "assistant",
+            text: "later complete",
+            is_streaming: false,
+          },
+        ],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 140));
+    expect(
+      out.received.some(
+        (o) => o.kind === "event" && o.event.type === "turn.completed" && o.event.turnId === turn1,
+      ),
+    ).toBe(false);
+
+    // Completing the streaming message delivers the full text and lets the turn settle
+    watch.sendFrame({
+      rows: {
+        agent_id: "bot-settle-guards",
+        generation: 1,
+        entries: [
+          {
+            id: "a-partial",
+            seq: "2",
+            updated_seq: "4",
+            role: "assistant",
+            text: "partial with final tail",
+            is_streaming: false,
+          },
+        ],
+      },
+    });
+    await out.waitFor(
+      (list) =>
+        list.some(
+          (o) =>
+            o.kind === "event" &&
+            o.event.type === "turn.completed" &&
+            o.event.turnId === turn1 &&
+            o.event.outcome.status === "succeeded",
+        ),
+      1_000,
+    );
+    expect(
+      out.received.some(
+        (o) =>
+          o.kind === "event" &&
+          o.event.type === "item.completed" &&
+          o.event.turnId === turn1 &&
+          o.event.snapshot.item.type === "agentMessage" &&
+          o.event.snapshot.item.text === "partial with final tail",
+      ),
+    ).toBe(true);
+
+    // Turn 2: newer running tool (seq=6) arriving before older reply completion (seq=5, updated_seq=7) still blocks settle
+    const turn2 = hostTurnIdSchema.parse("turn-out-of-order-tool");
+    expect(
+      await session.execute({
+        type: "turn.start",
+        turnId: turn2,
+        input: [{ type: "text", text: "Out of order tool" }],
+      }),
+    ).toEqual({ ok: true, value: { turnId: turn2 } });
+
+    watch.sendFrame({
+      rows: {
+        agent_id: "bot-settle-guards",
+        generation: 1,
+        entries: [
+          {
+            id: "tool-newer",
+            seq: "6",
+            updated_seq: "6",
+            kind: "tool-call",
+            event: { type: "search", status: "running", summary: "Still running" },
+          },
+          {
+            id: "a-older",
+            seq: "5",
+            updated_seq: "7",
+            role: "assistant",
+            text: "Intermediate reply",
+            is_streaming: false,
+          },
+        ],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 140));
+    expect(
+      out.received.some(
+        (o) => o.kind === "event" && o.event.type === "turn.completed" && o.event.turnId === turn2,
+      ),
+    ).toBe(false);
+
+    // Finishing the tool lets turn 2 settle; then verify streaming reasoning-only entry pauses and re-arms settle
+    watch.sendFrame({
+      rows: {
+        agent_id: "bot-settle-guards",
+        generation: 1,
+        entries: [
+          {
+            id: "tool-newer",
+            seq: "6",
+            updated_seq: "8",
+            kind: "tool-call",
+            event: { type: "search", status: "completed", summary: "Done" },
+          },
+          {
+            id: "r-tail",
+            seq: "7",
+            updated_seq: "9",
+            role: "assistant",
+            reasoning: "Thinking...",
+            text: "",
+            is_streaming: true,
+          },
+        ],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 140));
+    expect(
+      out.received.some(
+        (o) => o.kind === "event" && o.event.type === "turn.completed" && o.event.turnId === turn2,
+      ),
+    ).toBe(false);
+
+    // Reasoning completes with empty text -> must re-arm settle even without another text or idle event
+    watch.sendFrame({
+      rows: {
+        agent_id: "bot-settle-guards",
+        generation: 1,
+        entries: [
+          {
+            id: "r-tail",
+            seq: "7",
+            updated_seq: "10",
+            role: "assistant",
+            reasoning: "Thinking done.",
+            text: "",
+            is_streaming: false,
+          },
+        ],
+      },
+    });
+    await out.waitFor(
+      (list) =>
+        list.some(
+          (o) =>
+            o.kind === "event" &&
+            o.event.type === "turn.completed" &&
+            o.event.turnId === turn2 &&
+            o.event.outcome.status === "succeeded",
+        ),
+      1_000,
+    );
+
+    await session.close();
+    await out.done;
+  });
+
+  it("delivers post-settle approvals and questions through an autonomous continuation turn instead of dropping them", async () => {
+    const answeredCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    server.onUnary = (method, body) => {
+      if (method === "ListGrokBotAgents") return { body: { agents: [] } };
+      if (method === "ListGrokBotTranscriptEntries") {
+        return { body: { entries: [], current_updated_seq: "1", generation: 1, has_more: false } };
+      }
+      if (method === "SendGrokBotUserMessage") return { body: { dispatched: true, delivery: 1 } };
+      if (method === "AnswerGrokBotMessagingCard") {
+        answeredCalls.push({ method, body });
+        return { body: { ok: true } };
+      }
+      return { body: { ok: true } };
+    };
+
+    await signIn();
+    const opened = await adapter.open({
+      kind: "resume",
+      nativeRef: nativeSessionRefSchema.parse({
+        harnessId: GROK_BOT_HARNESS_ID,
+        nativeSessionId: "bot-post-settle-card",
+        formatVersion: 1,
+      }),
+      cwd: emptyCwd,
+    });
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    const session = opened.value;
+    const out = collectOutputs(session);
+    const watch = await server.waitForWatchStream(0);
+
+    const turn1 = hostTurnIdSchema.parse("turn-early-settle-card");
+    expect(
+      await session.execute({
+        type: "turn.start",
+        turnId: turn1,
+        input: [{ type: "text", text: "Do something requiring confirmation later" }],
+      }),
+    ).toEqual({ ok: true, value: { turnId: turn1 } });
+
+    watch.sendFrame({
+      rows: {
+        agent_id: "bot-post-settle-card",
+        generation: 1,
+        entries: [
+          {
+            id: "a-early-1",
+            seq: "2",
+            updated_seq: "2",
+            role: "assistant",
+            text: "Working on it...",
+            is_streaming: false,
+          },
+        ],
+      },
+    });
+    await out.waitFor(
+      (list) =>
+        list.some(
+          (o) =>
+            o.kind === "event" &&
+            o.event.type === "turn.completed" &&
+            o.event.turnId === turn1 &&
+            o.event.outcome.status === "succeeded",
+        ),
+      1_000,
+    );
+
+    // Post-settle text-less question card arrives while #activeTurn is null
+    watch.sendFrame({
+      rows: {
+        agent_id: "bot-post-settle-card",
+        generation: 1,
+        entries: [
+          {
+            id: "e-post-q",
+            seq: "3",
+            updated_seq: "3",
+            role: "assistant",
+            message: {
+              card: {
+                card_id: "mc-post-choice",
+                version: 1,
+                state: 1,
+                kind: 2,
+                title: "Confirm environment",
+                options: [
+                  { id: "staging", label: "Staging" },
+                  { id: "prod", label: "Prod" },
+                ],
+              },
+            },
+          },
+        ],
+      },
+    });
+
+    await out.waitFor((list) => list.some((o) => o.kind === "interaction"), 1_000);
+    const autoStarted = out.received.find(
+      (o) => o.kind === "event" && o.event.type === "turn.autonomous.started",
+    );
+    const interactionOut = out.received.find((o) => o.kind === "interaction");
+    expect(autoStarted?.kind).toBe("event");
+    expect(interactionOut?.kind).toBe("interaction");
+    if (autoStarted?.kind !== "event" || autoStarted.event.type !== "turn.autonomous.started") {
+      return;
+    }
+    if (interactionOut?.kind !== "interaction" || interactionOut.interaction.type !== "question") {
+      return;
+    }
+
+    const contTurnId = autoStarted.event.turnId;
+    expect(contTurnId).not.toBe(turn1);
+    expect(interactionOut.interaction.turnId).toBe(contTurnId);
+    expect(
+      out.received.some(
+        (o) =>
+          o.kind === "event" && o.event.type === "turn.started" && o.event.turnId === contTurnId,
+      ),
+    ).toBe(true);
+
+    // The interaction is genuinely respondable
+    expect(
+      await session.execute({
+        type: "interaction.respond",
+        interactionId: interactionOut.interaction.interactionId,
+        response: { type: "question", answers: { choice: ["staging"] }, cancelled: false },
+      }),
+    ).toEqual({ ok: true, value: { accepted: true } });
+    expect(answeredCalls).toHaveLength(1);
+    expect(answeredCalls[0]?.body).toMatchObject({
+      card_id: "mc-post-choice",
+      answer: 3,
+      option_id: "staging",
+    });
+
     await session.close();
     await out.done;
   });

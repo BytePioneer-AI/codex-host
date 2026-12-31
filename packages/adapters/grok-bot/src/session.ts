@@ -35,6 +35,7 @@ import {
 import {
   hostInteractionIdSchema,
   hostItemIdSchema,
+  hostTurnIdSchema,
   harnessModelRefSchema,
   nativeSessionRefSchema,
   nativeTurnRefSchema,
@@ -580,14 +581,15 @@ export class GrokBotSession implements HarnessSession {
     }
     if (event.type === "gapRecovered") {
       for (const entry of event.entries) {
-        if (turn) this.#applyEntryToTurn(turn, entry);
-        else this.#maybeEmitAutonomous(entry);
+        const active = this.#activeTurn;
+        if (active) this.#applyEntryToTurn(active, entry);
+        else this.#handleIdleEntry(entry);
       }
       return;
     }
     if (event.type === "entry") {
       if (turn) this.#applyEntryToTurn(turn, event.entry);
-      else this.#maybeEmitAutonomous(event.entry);
+      else this.#handleIdleEntry(event.entry);
       return;
     }
     if (event.type === "agentState" && turn) {
@@ -725,6 +727,7 @@ export class GrokBotSession implements HarnessSession {
             },
           },
         });
+        if (this.#canSettleTurn(turn)) this.#armSettle(turn);
       }
     }
 
@@ -870,6 +873,44 @@ export class GrokBotSession implements HarnessSession {
     }
   }
 
+  #handleIdleEntry(entry: ParsedGrokTranscriptEntry): void {
+    const hasNewApproval = Boolean(entry.approval && !this.#hasPendingKey(entry.approval.key));
+    const hasNewQuestion = Boolean(entry.question && !this.#hasPendingKey(entry.question.key));
+    if (hasNewApproval || hasNewQuestion) {
+      this.#openAutonomousInteractionTurn(entry);
+      return;
+    }
+    this.#maybeEmitAutonomous(entry);
+  }
+
+  #openAutonomousInteractionTurn(entry: ParsedGrokTranscriptEntry): void {
+    const turnId = hostTurnIdSchema.parse(
+      `grok-cont-${randomUUID().replaceAll("-", "").slice(0, 12)}`,
+    );
+    const turn: ActiveTurnState = {
+      turnId,
+      messageId: `cont_${randomUUID().replaceAll("-", "").slice(0, 16)}`,
+      anchorSeq: 0n,
+      acceptedByServer: true,
+      isAgentRunning: true,
+      eventOrder: 0,
+      lastCompletedReplyOrder: -1,
+      lastCompletedReplySeq: 0n,
+      startedItems: new Map(),
+      pollingInFlight: false,
+    };
+    this.#activeTurn = turn;
+    this.#channel.emit({
+      kind: "event",
+      event: { type: "turn.autonomous.started", turnId, input: [] },
+    });
+    this.#channel.emit({
+      kind: "event",
+      event: { type: "turn.started", turnId },
+    });
+    this.#applyEntryToTurn(turn, entry);
+  }
+
   #maybeEmitAutonomous(entry: ParsedGrokTranscriptEntry): void {
     if (!this.#agentId || entry.role !== "assistant" || entry.isStreaming || !entry.text) return;
     if (this.#seenAutonomousEntries.has(entry.entryId)) return;
@@ -897,12 +938,11 @@ export class GrokBotSession implements HarnessSession {
   #hasBlockingItemAfterReply(turn: ActiveTurnState): boolean {
     for (const item of turn.startedItems.values()) {
       if (item.completed) continue;
-      if (item.type !== "toolExecution" && item.type !== "agentMessage") continue;
-      if (
-        item.seq > 0n &&
-        turn.lastCompletedReplySeq > 0n &&
-        item.seq <= turn.lastCompletedReplySeq
-      ) {
+      if (item.type === "agentMessage" || item.type === "reasoning") {
+        return true;
+      }
+      if (item.seq > 0n && turn.lastCompletedReplySeq > 0n) {
+        if (item.seq > turn.lastCompletedReplySeq) return true;
         continue;
       }
       if (item.startedOrder > turn.lastCompletedReplyOrder) return true;

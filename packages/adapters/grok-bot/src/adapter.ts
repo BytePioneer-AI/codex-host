@@ -372,6 +372,7 @@ export class GrokBotAdapter implements HarnessAdapter {
       const session = new GrokBotSession({
         harnessId: this.harnessId,
         agentId: botId,
+        isNewAgent: true,
         watchManager: this.#watchManager,
         getClient: () => this.#createClient(),
         ensureAgent: createRemoteBot,

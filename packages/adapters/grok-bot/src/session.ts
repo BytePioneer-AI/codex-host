@@ -35,6 +35,7 @@ import {
 import {
   hostInteractionIdSchema,
   hostItemIdSchema,
+  hostTurnIdSchema,
   harnessModelRefSchema,
   nativeSessionRefSchema,
   nativeTurnRefSchema,
@@ -84,6 +85,7 @@ export const GROK_BOT_SESSION_CAPABILITIES: HarnessSessionCapabilities = {
 export interface GrokBotSessionOptions {
   readonly harnessId: HarnessId;
   readonly agentId?: string | undefined;
+  readonly isNewAgent?: boolean | undefined;
   readonly sessionId?: string | undefined;
   readonly watchManager: GrokWatchManager;
   readonly getClient: () => Promise<GrokConnectClient>;
@@ -118,6 +120,8 @@ interface StartedItemState {
   text: string;
   completed: boolean;
   toolName?: string | undefined;
+  readonly startedOrder: number;
+  readonly seq: bigint;
 }
 
 interface ActiveTurnState {
@@ -127,6 +131,9 @@ interface ActiveTurnState {
   anchorSeq: bigint;
   acceptedByServer: boolean;
   isAgentRunning: boolean;
+  eventOrder: number;
+  lastCompletedReplyOrder: number;
+  lastCompletedReplySeq: bigint;
   readonly startedItems: Map<string, StartedItemState>;
   settleTimer?: ReturnType<typeof setTimeout> | undefined;
   pollTimer?: ReturnType<typeof setInterval> | undefined;
@@ -143,6 +150,7 @@ export class GrokBotSession implements HarnessSession {
 
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
   readonly #options: GrokBotSessionOptions;
+  readonly #isNewAgent: boolean;
   readonly #sessionId: string;
   readonly #pollIntervalMs: number;
   readonly #settleDelayMs: number;
@@ -154,12 +162,15 @@ export class GrokBotSession implements HarnessSession {
   #unsubscribeWatch: (() => void) | undefined;
   #streamHealthy = false;
   #activeTurn: ActiveTurnState | null = null;
+  #pendingStartMessageId: string | null = null;
+  #pendingSeededEntries: readonly ParsedGrokTranscriptEntry[] | null = null;
   #closed = false;
   #faulted = false;
 
   constructor(options: GrokBotSessionOptions) {
     this.harnessId = options.harnessId;
     this.#options = options;
+    this.#isNewAgent = Boolean(options.isNewAgent);
     this.#agentId = options.agentId;
     this.#sessionId = options.sessionId ?? "";
     this.#pollIntervalMs = options.pollIntervalMs ?? 4_000;
@@ -192,6 +203,7 @@ export class GrokBotSession implements HarnessSession {
     this.#unsubscribeWatch = this.#options.watchManager.subscribe({
       agentId,
       sessionId: this.#sessionId,
+      skipInitialSeed: this.#isNewAgent,
       onEvent: (event) => this.#handleWatchEvent(event),
       onHealthChange: (healthy) => this.#handleStreamHealth(healthy),
     });
@@ -203,10 +215,9 @@ export class GrokBotSession implements HarnessSession {
     if (!turn || !turn.acceptedByServer) return;
     if (healthy) {
       this.#stopTurnPolling(turn);
-      if (turn.isAgentRunning) this.#clearSettle(turn);
     } else {
       this.#ensureTurnPolling(turn);
-      if (!turn.settleTimer && this.#hasCompletedAssistantReply(turn)) {
+      if (!turn.settleTimer && this.#canSettleTurn(turn)) {
         this.#armSettle(turn);
       }
     }
@@ -343,6 +354,10 @@ export class GrokBotSession implements HarnessSession {
     }
 
     const messageId = `ch_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+    let echoEntryId: string | undefined;
+    this.#pendingStartMessageId = messageId;
+    this.#pendingSeededEntries = null;
+    let seededEntriesDuringSend: readonly ParsedGrokTranscriptEntry[] | null = null;
     try {
       const client = await this.#options.getClient();
       const response = await client.sendUserMessage({
@@ -369,22 +384,37 @@ export class GrokBotSession implements HarnessSession {
           ),
         };
       }
+      const echo = asString(response["echoEntryId"] ?? response["echo_entry_id"]).trim();
+      if (echo) echoEntryId = echo;
+      seededEntriesDuringSend = this.#pendingSeededEntries;
     } catch (error) {
       return { ok: false, error: toHarnessError(error, "sendUserMessage") };
+    } finally {
+      if (this.#pendingStartMessageId === messageId) {
+        this.#pendingStartMessageId = null;
+        this.#pendingSeededEntries = null;
+      }
     }
 
     const turn: ActiveTurnState = {
       turnId: command.turnId,
       messageId,
+      ...(echoEntryId ? { echoEntryId } : {}),
       anchorSeq: 0n,
       acceptedByServer: true,
       isAgentRunning: true,
+      eventOrder: 0,
+      lastCompletedReplyOrder: -1,
+      lastCompletedReplySeq: 0n,
       startedItems: new Map(),
       pollingInFlight: false,
     };
     this.#activeTurn = turn;
     this.#channel.emit({ kind: "event", event: { type: "turn.started", turnId: command.turnId } });
-    if (!this.#streamHealthy) this.#ensureTurnPolling(turn);
+    if (seededEntriesDuringSend) {
+      this.#applyAnchoredEntries(turn, seededEntriesDuringSend);
+    }
+    if (this.#activeTurn === turn && !this.#streamHealthy) this.#ensureTurnPolling(turn);
     return { ok: true, value: { turnId: command.turnId } };
   }
 
@@ -509,48 +539,63 @@ export class GrokBotSession implements HarnessSession {
       });
       if (this.#activeTurn !== turn || this.#closed) return;
       const entries = parseTranscriptPage(page, agentId, this.#sessionId);
-      const anchorIndex = entries.findIndex(
-        (entry) =>
-          entry.role === "user" &&
-          (entry.entryId === turn.messageId ||
-            entry.clientNonce === turn.messageId ||
-            (turn.echoEntryId !== undefined && entry.entryId === turn.echoEntryId)),
-      );
-      if (anchorIndex < 0) return;
-
-      turn.anchorSeq = grokSeq(entries[anchorIndex]!.seq);
-      for (const entry of entries.slice(anchorIndex + 1)) {
-        if (entry.role === "user") break;
-        this.#applyEntryToTurn(turn, entry);
-      }
+      this.#applyAnchoredEntries(turn, entries);
     } catch {
       // Transient polling errors continue until stream recovers or user cancels
     }
+  }
+
+  #applyAnchoredEntries(
+    turn: ActiveTurnState,
+    entries: readonly ParsedGrokTranscriptEntry[],
+  ): boolean {
+    const anchorIndex = entries.findIndex(
+      (entry) =>
+        entry.role === "user" &&
+        (entry.entryId === turn.messageId ||
+          entry.clientNonce === turn.messageId ||
+          (turn.echoEntryId !== undefined && entry.entryId === turn.echoEntryId)),
+    );
+    if (anchorIndex < 0) return false;
+
+    turn.echoEntryId = entries[anchorIndex]!.entryId;
+    turn.anchorSeq = grokSeq(entries[anchorIndex]!.seq);
+    for (const entry of entries.slice(anchorIndex + 1)) {
+      if (entry.role === "user") break;
+      this.#applyEntryToTurn(turn, entry);
+    }
+    return true;
   }
 
   #handleWatchEvent(event: GrokWatchEvent): void {
     if (this.#closed || this.#faulted) return;
     const turn = this.#activeTurn;
 
+    if (event.type === "seeded") {
+      if (turn) {
+        this.#applyAnchoredEntries(turn, event.entries);
+      } else if (this.#pendingStartMessageId) {
+        this.#pendingSeededEntries = event.entries;
+      }
+      return;
+    }
     if (event.type === "gapRecovered") {
       for (const entry of event.entries) {
-        if (turn) this.#applyEntryToTurn(turn, entry);
-        else this.#maybeEmitAutonomous(entry);
+        const active = this.#activeTurn;
+        if (active) this.#applyEntryToTurn(active, entry);
+        else this.#handleIdleEntry(entry);
       }
       return;
     }
     if (event.type === "entry") {
       if (turn) this.#applyEntryToTurn(turn, event.entry);
-      else this.#maybeEmitAutonomous(event.entry);
+      else this.#handleIdleEntry(event.entry);
       return;
     }
     if (event.type === "agentState" && turn) {
       turn.isAgentRunning = event.isRunning || event.isComposing;
-      if (turn.isAgentRunning) {
-        this.#clearSettle(turn);
-        return;
-      }
-      if (this.#hasCompletedAssistantReply(turn) && this.#pendingInteractions.size === 0) {
+      if (turn.isAgentRunning) return;
+      if (this.#canSettleTurn(turn)) {
         this.#finishTurn(turn, { status: "succeeded" });
       }
       return;
@@ -624,7 +669,6 @@ export class GrokBotSession implements HarnessSession {
     }
 
     if (entry.role === "tool" && entry.toolCall) {
-      this.#clearSettle(turn);
       this.#projectToolEntry(turn, entry);
       return;
     }
@@ -633,13 +677,16 @@ export class GrokBotSession implements HarnessSession {
     if (entry.reasoning) {
       if (entry.isStreaming) this.#clearSettle(turn);
       const rKey = `reasoning:${entry.entryId}`;
-      if (!turn.startedItems.has(rKey)) {
+      const existingReasoning = turn.startedItems.get(rKey);
+      if (!existingReasoning) {
         const itemId = hostItemIdSchema.parse(rKey);
         turn.startedItems.set(rKey, {
           itemId,
           type: "reasoning",
           text: entry.reasoning,
           completed: !entry.isStreaming,
+          startedOrder: ++turn.eventOrder,
+          seq: grokSeq(entry.seq),
         });
         this.#channel.emit({
           kind: "event",
@@ -662,16 +709,43 @@ export class GrokBotSession implements HarnessSession {
             },
           });
         }
+      } else if (!existingReasoning.completed && !entry.isStreaming) {
+        existingReasoning.text = entry.reasoning;
+        existingReasoning.completed = true;
+        this.#channel.emit({
+          kind: "event",
+          event: {
+            type: "item.completed",
+            turnId: turn.turnId,
+            snapshot: {
+              item: {
+                type: "reasoning",
+                itemId: existingReasoning.itemId,
+                text: existingReasoning.text,
+              },
+              outcome: { status: "succeeded" },
+            },
+          },
+        });
+        if (this.#canSettleTurn(turn)) this.#armSettle(turn);
       }
     }
 
     if (!entry.text) return;
+    this.#rememberDeliveredEntry(entry.entryId);
     turn.lastEntryId = entry.entryId;
     const key = `msg:${entry.entryId}`;
     let itemRecord = turn.startedItems.get(key);
     if (!itemRecord) {
       const itemId = hostItemIdSchema.parse(key);
-      itemRecord = { itemId, type: "agentMessage", text: entry.text, completed: false };
+      itemRecord = {
+        itemId,
+        type: "agentMessage",
+        text: entry.text,
+        completed: false,
+        startedOrder: ++turn.eventOrder,
+        seq: grokSeq(entry.seq),
+      };
       turn.startedItems.set(key, itemRecord);
       this.#channel.emit({
         kind: "event",
@@ -694,6 +768,11 @@ export class GrokBotSession implements HarnessSession {
 
     if (!entry.isStreaming && !itemRecord.completed) {
       itemRecord.completed = true;
+      turn.lastCompletedReplyOrder = ++turn.eventOrder;
+      const entrySeq = grokSeq(entry.seq);
+      if (entrySeq > turn.lastCompletedReplySeq) {
+        turn.lastCompletedReplySeq = entrySeq;
+      }
       this.#channel.emit({
         kind: "event",
         event: {
@@ -705,8 +784,8 @@ export class GrokBotSession implements HarnessSession {
           },
         },
       });
-      if (this.#pendingInteractions.size === 0) this.#armSettle(turn);
-    } else if (entry.isStreaming) {
+      if (this.#canSettleTurn(turn)) this.#armSettle(turn);
+    } else if (entry.isStreaming && !itemRecord.completed) {
       this.#clearSettle(turn);
     }
   }
@@ -715,6 +794,12 @@ export class GrokBotSession implements HarnessSession {
     const tool = entry.toolCall!;
     const key = `tool:${entry.entryId}`;
     const existing = turn.startedItems.get(key);
+    const entrySeq = grokSeq(entry.seq);
+    const predatesCompletedReply =
+      turn.lastCompletedReplyOrder >= 0 &&
+      entrySeq > 0n &&
+      turn.lastCompletedReplySeq > 0n &&
+      entrySeq <= turn.lastCompletedReplySeq;
     const itemId = existing?.itemId ?? hostItemIdSchema.parse(key);
     if (!existing) {
       turn.startedItems.set(key, {
@@ -723,6 +808,8 @@ export class GrokBotSession implements HarnessSession {
         text: tool.summary ?? "",
         completed: false,
         toolName: tool.name,
+        startedOrder: ++turn.eventOrder,
+        seq: entrySeq,
       });
       this.#channel.emit({
         kind: "event",
@@ -738,6 +825,9 @@ export class GrokBotSession implements HarnessSession {
           },
         },
       });
+      if (tool.status === "running" && !predatesCompletedReply) {
+        this.#clearSettle(turn);
+      }
     }
     const record = turn.startedItems.get(key)!;
     if (tool.status !== "running" && !record.completed) {
@@ -768,23 +858,63 @@ export class GrokBotSession implements HarnessSession {
           },
         },
       });
-      if (
-        (!this.#streamHealthy || !turn.isAgentRunning) &&
-        this.#hasCompletedAssistantReply(turn)
-      ) {
+      if (this.#canSettleTurn(turn)) {
         this.#armSettle(turn);
       }
     }
   }
 
-  #maybeEmitAutonomous(entry: ParsedGrokTranscriptEntry): void {
-    if (!this.#agentId || entry.role !== "assistant" || entry.isStreaming || !entry.text) return;
-    if (this.#seenAutonomousEntries.has(entry.entryId)) return;
-    this.#seenAutonomousEntries.add(entry.entryId);
+  #rememberDeliveredEntry(entryId: string): void {
+    if (this.#seenAutonomousEntries.has(entryId)) return;
+    this.#seenAutonomousEntries.add(entryId);
     if (this.#seenAutonomousEntries.size > 512) {
       const oldest = this.#seenAutonomousEntries.values().next().value;
       if (oldest) this.#seenAutonomousEntries.delete(oldest);
     }
+  }
+
+  #handleIdleEntry(entry: ParsedGrokTranscriptEntry): void {
+    const hasNewApproval = Boolean(entry.approval && !this.#hasPendingKey(entry.approval.key));
+    const hasNewQuestion = Boolean(entry.question && !this.#hasPendingKey(entry.question.key));
+    if (hasNewApproval || hasNewQuestion) {
+      this.#openAutonomousInteractionTurn(entry);
+      return;
+    }
+    this.#maybeEmitAutonomous(entry);
+  }
+
+  #openAutonomousInteractionTurn(entry: ParsedGrokTranscriptEntry): void {
+    const turnId = hostTurnIdSchema.parse(
+      `grok-cont-${randomUUID().replaceAll("-", "").slice(0, 12)}`,
+    );
+    const turn: ActiveTurnState = {
+      turnId,
+      messageId: `cont_${randomUUID().replaceAll("-", "").slice(0, 16)}`,
+      anchorSeq: 0n,
+      acceptedByServer: true,
+      isAgentRunning: true,
+      eventOrder: 0,
+      lastCompletedReplyOrder: -1,
+      lastCompletedReplySeq: 0n,
+      startedItems: new Map(),
+      pollingInFlight: false,
+    };
+    this.#activeTurn = turn;
+    this.#channel.emit({
+      kind: "event",
+      event: { type: "turn.autonomous.started", turnId, input: [] },
+    });
+    this.#channel.emit({
+      kind: "event",
+      event: { type: "turn.started", turnId },
+    });
+    this.#applyEntryToTurn(turn, entry);
+  }
+
+  #maybeEmitAutonomous(entry: ParsedGrokTranscriptEntry): void {
+    if (!this.#agentId || entry.role !== "assistant" || entry.isStreaming || !entry.text) return;
+    if (this.#seenAutonomousEntries.has(entry.entryId)) return;
+    this.#rememberDeliveredEntry(entry.entryId);
     const snapshot = decodeTranscriptToTurns([entry], this.harnessId, this.#agentId)[0];
     if (snapshot) {
       this.#channel.emit({ kind: "event", event: { type: "turn.autonomous.completed", snapshot } });
@@ -805,24 +935,32 @@ export class GrokBotSession implements HarnessSession {
     }
   }
 
-  #hasRunningTool(turn: ActiveTurnState): boolean {
+  #hasBlockingItemAfterReply(turn: ActiveTurnState): boolean {
     for (const item of turn.startedItems.values()) {
-      if (item.type === "toolExecution" && !item.completed) return true;
+      if (item.completed) continue;
+      if (item.type === "agentMessage" || item.type === "reasoning") {
+        return true;
+      }
+      if (item.seq > 0n && turn.lastCompletedReplySeq > 0n) {
+        if (item.seq > turn.lastCompletedReplySeq) return true;
+        continue;
+      }
+      if (item.startedOrder > turn.lastCompletedReplyOrder) return true;
     }
     return false;
   }
 
   #canSettleTurn(turn: ActiveTurnState): boolean {
     if (this.#activeTurn !== turn || this.#pendingInteractions.size > 0) return false;
-    if (this.#streamHealthy && turn.isAgentRunning) return false;
-    if (this.#hasRunningTool(turn)) return false;
+    if (!this.#hasCompletedAssistantReply(turn)) return false;
+    if (this.#hasBlockingItemAfterReply(turn)) return false;
     return true;
   }
 
   #armSettle(turn: ActiveTurnState): void {
     this.#clearSettle(turn);
     if (!this.#canSettleTurn(turn)) return;
-    const delayMs = this.#streamHealthy ? Math.min(this.#settleDelayMs, 250) : this.#settleDelayMs;
+    const delayMs = !turn.isAgentRunning ? Math.min(this.#settleDelayMs, 250) : this.#settleDelayMs;
     turn.settleTimer = setTimeout(() => {
       turn.settleTimer = undefined;
       if (this.#canSettleTurn(turn)) {
@@ -912,6 +1050,9 @@ export class GrokBotSession implements HarnessSession {
                       toolName: item.toolName ?? "tool",
                       namespace: "grok-bot",
                       arguments: null,
+                      ...(item.text
+                        ? { output: { content: [{ type: "text", text: item.text }] } }
+                        : {}),
                     },
             outcome: itemOutcome,
           },

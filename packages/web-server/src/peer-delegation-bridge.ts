@@ -6,9 +6,11 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import * as c from "@codexhost/shared-contracts";
 import type { PeerHostManager } from "./peer-host-manager.ts";
-import { handlePeerGroupMemberBridgeRequest } from "./peer-group-member-bridge.ts";
+import {
+  handlePeerGroupMemberBridgeRequest,
+  type PeerGroupMemberBridgeDeps,
+} from "./peer-group-member-bridge.ts";
 import { translateThreadLinksForPeer } from "./peer-thread-links.ts";
-import type { RemotePeerAttachments } from "./remote-peer-attachments.ts";
 import { RpcError } from "./transport.ts";
 
 const MAX_BRIDGE_BODY_BYTES = 2 * 1024 * 1024;
@@ -23,7 +25,7 @@ export interface PeerDelegationBridge {
 export interface PeerDelegationBridgeOptions {
   peerManager: Pick<PeerHostManager, "client" | "delegationHosts"> &
     Partial<Pick<PeerHostManager, "peerTokens" | "nodeIdForHostId" | "peerHost">>;
-  peerAttachments?: Pick<RemotePeerAttachments, "upload" | "prompt"> | undefined;
+  peerAttachments?: PeerGroupMemberBridgeDeps["peerAttachments"];
   forwardBrowser?: (
     request: c.SidebarBrowserBridgeRequest,
     signal: AbortSignal,

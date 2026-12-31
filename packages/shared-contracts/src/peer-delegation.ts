@@ -50,6 +50,7 @@ export const PEER_GROUP_MEMBER_OPERATIONS = [
   "readTurnState",
   "steerTurn",
   "interruptTurn",
+  "storeUnreadFile",
   "startTurn",
 ] as const;
 

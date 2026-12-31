@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { MappingStore } from "@codexhost/mapping-store";
 import {
+  GROUP_CONTEXT_MAX_BYTES,
   GROUP_MEMBER_MENTION_ALL_TARGET,
   formatGroupMemberMentionLink,
   groupMemberThreadKey,
@@ -61,6 +62,8 @@ interface SimulatedPeerState {
   roles: Map<string, AgentRole>;
   createdCount: number;
   startTurnCalls: Array<{ threadId: string; clientUserMessageId: string; prompt: string }>;
+  /** Files stored on the peer machine by path; undefined simulates a peer without the capability. */
+  unreadFiles: Map<string, string> | undefined;
   failStartTurnOnceWithUnknownOutcome?: boolean;
   onStartTurn?: (
     peer: SimulatedPeerState,
@@ -79,6 +82,7 @@ function createFakePeer(hostId: RemotePeerHostId, displayName: string): Simulate
     roles: new Map(),
     createdCount: 0,
     startTurnCalls: [],
+    unreadFiles: new Map(),
   };
 }
 
@@ -170,6 +174,17 @@ function createMultiPeerBridge(
             hasHeadCommit: true,
             autoInitGitSupported: true,
           };
+        case "storeUnreadFile": {
+          if (!peer.unreadFiles) {
+            throw new DelegationControlError(
+              "DELEGATION_FAILED",
+              "Remote peer does not support group attachments; update the remote host.",
+            );
+          }
+          const filePath = `/peer/files/${String(input.name)}`;
+          peer.unreadFiles.set(filePath, String(input.text));
+          return { path: filePath };
+        }
         case "startTurn": {
           const threadId = String(input.threadId ?? "");
           const prompt = String(input.context ?? input.prompt ?? "");
@@ -330,10 +345,10 @@ async function createMixedTestHarness(options?: {
       onThreadDeleted: (threadKey) => {
         host.forgetThread(threadKey);
       },
+      diagnose: () => {},
     },
     pollDelaysMs: [15, 20, 25],
     disconnectTimeoutMs: options?.disconnectTimeoutMs ?? 5_000,
-    diagnose: () => {},
   });
 
   host = new GroupRoomHost({
@@ -892,6 +907,115 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
     );
     // Exactly one remote startTurn execution — zero duplicate run!
     expect(h.peerA.startTurnCalls).toHaveLength(1);
+  });
+
+  it("delivers unread messages omitted from a remote wake as a file on the member's machine", async () => {
+    const h = await createHarness();
+    const { room } = await h.host.create({
+      title: "Long Backlog Room",
+      defaultCwd: "/local",
+      members: [
+        {
+          kind: "harness",
+          hostId: PEER_A,
+          harnessId: harnessIdSchema.parse("claude"),
+          displayName: "Remote A",
+        },
+        { kind: "harness", harnessId: harnessIdSchema.parse("codex"), displayName: "Local" },
+      ],
+    });
+    const [remote, local] = room.members;
+    const wake = `${formatGroupMemberMentionLink("Remote A", remote!.memberId)} go`;
+    const filler = "f".repeat(1_500);
+    const backlog = async (label: string) => {
+      const seqs: number[] = [];
+      for (let index = 0; index < 20; index++) {
+        const { message } = await h.host.post({
+          roomId: room.roomId,
+          content: `${label}-${String(index)}. ${filler}`,
+        });
+        seqs.push(message.seq);
+      }
+      await h.host.post({ roomId: room.roomId, content: wake });
+      return seqs;
+    };
+    const finishTurn = async (reply: string) => {
+      const { activeTurnId } = h.peerA.threads.get(remote!.threadId)!;
+      h.completeRemoteTurn(h.peerA, remote!.threadId, activeTurnId!, reply);
+      await waitFor(async () =>
+        (await h.messagesOf(room.roomId)).some((message) => message.content === reply),
+      );
+    };
+
+    await h.host.post({
+      roomId: room.roomId,
+      content: "whisper for the local member",
+      targetMemberIds: [local!.memberId],
+      private: true,
+    });
+    const seqs = await backlog("first");
+    await waitFor(() => h.peerA.startTurnCalls.length === 1);
+    const first = h.peerA.startTurnCalls[0]!.prompt;
+    const [firstPath, firstFile] = [...h.peerA.unreadFiles!][0] ?? ["", ""];
+    for (let index = 0; index < 20; index++) {
+      expect(first.includes(`first-${String(index)}.`)).not.toBe(
+        firstFile.includes(`first-${String(index)}.`),
+      );
+    }
+    expect(`${first}${firstFile}`).not.toContain("whisper for the local member");
+    expect(first).toContain(firstPath);
+    expect(first).toContain(`Earlier messages (seq ${String(seqs[0])}..`);
+    expect(Buffer.byteLength(first)).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+    await finishTurn("first done");
+
+    // The next range starts after the delivered cursor, and a peer without the capability still wakes.
+    h.peerA.unreadFiles = undefined;
+    const nextSeqs = await backlog("second");
+    await waitFor(() => h.peerA.startTurnCalls.length === 2);
+    const second = h.peerA.startTurnCalls[1]!.prompt;
+    expect(second).toContain(`Earlier messages (seq ${String(nextSeqs[0])}..`);
+    expect(second).toContain("could not be delivered");
+    expect(second).not.toContain("/peer/files/");
+  });
+
+  it("sends a lightweight-mode remote member only the omitted messages routed to it", async () => {
+    const h = await createHarness();
+    const { room } = await h.host.create({
+      title: "Lightweight Backlog Room",
+      defaultCwd: "/local",
+      members: [
+        { kind: "harness", harnessId: harnessIdSchema.parse("codex"), displayName: "Lead" },
+        {
+          kind: "harness",
+          hostId: PEER_A,
+          harnessId: harnessIdSchema.parse("claude"),
+          displayName: "Remote A",
+        },
+      ],
+      leaderMemberIndex: 0,
+      lightweightMode: true,
+    });
+    const [lead, remote] = room.members;
+    const post = (content: string, targetMemberId: string) =>
+      h.host.post({ roomId: room.roomId, content, targetMemberIds: [targetMemberId] });
+
+    await post("start", remote!.memberId);
+    await waitFor(() => h.peerA.startTurnCalls.length === 1);
+    // These queue behind the running Turn and arrive as one batch.
+    for (let index = 0; index < 12; index++) {
+      await post(`routed-${String(index)}. ${"f".repeat(2_000)}`, remote!.memberId);
+      await post(`leader-only-${String(index)}. ${"f".repeat(2_000)}`, lead!.memberId);
+    }
+    const { activeTurnId } = h.peerA.threads.get(remote!.threadId)!;
+    h.completeRemoteTurn(h.peerA, remote!.threadId, activeTurnId!, "started");
+    await waitFor(() => h.peerA.startTurnCalls.length === 2);
+
+    const { prompt } = h.peerA.startTurnCalls[1]!;
+    expect(h.peerA.unreadFiles!.size).toBe(1);
+    const [file] = [...h.peerA.unreadFiles!.values()];
+    expect(file).toContain("routed-0.");
+    expect(prompt).toContain("routed-11.");
+    expect(`${prompt}${file!}`).not.toContain("leader-only-");
   });
 
   it("keeps remote member flight alive while waiting for approval/user question and completes once unblocked", async () => {

@@ -16,6 +16,7 @@ import {
   packGroupContext,
   packGroupContextWithImages,
 } from "../src/group-context-packer.js";
+import { GROUP_UNREAD_FILE_MAX_BYTES } from "../src/group-unread-file.js";
 import { validateGroupRoster } from "../src/group-room-members.js";
 import { groupMember, groupMessage, groupRoom } from "./group-chat-fixture.js";
 
@@ -1182,4 +1183,92 @@ it("routes only addressed messages to members of a lightweight room, judged by t
   const remote = packGroupContext(room, { ...worker, hostId: "remote-peer:lab" }, messages);
   expect(remote).toContain(`${rule}.`);
   expect(remote).not.toContain("group read");
+});
+
+it("describes exactly what a remote wake left out and keeps the file note within budget", () => {
+  const remote = groupMember("remote", {
+    hostId: "remote-peer:lab" as GroupMember["hostId"],
+    lastDeliveredSeq: 10,
+    lastRosterVersion: 1,
+  });
+  const other = groupMember("other");
+  const room = groupRoom([remote, other], { memoryVersion: 1 });
+  const filler = "f".repeat(2_000);
+  const due = Array.from({ length: 12 }, (_, index) =>
+    groupMessage(room.roomId, 20 + index, `due-${index}. </msg><b> ${filler}`),
+  );
+  const hidden = [
+    groupMessage(room.roomId, 5, `already-read ${filler}`),
+    groupMessage(room.roomId, 12, `whisper ${filler}`, { visibleToMemberIds: [other.memberId] }),
+    groupMessage(room.roomId, 13, `own ${filler}`, { senderMemberId: remote.memberId }),
+    groupMessage(room.roomId, 14, `notice ${filler}`, { senderType: "system" }),
+  ];
+  const long = groupMessage(room.roomId, 40, `long start ${"g".repeat(6_000)} long end`);
+  // Post-compaction wake: memory takes everything the packer leaves it.
+  const packed = packGroupContextWithImages(room, remote, [...hidden, ...due, long], {
+    memory: { version: 1, content: "m".repeat(GROUP_CONTEXT_MAX_BYTES) },
+    includeMemory: true,
+    forceRules: true,
+  });
+  const file = packed.unreadFile!;
+  const withFile = file.contextWithPath("/peer/files/unread.txt")!;
+  const omitted = due.length + 1 - packed.packedMessageCount;
+
+  expect(withFile).toContain(
+    `Earlier messages (seq 20..${19 + omitted}, ${omitted} unread) omitted from this wake. ` +
+      "Messages shortened below: seq 40.",
+  );
+  expect(withFile).toContain("/peer/files/unread.txt");
+  expect(Buffer.byteLength(withFile)).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+  expect(packed.context).toContain("Messages shortened below: seq 40.");
+  expect(packed.context).toContain("could not be delivered");
+  expect(file.contextWithPath("/peer/]]></messages>")).toBeUndefined();
+  expect(file.contextWithPath(`/${"p".repeat(4_000)}`)).toBeUndefined();
+
+  expect(file.text).toContain("due-0. &lt;/msg&gt;&lt;b&gt;");
+  expect(file.text).toContain("long end");
+  expect(file.text.match(/<msg /gu)).toHaveLength(omitted + 1);
+  expect(file.text).not.toMatch(/already-read|whisper|own|notice/u);
+});
+
+it("says so when a message was only shortened and its full text is not delivered", () => {
+  const remote = groupMember("remote", { hostId: "remote-peer:lab" as GroupMember["hostId"] });
+  const room = groupRoom([remote]);
+  const long = groupMessage(room.roomId, 7, `start ${"g".repeat(6_200)} end`);
+  const packed = packGroupContextWithImages(room, remote, [long]);
+  expect(packed.context).toContain("Messages shortened below: seq 7.");
+  expect(packed.context).toContain("could not be delivered");
+  expect(packed.context).not.toContain("omitted from this wake");
+  expect(packed.unreadFile!.contextWithPath("/f.txt")).not.toContain("could not be delivered");
+});
+
+it("creates no unread file for complete remote wakes or local members", () => {
+  const remote = groupMember("remote", { hostId: "remote-peer:lab" as GroupMember["hostId"] });
+  const local = groupMember("local");
+  const room = groupRoom([remote, local]);
+  const complete = packGroupContextWithImages(room, remote, [groupMessage(room.roomId, 1, "hi")]);
+  expect(complete.unreadFile).toBeUndefined();
+  expect(complete.context).not.toContain("<![CDATA[");
+  const long = [1, 2, 3, 4, 5].map((seq) => groupMessage(room.roomId, seq, "f".repeat(6_000)));
+  expect(packGroupContextWithImages(room, local, long).unreadFile).toBeUndefined();
+});
+
+it("keeps the newest messages when the unread file reaches its size limit", () => {
+  const remote = groupMember("remote", { hostId: "remote-peer:lab" as GroupMember["hostId"] });
+  const room = groupRoom([remote]);
+  const messages = Array.from({ length: 12 }, (_, index) =>
+    groupMessage(room.roomId, index + 1, `m-${index + 1}. ${"f".repeat(60_000)}`),
+  );
+  const file = packGroupContextWithImages(room, remote, messages).unreadFile!;
+  expect(Buffer.byteLength(file.text)).toBeLessThanOrEqual(GROUP_UNREAD_FILE_MAX_BYTES);
+  expect(file.text).toContain("m-12.");
+  expect(file.text).not.toContain("m-1.");
+  const firstKept = Number(/<msg seq="(\d+)"/u.exec(file.text)![1]);
+  expect(file.contextWithPath("/f.txt")).toContain(`512 KiB limit: it starts at seq ${firstKept},`);
+
+  const huge = groupMessage(room.roomId, 1, "f".repeat(GROUP_UNREAD_FILE_MAX_BYTES * 2));
+  const cut = packGroupContextWithImages(room, remote, [huge]).unreadFile!;
+  expect(Buffer.byteLength(cut.text)).toBeLessThanOrEqual(GROUP_UNREAD_FILE_MAX_BYTES);
+  expect(cut.text).toContain("[truncated]");
+  expect(cut.contextWithPath("/f.txt")).toContain("text marked [truncated] is incomplete");
 });

@@ -130,7 +130,9 @@ describe("Renderer CDP Control Session", () => {
       { ...target("iframe", "app://-/index.html?initialRoute=%2Flocal%2Fok"), type: "iframe" },
     ];
 
-    expect(selectPrimaryRendererTarget(invalidTargets)).toBeNull();
+    for (const invalidTarget of invalidTargets) {
+      expect(selectPrimaryRendererTarget([invalidTarget])).toBeNull();
+    }
   });
 
   it("refuses to pick arbitrarily between multiple initialRoute candidates without a match", () => {
@@ -443,6 +445,77 @@ describe("Renderer CDP Control Session", () => {
     expect(connect).toHaveBeenCalledTimes(2);
     session.close();
     expect(fallback.close).toHaveBeenCalledOnce();
+  });
+
+  it("disposes the old probe only when replacing with a different target", async () => {
+    const primary = rendererClient();
+    const fallback = rendererClient();
+    const restoredPrimary = rendererClient();
+    const sameTargetReconnect = rendererClient();
+    const disposeExpression = "window.__codexhostRendererBindingProbeV1?.dispose?.()";
+    const order: string[] = [];
+    const origFallbackClose = fallback.close;
+    fallback.close = vi.fn(() => {
+      order.push("fallback.close");
+      origFallbackClose();
+    });
+    fallback.evaluateSpy.mockImplementation(async (expression: string) => {
+      if (expression === disposeExpression) {
+        order.push("fallback.dispose");
+        throw new Error("old target closing");
+      }
+      return readyBinding();
+    });
+
+    const conversation = target("page-b", "app://-/index.html?initialRoute=%2Flocal%2Fexample");
+    let inventory = [target("page-a")];
+    const connect = vi
+      .fn()
+      .mockResolvedValueOnce(primary)
+      .mockResolvedValueOnce(fallback)
+      .mockResolvedValueOnce(restoredPrimary)
+      .mockResolvedValueOnce(sameTargetReconnect);
+    const session = await createRendererCdpControlSession({
+      rendererCdpEndpoint: "http://127.0.0.1:43123",
+      rendererSource: "production renderer",
+      pollIntervalMs: 1,
+      timeoutMs: 100,
+      operations: {
+        listTargets: vi.fn(async () => inventory),
+        connect,
+        installDraftPrewarmPolicy: vi.fn(async () => ({
+          state: "ready" as const,
+          reason: "owned-request-bridge" as const,
+        })),
+      },
+    });
+
+    inventory = [conversation];
+    await expect(session.ensureInstalled()).resolves.toMatchObject({
+      target: { id: "page-b" },
+    });
+    expect(primary.evaluateSpy).toHaveBeenCalledWith(disposeExpression, 1_000);
+
+    // Switching back from adopted initialRoute target B to exact primary A disposes B first
+    // and still completes replacement even if dispose fails.
+    inventory = [target("page-a-new")];
+    await expect(session.ensureInstalled()).resolves.toMatchObject({
+      target: { id: "page-a-new" },
+    });
+    expect(fallback.evaluateSpy).toHaveBeenCalledWith(disposeExpression, 1_000);
+    expect(order).toEqual(["fallback.dispose", "fallback.close"]);
+
+    // Same-target reconnect must never dispose the live page's probe.
+    restoredPrimary.evaluateSpy.mockRejectedValueOnce(new Error("transient read failure"));
+    await expect(session.ensureInstalled()).resolves.toMatchObject({
+      target: { id: "page-a-new" },
+    });
+    expect(restoredPrimary.evaluateSpy).not.toHaveBeenCalledWith(
+      disposeExpression,
+      expect.anything(),
+    );
+    expect(restoredPrimary.close).toHaveBeenCalledOnce();
+    session.close();
   });
 
   it("keeps the previous snapshot when replacing with an initialRoute window fails", async () => {

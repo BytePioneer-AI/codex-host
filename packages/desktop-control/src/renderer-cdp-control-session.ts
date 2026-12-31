@@ -542,7 +542,13 @@ class InstalledRendererCdpControlSession implements RendererCdpControlSession {
     );
     try {
       if (!this.#closed) {
-        await this.disposeModules(target.id !== this.currentSnapshot.target.id);
+        const switchingTarget = target.id !== this.currentSnapshot.target.id;
+        await this.disposeModules(switchingTarget);
+        if (switchingTarget && !this.#closed) {
+          await this.renderer
+            .evaluate("window.__codexhostRendererBindingProbeV1?.dispose?.()", 1_000)
+            .catch(() => undefined);
+        }
         this.#unsubscribeRenderer?.();
         this.#unsubscribeRenderer = undefined;
         this.renderer.close();

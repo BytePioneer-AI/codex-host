@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import type * as NodeSqlite from "node:sqlite";
 import { z } from "zod";
 import { type JsonObject, type JsonRpcRequest } from "@codexhost/protocol-core";
 import {
@@ -80,8 +81,7 @@ function readOfficialStateDbProjectInfo(codexHome: string): StateDbProjectInfo {
       return match !== null && Number(match[1]) > 5;
     });
     if (hasNewerStateDb) return empty;
-    const sqlite = process.getBuiltinModule("node:sqlite") as
-      typeof import("node:sqlite") | undefined;
+    const sqlite = process.getBuiltinModule("node:sqlite") as typeof NodeSqlite | undefined;
     if (!sqlite) return empty;
     const db = new sqlite.DatabaseSync(path.join(codexHome, "state_5.sqlite"), {
       readOnly: true,

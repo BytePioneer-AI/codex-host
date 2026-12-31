@@ -381,11 +381,27 @@ describe("DesktopProjectSync", () => {
       projectId: "native-web-1",
       name: "Web App v2",
     });
-    expect(notified).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(notified).toHaveBeenCalledTimes(2));
 
-    const snap = await projectSync.sync({}, async () => [
-      { id: "native-web-1", name: "Web App v2", rootPaths: [rootProject] },
-    ]);
+    // A slow in-flight Desktop sync catalog read must not block a confirmed Web mutation reply.
+    let releaseList: (() => void) | undefined;
+    const blockedSync = projectSync.sync(
+      {},
+      () =>
+        new Promise((resolve) => {
+          releaseList = () =>
+            resolve([{ id: "native-web-1", name: "Web App v2", rootPaths: [rootProject] }]);
+        }),
+    );
+    await vi.waitFor(() => expect(releaseList).toBeDefined());
+    const unblockedCreate = await channel.handleClientRequest("project/create", {
+      name: "Web App Fast",
+      roots: [{ path: path.resolve(dir, "web-app-fast") }],
+      idempotencyKey: uuid2,
+    });
+    expect(unblockedCreate).not.toHaveProperty("error");
+    releaseList?.();
+    const snap = await blockedSync;
     expect(snap).toEqual({
       codexHome: path.resolve(codexHome),
       projects: [

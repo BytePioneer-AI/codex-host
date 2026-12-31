@@ -144,13 +144,17 @@ function isPendingDeletion(
 export async function applyDesktopProjectSync(
   api: DesktopProjectServices,
   snapshot: DesktopProjectSyncSnapshot,
+  options?: { readonly isStale?: () => boolean },
 ): Promise<DesktopProjectSyncAck> {
+  const isStale = options?.isStale ?? (() => false);
   const renames: DesktopProjectRenameIntent[] = [];
   const removals: DesktopProjectRemoveIntent[] = [];
   const declinedNativeIds: string[] = [];
+  if (isStale()) return { renames, removals, declinedNativeIds };
 
   const desktopHome = await api.executionPaths.readCodexHome("local");
   if (
+    isStale() ||
     typeof desktopHome !== "string" ||
     !desktopHome ||
     normalizePathKey(desktopHome) !== normalizePathKey(snapshot.codexHome)
@@ -160,7 +164,7 @@ export async function applyDesktopProjectSync(
 
   const readStateValue = async (key: string) => (await api.applicationState.read(key)).value;
   const owner = await readStateValue("electron-renderer-content-owner");
-  if (typeof owner !== "string" || !owner) {
+  if (isStale() || typeof owner !== "string" || !owner) {
     return { renames, removals, declinedNativeIds };
   }
   const migration = readScopedMap(
@@ -168,7 +172,7 @@ export async function applyDesktopProjectSync(
     desktopHome,
     snapshot.codexHome,
   );
-  if (migration.projectsMigrated !== true) {
+  if (isStale() || migration.projectsMigrated !== true) {
     return { renames, removals, declinedNativeIds };
   }
 
@@ -187,8 +191,10 @@ export async function applyDesktopProjectSync(
   };
 
   for (const intent of snapshot.removals) {
+    if (isStale()) return { renames, removals, declinedNativeIds };
     try {
       const current = await readDesktopCatalog();
+      if (isStale()) return { renames, removals, declinedNativeIds };
       if (!current) break;
       const ids = findLocalIdsForNative(current.local, current.aliases, intent.nativeId);
       if (ids.length === 0) {
@@ -210,7 +216,9 @@ export async function applyDesktopProjectSync(
       }
       if (isPendingDeletion(current.pendingDeletions, id, intent.nativeId)) continue;
       await api.projects.removeLocal(id);
+      if (isStale()) return { renames, removals, declinedNativeIds };
       const after = await api.projectCatalog.readLocalProjects();
+      if (isStale()) return { renames, removals, declinedNativeIds };
       if (after && !Object.hasOwn(after, id)) removals.push(intent);
     } catch {
       // Isolate individual removal failures so remaining projects still reconcile.
@@ -218,8 +226,10 @@ export async function applyDesktopProjectSync(
   }
 
   for (const entry of snapshot.projects) {
+    if (isStale()) return { renames, removals, declinedNativeIds };
     try {
       const current = await readDesktopCatalog();
+      if (isStale()) return { renames, removals, declinedNativeIds };
       if (!current) break;
       if (findLocalIdsForNative(current.local, current.aliases, entry.nativeId).length > 0) {
         continue;
@@ -240,6 +250,7 @@ export async function applyDesktopProjectSync(
         { projectId: entry.localId, name: entry.name, sources: [entry.rootPath] },
         "sync",
       );
+      if (isStale()) return { renames, removals, declinedNativeIds };
       if (!accepted) declinedNativeIds.push(entry.nativeId);
     } catch {
       // Isolate individual registration failures so remaining projects still reconcile.
@@ -247,8 +258,10 @@ export async function applyDesktopProjectSync(
   }
 
   for (const intent of snapshot.renames) {
+    if (isStale()) return { renames, removals, declinedNativeIds };
     try {
       const current = await readDesktopCatalog();
+      if (isStale()) return { renames, removals, declinedNativeIds };
       if (!current) break;
       const ids = findLocalIdsForNative(current.local, current.aliases, intent.nativeId);
       if (ids.length !== 1) continue;
@@ -265,7 +278,9 @@ export async function applyDesktopProjectSync(
         continue;
       }
       await api.projects.renameLocal({ projectId: id, name: intent.name });
+      if (isStale()) return { renames, removals, declinedNativeIds };
       const after = await api.projectCatalog.readLocalProjects();
+      if (isStale()) return { renames, removals, declinedNativeIds };
       if (after?.[id]?.name === intent.name) renames.push(intent);
     } catch {
       // Isolate individual rename failures so remaining projects still reconcile.
@@ -314,6 +329,27 @@ export function createRendererDesktopProjectSyncMethods(
 const DEFAULT_INITIAL_DELAY_MS = 1000;
 const DEFAULT_COALESCE_DELAY_MS = 50;
 const DEFAULT_RETRY_DELAYS_MS = [2000, 5000, 15_000] as const;
+const MAX_ACK_BATCH_SIZE = 512;
+
+function splitDesktopProjectSyncAck(ack: DesktopProjectSyncAck): DesktopProjectSyncAck[] {
+  const renames = ack.renames ?? [];
+  const removals = ack.removals ?? [];
+  const declinedNativeIds = ack.declinedNativeIds ?? [];
+  const batchCount = Math.ceil(
+    Math.max(renames.length, removals.length, declinedNativeIds.length) / MAX_ACK_BATCH_SIZE,
+  );
+  const batches: DesktopProjectSyncAck[] = [];
+  for (let index = 0; index < batchCount; index += 1) {
+    const start = index * MAX_ACK_BATCH_SIZE;
+    const end = start + MAX_ACK_BATCH_SIZE;
+    batches.push({
+      renames: renames.slice(start, end),
+      removals: removals.slice(start, end),
+      declinedNativeIds: declinedNativeIds.slice(start, end),
+    });
+  }
+  return batches;
+}
 
 export function installDesktopProjectSync(
   ownerWindow: Window,
@@ -342,6 +378,7 @@ export function installDesktopProjectSync(
   let resyncRequested = false;
   let retryIndex = 0;
   let services: DesktopProjectServices | null = null;
+  let pendingAckBatches: DesktopProjectSyncAck[] = [];
 
   const resetConnection = () => {
     generation += 1;
@@ -354,6 +391,7 @@ export function installDesktopProjectSync(
     resyncRequested = false;
     retryIndex = 0;
     services = null;
+    pendingAckBatches = [];
   };
 
   const schedule = (delayMs: number) => {
@@ -377,13 +415,21 @@ export function installDesktopProjectSync(
   };
 
   const run = async (runGeneration: number): Promise<void> => {
-    if (disposed || runGeneration !== generation || !currentClient?.syncDesktopProjects) return;
+    const isStale = () => disposed || runGeneration !== generation;
+    if (isStale() || !currentClient?.syncDesktopProjects) return;
     const client = currentClient;
     inFlight = true;
     resyncRequested = false;
     try {
-      const snapshot = await client.syncDesktopProjects!({});
-      if (disposed || runGeneration !== generation) return;
+      let snapshot: DesktopProjectSyncSnapshot | undefined;
+      while (pendingAckBatches.length > 0) {
+        if (isStale()) return;
+        snapshot = await client.syncDesktopProjects!({ ack: pendingAckBatches[0]! });
+        if (isStale()) return;
+        pendingAckBatches.shift();
+      }
+      snapshot ??= await client.syncDesktopProjects!({});
+      if (isStale()) return;
       if (
         snapshot.projects.length === 0 &&
         snapshot.renames.length === 0 &&
@@ -393,7 +439,7 @@ export function installDesktopProjectSync(
         return;
       }
       services ??= await loadServices();
-      if (disposed || runGeneration !== generation) return;
+      if (isStale()) return;
       if (!services) {
         const retryDelay = retryDelaysMs[retryIndex];
         if (retryDelay !== undefined) {
@@ -402,23 +448,22 @@ export function installDesktopProjectSync(
         }
         return;
       }
-      const ack = await applyDesktopProjectSync(services, snapshot);
-      if (disposed || runGeneration !== generation) return;
-      retryIndex = 0;
-      if (
-        (ack.renames?.length ?? 0) > 0 ||
-        (ack.removals?.length ?? 0) > 0 ||
-        (ack.declinedNativeIds?.length ?? 0) > 0
-      ) {
-        await client.syncDesktopProjects!({ ack });
+      const ack = await applyDesktopProjectSync(services, snapshot, { isStale });
+      if (isStale()) return;
+      const batches = splitDesktopProjectSyncAck(ack);
+      if (batches.length > 0) {
+        pendingAckBatches = batches;
+        while (pendingAckBatches.length > 0) {
+          if (isStale()) return;
+          await client.syncDesktopProjects!({ ack: pendingAckBatches[0]! });
+          if (isStale()) return;
+          pendingAckBatches.shift();
+        }
       }
+      retryIndex = 0;
     } catch (error) {
       services = null;
-      if (
-        disposed ||
-        runGeneration !== generation ||
-        isUnsupportedMethod(error, DESKTOP_PROJECT_SYNC_METHOD)
-      ) {
+      if (isStale() || isUnsupportedMethod(error, DESKTOP_PROJECT_SYNC_METHOD)) {
         return;
       }
       const retryDelay = retryDelaysMs[retryIndex];

@@ -780,9 +780,13 @@ export class ClientChannelHost {
       const reply = normalize(await nativeChannel.request(method, nativeParams));
       if (this.#host.projectSync && method.startsWith("project/") && !("error" in reply)) {
         try {
-          await this.#host.projectSync.onProjectCommitted(method, nativeParams, reply.result);
+          void this.#host.projectSync
+            .onProjectCommitted(method, nativeParams, reply.result)
+            .catch(() => {
+              // Desktop project sync must never block or fail a confirmed native project mutation.
+            });
         } catch {
-          // Desktop project sync must never block or fail a confirmed native project mutation.
+          // Guard synchronous throws as well as rejected promises.
         }
       }
       if (method === "thread/delete" && !("error" in reply) && typeof params.threadId === "string")

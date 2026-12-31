@@ -305,4 +305,123 @@ describe("installDesktopProjectSync", () => {
 
     relay.dispose();
   });
+
+  it("stops remaining reconciliation items once disposed or switched to a new client", async () => {
+    vi.useFakeTimers();
+    const { api, upsertCalls } = createDesktopFixture();
+    let releaseFirst: ((accepted: boolean) => void) | undefined;
+    const origUpsert = api.projects.upsertLocal;
+    api.projects.upsertLocal = async (input, reason) => {
+      if (input.projectId === uuid1) {
+        const accepted = await new Promise<boolean>((resolve) => {
+          releaseFirst = resolve;
+        });
+        if (!accepted) return false;
+      }
+      return origUpsert(input, reason);
+    };
+
+    const client: RendererDesktopProjectSyncMethods = {
+      syncDesktopProjects: vi.fn(async () => ({
+        codexHome: "/demo/.codex",
+        projects: [
+          { nativeId: "native-1", localId: uuid1, name: "First", rootPath: "/demo/one" },
+          { nativeId: "native-2", localId: uuid2, name: "Second", rootPath: "/demo/two" },
+        ],
+        renames: [],
+        removals: [],
+      })),
+      subscribeDesktopProjectSyncChanged: vi.fn(() => () => {}),
+    };
+
+    const relay = installDesktopProjectSync({} as Window, {
+      initialDelayMs: 50,
+      retryDelaysMs: [100],
+      loadServices: async () => api,
+    });
+    relay.connect(client);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(releaseFirst).toBeDefined();
+
+    // Dispose while the first dialog is open; completing it must not proceed to the second project.
+    relay.dispose();
+    releaseFirst?.(true);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(upsertCalls.map((call) => call.projectId)).toEqual([uuid1]);
+  });
+
+  it("exhausts retry delays on persistent ack failures instead of looping forever", async () => {
+    vi.useFakeTimers();
+    const startTime = Date.now();
+    const { api } = createDesktopFixture();
+    const callTimes: number[] = [];
+    const client: RendererDesktopProjectSyncMethods = {
+      syncDesktopProjects: vi.fn(async (params: DesktopProjectSyncParams = {}) => {
+        if (params.ack) {
+          callTimes.push(Date.now() - startTime);
+          throw new Error("ack failed");
+        }
+        return {
+          codexHome: "/demo/.codex",
+          projects: [],
+          renames: [],
+          removals: [{ nativeId: "native-gone" }],
+        };
+      }),
+      subscribeDesktopProjectSyncChanged: vi.fn(() => () => {}),
+    };
+
+    const relay = installDesktopProjectSync({} as Window, {
+      initialDelayMs: 10,
+      retryDelaysMs: [20, 50, 150],
+      loadServices: async () => api,
+    });
+    relay.connect(client);
+    await vi.advanceTimersByTimeAsync(10_000);
+    // 1 initial ack at 10ms + 3 retries with delays [20, 50, 150], then stopped.
+    expect(callTimes).toEqual([10, 30, 80, 230]);
+    expect(vi.getTimerCount()).toBe(0);
+    relay.dispose();
+  });
+
+  it("splits acks into batches of at most 512 items and retries only unsent batches", async () => {
+    vi.useFakeTimers();
+    const { api } = createDesktopFixture();
+    const removalIds = Array.from({ length: 513 }, (_, index) => `native-${index}`);
+    const receivedBatches: number[] = [];
+    let failSecondBatchOnce = true;
+
+    const client: RendererDesktopProjectSyncMethods = {
+      syncDesktopProjects: vi.fn(async (params: DesktopProjectSyncParams = {}) => {
+        if (params.ack) {
+          const count = params.ack.removals?.length ?? 0;
+          receivedBatches.push(count);
+          if (count === 1 && failSecondBatchOnce) {
+            failSecondBatchOnce = false;
+            throw new Error("transient batch failure");
+          }
+          return { codexHome: "/demo/.codex", projects: [], renames: [], removals: [] };
+        }
+        return {
+          codexHome: "/demo/.codex",
+          projects: [],
+          renames: [],
+          removals: removalIds.map((nativeId) => ({ nativeId })),
+        };
+      }),
+      subscribeDesktopProjectSyncChanged: vi.fn(() => () => {}),
+    };
+
+    const relay = installDesktopProjectSync({} as Window, {
+      initialDelayMs: 10,
+      retryDelaysMs: [20, 50],
+      loadServices: async () => api,
+    });
+    relay.connect(client);
+    await vi.advanceTimersByTimeAsync(100);
+    // First batch (512) succeeds; second batch (1) fails once and is retried without resending 512.
+    expect(receivedBatches).toEqual([512, 1, 1]);
+    expect(vi.getTimerCount()).toBe(0);
+    relay.dispose();
+  });
 });

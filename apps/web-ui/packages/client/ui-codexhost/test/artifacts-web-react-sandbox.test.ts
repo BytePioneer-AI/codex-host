@@ -487,6 +487,23 @@ export default function App() {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it("falls back to fetching /artifact-react-runtime.js when the dynamic Vite chunk import rejects", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response("globalThis.__CODEXHOST_REACT__ = { fallback: true };", {
+        status: 200,
+        headers: { "content-type": "application/javascript" },
+      }),
+    );
+    setArtifactReactRuntimeLoaderForTest(async () => {
+      throw new Error("Failed to fetch dynamically imported module");
+    });
+
+    const loaded = await loadArtifactReactRuntimeSource();
+    expect(loaded).toBe("globalThis.__CODEXHOST_REACT__ = { fallback: true };");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith(ARTIFACT_REACT_RUNTIME_URL);
+  });
+
   it("rejects SPA fallback HTML responses instead of injecting <!doctype html> as React runtime JS", async () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")

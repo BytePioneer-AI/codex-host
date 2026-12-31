@@ -92,12 +92,16 @@ export async function loadArtifactReactRuntimeSource(signal?: AbortSignal): Prom
   }
   if (inflightRuntimePromise === null) {
     inflightRuntimePromise = (async () => {
-      const chunkModule = await runtimeChunkLoader();
-      if (typeof chunkModule?.ARTIFACT_REACT_RUNTIME_CODE === "string") {
-        const validated = validateReactRuntimeSource(
-          chunkModule.ARTIFACT_REACT_RUNTIME_CODE,
-          "bundled chunk",
-        );
+      let chunkCode: string | null | undefined;
+      try {
+        const chunkModule = await runtimeChunkLoader();
+        chunkCode = chunkModule?.ARTIFACT_REACT_RUNTIME_CODE;
+      } catch {
+        // Dynamic chunk import failed (e.g. stale cache or transient error); fall back to fetch.
+        chunkCode = undefined;
+      }
+      if (typeof chunkCode === "string") {
+        const validated = validateReactRuntimeSource(chunkCode, "bundled chunk");
         cachedRuntimeSource = validated;
         return validated;
       }

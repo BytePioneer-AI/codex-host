@@ -8,6 +8,7 @@
  */
 import { transform, type Transform } from "sucrase";
 import { hasInlineJsxScript, isReactWebEntryPath } from "./artifact-jsx-detect.js";
+import { renameReservedCjsTopLevelBindings } from "./artifact-jsx-scope.js";
 
 export { hasInlineJsxScript, isReactWebEntryPath };
 
@@ -65,6 +66,53 @@ function isIdentPart(ch: string | undefined): boolean {
   if (!ch) return false;
   const code = ch.charCodeAt(0);
   return (code >= 48 && code <= 57) || isIdentStart(ch);
+}
+
+function isAsciiDigit(ch: string | undefined): boolean {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return code >= 48 && code <= 57;
+}
+
+function scanNumericLiteralEnd(code: string, start: number): number {
+  let i = start;
+  const len = code.length;
+  if (code[i] === "0" && i + 1 < len) {
+    const prefix = code[i + 1]!;
+    if (prefix === "x" || prefix === "X") {
+      i += 2;
+      while (i < len && /[0-9a-fA-F_]/u.test(code[i]!)) i += 1;
+      if (code[i] === "n") i += 1;
+      return i;
+    }
+    if (prefix === "b" || prefix === "B") {
+      i += 2;
+      while (i < len && /[01_]/u.test(code[i]!)) i += 1;
+      if (code[i] === "n") i += 1;
+      return i;
+    }
+    if (prefix === "o" || prefix === "O") {
+      i += 2;
+      while (i < len && /[0-7_]/u.test(code[i]!)) i += 1;
+      if (code[i] === "n") i += 1;
+      return i;
+    }
+  }
+  while (i < len && (isAsciiDigit(code[i]) || code[i] === "_")) i += 1;
+  if (code[i] === "." && !isIdentStart(code[i + 1]) && code[i + 1] !== ".") {
+    i += 1;
+    while (i < len && (isAsciiDigit(code[i]) || code[i] === "_")) i += 1;
+  }
+  if (code[i] === "e" || code[i] === "E") {
+    let j = i + 1;
+    if (code[j] === "+" || code[j] === "-") j += 1;
+    if (isAsciiDigit(code[j])) {
+      i = j;
+      while (i < len && (isAsciiDigit(code[i]) || code[i] === "_")) i += 1;
+    }
+  }
+  if (code[i] === "n") i += 1;
+  return i;
 }
 
 function decodeJsStringLiteral(raw: string): string {
@@ -318,6 +366,13 @@ function extractRequireSpecifiers(code: string, startOffset: number): string[] {
       continue;
     }
 
+    if (isAsciiDigit(ch) || (ch === "." && isAsciiDigit(code[i + 1]))) {
+      i = scanNumericLiteralEnd(code, i);
+      prevKind = "literal";
+      prevValue = "";
+      continue;
+    }
+
     if (ch === "?" && code[i + 1] === ".") {
       prevKind = "punct";
       prevValue = "?.";
@@ -341,7 +396,11 @@ function extractRequireSpecifiers(code: string, startOffset: number): string[] {
 
 export function transpileJsxToJs(source: string, filename?: string): TranspileJsxResult {
   const transforms = selectTransforms(filename);
-  const { code: rawCode } = transform(source, {
+  const preparedSource = renameReservedCjsTopLevelBindings(source, {
+    isJsx: transforms.includes("jsx"),
+    isTs: transforms.includes("typescript"),
+  });
+  const { code: rawCode } = transform(preparedSource, {
     transforms,
     jsxRuntime: "automatic",
     production: true,

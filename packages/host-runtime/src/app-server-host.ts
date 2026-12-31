@@ -235,7 +235,11 @@ import {
   startOfficialGroupTurn,
   steerOfficialGroupTurn,
 } from "./group-native-turns.js";
-import { groupFinalText, readExternalGroupFinalResult } from "./group-turn-text.js";
+import {
+  OfficialTurnUserMessageTracker,
+  publishExternalMidTurnFinal,
+} from "./group-mid-turn-finals.js";
+import { createExternalGroupFinalReader, groupFinalText } from "./group-turn-text.js";
 import {
   RoleCompactionTracker,
   readThreadListSidebarContext,
@@ -1373,6 +1377,7 @@ export class AppServerHost {
   #unregisterDelegationApi: (() => void) | undefined;
   #unsubscribeOfficialState: (() => void) | undefined;
   #activeOfficialTurns = new Map<string, string>();
+  readonly #officialTurnUserMessages = new OfficialTurnUserMessageTracker();
   #threadIdleListeners = new Set<(threadId: string) => void>();
   /** Active reply guards by request ID; each records whether its request was answered. */
   readonly #replyGuards = new Map<unknown, Set<{ answered: boolean }>>();
@@ -1744,6 +1749,7 @@ export class AppServerHost {
           if (!this.#externalRuntime.get(threadId)) this.#clearDelegatedActivity(threadId);
         }
         this.#activeOfficialTurns.clear();
+        this.#officialTurnUserMessages.clear();
         this.#announcedOfficialThreadIds.clear();
         this.#threadPins?.invalidate();
         this.#treeWatch?.resetOfficial();
@@ -2256,6 +2262,9 @@ export class AppServerHost {
     this.#unsubscribeGroupTurns = groupProxy
       ? () => undefined
       : (() => {
+          const unsubscribeNotifications = owner.onNotification((method, params) => {
+            this.#officialTurnUserMessages.observeNotification(method, params, this.#groups);
+          });
           const unsubscribeTurnCompleted = owner.onTurnCompleted((id, turn) => {
             if (typeof turn.id === "string" && turn.id.length > 0) {
               this.#options.watchRebindRegistry?.noteThreadTurnCompleted?.(id, turn.id);
@@ -2272,6 +2281,7 @@ export class AppServerHost {
                   ),
                 extractGroupTurnCompletion(turn),
               );
+              this.#officialTurnUserMessages.clearTurn(id, turn.id);
             }
           });
           // Same-owner fallback: observe Desktop-forwarded official requests directly at the
@@ -2298,6 +2308,7 @@ export class AppServerHost {
             }
           });
           return () => {
+            unsubscribeNotifications();
             unsubscribeTurnCompleted();
             unsubscribeClientRequests();
           };
@@ -2474,38 +2485,16 @@ export class AppServerHost {
         this.#roleCompactions.mark(thread.id);
         this.#groups.threadCompacted(thread.id);
       },
+      onFinalAgentMessage: (thread, turnId, itemId, text, wireItems) =>
+        publishExternalMidTurnFinal(this.#groups, thread, turnId, itemId, text, wireItems),
       onTurnCompleted: (thread, turn) => {
         if (typeof turn.id !== "string" || turn.id.length === 0) return;
         const turnId = hostTurnIdSchema.parse(turn.id);
-        const steered = thread.steeredTurnIds.has(turnId);
-        const nativeTurnRef = thread.record.turnMappings.find(
-          (mapping) => mapping.hostTurnId === turnId,
-        )?.nativeTurnRef;
         this.#options.watchRebindRegistry?.noteThreadTurnCompleted?.(thread.id, turn.id);
         this.#groups.turnCompleted(
           thread.id,
           turn.id,
-          (groupSteers) =>
-            readExternalGroupFinalResult({
-              turn,
-              steered,
-              groupSteers,
-              nativeTurnRef,
-              readSnapshot:
-                !thread.sessionUnavailable && nativeTurnRef
-                  ? () =>
-                      thread.sessionUnavailable
-                        ? Promise.resolve({
-                            ok: false,
-                            error: {
-                              code: "invalidState",
-                              message: "External Harness Session is unavailable",
-                              retryable: false,
-                            },
-                          })
-                        : thread.session.readSnapshot()
-                  : undefined,
-            }),
+          createExternalGroupFinalReader(thread, turnId, turn),
           extractGroupTurnCompletion(turn),
         );
       },

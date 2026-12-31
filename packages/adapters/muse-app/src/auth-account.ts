@@ -10,6 +10,7 @@ export interface MuseLoginTarget {
 
 export class MuseReloginError extends Error {}
 export class MuseLoginTargetChangedError extends MuseReloginError {}
+class MuseIncompleteProfileError extends Error {}
 
 export function resolveVerifiedAccount(
   input: MuseLoginTarget & { profile: MuseSessionProfile; defaultLabel?: string | undefined },
@@ -31,10 +32,18 @@ export function resolveVerifiedAccount(
   const savedId = saved?.viewerId?.trim();
   if (saved) {
     const savedEmail = saved.email?.trim().toLowerCase();
+    const profileEmail = profile.email?.trim().toLowerCase();
     const matches =
       savedId && viewerId
         ? savedId === viewerId
-        : savedEmail && savedEmail === profile.email?.trim().toLowerCase();
+        : savedEmail && profileEmail
+          ? savedEmail === profileEmail
+          : undefined;
+    if (matches === undefined && (savedId || savedEmail)) {
+      throw new MuseIncompleteProfileError(
+        "Meta Muse did not return enough profile information to verify the saved account. Try again.",
+      );
+    }
     if (!matches) {
       throw new MuseReloginError(
         "Cannot match this Meta Muse session to the saved account. Sign in with that account or use Add Account to save a separate one.",

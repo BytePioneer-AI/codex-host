@@ -89,6 +89,7 @@ export interface GrokBotSessionOptions {
   readonly getClient: () => Promise<GrokConnectClient>;
   readonly ensureAgent: () => Promise<string>;
   readonly onClose?: (() => void) | undefined;
+  readonly onTurnCompleted?: (() => void) | undefined;
   readonly pollIntervalMs?: number | undefined;
   readonly settleDelayMs?: number | undefined;
 }
@@ -941,6 +942,17 @@ export class GrokBotSession implements HarnessSession {
         ...(nativeTurnRef ? { nativeTurnRef } : {}),
         outcome,
       },
+    });
+    if (outcome.status === "succeeded") {
+      this.#options.onTurnCompleted?.();
+    }
+  }
+
+  notifyAccountCreditsChanged(): void {
+    if (this.#closed || this.#faulted) return;
+    this.#channel.emit({
+      kind: "event",
+      event: { type: "session.accountCredits.changed" },
     });
   }
 

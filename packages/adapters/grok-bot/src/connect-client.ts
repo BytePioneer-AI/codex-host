@@ -20,6 +20,15 @@ import { GrokConnectError } from "./errors.js";
 
 export { MAX_WATCH_FRAME_BYTES, encodeConnectEnvelope };
 
+export const GROK_DASHBOARD_SERVICE = "aiserver.v1.DashboardService";
+export const DEFAULT_DASHBOARD_TIMEOUT_MS = 8_000;
+
+export interface GrokUnaryOptions {
+  readonly service?: string | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly maxAttempts?: number | undefined;
+}
+
 export const GROK_USER_MESSAGE_INITIATOR = { UNSPECIFIED: 0, USER: 1, CARD_ACTION: 4 } as const;
 export const GROK_MESSAGE_SOURCE = {
   UNSPECIFIED: 0,
@@ -176,9 +185,12 @@ export class GrokConnectClient {
     body: TReq,
     signal?: AbortSignal,
     extraHeaders?: Record<string, string>,
+    options?: GrokUnaryOptions,
   ): Promise<TRes> {
-    const url = `${this.#baseUrl}/${GROK_SERVICE}/${method}`;
-    const maxAttempts = 3;
+    const service = options?.service ?? GROK_SERVICE;
+    const url = `${this.#baseUrl}/${service}/${method}`;
+    const maxAttempts = Math.max(1, options?.maxAttempts ?? 3);
+    const timeoutMs = options?.timeoutMs ?? this.#requestTimeoutMs;
     let lastError: unknown;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -194,7 +206,7 @@ export class GrokConnectClient {
       }
       signal?.throwIfAborted();
       try {
-        const deadline = AbortSignal.timeout(this.#requestTimeoutMs);
+        const deadline = AbortSignal.timeout(timeoutMs);
         const res = await this.#fetchImpl(url, {
           method: "POST",
           headers: this.#headers(extraHeaders),
@@ -241,6 +253,79 @@ export class GrokConnectClient {
       }
     }
     throw lastError instanceof Error ? lastError : new Error("Grok Bot ConnectRPC request failed");
+  }
+
+  #dashboardUnaryOptions(options?: {
+    timeoutMs?: number | undefined;
+    maxAttempts?: number | undefined;
+  }): GrokUnaryOptions {
+    return {
+      service: GROK_DASHBOARD_SERVICE,
+      timeoutMs:
+        options?.timeoutMs ?? Math.min(this.#requestTimeoutMs, DEFAULT_DASHBOARD_TIMEOUT_MS),
+      maxAttempts: options?.maxAttempts ?? 1,
+    };
+  }
+
+  getSandUsageStatus(
+    signal?: AbortSignal,
+    options?: { timeoutMs?: number | undefined; maxAttempts?: number | undefined },
+  ): Promise<Record<string, unknown>> {
+    return this.unary(
+      "GetSandUsageStatus",
+      {},
+      signal,
+      undefined,
+      this.#dashboardUnaryOptions(options),
+    );
+  }
+
+  getCurrentPeriodUsage(
+    req: Record<string, unknown> = {},
+    signal?: AbortSignal,
+    options?: { timeoutMs?: number | undefined; maxAttempts?: number | undefined },
+  ): Promise<Record<string, unknown>> {
+    return this.unary(
+      "GetCurrentPeriodUsage",
+      req,
+      signal,
+      undefined,
+      this.#dashboardUnaryOptions(options),
+    );
+  }
+
+  getMe(
+    signal?: AbortSignal,
+    options?: { timeoutMs?: number | undefined; maxAttempts?: number | undefined },
+  ): Promise<Record<string, unknown>> {
+    return this.unary("GetMe", {}, signal, undefined, this.#dashboardUnaryOptions(options));
+  }
+
+  listSandBankedResets(
+    signal?: AbortSignal,
+    options?: { timeoutMs?: number | undefined; maxAttempts?: number | undefined },
+  ): Promise<Record<string, unknown>> {
+    return this.unary(
+      "ListSandBankedResets",
+      {},
+      signal,
+      undefined,
+      this.#dashboardUnaryOptions(options),
+    );
+  }
+
+  getSandEnterpriseSpendLimit(
+    teamId: number,
+    signal?: AbortSignal,
+    options?: { timeoutMs?: number | undefined; maxAttempts?: number | undefined },
+  ): Promise<Record<string, unknown>> {
+    return this.unary(
+      "GetSandEnterpriseSpendLimit",
+      { team_id: teamId },
+      signal,
+      undefined,
+      this.#dashboardUnaryOptions(options),
+    );
   }
 
   listAgents(

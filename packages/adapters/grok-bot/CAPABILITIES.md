@@ -8,7 +8,7 @@
 | 原生接口与传输方式 | 纯 Node.js ConnectRPC v1（`https://api2.cursor.sh/aiserver.v1.GrokBotService/*`）：Unary JSON + `application/connect+json` 5 字节分帧服务端流（`WatchGrokBotTranscripts`）；PKCE 浏览器登录与双租户 OAuth 令牌刷新 |
 | 已验证的原生版本 | 2026-12-30 线上真实 Grok Bot 云端服务 + 本地 Mock ConnectRPC 服务端全链路协议与契约验证 |
 | 交付范围 | 用户插件、预装发行（基于公共 `HarnessAdapter` / `HarnessSession` / `HarnessAuthCapability` / `HarnessSessionImportCapability` 契约） |
-| 最后验证 | 2026-12-30，macOS arm64，Node 24；单测 12/12、预装插件加载 24/24、发布包校验 108/108 及独立 Web 预览实机端到端验收通过 |
+| 最后验证 | 2026-12-30，macOS arm64，Node 24；单测 25/25、预装插件加载 24/24、发布包校验 108/108 及独立 Web 预览实机端到端验收通过 |
 
 ## 能力
 
@@ -47,7 +47,7 @@
 | C5 | 自定义启动路径 | 条件必做 | P1 | 不适用 | — | 纯 Node 网络协议，不启动外部可执行文件 | |
 | C6 | 会话导入 | 可选 | P2 | 支持 | `src/adapter.ts`（`sessionImport`）、`src/connect-client.ts` | `test/grok-bot.test.ts` | 调 `ListGrokBotAgents` 列出账号下全部已有 Bot，默认/主 Bot 自动置顶并标注 `[Primary]`，支持一键导入为独立 Thread |
 | C7 | 全局用量统计 | 可选 | P2 | 不支持 | 不提供 `usageStatistics` | 原生无本地用量记录 | |
-| C8 | 账号额度 | 可选 | P2 | 不支持 | 不提供 `inspectAccount` / `credits` | 不耦合网页额度接口 | |
+| C8 | 账号额度 | 可选 | P2 | 支持 | `src/quota.ts`、`src/connect-client.ts`、`src/adapter.ts`、`src/auth.ts`、`src/session.ts` | `test/quota.test.ts` | 通过只读 `aiserver.v1.DashboardService` Unary JSON 查询双租户账号配额、试用金、企业共享池、重置卡与预付余额；支持同步 `credits()`/`balance()`、60s 冷却与单飞去重、`accountCacheVersion()`、槽位缓存回写及 Turn 完成后发 `session.accountCredits.changed`；绝不触发本机钥匙串发现、Watch 流或建 Bot |
 | D1 | Workspace / 构建 | 预装时必做 | P1 | 支持 | 根 `tsconfig.json` | `npx tsc -b packages/adapters/grok-bot` | 仅依赖 `@codexhost/harness-adapter`、`@codexhost/shared-contracts`，零新增第三方依赖 |
 | D2 | 预装清单 | 预装时必做 | P1 | 支持 | `scripts/release/harness-plugins.json`、`scripts/release/licenses/botark-MIT.txt`、`scripts/release/prepare-payload.mjs`、`scripts/release/prepare-npm.mjs` | `tests/release/host-bundle.test.mjs` | 零新增 `runtimePackages`，按仓库规范纳入第三方 MIT 许可归档 |
 | D3 | 加载测试 | 预装时必做 | P1 | 支持 | `packages/host-runtime/test/installed-harness-plugins.test.ts` | 该测试通过 | 真实预装插件 Loader 加载与独立实例验证 |
@@ -73,6 +73,6 @@
 
 | 层次 | 命令或方式 | 结果 |
 |---|---|---|
-| Adapter 公共行为与原生边界 | `npx vitest run --config tests/vitest.config.js packages/adapters/grok-bot/test/` | 通过（3 文件 / 12 用例）：PKCE 轮询、`secret-form` 验活与切槽、双租户单飞刷新、校验头与时区头、macOS/Windows 本机桌面端凭据复用与跨实例单飞锁、4 类审批与提问卡片、取消、自主 Turn、主 Bot 置顶导入、群聊无 `cwd` 副作用 |
+| Adapter 公共行为与原生边界 | `npx vitest run --config tests/vitest.config.js packages/adapters/grok-bot/test/` | 通过（4 文件 / 25 用例）：PKCE 轮询、`secret-form` 验活与切槽、双租户单飞刷新、校验头与时区头、macOS/Windows 本机桌面端凭据复用与跨实例单飞锁、4 类审批与提问卡片、取消、自主 Turn、主 Bot 置顶导入、群聊无 `cwd` 副作用、DashboardService 账号额度映射/降级/安全红线/冷却缓存/同槽位换号邮箱缓存失效与 Turn 后刷新事件 |
 | 插件打包、加载与发行校验 | `npx tsc -b packages/adapters/* packages/host-runtime && npm run build:plugins` + `installed-harness-plugins.test.ts` + `tests/release/npm-package.test.mjs` + `tests/release/payload.test.mjs` + `check-boundaries` + `check-file-size` + `eslint` | 通过：装配 24/24（1 跳过）、发布包 108/108（1 跳过）、0 lint/边界错误 |
 | 真实线上验收 | 隔离 Web 预览环境实测 | 通过：本机 Grok Bot App 单次钥匙串授权解锁、双语切换、输入栏直选、发消息 8s 收到真实云端回复并渲染完成 |

@@ -8,8 +8,10 @@ export {
   GROK_BOT_SECRET_METHOD_ID,
   GrokBotAuthManager,
   type GrokActiveCredential,
+  type GrokActiveSlotSummary,
   type GrokBotAuthOptions,
   type GrokSlotCredentialPayload,
+  type GrokSlotQuotaUpdate,
 } from "./auth.js";
 export {
   DEFAULT_KEYCHAIN_TIMEOUT_MS,
@@ -70,14 +72,24 @@ export {
   sendableDeviceTimeZone,
 } from "./checksum.js";
 export {
+  DEFAULT_DASHBOARD_TIMEOUT_MS,
+  GROK_DASHBOARD_SERVICE,
   GrokConnectClient,
   MAX_WATCH_FRAME_BYTES,
   encodeConnectEnvelope,
   extractGrokAgents,
   type GrokAgentSummary,
   type GrokConnectClientOptions,
+  type GrokUnaryOptions,
   type GrokWatchCursor,
 } from "./connect-client.js";
+export {
+  DEFAULT_QUOTA_COOLDOWN_MS,
+  GrokBotQuotaController,
+  mapGrokBotUsageToAccountSnapshot,
+  type GrokBotQuotaControllerOptions,
+  type GrokBotUsageMappingInput,
+} from "./quota.js";
 export {
   GrokConnectError,
   isGrokAuthError,

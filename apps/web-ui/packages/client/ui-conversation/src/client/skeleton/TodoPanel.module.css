@@ -9,8 +9,16 @@
   max-width: calc(var(--dsh-composer-card-max-width) - 28px);
   /* Cancel the stack gap and tuck the square bottom behind the rounded Composer card. */
   margin: 0 auto calc(0px - var(--dsh-composer-stack-gap) - 16px);
+  /* Pale accent wash for the whole tray, with a slightly deeper tone for completed steps. */
+  --todo-tray-wash: 6%;
+  --todo-tray-fill: 14%;
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+
+:global(body[data-ds-dark-theme]) .root {
+  --todo-tray-wash: 9%;
+  --todo-tray-fill: 22%;
 }
 
 .surface {
@@ -21,7 +29,11 @@
   border-bottom: 0;
   border-radius: var(--dsw-radius-composer-tray) var(--dsw-radius-composer-tray) 0 0;
   corner-shape: round;
-  background: var(--dsw-specific-input-tray);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) var(--todo-tray-wash),
+    var(--dsw-specific-input-tray)
+  );
   box-shadow: none;
 }
 
@@ -29,15 +41,12 @@
   border-color: var(--dsw-alias-border-l1);
 }
 
-.surfaceDone {
-  opacity: 0.92;
-}
-
 .headerWrap {
   position: relative;
 }
 
 .headerRow {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -140,7 +149,7 @@
 
 .counter {
   flex: none;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   font-size: var(--dsw-font-xxs-12-font-size);
   line-height: var(--dsw-font-xxs-12-line-height);
   font-variant-numeric: tabular-nums;
@@ -164,12 +173,16 @@
   transform: rotate(180deg);
 }
 
+/* Progress fills the header row itself, behind its content. */
 .progressTrack {
-  position: relative;
-  width: 100%;
-  height: 2px;
-  overflow: hidden;
-  background: var(--dsw-alias-border-l1);
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* Reach through the surface's tucked bottom so the fill meets the Composer's rounded corners. */
+.progressTrackCollapsed {
+  bottom: -16px;
 }
 
 .progressFill {
@@ -178,22 +191,12 @@
   height: 100%;
   background: color-mix(
     in srgb,
-    var(--dsw-alias-state-business-primary) 62%,
-    var(--dsw-alias-border-l3)
+    var(--dsw-alias-state-business-primary) var(--todo-tray-fill),
+    transparent
   );
   transform-origin: left center;
   will-change: transform;
-  transition:
-    transform var(--dsw-duration-slow) var(--dsw-ease-out),
-    background-color var(--dsw-duration-normal) var(--dsw-ease-out);
-}
-
-.progressFillDone {
-  background: color-mix(
-    in srgb,
-    var(--dsw-alias-state-success-dot) 62%,
-    var(--dsw-alias-border-l3)
-  );
+  transition: transform var(--dsw-duration-slow) var(--dsw-ease-out);
 }
 
 .list {

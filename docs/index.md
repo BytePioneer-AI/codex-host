@@ -189,6 +189,7 @@
 
 | 文档 | 内容与阅读时机 |
 | --- | --- |
+| [`product/network-proxy.md`](product/network-proxy.md) | 设置页中的应用级 HTTP(S) 代理：优先级、绕过名单、生效时机与覆盖范围。 |
 | [`product/web-remote-access.md`](product/web-remote-access.md) | 局域网、Tailscale、Relay 与自备隧道连接（2×2 主方式网格）、移动端引导（Android APK / iOS Safari）、自动证书、可信代理与信任边界。 |
 | [`product/multi-remote-peers.md`](product/multi-remote-peers.md) | 多远端 `codexhost web` 主机聚合（Peer Hub）：`/api/peer/v1/*` 契约、`remote-peers-v1.json` 存储、本机管理权限与 SSRF 防护、事件流过滤与统一多主机 UI。 |
 | [`product/self-hosted-relay.md`](product/self-hosted-relay.md) | 自建 Relay：Compose 从源码构建、通配 DNS、443 自动证书与电脑端连接。 |

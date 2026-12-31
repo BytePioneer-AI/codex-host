@@ -275,6 +275,7 @@ it("lets a cold Host discover its own system proxy without losing explicit setti
   vi.stubEnv("HTTP_PROXY", url);
   vi.stubEnv("CODEXHOST_SYSTEM_HTTP_PROXY", createHash("sha256").update(url).digest("hex"));
   vi.stubEnv("HTTPS_PROXY", url);
+  vi.stubEnv("CODEXHOST_APP_PROXY_URL", url);
   native.mockImplementation((_file, _args, _options, callback) => {
     void f.save(f.descriptor).then(() => callback(null, "", ""), callback);
   });
@@ -283,6 +284,7 @@ it("lets a cold Host discover its own system proxy without losing explicit setti
   expect(env).not.toHaveProperty("HTTP_PROXY");
   expect(env).not.toHaveProperty("CODEXHOST_SYSTEM_HTTP_PROXY");
   expect(env.HTTPS_PROXY).toBe(url);
+  expect(env.CODEXHOST_APP_PROXY_URL).toBe(url);
 });
 
 it("does not preserve relative npm installation paths", async () => {

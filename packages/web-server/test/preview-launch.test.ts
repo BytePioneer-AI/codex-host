@@ -68,6 +68,19 @@ it("keeps Web data under the selected Host unless explicitly overridden", () => 
   }
 });
 
+it("resolves relative preview data directories against the preview working directory", () => {
+  for (const options of [
+    { "ch-data": "custom-host" },
+    { "ch-control-directory": "custom-host/client-hosts" },
+  ]) {
+    const { args } = previewLaunch("/packed", options, {});
+    assert.equal(args[args.indexOf("--data") + 1], resolve("custom-host", "web"));
+    for (const key of ["ch-data", "ch-control-directory"] as const) {
+      if (options[key]) assert.equal(args[args.indexOf(`--${key}`) + 1], resolve(options[key]));
+    }
+  }
+});
+
 it("allows an explicit loopback or interface binding without disabling authentication", () => {
   for (const host of ["127.0.0.1", "100.64.0.1"]) {
     const { args } = previewLaunch("/packed", { host }, {});

@@ -89,6 +89,7 @@ import {
   storageOpenFolderParamsSchema,
   STORAGE_SUMMARY_METHOD,
   storageSummaryParamsSchema,
+  isNetworkProxyMethod,
   isStorageRpcMethod,
   WORKTREE_STORAGE_CLEAN_METHOD,
   worktreeStorageCleanParamsSchema,
@@ -151,6 +152,7 @@ import {
   isModelPriceOverridesMethod,
   ModelPriceOverridesError,
 } from "./model-price-overrides-file.js";
+import { handleNetworkProxyRequest, NetworkProxySettingsError } from "./network-proxy-settings.js";
 import type { ModelPriceCatalog } from "./model-prices.js";
 import { isSessionImportRequest } from "./session-import-requests.js";
 import {
@@ -676,6 +678,17 @@ export class DesktopControlRequests {
         await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
       } catch (error) {
         if (!(error instanceof ModelPriceOverridesError)) this.#host.diagnose(error);
+        await this.#host.writeJson(rpcError(request, -32000, errorMessage(error)));
+      }
+      return true;
+    }
+    if (isNetworkProxyMethod(request.method)) {
+      try {
+        const { environment } = this.#host;
+        const result = await handleNetworkProxyRequest(environment, request.method, request.params);
+        await this.#host.writeJson(rpcEnvelope(request, { result }));
+      } catch (error) {
+        if (!(error instanceof NetworkProxySettingsError)) this.#host.diagnose(error);
         await this.#host.writeJson(rpcError(request, -32000, errorMessage(error)));
       }
       return true;

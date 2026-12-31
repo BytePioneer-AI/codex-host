@@ -136,6 +136,38 @@ fn service_clean_drops_only_unchanged_system_proxies() {
 }
 
 #[test]
+fn service_clean_drops_an_earlier_saved_proxy_and_restores_the_bypass_list() {
+    const TEST: &str = "host_service::tests::service_clean_drops_an_earlier_saved_proxy_and_restores_the_bypass_list";
+    const CHILD: &str = "CODEXHOST_TEST_SAVED_PROXY_CLEAN";
+    if env::var_os(CHILD).is_some() {
+        let mut command = Command::new("unused");
+        super::clean(&mut command);
+        let changed = |name: &str| {
+            command
+                .get_envs()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.and_then(|value| value.to_str()))
+        };
+        assert_eq!(changed("HTTP_PROXY"), Some(None));
+        assert_eq!(changed("CODEXHOST_APP_PROXY_URL"), Some(None));
+        assert_eq!(changed("NO_PROXY"), Some(Some("mine.example")));
+        assert_eq!(changed("HTTPS_PROXY"), None);
+        return;
+    }
+    let status = Command::new(env::current_exe().unwrap())
+        .args(["--exact", TEST])
+        .env(CHILD, "1")
+        .env("HTTP_PROXY", "http://127.0.0.1:7890")
+        .env("HTTPS_PROXY", "http://127.0.0.1:12345")
+        .env("NO_PROXY", "mine.example,old.example,localhost")
+        .env("CODEXHOST_APP_PROXY_URL", "http://127.0.0.1:7890")
+        .env("CODEXHOST_APP_PROXY_INHERITED_NO_PROXY", "mine.example")
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
 fn service_environment_preserves_opt_in_settings() {
     const TEST: &str = "host_service::tests::service_environment_preserves_opt_in_settings";
     if env::var_os("CODEXHOST_TRACE_ENV_TEST").is_some() {

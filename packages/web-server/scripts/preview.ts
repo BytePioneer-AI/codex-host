@@ -81,6 +81,7 @@ launch.env = await previewProxyEnvironment(
       resolve(distribution, "native", process.platform === "win32" ? "codexhost.exe" : "codexhost"),
   ),
   launch.env,
+  values,
 );
 if (values.restart) await restartDevelopmentPreview(distribution, values, launch.env);
 // The development parent waits for the Host prompt to finish before starting watchers.

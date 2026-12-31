@@ -5,6 +5,7 @@ use std::fmt::{self, Display, Formatter};
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod app_proxy;
 mod autostart;
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
@@ -180,7 +181,7 @@ pub use process_termination::{
 };
 #[cfg(target_os = "windows")]
 pub use proxy_environment::desktop_helper_proxy_environment;
-pub use proxy_environment::proxy_environment;
+pub use proxy_environment::{proxy_environment, proxy_environment_for, remove_applied_app_proxy};
 #[cfg(target_os = "macos")]
 pub use system_proxy::{SystemProxySettings, system_proxy_settings};
 #[cfg(target_os = "windows")]

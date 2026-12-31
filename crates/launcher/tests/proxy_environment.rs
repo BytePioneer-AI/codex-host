@@ -75,3 +75,40 @@ fn rejects_unexpected_arguments() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
 }
+
+#[test]
+fn uses_the_proxy_saved_in_settings_unless_the_environment_names_one() {
+    let data = std::env::temp_dir().join(format!("codexhost-saved-proxy-{}", std::process::id()));
+    std::fs::create_dir_all(&data).expect("create data directory");
+    std::fs::write(
+        data.join("network-proxy-v1.json"),
+        r#"{"version":1,"proxyUrl":"http://127.0.0.1:7890","bypassList":["*.corp.example"]}"#,
+    )
+    .expect("write saved proxy");
+    let mut saved = command();
+    saved.env("CODEXHOST_DATA_DIR", &data);
+    for name in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ] {
+        saved.env_remove(name);
+    }
+    let applied = environment(&mut saved);
+    assert_eq!(applied["HTTPS_PROXY"], "http://127.0.0.1:7890");
+    assert_eq!(applied["http_proxy"], "http://127.0.0.1:7890");
+    assert_eq!(
+        applied["NO_PROXY"],
+        "*.corp.example,localhost,127.0.0.1,::1"
+    );
+
+    let explicit = environment(saved.env("HTTPS_PROXY", "http://127.0.0.1:12345"));
+    assert_eq!(explicit["HTTPS_PROXY"], "http://127.0.0.1:12345");
+    assert!(explicit.get("CODEXHOST_APP_PROXY_URL").is_none());
+    std::fs::remove_dir_all(data).expect("remove data directory");
+}

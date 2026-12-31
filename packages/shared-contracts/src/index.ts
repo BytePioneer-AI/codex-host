@@ -229,6 +229,7 @@ export {
   type LoadedSession,
 } from "./loaded-sessions.js";
 export * from "./worktree-storage.js";
+export * from "./network-proxy.js";
 export {
   SESSIONS_RECYCLE_METHOD,
   sessionRecycleHarnessOutcomeSchema,

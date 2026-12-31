@@ -2,6 +2,7 @@ import {
   HARNESS_ENABLEMENT_GET_METHOD,
   HARNESS_ENABLEMENT_SET_METHOD,
 } from "./harness-enablement.js";
+import { NETWORK_PROXY_RPC_METHODS } from "./network-proxy.js";
 import { STORAGE_RPC_METHODS } from "./worktree-storage.js";
 import { SCHEDULES_RPC_METHODS } from "./schedules-pure.js";
 import { UI_CARDS_CAPABILITY, UI_CARDS_RPC_METHODS, uiCardIdSchema } from "./ui-cards.js";
@@ -413,6 +414,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/sessions/loaded/list",
   SIDEBAR_BROWSER_CONTROL_METHOD,
   ...STORAGE_RPC_METHODS,
+  ...NETWORK_PROXY_RPC_METHODS,
 ] as const;
 /** Native custom sections in the order returned by the official app-server. */
 export const clientThreadSectionsSchema = z.object({

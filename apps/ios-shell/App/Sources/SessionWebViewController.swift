@@ -51,6 +51,8 @@ final class SessionWebViewController: UIViewController {
 
     var onOpenHostSwitcher: (() -> Void)?
     var onOpenNotificationSettings: (() -> Void)?
+    var onPresentSettings: ((NativeSettingsRequest) -> Void)?
+    var onDismissSettings: (() -> Void)?
     var onConsumeNotificationClick: ((UUID) -> Void)?
     var onServerHostIdUpdated: ((UUID) -> Void)?
     var onStagedPairingCommitted: ((UUID) -> Void)?
@@ -71,7 +73,7 @@ final class SessionWebViewController: UIViewController {
     private var activeRelayV2: RelayV2Profile?
     private var activeRelayOrigin: Origin?
 
-    private var webView: WKWebView?
+    private(set) var webView: WKWebView?
     private var relayTransport: NativeRelayTransport?
     private let voiceRecorder = NativeVoiceRecorder()
     private let mobileDownloadsBridge = NativeMobileDownloadsBridge()
@@ -124,8 +126,13 @@ final class SessionWebViewController: UIViewController {
 
     // MARK: - Native Chrome & Cover Subviews
 
-    private let webContainer = UIView()
+    let webContainer = UIView()
     private let headerChromeModel = NativeHeaderChromeModel()
+    /// Native settings sheet borrowing the web view (SessionWebViewController+SettingsDock.swift).
+    weak var settingsDockHost: UIView?
+    var settingsSnapshotView: UIView?
+    var settingsDockGeneration: UInt64 = 0
+    var settingsDockPresentation: String?
     private let headerChromeOverlayContainer = PassThroughHeaderChromeContainerView()
     private var headerChromeHostingController: UIHostingController<NativeHeaderChromeOverlayView>?
     private var headerChromeTransitionCount = 0
@@ -844,7 +851,9 @@ final class SessionWebViewController: UIViewController {
             observeAuthStatus401: observeAuthStatus401,
             enableNativeRelayTransport: enableNativeRelayTransport,
             initialNotificationRegistrationJSON: initialNotificationRegistrationJSON,
-            stagedAttemptId: stagedAttemptId
+            stagedAttemptId: stagedAttemptId,
+            // The sheet borrows the web view; on iPad that would resize the whole app layout.
+            enableNativeSettings: UIDevice.current.userInterfaceIdiom == .phone
         )
         let userScript = WKUserScript(
             source: bridgeSource,
@@ -925,6 +934,7 @@ final class SessionWebViewController: UIViewController {
         clearPendingRelayEvents()
         relayTransport?.invalidateAll()
         relayTransport = nil
+        resetSettingsDock()
         guard let existing = webView else { return }
         (existing as? SelectionMenuWebView)?.selectionMenuItems = []
         existing.stopLoading()
@@ -966,6 +976,7 @@ final class SessionWebViewController: UIViewController {
         failed = true
         retryWhenOnline = retryOnNetwork
         sessionStatus = .error
+        resetSettingsDock()
         coverActive = true
         hideHeaderChromeImmediately()
         fallbackPillTask?.cancel()
@@ -1676,8 +1687,20 @@ extension SessionWebViewController: WKScriptMessageHandler {
                 return
             }
             if let state = NativeHeaderChromeParser.parse(body) {
-                applyHeaderChromeState(state)
+                // While the page renders a settings section, keep the glass header the snapshot
+                // behind the sheet shows; the snapshot's removal asks the page for a fresh state.
+                if settingsSnapshotView == nil {
+                    applyHeaderChromeState(state)
+                }
             }
+        case "presentSettings":
+            guard !failed, !revoked, !coverActive else { return }
+            if let request = NativeSettingsIndexParser.parseRequest(body) {
+                onPresentSettings?(request)
+            }
+        case "dismissSettings":
+            hideDockedWebViewForDismissal()
+            onDismissSettings?()
         case "relayFetchJson":
             guard let id = NativeRelayTransport.SessionID(body), let url = body["url"] as? String else { return }
             let pin = body["pin"] as? String
@@ -1964,6 +1987,7 @@ extension SessionWebViewController: WKNavigationDelegate {
         } else {
             // A subsequent main-frame commit replaces the JS context, so release any active
             // recording and in-flight mobile downloads from the previous document.
+            resetSettingsDock()
             voiceRecorder.cancelImmediately()
             mobileDownloadsBridge.abortActiveDownloads()
         }

@@ -114,7 +114,8 @@
 }
 
 /* Preserve slider geometry and the main UI; the opacity row restores its own visibility. */
-:global(body[data-codexhost-wallpaper-previewing]) :where(.mask, .panel, .panel *) {
+:global(body[data-codexhost-wallpaper-previewing])
+  :where(.mask, .panel, .panel *, .nativeStage, .nativeStage *) {
   visibility: hidden !important;
 }
 
@@ -931,3 +932,30 @@
    ui-web base.css's `body > :not(#root)` subtraction covers it wherever it
    overlaps a chrome row's drag — including above every column, which an in-root
    overlay could not promise once a chrome row declares drag itself. */
+
+/* iOS shell: one settings section painted full-bleed while a native sheet page hosts the web
+   view (NativeSettingsHost). The native navigation bar above it carries title, back and done. */
+.nativeStage {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+  padding: 12px 14px calc(24px + env(safe-area-inset-bottom, 0px));
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-primary);
+}
+
+:global(body[data-ds-dark-theme]) .nativeStage {
+  background: var(--dsw-alias-bg-base);
+}
+
+.nativeStageActions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.nativeStageActions:empty {
+  display: none;
+}

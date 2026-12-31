@@ -56,6 +56,7 @@ import {
   extractAckIds,
   extractAssistantMessageId,
   extractAssistantText,
+  extractCleanedAssistantText,
   extractEventSessionId,
   extractMediaPresentations,
   extractReplyToMessageId,
@@ -613,7 +614,8 @@ export class MuseAppSession implements HarnessSession {
       return;
     }
     const bubble = this.#ensureBubble(turn, messageId);
-    const finalText = extractAssistantText(payload) || stripMuseInlinePlaceholders(bubble.rawText);
+    const finalText =
+      extractCleanedAssistantText(payload) ?? stripMuseInlinePlaceholders(bubble.rawText);
     if (finalText !== bubble.text) {
       bubble.rawText = finalText;
       this.#syncBubbleText(turn, bubble, finalText);
@@ -777,6 +779,12 @@ export class MuseAppSession implements HarnessSession {
       if (msg.text && msg.text !== bubble.text) {
         bubble.rawText = msg.text;
         this.#syncBubbleText(turn, bubble, msg.text);
+      } else if (msg.completed && !bubble.done && bubble.rawText) {
+        const flushed = stripMuseInlinePlaceholders(bubble.rawText);
+        if (flushed !== bubble.text) {
+          bubble.rawText = flushed;
+          this.#syncBubbleText(turn, bubble, flushed);
+        }
       }
       if (msg.completed && !bubble.done) {
         bubble.done = true;

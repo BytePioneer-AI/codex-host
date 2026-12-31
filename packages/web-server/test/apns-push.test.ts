@@ -12,6 +12,7 @@ import {
   DEFAULT_APNS_GATEWAY_URL,
 } from "../src/apns-push.ts";
 import { ChPushNotifications } from "../src/ch-push-notifications.ts";
+import { remoteSessionId } from "../src/remote-sessions.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcRegistry } from "../src/transport.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
@@ -361,6 +362,38 @@ it("filters alerts by preference, respects hideTitles, clears gone alertToken, a
   assert.equal(apns.hasActiveAlertDevices, false);
   apns.dropOwner("cred-a");
   assert.equal(apns.deviceCount, 0);
+});
+
+it("replaces alerts per session, including sessions on the same connected computer", async (t) => {
+  const { apns, rpc, calls } = makeFixture(t);
+  await rpc.dispatch("codexhost/apnsRegister", {
+    args: {
+      deviceId: "iphone",
+      alertToken: ALERT_TOKEN_A,
+      environment: "production",
+      preferences: {
+        enabled: true,
+        needsAttention: true,
+        taskFinished: true,
+        hideTitles: false,
+        liveActivityEnabled: false,
+      },
+    },
+  });
+
+  const peerHostId = "remote-peer:6fa5f2c2-9ad2-48e4-9412-9cfa6f0a20de";
+  const first = remoteSessionId(peerHostId, "a8e55e90-fdd2-43d9-8e8b-f1cd7e68fa68");
+  const second = remoteSessionId(peerHostId, "0b1d6f3e-52a7-4c0e-b0a4-6d2f6a1c9e57");
+  for (const tag of [first, second, first, "local-session"]) {
+    await apns.notify({ kind: "approval", title: "Task", body: "待授权", tag });
+  }
+
+  const [firstId, secondId, repeatedId, localId] = calls.map((call) => call.body.collapseId);
+  assert.notEqual(firstId, secondId);
+  assert.equal(repeatedId, firstId);
+  assert.equal(localId, "local-session");
+  // The gateways reject a collapseId over 64 bytes.
+  assert.ok(Buffer.byteLength(String(firstId)) <= 64);
 });
 
 it("triggers ChPushNotifications when APNs device is enabled even with zero Web Push subscriptions", async (t) => {

@@ -109,14 +109,14 @@ export function buildBlankArtifactDraftPrompt(params: BlankArtifactDraftPromptPa
     if (useZh) {
       return [
         link,
-        `请基于以下需求直接绘制这份白板初稿，输出有效的 .excalidraw 场景 JSON，并使用 \`codexhost artifact\` 更新已有产物（\`--artifact-id ${params.artifactId}\`，入口文件 \`${params.entryPath}\`）的新版本，不要另建无关文件。`,
+        `请基于以下需求直接绘制这份白板初稿，输出有效的 .excalidraw 场景 JSON。先运行 \`codexhost artifact read ${params.artifactId} --json\` 获取当前版本与内容，再运行 \`codexhost artifact update ${params.artifactId} --base-version <当前版本> ...\` 更新入口文件 \`${params.entryPath}\` 的新版本，不要另建无关文件。`,
         "",
         `需求：${request}`,
       ].join("\n");
     }
     return [
       link,
-      `Sketch an initial whiteboard for the request below as valid .excalidraw scene JSON, and publish a new version to the existing artifact via \`codexhost artifact\` (\`--artifact-id ${params.artifactId}\`, entry \`${params.entryPath}\`) instead of creating an unrelated file.`,
+      `Sketch an initial whiteboard for the request below as valid .excalidraw scene JSON. First run \`codexhost artifact read ${params.artifactId} --json\` to inspect the current version and content, then publish a new version of entry \`${params.entryPath}\` via \`codexhost artifact update ${params.artifactId} --base-version <current-version> ...\` instead of creating an unrelated file.`,
       "",
       `Request: ${request}`,
     ].join("\n");
@@ -125,14 +125,14 @@ export function buildBlankArtifactDraftPrompt(params: BlankArtifactDraftPromptPa
   if (useZh) {
     return [
       link,
-      `请基于以下需求直接起草这份 Markdown 文档，并使用 \`codexhost artifact\` 更新已有产物（\`--artifact-id ${params.artifactId}\`，入口文件 \`${params.entryPath}\`）的新版本，不要另建无关文件。`,
+      `请基于以下需求直接起草这份 Markdown 文档。先运行 \`codexhost artifact read ${params.artifactId} --json\` 获取当前版本与内容，再运行 \`codexhost artifact update ${params.artifactId} --base-version <当前版本> ...\` 更新入口文件 \`${params.entryPath}\` 的新版本，不要另建无关文件。`,
       "",
       `需求：${request}`,
     ].join("\n");
   }
   return [
     link,
-    `Draft this Markdown document for the request below and publish a new version to the existing artifact via \`codexhost artifact\` (\`--artifact-id ${params.artifactId}\`, entry \`${params.entryPath}\`) instead of creating an unrelated file.`,
+    `Draft this Markdown document for the request below. First run \`codexhost artifact read ${params.artifactId} --json\` to inspect the current version and content, then publish a new version of entry \`${params.entryPath}\` via \`codexhost artifact update ${params.artifactId} --base-version <current-version> ...\` instead of creating an unrelated file.`,
     "",
     `Request: ${request}`,
   ].join("\n");

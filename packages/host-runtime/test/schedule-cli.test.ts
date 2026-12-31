@@ -786,6 +786,35 @@ describe("codexhost schedule CLI & guardrails", () => {
     }
   });
 
+  it.each(["2027-02-30T09:00:00Z", "0049-03-31 09:00:00+08:00"])(
+    "rejects an explicit-offset --at date rather than scheduling a different day or year: %s",
+    async (stamp) => {
+      const env = await setupScheduleCliEnv();
+      try {
+        const result = await cli(env.humanEnv, [
+          "schedule",
+          "create",
+          "--name",
+          "Impossible date",
+          "--prompt",
+          "good morning",
+          "--at",
+          stamp,
+          "--target",
+          "new",
+          "--harness",
+          "pi",
+          "--cwd",
+          "/tmp",
+        ]);
+        expect(result.code).toBe(1);
+        expect(JSON.parse(result.error).error.code).toBe("INVALID_ARGUMENT");
+      } finally {
+        await env.close();
+      }
+    },
+  );
+
   it("interprets offset-less --at in --tz and invalidates boundThreadId when --replace changes creation config", async () => {
     const env = await setupScheduleCliEnv();
     try {

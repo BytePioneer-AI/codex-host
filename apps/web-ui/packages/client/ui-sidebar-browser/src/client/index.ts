@@ -336,10 +336,10 @@ export function apply(ctx: Context): void {
     },
   }));
   const chromeExtensionStatus = createSnapshotStore<ChromeExtensionStatusSnapshot | null>(null);
-  const refreshChromeExtensionStatus = async (): Promise<void> => {
+  const refreshChromeExtensionStatus = async (refreshAppIcon = false): Promise<void> => {
     const next = await callSidebarBrowserRpc<ChromeExtensionStatusSnapshot>(
       CHROME_EXTENSION_STATUS_METHOD,
-      {},
+      refreshAppIcon ? { refreshAppIcon: true } : {},
     ).catch(() => undefined);
     if (next !== undefined) chromeExtensionStatus.set(next);
   };
@@ -608,6 +608,15 @@ export function apply(ctx: Context): void {
   ctx.inject(["remote"], (scope) => {
     void collabStore.refreshFromServer();
     void refreshChromeExtensionStatus();
+    if (typeof window !== "undefined" && "__CODEXHOST_DESKTOP_SHELL__" in window) {
+      scope.effect(() => {
+        const onIconChange = () => {
+          void refreshChromeExtensionStatus(true);
+        };
+        window.addEventListener("codexhost:app-icon-change", onIconChange);
+        return () => window.removeEventListener("codexhost:app-icon-change", onIconChange);
+      }, "ui-sidebar-browser.desktop-app-icon");
+    }
     scope.effect(
       () =>
         scope.remote.$on(SIDEBAR_BROWSER_COLLAB_CHANGED_EVENT, (raw: unknown) => {

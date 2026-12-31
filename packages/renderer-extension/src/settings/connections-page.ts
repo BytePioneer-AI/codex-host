@@ -1,16 +1,4 @@
-import {
-  harnessIdSchema,
-  type CodexInstallationState,
-  type CodexStatusResult,
-  type CodexhostError,
-  type HarnessAuthParams,
-  type HarnessAuthStatus,
-  type HarnessEnablementGetResult,
-  type HarnessEnablementSetResult,
-  type HarnessInstallationState,
-  type HarnessLaunchSettings,
-  type HarnessPluginDescriptor,
-} from "@codexhost/shared-contracts";
+import { harnessIdSchema, type HarnessPluginDescriptor } from "@codexhost/shared-contracts";
 
 import {
   getAgentGroupPreferenceStore,
@@ -25,7 +13,6 @@ import type {
 } from "../agent-selection-state.js";
 import { rendererAgentLabel } from "../renderer-agent-icon.js";
 import type { RemoteConnectionsControl } from "../remote-connections-control.js";
-import type { RendererAdapterStatus } from "../versioned-renderer-adapter.js";
 import { createConnectionEnablementSwitch } from "./connection-enablement.js";
 import {
   connectionDiagnosticText,
@@ -48,7 +35,12 @@ import { createConnectionUpdates } from "./connection-updates.js";
 import { createConnectionVersions } from "./connection-versions.js";
 import { clearAccountsPageSnapshot } from "./accounts-cache.js";
 import * as connectionsCache from "./connections-cache.js";
-import type { CliInstallationCache } from "./cli-installation-cache.js";
+import type {
+  RendererConnectionDiagnostics,
+  RendererConnectionHostSnapshot,
+  RendererConnectionSnapshot,
+} from "./connection-diagnostics-types.js";
+import { refreshHarnessConnection } from "./connection-refresh.js";
 import type { RendererSettingsPageDefinition, RendererSettingsPageMountContext } from "./core.js";
 import { invalidateDelegationCatalogCache } from "./delegation-page.js";
 import { harnessInstallStore } from "./harness-install-store.js";
@@ -66,68 +58,13 @@ import type { RendererSettingsMessages } from "./localization.js";
 export const CODEXHOST_GITHUB_ISSUES_NEW_URL =
   "https://github.com/BytePioneer-AI/codex-host/issues/new";
 
-export interface RendererConnectionAgentSnapshot {
-  readonly agent: ExternalRendererAgent;
-  readonly plugin?: HarnessPluginDescriptor;
-  readonly availability: RendererAgentAvailability;
-  readonly error: CodexhostError | null;
-  readonly webUiAvailable?: true;
-}
-
-export interface RendererConnectionCodexSnapshot {
-  readonly availability: RendererAgentAvailability;
-  readonly status: CodexStatusResult | null;
-  readonly error: CodexhostError | null;
-  readonly legacyFallback?: boolean;
-}
-
-export interface RendererConnectionHostSnapshot {
-  readonly hostId: string;
-  readonly active: boolean;
-  readonly codex?: RendererConnectionCodexSnapshot;
-  readonly agents: readonly RendererConnectionAgentSnapshot[];
-  readonly directoryError?: string;
-  readonly directoryUnsupported?: boolean;
-  readonly enablement?: HarnessEnablementGetResult;
-}
-
-export interface RendererConnectionSnapshot {
-  readonly adapter: RendererAdapterStatus;
-  readonly hosts: readonly RendererConnectionHostSnapshot[];
-}
-
-export interface RendererConnectionDiagnostics {
-  snapshot(): RendererConnectionSnapshot;
-  /** With a Host, wait for existing diagnostics and start a fresh post-mutation inspection. */
-  refresh(hostId?: string, credentialAccess?: "retry"): Promise<void>;
-  setHarnessEnabled?(
-    hostId: string,
-    agent: ExternalRendererAgent,
-    enabled: boolean,
-  ): Promise<HarnessEnablementSetResult | undefined>;
-  openWebUi?(hostId: string, agent: ExternalRendererAgent): Promise<void>;
-  installation?(
-    hostId: string,
-    agent: ExternalRendererAgent,
-    action: "check" | "update" | "install",
-    confirmedVersion?: string,
-  ): Promise<HarnessInstallationState>;
-  refreshCodex?(hostId: string): Promise<void>;
-  codexInstallation?(
-    hostId: string,
-    action: "check" | "install" | "update",
-    confirmedVersion?: string,
-  ): Promise<CodexInstallationState>;
-  readonly installationCache?: CliInstallationCache | undefined;
-  harnessAuth?(hostId: string, params: HarnessAuthParams): Promise<HarnessAuthStatus>;
-  getLaunchSettings?(hostId: string, agent: ExternalRendererAgent): Promise<HarnessLaunchSettings>;
-  setLaunchSettings?(
-    hostId: string,
-    agent: ExternalRendererAgent,
-    path: string | null,
-  ): Promise<HarnessLaunchSettings>;
-  subscribe(listener: () => void): () => void;
-}
+export type {
+  RendererConnectionAgentSnapshot,
+  RendererConnectionCodexSnapshot,
+  RendererConnectionDiagnostics,
+  RendererConnectionHostSnapshot,
+  RendererConnectionSnapshot,
+} from "./connection-diagnostics-types.js";
 
 function setCopyButtonLabel(button: HTMLButtonElement, label: string): void {
   button.replaceChildren(createRendererSettingsIcon("copy", 16), label);
@@ -1020,7 +957,7 @@ export function createConnectionsSettingsPage(
       bindMoreDropTarget(groupDisclosure.element);
       bindMoreDropTarget(moreZone);
 
-      const runRefresh = (): void => {
+      const runRefresh = (targetHostId?: string, targetAgent?: ExternalRendererAgent): void => {
         if (pending || !diagnostics) return;
         pending = true;
         refresh.disabled = true;
@@ -1029,49 +966,59 @@ export function createConnectionsSettingsPage(
           createRendererSettingsIcon("diagnose", 16),
           messages.connectionRefreshing,
         );
-        void context.runLatest(() => diagnostics.refresh(undefined, "retry"), {
-          success() {
-            installs?.clearErrors();
-            pending = false;
-            renderedInspector = null;
-            refresh.disabled = false;
-            refresh.replaceChildren(
-              createRendererSettingsIcon("diagnose", 16),
-              messages.connectionRefresh,
-            );
-            diagnostics.installationCache?.invalidateAll();
-            invalidateDelegationCatalogCache(document);
-            versions.invalidateAll();
-            codexVersions.invalidateAll();
-            render(diagnostics.snapshot());
-          },
-          failure(error) {
-            pending = false;
-            renderedInspector = null;
-            refresh.disabled = false;
-            refresh.replaceChildren(
-              createRendererSettingsIcon("diagnose", 16),
-              messages.connectionRefresh,
-            );
-            const snapshot = diagnostics.snapshot();
-            render({
-              ...snapshot,
-              hosts: snapshot.hosts.map((host) => ({
-                ...host,
-                agents: host.agents.map((agent) => ({
-                  ...agent,
-                  availability: "error",
-                  error: {
-                    code: "internalError",
-                    message: error instanceof Error ? error.message : String(error),
-                    retryable: true,
-                    stage: "request",
-                  },
+        const target =
+          targetHostId !== undefined && targetAgent !== undefined
+            ? { hostId: targetHostId, agent: targetAgent }
+            : null;
+        void context.runLatest(
+          () =>
+            target
+              ? refreshHarnessConnection(diagnostics, target.hostId, target.agent, "retry")
+              : diagnostics.refresh(undefined, "retry"),
+          {
+            success() {
+              installs?.clearErrors();
+              pending = false;
+              renderedInspector = null;
+              refresh.disabled = false;
+              refresh.replaceChildren(
+                createRendererSettingsIcon("diagnose", 16),
+                messages.connectionRefresh,
+              );
+              diagnostics.installationCache?.invalidateAll();
+              invalidateDelegationCatalogCache(document);
+              versions.invalidateAll();
+              codexVersions.invalidateAll();
+              render(diagnostics.snapshot());
+            },
+            failure(error) {
+              pending = false;
+              renderedInspector = null;
+              refresh.disabled = false;
+              refresh.replaceChildren(
+                createRendererSettingsIcon("diagnose", 16),
+                messages.connectionRefresh,
+              );
+              const snapshot = diagnostics.snapshot();
+              render({
+                ...snapshot,
+                hosts: snapshot.hosts.map((host) => ({
+                  ...host,
+                  agents: host.agents.map((agent) => ({
+                    ...agent,
+                    availability: "error",
+                    error: {
+                      code: "internalError",
+                      message: error instanceof Error ? error.message : String(error),
+                      retryable: true,
+                      stage: "request",
+                    },
+                  })),
                 })),
-              })),
-            });
+              });
+            },
           },
-        });
+        );
       };
 
       const syncSelectedInspector = (hostId: string, item: ConnectionListItem): void => {
@@ -1137,7 +1084,12 @@ export function createConnectionsSettingsPage(
                   onAuthChanged: () => {
                     clearAccountsPageSnapshot(document);
                     invalidateDelegationCatalogCache(document, parsedHarnessId.data);
-                    void currentDiagnostics?.refresh(hostId, "retry").catch(() => undefined);
+                    void refreshHarnessConnection(
+                      currentDiagnostics,
+                      hostId,
+                      parsedHarnessId.data,
+                      "retry",
+                    ).catch(() => undefined);
                   },
                 },
               );
@@ -1171,7 +1123,11 @@ export function createConnectionsSettingsPage(
           currentDiagnostics,
           existing,
           authPanelElement,
-          runRefresh,
+          () => {
+            const agent = item.agentSnapshot?.agent;
+            if (agent) runRefresh(hostId, agent);
+            else runRefresh();
+          },
           codexVersionPanel,
           () => {
             if (currentDiagnostics?.refreshCodex) {
@@ -1740,7 +1696,7 @@ export function createConnectionsSettingsPage(
           unsubscribeGroup();
         };
       }
-      refresh.addEventListener("click", runRefresh);
+      refresh.addEventListener("click", () => runRefresh());
       const unsubscribe = diagnostics.subscribe(scheduleRender);
       const unsubscribeInstalls = installs?.subscribe(scheduleRender);
       return () => {

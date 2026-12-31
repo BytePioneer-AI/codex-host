@@ -201,6 +201,10 @@ export const groupMemberSchema = z.object({
   roleSnapshot: threadRoleSnapshotSchema.optional(),
   harnessId: harnessIdSchema,
   status: groupMemberStatusSchema,
+  /** Consecutive terminal public failures on this seat, independent of membership. */
+  replyFailure: z
+    .object({ count: positiveInteger, triggerSeq: positiveInteger.optional() })
+    .optional(),
   projectless: z.boolean().optional(),
   showInSidebar: z.boolean().optional(),
   /** The room's creation flow made this member's Thread; absent for members added from
@@ -234,6 +238,10 @@ export const groupPendingWakeSchema = z.object({
 
 export const groupRoomRemoteHostSchema = z.object({
   hostId: nonblankString,
+  /** Room-owner peer IDs mapped to directly reachable viewer hosts for explicit navigation. */
+  memberHostIds: z
+    .record(remotePeerHostIdSchema, z.union([z.literal("local"), remotePeerHostIdSchema]))
+    .optional(),
   displayName: nonblankString,
   state: nonblankString.optional(),
   color: z.string().optional(),

@@ -345,7 +345,21 @@ export function createConsoleConnectionDiagnostics(
         ],
       };
     },
-    refresh: (_hostId, credentialAccess) => inspectAll(true, credentialAccess),
+    refresh: async (_hostId, credentialAccess, agentId) => {
+      if (agentId === undefined) return inspectAll(true, credentialAccess);
+      const id = harnessIdSchema.parse(agentId) as HarnessPluginDescriptor["id"];
+      if (!plugins.some((plugin) => plugin.id === id)) return;
+      availability.set(id, "checking");
+      publish();
+      await inspectOne(id, true, credentialAccess);
+    },
+    async refreshHarness(_hostId, agent, credentialAccess) {
+      const id = harnessIdSchema.parse(agent) as HarnessPluginDescriptor["id"];
+      if (!plugins.some((plugin) => plugin.id === id)) return;
+      availability.set(id, "checking");
+      publish();
+      await inspectOne(id, true, credentialAccess);
+    },
     async setHarnessEnabled(hostId, agent, enabled) {
       if (hostId !== "local" || !enablement?.writable) return undefined;
       const result = await client.setHarnessEnablement?.({ harnessId: agent, enabled });

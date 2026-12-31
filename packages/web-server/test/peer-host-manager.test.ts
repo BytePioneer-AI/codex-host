@@ -618,6 +618,8 @@ it("keeps an active event stream online across transient manifest refresh failur
   let firstStreamClosed = false;
   let manifestRequests = 0;
   let manifestMode: "ok" | "fail-once" | "updated" | "unauthorized" = "ok";
+  let nodeId: string | undefined;
+  let peerNodes: Record<string, string> | undefined;
   const openStreams: ServerResponse[] = [];
   const heartbeatTimers: NodeJS.Timeout[] = [];
   const server = createServer((req, res) => {
@@ -643,6 +645,8 @@ it("keeps an active event stream online across transient manifest refresh failur
           epoch,
           platform: process.platform,
           hostname: "refresh-peer",
+          nodeId,
+          peerNodes,
           homeDir: root,
           projects:
             manifestMode === "updated"
@@ -683,6 +687,7 @@ it("keeps an active event stream online across transient manifest refresh failur
     allowLoopback: true,
     streamIdleTimeoutMs: 5_000,
     manifestRefreshIntervalMs: 30,
+    localNodeId: "node-viewer",
   });
   t.after(() => {
     for (const timer of heartbeatTimers) clearInterval(timer);
@@ -723,11 +728,25 @@ it("keeps an active event stream online across transient manifest refresh failur
   assert.equal(peerClient.isStreamOnline, true);
 
   // Subsequent successful background refresh updates manifest projects without dropping the stream.
+  const groupChanges: string[] = [];
+  const unsubscribe = manager.onGroupChange((event) => groupChanges.push(event.hostId));
   manifestMode = "updated";
   for (let i = 0; i < 60 && (peerClient.manifest?.projects.length ?? 0) !== 1; i++) {
     await sleep(20);
   }
   assert.equal(peerClient.manifest?.projects.length, 1);
+  assert.deepEqual(groupChanges, []);
+
+  // Newly advertised routes must refresh open rooms even without a reconnect.
+  peerNodes = { "remote-peer:viewer": "node-viewer" };
+  await t.waitFor(() =>
+    assert.equal(manager.groupPeer(hostId)?.resolveMemberHostId?.("remote-peer:viewer"), "local"),
+  );
+  assert.deepEqual(groupChanges, [hostId]);
+  nodeId = "node-owner";
+  await t.waitFor(() => assert.equal(manager.hostIdForNodeId("node-owner"), hostId));
+  assert.deepEqual(groupChanges, [hostId, hostId]);
+  unsubscribe();
   assert.equal(streamConnections, 1);
   assert.equal(firstStreamClosed, false);
 

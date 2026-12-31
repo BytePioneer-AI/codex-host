@@ -198,7 +198,7 @@ export function createRemoteConnectionsPage(
       function render(): void {
         if (disposed || signal.aborted) return;
         localVersion.textContent = localLoaded
-          ? `${t("本机 codexhost", "Local codexhost")} ${local?.runningVersion ?? t("版本暂时无法读取", "version is temporarily unavailable")}`
+          ? `${t("本机 CodexHost", "Local CodexHost")} ${local?.runningVersion ?? t("版本暂时无法读取", "version is temporarily unavailable")}`
           : "";
         banner.hidden = !loadError;
         bannerText.textContent = loadError
@@ -568,12 +568,12 @@ export function createRemoteConnectionsPage(
                     row.stateError = null;
                     return removePackage
                       ? t(
-                          "远程服务和 codexhost 软件包已卸载",
-                          "Remote service and codexhost package uninstalled",
+                          "远程服务和 CodexHost 软件包已卸载",
+                          "Remote service and CodexHost package uninstalled",
                         )
                       : t(
-                          "远程服务已卸载，codexhost 软件包已保留",
-                          "Remote service uninstalled; codexhost package kept",
+                          "远程服务已卸载，CodexHost 软件包已保留",
+                          "Remote service uninstalled; CodexHost package kept",
                         );
                   },
                   true,

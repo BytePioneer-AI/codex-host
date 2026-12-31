@@ -74,54 +74,58 @@ describe("ArtifactBlankAiBar pure helpers", () => {
   });
 
   describe("buildBlankArtifactDraftPrompt", () => {
-    it("builds a Chinese document drafting prompt referencing artifactId, entryPath, and user request", () => {
-      const prompt = buildBlankArtifactDraftPrompt({
-        kind: "document",
-        artifactId: "art_01BLANKDOC00000000000001",
-        title: "架构评审 [草稿]",
-        entryPath: "document.md",
-        userRequest: "起草一份缓存层重构技术方案",
-        locale: "zh",
-      });
+    it("builds Chinese and English document/whiteboard prompts with positional artifact CLI syntax", () => {
+      const cases = [
+        {
+          kind: "document" as const,
+          artifactId: "art_01BLANKDOC00000000000001",
+          title: "架构评审 [草稿]",
+          entryPath: "document.md",
+          userRequest: "起草一份缓存层重构技术方案",
+          locale: "zh" as const,
+          link: "[架构评审 (草稿)](codexhost://artifact/art_01BLANKDOC00000000000001)",
+        },
+        {
+          kind: "document" as const,
+          artifactId: "art_01BLANKDOC00000000000001",
+          entryPath: "document.md",
+          userRequest: "Draft a cache layer refactor RFC",
+          locale: "en" as const,
+          link: "[document.md](codexhost://artifact/art_01BLANKDOC00000000000001)",
+        },
+        {
+          kind: "whiteboard" as const,
+          artifactId: "art_01BLANKWB000000000000002",
+          title: "订单流转图",
+          entryPath: "board.excalidraw",
+          userRequest: "画出支付与退款状态机",
+          locale: "zh" as const,
+          link: "[订单流转图](codexhost://artifact/art_01BLANKWB000000000000002)",
+        },
+        {
+          kind: "whiteboard" as const,
+          artifactId: "art_01BLANKWB000000000000002",
+          entryPath: "board.excalidraw",
+          userRequest: "Sketch microservice topology",
+          locale: "en" as const,
+          link: "[board.excalidraw](codexhost://artifact/art_01BLANKWB000000000000002)",
+        },
+      ];
 
-      expect(prompt).toContain(
-        "[架构评审 (草稿)](codexhost://artifact/art_01BLANKDOC00000000000001)",
-      );
-      expect(prompt).toContain("codexhost artifact");
-      expect(prompt).toContain("--artifact-id art_01BLANKDOC00000000000001");
-      expect(prompt).toContain("document.md");
-      expect(prompt).toContain("起草一份缓存层重构技术方案");
-    });
+      for (const { link, ...params } of cases) {
+        const prompt = buildBlankArtifactDraftPrompt(params);
+        const readCmd = `codexhost artifact read ${params.artifactId} --json`;
+        const updatePrefix = `codexhost artifact update ${params.artifactId} --base-version `;
 
-    it("builds a whiteboard drafting prompt instructing valid .excalidraw JSON output", () => {
-      const zhPrompt = buildBlankArtifactDraftPrompt({
-        kind: "whiteboard",
-        artifactId: "art_01BLANKWB000000000000002",
-        title: "订单流转图",
-        entryPath: "board.excalidraw",
-        userRequest: "画出支付与退款状态机",
-        locale: "zh",
-      });
-      expect(zhPrompt).toContain("[订单流转图](codexhost://artifact/art_01BLANKWB000000000000002)");
-      expect(zhPrompt).toContain(".excalidraw");
-      expect(zhPrompt).toContain("--artifact-id art_01BLANKWB000000000000002");
-      expect(zhPrompt).toContain("board.excalidraw");
-      expect(zhPrompt).toContain("画出支付与退款状态机");
-
-      const enPrompt = buildBlankArtifactDraftPrompt({
-        kind: "whiteboard",
-        artifactId: "art_01BLANKWB000000000000002",
-        entryPath: "board.excalidraw",
-        userRequest: "Sketch microservice topology",
-        locale: "en",
-      });
-      expect(enPrompt).toContain(
-        "[board.excalidraw](codexhost://artifact/art_01BLANKWB000000000000002)",
-      );
-      expect(enPrompt).toContain(".excalidraw");
-      expect(enPrompt).toContain("codexhost artifact");
-      expect(enPrompt).toContain("--artifact-id art_01BLANKWB000000000000002");
-      expect(enPrompt).toContain("Sketch microservice topology");
+        expect(prompt).toContain(link);
+        expect(prompt).not.toContain("--artifact-id");
+        expect(prompt).toContain(readCmd);
+        expect(prompt).toContain(updatePrefix);
+        expect(prompt.indexOf(readCmd)).toBeLessThan(prompt.indexOf(updatePrefix));
+        expect(prompt).toContain(params.entryPath);
+        expect(prompt).toContain(params.userRequest);
+        if (params.kind === "whiteboard") expect(prompt).toContain(".excalidraw");
+      }
     });
 
     it("returns empty string when user request is blank", () => {

@@ -536,6 +536,10 @@ describe("npm package release", () => {
       );
       expect(nativeNotices).toContain("xcap 0.9.8");
       expect(nativeNotices).toContain("Apache License");
+      expect(notice).toContain("licenses/BotArk-LICENSE.txt");
+      expect(await readFile(path.join(output, "licenses/BotArk-LICENSE.txt"), "utf8")).toContain(
+        "Copyright (c) 2026 BotHub contributors",
+      );
     } finally {
       await rm(output, { recursive: true, force: true });
     }

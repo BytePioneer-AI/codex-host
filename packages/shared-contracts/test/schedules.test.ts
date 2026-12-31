@@ -204,6 +204,27 @@ describe("schedules-pure time engine & contracts", () => {
     ).toBe(false);
   });
 
+  it.each(["2027-02-29T09:00:00Z", "2027-02-30T09:00:00Z", "2027-04-31T09:00:00+08:00"])(
+    "rejects impossible calendar dates with explicit offsets: %s",
+    (stamp) => {
+      expect(parseZonedIsoTimestamp(stamp, "Asia/Shanghai")).toBeNull();
+    },
+  );
+
+  it("does not let a space separator reinterpret a pre-epoch year as a future year", () => {
+    expect(parseZonedIsoTimestamp("0049-03-31 09:00:00+08:00", "UTC")).toBeNull();
+    expect(parseZonedIsoTimestamp("0049-03-31T09:00:00+08:00", "UTC")).toBeNull();
+  });
+
+  it.each([
+    ["2028-02-29T09:00:00Z", "2028-02-29T09:00:00Z"],
+    ["2028-02-29 09:00:00+0800", "2028-02-29T01:00:00Z"],
+    ["2027-04-30 09:00:00+08:00", "2027-04-30T01:00:00Z"],
+    ["2027-04-30T09:00:00+08:00", "2027-04-30T01:00:00Z"],
+  ])("preserves valid absolute timestamps: %s", (stamp, utc) => {
+    expect(parseZonedIsoTimestamp(stamp, "America/New_York")).toBe(Date.parse(utc));
+  });
+
   it("jumps directly across multi-year offline gaps without stalling", () => {
     const start = performance.now();
     // 10 years offline on a 5-minute interval

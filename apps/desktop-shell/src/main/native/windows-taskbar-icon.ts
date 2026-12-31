@@ -31,12 +31,22 @@ function removePin(pinned: string, expected: fs.BigIntStats): boolean {
   }
 }
 
-/** Explorer takes the group icon from the matching Start menu link ahead of the window icon. */
-export function syncWindowsTaskbarIcon(
-  { app, shell }: Pick<TrayMenuElectron, "app" | "shell">,
+/** Only a Start menu change requires rebuilding Explorer's taskbar button. */
+export function syncWindowsShortcutIcons(
+  electron: Pick<TrayMenuElectron, "app" | "shell">,
   preset: AppIconPreset,
 ): boolean {
-  if (!app.isPackaged) return false;
+  if (!electron.app.isPackaged) return false;
+  const taskbarChanged = syncShortcut(electron, preset, "startMenu");
+  syncShortcut(electron, preset, "desktop");
+  return taskbarChanged;
+}
+
+function syncShortcut(
+  { app, shell }: Pick<TrayMenuElectron, "app" | "shell">,
+  preset: AppIconPreset,
+  location: "startMenu" | "desktop",
+): boolean {
   try {
     const exe = app.getPath("exe");
     const shellDir = path.dirname(exe);
@@ -46,26 +56,25 @@ export function syncWindowsTaskbarIcon(
     }
 
     const appData = app.getPath("appData");
-    const link = path.join(
-      appData,
-      "Microsoft",
-      "Windows",
-      "Start Menu",
-      "Programs",
-      "CodexHost.lnk",
-    );
+    const directory =
+      location === "desktop"
+        ? app.getPath("desktop")
+        : path.join(appData, "Microsoft", "Windows", "Start Menu", "Programs");
+    const link = path.join(directory, "CodexHost.lnk");
     const stat = fs.lstatSync(link, { bigint: true, throwIfNoEntry: false });
     if (!stat?.isFile() || stat.ino === 0n || stat.nlink > 2n) return false;
     const shortcut = shell.readShortcutLink(link);
     const launcher = path.join(root, "bin", "codexhost-start.exe");
-    if (
-      shortcut.appUserModelId !== SHELL_BUNDLE_ID ||
-      shortcut.args ||
-      (!samePath(shortcut.target, exe) && !samePath(shortcut.target, launcher)) ||
-      (shortcut.iconIndex ?? 0) !== 0
-    ) {
-      return false;
-    }
+    // The installer leaves the desktop link ungrouped. Only the Start menu entry
+    // can be retargeted to the shell by Electron's notification registration.
+    const owned =
+      location === "desktop"
+        ? !shortcut.appUserModelId &&
+          samePath(shortcut.target, launcher) &&
+          samePath(shortcut.cwd ?? "", root)
+        : shortcut.appUserModelId === SHELL_BUNDLE_ID &&
+          (samePath(shortcut.target, exe) || samePath(shortcut.target, launcher));
+    if (!owned || shortcut.args || (shortcut.iconIndex ?? 0) !== 0) return false;
 
     // Leave user-selected icons alone. Classic inherits the target's embedded icon.
     const icons = path.join(shellDir, "resources", "app", "shell", "icons");
@@ -90,7 +99,7 @@ export function syncWindowsTaskbarIcon(
     if (icon ? samePath(current, icon) : inherited) return false;
     if (icon && !fs.lstatSync(icon, { throwIfNoEntry: false })?.isFile()) return false;
 
-    // Electron reopens the path on update. Pin the verified file outside the Start menu
+    // Electron reopens the path on update. Pin the verified file outside the shortcut folder
     // so an installer replacing the entry cannot redirect the write to its new shortcut.
     const pinned = path.join(appData, `.codexhost-${randomUUID()}.lnk`);
     const matchesPinnedFile = (file: fs.BigIntStats) =>

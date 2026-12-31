@@ -101,7 +101,11 @@ function createConversationCtx(sessionId = "sess-1", cwd = "/workspace/demo"): C
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => {
-    setTimeout(resolve, 0);
+    if (typeof requestAnimationFrame === "function") {
+      queueMicrotask(() => requestAnimationFrame(() => resolve()));
+    } else {
+      setTimeout(resolve, 0);
+    }
   });
 }
 
@@ -826,5 +830,191 @@ describe("WebExtensionApi conversation.observeMessages", () => {
     host.dispose();
     expect(msg.seat.querySelector("[data-cx-web-ext-mount]")).toBeNull();
     expect(msg.seat.querySelector("[data-cx-web-ext-message-slot]")).toBeNull();
+  });
+
+  it("delivers hidden-document mutations by microtask and cancels queued microtasks on teardown", async () => {
+    const raf = vi.fn(() => 1);
+    vi.stubGlobal("requestAnimationFrame", raf);
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const queued: Array<() => void> = [];
+    const queue = vi.spyOn(globalThis, "queueMicrotask").mockImplementation((callback) => {
+      queued.push(() => callback());
+    });
+    try {
+      const { flow } = createConversationShell("sess-1");
+      const managed = createWebExtensionApi({
+        ctx: createConversationCtx("sess-1"),
+        document,
+        entry: createEntry("hidden-ext"),
+        rpc: createMockRpc(),
+        onSettingsRevisionObserved: () => undefined,
+      });
+      cleanupHandles.push(() => managed.reclaim());
+      const seen: string[] = [];
+      managed.api.conversation!.observeMessages((msg) => {
+        seen.push(msg.nodeKey);
+        msg.mount().container.textContent = msg.nodeKey;
+      });
+      queued.length = 0;
+
+      const first = createAssistantSeat({
+        nodeKey: "a-hidden-1",
+        turn: 1,
+        text: "Hidden delivery",
+        streaming: false,
+        messageId: "msg-hidden-1",
+      });
+      flow.append(first.seat);
+      const extra = document.createElement("p");
+      extra.textContent = "coalesced hidden mutation";
+      first.markdownRoot.append(extra);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(queued).toHaveLength(1);
+      expect(seen).toEqual([]);
+      queued.splice(0).forEach((task) => task());
+      expect(seen).toEqual(["a-hidden-1"]);
+      expect(raf).not.toHaveBeenCalled();
+
+      const second = createAssistantSeat({
+        nodeKey: "a-hidden-2",
+        turn: 2,
+        text: "Cancelled hidden delivery",
+        streaming: false,
+        messageId: "msg-hidden-2",
+      });
+      flow.append(second.seat);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(queued).toHaveLength(1);
+      managed.reclaim();
+      queued.splice(0).forEach((task) => task());
+      expect(seen).toEqual(["a-hidden-1"]);
+      expect(raf).not.toHaveBeenCalled();
+    } finally {
+      hidden.mockRestore();
+      queue.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("migrates a pending animation frame to a microtask when the page becomes hidden", async () => {
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextFrame = 1;
+    const raf = vi.fn((callback: FrameRequestCallback) => {
+      const id = nextFrame++;
+      frames.set(id, callback);
+      return id;
+    });
+    const cancel = vi.fn((id: number) => {
+      frames.delete(id);
+    });
+    vi.stubGlobal("requestAnimationFrame", raf);
+    vi.stubGlobal("cancelAnimationFrame", cancel);
+    let pageHidden = false;
+    const visibility = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockImplementation(() => (pageHidden ? "hidden" : "visible"));
+    const hidden = vi.spyOn(document, "hidden", "get").mockImplementation(() => pageHidden);
+    try {
+      const { flow } = createConversationShell("sess-1");
+      const managed = createWebExtensionApi({
+        ctx: createConversationCtx("sess-1"),
+        document,
+        entry: createEntry("migrate-ext"),
+        rpc: createMockRpc(),
+        onSettingsRevisionObserved: () => undefined,
+      });
+      cleanupHandles.push(() => managed.reclaim());
+      const seen: string[] = [];
+      managed.api.conversation!.observeMessages((msg) => {
+        seen.push(msg.nodeKey);
+        msg.mount().container.textContent = msg.nodeKey;
+      });
+
+      const seat = createAssistantSeat({
+        nodeKey: "a-migrated-1",
+        turn: 1,
+        text: "Migrated delivery",
+        streaming: false,
+        messageId: "msg-migrated-1",
+      });
+      flow.append(seat.seat);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(raf).toHaveBeenCalledTimes(1);
+      expect(frames.size).toBe(1);
+      expect(seen).toEqual([]);
+
+      pageHidden = true;
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(frames.size).toBe(0);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(seen).toEqual(["a-migrated-1"]);
+      expect(raf).toHaveBeenCalledTimes(1);
+    } finally {
+      visibility.mockRestore();
+      hidden.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("coalesces rapid mutations into one animation frame and cancels pending frames on cleanup", async () => {
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextFrame = 1;
+    const raf = vi.fn((callback: FrameRequestCallback) => {
+      const id = nextFrame++;
+      frames.set(id, callback);
+      return id;
+    });
+    const cancel = vi.fn((id: number) => {
+      frames.delete(id);
+    });
+    vi.stubGlobal("requestAnimationFrame", raf);
+    vi.stubGlobal("cancelAnimationFrame", cancel);
+    try {
+      const { flow } = createConversationShell("sess-1");
+      const managed = createWebExtensionApi({
+        ctx: createConversationCtx("sess-1"),
+        document,
+        entry: createEntry("coalesce-ext"),
+        rpc: createMockRpc(),
+        onSettingsRevisionObserved: () => undefined,
+      });
+      cleanupHandles.push(() => managed.reclaim());
+      const seen: string[] = [];
+      managed.api.conversation!.observeMessages((msg) => {
+        seen.push(msg.nodeKey);
+        msg.mount().container.textContent = msg.nodeKey;
+      });
+      expect(seen).toEqual([]);
+
+      const seat = createAssistantSeat({
+        nodeKey: "a-1",
+        turn: 1,
+        text: "First",
+        streaming: false,
+        messageId: "msg-1",
+      });
+      flow.append(seat.seat);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(raf).toHaveBeenCalledTimes(1);
+      expect(seen).toEqual([]);
+      const secondParagraph = document.createElement("p");
+      secondParagraph.textContent = "second independent mutation";
+      seat.markdownRoot.append(secondParagraph);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(raf).toHaveBeenCalledTimes(1);
+      expect(seen).toEqual([]);
+
+      const firstFrame = frames.entries().next().value as [number, FrameRequestCallback];
+      frames.delete(firstFrame[0]);
+      firstFrame[1](performance.now());
+      expect(seen).toEqual(["a-1"]);
+
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      managed.reclaim();
+      expect(cancel).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

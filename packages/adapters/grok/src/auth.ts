@@ -9,7 +9,7 @@ import {
   type AuthSlotStore,
   type HarnessAuthCapability,
 } from "@codexhost/harness-adapter";
-import { commandInvocation } from "@codexhost/harness-discovery";
+import { commandInvocation, runInstallationCommand } from "@codexhost/harness-discovery";
 import {
   harnessAuthStatusSchema,
   harnessIdSchema,
@@ -20,14 +20,16 @@ import {
   type HarnessAuthStatus,
 } from "@codexhost/shared-contracts";
 
-import { resolveGrokHome } from "./grok-credits.js";
+import { findUnifiedGrokAuthEntry, resolveGrokHome } from "./grok-credits.js";
 
 const GROK_HARNESS_ID = harnessIdSchema.parse("grok");
 const GROK_DEVICE_METHOD_ID = "grok-device";
 const GROK_API_KEY_METHOD_ID = "grok-api-key";
+const GROK_NATIVE_READONLY_ACCOUNT_ID = "grok-native-readonly";
 const AUTH_JSON_FILE = "auth.json";
 const API_KEY_SECRET_FILE = "secret.json";
 const LOGIN_START_PROBE_MS = 2_500;
+const STATUS_PROBE_TIMEOUT_MS = 3_000;
 const DEFAULT_LOGIN_TIMEOUT_MS = 5 * 60_000;
 const LOGOUT_TIMEOUT_MS = 15_000;
 const KILL_GRACE_MS = 2_000;
@@ -179,35 +181,94 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function extractGrokAuthIdentity(raw: Buffer | string): {
+interface GrokAuthIdentity {
   email?: string;
   userId?: string;
   label: string;
-} | null {
+}
+
+type LiveGrokAuthState =
+  | { kind: "xai-oauth"; content: Buffer; identity: GrokAuthIdentity }
+  | { kind: "unified-oidc"; identity: GrokAuthIdentity }
+  | { kind: "none" };
+
+function identityFromRecord(value: Record<string, unknown>, fallback: string): GrokAuthIdentity {
+  const email =
+    typeof value.email === "string" && value.email.trim() ? value.email.trim() : undefined;
+  const rawUserId = typeof value.user_id === "string" ? value.user_id : value.userId;
+  const userId = typeof rawUserId === "string" && rawUserId.trim() ? rawUserId.trim() : undefined;
+  return {
+    ...(email ? { email } : {}),
+    ...(userId ? { userId } : {}),
+    label: email ?? userId ?? fallback,
+  };
+}
+
+export function extractGrokAuthIdentity(raw: Buffer | string): GrokAuthIdentity | null {
   try {
     const parsed = JSON.parse(Buffer.isBuffer(raw) ? raw.toString("utf8") : raw) as unknown;
     if (!isRecord(parsed)) return null;
-    const entries = Object.entries(parsed).filter(
+    const match = Object.entries(parsed).find(
       ([issuer, value]) =>
         (issuer === "https://auth.x.ai" || issuer.startsWith("https://auth.x.ai::")) &&
         isRecord(value) &&
         typeof value.key === "string" &&
         value.key.length > 0,
     );
-    if (entries.length === 0) return null;
-    const [, value] = entries[0]!;
-    if (!isRecord(value)) return null;
-    const email =
-      typeof value.email === "string" && value.email.trim() ? value.email.trim() : undefined;
-    const userId =
-      typeof value.user_id === "string" && value.user_id.trim() ? value.user_id.trim() : undefined;
-    return {
-      ...(email ? { email } : {}),
-      ...(userId ? { userId } : {}),
-      label: email ?? userId ?? "Grok OAuth",
-    };
+    return match && isRecord(match[1]) ? identityFromRecord(match[1], "Grok OAuth") : null;
   } catch {
     return null;
+  }
+}
+
+async function probeGrokCliAuthStatus(
+  resolveExecutable: (environment: NodeJS.ProcessEnv) => string,
+  environment: NodeJS.ProcessEnv,
+  grokHome: string,
+): Promise<GrokAuthIdentity | null> {
+  const probeEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...environment,
+    GROK_HOME: grokHome,
+    NO_OPEN_BROWSER: "1",
+  };
+  for (const key of Object.keys(probeEnv)) {
+    if (
+      key === "XAI_API_KEY" ||
+      key === "GROK_API_KEY" ||
+      key === "GROK_TOKEN" ||
+      /^CODEXHOST_(CLIENT|RUNTIME)_/iu.test(key) ||
+      probeEnv[key] === undefined
+    ) {
+      delete probeEnv[key];
+    }
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const commandPromise = runInstallationCommand(
+      resolveExecutable(probeEnv),
+      ["status"],
+      probeEnv,
+      STATUS_PROBE_TIMEOUT_MS,
+    );
+    commandPromise.catch(() => {});
+    const output = await Promise.race([
+      commandPromise,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), STATUS_PROBE_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+    if (output === null) return null;
+    const parsed = JSON.parse(stripAnsi(output).trim()) as unknown;
+    if (!isRecord(parsed) || parsed.isAuthenticated !== true || parsed.hasAccessToken === false)
+      return null;
+    if (parsed.status === "unauthenticated" || parsed.status === "logged_out") return null;
+    return identityFromRecord(parsed, "Grok Account");
+  } catch {
+    return null;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -269,7 +330,7 @@ async function atomicWritePrivateFile(filePath: string, content: string | Buffer
   }
 }
 
-async function readLiveGrokAuthJson(grokHome: string): Promise<Buffer | null> {
+async function readLiveGrokAuthState(grokHome: string): Promise<LiveGrokAuthState> {
   const authPath = path.join(grokHome, AUTH_JSON_FILE);
   try {
     const stats = await lstat(authPath);
@@ -277,12 +338,29 @@ async function readLiveGrokAuthJson(grokHome: string): Promise<Buffer | null> {
       throw new Error("Refusing non-regular Grok auth.json file");
     }
     const content = await readFile(authPath);
-    if (!extractGrokAuthIdentity(content)) return null;
-    return content;
+    const identity = extractGrokAuthIdentity(content);
+    if (identity) return { kind: "xai-oauth", content, identity };
+    try {
+      const unified = findUnifiedGrokAuthEntry(JSON.parse(content.toString("utf8")) as unknown);
+      if (unified) {
+        return {
+          kind: "unified-oidc",
+          identity: identityFromRecord(unified, "Grok Account (OIDC)"),
+        };
+      }
+    } catch {
+      // Ignore malformed JSON; caller falls back to none / CLI probe.
+    }
+    return { kind: "none" };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { kind: "none" };
     throw error;
   }
+}
+
+async function readLiveGrokAuthJson(grokHome: string): Promise<Buffer | null> {
+  const state = await readLiveGrokAuthState(grokHome);
+  return state.kind === "xai-oauth" ? state.content : null;
 }
 
 async function removeLiveGrokAuthJson(grokHome: string): Promise<void> {
@@ -556,8 +634,11 @@ export class GrokAuthCapability implements HarnessAuthCapability {
     await this.resolveRuntimeOverlay();
     const env = this.#deps.environment();
     const grokHome = this.#grokHome(env);
-    const liveAuth = await readLiveGrokAuthJson(grokHome).catch(() => null);
-    const liveIdentity = liveAuth ? extractGrokAuthIdentity(liveAuth) : null;
+    const liveState = await readLiveGrokAuthState(grokHome).catch((): LiveGrokAuthState => ({
+      kind: "none",
+    }));
+    const liveAuth = liveState.kind === "xai-oauth" ? liveState.content : null;
+    const liveIdentity = liveState.kind === "xai-oauth" ? liveState.identity : null;
     const envApiKey = env.XAI_API_KEY?.trim() || env.GROK_API_KEY?.trim() || env.GROK_TOKEN?.trim();
 
     const accounts: HarnessAuthAccount[] = [];
@@ -584,7 +665,7 @@ export class GrokAuthCapability implements HarnessAuthCapability {
           authKind: slot.authKind,
           active: isActive && slotAvailable,
           removable: true,
-          switchable: true,
+          switchable: liveState.kind !== "unified-oidc",
           ...(slot.cachedQuotaSummary ? { cachedQuotaSummary: slot.cachedQuotaSummary } : {}),
           updatedAt: slot.updatedAt,
         });
@@ -604,7 +685,12 @@ export class GrokAuthCapability implements HarnessAuthCapability {
         removable: true,
         switchable: false,
       });
-    } else if (!authenticated && envApiKey && !this.#runtimeOverlay.suppressEnvApiKeys) {
+    } else if (
+      !authenticated &&
+      envApiKey &&
+      !this.#runtimeOverlay.suppressEnvApiKeys &&
+      liveState.kind !== "unified-oidc"
+    ) {
       authenticated = true;
       activeAccountId = "grok-env-api-key";
       accounts.unshift({
@@ -616,6 +702,24 @@ export class GrokAuthCapability implements HarnessAuthCapability {
         removable: false,
         switchable: false,
       });
+    } else if (!authenticated) {
+      const readonlyIdentity =
+        liveState.kind === "unified-oidc"
+          ? liveState.identity
+          : await probeGrokCliAuthStatus(this.#deps.resolveExecutable, env, grokHome);
+      if (readonlyIdentity) {
+        authenticated = true;
+        activeAccountId = GROK_NATIVE_READONLY_ACCOUNT_ID;
+        accounts.unshift({
+          id: activeAccountId,
+          label: readonlyIdentity.label,
+          ...(readonlyIdentity.email ? { email: readonlyIdentity.email } : {}),
+          authKind: "oauth",
+          active: true,
+          removable: false,
+          switchable: false,
+        });
+      }
     }
 
     return harnessAuthStatusSchema.parse({
@@ -1044,6 +1148,10 @@ export class GrokAuthCapability implements HarnessAuthCapability {
       if (!targetSlot) {
         throw new Error(`Grok Account slot '${accountId}' does not exist`);
       }
+      const liveState = await readLiveGrokAuthState(grokHome);
+      if (liveState.kind === "unified-oidc") {
+        throw new Error("Cannot switch accounts while a read-only native Grok login is active");
+      }
       if (index.activeSlotId === accountId) {
         if (targetSlot.authKind === "oauth") {
           const liveAuth = await readLiveGrokAuthJson(grokHome);
@@ -1129,6 +1237,9 @@ export class GrokAuthCapability implements HarnessAuthCapability {
   }
 
   async #logout(accountId?: string): Promise<HarnessAuthStatus> {
+    if (accountId === GROK_NATIVE_READONLY_ACCOUNT_ID) {
+      return this.#status();
+    }
     if (accountId !== undefined) {
       const index = this.#store ? await this.#store.readIndex() : undefined;
       const isActiveNative = accountId === "grok-native-oauth" && (!index || !index.activeSlotId);
@@ -1158,7 +1269,10 @@ export class GrokAuthCapability implements HarnessAuthCapability {
     const isApiKeyActive =
       activeSlot?.authKind === "api-key" || Boolean(this.#runtimeOverlay.apiKey);
 
-    if (!isApiKeyActive) {
+    const liveState = await readLiveGrokAuthState(grokHome).catch((): LiveGrokAuthState => ({
+      kind: "none",
+    }));
+    if (!isApiKeyActive && liveState.kind === "xai-oauth") {
       try {
         const executable = this.#deps.resolveExecutable(env);
         await runGrokLogoutCommand(executable, { ...env, GROK_HOME: grokHome });
@@ -1166,6 +1280,8 @@ export class GrokAuthCapability implements HarnessAuthCapability {
         // Fallback cleanup removes auth.json even if CLI is unavailable.
       }
       await removeLiveGrokAuthJson(grokHome);
+    } else if (!isApiKeyActive && !activeSlot && accountId === undefined) {
+      return this.#buildStatus();
     }
 
     if (this.#store) {

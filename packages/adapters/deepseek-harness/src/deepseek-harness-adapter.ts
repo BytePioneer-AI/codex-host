@@ -26,6 +26,7 @@ import {
   type HarnessId,
 } from "@codexhost/shared-contracts";
 
+import { WINDOWS_ROOT_EXITED_PATTERN } from "./executable.js";
 import {
   DeepSeekGenerationProbeError,
   hasDeepSeekModernAuthenticationFingerprint,
@@ -44,6 +45,75 @@ const EXTERNAL_MODERN_WEB_MESSAGE =
   "检测到配置的端点上已有 DeepSeek Harness Modern Web 实例，但当前 codexhost 实例没有其认证凭据。请关闭该 DSH Web 实例，然后重新运行连接诊断。\nA DeepSeek Harness Modern Web instance is listening at the configured endpoint, but this codexhost instance does not have its authentication credentials. Close that DSH Web instance, then run connection diagnostics again.";
 
 const MAX_CLEANUP_DIAGNOSTIC_LENGTH = 400;
+const REUSED_CLEANUP_FAILURE_NOTICE =
+  "Reused previous unconfirmed process cleanup failure; restart the Host to probe again (沿用了上次未确认的进程清理失败，请重启 Host 后再重新探测).";
+const SAFE_ERROR_CODE_PATTERN = /^[A-Za-z0-9_-]{1,32}$/u;
+const CLEANUP_REASON_MATCHERS: readonly (readonly [RegExp, string])[] = [
+  [/did not close within cleanup bounds/u, "closeTimeout"],
+  [/stage=queue/u, "taskkillQueueTimeout"],
+  [/stage=taskkill/u, "taskkillTimeout"],
+  [WINDOWS_ROOT_EXITED_PATTERN, "rootExited"],
+  [/Windows SystemRoot is unavailable/u, "systemRootUnavailable"],
+  [/exited with status (\d+)/u, "taskkillExit$1"],
+  [/exited with status 128 \(reason=(rootNotFound|emptyOutput|unmatchedOutput)(?:[,)])/u, "$1"],
+  [/terminated with signal ([A-Za-z0-9]+)/u, "taskkillSignal$1"],
+];
+
+function probeFailureLabel(error: DeepSeekGenerationProbeError): string {
+  if (error.message.includes("timed out")) return `${error.code}: timed out`;
+  if (error.message.includes("bounded output limit")) return `${error.code}: output limit exceeded`;
+  if (error.message.includes("piped output")) return `${error.code}: missing piped output`;
+  return error.code === "cancelled" ? "cancelled" : error.code;
+}
+
+function probeCleanupReasonCodes(values: readonly unknown[]): string[] {
+  const reasons = new Set<string>();
+  const visit = (value: unknown, depth: number): void => {
+    if (depth > 4) return;
+    if (value instanceof AggregateError) {
+      for (const item of value.errors) visit(item, depth + 1);
+      return;
+    }
+    if (!(value instanceof Error)) return;
+    const code = Reflect.get(value, "code");
+    if (
+      (typeof code === "string" || typeof code === "number") &&
+      SAFE_ERROR_CODE_PATTERN.test(String(code))
+    ) {
+      reasons.add(String(code));
+    }
+    for (const [pattern, replacement] of CLEANUP_REASON_MATCHERS) {
+      const match = pattern.exec(value.message);
+      if (match) reasons.add(match[1] ? replacement.replace("$1", match[1]) : replacement);
+    }
+    if (value.cause !== undefined) visit(value.cause, depth + 1);
+  };
+  for (const value of values) visit(value, 0);
+  return [...reasons];
+}
+
+function formatProbeCleanupFailure(error: DeepSeekGenerationProbeError): {
+  diagnostic: string;
+  message: string;
+} {
+  const aggregate = error.cause instanceof AggregateError ? error.cause.errors : [];
+  const initial = aggregate[0];
+  const probeCode = initial instanceof DeepSeekGenerationProbeError ? initial.code : undefined;
+  const cleanupReasons = probeCleanupReasonCodes(aggregate.slice(1));
+  const cleanupToken =
+    cleanupReasons.length > 0 ? `cleanupFailed:${cleanupReasons.join(",")}` : "cleanupFailed";
+  const rawDiagnostic = `${probeCode ? `probe=${probeCode}` : error.code};cleanup=${cleanupToken}`;
+  const diagnostic =
+    rawDiagnostic.length <= MAX_CLEANUP_DIAGNOSTIC_LENGTH
+      ? rawDiagnostic
+      : `${rawDiagnostic.slice(0, MAX_CLEANUP_DIAGNOSTIC_LENGTH - 3)}...`;
+  const reasonSuffix = cleanupReasons.length > 0 ? ` (${cleanupReasons.join(", ")})` : "";
+  const message =
+    initial instanceof DeepSeekGenerationProbeError
+      ? `DeepSeek Harness version probe failed (${probeFailureLabel(initial)}) and process cleanup did not complete${reasonSuffix}`
+      : error.message;
+  return { diagnostic, message };
+}
 
 function cleanupFailureDiagnostic(error: unknown): string {
   const parts: string[] = [];
@@ -343,7 +413,7 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
     if (this.#terminalFailure) {
       return Promise.resolve({
         status: this.#terminalFailure.code === "notInstalled" ? "notInstalled" : "unavailable",
-        error: this.#terminalFailure,
+        error: this.#reusedTerminalFailure(Date.now()),
       });
     }
     if (!refresh) {
@@ -438,9 +508,13 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
           stage: "version",
           durationMs: Math.max(0, Date.now() - startedAt),
         } satisfies HarnessError;
+        const alreadyTerminal = this.#terminalFailure !== undefined;
         if (this.#closed || signal.aborted) this.#cleanupFailed = true;
         else this.#terminalFailure ??= failure;
-        throw new DelegateSelectionError(this.#terminalFailure ?? failure, "availability");
+        throw new DelegateSelectionError(
+          alreadyTerminal && !this.#closed ? this.#reusedTerminalFailure(startedAt) : failure,
+          "availability",
+        );
       }
       if (signal.aborted) throw new DelegateSelectionError(closedError(), "availability");
       const failure = this.#selectionError(error);
@@ -486,7 +560,7 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
   #select(refresh: boolean): Promise<DelegateOwner> {
     if (this.#closed) return Promise.reject(new DelegateSelectionError(closedError()));
     if (this.#terminalFailure) {
-      return Promise.reject(new DelegateSelectionError(this.#terminalFailure));
+      return Promise.reject(new DelegateSelectionError(this.#reusedTerminalFailure(Date.now())));
     }
     if (this.#delegate) return Promise.resolve(this.#delegate);
     if (this.#selection) return this.#selection.promise;
@@ -537,11 +611,14 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
   }
 
   async #performSelection(signal: AbortSignal): Promise<DelegateOwner> {
+    const callStartedAt = Date.now();
     while (this.#retiring) {
       await this.#retiring;
     }
     if (this.#closed || signal.aborted) throw new DelegateSelectionError(closedError());
-    if (this.#terminalFailure) throw new DelegateSelectionError(this.#terminalFailure);
+    if (this.#terminalFailure) {
+      throw new DelegateSelectionError(this.#reusedTerminalFailure(callStartedAt));
+    }
     const startedAt = Date.now();
     const executable = await this.#probeExecutableAndEndpoint(signal);
     try {
@@ -690,15 +767,27 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
     return new DelegateSelectionError(this.#terminalFailure ?? failure);
   }
 
+  #reusedTerminalFailure(startedAt: number): HarnessError {
+    const previous = this.#terminalFailure!;
+    return {
+      ...previous,
+      message: `${previous.message.replace(/\.+$/u, "")}. ${REUSED_CLEANUP_FAILURE_NOTICE}`,
+      durationMs: Math.max(0, Date.now() - startedAt),
+    };
+  }
+
   #selectionError(error: unknown): HarnessError {
     if (this.#closed) return closedError();
     if (error instanceof DelegateSelectionError) return error.harnessError;
     if (error instanceof DeepSeekGenerationProbeError) {
+      const formatted = error.cleanupFailed
+        ? formatProbeCleanupFailure(error)
+        : { diagnostic: error.code, message: error.message };
       return {
         code: error.code === "cancelled" ? "unavailable" : error.code,
-        message: error.message,
+        message: formatted.message,
         retryable: error.retryable,
-        diagnostic: error.code,
+        diagnostic: formatted.diagnostic,
         ...(error.stderrTail ? { stderrTail: error.stderrTail } : {}),
       };
     }

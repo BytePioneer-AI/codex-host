@@ -453,7 +453,7 @@ describe("platform packagers", () => {
     expect(code).toContain("ExecAndLogOutput(");
     expect(code).toContain("ewWaitUntilTerminated, ResultCode, nil");
     expect(code).toContain("else if ResultCode <> 0 then begin");
-    expect(code).toContain("Could not close the running codexhost installation");
+    expect(code).toContain("Could not close the running CodexHost installation");
     expect(installer).not.toMatch(/CloseApplications\s*=\s*no/i);
     expect(installer).not.toMatch(/taskkill|powershell|\[Run\]/i);
   });

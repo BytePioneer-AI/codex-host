@@ -283,6 +283,7 @@ const DesktopGroupRow = memo(function DesktopGroupRow({
         groupStore={stores.groupStore}
         sessionsList={stores.sessionsList}
         sessionStatus={stores.sessionStatus}
+        workspacesList={stores.workspacesList}
         groupPanelId={GROUP_PANEL_ID}
         t={t}
       />
@@ -293,6 +294,7 @@ const DesktopGroupRow = memo(function DesktopGroupRow({
           groupStore={stores.groupStore}
           sessionsList={stores.sessionsList}
           sessionStatus={stores.sessionStatus}
+          workspacesList={stores.workspacesList}
           selectedThreadId={activeMemberThreadId}
           onCollapse={onCollapse}
           t={t}

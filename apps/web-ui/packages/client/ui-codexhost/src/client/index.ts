@@ -1040,6 +1040,7 @@ export function apply(ctx: ClientContext): void {
   });
   ctx.inject(["uiSession", "modelDirectories"], (scope) => {
     const { roles, harnessCatalog } = scope.modelDirectories;
+    const groupText = scope.locale.bind(GROUPS_NS);
     const groupStore = new GroupStoreCore({
       selectGroupPanel: () => {
         scope.layout.selectPanel(GROUP_CHAT_PANEL_ID);
@@ -1047,6 +1048,7 @@ export function apply(ctx: ClientContext): void {
       closeGroupPanelIfActive: () => {
         scope.layout.selectPanel(null);
       },
+      onThreadUnavailable: () => groupStore.showNotice(groupText("member.previewFailed")),
       openNativeThread: (threadId, fallbackThreadId, onOpened) => {
         const options =
           fallbackThreadId === undefined && onOpened === undefined
@@ -1211,6 +1213,7 @@ export function apply(ctx: ClientContext): void {
       groupStore,
       sessionsList: scope.sessions.list,
       sessionStatus: scope.uiSession.sessionStatus,
+      workspacesList: scope.workspaces.list,
       groupPanelId: GROUP_CHAT_PANEL_ID,
     };
     scope.slots.inject("settings.general.item", () =>
@@ -1445,7 +1448,6 @@ export function apply(ctx: ClientContext): void {
       };
     };
     // A member Session supplies the workspace, never the destination of a group file quote.
-    const groupText = scope.locale.bind(GROUPS_NS);
     scope.provide("previewPanelComposer", {
       subscribe: subscribeGroupNavigation,
       getSnapshot: () =>

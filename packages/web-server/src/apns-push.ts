@@ -6,6 +6,7 @@
  * stale tokens when the APNs gateway reports `gone: true` (HTTP 410).
  */
 
+import { createHash } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { statSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
@@ -36,6 +37,7 @@ const GATEWAY_CONFIG_FILE = "apns-gateway.json";
 const MAX_APNS_DEVICES = 32;
 const HEX_TOKEN_RE = /^[0-9a-fA-F]{64,512}$/u;
 const REQUEST_TIMEOUT_MS = 10_000;
+const MAX_COLLAPSE_ID_BYTES = 64;
 
 export type ApnsEnvironment = "production" | "sandbox";
 export type ApnsTokenField = "alertToken" | "pushToStartToken" | "activityToken";
@@ -255,6 +257,13 @@ function validateGatewayUrl(value: unknown, allowInsecure: boolean): string {
     );
   }
   return `${parsed.origin}/v2/push/apns`;
+}
+
+/** Hashes long tags: remote Session IDs from one computer share their first 64 characters. */
+function apnsCollapseId(tag: string): string {
+  return Buffer.byteLength(tag) <= MAX_COLLAPSE_ID_BYTES
+    ? tag
+    : createHash("sha256").update(tag).digest("hex");
 }
 
 function isStoredDevice(value: unknown, allowInsecure: boolean): value is StoredApnsDevice {
@@ -598,10 +607,7 @@ export class ApnsPushNotifier {
       !device.preferences.hideTitles && rawHostName.length > 0 ? rawHostName : undefined;
     const interruptionLevel =
       message.kind === "approval" || message.kind === "question" ? "time-sensitive" : "active";
-    const collapseId =
-      typeof message.tag === "string" && message.tag.length > 0
-        ? message.tag.slice(0, 64)
-        : undefined;
+    const collapseId = message.tag ? apnsCollapseId(message.tag) : undefined;
 
     const result = await this.postGateway(device.gatewayUrl, {
       deviceToken: token,

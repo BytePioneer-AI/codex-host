@@ -4,6 +4,8 @@ import { filterAmbientNodeWarnings, sanitizeDiagnosticTail } from "@codexhost/ha
 
 import {
   DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS,
+  WINDOWS_ROOT_EXITED_PATTERN,
+  WINDOWS_TASKKILL_ROOT_NOT_FOUND_PATTERN,
   deepSeekEnvironment,
   deepSeekProcessInvocation,
   killDeepSeekProcessTree,
@@ -95,7 +97,7 @@ const SEMVER_PATTERN = new RegExp(
   "u",
 );
 
-export const DEEPSEEK_NEWEST_VERIFIED_VERSION = "0.4.0-rc.1";
+export const DEEPSEEK_NEWEST_VERIFIED_VERSION = "0.4.0-rc.2";
 /** Releases that passed the fixed-tag audit and the real CLI Gate, oldest first. */
 export const DEEPSEEK_VERIFIED_VERSIONS: readonly string[] = [
   "0.1.7-rc.1",
@@ -117,6 +119,7 @@ export const DEEPSEEK_VERIFIED_VERSIONS: readonly string[] = [
   "0.3.0-rc.3",
   "0.3.0-rc.4",
   "0.3.0-rc.5",
+  "0.4.0-rc.1",
   DEEPSEEK_NEWEST_VERIFIED_VERSION,
 ] as const;
 
@@ -129,24 +132,7 @@ const MODERN_AUTHENTICATION_FINGERPRINT = Buffer.from(
 );
 const MODERN_AUTHENTICATION_PROBE_TIMEOUT_MS = 1_000;
 
-/** Identify the unauthenticated root served by supported Modern DSH without accepting credentials. */
-export async function hasDeepSeekModernAuthenticationFingerprint(
-  endpoint: string,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  const timeout = AbortSignal.timeout(MODERN_AUTHENTICATION_PROBE_TIMEOUT_MS);
-  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  let response: Response;
-  try {
-    response = await globalThis.fetch(endpoint, {
-      method: "GET",
-      credentials: "omit",
-      redirect: "manual",
-      signal: requestSignal,
-    });
-  } catch {
-    return false;
-  }
+async function hasExactModernAuthenticationBody(response: Response): Promise<boolean> {
   if (
     response.status !== 401 ||
     response.headers.get("cache-control") !== "no-store" ||
@@ -180,6 +166,50 @@ export async function hasDeepSeekModernAuthenticationFingerprint(
   } finally {
     reader.releaseLock();
   }
+}
+
+/** Identify the unauthenticated root served by supported Modern DSH without accepting credentials. */
+export async function hasDeepSeekModernAuthenticationFingerprint(
+  endpoint: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const timeout = AbortSignal.timeout(MODERN_AUTHENTICATION_PROBE_TIMEOUT_MS);
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const requestInit: RequestInit = {
+    method: "GET",
+    credentials: "omit",
+    redirect: "manual",
+    signal: requestSignal,
+  };
+  let response: Response;
+  try {
+    response = await globalThis.fetch(endpoint, requestInit);
+  } catch {
+    return false;
+  }
+  if (
+    response.status === 401 &&
+    response.headers.get("cache-control") === "no-store" &&
+    response.headers.get("content-type") === "text/html; charset=utf-8"
+  ) {
+    // DSH 0.4.0+ serves an HTML authentication page on `GET /` while keeping the plain-text
+    // 401 fingerprint on `GET /connect`.
+    await response.body?.cancel().catch(() => undefined);
+    let connectUrl: string;
+    try {
+      connectUrl = new URL("connect", endpoint).href;
+    } catch {
+      return false;
+    }
+    let connectResponse: Response;
+    try {
+      connectResponse = await globalThis.fetch(connectUrl, requestInit);
+    } catch {
+      return false;
+    }
+    return hasExactModernAuthenticationBody(connectResponse);
+  }
+  return hasExactModernAuthenticationBody(response);
 }
 
 function loopbackHostname(hostname: string): boolean {
@@ -357,6 +387,13 @@ async function terminateVersionProcess(
     failures.push(
       new Error("DeepSeek Harness version process did not close within cleanup bounds"),
     );
+  } else if (
+    failures.length === 1 &&
+    (child.exitCode !== null || child.signalCode !== null) &&
+    (WINDOWS_ROOT_EXITED_PATTERN.test(failures[0]!.message) ||
+      WINDOWS_TASKKILL_ROOT_NOT_FOUND_PATTERN.test(failures[0]!.message))
+  ) {
+    return null;
   }
   return failures.length === 0
     ? null

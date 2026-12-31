@@ -12,8 +12,10 @@ import {
 import clsx from "clsx";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   usePhoneSidebar,
   StateDot,
@@ -63,12 +65,18 @@ const DELEGATED_STATUS_LABEL_KEY: Record<
   failed: "subsessions.status.failed",
 };
 
+const EMPTY_ARCHIVED_WORKSPACES: SnapshotSource<Pick<WorkspaceSnapshot, "archivedSessionIds">> = {
+  subscribe: () => () => {},
+  getSnapshot: () => ({ archivedSessionIds: [] as readonly SessionId[] }),
+};
+
 export const GroupSidebarMemberRows = memo(function GroupSidebarMemberRows({
   room,
   members,
   groupStore,
   sessionsList,
   sessionStatus,
+  workspacesList,
   selectedThreadId,
   rowKey,
   onCollapse,
@@ -79,6 +87,8 @@ export const GroupSidebarMemberRows = memo(function GroupSidebarMemberRows({
   readonly groupStore: Pick<GroupStore, "jumpToMemberThread">;
   readonly sessionsList: SnapshotSource<SessionListState>;
   readonly sessionStatus: SnapshotSource<SessionStatusSnapshot>;
+  readonly workspacesList?:
+    SnapshotSource<Pick<WorkspaceSnapshot, "archivedSessionIds">> | undefined;
   /** Web supplies a placement-specific key for the sidebar's roving tab stop. */
   readonly rowKey?: string;
   readonly selectedThreadId: string | null;
@@ -87,10 +97,16 @@ export const GroupSidebarMemberRows = memo(function GroupSidebarMemberRows({
   const phoneSidebar = usePhoneSidebar();
   const list = useSnapshot(sessionsList);
   const statuses = useSnapshot(sessionStatus);
+  const workspaces = useSnapshot(workspacesList ?? EMPTY_ARCHIVED_WORKSPACES);
   const [expandedHistory, setExpandedHistory] = useState<ReadonlySet<string>>(() => new Set());
   const delegatedByMember = useMemo(() => {
     const rawByMember = new Map<string, GroupDelegatedThreadItem[]>();
-    for (const item of deriveRoomDelegatedThreads(room, list, statuses).items) {
+    for (const item of deriveRoomDelegatedThreads(
+      room,
+      list,
+      statuses,
+      workspaces.archivedSessionIds,
+    ).items) {
       const items = rawByMember.get(item.memberId) ?? [];
       items.push(item);
       rawByMember.set(item.memberId, items);
@@ -100,7 +116,7 @@ export const GroupSidebarMemberRows = memo(function GroupSidebarMemberRows({
       orderedByMember.set(memberId, orderMemberDelegatedThreads(items, list));
     }
     return orderedByMember;
-  }, [room, list, statuses]);
+  }, [room, list, statuses, workspaces.archivedSessionIds]);
   const collapseToGroup = (event: ReactKeyboardEvent<HTMLElement>): void => {
     event.preventDefault();
     event.stopPropagation();

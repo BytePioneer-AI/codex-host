@@ -60,7 +60,7 @@ Type: filesandordirs; Name: "{app}\libexec\codexhost-shell"
 Type: filesandordirs; Name: "{app}"
 
 [Messages]
-UninstalledAll=%1 was successfully removed from your computer.%n%nTailscale Serve configuration is still retained. Run "tailscale serve status" to check it. If the HTTPS 443 root path points to codexhost, remove only that path with "tailscale serve --https=443 --set-path=/ off" (use the actual HTTPS port if different).
+UninstalledAll=%1 was successfully removed from your computer.%n%nTailscale Serve configuration is still retained. Run "tailscale serve status" to check it. If the HTTPS 443 root path points to CodexHost, remove only that path with "tailscale serve --https=443 --set-path=/ off" (use the actual HTTPS port if different).
 
 [Code]
 procedure InitializeWizard;
@@ -95,13 +95,13 @@ begin
       ExpandConstant('{tmp}\codexhost-install-helper.exe'),
       'prepare-install --install-root ' + AddQuotes(AddBackslash(ExpandConstant('{app}')) + '.'),
       ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode, nil) then
-      Result := 'Could not start codexhost installation preparation: ' + SysErrorMessage(ResultCode)
+      Result := 'Could not start CodexHost installation preparation: ' + SysErrorMessage(ResultCode)
     else if ResultCode <> 0 then begin
       Log(Format('codexhost installation preparation failed with exit code %d', [ResultCode]));
-      Result := 'Could not close the running codexhost installation. Close codexhost and try again.';
+      Result := 'Could not close the running CodexHost installation. Close CodexHost and try again.';
     end;
   except
-    Result := 'Could not prepare codexhost installation: ' + GetExceptionMessage;
+    Result := 'Could not prepare CodexHost installation: ' + GetExceptionMessage;
   end;
 end;
 

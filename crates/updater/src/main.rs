@@ -22,7 +22,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
-use codexhost_platform::{PlatformError, process_snapshot_with_recorded_executable};
+use codexhost_platform::{
+    PlatformError, process_recorded_executable_path, process_snapshot_with_recorded_executable,
+};
 use codexhost_platform::{process_executable_path, process_exists, same_observed_executable_with};
 
 use install::install;
@@ -96,18 +98,36 @@ fn wait_for_launcher_exit_with_ownership_timeout(
         return Err("Launcher exited before the background Updater started".into());
     }
     let observed = resolve_wait_executable(request.wait_pid)?;
+    let mut requires_ownership = observed.recorded_unlinked;
     if !matches_wait_executable(
         &request.wait_executable,
         &observed.path,
         cfg!(target_os = "linux"),
     )? {
-        return Err(format!(
-            "refusing update because PID {} is not the expected Launcher",
-            request.wait_pid
-        )
-        .into());
+        #[cfg(target_os = "macos")]
+        let displaced_matches = !observed.recorded_unlinked
+            && process_recorded_executable_path(request.wait_pid)
+                .ok()
+                .is_some_and(|recorded| {
+                    matches_wait_executable(&request.wait_executable, &recorded, false)
+                        .unwrap_or(false)
+                });
+        #[cfg(not(target_os = "macos"))]
+        let displaced_matches = false;
+        if !displaced_matches {
+            return Err(format!(
+                "refusing update because PID {} is not the expected Launcher",
+                request.wait_pid
+            )
+            .into());
+        }
+        // On macOS, replacing a running .app bundle by moving it aside (e.g. Finder
+        // Replace to Trash) leaves proc_pidpath pointing at the displaced path
+        // instead of ENOENT. KERN_PROCARGS2 is user-writable, so require the private
+        // active-update-v1.lock ownership transfer before accepting it.
+        requires_ownership = true;
     }
-    let ownership_confirmed = if observed.recorded_unlinked {
+    let ownership_confirmed = if requires_ownership {
         // KERN_PROCARGS2 is user-writable, so require the private active-update-v1.lock
         // to be transferred to this Updater PID for this exact status_path before
         // acknowledging handoff.
@@ -451,6 +471,32 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_unlinked_launcher_handoff_requires_matching_recorded_path_and_lock_ownership() {
+        run_macos_replaced_launcher_handoff(
+            "tests::macos_unlinked_launcher_handoff_requires_matching_recorded_path_and_lock_ownership",
+            "CODEXHOST_TEST_MACOS_UNLINKED_LAUNCHER",
+            "codexhost-unlinked-launcher-ready",
+            true,
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_displaced_launcher_handoff_requires_matching_recorded_path_and_lock_ownership() {
+        run_macos_replaced_launcher_handoff(
+            "tests::macos_displaced_launcher_handoff_requires_matching_recorded_path_and_lock_ownership",
+            "CODEXHOST_TEST_MACOS_DISPLACED_LAUNCHER",
+            "codexhost-displaced-launcher-ready",
+            false,
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    fn run_macos_replaced_launcher_handoff(
+        test_name: &str,
+        helper_env: &str,
+        ready_marker: &str,
+        unlink_displaced: bool,
+    ) {
         use std::fs;
         use std::io::{BufRead, BufReader, Read, Write};
         use std::path::PathBuf;
@@ -459,12 +505,8 @@ mod tests {
 
         use super::wait_for_launcher_exit_with_ownership_timeout;
 
-        const TEST: &str = "tests::macos_unlinked_launcher_handoff_requires_matching_recorded_path_and_lock_ownership";
-        const HELPER: &str = "CODEXHOST_TEST_MACOS_UNLINKED_LAUNCHER";
-        const READY: &str = "codexhost-unlinked-launcher-ready";
-
-        if std::env::var_os(HELPER).is_some() {
-            println!("{READY}");
+        if std::env::var_os(helper_env).is_some() {
+            println!("{ready_marker}");
             std::io::stdout().flush().expect("flush readiness");
             let _ = std::io::stdin().read_to_end(&mut Vec::new());
             return;
@@ -489,7 +531,7 @@ mod tests {
             .expect("system time")
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "codexhost-macos-unlinked-handoff-{}-{unique}",
+            "codexhost-macos-replaced-handoff-{}-{unique}",
             std::process::id()
         ));
         fs::create_dir_all(&root).unwrap();
@@ -510,8 +552,8 @@ mod tests {
 
         let child = fixture.child.insert(
             Command::new(&launcher)
-                .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
-                .env(HELPER, "1")
+                .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+                .env(helper_env, "1")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
@@ -520,21 +562,30 @@ mod tests {
         let ready = BufReader::new(child.stdout.take().unwrap())
             .lines()
             .map_while(Result::ok)
-            .any(|line| line.ends_with(READY));
-        assert!(ready, "unlinked launcher fixture never became ready");
+            .any(|line| line.ends_with(ready_marker));
+        assert!(ready, "replaced launcher fixture never became ready");
         let wait_pid = child.id();
 
-        // Simulate in-place npm package replacement: atomically move the old package
-        // directory aside, remove it, and install a new directory tree at the same path.
+        // Simulate in-place replacement: move the old directory aside (keeping it
+        // alive to model Finder Replace moving an older .app to Trash, or removing
+        // it to model npm unlink) and install a new tree at the original path.
         let displaced = fixture.root.join(".pkg-old");
         fs::rename(&package_dir, &displaced).unwrap();
-        fs::remove_dir_all(&displaced).unwrap();
+        if unlink_displaced {
+            fs::remove_dir_all(&displaced).unwrap();
+        }
         fs::create_dir_all(launcher.parent().unwrap()).unwrap();
         fs::write(&launcher, b"replaced-codexhost").unwrap();
-        assert!(
-            codexhost_platform::process_executable_path(wait_pid).is_err(),
-            "proc_pidpath must fail with ENOENT after package directory replacement"
-        );
+        if unlink_displaced {
+            assert!(
+                codexhost_platform::process_executable_path(wait_pid).is_err(),
+                "proc_pidpath must fail with ENOENT after package directory replacement"
+            );
+        } else {
+            let observed = codexhost_platform::process_executable_path(wait_pid)
+                .expect("proc_pidpath must still resolve displaced executable");
+            assert_eq!(observed, displaced.join("bin/codexhost"));
+        }
         let launcher_alias = fixture.root.join("codexhost-link");
         std::os::unix::fs::symlink(&launcher, &launcher_alias).unwrap();
 

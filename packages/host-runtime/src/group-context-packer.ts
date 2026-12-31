@@ -32,6 +32,7 @@ export interface PackGroupContextOptions {
   readonly includeMemory?: boolean | undefined;
   readonly forceRules?: boolean | undefined;
   readonly activities?: readonly GroupMemberActivity[] | undefined;
+  readonly failureAlert?: { handle: string; triggerSeq: number; noticeSeq: number } | undefined;
   readonly supersededBySelfSeq?: number | undefined;
   readonly sidebarBrowserPrompt?: string | undefined;
   readonly artifactsPrompt?: string | undefined;
@@ -904,6 +905,7 @@ export function packGroupContextWithImages(
   memoryDelivered: boolean;
   packedMessageCount: number;
   unreadMessageCount: number;
+  latestPublicSeq: number | undefined;
   hasPrivateMessages: boolean;
 } {
   const isRemoteMember = member.hostId !== undefined;
@@ -921,6 +923,10 @@ export function packGroupContextWithImages(
       isGroupMessageVisibleToMember(msg, member.memberId),
   );
   const hasPrivateMessages = unread.some((msg) => msg.visibleToMemberIds !== undefined);
+  const alert = options?.failureAlert;
+  const failureNote = alert
+    ? `<msg from="system" sender_type="system" seq="${alert.noticeSeq}">${escape(alert.handle)} failed to reply to message #${alert.triggerSeq}. Check what was already done before coordinating next steps. Do not replay the task automatically.</msg>\n`
+    : "";
   const envelopeOverhead = bytes("<messages>\n") + bytes(suffix);
   const omissionOverhead = bytes(omission(room, Number.MAX_SAFE_INTEGER, isRemoteMember));
   const rawPrivateNote = hasPrivateMessages ? PRIVATE_WHISPER_NOTE : "";
@@ -930,6 +936,7 @@ export function packGroupContextWithImages(
       : "";
   const prefixFits = (candidate: string, extra = "") =>
     bytes(candidate) +
+      bytes(failureNote) +
       bytes(extra) +
       envelopeOverhead +
       omissionOverhead +
@@ -1010,6 +1017,7 @@ export function packGroupContextWithImages(
     0,
     GROUP_CONTEXT_MAX_BYTES -
       bytes(basePrefix) -
+      bytes(failureNote) -
       bytes(supersededNote) -
       bytes(privateNote) -
       envelopeOverhead -
@@ -1029,7 +1037,7 @@ export function packGroupContextWithImages(
     (options.memory.content.trim().length > 0 || options.memory.version > 0);
   const memoryDelivered = !memoryExpected || memorySection.length > 0;
   const prefix = `${basePrefix}${memorySection}${supersededNote}${privateNote}`;
-  const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - envelopeOverhead;
+  const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - bytes(failureNote) - envelopeOverhead;
   const packed: string[] = [];
   const packedMessages: GroupMessage[] = [];
   let remaining = available;
@@ -1063,7 +1071,7 @@ export function packGroupContextWithImages(
     }
     break;
   }
-  const context = `${prefix}${omittedThrough ? omission(room, omittedThrough, isRemoteMember) : ""}<messages>\n${packed.reverse().join("")}${suffix}`;
+  const context = `${prefix}${omittedThrough ? omission(room, omittedThrough, isRemoteMember) : ""}<messages>\n${failureNote}${packed.reverse().join("")}${suffix}`;
   if (bytes(context) > GROUP_CONTEXT_MAX_BYTES)
     throw new Error("Group roster exceeds the context budget");
 
@@ -1086,6 +1094,7 @@ export function packGroupContextWithImages(
     memoryDelivered,
     packedMessageCount: packedMessages.length,
     unreadMessageCount: unread.length,
+    latestPublicSeq: hasPrivateMessages ? undefined : packedMessages[0]?.seq,
     hasPrivateMessages,
   };
 }

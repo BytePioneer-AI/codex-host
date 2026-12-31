@@ -24,11 +24,11 @@
             android:background="@drawable/bg_emblem_tile">
 
             <ImageView
+                android:id="@+id/appMark"
                 android:layout_width="20dp"
                 android:layout_height="20dp"
                 android:layout_gravity="center"
-                android:importantForAccessibility="no"
-                android:src="@drawable/ic_codexhost_mark" />
+                android:importantForAccessibility="no" />
         </FrameLayout>
 
         <TextView

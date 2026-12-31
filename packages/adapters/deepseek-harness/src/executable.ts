@@ -442,6 +442,15 @@ const WINDOWS_CP936_ERROR = new RegExp(
   `^${escapeRegExp(latin1FromHex("b4edcef33a20cedeb7a8d6d5d6b920"))}${CP936_PID_FIELD_SOURCE}(\\d+)${escapeRegExp(CP936_MIDDLE)}${CP936_PID_FIELD_SOURCE}(\\d+)${escapeRegExp(CP936_SUFFIX)}$`,
   "u",
 );
+const WINDOWS_EN_NOT_FOUND = /^ERROR: The process "(\d+)" not found\.$/u;
+const WINDOWS_ZH_NOT_FOUND = /^错误: 没有找到进程 "(\d+)"。$/u;
+const WINDOWS_CP936_NOT_FOUND = new RegExp(
+  `^${escapeRegExp(latin1FromHex("b4edcef33a20c3bbd3d0d5d2b5bdbdf8b3cc2022"))}(\\d+)${escapeRegExp(latin1FromHex("22a1a3"))}$`,
+  "u",
+);
+export const WINDOWS_ROOT_EXITED_PATTERN = /Windows root (?:already exited|exited while waiting)/u;
+export const WINDOWS_TASKKILL_ROOT_NOT_FOUND_PATTERN =
+  /^Windows taskkill exited with status 128 \(reason=rootNotFound(?:[,)])/u;
 const WINDOWS_EN_REASON = /^Reason:\s+\S.*\.$/u;
 const CP936_REASON_PREFIX = latin1FromHex("d4add2f23a20"); // "原因: "
 const CP936_REASON_SUFFIX = latin1FromHex("a1a3"); // "。"
@@ -450,6 +459,48 @@ let windowsTaskkillQueue: Promise<void> = Promise.resolve();
 
 function windowsRootExited(child: ChildProcess): boolean {
   return child.exitCode !== null || child.signalCode !== null;
+}
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code !== "ESRCH";
+  }
+}
+
+type WindowsTaskkillExit128Reason = "rootNotFound" | "emptyOutput" | "unmatchedOutput";
+
+function matchWindowsRootNotFoundPid(stderr: Buffer): number | null {
+  const lines = stderr
+    .toString("latin1")
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length !== 1) return null;
+  const match = WINDOWS_EN_NOT_FOUND.exec(lines[0]!) ?? WINDOWS_CP936_NOT_FOUND.exec(lines[0]!);
+  if (match) return Number(match[1]);
+  try {
+    const utf8Line = new TextDecoder("utf-8", { fatal: true }).decode(stderr).trim();
+    if (/[\r\n]/u.test(utf8Line)) return null;
+    const utf8Match = WINDOWS_ZH_NOT_FOUND.exec(utf8Line);
+    return utf8Match ? Number(utf8Match[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function classifyWindowsTaskkillExit128(
+  pid: number,
+  stdout: Buffer,
+  stderr: Buffer,
+): WindowsTaskkillExit128Reason {
+  if (stdout.toString("latin1").trim().length === 0) {
+    if (stderr.toString("latin1").trim().length === 0) return "emptyOutput";
+    if (matchWindowsRootNotFoundPid(stderr) === pid) return "rootNotFound";
+  }
+  return "unmatchedOutput";
 }
 
 function compactTaskkillDiagnostic(value: string): string {
@@ -530,14 +581,7 @@ function confirmedWindowsTreeExit(root: number, stdout: Buffer, stderr: Buffer):
     } else if (!stopped.has(parent)) {
       return false;
     }
-    if (failed) {
-      try {
-        process.kill(pid, 0);
-        return false;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code !== "ESRCH") return false;
-      }
-    }
+    if (failed && isProcessAlive(pid)) return false;
     stopped.add(pid);
     return true;
   };
@@ -644,7 +688,8 @@ async function taskkillWindowsProcessTree(
   const detail = formatTaskkillFailure(error, result.stderr);
   if (error.code === 128 || error.code === "128") {
     if (confirmedWindowsTreeExit(pid, result.stdout, result.stderr)) return;
-    throw new Error(`Windows taskkill exited with status 128 (${detail})`);
+    const reason = classifyWindowsTaskkillExit128(pid, result.stdout, result.stderr);
+    throw new Error(`Windows taskkill exited with status 128 (reason=${reason}, ${detail})`);
   }
   if (typeof error.code === "number") {
     throw new Error(`Windows taskkill exited with status ${error.code} (${detail})`);

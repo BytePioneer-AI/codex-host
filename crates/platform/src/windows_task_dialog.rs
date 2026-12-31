@@ -40,18 +40,18 @@ struct RunningDesktopText {
 
 const ENGLISH_RUNNING_DESKTOP_TEXT: RunningDesktopText = RunningDesktopText {
     instruction: "Codex is already running",
-    content: "The current Codex was not started by codexhost. To use codexhost, Codex must be restarted.",
+    content: "The current Codex was not started by CodexHost. To use CodexHost, Codex must be restarted.",
     restart: "Exit and restart automatically (Recommended)",
     retry: "I've quit Codex, try again",
-    fallback: "The current Codex was not started by codexhost. To use codexhost, Codex must be restarted.\n\nYes: exit and restart automatically.\nNo: try again after you quit Codex.",
+    fallback: "The current Codex was not started by CodexHost. To use CodexHost, Codex must be restarted.\n\nYes: exit and restart automatically.\nNo: try again after you quit Codex.",
 };
 
 const CHINESE_RUNNING_DESKTOP_TEXT: RunningDesktopText = RunningDesktopText {
     instruction: "Codex 已在运行",
-    content: "当前 Codex 不是由 codexhost 启动的。要使用 codexhost，需要重新启动 Codex。",
+    content: "当前 Codex 不是由 CodexHost 启动的。要使用 CodexHost，需要重新启动 Codex。",
     restart: "自动退出并重新启动（推荐）",
     retry: "我已退出，重试",
-    fallback: "当前 Codex 不是由 codexhost 启动的。要使用 codexhost，需要重新启动 Codex。\n\n是：自动退出并重新启动。\n否：退出后重试。",
+    fallback: "当前 Codex 不是由 CodexHost 启动的。要使用 CodexHost，需要重新启动 Codex。\n\n是：自动退出并重新启动。\n否：退出后重试。",
 };
 
 #[link(name = "kernel32")]
@@ -108,7 +108,7 @@ fn choice_dialog(
     buttons: &[(i32, &str)],
     default_button: i32,
 ) -> io::Result<i32> {
-    let title = wide_null("codexhost");
+    let title = wide_null("CodexHost");
     let instruction = wide_null(instruction);
     let content = wide_null(content);
     let button_text = buttons

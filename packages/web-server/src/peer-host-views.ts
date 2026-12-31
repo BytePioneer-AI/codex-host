@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import * as c from "@codexhost/shared-contracts";
 import type { ArtifactsPeerChangeEvent } from "./artifacts/rpc.ts";
 import type { RemoteGroupPeer } from "./groups.ts";
@@ -49,6 +50,19 @@ export class PeerAuxiliaryChangeChannels {
   readonly uiCards = new PeerEventChannel<UiCardsPeerChangeEvent>();
   readonly artifacts = new PeerEventChannel<ArtifactsPeerChangeEvent>();
   readonly roles = new PeerEventChannel<{ hostId: string }>();
+  private readonly groupRoutes = new WeakMap<
+    PeerHostClient,
+    Pick<c.RemotePeerManifest, "nodeId" | "peerNodes">
+  >();
+
+  // An open room can gain or lose a direct route without a connection or roster change.
+  syncGroupRoutes(client: PeerHostClient, installed = false): void {
+    const { nodeId, peerNodes } = client.manifest ?? {};
+    const routes = { nodeId, peerNodes };
+    if (!installed && isDeepStrictEqual(this.groupRoutes.get(client), routes)) return;
+    this.groupRoutes.set(client, routes);
+    this.groups.emit({ hostId: client.hostId });
+  }
 
   dispatch(
     hostId: string,

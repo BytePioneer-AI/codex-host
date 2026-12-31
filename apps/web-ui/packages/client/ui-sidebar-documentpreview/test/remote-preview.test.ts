@@ -326,7 +326,7 @@ describe("Remote workspace file preview failure messages, capability gating, men
       details: { reason: "upgrade-required" },
     } as unknown as RemoteFailure;
     expect(failureLine(tZh, upgradeErr)).toContain("升级");
-    expect(failureLine(tEn, upgradeErr)).toContain("Upgrade codexhost");
+    expect(failureLine(tEn, upgradeErr)).toContain("Upgrade CodexHost");
     expect(emptyFailureRecourse(upgradeErr)).toBe("none");
 
     const draftErr = {

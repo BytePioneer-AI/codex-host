@@ -1,0 +1,28 @@
+{
+  "manifestVersion": 1,
+  "id": "grok-bot",
+  "name": "Grok Bot",
+  "version": "0.0.0",
+  "adapterApiVersion": 1,
+  "entry": "./dist/plugin.js",
+  "icon": "./assets/icon.png",
+  "installation": {
+    "commands": [],
+    "before": {
+      "en": "No local CLI installation is required. Grok Bot connects directly to the cloud sandbox via Node.js.",
+      "zh-CN": "无需安装本地 CLI。Grok Bot 通过内置纯 Node.js 协议直接连接云端沙盒。"
+    },
+    "after": {
+      "en": "Open Connections -> Grok Bot to sign in with PKCE browser login or paste a Grok Bot token, cookie, or API key.",
+      "zh-CN": "在「连接 -> Grok Bot」中使用 PKCE 浏览器登录，或粘贴 Token / Cookie / API Key 完成认证即可使用。"
+    }
+  },
+  "notice": {
+    "en": "Unofficial community ConnectRPC integration for Grok Bot (grok.com/bot) cloud sandboxes. It does not execute local files or shell commands on your machine and is completely separate from the local @xai-official/grok CLI plugin. Upstream protocol changes or account risk controls may interrupt connectivity.",
+    "zh-CN": "本插件通过非公开社区 ConnectRPC 协议接入 Grok Bot（grok.com/bot）云端沙盒，不包含本机文件读写或宿主机 Shell 执行能力，且与本地 @xai-official/grok CLI 插件完全独立。上游协议变更或账号风控可能导致连接中断。"
+  },
+  "links": {
+    "website": "https://grok.com/bot",
+    "documentation": "https://grok.com/bot"
+  }
+}

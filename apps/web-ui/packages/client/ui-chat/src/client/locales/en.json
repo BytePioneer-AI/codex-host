@@ -197,7 +197,7 @@
   "linkMenu.openBrowser": "Open in browser",
   "linkMenu.openFile": "Open in default app",
   "linkMenu.openFolder": "Open containing folder",
-  "linkMenu.openInCodexhost": "Open in codexhost",
+  "linkMenu.openInCodexhost": "Open in CodexHost",
   "linkMenu.saveAs": "Save as…",
   "linkMenu.saveFailed": "Could not start download",
   "message.accountStopped": "Task stopped",

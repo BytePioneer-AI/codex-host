@@ -33,7 +33,7 @@
 | B7 | 回滚最后一轮 | 原生有则必做 | P1 | 支持 | src/grok-rewind.ts、src/grok-adapter.ts | test/grok-rewind.test.ts、test/grok-adapter.test.ts |  |
 | B8 | 工具、命令、文件内容 | 原生有则必做 | P0 | 支持 | src/grok-tool-output.ts、src/grok-file-change.ts、src/grok-adapter.ts | test/grok-tool-output.test.ts、test/grok-file-change.test.ts |  |
 | B9 | 审批 | 原生有则必做 | P0 | 支持 | src/grok-adapter.ts、src/acp-transport.ts | test/grok-adapter.test.ts | ACP request_permission |
-| B10 | 提问 | 原生有则必做 | P0 | 受限 | src/acp-transport.ts、src/grok-questions.ts、src/grok-adapter.ts | test/grok-acp-questions.test.ts、test/grok-questions.test.ts、test/grok-adapter.test.ts | 已接入原生单选、多选、自由输入、回答/取消及撤回；不提供倒计时、活动续时或 Plan 特殊动作；实机待验收 |
+| B10 | 提问 | 原生有则必做 | P0 | 受限 | src/acp-transport.ts、src/grok-questions.ts、src/grok-adapter.ts | test/grok-acp-questions.test.ts、test/grok-questions.test.ts、test/grok-adapter.test.ts | 已接入原生单选、多选、自由输入、回答/取消及撤回，以及退出 Plan 模式的计划审批；不提供倒计时、活动续时或 Plan 提问的特殊动作；计划审批已在 macOS / Grok 1.0.122 实测，其余实机待验收 |
 | B11 | 原生 Subagent | 原生有则必做 | P2 | 支持 | src/grok-subagent.ts、src/grok-subagent-lifecycle.ts | test/grok-subagent.test.ts、test/grok-adapter.test.ts |  |
 | B12 | 自主 Turn | 原生有则必做 | P1 | 受限 | src/grok-adapter.ts | test/grok-adapter.test.ts | 当前仅在活动 Turn 中投影原生输出 |
 | B13 | 会话用量 | 原生有则必做 | P1 | 支持 | src/grok-usage.ts、src/grok-adapter.ts | test/grok-usage.test.ts、test/grok-acp-usage.test.ts、test/grok-generation-timing.test.ts | 已观测思考或原生确认零思考的请求按全部输出计速；隐藏思考且首个输出为正文时，以正文至响应完成计非思考 Token；思考数未知或整块工具参数不补造计时，Token 和原生费用保留 |
@@ -64,7 +64,7 @@
 
 - B1、B2：模型设置兼容旧版 `_meta.model.Ok` 与 unified `_meta.modelState.currentModelId` 回执；显式错误与空值仍拒绝。
 - B3：Grok 的权限扩展没有 RPC 回执，`session/info` 和 `configOptions` 不包含权限。旧版读取实际权限开关，unified 读取匹配 Session 的明确模式变更结果；`Unchanged` 无法证明更宽松模式已生效，需要先确认 `ask` 再重新请求目标模式。生效确认必须取自原生权限管理器的实际状态，不能由发送结果推断。仅在无活动 Turn 或压缩操作时切换；通知作用于独立进程内的匹配会话。原生受管策略和 Auto 功能开关始终生效。
-- B10：`_x.ai/ask_user_question` 经 extMethod 接入；Grok 插件负责原生答案格式和生命周期。多选复用公共卡片，纯单选/文本保留原生 Desktop 提问。Grok 自行决定超时，Host 不自动作答；不显示倒计时、不发送活动续时，不提供 Plan 特殊动作和交互式预览。详见 `docs/harnesses/grok/questions.md`。
+- B10：`_x.ai/ask_user_question` 和 `_x.ai/exit_plan_mode` 经 extMethod 接入；Grok 插件负责原生答案格式和生命周期。多选复用公共卡片，纯单选/文本保留原生 Desktop 提问。Grok 自行决定超时，Host 不自动作答；不显示倒计时、不发送活动续时，不提供 Plan 特殊动作和交互式预览。详见 `docs/harnesses/grok/questions.md`。
 - B12、B14、B15、B16：范围见表中备注；本次不扩展自主 Turn 或委派能力。
 
 ## 插件外改动

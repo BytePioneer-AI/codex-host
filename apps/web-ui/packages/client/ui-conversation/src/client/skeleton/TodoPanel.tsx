@@ -132,8 +132,18 @@ export function TodoPanel({ sessionId, todos, t }: TodoPanelProps) {
       data-testid="todo-panel"
       aria-label={t("todo.title")}
     >
-      <div className={clsx(css.surface, isAllDone && css.surfaceDone)}>
+      <div className={css.surface}>
         <div className={css.headerWrap}>
+          <div
+            className={clsx(css.progressTrack, collapsed && css.progressTrackCollapsed)}
+            role="progressbar"
+            aria-label={t("todo.progressAria")}
+            aria-valuemin={0}
+            aria-valuemax={total}
+            aria-valuenow={done}
+          >
+            <span className={css.progressFill} style={{ transform: `scaleX(${ratio})` }} />
+          </div>
           <div className={css.headerRow}>
             <button
               type="button"
@@ -176,20 +186,6 @@ export function TodoPanel({ sessionId, todos, t }: TodoPanelProps) {
             >
               <IconCloseOutlineRegular size={12} />
             </button>
-          </div>
-
-          <div
-            className={css.progressTrack}
-            role="progressbar"
-            aria-label={t("todo.progressAria")}
-            aria-valuemin={0}
-            aria-valuemax={total}
-            aria-valuenow={done}
-          >
-            <span
-              className={clsx(css.progressFill, isAllDone && css.progressFillDone)}
-              style={{ transform: `scaleX(${ratio})` }}
-            />
           </div>
         </div>
 

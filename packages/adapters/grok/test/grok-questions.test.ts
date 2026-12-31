@@ -5,7 +5,12 @@ import type {
   HostQuestionInteraction,
   HostQuestionResponse,
 } from "@codexhost/harness-adapter";
-import { GrokQuestions, parseGrokQuestionRequest } from "../src/grok-questions.js";
+import {
+  GrokQuestions,
+  parseGrokPlanApprovalRequest,
+  parseGrokQuestionRequest,
+  type GrokReverseRequest,
+} from "../src/grok-questions.js";
 
 const choice = {
   question: "Which platform?",
@@ -16,7 +21,10 @@ const choice = {
   ],
 };
 const request = { sessionId: "native", toolCallId: "ask", mode: "default", questions: [choice] };
-function setup(value: unknown = request) {
+function setup(
+  value: unknown = request,
+  parse: (value: unknown) => GrokReverseRequest = parseGrokQuestionRequest,
+) {
   const outputs: HarnessOutput[] = [];
   let id = 0;
   const questions = new GrokQuestions(
@@ -24,8 +32,8 @@ function setup(value: unknown = request) {
     () => `ask-${++id}`,
     (output) => outputs.push(output),
   );
-  const pending = questions.ask(parseGrokQuestionRequest(value));
-  const output = outputs[0];
+  const pending = questions.ask(parse(value));
+  const output = outputs.find(({ kind }) => kind === "interaction");
   if (output?.kind !== "interaction" || output.interaction.type !== "question")
     throw new Error("Missing question");
   const interaction: HostQuestionInteraction = output.interaction;
@@ -219,5 +227,37 @@ describe("Grok question protocol parsing", () => {
     },
   ])("rejects malformed native requests: %j", (value) => {
     expect(() => parseGrokQuestionRequest(value)).toThrow();
+  });
+});
+
+describe("Grok plan approval", () => {
+  const plan = { sessionId: "native", toolCallId: "exit", planContent: "1. Create hello.txt" };
+
+  it.each([
+    [{ answers: { "plan-decision": ["approve"] } }, "approved", "responded"],
+    [{ answers: { "plan-decision": ["stay"] } }, "cancelled", "responded"],
+    [{ answers: {}, cancelled: true }, "cancelled", "cancelled"],
+  ])("maps %j to %s", async (answer, outcome, reason) => {
+    const f = setup(plan, parseGrokPlanApprovalRequest);
+    expect(f.outputs[1]).toMatchObject({
+      event: { type: "item.completed", snapshot: { item: { text: plan.planContent } } },
+    });
+    expect(f.interaction).toMatchObject({
+      title: "Review plan",
+      questions: [{ allowOther: false, optional: false }],
+    });
+    expect(f.respond({ type: "question", ...answer })).toMatchObject({ ok: true });
+    await expect(f.pending).resolves.toEqual({ outcome });
+    expect(f.outputs.at(-1)).toMatchObject({
+      event: { type: "interaction.closed", reason },
+    });
+  });
+
+  it("offers no approval without plan text", () => {
+    const f = setup({ ...plan, planContent: null }, parseGrokPlanApprovalRequest);
+    expect(f.interaction.questions).toMatchObject([{ options: [{ value: "stay" }] }]);
+    expect(
+      f.respond({ type: "question", answers: { "plan-decision": ["approve"] } }),
+    ).toMatchObject({ ok: false });
   });
 });

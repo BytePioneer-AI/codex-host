@@ -50,6 +50,7 @@ function createDefaultNativeCapabilities(): NativeCapabilitiesFactory {
       occlusion: bundle.occlusion,
       allowSetForegroundAny: bundle.allowSetForegroundAny,
       listSystemFonts: bundle.listSystemFonts,
+      pickDirectory: bundle.pickDirectory,
       dispose: bundle.dispose,
       supportsSidebarBrowser: true,
       supportsNativeDownloads: true,

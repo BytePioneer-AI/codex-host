@@ -87,6 +87,7 @@ export const SHELL_IPC_COMMANDS = [
   "open_web_browser",
   "resolve_host_route_dispatch",
   "retry",
+  "shell_pick_directory",
   "shortcut_recording_set",
   "show_page_menu",
   "sidebar_browser_close",
@@ -289,6 +290,11 @@ export interface NotificationSendPayload {
 export interface NotificationStreamHandoffPayload {
   viewingSessionId?: string | null;
   viewingRoomId?: string | null;
+}
+
+export interface PickDirectoryOptions {
+  defaultPath?: string;
+  title?: string;
 }
 
 export interface SidebarBrowserBounds {

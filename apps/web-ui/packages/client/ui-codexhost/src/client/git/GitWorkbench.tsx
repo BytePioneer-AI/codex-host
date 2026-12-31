@@ -178,7 +178,7 @@ export interface GitWorkbenchInjected {
   readonly insertTextToChat: (sessionId: string, text: string) => boolean;
   readonly getLocale: () => string;
   readonly listDirectory?: (path?: string, signal?: AbortSignal) => Promise<GitDirectoryListing>;
-  readonly pickDirectory?: () => Promise<string | null>;
+  readonly pickDirectory?: (options?: { readonly defaultPath?: string }) => Promise<string | null>;
   readonly canBrowseDirectories?: () => boolean;
   readonly canPickNativeDirectory?: () => boolean;
 }

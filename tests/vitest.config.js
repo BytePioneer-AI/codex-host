@@ -23,6 +23,7 @@ export const vitestInclude = [
   "apps/web-ui/packages/client/ui-chat/test/*.test.ts",
   "apps/web-ui/packages/client/ui-codexhost/test/*.test.ts",
   "apps/web-ui/packages/client/ui-conversation/test/*.test.ts",
+  "apps/web-ui/packages/client/ui-directory-picker-browse/test/*.test.ts",
   "apps/web-ui/packages/client/ui-input-trigger/test/*.test.ts",
   "apps/web-ui/packages/client/ui-layout/test/*.test.ts",
   "apps/web-ui/packages/client/ui-model-selection/test/*.test.ts",

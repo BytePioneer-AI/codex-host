@@ -158,6 +158,7 @@ export class ShellApplication {
   private extensionWindows: ExtensionWindowManager = createFallbackExtensionWindowManager();
   private allowForegroundFn: () => boolean = () => false;
   private listSystemFontsFn: (() => Promise<string[]>) | null = null;
+  private pickDirectoryFn: NonNullable<NativeCapabilities["pickDirectory"]> | null = null;
   private disposeDownloadFallback: (() => void) | null = null;
   private attachedDownloadSession: unknown = null;
   private supportsSidebarBrowser = false;
@@ -471,6 +472,8 @@ export class ShellApplication {
         allowForeground: () => this.allowForegroundFn(),
         listSystemFonts: () =>
           this.listSystemFontsFn ? this.listSystemFontsFn() : this.launcher.listSystemFonts(),
+        pickDirectory: (options) =>
+          this.pickDirectoryFn ? this.pickDirectoryFn(options) : Promise.resolve(null),
         getPage: () => this.page,
         setPage: (next) => {
           this.page = next;
@@ -801,6 +804,7 @@ export class ShellApplication {
       if (nativeCap.occlusion) this.occlusion = nativeCap.occlusion;
       if (nativeCap.allowSetForegroundAny) this.allowForegroundFn = nativeCap.allowSetForegroundAny;
       if (nativeCap.listSystemFonts) this.listSystemFontsFn = nativeCap.listSystemFonts;
+      if (nativeCap.pickDirectory) this.pickDirectoryFn = nativeCap.pickDirectory;
       if (typeof nativeCap.supportsNativeDownloads === "boolean") {
         this.supportsNativeDownloads = nativeCap.supportsNativeDownloads;
       }

@@ -8,6 +8,7 @@ import type {
   NativeSidebarController,
   NativeSidebarCookieImportController,
   NativeTrayAndMenuController,
+  PickDirectoryOptions,
   ShellCoreHostContext,
 } from "../../shared/contracts.js";
 
@@ -124,6 +125,8 @@ export interface NativeCapabilities {
   allowSetForegroundAny?: () => boolean;
   /** Optional system font family lister (defaults to launcher `internal list-fonts`). */
   listSystemFonts?: () => Promise<string[]>;
+  /** Optional native folder picker dialog (falls back to returning null). */
+  pickDirectory?: (options?: PickDirectoryOptions) => Promise<string | null>;
   /** Optional combined disposer. */
   dispose?: () => void;
   /** Optional platform sidebar browser support flag (defaults to true when sidebar is injected). */

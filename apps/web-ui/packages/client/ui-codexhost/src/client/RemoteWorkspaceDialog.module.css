@@ -213,6 +213,13 @@
   margin-left: -6px;
 }
 
+.cardTopActions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 /* Inline machine switcher trigger: "在 [此电脑 / 美 VPS ⌄] 上添加文件夹" */
 .hostTrigger {
   display: inline-flex;

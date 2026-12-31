@@ -14,6 +14,7 @@ import {
   SettingsRow,
   settingsControlStyles,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { canPickNativeDirectory, pickNativeDirectory } from "@deepseek-ai/dsh-client-store";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import type { UnifiedDirectoryListing } from "./create-workspace-model.ts";
@@ -46,10 +47,12 @@ export function ProjectlessWorkspaceRow({
   const browserWrapRef = useRef<HTMLDivElement>(null);
   const prevBrowserOpenRef = useRef(false);
   const [saving, setSaving] = useState(false);
+  const [pickingNative, setPickingNative] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const loadAbort = useRef<AbortController | null>(null);
   const saveAbort = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
 
   const load = useCallback(() => {
     loadAbort.current?.abort();
@@ -72,8 +75,10 @@ export function ProjectlessWorkspaceRow({
   }, [t]);
 
   useEffect(() => {
+    mountedRef.current = true;
     load();
     return () => {
+      mountedRef.current = false;
       loadAbort.current?.abort();
       saveAbort.current?.abort();
     };
@@ -108,7 +113,29 @@ export function ProjectlessWorkspaceRow({
 
   const effectiveRoot = settings === null ? "" : (settings.root ?? settings.defaultRoot);
   const usingDefault = settings !== null && settings.root === null;
+  const nativePickerAvailable = canPickNativeDirectory();
+  const actionBusy = saving || pickingNative;
   const browserOpen = browsing && settings !== null;
+
+  const handlePickNative = async (): Promise<void> => {
+    if (!nativePickerAvailable || loading || actionBusy) return;
+    setNotice("");
+    setError("");
+    setPickingNative(true);
+    try {
+      const picked = await pickNativeDirectory({
+        ...(effectiveRoot ? { defaultPath: effectiveRoot } : {}),
+        title: t("projectlessWorkspace.title"),
+      });
+      if (!mountedRef.current || picked === null) return;
+      save(picked);
+    } catch (cause: unknown) {
+      if (!mountedRef.current) return;
+      setError(t("projectlessWorkspace.saveFailed", { message: extractErrorMessage(cause) }));
+    } finally {
+      if (mountedRef.current) setPickingNative(false);
+    }
+  };
 
   useLayoutEffect(() => {
     const wasOpen = prevBrowserOpenRef.current;
@@ -174,7 +201,7 @@ export function ProjectlessWorkspaceRow({
             <WorkspaceDirectoryBrowser
               hostKey="projectless-workspace-root"
               initialPath={settings.root ?? undefined}
-              disabled={saving || browserPhase === "closing"}
+              disabled={actionBusy || browserPhase === "closing"}
               listDirs={listDirs}
               createDir={createDir}
               onConfirmFolder={save}
@@ -196,34 +223,65 @@ export function ProjectlessWorkspaceRow({
             <button
               type="button"
               className={settingsControlStyles.button}
-              disabled={saving}
+              disabled={actionBusy}
               onClick={load}
             >
               {t("projectlessWorkspace.retry")}
             </button>
           ) : (
-            <button
-              type="button"
-              className={settingsControlStyles.button}
-              disabled={loading || saving}
-              onClick={() => {
-                setNotice("");
-                setError("");
-                setBrowsing((value) => !value);
-              }}
-            >
-              <IconFolderOpenOutlineRegular size={14} />
-              <span>
-                {t(browsing ? "projectlessWorkspace.cancel" : "projectlessWorkspace.choose")}
-              </span>
-            </button>
+            <>
+              <button
+                type="button"
+                className={settingsControlStyles.button}
+                disabled={loading || actionBusy}
+                data-projectless-workspace-choose=""
+                onClick={() => {
+                  if (nativePickerAvailable) {
+                    void handlePickNative();
+                    return;
+                  }
+                  setNotice("");
+                  setError("");
+                  setBrowsing((value) => !value);
+                }}
+              >
+                <IconFolderOpenOutlineRegular size={14} />
+                <span>
+                  {t(
+                    !nativePickerAvailable && browsing
+                      ? "projectlessWorkspace.cancel"
+                      : "projectlessWorkspace.choose",
+                  )}
+                </span>
+              </button>
+              {nativePickerAvailable && !loading && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className={css.resetButton}
+                  disabled={actionBusy}
+                  data-projectless-workspace-manual-browse=""
+                  onClick={() => {
+                    setNotice("");
+                    setError("");
+                    setBrowsing((value) => !value);
+                  }}
+                >
+                  {t(
+                    browsing
+                      ? "projectlessWorkspace.cancel"
+                      : "projectlessWorkspace.browseManually",
+                  )}
+                </Button>
+              )}
+            </>
           )}
           {!loading && !usingDefault && (
             <Button
               variant="ghost"
               size="sm"
               className={css.resetButton}
-              disabled={saving}
+              disabled={actionBusy}
               onClick={() => {
                 save(null);
               }}

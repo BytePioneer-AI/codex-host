@@ -83,6 +83,9 @@ function createFakeTransport() {
       if (command === "list_system_fonts") {
         return ["Inter", "SF Pro"];
       }
+      if (command === "shell_pick_directory") {
+        return "/Users/alice/projects/picked";
+      }
       if (command === "codex_desktop_installed") {
         return true;
       }
@@ -230,6 +233,24 @@ describe("preload main-world bridge contract", () => {
     expect(typeof win.__codexhostSetDraftInMemory).toBe("function");
     expect(win.__DSH_HOST_PATHS__).toBeDefined();
     expect((win.__codexhostShell as { sidebarBrowser?: unknown })?.sidebarBrowser).toBeDefined();
+    const pickDirectory = (
+      win.__codexhostShell as {
+        pickDirectory?: (options?: {
+          defaultPath?: string;
+          title?: string;
+        }) => Promise<string | null>;
+      }
+    )?.pickDirectory;
+    expect(typeof pickDirectory).toBe("function");
+    expect(
+      await pickDirectory!({ defaultPath: "  /Users/alice/projects  ", title: "  Select folder " }),
+    ).toBe("/Users/alice/projects/picked");
+    expect(fake.invokeCalls.filter((call) => call.command === "shell_pick_directory")).toEqual([
+      {
+        command: "shell_pick_directory",
+        args: { defaultPath: "/Users/alice/projects", title: "Select folder" },
+      },
+    ]);
     const cookieImport = (
       win.__codexhostShell as {
         sidebarBrowser?: {
@@ -694,8 +715,51 @@ describe("preload main-world bridge contract", () => {
     const win = dom.window as unknown as MainWorldWindow;
     expect(win.__CODEXHOST_DESKTOP_SHELL__).toBe(true);
     expect(win.__codexhostNotifications).toBeDefined();
+    expect(typeof (win.__codexhostShell as { pickDirectory?: unknown })?.pickDirectory).toBe(
+      "function",
+    );
     // Subsequent claim attempts always return null even with the right token
     expect(claimer.claim(claimToken)).toBeNull();
+  });
+
+  it("exposes __codexhostShell.pickDirectory on HomeWeb main windows even without sidebarBrowser, and omits it on session windows", async () => {
+    const mainDom = new JSDOM("<!doctype html><html><body></body></html>", {
+      url: "http://127.0.0.1:4400/",
+    });
+    const mainWin = mainDom.window as unknown as MainWorldWindow;
+    const mainFake = createFakeTransport();
+    installMainWorldBridge(
+      mainWin,
+      mainDom.window.document,
+      mainFake.transport,
+      createConfig({ supportsSidebarBrowser: false }),
+    );
+    const shell = mainWin.__codexhostShell as {
+      pickDirectory?: (options?: {
+        defaultPath?: string;
+        title?: string;
+      }) => Promise<string | null>;
+      sidebarBrowser?: unknown;
+    };
+    expect(typeof shell?.pickDirectory).toBe("function");
+    expect(shell.sidebarBrowser).toBeUndefined();
+    expect(await shell.pickDirectory!()).toBe("/Users/alice/projects/picked");
+    expect(mainFake.invokeCalls).toContainEqual({
+      command: "shell_pick_directory",
+      args: undefined,
+    });
+
+    const sessionDom = new JSDOM("<!doctype html><html><body></body></html>", {
+      url: "http://127.0.0.1:4400/",
+    });
+    const sessionWin = sessionDom.window as unknown as MainWorldWindow;
+    installMainWorldBridge(
+      sessionWin,
+      sessionDom.window.document,
+      createFakeTransport().transport,
+      createConfig({ isMainWindow: false, supportsSidebarBrowser: false }),
+    );
+    expect(sessionWin.__codexhostShell).toBeUndefined();
   });
 
   it("synchronizes authoritative shell focus/hidden states with revision anti-reordering on main windows and keeps session windows on browser fallback", async () => {

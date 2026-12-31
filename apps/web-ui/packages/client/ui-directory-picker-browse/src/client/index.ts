@@ -38,6 +38,8 @@ export function apply(ctx: ClientContext): void {
   const injected = (): BrowseFlowInjected => ({
     listDirectory: (path, signal) => ctx.uiWorkspace.listDirectory(path, signal),
     createDirectory: (path, name) => ctx.uiWorkspace.createDirectory(path, name),
+    canPickNativeDirectory: () => ctx.uiWorkspace.canPickNativeDirectory?.() ?? false,
+    pickNativeDirectory: (options) => ctx.uiWorkspace.pickDirectory(options),
     t: ctx.locale.bind(LOCALE_NS),
   });
   // Both declaration lifetimes must be live before the pair installs; the

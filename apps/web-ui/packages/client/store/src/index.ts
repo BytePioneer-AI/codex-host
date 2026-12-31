@@ -21,6 +21,12 @@ import type {
 } from "./contract.ts";
 import { scopeRelayV2StorageKey } from "./relay-v2.ts";
 
+export {
+  canPickNativeDirectory,
+  pickNativeDirectory,
+  type CodexhostShellDirectoryBridge,
+  type NativePickDirectoryOptions,
+} from "./native-directory-picker.ts";
 export { allowNativeForegroundHandoff, type CodexhostWindowsBridge } from "./native-foreground.ts";
 export {
   getRelayV2Global,

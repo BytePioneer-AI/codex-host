@@ -11,6 +11,7 @@ import type { BrowserWindow } from "electron";
 import {
   ENV_DATA_DIR,
   type NativeOcclusionBridge,
+  type PickDirectoryOptions,
   type ShellCoreHostContext,
 } from "../../shared/contracts.js";
 import {
@@ -25,6 +26,7 @@ import {
   type SidebarCookieImportController,
 } from "./cookie-import/index.js";
 import { createLiveCookieMirror } from "./cookie-import/live-cookie-mirror.js";
+import { createNativeDirectoryPicker } from "./directory-picker.js";
 import {
   createDownloadController,
   defaultDownloadsDirResolver,
@@ -63,6 +65,7 @@ import {
 import { createWindowsForegroundHandoff } from "./windows-foreground.js";
 
 export * from "./cookie-import/index.js";
+export * from "./directory-picker.js";
 export * from "./downloads.js";
 export * from "./fonts.js";
 export * from "./macos-bridge.js";
@@ -109,6 +112,7 @@ export interface NativeCapabilities {
   readonly macosBridge: MacosBridge;
   allowSetForegroundAny(): boolean;
   listSystemFonts(): Promise<string[]>;
+  pickDirectory(options?: PickDirectoryOptions): Promise<string | null>;
   dispose(): void;
 }
 
@@ -414,6 +418,11 @@ export function createNativeCapabilities(
   });
 
   const listSystemFonts = createSystemFontLister(ctx);
+  const pickDirectory = createNativeDirectoryPicker({
+    getMainWindow: deps.getMainWindow,
+    showOpenDialog: (owner, options) => electron.dialog.showOpenDialog(owner, options),
+    showOpenDialogWithoutOwner: (options) => electron.dialog.showOpenDialog(options),
+  });
 
   return {
     sidebar,
@@ -426,6 +435,7 @@ export function createNativeCapabilities(
     macosBridge,
     allowSetForegroundAny: createWindowsForegroundHandoff(ctx, deps.getMainWindow),
     listSystemFonts,
+    pickDirectory,
     dispose() {
       liveCookieMirror?.dispose();
       sidebar.closeAll();

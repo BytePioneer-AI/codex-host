@@ -131,9 +131,42 @@ export function extractAckIds(ack: Record<string, unknown>): {
   };
 }
 
+const MUSE_HATCH_WIDGET_MARKER_RE = /\[\[hatch_widget:[^\]\r\n]+\]\]/gu;
+const MUSE_HATCH_WIDGET_PREFIX = "[[hatch_widget:";
+
+function trimTrailingPendingWidgetMarker(text: string): string {
+  const openIdx = text.lastIndexOf("[[");
+  if (openIdx < 0) return text;
+  const tail = text.slice(openIdx);
+  if (tail.includes("]]") || tail.includes("\n") || tail.includes("\r")) return text;
+  if (MUSE_HATCH_WIDGET_PREFIX.startsWith(tail) || tail.startsWith(MUSE_HATCH_WIDGET_PREFIX)) {
+    return text.slice(0, openIdx);
+  }
+  return text;
+}
+
+/**
+ * Strips Meta Muse inline UI widget placeholders (such as `[[hatch_widget:widget-pending]]`)
+ * from assistant output while keeping normal markdown untouched. When `streaming` is true,
+ * an incomplete trailing `[[hatch_widget:...` prefix is also held back to avoid UI flicker.
+ */
+export function stripMuseInlinePlaceholders(
+  text: string,
+  options?: { readonly streaming?: boolean | undefined },
+): string {
+  if (!text) return "";
+  let cleaned = text.replace(MUSE_HATCH_WIDGET_MARKER_RE, "");
+  if (options?.streaming) {
+    cleaned = trimTrailingPendingWidgetMarker(cleaned);
+  }
+  if (cleaned === text) return text;
+  const collapsed = cleaned.replace(/[ \t]+\n/gu, "\n").replace(/\n{3,}/gu, "\n\n");
+  return options?.streaming ? collapsed.replace(/\n+$/u, "") : collapsed.trimEnd();
+}
+
 export function extractAssistantText(payload: Record<string, unknown>): string {
   const direct = firstStr(payload.text, payload.content, payload.final_text);
-  if (direct) return direct;
+  if (direct) return stripMuseInlinePlaceholders(direct);
   const transcript = asObj(payload.transcript);
   const messages = Array.isArray(transcript.messages) ? transcript.messages : [];
   const chunks: string[] = [];
@@ -156,7 +189,7 @@ export function extractAssistantText(payload: Record<string, unknown>): string {
       }
     }
   }
-  return chunks.join("");
+  return stripMuseInlinePlaceholders(chunks.join(""));
 }
 
 export function applyTextReplace(current: string, payload: Record<string, unknown>): string {
@@ -276,7 +309,8 @@ export function parseHistoryMessages(raw: unknown): MuseHistoryMessage[] {
           row.display_text,
           asObj(Array.isArray(payload.items) ? payload.items[0] : {}).text,
         )
-      : extractAssistantText(payload) || firstStr(payload.display_text, row.display_text);
+      : extractAssistantText(payload) ||
+        stripMuseInlinePlaceholders(firstStr(payload.display_text, row.display_text));
     const media = isAssistant ? extractMediaPresentations(payload) : [];
     const status = firstStr(payload.status, row.status).toLowerCase();
     const completed =

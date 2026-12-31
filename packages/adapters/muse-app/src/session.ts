@@ -65,6 +65,7 @@ import {
   normalizeChatEvent,
   parseHistoryMessages,
   projectHistoryToSnapshot,
+  stripMuseInlinePlaceholders,
   type MuseChatEvent,
 } from "./chat-projection.js";
 import { toHarnessError } from "./errors.js";
@@ -104,7 +105,10 @@ interface ActiveTurn {
   settled: boolean;
   userMessageId?: string | undefined;
   firstAssistantMessageId?: string | undefined;
-  readonly bubbles: Map<string, { itemId: HostItemId; text: string; done: boolean }>;
+  readonly bubbles: Map<
+    string,
+    { itemId: HostItemId; rawText: string; text: string; done: boolean }
+  >;
   readonly approvals: Map<HostInteractionId, MappedMuseApproval>;
   sendHandle?: MuseSubscriptionHandle | undefined;
   releaseActiveTurn?: (() => void) | undefined;
@@ -552,15 +556,23 @@ export class MuseAppSession implements HarnessSession {
       if (!delta) return;
       const bubble = this.#ensureBubble(turn, messageId);
       if (bubble.done) return;
-      bubble.text += delta;
-      this.#emitUpdate(turn.turnId, bubble.itemId, { type: "text.append", text: delta });
+      bubble.rawText += delta;
+      this.#syncBubbleText(
+        turn,
+        bubble,
+        stripMuseInlinePlaceholders(bubble.rawText, { streaming: true }),
+      );
       return;
     }
     if (event.name === "delta.text_replace" && messageId) {
       const bubble = this.#ensureBubble(turn, messageId);
       if (bubble.done) return;
-      bubble.text = applyTextReplace(bubble.text, event.payload);
-      this.#emitUpdate(turn.turnId, bubble.itemId, { type: "text.replace", text: bubble.text });
+      bubble.rawText = applyTextReplace(bubble.rawText, event.payload);
+      this.#syncBubbleText(
+        turn,
+        bubble,
+        stripMuseInlinePlaceholders(bubble.rawText, { streaming: true }),
+      );
       return;
     }
     if (event.name === "delta.presentation") {
@@ -569,9 +581,12 @@ export class MuseAppSession implements HarnessSession {
       if (mediaText && targetId) {
         const bubble = this.#ensureBubble(turn, targetId);
         const suffix = bubble.text ? `\n\n${mediaText}` : mediaText;
-        bubble.text += suffix;
-        if (!bubble.done)
-          this.#emitUpdate(turn.turnId, bubble.itemId, { type: "text.append", text: suffix });
+        bubble.rawText += suffix;
+        if (!bubble.done) {
+          this.#syncBubbleText(turn, bubble, bubble.text + suffix);
+        } else {
+          bubble.text += suffix;
+        }
       }
       return;
     }
@@ -598,10 +613,10 @@ export class MuseAppSession implements HarnessSession {
       return;
     }
     const bubble = this.#ensureBubble(turn, messageId);
-    const finalText = extractAssistantText(payload);
-    if (finalText && finalText !== bubble.text) {
-      bubble.text = finalText;
-      this.#emitUpdate(turn.turnId, bubble.itemId, { type: "text.replace", text: finalText });
+    const finalText = extractAssistantText(payload) || stripMuseInlinePlaceholders(bubble.rawText);
+    if (finalText !== bubble.text) {
+      bubble.rawText = finalText;
+      this.#syncBubbleText(turn, bubble, finalText);
     }
     if (!bubble.done) {
       bubble.done = true;
@@ -649,12 +664,28 @@ export class MuseAppSession implements HarnessSession {
     });
   }
 
+  #syncBubbleText(
+    turn: ActiveTurn,
+    bubble: { itemId: HostItemId; rawText: string; text: string; done: boolean },
+    nextText: string,
+  ): void {
+    if (nextText === bubble.text) return;
+    const previous = bubble.text;
+    bubble.text = nextText;
+    if (nextText.startsWith(previous)) {
+      const delta = nextText.slice(previous.length);
+      if (delta) this.#emitUpdate(turn.turnId, bubble.itemId, { type: "text.append", text: delta });
+      return;
+    }
+    this.#emitUpdate(turn.turnId, bubble.itemId, { type: "text.replace", text: nextText });
+  }
+
   #ensureBubble(turn: ActiveTurn, messageId: string) {
     let bubble = turn.bubbles.get(messageId);
     if (bubble) return bubble;
     if (!turn.firstAssistantMessageId) turn.firstAssistantMessageId = messageId;
     const itemId = hostItemIdSchema.parse(`muse-msg:${messageId}`) as HostItemId;
-    bubble = { itemId, text: "", done: false };
+    bubble = { itemId, rawText: "", text: "", done: false };
     turn.bubbles.set(messageId, bubble);
     this.#channel.emit({
       kind: "event",
@@ -744,8 +775,8 @@ export class MuseAppSession implements HarnessSession {
       if (msg.seq > this.#lastSeq) this.#lastSeq = msg.seq;
       const bubble = this.#ensureBubble(turn, msg.id);
       if (msg.text && msg.text !== bubble.text) {
-        bubble.text = msg.text;
-        this.#emitUpdate(turn.turnId, bubble.itemId, { type: "text.replace", text: msg.text });
+        bubble.rawText = msg.text;
+        this.#syncBubbleText(turn, bubble, msg.text);
       }
       if (msg.completed && !bubble.done) {
         bubble.done = true;

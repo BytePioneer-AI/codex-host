@@ -9,7 +9,7 @@ import {
   RECONNECT_MIN_DELAY_MS,
   computeReconnectDelayMs,
 } from "../src/index.js";
-import { parseHistoryMessages } from "../src/chat-projection.js";
+import { parseHistoryMessages, stripMuseInlinePlaceholders } from "../src/chat-projection.js";
 import { createWebSocketProxyAgent } from "../src/gateway-handshake.js";
 import { MockMuseServer } from "./mock-muse-server.js";
 
@@ -327,7 +327,7 @@ describe("Meta Muse pure-Node Noise_XX + Protobuf + Gateway protocol", () => {
             message_id: "a-1",
             seq: 11,
             occurred_at_ms: 1_798_619_448_736,
-            display_text: "hi there",
+            display_text: "hi there\n\n[[hatch_widget:widget-pending]]",
             payload: { role: "assistant", status: "completed", message_id: "a-1", seq: 11 },
           },
         ],
@@ -349,5 +349,13 @@ describe("Meta Muse pure-Node Noise_XX + Protobuf + Gateway protocol", () => {
         timestampMs: 1_798_619_448_736,
       }),
     ]);
+
+    expect(stripMuseInlinePlaceholders("Hello\n\n[[hatch_widget:widget-pending]]")).toBe("Hello");
+    expect(
+      stripMuseInlinePlaceholders("Hello\n\n[[hatch_widget:widget-p", { streaming: true }),
+    ).toBe("Hello");
+    expect(
+      stripMuseInlinePlaceholders("See [docs](https://muse.ai) and [[note]]", { streaming: true }),
+    ).toBe("See [docs](https://muse.ai) and [[note]]");
   });
 });

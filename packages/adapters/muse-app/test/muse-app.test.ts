@@ -806,18 +806,28 @@ describe("Meta Muse HarnessAdapter, Auth, Session, Approvals & Import", () => {
                 payload: {
                   session_id: sessionId,
                   message_id: `msg-${sessionId}`,
-                  text: `reply:${sessionId}`,
+                  text: `reply:${sessionId}\n\n[[hatch_`,
+                },
+              });
+              sub.sendNdjson({
+                type: "event",
+                event: "delta.text_append",
+                seq: 3,
+                payload: {
+                  session_id: sessionId,
+                  message_id: `msg-${sessionId}`,
+                  text: "widget:widget-pending]]",
                 },
               });
               sub.sendNdjson({
                 type: "event",
                 event: "delta.message_done",
-                seq: 3,
+                seq: 4,
                 payload: {
                   session_id: sessionId,
                   message_id: `msg-${sessionId}`,
                   status: "completed",
-                  text: `reply:${sessionId}`,
+                  text: `reply:${sessionId}\n\n[[hatch_widget:widget-pending]]`,
                 },
               });
             }, 10);
@@ -923,6 +933,27 @@ describe("Meta Muse HarnessAdapter, Auth, Session, Approvals & Import", () => {
         nativeTurnRef: { nativeSessionId: sid2 },
       },
     });
+
+    const completedMsg1 = out1.items.find(
+      (o) =>
+        o.kind === "event" &&
+        o.event.type === "item.completed" &&
+        o.event.snapshot.item.type === "agentMessage",
+    );
+    expect(completedMsg1).toMatchObject({
+      kind: "event",
+      event: {
+        snapshot: { item: { type: "agentMessage", text: `reply:${sid1}` } },
+      },
+    });
+    const streamedTexts1 = out1.items
+      .filter((o) => o.kind === "event" && o.event.type === "item.updated")
+      .map((o) =>
+        o.kind === "event" && o.event.type === "item.updated" ? o.event.update.text : "",
+      )
+      .join("");
+    expect(streamedTexts1).not.toContain("hatch_widget");
+    expect(streamedTexts1).not.toContain("[[");
 
     await opened1.value.close();
     await opened2.value.close();

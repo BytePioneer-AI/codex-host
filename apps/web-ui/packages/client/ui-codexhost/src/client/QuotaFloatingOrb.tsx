@@ -19,9 +19,12 @@ import {
   usePresenceExit,
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { DEVICE_QUOTA_REFRESH_MS as REFRESH_INTERVAL_MS } from "@codexhost/shared-contracts/constants";
+import {
+  DEVICE_QUOTA_REFRESH_MS as REFRESH_INTERVAL_MS,
+  sameLocalHarnessQuotaList,
+} from "@codexhost/shared-contracts/constants";
 import type { CodexAccountSummary, HarnessAccountInspectResult } from "@codexhost/shared-contracts";
-import { useOrbDeviceQuotas } from "./use-orb-device-quotas.ts";
+import { localHarnessIdentities, useOrbDeviceQuotas } from "./use-orb-device-quotas.ts";
 import { opsStripApi } from "./api.ts";
 import { publishOrbLiveQuota, subscribeLiveQuota } from "./live-quota-store.ts";
 import {
@@ -389,6 +392,8 @@ export function QuotaFloatingOrb({
   );
 
   const [localAccounts, setAccounts] = useState<readonly OpsAccountQuota[]>([]);
+  const localAccountsRef = useRef<readonly OpsAccountQuota[]>([]);
+  localAccountsRef.current = localAccounts;
   const { accounts, readRemote, readingRemote, invalidate } = useOrbDeviceQuotas(
     connected && !prefs.quotaOrbHidden,
     localAccounts,
@@ -490,6 +495,9 @@ export function QuotaFloatingOrb({
             );
       // A local Harness cache notification is not a remote polling trigger.
       const fetchRemote = remoteDue.current || options?.allowCredentialRefresh !== false;
+      const initialHarnesses = localHarnessIdentities(localAccountsRef.current);
+      let remoteCodex: CodexAccountSummary | undefined;
+      let dispatchedRemote = false;
       void fetchAccountQuotas(
         controller.signal,
         locale,
@@ -500,8 +508,15 @@ export function QuotaFloatingOrb({
         fetchRemote
           ? (current) => {
               if (controller.signal.aborted || settingsOpenStore.getSnapshot()) return;
+              remoteCodex = current;
+              dispatchedRemote = true;
               remoteDue.current = false;
-              readRemote(options?.refresh === true, current, probeFilter?.hiddenCodexKeys);
+              readRemote(
+                options?.refresh === true,
+                current,
+                probeFilter?.hiddenCodexKeys,
+                initialHarnesses,
+              );
             }
           : undefined,
       )
@@ -510,7 +525,14 @@ export function QuotaFloatingOrb({
           if (outcome.codexOk && outcome.harnessOk) {
             lastFetchedAtRef.current = Date.now();
           }
+          const next = reconcileFetchedAccountQuotas(localAccountsRef.current, outcome).accounts;
           setAccounts((previous) => reconcileFetchedAccountQuotas(previous, outcome).accounts);
+          if (dispatchedRemote && !settingsOpenStore.getSnapshot()) {
+            const nextHarnesses = localHarnessIdentities(next);
+            if (!sameLocalHarnessQuotaList(initialHarnesses, nextHarnesses)) {
+              readRemote(false, remoteCodex, probeFilter?.hiddenCodexKeys, nextHarnesses);
+            }
+          }
         })
         .catch(() => undefined)
         .finally(() => {

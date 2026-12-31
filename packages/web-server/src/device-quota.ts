@@ -2,13 +2,19 @@ import { createPublicKey, randomUUID, sign, verify } from "node:crypto";
 import {
   codexAccountSchema,
   deviceQuotaSnapshotSchema,
+  harnessIdSchema,
   type DeviceQuotaResult,
 } from "@codexhost/shared-contracts";
 import { DEVICE_QUOTA_RPC } from "@codexhost/shared-contracts/constants";
 import { z } from "zod";
 import { workerDevicesListResponseSchema } from "./account-device-pairing-helpers.ts";
 import type { WebAccountServices } from "./account-rpc.ts";
-import { localCodexIdentity, readDeviceQuota, type QuotaChannel } from "./device-quota-snapshot.ts";
+import {
+  localCodexIdentity,
+  localHarnessMatches,
+  readDeviceQuota,
+  type QuotaChannel,
+} from "./device-quota-snapshot.ts";
 import { peerFetch } from "./peer-host-client.ts";
 import type { PeerHostManager } from "./peer-host-manager.ts";
 import { RpcError, type RpcRegistry } from "./transport.ts";
@@ -26,6 +32,21 @@ const querySchema = z
     // Local browser to its own Host only. Never included in a peer request.
     expectedLocalCodex: codexAccountSchema
       .pick({ accountId: true, email: true, planType: true })
+      .optional(),
+    expectedLocalHarnesses: z
+      .array(
+        z
+          .object({
+            key: z.string().min(1).max(512),
+            harnessId: harnessIdSchema,
+            email: z.string().trim().min(1).max(320).optional(),
+            label: z.string().trim().min(1).max(256).optional(),
+            plan: z.string().trim().min(1).max(128).optional(),
+            balanceLabel: z.string().trim().min(1).max(256).optional(),
+          })
+          .strict(),
+      )
+      .max(128)
       .optional(),
     hiddenCodexIds: z.array(z.string().min(1)).optional(),
   })
@@ -99,8 +120,14 @@ export function registerDeviceQuota(
 
   rpc.register(DEVICE_QUOTA_RPC, async (args, ctx): Promise<DeviceQuotaResult> => {
     if (!ctx.auth || ctx.auth.project) throw new RpcError("auth/required", "Full access required");
-    const { local, refresh, matchLocalCodex, hiddenCodexIds, expectedLocalCodex } =
-      querySchema.parse(args);
+    const {
+      local,
+      refresh,
+      matchLocalCodex,
+      hiddenCodexIds,
+      expectedLocalCodex,
+      expectedLocalHarnesses,
+    } = querySchema.parse(args);
     const scope = accountScope();
     if (local) {
       const data = await localSnapshot(scope, refresh);
@@ -197,6 +224,29 @@ export function registerDeviceQuota(
           ) {
             device.localCodexMatch = current.match;
           }
+        }
+      }
+    }
+    if (
+      expectedLocalHarnesses?.length &&
+      chHost.realtime &&
+      result.some((device) =>
+        device.rows.some((row) => row.harnessId !== "codex" && row.subscriptionKey),
+      )
+    ) {
+      const matched = await localHarnessMatches(
+        chHost.realtime,
+        scope,
+        expectedLocalHarnesses,
+      ).catch(() => undefined);
+      if (matched?.size) {
+        for (const device of result) {
+          const entries = device.rows.flatMap((row) => {
+            if (row.harnessId === "codex" || !row.subscriptionKey) return [];
+            const localKey = matched.get(row.subscriptionKey);
+            return localKey ? [[row.subscriptionKey, localKey] as const] : [];
+          });
+          if (entries.length) device.localHarnessMatches = Object.fromEntries(entries);
         }
       }
     }

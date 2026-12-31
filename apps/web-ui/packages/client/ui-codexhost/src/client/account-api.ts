@@ -6,7 +6,11 @@
  * server that has not registered these endpoints yet.
  */
 import type { CodexAccountSummary, DeviceQuotaResult } from "@codexhost/shared-contracts";
-import { DEVICE_QUOTA_RPC, codexQuotaIdentity } from "@codexhost/shared-contracts/constants";
+import {
+  DEVICE_QUOTA_RPC,
+  codexQuotaIdentity,
+  type LocalHarnessQuotaIdentity,
+} from "@codexhost/shared-contracts/constants";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 
 export const ACCOUNT_STATUS_METHOD = "codexhost/account/status";
@@ -944,6 +948,7 @@ export const accountApi = {
     signal: AbortSignal,
     hiddenCodexIds: string[],
     current?: CodexAccountSummary,
+    localHarnesses?: readonly LocalHarnessQuotaIdentity[],
   ) =>
     activeTransport<DeviceQuotaResult>(
       DEVICE_QUOTA_RPC,
@@ -953,6 +958,7 @@ export const accountApi = {
         matchLocalCodex: Boolean(current || hiddenCodexIds.length),
         expectedLocalCodex: codexQuotaIdentity(current),
         ...(hiddenCodexIds.length ? { hiddenCodexIds } : {}),
+        ...(localHarnesses?.length ? { expectedLocalHarnesses: localHarnesses } : {}),
       },
       { signal },
     ),

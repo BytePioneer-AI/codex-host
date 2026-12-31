@@ -65,11 +65,17 @@ export function filterAccountRows(
   standby: readonly UnifiedExternalAccountRow[],
   external: readonly UnifiedExternalAccountRow[],
   currentAccountId: string | null,
-  devices?: { sources: string; rows: UnifiedExternalAccountRow[] },
+  devices?: {
+    sources: string;
+    harnessSources?: ReadonlyMap<string, string>;
+    rows: UnifiedExternalAccountRow[];
+  },
 ) {
   const matches = (value: string) => !query || value.toLocaleLowerCase().includes(query);
   const matchesExternal = (item: UnifiedExternalAccountRow) =>
-    matches(`${item.harnessName} ${item.displayName} ${item.plan ?? ""} ${item.provider ?? ""}`);
+    matches(
+      `${item.harnessName} ${item.displayName} ${item.plan ?? ""} ${item.provider ?? ""} ${devices?.harnessSources?.get(item.key) ?? ""}`,
+    );
   const visibleAccounts = accounts.filter((account) => {
     const sources = account.accountId === currentAccountId ? devices?.sources : "";
     return matches(
@@ -939,6 +945,7 @@ export function renderExternalAccountRow(
     grouped?: boolean;
     quotaProbePaused?: boolean;
     probeKey?: string;
+    deviceSources?: string | undefined;
     scopeOrder?: ReadonlyMap<string, number>;
     importAction?: HTMLElement | null;
     quotaRefresh?: RowQuotaRefresh | undefined;
@@ -1026,6 +1033,7 @@ export function renderExternalAccountRow(
     quotaPaused: Boolean(input.quotaProbePaused),
     mark: logo,
     hideAgentLabel: Boolean(input.grouped),
+    deviceSources: input.deviceSources,
     extras: [
       creditBalanceBadge,
       standbyReset?.summary,
@@ -1142,6 +1150,7 @@ export function renderExternalAccountGroup(
     importActionFor?: (item: UnifiedExternalAccountRow, index: number) => HTMLElement | null;
     isQuotaProbePaused?: (item: UnifiedExternalAccountRow) => boolean;
     probeKeyFor?: (item: UnifiedExternalAccountRow) => string;
+    deviceSourcesFor?: (item: UnifiedExternalAccountRow) => string | undefined;
     onToggleQuotaProbe?: (item: UnifiedExternalAccountRow) => void;
     quotaRefreshFor?: (item: UnifiedExternalAccountRow) => RowQuotaRefresh | undefined;
     onSwitchAccount?: (accountId: string) => void;
@@ -1237,6 +1246,7 @@ export function renderExternalAccountGroup(
         isSibling: index > 0,
         grouped: true,
         quotaProbePaused: input.isQuotaProbePaused?.(item) ?? false,
+        deviceSources: input.deviceSourcesFor?.(item),
         ...(probeKey ? { probeKey } : {}),
         ...(scopeOrder ? { scopeOrder } : {}),
         ...(input.onToggleQuotaProbe
@@ -1267,6 +1277,7 @@ export function renderCodexAccountGroup(
     hideEmails: boolean;
     isQuotaProbePaused?: (item: UnifiedExternalAccountRow) => boolean;
     probeKeyFor?: (item: UnifiedExternalAccountRow) => string;
+    deviceSourcesFor?: (item: UnifiedExternalAccountRow) => string | undefined;
     onToggleQuotaProbe?: (item: UnifiedExternalAccountRow) => void;
     quotaRefreshFor?: (item: UnifiedExternalAccountRow) => RowQuotaRefresh | undefined;
     onSwitchAccount?: (accountId: string) => void;
@@ -1357,6 +1368,7 @@ export function renderCodexAccountGroup(
         isSibling: input.activeRows.length > 0 || index > 0,
         grouped: true,
         quotaProbePaused: input.isQuotaProbePaused?.(item) ?? false,
+        deviceSources: input.deviceSourcesFor?.(item),
         ...(probeKey ? { probeKey } : {}),
         ...(input.onToggleQuotaProbe
           ? { onToggleQuotaProbe: () => input.onToggleQuotaProbe?.(item) }

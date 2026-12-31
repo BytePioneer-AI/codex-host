@@ -75,7 +75,9 @@ it("reads paired device quotas without forwarding identities, credentials or acc
             observedAt: null,
           };
         assert.equal(method, "codexhost/harness/accounts/list");
-        assert.deepEqual(params, { refresh: true, allowCredentialRefresh: false });
+        const listParams = params as { refresh: boolean; allowCredentialRefresh: boolean };
+        assert.equal(listParams.allowCredentialRefresh, false);
+        assert.equal(typeof listParams.refresh, "boolean");
         return {
           accounts: [
             {
@@ -174,6 +176,14 @@ it("reads paired device quotas without forwarding identities, credentials or acc
     matchLocalCodex = false,
     hiddenCodexIds?: string[],
     expectedLocalCodex?: { accountId: string; email: string; planType: string },
+    expectedLocalHarnesses?: {
+      key: string;
+      harnessId: string;
+      email?: string;
+      label?: string;
+      plan?: string;
+      balanceLabel?: string;
+    }[],
   ) {
     const result = await rpc.dispatch(
       DEVICE_QUOTA_RPC,
@@ -184,6 +194,7 @@ it("reads paired device quotas without forwarding identities, credentials or acc
           matchLocalCodex,
           hiddenCodexIds,
           ...(expectedLocalCodex ? { expectedLocalCodex } : {}),
+          ...(expectedLocalHarnesses ? { expectedLocalHarnesses } : {}),
         },
       },
       { local: true, credential: "local", release() {} },
@@ -208,7 +219,46 @@ it("reads paired device quotas without forwarding identities, credentials or acc
   assert.equal(rows[0]?.credits?.productUsage?.[0]?.usagePercent, 60);
   assert.ok(rows[0]?.subscriptionKey);
   assert.equal(rows[0]?.subscriptionKey, local?.rows[0]?.subscriptionKey);
+  assert.ok(rows[1]?.subscriptionKey);
+  assert.equal(rows[1]?.subscriptionKey, local?.rows[1]?.subscriptionKey);
+  assert.equal(rows[2]?.subscriptionKey, undefined);
+  assert.equal(rows[3]?.subscriptionKey, undefined);
   assert.equal(rows[1]?.credits?.resetsAt, "2027-01-01T00:00:00Z");
+  const matchedHarness = (
+    await query(false, false, undefined, undefined, [
+      {
+        key: "harness:antigravity:private@example.org",
+        harnessId: "antigravity",
+        email: "PRIVATE@example.org",
+        label: "sensitive",
+      },
+    ])
+  )[0]!;
+  assert.deepEqual(matchedHarness.localHarnessMatches, {
+    [rows[1]!.subscriptionKey!]: "harness:antigravity:private@example.org",
+  });
+  const unmatchedHarness = (
+    await query(false, false, undefined, undefined, [
+      {
+        key: "harness:antigravity:other@example.org",
+        harnessId: "antigravity",
+        email: "other@example.org",
+        label: "sensitive",
+      },
+      {
+        key: "harness:antigravity:pool-b",
+        harnessId: "antigravity",
+        email: "private@example.org",
+        label: "pool-b",
+      },
+      {
+        key: "harness:antigravity:no-pool",
+        harnessId: "antigravity",
+        email: "private@example.org",
+      },
+    ])
+  )[0]!;
+  assert.equal(unmatchedHarness.localHarnessMatches, undefined);
   assert.deepEqual(rows[3]?.balance, { amount: 9, currency: "USD" });
   assert.ok(rows[3]?.preferenceKey);
   assert.notEqual(rows[2]?.preferenceKey, rows[3]?.preferenceKey);

@@ -23,13 +23,44 @@ export function sameCodexQuotaIdentity(
   return a?.accountId === b?.accountId && a?.email === b?.email && a?.planType === b?.planType;
 }
 
+export interface LocalHarnessQuotaIdentity {
+  readonly key: string;
+  readonly harnessId: string;
+  readonly email?: string;
+  readonly label?: string;
+  readonly plan?: string;
+  readonly balanceLabel?: string;
+}
+
+/** Compare local non-Codex Harness lookup inputs without inferring subscription ownership. */
+export function sameLocalHarnessQuotaIdentity(
+  a: LocalHarnessQuotaIdentity | undefined,
+  b: LocalHarnessQuotaIdentity | undefined,
+) {
+  return (
+    a?.key === b?.key &&
+    a?.harnessId === b?.harnessId &&
+    a?.email?.trim().toLowerCase() === b?.email?.trim().toLowerCase() &&
+    a?.label?.trim().toLowerCase() === b?.label?.trim().toLowerCase() &&
+    a?.plan?.trim().toLowerCase() === b?.plan?.trim().toLowerCase() &&
+    a?.balanceLabel?.trim().toLowerCase() === b?.balanceLabel?.trim().toLowerCase()
+  );
+}
+
+export function sameLocalHarnessQuotaList(
+  a: readonly LocalHarnessQuotaIdentity[],
+  b: readonly LocalHarnessQuotaIdentity[],
+) {
+  return a.length === b.length && a.every((item, i) => sameLocalHarnessQuotaIdentity(item, b[i]));
+}
+
 export function groupDeviceQuotas(devices: DeviceQuotaResult) {
   type Group = { row: DeviceQuotaRow; sources: string[]; deviceId: string };
   const groups: Group[] = [];
   const subscriptions = new Map<string, Group>();
   for (const device of devices) {
     for (const row of device.rows) {
-      const key = row.harnessId === "codex" ? row.subscriptionKey : undefined;
+      const key = row.subscriptionKey;
       const previous = key && subscriptions.get(key);
       if (previous) {
         previous.sources.push(device.name);

@@ -847,6 +847,72 @@ describe("ops-strip-model", () => {
     ]);
     expect(merge(account.email).map((a) => a.deviceSources)).toEqual(["Local · Peer"]);
 
+    // Non-Codex Harness accounts with concrete email match locally and avoid duplicate rows.
+    const agKey = "b".repeat(64);
+    const localAg = summarizeAccountQuotas({
+      locale: "en-US",
+      labels: LABELS,
+      codexAccounts: [],
+      harnessInspections: [
+        {
+          harnessId: "antigravity" as HarnessId,
+          harnessName: "Antigravity",
+          account: {
+            email: "alice@example.org",
+            plan: "Pro",
+            credits: { periodType: "weekly", usedPercent: 25 },
+          },
+        },
+      ],
+    });
+    const agId = {
+      key: localAg[0]!.accountKey,
+      harnessId: "antigravity",
+      email: "alice@example.org",
+      plan: "Pro",
+    };
+    const agDevices = [
+      {
+        deviceId: "peer",
+        name: "Peer",
+        state: "ready" as const,
+        localHarnessMatches: { [agKey]: localAg[0]!.accountKey },
+        rows: [
+          {
+            harnessId: "antigravity" as HarnessId,
+            harnessName: "Antigravity",
+            plan: "Pro",
+            subscriptionKey: agKey,
+            credits: { periodType: "weekly" as const, usedPercent: 55 },
+          },
+          {
+            harnessId: "claude-code" as HarnessId,
+            harnessName: "Claude Code",
+            credits: { periodType: "weekly" as const, usedPercent: 70 },
+          },
+        ],
+      },
+    ];
+    expect(
+      withRemoteQuotas(localAg, agDevices, "en-US", LABELS, "Local", undefined, [agId]).map((a) => [
+        a.harnessId,
+        a.deviceSources,
+        a.tightest?.remainingPercent,
+      ]),
+    ).toEqual([
+      ["claude-code", "Peer", 30],
+      ["antigravity", "Local · Peer", 75],
+    ]);
+    expect(
+      withRemoteQuotas(localAg, agDevices, "en-US", LABELS, "Local", undefined, [
+        { ...agId, email: "bob@example.org" },
+      ]).map((a) => [a.harnessId, a.deviceSources]),
+    ).toEqual([
+      ["claude-code", "Peer"],
+      ["antigravity", "Peer"],
+      ["antigravity", "Local"],
+    ]);
+
     const fullEmptySuccess = reconcileFetchedAccountQuotas(previous, {
       codexOk: true,
       harnessOk: true,

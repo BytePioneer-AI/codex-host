@@ -42,7 +42,7 @@ import {
   type UnifiedExternalAccountRow,
 } from "./accounts-list.js";
 import { createAccountsToolbar } from "./accounts-toolbar.js";
-import type { MountDeviceQuota } from "./device-quota.js";
+import { collectLocalHarnessQuotaIdentities, type MountDeviceQuota } from "./device-quota.js";
 import { mountAccountResetCountdowns } from "./accounts-reset-time.js";
 import { preserveAccountListScroll } from "./accounts-scroll-anchor.js";
 import { createCodexUsage } from "./accounts-codex-usage.js";
@@ -1160,6 +1160,8 @@ export function createAccountsSettingsPage(
       );
 
       const currentCodex = () => accounts.find((a) => a.accountId === currentAccountId);
+      const formatDeviceSources = (sources: string | undefined) =>
+        sources ? accountDisplayText(sources, hideEmails) : undefined;
       const deviceQuota = options?.mountDeviceQuota?.(
         context,
         list,
@@ -1173,8 +1175,11 @@ export function createAccountsSettingsPage(
           !pausedProbes.has(accountsCache.codexAccountProbeKey(currentAccountId))
             ? currentCodex()
             : undefined,
+        () =>
+          collectLocalHarnessQuotaIdentities(buildExternalRows(), (item) =>
+            pausedProbes.has(probeKeyForExternalRow(item)),
+          ),
       );
-      if (codexLoadSettled) deviceQuota?.accountChanged();
       const stopCountdowns = mountAccountResetCountdowns(list, messages, context.signal);
       let resetDialog: HTMLDialogElement | undefined;
       let consumingResetAccountId: string | null = null;
@@ -1726,6 +1731,8 @@ export function createAccountsSettingsPage(
                 hideEmails,
                 isQuotaProbePaused: (item) => pausedProbes.has(probeKeyForExternalRow(item)),
                 probeKeyFor: (item) => probeKeyForExternalRow(item),
+                deviceSourcesFor: (item) =>
+                  formatDeviceSources(devices?.harnessSources.get(item.key)),
                 onToggleQuotaProbe: (item) => toggleExternalQuotaProbe(item),
                 quotaRefreshFor,
                 onSwitchAccount: switchCodexAccount,
@@ -1871,6 +1878,8 @@ export function createAccountsSettingsPage(
                     : null,
                 isQuotaProbePaused: (item) => pausedProbes.has(probeKeyForExternalRow(item)),
                 probeKeyFor: (item) => probeKeyForExternalRow(item),
+                deviceSourcesFor: (item) =>
+                  formatDeviceSources(devices?.harnessSources.get(item.key)),
                 onToggleQuotaProbe: (item) => toggleExternalQuotaProbe(item),
                 quotaRefreshFor,
                 ...authHandlers,
@@ -1886,6 +1895,7 @@ export function createAccountsSettingsPage(
                 isSibling: false,
                 quotaProbePaused: pausedProbes.has(leadProbeKey),
                 probeKey: leadProbeKey,
+                deviceSources: formatDeviceSources(devices?.harnessSources.get(lead.key)),
                 onToggleQuotaProbe: () => toggleExternalQuotaProbe(lead),
                 quotaRefresh: quotaRefreshFor(lead),
                 importAction: credentialImports.button(lead.harnessId, lead.importLookupLabel),
@@ -2019,6 +2029,7 @@ export function createAccountsSettingsPage(
             isHarnessDisabled(harnessId) || isHarnessActiveAccountPaused(harnessId),
         },
       );
+      if (codexLoadSettled) deviceQuota?.accountChanged();
 
       const refreshHarnessAccounts = (
         force = false,
@@ -2030,6 +2041,7 @@ export function createAccountsSettingsPage(
           if (outcome === "ok") {
             harnessSettledAt = Date.now();
             hasLiveUpdate = true;
+            deviceQuota?.harnessesChanged?.();
             persistSnapshot();
           } else {
             harnessSettledAt = undefined;

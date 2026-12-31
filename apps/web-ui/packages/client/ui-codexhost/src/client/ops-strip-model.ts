@@ -40,6 +40,13 @@ export interface OpsAccountQuota {
   readonly isLivePlaceholder?: boolean;
   /** Original local identity, retained with its readings when a refresh fails. */
   readonly codexAccount?: CodexAccountSummary;
+  /** Non-Codex local identity metadata for host-side cross-device matching (in-memory only). */
+  readonly harnessIdentity?: {
+    readonly email: string;
+    readonly label?: string;
+    readonly plan?: string;
+    readonly balanceLabel?: string;
+  };
   readonly deviceSources?: string;
   readonly remote?: boolean;
   readonly unstableKey?: boolean;
@@ -529,6 +536,16 @@ export function summarizeAccountQuotas(input: {
         harnessName: inspection.harnessName,
         shortName: shortHarnessName(inspection.harnessId, inspection.harnessName),
         ...(accountLabel && accountLabel !== inspection.harnessName ? { accountLabel } : {}),
+        ...(account.email
+          ? {
+              harnessIdentity: {
+                email: account.email,
+                ...(account.label ? { label: account.label } : {}),
+                ...(account.plan ? { plan: account.plan } : {}),
+                ...(account.balance?.label ? { balanceLabel: account.balance.label } : {}),
+              },
+            }
+          : {}),
         ...(account.plan ? { plan: account.plan } : {}),
         ...(tightest ? { tightest } : {}),
         // Omit empty-cap-only placeholder windows when falling back to a balance.

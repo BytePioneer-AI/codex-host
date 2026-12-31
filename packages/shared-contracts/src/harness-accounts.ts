@@ -121,6 +121,9 @@ export const deviceQuotaResultSchema = z.array(
     state: z.enum(["ready", "partial", "offline", "unavailable"]),
     rows: deviceQuotaSnapshotSchema.shape.rows,
     localCodexMatch: deviceQuotaRowSchema.shape.subscriptionKey,
+    localHarnessMatches: z
+      .record(z.string().regex(/^[a-f0-9]{64}$/u), z.string().min(1))
+      .optional(),
   }),
 );
 export type DeviceQuotaResult = z.infer<typeof deviceQuotaResultSchema>;

@@ -156,6 +156,77 @@ export async function localCodexIdentity(
   return { match: row?.subscriptionKey };
 }
 
+function harnessSubscriptionKey(
+  scope: string,
+  account: {
+    harnessId: string;
+    email?: string | undefined;
+    label?: string | undefined;
+    plan?: string | undefined;
+    balance?: { label?: string | undefined } | undefined;
+  },
+) {
+  const email = account.email?.trim().toLowerCase();
+  if (!email) return;
+  const rawLabel = account.label?.trim().toLowerCase();
+  // A label echoing the email carries no billing-pool distinction.
+  const billingLabel = rawLabel && rawLabel !== email ? rawLabel : "";
+  const balanceLabel = account.balance?.label?.trim().toLowerCase() ?? "";
+  const plan = account.plan?.trim().toLowerCase() ?? "";
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        scope,
+        "harness",
+        account.harnessId,
+        email,
+        plan,
+        billingLabel,
+        balanceLabel,
+      ]),
+    )
+    .digest("hex");
+}
+
+export async function localHarnessMatches(
+  channel: QuotaChannel,
+  scope: string,
+  expected: readonly {
+    key: string;
+    harnessId: string;
+    email?: string | undefined;
+    label?: string | undefined;
+    plan?: string | undefined;
+    balanceLabel?: string | undefined;
+  }[],
+): Promise<Map<string, string>> {
+  const matches = new Map<string, string>();
+  if (!expected.length) return matches;
+  const result = harnessAccountListResultSchema.parse(
+    await channel.request(
+      "codexhost/harness/accounts/list",
+      { refresh: false, allowCredentialRefresh: false },
+      15000,
+    ),
+  );
+  const actual = new Set<string>();
+  for (const account of result.accounts) {
+    const key = harnessSubscriptionKey(scope, account);
+    if (key) actual.add(key);
+  }
+  for (const item of expected) {
+    const key = harnessSubscriptionKey(scope, {
+      harnessId: item.harnessId,
+      email: item.email,
+      label: item.label,
+      plan: item.plan,
+      ...(item.balanceLabel ? { balance: { label: item.balanceLabel } } : {}),
+    });
+    if (key && actual.has(key) && !matches.has(key)) matches.set(key, item.key);
+  }
+  return matches;
+}
+
 async function readHarnesses(
   channel: QuotaChannel,
   refresh: boolean,
@@ -169,16 +240,18 @@ async function readHarnesses(
       15000,
     ),
   );
-  return result.accounts.map(
-    ({ harnessId, harnessName, credits, balance, plan, email, label }) => ({
+  return result.accounts.map(({ harnessId, harnessName, credits, balance, plan, email, label }) => {
+    const key = harnessSubscriptionKey(scope, { harnessId, email, label, plan, balance });
+    return {
       harnessId,
       harnessName,
       credits: credits && displayCredits(credits),
       balance: balance && { amount: balance.amount, currency: balance.currency },
       preferenceKey: preferenceKey(scope, self, harnessId, email, label, balance?.label),
+      ...(key ? { subscriptionKey: key } : {}),
       plan,
-    }),
-  );
+    };
+  });
 }
 
 export async function readDeviceQuota(

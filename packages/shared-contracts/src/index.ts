@@ -1,4 +1,5 @@
 export * from "./client-channel.js";
+export * from "./desktop-project-sync.js";
 export * from "./chrome-extension-browser.js";
 export * from "./state-vector.js";
 export * from "./native-codex-goal.js";

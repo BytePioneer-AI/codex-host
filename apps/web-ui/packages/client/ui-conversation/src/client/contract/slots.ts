@@ -349,6 +349,8 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       kind: "single";
       scope: "session";
       owner: InputControlOwnerProps & {
+        /** A lock beyond transient draft edits or toolbar activity, invalidating sampled suggestions. */
+        dormant: boolean;
         menuOpen: boolean;
         composing: () => boolean;
         bindKeys: (handle: (key: "Tab" | "Escape") => boolean) => () => void;

@@ -352,14 +352,17 @@ export const InputBar = memo(function InputBar({
   // be disabled do lock it — there is no session to choose a model for.
   const modelSeatLocked = pendingCreation || removed || inert || !live;
   const machineBusy = inputPhase === "adjudicating" || inputPhase === "submitting";
-  const suggestionLocked =
+  const suggestionDormant =
     locked ||
     preparingDraft ||
-    activity ||
     (codexPlanMode ?? planActive) ||
     inputPhase !== "plain" ||
     primaryAction !== undefined ||
-    hasQueuedMessages ||
+    hasQueuedMessages;
+  // Draft edits and toolbar activity pause generation without invalidating cached text.
+  const suggestionLocked =
+    suggestionDormant ||
+    activity ||
     hasDraftText ||
     attachments.length > 0 ||
     responseAnnotations.length > 0 ||
@@ -1321,6 +1324,7 @@ export const InputBar = memo(function InputBar({
               sessionId && live && variant === "composer" && subagent === null
                 ? renderSlot("conversation.input.suggestion", {
                     locked: suggestionLocked,
+                    dormant: suggestionDormant,
                     menuOpen: commandMenuOpen,
                     bindKeys: bindSuggestionKeys,
                     composing,

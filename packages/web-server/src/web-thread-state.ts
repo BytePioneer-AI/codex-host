@@ -1,6 +1,7 @@
 /** Per-Thread Web gateway state, keyed once by canonical Thread id. */
 import type { ChThreadHistory } from "./ch-thread-history.ts";
-import { isRecord } from "./ch-thread-time.ts";
+import { isRecord, threadSidebar } from "./ch-thread-time.ts";
+import type { WebGroupsSidebarVisibility } from "./group-sidebar-visibility.ts";
 import type { ChThread } from "./ch-thread-types.ts";
 import {
   MAX_IDLE_VIEW_BYTES,
@@ -139,7 +140,7 @@ export class WebThreadStates {
 
   /** Update only membership. History owns blank, recency, visibility and schedule fields.
    * Live journals notify followers directly. A dropped view needs a control frame. */
-  syncListWorkspace(row: ChThread): Record<string, unknown> | undefined {
+  syncListWorkspace(row: ChThread): true | undefined {
     const state = this.states.get(row.id);
     if (!state || (state.view && !state.view.isLoaded)) return;
     const log = state.view?.log;
@@ -161,7 +162,23 @@ export class WebThreadStates {
       return;
     }
     state.retiredListMetadata = next;
-    return next;
+    return true;
+  }
+
+  /** Retain history's blank and recency values, but resolve current sidebar
+   * visibility for both a periodic move and a control reconnect. */
+  droppedListFrame(
+    row: ChThread,
+    visibility: WebGroupsSidebarVisibility | undefined,
+    seq = this.reserveDroppedProjectionSeq(row.id),
+  ) {
+    const saved = this.states.get(row.id)?.retiredListMetadata;
+    if (!saved || seq === undefined) return;
+    const show = threadSidebar.effective(row, visibility);
+    const value = { ...saved };
+    if (show === undefined) delete value.showInSidebar;
+    else value.showInSidebar = show;
+    return { type: "projection", sessionId: row.id, key: "sessionListMetadata", value, seq };
   }
 
   /** Thread ids whose view was dropped and still have a reserved sequence floor. */

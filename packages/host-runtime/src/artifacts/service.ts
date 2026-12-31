@@ -480,16 +480,18 @@ export class ArtifactsService {
     threadId: HostThreadId,
     purpose: "project" | "file" = "project",
   ): Promise<{ projectPath: string | null; workspaceRoot: string | null }> {
+    // An assigned Thread may know its cwd before another owner resolves the project.
+    let workspaceRoot: string | null = null;
     for (const resolver of this.#threadCwdResolvers) {
       try {
         const candidate = await resolver(threadId, purpose);
         if (!candidate) continue;
         const cwd = (typeof candidate === "string" ? candidate : candidate.cwd).trim();
         if (!cwd) continue;
-        const workspaceRoot = path.resolve(cwd);
-        if (purpose === "file" || typeof candidate === "string") {
+        if (typeof candidate === "string" && workspaceRoot) continue;
+        workspaceRoot ??= path.resolve(cwd);
+        if (purpose === "file" || typeof candidate === "string")
           return { workspaceRoot, projectPath: workspaceRoot };
-        }
         if ("projectless" in candidate) return { workspaceRoot: null, projectPath: null };
         const project = candidate.projectPath?.trim();
         if (project) return { workspaceRoot, projectPath: path.resolve(project) };
@@ -497,7 +499,7 @@ export class ArtifactsService {
         this.#options.diagnose?.(error);
       }
     }
-    return { workspaceRoot: null, projectPath: null };
+    return { workspaceRoot, projectPath: null };
   }
 
   async #resolveCallerScope(input: {

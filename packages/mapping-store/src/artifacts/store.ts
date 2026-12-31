@@ -411,7 +411,7 @@ export class ArtifactsStore {
         excerpt,
         entryPath,
         projectPath,
-        projectPath && input.workspaceRoot !== projectPath ? (input.workspaceRoot ?? null) : null,
+        input.workspaceRoot !== projectPath ? (input.workspaceRoot ?? null) : null,
         originThreadId,
         originRoomId,
         sourceUiCardId,

@@ -193,6 +193,7 @@ export function ArtifactViewer({
     typeof state.detail?.artifact.projectPath === "string" &&
     state.detail.artifact.projectPath.trim().length > 0;
   const isBindableKind = state.detail !== null;
+  const showWorkspaceSync = hasProjectPath || state.detail?.artifact.workspaceSyncPath != null;
 
   const guardUnsaved = useCallback(
     (action: () => void) => {
@@ -668,7 +669,7 @@ export function ArtifactViewer({
         </div>
       )}
 
-      {state.detail !== null && isBindableKind && hasProjectPath && !isDeleted && (
+      {state.detail !== null && isBindableKind && showWorkspaceSync && !isDeleted && (
         <WorkspaceSyncBar
           artifactId={artifactId}
           title={state.detail.artifact.title}

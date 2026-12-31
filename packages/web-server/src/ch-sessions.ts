@@ -214,6 +214,7 @@ export class ChSessions {
   private rows = new Map<string, ChThread>();
   private workspaceForList = (row: ChThread): ChThread => row;
   private publishedCatalog: Map<string, string> | undefined;
+  private readonly pendingWorkspaceSummaries = new Set<string>();
   private headCatalog:
     | {
         readonly epoch: string | undefined;
@@ -1324,18 +1325,9 @@ export class ChSessions {
     const changed: ChThread[] = [];
     for (const row of this.rows.values()) {
       const workspace = this.workspaceForList(row);
-      const value = this.threads.syncListWorkspace(workspace);
-      if (value && this.controls.size) {
-        const seq = this.threads.reserveDroppedProjectionSeq(row.id);
-        if (seq !== undefined)
-          for (const sink of this.controls)
-            sink.push({
-              type: "projection",
-              sessionId: row.id,
-              key: "sessionListMetadata",
-              value: this.droppedListMetadata(row, value),
-              seq,
-            });
+      if (this.threads.syncListWorkspace(workspace) && this.controls.size) {
+        const frame = this.threads.droppedListFrame(row, this.hiddenGroupVisibilityProvider?.());
+        if (frame) for (const sink of this.controls) sink.push(frame);
       }
       // A periodic Desktop refresh has no accompanying catalog diff for unopened rows.
       if (
@@ -1347,6 +1339,7 @@ export class ChSessions {
         continue;
       const before = previous(row);
       if (
+        this.pendingWorkspaceSummaries.has(row.id) ||
         before.projectPath !== workspace.projectPath ||
         before.projectId !== workspace.projectId ||
         before.workspaceKind !== workspace.workspaceKind
@@ -1357,10 +1350,16 @@ export class ChSessions {
     const counts = this.computeDescendantCounts();
     await Promise.all(
       changed.map(async (row) => {
-        const summary = await this.summary(row, undefined, counts);
-        if (this.closed || this.rows.get(row.id) !== row) return;
-        this.publishedCatalog?.set(row.id, this.catalogKey(row, counts));
-        this.events.emit("api-session/added", summary);
+        const key = this.catalogKey(row, counts);
+        if (this.publishedCatalog?.get(row.id) !== key) {
+          // The workspace resolver has already advanced, even if a Host read fails.
+          this.pendingWorkspaceSummaries.add(row.id);
+          const summary = await this.summary(row, undefined, counts);
+          if (this.closed || this.rows.get(row.id) !== row) return;
+          this.events.emit("api-session/added", summary);
+          this.publishedCatalog?.set(row.id, key);
+        }
+        this.pendingWorkspaceSummaries.delete(row.id);
       }),
     );
   }
@@ -1419,15 +1418,6 @@ export class ChSessions {
   private roleSnapshotOf(row: ChThread): ThreadRoleSnapshot | null {
     const parsed = threadRoleSnapshotSchema.safeParse(row.roleSnapshot);
     return parsed.success ? parsed.data : (this.roleSnapshots.get(row.id) ?? null);
-  }
-  // The history journal may predate a group visibility change. Keep its blank
-  // and recency values, but use the same visibility as a fresh session list.
-  private droppedListMetadata(row: ChThread, saved: Record<string, unknown>) {
-    const show = threadSidebar.effective(row, this.hiddenGroupVisibilityProvider?.());
-    const value = { ...saved };
-    if (show === undefined) delete value.showInSidebar;
-    else value.showInSidebar = show;
-    return value;
   }
 
   private catalogProjections(row: ChThread, descendantCounts?: ReadonlyMap<string, number>) {
@@ -1500,6 +1490,7 @@ export class ChSessions {
       this.workspaces.setReferenceArchives([...archivedIds].sort()),
     );
     this.publishedCatalog = next;
+    this.pendingWorkspaceSummaries.clear();
     // Previously opened Threads retain sequenced browser projections even after
     // unfollow. Cached catalog hints cannot replace them. Push the authoritative
     // metadata through the existing control stream without rereading any history.
@@ -4667,20 +4658,14 @@ export class ChSessions {
       const droppedIds = this.threads.droppedViewIds();
       const droppedDescendantCounts =
         droppedIds.length > 0 ? this.computeDescendantCounts() : undefined;
+      const visibility = this.hiddenGroupVisibilityProvider?.();
       for (const id of droppedIds) {
         if (sink.closed) break;
         const row = this.rows.get(id);
         const seq = row ? this.threads.reserveDroppedProjectionSeq(id) : undefined;
         if (!row || seq === undefined) continue;
-        const value = this.threads.get(id)?.retiredListMetadata;
-        if (value)
-          sink.push({
-            type: "projection",
-            sessionId: id,
-            key: "sessionListMetadata",
-            value: this.droppedListMetadata(row, value),
-            seq,
-          });
+        const frame = this.threads.droppedListFrame(row, visibility, seq);
+        if (frame) sink.push(frame);
         for (const [key, value] of Object.entries(
           this.catalogProjections(row, droppedDescendantCounts),
         ))

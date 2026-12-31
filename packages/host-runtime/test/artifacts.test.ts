@@ -69,7 +69,7 @@ afterEach(async () => {
 });
 
 describe("ArtifactsService, RPC, CLI, and Control Routes", () => {
-  it.each(["source", "explicit"])(
+  it.each(["source", "explicit", "unresolved"])(
     "keeps a %s workspace binding in the assigned Thread's worktree",
     async (mode) => {
       const directory = await makeTempDir("codexhost-artifacts-data-");
@@ -81,7 +81,7 @@ describe("ArtifactsService, RPC, CLI, and Control Routes", () => {
       if (mode === "source") await writeFile(file, "Worktree");
       let service = new ArtifactsService({
         directory,
-        resolveThreadCwd: () => ({ cwd, projectPath }),
+        resolveThreadCwd: () => ({ cwd, projectPath: mode === "unresolved" ? null : projectPath }),
         sweepIntervalMs: 0,
       });
       try {
@@ -95,7 +95,7 @@ describe("ArtifactsService, RPC, CLI, and Control Routes", () => {
                 workspaceSyncPath: "report.md",
               }),
         });
-        expect(artifact.projectPath).toBe(projectPath);
+        expect(artifact.projectPath).toBe(mode === "unresolved" ? null : projectPath);
         expect(artifact.workspaceSyncPath).toBe("report.md");
         expect(await readFile(file, "utf8")).toBe("Worktree");
         service.close();

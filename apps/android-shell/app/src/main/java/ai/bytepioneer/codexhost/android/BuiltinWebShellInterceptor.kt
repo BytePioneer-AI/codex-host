@@ -1,6 +1,6 @@
 package ai.bytepioneer.codexhost.android
 
-import android.content.res.AssetManager
+import android.content.Context
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import ai.bytepioneer.codexhost.android.core.BuiltinWebShellLoader
@@ -9,8 +9,20 @@ import java.io.ByteArrayInputStream
 internal class BuiltinWebShellInterceptor(
     private val loader: BuiltinWebShellLoader,
 ) {
-    constructor(assets: AssetManager) : this(
-        BuiltinWebShellLoader(openAsset = { path -> assets.open(path) }),
+    constructor(context: Context) : this(
+        BuiltinWebShellLoader(
+            // Resolve on request so switching icons doesn't require recreating the WebView.
+            openLauncherPng = {
+                val artwork = when (LauncherIcons.active(context).singleOrNull()) {
+                    LauncherIcon.WHITE -> R.drawable.ic_otter_white
+                    LauncherIcon.WAVE -> R.drawable.ic_otter_wave
+                    LauncherIcon.MIDNIGHT -> R.drawable.ic_otter_midnight
+                    LauncherIcon.CLASSIC, null -> null
+                }
+                artwork?.let { context.resources.openRawResource(it) }
+            },
+            openAsset = { path -> context.assets.open(path) },
+        ),
     )
 
     fun intercept(request: WebResourceRequest): WebResourceResponse? {

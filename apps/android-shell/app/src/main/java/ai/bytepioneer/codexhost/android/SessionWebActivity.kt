@@ -1217,7 +1217,7 @@ internal class SessionWebActivity : NativeActivity() {
             null
         }
         val builtinWebShellInterceptor = if (selected == RelayTransportPolicy.OFFICIAL_ENTRY_ORIGIN) {
-            BuiltinWebShellInterceptor(applicationContext.assets)
+            BuiltinWebShellInterceptor(applicationContext)
         } else {
             null
         }

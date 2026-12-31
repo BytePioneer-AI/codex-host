@@ -70,6 +70,40 @@ class BuiltinWebShellLoaderTest {
         }
     }
 
+    @Test fun `only the official shell favicon uses the current launcher PNG and falls back to Classic`() {
+        val url = "https://app.chost.dev/favicon.svg"
+        val png = fakeAssets.getValue("webshell/icon-192.png")
+        var opens = 0
+        val loader = BuiltinWebShellLoader(
+            openLauncherPng = {
+                opens++
+                if (opens > 2) throw IOException("missing icon")
+                ByteArrayInputStream(png)
+            },
+            openAsset = { ByteArrayInputStream(fakeAssets.getValue(it)) },
+        )
+        assertNull(loader.load("https://relay.example.com/favicon.svg"))
+        assertNull(loader.load(url, "POST"))
+        loader.load("https://app.chost.dev/icon-192.png")!!.close()
+        assertEquals(0, opens)
+
+        loader.load(url)!!.use {
+            assertEquals("image/png", it.mimeType)
+            assertEquals("image/png", it.headers["Content-Type"])
+            assertEquals("no-store", it.headers["Cache-Control"])
+            assertNull(it.encoding)
+            assertTrue(png.contentEquals(it.body!!.readBytes()))
+        }
+        loader.load(url, "HEAD")!!.use {
+            assertEquals("image/png", it.mimeType)
+            assertNull(it.body)
+        }
+        loader.load(url)!!.use {
+            assertEquals("image/svg+xml", it.mimeType)
+            assertTrue(fakeAssets.getValue("webshell/favicon.svg").contentEquals(it.body!!.readBytes()))
+        }
+    }
+
     @Test fun `supports HEAD requests without leaking asset streams`() {
         val streamClosed = AtomicBoolean(false)
         val loader = BuiltinWebShellLoader { assetPath ->

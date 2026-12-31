@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.annotation.AnyThread
 import androidx.annotation.DrawableRes
 import androidx.annotation.MainThread
 import androidx.annotation.StringRes
@@ -42,6 +43,7 @@ internal enum class LauncherIcon(val alias: String, @StringRes val title: Int, @
 /** PackageManager owns this device's choice, independently of pairings and WebView storage. */
 @MainThread
 internal object LauncherIcons {
+    @AnyThread
     fun active(context: Context): List<LauncherIcon> = LauncherIcon.entries.filter { icon ->
         when (context.packageManager.getComponentEnabledSetting(icon.component(context))) {
             PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> icon.enabledByDefault

@@ -22,6 +22,12 @@ import {
 } from "@codexhost/shared-contracts";
 
 import {
+  MuseLoginTargetChangedError,
+  MuseReloginError,
+  resolveVerifiedAccount,
+  type MuseLoginTarget,
+} from "./auth-account.js";
+import {
   detectLocalChromiumExecutable,
   launchIsolatedCdpBrowser,
   parseMuseCookieInput,
@@ -79,10 +85,8 @@ export interface MuseAuthOptions {
   readonly now?: (() => Date) | undefined;
 }
 
-interface ActiveBrowserLogin {
+interface ActiveBrowserLogin extends MuseLoginTarget {
   readonly loginId: string;
-  readonly addAsNewSlot: boolean;
-  readonly customLabel?: string | undefined;
   state: HarnessAuthActiveLogin["state"];
   error?: string | undefined;
   cancelled: boolean;
@@ -240,12 +244,12 @@ export class MuseAuthCapability implements HarnessAuthCapability {
    * against `/api/auth/check` + `/api/session`. Passive calls (`allowInteractiveKeychain: false`)
    * only probe zero-prompt sources (CDP & Firefox) so macOS Keychain never pops up in the background.
    */
-  async tryDiscoverLocalBrowserCredential(options?: {
-    force?: boolean | undefined;
-    allowInteractiveKeychain?: boolean | undefined;
-    addAsNewSlot?: boolean | undefined;
-    customLabel?: string | undefined;
-  }): Promise<MuseSlotCredential | null> {
+  async tryDiscoverLocalBrowserCredential(
+    options?: MuseLoginTarget & {
+      force?: boolean | undefined;
+      allowInteractiveKeychain?: boolean | undefined;
+    },
+  ): Promise<MuseSlotCredential | null> {
     if (this.#disposed) return null;
     if (!options?.force) {
       const existing = await this.getActiveCredential();
@@ -281,14 +285,17 @@ export class MuseAuthCapability implements HarnessAuthCapability {
               cookieHeader: candidate.cookieHeader,
               profile,
               authKind: "local-browser",
-              addAsNewSlot: Boolean(options?.addAsNewSlot),
-              customLabel: options?.customLabel?.trim() || `Local Browser (${candidate.browser})`,
+              addAsNewSlot: options?.addAsNewSlot,
+              expectedSlotId: options?.expectedSlotId,
+              customLabel: options?.customLabel,
+              defaultLabel: `Local Browser (${candidate.browser})`,
             });
             this.#passiveDiscoveryExhausted = false;
             this.#interactiveDiscoveryExhausted = false;
             this.#lastLocalBrowserRejection = null;
             return await this.getActiveCredential();
           } catch (error) {
+            if (error instanceof MuseLoginTargetChangedError) throw error;
             const rawReason = error instanceof Error ? error.message : "verification failed";
             const sanitizedReason = sanitizeMuseDiagnostic(rawReason, [
               candidate.cookieHeader,
@@ -301,8 +308,9 @@ export class MuseAuthCapability implements HarnessAuthCapability {
             };
           }
         }
-      } catch {
-        // Swallow any discovery error so callers smoothly fall back to sign-in.
+      } catch (error) {
+        if (error instanceof MuseLoginTargetChangedError) throw error;
+        // Discovery failures otherwise fall back to sign-in.
       }
       if (allowInteractiveKeychain) {
         this.#interactiveDiscoveryExhausted = true;
@@ -519,30 +527,29 @@ export class MuseAuthCapability implements HarnessAuthCapability {
     };
   }
 
-  async #persistVerifiedAccount(input: {
-    cookies: Record<string, string>;
-    cookieHeader: string;
-    profile: MuseSessionProfile;
-    authKind: string;
-    addAsNewSlot: boolean;
-    customLabel?: string | undefined;
-  }): Promise<void> {
+  async #persistVerifiedAccount(
+    input: MuseLoginTarget & {
+      cookies: Record<string, string>;
+      cookieHeader: string;
+      profile: MuseSessionProfile;
+      authKind: string;
+      defaultLabel?: string | undefined;
+    },
+  ): Promise<void> {
     if (!this.#store) {
-      const label =
-        input.customLabel?.trim() ||
-        input.profile.email ||
-        input.profile.name ||
-        (input.profile.viewerId ? `Muse (${input.profile.viewerId.slice(0, 8)})` : "Meta Muse");
+      const { viewerId, email, label } = resolveVerifiedAccount(
+        input,
+        !input.addAsNewSlot && this.#memoryCredential
+          ? { slotId: "memory", viewerId: this.#memoryCredential.viewerId, ...this.#memoryProfile }
+          : undefined,
+      );
       this.#memoryCredential = {
         cookies: input.cookies,
         cookieHeader: input.cookieHeader,
         nodeId: this.#memoryCredential?.nodeId ?? randomUUID(),
-        ...(input.profile.viewerId ? { viewerId: input.profile.viewerId } : {}),
+        ...(viewerId ? { viewerId } : {}),
       };
-      this.#memoryProfile = {
-        ...(input.profile.email ? { email: input.profile.email } : {}),
-        label,
-      };
+      this.#memoryProfile = { email, label };
       this.#cp.riskGuard.reset();
       this.#cp.clearLease();
       await this.#notifyAuthChanged();
@@ -551,33 +558,36 @@ export class MuseAuthCapability implements HarnessAuthCapability {
 
     await this.#store.withLock(async () => {
       const index = await this.#store!.readIndex();
-      const reuseActive =
-        !input.addAsNewSlot &&
-        index.activeSlotId &&
-        index.slots.some((slot) => slot.id === index.activeSlotId);
-      const slotId = reuseActive ? index.activeSlotId! : `muse-${randomUUID().slice(0, 12)}`;
-      const existingPayload = reuseActive
+      const existing = input.addAsNewSlot
+        ? undefined
+        : index.slots.find((slot) => slot.id === index.activeSlotId);
+      const slotId = existing?.id ?? `muse-${randomUUID().slice(0, 12)}`;
+      const existingPayload = existing
         ? await this.#store!.readSlotJson<MuseSlotCredential>(slotId, SLOT_PAYLOAD_FILE).catch(
             () => null,
           )
         : null;
+      const { viewerId, email, label } = resolveVerifiedAccount(
+        input,
+        existing && {
+          slotId,
+          viewerId: existingPayload?.viewerId,
+          email: existing.email,
+          label: existing.label,
+        },
+      );
       const credential: MuseSlotCredential = {
         cookies: input.cookies,
         cookieHeader: input.cookieHeader,
         nodeId: existingPayload?.nodeId || randomUUID(),
-        ...(input.profile.viewerId ? { viewerId: input.profile.viewerId } : {}),
+        ...(viewerId ? { viewerId } : {}),
       };
       await this.#store!.writeSlotJson(slotId, credential, SLOT_PAYLOAD_FILE);
 
-      const label =
-        input.customLabel?.trim() ||
-        input.profile.email ||
-        input.profile.name ||
-        (input.profile.viewerId ? `Muse (${input.profile.viewerId.slice(0, 8)})` : "Meta Muse");
       const meta: AuthSlotMetadata = {
         id: slotId,
         label,
-        ...(input.profile.email ? { email: input.profile.email } : {}),
+        ...(email ? { email } : {}),
         provider: "Meta Muse",
         authKind: input.authKind,
         updatedAt: this.#now().toISOString(),
@@ -601,6 +611,11 @@ export class MuseAuthCapability implements HarnessAuthCapability {
   async #loginStart(
     params: Extract<HarnessAuthParams, { action: "loginStart" }>,
   ): Promise<HarnessAuthStatus> {
+    const target: MuseLoginTarget = {
+      addAsNewSlot: Boolean(params.addAsNewSlot),
+      expectedSlotId: params.addAsNewSlot ? undefined : ((await this.getActiveSlotId()) ?? null),
+      customLabel: params.options?.label,
+    };
     if (params.methodId === MUSE_IMPORT_LOCAL_BROWSER_METHOD_ID) {
       if (this.#managedRemoteHost || this.#localBrowserDiscovery === false) {
         throw new Error(
@@ -611,8 +626,7 @@ export class MuseAuthCapability implements HarnessAuthCapability {
       const imported = await this.tryDiscoverLocalBrowserCredential({
         force: true,
         allowInteractiveKeychain: true,
-        addAsNewSlot: Boolean(params.addAsNewSlot),
-        customLabel: params.options?.label,
+        ...target,
       });
       if (!imported) {
         if (this.#lastLocalBrowserRejection) {
@@ -637,8 +651,7 @@ export class MuseAuthCapability implements HarnessAuthCapability {
         cookieHeader: parsed.cookieHeader,
         profile,
         authKind: "cookies",
-        addAsNewSlot: Boolean(params.addAsNewSlot),
-        customLabel: params.options?.label,
+        ...target,
       });
       return this.#buildStatus();
     }
@@ -655,8 +668,7 @@ export class MuseAuthCapability implements HarnessAuthCapability {
         const reused = await this.tryDiscoverLocalBrowserCredential({
           force: true,
           allowInteractiveKeychain: true,
-          addAsNewSlot: false,
-          customLabel: params.options?.label,
+          ...target,
         });
         if (reused) {
           return this.#buildStatus();
@@ -677,8 +689,7 @@ export class MuseAuthCapability implements HarnessAuthCapability {
 
       const login: ActiveBrowserLogin = {
         loginId: randomUUID(),
-        addAsNewSlot: Boolean(params.addAsNewSlot),
-        customLabel: params.options?.label,
+        ...target,
         state: "starting",
         cancelled: false,
         polling: false,
@@ -738,11 +749,13 @@ export class MuseAuthCapability implements HarnessAuthCapability {
           profile,
           authKind: "browser-session",
           addAsNewSlot: login.addAsNewSlot,
+          expectedSlotId: login.expectedSlotId,
           customLabel: login.customLabel,
         });
         await finish("succeeded");
-      } catch {
-        // Keep polling while the user completes login or 2FA.
+      } catch (error) {
+        if (error instanceof MuseReloginError) await finish("failed", error.message);
+        // Other verification failures may resolve as the user completes login or 2FA.
       } finally {
         login.polling = false;
       }

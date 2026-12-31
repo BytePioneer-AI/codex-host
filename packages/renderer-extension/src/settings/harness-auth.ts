@@ -639,13 +639,13 @@ export function mountHarnessAuthPanel(
         cache.addAsNewSlot = false;
         clearAllDrafts();
       }
-      // Replacing credentials can leave the account fingerprint unchanged.
+      const inlineMuseLogin =
+        harnessId === "muse-app" && params.action === "loginStart" && !next.activeLogin;
+
+      // Reusing a browser session can leave the account fingerprint unchanged.
       const changed =
         opts.notifyOnComplete === true ||
-        (recovery === "relogin" &&
-          params.action === "loginStart" &&
-          !transientError &&
-          next.authenticated) ||
+        (inlineMuseLogin && !transientError && next.authenticated) ||
         next.activeLogin?.state === "succeeded" ||
         (wasPending && !isLoginPending(next.activeLogin)) ||
         authFingerprint(next) !== prevFingerprint;

@@ -183,14 +183,17 @@ describe("Meta Muse HarnessAdapter, Auth, Session, Approvals & Import", () => {
       wakeCallsBefore,
     );
 
-    // Add Account Beta as second slot with distinct random nodeId.
-    const betaStatus = await adapter.auth.handle({
+    // Another verified account must not overwrite Alpha unless added explicitly.
+    const betaLogin = {
       harnessId: MUSE_APP_HARNESS_ID,
       action: "loginStart",
       methodId: MUSE_COOKIE_METHOD_ID,
-      addAsNewSlot: true,
       secrets: { cookies: "hatch_sess=sess-beta; hatch_gw=gw-2" },
-    });
+    } as const;
+    const beforeRelogin = await adapter.auth.getActiveCredential();
+    await expect(adapter.auth.handle(betaLogin)).rejects.toThrow(/saved account/iu);
+    expect(await adapter.auth.getActiveCredential()).toEqual(beforeRelogin);
+    const betaStatus = await adapter.auth.handle({ ...betaLogin, addAsNewSlot: true });
     expect(betaStatus.accounts).toHaveLength(2);
     const betaNodeId = (await adapter.auth.getActiveCredential())?.nodeId;
     expect(betaNodeId).toBeTruthy();

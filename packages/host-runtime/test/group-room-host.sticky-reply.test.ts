@@ -61,7 +61,14 @@ function createGroupUnitHost(
   hooks: Partial<
     Pick<
       ConstructorParameters<typeof GroupRoomHost>[0],
-      "steerTurn" | "changed" | "roomLocks" | "interruptTurn" | "isBlocked"
+      | "steerTurn"
+      | "changed"
+      | "roomLocks"
+      | "interruptTurn"
+      | "isBlocked"
+      | "steerRpcWaitMs"
+      | "diagnose"
+      | "discardUnstartedThread"
     >
   > = {},
 ) {
@@ -476,6 +483,508 @@ it.each(["post", "pending", "lost receipt"] as const)(
     }
   },
 );
+
+it("does not hold the room lock while waiting for slow steer confirmation and advances lastDeliveredSeq without false error notices", async () => {
+  const submitted = Promise.withResolvers<void>();
+  const receipt = Promise.withResolvers<boolean>();
+  const { host, store, roomId, memberId, fromAgent, fromUser, finish } = await workingGroup(
+    (beforeSend) => {
+      beforeSend();
+      submitted.resolve();
+      return receipt.promise;
+    },
+  );
+  try {
+    const pendingSteer = fromUser("@!target slow step correction");
+    await submitted.promise;
+
+    // While target's steer confirmation is still waiting on a slow tool/thinking step,
+    // other room operations (teammate CLI post, room read) must not be blocked on the room lock.
+    const teammatePost = await fromAgent("teammate progress update");
+    expect(teammatePost.message.seq).toBe(3);
+    const midWait = await host.get({ roomId });
+    expect(midWait.room?.lastSeq).toBe(3);
+    expect(midWait.room?.members[1]?.lastDeliveredSeq).toBe(1);
+    // In-flight local reservation must stay hidden from wire reads (including no-op updateMember) until confirmed.
+    expect(midWait.room?.members[1]?.steeredSeqs ?? []).not.toContain(2);
+    const noopUpdate = await host.updateMember({ roomId, memberId, status: "active" });
+    expect(noopUpdate.member.steeredSeqs ?? []).not.toContain(2);
+
+    // Confirming the slow steer returns inserted, emits no unconfirmed notice, and advances
+    // lastDeliveredSeq contiguously across the confirmed steer (without skipping later unread #3).
+    receipt.resolve(true);
+    const steered = await pendingSteer;
+    expect(steered.steerResults).toEqual([{ memberId, status: "inserted" }]);
+    const afterSteer = await host.get({ roomId });
+    expect(afterSteer.room?.members[1]?.lastDeliveredSeq).toBe(2);
+    expect(afterSteer.room?.members[1]?.steeredSeqs).toContain(2);
+    const { messages } = await store.readGroupMessages(roomId, {});
+    expect(
+      messages.some(
+        (m) => m.senderType === "system" && /Could not confirm delivery/u.test(m.content),
+      ),
+    ).toBe(false);
+
+    // Steering a later queued wake (#4) while #3 is still unread for target keeps lastDeliveredSeq at 2
+    // so earlier unread #3 is never skipped.
+    const queued = await fromUser("later queued steer");
+    expect(queued.message.seq).toBe(4);
+    const steeredWake = await host.steerWake({
+      roomId,
+      memberId,
+      triggerSeq: queued.message.seq,
+    });
+    expect(steeredWake.steered).toBe(true);
+    expect((await host.get({ roomId })).room?.members[1]?.lastDeliveredSeq).toBe(2);
+    expect((await host.get({ roomId })).room?.members[1]?.steeredSeqs).toEqual([2, 4]);
+
+    finish(() => "handled slow step correction");
+    await vi.waitFor(async () => {
+      const latest = (await store.readGroupMessages(roomId, {})).messages;
+      expect(latest.some((m) => m.content === "handled slow step correction")).toBe(true);
+    });
+  } finally {
+    receipt.resolve(true);
+    host.close();
+  }
+});
+
+it("enforces cancelWake, cross-host stop/rebind, pre-send mute/delete veto, late pause cursor, read fault tolerance, and bounded RPC wait for unlocked local steers", async () => {
+  // 1. cancelWake while unlocked local steer is awaiting confirmation prevents refusal from requeuing/interrupting.
+  {
+    const submitted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<boolean>();
+    const interruptTurn = vi.fn(async () => undefined);
+    const { host, roomId, memberId, fromUser, finish, delivered } = await workingGroup(
+      (beforeSend) => {
+        beforeSend();
+        submitted.resolve();
+        return receipt.promise;
+      },
+      10,
+      { interruptTurn },
+    );
+    try {
+      const pending = fromUser("@!target cancel while waiting");
+      await submitted.promise;
+      await host.cancelWake({ roomId, memberId });
+      receipt.resolve(false);
+      const res = await pending;
+      expect(res.steerResults).toEqual([{ memberId, status: "queued" }]);
+      expect(interruptTurn).not.toHaveBeenCalled();
+      expect((await host.get({ roomId })).room?.pendingWakes ?? []).toEqual([]);
+      // Next ordinary wake must not replay the cancelled steer (consistent with pause -> cancelWake).
+      finish(() => GROUP_NO_REPLY_MARKER);
+      await fromUser("new work after cancel");
+      await vi.waitFor(() => expect(delivered[1]?.context).toContain("new work after cancel"));
+      expect(delivered[1]?.context).not.toContain("cancel while waiting");
+    } finally {
+      receipt.resolve(false);
+      host.close();
+    }
+  }
+
+  // 2. Cross-host stop() on sibling host sharing roomLocks prevents Host A refusal from requeuing/interrupting.
+  {
+    const submitted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<boolean>();
+    const interruptTurn = vi.fn(async () => undefined);
+    const { host, store, roomLocks, roomId, memberId, fromUser } = await workingGroup(
+      (beforeSend) => {
+        beforeSend();
+        submitted.resolve();
+        return receipt.promise;
+      },
+      10,
+      { interruptTurn },
+    );
+    const sibling = createGroupUnitHost(store, { roomLocks });
+    try {
+      const pending = fromUser("@!target stopped by sibling");
+      await submitted.promise;
+      await sibling.host.stop({ roomId });
+      receipt.resolve(false);
+      await pending;
+      expect(interruptTurn).not.toHaveBeenCalled();
+      expect((await host.get({ roomId })).room?.pendingWakes ?? []).toEqual([]);
+    } finally {
+      receipt.resolve(false);
+      sibling.host.close();
+      host.close();
+    }
+  }
+
+  // 3. Cross-host rebindMember on sibling host prevents stale confirmation from advancing the new thread's cursor.
+  {
+    const submitted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<boolean>();
+    const { host, store, roomLocks, roomId, memberId, fromUser } = await workingGroup(
+      (beforeSend) => {
+        beforeSend();
+        submitted.resolve();
+        return receipt.promise;
+      },
+    );
+    const sibling = createGroupUnitHost(store, { roomLocks });
+    const replacementThread = hostThreadIdSchema.parse("thread-rebound-replacement");
+    sibling.knownThreads.set(replacementThread, {
+      threadId: replacementThread,
+      harnessId: harnessIdSchema.parse("pi"),
+    });
+    // Keep replacementThread busy so sibling does not immediately auto-deliver #2 before we assert.
+    sibling.activeTurns.set(replacementThread, "busy-replacement-turn");
+    try {
+      const pending = fromUser("@!target stale confirmation after rebind");
+      await submitted.promise;
+      await sibling.host.rebindMember({
+        roomId,
+        memberId,
+        threadId: replacementThread,
+        redeliverFrom: 2,
+      });
+      receipt.resolve(true);
+      await pending;
+      const room = (await host.get({ roomId })).room;
+      const rebound = room?.members.find((m) => m.memberId === memberId);
+      expect(rebound?.threadId).toBe(replacementThread);
+      expect(sibling.delivered).toEqual([]);
+      expect(rebound?.lastDeliveredSeq).toBe(1);
+    } finally {
+      receipt.resolve(true);
+      sibling.host.close();
+      host.close();
+    }
+  }
+
+  // 4. Muting a member or deleting the room during pre-send capability check vetoes native send,
+  //    and deleting the room rejects instead of returning a stale room snapshot.
+  {
+    const gateMute = Promise.withResolvers<void>();
+    const nativeSent = vi.fn();
+    const { host, roomId, memberId, fromUser } = await workingGroup(async (beforeSend) => {
+      await gateMute.promise;
+      beforeSend();
+      nativeSent();
+      return true;
+    });
+    try {
+      const pending = fromUser("@!target muted before send");
+      const muted = await host.updateMember({ roomId, memberId, status: "muted" });
+      expect(muted.member.steeredSeqs ?? []).not.toContain(2);
+      gateMute.resolve();
+      const res = await pending;
+      expect(nativeSent).not.toHaveBeenCalled();
+      expect(res.steerResults).toEqual([{ memberId, status: "queued" }]);
+      expect(
+        (await host.get({ roomId })).room?.members.find((m) => m.memberId === memberId)
+          ?.steeredSeqs ?? [],
+      ).toEqual([]);
+    } finally {
+      gateMute.resolve();
+      host.close();
+    }
+  }
+  // Cross-host removeMember invalidates unsent local steers immediately on save before async draft cleanup.
+  {
+    const gateRemove = Promise.withResolvers<void>();
+    const cleanupStarted = Promise.withResolvers<void>();
+    const cleanupGate = Promise.withResolvers<void>();
+    const nativeSent = vi.fn();
+    const { host, store, roomLocks, roomId, memberId, fromUser } = await workingGroup(
+      async (beforeSend) => {
+        await gateRemove.promise;
+        beforeSend();
+        nativeSent();
+        return true;
+      },
+    );
+    const sibling = createGroupUnitHost(store, {
+      roomLocks,
+      discardUnstartedThread: async () => {
+        cleanupStarted.resolve();
+        await cleanupGate.promise;
+        return true;
+      },
+    });
+    try {
+      const pending = fromUser("@!target removed during cleanup");
+      const removing = sibling.host.removeMember({ roomId, memberId });
+      await cleanupStarted.promise;
+      // Release capability check while sibling is STILL blocked inside discardUnstartedThread;
+      // invalidation must already have fired on #save so native send is vetoed immediately.
+      gateRemove.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(nativeSent).not.toHaveBeenCalled();
+      cleanupGate.resolve();
+      await removing;
+      const res = await pending;
+      expect(nativeSent).not.toHaveBeenCalled();
+      expect(res.steerResults).toEqual([{ memberId, status: "queued" }]);
+    } finally {
+      gateRemove.resolve();
+      cleanupGate.resolve();
+      sibling.host.close();
+      host.close();
+    }
+  }
+  {
+    const gateDelete = Promise.withResolvers<void>();
+    const nativeSent = vi.fn();
+    const { host, roomId, fromUser } = await workingGroup(async (beforeSend) => {
+      await gateDelete.promise;
+      beforeSend();
+      nativeSent();
+      return true;
+    });
+    try {
+      const pending = fromUser("@!target deleted before send");
+      await host.delete({ roomId });
+      gateDelete.resolve();
+      await expect(pending).rejects.toThrow(/Group Room not found/u);
+      expect(nativeSent).not.toHaveBeenCalled();
+    } finally {
+      gateDelete.resolve();
+      host.close();
+    }
+  }
+
+  // 5. Pause after send reports unconfirmed immediately, while late confirmation still advances lastDeliveredSeq.
+  {
+    const submitted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<boolean>();
+    const { host, roomId, memberId, fromUser } = await workingGroup((beforeSend) => {
+      beforeSend();
+      submitted.resolve();
+      return receipt.promise;
+    });
+    try {
+      const pending = fromUser("@!target late confirm after pause");
+      await submitted.promise;
+      await host.update({ roomId, relayPaused: true });
+      const res = await pending;
+      expect(res.steerResults).toEqual([{ memberId, status: "unconfirmed" }]);
+      receipt.resolve(true);
+      await vi.waitFor(async () => {
+        const room = (await host.get({ roomId })).room;
+        expect(room?.members.find((m) => m.memberId === memberId)?.lastDeliveredSeq).toBe(2);
+      });
+    } finally {
+      receipt.resolve(true);
+      host.close();
+    }
+  }
+
+  // 6. Storage read failure during advanceConfirmedSteerCursor does not fail an already-posted, confirmed steer.
+  {
+    const diagnosed: unknown[] = [];
+    const submitted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<boolean>();
+    const { host, store, roomId, memberId, fromUser } = await workingGroup(
+      (beforeSend) => {
+        beforeSend();
+        submitted.resolve();
+        return receipt.promise;
+      },
+      10,
+      { diagnose: (error) => diagnosed.push(error) },
+    );
+    try {
+      const pending = fromUser("@!target cursor read fails");
+      await submitted.promise;
+      vi.spyOn(store, "readGroupMessages").mockRejectedValueOnce(
+        new Error("transient read failure"),
+      );
+      receipt.resolve(true);
+      const res = await pending;
+      expect(res.steerResults).toEqual([{ memberId, status: "inserted" }]);
+      expect(res.room.members.find((m) => m.memberId === memberId)?.steeredSeqs).toContain(
+        res.message.seq,
+      );
+      expect(diagnosed).toHaveLength(1);
+      // Confirm message was persisted and not rolled back.
+      const latest = (await store.readGroupMessages(roomId, {})).messages;
+      expect(latest.some((m) => m.seq === res.message.seq)).toBe(true);
+    } finally {
+      receipt.resolve(true);
+      host.close();
+    }
+  }
+
+  // 7. A slow steer exceeding steerRpcWaitMs returns the saved message with a refreshed room
+  //    snapshot (preserving concurrent metadata updates like rename) before outer RPC timeout
+  //    and still completes cursor advancement & receipt exposure in the background.
+  {
+    const submitted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<boolean>();
+    const { host, roomId, memberId, fromUser } = await workingGroup(
+      (beforeSend) => {
+        beforeSend();
+        submitted.resolve();
+        return receipt.promise;
+      },
+      10,
+      { steerRpcWaitMs: 60 },
+    );
+    try {
+      const pending = fromUser("@!target very long tool step");
+      await submitted.promise;
+      await host.update({ roomId, title: "Renamed During Steer Wait" });
+      const res = await pending;
+      expect(res.message.seq).toBe(2);
+      expect(res.steerResults).toBeUndefined();
+      expect(res.room.title).toBe("Renamed During Steer Wait");
+      // Still masked while confirmation is pending in background.
+      expect(
+        (await host.get({ roomId })).room?.members.find((m) => m.memberId === memberId)
+          ?.steeredSeqs ?? [],
+      ).not.toContain(2);
+      receipt.resolve(true);
+      await vi.waitFor(async () => {
+        const member = (await host.get({ roomId })).room?.members.find(
+          (m) => m.memberId === memberId,
+        );
+        expect(member?.lastDeliveredSeq).toBe(2);
+        expect(member?.steeredSeqs).toContain(2);
+      });
+    } finally {
+      receipt.resolve(true);
+      host.close();
+    }
+  }
+  // Same snapshot refresh for steerWake RPC wait timeout.
+  {
+    const submitted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<boolean>();
+    const { host, roomId, memberId, fromUser } = await workingGroup(
+      (beforeSend) => {
+        beforeSend();
+        submitted.resolve();
+        return receipt.promise;
+      },
+      10,
+      { steerRpcWaitMs: 60 },
+    );
+    try {
+      const queued = await fromUser("queued for wake timeout");
+      const pendingWake = host.steerWake({
+        roomId,
+        memberId,
+        triggerSeq: queued.message.seq,
+      });
+      await submitted.promise;
+      await host.update({ roomId, title: "Renamed During Wake Wait" });
+      const res = await pendingWake;
+      expect(res.steered).toBe(false);
+      expect(res.status).toBe("queued");
+      expect(res.room.title).toBe("Renamed During Wake Wait");
+      receipt.resolve(true);
+      await vi.waitFor(async () => {
+        const member = (await host.get({ roomId })).room?.members.find(
+          (m) => m.memberId === memberId,
+        );
+        expect(member?.steeredSeqs).toContain(queued.message.seq);
+      });
+    } finally {
+      receipt.resolve(true);
+      host.close();
+    }
+  }
+
+  // 8. Definite refusal with transient getRoom EIO still requeues the wake so the message is not lost.
+  {
+    const diagnosed: unknown[] = [];
+    const submitted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<boolean>();
+    const { host, store, roomId, memberId, fromUser, finish, delivered } = await workingGroup(
+      (beforeSend) => {
+        beforeSend();
+        submitted.resolve();
+        return receipt.promise;
+      },
+      10,
+      { diagnose: (error) => diagnosed.push(error) },
+    );
+    try {
+      const pending = fromUser("@!target refused during getRoom EIO");
+      await submitted.promise;
+      vi.spyOn(store, "getGroupRoom").mockRejectedValueOnce(new Error("EIO"));
+      receipt.resolve(false);
+      const res = await pending;
+      expect(res.steerResults).toEqual([{ memberId, status: "queued" }]);
+      expect(diagnosed).toHaveLength(1);
+      expect((await host.get({ roomId })).room?.pendingWakes).toMatchObject([
+        { memberId, triggerSeq: res.message.seq },
+      ]);
+      finish(() => GROUP_NO_REPLY_MARKER);
+      await vi.waitFor(() => expect(delivered[1]?.context).toContain("refused during getRoom EIO"));
+    } finally {
+      receipt.resolve(false);
+      host.close();
+    }
+  }
+
+  // 9. Pause -> late definite refusal with transient getRoom EIO still requeues wake so the message is not lost.
+  {
+    const diagnosed: unknown[] = [];
+    const submitted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<boolean>();
+    const { host, store, roomId, memberId, fromUser, finish, delivered } = await workingGroup(
+      (beforeSend) => {
+        beforeSend();
+        submitted.resolve();
+        return receipt.promise;
+      },
+      10,
+      { diagnose: (error) => diagnosed.push(error) },
+    );
+    try {
+      const pending = fromUser("@!target paused refusal during getRoom EIO");
+      await submitted.promise;
+      await host.update({ roomId, relayPaused: true });
+      const res = await pending;
+      expect(res.steerResults).toEqual([{ memberId, status: "unconfirmed" }]);
+      vi.spyOn(store, "getGroupRoom").mockRejectedValueOnce(new Error("EIO"));
+      receipt.resolve(false);
+      await vi.waitFor(() => expect(diagnosed).toHaveLength(1));
+      await vi.waitFor(async () =>
+        expect((await host.get({ roomId })).room?.pendingWakes).toMatchObject([
+          { memberId, triggerSeq: res.message.seq },
+        ]),
+      );
+      finish(() => GROUP_NO_REPLY_MARKER);
+      await vi.waitFor(() =>
+        expect(delivered[1]?.context).toContain("paused refusal during getRoom EIO"),
+      );
+    } finally {
+      receipt.resolve(false);
+      host.close();
+    }
+  }
+
+  // 10. Deleting the room after native send + hitting steerRpcWaitMs still rejects instead of returning a stale room.
+  {
+    const submitted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<boolean>();
+    const { host, roomId, fromUser } = await workingGroup(
+      (beforeSend) => {
+        beforeSend();
+        submitted.resolve();
+        return receipt.promise;
+      },
+      10,
+      { steerRpcWaitMs: 25 },
+    );
+    try {
+      const pending = fromUser("@!target deleted after send then wait timeout");
+      await submitted.promise;
+      await host.delete({ roomId });
+      await expect(pending).rejects.toThrow(/Group Room not found/u);
+    } finally {
+      receipt.resolve(true);
+      host.close();
+    }
+  }
+});
 
 it("auto-posts non-flight background turns to the most recent sticky room and honors silence, failures, multi-room switching, clearStickyReply, stop, and member invalidation", async () => {
   const fixture = createFixture();

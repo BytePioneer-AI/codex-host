@@ -37,6 +37,7 @@ import {
 import type { ModernRemoteResult } from "../../src/modern/wire.js";
 import {
   ModernEventGateway,
+  ModernEventGatewayError,
   type ModernApprovalDelivery,
   type ModernQuestionDelivery,
 } from "../../src/modern/event-gateway.js";
@@ -6725,17 +6726,124 @@ describe("ModernHarnessSession native confirmedSteer", () => {
     await test.session.close();
   });
 
-  it("throws (unknown outcome) on confirmation timeout or when gateway rejects after inbox admission was observed", async () => {
-    const timed = await startActiveTurn([() => ({ ok: true, value: { accepted: true } })], 40);
-    await expect(
-      timed.test.session.execute({
-        type: "turn.steer",
-        turnId: timed.activeTurnId,
-        input: [{ type: "text", text: "no echo" }],
-      }),
-    ).rejects.toThrow(/not confirmed.*timeout/u);
-    await timed.test.session.close();
+  it("waits past the short timeout after gateway admission until durable echo arrives, while keeping finite timeout for unadmitted transport failures", async () => {
+    vi.useFakeTimers();
+    try {
+      // 1. Gateway RPC ack: active Turn runs a 90s tool (> 15s) before step boundary injects user/message.
+      const accepted = await startActiveTurn(
+        [() => ({ ok: true, value: { accepted: true } })],
+        15_000,
+      );
+      let settled = false;
+      const acceptedPromise = accepted.test.session
+        .execute({
+          type: "turn.steer",
+          turnId: accepted.activeTurnId,
+          input: [{ type: "text", text: "wait for 90s tool" }],
+        })
+        .then((res) => {
+          settled = true;
+          return res;
+        });
+      await vi.waitFor(() => expect(accepted.test.remote.calls).toHaveLength(2));
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(settled).toBe(false);
+      accepted.test.feed.push(userMessage(4, "wait for 90s tool", "req-steer-1"));
+      await expect(acceptedPromise).resolves.toEqual({ ok: true, value: { accepted: true } });
+      await accepted.test.session.close();
 
+      // 2. Transport error after inbox admission (or inbox admission arriving within grace window):
+      //    cancels the short fallback timer and waits for same-Turn user/message across a 45s step.
+      const inboxAdmitted = await startActiveTurn(
+        [() => Promise.reject(new Error("transient socket reset"))],
+        15_000,
+      );
+      let inboxSettled = false;
+      const inboxPromise = inboxAdmitted.test.session
+        .execute({
+          type: "turn.steer",
+          turnId: inboxAdmitted.activeTurnId,
+          input: [{ type: "text", text: "admitted via inbox" }],
+        })
+        .then((res) => {
+          inboxSettled = true;
+          return res;
+        });
+      await vi.waitFor(() => expect(inboxAdmitted.test.remote.calls).toHaveLength(2));
+      await vi.advanceTimersByTimeAsync(5_000);
+      inboxAdmitted.test.feed.push(inboxAdmission(4, "req-steer-1"));
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(inboxSettled).toBe(false);
+      inboxAdmitted.test.feed.push(userMessage(5, "admitted via inbox", "req-steer-1"));
+      await expect(inboxPromise).resolves.toEqual({ ok: true, value: { accepted: true } });
+      await inboxAdmitted.test.session.close();
+
+      // 3. Transport failure with neither RPC ack nor inbox admission still fails after finite timeout.
+      const unadmitted = await startActiveTurn(
+        [() => Promise.reject(new Error("transport dropped before gateway"))],
+        15_000,
+      );
+      const unadmittedPromise = unadmitted.test.session.execute({
+        type: "turn.steer",
+        turnId: unadmitted.activeTurnId,
+        input: [{ type: "text", text: "unadmitted transport drop" }],
+      });
+      const unadmittedRejection =
+        expect(unadmittedPromise).rejects.toThrow(/not confirmed.*timeout/u);
+      await vi.waitFor(() => expect(unadmitted.test.remote.calls).toHaveLength(2));
+      await vi.advanceTimersByTimeAsync(15_000);
+      await unadmittedRejection;
+      await unadmitted.test.session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("settles admitted steers promptly when the active Turn ends, is cancelled, or faults, and throws when rejected after inbox admission", async () => {
+    // 1. Cancel acknowledged without waiting for a timeout.
+    const cancelled = await startActiveTurn(
+      [
+        () => ({ ok: true, value: { accepted: true } }),
+        () => ({ ok: true, value: { accepted: true } }),
+      ],
+      15_000,
+    );
+    const cancelledSteer = cancelled.test.session.execute({
+      type: "turn.steer",
+      turnId: cancelled.activeTurnId,
+      input: [{ type: "text", text: "cancelled before echo" }],
+    });
+    const cancelledRejection = expect(cancelledSteer).rejects.toThrow(
+      /cancelled before steer confirmation/u,
+    );
+    await vi.waitFor(() => expect(cancelled.test.remote.calls).toHaveLength(2));
+    await expect(
+      cancelled.test.session.execute({ type: "turn.cancel", turnId: cancelled.activeTurnId }),
+    ).resolves.toEqual({ ok: true, value: { cancellationRequested: true } });
+    await cancelledRejection;
+    cancelled.test.feed.push(event(4, "step/end", { turn: 1, step: 1 }));
+    cancelled.test.feed.push(
+      event(5, "turn/end", { turn: 1, reason: { kind: "aborted", reason: { kind: "user" } } }),
+    );
+    await cancelled.test.session.close();
+
+    // 2. Session fault settles admitted steer promptly.
+    const faulted = await startActiveTurn(
+      [() => ({ ok: true, value: { accepted: true } })],
+      15_000,
+    );
+    const faultedSteer = faulted.test.session.execute({
+      type: "turn.steer",
+      turnId: faulted.activeTurnId,
+      input: [{ type: "text", text: "faulted before echo" }],
+    });
+    const faultedRejection = expect(faultedSteer).rejects.toThrow(/connection lost/u);
+    await vi.waitFor(() => expect(faulted.test.remote.calls).toHaveLength(2));
+    faulted.test.session.onFault(new ModernEventGatewayError("unavailable", "connection lost"));
+    await faultedRejection;
+    await faulted.test.session.close().catch(() => undefined);
+
+    // 3. Explicit gateway rejection after inbox admission was already observed throws unknown outcome.
     let rejectAfterAdmission!: (result: ModernRemoteResult<unknown>) => void;
     const admitted = await startActiveTurn([
       () =>
@@ -6754,7 +6862,7 @@ describe("ModernHarnessSession native confirmedSteer", () => {
     await Promise.resolve();
     rejectAfterAdmission({
       ok: false,
-      error: { code: "INTERNAL", message: "late gateway error" },
+      error: { code: "INTERNAL", message: "late gateway error", details: {} },
     });
     await expect(steerPromise).rejects.toThrow(/rejected after admission/u);
     await admitted.test.session.close();

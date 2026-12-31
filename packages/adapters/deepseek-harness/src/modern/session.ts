@@ -1852,7 +1852,13 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
           this.#fault(error);
           return { ok: false, error };
         }
-        if (active) active.cancelAcknowledged = true;
+        if (active) {
+          active.cancelAcknowledged = true;
+          this.#steerCoordinator.settleForTurn(
+            active.nativeTurn,
+            "DeepSeek Harness Turn was cancelled before steer confirmation arrived",
+          );
+        }
         return { ok: true, value: { cancellationRequested: true } };
       } catch (error) {
         return {

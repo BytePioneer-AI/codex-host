@@ -57,6 +57,7 @@ import {
   type GroupsOpenLocalFileParams,
   type GroupsOpenLocalFileResult,
   type GroupsPostMessageParams,
+  type GroupsPostMessageResult,
   type GroupsReadAttachmentImageParams,
   type GroupsReadAttachmentImageResult,
   type GroupsReadMemoryParams,
@@ -121,10 +122,13 @@ import {
   removeGroupMemberFromCli,
 } from "./group-room-cli-lifecycle.js";
 import {
-  GroupSteerReceipts,
-  reserveGroupSteer,
-  releaseGroupSteer,
-  unconfirmedSteerNotice,
+  type GroupSteerOutcomeOps,
+  type GroupSteerReceipts,
+  type PendingLocalSteer,
+  runGroupSteerWake,
+  runLockedPostWithLocalSteers,
+  runLockedWithBackgroundLocalSteers,
+  tryGroupSteer,
 } from "./group-steer.js";
 import { buildGroupQuestionAnswerWriteback } from "./group-interactions.js";
 import {
@@ -278,6 +282,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads, ThreadSummaryReader {
   isBlocked?: (threadKey: string) => boolean;
   busyRetryDelaysMs?: readonly number[];
   transientRetryDelaysMs?: readonly number[];
+  steerRpcWaitMs?: number | undefined;
   memberConfig?: GroupMemberConfigAccess | undefined;
   memberUsage?: GroupMemberUsageAccess | undefined;
   memberInteractions?: GroupMemberInteractionsAccess | undefined;
@@ -329,6 +334,7 @@ interface Flight {
   /** Direct 1:1 steering detaches a Turn. Confirmed in-room inputs keep its replies in the room. */
   steered?: boolean;
   steering?: GroupSteerReceipts;
+  confirmedSteerSeqs?: Set<number>;
   pendingSteerTurnIds?: Set<string>;
   lastSteerSeq?: number;
   early: Map<string, EarlyTurnCompletion>;
@@ -368,6 +374,7 @@ interface PublishOptions {
   readonly suppressMemberIds?: ReadonlySet<string>;
   readonly schedule?: GroupMessageScheduleMeta;
   readonly onAppended?: () => void;
+  readonly pendingLocalSteers?: PendingLocalSteer<Flight, Wake>[];
 }
 
 const MAX_RELAY_BUDGET_ENTRIES = 512;
@@ -447,6 +454,7 @@ function replaceSeatThread(
 
 export class GroupRoomHost {
   readonly #locks: GroupRoomLocks;
+  readonly #steerOps: GroupSteerOutcomeOps<Flight, Wake>;
   readonly #pending = new Map<string, Map<string, Wake>>();
   readonly #flights = new Map<string, Flight>();
   readonly #stickyReplies = new Map<string, StickyReplyTarget>();
@@ -501,6 +509,29 @@ export class GroupRoomHost {
 
   constructor(private readonly options: GroupRoomHostOptions) {
     this.#locks = new GroupRoomLocks(options.roomLocks);
+    this.#steerOps = {
+      locks: this.#locks,
+      isClosed: () => this.#closed,
+      lockRoom: (roomId, work) => this.#lock(roomId, work),
+      getRoom: (roomId) => this.options.store.getGroupRoom(roomId),
+      roomDeletedError: (roomId) => invalid(`Group Room not found: ${roomId}`),
+      isCurrent: (roomId, member, flight) => this.#steerableFlight(roomId, member) === flight,
+      bindingGeneration: (roomId, memberId) => this.#memberBindingGeneration(roomId, memberId),
+      stopGeneration: (roomId) => this.#stopGeneration(roomId),
+      relayValid: (roomId, gen) => this.#relayValid(roomId, gen),
+      eligible: (id, wake) => this.#eligible(id, wake),
+      steerTurn: this.options.steerTurn,
+      steerRpcWaitMs: this.options.steerRpcWaitMs,
+      onConfirmed: applyConfirmedSteerToFlight,
+      readMessages: (roomId, query) => this.options.store.readGroupMessages(roomId, query),
+      appendNotice: (room, entry) => this.#append(room, entry),
+      saveStrict: (room) => this.#save(room),
+      savePosted: (room) => this.#savePostedRoom(room),
+      notifyChanged: (roomId) => this.#schedulePendingChanged(roomId),
+      withRuntimeState: (room) => this.#withRuntimeState(room),
+      requeue: (member, wake) => this.#queueSteer(member, wake),
+      diagnose: (error) => this.options.diagnose(error),
+    };
   }
 
   close(): void {
@@ -1114,7 +1145,11 @@ export class GroupRoomHost {
       const flight = this.#steerableFlight(room.roomId, member);
       return [flight?.isPrivate ? { ...target, private: true } : target];
     });
-    const { pendingWakes: _pending, steerTargets: _targets, ...clean } = room;
+    const {
+      pendingWakes: _pending,
+      steerTargets: _targets,
+      ...clean
+    } = this.#locks.maskPendingSteerSeqs(room);
     return {
       ...clean,
       ...(pendingWakes.length ? { pendingWakes } : {}),
@@ -2020,22 +2055,6 @@ export class GroupRoomHost {
     }
   }
 
-  async #restoreRefusedSteer(threadId: string, flight: Flight, wake: Wake, seq: number) {
-    const { roomId, memberId } = wake;
-    if (
-      this.#closed ||
-      flight.stopGeneration !== this.#stopGeneration(roomId) ||
-      flight.bindingGeneration !== this.#memberBindingGeneration(roomId, memberId)
-    )
-      return;
-    const target = await this.#eligible(threadId, wake);
-    if (!target || target.member.lastDeliveredSeq >= seq) return;
-    if (!releaseGroupSteer(target.member, seq)) return;
-    // The pending trigger overrides an unsaved reservation when draining the next wake.
-    await this.#savePostedRoom(target.room);
-    this.#queueSteer(target.member, wake);
-  }
-
   #queueSteer(member: GroupMember, { previous: _previous, ...wake }: Wake) {
     const key = memberThreadKey(member);
     const turnId = this.options.activeTurn(key);
@@ -2054,85 +2073,16 @@ export class GroupRoomHost {
     void this.options.interruptTurn(member, turnId).catch(this.options.diagnose);
   }
 
-  /** Called under the room lock. Only the selected message may skip the unread cursor. */
-  async #trySteer(
-    room: GroupRoom,
-    member: GroupMember,
-    message: GroupMessage,
-    wake: Wake,
-    expectedTurnId?: string,
-  ): Promise<GroupSteerStatus> {
-    const flight = this.#steerableFlight(room.roomId, member);
-    const { steerTurn } = this.options;
-    if (!flight || !steerTurn) return "queued";
-    const reserved = reserveGroupSteer(room, member, message, flight, expectedTurnId);
-    if (!reserved) return "queued";
-    const { turnId, context, imagePaths } = reserved;
-    try {
-      await this.#save(room);
-    } catch (error) {
-      releaseGroupSteer(member, message.seq);
-      this.options.diagnose(error);
-      return "queued";
-    }
-    const current = () => this.#steerableFlight(room.roomId, member) === flight;
-    if (current()) {
-      const result = await (flight.steering ??= new GroupSteerReceipts()).send(
-        this.#locks,
-        room.roomId,
-        reserved,
-        current,
-        (beforeSend) => steerTurn(member, turnId, context, imagePaths, beforeSend),
-        () => this.#restoreRefusedSteer(memberThreadKey(member), flight, wake, message.seq),
-        this.options.diagnose,
-      );
-      if (result === true) {
-        applyConfirmedSteerToFlight(flight, wake, message.seq);
-        return "inserted";
-      }
-      if (result === "unconfirmed") {
-        try {
-          await this.#append(room, unconfirmedSteerNotice(member, message.seq));
-          await this.#save(room);
-        } catch (error) {
-          this.options.diagnose(error);
-        }
-        return "unconfirmed";
-      }
-    }
-    // Only a proven non-delivery releases the reservation.
-    releaseGroupSteer(member, message.seq);
-    await this.#savePostedRoom(room);
-    return "queued";
-  }
-
-  steerWake({
-    roomId,
-    memberId,
-    triggerSeq,
-    expectedTurnId,
-  }: GroupsSteerWakeParams): Promise<GroupsSteerWakeResult> {
-    return this.#lock(roomId, async () => {
-      const room = await this.#room(roomId);
-      const member = room.members.find((m) => m.memberId === memberId && m.status === "active");
-      if (!member) throw invalid("Unknown group member");
-      const threadId = memberThreadKey(member);
-      const key = roomMemberKey(roomId, memberId);
-      const wake = this.#pending.get(threadId)?.get(key);
-      if (!wake || wake.triggerSeq !== triggerSeq || !(await this.#eligible(threadId, wake))) {
-        return { room: this.#withRuntimeState(room), steered: false };
-      }
-      const { messages } = await this.options.store.readGroupMessages(roomId, {
-        fromSeq: triggerSeq,
-        toSeq: triggerSeq,
-      });
-      const message = messages.find((m) => m.seq === triggerSeq);
-      if (!message) return { room: this.#withRuntimeState(room), steered: false };
-      const status = await this.#trySteer(room, member, message, wake, expectedTurnId);
-      this.#clearPending(roomId, (current) => current === wake);
-      if (wake.previous) this.#keepWake(threadId, wake.previous);
-      if (status === "queued") this.#queueSteer(member, wake);
-      return { room: this.#withRuntimeState(room), steered: status === "inserted", status };
+  steerWake(params: GroupsSteerWakeParams): Promise<GroupsSteerWakeResult> {
+    return runGroupSteerWake(params, {
+      ...this.#steerOps,
+      requireRoom: (roomId) => this.#room(roomId),
+      invalidMember: () => invalid("Unknown group member"),
+      pendingWake: (threadId, roomId, memberId) =>
+        this.#pending.get(threadId)?.get(roomMemberKey(roomId, memberId)),
+      steerableFlight: (roomId, member) => this.#steerableFlight(roomId, member),
+      clearPending: (roomId, match) => this.#clearPending(roomId, match),
+      keepWake: (threadId, wake) => this.#keepWake(threadId, wake),
     });
   }
 
@@ -2169,7 +2119,7 @@ export class GroupRoomHost {
 
   async #deleteRoomLocked(roomId: string): Promise<{ deleted: boolean }> {
     const deleted = await this.options.store.deleteGroupRoom(roomId);
-    this.#locks.cancelRecoveries(roomId, null);
+    this.#locks.invalidateLocalSteers(roomId, null, { deleted: true });
     this.#roomIndexRevisions.set(roomId, ++this.#nextRoomIndexRevision);
     this.#clearPending(roomId, () => true);
     this.#relayGenerations.delete(roomId);
@@ -2297,7 +2247,13 @@ export class GroupRoomHost {
     const changed = Object.entries(normalizedPatch).some(
       ([key, value]) => value !== member[key as keyof GroupMember],
     );
-    if (!changed) return { room: this.#withRuntimeState(room), member };
+    if (!changed) {
+      const visibleRoom = this.#withRuntimeState(room);
+      return {
+        room: visibleRoom,
+        member: visibleRoom.members.find((m) => m.memberId === memberId) ?? member,
+      };
+    }
     const rosterChanged = Object.entries(normalizedPatch).some(
       ([key, value]) => key !== "showInSidebar" && value !== member[key as keyof GroupMember],
     );
@@ -2324,6 +2280,10 @@ export class GroupRoomHost {
     }
     validateGroupRoster(room);
     const saved = await this.#save(room);
+    if (member.status !== "active")
+      this.#locks.invalidateLocalSteers(roomId, new Set([memberId]), {
+        cancelRecovery: member.status === "removed",
+      });
     if (clearedLeader) {
       this.#routingGenerations.set(roomId, (this.#routingGenerations.get(roomId) ?? 0) + 1);
     }
@@ -2362,7 +2322,11 @@ export class GroupRoomHost {
         this.#releaseRemoteFlight(key, roomId);
       }
     }
-    return { room: this.#withRuntimeState(saved), member };
+    const visibleRoom = this.#withRuntimeState(saved);
+    return {
+      room: visibleRoom,
+      member: visibleRoom.members.find((m) => m.memberId === memberId) ?? member,
+    };
   }
 
   updateMember({ roomId, memberId, ...patch }: GroupsUpdateMemberParams) {
@@ -2581,6 +2545,7 @@ export class GroupRoomHost {
     matchingFlight: Flight | undefined,
   ): ThreadHandoffReboundGroup {
     this.#bumpMemberBindingGeneration(saved.roomId, member.memberId);
+    this.#locks.invalidateLocalSteers(saved.roomId, new Set([member.memberId]), { rebind: true });
     this.#invalidateStickyForRoomMember(saved.roomId, member.memberId, previousThreadId);
     this.#compactedRoomThreads.delete(roomThreadKey(saved.roomId, previousThreadId));
     this.#compactedRoomThreads.delete(roomThreadKey(saved.roomId, member.threadId));
@@ -3260,6 +3225,7 @@ export class GroupRoomHost {
     validateGroupRoster(room);
     const saved = await this.#save(room);
     this.#bumpMemberBindingGeneration(roomId, member.memberId);
+    this.#locks.invalidateLocalSteers(roomId, new Set([member.memberId]), { rebind: true });
     if (previousHostId !== undefined) {
       this.#releaseRemoteFlight(previousKey, roomId);
     }
@@ -3279,9 +3245,10 @@ export class GroupRoomHost {
       });
       awakened = true;
     }
+    const visibleRoom = this.#withRuntimeState(saved);
     return {
-      room: this.#withRuntimeState(saved),
-      member,
+      room: visibleRoom,
+      member: visibleRoom.members.find((m) => m.memberId === member.memberId) ?? member,
       previousThreadId,
       ...(previousHostId !== undefined ? { previousHostId } : {}),
       awakened,
@@ -3549,10 +3516,14 @@ export class GroupRoomHost {
     };
   }
 
-  post(input: GroupsPostMessageParams) {
-    return this.#lock(input.roomId, async () => {
+  post(input: GroupsPostMessageParams): Promise<GroupsPostMessageResult> {
+    return runLockedPostWithLocalSteers(input.roomId, this.#steerOps, async (steers) => {
       const room = await this.#room(input.roomId);
-      return input.notice ? this.#publishNotice(room, input) : this.#publish(room, input);
+      return input.notice
+        ? this.#publishNotice(room, input)
+        : this.#publish(room, input, undefined, undefined, undefined, {
+            pendingLocalSteers: steers,
+          });
     });
   }
 
@@ -3562,7 +3533,7 @@ export class GroupRoomHost {
   }
 
   postScheduledMessage(input: PostScheduledGroupMessageInput) {
-    return this.#lock(input.roomId, async () => {
+    return runLockedPostWithLocalSteers(input.roomId, this.#steerOps, async (steers) => {
       const room = await this.options.store.getGroupRoom(input.roomId);
       if (!room) {
         throw new DelegationControlError(
@@ -3578,15 +3549,13 @@ export class GroupRoomHost {
         undefined,
         undefined,
         undefined,
-        {
-          schedule: input.schedule,
-        },
+        { schedule: input.schedule, pendingLocalSteers: steers },
       );
     });
   }
 
   postFromCli(input: GroupsPostMessageParams, handles: readonly string[], threadId?: string) {
-    return this.#lock(input.roomId, async () => {
+    return runLockedPostWithLocalSteers(input.roomId, this.#steerOps, async (steers) => {
       const room = await this.#room(input.roomId);
       const prepared = prepareGroupCliPost(room, input, handles, threadId, {
         getFlight: (key) => this.#flights.get(key),
@@ -3598,6 +3567,7 @@ export class GroupRoomHost {
       return this.#publish(room, prepared.params, prepared.member, prepared.flight, undefined, {
         viaCli: true,
         directTurn: prepared.directTurn,
+        pendingLocalSteers: steers,
         ...(prepared.creatorThreadId !== undefined
           ? { creatorThreadId: prepared.creatorThreadId }
           : {}),
@@ -4008,14 +3978,21 @@ export class GroupRoomHost {
         const extra = isAgentSender && maxAgentHops > 0 && !needsWake(member);
         const used = this.#relayBudgets.get(budgetKey) ?? 0;
         if (!extra || used < maxAgentHops) {
-          const status = await this.#trySteer(
+          const status = await tryGroupSteer(
             room,
             member,
             message,
             wake,
+            this.#steerableFlight(room.roomId, member),
+            this.#steerOps,
             input.steer?.expectedTurnId,
+            publishOptions?.pendingLocalSteers,
+            steerResults.length,
           );
-          steerResults.push({ memberId: member.memberId, status });
+          steerResults.push({
+            memberId: member.memberId,
+            status: status === "pending" ? "queued" : status,
+          });
           if (extra) this.#recordRelayBudget(budgetKey, used + 1);
           if (status === "queued") this.#queueSteer(member, wake);
           continue;
@@ -4832,6 +4809,7 @@ export class GroupRoomHost {
     turnId: string,
     onAppended: () => void,
     attachments?: GroupsPostMessageParams["attachments"],
+    pendingLocalSteers?: PendingLocalSteer<Flight, Wake>[],
   ): Promise<void> {
     const suppressMemberIds = resolveCliSuppressedMemberIds(
       room,
@@ -4844,21 +4822,40 @@ export class GroupRoomHost {
     await this.#publish(room, reply, sender, flight, turnId, {
       ...(flight.isPrivate ? { privateReply: true } : {}),
       ...(suppressMemberIds.size > 0 ? { suppressMemberIds } : {}),
+      ...(pendingLocalSteers ? { pendingLocalSteers } : {}),
       onAppended,
     });
   }
 
+  readonly #midTurnPendingSteers = new Map<string, PendingLocalSteer<Flight, Wake>[]>();
   readonly #midTurnFinalCtx: PublishMidTurnFinalContext<Flight> = {
     isClosed: () => this.#closed,
     currentFlight: (id) => this.#flights.get(id),
     isStopping: (roomId) => this.#stoppingRooms.has(roomId),
     stopGeneration: (roomId) => this.#stopGeneration(roomId),
     memberBindingGeneration: (roomId, memberId) => this.#memberBindingGeneration(roomId, memberId),
-    lockRoom: (roomId, fn) => this.#lock(roomId, fn),
+    lockRoom: (roomId, fn) =>
+      runLockedWithBackgroundLocalSteers(roomId, this.#steerOps, async (pending) => {
+        this.#midTurnPendingSteers.set(roomId, pending);
+        try {
+          return await fn();
+        } finally {
+          this.#midTurnPendingSteers.delete(roomId);
+        }
+      }),
     getRoom: (roomId) => this.options.store.getGroupRoom(roomId),
     memberThreadKey,
     publish: (room, content, sender, flight, tid, onAppended) =>
-      this.#publishFlightReply(room, content, sender, flight, tid, onAppended),
+      this.#publishFlightReply(
+        room,
+        content,
+        sender,
+        flight,
+        tid,
+        onAppended,
+        undefined,
+        this.#midTurnPendingSteers.get(room.roomId),
+      ),
     diagnose: (error) => this.options.diagnose(error),
   };
 
@@ -5151,9 +5148,10 @@ export class GroupRoomHost {
     const raw = await finalText();
     const content = typeof raw === "string" ? raw : raw?.text;
     if (this.#closed) return;
-    const outcome = await this.#lock(
+    const outcome = await runLockedWithBackgroundLocalSteers(
       target.roomId,
-      async (): Promise<"published" | "silent" | "none"> => {
+      this.#steerOps,
+      async (pendingLocalSteers): Promise<"published" | "silent" | "none"> => {
         const cliWithoutTurn = this.#cliPostedWithoutTurn.delete(
           roomThreadKey(target.roomId, threadId),
         );
@@ -5215,6 +5213,7 @@ export class GroupRoomHost {
         await this.#publish(room, { roomId: target.roomId, content }, sender, undefined, turnId, {
           stickyReply: true,
           ...(isPrivateReply ? { privateReply: true } : {}),
+          pendingLocalSteers,
           onAppended: () => markPublished(target.roomId),
         });
         return "published";
@@ -5309,48 +5308,54 @@ export class GroupRoomHost {
     const raw = await finalText(await flight.steering?.confirmed());
     const result: GroupTurnFinalResult = typeof raw === "string" ? { text: raw } : (raw ?? {});
     if (this.#closed) return;
-    const posted = await this.#lock(roomId, async () => {
-      this.#cliPostedWithoutTurn.delete(roomThreadKey(roomId, threadId));
-      const hasAlreadyPosted = hasFlightPosted(flight);
-      if (
-        shouldSkipCompletedFlightFinal(flight, result) ||
-        this.#memberBindingGeneration(roomId, memberId) !== flight.bindingGeneration
-      ) {
-        return hasAlreadyPosted;
-      }
-      const room = await this.options.store.getGroupRoom(roomId);
-      const sender = room?.members.find(
-        (m) => m.memberId === memberId && memberThreadKey(m) === threadId && m.status !== "removed",
-      );
-      if (!room || !sender) return hasAlreadyPosted;
-      const attachments =
-        !result.trailingNoReply && result.generatedImages?.length
-          ? await storeGroupGeneratedImages(this.#dataDir(), result.generatedImages)
-          : [];
-      if (flight.interrupted || flight.steered || this.#closed) return hasAlreadyPosted;
-      const decision = resolveCompletedFlightReply({
-        room,
-        sender,
-        flight,
-        primary: result.text,
-        commentaryFallback: result.commentaryFallback,
-        finalItemId: details?.finalItemId,
-        hasAttachments: attachments.length > 0,
-        relayValid: this.#relayValid(room.roomId, flight.wake.relayGeneration),
-        isBlocked: this.options.isBlocked,
-      });
-      if (decision.action === "skip") return decision.posted;
-      await this.#publishFlightReply(
-        room,
-        decision.content,
-        sender,
-        flight,
-        turnId,
-        markPublished,
-        attachments,
-      );
-      return true;
-    });
+    const posted = await runLockedWithBackgroundLocalSteers(
+      roomId,
+      this.#steerOps,
+      async (pendingLocalSteers) => {
+        this.#cliPostedWithoutTurn.delete(roomThreadKey(roomId, threadId));
+        const hasAlreadyPosted = hasFlightPosted(flight);
+        if (
+          shouldSkipCompletedFlightFinal(flight, result) ||
+          this.#memberBindingGeneration(roomId, memberId) !== flight.bindingGeneration
+        ) {
+          return hasAlreadyPosted;
+        }
+        const room = await this.options.store.getGroupRoom(roomId);
+        const sender = room?.members.find(
+          (m) =>
+            m.memberId === memberId && memberThreadKey(m) === threadId && m.status !== "removed",
+        );
+        if (!room || !sender) return hasAlreadyPosted;
+        const attachments =
+          !result.trailingNoReply && result.generatedImages?.length
+            ? await storeGroupGeneratedImages(this.#dataDir(), result.generatedImages)
+            : [];
+        if (flight.interrupted || flight.steered || this.#closed) return hasAlreadyPosted;
+        const decision = resolveCompletedFlightReply({
+          room,
+          sender,
+          flight,
+          primary: result.text,
+          commentaryFallback: result.commentaryFallback,
+          finalItemId: details?.finalItemId,
+          hasAttachments: attachments.length > 0,
+          relayValid: this.#relayValid(room.roomId, flight.wake.relayGeneration),
+          isBlocked: this.options.isBlocked,
+        });
+        if (decision.action === "skip") return decision.posted;
+        await this.#publishFlightReply(
+          room,
+          decision.content,
+          sender,
+          flight,
+          turnId,
+          markPublished,
+          attachments,
+          pendingLocalSteers,
+        );
+        return true;
+      },
+    );
     emit(!posted);
   }
 }

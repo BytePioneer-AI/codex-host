@@ -228,6 +228,7 @@ export class ModernSteerCoordinator {
         this.#settle(pendingSteer, { kind: "unknown", message });
         throw new Error(message);
       }
+      pendingSteer.admissionObserved = true;
     } catch (error) {
       if (pendingSteer.confirmed) {
         return { ok: true, value: { accepted: true } };
@@ -239,21 +240,19 @@ export class ModernSteerCoordinator {
         }
         throw new Error(outcome.message);
       }
-      if (
-        this.#context.isClosedOrClosing() ||
-        this.#context.isFaulted() ||
-        this.#context.getActiveTurn() !== active
-      ) {
-        const message =
-          error instanceof Error
+      if (!this.#isTurnActiveForConfirmation(active)) {
+        const message = active.cancelAcknowledged
+          ? "DeepSeek Harness Turn was cancelled before steer confirmation arrived"
+          : error instanceof Error
             ? error.message
             : "DeepSeek Harness steer outcome remained unknown";
         this.#settle(pendingSteer, { kind: "unknown", message });
         throw new Error(message);
       }
-      // The request may already have reached the gateway; wait for same-Turn durable echo
-      // within the confirmation window before declaring the outcome unknown.
-      const outcome = await this.#awaitConfirmation(pendingSteer);
+      // If inbox admission was already observed, wait for the active Turn's step boundary
+      // instead of timing out early; otherwise keep a bounded fallback window so an
+      // unadmitted transport failure cannot hang indefinitely.
+      const outcome = await this.#awaitConfirmation(pendingSteer, !pendingSteer.admissionObserved);
       if (outcome.kind === "confirmed") {
         return { ok: true, value: { accepted: true } };
       }
@@ -262,12 +261,26 @@ export class ModernSteerCoordinator {
       this.#context.operationControllers.delete(abort);
     }
 
-    // RPC ack only confirms gateway admission; require a matching durable user/message
-    // event in the same nativeTurn before confirming insertion.
+    // RPC ack confirms gateway admission; keep waiting for a matching durable user/message
+    // in the same nativeTurn without a short fixed timeout while the target Turn stays active.
     if (pendingSteer.confirmed) {
       return { ok: true, value: { accepted: true } };
     }
-    const outcome = await this.#awaitConfirmation(pendingSteer);
+    if (pendingSteer.settled) {
+      const outcome = await pendingSteer.promise;
+      if (outcome.kind === "confirmed") {
+        return { ok: true, value: { accepted: true } };
+      }
+      throw new Error(outcome.message);
+    }
+    if (!this.#isTurnActiveForConfirmation(active)) {
+      const message = active.cancelAcknowledged
+        ? "DeepSeek Harness Turn was cancelled before steer confirmation arrived"
+        : "DeepSeek Harness Turn ended before steer confirmation arrived";
+      this.#settle(pendingSteer, { kind: "unknown", message });
+      throw new Error(message);
+    }
+    const outcome = await this.#awaitConfirmation(pendingSteer, false);
     if (outcome.kind === "confirmed") {
       return { ok: true, value: { accepted: true } };
     }
@@ -313,6 +326,17 @@ export class ModernSteerCoordinator {
     const pendingSteer = this.#pendingByRequestId.get(rpcId);
     if (!pendingSteer) return false;
     pendingSteer.admissionObserved = true;
+    if (!pendingSteer.settled && pendingSteer.timer !== undefined) {
+      const active = this.#context.getActiveTurn();
+      if (
+        active !== undefined &&
+        active.turnId === pendingSteer.turnId &&
+        this.#isTurnActiveForConfirmation(active)
+      ) {
+        clearTimeout(pendingSteer.timer);
+        pendingSteer.timer = undefined;
+      }
+    }
     return true;
   }
 
@@ -330,14 +354,24 @@ export class ModernSteerCoordinator {
     }
   }
 
-  #awaitConfirmation(pendingSteer: PendingSteer): Promise<SteerWaitOutcome> {
-    if (!pendingSteer.settled && pendingSteer.timer === undefined) {
+  #isTurnActiveForConfirmation(active: SteerActiveTurnState): boolean {
+    return (
+      !this.#context.isClosedOrClosing() &&
+      !this.#context.isFaulted() &&
+      this.#context.getActiveTurn() === active &&
+      !active.terminal &&
+      !active.cancelAcknowledged
+    );
+  }
+
+  #awaitConfirmation(pendingSteer: PendingSteer, bounded: boolean): Promise<SteerWaitOutcome> {
+    if (bounded && !pendingSteer.settled && pendingSteer.timer === undefined) {
       const timer = setTimeout(() => {
         if (pendingSteer.timer !== timer) return;
         this.#settle(pendingSteer, {
           kind: "unknown",
           message:
-            "DeepSeek Harness steer was admitted but not confirmed in the active Turn before timeout",
+            "DeepSeek Harness steer outcome was not confirmed in the active Turn before timeout",
         });
       }, this.#timeoutMs);
       pendingSteer.timer = timer;

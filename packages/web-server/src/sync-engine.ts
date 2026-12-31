@@ -46,6 +46,11 @@ const ROLES_OBJECT_KEY = "v1/roles.json";
 const PREFERENCES_OBJECT_KEY = "v1/preferences.json";
 const SKILLS_OBJECT_KEY = "v1/skills.json";
 const TOMBSTONE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+/** `RoleStore` writes this file right after the default roles it adds on a new computer. */
+const ROLES_INITIALIZED_FILENAME = ".initialized.json";
+const ROLES_INITIALIZE_WINDOW_MS = 5_000;
+/** An unedited default role must lose to every edit or deletion on another computer. */
+const DEFAULT_ROLE_UPDATED_AT = new Date(0).toISOString();
 
 const syncedRoleEntrySchema = z.object({
   role: agentRoleSchema,
@@ -486,6 +491,9 @@ export class CloudSyncEngine {
     >();
     const unparseableSlugs = new Set<string>();
     if (!existsSync(rolesDir)) return { roles, unparseableSlugs };
+    const initializedAtMs =
+      statSync(join(rolesDir, ROLES_INITIALIZED_FILENAME), { throwIfNoEntry: false })?.mtimeMs ??
+      Number.NaN;
 
     for (const entry of readdirSync(rolesDir, { withFileTypes: true }).sort((a, b) =>
       a.name.localeCompare(b.name),
@@ -502,6 +510,14 @@ export class CloudSyncEngine {
         if (!role) {
           unparseableSlugs.add(slug);
           continue;
+        }
+        const syncedAt = this.state.roles.syncedItems[slug];
+        if (
+          (syncedAt === undefined || syncedAt === DEFAULT_ROLE_UPDATED_AT) &&
+          info.mtimeMs <= initializedAtMs &&
+          Math.abs(initializedAtMs - Date.parse(role.updatedAt)) < ROLES_INITIALIZE_WINDOW_MS
+        ) {
+          role.updatedAt = DEFAULT_ROLE_UPDATED_AT;
         }
 
         let avatarBytes: Uint8Array | undefined;

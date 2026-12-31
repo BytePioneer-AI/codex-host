@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -414,6 +422,70 @@ describe("CloudSyncEngine two-machine sync, conflict merge, whitelist filtering,
     } finally {
       machineA.cleanup();
       machineC.cleanup();
+    }
+  });
+
+  it("never lets the default roles of a new computer replace edited or deleted ones", async () => {
+    const backend = new InMemorySyncStorage();
+    const machineA = makeSignedInMachine("codexhost-default-roles-a-");
+    const machineB = makeSignedInMachine("codexhost-default-roles-b-");
+
+    try {
+      const setUp = ({ data, codexhostDir, accountClient }: typeof machineA) => {
+        const roleFile = (slug: string) => join(codexhostDir, "roles", `${slug}.md`);
+        const write = (slug: string, prompt: string, updatedAt: string) =>
+          writeFileSync(
+            roleFile(slug),
+            `---\nname: ${slug}\ndescription: d\navatar: builtin:pm-otter\naccentColor: mist\nharnessId: codex\nupdatedAt: ${updatedAt}\n---\n\n${prompt}`,
+          );
+        return {
+          write,
+          remove: (slug: string) => rmSync(roleFile(slug)),
+          prompt: (slug: string) =>
+            existsSync(roleFile(slug))
+              ? readFileSync(roleFile(slug), "utf8").split("---\n\n")[1]
+              : undefined,
+          // RoleStore adds its default roles with the current time, then the marker file.
+          addDefaultRoles: (time: string) => {
+            mkdirSync(join(codexhostDir, "roles"), { recursive: true });
+            for (const slug of ["lead", "moderator", "reviewer"]) {
+              write(slug, "Default.", time);
+              utimesSync(roleFile(slug), new Date(time), new Date(time));
+            }
+            const marker = join(codexhostDir, "roles", ".initialized.json");
+            writeFileSync(marker, '{"formatVersion":1}\n');
+            utimesSync(marker, new Date(time), new Date(time));
+          },
+          sync: new CloudSyncEngine({ data, codexhostHome: codexhostDir, accountClient, backend }),
+        };
+      };
+      const a = setUp(machineA);
+      const b = setUp(machineB);
+
+      a.addDefaultRoles("2026-12-01T00:00:00.000Z");
+      await a.sync.runNow();
+      a.remove("lead");
+      await a.sync.runNow();
+      a.write("reviewer", "Edited on A.", "2026-12-02T00:00:00.000Z");
+
+      // B is set up after the changes on A, and syncs before A has uploaded its edit.
+      b.addDefaultRoles(new Date(Date.now() + 60_000).toISOString());
+      await b.sync.runNow();
+      await a.sync.runNow();
+      await b.sync.runNow();
+      for (const machine of [a, b]) {
+        assert.equal(machine.prompt("reviewer"), "Edited on A.");
+        assert.equal(machine.prompt("lead"), undefined);
+      }
+
+      // An edited default role still syncs like any other role.
+      b.write("moderator", "Edited on B.", new Date(Date.now() + 120_000).toISOString());
+      await b.sync.runNow();
+      await a.sync.runNow();
+      assert.equal(a.prompt("moderator"), "Edited on B.");
+    } finally {
+      machineA.cleanup();
+      machineB.cleanup();
     }
   });
 

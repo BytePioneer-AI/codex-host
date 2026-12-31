@@ -260,7 +260,7 @@ describe("writeRolesSummary", () => {
       ],
     });
     const text = await readFile(join(home, ROLES_SUMMARY_RELATIVE_PATH), "utf8");
-    expect(text).toContain("**缓存角色** (cached) | status: 未安装");
+    expect(text).toContain("**缓存角色** (cached) | harness: - | status: 未安装");
     expect(text).toContain("**本地角色** (local) | harness: pi | status: 已安装");
   });
 

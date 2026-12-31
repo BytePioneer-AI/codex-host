@@ -135,8 +135,13 @@ fn proxy_environment_from(
 ) -> Vec<(OsString, OsString)> {
     let inherited = inherited.into_iter().collect::<HashMap<_, _>>();
     let mut environment = Vec::new();
+    #[cfg(not(windows))]
+    let mut system_fallbacks = Vec::new();
+    #[cfg(windows)]
+    let mut system_fallbacks = ();
     append_proxy_pair(
         &mut environment,
+        &mut system_fallbacks,
         &inherited,
         "HTTP_PROXY",
         "http_proxy",
@@ -144,6 +149,7 @@ fn proxy_environment_from(
     );
     append_proxy_pair(
         &mut environment,
+        &mut system_fallbacks,
         &inherited,
         "HTTPS_PROXY",
         "https_proxy",
@@ -151,11 +157,19 @@ fn proxy_environment_from(
     );
     append_proxy_pair(
         &mut environment,
+        &mut system_fallbacks,
         &inherited,
         "ALL_PROXY",
         "all_proxy",
         system.and_then(|settings| settings.all_proxy.as_deref()),
     );
+    #[cfg(not(windows))]
+    if !system_fallbacks.is_empty() {
+        environment.push((
+            OsString::from("CODEXHOST_SYSTEM_PROXY_FALLBACKS"),
+            OsString::from(system_fallbacks.join(",")),
+        ));
+    }
 
     let proxy_active = environment.iter().any(|(name, value)| {
         matches!(
@@ -209,6 +223,8 @@ fn proxy_environment_from(
 
 fn append_proxy_pair(
     environment: &mut Vec<(OsString, OsString)>,
+    #[cfg(not(windows))] system_fallbacks: &mut Vec<String>,
+    #[cfg(windows)] _system_fallbacks: &mut (),
     inherited: &HashMap<OsString, OsString>,
     uppercase: &str,
     lowercase: &str,
@@ -247,6 +263,11 @@ fn append_proxy_pair(
                         format!("CODEXHOST_SYSTEM_{uppercase}").into(),
                         format!("{:x}", Sha256::digest(value)).into(),
                     ));
+                }
+                #[cfg(not(windows))]
+                {
+                    use sha2::{Digest, Sha256};
+                    system_fallbacks.push(format!("{uppercase}={:x}", Sha256::digest(value)));
                 }
                 environment.push((OsString::from(uppercase), OsString::from(value)));
                 environment.push((OsString::from(lowercase), OsString::from(value)));
@@ -354,6 +375,19 @@ mod tests {
             Some("internal.example,localhost,.local,10.0.0.0/8,127.0.0.1,::1")
         );
         assert_eq!(value("no_proxy"), value("NO_PROXY"));
+        #[cfg(not(windows))]
+        {
+            use sha2::{Digest, Sha256};
+            let expected = format!(
+                "HTTPS_PROXY={:x},ALL_PROXY={:x}",
+                Sha256::digest("http://secure-system-proxy:8443"),
+                Sha256::digest("socks5://system-proxy:1080"),
+            );
+            assert_eq!(
+                value("CODEXHOST_SYSTEM_PROXY_FALLBACKS").as_deref(),
+                Some(expected.as_str())
+            );
+        }
     }
 
     #[test]

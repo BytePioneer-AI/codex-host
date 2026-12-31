@@ -100,6 +100,20 @@ export function mountNetworkProxyControls(
     address.control.value = proxyUrl ?? "";
     bypass.control.value = bypassList.join(", ");
   };
+  const describeEffective = (settings: NetworkProxySettings): string => {
+    const { effectiveProxySource, effectiveProxyUrl } = settings;
+    if (!effectiveProxySource) return "";
+    switch (effectiveProxySource) {
+      case "app":
+        return effectiveProxyUrl ? copy.effectiveApp(effectiveProxyUrl) : "";
+      case "system":
+        return copy.effectiveSystem(effectiveProxyUrl);
+      case "env":
+        return copy.effectiveEnv(effectiveProxyUrl);
+      case "direct":
+        return copy.effectiveDirect;
+    }
+  };
   const describe = (settings: NetworkProxySettings): string => {
     const { proxyUrl, appliedProxyUrl } = settings;
     if (proxyUrl && proxyUrl === appliedProxyUrl) {
@@ -108,7 +122,8 @@ export function mountNetworkProxyControls(
         : copy.bypassPending(appliedProxyUrl);
     }
     if (appliedProxyUrl) return copy.stillApplied(appliedProxyUrl);
-    return proxyUrl ? copy.notApplied : "";
+    if (proxyUrl) return copy.notApplied;
+    return describeEffective(settings);
   };
 
   void client.getNetworkProxy().then(

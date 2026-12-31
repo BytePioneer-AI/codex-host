@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { networkProxySetParamsSchema } from "../src/network-proxy.js";
+import { networkProxySetParamsSchema, networkProxySettingsSchema } from "../src/network-proxy.js";
 
 const parse = (proxyUrl: string | null, bypassList: string[] = []) =>
   networkProxySetParamsSchema.safeParse({ proxyUrl, bypassList });
@@ -41,6 +41,25 @@ describe("network proxy settings", () => {
     expect(parse(null, entries).data).toEqual({ proxyUrl: null, bypassList: entries });
     for (const entry of ["", "a,b", "a b", "a\nb", "http://a.example"]) {
       expect(parse(null, [entry]).success, entry).toBe(false);
+    }
+  });
+
+  it("keeps effective proxy fields optional for backward compatibility", () => {
+    const legacy = {
+      proxyUrl: null,
+      bypassList: [],
+      appliedProxyUrl: null,
+      appliedBypassList: [],
+    };
+    expect(networkProxySettingsSchema.parse(legacy)).toEqual(legacy);
+
+    for (const source of ["app", "env", "system", "direct"] as const) {
+      const value = {
+        ...legacy,
+        effectiveProxySource: source,
+        effectiveProxyUrl: source === "direct" ? null : "http://127.0.0.1:7890",
+      };
+      expect(networkProxySettingsSchema.parse(value)).toEqual(value);
     }
   });
 });

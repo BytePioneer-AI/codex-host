@@ -15,6 +15,10 @@ export interface NetworkProxyMessages {
   readonly bypassPending: (url: string) => string;
   readonly notApplied: string;
   readonly stillApplied: (url: string) => string;
+  readonly effectiveApp: (url: string) => string;
+  readonly effectiveSystem: (url: string | null | undefined) => string;
+  readonly effectiveEnv: (url: string | null | undefined) => string;
+  readonly effectiveDirect: string;
   readonly failed: string;
 }
 
@@ -44,6 +48,10 @@ export const networkProxyEnglish: NetworkProxyMessages = {
   bypassPending: (url) => `In use: ${url}. Restart CodexHost to apply the new bypass list.`,
   notApplied: "Not in use. Restart CodexHost, or check for proxy environment variables.",
   stillApplied: (url) => `Still using ${url} until CodexHost restarts.`,
+  effectiveApp: (url) => `Active: Custom proxy (${url})`,
+  effectiveSystem: (url) => (url ? `Active: System proxy (${url})` : "Active: System proxy"),
+  effectiveEnv: (url) => (url ? `Active: Environment (${url})` : "Active: Environment"),
+  effectiveDirect: "Active: Direct",
   failed: "Could not load or save the network proxy.",
 };
 
@@ -70,5 +78,9 @@ export const networkProxyChinese: NetworkProxyMessages = {
   bypassPending: (url) => `正在使用：${url}。新的绕过名单在重启 CodexHost 后生效。`,
   notApplied: "尚未使用。请重启 CodexHost，或检查是否设置了代理环境变量。",
   stillApplied: (url) => `重启 CodexHost 前仍在使用 ${url}。`,
+  effectiveApp: (url) => `当前生效：自定义代理（${url}）`,
+  effectiveSystem: (url) => (url ? `当前生效：系统代理（${url}）` : "当前生效：系统代理"),
+  effectiveEnv: (url) => (url ? `当前生效：环境变量（${url}）` : "当前生效：环境变量"),
+  effectiveDirect: "当前生效：直连",
   failed: "无法读取或保存网络代理设置。",
 };

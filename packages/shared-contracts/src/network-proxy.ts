@@ -53,6 +53,9 @@ export const networkProxySetParamsSchema = z.strictObject({
 });
 export type NetworkProxySetParams = z.infer<typeof networkProxySetParamsSchema>;
 
+export const networkProxyEffectiveSourceSchema = z.enum(["app", "env", "system", "direct"]);
+export type NetworkProxyEffectiveSource = z.infer<typeof networkProxyEffectiveSourceSchema>;
+
 export const networkProxySettingsSchema = z.object({
   proxyUrl: networkProxyUrlSchema.nullable(),
   bypassList: bypassListSchema,
@@ -60,5 +63,9 @@ export const networkProxySettingsSchema = z.object({
   appliedProxyUrl: z.string().nullable(),
   /** The bypass list that proxy was started with; empty when no saved proxy was applied. */
   appliedBypassList: z.array(z.string()),
+  /** Read-only source of the proxy currently active in the running Host process. */
+  effectiveProxySource: networkProxyEffectiveSourceSchema.optional(),
+  /** Read-only sanitized `protocol://host[:port]` address active in the running Host; `null` when direct. */
+  effectiveProxyUrl: z.string().nullable().optional(),
 });
 export type NetworkProxySettings = z.infer<typeof networkProxySettingsSchema>;

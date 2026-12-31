@@ -179,9 +179,9 @@ import {
   type DelegationSkillReference,
   type ThreadReferenceTarget,
 } from "./delegation-mention-rewrite.js";
-import { RoleCatalogService } from "./role-catalog.js";
-import { writeRolesSummary, type SummaryRole } from "./roles-summary.js";
-import { RoleStore } from "./role-store.js";
+import type { RoleCatalogService } from "./role-catalog.js";
+import { createRoleHost } from "./roles-host.js";
+import type { RoleStore } from "./role-store.js";
 import { isPeerOrigin, isSyntheticOrigin } from "./external-client-origin.js";
 import { reparentDelegationsAfterHandoff } from "./handoff-delegation-reparent.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
@@ -1347,6 +1347,7 @@ export class AppServerHost {
   #repository: ExternalThreadRepository;
   readonly #roles: RoleStore;
   readonly #roleCatalog: RoleCatalogService;
+  readonly #refreshRolesSummary: () => Promise<void>;
   #unwatchRoles: (() => void) | undefined;
   readonly #groups: GroupRoomHost;
   readonly #schedules: ScheduleEngine;
@@ -1878,38 +1879,19 @@ export class AppServerHost {
       }
     }
     const codexhostHome = codexhostDataDirectory(options.environment ?? process.env);
-    this.#roleCatalog = new RoleCatalogService({
+    ({
+      store: this.#roles,
+      catalog: this.#roleCatalog,
+      refreshSummary: this.#refreshRolesSummary,
+    } = createRoleHost({
       codexhostHome,
       diagnose: (message) => this.#diagnose(message),
-      onCatalogRefreshed: (result) => {
-        void this.#refreshRolesSummary(result.roles, result.fetchedAt);
-      },
-    });
-    this.#roles = new RoleStore({
-      codexhostHome,
-      diagnose: (message) => this.#diagnose(message),
-      installedHarness: async () => {
-        await this.#waitForPlugins();
-        const preferred = (await this.#preferences.get("external").catch(() => null))?.values
-          .newThread?.lastHarness;
-        if (preferred === "codex") return "codex";
-        if (preferred) {
-          const adapter = this.#externalAdapters.get(preferred);
-          const inspection = await adapter?.inspect({ purpose: "availability" }).catch(() => null);
-          if (inspection?.status === "ready" && this.#externalAdapters.get(preferred) === adapter)
-            return preferred;
-        }
-        const adapters = [...this.#externalAdapters.values()];
-        const inspections = await Promise.all(
-          adapters.map((adapter) => adapter.inspect({ purpose: "availability" }).catch(() => null)),
-        );
-        return adapters.find(
-          (adapter, index) =>
-            inspections[index]?.status === "ready" &&
-            this.#externalAdapters.get(adapter.harnessId as ExternalHarnessId) === adapter,
-        )?.harnessId;
-      },
-    });
+      isClosed: () => this.#closeRequested,
+      waitForPlugins: () => this.#waitForPlugins(),
+      preferredHarness: async () =>
+        (await this.#preferences.get("external").catch(() => null))?.values.newThread?.lastHarness,
+      adapters: this.#externalAdapters,
+    }));
     this.#externalRuntime = new ExternalThreadRuntime({
       cachedCatalog: async (id) => {
         const cached = await this.#options.availabilityCache?.get(id);
@@ -3008,18 +2990,6 @@ export class AppServerHost {
       snapshot.values.updateBackgroundStaging !== false,
     );
     this.#appliedPreferenceRevision = snapshot.revision;
-  }
-
-  async #refreshRolesSummary(
-    catalogRoles?: readonly SummaryRole[],
-    catalogFetchedAt?: string,
-  ): Promise<void> {
-    if (this.#closeRequested) return;
-    await writeRolesSummary({
-      codexhostHome: codexhostDataDirectory(this.#options.environment ?? process.env),
-      ...(catalogRoles ? { catalogRoles, catalogFetchedAt } : {}),
-      onError: (error: unknown) => this.#diagnose(`Roles summary: ${errorMessage(error)}`),
-    });
   }
 
   #notifyRolesChanged(): void {

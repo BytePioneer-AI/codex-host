@@ -209,6 +209,25 @@ export interface RolesSummaryWriteHooks {
   beforeWrite?: (() => Promise<void> | void) | undefined;
 }
 
+export function createRolesSummaryRefresher({
+  codexhostHome,
+  isClosed,
+  onError,
+}: {
+  readonly codexhostHome: string;
+  readonly isClosed: () => boolean;
+  readonly onError: (error: unknown) => void;
+}): (catalogRoles?: readonly SummaryRole[], catalogFetchedAt?: string) => Promise<void> {
+  return async (catalogRoles, catalogFetchedAt) => {
+    if (isClosed()) return;
+    await writeRolesSummary({
+      codexhostHome,
+      ...(catalogRoles ? { catalogRoles, catalogFetchedAt } : {}),
+      onError,
+    });
+  };
+}
+
 /**
  * Best-effort writer: never throws. Reads the local Role catalog cache and Role files
  * directly; never triggers a network request.

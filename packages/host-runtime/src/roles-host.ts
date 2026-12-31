@@ -16,10 +16,12 @@ import {
   rolesSaveParamsSchema,
   type CatalogRoleAvatar,
 } from "@codexhost/shared-contracts";
-import type { JsonRpcRequest } from "@codexhost/protocol-core";
-import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
-import type { RoleCatalogService } from "./role-catalog.js";
-import type { RoleStore } from "./role-store.js";
+import type { HarnessAdapter } from "@codexhost/harness-adapter";
+import type { ExternalHarnessId, JsonRpcRequest } from "@codexhost/protocol-core";
+import { errorMessage, rpcEnvelope, rpcError } from "./desktop-rpc.js";
+import { RoleCatalogService } from "./role-catalog.js";
+import { createRolesSummaryRefresher } from "./roles-summary.js";
+import { RoleStore } from "./role-store.js";
 
 const roleMethods: ReadonlySet<string> = new Set([
   ROLES_LIST_METHOD,
@@ -30,6 +32,57 @@ const roleMethods: ReadonlySet<string> = new Set([
   ROLES_LIKE_METHOD,
   ROLES_AVATAR_METHOD,
 ]);
+
+export function createRoleHost(options: {
+  readonly codexhostHome: string;
+  readonly diagnose: (message: string) => void;
+  readonly isClosed: () => boolean;
+  readonly waitForPlugins: () => Promise<void>;
+  readonly preferredHarness: () => Promise<ExternalHarnessId | "codex" | undefined>;
+  readonly adapters: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
+}): {
+  readonly catalog: RoleCatalogService;
+  readonly store: RoleStore;
+  readonly refreshSummary: () => Promise<void>;
+} {
+  const refreshSummary = createRolesSummaryRefresher({
+    codexhostHome: options.codexhostHome,
+    isClosed: options.isClosed,
+    onError: (error: unknown) => options.diagnose(`Roles summary: ${errorMessage(error)}`),
+  });
+  const catalog = new RoleCatalogService({
+    codexhostHome: options.codexhostHome,
+    diagnose: options.diagnose,
+    onCatalogRefreshed: (result) => {
+      void refreshSummary(result.roles, result.fetchedAt);
+    },
+  });
+  const store = new RoleStore({
+    codexhostHome: options.codexhostHome,
+    diagnose: options.diagnose,
+    installedHarness: async () => {
+      await options.waitForPlugins();
+      const preferred = await options.preferredHarness();
+      if (preferred === "codex") return "codex";
+      if (preferred) {
+        const adapter = options.adapters.get(preferred);
+        const inspection = await adapter?.inspect({ purpose: "availability" }).catch(() => null);
+        if (inspection?.status === "ready" && options.adapters.get(preferred) === adapter)
+          return preferred;
+      }
+      const adapters = [...options.adapters.values()];
+      const inspections = await Promise.all(
+        adapters.map((adapter) => adapter.inspect({ purpose: "availability" }).catch(() => null)),
+      );
+      return adapters.find(
+        (adapter, index) =>
+          inspections[index]?.status === "ready" &&
+          options.adapters.get(adapter.harnessId as ExternalHarnessId) === adapter,
+      )?.harnessId;
+    },
+  });
+  return { catalog, store, refreshSummary: () => refreshSummary() };
+}
 
 export function isRoleMethod(method: string): boolean {
   return roleMethods.has(method);

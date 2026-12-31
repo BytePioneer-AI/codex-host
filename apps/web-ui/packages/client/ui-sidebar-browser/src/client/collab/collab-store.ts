@@ -490,9 +490,10 @@ export class SidebarBrowserCollabStore {
       }
     }
 
-    // Clear stale local overrides whose server tab vanished when idle.
+    // Clear stale local overrides whose server tab disappeared from the previous snapshot
+    // or is no longer bound locally.
     for (const key of [...this.localOverrides.keys()]) {
-      if (!nextServer.has(key) && !this.bindingsByKey.has(key)) {
+      if (!nextServer.has(key) && (this.serverTabs.has(key) || !this.bindingsByKey.has(key))) {
         this.localOverrides.delete(key);
       }
     }

@@ -1279,4 +1279,68 @@ describe("collaborative tab deduplication and zombie cleanup", () => {
     expect(store.hasAutoOpened(idleTab)).toBe(true);
     expect(store.getPendingAgentTabsForSession("thread-1", new Set())).toEqual([]);
   });
+
+  it("clears local agent_driving override on first server removal before onServerSync unbinds the tab", () => {
+    const store = new SidebarBrowserCollabStore();
+    const closedKey = "collab:session-1:agent-closed";
+    const keptKey = "collab:session-1:still-active";
+    const unconfirmedKey = "collab:session-1:local-unconfirmed";
+
+    const closedTab = summary(closedKey, {
+      boundThreadId: "session-1",
+      controlMode: "agent_driving",
+      createdByAgent: true,
+      updatedAt: 100,
+    });
+    const keptTab = summary(keptKey, {
+      boundThreadId: "session-1",
+      controlMode: "awaiting_user",
+      handoffReason: "Confirm checkout",
+      createdByAgent: true,
+      updatedAt: 120,
+    });
+
+    store.applyServerTabs([closedTab, keptTab]);
+    store.bindTab("tab-closed", "session-1", closedKey);
+    store.bindTab("tab-kept", "session-1", keptKey);
+    store.bindTab("tab-unconfirmed", "session-1", unconfirmedKey);
+
+    store.reportLocalControlState(closedKey, "session-1", {
+      type: "control-state",
+      mode: "agent_driving",
+      revision: 1,
+      collabTab: true,
+      threadId: "session-1",
+      agentLabel: "Assistant",
+      actionText: "Inspecting local preview",
+      actionKind: "click",
+      actionSeq: 1,
+      startedAt: 1000,
+    });
+    store.reportLocalControlState(unconfirmedKey, "session-1", {
+      type: "control-state",
+      mode: "agent_driving",
+      revision: 2,
+      collabTab: true,
+      threadId: "session-1",
+      agentLabel: "Assistant",
+      actionText: "Opening local page",
+      actionKind: "click",
+      actionSeq: 2,
+      startedAt: 1001,
+    });
+
+    store.onServerSync((tabs) => {
+      if (!tabs.some((tab) => tab.tabKey === closedKey)) {
+        store.unbindTab("session-1", "tab-closed");
+      }
+    });
+
+    store.applyServerTabs([keptTab]);
+
+    expect(store.getActiveTabsForSession("session-1").map((tab) => tab.tabKey)).toEqual([
+      keptKey,
+      unconfirmedKey,
+    ]);
+  });
 });

@@ -1080,9 +1080,7 @@ export function createConnectionsSettingsPage(
         if (shouldMountHarnessAuthPanel(item, currentDiagnostics) && item.agentSnapshot) {
           const parsedHarnessId = harnessIdSchema.safeParse(item.agentSnapshot.agent);
           if (parsedHarnessId.success) {
-            if (authPanel?.hostId === hostId && authPanel.itemKey === item.key) {
-              authPanelElement = authPanel.handle.element;
-            } else {
+            if (authPanel?.hostId !== hostId || authPanel.itemKey !== item.key) {
               disposeAuthPanel();
               const panelController = new AbortController();
               const authFn = currentDiagnostics?.harnessAuth?.bind(currentDiagnostics);
@@ -1121,9 +1119,18 @@ export function createConnectionsSettingsPage(
                 handle,
                 controller: panelController,
               };
-              authPanelElement = handle.element;
               void handle.refresh();
             }
+            if (parsedHarnessId.data === "muse-app") {
+              authPanel.handle.setSignInRecovery(
+                item.error?.code === "authenticationRequired"
+                  ? item.error.retryable
+                    ? "recheck"
+                    : "relogin"
+                  : null,
+              );
+            }
+            authPanelElement = authPanel.handle.element;
           } else {
             disposeAuthPanel();
           }

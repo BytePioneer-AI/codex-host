@@ -16,13 +16,25 @@ import {
   IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
   IconEditOutlineRegular,
+  IconPinFillRegular,
   IconPinOutlineRegular,
   IconPlusOutlineRegular,
   IconTrashOutlineRegular,
   Input,
+  MenuSurface,
+  SlidingListHighlight,
+  UiIcon,
   observeComposition,
   usePortalContainer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  DisplayIcon,
+  LaptopIcon,
+  MaximizeSquareMinimalisticIcon,
+  RulerIcon,
+  SmartphoneIcon,
+  TabletIcon,
+} from "@solar-icons/react/linear";
 import {
   ADAPTIVE_VIEWPORT_VALUE,
   BROWSER_VIEWPORT_MAX,
@@ -64,6 +76,15 @@ function formatSize(width: number, height: number): string {
   return `${String(width)}×${String(height)}`;
 }
 
+function viewportGlyph(kind: "adaptive" | "preset" | "custom", width?: number): typeof DisplayIcon {
+  if (kind === "adaptive") return MaximizeSquareMinimalisticIcon;
+  if (kind === "custom") return RulerIcon;
+  if (width !== undefined && width >= 1440) return DisplayIcon;
+  if (width !== undefined && width >= 1024) return LaptopIcon;
+  if (width !== undefined && width >= 600) return TabletIcon;
+  return SmartphoneIcon;
+}
+
 /** Render the toolbar trigger and its viewport/template picker popup. */
 export function BrowserViewportPicker({
   t,
@@ -92,6 +113,11 @@ export function BrowserViewportPicker({
   const draftRevisionRef = useRef(0);
 
   const selection = decodeBrowserViewportSetting(value, customViewports);
+  const triggerIcon = hostLocked
+    ? viewportGlyph("preset", hostViewport?.width ?? 1440)
+    : selection.kind === "adaptive"
+      ? viewportGlyph("adaptive")
+      : viewportGlyph("preset", selection.width);
   const triggerLabel = hostLocked
     ? hostViewport === undefined
       ? t("viewport.hostLockedShort")
@@ -220,78 +246,110 @@ export function BrowserViewportPicker({
     readonly settingValue: string;
     readonly label: string;
     readonly detail?: string;
+    readonly icon: typeof DisplayIcon;
+    readonly tabularLabel?: boolean;
     readonly template?: BrowserCustomViewportTemplate;
   }): ReactNode => {
     const selected = value === options.settingValue;
     const isDefault = defaultViewport === options.settingValue;
+    const isCustom = options.template !== undefined;
     return (
-      <div key={options.key} className={css.row} data-viewport-row={options.settingValue}>
+      <div
+        key={options.key}
+        className={[
+          css.row,
+          selected ? css.rowSelected : "",
+          isCustom ? css.rowCustom : "",
+          editingId !== undefined && editingId === options.template?.id ? css.rowEditing : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
+        data-slide-item=""
+        data-viewport-row={options.settingValue}
+      >
         <button
           type="button"
-          className={[css.rowMain, selected ? css.rowMainSelected : ""].join(" ")}
+          className={css.rowMain}
           aria-pressed={selected}
           onClick={() => {
             onSelect(options.settingValue);
             setOpen(false);
           }}
         >
-          <span className={css.rowCheck} aria-hidden="true">
-            {selected && <IconCheckOutlineRegular size={13} />}
+          <span className={css.rowIcon} aria-hidden="true">
+            <UiIcon icon={options.icon} size={14} strokeWidth={1.55} />
           </span>
           <span className={css.rowText}>
-            <span className={css.rowLabel}>{options.label}</span>
+            <span
+              className={[css.rowLabel, options.tabularLabel ? css.tabular : ""]
+                .filter(Boolean)
+                .join(" ")}
+            >
+              {options.label}
+            </span>
             {options.detail !== undefined && (
               <span className={css.rowDetail}>{options.detail}</span>
             )}
           </span>
-          {isDefault && <span className={css.defaultTag}>{t("viewport.default")}</span>}
+          <span className={css.rowStatus}>
+            {isDefault && <span className={css.defaultTag}>{t("viewport.default")}</span>}
+            {selected && (
+              <span className={css.rowCheck} aria-hidden="true">
+                <IconCheckOutlineRegular size={14} />
+              </span>
+            )}
+          </span>
         </button>
-        <button
-          type="button"
-          className={[css.iconButton, isDefault ? css.iconButtonActive : ""].join(" ")}
-          aria-label={t("viewport.setDefault")}
-          aria-pressed={isDefault}
-          title={t("viewport.setDefault")}
-          onClick={() => {
-            void onSetDefault(options.settingValue).then((accepted) => {
-              if (!accepted) setError("write");
-            });
-          }}
-        >
-          <IconPinOutlineRegular size={13} />
-        </button>
-        {options.template !== undefined && (
-          <>
-            <button
-              type="button"
-              className={css.iconButton}
-              aria-label={t("viewport.custom.edit")}
-              title={t("viewport.custom.edit")}
-              onClick={() => {
-                startEdit(options.template!);
-              }}
-            >
-              <IconEditOutlineRegular size={13} />
-            </button>
-            <button
-              type="button"
-              className={css.iconButton}
-              aria-label={t("viewport.custom.delete")}
-              title={t("viewport.custom.delete")}
-              onClick={() => {
-                void onDeleteTemplate(options.template!.id).then((accepted) => {
-                  if (!accepted) {
-                    setError("write");
-                    return;
-                  }
-                  if (editingId === options.template!.id) resetForm();
-                });
-              }}
-            >
-              <IconTrashOutlineRegular size={13} />
-            </button>
-          </>
-        )}
+        <div className={css.rowActions}>
+          <button
+            type="button"
+            className={[css.iconButton, isDefault ? css.iconButtonActive : ""]
+              .filter(Boolean)
+              .join(" ")}
+            aria-label={t("viewport.setDefault")}
+            aria-pressed={isDefault}
+            title={t("viewport.setDefault")}
+            onClick={() => {
+              void onSetDefault(options.settingValue).then((accepted) => {
+                if (!accepted) setError("write");
+              });
+            }}
+          >
+            {isDefault ? <IconPinFillRegular size={12} /> : <IconPinOutlineRegular size={12} />}
+          </button>
+          {options.template !== undefined && (
+            <>
+              <button
+                type="button"
+                className={css.iconButton}
+                aria-label={t("viewport.custom.edit")}
+                title={t("viewport.custom.edit")}
+                onClick={() => {
+                  startEdit(options.template!);
+                }}
+              >
+                <IconEditOutlineRegular size={12} />
+              </button>
+              <button
+                type="button"
+                className={[css.iconButton, css.iconButtonDanger].join(" ")}
+                aria-label={t("viewport.custom.delete")}
+                title={t("viewport.custom.delete")}
+                onClick={() => {
+                  void onDeleteTemplate(options.template!.id).then((accepted) => {
+                    if (!accepted) {
+                      setError("write");
+                      return;
+                    }
+                    if (editingId === options.template!.id) resetForm();
+                  });
+                }}
+              >
+                <IconTrashOutlineRegular size={12} />
+              </button>
+            </>
+          )}
+        </div>
       </div>
     );
   };
@@ -301,7 +359,9 @@ export function BrowserViewportPicker({
       <button
         ref={triggerRef}
         type="button"
-        className={[css.trigger, hostLocked ? css.triggerLocked : ""].join(" ")}
+        className={[css.trigger, open ? css.triggerOpen : "", hostLocked ? css.triggerLocked : ""]
+          .filter(Boolean)
+          .join(" ")}
         aria-label={triggerAriaLabel}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -315,8 +375,22 @@ export function BrowserViewportPicker({
           setOpen((current) => !current);
         }}
       >
+        <UiIcon
+          icon={triggerIcon}
+          size={13}
+          strokeWidth={1.6}
+          className={css.triggerIcon}
+          aria-hidden="true"
+        />
         <span className={css.triggerLabel}>{triggerLabel}</span>
-        <IconChevronDownOutlineRegular size={13} className={css.triggerChevron} />
+        {!hostLocked && (
+          <IconChevronDownOutlineRegular
+            size={12}
+            className={[css.triggerChevron, open ? css.triggerChevronOpen : ""]
+              .filter(Boolean)
+              .join(" ")}
+          />
+        )}
       </button>
       {open &&
         !hostLocked &&
@@ -329,7 +403,14 @@ export function BrowserViewportPicker({
                 setOpen(false);
               }}
             />
-            <div className={css.popup} style={popupStyle} role="dialog" aria-labelledby={titleId}>
+            <MenuSurface
+              className={css.popup}
+              style={popupStyle}
+              animateSide="bottom"
+              animateAlign="start"
+              role="dialog"
+              aria-labelledby={titleId}
+            >
               <div className={css.header}>
                 <span id={titleId} className={css.headerTitle}>
                   {t("viewport.title")}
@@ -341,38 +422,54 @@ export function BrowserViewportPicker({
                   })}
                 </span>
               </div>
-              <div className={css.list}>
+              <div className={css.divider} aria-hidden="true" />
+              <SlidingListHighlight className={css.list} indicatorClassName={css.slideIndicator}>
                 {renderRow({
                   key: ADAPTIVE_VIEWPORT_VALUE,
                   settingValue: ADAPTIVE_VIEWPORT_VALUE,
                   label: t("viewport.adaptive"),
                   detail: t("viewport.adaptiveHint"),
+                  icon: viewportGlyph("adaptive"),
                 })}
                 {BROWSER_VIEWPORT_PRESETS.map((preset) =>
                   renderRow({
                     key: preset.id,
                     settingValue: preset.id,
                     label: formatSize(preset.width, preset.height),
+                    icon: viewportGlyph("preset", preset.width),
+                    tabularLabel: true,
                   }),
                 )}
                 {customViewports.length > 0 && (
-                  <div className={css.sectionLabel}>{t("viewport.customTemplates")}</div>
+                  <>
+                    <div className={css.sectionDivider} aria-hidden="true" />
+                    <div className={css.sectionLabel}>{t("viewport.customTemplates")}</div>
+                    {customViewports.map((template) =>
+                      renderRow({
+                        key: template.id,
+                        settingValue: customViewportSettingValue(template.id),
+                        label: template.name,
+                        detail: formatSize(template.width, template.height),
+                        icon: viewportGlyph("custom"),
+                        template,
+                      }),
+                    )}
+                  </>
                 )}
-                {customViewports.map((template) =>
-                  renderRow({
-                    key: template.id,
-                    settingValue: customViewportSettingValue(template.id),
-                    label: template.name,
-                    detail: formatSize(template.width, template.height),
-                    template,
-                  }),
-                )}
-              </div>
+              </SlidingListHighlight>
+              <div className={css.footerDivider} aria-hidden="true" />
               <div className={css.form}>
-                <div className={css.formTitle}>
-                  {editingId === undefined
-                    ? t("viewport.custom.add")
-                    : t("viewport.custom.editTitle")}
+                <div className={css.formHeader}>
+                  <span className={css.formTitle}>
+                    {editingId === undefined
+                      ? t("viewport.custom.add")
+                      : t("viewport.custom.editTitle")}
+                  </span>
+                  {editingId !== undefined && (
+                    <button type="button" className={css.cancelLink} onClick={resetForm}>
+                      {t("viewport.custom.cancel")}
+                    </button>
+                  )}
                 </div>
                 <div className={css.sizeFields}>
                   <label className={css.field}>
@@ -383,6 +480,7 @@ export function BrowserViewportPicker({
                       inputMode="numeric"
                       placeholder="1440"
                       aria-label={t("viewport.custom.width")}
+                      invalid={error === "dimensions"}
                       onChange={(event) => {
                         draftRevisionRef.current += 1;
                         setWidthInput(event.currentTarget.value);
@@ -391,6 +489,9 @@ export function BrowserViewportPicker({
                       onKeyDown={onFormKeyDown}
                     />
                   </label>
+                  <span className={css.sizeSeparator} aria-hidden="true">
+                    ×
+                  </span>
                   <label className={css.field}>
                     <span className={css.fieldLabel}>{t("viewport.custom.height")}</span>
                     <Input
@@ -399,6 +500,7 @@ export function BrowserViewportPicker({
                       inputMode="numeric"
                       placeholder="900"
                       aria-label={t("viewport.custom.height")}
+                      invalid={error === "dimensions"}
                       onChange={(event) => {
                         draftRevisionRef.current += 1;
                         setHeightInput(event.currentTarget.value);
@@ -408,13 +510,13 @@ export function BrowserViewportPicker({
                     />
                   </label>
                 </div>
-                <label className={css.field}>
-                  <span className={css.fieldLabel}>{t("viewport.custom.name")}</span>
+                <div className={css.nameActionRow}>
                   <Input
-                    className={css.input}
+                    className={[css.input, css.nameInput].join(" ")}
                     value={name}
                     placeholder={t("viewport.custom.namePlaceholder")}
                     aria-label={t("viewport.custom.name")}
+                    invalid={error === "name"}
                     onChange={(event) => {
                       draftRevisionRef.current += 1;
                       setName(event.currentTarget.value);
@@ -422,26 +524,8 @@ export function BrowserViewportPicker({
                     }}
                     onKeyDown={onFormKeyDown}
                   />
-                </label>
-                {error !== undefined && (
-                  <p className={css.error} role="alert">
-                    {error === "dimensions"
-                      ? t("viewport.error.dimensions", {
-                          min: String(BROWSER_VIEWPORT_MIN),
-                          max: String(BROWSER_VIEWPORT_MAX),
-                        })
-                      : error === "write"
-                        ? t("viewport.error.write")
-                        : t("viewport.error.name")}
-                  </p>
-                )}
-                <div className={css.formActions}>
-                  {editingId !== undefined && (
-                    <Button variant="ghost" size="sm" onClick={resetForm}>
-                      {t("viewport.custom.cancel")}
-                    </Button>
-                  )}
                   <Button
+                    className={css.saveButton}
                     variant="tinted"
                     size="sm"
                     icon={
@@ -460,8 +544,20 @@ export function BrowserViewportPicker({
                       : t("viewport.custom.update")}
                   </Button>
                 </div>
+                {error !== undefined && (
+                  <p className={css.error} role="alert">
+                    {error === "dimensions"
+                      ? t("viewport.error.dimensions", {
+                          min: String(BROWSER_VIEWPORT_MIN),
+                          max: String(BROWSER_VIEWPORT_MAX),
+                        })
+                      : error === "write"
+                        ? t("viewport.error.write")
+                        : t("viewport.error.name")}
+                  </p>
+                )}
               </div>
-            </div>
+            </MenuSurface>
           </>,
           portalContainer,
         )}

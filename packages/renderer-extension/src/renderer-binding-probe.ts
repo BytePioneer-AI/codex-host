@@ -2610,27 +2610,32 @@ export function installRendererBindingProbe(
         mounted.permissionModeView = { status: "unsupported" };
       }
 
+      const setReadyPermissionModeView = (persist = false): void => {
+        if (!selectedPermissionModeId || !mounted.permissionModeView.catalog) return;
+        if (persist) {
+          controller.setExternalPermissionMode(mounted.composer, agent, selectedPermissionModeId);
+        }
+        mounted.permissionModeView = {
+          status: "ready",
+          catalog: mounted.permissionModeView.catalog,
+          selected: selectedPermissionModeId,
+          ...permissionModeLock,
+        };
+      };
       const selectModelSupported = readyInspection
         ? readyInspection.capabilities.configuration.selectModel
         : true;
       const selectThinkingSupported = readyInspection
         ? readyInspection.capabilities.configuration.selectThinkingOption
         : sessionSupportsThinkingSelection(modelCatalog, mounted.threadConfiguration);
-      if (!selectModelSupported || modelCatalog.models.length === 0) {
+      if (modelCatalog.models.length === 0) {
         mounted.modelView = {
           status: "empty",
           catalog: modelCatalog,
+          modelSelectionSupported: selectModelSupported,
           thinkingSelectionSupported: false,
         };
-        if (selectedPermissionModeId && mounted.permissionModeView.catalog) {
-          controller.setExternalPermissionMode(mounted.composer, agent, selectedPermissionModeId);
-          mounted.permissionModeView = {
-            status: "ready",
-            catalog: mounted.permissionModeView.catalog,
-            selected: selectedPermissionModeId,
-            ...permissionModeLock,
-          };
-        }
+        setReadyPermissionModeView(true);
         return;
       }
       if (current.phase === "locked" && previousModel && !previousModelAvailable) {
@@ -2638,17 +2643,11 @@ export function installRendererBindingProbe(
           status: "error",
           catalog: modelCatalog,
           selected: previousModel,
+          modelSelectionSupported: selectModelSupported,
           thinkingSelectionSupported: selectThinkingSupported,
           error: "Existing Thread Model is absent from the current Catalog",
         };
-        if (selectedPermissionModeId && mounted.permissionModeView.catalog) {
-          mounted.permissionModeView = {
-            status: "ready",
-            catalog: mounted.permissionModeView.catalog,
-            selected: selectedPermissionModeId,
-            ...permissionModeLock,
-          };
-        }
+        setReadyPermissionModeView();
         return;
       }
 
@@ -2657,18 +2656,11 @@ export function installRendererBindingProbe(
         mounted.modelView = {
           status: "error",
           catalog: modelCatalog,
+          modelSelectionSupported: selectModelSupported,
           thinkingSelectionSupported: selectThinkingSupported,
           error: `Role Model '${roleModel.id}' is absent from the current Catalog`,
         };
-        if (selectedPermissionModeId && mounted.permissionModeView.catalog) {
-          controller.setExternalPermissionMode(mounted.composer, agent, selectedPermissionModeId);
-          mounted.permissionModeView = {
-            status: "ready",
-            catalog: mounted.permissionModeView.catalog,
-            selected: selectedPermissionModeId,
-            ...permissionModeLock,
-          };
-        }
+        setReadyPermissionModeView(true);
         return;
       }
       const selected =
@@ -2677,7 +2669,9 @@ export function installRendererBindingProbe(
           ? previousModel
           : (preferredConfiguration?.model ??
             modelCatalog.defaultModel ??
-            (lockedSessionCatalog ? modelCatalog.models[0]?.ref : undefined)));
+            (!selectModelSupported || lockedSessionCatalog
+              ? modelCatalog.models[0]?.ref
+              : undefined)));
       if (!selected) throw new Error("External Harness did not report its default Model");
       const effectiveCatalog =
         current.phase === "locked" && mounted.threadConfiguration
@@ -2737,16 +2731,10 @@ export function installRendererBindingProbe(
         ...(mounted.threadConfiguration?.resolvedModelLabel
           ? { resolvedModelLabel: mounted.threadConfiguration.resolvedModelLabel }
           : {}),
+        modelSelectionSupported: selectModelSupported,
         thinkingSelectionSupported: selectThinkingSupported,
       };
-      if (selectedPermissionModeId && mounted.permissionModeView.catalog) {
-        mounted.permissionModeView = {
-          status: "ready",
-          catalog: mounted.permissionModeView.catalog,
-          selected: selectedPermissionModeId,
-          ...permissionModeLock,
-        };
-      }
+      setReadyPermissionModeView();
     } catch (error) {
       if (!isCurrentModelRequest(mounted, generation)) return;
       const selected = controller.modelForAgent(mounted.composer, agent);
@@ -2758,6 +2746,9 @@ export function installRendererBindingProbe(
         ...(mounted.modelView.catalog ? { catalog: mounted.modelView.catalog } : {}),
         ...(selected ? { selected } : {}),
         ...(selectedThinkingOptionId ? { selectedThinkingOptionId } : {}),
+        ...(mounted.modelView.modelSelectionSupported !== undefined
+          ? { modelSelectionSupported: mounted.modelView.modelSelectionSupported }
+          : {}),
         thinkingSelectionSupported: false,
         error: message,
       };
@@ -3034,6 +3025,9 @@ export function installRendererBindingProbe(
             }
             return;
           }
+          const modelSelectionSupported = readyInspection
+            ? readyInspection.capabilities.configuration.selectModel
+            : candidate.modelView.modelSelectionSupported;
           const thinkingSelectionSupported = readyInspection
             ? readyInspection.capabilities.configuration.selectThinkingOption
             : sessionSupportsThinkingSelection(modelCatalog, candidate.threadConfiguration);
@@ -3055,6 +3049,7 @@ export function installRendererBindingProbe(
             ...(selected ? { selected } : {}),
             ...(selectedThinkingOptionId ? { selectedThinkingOptionId } : {}),
             ...(resolvedModelLabel ? { resolvedModelLabel } : {}),
+            ...(modelSelectionSupported !== undefined ? { modelSelectionSupported } : {}),
             thinkingSelectionSupported,
           };
         } catch {
@@ -3071,6 +3066,7 @@ export function installRendererBindingProbe(
 
   const selectExternalModel = async (mounted: MountedComposer, modelId: string): Promise<void> => {
     if (isHarnessDirectoryUnsupported(mounted.hostId)) return;
+    if (mounted.modelView.modelSelectionSupported === false) return;
     controller.clearPendingSubmission(mounted.composer);
     const current = controller.get(mounted.composer);
     if (current.agent === "codex") return;
@@ -3420,12 +3416,14 @@ export function installRendererBindingProbe(
       return;
     }
     const previousThinking = controller.thinkingOptionForAgent(mounted.composer, agent);
+    const modelSelectionSupported = mounted.modelView.modelSelectionSupported;
     const generation = controller.beginModelRequest(mounted.composer);
     mounted.modelView = {
       status: "selecting",
       catalog,
       selected: model,
       ...(previousThinking ? { selectedThinkingOptionId: previousThinking } : {}),
+      ...(modelSelectionSupported !== undefined ? { modelSelectionSupported } : {}),
       thinkingSelectionSupported: true,
     };
     renderMounted(mounted);
@@ -3518,6 +3516,7 @@ export function installRendererBindingProbe(
         catalog: effectiveCatalog,
         selected: model,
         selectedThinkingOptionId: effectiveThinkingOptionId,
+        ...(modelSelectionSupported !== undefined ? { modelSelectionSupported } : {}),
         thinkingSelectionSupported: true,
       };
     } catch (error) {
@@ -3528,6 +3527,7 @@ export function installRendererBindingProbe(
         catalog,
         selected: model,
         ...(previousThinking ? { selectedThinkingOptionId: previousThinking } : {}),
+        ...(modelSelectionSupported !== undefined ? { modelSelectionSupported } : {}),
         thinkingSelectionSupported: true,
         error: error instanceof Error ? error.message : String(error),
         selectionRejected: "thinking",

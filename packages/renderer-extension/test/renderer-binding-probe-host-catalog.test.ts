@@ -1,5 +1,6 @@
 import {
   ROLES_LIST_METHOD,
+  encodeHarnessPluginRoute,
   harnessIdSchema,
   harnessPluginDescriptorSchema,
   harnessModelRefKey,
@@ -5009,6 +5010,289 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
         expect(last?.status).toBe("empty");
         expect(last?.catalog).toEqual({ models: [], thinkingOptions: [] });
       });
+    } finally {
+      probe.dispose();
+    }
+  });
+
+  it("selects the fixed default model and allows draft submission when selectModel is false with a non-empty catalog", async () => {
+    installFakeBrowser();
+    testState.modelTarget = ["default"];
+    const museModel = harnessModelRefSchema.parse({ id: "muse-default" });
+    const applyAgent = vi.fn(() => true);
+    const localClient = {
+      listHarnessPlugins: vi.fn(async () => ({
+        plugins: [
+          harnessPluginDescriptorSchema.parse({
+            id: "muse-app",
+            name: "Meta Muse",
+            version: "1.0.0",
+          }),
+        ],
+      })),
+      inspectHarness: vi.fn(async () => ({
+        status: "ready" as const,
+        catalog: {
+          models: [{ ref: museModel, label: "Meta Muse" }],
+          defaultModel: museModel,
+          thinkingOptions: [],
+        },
+        capabilities: {
+          configuration: {
+            selectModel: false,
+            selectThinkingOption: false,
+            selectPermissionMode: false,
+            permissionModeScope: "live" as const,
+          },
+          history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+        },
+      })),
+      selectThreadModel: vi.fn(),
+    };
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({
+      enabledAgents: ["codex", "muse-app"],
+      defaultAgent: "muse-app",
+    });
+    probe.setAdapter(
+      { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      undefined,
+      applyAgent,
+      {
+        ...localClient,
+        currentHostId: () => "local",
+        knownHostIds: () => ["local"],
+        clientForHost: () => localClient,
+      } as never,
+    );
+    try {
+      await vi.waitFor(() => {
+        expect(testState.renderedModelViews.at(-1)).toMatchObject({
+          status: "ready",
+          selected: museModel,
+          modelSelectionSupported: false,
+          thinkingSelectionSupported: false,
+        });
+      });
+      expect(applyAgent).toHaveBeenCalledWith(
+        "muse-app",
+        museModel,
+        undefined,
+        undefined,
+        testState.composer,
+      );
+
+      const preventDefault = vi.fn();
+      const stopImmediatePropagation = vi.fn();
+      testState.documentListeners.get("submit")?.({
+        target: testState.composer,
+        preventDefault,
+        stopImmediatePropagation,
+      } as unknown as Event);
+      expect(preventDefault).not.toHaveBeenCalled();
+      expect(stopImmediatePropagation).not.toHaveBeenCalled();
+
+      const applyCallsBeforeSelect = applyAgent.mock.calls.length;
+      testState.selectModel?.(harnessModelRefKey(museModel));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(applyAgent.mock.calls.length).toBe(applyCallsBeforeSelect);
+      expect(localClient.selectThreadModel).not.toHaveBeenCalled();
+    } finally {
+      probe.dispose();
+    }
+  });
+
+  it("keeps locked fixed-model Threads ready without calling selectThreadModel and preserves modelSelectionSupported across refresh and thinking changes", async () => {
+    installFakeBrowser();
+    const grokBotModel = harnessModelRefSchema.parse({ id: "grok-bot-default" });
+    const lowThinking = harnessThinkingOptionIdSchema.parse("low");
+    const highThinking = harnessThinkingOptionIdSchema.parse("high");
+    const localClient = {
+      listHarnessPlugins: vi.fn(async () => ({
+        plugins: [
+          harnessPluginDescriptorSchema.parse({
+            id: "grok-bot",
+            name: "Grok Bot",
+            version: "1.0.0",
+          }),
+        ],
+      })),
+      inspectHarness: vi.fn(async () => ({
+        status: "ready" as const,
+        catalog: {
+          models: [
+            {
+              ref: grokBotModel,
+              label: "Grok Bot",
+              supportedThinkingOptionIds: [lowThinking, highThinking],
+            },
+          ],
+          defaultModel: grokBotModel,
+          thinkingOptions: [
+            { id: lowThinking, label: "Low" },
+            { id: highThinking, label: "High" },
+          ],
+          defaultThinkingOptionId: lowThinking,
+        },
+        capabilities: {
+          configuration: {
+            selectModel: false,
+            selectThinkingOption: true,
+            selectPermissionMode: false,
+            permissionModeScope: "live" as const,
+          },
+          history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+        },
+      })),
+      inspectThread: vi.fn(async () => ({
+        owner: "external" as const,
+        locked: true as const,
+        harnessId: harnessIdSchema.parse("grok-bot"),
+        transportModelId: encodeHarnessPluginRoute({
+          harnessId: harnessIdSchema.parse("grok-bot"),
+          model: grokBotModel,
+          thinkingOptionId: lowThinking,
+        }),
+        effectiveModel: grokBotModel,
+        effectiveThinkingOptionId: lowThinking,
+        availableThinkingOptions: [
+          { id: lowThinking, label: "Low" },
+          { id: highThinking, label: "High" },
+        ],
+        history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+      })),
+      selectThreadModel: vi.fn(),
+      selectThreadThinking: vi.fn(async () => ({
+        effectiveModel: grokBotModel,
+        effectiveThinkingOptionId: highThinking,
+        availableThinkingOptions: [
+          { id: lowThinking, label: "Low" },
+          { id: highThinking, label: "High" },
+        ],
+      })),
+      inspectThreadCommands: vi.fn(async () => ({ commands: [] })),
+      inspectThreadUsage: vi.fn(async () => ({ threadId: "thread-a", usage: null })),
+      subscribeThreadUsage: () => () => undefined,
+      sendDesktopSurfaceRequest: vi.fn(async () => ({ roles: [] })),
+    };
+
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({
+      enabledAgents: ["codex", "grok-bot"],
+      defaultAgent: "codex",
+    });
+    probe.setAdapter(
+      { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      undefined,
+      () => true,
+      {
+        ...localClient,
+        currentHostId: () => "local",
+        knownHostIds: () => ["local"],
+        clientForHost: () => localClient,
+      } as never,
+    );
+
+    try {
+      await vi.waitFor(() => {
+        expect(testState.renderedModelViews.at(-1)).toMatchObject({
+          status: "ready",
+          selected: grokBotModel,
+          selectedThinkingOptionId: lowThinking,
+          modelSelectionSupported: false,
+          thinkingSelectionSupported: true,
+        });
+      });
+
+      const preventDefault = vi.fn();
+      testState.documentListeners.get("submit")?.({
+        target: testState.composer,
+        preventDefault,
+        stopImmediatePropagation: vi.fn(),
+      } as unknown as Event);
+      expect(preventDefault).not.toHaveBeenCalled();
+
+      testState.selectModel?.(harnessModelRefKey(grokBotModel));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(localClient.selectThreadModel).not.toHaveBeenCalled();
+
+      testState.refreshModels?.();
+      await vi.waitFor(() => {
+        const last = testState.renderedModelViews.at(-1);
+        expect(last?.refreshing).not.toBe(true);
+        expect(last).toMatchObject({
+          status: "ready",
+          selected: grokBotModel,
+          modelSelectionSupported: false,
+          thinkingSelectionSupported: true,
+        });
+      });
+
+      testState.selectThinking?.(highThinking);
+      await vi.waitFor(() => {
+        expect(testState.renderedModelViews.at(-1)).toMatchObject({
+          status: "ready",
+          selected: grokBotModel,
+          selectedThinkingOptionId: highThinking,
+          modelSelectionSupported: false,
+          thinkingSelectionSupported: true,
+        });
+      });
+    } finally {
+      probe.dispose();
+    }
+  });
+
+  it("still renders empty and blocks submission when selectModel is false and catalog.models is empty", async () => {
+    installFakeBrowser();
+    testState.modelTarget = ["default"];
+    const applyAgent = vi.fn(() => true);
+    const localClient = {
+      listHarnessPlugins: vi.fn(async () => ({
+        plugins: [
+          harnessPluginDescriptorSchema.parse({
+            id: "muse-app",
+            name: "Meta Muse",
+            version: "1.0.0",
+          }),
+        ],
+      })),
+      inspectHarness: vi.fn(async () => emptyInspection()),
+    };
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({
+      enabledAgents: ["codex", "muse-app"],
+      defaultAgent: "muse-app",
+    });
+    probe.setAdapter(
+      { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      undefined,
+      applyAgent,
+      {
+        ...localClient,
+        currentHostId: () => "local",
+        knownHostIds: () => ["local"],
+        clientForHost: () => localClient,
+      } as never,
+    );
+    try {
+      await vi.waitFor(() => {
+        expect(testState.renderedModelViews.at(-1)).toMatchObject({
+          status: "empty",
+          catalog: { models: [], thinkingOptions: [] },
+          modelSelectionSupported: false,
+        });
+      });
+      expect(applyAgent.mock.calls.every((call) => call[1] === undefined)).toBe(true);
+      const preventDefault = vi.fn();
+      const stopImmediatePropagation = vi.fn();
+      testState.documentListeners.get("submit")?.({
+        target: testState.composer,
+        preventDefault,
+        stopImmediatePropagation,
+      } as unknown as Event);
+      expect(preventDefault).toHaveBeenCalledOnce();
+      expect(stopImmediatePropagation).toHaveBeenCalledOnce();
     } finally {
       probe.dispose();
     }

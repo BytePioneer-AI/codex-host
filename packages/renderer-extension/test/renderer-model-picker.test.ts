@@ -468,6 +468,187 @@ describe("Renderer combined Model and Thinking picker presentation", () => {
       thinkingSelectionEnabled: false,
     });
   });
+
+  it("renders a read-only fixed model chip when modelSelectionSupported is false without thinking options", () => {
+    const fixedRef = harnessModelRefSchema.parse({ id: "muse-default" });
+    const fixedCatalog = harnessModelCatalogSchema.parse({
+      models: [{ ref: fixedRef, label: "Meta Muse" }],
+      defaultModel: fixedRef,
+      thinkingOptions: [],
+    });
+    const view: RendererModelControlView = {
+      status: "ready",
+      catalog: fixedCatalog,
+      selected: fixedRef,
+      modelSelectionSupported: false,
+      thinkingSelectionSupported: false,
+    };
+    expect(rendererModelPickerPresentation(view)).toEqual({
+      modelLabel: "Meta Muse",
+      thinkingOptions: [],
+      showThinkingSection: false,
+      thinkingSelectionEnabled: false,
+    });
+    expect(isRendererModelPickerDisabled(view)).toBe(true);
+
+    const control = mountRendererModelPicker("fixed-model", vi.fn(), vi.fn());
+    try {
+      renderRendererModelPicker(control, view, true, "muse-app");
+      expect(control.label.textContent).toBe("Meta Muse");
+      expect(control.trigger.disabled).toBe(true);
+      expect(control.modelButton.disabled).toBe(true);
+      expect([...control.options.values()].every(({ button }) => button.disabled)).toBe(true);
+    } finally {
+      control.dispose();
+    }
+  });
+
+  it("keeps the main menu openable for thinking while disabling model selection when modelSelectionSupported is false", () => {
+    const fixedCatalog = catalog(["low", "high"]);
+    const baseView: RendererModelControlView = {
+      status: "ready",
+      catalog: fixedCatalog,
+      selected: model,
+      selectedThinkingOptionId: harnessThinkingOptionIdSchema.parse("low"),
+      thinkingSelectionSupported: true,
+    };
+    const fixedModelView: RendererModelControlView = {
+      ...baseView,
+      modelSelectionSupported: false,
+    };
+    expect(isRendererModelPickerDisabled(fixedModelView)).toBe(false);
+
+    const onSelectModel = vi.fn();
+    const onSelectThinking = vi.fn();
+    const control = mountRendererModelPicker(
+      "fixed-model-thinking",
+      onSelectModel,
+      onSelectThinking,
+    );
+    let mainOpen = false;
+    let modelOpen = false;
+    const patchPopover = (
+      element: HTMLElement,
+      get: () => boolean,
+      set: (next: boolean) => void,
+    ) => {
+      element.removeAttribute("popover");
+      const matches = element.matches.bind(element);
+      element.matches = ((selector: string) =>
+        selector === ":popover-open" ? get() : matches(selector)) as typeof element.matches;
+      element.showPopover = () => set(true);
+      element.hidePopover = () => set(false);
+    };
+    patchPopover(
+      control.menu,
+      () => mainOpen,
+      (next) => {
+        mainOpen = next;
+      },
+    );
+    patchPopover(
+      control.modelMenu,
+      () => modelOpen,
+      (next) => {
+        modelOpen = next;
+      },
+    );
+
+    try {
+      // Transition from selectable to fixed model to verify option disabled cache updates too.
+      renderRendererModelPicker(
+        control,
+        { ...baseView, modelSelectionSupported: true },
+        true,
+        "pi",
+      );
+      expect(control.modelButton.disabled).toBe(false);
+      expect([...control.options.values()].every(({ button }) => !button.disabled)).toBe(true);
+
+      renderRendererModelPicker(control, fixedModelView, true, "pi");
+      expect(control.trigger.disabled).toBe(false);
+      expect(control.modelButton.disabled).toBe(true);
+      expect([...control.options.values()].every(({ button }) => button.disabled)).toBe(true);
+      expect([...control.thinkingOptions.values()].every(({ button }) => !button.disabled)).toBe(
+        true,
+      );
+
+      control.trigger.click();
+      expect(mainOpen).toBe(true);
+      control.modelButton.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+      control.modelButton.click();
+      expect(modelOpen).toBe(false);
+      expect(onSelectModel).not.toHaveBeenCalled();
+
+      control.thinkingOptions.get("high")?.button.click();
+      expect(onSelectThinking).toHaveBeenCalledWith("high");
+    } finally {
+      control.dispose();
+    }
+  });
+
+  it("keeps the model submenu open during selecting and closes it when modelSelectionSupported becomes false", () => {
+    const baseView: RendererModelControlView = {
+      status: "ready",
+      catalog: catalog(["low", "high"]),
+      selected: model,
+      selectedThinkingOptionId: harnessThinkingOptionIdSchema.parse("low"),
+      modelSelectionSupported: true,
+      thinkingSelectionSupported: true,
+    };
+    const control = mountRendererModelPicker("model-submenu-selecting", vi.fn(), vi.fn());
+    let mainOpen = false;
+    let modelOpen = false;
+    const patchPopover = (
+      element: HTMLElement,
+      get: () => boolean,
+      set: (next: boolean) => void,
+    ) => {
+      element.removeAttribute("popover");
+      const matches = element.matches.bind(element);
+      element.matches = ((selector: string) =>
+        selector === ":popover-open" ? get() : matches(selector)) as typeof element.matches;
+      element.showPopover = () => set(true);
+      element.hidePopover = () => set(false);
+    };
+    patchPopover(
+      control.menu,
+      () => mainOpen,
+      (next) => {
+        mainOpen = next;
+      },
+    );
+    patchPopover(
+      control.modelMenu,
+      () => modelOpen,
+      (next) => {
+        modelOpen = next;
+      },
+    );
+
+    try {
+      renderRendererModelPicker(control, baseView, true, "pi");
+      control.trigger.click();
+      control.modelButton.click();
+      expect(mainOpen).toBe(true);
+      expect(modelOpen).toBe(true);
+
+      renderRendererModelPicker(control, { ...baseView, status: "selecting" }, true, "pi");
+      expect(mainOpen).toBe(true);
+      expect(modelOpen).toBe(true);
+
+      renderRendererModelPicker(
+        control,
+        { ...baseView, modelSelectionSupported: false },
+        true,
+        "pi",
+      );
+      expect(mainOpen).toBe(true);
+      expect(modelOpen).toBe(false);
+    } finally {
+      control.dispose();
+    }
+  });
 });
 
 describe("Renderer Model selection rejection notice", () => {

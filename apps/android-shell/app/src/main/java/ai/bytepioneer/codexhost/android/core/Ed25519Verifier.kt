@@ -34,7 +34,7 @@ internal object Ed25519Verifier {
     private val P_MINUS_5_DIV_8: BigInteger = P.subtract(BigInteger.valueOf(5)).shiftRight(3)
 
     // sqrt(-1) = 2^((p - 1) / 4) mod p
-    private val SQRT_M1: BigInteger = BigInteger.TWO.modPow(
+    private val SQRT_M1: BigInteger = BigInteger.valueOf(2).modPow(
         P.subtract(BigInteger.ONE).shiftRight(2),
         P,
     )

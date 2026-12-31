@@ -738,8 +738,8 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   idleReleaseHelpLabel: "About releasing idle sessions",
   idleReleaseHelp: Object.freeze([
     "After an Agent finishes replying, its background process may continue running and using memory. Keeping more sessions open may increase resource usage.",
-    "When enabled, codexhost periodically checks sessions and closes background instances once the idle timeout is reached and no tasks or interactions are pending, reducing resource usage. Chat history is not deleted. Opening the session again or sending a message restarts the process.",
-    "Even when automatic timeout release is turned off, codexhost still enforces a per-Harness idle session limit, reclaims abandoned prewarm drafts, and retries failed releases to prevent excessive background memory growth.",
+    "When enabled, CodexHost periodically checks sessions and closes background instances once the idle timeout is reached and no tasks or interactions are pending, reducing resource usage. Chat history is not deleted. Opening the session again or sending a message restarts the process.",
+    "Even when automatic timeout release is turned off, CodexHost still enforces a per-Harness idle session limit, reclaims abandoned prewarm drafts, and retries failed releases to prevent excessive background memory growth.",
   ]),
   idleReleaseTimeout: "Idle timeout",
   idleReleaseTimeoutDescription: `${IDLE_RELEASE_TIMEOUT_MINUTES_MIN}–${IDLE_RELEASE_TIMEOUT_MINUTES_MAX} minutes.`,
@@ -876,14 +876,14 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   launchPathLabel: "Installed application path",
   launchPathPlaceholder: "Installation folder, e.g. D:\\program\\WorkBuddy",
   launchPathWorkbuddyHelp:
-    "This integration requires the WorkBuddy app. If it is not detected automatically, enter its installation folder. codexhost locates the required files inside it. Restart codexhost after saving to apply.",
+    "This integration requires the WorkBuddy app. If it is not detected automatically, enter its installation folder. CodexHost locates the required files inside it. Restart CodexHost after saving to apply.",
   launchPathZcodePlaceholder:
     "Application path, e.g. /Applications/ZCode.app or D:\\program\\ZCode",
   launchPathZcodeHelp:
-    "This integration requires the ZCode Desktop app. If it is not detected automatically, enter its application path (the .app bundle on macOS, the installation folder on Windows and Linux). codexhost locates the required files inside it. Restart codexhost after saving to apply.",
+    "This integration requires the ZCode Desktop app. If it is not detected automatically, enter its application path (the .app bundle on macOS, the installation folder on Windows and Linux). CodexHost locates the required files inside it. Restart CodexHost after saving to apply.",
   launchPathSave: "Save path",
   launchPathReset: "Clear override",
-  launchPathRestart: "Saved. Restart codexhost to apply; running sessions are unchanged.",
+  launchPathRestart: "Saved. Restart CodexHost to apply; running sessions are unchanged.",
   launchPathSaved: "This Host is using the saved override. Availability is checked separately.",
   launchPathAutomatic:
     "No saved override. Uses environment configuration, then automatic discovery.",
@@ -901,7 +901,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   launchPathCheckFailed:
     "Could not verify both paths. Nothing was saved. Reopen the engine to check again.",
   launchPathCleanup:
-    "Saved. Restart codexhost and verify the connection. Then clear the old path in {source} manually and restart again.",
+    "Saved. Restart CodexHost and verify the connection. Then clear the old path in {source} manually and restart again.",
   connectionOfficialWebsite: "Visit official website",
   connectionOpenHarnessWeb: "Open DeepSeek Harness Web",
   connectionInstall: "Install",
@@ -945,7 +945,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   harnessVersionUnsupported: "This Host or plugin does not support CLI version management.",
   harnessVersionManual: "Use the original installer to update this installation.",
   harnessVersionNote:
-    "Updates the Harness CLI on the selected Host, not the codexhost plugin. Existing sessions are not restarted; an update already started continues if you leave this page.",
+    "Updates the Harness CLI on the selected Host, not the CodexHost plugin. Existing sessions are not restarted; an update already started continues if you leave this page.",
   connectionErrorTitle: "Connection check failed",
   connectionErrorLog: "Error log",
   connectionOpenIssue: "Open GitHub Issue",
@@ -964,19 +964,19 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionGroupLoading: "Loading shared Harness order…",
   connectionGroupSaving: "Saving shared Harness order…",
   connectionGroupSyncFailed:
-    "Could not sync Harness order. The last confirmed order is shown; check codexhost and retry your change.",
+    "Could not sync Harness order. The last confirmed order is shown; check CodexHost and retry your change.",
   connectionGroupUnavailable:
     "Harness order is read-only because this connection does not support it. The last confirmed order is kept.",
   connectionLocalHarnessUnsupported:
-    "This local connection does not support codexhost Harnesses. You can still use Codex. On Windows, if Agent environment is set to WSL, switch it to Windows in Codex Settings → General, then restart Desktop through codexhost. To use Harnesses installed in WSL, connect to WSL through Remote SSH instead.",
+    "This local connection does not support CodexHost Harnesses. You can still use Codex. On Windows, if Agent environment is set to WSL, switch it to Windows in Codex Settings → General, then restart Desktop through CodexHost. To use Harnesses installed in WSL, connect to WSL through Remote SSH instead.",
   pickerMoreAgentsLabel: "More agents",
   pickerManageLink: "Manage",
   pickerHideUnusedAgentsCta: "Hide unused agents",
   enabled: "Enabled",
   disabled: "Disabled",
-  openSettings: "Open codexhost settings",
-  settingsButtonTitle: "codexhost settings",
-  settingsUnavailableTitle: "codexhost settings unavailable",
+  openSettings: "Open CodexHost settings",
+  settingsButtonTitle: "CodexHost settings",
+  settingsUnavailableTitle: "CodexHost settings unavailable",
   updateCurrentVersion: "Current version",
   updateInstallation: "Installation method",
   updateInstallationNpm: "npm",
@@ -1082,12 +1082,12 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
     "This version is released, but your npm registry does not have it yet. Try again later.",
   updateRetry: "Retry",
   updateRetryAutomatic: "Retry automatic update",
-  updateManualNpmDescription: "To update manually, quit codexhost and run this command:",
+  updateManualNpmDescription: "To update manually, quit CodexHost and run this command:",
   updateWindowsInstallerDescription:
     "To update manually, download and run the installer for this system.",
   updateManualTitle: "Manual update",
   updateManualFallbackDescription:
-    "The automatic update did not complete. Run this command in a terminal instead, then quit Codex and relaunch it with codexhost.",
+    "The automatic update did not complete. Run this command in a terminal instead, then quit Codex and relaunch it with CodexHost.",
   updateCopyCommand: "Copy",
   updateCommandCopied: "Copied",
   updateCopyFailed: "Copy failed",
@@ -1283,7 +1283,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   idleReleaseHelpLabel: "自动释放空闲会话说明",
   idleReleaseHelp: Object.freeze([
     "Agent 回复结束后，后台进程可能仍在运行并占用内存。打开的会话越多，资源占用可能越大。",
-    "开启后，codexhost 会定期检查，在会话空闲达到设定时间、且没有任务或待处理交互时，自动关闭后台实例，减少资源占用。聊天记录不会删除，再次打开或发送消息时会重新启动该进程。",
+    "开启后，CodexHost 会定期检查，在会话空闲达到设定时间、且没有任务或待处理交互时，自动关闭后台实例，减少资源占用。聊天记录不会删除，再次打开或发送消息时会重新启动该进程。",
     "关闭自动释放后，仍会保留单个 Harness 的空闲会话数量上限、废弃预热草稿回收以及关闭失败重试，避免后台进程过多占用内存。",
   ]),
   idleReleaseTimeout: "空闲超时",
@@ -1414,13 +1414,13 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   launchPathLabel: "应用安装路径",
   launchPathPlaceholder: "填写安装目录，例如 D:\\program\\WorkBuddy",
   launchPathWorkbuddyHelp:
-    "此接入依赖 WorkBuddy 应用。若未自动识别，请填写应用安装目录，codexhost 会自动定位所需文件。保存后重启 codexhost 生效。",
+    "此接入依赖 WorkBuddy 应用。若未自动识别，请填写应用安装目录，CodexHost 会自动定位所需文件。保存后重启 CodexHost 生效。",
   launchPathZcodePlaceholder: "填写应用路径，例如 /Applications/ZCode.app 或 D:\\program\\ZCode",
   launchPathZcodeHelp:
-    "此接入依赖 ZCode Desktop 应用。若未自动识别，请填写应用路径（macOS 为 .app，Windows 和 Linux 为安装目录），codexhost 会自动定位所需文件。保存后重启 codexhost 生效。",
+    "此接入依赖 ZCode Desktop 应用。若未自动识别，请填写应用路径（macOS 为 .app，Windows 和 Linux 为安装目录），CodexHost 会自动定位所需文件。保存后重启 CodexHost 生效。",
   launchPathSave: "保存路径",
   launchPathReset: "清除自定义路径",
-  launchPathRestart: "已保存，重启 codexhost 后生效；当前运行中的会话不受影响。",
+  launchPathRestart: "已保存，重启 CodexHost 后生效；当前运行中的会话不受影响。",
   launchPathSaved: "此 Host 正在使用已保存的路径；是否可用仍以连接检测结果为准。",
   launchPathAutomatic: "未设置自定义路径，使用环境变量配置或自动发现。",
   launchPathSaving: "正在保存…",
@@ -1433,7 +1433,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   launchPathOccupied: "此引擎已有自定义路径，已保留原设置。",
   launchPathCheckFailed: "无法确认两边的路径，未保存。请重新打开引擎检查。",
   launchPathCleanup:
-    "已保存。重启 codexhost 并确认连接正常后，再手动清除 {source} 的旧路径并再次重启。",
+    "已保存。重启 CodexHost 并确认连接正常后，再手动清除 {source} 的旧路径并再次重启。",
   connectionOfficialWebsite: "访问官网",
   connectionOpenHarnessWeb: "打开 DeepSeek Harness Web",
   connectionInstall: "安装",
@@ -1475,7 +1475,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   harnessVersionUnsupported: "当前 Host 或插件不支持 CLI 版本管理。",
   harnessVersionManual: "请使用原安装方式更新此 Harness。",
   harnessVersionNote:
-    "更新的是所选 Host 上的 Harness CLI，不是 codexhost 插件。已有会话不会重启；离开页面后已开始的更新仍会继续。",
+    "更新的是所选 Host 上的 Harness CLI，不是 CodexHost 插件。已有会话不会重启；离开页面后已开始的更新仍会继续。",
   connectionErrorTitle: "连接检查失败",
   connectionErrorLog: "错误日志",
   connectionOpenIssue: "提交 GitHub Issue",
@@ -1492,18 +1492,18 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionGroupLoading: "正在读取共享 Harness 排序…",
   connectionGroupSaving: "正在保存共享 Harness 排序…",
   connectionGroupSyncFailed:
-    "Harness 排序同步失败，当前显示上次确认的顺序。请确认 codexhost 正常运行后重试修改。",
+    "Harness 排序同步失败，当前显示上次确认的顺序。请确认 CodexHost 正常运行后重试修改。",
   connectionGroupUnavailable: "此连接不支持修改 Harness 排序，已保留上次确认的顺序。",
   connectionLocalHarnessUnsupported:
-    "此本地连接不支持 codexhost Harness，仍可使用原生 Codex。在 Windows 上，如果 Agent environment 设为 WSL，请在 Codex「设置 → 常规」中切换到 Windows，再通过 codexhost 重启 Desktop。若要使用安装在 WSL 内的 Harness，请改用 Remote SSH 连接 WSL。",
+    "此本地连接不支持 CodexHost Harness，仍可使用原生 Codex。在 Windows 上，如果 Agent environment 设为 WSL，请在 Codex「设置 → 常规」中切换到 Windows，再通过 CodexHost 重启 Desktop。若要使用安装在 WSL 内的 Harness，请改用 Remote SSH 连接 WSL。",
   pickerMoreAgentsLabel: "更多 Agent",
   pickerManageLink: "管理",
   pickerHideUnusedAgentsCta: "收起不常用的 Agent",
   enabled: "已开启",
   disabled: "已关闭",
-  openSettings: "打开 codexhost 设置",
-  settingsButtonTitle: "codexhost 设置",
-  settingsUnavailableTitle: "codexhost 设置不可用",
+  openSettings: "打开 CodexHost 设置",
+  settingsButtonTitle: "CodexHost 设置",
+  settingsUnavailableTitle: "CodexHost 设置不可用",
   updateCurrentVersion: "当前版本",
   updateInstallation: "安装方式",
   updateInstallationNpm: "npm",
@@ -1597,11 +1597,11 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateRetry: "重试",
   updateRetryAutomatic: "重试自动更新",
   updateManualNpmDescription:
-    "如需手动更新，请在终端运行以下命令。更新完成后，请退出 Codex 并通过 codexhost 重新启动。",
+    "如需手动更新，请在终端运行以下命令。更新完成后，请退出 Codex 并通过 CodexHost 重新启动。",
   updateWindowsInstallerDescription: "如需手动更新，请下载并运行适用于当前系统的安装包。",
   updateManualTitle: "手动更新",
   updateManualFallbackDescription:
-    "自动更新未能完成，请改用下列命令在终端手动更新。完成后请退出 Codex 并通过 codexhost 重新启动。",
+    "自动更新未能完成，请改用下列命令在终端手动更新。完成后请退出 Codex 并通过 CodexHost 重新启动。",
   updateCopyCommand: "复制",
   updateCommandCopied: "已复制",
   updateCopyFailed: "复制失败",

@@ -15,7 +15,7 @@
   "error.outsideWorkspace": "That directory is outside the workspace, so the sidebar will not read it.",
   "error.remoteOffline": "The remote host is offline or disabled. Reconnect and try again.",
   "error.remoteUnsupported": "Workspace file browsing is not supported for this remote host.",
-  "error.remoteUpgradeRequired": "The remote host is running an older version that does not support workspace file browsing. Upgrade codexhost on the remote host.",
+  "error.remoteUpgradeRequired": "The remote host is running an older version that does not support workspace file browsing. Upgrade CodexHost on the remote host.",
   "error.unavailable": "Read failed: {message}",
   "filter.all": "All",
   "filter.changed": "Changed",

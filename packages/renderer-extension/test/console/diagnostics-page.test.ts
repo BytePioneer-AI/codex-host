@@ -80,26 +80,26 @@ describe("overview startup diagnostics", () => {
     } as unknown as RendererSettingsPageMountContext;
     createOverviewPage(consoleMessages("zh-CN"), state, vi.fn(), "zh-CN").mount(context);
     const initial = JSON.stringify(replaceChildren.mock.calls.at(-1));
-    expect(initial).toContain("codexhost 正在启动");
-    expect(initial).not.toContain('"label":[null,"启动 codexhost"]');
+    expect(initial).toContain("CodexHost 正在启动");
+    expect(initial).not.toContain('"label":[null,"启动 CodexHost"]');
     expect(initial).toContain("打开 Web");
     expect(initial).toContain('"label":"停止"');
     expect(initial).not.toContain("启动成功");
-    expect(initial).not.toContain("codexhost 未运行");
+    expect(initial).not.toContain("CodexHost 未运行");
 
     state.overview.summary = { state: "startup-failed", detail: "failed to start" };
     latest.outcome = "failed";
     refresh?.();
     const failed = JSON.stringify(replaceChildren.mock.calls.at(-1));
     expect(failed).toContain('"tag":"button"');
-    expect(failed).toContain("启动 codexhost");
+    expect(failed).toContain("启动 CodexHost");
 
     state.overview.summary = { state: "running", detail: null };
     latest.outcome = "ready";
     refresh?.();
     const ready = JSON.stringify(replaceChildren.mock.calls.at(-1));
-    expect(ready).toContain("codexhost 正在运行");
-    expect(ready).not.toContain('"label":[null,"启动 codexhost"]');
+    expect(ready).toContain("CodexHost 正在运行");
+    expect(ready).not.toContain('"label":[null,"启动 CodexHost"]');
     expect(ready).toContain("打开 Web");
   });
 

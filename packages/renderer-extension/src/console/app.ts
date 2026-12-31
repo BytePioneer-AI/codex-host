@@ -104,7 +104,7 @@ function statusCard(
         "div",
         { className: "console-status-card__meta" },
         [
-          version && `codexhost ${version}`,
+          version && `CodexHost ${version}`,
           overview?.inspect?.desktop &&
             (overview.inspect.desktop.version === "unknown" ||
             overview.inspect.desktop.version === "0.0.0.0"
@@ -128,7 +128,7 @@ export function startConsoleApp(document: Document): void {
   const settingsMessages = rendererSettingsMessages(locale);
   const messages = consoleMessages(locale);
   document.documentElement.lang = locale;
-  document.title = `codexhost ${messages.title}`;
+  document.title = `CodexHost ${messages.title}`;
 
   const state = new ConsoleState();
   const manager = hostRequestManager();
@@ -313,14 +313,14 @@ export function startConsoleApp(document: Document): void {
           document,
           "main",
           { className: "settings-page", role: "status" },
-          h(document, "h1", {}, locale === "zh-CN" ? "codexhost 已停止" : "codexhost stopped"),
+          h(document, "h1", {}, locale === "zh-CN" ? "CodexHost 已停止" : "CodexHost stopped"),
           h(
             document,
             "p",
             {},
             locale === "zh-CN"
-              ? "控制台也已关闭。会话数据保留；下次使用时重新启动 codexhost。"
-              : "The console is also closed. Session data is kept. Start codexhost again when needed.",
+              ? "控制台也已关闭。会话数据保留；下次使用时重新启动 CodexHost。"
+              : "The console is also closed. Session data is kept. Start CodexHost again when needed.",
           ),
         ),
       );

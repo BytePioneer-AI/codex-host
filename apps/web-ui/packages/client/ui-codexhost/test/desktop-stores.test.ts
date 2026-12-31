@@ -22,6 +22,7 @@ import {
   GROUPS_LIST_METHOD,
   GROUPS_RESPOND_INTERACTION_METHOD,
 } from "@codexhost/shared-contracts/group-chat";
+import { encodeClientInteractionResult } from "../src/client/desktop-surfaces/interactions.ts";
 import { createDesktopStores } from "../src/client/desktop-surfaces/stores.ts";
 import { isPendingQuestionLike } from "../src/client/shared/PendingInteractionBody.tsx";
 import {
@@ -745,6 +746,10 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
           result: { answers: { q1: { answers: ["Compact", "Extra note"] } } },
         },
       ]);
+      // Strict RPC serializers (e.g. Codex Desktop capnweb) reject null-prototype objects.
+      const encodedAnswers = (respondCalls[0]?.result as { answers?: unknown } | undefined)
+        ?.answers;
+      expect(Object.getPrototypeOf(encodedAnswers)).toBe(Object.prototype);
       // Must be cleared immediately without flashing back to a non-interactive stub.
       expect(
         stores.sessionStatus.getSnapshot().get(threadId as never)?.pendingInteraction,
@@ -781,6 +786,109 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       release();
       stores.dispose();
     }
+  });
+
+  it("encodes Desktop interaction results as strict Object.prototype plain objects without __proto__ pollution", () => {
+    const assertPlainObjectTree = (value: unknown): void => {
+      if (value === null || typeof value !== "object") return;
+      if (Array.isArray(value)) {
+        for (const item of value) assertPlainObjectTree(item);
+        return;
+      }
+      if (Object.getPrototypeOf(value) !== Object.prototype) {
+        let repr: string;
+        try {
+          repr = `${String(value)}`;
+        } catch {
+          repr = "(couldn't stringify value)";
+        }
+        throw new TypeError(`Cannot serialize value: ${repr}`);
+      }
+      for (const key of Object.keys(value)) {
+        assertPlainObjectTree((value as Record<string, unknown>)[key]);
+      }
+    };
+
+    const questionInteraction = {
+      requestId: "req-proto",
+      threadId: "thread-proto",
+      kind: "question" as const,
+      interaction: {
+        type: "question" as const,
+        questions: [
+          {
+            type: "choice" as const,
+            id: "__proto__",
+            prompt: "Proto key?",
+            multiple: false,
+            allowOther: false,
+            options: [{ value: "A", label: "A" }],
+          },
+          {
+            type: "text" as const,
+            id: "constructor",
+            prompt: "Constructor key?",
+          },
+        ],
+      },
+      request: { method: "request_user_input_async", params: {} },
+    };
+
+    const encodedQuestion = encodeClientInteractionResult(questionInteraction, {
+      answers: [
+        { id: "__proto__", selected: ["A"] },
+        { id: "constructor", selected: [], custom: "safe" },
+      ],
+    });
+    expect(() => assertPlainObjectTree(encodedQuestion)).not.toThrow();
+    const answersMap = encodedQuestion.answers as Record<string, { answers: string[] }>;
+    expect(Object.getPrototypeOf(answersMap)).toBe(Object.prototype);
+    expect(Object.hasOwn(answersMap, "__proto__")).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(answersMap, "__proto__")).toMatchObject({
+      value: { answers: ["A"] },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    expect(answersMap.constructor).toEqual({ answers: ["safe"] });
+    expect(Object.hasOwn(Object.prototype, "answers")).toBe(false);
+
+    // Dismissals and approval results must also stay strictly plain-object serializable.
+    expect(() =>
+      assertPlainObjectTree(encodeClientInteractionResult(questionInteraction, null)),
+    ).not.toThrow();
+    expect(() =>
+      assertPlainObjectTree(
+        encodeClientInteractionResult(
+          {
+            ...questionInteraction,
+            request: { method: "mcpServer/elicitation/request", params: {} },
+          },
+          null,
+        ),
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertPlainObjectTree(
+        encodeClientInteractionResult(
+          {
+            requestId: "req-approve",
+            threadId: "thread-proto",
+            kind: "approval",
+            interaction: {
+              type: "approval",
+              title: "Run command",
+              actions: [
+                { id: "accept", label: "Allow", effect: "allowOnce" },
+                { id: "decline", label: "Deny", effect: "deny" },
+              ],
+            },
+            request: { method: "item/commandExecution/requestApproval", params: {} },
+          },
+          { answers: [{ id: "approval", selected: ["Allow"] }] },
+        ),
+      ),
+    ).not.toThrow();
   });
 
   it("gracefully falls back to legacy non-interactive stubs when Host returns -32601 for groups/interactions/list", async () => {

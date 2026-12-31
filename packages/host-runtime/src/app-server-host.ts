@@ -3983,17 +3983,24 @@ export class AppServerHost {
       const queueThreadId = sharedGroupNotification
         ? undefined
         : this.#desktopRequests.routingKey(request, threadId);
+      const directSteerTurnId =
+        queueThreadId !== undefined &&
+        request.method === "turn/steer" &&
+        isRecord(request.params) &&
+        typeof request.params.expectedTurnId === "string"
+          ? request.params.expectedTurnId
+          : undefined;
+      const runDesktopRequest = () =>
+        this.#externalRuntime.idleRelease.runOperation(
+          sharedGroupNotification ? undefined : threadId,
+          () =>
+            this.#guardReply(request, () => this.#handleDesktopRequest(request, frame, "desktop")),
+          passiveInspect ? { touch: false } : undefined,
+        );
       this.#dispatchDesktopRequest(() =>
-        this.#desktopRequests.run(queueThreadId, () =>
-          this.#externalRuntime.idleRelease.runOperation(
-            sharedGroupNotification ? undefined : threadId,
-            () =>
-              this.#guardReply(request, () =>
-                this.#handleDesktopRequest(request, frame, "desktop"),
-              ),
-            passiveInspect ? { touch: false } : undefined,
-          ),
-        ),
+        directSteerTurnId !== undefined && queueThreadId !== undefined
+          ? this.#desktopRequests.directSteer(queueThreadId, directSteerTurnId, runDesktopRequest)
+          : this.#desktopRequests.run(queueThreadId, runDesktopRequest),
       );
     }
     this.#desktopInputEnded = true;

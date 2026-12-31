@@ -810,7 +810,8 @@ it("enforces cancelWake, cross-host stop/rebind, pre-send mute/delete veto, late
     }
   }
 
-  // 7. A slow steer exceeding steerRpcWaitMs returns the saved message before outer RPC timeout
+  // 7. A slow steer exceeding steerRpcWaitMs returns the saved message with a refreshed room
+  //    snapshot (preserving concurrent metadata updates like rename) before outer RPC timeout
   //    and still completes cursor advancement & receipt exposure in the background.
   {
     const submitted = Promise.withResolvers<void>();
@@ -822,14 +823,16 @@ it("enforces cancelWake, cross-host stop/rebind, pre-send mute/delete veto, late
         return receipt.promise;
       },
       10,
-      { steerRpcWaitMs: 25 },
+      { steerRpcWaitMs: 60 },
     );
     try {
       const pending = fromUser("@!target very long tool step");
       await submitted.promise;
+      await host.update({ roomId, title: "Renamed During Steer Wait" });
       const res = await pending;
       expect(res.message.seq).toBe(2);
       expect(res.steerResults).toBeUndefined();
+      expect(res.room.title).toBe("Renamed During Steer Wait");
       // Still masked while confirmation is pending in background.
       expect(
         (await host.get({ roomId })).room?.members.find((m) => m.memberId === memberId)
@@ -842,6 +845,44 @@ it("enforces cancelWake, cross-host stop/rebind, pre-send mute/delete veto, late
         );
         expect(member?.lastDeliveredSeq).toBe(2);
         expect(member?.steeredSeqs).toContain(2);
+      });
+    } finally {
+      receipt.resolve(true);
+      host.close();
+    }
+  }
+  // Same snapshot refresh for steerWake RPC wait timeout.
+  {
+    const submitted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<boolean>();
+    const { host, roomId, memberId, fromUser } = await workingGroup(
+      (beforeSend) => {
+        beforeSend();
+        submitted.resolve();
+        return receipt.promise;
+      },
+      10,
+      { steerRpcWaitMs: 60 },
+    );
+    try {
+      const queued = await fromUser("queued for wake timeout");
+      const pendingWake = host.steerWake({
+        roomId,
+        memberId,
+        triggerSeq: queued.message.seq,
+      });
+      await submitted.promise;
+      await host.update({ roomId, title: "Renamed During Wake Wait" });
+      const res = await pendingWake;
+      expect(res.steered).toBe(false);
+      expect(res.status).toBe("queued");
+      expect(res.room.title).toBe("Renamed During Wake Wait");
+      receipt.resolve(true);
+      await vi.waitFor(async () => {
+        const member = (await host.get({ roomId })).room?.members.find(
+          (m) => m.memberId === memberId,
+        );
+        expect(member?.steeredSeqs).toContain(queued.message.seq);
       });
     } finally {
       receipt.resolve(true);

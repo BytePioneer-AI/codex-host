@@ -363,6 +363,7 @@ export async function runLockedWithLocalSteers<
     result: T,
     settled: SettledLocalGroupSteers | null,
     pending: readonly PendingLocalSteer<TFlight, TWake>[],
+    latestRoom?: GroupRoom,
   ) => T,
 ): Promise<T> {
   const waitMs = ops.steerRpcWaitMs ?? GROUP_STEER_RPC_WAIT_MS;
@@ -402,7 +403,24 @@ export async function runLockedWithLocalSteers<
   } else {
     settled = await settling;
   }
-  return onSettled ? onSettled(result, settled, pending) : result;
+  let latestRoom: GroupRoom | undefined;
+  if (
+    settled === null &&
+    !ops.isClosed() &&
+    !pending.some((item) => item.lockHandle.wasDeleted())
+  ) {
+    // Read the persisted room directly without re-acquiring the room lock so a slow
+    // concurrent remote steer holding the lock cannot extend this RPC past steerRpcWaitMs.
+    let loaded: GroupRoom | null | undefined;
+    try {
+      loaded = await ops.getRoom(roomId);
+    } catch (error) {
+      ops.diagnose(error);
+    }
+    if (loaded === null) throw ops.roomDeletedError(roomId);
+    if (loaded) latestRoom = loaded;
+  }
+  return onSettled ? onSettled(result, settled, pending, latestRoom) : result;
 }
 
 export function runLockedPostWithLocalSteers<
@@ -417,7 +435,7 @@ export function runLockedPostWithLocalSteers<
   ops: GroupSteerOutcomeOps<TFlight, TWake>,
   work: (pending: PendingLocalSteer<TFlight, TWake>[]) => Promise<T>,
 ): Promise<T> {
-  return runLockedWithLocalSteers(roomId, ops, work, (result, settled, pending) =>
+  return runLockedWithLocalSteers(roomId, ops, work, (result, settled, pending, latestRoom) =>
     applySettledPostSteers(
       roomId,
       result,
@@ -425,6 +443,7 @@ export function runLockedPostWithLocalSteers<
       pending,
       ops.withRuntimeState,
       ops.roomDeletedError,
+      latestRoom,
     ),
   );
 }
@@ -465,20 +484,22 @@ export function applySettledPostSteers<
   pending: readonly PendingLocalSteer<TFlight, TWake>[],
   withRuntimeState: (room: GroupRoom) => GroupRoom,
   roomDeletedError: (roomId: string) => Error,
+  latestRoom?: GroupRoom,
 ): T {
   if (settled?.roomDeleted || pending.some((item) => item.lockHandle.wasDeleted())) {
     throw roomDeletedError(roomId);
   }
   if (settled === null) {
-    if (!result.steerResults) return result;
+    const refreshed = latestRoom ? { ...result, room: withRuntimeState(latestRoom) } : result;
+    if (!refreshed.steerResults) return refreshed;
     const pendingIndexes = new Set(
       pending
         .map((item) => item.resultIndex)
         .filter((index): index is number => index !== undefined),
     );
-    const remaining = result.steerResults.filter((_, index) => !pendingIndexes.has(index));
-    if (remaining.length > 0) return { ...result, steerResults: remaining };
-    const { steerResults: _omitted, ...withoutSteerResults } = result;
+    const remaining = refreshed.steerResults.filter((_, index) => !pendingIndexes.has(index));
+    if (remaining.length > 0) return { ...refreshed, steerResults: remaining };
+    const { steerResults: _omitted, ...withoutSteerResults } = refreshed;
     return withoutSteerResults as T;
   }
   if (result.steerResults) {
@@ -498,12 +519,17 @@ export function createGroupSteerWakeResult<TFlight, TWake>(
   pending: readonly PendingLocalSteer<TFlight, TWake>[],
   withRuntimeState: (room: GroupRoom) => GroupRoom,
   roomDeletedError: (roomId: string) => Error,
+  latestRoom?: GroupRoom,
 ): { room: GroupRoom; steered: boolean; status: GroupSteerStatus } {
   if (settled?.roomDeleted || pending.some((item) => item.lockHandle.wasDeleted())) {
     throw roomDeletedError(roomId);
   }
   if (settled === null) {
-    return { room: initial.room, steered: false, status: "queued" };
+    return {
+      room: latestRoom ? withRuntimeState(latestRoom) : initial.room,
+      steered: false,
+      status: "queued",
+    };
   }
   const status = settled.statuses[0] ?? "queued";
   return {
@@ -632,7 +658,7 @@ export function runGroupSteerWake<
         ...(status !== "pending" ? { status } : {}),
       };
     },
-    (initial, settled, pending) =>
+    (initial, settled, pending, latestRoom) =>
       createGroupSteerWakeResult(
         roomId,
         initial,
@@ -640,6 +666,7 @@ export function runGroupSteerWake<
         pending,
         ops.withRuntimeState,
         ops.roomDeletedError,
+        latestRoom,
       ),
   );
 }

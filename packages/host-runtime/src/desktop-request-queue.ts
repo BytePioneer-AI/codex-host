@@ -36,12 +36,22 @@ export function isPassiveThreadInspectMethod(method: string): boolean {
 export class DesktopRequestQueue {
   readonly #threads = new Map<string, Promise<void>>();
   readonly #pending = new Set<Promise<void>>();
-  readonly #groupSteers = new Map<string, { turnId: string }>();
+  readonly #interruptibleSteers = new Map<string, Set<{ turnId: string }>>();
+  readonly #activeGroupSteers = new Map<string, Set<{ turnId: string }>>();
 
   /** An interrupt for the exact Turn must reach the Adapter while it is still
-   * confirming an input. Other Desktop mutations retain their usual order. */
+   * confirming an input (both group steers and forwarded direct Desktop steers);
+   * passive Thread reads bypass an actively waiting group steer so multi-minute
+   * confirmation does not freeze read-only inspection. Other Desktop mutations
+   * retain their usual order. */
   routingKey(request: JsonRpcRequest, threadId: string | undefined): string | undefined {
     if (request.method === "codexhost/thread/usage/inspect") return undefined;
+    if (
+      threadId &&
+      (this.#activeGroupSteers.get(threadId)?.size ?? 0) > 0 &&
+      isPassiveThreadInspectMethod(request.method)
+    )
+      return undefined;
     const { params } = request;
     if (
       threadId &&
@@ -50,20 +60,65 @@ export class DesktopRequestQueue {
       typeof params === "object" &&
       "turnId" in params &&
       typeof params.turnId === "string" &&
-      this.#groupSteers.get(threadId)?.turnId === params.turnId
+      this.#hasInterruptibleSteer(threadId, params.turnId)
     )
       return undefined;
     return threadId;
   }
 
-  async groupSteer<T>(threadId: string, turnId: string, operation: () => Promise<T>): Promise<T> {
-    // Resolve routing when the interrupt arrives, even if earlier Thread work is still running.
-    const queued = { turnId };
-    this.#groupSteers.set(threadId, queued);
+  #hasInterruptibleSteer(threadId: string, turnId: string): boolean {
+    const entries = this.#interruptibleSteers.get(threadId);
+    if (!entries) return false;
+    for (const entry of entries) {
+      if (entry.turnId === turnId) return true;
+    }
+    return false;
+  }
+
+  #trackSteer(
+    map: Map<string, Set<{ turnId: string }>>,
+    threadId: string,
+    entry: { turnId: string },
+  ): () => void {
+    let entries = map.get(threadId);
+    if (!entries) {
+      entries = new Set();
+      map.set(threadId, entries);
+    }
+    entries.add(entry);
+    return () => {
+      const current = map.get(threadId);
+      if (!current) return;
+      current.delete(entry);
+      if (current.size === 0) map.delete(threadId);
+    };
+  }
+
+  async directSteer<T>(threadId: string, turnId: string, operation: () => Promise<T>): Promise<T> {
+    const entry = { turnId };
+    const release = this.#trackSteer(this.#interruptibleSteers, threadId, entry);
     try {
       return await this.run(threadId, operation);
     } finally {
-      if (this.#groupSteers.get(threadId) === queued) this.#groupSteers.delete(threadId);
+      release();
+    }
+  }
+
+  async groupSteer<T>(threadId: string, turnId: string, operation: () => Promise<T>): Promise<T> {
+    // Resolve routing when the interrupt arrives, even if earlier Thread work is still running.
+    const queued = { turnId };
+    const releaseQueued = this.#trackSteer(this.#interruptibleSteers, threadId, queued);
+    try {
+      return await this.run(threadId, async () => {
+        const releaseActive = this.#trackSteer(this.#activeGroupSteers, threadId, queued);
+        try {
+          return await operation();
+        } finally {
+          releaseActive();
+        }
+      });
+    } finally {
+      releaseQueued();
     }
   }
 

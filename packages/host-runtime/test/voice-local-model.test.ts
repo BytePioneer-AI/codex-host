@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,7 +26,7 @@ const dirs: string[] = [];
 afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  resetVoiceLocalModelManagersForTest();
+  await resetVoiceLocalModelManagersForTest();
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
@@ -77,6 +77,7 @@ function fakeChild(options: { stayAlive?: boolean; text?: string } = {}): PassTh
     queueMicrotask(() => {
       child.stdout.write(`${JSON.stringify({ text: options.text ?? "hello local" })}\n`);
       child.emit("exit", 0, null);
+      child.emit("close", 0, null);
     });
   }
   return child;
@@ -111,7 +112,6 @@ function dependencies(env: Record<string, string>, extra: LocalVoiceModelDepende
       extractor: fakeExtractor,
       platform: "darwin" as const,
       arch: "arm64",
-      idleTimeoutMs: 60_000,
       assetPlan: {
         runtimeUrl: "https://example.invalid/runtime.tar.bz2",
         runtimeBytes: 11,
@@ -135,7 +135,6 @@ describe("local voice model state machine", () => {
     expect(manager.getStatus()).toMatchObject({
       state: "not-downloaded",
       ready: false,
-      runtimeActive: false,
       downloadedBytes: 0,
       totalBytes: 24,
     });
@@ -235,42 +234,100 @@ describe("local voice model state machine", () => {
     expect(manager.getStatus().state).toBe("not-downloaded");
   });
 
-  it("reclaims idle runtime state without killing an active child and cleans up on dispose", async () => {
+  it("dispose terminates an active transcription child and waits for it to exit", async () => {
     const dir = await tempDir();
     const env = { CODEXHOST_DATA_DIR: dir };
     const child = fakeChild({ stayAlive: true });
     const spawner = vi.fn(() => child as unknown as ChildProcess);
-    const { deps } = dependencies(env, { spawner: spawner as never, idleTimeoutMs: 20 });
+    const { deps } = dependencies(env, { spawner: spawner as never });
     const manager = new LocalVoiceModelManager(env, deps);
     await manager.download();
     await waitForState(manager, "ready");
     const audio = join(dir, "sample.wav");
     await writeFile(audio, "RIFF");
     const pending = manager.transcribe(audio, "audio/wav");
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    // Idle cleanup never interrupts an active transcription; it reschedules.
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(child.kill).not.toHaveBeenCalled();
-    expect(manager.hasScheduledIdleStop()).toBe(true);
-    manager.dispose();
+    let disposed = false;
+    const disposal = manager.dispose().then(() => {
+      disposed = true;
+    });
     expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+    // Dispose waits for the child to exit rather than resolving immediately.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(disposed).toBe(false);
     child.emit("exit", null, "SIGTERM");
+    child.emit("close", null, "SIGTERM");
+    await disposal;
+    expect(disposed).toBe(true);
     await expect(pending).rejects.toBeInstanceOf(VoiceLocalModelError);
-    expect(manager.getStatus().runtimeActive).toBe(false);
   });
 
-  it("arms and clears the idle cleanup timer after a completed transcription", async () => {
+  it("waits for stdio close after exit so a late JSON result is not lost", async () => {
     const dir = await tempDir();
     const env = { CODEXHOST_DATA_DIR: dir };
-    const { deps } = dependencies(env, { idleTimeoutMs: 20 });
-    const manager = new LocalVoiceModelManager(env, deps);
+    const child = fakeChild({ stayAlive: true });
+    const { deps } = dependencies(env);
+    const manager = new LocalVoiceModelManager(env, {
+      ...deps,
+      spawner: vi.fn(() => child as unknown as ChildProcess) as never,
+    });
     await manager.download();
     await waitForState(manager, "ready");
     const audio = join(dir, "sample.wav");
     await writeFile(audio, "RIFF");
-    await manager.transcribe(audio, "audio/wav");
-    expect(manager.hasScheduledIdleStop()).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(manager.hasScheduledIdleStop()).toBe(false);
+    const pending = manager.transcribe(audio, "audio/wav");
+    // The process exits before its final stdout chunk is flushed; only `close`
+    // guarantees the stream has ended.
+    child.emit("exit", 0, null);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    child.stdout.write(`${JSON.stringify({ text: "late result" })}\n`);
+    child.emit("close", 0, null);
+    await expect(pending).resolves.toBe("late result");
+  });
+
+  it("resolves dispose only after an in-flight download is aborted and cleaned up", async () => {
+    const dir = await tempDir();
+    const env = { CODEXHOST_DATA_DIR: dir };
+    let aborted: (() => void) | undefined;
+    const fetcher = vi.fn(
+      async (_input: string | URL | Request, init?: RequestInit) =>
+        await new Promise<Response>((_resolve, reject) => {
+          const abort = () => {
+            const error = new Error("aborted");
+            error.name = "AbortError";
+            reject(error);
+          };
+          if (init?.signal?.aborted) {
+            abort();
+            return;
+          }
+          init?.signal?.addEventListener("abort", abort, { once: true });
+          aborted = abort;
+        }),
+    );
+    const manager = new LocalVoiceModelManager(env, {
+      fetcher: fetcher as unknown as typeof fetch,
+      extractor: fakeExtractor,
+      platform: "darwin",
+      arch: "arm64",
+      assetPlan: {
+        runtimeUrl: "https://example.invalid/runtime.tar.bz2",
+        runtimeBytes: 11,
+        runtimeSha256: sha256Bytes(11),
+        modelUrl: "https://example.invalid/model.tar.bz2",
+        modelBytes: 13,
+        modelSha256: sha256Bytes(13),
+      },
+    });
+    await manager.download();
+    expect(manager.getStatus().state).toBe("downloading");
+    for (let i = 0; i < 100 && aborted === undefined; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(aborted).toBeDefined();
+    await manager.dispose();
+    expect(manager.getStatus().state).not.toBe("downloading");
   });
 
   it("rejects an archive whose SHA-256 digest does not match the pinned digest", async () => {
@@ -336,7 +393,34 @@ describe("local voice model state machine", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     child.stdout.write(bytes.subarray(splitAt));
     child.emit("exit", 0, null);
+    child.emit("close", 0, null);
     await expect(pending).resolves.toBe("你好");
+  });
+
+  it("preserves an existing installation when a fresh download is cancelled mid-extract", async () => {
+    const dir = await tempDir();
+    const env = { CODEXHOST_DATA_DIR: dir };
+    const existingRuntime = join(voiceModelRoot(env), "runtime");
+    await mkdir(existingRuntime, { recursive: true });
+    await writeFile(join(existingRuntime, "existing.bin"), "keep");
+    const { deps } = dependencies(env);
+    let extractStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      extractStarted = resolve;
+    });
+    const extractor = vi.fn(async (archive: string, destination: string, signal?: AbortSignal) => {
+      extractStarted?.();
+      await new Promise<void>((resolve) => {
+        if (signal?.aborted) return resolve();
+        signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      await fakeExtractor(archive, destination);
+    });
+    const manager = new LocalVoiceModelManager(env, { ...deps, extractor });
+    await manager.download();
+    await started;
+    await manager.cancel();
+    expect(await readFile(join(existingRuntime, "existing.bin"), "utf8")).toBe("keep");
   });
 
   it("aborts extraction and does not commit files when cancelled mid-extract", async () => {
@@ -415,7 +499,7 @@ describe("local voice config and transcription integration", () => {
     await chmod(binary, 0o755);
     await writeFile(join(root, "model", "model.int8.onnx"), "model");
     await writeFile(join(root, "model", "tokens.txt"), "tokens");
-    resetVoiceLocalModelManagersForTest();
+    await resetVoiceLocalModelManagersForTest();
     expect(await voiceStatus(env, { includeAudioFormat: true })).toMatchObject({
       available: true,
       audioFormat: "wav",

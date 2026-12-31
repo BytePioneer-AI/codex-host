@@ -656,53 +656,129 @@ const LOCAL_MODEL_BUSY_STATES = new Set<VoiceLocalModelStatus["state"]>([
 ]);
 const LOCAL_MODEL_POLL_MS = 2_000;
 const LOCAL_MODEL_POLL_MAX_TICKS = 900;
+const LOCAL_MODEL_POLL_MAX_FAILURES = 10;
+/** After repeated poll failures, wait this long before resuming status checks. */
+const LOCAL_MODEL_POLL_RESUME_MS = 30_000;
 let localModelPollTimer: ReturnType<typeof setInterval> | null = null;
+let localModelPollResumeTimer: ReturnType<typeof setTimeout> | null = null;
 let localModelPollFailures = 0;
 let localModelPollTicks = 0;
+/** True while a busy local model task is being watched (even during a paused poll). */
+let localModelTracking = false;
+
+function clearLocalModelResumeTimer(): void {
+  if (localModelPollResumeTimer !== null) {
+    clearTimeout(localModelPollResumeTimer);
+    localModelPollResumeTimer = null;
+  }
+}
 
 /**
- * Keep watching a local model task after the settings panel unmounts so the
- * cached voice status refreshes when the download or removal settles.
+ * Stop watching the local model task. Used when the task settles or the page
+ * is hidden; a paused poll resumes through the resume timer or `online`.
  */
 function stopLocalModelPoll(): void {
   if (localModelPollTimer !== null) {
     clearInterval(localModelPollTimer);
     localModelPollTimer = null;
   }
+  clearLocalModelResumeTimer();
+  localModelTracking = false;
 }
 
 if (typeof window !== "undefined") {
   window.addEventListener("pagehide", stopLocalModelPoll);
+  window.addEventListener("online", () => {
+    if (!localModelTracking) return;
+    if (localModelPollTimer !== null) {
+      localModelPollFailures = 0;
+      return;
+    }
+    clearLocalModelResumeTimer();
+    resumeLocalModelTracking();
+  });
 }
 
-function trackLocalModel(initial: VoiceLocalModelStatus): VoiceLocalModelStatus {
-  if (!LOCAL_MODEL_BUSY_STATES.has(initial.state)) {
-    notifyVoiceStatusChanged();
-    return initial;
-  }
-  if (localModelPollTimer === null) {
-    localModelPollFailures = 0;
-    localModelPollTicks = 0;
-    localModelPollTimer = setInterval(() => {
-      localModelPollTicks += 1;
-      if (localModelPollTicks > LOCAL_MODEL_POLL_MAX_TICKS) {
+function startLocalModelPoll(): void {
+  if (!localModelTracking || localModelPollTimer !== null) return;
+  clearLocalModelResumeTimer();
+  localModelPollTimer = setInterval(() => {
+    localModelPollTicks += 1;
+    if (localModelPollTicks > LOCAL_MODEL_POLL_MAX_TICKS) {
+      stopLocalModelPoll();
+      notifyVoiceStatusChanged();
+      return;
+    }
+    void call<VoiceLocalModelStatus>(VOICE_LOCAL_MODEL_STATUS_METHOD, {}).then(
+      (next) => {
+        localModelPollFailures = 0;
+        if (LOCAL_MODEL_BUSY_STATES.has(next.state)) return;
         stopLocalModelPoll();
+        notifyVoiceStatusChanged();
+      },
+      () => {
+        localModelPollFailures += 1;
+        if (localModelPollFailures < LOCAL_MODEL_POLL_MAX_FAILURES) return;
+        // Keep tracking: pause the fast poll and retry later so a download that
+        // settles while the connection is down still refreshes the cached status.
+        if (localModelPollTimer !== null) {
+          clearInterval(localModelPollTimer);
+          localModelPollTimer = null;
+        }
+        scheduleLocalModelResume();
+      },
+    );
+  }, LOCAL_MODEL_POLL_MS);
+}
+
+function scheduleLocalModelResume(): void {
+  if (localModelPollResumeTimer !== null || !localModelTracking) return;
+  localModelPollResumeTimer = setTimeout(() => {
+    localModelPollResumeTimer = null;
+    resumeLocalModelTracking();
+  }, LOCAL_MODEL_POLL_RESUME_MS);
+}
+
+/**
+ * Re-check a tracked local model task after a pause or reconnect. The task may
+ * have settled while unreachable, so one status call decides whether to keep
+ * polling or refresh the cached voice status.
+ */
+function resumeLocalModelTracking(): void {
+  if (localModelPollTimer !== null || !localModelTracking) return;
+  void call<VoiceLocalModelStatus>(VOICE_LOCAL_MODEL_STATUS_METHOD, {}).then(
+    (next) => {
+      localModelPollFailures = 0;
+      localModelPollTicks = 0;
+      if (!LOCAL_MODEL_BUSY_STATES.has(next.state)) {
+        localModelTracking = false;
+        clearLocalModelResumeTimer();
         notifyVoiceStatusChanged();
         return;
       }
-      void call<VoiceLocalModelStatus>(VOICE_LOCAL_MODEL_STATUS_METHOD, {}).then(
-        (next) => {
-          localModelPollFailures = 0;
-          if (LOCAL_MODEL_BUSY_STATES.has(next.state)) return;
-          stopLocalModelPoll();
-          notifyVoiceStatusChanged();
-        },
-        () => {
-          localModelPollFailures += 1;
-          if (localModelPollFailures >= 10) stopLocalModelPoll();
-        },
-      );
-    }, LOCAL_MODEL_POLL_MS);
+      startLocalModelPoll();
+    },
+    () => {
+      scheduleLocalModelResume();
+    },
+  );
+}
+
+/**
+ * Keep watching a local model task after the settings panel unmounts so the
+ * cached voice status refreshes when the download or removal settles.
+ */
+function trackLocalModel(initial: VoiceLocalModelStatus): VoiceLocalModelStatus {
+  if (!LOCAL_MODEL_BUSY_STATES.has(initial.state)) {
+    stopLocalModelPoll();
+    notifyVoiceStatusChanged();
+    return initial;
+  }
+  localModelTracking = true;
+  if (localModelPollTimer === null) {
+    localModelPollFailures = 0;
+    localModelPollTicks = 0;
+    startLocalModelPoll();
   }
   return initial;
 }

@@ -8,7 +8,6 @@
 
 | 变量名 | 用途 | 默认值 / 取值范围 | UI / 持久化替代 |
 | --- | --- | --- | --- |
-| `CODEXHOST_VOICE_LOCAL_IDLE_MS` | 本机离线语音转写（`local` 模式）空闲多久后自动停止推理子进程（毫秒）。 | `300000`（5 分钟，正整数） | 无 |
 | `CODEXHOST_DATA_DIR` | 指定 `codexhost` 持久化数据目录（日志、设置、映射、缓存等）。 | `~/.codexhost`（绝对路径） | 仅环境变量或 CLI `--data` |
 | `CODEXHOST_PLUGIN_DIRECTORY` | 覆盖用户侧 Harness 插件扫描目录（不影响发行包内置 `plugins/`）。 | `<数据目录>/plugins`（必须为绝对路径） | 无 |
 | `CODEXHOST_WORKTREES_DIR` | 覆盖委派 `--worktree` 与群聊隔离工作区创建独立 Git worktree 的统一根目录（高于设置页自定义目录）。 | `${数据目录}-worktrees`（默认 `~/.codexhost-worktrees`，跨盘自动分流至 `<卷根>/.codexhost-worktrees`） | 支持 UI 配置（设置页「资源管理 → 存储与 Worktrees」/ `<数据目录>/worktree-storage-v1.json`） |

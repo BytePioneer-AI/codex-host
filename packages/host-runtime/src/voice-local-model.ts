@@ -20,8 +20,13 @@ const MODEL_ARCHIVE_BYTES = 163_002_883;
 const MODEL_ARCHIVE_SHA256 = "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b5952358d83dfd347e";
 export const VOICE_LOCAL_MODEL_NAME = "SenseVoice Small (中英混合 · int8)";
 export const VOICE_LOCAL_MODEL_APPROX_BYTES = 158 * 1024 * 1024;
-const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
 const TRANSCRIBE_TIMEOUT_MS = 120_000;
+/** Max wait for a finished transcription process's stdio to close before completing. */
+const TRANSCRIBE_CLOSE_GRACE_MS = 5_000;
+/** Max wait for a terminated transcription child to exit during shutdown. */
+const CHILD_SHUTDOWN_GRACE_MS = 5_000;
+/** Max wait for an in-flight download cleanup during dispose. */
+const DOWNLOAD_SHUTDOWN_GRACE_MS = 10_000;
 const MODEL_FILE = "model.int8.onnx";
 const TOKENS_FILE = "tokens.txt";
 
@@ -98,14 +103,6 @@ function runtimeBinaryName(platform = process.platform): string {
   return platform === "win32" ? "sherpa-onnx-offline.exe" : "sherpa-onnx-offline";
 }
 
-function parseIdleTimeoutMs(environment: NodeJS.ProcessEnv, override?: number): number {
-  if (override !== undefined && Number.isFinite(override) && override > 0)
-    return Math.floor(override);
-  const raw = environment.CODEXHOST_VOICE_LOCAL_IDLE_MS;
-  const parsed = raw ? Number(raw) : Number.NaN;
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : DEFAULT_IDLE_TIMEOUT_MS;
-}
-
 export interface VoiceLocalModelAssetPlan {
   readonly runtimeUrl: string;
   readonly runtimeBytes: number;
@@ -123,7 +120,6 @@ export interface LocalVoiceModelDependencies {
     destination: string,
     signal?: AbortSignal,
   ) => Promise<void>;
-  readonly idleTimeoutMs?: number;
   readonly platform?: NodeJS.Platform;
   readonly arch?: string;
   readonly assetPlan?: VoiceLocalModelAssetPlan;
@@ -208,7 +204,6 @@ export class LocalVoiceModelManager {
   readonly root: string;
   readonly runtimeDir: string;
   readonly modelDir: string;
-  readonly idleTimeoutMs: number;
   private readonly fetcher: typeof fetch;
   private readonly spawner: typeof spawn;
   private readonly extractor: (
@@ -230,7 +225,6 @@ export class LocalVoiceModelManager {
   private controller: AbortController | undefined;
   private downloadPromise: Promise<void> | undefined;
   private readonly activeChildren = new Set<ChildProcess>();
-  private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
 
   constructor(environment: NodeJS.ProcessEnv, dependencies: LocalVoiceModelDependencies = {}) {
@@ -240,7 +234,6 @@ export class LocalVoiceModelManager {
     this.fetcher = dependencies.fetcher ?? fetch;
     this.spawner = dependencies.spawner ?? spawn;
     this.extractor = dependencies.extractor ?? defaultExtract;
-    this.idleTimeoutMs = parseIdleTimeoutMs(environment, dependencies.idleTimeoutMs);
     this.platform = dependencies.platform ?? process.platform;
     this.platformKey = platformKey(this.platform, dependencies.arch ?? process.arch);
     const asset = this.platformKey ? RUNTIME_ASSETS[this.platformKey] : undefined;
@@ -281,8 +274,6 @@ export class LocalVoiceModelManager {
       totalBytes: this.totalArchiveBytes(),
       state: this.state,
       ready: this.state === "ready" && this.filesReady(),
-      runtimeActive: this.activeChildren.size > 0,
-      idleTimeoutMs: this.idleTimeoutMs,
       ...(this.errorCode !== undefined ? { errorCode: this.errorCode } : {}),
     };
   }
@@ -379,6 +370,14 @@ export class LocalVoiceModelManager {
     const modelArchive = path.join(this.root, "model.tar.bz2.part");
     const runtimeTemp = path.join(this.root, "runtime.tmp");
     const modelTemp = path.join(this.root, "model.tmp");
+    let movedRuntime = false;
+    let movedModel = false;
+    const cleanupCommitted = async (): Promise<void> => {
+      await Promise.all([
+        ...(movedRuntime ? [rm(this.runtimeDir, { recursive: true, force: true })] : []),
+        ...(movedModel ? [rm(this.modelDir, { recursive: true, force: true })] : []),
+      ]).catch(() => undefined);
+    };
     try {
       await Promise.all([
         rm(runtimeArchive, { force: true }),
@@ -419,13 +418,12 @@ export class LocalVoiceModelManager {
       await rm(this.runtimeDir, { recursive: true, force: true });
       await rm(this.modelDir, { recursive: true, force: true });
       await rename(runtimeTemp, this.runtimeDir);
+      movedRuntime = true;
       await rename(modelTemp, this.modelDir);
+      movedModel = true;
       await Promise.all([rm(runtimeArchive, { force: true }), rm(modelArchive, { force: true })]);
       if (signal.aborted) {
-        await Promise.all([
-          rm(this.runtimeDir, { recursive: true, force: true }),
-          rm(this.modelDir, { recursive: true, force: true }),
-        ]).catch(() => undefined);
+        await cleanupCommitted();
         throw abortError();
       }
       this.downloadedBytes = this.totalArchiveBytes();
@@ -437,12 +435,7 @@ export class LocalVoiceModelManager {
         rm(modelArchive, { force: true }),
         rm(runtimeTemp, { recursive: true, force: true }),
         rm(modelTemp, { recursive: true, force: true }),
-        ...(signal.aborted
-          ? [
-              rm(this.runtimeDir, { recursive: true, force: true }),
-              rm(this.modelDir, { recursive: true, force: true }),
-            ]
-          : []),
+        cleanupCommitted(),
       ]).catch(() => undefined);
       throw error;
     }
@@ -461,7 +454,7 @@ export class LocalVoiceModelManager {
     this.state = "removing";
     this.controller?.abort();
     await this.downloadPromise?.catch(() => undefined);
-    this.stopRuntime();
+    await this.terminateActiveChildren();
     try {
       await rm(this.root, { recursive: true, force: true });
     } catch {
@@ -475,43 +468,63 @@ export class LocalVoiceModelManager {
     return this.getStatus();
   }
 
-  private clearIdleTimer(): void {
-    if (this.idleTimer !== undefined) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = undefined;
-    }
+  /** Local transcriptions run one-shot children; there is no persistent runtime to reclaim. */
+  private terminateActiveChildren(): Promise<void> {
+    const children = [...this.activeChildren];
+    for (const child of children) child.kill("SIGTERM");
+    return this.waitForChildren(children);
   }
 
-  private scheduleIdleStop(): void {
-    this.clearIdleTimer();
-    this.idleTimer = setTimeout(() => {
-      this.idleTimer = undefined;
-      if (this.activeChildren.size > 0) {
-        this.scheduleIdleStop();
-        return;
-      }
-      this.stopRuntime();
-    }, this.idleTimeoutMs);
-    this.idleTimer.unref?.();
+  private waitForChildren(children: ChildProcess[]): Promise<void> {
+    return Promise.all(
+      children.map(
+        (child) =>
+          new Promise<void>((resolve) => {
+            if (typeof child.exitCode === "number" || child.signalCode != null) {
+              resolve();
+              return;
+            }
+            let settled = false;
+            const finish = (): void => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(forceKillTimer);
+              clearTimeout(giveUpTimer);
+              child.removeListener("exit", finish);
+              child.removeListener("close", finish);
+              resolve();
+            };
+            child.once("exit", finish);
+            child.once("close", finish);
+            const forceKillTimer = setTimeout(() => {
+              if (!settled) child.kill("SIGKILL");
+            }, CHILD_SHUTDOWN_GRACE_MS);
+            forceKillTimer.unref?.();
+            const giveUpTimer = setTimeout(finish, CHILD_SHUTDOWN_GRACE_MS * 2);
+            giveUpTimer.unref?.();
+          }),
+      ),
+    ).then(() => undefined);
   }
 
-  hasScheduledIdleStop(): boolean {
-    return this.idleTimer !== undefined;
-  }
-
-  /** Lazy runtime: no child exists until a local transcription is requested. */
-  stopRuntime(): void {
-    this.clearIdleTimer();
-    for (const child of this.activeChildren) {
-      child.kill("SIGTERM");
-    }
-    this.activeChildren.clear();
-  }
-
-  dispose(): void {
+  /** Abort any download, stop transcription children, and wait for them to exit. */
+  async dispose(): Promise<void> {
     this.disposed = true;
     this.controller?.abort();
-    this.stopRuntime();
+    const waits: Promise<unknown>[] = [this.terminateActiveChildren()];
+    const download = this.downloadPromise;
+    if (download !== undefined) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        download.catch(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, DOWNLOAD_SHUTDOWN_GRACE_MS);
+          timer.unref?.();
+        }),
+      ]);
+      clearTimeout(timer);
+    }
+    await Promise.all(waits);
   }
 
   async transcribe(audioPath: string, mimeType: string): Promise<string> {
@@ -521,8 +534,6 @@ export class LocalVoiceModelManager {
     if (!this.isReady) {
       throw new VoiceLocalModelError("local-model-not-ready", "Local voice model is not ready");
     }
-    this.clearIdleTimer();
-    this.scheduleIdleStop();
     const binary = this.runtimeBinaryPath();
     const model = path.join(this.modelDir, MODEL_FILE);
     const tokens = path.join(this.modelDir, TOKENS_FILE);
@@ -549,6 +560,10 @@ export class LocalVoiceModelManager {
     const stdout = await new Promise<string>((resolve, reject) => {
       let output = "";
       let timedOut = false;
+      let settled = false;
+      let exitCode: number | null = null;
+      let exitSignal: NodeJS.Signals | null = null;
+      let closeGraceTimer: ReturnType<typeof setTimeout> | undefined;
       const child = this.spawner(binary, args, {
         env,
         cwd: this.runtimeDir,
@@ -556,9 +571,43 @@ export class LocalVoiceModelManager {
       });
       this.activeChildren.add(child);
       trackedChildren.add(child);
+      const finish = (error?: Error): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        clearTimeout(closeGraceTimer);
+        this.activeChildren.delete(child);
+        trackedChildren.delete(child);
+        if (error !== undefined) reject(error);
+        else resolve(output);
+      };
+      // Only `close` guarantees stdio has been fully read; bound the wait so a
+      // descendant holding the pipes open cannot stall the transcription.
+      const completeFromExit = (): void => {
+        if (timedOut) {
+          finish(new VoiceLocalModelError("local-model-failed", "Local transcription timed out"));
+          return;
+        }
+        if (exitCode !== 0) {
+          finish(
+            new VoiceLocalModelError(
+              "local-model-failed",
+              `Local runtime exited ${String(exitCode ?? exitSignal)}`,
+            ),
+          );
+          return;
+        }
+        finish();
+      };
+      const armCloseGrace = (): void => {
+        if (closeGraceTimer !== undefined || settled) return;
+        closeGraceTimer = setTimeout(completeFromExit, TRANSCRIBE_CLOSE_GRACE_MS);
+        closeGraceTimer.unref?.();
+      };
       const timer = setTimeout(() => {
         timedOut = true;
         child.kill("SIGKILL");
+        armCloseGrace();
       }, TRANSCRIBE_TIMEOUT_MS);
       child.stdout?.setEncoding("utf8");
       child.stderr?.setEncoding("utf8");
@@ -569,33 +618,18 @@ export class LocalVoiceModelManager {
         output += chunk;
       });
       child.once("error", (error) => {
-        clearTimeout(timer);
-        this.activeChildren.delete(child);
-        trackedChildren.delete(child);
-        reject(
+        finish(
           new VoiceLocalModelError("local-model-failed", "Local runtime failed", { cause: error }),
         );
       });
       child.once("exit", (code, signal) => {
+        exitCode = code;
+        exitSignal = signal;
+        // The process is gone; only the bounded close grace applies from here.
         clearTimeout(timer);
-        this.activeChildren.delete(child);
-        trackedChildren.delete(child);
-        this.scheduleIdleStop();
-        if (timedOut) {
-          reject(new VoiceLocalModelError("local-model-failed", "Local transcription timed out"));
-          return;
-        }
-        if (code !== 0) {
-          reject(
-            new VoiceLocalModelError(
-              "local-model-failed",
-              `Local runtime exited ${String(code ?? signal)}`,
-            ),
-          );
-          return;
-        }
-        resolve(output);
+        armCloseGrace();
       });
+      child.once("close", completeFromExit);
     });
     const text = extractTranscribedText(stdout);
     if (text === undefined) {
@@ -624,18 +658,22 @@ export function getVoiceLocalModelManager(
   return manager;
 }
 
-export function resetVoiceLocalModelManagersForTest(): void {
-  for (const manager of managers.values()) manager.dispose();
+export async function resetVoiceLocalModelManagersForTest(): Promise<void> {
+  await Promise.all([...managers.values()].map((manager) => manager.dispose()));
   managers.clear();
 }
 
-export function disposeVoiceLocalModelManagers(environment?: NodeJS.ProcessEnv): void {
+export async function disposeVoiceLocalModelManagers(
+  environment?: NodeJS.ProcessEnv,
+): Promise<void> {
   if (environment) {
-    const manager = managers.get(`${voiceModelRoot(environment)}|`);
-    manager?.dispose();
-    managers.delete(`${voiceModelRoot(environment)}|`);
+    const key = `${voiceModelRoot(environment)}|`;
+    const manager = managers.get(key);
+    managers.delete(key);
+    await manager?.dispose();
     return;
   }
-  for (const manager of managers.values()) manager.dispose();
+  const all = [...managers.values()];
   managers.clear();
+  await Promise.all(all.map((manager) => manager.dispose()));
 }

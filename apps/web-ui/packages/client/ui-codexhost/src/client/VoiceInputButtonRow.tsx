@@ -1,6 +1,6 @@
 /** Settings → General toggle for hiding the composer voice input button. */
 import { useEffect, useState, type ReactNode } from "react";
-import { SettingsRow, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, SettingsRow, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import { ApiError, voiceApi } from "./api.ts";
@@ -17,14 +17,18 @@ export function VoiceInputButtonRow({ t }: VoiceInputButtonRowProps): ReactNode 
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
+    setLoading(true);
     void fetchVoiceConfigSwr(() => voiceApi.getConfig()).then(
       (snapshot) => {
         if (!active) return;
         setHidden(snapshot.hideInputButton === true);
         setLoadError(null);
+        setLoading(false);
       },
       (cause: unknown) => {
         if (!active) return;
@@ -33,14 +37,35 @@ export function VoiceInputButtonRow({ t }: VoiceInputButtonRowProps): ReactNode 
             ? t("voice.error.host-incompatible")
             : t("voiceSettings.loadFailed"),
         );
+        setLoading(false);
       },
     );
     return () => {
       active = false;
     };
-  }, [t]);
+  }, [t, loadAttempt]);
 
-  const description = loadError ?? saveError ?? t("voiceSettings.hideButton.description");
+  const retryLoad = (): void => {
+    setLoadAttempt((attempt) => attempt + 1);
+  };
+
+  const description =
+    loadError !== null ? (
+      <>
+        {loadError}{" "}
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={loading}
+          onClick={retryLoad}
+          data-voice-hide-button-retry
+        >
+          {t("connection.retry")}
+        </Button>
+      </>
+    ) : (
+      (saveError ?? t("voiceSettings.hideButton.description"))
+    );
   const descriptionError = loadError ?? saveError;
 
   return (

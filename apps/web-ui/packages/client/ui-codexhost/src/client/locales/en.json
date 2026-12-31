@@ -728,6 +728,8 @@
   "voice.setup.title": "Voice input isn't set up yet",
   "voice.silent": "No sound detected",
   "voice.slow": "Still transcribing…",
+  "voice.status.errorBody": "Couldn't reach the Host to check whether voice input is ready.",
+  "voice.status.errorTitle": "Voice input status unavailable",
   "voice.stop": "Stop and insert into draft",
   "voice.transcribing": "Transcribing…",
   "voice.tryAgain": "Try again",

@@ -172,8 +172,6 @@ export const voiceLocalModelStatusSchema = z.object({
   totalBytes: z.number().int().positive(),
   state: voiceLocalModelStateSchema,
   ready: z.boolean(),
-  runtimeActive: z.boolean(),
-  idleTimeoutMs: z.number().int().positive(),
   errorCode: z.string().max(128).optional(),
 });
 export type VoiceLocalModelState = z.infer<typeof voiceLocalModelStateSchema>;

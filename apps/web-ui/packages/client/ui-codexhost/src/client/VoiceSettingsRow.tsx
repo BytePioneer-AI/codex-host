@@ -156,6 +156,9 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
         (next) => {
           setCachedVoiceConfig(next);
           setSnapshot(next);
+          // Model readiness can change while "Saved" is still showing; drop the
+          // stale success feedback so the row reflects the refreshed status.
+          setFeedback((current) => (current?.kind === "saved" ? null : current));
         },
         () => {
           if (attempt === 0) window.setTimeout(() => run(1), 1000);

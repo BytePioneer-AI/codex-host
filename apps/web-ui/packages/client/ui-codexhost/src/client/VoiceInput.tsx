@@ -43,7 +43,7 @@ import {
   type VoicePrimaryAction,
 } from "./voice-status-store.ts";
 import css from "./VoiceInput.module.css";
-import { isVoiceButtonVisible, resolveVoiceButtonClick } from "./voice-button-behavior.ts";
+import { isVoiceButtonVisible, runVoiceTriggerClick } from "./voice-button-behavior.ts";
 
 export {
   fallbackVoiceTranslate,
@@ -115,6 +115,8 @@ export function VoiceInputButton({
   const voiceStatus = useCachedVoiceStatus();
   const available = voiceStatus.available;
   const [setupOpen, setSetupOpen] = useState(false);
+  const [statusError, setStatusError] = useState(false);
+  const [statusChecking, setStatusChecking] = useState(false);
   const stacked = useVoiceTray(tray, sessionId);
   const entryRef = useRef<HTMLSpanElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -133,6 +135,10 @@ export function VoiceInputButton({
       (s.subagent?.address.mode === "continuable" && s.subagent.parentAvailable !== true),
   );
   const locked = blocked || busy || sessionLocked;
+  const lockedRef = useRef(locked);
+  useLayoutEffect(() => {
+    lockedRef.current = locked;
+  }, [locked]);
   useLayoutEffect(() => {
     voice.setAudioFormat(voiceStatus.audioFormat);
   }, [voice, voiceStatus.audioFormat]);
@@ -191,7 +197,13 @@ export function VoiceInputButton({
 
   useEffect(() => () => tray.delete(sessionId), [tray, sessionId]);
   useEffect(() => {
-    if (available || live || voiceStatus.hideInputButton) setSetupOpen(false);
+    if (voiceStatus.loaded) setStatusError(false);
+  }, [voiceStatus.loaded]);
+  useEffect(() => {
+    if (available || live || voiceStatus.hideInputButton) {
+      setSetupOpen(false);
+      setStatusError(false);
+    }
   }, [available, live, voiceStatus.hideInputButton]);
   useEffect(() => {
     if (!setupOpen) return;
@@ -213,17 +225,21 @@ export function VoiceInputButton({
   }, [setupOpen]);
 
   const handleTriggerClick = (): void => {
-    if (resolveVoiceButtonClick(available) === "start") {
-      void voice.start(sessionId);
-      return;
-    }
-    if (!voiceStatus.loaded) {
-      void refreshCachedVoiceStatus({ force: true }).then(() => {
-        if (!getCachedVoiceStatusSnapshot().available) setSetupOpen(true);
-      });
-      return;
-    }
-    setSetupOpen((open) => !open);
+    runVoiceTriggerClick({
+      available,
+      loaded: voiceStatus.loaded,
+      isLocked: () => lockedRef.current,
+      getCachedAvailable: () => getCachedVoiceStatusSnapshot().available,
+      start: () => {
+        void voice.start(sessionId);
+      },
+      refreshStatus: () => {
+        setStatusChecking(true);
+        return refreshCachedVoiceStatus({ force: true }).finally(() => setStatusChecking(false));
+      },
+      setSetupOpen,
+      setStatusError,
+    });
   };
 
   if (!visible) return null;
@@ -291,6 +307,41 @@ export function VoiceInputButton({
               className={css.quietButton}
               onClick={() => {
                 setSetupOpen(false);
+                triggerRef.current?.focus();
+              }}
+            >
+              {t("voice.setup.dismiss")}
+            </button>
+          </div>
+        </div>
+      )}
+      {setupOpen && !available && !voiceStatus.loaded && statusError && state.phase === "idle" && (
+        <div
+          className={css.setupPopover}
+          role="alertdialog"
+          aria-label={t("voice.status.errorTitle")}
+          data-voice-status-error
+        >
+          <div className={css.setupTitle}>{t("voice.status.errorTitle")}</div>
+          <p className={css.setupBody} role="alert">
+            {t("voice.status.errorBody")}
+          </p>
+          <div className={css.setupActions}>
+            <button
+              type="button"
+              className={css.primary}
+              aria-busy={statusChecking}
+              autoFocus
+              onClick={handleTriggerClick}
+            >
+              {t("voice.tryAgain")}
+            </button>
+            <button
+              type="button"
+              className={css.quietButton}
+              onClick={() => {
+                setSetupOpen(false);
+                setStatusError(false);
                 triggerRef.current?.focus();
               }}
             >

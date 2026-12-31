@@ -728,6 +728,8 @@
   "voice.setup.title": "语音输入尚未配置",
   "voice.silent": "没有听到声音",
   "voice.slow": "转写较慢…",
+  "voice.status.errorBody": "无法连接到 Host 查询语音输入是否可用。",
+  "voice.status.errorTitle": "无法获取语音输入状态",
   "voice.stop": "结束录音并插入草稿",
   "voice.transcribing": "正在转写…",
   "voice.tryAgain": "再试一次",

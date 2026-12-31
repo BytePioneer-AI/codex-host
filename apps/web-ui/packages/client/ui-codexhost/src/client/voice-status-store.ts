@@ -93,7 +93,7 @@ const INITIAL_VOICE_STATUS: CachedVoiceStatus = {
 let cachedVoiceStatus: CachedVoiceStatus = INITIAL_VOICE_STATUS;
 let voiceStatusFetchedAt = 0;
 let voiceStatusRevision = 0;
-let voiceStatusInFlight: Promise<void> | null = null;
+let voiceStatusInFlight: Promise<boolean> | null = null;
 let voiceStatusNeedsRetry = false;
 let voiceStatusRetryAttempt = 0;
 let voiceStatusRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -170,7 +170,7 @@ export function hasPendingVoiceStatusRetry(): boolean {
 export function refreshCachedVoiceStatus(options?: {
   readonly force?: boolean;
   readonly resetRetry?: boolean;
-}): Promise<void> {
+}): Promise<boolean> {
   if (options?.resetRetry && !options?.force) {
     voiceStatusRetryAttempt = 0;
   }
@@ -185,7 +185,7 @@ export function refreshCachedVoiceStatus(options?: {
     .status()
     .then(
       (status) => {
-        if (request !== voiceStatusRevision) return;
+        if (request !== voiceStatusRevision) return false;
         resetVoiceStatusRetryState();
         publishCachedVoiceStatus(
           {
@@ -195,11 +195,13 @@ export function refreshCachedVoiceStatus(options?: {
           },
           Date.now(),
         );
+        return true;
       },
       () => {
-        if (request !== voiceStatusRevision) return;
+        if (request !== voiceStatusRevision) return false;
         voiceStatusNeedsRetry = true;
         scheduleVoiceStatusRetry();
+        return false;
       },
     )
     .finally(() => {

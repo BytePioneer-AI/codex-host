@@ -106,7 +106,11 @@ it("keeps list, detail and catalog updates on conversation recency rather than m
   const detail = await f.call<{ values: Record<string, unknown> }>("session/projections", {
     sessionId: "source",
   });
-  assert.deepEqual(detail.values.sessionListMetadata, { blank: false, lastPromptAt: 1_000_000 });
+  assert.deepEqual(detail.values.sessionListMetadata, {
+    blank: false,
+    lastPromptAt: 1_000_000,
+    projectPath: f.root,
+  });
   source.updatedAt += 1;
   await f.list();
   assert.deepEqual(f.upserts, [], "metadata writes alone do not change the displayed time");
@@ -116,6 +120,7 @@ it("keeps list, detail and catalog updates on conversation recency rather than m
   assert.deepEqual(f.upserts.at(-1)?.projections.values.sessionListMetadata, {
     blank: false,
     lastPromptAt: 1_500_000,
+    projectPath: f.root,
   });
 });
 

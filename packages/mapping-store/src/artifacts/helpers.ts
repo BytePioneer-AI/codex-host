@@ -139,6 +139,8 @@ export interface CreateArtifactInput {
   readonly entryPath?: string | undefined;
   readonly files: readonly ArtifactFileWriteInput[];
   readonly projectPath?: string | null | undefined;
+  /** Original working directory when assignment differs from file location. */
+  readonly workspaceRoot?: string | null | undefined;
   readonly originThreadId?: string | null | undefined;
   readonly originRoomId?: string | null | undefined;
   readonly sourceUiCardId?: string | null | undefined;
@@ -181,6 +183,7 @@ export interface ArtifactRow {
   readonly excerpt: string;
   readonly entry_path: string;
   readonly project_path: string | null;
+  readonly workspace_root: string | null;
   readonly origin_thread_id: string | null;
   readonly origin_room_id: string | null;
   readonly source_ui_card_id: string | null;

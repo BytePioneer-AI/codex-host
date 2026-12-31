@@ -69,6 +69,60 @@ afterEach(async () => {
 });
 
 describe("ArtifactsService, RPC, CLI, and Control Routes", () => {
+  it.each(["source", "explicit"])(
+    "keeps a %s workspace binding in the assigned Thread's worktree",
+    async (mode) => {
+      const directory = await makeTempDir("codexhost-artifacts-data-");
+      const cwd = await makeTempDir("codexhost-artifacts-worktree-");
+      const projectPath = await makeTempDir("codexhost-artifacts-project-");
+      const file = path.join(cwd, "report.md");
+      const other = path.join(projectPath, "report.md");
+      await writeFile(other, "Main checkout");
+      if (mode === "source") await writeFile(file, "Worktree");
+      let service = new ArtifactsService({
+        directory,
+        resolveThreadCwd: () => ({ cwd, projectPath }),
+        sweepIntervalMs: 0,
+      });
+      try {
+        const { artifact } = await service.createFromCli({
+          threadId: "thread-assigned",
+          title: "Report",
+          ...(mode === "source"
+            ? { diskFiles: [{ path: "document.md", diskPath: file }], bindWorkspace: true }
+            : {
+                inlineFiles: [{ path: "document.md", content: "Worktree" }],
+                workspaceSyncPath: "report.md",
+              }),
+        });
+        expect(artifact.projectPath).toBe(projectPath);
+        expect(artifact.workspaceSyncPath).toBe("report.md");
+        expect(await readFile(file, "utf8")).toBe("Worktree");
+        service.close();
+        service = new ArtifactsService({
+          directory,
+          localFileOpener: async () => {},
+          sweepIntervalMs: 0,
+        });
+        const artifactId = artifact.id;
+        expect((await service.workspaceSync({ artifactId, action: "status" })).state).toBe(
+          "synced",
+        );
+        expect((await service.openLocal({ artifactId })).path).toBe(await realpath(file));
+        await writeFile(file, "Edited in the worktree");
+        await service.workspaceSync({ artifactId, action: "pull", baseVersion: 1 });
+        expect((await service.get({ artifactId })).artifact.headVersion).toBe(2);
+        await service.updateUserEdit({ artifactId, baseVersion: 2, content: "Edited in the app" });
+        expect(await readFile(file, "utf8")).toBe("Edited in the app");
+        await writeFile(file, "Edited externally");
+        expect((await service.get({ artifactId })).artifact.headVersion).toBe(4);
+        expect(await readFile(other, "utf8")).toBe("Main checkout");
+      } finally {
+        service.close();
+      }
+    },
+  );
+
   it("runs CLI create/update/read/list/versions/restore and enforces workspace containment + inline limits", async () => {
     const root = await makeTempDir("codexhost-artifacts-host-");
     const workspaceDir = await makeTempDir("codexhost-artifacts-ws-");

@@ -75,18 +75,19 @@ export async function openLocalArtifact(
     return { opened: true, mode, source, path: realPath };
   };
 
-  const { projectPath, workspaceSyncPath, headVersion } = detail.artifact;
+  const { workspaceSyncPath, headVersion } = detail.artifact;
+  const workspaceRoot = workspaceSyncPath ? store.workspaceRoot(detail.artifact.id) : null;
   const isLatestEntry =
     targetVersion === headVersion &&
     (parsed.path === undefined || targetPath === manifest.entryPath);
   if (
     isLatestEntry &&
-    projectPath !== null &&
-    path.isAbsolute(projectPath) &&
+    workspaceRoot !== null &&
+    path.isAbsolute(workspaceRoot) &&
     workspaceSyncPath !== null &&
     workspaceSyncPath.trim().length > 0
   ) {
-    const projectRealRoot = await realpath(projectPath)
+    const projectRealRoot = await realpath(workspaceRoot)
       .then(async (resolved) => ((await lstat(resolved)).isDirectory() ? resolved : null))
       .catch(() => null);
     if (projectRealRoot !== null) {

@@ -476,26 +476,28 @@ export class ArtifactsService {
     return undefined;
   }
 
-  async #resolveThreadCwd(
+  async #resolveThreadWorkspace(
     threadId: HostThreadId,
     purpose: "project" | "file" = "project",
-  ): Promise<string | null> {
+  ): Promise<{ projectPath: string | null; workspaceRoot: string | null }> {
     for (const resolver of this.#threadCwdResolvers) {
       try {
         const candidate = await resolver(threadId, purpose);
         if (!candidate) continue;
-        if (typeof candidate !== "string" && purpose === "project") {
-          if ("projectless" in candidate) return null;
-          if (candidate.projectPath?.trim()) return path.resolve(candidate.projectPath.trim());
-          continue;
+        const cwd = (typeof candidate === "string" ? candidate : candidate.cwd).trim();
+        if (!cwd) continue;
+        const workspaceRoot = path.resolve(cwd);
+        if (purpose === "file" || typeof candidate === "string") {
+          return { workspaceRoot, projectPath: workspaceRoot };
         }
-        const cwd = typeof candidate === "string" ? candidate : candidate.cwd;
-        if (cwd.trim()) return path.resolve(cwd.trim());
+        if ("projectless" in candidate) return { workspaceRoot: null, projectPath: null };
+        const project = candidate.projectPath?.trim();
+        if (project) return { workspaceRoot, projectPath: path.resolve(project) };
       } catch (error) {
         this.#options.diagnose?.(error);
       }
     }
-    return null;
+    return { workspaceRoot: null, projectPath: null };
   }
 
   async #resolveCallerScope(input: {
@@ -507,6 +509,7 @@ export class ArtifactsService {
     readonly threadId: HostThreadId;
     readonly roomId: GroupRoomId | null;
     readonly projectPath: string | null;
+    readonly workspaceRoot: string | null;
     readonly streamEvent: ArtifactStreamEventScopeInput;
   }> {
     const parsedThread = hostThreadIdSchema.safeParse(input.threadId);
@@ -522,7 +525,7 @@ export class ArtifactsService {
       parsedRoomId = checked.data;
     }
 
-    const projectPath = await this.#resolveThreadCwd(threadId);
+    const workspace = await this.#resolveThreadWorkspace(threadId);
     const explicitTurnId = input.turnId?.trim();
     const resolvedTurnId = explicitTurnId || (await this.#resolveActiveTurnId(threadId)) || null;
     const anchorAfterItemId = input.anchorAfterItemId?.trim() || null;
@@ -533,7 +536,7 @@ export class ArtifactsService {
         return {
           threadId,
           roomId: groupContext.roomId,
-          projectPath,
+          ...workspace,
           streamEvent: {
             scopeKind: "group",
             roomId: groupContext.roomId,
@@ -551,7 +554,7 @@ export class ArtifactsService {
       return {
         threadId,
         roomId: parsedRoomId,
-        projectPath,
+        ...workspace,
         streamEvent: {
           scopeKind: "group",
           roomId: parsedRoomId,
@@ -565,7 +568,7 @@ export class ArtifactsService {
     return {
       threadId,
       roomId: null,
-      projectPath,
+      ...workspace,
       streamEvent: {
         scopeKind: "thread",
         threadId,
@@ -576,7 +579,7 @@ export class ArtifactsService {
   }
 
   async #requireWorkspaceRootRealPath(threadId: HostThreadId): Promise<string> {
-    const cwd = await this.#resolveThreadCwd(threadId, "file");
+    const { workspaceRoot: cwd } = await this.#resolveThreadWorkspace(threadId, "file");
     if (!cwd) {
       throw forbidden(
         "Disk file ingestion requires a resolved workspace directory for the calling session",
@@ -951,17 +954,13 @@ export class ArtifactsService {
       const containsCardBridgeCalls = html.includes("window.codexhostUi");
       const title = parsed.title ?? card.payload.title;
 
-      let originThreadId: string | null = null;
+      let originThreadId: HostThreadId | null = null;
       let originRoomId: string | null = null;
-      let projectPath: string | null = null;
       let streamEvent: ArtifactStreamEventScopeInput;
 
       if (card.scope.kind === "group") {
         originRoomId = card.scope.roomId;
         originThreadId = card.scope.senderThreadId ?? null;
-        if (card.scope.senderThreadId) {
-          projectPath = await this.#resolveThreadCwd(card.scope.senderThreadId);
-        }
         streamEvent = {
           scopeKind: "group",
           roomId: card.scope.roomId,
@@ -970,7 +969,6 @@ export class ArtifactsService {
         };
       } else {
         originThreadId = card.scope.threadId;
-        projectPath = await this.#resolveThreadCwd(card.scope.threadId);
         streamEvent = {
           scopeKind: "thread",
           threadId: card.scope.threadId,
@@ -984,7 +982,7 @@ export class ArtifactsService {
         title,
         entryPath: "index.html",
         files: [{ path: "index.html", data: html, mediaType: "text/html" }],
-        projectPath,
+        ...(originThreadId ? await this.#resolveThreadWorkspace(originThreadId) : {}),
         originThreadId,
         originRoomId,
         sourceUiCardId: card.cardId,
@@ -1073,7 +1071,7 @@ export class ArtifactsService {
   async workspaceSync(params: ArtifactWorkspaceSyncParams): Promise<ArtifactWorkspaceSyncResult> {
     const parsed = artifactWorkspaceSyncParamsSchema.parse(params);
     const existing = this.#store.get({ artifactId: parsed.artifactId });
-    const projectPath = existing.artifact.projectPath;
+    const projectPath = this.#store.workspaceRoot(parsed.artifactId);
     if (!projectPath || !path.isAbsolute(projectPath)) {
       throw new ArtifactsStoreError(
         ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
@@ -1344,7 +1342,7 @@ export class ArtifactsService {
       normalizedEntryPath = normalized;
     }
     const boundRelPath = await this.#resolveCreateWorkspaceSyncPath(
-      scope.projectPath,
+      scope.workspaceRoot,
       kind,
       input,
       normalizedEntryPath,
@@ -1363,6 +1361,7 @@ export class ArtifactsService {
       ...(normalizedEntryPath !== undefined ? { entryPath: normalizedEntryPath } : {}),
       files,
       projectPath: scope.projectPath,
+      workspaceRoot: scope.workspaceRoot,
       originThreadId: scope.threadId,
       originRoomId: scope.roomId,
       ...(boundRelPath !== null ? { workspaceSyncPath: boundRelPath } : {}),

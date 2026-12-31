@@ -403,7 +403,7 @@ export async function runArtifactWorkspaceSync(
   const parsed = artifactWorkspaceSyncParamsSchema.parse(params);
   const artifact = selectArtifactForSync(ctx.db, parsed.artifactId);
   const artifactSha256 = selectEntrySha256(ctx.db, artifact);
-  const projectPath = artifact.project_path!;
+  const projectPath = artifact.workspace_root ?? artifact.project_path!;
 
   if (parsed.action === "unbind") {
     const nowIso = ctx.now().toISOString();
@@ -734,7 +734,7 @@ export async function syncArtifactWorkspaceIfDiskAhead(
 
   try {
     const target = resolveContainedWorkspaceTarget(
-      artifact.project_path,
+      artifact.workspace_root ?? artifact.project_path,
       artifact.workspace_sync_path,
       artifact.kind,
       artifact.entry_path,
@@ -792,7 +792,7 @@ export async function syncArtifactWorkspaceIfArtifactAhead(
 
   try {
     const target = resolveContainedWorkspaceTarget(
-      artifact.project_path,
+      artifact.workspace_root ?? artifact.project_path,
       artifact.workspace_sync_path,
       artifact.kind,
       artifact.entry_path,

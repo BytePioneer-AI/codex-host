@@ -1333,7 +1333,7 @@ export class ChSessions {
               type: "projection",
               sessionId: row.id,
               key: "sessionListMetadata",
-              value,
+              value: this.droppedListMetadata(row, value),
               seq,
             });
       }
@@ -1420,6 +1420,16 @@ export class ChSessions {
     const parsed = threadRoleSnapshotSchema.safeParse(row.roleSnapshot);
     return parsed.success ? parsed.data : (this.roleSnapshots.get(row.id) ?? null);
   }
+  // The history journal may predate a group visibility change. Keep its blank
+  // and recency values, but use the same visibility as a fresh session list.
+  private droppedListMetadata(row: ChThread, saved: Record<string, unknown>) {
+    const show = threadSidebar.effective(row, this.hiddenGroupVisibilityProvider?.());
+    const value = { ...saved };
+    if (show === undefined) delete value.showInSidebar;
+    else value.showInSidebar = show;
+    return value;
+  }
+
   private catalogProjections(row: ChThread, descendantCounts?: ReadonlyMap<string, number>) {
     return {
       title: threadListTitle(row),
@@ -4664,7 +4674,13 @@ export class ChSessions {
         if (!row || seq === undefined) continue;
         const value = this.threads.get(id)?.retiredListMetadata;
         if (value)
-          sink.push({ type: "projection", sessionId: id, key: "sessionListMetadata", value, seq });
+          sink.push({
+            type: "projection",
+            sessionId: id,
+            key: "sessionListMetadata",
+            value: this.droppedListMetadata(row, value),
+            seq,
+          });
         for (const [key, value] of Object.entries(
           this.catalogProjections(row, droppedDescendantCounts),
         ))
@@ -5236,11 +5252,11 @@ export class ChSessions {
       if (!reconnect && last?.catalog === catalog && last.rows === rows && now - last.at < 60_000)
         return;
       this.lastPeriodicSyncAt = now;
-      this.refreshing = this.syncWorkspace()
-        .then(async () => {
-          if (this.closed) return undefined;
-          await this.pins.refresh();
-          this.workspaceSync = { catalog, rows, at: Date.now() };
+      // Rebuilding changed summaries can wait for worktree I/O. Refresh pins
+      // independently so that a slow checkout doesn't block the periodic poll.
+      this.refreshing = Promise.all([this.syncWorkspace(), this.refreshPins()])
+        .then(() => {
+          if (!this.closed) this.workspaceSync = { catalog, rows, at: Date.now() };
           return undefined;
         })
         .finally(() => {

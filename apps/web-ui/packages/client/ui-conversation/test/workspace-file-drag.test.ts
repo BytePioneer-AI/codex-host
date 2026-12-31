@@ -139,6 +139,26 @@ describe("workspace file drag-drop payload parsing and @file mention formatting"
 
   it("formats @relativePath mentions via formatFileMention including quoted directories", () => {
     expect(
+      formatWorkspaceFileDropMention({ path: "/ws/~", relativePath: "~", kind: "directory" }),
+    ).toBe("@./~/");
+
+    expect(
+      formatWorkspaceFileDropMention({
+        path: "/ws/~/my notes.md",
+        relativePath: "~/my notes.md",
+        kind: "file",
+      }),
+    ).toBe('@"./~/my notes.md"');
+
+    expect(
+      formatWorkspaceFileDropMention({
+        path: "/ws/Makefile",
+        relativePath: "Makefile",
+        kind: "file",
+      }),
+    ).toBe('@"Makefile"');
+
+    expect(
       formatWorkspaceFileDropMention({
         path: "/ws/src/app.ts",
         relativePath: "src/app.ts",

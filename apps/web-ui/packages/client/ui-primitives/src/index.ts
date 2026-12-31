@@ -494,6 +494,7 @@ export type {
   FileTypeKind,
   FileTypeProjectContext,
 } from "./FileTypeIcon.tsx";
+export { isKnownCodeFileName } from "./code-file-types.ts";
 export {
   PluginArtworkTerminal,
   PluginArtworkLoop,

@@ -1,7 +1,8 @@
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { explicitWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import { describe, expect, it, vi } from "vitest";
-import { openWorkspaceLink } from "../src/client/open-workspace-link.ts";
+import { openWorkspaceLink, resolveChatFilePath } from "../src/client/open-workspace-link.ts";
 import { parseFileLink } from "../../ui-primitives/src/markdown/file-link.ts";
 import { filesRoot } from "../../ui-sidebar-files/src/client/root.ts";
 
@@ -23,6 +24,28 @@ function openLink(href: string, sidebar: Parameters<typeof openWorkspaceLink>[0]
 }
 
 describe("open a local Markdown workspace link in chat", () => {
+  it.each([
+    ["~/.agents/AGENTS.md", "/home/me", "/home/me/.agents/AGENTS.md"],
+    ["~/docs/", "/remote/", "/remote/docs/"],
+    ["~\\docs\\a.ts", "D:\\Users\\me", "D:\\Users\\me\\docs\\a.ts"],
+    ["~/a.ts", undefined, "~/a.ts"],
+    ["~other/a.ts", "/home/me", "~other/a.ts"],
+    ["./~/a.ts", "/home/me", "./~/a.ts"],
+  ])("resolves %s against the session host home %s", (path, home, expected) => {
+    expect(resolveChatFilePath(path, home)).toBe(expected);
+  });
+
+  it("opens a changed file in a literal ~ directory inside the workspace", () => {
+    const sidebar = destinations();
+    const target = explicitWorkspacePath("~/app.ts");
+    openWorkspaceLink(sidebar, sessionId, cwd, resolveChatFilePath(target, "D:/Users/me"));
+    expect(sidebar.openResourceIn).toHaveBeenCalledWith(
+      sessionId,
+      `dsh-resource://file/session/${sessionId}/~/app.ts`,
+      undefined,
+    );
+  });
+
   it.each([
     ["D:/Demo%20Workspace/%E5%9B%BE%E8%A1%A8/", "D:/Demo Workspace/图表/"],
     ["src/components/", "src/components/"],

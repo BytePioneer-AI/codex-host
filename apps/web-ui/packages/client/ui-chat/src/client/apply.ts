@@ -69,7 +69,7 @@ import {
   type ChatSettings,
 } from "../chat-settings.ts";
 import { LinkOpeningRow, type LinkOpeningRowInjected } from "./settings/LinkOpeningRow.tsx";
-import { openWorkspaceLink } from "./open-workspace-link.ts";
+import { openWorkspaceLink, resolveChatFilePath } from "./open-workspace-link.ts";
 import { useTurnDataValue } from "./chat/use-turn-data.ts";
 import { bindDisclosure } from "./chat/use-disclosure.ts";
 
@@ -140,6 +140,15 @@ export const inject = [
  * @param ctx - Client root context.
  */
 export function apply(ctx: Context): void {
+  const chatFilePath = (sessionId: SessionId, path: string): string => {
+    const remote = ctx.sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.remoteHost;
+    // A remote session may not have its projection yet. Never substitute the Hub's home.
+    const isRemote =
+      remote != null ||
+      sessionId.startsWith("web-remote:") ||
+      sessionId.startsWith("remote-control:");
+    return resolveChatFilePath(path, isRemote ? remote?.homeDir : ctx.remote.$host?.home);
+  };
   const quotaNotice = createSnapshotStore<QuotaNoticeState | null>(null);
   let quotaNoticeSeq = 0;
   const handoffRequest = createSnapshotStore<ChatHandoffModalRequest | null>(null);
@@ -361,8 +370,14 @@ export function apply(ctx: Context): void {
             fileMentions: (owner: TurnTailOwnerProps) =>
               ctx.get("chatFileMentions")?.forClosing(owner, sessionId),
             readFilePreview: (path, range, signal) =>
-              ctx.remote.workspaceFiles.read(sessionId, path, range, signal),
-            openFile: async (path, options) => {
+              ctx.remote.workspaceFiles.read(
+                sessionId,
+                chatFilePath(sessionId, path),
+                range,
+                signal,
+              ),
+            openFile: async (rawPath, options) => {
+              const path = chatFilePath(sessionId, rawPath);
               const cwd = ctx.sessions.list.getSnapshot().byId[sessionId]?.cwd;
               if (options?.external || options?.reveal) {
                 let absolutePath = resolveWorkspacePath(cwd, path);
@@ -398,7 +413,9 @@ export function apply(ctx: Context): void {
                 .openReference("skill", { ref: `/${name}` });
             },
             resolveLink: chatLinks?.resolveForSession?.(sessionId) ?? chatLinks?.resolve,
-            saveFileAs: saveAs ? (path: string) => saveAs(sessionId, path) : undefined,
+            saveFileAs: saveAs
+              ? (path: string) => saveAs(sessionId, chatFilePath(sessionId, path))
+              : undefined,
             openLinkInSidebar,
             openExternalLink: (url) => {
               if (linkOpening.getSnapshot() === "sidebar" && openLinkInSidebar(url)) return;
@@ -561,7 +578,7 @@ export function apply(ctx: Context): void {
               ctx.sidebarRight,
               sessionId,
               parent.cwd,
-              path,
+              chatFilePath(sessionId, path),
               options?.line,
               options?.change,
             );

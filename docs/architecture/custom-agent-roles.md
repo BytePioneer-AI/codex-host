@@ -50,6 +50,12 @@
 - **缓存与降级**：内存与磁盘缓存（`<codexhost-data-dir>/roles/.catalog-cache.json`）5 分钟内直接命中；网络不可用时回退至 7 天内的磁盘缓存并标记 `stale: true`。
 - **不静默覆盖与更新对比**：本地默认五角色仍仅在首次初始化时播种一次；精选角色库中的官方或社区角色由用户按需预览并手动添加（若作者指定了 `recommendedHarnessId` 且本机已安装则自动预选，未安装时回退至本机默认 Harness）。遇到本地已有同 `slug` 角色且线上存在较新改动时，卡片显示「有更新」提示，预览弹窗默认展示基础信息与指令正文的行级 Diff，由用户明确选择「更新覆盖」（保留当前绑定的 Harness/Model/Thinking）或「另存为副本」。
 
+## 只读角色摘要缓存（面向 Agent 推荐）
+
+- **路径与内容**：`packages/host-runtime/src/roles-summary.ts` 将精选角色目录与本机角色状态合并为精简只读 Markdown，原子写入 `<codexhost-data-dir>/cache/roles-summary.md`（`ROLES_SUMMARY_RELATIVE_PATH`）。每条角色仅保留名称、`slug`、推荐/本机 Harness、本机状态（`未安装` / `已安装` / `可更新`）与压缩后的一句话简介；剔除角色指令正文、头像数据与 URL，避免污染 Agent 上下文。仅通过 `agentRoleSchema` 校验的本机角色文件才会计入「已安装」，更新状态按目录 `updatedAt` 与角色 frontmatter `updatedAt`（缺失时回退文件 mtime）比较。
+- **刷新时机**：Host 启动、精选角色目录刷新成功提交（含后台主源胜出）、`codexhost/roles/save` 与 `codexhost/roles/delete` 成功、以及 `RoleStore.watch` 监听到的本机 `.md` 文件变更。同一路径的读取、构建与原子写入按队列串行执行，避免旧快照覆盖新状态。
+- **失败处理**：缓存读取与写盘均为尽力而为；写失败时仅通过 Host 诊断日志记录，不阻塞角色读写、目录刷新或主流程，也不发起额外网络请求。
+
 ## Thread 创建、首轮注入与不可变快照
 
 - **创建入口**：`thread/start` 接受可选 `roleSlug`；Host 解析角色配置并按 `调用显式覆盖 > 角色配置 > Harness 默认值` 解析最终 `harnessId` / `model` / `thinkingOptionId`。远程 Peer 新建会话同样支持从目标 Peer 按 `hostId` 拉取该远程主机自身的角色（与本机及其他远程 Host 独立隔离，互不串台；离线或旧版不支持 `codexhost/roles/list` 的远程 Peer 优雅降级为空列表），选中后在远程草稿上绑定 `draftRoleSlug` 并在首轮 `startSelected` -> `thread/start` 透传 `roleSlug`（不覆盖远程 Peer 的全局默认模型偏好），同时订阅远程 Peer 的 `roles-changed` 事件按 `hostId` 定向热刷新。

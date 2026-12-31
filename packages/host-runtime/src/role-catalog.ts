@@ -102,6 +102,7 @@ export interface RoleCatalogServiceOptions {
   readonly preferPrimaryGraceMs?: number;
   readonly now?: () => number;
   readonly diagnose?: (message: string) => void;
+  readonly onCatalogRefreshed?: ((result: RolesCatalogResult) => void) | undefined;
 }
 
 function catalogGeneratedAtMs(document: RoleCatalogDocument): number {
@@ -203,6 +204,7 @@ export class RoleCatalogService {
   readonly #preferPrimaryGraceMs: number;
   readonly #now: () => number;
   readonly #diagnose: (message: string) => void;
+  readonly #onCatalogRefreshed: ((result: RolesCatalogResult) => void) | undefined;
   #memoryCache: CachedCatalog | undefined;
   #inflight:
     { readonly refresh: boolean; readonly promise: Promise<RolesCatalogResult> } | undefined;
@@ -244,6 +246,7 @@ export class RoleCatalogService {
     this.#preferPrimaryGraceMs = options.preferPrimaryGraceMs ?? PRIMARY_GRACE_MS;
     this.#now = options.now ?? Date.now;
     this.#diagnose = options.diagnose ?? (() => undefined);
+    this.#onCatalogRefreshed = options.onCatalogRefreshed;
   }
 
   async getCatalog(options?: {
@@ -496,6 +499,14 @@ export class RoleCatalogService {
       : first;
   }
 
+  #notifyCatalogRefreshed(result: RolesCatalogResult): void {
+    try {
+      this.#onCatalogRefreshed?.(result);
+    } catch {
+      // Summary refresh is best-effort and never blocks the catalog request.
+    }
+  }
+
   async #fetchWithFallback(refresh: boolean): Promise<RolesCatalogResult> {
     const generation = ++this.#catalogGeneration;
     const startNowMs = this.#now();
@@ -556,21 +567,27 @@ export class RoleCatalogService {
         preferPrimaryGraceMs: refresh ? this.#preferPrimaryGraceMs : 0,
         timeoutMs: this.#timeoutMs,
         onPrimaryFresher: (fresherDocument) => {
-          void commitCache(fresherDocument);
+          void commitCache(fresherDocument).then((fresherCached) => {
+            if (fresherCached) {
+              this.#notifyCatalogRefreshed({
+                roles: fresherCached.document.roles,
+                fetchedAt: fresherCached.fetchedAt,
+              });
+            }
+          });
         },
       });
       const committed = await commitCache(document);
-      const active = committed ?? this.#memoryCache;
-      if (active) {
-        return {
-          roles: active.document.roles,
-          fetchedAt: active.fetchedAt,
-        };
+      if (committed) {
+        this.#notifyCatalogRefreshed({
+          roles: committed.document.roles,
+          fetchedAt: committed.fetchedAt,
+        });
       }
-      return {
-        roles: document.roles,
-        fetchedAt: new Date(this.#now()).toISOString(),
-      };
+      const active = committed ?? this.#memoryCache;
+      return active
+        ? { roles: active.document.roles, fetchedAt: active.fetchedAt }
+        : { roles: document.roles, fetchedAt: new Date(this.#now()).toISOString() };
     } catch (error) {
       const summary = errorMessage(error) || "No catalog URLs configured";
       this.#diagnose(`Role catalog fetch failed: ${summary}`);

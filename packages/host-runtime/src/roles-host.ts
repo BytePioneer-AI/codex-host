@@ -16,10 +16,12 @@ import {
   rolesSaveParamsSchema,
   type CatalogRoleAvatar,
 } from "@codexhost/shared-contracts";
-import type { JsonRpcRequest } from "@codexhost/protocol-core";
-import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
-import type { RoleCatalogService } from "./role-catalog.js";
-import type { RoleStore } from "./role-store.js";
+import type { HarnessAdapter } from "@codexhost/harness-adapter";
+import type { ExternalHarnessId, JsonRpcRequest } from "@codexhost/protocol-core";
+import { errorMessage, rpcEnvelope, rpcError } from "./desktop-rpc.js";
+import { RoleCatalogService } from "./role-catalog.js";
+import { createRolesSummaryRefresher } from "./roles-summary.js";
+import { RoleStore } from "./role-store.js";
 
 const roleMethods: ReadonlySet<string> = new Set([
   ROLES_LIST_METHOD,
@@ -31,6 +33,62 @@ const roleMethods: ReadonlySet<string> = new Set([
   ROLES_AVATAR_METHOD,
 ]);
 
+export function createRoleHost(options: {
+  readonly codexhostHome: string;
+  readonly diagnose: (message: string) => void;
+  readonly isClosed: () => boolean;
+  readonly waitForPlugins: () => Promise<void>;
+  readonly preferredHarness: () => Promise<ExternalHarnessId | "codex" | undefined>;
+  readonly adapters: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
+}): {
+  readonly catalog: RoleCatalogService;
+  readonly store: RoleStore;
+  readonly refreshSummary: () => Promise<void>;
+} {
+  const refreshSummary = createRolesSummaryRefresher({
+    codexhostHome: options.codexhostHome,
+    isClosed: options.isClosed,
+    onError: (error: unknown) => options.diagnose(`Roles summary: ${errorMessage(error)}`),
+  });
+  const catalog = new RoleCatalogService({
+    codexhostHome: options.codexhostHome,
+    diagnose: options.diagnose,
+    onCatalogRefreshed: (result) => {
+      void refreshSummary(result.roles, result.fetchedAt);
+    },
+  });
+  const store = new RoleStore({
+    codexhostHome: options.codexhostHome,
+    diagnose: options.diagnose,
+    installedHarness: async () => {
+      await options.waitForPlugins();
+      const preferred = await options.preferredHarness();
+      if (preferred === "codex") return "codex";
+      const ready = async (adapter: HarnessAdapter) => {
+        try {
+          return (await adapter.inspect({ purpose: "availability" })).status === "ready";
+        } catch {
+          return false;
+        }
+      };
+      const first = preferred ? options.adapters.get(preferred) : undefined;
+      if (preferred && first && (await ready(first)) && options.adapters.get(preferred) === first)
+        return preferred;
+
+      // Keep parallel discovery and registration order. A lower-priority adapter
+      // must not hold the Role seed lock after a usable one has been found.
+      const candidates = [...options.adapters.entries()]
+        .filter(([, adapter]) => adapter !== first)
+        .map(([id, adapter]) => ({ id, adapter, available: ready(adapter) }));
+      for (const { id, adapter, available } of candidates) {
+        if ((await available) && options.adapters.get(id) === adapter) return id;
+      }
+      return undefined;
+    },
+  });
+  return { catalog, store, refreshSummary: () => refreshSummary() };
+}
+
 export function isRoleMethod(method: string): boolean {
   return roleMethods.has(method);
 }
@@ -40,6 +98,7 @@ export async function handleRoleRequest(
   store: RoleStore,
   catalog?: RoleCatalogService,
   onChanged?: () => void,
+  onSummaryRefresh?: () => Promise<void> | void,
 ) {
   const invalid = () => rpcError(request, -32602, "Invalid Role request");
   const reply = (result: unknown) =>
@@ -68,13 +127,17 @@ export async function handleRoleRequest(
       }
       const saved = await store.save(input);
       onChanged?.();
+      await onSummaryRefresh?.();
       return reply({ role: saved });
     }
     case ROLES_DELETE_METHOD: {
       const params = rolesDeleteParamsSchema.safeParse(request.params);
       if (!params.success) return invalid();
       const deleted = await store.delete(params.data.slug);
-      if (deleted) onChanged?.();
+      if (deleted) {
+        onChanged?.();
+        await onSummaryRefresh?.();
+      }
       return reply({ deleted });
     }
     case ROLES_CATALOG_METHOD: {
@@ -82,7 +145,10 @@ export async function handleRoleRequest(
         return rpcError(request, -32603, "Role catalog is not configured");
       }
       const params = rolesCatalogParamsSchema.safeParse(request.params ?? {});
-      return params.success ? reply(await catalog.getCatalog(params.data)) : invalid();
+      if (!params.success) return invalid();
+      // Catalog refresh itself notifies the summary writer via onCatalogRefreshed
+      // after a successful commit, avoiding stale snapshots captured before likes.
+      return reply(await catalog.getCatalog(params.data));
     }
     case ROLES_LIKE_METHOD: {
       if (!catalog) {

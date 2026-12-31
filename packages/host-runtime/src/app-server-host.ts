@@ -181,8 +181,9 @@ import {
   type DelegationSkillReference,
   type ThreadReferenceTarget,
 } from "./delegation-mention-rewrite.js";
-import { RoleCatalogService } from "./role-catalog.js";
-import { RoleStore } from "./role-store.js";
+import type { RoleCatalogService } from "./role-catalog.js";
+import { createRoleHost } from "./roles-host.js";
+import type { RoleStore } from "./role-store.js";
 import { isPeerOrigin } from "./external-client-origin.js";
 import { reparentDelegationsAfterHandoff } from "./handoff-delegation-reparent.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
@@ -1343,6 +1344,7 @@ export class AppServerHost {
   #repository: ExternalThreadRepository;
   readonly #roles: RoleStore;
   readonly #roleCatalog: RoleCatalogService;
+  readonly #refreshRolesSummary: () => Promise<void>;
   #unwatchRoles: (() => void) | undefined;
   readonly #groups: GroupRoomHost;
   readonly #schedules: ScheduleEngine;
@@ -1879,45 +1881,19 @@ export class AppServerHost {
     }
     const codexhostHome = codexhostDataDirectory(options.environment ?? process.env);
     owner.roleReplay ??= new OfficialRoleReplay(codexhostHome, (error) => this.#diagnose(error));
-    this.#roleCatalog = new RoleCatalogService({
+    ({
+      store: this.#roles,
+      catalog: this.#roleCatalog,
+      refreshSummary: this.#refreshRolesSummary,
+    } = createRoleHost({
       codexhostHome,
       diagnose: (message) => this.#diagnose(message),
-    });
-    this.#roles = new RoleStore({
-      codexhostHome,
-      diagnose: (message) => this.#diagnose(message),
-      installedHarness: async () => {
-        await this.#waitForPlugins();
-        const preferred = (await this.#preferences.get("external").catch(() => null))?.values
-          .newThread?.lastHarness;
-        if (preferred === "codex") return "codex";
-        const ready = async (adapter: HarnessAdapter) => {
-          try {
-            return (await adapter.inspect({ purpose: "availability" })).status === "ready";
-          } catch {
-            return false;
-          }
-        };
-        const first = preferred ? this.#externalAdapters.get(preferred) : undefined;
-        if (
-          preferred &&
-          first &&
-          (await ready(first)) &&
-          this.#externalAdapters.get(preferred) === first
-        )
-          return preferred;
-
-        // Keep parallel discovery and registration order. A lower-priority adapter
-        // must not hold the Role seed lock after a usable one has been found.
-        const candidates = [...this.#externalAdapters.entries()]
-          .filter(([, adapter]) => adapter !== first)
-          .map(([id, adapter]) => ({ id, adapter, available: ready(adapter) }));
-        for (const { id, adapter, available } of candidates) {
-          if ((await available) && this.#externalAdapters.get(id) === adapter) return id;
-        }
-        return undefined;
-      },
-    });
+      isClosed: () => this.#closeRequested,
+      waitForPlugins: () => this.#waitForPlugins(),
+      preferredHarness: async () =>
+        (await this.#preferences.get("external").catch(() => null))?.values.newThread?.lastHarness,
+      adapters: this.#externalAdapters,
+    }));
     this.#externalRuntime = new ExternalThreadRuntime({
       cachedCatalog: async (id) => {
         const cached = await this.#options.availabilityCache?.get(id);
@@ -2556,6 +2532,7 @@ export class AppServerHost {
       roles: this.#roles,
       roleCatalog: this.#roleCatalog,
       notifyRolesChanged: () => this.#notifyRolesChanged(),
+      onRolesSummaryRefresh: () => this.#refreshRolesSummary(),
       ...uiCardsBridge.createHostControlDispatchers({
         proxy: groupProxy,
         requestParams: requestObject,
@@ -3027,6 +3004,7 @@ export class AppServerHost {
     void this.#writer
       .json({ method: ROLES_CHANGED_EVENT, params: {} })
       .catch((error: unknown) => this.#diagnose(error));
+    void this.#refreshRolesSummary();
   }
 
   async #prepareHarnessAuthMutation(
@@ -3169,6 +3147,7 @@ export class AppServerHost {
           .json({ method: HARNESS_INSPECTION_CHANGED_METHOD, params: { harnessId } })
           .catch((error) => this.#diagnose(error));
       });
+      void this.#refreshRolesSummary();
       // Only a forced account refresh publishes here; cached reads stay silent, so the
       // silent re-reads it triggers cannot feed back into another refresh.
       this.#unsubscribeAccountInspections = this.#accountInspections.subscribe((harnessId) => {

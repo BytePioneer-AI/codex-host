@@ -251,6 +251,7 @@ export interface DesktopControlRequestHost {
   roles: RoleStore;
   roleCatalog?: RoleCatalogService;
   notifyRolesChanged?: () => void;
+  onRolesSummaryRefresh?: () => Promise<void> | void;
   handleGroupRequest(request: JsonRpcRequest, origin?: HostRequestOrigin): Promise<void>;
   handleScheduleRequest(request: JsonRpcRequest): Promise<void>;
   handleUiCardsRequest(request: JsonRpcRequest): Promise<void>;
@@ -386,6 +387,7 @@ export class DesktopControlRequests {
             this.#host.roles,
             this.#host.roleCatalog,
             this.#host.notifyRolesChanged,
+            this.#host.onRolesSummaryRefresh,
           ),
         );
       });

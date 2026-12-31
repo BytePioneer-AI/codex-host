@@ -26,6 +26,25 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/Theme.Codexhost">
         <activity android:name=".ComputersActivity" android:exported="false" />
+        <!-- Let the system splash use the selected icon without disabling the task root. -->
+        <activity-alias
+            android:name=".ComputersOtterWhite"
+            android:targetActivity=".ComputersActivity"
+            android:exported="false"
+            android:icon="@mipmap/ic_launcher_otter_white"
+            android:roundIcon="@mipmap/ic_launcher_otter_white" />
+        <activity-alias
+            android:name=".ComputersOtterWave"
+            android:targetActivity=".ComputersActivity"
+            android:exported="false"
+            android:icon="@mipmap/ic_launcher_otter_wave"
+            android:roundIcon="@mipmap/ic_launcher_otter_wave" />
+        <activity-alias
+            android:name=".ComputersOtterMidnight"
+            android:targetActivity=".ComputersActivity"
+            android:exported="false"
+            android:icon="@mipmap/ic_launcher_otter_midnight"
+            android:roundIcon="@mipmap/ic_launcher_otter_midnight" />
         <!-- Some launchers finish the activity that was started through a disabled alias. -->
         <activity
             android:name=".LauncherActivity"

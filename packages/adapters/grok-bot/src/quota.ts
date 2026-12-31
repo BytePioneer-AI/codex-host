@@ -600,6 +600,7 @@ export class GrokBotQuotaController {
   invalidate(): void {
     this.#generation += 1;
     this.#cache = null;
+    this.#meEmailBySlot.clear();
     this.#inFlightAllowRefresh = null;
     this.#inFlightNoRefresh = null;
     this.#abortController.abort();
@@ -608,7 +609,6 @@ export class GrokBotQuotaController {
 
   close(): void {
     this.invalidate();
-    this.#meEmailBySlot.clear();
   }
 
   #readValidCacheSync(): CachedQuotaEntry | null {
@@ -747,6 +747,7 @@ export class GrokBotQuotaController {
 
   async #fetchWithSlot(
     slot: GrokActiveSlotSummary,
+    generation: number,
     signal: AbortSignal,
   ): Promise<{
     usageStatus: Record<string, unknown>;
@@ -768,7 +769,7 @@ export class GrokBotQuotaController {
     ]);
 
     const meEmail = extractMeEmail(me);
-    if (meEmail) {
+    if (meEmail && !signal.aborted && generation === this.#generation) {
       this.#meEmailBySlot.set(slot.slotId, meEmail);
     }
 
@@ -822,7 +823,7 @@ export class GrokBotQuotaController {
       | undefined;
 
     try {
-      payload = await this.#fetchWithSlot(slot, signal);
+      payload = await this.#fetchWithSlot(slot, generation, signal);
     } catch (error) {
       if (
         !allowCredentialRefresh ||
@@ -852,7 +853,7 @@ export class GrokBotQuotaController {
         revision: refreshed.revision,
       };
       try {
-        payload = await this.#fetchWithSlot(slot, signal);
+        payload = await this.#fetchWithSlot(slot, generation, signal);
       } catch {
         return null;
       }

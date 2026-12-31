@@ -758,4 +758,63 @@ describe("GrokBotAdapter quota integration, safety red lines, caching, and event
     expect(adapter.credits()).toBeNull();
     expect(adapter.balance()).toBeNull();
   });
+
+  it("clears cached GetMe email when replacing credentials in the same slot", async () => {
+    let activeMeEmail = "old-account@example.com";
+    let meCalls = 0;
+
+    server.onHttp = (_req, url) => {
+      if (url.pathname === "/aiserver.v1.DashboardService/GetSandUsageStatus") {
+        return {
+          body: {
+            usagePercent: 18,
+            grokPlanLabel: "SuperGrok",
+          },
+        };
+      }
+      if (url.pathname === "/aiserver.v1.DashboardService/GetMe") {
+        meCalls += 1;
+        return { body: { email: activeMeEmail } };
+      }
+      if (url.pathname.startsWith("/aiserver.v1.DashboardService/")) {
+        return { body: {} };
+      }
+      return undefined;
+    };
+
+    const jwtOld = makeFakeJwt({ sub: "acct-old", exp: Math.floor(nowMs / 1000) + 3600 });
+    const jwtNew = makeFakeJwt({ sub: "acct-new", exp: Math.floor(nowMs / 1000) + 3600 });
+
+    const firstLogin = await signIn({
+      accessToken: jwtOld,
+      refreshToken: "r-old",
+      label: "Shared Slot",
+      addAsNewSlot: false,
+    });
+    const slotId = firstLogin.activeAccountId!;
+
+    const firstSnapshot = await adapter.inspectAccount();
+    expect(firstSnapshot?.email).toBe("old-account@example.com");
+    expect(meCalls).toBe(1);
+
+    // Re-login on the same slot with a different email-less token
+    activeMeEmail = "new-account@example.com";
+    const secondLogin = await signIn({
+      accessToken: jwtNew,
+      refreshToken: "r-new",
+      label: "Shared Slot",
+      addAsNewSlot: false,
+    });
+    expect(secondLogin.activeAccountId).toBe(slotId);
+
+    const secondSnapshot = await adapter.inspectAccount();
+    expect(meCalls).toBe(2);
+    expect(secondSnapshot?.email).toBe("new-account@example.com");
+
+    const authStatus = await adapter.auth.handle({
+      harnessId: GROK_BOT_HARNESS_ID,
+      action: "status",
+    });
+    expect(authStatus.accounts.find((a) => a.id === slotId)?.email).toBe("new-account@example.com");
+  });
 });

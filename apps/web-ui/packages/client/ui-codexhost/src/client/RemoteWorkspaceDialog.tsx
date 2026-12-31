@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type DragEvent,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -31,6 +32,7 @@ import {
   Tooltip,
   type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { canPickNativeDirectory, pickNativeDirectory } from "@deepseek-ai/dsh-client-store";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   MAX_WORKSPACE_ROOT_PATHS,
@@ -72,6 +74,14 @@ import {
   MultiRootEngineSupportStrip,
   WorkspaceDefaultHarnessSection,
 } from "./WorkspaceDefaultHarnessSection.tsx";
+import { BrowserDisclosure, NativeFolderDropzone } from "./NativeFolderDropzone.tsx";
+import {
+  canDropNativeFolder,
+  extractDroppedFolderLookups,
+  hasDraggedFiles,
+  mergeDroppedWorkspaceFolders,
+  resolveDroppedFolderPaths,
+} from "./native-folder-drop.ts";
 
 export { RemoteWorkspaceDialogController, type RemoteWorkspaceDialogFace };
 import css from "./RemoteWorkspaceDialog.module.css";
@@ -149,6 +159,8 @@ export function RemoteWorkspaceDialog({
   const [harnessId, setHarnessId] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
+  const [pickingNative, setPickingNative] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [sectionMoveErrorToast, setSectionMoveErrorToast] = useState(false);
 
@@ -156,6 +168,16 @@ export function RemoteWorkspaceDialog({
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const nameInputId = useId();
   const hostSelectedByUserRef = useRef(false);
+  const dialogSessionRef = useRef(0);
+  const dragDepthRef = useRef(0);
+  const openRef = useRef(state.open);
+  openRef.current = state.open;
+  const isEditRef = useRef(isEdit);
+  isEditRef.current = isEdit;
+  const selectedHostRef = useRef(selectedHost);
+  selectedHostRef.current = selectedHost;
+  const rootPathsRef = useRef(rootPaths);
+  rootPathsRef.current = rootPaths;
 
   const loadPeers = useCallback(
     (openOptions: CreateWorkspaceOpenOptions, cancelledRef: { current: boolean }): void => {
@@ -187,6 +209,12 @@ export function RemoteWorkspaceDialog({
   );
 
   useEffect(() => {
+    dialogSessionRef.current += 1;
+    dragDepthRef.current = 0;
+    setPickingNative(false);
+    setDragActive(false);
+    setBrowsing(false);
+    setReplaceIndex(null);
     if (!state.open) return;
     const cancelledRef = { current: false };
     hostSelectedByUserRef.current = false;
@@ -225,6 +253,7 @@ export function RemoteWorkspaceDialog({
           if (!abort.signal.aborted) setSettingsLoadFailed(true);
         });
       return () => {
+        dialogSessionRef.current += 1;
         abort.abort();
       };
     }
@@ -249,6 +278,7 @@ export function RemoteWorkspaceDialog({
     );
 
     return () => {
+      dialogSessionRef.current += 1;
       cancelledRef.current = true;
     };
   }, [
@@ -303,6 +333,8 @@ export function RemoteWorkspaceDialog({
   );
 
   const isLocal = isEdit || selectedHost === LOCAL_HOST_TARGET;
+  const nativePickerAvailable = isLocal && canPickNativeDirectory();
+  const nativeDropAvailable = isLocal && canDropNativeFolder();
   const isRemotePeerConnected =
     activePeer !== null && activePeer.enabled && activePeer.state === "connected";
   const canStartProjectless =
@@ -315,6 +347,20 @@ export function RemoteWorkspaceDialog({
   const isWaitingForInitialPeer = !isLocal && activePeer === null && peersLoading;
   const isRemotePeerOffline = !isLocal && !isWaitingForInitialPeer && !isRemotePeerConnected;
   const canBrowseActiveHost = isLocal ? listLocalDirectory !== undefined : isRemotePeerConnected;
+  const canPickFolderForActiveHost = canBrowseActiveHost || nativePickerAvailable;
+  const interactionLocked = submitting || pickingNative;
+  const canAcceptFolderDrop =
+    nativeDropAvailable &&
+    !interactionLocked &&
+    !browsing &&
+    rootPaths.length < MAX_WORKSPACE_ROOT_PATHS;
+
+  useEffect(() => {
+    if (!canAcceptFolderDrop && dragActive) {
+      dragDepthRef.current = 0;
+      setDragActive(false);
+    }
+  }, [canAcceptFolderDrop, dragActive]);
 
   const effectivePrimaryPath = rootPaths[0] ?? (browsing ? browserCandidatePath : "");
   const effectiveFolderName = useMemo(
@@ -408,10 +454,11 @@ export function RemoteWorkspaceDialog({
   }
 
   const close = (): void => {
-    if (!submitting) controller.close();
+    if (!interactionLocked) controller.close();
   };
 
   const handleSelectHost = (nextId: string): void => {
+    if (interactionLocked) return;
     setHostMenuOpen(false);
     if (nextId === MANAGE_REMOTE_HOSTS_ID) {
       controller.close();
@@ -419,6 +466,9 @@ export function RemoteWorkspaceDialog({
       return;
     }
     if (nextId === selectedHost) return;
+    dialogSessionRef.current += 1;
+    dragDepthRef.current = 0;
+    setDragActive(false);
     hostSelectedByUserRef.current = true;
     setSelectedHost(nextId);
     setRootPaths([]);
@@ -443,7 +493,8 @@ export function RemoteWorkspaceDialog({
   };
 
   const handleOpenBrowser = (startPath?: string, nextReplaceIndex: number | null = null): void => {
-    if (!canBrowseActiveHost || submitting) return;
+    if (!canBrowseActiveHost || interactionLocked) return;
+    hostSelectedByUserRef.current = true;
     setFolderNotice(null);
     setSubmitError(null);
     setSectionMoveErrorToast(false);
@@ -453,7 +504,7 @@ export function RemoteWorkspaceDialog({
     setBrowsing(true);
   };
 
-  const handleConfirmFolder = (pickedPath: string): void => {
+  const applyConfirmedFolder = (pickedPath: string, targetReplaceIndex: number | null): void => {
     const trimmed = pickedPath.trim();
     if (!trimmed) return;
     if (!isLocal) {
@@ -467,7 +518,7 @@ export function RemoteWorkspaceDialog({
     }
     const key = workspaceRootPathKey(trimmed);
     const duplicate = rootPaths.some(
-      (existing, index) => index !== replaceIndex && workspaceRootPathKey(existing) === key,
+      (existing, index) => index !== targetReplaceIndex && workspaceRootPathKey(existing) === key,
     );
     if (duplicate) {
       setFolderNotice(t("createWorkspace.duplicateFolder"));
@@ -475,14 +526,18 @@ export function RemoteWorkspaceDialog({
       setReplaceIndex(null);
       return;
     }
-    if (replaceIndex === null && rootPaths.length >= MAX_WORKSPACE_ROOT_PATHS) {
+    if (targetReplaceIndex === null && rootPaths.length >= MAX_WORKSPACE_ROOT_PATHS) {
       setFolderNotice(t("createWorkspace.tooManyFolders", { max: MAX_WORKSPACE_ROOT_PATHS }));
       setBrowsing(false);
       return;
     }
     setRootPaths((previous) => {
-      if (replaceIndex !== null && replaceIndex >= 0 && replaceIndex < previous.length) {
-        return previous.map((entry, idx) => (idx === replaceIndex ? trimmed : entry));
+      if (
+        targetReplaceIndex !== null &&
+        targetReplaceIndex >= 0 &&
+        targetReplaceIndex < previous.length
+      ) {
+        return previous.map((entry, idx) => (idx === targetReplaceIndex ? trimmed : entry));
       }
       return [...previous, trimmed];
     });
@@ -494,8 +549,138 @@ export function RemoteWorkspaceDialog({
     setSectionMoveErrorToast(false);
   };
 
+  const handleConfirmFolder = (pickedPath: string): void => {
+    applyConfirmedFolder(pickedPath, replaceIndex);
+  };
+
+  const handleFolderDragEnter = (event: DragEvent<HTMLElement>): void => {
+    if (!nativeDropAvailable || !hasDraggedFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!canAcceptFolderDrop) return;
+    dragDepthRef.current += 1;
+    setDragActive(true);
+  };
+
+  const handleFolderDragOver = (event: DragEvent<HTMLElement>): void => {
+    if (!nativeDropAvailable || !hasDraggedFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!canAcceptFolderDrop) {
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
+      return;
+    }
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    if (!dragActive) setDragActive(true);
+  };
+
+  const handleFolderDragLeave = (event: DragEvent<HTMLElement>): void => {
+    if (!nativeDropAvailable) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragActive(false);
+  };
+
+  const handleFolderDrop = (event: DragEvent<HTMLElement>): void => {
+    if (!nativeDropAvailable) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepthRef.current = 0;
+    setDragActive(false);
+    if (interactionLocked || browsing) return;
+    if (rootPathsRef.current.length >= MAX_WORKSPACE_ROOT_PATHS) {
+      setFolderNotice(t("createWorkspace.tooManyFolders", { max: MAX_WORKSPACE_ROOT_PATHS }));
+      return;
+    }
+
+    const { lookups, ignoredNonDirectoryCount } = extractDroppedFolderLookups(event.dataTransfer);
+    if (lookups.length === 0) {
+      if (ignoredNonDirectoryCount > 0) {
+        setFolderNotice(t("createWorkspace.dropFolderOnly"));
+      }
+      return;
+    }
+
+    hostSelectedByUserRef.current = true;
+    const requestSession = dialogSessionRef.current;
+    const requestHost = isEdit ? LOCAL_HOST_TARGET : selectedHost;
+
+    void resolveDroppedFolderPaths(lookups).then((resolvedPaths) => {
+      if (dialogSessionRef.current !== requestSession || !openRef.current) return;
+      if (!isEditRef.current && selectedHostRef.current !== requestHost) return;
+
+      if (resolvedPaths.length === 0) {
+        setFolderNotice(
+          ignoredNonDirectoryCount > 0
+            ? t("createWorkspace.dropFolderOnly")
+            : t("createWorkspace.dropFolderUnavailable"),
+        );
+        return;
+      }
+
+      const merged = mergeDroppedWorkspaceFolders(
+        rootPathsRef.current,
+        resolvedPaths,
+        MAX_WORKSPACE_ROOT_PATHS,
+      );
+      if (merged.addedPaths.length > 0) {
+        const nextList = [...merged.nextPaths];
+        rootPathsRef.current = nextList;
+        setRootPaths(nextList);
+        setBrowserCandidatePath(merged.addedPaths.at(-1) ?? "");
+        setReplaceIndex(null);
+        setProjectless(false);
+        setSubmitError(null);
+        setSectionMoveErrorToast(false);
+      }
+
+      if (merged.overflowCount > 0) {
+        setFolderNotice(t("createWorkspace.tooManyFolders", { max: MAX_WORKSPACE_ROOT_PATHS }));
+      } else if (merged.addedPaths.length === 0 && merged.duplicateCount > 0) {
+        setFolderNotice(t("createWorkspace.duplicateFolder"));
+      } else if (merged.addedPaths.length > 0) {
+        setFolderNotice(null);
+      }
+    });
+  };
+
+  const handlePickNative = async (
+    defaultPath?: string,
+    nextReplaceIndex: number | null = null,
+  ): Promise<void> => {
+    if (!nativePickerAvailable || interactionLocked) return;
+    hostSelectedByUserRef.current = true;
+    const requestSession = dialogSessionRef.current;
+    const requestHost = isEdit ? LOCAL_HOST_TARGET : selectedHost;
+    setHostMenuOpen(false);
+    setPickingNative(true);
+    setFolderNotice(null);
+    setSubmitError(null);
+    setSectionMoveErrorToast(false);
+    setProjectless(false);
+    try {
+      const picked = await pickNativeDirectory({
+        ...(defaultPath ? { defaultPath } : {}),
+        title: isEdit ? t("workspaceSettings.title") : t("createWorkspace.title"),
+      });
+      if (dialogSessionRef.current !== requestSession || !openRef.current) return;
+      if (!isEditRef.current && selectedHostRef.current !== requestHost) return;
+      if (picked === null) return;
+      applyConfirmedFolder(picked, nextReplaceIndex);
+    } catch (cause: unknown) {
+      if (dialogSessionRef.current !== requestSession || !openRef.current) return;
+      if (!isEditRef.current && selectedHostRef.current !== requestHost) return;
+      setFolderNotice(extractErrorMessage(cause));
+    } finally {
+      if (dialogSessionRef.current === requestSession) {
+        setPickingNative(false);
+      }
+    }
+  };
+
   const handleSetPrimaryFolder = (index: number): void => {
-    if (index <= 0 || index >= rootPaths.length) return;
+    if (interactionLocked || index <= 0 || index >= rootPaths.length) return;
     setFolderNotice(null);
     setSubmitError(null);
     setRootPaths((previous) => {
@@ -505,7 +690,7 @@ export function RemoteWorkspaceDialog({
   };
 
   const handleRemoveFolder = (index: number): void => {
-    if (isEdit && rootPaths.length <= 1) return;
+    if (interactionLocked || (isEdit && rootPaths.length <= 1)) return;
     setFolderNotice(null);
     setSubmitError(null);
     setRootPaths((previous) => previous.filter((_, idx) => idx !== index));
@@ -517,8 +702,8 @@ export function RemoteWorkspaceDialog({
   const createPathsToSubmit = rootPaths;
 
   const canSubmit = isEdit
-    ? !submitting && !editUnchanged && !editInvalid
-    : !submitting &&
+    ? !interactionLocked && !editUnchanged && !editInvalid
+    : !interactionLocked &&
       !browsing &&
       !isRemotePeerOffline &&
       !isWaitingForInitialPeer &&
@@ -705,7 +890,7 @@ export function RemoteWorkspaceDialog({
             aria-label={t("createWorkspace.switchHost")}
             aria-haspopup="menu"
             aria-expanded={hostMenuOpen}
-            disabled={submitting}
+            disabled={interactionLocked}
             data-create-workspace-host-trigger=""
             onClick={() => setHostMenuOpen((prev) => !prev)}
           >
@@ -747,7 +932,7 @@ export function RemoteWorkspaceDialog({
           type="button"
           className={css.closeButton}
           aria-label={t("connectDevices.close")}
-          disabled={submitting}
+          disabled={interactionLocked}
           onClick={close}
         >
           <IconCloseOutlineRegular size={15} />
@@ -784,7 +969,7 @@ export function RemoteWorkspaceDialog({
                     className={css.nameInput}
                     data-modal-autofocus=""
                     value={nameDraft}
-                    disabled={submitting}
+                    disabled={interactionLocked}
                     maxLength={255}
                     placeholder={namePlaceholder}
                     onChange={(event) => {
@@ -858,189 +1043,309 @@ export function RemoteWorkspaceDialog({
                       </Button>
                     </div>
                   </div>
-                ) : browsing ? (
-                  <div className={css.browsingCardBody}>
-                    <div className={css.cardTopBar}>
-                      <div className={css.cardTopHost}>{renderHostSwitcher(true)}</div>
-                      <button
-                        type="button"
-                        className={css.cardLinkBtn}
-                        disabled={submitting}
-                        onClick={() => {
-                          setBrowsing(false);
-                          setReplaceIndex(null);
-                        }}
-                      >
-                        {t("createWorkspace.collapseBrowser")}
-                      </button>
-                    </div>
-                    <WorkspaceDirectoryBrowser
-                      hostKey={isLocal ? LOCAL_HOST_TARGET : (activePeer?.peerId ?? selectedHost)}
-                      initialPath={browserInitialPath}
-                      disabled={submitting}
-                      listDirs={listActiveDirs}
-                      createDir={createActiveDir}
-                      onCandidatePathChange={setBrowserCandidatePath}
-                      onConfirmFolder={handleConfirmFolder}
-                      t={t}
-                    />
-                  </div>
-                ) : rootPaths.length > 0 ? (
-                  <div className={css.selectedCardBody}>
-                    <div className={css.cardTopBar}>
-                      <div className={css.cardTopHost}>{renderHostSwitcher(true)}</div>
-                      {isLocal && rootPaths.length > 1 && (
-                        <span className={css.folderCountBadge}>
-                          {t("workspaceSettings.folderCount", { count: rootPaths.length })}
-                        </span>
-                      )}
-                    </div>
-                    <div className={css.folderStack} data-workspace-settings-folders="">
-                      {rootPaths.map((folderPath, index) => {
-                        const isPrimary = index === 0;
-                        const showPrimaryBadge =
-                          isLocal && (isEdit || rootPaths.length > 1) && isPrimary;
-                        const canRemove = isEdit ? rootPaths.length > 1 : true;
-                        const showChange = !isEdit && rootPaths.length === 1;
-                        return (
-                          <div
-                            key={folderPath}
-                            className={css.selectedFolderRow}
-                            data-workspace-folder-row=""
-                            data-primary={isPrimary ? "true" : undefined}
-                          >
-                            <span className={css.selectedFolderIcon} aria-hidden="true">
-                              <IconFolderCloseRegular size={17} />
-                            </span>
-                            <div className={css.selectedFolderCopy}>
-                              <div className={css.selectedFolderHeading}>
-                                <span className={css.selectedFolderName}>
-                                  {folderBasename(folderPath)}
+                ) : (
+                  <>
+                    {!browsing &&
+                      (rootPaths.length > 0 ? (
+                        <div
+                          className={css.selectedCardBody}
+                          onDragEnter={handleFolderDragEnter}
+                          onDragOver={handleFolderDragOver}
+                          onDragLeave={handleFolderDragLeave}
+                          onDrop={handleFolderDrop}
+                        >
+                          <div className={css.cardTopBar}>
+                            <div className={css.cardTopHost}>{renderHostSwitcher(true)}</div>
+                            <div className={css.cardTopActions}>
+                              {isLocal && rootPaths.length > 1 && (
+                                <span className={css.folderCountBadge}>
+                                  {t("workspaceSettings.folderCount", { count: rootPaths.length })}
                                 </span>
-                                {showPrimaryBadge && (
-                                  <span className={css.primaryBadge}>
-                                    {t("createWorkspace.primaryBadge")}
-                                  </span>
-                                )}
-                              </div>
-                              <div className={css.selectedFolderPath} title={folderPath}>
-                                {folderPath}
-                              </div>
-                            </div>
-                            <div className={css.selectedFolderActions}>
-                              {showChange && (
+                              )}
+                              {nativePickerAvailable && canBrowseActiveHost && (
                                 <button
                                   type="button"
-                                  className={css.changeBtn}
-                                  disabled={submitting || !canBrowseActiveHost}
-                                  onClick={() => handleOpenBrowser(folderPath, 0)}
-                                >
-                                  {t("createWorkspace.changeFolder")}
-                                </button>
-                              )}
-                              {isLocal && !isPrimary && (
-                                <button
-                                  type="button"
-                                  className={css.changeBtn}
-                                  disabled={submitting}
-                                  onClick={() => handleSetPrimaryFolder(index)}
-                                >
-                                  {t("createWorkspace.setPrimary")}
-                                </button>
-                              )}
-                              {canRemove && (
-                                <Tooltip
-                                  label={
-                                    !isEdit && rootPaths.length === 1
-                                      ? t("createWorkspace.clearFolder")
-                                      : t("createWorkspace.removeFolder")
+                                  className={css.cardLinkBtn}
+                                  disabled={interactionLocked}
+                                  data-create-workspace-manual-browse=""
+                                  onClick={() =>
+                                    handleOpenBrowser(
+                                      rootPaths.length === 1 && !isEdit
+                                        ? rootPaths[0]
+                                        : parentDirectoryOf(rootPaths.at(-1)),
+                                      rootPaths.length === 1 && !isEdit ? 0 : null,
+                                    )
                                   }
-                                  side="top"
-                                  delayMs={400}
                                 >
-                                  <button
-                                    type="button"
-                                    className={css.clearFolderBtn}
-                                    aria-label={
-                                      !isEdit && rootPaths.length === 1
-                                        ? t("createWorkspace.clearFolder")
-                                        : t("createWorkspace.removeFolder")
-                                    }
-                                    disabled={submitting}
-                                    onClick={() => handleRemoveFolder(index)}
-                                  >
-                                    <IconCloseOutlineRegular size={13} />
-                                  </button>
-                                </Tooltip>
+                                  {t("createWorkspace.browseManually")}
+                                </button>
                               )}
                             </div>
                           </div>
-                        );
-                      })}
-                      {isLocal && canBrowseActiveHost && (
-                        <button
-                          type="button"
-                          className={css.addMoreFolderBtn}
-                          disabled={submitting}
-                          data-create-workspace-add-folder=""
-                          data-workspace-settings-add-folder=""
-                          onClick={() =>
-                            handleOpenBrowser(parentDirectoryOf(rootPaths.at(-1)), null)
-                          }
-                        >
-                          <IconProjectAddOutlineRegular
-                            size={14}
-                            className={css.addFolderPillIcon}
+                          <div className={css.folderStack} data-workspace-settings-folders="">
+                            {rootPaths.map((folderPath, index) => {
+                              const isPrimary = index === 0;
+                              const showPrimaryBadge =
+                                isLocal && (isEdit || rootPaths.length > 1) && isPrimary;
+                              const canRemove = isEdit ? rootPaths.length > 1 : true;
+                              const showChange = !isEdit && rootPaths.length === 1;
+                              return (
+                                <div
+                                  key={folderPath}
+                                  className={css.selectedFolderRow}
+                                  data-workspace-folder-row=""
+                                  data-primary={isPrimary ? "true" : undefined}
+                                >
+                                  <span className={css.selectedFolderIcon} aria-hidden="true">
+                                    <IconFolderCloseRegular size={17} />
+                                  </span>
+                                  <div className={css.selectedFolderCopy}>
+                                    <div className={css.selectedFolderHeading}>
+                                      <span className={css.selectedFolderName}>
+                                        {folderBasename(folderPath)}
+                                      </span>
+                                      {showPrimaryBadge && (
+                                        <span className={css.primaryBadge}>
+                                          {t("createWorkspace.primaryBadge")}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className={css.selectedFolderPath} title={folderPath}>
+                                      {folderPath}
+                                    </div>
+                                  </div>
+                                  <div className={css.selectedFolderActions}>
+                                    {showChange && (
+                                      <button
+                                        type="button"
+                                        className={css.changeBtn}
+                                        disabled={interactionLocked || !canPickFolderForActiveHost}
+                                        onClick={() =>
+                                          nativePickerAvailable
+                                            ? void handlePickNative(folderPath, 0)
+                                            : handleOpenBrowser(folderPath, 0)
+                                        }
+                                      >
+                                        {t("createWorkspace.changeFolder")}
+                                      </button>
+                                    )}
+                                    {isLocal && !isPrimary && (
+                                      <button
+                                        type="button"
+                                        className={css.changeBtn}
+                                        disabled={interactionLocked}
+                                        onClick={() => handleSetPrimaryFolder(index)}
+                                      >
+                                        {t("createWorkspace.setPrimary")}
+                                      </button>
+                                    )}
+                                    {canRemove && (
+                                      <Tooltip
+                                        label={
+                                          !isEdit && rootPaths.length === 1
+                                            ? t("createWorkspace.clearFolder")
+                                            : t("createWorkspace.removeFolder")
+                                        }
+                                        side="top"
+                                        delayMs={400}
+                                      >
+                                        <button
+                                          type="button"
+                                          className={css.clearFolderBtn}
+                                          aria-label={
+                                            !isEdit && rootPaths.length === 1
+                                              ? t("createWorkspace.clearFolder")
+                                              : t("createWorkspace.removeFolder")
+                                          }
+                                          disabled={interactionLocked}
+                                          onClick={() => handleRemoveFolder(index)}
+                                        >
+                                          <IconCloseOutlineRegular size={13} />
+                                        </button>
+                                      </Tooltip>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                            {isLocal && canPickFolderForActiveHost && (
+                              <button
+                                type="button"
+                                className={css.addMoreFolderBtn}
+                                disabled={interactionLocked}
+                                aria-busy={pickingNative || undefined}
+                                data-create-workspace-add-folder=""
+                                data-workspace-settings-add-folder=""
+                                data-drag-active={dragActive ? "true" : undefined}
+                                data-picking={pickingNative ? "true" : undefined}
+                                onClick={() =>
+                                  nativePickerAvailable
+                                    ? void handlePickNative(
+                                        parentDirectoryOf(rootPaths.at(-1)),
+                                        null,
+                                      )
+                                    : handleOpenBrowser(parentDirectoryOf(rootPaths.at(-1)), null)
+                                }
+                              >
+                                {pickingNative ? (
+                                  <StateDot state="ongoing" size={14} inheritColor />
+                                ) : (
+                                  <IconProjectAddOutlineRegular
+                                    size={14}
+                                    className={css.addFolderPillIcon}
+                                  />
+                                )}
+                                <span>
+                                  {pickingNative
+                                    ? t("createWorkspace.choosingFolder")
+                                    : dragActive
+                                      ? t("createWorkspace.dropFolderActive")
+                                      : t("createWorkspace.addAnotherFolder")}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ) : projectlessSelected ? (
+                        <div className={css.emptyCardBody}>
+                          {renderHostSwitcher(false)}
+                          <p className={css.offlineDesc}>
+                            {t("createWorkspace.projectlessSelected")}
+                          </p>
+                          <button
+                            type="button"
+                            className={`${css.cardLinkBtn} ${css.chooseFolderBtn}`}
+                            disabled={interactionLocked}
+                            onClick={() => setProjectless(false)}
+                          >
+                            {t("createWorkspace.chooseFolderInstead")}
+                          </button>
+                        </div>
+                      ) : nativePickerAvailable ? (
+                        <div className={clsx(css.emptyCardBody, css.emptyCardBodyNative)}>
+                          {renderHostSwitcher(false)}
+                          <NativeFolderDropzone
+                            disabled={interactionLocked}
+                            picking={pickingNative}
+                            dragActive={dragActive}
+                            dropSupported={nativeDropAvailable}
+                            onClick={() => void handlePickNative(undefined, null)}
+                            onDragEnter={handleFolderDragEnter}
+                            onDragOver={handleFolderDragOver}
+                            onDragLeave={handleFolderDragLeave}
+                            onDrop={handleFolderDrop}
+                            t={t}
                           />
-                          <span>{t("createWorkspace.addAnotherFolder")}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ) : projectlessSelected ? (
-                  <div className={css.emptyCardBody}>
-                    {renderHostSwitcher(false)}
-                    <p className={css.offlineDesc}>{t("createWorkspace.projectlessSelected")}</p>
-                    <button
-                      type="button"
-                      className={`${css.cardLinkBtn} ${css.chooseFolderBtn}`}
-                      disabled={submitting}
-                      onClick={() => setProjectless(false)}
+                          {canBrowseActiveHost && (
+                            <button
+                              type="button"
+                              className={css.projectlessOption}
+                              disabled={interactionLocked}
+                              data-create-workspace-manual-browse=""
+                              onClick={() => handleOpenBrowser(undefined, null)}
+                            >
+                              {t("createWorkspace.browseManually")}
+                            </button>
+                          )}
+                          {canStartProjectless && (
+                            <button
+                              type="button"
+                              className={css.projectlessOption}
+                              disabled={interactionLocked}
+                              data-create-workspace-projectless=""
+                              onClick={() => setProjectless(true)}
+                            >
+                              {t("createWorkspace.startWithoutFolder")}
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className={css.emptyCardBody}>
+                          {renderHostSwitcher(false)}
+                          {canPickFolderForActiveHost ? (
+                            <button
+                              type="button"
+                              className={css.addFolderPill}
+                              disabled={interactionLocked}
+                              data-create-workspace-add-folder=""
+                              onClick={() => handleOpenBrowser(undefined, null)}
+                            >
+                              <IconProjectAddOutlineRegular
+                                size={15}
+                                className={css.addFolderPillIcon}
+                              />
+                              <span>{t("createWorkspace.addFolderButton")}</span>
+                            </button>
+                          ) : (
+                            <p className={css.offlineDesc}>
+                              {t("createWorkspace.localBrowseUnavailable")}
+                            </p>
+                          )}
+                          {canStartProjectless && (
+                            <button
+                              type="button"
+                              className={css.projectlessOption}
+                              disabled={interactionLocked}
+                              data-create-workspace-projectless=""
+                              onClick={() => setProjectless(true)}
+                            >
+                              {t("createWorkspace.startWithoutFolder")}
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    <BrowserDisclosure
+                      open={browsing && !projectlessSelected}
+                      resetKey={`${state.openToken}:${selectedHost}:${isEdit ? "edit" : "create"}`}
                     >
-                      {t("createWorkspace.chooseFolderInstead")}
-                    </button>
-                  </div>
-                ) : (
-                  <div className={css.emptyCardBody}>
-                    {renderHostSwitcher(false)}
-                    {canBrowseActiveHost ? (
-                      <button
-                        type="button"
-                        className={css.addFolderPill}
-                        disabled={submitting}
-                        data-create-workspace-add-folder=""
-                        onClick={() => handleOpenBrowser(undefined, null)}
-                      >
-                        <IconProjectAddOutlineRegular size={15} className={css.addFolderPillIcon} />
-                        <span>{t("createWorkspace.addFolderButton")}</span>
-                      </button>
-                    ) : (
-                      <p className={css.offlineDesc}>
-                        {t("createWorkspace.localBrowseUnavailable")}
-                      </p>
-                    )}
-                    {canStartProjectless && (
-                      <button
-                        type="button"
-                        className={css.projectlessOption}
-                        disabled={submitting}
-                        data-create-workspace-projectless=""
-                        onClick={() => setProjectless(true)}
-                      >
-                        {t("createWorkspace.startWithoutFolder")}
-                      </button>
-                    )}
-                  </div>
+                      <div className={css.browsingCardBody}>
+                        <div className={css.cardTopBar}>
+                          <div className={css.cardTopHost}>{renderHostSwitcher(true)}</div>
+                          <div className={css.cardTopActions}>
+                            {nativePickerAvailable && (
+                              <button
+                                type="button"
+                                className={css.cardLinkBtn}
+                                disabled={interactionLocked}
+                                data-create-workspace-native-picker=""
+                                onClick={() =>
+                                  void handlePickNative(
+                                    browserCandidatePath || browserInitialPath,
+                                    replaceIndex,
+                                  )
+                                }
+                              >
+                                {t("createWorkspace.useSystemDialog")}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className={css.cardLinkBtn}
+                              disabled={interactionLocked}
+                              onClick={() => {
+                                setBrowsing(false);
+                                setReplaceIndex(null);
+                              }}
+                            >
+                              {t("createWorkspace.collapseBrowser")}
+                            </button>
+                          </div>
+                        </div>
+                        <WorkspaceDirectoryBrowser
+                          hostKey={
+                            isLocal ? LOCAL_HOST_TARGET : (activePeer?.peerId ?? selectedHost)
+                          }
+                          initialPath={browserInitialPath}
+                          disabled={interactionLocked}
+                          listDirs={listActiveDirs}
+                          createDir={createActiveDir}
+                          onCandidatePathChange={setBrowserCandidatePath}
+                          onConfirmFolder={handleConfirmFolder}
+                          t={t}
+                        />
+                      </div>
+                    </BrowserDisclosure>
+                  </>
                 )}
               </div>
 
@@ -1094,7 +1399,7 @@ export function RemoteWorkspaceDialog({
             variant="ghost"
             size="sm"
             className={css.removeWorkspaceBtn}
-            disabled={submitting}
+            disabled={interactionLocked}
             onClick={handleRemoveWorkspace}
           >
             {t("workspaceSettings.removeWorkspace")}
@@ -1106,7 +1411,7 @@ export function RemoteWorkspaceDialog({
             variant="ghost"
             size="sm"
             className={css.cancelBtn}
-            disabled={submitting}
+            disabled={interactionLocked}
             onClick={close}
           >
             {t("connectDevices.cancel")}

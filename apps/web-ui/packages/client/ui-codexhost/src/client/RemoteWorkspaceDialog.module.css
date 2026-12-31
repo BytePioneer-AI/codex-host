@@ -188,6 +188,157 @@
   text-align: center;
 }
 
+.emptyCardBodyNative {
+  gap: 12px;
+  padding: 16px 18px 14px;
+}
+
+/* Native dashed hairline dropzone card (local desktop shell picker + folder drop) */
+.nativeDropzone {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 112px;
+  padding: 18px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border: 1px dashed var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-md);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 2%, transparent);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.nativeDropzone:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 58%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 4%, transparent);
+}
+
+.nativeDropzone:active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale));
+}
+
+.nativeDropzone[data-drag-active="true"] {
+  border-color: var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent);
+}
+
+.nativeDropzone:disabled {
+  cursor: default;
+}
+
+.nativeDropzone:disabled:not([data-picking="true"]) {
+  opacity: 0.55;
+}
+
+.nativeDropzone[data-picking="true"] {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 40%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 3%, transparent);
+}
+
+.nativeDropBadge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: var(--dsw-control-shadow);
+  color: var(--dsw-alias-label-secondary);
+  transition:
+    transform var(--dsw-duration-fast) var(--dsw-ease-out),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.nativeDropzone:hover:not(:disabled) .nativeDropBadge,
+.nativeDropzone[data-drag-active="true"] .nativeDropBadge {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 38%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 9%, var(--dsw-alias-bg-layer-1));
+  color: var(--dsw-alias-brand-primary);
+}
+
+.nativeDropzone[data-picking="true"] .nativeDropBadge {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 32%, transparent);
+  color: var(--dsw-alias-brand-primary);
+}
+
+.nativeDropIcon {
+  flex: none;
+}
+
+.nativeDropCopy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.nativeDropTitle {
+  font: var(--dsw-font-xs-13);
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  transition: color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.nativeDropzone[data-drag-active="true"] .nativeDropTitle {
+  color: var(--dsw-alias-brand-primary);
+}
+
+.nativeDropHint {
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* Smooth grid-template-rows + opacity disclosure for inline directory browser */
+.browserDisclosure {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--dsw-duration-normal) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.browserDisclosure[data-phase="entering"],
+.browserDisclosure[data-phase="closing"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.browserDisclosure[data-phase="closing"] {
+  pointer-events: none;
+}
+
+.browserDisclosureClosing {
+  border-top: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+}
+
+.browserDisclosureInner {
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.browserDisclosure[data-phase="open"] .browserDisclosureInner {
+  overflow: visible;
+}
+
 .browsingCardBody,
 .selectedCardBody {
   display: flex;
@@ -211,6 +362,13 @@
   display: flex;
   align-items: center;
   margin-left: -6px;
+}
+
+.cardTopActions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 /* Inline machine switcher trigger: "在 [此电脑 / 美 VPS ⌄] 上添加文件夹" */
@@ -455,6 +613,17 @@
 }
 
 /* Selected folder summary state */
+@keyframes folderRowEnter {
+  from {
+    opacity: 0;
+    transform: translateY(var(--dsw-enter-offset));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .selectedFolderRow {
   display: flex;
   align-items: center;
@@ -464,6 +633,10 @@
   border-radius: 11px;
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 2.5%, transparent);
   min-width: 0;
+  animation: folderRowEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
+  transition:
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .selectedFolderIcon {
@@ -1082,7 +1255,8 @@
   transition:
     background-color var(--dsw-duration-fast) var(--dsw-ease-out),
     border-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    color var(--dsw-duration-fast) var(--dsw-ease-out);
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
 .addMoreFolderBtn:hover:not(:disabled) {
@@ -1091,9 +1265,25 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.addMoreFolderBtn:active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale));
+}
+
+.addMoreFolderBtn[data-drag-active="true"] {
+  border-color: var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent);
+  color: var(--dsw-alias-brand-primary);
+}
+
 .addMoreFolderBtn:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.addMoreFolderBtn[data-picking="true"] {
+  opacity: 0.85;
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 40%, transparent);
+  color: var(--dsw-alias-brand-primary);
 }
 
 .addMoreFolderBtn:focus-visible,
@@ -1239,6 +1429,7 @@
 /* Focus rings */
 .hostTrigger:focus-visible,
 .addFolderPill:focus-visible,
+.nativeDropzone:focus-visible,
 .changeBtn:focus-visible,
 .cardLinkBtn:focus-visible,
 .projectlessOption:focus-visible,
@@ -1289,6 +1480,15 @@
   .emptyCardBody {
     min-height: 128px;
     padding: 20px 14px;
+  }
+
+  .emptyCardBodyNative {
+    padding: 14px;
+  }
+
+  .nativeDropzone {
+    min-height: 104px;
+    padding: 16px 12px;
   }
 
   .browserBox {
@@ -1363,6 +1563,13 @@
   .nameInputBox,
   .hostTrigger,
   .addFolderPill,
+  .nativeDropzone,
+  .nativeDropBadge,
+  .nativeDropTitle,
+  .addMoreFolderBtn,
+  .selectedFolderRow,
+  .browserDisclosure,
+  .browserDisclosureInner,
   .changeBtn,
   .cardLinkBtn,
   .clearFolderBtn,
@@ -1372,5 +1579,11 @@
   .dirEnterBtn,
   .hiddenToggle {
     transition: none;
+    animation: none;
+  }
+
+  .nativeDropzone:hover:not(:disabled) .nativeDropBadge,
+  .nativeDropzone[data-drag-active="true"] .nativeDropBadge {
+    transform: none;
   }
 }

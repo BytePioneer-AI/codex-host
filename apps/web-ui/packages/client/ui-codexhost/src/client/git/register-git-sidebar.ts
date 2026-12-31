@@ -7,6 +7,7 @@
  * - Non-conflicting `workspace.git` keyboard shortcut
  * - Native `conversation.input` composer bridge for diff comments & AI commit message prompts
  */
+import { canPickNativeDirectory, pickNativeDirectory } from "@deepseek-ai/dsh-client-store";
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import type { ShortcutCommandId } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { InputActions, SessionInput } from "@deepseek-ai/dsh-client-ui-conversation/client";
@@ -171,18 +172,24 @@ export function registerGitSidebar(ctx: ClientContext, sharedStore?: GitStoreHan
       }
       return uiWorkspace.listDirectory(path, signal);
     },
-    pickDirectory: () => {
+    pickDirectory: (options) => {
+      if (canPickNativeDirectory()) {
+        return pickNativeDirectory({
+          ...(options?.defaultPath ? { defaultPath: options.defaultPath } : {}),
+          title: t("repos.addModalTitle"),
+        });
+      }
       const uiWorkspace = ctx.get("uiWorkspace");
       if (!uiWorkspace || typeof uiWorkspace.pickDirectory !== "function") {
         return Promise.resolve(null);
       }
-      return uiWorkspace.pickDirectory();
+      return uiWorkspace.pickDirectory(options);
     },
     canBrowseDirectories: () => {
       const uiWorkspace = ctx.get("uiWorkspace");
       return typeof uiWorkspace?.listDirectory === "function";
     },
-    canPickNativeDirectory: () => false,
+    canPickNativeDirectory: () => canPickNativeDirectory(),
   };
 
   ctx.effect(

@@ -15,6 +15,7 @@ import {
   type NotificationSendPayload,
   type NotificationSoundPatch,
   type NotificationStreamHandoffPayload,
+  type PickDirectoryOptions,
   type SidebarBrowserBounds,
   type SidebarBrowserNavAction,
   type ZoomStatePayload,
@@ -81,6 +82,7 @@ export interface ShellIpcBindingState {
   readonly sidebarBrowserVersion: number;
   allowForeground(): boolean;
   listSystemFonts(): Promise<string[]>;
+  pickDirectory?: (options?: PickDirectoryOptions) => Promise<string | null>;
   getPage(): ShellPage;
   setPage(next: ShellPage): void;
   getHomeLogin(): string | null;
@@ -542,6 +544,8 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
         : ctx.cookieImport.removeImportedSite(params.site),
     sidebarBrowserImportFindOffer: (url) => ctx.cookieImport.findOffer(url),
 
+    shellPickDirectory: (options) =>
+      ctx.pickDirectory ? ctx.pickDirectory(options) : Promise.resolve(null),
     listSystemFonts: () => ctx.listSystemFonts(),
   };
 }

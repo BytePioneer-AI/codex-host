@@ -14,8 +14,11 @@ import type {
   SessionListState,
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import {
+  canPickNativeDirectory,
   createSnapshotStore,
+  pickNativeDirectory,
   scopeRelayV2StorageKey,
+  type NativePickDirectoryOptions,
   type ObservableSnapshot,
 } from "@deepseek-ai/dsh-client-store";
 import type { SubagentAddress } from "@deepseek-ai/dsh-subagent/client";
@@ -244,24 +247,13 @@ export interface UiWorkspace extends ThreadParentAttachCapability {
    * @param sessionId - Session to unpin.
    */
   unpinSession(sessionId: SessionId): Promise<void>;
-  /**
-   * Open the Host-native directory picker.
-   * @returns the selected directory, or null when cancelled.
-   */
-  pickDirectory(): Promise<string | null>;
-  /**
-   * List one Host directory level.
-   * @param path - directory path; absent selects the Host home.
-   * @param signal - cancellation for a superseded scan.
-   * @returns directory entries and breadcrumb ancestry.
-   */
+  /** True when the desktop shell exposes a local OS-native directory picker. */
+  canPickNativeDirectory?(): boolean;
+  /** Open the Host-native directory picker; returns selected directory or null when cancelled. */
+  pickDirectory(options?: NativePickDirectoryOptions): Promise<string | null>;
+  /** List one Host directory level; absent path selects Host home. */
   listDirectory(path?: string, signal?: AbortSignal): Promise<DirectoryListing>;
-  /**
-   * Create a child directory.
-   * @param path - existing parent directory.
-   * @param name - child directory name.
-   * @returns created absolute path.
-   */
+  /** Create a child directory under an existing parent and return its absolute path. */
   createDirectory(path: string, name: string): Promise<string>;
   /**
    * Bind an external Group Chat room summary source for Pinned and Recent sidebar projection.
@@ -1415,7 +1407,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     await this.workspaces.unpinSession(sessionId);
   }
 
-  async pickDirectory(): Promise<string | null> {
+  readonly canPickNativeDirectory = canPickNativeDirectory;
+
+  async pickDirectory(options?: NativePickDirectoryOptions): Promise<string | null> {
+    if (canPickNativeDirectory()) return pickNativeDirectory(options);
     const result = await this.directoryPicker.pick();
     if (!result.ok) throw new Error(`directory picker failed: ${result.error.message}`);
     return result.value;

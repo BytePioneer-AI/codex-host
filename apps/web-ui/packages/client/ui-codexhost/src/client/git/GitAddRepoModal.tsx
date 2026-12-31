@@ -26,7 +26,7 @@ export interface GitAddRepoModalProps {
   readonly canBrowse: boolean;
   readonly canPickNative: boolean;
   readonly listDirectory?: (path?: string, signal?: AbortSignal) => Promise<GitDirectoryListing>;
-  readonly pickDirectory?: () => Promise<string | null>;
+  readonly pickDirectory?: (options?: { readonly defaultPath?: string }) => Promise<string | null>;
   readonly t: TranslateNS<"codexhostGit">;
   readonly onAdd: (path: string) => Promise<AddRepoOutcome>;
   readonly onClose: () => void;
@@ -45,6 +45,7 @@ export function GitAddRepoModal({
 }: GitAddRepoModalProps): ReactNode {
   const [pathInput, setPathInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [pickingNative, setPickingNative] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [listing, setListing] = useState<GitDirectoryListing | null>(null);
   const [browseLoading, setBrowseLoading] = useState(false);
@@ -52,6 +53,8 @@ export function GitAddRepoModal({
 
   const composingRef = useRef(false);
   const browseAbortRef = useRef<AbortController | null>(null);
+  const openSessionRef = useRef(0);
+  const actionBusy = submitting || pickingNative;
 
   const loadDir = useCallback(
     async (targetPath?: string) => {
@@ -76,6 +79,8 @@ export function GitAddRepoModal({
   );
 
   useEffect(() => {
+    openSessionRef.current += 1;
+    setPickingNative(false);
     if (!open) {
       browseAbortRef.current?.abort();
       return;
@@ -87,6 +92,7 @@ export function GitAddRepoModal({
       void loadDir(workspaceRoot);
     }
     return () => {
+      openSessionRef.current += 1;
       browseAbortRef.current?.abort();
     };
   }, [open, workspaceRoot, canBrowse, listDirectory, loadDir]);
@@ -94,7 +100,7 @@ export function GitAddRepoModal({
   const submitPath = useCallback(
     async (candidate: string) => {
       const trimmed = candidate.trim();
-      if (!trimmed || submitting) return;
+      if (!trimmed || actionBusy) return;
       setSubmitting(true);
       setErrorText(null);
       const outcome = await onAdd(trimmed);
@@ -105,7 +111,7 @@ export function GitAddRepoModal({
         setErrorText(outcome.message);
       }
     },
-    [onAdd, onClose, submitting],
+    [actionBusy, onAdd, onClose],
   );
 
   const handleSubmit = (event: FormEvent): void => {
@@ -124,10 +130,14 @@ export function GitAddRepoModal({
   };
 
   const handlePickNative = async (): Promise<void> => {
-    if (!pickDirectory || submitting) return;
+    if (!pickDirectory || actionBusy) return;
+    const session = openSessionRef.current;
+    const defaultPath = pathInput.trim() || workspaceRoot;
+    setPickingNative(true);
     setErrorText(null);
     try {
-      const picked = await pickDirectory();
+      const picked = await pickDirectory(defaultPath ? { defaultPath } : undefined);
+      if (openSessionRef.current !== session) return;
       if (picked) {
         setPathInput(picked);
         if (canBrowse && listDirectory) {
@@ -135,7 +145,12 @@ export function GitAddRepoModal({
         }
       }
     } catch (error) {
+      if (openSessionRef.current !== session) return;
       setErrorText(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (openSessionRef.current === session) {
+        setPickingNative(false);
+      }
     }
   };
 
@@ -154,13 +169,13 @@ export function GitAddRepoModal({
       className={css.dialog}
       footer={
         <div className={css.footer}>
-          <Button variant="ghost" size="sm" onClick={onClose} disabled={submitting}>
+          <Button variant="ghost" size="sm" onClick={onClose} disabled={actionBusy}>
             {t("group.cancel")}
           </Button>
           <Button
             variant="primary"
             size="sm"
-            disabled={submitting || pathInput.trim().length === 0}
+            disabled={actionBusy || pathInput.trim().length === 0}
             onClick={() => void submitPath(pathInput)}
           >
             {submitting ? t("repos.addingAction") : t("repos.addAction")}
@@ -175,7 +190,7 @@ export function GitAddRepoModal({
             className={css.pathInput}
             data-modal-autofocus=""
             value={pathInput}
-            disabled={submitting}
+            disabled={actionBusy}
             placeholder={t("repos.pathPlaceholder")}
             onChange={(event) => {
               setPathInput(event.target.value);
@@ -194,7 +209,8 @@ export function GitAddRepoModal({
               type="button"
               variant="outline"
               size="sm"
-              disabled={submitting}
+              disabled={actionBusy}
+              data-git-add-repo-native-pick=""
               onClick={() => void handlePickNative()}
             >
               {t("repos.browseNative")}

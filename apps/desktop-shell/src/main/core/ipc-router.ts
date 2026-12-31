@@ -15,6 +15,7 @@ import {
   type NotificationSoundPatch,
   type NotificationSoundPreset,
   type NotificationStreamHandoffPayload,
+  type PickDirectoryOptions,
   type ShellIpcCommand,
   type SidebarBrowserBounds,
   type SidebarBrowserCookieOffer,
@@ -131,6 +132,7 @@ export interface ShellIpcHandlers {
     params: SidebarBrowserImportManageParams,
   ): Promise<SidebarBrowserImportedSiteRecord[]>;
   sidebarBrowserImportFindOffer(url: string): Promise<SidebarBrowserCookieOffer | null>;
+  shellPickDirectory(options?: PickDirectoryOptions): Promise<string | null>;
   listSystemFonts(): Promise<string[]>;
 }
 
@@ -330,6 +332,37 @@ function parseBadgeSessions(raw: unknown): BadgeSession[] {
       ? []
       : [{ sessionId, title, waiting: obj.waiting === true }];
   });
+}
+
+const MAX_PICK_DIRECTORY_PATH_LEN = 4096;
+const MAX_PICK_DIRECTORY_TITLE_LEN = 256;
+
+function parsePickDirectoryOptions(raw: unknown): PickDirectoryOptions {
+  const obj = asRecord(raw);
+  const options: PickDirectoryOptions = {};
+  if (typeof obj.defaultPath === "string") {
+    const trimmed = obj.defaultPath.trim();
+    if (
+      trimmed.length > 0 &&
+      trimmed.length <= MAX_PICK_DIRECTORY_PATH_LEN &&
+      // eslint-disable-next-line no-control-regex
+      !/[\u0000-\u001f\u007f]/.test(trimmed)
+    ) {
+      options.defaultPath = trimmed;
+    }
+  }
+  if (typeof obj.title === "string") {
+    const trimmed = obj.title.trim();
+    if (
+      trimmed.length > 0 &&
+      trimmed.length <= MAX_PICK_DIRECTORY_TITLE_LEN &&
+      // eslint-disable-next-line no-control-regex
+      !/[\u0000-\u001f\u007f]/.test(trimmed)
+    ) {
+      options.title = trimmed;
+    }
+  }
+  return options;
 }
 
 function parseCookieOfferUrl(raw: unknown): string | null {
@@ -541,6 +574,8 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
         const url = parseCookieOfferUrl(args.url);
         return url === null ? null : handlers.sidebarBrowserImportFindOffer(url);
       }
+      case "shell_pick_directory":
+        return handlers.shellPickDirectory(parsePickDirectoryOptions(args));
       case "list_system_fonts":
         return handlers.listSystemFonts();
     }

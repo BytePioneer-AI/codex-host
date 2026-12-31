@@ -1,6 +1,7 @@
 import type { PreloadBootstrapConfig } from "../main/core/types.js";
 import { BUILTIN_NOTIFICATION_SOUNDS } from "../shared/contracts.js";
 import { installNotificationBridge } from "./notification-bridge.js";
+import { installLocalShellBridge } from "./shell-bridge.js";
 
 export interface MainWorldShellEvent {
   type: string;
@@ -41,6 +42,7 @@ export function installMainWorldBridge(
   transport: PreloadBridgeTransport,
   config: PreloadBootstrapConfig,
   installNotifications: typeof installNotificationBridge = installNotificationBridge,
+  installLocalShell: typeof installLocalShellBridge = installLocalShellBridge,
 ): void {
   if (win.top !== win) return;
 
@@ -743,109 +745,10 @@ export function installMainWorldBridge(
         });
       }
 
-      if (supportsSidebarBrowser) {
-        const sidebarListeners = new Set<(payload: Record<string, unknown>) => void>();
-        const normalizeBounds = (bounds: Record<string, unknown> | null | undefined) => ({
-          x: Number(bounds?.x ?? 0),
-          y: Number(bounds?.y ?? 0),
-          width: Number(bounds?.width ?? 0),
-          height: Number(bounds?.height ?? 0),
-          visible: Boolean(bounds?.visible),
-          viewportWidth:
-            typeof bounds?.viewportWidth === "number" && Number.isFinite(bounds.viewportWidth)
-              ? bounds.viewportWidth
-              : win.innerWidth,
-          viewportHeight:
-            typeof bounds?.viewportHeight === "number" && Number.isFinite(bounds.viewportHeight)
-              ? bounds.viewportHeight
-              : win.innerHeight,
-        });
-
-        const dispatchSidebarBrowserEvent = (payload: unknown) => {
-          if (!payload || typeof payload !== "object") return;
-          const ev = payload as Record<string, unknown>;
-          if (typeof ev.tabId !== "string") return;
-          try {
-            win.dispatchEvent(
-              new win.CustomEvent("codexhost:sidebar-browser-state", { detail: ev }),
-            );
-          } catch {}
-          for (const listener of [...sidebarListeners]) {
-            try {
-              listener(ev);
-            } catch {}
-          }
-        };
-
-        win.__codexhostDispatchSidebarBrowserEvent = dispatchSidebarBrowserEvent;
-        win.__codexhostShell = Object.freeze({
-          sidebarBrowser: Object.freeze({
-            version:
-              typeof sidebarBrowserVersion === "number" && Number.isFinite(sidebarBrowserVersion)
-                ? sidebarBrowserVersion
-                : 1,
-            ensure: async (tabId: string, bounds: Record<string, unknown>, url?: string | null) => {
-              await invoke("sidebar_browser_ensure", {
-                tabId: String(tabId ?? ""),
-                bounds: normalizeBounds(bounds),
-                url: typeof url === "string" && url.length > 0 ? url : null,
-              });
-            },
-            navigate: async (tabId: string, url: string) => {
-              await invoke("sidebar_browser_navigate", {
-                tabId: String(tabId ?? ""),
-                url: String(url ?? ""),
-              });
-            },
-            // prettier-ignore
-            setAnnotate: (tabId: string, enabled: boolean) =>
-              invoke("sidebar_browser_set_annotate", { tabId: String(tabId ?? ""), enabled: Boolean(enabled) }),
-            setBounds: async (tabId: string, bounds: Record<string, unknown>) => {
-              await invoke("sidebar_browser_set_bounds", {
-                tabId: String(tabId ?? ""),
-                bounds: normalizeBounds(bounds),
-              });
-            },
-            navAction: async (tabId: string, action: string) => {
-              await invoke("sidebar_browser_nav_action", {
-                tabId: String(tabId ?? ""),
-                action: String(action ?? ""),
-              });
-            },
-            close: async (tabId: string) => {
-              await invoke("sidebar_browser_close", { tabId: String(tabId ?? "") });
-            },
-            subscribe: (listener: (payload: Record<string, unknown>) => void) => {
-              if (typeof listener !== "function") return () => {};
-              sidebarListeners.add(listener);
-              return () => {
-                sidebarListeners.delete(listener);
-              };
-            },
-            cookieImport: Object.freeze({
-              listSources: () => invoke("sidebar_browser_import_list_sources"),
-              listSites: (browserId: string, profileId: string) =>
-                invoke("sidebar_browser_import_list_sites", {
-                  browserId: String(browserId ?? ""),
-                  profileId: String(profileId ?? ""),
-                }),
-              importSites: (browserId: string, profileId: string, sites: readonly string[]) =>
-                invoke("sidebar_browser_import_run", {
-                  browserId: String(browserId ?? ""),
-                  profileId: String(profileId ?? ""),
-                  sites: Array.isArray(sites) ? sites.map((s) => String(s ?? "")) : [],
-                }),
-              cancel: () => invoke("sidebar_browser_import_cancel"),
-              listImported: () => invoke("sidebar_browser_import_manage", { action: "list" }),
-              removeImportedSite: (site: string) =>
-                invoke("sidebar_browser_import_manage", {
-                  action: "remove",
-                  site: String(site ?? ""),
-                }),
-              findOffer: (url: string) =>
-                invoke("sidebar_browser_import_find_offer", { url: String(url ?? "") }),
-            }),
-          }),
+      if (config.isMainWindow !== false) {
+        installLocalShell(win, invoke, {
+          supportsSidebarBrowser: Boolean(supportsSidebarBrowser),
+          sidebarBrowserVersion,
         });
       }
 
@@ -1488,7 +1391,8 @@ export function buildMainWorldBootstrapScript(
     const transport = claimer.claim(${tokenJson});
     if (!transport) return;
     const installNotifications = (win, invoke) => (${installNotificationBridge.toString()})(win, invoke, ${JSON.stringify(BUILTIN_NOTIFICATION_SOUNDS)});
+    const installLocalShell = ${installLocalShellBridge.toString()};
     const install = ${installMainWorldBridge.toString()};
-    install(window, document, transport, ${configJson}, installNotifications);
+    install(window, document, transport, ${configJson}, installNotifications, installLocalShell);
   })();`;
 }

@@ -79,12 +79,19 @@ import { canonicalSessionDirectory } from "./session-directory.js";
 import { modernSessionCapabilities, ModernHarnessSession } from "./session.js";
 import { loadModernSessionCandidates, ModernSessionListError } from "./session-list.js";
 import {
-  redactModernCredential,
   sanitizeModernRemoteFailure,
   type ModernRemoteFailure,
   type ModernRemoteResult,
 } from "./wire.js";
-import { isRootExitedCloseFailure, sanitizedHarnessError } from "./harness-error.js";
+import {
+  isRootExitedCloseFailure,
+  type RetainedSessionCleanupFailure,
+  retainSessionCleanupFailures,
+  sanitizedHarnessError,
+  stripRevocationCleanupErrors,
+  throwCleanupFailures,
+  validateOpen,
+} from "./harness-error.js";
 import { hasExactOptionalKeys, isRecord } from "./value-guards.js";
 
 const DEEPSEEK_HARNESS_ID = harnessIdSchema.parse("deepseek-harness");
@@ -204,6 +211,8 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
   readonly #inflight = new Set<Promise<unknown>>();
   readonly #opening = new Set<Promise<HarnessResult<HarnessSession>>>();
   readonly #openingCleanupFailures: unknown[] = [];
+  readonly #revocationFailureErrors = new Map<string, Set<unknown>>();
+  #retainedSessionCleanupFailures: RetainedSessionCleanupFailure[] = [];
   readonly #sessionIds = new Set<string>();
   readonly #sessions = new Set<ModernHarnessSession>();
   readonly #pendingRevocations = new Set<string>();
@@ -748,6 +757,8 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
         detachControl?.();
         this.#sessionIds.delete(reservedSessionId);
       }
+      if (session) this.#revocationFailureErrors.delete(session.sessionId);
+      else if (reservedSessionId) this.#revocationFailureErrors.delete(reservedSessionId);
       let failure = toHarnessError(error, "nativeFailure");
       if (forkExpectation) {
         failure = { code: failure.code, message: FORK_ORPHAN_MESSAGE, retryable: false };
@@ -769,8 +780,14 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
 
   async #clearSessionEnvironment(sessionId: string): Promise<void> {
     this.#pendingRevocations.add(sessionId);
-    await this.#connection.setSessionEnvironment?.(sessionId);
+    try {
+      await this.#connection.setSessionEnvironment?.(sessionId);
+    } catch (error) {
+      this.#revocationFailureErrors.set(sessionId, new Set([error]));
+      throw error;
+    }
     this.#pendingRevocations.delete(sessionId);
+    this.#revocationFailureErrors.delete(sessionId);
   }
 
   async #openWebUi(): Promise<HarnessResult<void>> {
@@ -1191,6 +1208,39 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
     }
   }
 
+  #collectSessionCleanupFailures(
+    sessions: readonly ModernHarnessSession[],
+    results: readonly PromiseSettledResult<unknown>[],
+  ): void {
+    sessions.forEach((session, index) => {
+      const result = results[index];
+      const errors =
+        result?.status === "rejected"
+          ? stripRevocationCleanupErrors(
+              result.reason,
+              this.#revocationFailureErrors.get(session.sessionId),
+            )
+          : [];
+      retainSessionCleanupFailures(
+        this.#retainedSessionCleanupFailures,
+        errors,
+        session.flushFailure,
+        session.closeStopUnconfirmed,
+      );
+      this.#revocationFailureErrors.delete(session.sessionId);
+    });
+  }
+
+  #retainedSessionCleanupResults(): PromiseSettledResult<unknown>[] {
+    this.#retainedSessionCleanupFailures = this.#retainedSessionCleanupFailures.filter(
+      (entry) => !(entry.stopUnconfirmed && this.#processStopped),
+    );
+    return this.#retainedSessionCleanupFailures.map(({ error }) => ({
+      status: "rejected",
+      reason: error,
+    }));
+  }
+
   async #stopAfterFault(failure: HarnessError): Promise<void> {
     this.#cancelIdleTimer();
     this.#lifetime.abort(new Error("DeepSeek Harness Adapter closed"));
@@ -1203,12 +1253,14 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
         return session.waitForFaultCleanup();
       }),
     );
+    this.#collectSessionCleanupFailures(sessions, sessionResults);
     await this.#events.close().catch(() => undefined);
     await this.#control.close().catch(() => undefined);
     await Promise.allSettled([...this.#opening]);
     const revocationResults = await Promise.allSettled(
       [...this.#pendingRevocations].map((sessionId) => this.#clearSessionEnvironment(sessionId)),
     );
+    this.#revocationFailureErrors.clear();
     const [connectionResult] = this.#transportIdleClosed
       ? [{ status: "fulfilled" as const, value: undefined }]
       : await Promise.allSettled([this.#connection.close()]);
@@ -1217,7 +1269,7 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
       connectionResult.status === "fulfilled" ||
       this.#connection.processStopped === true;
     throwCleanupFailures(
-      [...sessionResults, ...revocationResults, connectionResult],
+      [...this.#retainedSessionCleanupResults(), ...revocationResults, connectionResult],
       this.#openingCleanupFailures,
     );
   }
@@ -1229,12 +1281,14 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
     this.#removeConnectionFaultListener();
     const sessions = [...this.#sessions];
     const sessionResults = await Promise.allSettled(sessions.map((session) => session.close()));
+    this.#collectSessionCleanupFailures(sessions, sessionResults);
     await this.#events.close().catch(() => undefined);
     await this.#control.close().catch(() => undefined);
     await Promise.allSettled([...this.#opening]);
     const revocationResults = await Promise.allSettled(
       [...this.#pendingRevocations].map((sessionId) => this.#clearSessionEnvironment(sessionId)),
     );
+    this.#revocationFailureErrors.clear();
     const [connectionResult] = this.#transportIdleClosed
       ? [{ status: "fulfilled" as const, value: undefined }]
       : await Promise.allSettled([this.#connection.close()]);
@@ -1244,33 +1298,8 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
       this.#connection.processStopped === true;
     await Promise.allSettled([...this.#inflight, this.#eventRecovery]);
     throwCleanupFailures(
-      [...sessionResults, ...revocationResults, connectionResult],
+      [...this.#retainedSessionCleanupResults(), ...revocationResults, connectionResult],
       this.#openingCleanupFailures,
-    );
-  }
-}
-
-function throwCleanupFailures(
-  results: readonly PromiseSettledResult<unknown>[],
-  openingFailures: readonly unknown[],
-): void {
-  const failures = [
-    ...new Set([
-      ...results.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
-      ...openingFailures,
-    ]),
-  ];
-  if (failures.length === 1) {
-    throw failures[0];
-  }
-  if (failures.length > 1) {
-    throw new AggregateError(
-      failures,
-      redactModernCredential(
-        `DeepSeek Harness cleanup failed: ${failures
-          .map((error) => (error instanceof Error ? error.message : "Cleanup failed"))
-          .join("; ")}`,
-      ),
     );
   }
 }
@@ -1280,36 +1309,6 @@ class AdapterOperationError extends Error {
     super(harnessError.message);
     this.name = "AdapterOperationError";
   }
-}
-
-function validateOpen(input: OpenSessionInput): HarnessError | undefined {
-  if (typeof input.cwd !== "string" || input.cwd.trim() === "") {
-    return {
-      code: "invalidRequest",
-      message: "DeepSeek Harness requires cwd",
-      retryable: false,
-    };
-  }
-  const kind: unknown = input.kind;
-  if (kind !== "create" && kind !== "resume" && kind !== "fork" && kind !== "rollbackLastTurn") {
-    return {
-      code: "unsupported",
-      message: `DeepSeek Harness Modern does not support '${String(kind)}'`,
-      retryable: false,
-    };
-  }
-  if (
-    input.kind === "create" &&
-    input.permissionModeId &&
-    input.executionPolicy === "unattended-full-access"
-  ) {
-    return {
-      code: "invalidRequest",
-      message: "DeepSeek Harness cannot combine an explicit Permission Mode with delegation",
-      retryable: false,
-    };
-  }
-  return undefined;
 }
 
 interface ResolvedCreateConfiguration {

@@ -12,7 +12,7 @@ import {
 
 import { createRendererAgentIcon } from "../renderer-agent-icon.js";
 import { RendererMethodUnavailableError } from "../renderer-request-sender.js";
-import { accountDisplayText } from "./account-privacy.js";
+import { createAuthAccountInfo } from "./harness-auth-account.js";
 import {
   formatHarnessAuthError,
   localizeHarnessAuthField,
@@ -48,11 +48,14 @@ export interface HarnessAuthPanelOptions {
   readonly onClose?: () => void;
 }
 
+type SignInRecovery = "relogin" | "recheck" | null;
+
 export interface HarnessAuthPanelHandle {
   readonly element: HTMLElement;
   readonly harnessId: HarnessId;
   refresh(force?: boolean): Promise<void>;
   setHideEmails(hide: boolean): void;
+  setSignInRecovery(recovery: SignInRecovery): void;
   render(): void;
   dispose(): void;
 }
@@ -338,6 +341,10 @@ export function mountHarnessAuthPanel(
   }
 
   let status: HarnessAuthStatus | null = cache.status;
+  let recovery: SignInRecovery = null;
+  const recoveryAccountId = () =>
+    recovery && status?.mode === "single-slot" ? status.activeAccountId : undefined;
+  const isReloginForm = () => recovery === "relogin" && cache.addingAccount && !cache.addAsNewSlot;
   let hideEmails = options.hideEmails === true;
   let loading = false;
   let busyAction: string | null = null;
@@ -442,6 +449,10 @@ export function mountHarnessAuthPanel(
   };
 
   const applyStatus = (next: HarnessAuthStatus): void => {
+    if (isReloginForm() && next.activeAccountId !== status?.activeAccountId) {
+      cache.addingAccount = false;
+      clearAllDrafts();
+    }
     status = next;
     cache.status = next;
     cache.unavailable = false;
@@ -628,8 +639,13 @@ export function mountHarnessAuthPanel(
         cache.addAsNewSlot = false;
         clearAllDrafts();
       }
+      const inlineMuseLogin =
+        harnessId === "muse-app" && params.action === "loginStart" && !next.activeLogin;
+
+      // Reusing a browser session can leave the account fingerprint unchanged.
       const changed =
         opts.notifyOnComplete === true ||
+        (inlineMuseLogin && !transientError && next.authenticated) ||
         next.activeLogin?.state === "succeeded" ||
         (wasPending && !isLoginPending(next.activeLogin)) ||
         authFingerprint(next) !== prevFingerprint;
@@ -739,7 +755,10 @@ export function mountHarnessAuthPanel(
         if (next.authenticated) notifyLoginSuccess = next;
       } else if (
         pendingSettled ||
-        (force && (next.mode === "external-app" || authFingerprint(next) !== prevFingerprint))
+        (force &&
+          (recoveryAccountId() ||
+            next.mode === "external-app" ||
+            authFingerprint(next) !== prevFingerprint))
       ) {
         notifyAuthChanged = next;
       }
@@ -831,8 +850,7 @@ export function mountHarnessAuthPanel(
     );
   };
 
-  const openAddAccountFlow = (current: HarnessAuthStatus): void => {
-    const addAsNewSlot = current.mode === "single-slot";
+  const openAccountFlow = (current: HarnessAuthStatus, addAsNewSlot: boolean): void => {
     const methods = current.methods;
     if (methods.length === 0) return;
     pendingForceMutation = null;
@@ -853,31 +871,24 @@ export function mountHarnessAuthPanel(
 
   const renderStatusPill = (): void => {
     statusPill.replaceChildren();
-    if (loading && !status) {
-      statusPill.className =
-        "inline-flex shrink-0 items-center gap-1.5 rounded-full border border-settings-border bg-settings-surface px-2 py-0.5 text-[11px] leading-4 font-medium text-settings-muted";
-      statusPill.textContent = messages.statusLoading;
+    const pending = isLoginPending(status?.activeLogin);
+    if (!pending && recoveryAccountId()) {
+      statusPill.className = "hidden";
       return;
     }
-    if (isLoginPending(status?.activeLogin)) {
+    if (pending || status?.authenticated) {
       statusPill.className =
         "inline-flex shrink-0 items-center gap-1.5 rounded-full border border-settings-border bg-settings-surface px-2 py-0.5 text-[11px] leading-4 font-medium text-settings-text";
       const dot = document.createElement("span");
-      dot.className = "size-1.5 animate-pulse rounded-full bg-settings-focus";
-      statusPill.append(dot, messages.statusWaiting);
-      return;
-    }
-    if (status?.authenticated) {
-      statusPill.className =
-        "inline-flex shrink-0 items-center gap-1.5 rounded-full border border-settings-border bg-settings-surface px-2 py-0.5 text-[11px] leading-4 font-medium text-settings-text";
-      const dot = document.createElement("span");
-      dot.className = "size-1.5 rounded-full bg-settings-success";
-      statusPill.append(dot, messages.statusSignedIn);
+      dot.className = pending
+        ? "size-1.5 animate-pulse rounded-full bg-settings-focus"
+        : "size-1.5 rounded-full bg-settings-success";
+      statusPill.append(dot, pending ? messages.statusWaiting : messages.statusSignedIn);
       return;
     }
     statusPill.className =
       "inline-flex shrink-0 items-center gap-1.5 rounded-full border border-settings-border bg-settings-surface px-2 py-0.5 text-[11px] leading-4 font-medium text-settings-muted";
-    statusPill.textContent = messages.statusSignedOut;
+    statusPill.textContent = loading && !status ? messages.statusLoading : messages.statusSignedOut;
   };
 
   const renderHeaderActions = (): void => {
@@ -896,10 +907,10 @@ export function mountHarnessAuthPanel(
         addBtn.type = "button";
         addBtn.dataset.harnessAuthAction = "add-account";
         addBtn.className = COMPACT_BUTTON_CLASS;
-        addBtn.disabled = busyAction !== null || loading;
+        addBtn.disabled = busyAction !== null || loading || isReloginForm();
         addBtn.append(createRendererSettingsIcon("add", 12), messages.addAccount);
         addBtn.addEventListener("click", () => {
-          if (status) openAddAccountFlow(status);
+          if (status) openAccountFlow(status, status.mode === "single-slot");
         });
         headerActions.append(addBtn);
       }
@@ -944,57 +955,16 @@ export function mountHarnessAuthPanel(
     row.className =
       "flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-settings-divider py-2 first:border-t-0 first:pt-0 last:pb-0";
 
-    const info = document.createElement("div");
-    info.className = "min-w-0 flex-1";
-
-    const primaryLine = document.createElement("div");
-    primaryLine.className = "flex min-w-0 flex-wrap items-center gap-1.5";
-
-    const displayLabel = accountDisplayText(account.label, hideEmails);
-    const displayEmail = account.email ? accountDisplayText(account.email, hideEmails) : null;
-
-    const nameEl = document.createElement("span");
-    nameEl.className = "truncate text-xs font-medium text-settings-text";
-    nameEl.textContent = displayLabel;
-    nameEl.title = displayLabel;
-    primaryLine.append(nameEl);
-
-    if (mode === "single-slot" && (account.active || account.id === status?.activeAccountId)) {
-      const currentBadge = document.createElement("span");
-      currentBadge.dataset.harnessAuthCurrent = "true";
-      currentBadge.className =
-        "inline-flex shrink-0 items-center gap-1 rounded-full border border-settings-border bg-settings-surface px-1.5 py-0.5 text-[10px] leading-3.5 font-medium text-settings-success";
-      const dot = document.createElement("span");
-      dot.className = "size-1.5 rounded-full bg-settings-success";
-      currentBadge.append(dot, messages.currentBadge);
-      primaryLine.append(currentBadge);
-    }
-
-    if (account.plan) {
-      const planBadge = document.createElement("span");
-      planBadge.className =
-        "inline-flex shrink-0 items-center rounded-md border border-settings-border bg-settings-inset px-1.5 py-0.5 text-[10px] leading-3.5 font-medium text-settings-muted";
-      planBadge.textContent = account.plan;
-      primaryLine.append(planBadge);
-    }
-
-    info.append(primaryLine);
-
-    const metaParts: string[] = [];
-    if (displayEmail && displayEmail !== displayLabel) metaParts.push(displayEmail);
-    if (account.provider) metaParts.push(account.provider);
-    const resolvedQuotaSummary = resolveCachedQuotaSummary(account.cachedQuotaSummary, messages);
-    if (resolvedQuotaSummary) metaParts.push(resolvedQuotaSummary.text);
-    if (metaParts.length > 0) {
-      const metaEl = document.createElement("div");
-      metaEl.className = "mt-0.5 truncate text-[11px] leading-4 text-settings-muted tabular-nums";
-      metaEl.textContent = metaParts.join(" · ");
-      info.append(metaEl);
-    }
-
-    row.append(info);
-
     const isActive = account.active || account.id === status?.activeAccountId;
+    const current = mode === "single-slot" && isActive;
+    const needsVerification = account.id === recoveryAccountId();
+    row.append(
+      createAuthAccountInfo(document, account, messages, {
+        hideEmails,
+        current,
+        needsVerification,
+      }),
+    );
     const actions = document.createElement("div");
     actions.className = "flex shrink-0 flex-wrap items-center gap-1.5";
 
@@ -1064,6 +1034,23 @@ export function mountHarnessAuthPanel(
     }
 
     if (actions.childElementCount > 0) row.append(actions);
+    if (needsVerification && !cache.addingAccount && !isLoginPending(status?.activeLogin)) {
+      const retry = recovery === "recheck";
+      const action = document.createElement("button");
+      action.type = "button";
+      action.dataset.harnessAuthAction = retry ? "recheck" : "relogin";
+      action.className = "settings-connection-guidance-action";
+      action.disabled = busyAction !== null || loading;
+      action.textContent = retry ? messages.recheck : messages.reloginAction;
+      action.addEventListener("click", () => {
+        if (retry) void refresh(true);
+        else if (status) openAccountFlow(status, false);
+      });
+      const hint = document.createElement("p");
+      hint.className = "m-0 w-full text-[11px] leading-4 text-settings-muted";
+      hint.textContent = retry ? messages.recheckHint : messages.reloginHint;
+      row.append(action, hint);
+    }
     return row;
   };
 
@@ -1880,6 +1867,7 @@ export function mountHarnessAuthPanel(
 
   const dispose = (): void => {
     if (disposed) return;
+    if (isReloginForm()) cache.addingAccount = false;
     disposed = true;
     stateEpoch += 1;
     activeRefreshEpoch = 0;
@@ -1905,6 +1893,15 @@ export function mountHarnessAuthPanel(
     element: section,
     harnessId,
     refresh,
+    setSignInRecovery(next) {
+      if (recovery === next) return;
+      if (isReloginForm()) {
+        cache.addingAccount = false;
+        clearAllDrafts();
+      }
+      recovery = next;
+      render();
+    },
     setHideEmails(next: boolean) {
       if (hideEmails === next) return;
       hideEmails = next;

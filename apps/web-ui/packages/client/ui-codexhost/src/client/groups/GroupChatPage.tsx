@@ -59,6 +59,7 @@ import {
   canAccessGroupSharedMemory,
   canConfigureGroupSharedMemoryMaxBytes,
   canToggleMemberSidebarVisibility,
+  deriveMemberCwdMap,
   deriveMemberRuntimeStatus,
   deriveRoomDelegatedThreads,
   deriveRoomNeedsYou,
@@ -183,16 +184,6 @@ export type GroupChatPageProps = GroupChatPageFace &
 const noopUnsubscribe = (): void => {};
 const STOP_PENDING_TIMEOUT_MS = 8_000;
 const EMPTY_MESSAGES: readonly GroupMessage[] = [];
-function sameStringMap(
-  prev: ReadonlyMap<string, string>,
-  next: ReadonlyMap<string, string>,
-): boolean {
-  if (prev.size !== next.size) return false;
-  for (const [key, value] of next) {
-    if (prev.get(key) !== value) return false;
-  }
-  return true;
-}
 
 export function GroupChatPage({
   SessionProvider,
@@ -530,22 +521,7 @@ export function GroupChatPage({
 
   const prevMemberCwdMapRef = useRef<ReadonlyMap<string, string>>(new Map());
   const memberCwdMap = useMemo<ReadonlyMap<string, string>>(() => {
-    const next = new Map<string, string>();
-    if (room !== undefined) {
-      for (const member of room.members) {
-        const cwd = sessionList.byId[member.threadId as SessionId]?.cwd;
-        if (cwd !== undefined) next.set(member.threadId, cwd);
-      }
-      for (const msg of messages) {
-        const tid = msg.senderThreadId;
-        if (tid === undefined || next.has(tid)) continue;
-        const cwd = sessionList.byId[tid as SessionId]?.cwd;
-        if (cwd !== undefined) next.set(tid, cwd);
-      }
-    }
-    if (sameStringMap(prevMemberCwdMapRef.current, next)) {
-      return prevMemberCwdMapRef.current;
-    }
+    const next = deriveMemberCwdMap(room, messages, sessionList, prevMemberCwdMapRef.current);
     prevMemberCwdMapRef.current = next;
     return next;
   }, [room, messages, sessionList]);

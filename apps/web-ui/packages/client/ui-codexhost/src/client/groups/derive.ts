@@ -15,7 +15,7 @@ import {
   MAX_GROUP_AGENT_HOPS,
 } from "@codexhost/shared-contracts/group-chat";
 import { REMOTE_PEER_HOST_ID_PREFIX } from "@codexhost/shared-contracts/remote-peers";
-import type { GroupMember, GroupRoom } from "@codexhost/shared-contracts";
+import type { GroupMember, GroupMessage, GroupRoom } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   collectHiddenGroupThreadIds,
@@ -102,6 +102,33 @@ export function visibleRoomMembers(room: GroupRoom, order?: readonly string[]): 
     remaining.delete(id);
   }
   return [...ordered, ...remaining.values()];
+}
+
+/** Include past senders for older messages and keep the map stable across unrelated session updates. */
+export function deriveMemberCwdMap(
+  room: GroupRoom | undefined,
+  messages: readonly GroupMessage[],
+  sessionList: SessionListState,
+  previous: ReadonlyMap<string, string>,
+): ReadonlyMap<string, string> {
+  const next = new Map<string, string>();
+  if (room !== undefined) {
+    for (const member of room.members) {
+      const cwd = sessionList.byId[member.threadId as SessionId]?.cwd;
+      if (cwd !== undefined) next.set(member.threadId, cwd);
+    }
+    for (const msg of messages) {
+      const tid = msg.senderThreadId;
+      if (tid === undefined || next.has(tid)) continue;
+      const cwd = sessionList.byId[tid as SessionId]?.cwd;
+      if (cwd !== undefined) next.set(tid, cwd);
+    }
+  }
+  if (previous.size !== next.size) return next;
+  for (const [key, value] of next) {
+    if (previous.get(key) !== value) return next;
+  }
+  return previous;
 }
 
 /** Derive a single member's live status directly from session list + sessionStatus snapshot. */

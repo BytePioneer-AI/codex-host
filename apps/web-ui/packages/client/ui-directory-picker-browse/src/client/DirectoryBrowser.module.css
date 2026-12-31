@@ -99,6 +99,17 @@
   scrollbar-width: none;
 }
 
+.driveTrigger {
+  white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .driveTrigger,
+  .driveList button[role^="menuitem"] {
+    min-height: 44px;
+  }
+}
+
 .crumbTrail {
   display: flex;
   align-items: center;

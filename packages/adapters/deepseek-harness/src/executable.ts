@@ -417,8 +417,10 @@ export function resolveWindowsTaskkillPath(environment: NodeJS.ProcessEnv): stri
   return taskkillPath;
 }
 
-// A helper may exit between taskkill /T enumerating and stopping it. Recover
-// only when stdout confirms our root and every failed descendant is gone.
+// A helper (or the whole tree) may exit between taskkill /T enumerating and
+// stopping it. Recover only when our root is accounted for (terminated in
+// stdout, or failed with "no running instance" alongside every descendant when
+// stdout is empty) and every failed process is confirmed gone.
 function latin1FromHex(hex: string): string {
   return Buffer.from(hex, "hex").toString("latin1");
 }
@@ -431,6 +433,10 @@ const WINDOWS_EN_SUCCESS =
   /^SUCCESS: The process with PID (\d+) \(child process of PID (\d+)\) has been terminated\.$/u;
 const WINDOWS_EN_ERROR =
   /^ERROR: The process with PID (\d+) \(child process of PID (\d+)\) could not be terminated\.$/u;
+const WINDOWS_ZH_SUCCESS =
+  /^成功: 已终止 PID\s+(?:为\s+)?(\d+) \(属于 PID\s+(?:为\s+)?(\d+) 子进程\)的进程。$/u;
+const WINDOWS_ZH_ERROR =
+  /^错误: 无法终止 PID\s+(?:为\s+)?(\d+) \(属于 PID\s+(?:为\s+)?(\d+) 子进程\)的进程。$/u;
 const CP936_PID_FIELD_SOURCE = String.raw`PID\s+(?:${escapeRegExp(latin1FromHex("ceaa"))}\s+)?`; // "PID " or "PID 为 "
 const CP936_MIDDLE = ` ${latin1FromHex("28caf4d3da20")}`; // " (属于 "
 const CP936_SUFFIX = latin1FromHex("20d7d3bdf8b3cc29b5c4bdf8b3cca1a3"); // " 子进程)的进程。"
@@ -452,6 +458,12 @@ export const WINDOWS_ROOT_EXITED_PATTERN = /Windows root (?:already exited|exite
 export const WINDOWS_TASKKILL_ROOT_NOT_FOUND_PATTERN =
   /^Windows taskkill exited with status 128 \(reason=rootNotFound(?:[,)])/u;
 const WINDOWS_EN_REASON = /^Reason:\s+\S.*\.$/u;
+const WINDOWS_ZH_REASON = /^原因:\s+\S.*。$/u;
+const WINDOWS_EN_NO_INSTANCE_REASON = /^Reason: There is no running instance of the task\.$/u;
+const WINDOWS_ZH_NO_INSTANCE_REASON = /^原因: 没有此任务的实例在运行。$/u;
+const WINDOWS_CP936_NO_INSTANCE_REASON = latin1FromHex(
+  "d4add2f23a20c3bbd3d0b4cbc8cecef1b5c4cab5c0fdd4dad4cbd0d0a1a3",
+); // "原因: 没有此任务的实例在运行。"
 const CP936_REASON_PREFIX = latin1FromHex("d4add2f23a20"); // "原因: "
 const CP936_REASON_SUFFIX = latin1FromHex("a1a3"); // "。"
 const MAX_TASKKILL_DIAGNOSTIC_LENGTH = 400;
@@ -554,30 +566,72 @@ function formatTaskkillFailure(error: ExecFileFailure, stderr: Buffer): string {
   return parts.join(", ");
 }
 
-function isCompleteWindowsReason(line: string): boolean {
+function parseTaskkillLines(buffer: Buffer): { lines: string[]; utf8: boolean } {
+  try {
+    return {
+      lines: new TextDecoder("utf-8", { fatal: true }).decode(buffer).split(/\r?\n/u),
+      utf8: true,
+    };
+  } catch {
+    return { lines: buffer.toString("latin1").split(/\r?\n/u), utf8: false };
+  }
+}
+
+function isCompleteWindowsReason(line: string, utf8: boolean): boolean {
   const reason = line.trim();
   if (!reason || /\d|PID/u.test(reason)) return false;
   if (WINDOWS_EN_REASON.test(reason)) return true;
+  if (utf8) return WINDOWS_ZH_REASON.test(reason);
   return (
     reason.startsWith(CP936_REASON_PREFIX) &&
     reason.endsWith(CP936_REASON_SUFFIX) &&
     reason.length > CP936_REASON_PREFIX.length + CP936_REASON_SUFFIX.length
   );
 }
+
+function isNoInstanceWindowsReason(line: string, utf8: boolean): boolean {
+  const reason = line.trim();
+  if (WINDOWS_EN_NO_INSTANCE_REASON.test(reason)) return true;
+  return utf8
+    ? WINDOWS_ZH_NO_INSTANCE_REASON.test(reason)
+    : reason === WINDOWS_CP936_NO_INSTANCE_REASON;
+}
+
+function matchWindowsTaskkillLine(
+  line: string,
+  failed: boolean,
+  utf8: boolean,
+): RegExpExecArray | null {
+  const trimmed = line.trim();
+  if (failed) {
+    return (
+      WINDOWS_EN_ERROR.exec(trimmed) ??
+      (utf8 ? WINDOWS_ZH_ERROR.exec(trimmed) : WINDOWS_CP936_ERROR.exec(trimmed))
+    );
+  }
+  return (
+    WINDOWS_EN_SUCCESS.exec(trimmed) ??
+    (utf8 ? WINDOWS_ZH_SUCCESS.exec(trimmed) : WINDOWS_CP936_SUCCESS.exec(trimmed))
+  );
+}
+
 function confirmedWindowsTreeExit(root: number, stdout: Buffer, stderr: Buffer): boolean {
-  if (!stdout?.length || !stderr?.length) return false;
+  if (!stderr?.length) return false;
+  const stdoutParsed = stdout?.length ? parseTaskkillLines(stdout) : { lines: [], utf8: true };
+  const stderrParsed = parseTaskkillLines(stderr);
+  const stdoutLines = stdoutParsed.lines.filter(Boolean);
+  const hasStdout = stdoutLines.length > 0;
+  const errors = stderrParsed.lines.filter(Boolean);
+  if (!errors.length || errors.length % 2 !== 0) return false;
   const stopped = new Set<number>();
-  const record = (line: string, failed: boolean): boolean => {
-    const trimmed = line.trim();
-    const pair = failed
-      ? (WINDOWS_EN_ERROR.exec(trimmed) ?? WINDOWS_CP936_ERROR.exec(trimmed))
-      : (WINDOWS_EN_SUCCESS.exec(trimmed) ?? WINDOWS_CP936_SUCCESS.exec(trimmed));
+  const record = (line: string, failed: boolean, utf8: boolean): boolean => {
+    const pair = matchWindowsTaskkillLine(line, failed, utf8);
     if (!pair) return false;
     const pid = Number(pair[1]);
     const parent = Number(pair[2]);
     if (pid <= 0 || pid > 0x7fffffff || stopped.has(pid)) return false;
     if (pid === root) {
-      if (failed || parent !== process.pid) return false;
+      if ((failed && hasStdout) || parent !== process.pid) return false;
     } else if (!stopped.has(parent)) {
       return false;
     }
@@ -585,16 +639,18 @@ function confirmedWindowsTreeExit(root: number, stdout: Buffer, stderr: Buffer):
     stopped.add(pid);
     return true;
   };
-  // Read ASCII PID fields independent of the OEM code page. Walk child-first
-  // reports backwards so each parent must already be accounted for.
-  const successes = stdout.toString("latin1").trim().split(/\r?\n/u);
-  if (!successes.reverse().every((line) => record(line, false))) return false;
-  const errors = stderr.toString("latin1").split(/\r?\n/u).filter(Boolean);
-  if (!errors.length || errors.length % 2 !== 0) return false;
+  // Walk child-first reports backwards so each parent must already be accounted for.
+  if (hasStdout && !stdoutLines.reverse().every((line) => record(line, false, stdoutParsed.utf8))) {
+    return false;
+  }
   while (errors.length) {
     const reason = errors.pop();
     const line = errors.pop();
-    if (!line || !reason || !isCompleteWindowsReason(reason) || !record(line, true)) return false;
+    if (!line || !reason) return false;
+    const reasonConfirmed = hasStdout
+      ? isCompleteWindowsReason(reason, stderrParsed.utf8)
+      : isNoInstanceWindowsReason(reason, stderrParsed.utf8);
+    if (!reasonConfirmed || !record(line, true, stderrParsed.utf8)) return false;
   }
   return stopped.has(root);
 }

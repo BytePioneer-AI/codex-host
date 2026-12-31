@@ -342,7 +342,7 @@ export class MuseAppAdapter implements HarnessAdapter {
       cancelGraceMs: this.#cancelGraceMs,
       settleDelayMs: this.#settleDelayMs,
       onTurnCompleted: () => {
-        void this.#quota.refreshCredits();
+        void this.#quota.refreshCredits().catch(() => undefined);
       },
       onClose: () => {
         this.#openSessions.delete(session);

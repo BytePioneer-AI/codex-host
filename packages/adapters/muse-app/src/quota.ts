@@ -943,9 +943,16 @@ export class MuseQuotaController {
 
     let slot = await this.#getActiveSlotSummary();
     if (!slot && options.allowCredentialRefresh && this.#tryDiscoverPassiveCredential) {
-      await this.#tryDiscoverPassiveCredential().catch(() => undefined);
-      if (this.#closed || generation !== this.#generation || this.#riskGuard.riskState) {
+      const discovered = await this.#tryDiscoverPassiveCredential().catch(() => undefined);
+      if (this.#closed || this.#riskGuard.riskState) {
         return null;
+      }
+      if (generation !== this.#generation) {
+        if (!discovered) return null;
+        return this.#runQuery({
+          forceRefresh: options.forceRefresh,
+          allowCredentialRefresh: false,
+        });
       }
       slot = await this.#getActiveSlotSummary();
     }
@@ -979,6 +986,7 @@ export class MuseQuotaController {
 
       if (outcome.kind === "signed_out") {
         this.#clearMemoryCacheIfPresent();
+        this.#recordBackoff(this.#now().getTime());
         this.#cacheVersion += 1;
         return null;
       }
@@ -988,15 +996,18 @@ export class MuseQuotaController {
           email: slot.email,
           label: slot.label,
         });
-        this.#consecutiveFailures = 0;
-        this.#backoffUntil = 0;
         const completedAt = this.#now();
-        this.#cooldownUntil = completedAt.getTime() + this.#cooldownMs;
 
         if (!snapshot) {
           this.#clearMemoryCacheIfPresent();
+          this.#consecutiveFailures = 0;
+          this.#backoffUntil = completedAt.getTime() + this.#cooldownMs;
           return null;
         }
+
+        this.#consecutiveFailures = 0;
+        this.#backoffUntil = 0;
+        this.#cooldownUntil = completedAt.getTime() + this.#cooldownMs;
 
         const previousCredits =
           this.#cachedSlotId === slot.slotId ? this.#cachedSnapshot?.credits : null;

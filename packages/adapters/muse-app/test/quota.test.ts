@@ -473,6 +473,135 @@ describe("MuseQuotaController dynamic discovery, fallback & risk isolation", () 
 
     controller.close();
   });
+
+  it("continues the current query once after passive discovery invalidates the generation", async () => {
+    let activeSlot: { slotId: string; cookieHeader: string } | null = null;
+    let fetchCalls = 0;
+    let discoverCalls = 0;
+
+    const mockFetch: MuseFetch = async () => {
+      fetchCalls += 1;
+      return new Response(
+        makeFlightResponse({
+          tier: { name: "Muse Pro" },
+          usage: { state: "METERED", percentUsed: 48 },
+        }),
+        { status: 200 },
+      );
+    };
+
+    const controller = new MuseQuotaController({
+      origin: "https://muse.ai",
+      fetch: mockFetch,
+      riskGuard: new MuseRiskGuard(),
+      initialActionId: ACTION_ID_NEW,
+      getActiveSlotSummary: async () => activeSlot,
+      tryDiscoverPassiveCredential: async () => {
+        discoverCalls += 1;
+        activeSlot = { slotId: "slot-discovered", cookieHeader: "hatch_sess=discovered" };
+        controller.invalidate();
+        return { cookieHeader: "hatch_sess=discovered" };
+      },
+    });
+
+    const snapshot = await controller.inspectAccount();
+    expect(snapshot?.plan).toBe("Muse Pro");
+    expect(snapshot?.credits?.usedPercent).toBe(48);
+    expect(discoverCalls).toBe(1);
+    expect(fetchCalls).toBe(1);
+    controller.close();
+
+    // Retry happens at most once if the slot is still absent after discovery invalidates.
+    let emptyDiscoverCalls = 0;
+    let emptyFetchCalls = 0;
+    const emptyController = new MuseQuotaController({
+      origin: "https://muse.ai",
+      fetch: async () => {
+        emptyFetchCalls += 1;
+        return new Response("unexpected", { status: 500 });
+      },
+      riskGuard: new MuseRiskGuard(),
+      initialActionId: ACTION_ID_NEW,
+      getActiveSlotSummary: async () => null,
+      tryDiscoverPassiveCredential: async () => {
+        emptyDiscoverCalls += 1;
+        emptyController.invalidate();
+        return { cookieHeader: "hatch_sess=gone" };
+      },
+    });
+    expect(await emptyController.inspectAccount()).toBeNull();
+    expect(emptyDiscoverCalls).toBe(1);
+    expect(emptyFetchCalls).toBe(0);
+    emptyController.close();
+  });
+
+  it("preserves cooldown/backoff across #clearMemoryCacheIfPresent() for 401 and null-mapped responses", async () => {
+    let nowMs = 1_700_000_000_000;
+    let fetchCalls = 0;
+    let mode: "401" | "unknown" | "ok" = "401";
+
+    const mockFetch: MuseFetch = async () => {
+      fetchCalls += 1;
+      if (mode === "401") return new Response("unauthorized", { status: 401 });
+      if (mode === "unknown") {
+        return new Response(
+          makeFlightResponse({
+            tier: { name: "Muse Free" },
+            usage: { state: "UNKNOWN" },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        makeFlightResponse({
+          tier: { name: "Muse Pro" },
+          usage: { state: "METERED", percentUsed: 12 },
+        }),
+        { status: 200 },
+      );
+    };
+
+    const controller = new MuseQuotaController({
+      origin: "https://muse.ai",
+      fetch: mockFetch,
+      riskGuard: new MuseRiskGuard(),
+      initialActionId: ACTION_ID_NEW,
+      cooldownMs: 300_000,
+      backoffMs: [60_000, 300_000],
+      now: () => new Date(nowMs),
+      getActiveSlotSummary: async () => ({
+        slotId: "slot-1",
+        cookieHeader: "hatch_sess=abc",
+      }),
+    });
+
+    // 401 enters backoff and prevents immediate re-probing.
+    expect(await controller.inspectAccount()).toBeNull();
+    expect(fetchCalls).toBe(1);
+    nowMs += 30_000;
+    expect(await controller.inspectAccount()).toBeNull();
+    expect(await controller.refreshCredits()).toBeNull();
+    expect(fetchCalls).toBe(1);
+
+    // After backoff expires, a valid response that maps to null cools down for cooldownMs.
+    nowMs += 35_000;
+    mode = "unknown";
+    expect(await controller.inspectAccount()).toBeNull();
+    expect(fetchCalls).toBe(2);
+    nowMs += 120_000;
+    expect(await controller.inspectAccount()).toBeNull();
+    expect(await controller.refreshCredits()).toBeNull();
+    expect(fetchCalls).toBe(2);
+
+    // After cooldownMs elapses, passive inspection probes again.
+    nowMs += 200_000;
+    mode = "ok";
+    const recovered = await controller.inspectAccount();
+    expect(recovered?.credits?.usedPercent).toBe(12);
+    expect(fetchCalls).toBe(3);
+
+    controller.close();
+  });
 });
 
 describe("MuseAppAdapter quota integration: slots, cacheVersion, turns & discovery guard", () => {
@@ -713,5 +842,109 @@ describe("MuseAppAdapter quota integration: slots, cacheVersion, turns & discove
     expect(await adapter.inspectAccount({ allowCredentialRefresh: false })).toBeNull();
     expect(await adapter.refreshCredits()).toBeNull();
     expect(discoverySpy).not.toHaveBeenCalled();
+  });
+
+  it("swallows background refreshCredits rejections when getActiveSlotSummary fails after turn completion", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "codexhost-muse-quota-bgerr-"));
+    tempDirs.push(dir);
+
+    const server = new MockMuseServer({
+      accounts: [
+        {
+          cookieToken: "sess-bg",
+          viewerId: "viewer-bg",
+          email: "bg@muse.test",
+          name: "Bg",
+        },
+      ],
+      onGatewayRequest: (ctx) => {
+        if (ctx.pathname === "/chat/subscribe") {
+          ctx.startNdjson({ ok: true, seq: 1 });
+          return;
+        }
+        if (ctx.pathname === "/chat/stream") {
+          const body = JSON.parse(new TextDecoder().decode(ctx.body)) as { session_id?: string };
+          const sessionId = body.session_id ?? "sess-bg";
+          const stream = ctx.startNdjson({
+            ok: true,
+            session_id: sessionId,
+            user_message_id: "u-bg",
+          });
+          setTimeout(() => {
+            stream.sendNdjson(
+              {
+                seq: 2,
+                event: "delta.message_done",
+                data: {
+                  session_id: sessionId,
+                  message_id: "m-bg",
+                  text: "done",
+                  status: "completed",
+                },
+              },
+              true,
+            );
+          }, 15);
+          return;
+        }
+        if (ctx.pathname === "/chat/history") {
+          ctx.sendJson(200, { ok: true, result: { chat_events: [] } });
+          return;
+        }
+        ctx.sendJson(200, { ok: true });
+      },
+    });
+    await server.start();
+    servers.push(server);
+
+    const adapter = new MuseAppAdapter({
+      authSlotsDir: path.join(dir, "auth-slots"),
+      baseUrl: server.baseUrl,
+      noiseUrl: server.noiseUrl,
+      browserExecutable: null,
+      localBrowserDiscovery: false,
+      settleDelayMs: 15,
+      gatewayOptions: { heartbeatIntervalMs: 0, idleTimeoutMs: 0, autoReconnect: false },
+    });
+    adapters.push(adapter);
+
+    await adapter.auth.handle({
+      harnessId: MUSE_APP_HARNESS_ID,
+      action: "loginStart",
+      methodId: MUSE_COOKIE_METHOD_ID,
+      secrets: { cookies: "hatch_sess=sess-bg; hatch_gw=gw-bg" },
+    });
+
+    const opened = await adapter.open({ kind: "create", cwd: "/tmp" });
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    const collector = collectOutputs(opened.value);
+
+    const slotError = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    const summarySpy = vi.spyOn(adapter.auth, "getActiveSlotSummary").mockRejectedValue(slotError);
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const started = await opened.value.execute({
+        type: "turn.start",
+        turnId: hostTurnIdSchema.parse("turn-bg-err-1"),
+        input: [{ type: "text", text: "hi" }],
+      });
+      expect(started.ok).toBe(true);
+
+      await collector.waitFor(
+        (output) => output.kind === "event" && output.event.type === "turn.completed",
+      );
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(summarySpy).toHaveBeenCalled();
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
   });
 });

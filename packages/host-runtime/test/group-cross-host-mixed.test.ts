@@ -19,6 +19,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { DelegationControlError } from "../src/delegation-types.js";
+import { storeGroupGeneratedImages } from "../src/group-attachments.js";
 import {
   RemoteGroupMemberCoordinator,
   type RemoteGroupMemberBridge,
@@ -383,6 +384,7 @@ async function createMixedTestHarness(options?: {
     activeTurn: (threadKey) =>
       localThreads.get(threadKey)?.activeTurnId ?? coordinator.activeTurn(threadKey),
     isBlocked: (threadKey) => coordinator.isBlocked(threadKey),
+    isPeerKnownOffline: (id) => coordinator.isPeerKnownOffline(id),
     busyRetryDelaysMs: [15, 25, 40],
     transientRetryDelaysMs: [15, 25],
     changed: () => {},
@@ -753,6 +755,53 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
     );
     expect(h.peerA.startTurnCalls).toHaveLength(1);
     expect(h.localTurns).toHaveLength(0);
+  });
+
+  it("skips a known offline leader and delivers the next failure alert after reconnect", async () => {
+    const h = await createHarness();
+    const { room } = await h.host.create({
+      defaultCwd: "/local",
+      leaderMemberIndex: 1,
+      unmentionedMemberIndex: 0,
+      members: [
+        { kind: "harness", harnessId: harnessIdSchema.parse("codex"), displayName: "Local" },
+        {
+          kind: "harness",
+          hostId: PEER_A,
+          harnessId: harnessIdSchema.parse("claude"),
+          displayName: "Leader",
+        },
+      ],
+    });
+    const fail = async (count: number) => {
+      await h.host.post({ roomId: room.roomId, content: "work" });
+      await waitFor(() => h.localTurns.length === count);
+      const { threadId, turnId } = h.localTurns.at(-1)!;
+      h.localThreads.get(threadId)!.activeTurnId = null;
+      h.host.turnCompleted(threadId, turnId, () => undefined, {
+        status: "failed",
+        errorMessage: "failed",
+      });
+      await waitFor(
+        async () =>
+          (await h.store.getGroupRoom(room.roomId))?.members[0]?.replyFailure?.count === count,
+      );
+    };
+    h.peerA.online = false;
+    h.coordinator.observeRemotePeerEvent({ hostId: PEER_A, event: "offline" });
+    await fail(1);
+    expect(h.coordinator.isPeerKnownOffline(PEER_A)).toBe(true);
+    h.peerA.online = true;
+    h.coordinator.observeRemotePeerEvent({ hostId: PEER_A, event: "online" });
+    await fail(2);
+    await waitFor(() => h.peerA.startTurnCalls.length === 1);
+    expect((await h.store.getGroupRoom(room.roomId))?.members[1]?.replyFailure).toBeUndefined();
+    expect((await h.messagesOf(room.roomId)).map((m) => m.senderType)).toEqual([
+      "user",
+      "system",
+      "user",
+      "system",
+    ]);
   });
 
   it("fast-fails when remote Peer is offline before wake without falling back locally or to another host", async () => {
@@ -1574,11 +1623,32 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
     expect(rebound.member.cwd).toBeUndefined();
   });
 
+  const imageBytes = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const generatedImages = Array.from({ length: 12 }, (_, n) =>
+    Buffer.concat([imageBytes, Buffer.from([n])]).toString("base64"),
+  );
+  const candidates = [Buffer.from("not an image").toString("base64"), ...generatedImages];
+
+  it("counts only stored raster images towards the group attachment limit", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "group-images-"));
+    try {
+      const attachments = await storeGroupGeneratedImages(dir, candidates);
+      expect(attachments).toHaveLength(12);
+      expect(new Set(attachments.map((a) => a.attachmentId)).size).toBe(12);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps monitoring an accepted attachment Turn without turnId across a brief disconnect (#16)", async () => {
     const threadId = hostThreadIdSchema.parse("thr-att-accepted");
     let readCalls = 0;
     let capturedClientId: string | undefined;
-    const completed: Array<{ turnId: string; text?: string }> = [];
+    const completed: Array<{ turnId: string; text?: string; generatedImages?: readonly string[] }> =
+      [];
 
     const coordinator = new RemoteGroupMemberCoordinator({
       bridge: {
@@ -1606,7 +1676,10 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
               turn: {
                 id: "real-remote-turn-99",
                 status: "completed",
-                finalResult: { text: "Analyzed the attached screenshot." },
+                finalResult: {
+                  text: "Analyzed the attached screenshot.",
+                  generatedImages: candidates,
+                },
               },
             };
           }
@@ -1615,7 +1688,7 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
       },
       callbacks: {
         onTurnCompleted: (_key, turnId, finalResult) => {
-          completed.push({ turnId, text: finalResult?.text });
+          completed.push({ turnId, ...finalResult });
         },
         onThreadIdle: () => {},
         onThreadCompacted: () => {},
@@ -1640,6 +1713,7 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
       expect(completed[0]).toEqual({
         turnId: returnedTurnId,
         text: "Analyzed the attached screenshot.",
+        generatedImages,
       });
     } finally {
       coordinator.close();

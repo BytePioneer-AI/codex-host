@@ -136,7 +136,7 @@ export class WorkBuddyBalanceService {
 
   #closed = false;
   #generation = 0;
-  #flight: { promise: Promise<void>; force: boolean; fingerprint: string | null } | null = null;
+  #flight: { promise: Promise<boolean>; force: boolean; fingerprint: string | null } | null = null;
   #lastAttemptAt = Number.NEGATIVE_INFINITY;
   #lastAttemptFingerprint: string | null = null;
   #credential: { fingerprint: string; value: WorkBuddyBalanceCredential } | undefined;
@@ -209,14 +209,17 @@ export class WorkBuddyBalanceService {
   async inspectAccounts(
     input?: InspectHarnessAccountInput,
   ): Promise<readonly HarnessAccountSnapshot[]> {
-    await this.#runAttempt(input?.refresh === true);
+    const force = input?.refresh === true;
+    const updated = await this.#runAttempt(force);
     const result = this.#validResult();
     if (this.#closed || !result) return [];
     const candidate =
       result.kind === "balance"
         ? { label: this.#label, balance: result.balance }
         : { label: this.#label, credits: result.credits };
-    const parsed = harnessAccountSnapshotSchema.safeParse(candidate);
+    const parsed = harnessAccountSnapshotSchema.safeParse(
+      force && !updated ? { ...candidate, freshness: "cached" } : candidate,
+    );
     return parsed.success ? [parsed.data] : [];
   }
 
@@ -287,9 +290,9 @@ export class WorkBuddyBalanceService {
     }
   }
 
-  async #runAttempt(force: boolean): Promise<void> {
+  async #runAttempt(force: boolean): Promise<boolean> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (this.#closed) return;
+      if (this.#closed) return false;
       const fingerprint = this.#infoFingerprint();
       if (fingerprint !== this.#resultFingerprint) {
         // Account file changed or disappeared: never expose another account's cached balance.
@@ -301,10 +304,10 @@ export class WorkBuddyBalanceService {
       }
       const active = this.#flight;
       if (active) {
-        await active.promise;
-        if (this.#closed) return;
+        const updated = await active.promise;
+        if (this.#closed) return false;
         if (fingerprint !== active.fingerprint) continue;
-        if (!force || active.force || this.#distribution !== "cn") return;
+        if (!force || active.force || this.#distribution !== "cn") return updated;
         // A forced CN refresh cannot reuse an in-flight background read that may skip paid packages.
         continue;
       }
@@ -313,30 +316,31 @@ export class WorkBuddyBalanceService {
         this.#lastAttemptFingerprint === fingerprint &&
         this.#now() - this.#lastAttemptAt < this.#cooldownMs
       ) {
-        return;
+        return false;
       }
       const generation = this.#generation;
-      const entry: { promise: Promise<void>; force: boolean; fingerprint: string | null } = {
-        promise: Promise.resolve(),
+      const entry: { promise: Promise<boolean>; force: boolean; fingerprint: string | null } = {
+        promise: Promise.resolve(false),
         force,
         fingerprint,
       };
       entry.promise = this.#performRead(force, generation)
-        .catch(() => undefined)
+        .catch(() => false)
         .finally(() => {
           this.#lastAttemptAt = this.#now();
           this.#lastAttemptFingerprint = fingerprint;
           if (this.#flight === entry) this.#flight = null;
         });
       this.#flight = entry;
-      await entry.promise;
-      if (this.#closed) return;
-      if (fingerprint === this.#infoFingerprint()) return;
+      const updated = await entry.promise;
+      if (this.#closed) return false;
+      if (fingerprint === this.#infoFingerprint()) return updated;
       // Account switched while the request was in flight: retry for the current file.
     }
+    return false;
   }
 
-  async #performRead(force: boolean, generation: number): Promise<void> {
+  async #performRead(force: boolean, generation: number): Promise<boolean> {
     const signal = AbortSignal.any([
       this.#serviceAbort.signal,
       AbortSignal.timeout(this.#totalTimeoutMs),
@@ -345,7 +349,7 @@ export class WorkBuddyBalanceService {
       let cached = this.#credential;
       if (!cached) {
         const initial = await this.#readCredentialFromChild(signal);
-        if (signal.aborted || this.#closed || generation !== this.#generation) return;
+        if (signal.aborted || this.#closed || generation !== this.#generation) return false;
         cached = { fingerprint: initial.fingerprint, value: initial.credential };
         this.#credential = cached;
       }
@@ -353,8 +357,13 @@ export class WorkBuddyBalanceService {
       const credentialFingerprint = cached.fingerprint;
 
       try {
-        await this.#fetchAndStore(credential, force, credentialFingerprint, signal, generation);
-        return;
+        return await this.#fetchAndStore(
+          credential,
+          force,
+          credentialFingerprint,
+          signal,
+          generation,
+        );
       } catch (error) {
         if (
           !isBillingStatus(error, 401) ||
@@ -362,19 +371,27 @@ export class WorkBuddyBalanceService {
           this.#closed ||
           generation !== this.#generation
         ) {
-          return;
+          return false;
         }
       }
 
       // Single 401 credential re-read without touching refreshToken or native stores.
       this.#credential = undefined;
       const fresh = await this.#readCredentialFromChild(signal);
-      if (signal.aborted || this.#closed || generation !== this.#generation) return;
-      await this.#fetchAndStore(fresh.credential, force, fresh.fingerprint, signal, generation);
-      if (signal.aborted || this.#closed || generation !== this.#generation) return;
+      if (signal.aborted || this.#closed || generation !== this.#generation) return false;
+      const updated = await this.#fetchAndStore(
+        fresh.credential,
+        force,
+        fresh.fingerprint,
+        signal,
+        generation,
+      );
+      if (signal.aborted || this.#closed || generation !== this.#generation) return false;
       this.#credential = { fingerprint: fresh.fingerprint, value: fresh.credential };
+      return updated;
     } catch {
-      // All failures keep stale results for the same .info fingerprint (or null).
+      // Preserve the same-account snapshot but report the outcome of this attempt.
+      return false;
     }
   }
 
@@ -384,7 +401,7 @@ export class WorkBuddyBalanceService {
     credentialFingerprint: string,
     signal: AbortSignal,
     generation: number,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const context: BillingHttpContext = {
       origin: WORKBUDDY_DISTRIBUTIONS[this.#distribution].endpoint,
       fetch: this.#fetch,
@@ -400,13 +417,13 @@ export class WorkBuddyBalanceService {
       distribution: this.#distribution,
       force,
     });
-    if (signal.aborted || this.#closed || generation !== this.#generation) return;
+    if (signal.aborted || this.#closed || generation !== this.#generation) return false;
     if (this.#infoFingerprint() !== credentialFingerprint) {
       // Account changed during the request: drop cached readings from the previous account.
       this.#result = null;
       this.#resultFingerprint = null;
       this.#credential = undefined;
-      return;
+      return false;
     }
 
     if (usage.kind === "unlimited") {
@@ -417,7 +434,7 @@ export class WorkBuddyBalanceService {
       if (!parsed.success) throw new Error("invalid credits snapshot");
       this.#result = { kind: "credits", credits: parsed.data };
       this.#resultFingerprint = credentialFingerprint;
-      return;
+      return true;
     }
     const parsed = accountBalanceSnapshotSchema.safeParse({
       amount: usage.amount,
@@ -427,6 +444,7 @@ export class WorkBuddyBalanceService {
     if (!parsed.success) throw new Error("invalid balance snapshot");
     this.#result = { kind: "balance", balance: parsed.data };
     this.#resultFingerprint = credentialFingerprint;
+    return true;
   }
 
   #readCredentialFromChild(

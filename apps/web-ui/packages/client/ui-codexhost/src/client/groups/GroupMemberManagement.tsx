@@ -840,6 +840,11 @@ export function GroupMemberManagement({
                         </Tooltip>
                       )}
 
+                      {member.replyFailure && (
+                        <span className={clsx(css.metaPill, css.statusPillNeedsYou)}>
+                          {t("member.replyFailed", { count: member.replyFailure.count })}
+                        </span>
+                      )}
                       {runtime.status === "running" && (
                         <span className={clsx(css.metaPill, css.statusPillRunning)}>
                           {t("member.status.running")}

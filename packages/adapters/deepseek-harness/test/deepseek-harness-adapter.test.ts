@@ -46,6 +46,7 @@ const VERIFIED_VERSIONS = [
   "0.3.0-rc.4",
   "0.3.0-rc.5",
   "0.4.0-rc.1",
+  "0.4.0-rc.2",
 ] as const;
 
 const readyInspection: HarnessInspection = {
@@ -335,6 +336,97 @@ describe("DeepSeek public generation selector", () => {
     });
     expect(probeExecutable).toHaveBeenCalledOnce();
     await adapter.close();
+  });
+
+  it.each(["rootNotFound", "emptyOutput", "unmatchedOutput"] as const)(
+    "includes sanitized taskkill exit 128 sub-reason %s in probe cleanup diagnostics",
+    async (reason) => {
+      const probeExecutable = vi.fn(() =>
+        Promise.reject(
+          new DeepSeekGenerationProbeError(
+            "processExited",
+            "DeepSeek Harness version probe failed and its process cleanup did not complete",
+            {
+              cleanupFailed: true,
+              retryable: false,
+              cause: new AggregateError([
+                new DeepSeekGenerationProbeError(
+                  "unavailable",
+                  "DeepSeek Harness version probe timed out",
+                ),
+                new Error(
+                  `Windows taskkill exited with status 128 (reason=${reason}, code=128, killed=false, stderr=raw-secret-canary)`,
+                ),
+              ]),
+            },
+          ),
+        ),
+      );
+      const adapter = new DeepSeekHarnessAdapter({}, { probeExecutable });
+      const result = await adapter.inspect();
+      expect(result).toMatchObject({
+        status: "unavailable",
+        error: {
+          code: "processExited",
+          retryable: false,
+          stage: "version",
+          diagnostic: `probe=unavailable;cleanup=cleanupFailed:taskkillExit128,${reason}`,
+        },
+      });
+      expect(JSON.stringify(result)).not.toContain("raw-secret-canary");
+      await adapter.close();
+    },
+  );
+
+  it("does not lock terminal failure when a closed read-only version probe hits taskkill exit 128 rootNotFound", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "codexhost-dsh-3585-"));
+    const command = path.join(directory, "dsh.exe");
+    writeFileSync(command, "fixture");
+    chmodSync(command, 0o755);
+
+    const probeExecutable = vi.fn(() => {
+      const child = new EventEmitter() as ChildProcess & {
+        stdout: PassThrough;
+        stderr: PassThrough;
+      };
+      Object.assign(child, {
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        exitCode: null,
+        signalCode: null,
+        kill: vi.fn(() => true),
+      });
+      return probeDeepSeekExecutableGeneration(
+        { command, timeoutMs: 10, cleanupTimeoutMs: 100 },
+        {
+          spawn: () => child,
+          terminateProcessTree: () => {
+            queueMicrotask(() => {
+              Object.assign(child, { exitCode: 1 });
+              child.emit("close", 1, null);
+            });
+            throw new Error(
+              'Windows taskkill exited with status 128 (reason=rootNotFound, code=128, killed=false, stderr=ERROR: The process "1234" not found.)',
+            );
+          },
+        },
+      );
+    });
+    const adapter = new DeepSeekHarnessAdapter({}, { probeExecutable });
+    try {
+      await expect(adapter.inspect()).resolves.toMatchObject({
+        status: "unavailable",
+        error: { code: "unavailable", retryable: true, stage: "version" },
+      });
+      await expect(adapter.inspect({ refresh: true })).resolves.toMatchObject({
+        status: "unavailable",
+        error: { code: "unavailable", retryable: true, stage: "version" },
+      });
+      expect(probeExecutable).toHaveBeenCalledTimes(2);
+    } finally {
+      await adapter.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it.each([

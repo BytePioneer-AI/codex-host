@@ -2940,6 +2940,9 @@ export class RemoteSessions {
       entry.online && this.peerAttachmentsSupported(entry.identity.hostId);
     const workspaceFilesSupported =
       entry.online && this.peerWorkspaceFilesSupported(entry.identity.hostId);
+    const homeDir = workspaceFilesSupported
+      ? this.peerEndpoint(entry.identity.hostId)?.manifest?.homeDir
+      : undefined;
     const officePreviewSupported =
       entry.online && this.peerOfficePreviewSupported(entry.identity.hostId);
     const nativeDiscovery =
@@ -2973,6 +2976,7 @@ export class RemoteSessions {
             ...(host?.color !== undefined ? { color: host.color } : {}),
             filePreview: attachmentsSupported,
             workspaceFiles: workspaceFilesSupported,
+            ...(homeDir ? { homeDir } : {}),
             officePreview: officePreviewSupported,
           },
           ...(harnessIdentity ? { harnessIdentity } : {}),

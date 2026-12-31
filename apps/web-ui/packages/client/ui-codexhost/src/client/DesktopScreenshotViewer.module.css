@@ -8,6 +8,9 @@
 
   /* Height of the desktop title bar, whose window buttons paint above this viewer. */
   --screenshot-chrome-top: calc(var(--dsh-frame-overlay-top, 20px) - 20px);
+
+  /* Controls float over the screenshot, so white labels need their own dark surface. */
+  --screenshot-control-surface: rgba(38, 38, 40, 0.88);
 }
 
 /* The stage is sized and rotated as a whole so landscape works on a portrait
@@ -72,15 +75,22 @@
   white-space: nowrap;
   padding: 6px 10px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--screenshot-control-surface);
   color: rgba(255, 255, 255, 0.9);
   font-size: 13px;
 }
 
-/* On phones the badge would push the last action to a second row; give the badge that row instead. */
+/* On phones the badge would push the last action to a second row; give the badge that row instead.
+   The zero-height break keeps a short badge from following the close button out of the corner. */
 @media (max-width: 560px) {
-  .displayBadge {
+  .top::after {
     order: 1;
+    flex-basis: 100%;
+    content: "";
+  }
+
+  .displayBadge {
+    order: 2;
     max-width: calc(100vw - 24px);
   }
 }
@@ -92,7 +102,7 @@
   padding: 0 12px;
   border: 0;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--screenshot-control-surface);
   color: inherit;
   font: inherit;
   font-size: 14px;
@@ -101,7 +111,7 @@
 }
 
 .text[aria-pressed="true"] {
-  background: rgba(255, 255, 255, 0.32);
+  background: rgba(104, 104, 108, 0.94);
 }
 
 .text:disabled {
@@ -111,6 +121,29 @@
 
 .primary {
   background: var(--dsw-alias-button-info-fill, #3964fe);
+}
+
+/* Solid and on the right, like the image lightbox, so the window's own close button is not mistaken for it. */
+.close {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-left: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  corner-shape: round;
+  background: #fff;
+  color: #111;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .close:hover {
+    background: #e4e4e6;
+  }
 }
 
 .swatch {
@@ -151,7 +184,7 @@
   padding: 0 12px;
   border: 0;
   border-radius: 18px;
-  background: rgba(255, 255, 255, 0.2);
+  background: var(--screenshot-control-surface);
   color: inherit;
   font: inherit;
   font-size: 13px;
@@ -184,7 +217,7 @@
   padding: 0 14px;
   border: 1px solid rgba(255, 255, 255, 0.25);
   border-radius: 22px;
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--screenshot-control-surface);
   color: inherit;
   /* 16px keeps iOS Safari from zooming the page on focus. */
   font: inherit;
@@ -207,7 +240,7 @@
   margin: 0;
   padding: 8px 14px;
   border-radius: 18px;
-  background: rgba(255, 255, 255, 0.2);
+  background: var(--screenshot-control-surface);
   font-size: 13px;
   pointer-events: none;
   transform: translateX(-50%);

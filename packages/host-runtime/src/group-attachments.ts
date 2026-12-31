@@ -19,6 +19,7 @@ import {
   GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES,
   GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
   GROUP_ATTACHMENT_RPC_MAX_BYTES,
+  GROUP_MESSAGE_MAX_ATTACHMENTS,
   buildGroupFileAttachmentId,
   sanitizeGroupAttachmentFilename,
   type GroupAttachment,
@@ -462,6 +463,49 @@ async function storeOpaqueFile(
   } finally {
     await rm(pendingDir, { recursive: true, force: true });
   }
+}
+
+export function validateGeneratedGroupImage(data: string): void {
+  inspectRasterImage(decodeCanonicalBase64(data));
+}
+
+/** Validate on receipt too: peers may send unfiltered or duplicate candidates. */
+export function parseGeneratedGroupImages(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const images = new Set<string>();
+  for (const value of raw) {
+    if (typeof value !== "string" || images.has(value)) continue;
+    try {
+      validateGeneratedGroupImage(value);
+    } catch {
+      continue;
+    }
+    images.add(value);
+    if (images.size === GROUP_MESSAGE_MAX_ATTACHMENTS) break;
+  }
+  return [...images];
+}
+
+/** Persist only validated raster outputs, never a generator's local path or opaque files. */
+export async function storeGroupGeneratedImages(
+  dataDir: string,
+  results: readonly string[],
+): Promise<GroupAttachment[]> {
+  const attachments: GroupAttachment[] = [];
+  const stored = new Set<string>();
+  for (const result of results) {
+    if (stored.has(result)) continue;
+    try {
+      const bytes = decodeCanonicalBase64(result);
+      const image = inspectRasterImage(bytes);
+      attachments.push(await storeRasterImage(dataDir, bytes, image));
+      stored.add(result);
+      if (attachments.length === GROUP_MESSAGE_MAX_ATTACHMENTS) break;
+    } catch {
+      // An unreadable image must not discard the public answer or other successful outputs.
+    }
+  }
+  return attachments;
 }
 
 export interface UploadGroupAttachmentInput {

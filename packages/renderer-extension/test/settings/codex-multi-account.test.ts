@@ -1017,6 +1017,12 @@ describe("Codex multi-account settings page UI", () => {
         });
       });
 
+      await vi.waitFor(() => {
+        const row = mounted.content.querySelector('[data-account-slot-id="chatgpt-free"]');
+        expect(row?.textContent).toContain("刷新失败 · 凭证已过期");
+        expect(row?.textContent).toContain("上次结果");
+      });
+
       // Clicking global toolbar refresh triggers Codex standby refresh with refresh: true.
       const globalRefreshBtn = mounted.content.querySelector<HTMLButtonElement>(
         'button[aria-label="刷新额度"]',

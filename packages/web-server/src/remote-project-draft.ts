@@ -33,6 +33,7 @@ export interface RemoteDraftCatalog {
     name: string;
     message: string;
     credentialAccessRequired?: true;
+    setupReason?: "authenticationRequired" | "configurationRequired" | "credentialAccessRequired";
   }>;
 }
 
@@ -66,8 +67,30 @@ export async function loadCatalog(target: Target, call: Call): Promise<RemoteDra
             ),
           };
         }
-        if (inspection.status !== "ready" && inspection.status !== "notInstalled")
-          return { failure: { id, name, message: inspection.error.message } };
+        if (inspection.status !== "ready" && inspection.status !== "notInstalled") {
+          const code = inspection.error.code;
+          const setupReason:
+            | "authenticationRequired"
+            | "configurationRequired"
+            | "credentialAccessRequired"
+            | undefined =
+            code === "authenticationRequired" ||
+            code === "configurationRequired" ||
+            code === "credentialAccessRequired"
+              ? code
+              : undefined;
+          return {
+            failure: {
+              id,
+              name,
+              message: inspection.error.message,
+              ...(setupReason ? { setupReason } : {}),
+              ...(code === "credentialAccessRequired"
+                ? { credentialAccessRequired: true as const }
+                : {}),
+            },
+          };
+        }
       } catch {
         return { failure: { id, name, message: "Remote Harness inspection failed." } };
       }

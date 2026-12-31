@@ -122,6 +122,7 @@ internal class HostSwitcherSheet(
 
     fun show() {
         activity.hideImeIfVisible()
+        contentView.findViewById<ImageView>(R.id.appMark).setImageResource(LauncherIcons.currentMark(activity))
         updateAccountHeader()
         refresh()
         if (!dialog.isShowing && !activity.isFinishing && !activity.isDestroyed) {

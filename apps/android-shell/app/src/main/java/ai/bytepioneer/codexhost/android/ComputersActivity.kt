@@ -133,7 +133,7 @@ internal class ComputersActivity : NativeActivity() {
                 when (item.itemId) {
                     MENU_SETTINGS -> AppSettingsDialog.show(this@ComputersActivity)
                     MENU_NOTIFICATIONS -> showNotificationSettings()
-                    MENU_LAUNCHER_ICON -> launcherIconPicker.show()
+                    MENU_LAUNCHER_ICON -> launcherIconPicker.show(::refreshAppMark)
                     MENU_CHECK_UPDATE -> HostActions.checkForUpdates(
                         this@ComputersActivity,
                         { checking },
@@ -195,8 +195,13 @@ internal class ComputersActivity : NativeActivity() {
         }
     }
 
+    private fun refreshAppMark() {
+        findViewById<ImageView>(R.id.appMark).setImageResource(LauncherIcons.currentMark(this))
+    }
+
     override fun onResume() {
         super.onResume()
+        refreshAppMark()
         updateAccountUi()
         refresh()
         syncAccountDevices(showErrorToast = false)

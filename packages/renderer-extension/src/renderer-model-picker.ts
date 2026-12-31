@@ -69,6 +69,7 @@ export interface RendererModelControlView {
   selected?: HarnessModelRef;
   selectedThinkingOptionId?: HarnessThinkingOptionId;
   resolvedModelLabel?: string;
+  modelSelectionSupported?: boolean;
   thinkingSelectionSupported?: boolean;
   error?: string;
   /**
@@ -136,7 +137,7 @@ interface PickerRenderCache {
   catalogSignature?: string | undefined;
   favoritesOrderKey?: string | undefined;
   selectedModelKey?: string | null | undefined;
-  lastPickerDisabled?: boolean | undefined;
+  lastModelSelectionDisabled?: boolean | undefined;
 }
 
 const pickerRenderCache = new WeakMap<RendererModelPickerControl, PickerRenderCache>();
@@ -237,12 +238,18 @@ export function thinkingOptionsForModel(
 }
 
 export function isRendererModelPickerDisabled(view: RendererModelControlView): boolean {
-  return (
+  if (
     view.status === "waitingForAdapter" ||
     view.status === "loading" ||
     view.status === "selecting" ||
     view.status === "empty" ||
     view.catalog === undefined
+  ) {
+    return true;
+  }
+  return (
+    view.modelSelectionSupported === false &&
+    !rendererModelPickerPresentation(view).showThinkingSection
   );
 }
 
@@ -676,7 +683,9 @@ export function mountRendererModelPicker(
     if (popoverOpen(menu)) menu.hidePopover();
   };
   const openModelMenu = (standalone = false): void => {
-    if ((!standalone && !popoverOpen(menu)) || popoverOpen(modelMenu)) return;
+    if (modelButton.disabled || (!standalone && !popoverOpen(menu)) || popoverOpen(modelMenu)) {
+      return;
+    }
     control.favorites = readModelFavorites(control.harnessId);
     orderModelFavorites(control);
     modelMenu.scrollTop = 0;
@@ -718,6 +727,7 @@ export function mountRendererModelPicker(
     const target =
       event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button") : null;
     if (target?.dataset.openModelMenu) {
+      if (modelButton.disabled) return;
       openModelMenu();
       if (!searchInput.hidden) searchInput.focus();
       else (refreshButton ?? control.options.values().next().value?.button)?.focus();
@@ -972,7 +982,7 @@ function rebuildOptions(control: RendererModelPickerControl, view: RendererModel
   control.modelMenu.append(fragment);
   cache.favoritesOrderKey = favoritesOrderKey(control, pending);
   cache.selectedModelKey = undefined;
-  cache.lastPickerDisabled = undefined;
+  cache.lastModelSelectionDisabled = undefined;
   applyModelSearchFilter(control);
   if (
     popoverOpen(control.modelMenu) &&
@@ -1030,7 +1040,7 @@ export function renderRendererModelPicker(
     cache.catalogSignature = undefined;
     cache.favoritesOrderKey = undefined;
     cache.selectedModelKey = undefined;
-    cache.lastPickerDisabled = undefined;
+    cache.lastModelSelectionDisabled = undefined;
   }
   control.root.style.display = visible ? "inline-flex" : "none";
   control.root.style.alignItems = "center";
@@ -1113,15 +1123,23 @@ export function renderRendererModelPicker(
     String(view.status === "loading" || view.status === "selecting"),
   );
   const pickerDisabled = isRendererModelPickerDisabled(view);
+  const modelSelectionDisabled = pickerDisabled || view.modelSelectionSupported === false;
   control.trigger.disabled = pickerDisabled && !retryCatalog;
   control.trigger.toggleAttribute("data-codexhost-retry-models", retryCatalog);
-  control.fast.render(view.catalog, view.selected, pickerDisabled, locale === "zh-CN");
+  control.fast.render(view.catalog, view.selected, modelSelectionDisabled, locale === "zh-CN");
   control.trigger.style.paddingLeft = control.fast.button.hidden ? "8px" : "2px";
   if (control.fast.button.hidden) control.fast.button.remove();
   else if (control.fast.button.parentElement !== control.root)
     control.root.prepend(control.fast.button);
   if (shouldCloseRendererModelPicker(view) && !keepOpenMenu) control.close();
-  control.modelButton.disabled = pickerDisabled;
+  else if (
+    view.modelSelectionSupported === false &&
+    !keepOpenMenu &&
+    popoverOpen(control.modelMenu)
+  ) {
+    control.modelMenu.hidePopover();
+  }
+  control.modelButton.disabled = modelSelectionDisabled;
   // The search input must not mirror the trigger's disabled state: disabling a
   // focused element blurs it, which would drop the cursor out of the box during
   // transient states (e.g. "selecting"). Filtering is client-side and safe.
@@ -1134,11 +1152,13 @@ export function renderRendererModelPicker(
       option.button.setAttribute("aria-checked", checked);
     }
     option.button.classList.toggle("bg-token-list-hover-background", selected);
-    if (option.button.disabled !== pickerDisabled) option.button.disabled = pickerDisabled;
+    if (option.button.disabled !== modelSelectionDisabled) {
+      option.button.disabled = modelSelectionDisabled;
+    }
     const visibility = selected ? "visible" : "hidden";
     if (option.check.style.visibility !== visibility) option.check.style.visibility = visibility;
   };
-  if (cache.lastPickerDisabled !== pickerDisabled) {
+  if (cache.lastModelSelectionDisabled !== modelSelectionDisabled) {
     for (const [modelId, option] of control.options) {
       syncOptionRow(
         option,
@@ -1157,7 +1177,7 @@ export function renderRendererModelPicker(
     }
   }
   cache.selectedModelKey = selectedModelKey;
-  cache.lastPickerDisabled = pickerDisabled;
+  cache.lastModelSelectionDisabled = modelSelectionDisabled;
   for (const [thinkingOptionId, option] of control.thinkingOptions) {
     const selected = thinkingOptionId === view.selectedThinkingOptionId;
     const checked = String(selected);

@@ -1722,7 +1722,7 @@ internal class SessionWebActivity : NativeActivity() {
         showCoverImmediately()
         coverIconTile.setBackgroundResource(R.drawable.bg_emblem_tile)
         coverIcon.clearColorFilter()
-        coverIcon.setImageResource(R.drawable.ic_codexhost_mark)
+        coverIcon.setImageResource(LauncherIcons.currentMark(this))
         coverProgress.isVisible = true
         coverTitle.setText(R.string.session_connecting)
         coverMessage.setText(R.string.connecting_subtitle)

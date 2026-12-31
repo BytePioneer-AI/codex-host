@@ -7115,7 +7115,12 @@ it("restores nativeConnection projection on an open Peer thread view after recon
   const peerProvider: RemotePeerProvider = {
     source: () => undefined,
     client: (h) =>
-      h === peerHostId ? ({ state: peerOnline ? "connected" : "offline" } as never) : undefined,
+      h === peerHostId
+        ? ({
+            state: peerOnline ? "connected" : "offline",
+            manifest: { homeDir: "/remote", capabilities: { workspaceFiles: 1 } },
+          } as PeerAttachmentEndpoint)
+        : undefined,
   };
   const source = new PeerThreadSource({
     hostId: peerHostId,
@@ -7156,6 +7161,8 @@ it("restores nativeConnection projection on an open Peer thread view after recon
   const sid = remoteSessionId(peerHostId, "t-1");
   const view = await remote.read(sid);
   assert.deepEqual(view.log.projections.nativeConnection, { state: "connected" });
+  const peerHome = () => (view.log.projections.remoteHost as { homeDir?: string }).homeDir;
+  assert.equal(peerHome(), "/remote");
 
   // Peer temporarily drops offline: open thread view enters reconnecting with offline notice.
   peerOnline = false;
@@ -7165,6 +7172,8 @@ it("restores nativeConnection projection on an open Peer thread view after recon
     message: "Remote peer offline; check its connection.",
   });
 
+  assert.equal(peerHome(), undefined);
+
   // Peer automatically reconnects and refreshes catalog without calling remote.read(sid).
   peerOnline = true;
   for (const listener of listeners) {
@@ -7173,6 +7182,7 @@ it("restores nativeConnection projection on an open Peer thread view after recon
   }
   await remote.refresh();
   assert.deepEqual(view.log.projections.nativeConnection, { state: "connected" });
+  assert.equal(peerHome(), "/remote");
 });
 
 it("keeps a connected Peer online across transient catalog pagination errors and retries automatically", async (t) => {

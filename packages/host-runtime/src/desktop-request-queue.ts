@@ -1,5 +1,8 @@
 import type { JsonRpcRequest } from "@codexhost/protocol-core";
-import { EXTERNAL_SIDE_CHAT_DELETE_METHOD } from "@codexhost/shared-contracts";
+import {
+  DESKTOP_PROJECT_SYNC_METHOD,
+  EXTERNAL_SIDE_CHAT_DELETE_METHOD,
+} from "@codexhost/shared-contracts";
 
 /** Client requests sharing the Desktop Thread's write order. */
 export const serializedThreadMethods = new Set([
@@ -20,6 +23,7 @@ export const serializedThreadMethods = new Set([
 
 export function isPassiveThreadInspectMethod(method: string): boolean {
   return (
+    method === DESKTOP_PROJECT_SYNC_METHOD ||
     method === "codexhost/thread/inspect" ||
     method === "codexhost/thread/usage/inspect" ||
     method === "thread/read" ||

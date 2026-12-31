@@ -1,5 +1,6 @@
 import {
   groupMemberThreadKey,
+  resolveGroupMaxAgentHops,
   isGroupMessageVisibleToMember,
   maskGroupMentionCode,
   splitGroupMentionSegments,
@@ -41,7 +42,8 @@ export const roomThreadTurnKey = (roomId: string, threadId: string, turnId: stri
 export const relayBudgetKey = (roomId: string, relayGeneration: number, epoch: number): string =>
   `${roomId}:${relayGeneration}:${epoch}`;
 export const wakeKey = (wake: Wake): string =>
-  roomMemberKey(wake.roomId, wake.memberId) + (wake.priority ? ":" + wake.triggerSeq : "");
+  roomMemberKey(wake.roomId, wake.memberId) +
+  (wake.failureAlert ? ":failure:" + wake.triggerSeq : wake.priority ? ":" + wake.triggerSeq : "");
 
 export function normalizeComparableGroupText(
   text: string,
@@ -172,12 +174,68 @@ export interface Wake {
   hop: number;
   relayGeneration: number;
   triggerSeq?: number | undefined;
+  /** A standalone leader alert must never consume or replay the normal unread batch. */
+  failureAlert?: { triggerSeq: number; handle: string; noticeSeq: number };
+  /** Relays descending from an alert cannot generate more alerts. */
+  fromFailureAlert?: boolean;
   /** Coalesced work that must remain queued if only the newest trigger is steered. */
   previous?: Wake;
   /** Selected for independent delivery ahead of the ordinary unread batch. */
   priority?: boolean;
   private?: boolean | undefined;
   scheduleOriginated?: boolean | undefined;
+}
+
+export function recordPublicReplyFailure(
+  room: GroupRoom,
+  member: GroupMember,
+  wake: Wake,
+  usedRelays: number,
+): { leader: GroupMember; wake: Wake } | undefined {
+  const { triggerSeq, epoch, relayGeneration, hop } = wake;
+  if (triggerSeq !== undefined && member.replyFailure?.triggerSeq === triggerSeq) return;
+  member.replyFailure = { count: (member.replyFailure?.count ?? 0) + 1, triggerSeq };
+  const max = resolveGroupMaxAgentHops(room);
+  if (
+    !room.leaderMemberId ||
+    !room.allowAgentMentions ||
+    room.relayPaused ||
+    member.status !== "active" ||
+    member.memberId === room.leaderMemberId ||
+    triggerSeq === undefined ||
+    wake.failureAlert ||
+    wake.fromFailureAlert ||
+    (max > 0 && (hop >= max || usedRelays >= max))
+  )
+    return;
+  const leader = room.members.find((m) => m.memberId === room.leaderMemberId);
+  if (!leader || leader.status !== "active" || leader.replyFailure) return;
+  return {
+    leader,
+    wake: {
+      roomId: room.roomId,
+      memberId: leader.memberId,
+      senderMemberId: member.memberId,
+      epoch,
+      relayGeneration,
+      hop: hop + 1,
+      triggerSeq: room.lastSeq,
+      failureAlert: { triggerSeq, handle: member.handle, noticeSeq: room.lastSeq },
+      scheduleOriginated: wake.scheduleOriginated,
+    },
+  };
+}
+
+export function isCurrentFailureAlert(room: GroupRoom, wake: Wake): boolean {
+  const alert = wake.failureAlert;
+  if (!alert) return true;
+  const failed = room.members.find((m) => m.memberId === wake.senderMemberId);
+  return (
+    room.leaderMemberId === wake.memberId &&
+    !room.members.find((m) => m.memberId === wake.memberId)?.replyFailure &&
+    failed?.status === "active" &&
+    failed.replyFailure?.triggerSeq === alert.triggerSeq
+  );
 }
 
 export function preferWake(candidate: Wake, existing: Wake): boolean {
@@ -318,6 +376,7 @@ export function recordWakeDelivery(
     readonly partialDelivery?: PartialWakeDelivery | undefined;
   },
 ) {
+  if (wake.failureAlert) return;
   if (wake.priority && wake.triggerSeq !== undefined) {
     if (!member.steeredSeqs?.includes(wake.triggerSeq))
       (member.steeredSeqs ??= []).push(wake.triggerSeq);

@@ -6,6 +6,8 @@ import {
   inspectHarnessAccount,
   inspectHarnessAccounts,
   listHarnessAccountSources,
+  listedHarnessAccounts,
+  projectAccountInspection,
 } from "../src/harness-accounts.js";
 
 const snapshot: HarnessAccountSnapshot = {
@@ -177,6 +179,44 @@ describe("read-only Harness accounts", () => {
     const native = Object.assign(adapter("sample-agent"), { inspectAccount });
     expect((await inspectHarnessAccounts([native], [])).accounts).toHaveLength(1);
     expect(await inspectHarnessAccounts([native], [])).toEqual({ accounts: [] });
+  });
+
+  it("carries a cached fallback through inspection without changing legacy list rows", async () => {
+    const cached = { ...snapshot, freshness: "cached" as const, billingSourceId: "provider:A" };
+    const native = Object.assign(adapter("workbuddy"), { inspectAccounts: async () => [cached] });
+    const result = await inspectHarnessAccount(native, [], 12_000, { refresh: true });
+    expect(result.account).toEqual(cached);
+    const group = { ...result, accounts: [cached, { ...cached, billingSourceId: "provider:B" }] };
+    const legacy = projectAccountInspection(group);
+    expect(legacy.account).toEqual(snapshot);
+    expect(legacy.accounts).toEqual([snapshot, snapshot]);
+    expect(projectAccountInspection(group, true).accounts?.[0]).toEqual(cached);
+    expect(listedHarnessAccounts(result)).toEqual([
+      { ...snapshot, harnessId: "workbuddy", harnessName: "workbuddy" },
+    ]);
+  });
+
+  it("isolates source reads from aggregate snapshots, including invalidation during a read", async () => {
+    const cache = new HarnessAccountInspectionCache();
+    const a = { ...snapshot, billingSourceId: "provider:A" };
+    const b = { ...snapshot, billingSourceId: "provider:B" };
+    const newer = { ...a, plan: "new" };
+    const held = Promise.withResolvers<HarnessAccountSnapshot[]>();
+    const inspectAccounts = vi.fn(async (): Promise<HarnessAccountSnapshot[]> => [a, b]);
+    const native = Object.assign(adapter("pi"), { inspectAccounts });
+    const target = { billingSourceId: a.billingSourceId };
+    await cache.inspect(native, []);
+    inspectAccounts.mockResolvedValueOnce([newer]);
+    expect((await cache.inspect(native, [], true, target)).account).toEqual(newer);
+    expect(inspectAccounts).toHaveBeenLastCalledWith({ refresh: true, ...target });
+    expect((await cache.inspect(native, [])).accounts).toEqual([newer, b]);
+    inspectAccounts.mockReturnValueOnce(held.promise);
+    const pending = cache.inspect(native, [], true, target);
+    cache.invalidate(native.harnessId);
+    await cache.inspect(native, [], true);
+    held.resolve([newer]);
+    await pending;
+    expect((await cache.inspect(native, [])).accounts).toEqual([a, b]);
   });
 
   it("keeps every Billing Source reported by one Harness", async () => {

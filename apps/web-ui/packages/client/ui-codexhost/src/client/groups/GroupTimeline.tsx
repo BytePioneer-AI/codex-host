@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
@@ -20,7 +21,7 @@ import type {
   GroupRoom,
 } from "@codexhost/shared-contracts";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
-import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import type { TranslateNS, HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   DisclosureRow,
   IconChevronDownOutlineRegular,
@@ -135,6 +136,11 @@ export interface GroupRevealAnnotationRequest {
   readonly seq: number;
 }
 
+export type GroupExternalLinks = Pick<
+  GroupTimelineProps,
+  "onOpenExternalLink" | "onOpenLinkInSidebar" | "browserAvailable"
+>;
+
 export interface GroupTimelineProps {
   readonly preview?: MemberPreviewControl | undefined;
   readonly room: GroupRoom;
@@ -160,6 +166,9 @@ export interface GroupTimelineProps {
   readonly onReply: (message: GroupMessage) => void;
   readonly onFollowingTailChange?: ((followingTail: boolean) => void) | undefined;
   readonly onOpenFile?: GroupOpenFileHandler | undefined;
+  readonly onOpenExternalLink?: ((href: string) => void) | undefined;
+  readonly onOpenLinkInSidebar?: ((href: string) => void) | undefined;
+  readonly browserAvailable?: HostObservable<boolean> | undefined;
   readonly hideLocalFileActions?: boolean | undefined;
   readonly selectedSenderIds?: ReadonlySet<string> | undefined;
   readonly selectedSenderSummary?: string | undefined;
@@ -169,6 +178,9 @@ export interface GroupTimelineProps {
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
+const noopUnsubscribe = (): void => {};
+const subscribeNever = (): (() => void) => noopUnsubscribe;
+const getFalse = (): boolean => false;
 const OLDER_LOADING_LABEL_DELAY_MS = 200;
 const MAX_FOLD_SENDER_NAMES = 3;
 
@@ -238,6 +250,9 @@ export const GroupTimeline = memo(function GroupTimeline({
   onReply,
   onFollowingTailChange,
   onOpenFile,
+  onOpenExternalLink,
+  onOpenLinkInSidebar,
+  browserAvailable,
   hideLocalFileActions = false,
   selectedSenderIds,
   selectedSenderSummary,
@@ -246,6 +261,11 @@ export const GroupTimeline = memo(function GroupTimeline({
   onAdjustRelayLimit,
   t,
 }: GroupTimelineProps): ReactNode {
+  const isBrowserAvailable = useSyncExternalStore(
+    browserAvailable?.subscribe ?? subscribeNever,
+    browserAvailable?.getSnapshot ?? getFalse,
+    browserAvailable?.getSnapshot ?? getFalse,
+  );
   const timelineFrameRef = useRef<HTMLDivElement | null>(null);
   const galleryRef = useRef<ImageLightboxGalleryContextValue | null>(null);
   const groupArtifactEvents = useGroupArtifactEvents(room.roomId, room.remote?.hostId);
@@ -390,9 +410,10 @@ export const GroupTimeline = memo(function GroupTimeline({
     [room.members],
   );
   const remoteProxySessionId = isRemoteRoom ? defaultMemberThreadId : undefined;
-  const openExternalLink = useCallback((href: string) => {
+  const defaultOpenExternalLink = useCallback((href: string) => {
     window.open(href, "_blank", "noopener,noreferrer");
   }, []);
+  const openExternalLink = onOpenExternalLink ?? defaultOpenExternalLink;
   const copyText = useCallback(
     (value: string, successText?: string): Promise<boolean> =>
       writeClipboard(value).then((copied) => {
@@ -1321,7 +1342,8 @@ export const GroupTimeline = memo(function GroupTimeline({
           onClose={closeLinkMenu}
           onPreviewImage={openPreviewInGallery}
           onOpenFileBypassLightbox={invokeOpenFileBypassLightbox}
-          onOpenExternalLink={openExternalLink}
+          onOpenExternalLink={defaultOpenExternalLink}
+          onOpenLinkInSidebar={isBrowserAvailable ? onOpenLinkInSidebar : undefined}
           onCopyText={copyText}
           t={t}
         />

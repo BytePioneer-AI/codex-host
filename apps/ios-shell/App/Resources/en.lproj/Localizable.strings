@@ -65,7 +65,7 @@
 /* Pair Host */
 "pair.action.save_connect" = "Verify & Connect";
 "pair.error.invalid_link" = "Enter a valid HTTP(S) connection link and access token.";
-"pair.error.invalid_qr" = "QR code is not a valid codexhost pairing link.";
+"pair.error.invalid_qr" = "QR code is not a valid CodexHost pairing link.";
 "pair.field.address" = "Connection link or address";
 "pair.field.name" = "Display name (optional)";
 "pair.field.token" = "Access token (if not in link)";
@@ -102,8 +102,8 @@
 /* Notification Settings */
 "notifications.action.send_test" = "Send Test Notification";
 "notifications.allow_task_notifications" = "Allow Task Notifications";
-"notifications.apns_footer" = "Delivered via Apple Push Notification service even when codexhost is in the background or closed.";
-"notifications.denied.description" = "Allow notifications for codexhost in iOS Settings to receive lock-screen alerts when tasks need you or finish.";
+"notifications.apns_footer" = "Delivered via Apple Push Notification service even when CodexHost is in the background or closed.";
+"notifications.denied.description" = "Allow notifications for CodexHost in iOS Settings to receive lock-screen alerts when tasks need you or finish.";
 "notifications.denied.title" = "System Notifications Disabled";
 "notifications.live_activities_disabled" = "Live Activities are disabled in iOS Settings.";
 "notifications.open_system_settings" = "Open System Settings";
@@ -122,7 +122,7 @@
 "notifications.test.error.gateway_address_blocked" = "The push gateway address was blocked. If your Mac uses a TUN/Fake-IP proxy, add push.chost.dev to direct/Fake-IP bypass rules or check your proxy settings.";
 "notifications.test.error.generic" = "Test notification failed.";
 "notifications.test.error.no_active_host" = "Connect to a paired computer first.";
-"notifications.test.error.timeout" = "No response from the computer. Update codexhost on your computer and try again.";
+"notifications.test.error.timeout" = "No response from the computer. Update CodexHost on your computer and try again.";
 "notifications.test.error.with_reason" = "Test notification failed: %@";
 "notifications.test.open_session_hint" = "Open a paired computer session to send a test push.";
 "notifications.test.sent" = "Test notification sent.";
@@ -141,10 +141,10 @@
 "session.error.boundary_init" = "Unable to initialize isolated network boundary.";
 "session.error.cookie_store" = "Could not save the session cookie. Try again.";
 "session.error.destination_url" = "Unable to construct destination URL.";
-"session.error.host_rejected" = "The computer did not return a valid codexhost sign-in.";
+"session.error.host_rejected" = "The computer did not return a valid CodexHost sign-in.";
 "session.download.failed_message" = "Could not save this file. Please try downloading again.";
 "session.download.failed_title" = "Download Failed";
-"session.error.host_unreachable" = "Could not reach this computer. Check its network and that codexhost is running.";
+"session.error.host_unreachable" = "Could not reach this computer. Check its network and that CodexHost is running.";
 "session.error.invalid_origin" = "Saved computer address is invalid.";
 "session.error.invalid_relay" = "Saved relay address is invalid.";
 "session.error.load_failed" = "Could not load this computer’s session.";

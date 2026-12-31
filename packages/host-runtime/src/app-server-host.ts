@@ -1,5 +1,9 @@
 import { normalizeAdapterSelection } from "./stored-model-ref.js";
-import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
+import {
+  HarnessEnablementStore,
+  HarnessLaunchSettingsStore,
+  HarnessPreferencesStore,
+} from "@codexhost/harness-plugin-files";
 import {
   handleHostUpdateRequest,
   handleRuntimeMaintenanceRequest,
@@ -47,82 +51,14 @@ import {
   threadCatalogReadParamsSchema,
   threadArchiveConfirmParamsSchema,
   DELEGATED_THREAD_ACTIVITY_METHOD,
-} from "@codexhost/shared-contracts";
-import { isSystemProxyVariable, requestDesktopRemoteConnections } from "@codexhost/desktop-control";
-import { CodexEngineController } from "./codex-engine.js";
-import { invalidateHarnessInstallationCache } from "./harness-installation.js";
-import { HarnessProbeCache } from "./harness-probe-cache.js";
-import type { CodexAuthChangedEvent, OfficialCodexRuntimeControl } from "./native-account-host.js";
-import type { RuntimeMaintenance } from "./runtime-maintenance.js";
-import { readThreadCatalog } from "./thread-catalog.js";
-import {
-  delegatedThreadActiveFlags,
-  overlayDelegatedOfficialRows,
-  type DelegatedThreadActivity,
-  type DelegatedThreadPendingKind,
-} from "./delegated-thread-activity.js";
-import { readOfficialImportTimes, type OfficialImportTimes } from "./official-import-duplicates.js";
-import {
-  hasCompletedOfficialTurn,
-  isOfficialThreadMissing,
-  readOfficialThreadWithRecentTurns,
-} from "./official-thread-read.js";
-import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
-import { recoverZeroTurnOfficialHandoffArchive } from "./native-handoff-zero-turn-archive.js";
-import {
-  archiveGroupMemberThread,
-  createRemoteGroupMemberHooks,
-  discardUnstartedExternalDraft,
-} from "./group-member-archive.js";
-import { readThreadHandoffHistoryPage } from "./thread-handoff.js";
-import {
-  ExternalThreadPrewarms,
-  type PrewarmRestoreResult,
-  type SuspendedPrewarmDraft,
-} from "./external-thread-prewarms.js";
-import { SkillLibrary } from "@codexhost/skill-library";
-import { SKILLS_LIST_METHOD, SKILLS_CHANGED_METHOD } from "@codexhost/shared-contracts";
-import { resolveThreadDisplayName, subagentIdentity } from "@codexhost/shared-contracts";
-import { handleSkillsList } from "./skill-library-host.js";
-import {
-  collectHostUsageNotificationTargets,
-  createHostRollupInspector,
-  runThreadUsageInspection,
-} from "./usage-subagent-rollup.js";
-import {
-  EXTERNAL_RESUME_INTERRUPTED_UNSUPPORTED,
-  RESUME_INTERRUPTED_TASK_TRIGGER,
-  externalTurnInputText,
-  isInputlessInterruptedTaskResume,
-  resolveExternalTurnInput,
-} from "./external-turn-input.js";
-import { materializeExternalImages } from "./external-inline-attachments.js";
-import {
-  HarnessLaunchSettingsStore,
-  HarnessPreferencesStore,
-} from "@codexhost/harness-plugin-files";
-import {
+  SKILLS_LIST_METHOD,
+  SKILLS_CHANGED_METHOD,
+  resolveThreadDisplayName,
+  subagentIdentity,
   HARNESS_PREFERENCES_CHANGED_METHOD,
   DEFAULT_IDLE_RELEASE_SETTINGS,
   type HarnessPreferenceSnapshot,
   type UpdateRunningTask,
-} from "@codexhost/shared-contracts";
-import type { SharedThreadBridge } from "./shared-thread-bridge.js";
-import { claimDirectDesktopInput, getDirectDesktopOutput } from "./shared-thread-owner.js";
-import { SHARED_THREAD_LIST_METHOD, SHARED_THREAD_OWNERSHIP_METHOD } from "./shared-thread-peer.js";
-
-function isOfficialDirectInputMethod(method: string): boolean {
-  return (
-    method === "turn/start" ||
-    method === "turn/steer" ||
-    method === "thread/queue/add" ||
-    method === "thread/queue/update" ||
-    method === "thread/queue/start" ||
-    method === "review/start" ||
-    method === "thread/goal/set"
-  );
-}
-import {
   isConsoleHostMethod,
   isHostExtensionManagementMethod,
   consoleOpenParamsSchema,
@@ -131,8 +67,6 @@ import {
   desktopShellOpenResultSchema,
   webOpenParamsSchema,
   webOpenResultSchema,
-} from "@codexhost/shared-contracts";
-import {
   DELEGATION_MENTION_PATH_PREFIX,
   REMOTE_DELEGATION_MENTION_PATH_PREFIX,
   ROLE_DELEGATION_MENTION_PATH_PREFIX,
@@ -141,15 +75,6 @@ import {
   type AgentRole,
   type HostThreadId,
   restoreHarnessCommandMentions,
-} from "@codexhost/shared-contracts";
-import {
-  isExternalOnlyDesktopMethod,
-  isWorktreeDesktopMethod,
-} from "./external-only-desktop-methods.js";
-import { HarnessDisplaySettingsStore } from "./harness-display-settings.js";
-import { resolveDelegatedProjectId } from "./delegation-project.js";
-import { listNativeProjects } from "./native-project-list.js";
-import {
   GROUPS_CHANGED_EVENT,
   PEER_GROUP_ROLE_CHECK_FAILED,
   PEER_GROUP_ROLE_CONFLICT,
@@ -173,7 +98,80 @@ import {
   type ClientInteraction,
   type GroupInteractionQuestionAnswer,
   type RemotePeerHostId,
+  THREAD_REFERENCE_SOURCE_HOST_PARAM,
+  threadReferenceSourceHost,
 } from "@codexhost/shared-contracts";
+import { isSystemProxyVariable, requestDesktopRemoteConnections } from "@codexhost/desktop-control";
+import { CodexEngineController } from "./codex-engine.js";
+import { invalidateHarnessInstallationCache } from "./harness-installation.js";
+import { HarnessProbeCache } from "./harness-probe-cache.js";
+import type { CodexAuthChangedEvent, OfficialCodexRuntimeControl } from "./native-account-host.js";
+import type { RuntimeMaintenance } from "./runtime-maintenance.js";
+import { readThreadCatalog } from "./thread-catalog.js";
+import {
+  delegatedThreadActiveFlags,
+  overlayDelegatedOfficialRows,
+  type DelegatedThreadActivity,
+  type DelegatedThreadPendingKind,
+} from "./delegated-thread-activity.js";
+import { readOfficialImportTimes, type OfficialImportTimes } from "./official-import-duplicates.js";
+import {
+  hasCompletedOfficialTurn,
+  isOfficialThreadMissing,
+  readOfficialDelegationThread,
+  readOfficialThreadWithRecentTurns,
+} from "./official-thread-read.js";
+import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
+import { recoverZeroTurnOfficialHandoffArchive } from "./native-handoff-zero-turn-archive.js";
+import {
+  archiveGroupMemberThread,
+  createRemoteGroupMemberHooks,
+  discardUnstartedExternalDraft,
+} from "./group-member-archive.js";
+import { readThreadHandoffHistoryPage } from "./thread-handoff.js";
+import {
+  ExternalThreadPrewarms,
+  type PrewarmRestoreResult,
+  type SuspendedPrewarmDraft,
+} from "./external-thread-prewarms.js";
+import { SkillLibrary } from "@codexhost/skill-library";
+import { handleSkillsList } from "./skill-library-host.js";
+import {
+  collectHostUsageNotificationTargets,
+  createHostRollupInspector,
+  runThreadUsageInspection,
+} from "./usage-subagent-rollup.js";
+import {
+  EXTERNAL_RESUME_INTERRUPTED_UNSUPPORTED,
+  RESUME_INTERRUPTED_TASK_TRIGGER,
+  externalTurnInputText,
+  isInputlessInterruptedTaskResume,
+  resolveExternalTurnInput,
+} from "./external-turn-input.js";
+import { materializeExternalImages } from "./external-inline-attachments.js";
+import type { SharedThreadBridge } from "./shared-thread-bridge.js";
+import { claimDirectDesktopInput, getDirectDesktopOutput } from "./shared-thread-owner.js";
+import { SHARED_THREAD_LIST_METHOD, SHARED_THREAD_OWNERSHIP_METHOD } from "./shared-thread-peer.js";
+
+function isOfficialDirectInputMethod(method: string): boolean {
+  return (
+    method === "turn/start" ||
+    method === "turn/steer" ||
+    method === "thread/queue/add" ||
+    method === "thread/queue/update" ||
+    method === "thread/queue/start" ||
+    method === "review/start" ||
+    method === "thread/goal/set"
+  );
+}
+import {
+  isExternalOnlyDesktopMethod,
+  isWorktreeDesktopMethod,
+} from "./external-only-desktop-methods.js";
+import { HarnessDisplaySettingsStore } from "./harness-display-settings.js";
+import { resolveDelegatedProjectId } from "./delegation-project.js";
+import { listNativeProjects } from "./native-project-list.js";
+import * as desktopProjectSync from "./desktop-project-sync.js";
 import {
   attachDelegationSkillInput,
   extractThreadReferencesFromInput,
@@ -234,7 +232,11 @@ import {
   startOfficialGroupTurn,
   steerOfficialGroupTurn,
 } from "./group-native-turns.js";
-import { groupFinalText, readExternalGroupFinalResult } from "./group-turn-text.js";
+import {
+  OfficialTurnUserMessageTracker,
+  publishExternalMidTurnFinal,
+} from "./group-mid-turn-finals.js";
+import { createExternalGroupFinalReader, groupFinalText } from "./group-turn-text.js";
 import {
   RoleCompactionTracker,
   readThreadListSidebarContext,
@@ -256,10 +258,6 @@ import { nativeQueuePauseReason } from "./native-queued-input.js";
 import { NativeAccountObserver } from "./native-account-observer.js";
 import { nativeThreadSupportsReferences } from "./native-thread-reference-capability.js";
 import { configuredMcpServerNames, normalizeDesktopMcp } from "./native-title-mcp.js";
-import {
-  THREAD_REFERENCE_SOURCE_HOST_PARAM,
-  threadReferenceSourceHost,
-} from "@codexhost/shared-contracts";
 import { HarnessAccountInspectionCache } from "./harness-accounts.js";
 import {
   additionalDirectoriesParam,
@@ -276,19 +274,17 @@ import os from "node:os";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 
-import type {
-  HarnessAdapter,
-  HarnessAuthCapability,
-  HarnessOutput,
-  HarnessSession,
-  HarnessSessionCapabilities,
-  HostApprovalInteraction,
-  HostSubagentState,
-  HostApprovalResponse,
-  HostQuestionInteraction,
-} from "@codexhost/harness-adapter";
 import {
   nativeUsageForPublication,
+  type HarnessAdapter,
+  type HarnessAuthCapability,
+  type HarnessOutput,
+  type HarnessSession,
+  type HarnessSessionCapabilities,
+  type HostApprovalInteraction,
+  type HostSubagentState,
+  type HostApprovalResponse,
+  type HostQuestionInteraction,
   type HostEvent,
   type HostUsage,
 } from "@codexhost/harness-adapter";
@@ -305,7 +301,6 @@ import {
   type StoredThreadSummaryV1,
 } from "@codexhost/mapping-store";
 import {
-  type HarnessAccountInspectResult,
   CODEX_RESET_CREDITS_CONSUME_METHOD,
   CODEX_RESET_CREDITS_ERROR_CODES,
   codexAccountUsageParamsSchema,
@@ -484,6 +479,26 @@ import {
   DelegationControlError,
   type HarnessAccountCliListInput,
   type HarnessAccountCliListResult,
+  type DelegationControlRegistration,
+  type DelegationTurnNotificationFilter,
+  type DelegationStartInput,
+  type DelegationStartResult,
+  type DelegationThreadListResult,
+  type DelegationThreadStatus,
+  type DelegationThreadSnapshot,
+  type DelegationPendingQuestion,
+  type ThreadAnswerInput,
+  type ThreadAnswerResult,
+  type HarnessInspectInput,
+  type HarnessInspectResult,
+  type ThreadCancelInput,
+  type ThreadCancelResult,
+  type ThreadRenameInput,
+  type ThreadRenameResult,
+  type ThreadListInput,
+  type ThreadReadInput,
+  type ThreadSendInput,
+  type ThreadSendResult,
 } from "./delegation-types.js";
 import type { resolveDelegationConfiguration } from "./delegation-configuration.js";
 import {
@@ -507,28 +522,6 @@ import {
   isPassiveThreadInspectMethod,
   serializedThreadMethods,
 } from "./desktop-request-queue.js";
-import type {
-  DelegationControlRegistration,
-  DelegationTurnNotificationFilter,
-  DelegationStartInput,
-  DelegationStartResult,
-  DelegationThreadListResult,
-  DelegationThreadStatus,
-  DelegationThreadSnapshot,
-  DelegationPendingQuestion,
-  ThreadAnswerInput,
-  ThreadAnswerResult,
-  HarnessInspectInput,
-  HarnessInspectResult,
-  ThreadCancelInput,
-  ThreadCancelResult,
-  ThreadRenameInput,
-  ThreadRenameResult,
-  ThreadListInput,
-  ThreadReadInput,
-  ThreadSendInput,
-  ThreadSendResult,
-} from "./delegation-types.js";
 import { exportDelegationThread, type ThreadExportInput } from "./delegation-thread-export.js";
 import { delegationThreadStatus, projectDelegationThreadSnapshot } from "./delegation-snapshot.js";
 import {
@@ -774,6 +767,7 @@ export interface AppServerHostOptions {
   externalOnly?: boolean;
   /** Shared service's live Desktop connection count, not native client subscriptions. */
   desktopConnected?(): boolean;
+  projectSync?: desktopProjectSync.DesktopProjectSync | undefined;
   /** GUI connection to the single external-session owner. */
   sharedThreads?: SharedThreadBridge;
   /**
@@ -1322,6 +1316,7 @@ export class AppServerHost {
   #unsubscribeAvailability: (() => void) | undefined;
   #unsubscribeAccountInspections: (() => void) | undefined;
   #unsubscribeCodexAuthChanged: (() => void) | undefined;
+  #unsubscribeProjectSync: (() => void) | undefined;
   readonly #coldHistoryLookups = new Map<
     ExternalHarnessId,
     Promise<HarnessSessionCapabilities["history"] | undefined>
@@ -1373,6 +1368,7 @@ export class AppServerHost {
   #unregisterDelegationApi: (() => void) | undefined;
   #unsubscribeOfficialState: (() => void) | undefined;
   #activeOfficialTurns = new Map<string, string>();
+  readonly #officialTurnUserMessages = new OfficialTurnUserMessageTracker();
   #threadIdleListeners = new Set<(threadId: string) => void>();
   /** Active reply guards by request ID; each records whether its request was answered. */
   readonly #replyGuards = new Map<unknown, Set<{ answered: boolean }>>();
@@ -1637,6 +1633,7 @@ export class AppServerHost {
       onNativeDirectInput: (threadId) => this.#groups.clearStickyReply(threadId),
       onNativeThreadDeleted: (threadId) => this.#forgetDeletedThread(threadId),
       onNativeThreadArchived: (threadId) => this.#uiCardsHost.expireArchived(threadId),
+      projectSync: options.projectSync,
       ...(this.#options.externalOnly
         ? {
             native: {
@@ -1744,6 +1741,7 @@ export class AppServerHost {
           if (!this.#externalRuntime.get(threadId)) this.#clearDelegatedActivity(threadId);
         }
         this.#activeOfficialTurns.clear();
+        this.#officialTurnUserMessages.clear();
         this.#announcedOfficialThreadIds.clear();
         this.#threadPins?.invalidate();
         this.#treeWatch?.resetOfficial();
@@ -2256,6 +2254,9 @@ export class AppServerHost {
     this.#unsubscribeGroupTurns = groupProxy
       ? () => undefined
       : (() => {
+          const unsubscribeNotifications = owner.onNotification((method, params) => {
+            this.#officialTurnUserMessages.observeNotification(method, params, this.#groups);
+          });
           const unsubscribeTurnCompleted = owner.onTurnCompleted((id, turn) => {
             if (typeof turn.id === "string" && turn.id.length > 0) {
               this.#options.watchRebindRegistry?.noteThreadTurnCompleted?.(id, turn.id);
@@ -2272,6 +2273,7 @@ export class AppServerHost {
                   ),
                 extractGroupTurnCompletion(turn),
               );
+              this.#officialTurnUserMessages.clearTurn(id, turn.id);
             }
           });
           // Same-owner fallback: observe Desktop-forwarded official requests directly at the
@@ -2298,6 +2300,7 @@ export class AppServerHost {
             }
           });
           return () => {
+            unsubscribeNotifications();
             unsubscribeTurnCompleted();
             unsubscribeClientRequests();
           };
@@ -2474,38 +2477,16 @@ export class AppServerHost {
         this.#roleCompactions.mark(thread.id);
         this.#groups.threadCompacted(thread.id);
       },
+      onFinalAgentMessage: (thread, turnId, itemId, text, wireItems) =>
+        publishExternalMidTurnFinal(this.#groups, thread, turnId, itemId, text, wireItems),
       onTurnCompleted: (thread, turn) => {
         if (typeof turn.id !== "string" || turn.id.length === 0) return;
         const turnId = hostTurnIdSchema.parse(turn.id);
-        const steered = thread.steeredTurnIds.has(turnId);
-        const nativeTurnRef = thread.record.turnMappings.find(
-          (mapping) => mapping.hostTurnId === turnId,
-        )?.nativeTurnRef;
         this.#options.watchRebindRegistry?.noteThreadTurnCompleted?.(thread.id, turn.id);
         this.#groups.turnCompleted(
           thread.id,
           turn.id,
-          (groupSteers) =>
-            readExternalGroupFinalResult({
-              turn,
-              steered,
-              groupSteers,
-              nativeTurnRef,
-              readSnapshot:
-                !thread.sessionUnavailable && nativeTurnRef
-                  ? () =>
-                      thread.sessionUnavailable
-                        ? Promise.resolve({
-                            ok: false,
-                            error: {
-                              code: "invalidState",
-                              message: "External Harness Session is unavailable",
-                              retryable: false,
-                            },
-                          })
-                        : thread.session.readSnapshot()
-                  : undefined,
-            }),
+          createExternalGroupFinalReader(thread, turnId, turn),
           extractGroupTurnCompletion(turn),
         );
       },
@@ -2660,8 +2641,7 @@ export class AppServerHost {
       },
       applyHarnessPreferences: (snapshot) => this.#applyHarnessPreferences(snapshot),
       attachUsageStatistics: () => this.#attachUsageStatistics(),
-      inspectHarnessAccount: (adapter, refresh, allowCredentialRefresh) =>
-        this.#inspectHarnessAccount(adapter, refresh, allowCredentialRefresh),
+      inspectHarnessAccount: (...args) => this.#inspectHarnessAccount(...args),
       notifyHarnessAuthChanged: (harnessId, options) =>
         this.notifyHarnessAuthChanged(harnessId, options),
       notifyCodexAuthChanged: (options) => this.#notifyCodexAuthChanged(options, true),
@@ -3006,6 +2986,8 @@ export class AppServerHost {
     this.#unsubscribeAccountInspections = undefined;
     this.#unsubscribeCodexAuthChanged?.();
     this.#unsubscribeCodexAuthChanged = undefined;
+    this.#unsubscribeProjectSync?.();
+    this.#unsubscribeProjectSync = undefined;
     this.#displaySettings.close();
     await this.#preferences.close();
     await this.#observedSessionUsage.close();
@@ -3197,6 +3179,10 @@ export class AppServerHost {
         if (event.source === this) return;
         this.#notifyCodexAuthChanged({ liveChanged: event.liveChanged }, false);
       });
+      this.#unsubscribeProjectSync = desktopProjectSync.subscribeDesktopProjectSyncChanges(
+        this.#options,
+        (m) => this.#writer.json(m),
+      );
       await this.#repository.initialize();
       await this.#displaySettings
         .subscribe(() => {
@@ -4064,6 +4050,17 @@ export class AppServerHost {
     signal?: AbortSignal,
   ): Promise<void> {
     if (this.#closeRequested) return;
+    if (request.method === desktopProjectSync.DESKTOP_PROJECT_SYNC_METHOD) {
+      const list = () => this.#listDelegationNativeProjects();
+      const reply = await desktopProjectSync.handleDesktopProjectSyncRequest(
+        request,
+        origin,
+        this.#options,
+        list,
+      );
+      await this.#writer.json(reply);
+      return;
+    }
     if (
       this.#updateShutdown.isAdmissionClosed() &&
       isNewTaskAdmissionMethod(request.method, request.params)
@@ -5483,9 +5480,11 @@ export class AppServerHost {
     adapter: HarnessAdapter,
     refresh = false,
     allowCredentialRefresh = true,
-  ): Promise<HarnessAccountInspectResult> {
+    billingSourceId?: string,
+  ) {
     return this.#accountInspections.inspect(adapter, this.#pluginDescriptors, refresh, {
       allowCredentialRefresh,
+      ...(billingSourceId ? { billingSourceId } : {}),
     });
   }
 
@@ -7279,11 +7278,9 @@ export class AppServerHost {
     return { threadId: input.threadId, turnId, harnessId: "codex", cancelled: true };
   }
 
-  async #readFullOfficialDelegationThread(threadId: string) {
-    const response = await this.#requestOfficial("thread/read", {
-      threadId,
-      includeTurns: true,
-    });
+  async #readFullOfficialDelegationThread(threadId: string, input?: ThreadReadInput) {
+    const request = (method: string, params: JsonObject) => this.#requestOfficial(method, params);
+    const response = await readOfficialDelegationThread(request, threadId, input);
     if (isRecord(response.error)) throw officialThreadReadError(response.error);
     const result = isRecord(response.result) ? response.result : null;
     const thread = result && isRecord(result.thread) ? result.thread : null;
@@ -7300,7 +7297,7 @@ export class AppServerHost {
 
   async #readOfficialDelegationThread(input: ThreadReadInput): Promise<DelegationThreadSnapshot> {
     const applyHistory = this.#asyncQuestions.captureHistory(input.threadId);
-    const source = await this.#readFullOfficialDelegationThread(input.threadId);
+    const source = await this.#readFullOfficialDelegationThread(input.threadId, input);
     if (!wasOfficialStatusProbeHistorySkipped()) {
       // Only Turns the full history places before the newest window are provably out of it;
       // a Turn the read does not list may still be running and must keep its questions.

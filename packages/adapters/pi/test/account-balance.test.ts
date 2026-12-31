@@ -62,6 +62,46 @@ describe("Pi provider balance", () => {
     expect(projectSub2ApiUsage({ balance: 1, unit: "USD" }, "qingge")).toBeNull();
   });
 
+  it("contacts only the selected Pi source even when other providers were absent from the last result", async () => {
+    const fetch = vi.fn(async () =>
+      Response.json({ mode: "unrestricted", unit: "USD", balance: 12 }),
+    );
+    const readApiKey = vi.fn(async () => "deepseek-test");
+    const readProviders = async () =>
+      ["A", "B"].map((id) => ({
+        id,
+        apiKey: "test",
+        baseUrl: `https://${id.toLowerCase()}.example.test`,
+      }));
+    const input = { fetch, readApiKey, readProviders };
+    const result = await fetchPiAccounts({ ...input, billingSourceId: "provider:A" });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledWith("https://a.example.test/v1/usage", expect.anything());
+    expect(readApiKey).not.toHaveBeenCalled();
+    expect(result[0]?.label).toBe("A");
+    fetch.mockClear();
+    expect(await fetchPiAccounts({ ...input, billingSourceId: "provider:gone" })).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+    await fetchPiAccounts({ ...input, billingSourceId: "native:deepseek" });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledWith("https://api.deepseek.com/user/balance", expect.anything());
+  });
+
+  it("discards a late Pi response when its configured account has changed", async () => {
+    let apiKey = "original";
+    const fetch = vi.fn(async () => {
+      apiKey = "replacement";
+      return Response.json({ mode: "unrestricted", unit: "USD", balance: 12 });
+    });
+    const result = await fetchPiAccounts({
+      fetch,
+      billingSourceId: "provider:A",
+      readProviders: async () => [{ id: "A", apiKey, baseUrl: "https://a.example.test" }],
+    });
+    expect(result).toEqual([]);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it("reads each custom Provider key only from that Provider origin", async () => {
     const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       expect(String(url)).toBe("https://api.example.test/v1/usage");
@@ -90,6 +130,7 @@ describe("Pi provider balance", () => {
     ).resolves.toEqual([
       {
         label: "qingge",
+        billingSourceId: "provider:qingge",
         plan: "钱包余额",
         balance: { amount: 8, currency: "USD", label: "钱包余额" },
       },
@@ -240,6 +281,7 @@ describe("Pi Zhipu provider quota", () => {
     ).resolves.toEqual([
       {
         label: "zhipu-glm",
+        billingSourceId: "provider:zhipu-glm",
         plan: "max",
         credits: {
           usedPercent: 15,
@@ -271,6 +313,7 @@ describe("Pi Zhipu provider quota", () => {
       },
       {
         label: "qingge",
+        billingSourceId: "provider:qingge",
         balance: { amount: 1, currency: "USD", label: "qingge" },
       },
     ]);

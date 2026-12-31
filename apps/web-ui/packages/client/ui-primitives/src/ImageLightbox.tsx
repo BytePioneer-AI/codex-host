@@ -615,6 +615,7 @@ export function ImageLightbox({
               hasNavigation={nav !== undefined}
               onInsert={snapshot.annotate.onInsert}
               onReplace={snapshot.annotate.onReplace}
+              ensureOriginalReady={snapshot.annotate.ensureOriginalReady}
               onCommittingChange={(next) => handleAnnotatorCommittingChange(activeOverlayKey, next)}
               onLoadError={() => {
                 if (activeOpenRef.current && sessionIdRef.current === sessionId) {

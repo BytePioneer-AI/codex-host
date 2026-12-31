@@ -212,11 +212,15 @@ it("keeps attachment order within each message when selecting the latest images 
   const messages = [
     groupMessage(room.roomId, 1, "oldest", { attachments: images.slice(0, 1) }),
     groupMessage(room.roomId, 2, "first pair", { attachments: images.slice(1, 3) }),
-    groupMessage(room.roomId, 3, "compare these in order", { attachments: images.slice(3) }),
+    groupMessage(room.roomId, 3, "compare these in order", {
+      senderType: "agent",
+      attachments: images.slice(3),
+    }),
   ];
-  expect(packGroupContextWithImages(room, self, messages).imagePaths).toEqual(
-    images.slice(1).map((image) => image.path),
-  );
+  const packed = packGroupContextWithImages(room, self, messages);
+  expect(packed.imagePaths).toEqual(images.slice(1).map((image) => image.path));
+  expect(packed.context).toContain("3.png");
+  expect(packed.context).not.toContain("/tmp/3.png");
 });
 
 it("renders teammate activity, shared room memory, cleared memory, truncation, and forceRules", () => {

@@ -52,6 +52,8 @@ import { filterSettingsGroups, type SettingsNavGroupBucket } from "./settings-se
 import { GeneralItemRenderProvider } from "./general-item-context.ts";
 import css from "./SettingsRoot.module.css";
 import { DesktopUpdateIndicator } from "./DesktopUpdateIndicator.tsx";
+import { NativeSettingsHost } from "./NativeSettingsHost.tsx";
+import { getNativeSettingsBridge } from "./native-settings.ts";
 
 const RECOVERY_CONFIRMATION_MS = 2_000;
 const SETTINGS_MODAL_EXIT_MS = 140;
@@ -436,6 +438,7 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
     SETTINGS_MODAL_EXIT_MS,
   );
   const shortcut = useShortcuts((rows) => rows.find((row) => row.id === "settings.open"));
+  const [nativeSettings] = useState(getNativeSettingsBridge);
   const { close, openSection } = actions;
   const handleSelectSection = useCallback(
     (id: string) => {
@@ -491,6 +494,7 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
   // freshly localized text on locale change, and the trigger/header/close
   // seats re-render through their own outlets' subscriptions.
   const rows = useSections((s) => s);
+  const nativeGroups = useMemo(() => groupSections(rows, t), [rows, t]);
   const desktopUpdate = useDesktopUpdate((state) => state);
   const connectionState = useConnectionState((state) => state);
   const previousConnectionState = useRef(connectionState);
@@ -663,18 +667,31 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
           onOpen={openDesktopUpdate}
         />
       </div>
-      {panelMounted && (
-        <SettingsPanel
-          open={open}
-          leaving={panelLeaving}
-          rows={rows}
-          t={t}
-          renderSlot={renderSlot}
-          activeId={activeId}
-          onSelect={handleSelectSection}
-          onClose={handleClose}
-        />
-      )}
+      {nativeSettings !== undefined
+        ? open && (
+            <NativeSettingsHost
+              bridge={nativeSettings}
+              groups={nativeGroups}
+              t={t}
+              renderSlot={renderSlot}
+              activeId={activeId}
+              onSelect={handleSelectSection}
+              onIndex={actions.open}
+              onClose={handleClose}
+            />
+          )
+        : panelMounted && (
+            <SettingsPanel
+              open={open}
+              leaving={panelLeaving}
+              rows={rows}
+              t={t}
+              renderSlot={renderSlot}
+              activeId={activeId}
+              onSelect={handleSelectSection}
+              onClose={handleClose}
+            />
+          )}
       {/* Dialog chrome and `#root` inert ownership live inside each step's
           visible branch. A step still deciding (private facts loading)
           renders null, so nothing paints or blocks while it decides. */}

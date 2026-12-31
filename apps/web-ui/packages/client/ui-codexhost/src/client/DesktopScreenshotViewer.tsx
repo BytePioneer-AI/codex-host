@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { useBackDismiss } from "@deepseek-ai/dsh-client-ui-primitives";
+import { IconCloseOutlineRegular, useBackDismiss } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { DesktopScreenshotDisplay } from "@codexhost/shared-contracts/desktop-screenshot";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -691,15 +691,6 @@ export function DesktopScreenshotViewer({
             </>
           ) : (
             <>
-              <button
-                ref={closeRef}
-                type="button"
-                className={css.text}
-                aria-label={t("desktop.close")}
-                onClick={onClose}
-              >
-                ✕
-              </button>
               <span className={css.displayBadge} title={displayLabel}>
                 {displayLabel}
               </span>
@@ -726,6 +717,16 @@ export function DesktopScreenshotViewer({
               </button>
               <button type="button" className={css.text} onClick={() => startEditing("annotate")}>
                 {t("desktop.annotate")}
+              </button>
+              <button
+                ref={closeRef}
+                type="button"
+                className={css.close}
+                aria-label={t("desktop.close")}
+                title={t("desktop.close")}
+                onClick={onClose}
+              >
+                <IconCloseOutlineRegular size={16} />
               </button>
             </>
           )}

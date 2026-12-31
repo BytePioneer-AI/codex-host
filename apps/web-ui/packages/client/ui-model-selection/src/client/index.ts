@@ -70,6 +70,7 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
       state: string;
       filePreview?: boolean;
       workspaceFiles?: boolean;
+      homeDir?: string;
       officePreview?: boolean;
     } | null;
   }

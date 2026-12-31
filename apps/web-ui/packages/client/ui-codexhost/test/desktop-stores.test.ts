@@ -14,6 +14,7 @@ import {
   groupAvatarUrl,
   harnessIconSources,
   harnessIconSourcesVersion,
+  markPreOptimizedImageFile,
   subscribeHarnessIconSources,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
@@ -22,10 +23,12 @@ import {
   GROUPS_LIST_METHOD,
   GROUPS_RESPOND_INTERACTION_METHOD,
 } from "@codexhost/shared-contracts/group-chat";
+import { encodeClientInteractionResult } from "../src/client/desktop-surfaces/interactions.ts";
 import { createDesktopStores } from "../src/client/desktop-surfaces/stores.ts";
 import { isPendingQuestionLike } from "../src/client/shared/PendingInteractionBody.tsx";
 import {
   GroupRequestError,
+  bytesToBase64,
   isGroupAttachmentsEnabled,
   setGroupRpcTransport,
   uploadGroupAttachment,
@@ -745,6 +748,10 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
           result: { answers: { q1: { answers: ["Compact", "Extra note"] } } },
         },
       ]);
+      // Strict RPC serializers (e.g. Codex Desktop capnweb) reject null-prototype objects.
+      const encodedAnswers = (respondCalls[0]?.result as { answers?: unknown } | undefined)
+        ?.answers;
+      expect(Object.getPrototypeOf(encodedAnswers)).toBe(Object.prototype);
       // Must be cleared immediately without flashing back to a non-interactive stub.
       expect(
         stores.sessionStatus.getSnapshot().get(threadId as never)?.pendingInteraction,
@@ -781,6 +788,109 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       release();
       stores.dispose();
     }
+  });
+
+  it("encodes Desktop interaction results as strict Object.prototype plain objects without __proto__ pollution", () => {
+    const assertPlainObjectTree = (value: unknown): void => {
+      if (value === null || typeof value !== "object") return;
+      if (Array.isArray(value)) {
+        for (const item of value) assertPlainObjectTree(item);
+        return;
+      }
+      if (Object.getPrototypeOf(value) !== Object.prototype) {
+        let repr: string;
+        try {
+          repr = `${String(value)}`;
+        } catch {
+          repr = "(couldn't stringify value)";
+        }
+        throw new TypeError(`Cannot serialize value: ${repr}`);
+      }
+      for (const key of Object.keys(value)) {
+        assertPlainObjectTree((value as Record<string, unknown>)[key]);
+      }
+    };
+
+    const questionInteraction = {
+      requestId: "req-proto",
+      threadId: "thread-proto",
+      kind: "question" as const,
+      interaction: {
+        type: "question" as const,
+        questions: [
+          {
+            type: "choice" as const,
+            id: "__proto__",
+            prompt: "Proto key?",
+            multiple: false,
+            allowOther: false,
+            options: [{ value: "A", label: "A" }],
+          },
+          {
+            type: "text" as const,
+            id: "constructor",
+            prompt: "Constructor key?",
+          },
+        ],
+      },
+      request: { method: "request_user_input_async", params: {} },
+    };
+
+    const encodedQuestion = encodeClientInteractionResult(questionInteraction, {
+      answers: [
+        { id: "__proto__", selected: ["A"] },
+        { id: "constructor", selected: [], custom: "safe" },
+      ],
+    });
+    expect(() => assertPlainObjectTree(encodedQuestion)).not.toThrow();
+    const answersMap = encodedQuestion.answers as Record<string, { answers: string[] }>;
+    expect(Object.getPrototypeOf(answersMap)).toBe(Object.prototype);
+    expect(Object.hasOwn(answersMap, "__proto__")).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(answersMap, "__proto__")).toMatchObject({
+      value: { answers: ["A"] },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    expect(answersMap.constructor).toEqual({ answers: ["safe"] });
+    expect(Object.hasOwn(Object.prototype, "answers")).toBe(false);
+
+    // Dismissals and approval results must also stay strictly plain-object serializable.
+    expect(() =>
+      assertPlainObjectTree(encodeClientInteractionResult(questionInteraction, null)),
+    ).not.toThrow();
+    expect(() =>
+      assertPlainObjectTree(
+        encodeClientInteractionResult(
+          {
+            ...questionInteraction,
+            request: { method: "mcpServer/elicitation/request", params: {} },
+          },
+          null,
+        ),
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertPlainObjectTree(
+        encodeClientInteractionResult(
+          {
+            requestId: "req-approve",
+            threadId: "thread-proto",
+            kind: "approval",
+            interaction: {
+              type: "approval",
+              title: "Run command",
+              actions: [
+                { id: "accept", label: "Allow", effect: "allowOnce" },
+                { id: "decline", label: "Deny", effect: "deny" },
+              ],
+            },
+            request: { method: "item/commandExecution/requestApproval", params: {} },
+          },
+          { answers: [{ id: "approval", selected: ["Allow"] }] },
+        ),
+      ),
+    ).not.toThrow();
   });
 
   it("gracefully falls back to legacy non-interactive stubs when Host returns -32601 for groups/interactions/list", async () => {
@@ -1198,6 +1308,84 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       name: "fake.png",
       dataBase64: "aGk=",
     });
+
+    // Pre-optimized annotator exports (> 4 MiB, <= 10 MiB) bypass re-encoding completely.
+    rpcCalls.length = 0;
+    const createBitmapSpy = vi.fn();
+    vi.stubGlobal("createImageBitmap", createBitmapSpy);
+    try {
+      const largeAnnotatedBytes = new Uint8Array(40_000);
+      for (let i = 0; i < largeAnnotatedBytes.length; i += 1) {
+        largeAnnotatedBytes[i] = i & 0xff;
+      }
+      expect(bytesToBase64(largeAnnotatedBytes)).toBe(
+        Buffer.from(largeAnnotatedBytes).toString("base64"),
+      );
+      const annotatedFile = markPreOptimizedImageFile(
+        new File([pngBytes], "annotated-hd.png", { type: "image/png" }),
+      );
+      Object.defineProperty(annotatedFile, "size", { value: 5 * 1024 * 1024 });
+      await uploadGroupAttachment(roomId, annotatedFile);
+      expect(createBitmapSpy).not.toHaveBeenCalled();
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0]?.args.name).toBe("annotated-hd.png");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // Unmarked high-megapixel photo (< 4 MiB, 4000x3000 = 12 MP) still enforces the 6.6 MP budget in group chat.
+    rpcCalls.length = 0;
+    const drawnGroupSizes: Array<{ w: number; h: number }> = [];
+    const closeBitmap = vi.fn();
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({ width: 4000, height: 3000, close: closeBitmap })),
+    );
+    class FakeGroupOffscreenCanvas {
+      constructor(
+        public width: number,
+        public height: number,
+      ) {}
+      getContext() {
+        return {
+          imageSmoothingEnabled: false,
+          imageSmoothingQuality: "low",
+          drawImage: (_img: unknown, _x: number, _y: number, w: number, h: number) => {
+            drawnGroupSizes.push({ w, h });
+          },
+        };
+      }
+      async convertToBlob(opts?: { type?: string }) {
+        return new Blob([new Uint8Array(64)], { type: opts?.type ?? "image/jpeg" });
+      }
+    }
+    vi.stubGlobal("OffscreenCanvas", FakeGroupOffscreenCanvas);
+    try {
+      const highResUnder4MiB = new File([new Uint8Array(512)], "camera-12mp.jpg", {
+        type: "image/jpeg",
+      });
+      await uploadGroupAttachment(roomId, highResUnder4MiB);
+      expect(closeBitmap).toHaveBeenCalledTimes(1);
+      expect(drawnGroupSizes).toHaveLength(1);
+      expect(drawnGroupSizes[0]!.w * drawnGroupSizes[0]!.h).toBeLessThanOrEqual(6_650_000);
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0]?.args.mediaType).toBe("image/jpeg");
+
+      // High-resolution transparent WebP (< 4 MiB, 4000x3000) stays WebP rather than dropping alpha to JPEG.
+      rpcCalls.length = 0;
+      drawnGroupSizes.length = 0;
+      const highResWebp = new File([new Uint8Array(512)], "transparent-12mp.webp", {
+        type: "image/webp",
+      });
+      await uploadGroupAttachment(roomId, highResWebp);
+      expect(drawnGroupSizes).toHaveLength(1);
+      expect(drawnGroupSizes[0]!.w * drawnGroupSizes[0]!.h).toBeLessThanOrEqual(6_650_000);
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0]?.args.mediaType).toBe("image/webp");
+      expect(rpcCalls[0]?.args.name).toBe("transparent-12mp.webp");
+    } finally {
+      vi.unstubAllGlobals();
+    }
 
     // Oversized file (> 10 MiB) is rejected before reading or sending RPC.
     rpcCalls.length = 0;

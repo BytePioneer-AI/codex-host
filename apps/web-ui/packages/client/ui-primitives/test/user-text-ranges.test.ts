@@ -16,11 +16,35 @@ describe("planUserTextRanges", () => {
   const commandLink = (invocation: string) =>
     `[@${invocation}](${harnessCommandMentionPath(invocation)})`;
 
-  it("keeps explicit command, skill, and thread references intact when preceded by a plain @ token", () => {
+  it("keeps known filenames, paths and recalled sessions without claiming arbitrary names", () => {
+    const text =
+      "@liuxxxu 普通 @文本。 @notes @Makefile， @MakefileBot @constructor @Dockerfile\n" +
+      '@https://example.com/app.ts @README.md， @src/LICENSE @docs/ @"Makefile" @.env @Review';
+    const labels = [
+      "@Makefile",
+      "@Dockerfile",
+      "@README.md",
+      "@src/LICENSE",
+      "@docs/",
+      '@"Makefile"',
+      "@.env",
+      "@Review",
+    ];
+    expect(planUserTextRanges(text, ["Review"])).toEqual(
+      labels.map((label) => ({
+        start: text.indexOf(label),
+        end: text.indexOf(label) + label.length,
+        label,
+        kind: label === "@Review" ? "session" : "plain",
+      })),
+    );
+  });
+
+  it("keeps explicit command, skill, and thread references intact after a file token", () => {
     const command = commandLink("/plan");
-    const commandText = `@notes,${command}`;
+    const commandText = `@a.txt,${command}`;
     expect(planUserTextRanges(commandText, [])).toEqual([
-      { start: 0, end: 6, label: "@notes", kind: "plain" },
+      { start: 0, end: 6, label: "@a.txt", kind: "plain" },
       {
         start: 7,
         end: commandText.length,
@@ -30,9 +54,9 @@ describe("planUserTextRanges", () => {
       },
     ]);
 
-    const adjacentCommand = `@notes${command}`;
+    const adjacentCommand = `@a.txt${command}`;
     expect(planUserTextRanges(adjacentCommand, [])).toEqual([
-      { start: 0, end: 6, label: "@notes", kind: "plain" },
+      { start: 0, end: 6, label: "@a.txt", kind: "plain" },
       {
         start: 6,
         end: adjacentCommand.length,
@@ -43,9 +67,9 @@ describe("planUserTextRanges", () => {
     ]);
 
     const skill = '[$eli5](/skills/eli5/SKILL.md "Read this skill")';
-    const skillText = `@notes,${skill}`;
+    const skillText = `@a.txt,${skill}`;
     expect(planUserTextRanges(skillText, [])).toEqual([
-      { start: 0, end: 6, label: "@notes", kind: "plain" },
+      { start: 0, end: 6, label: "@a.txt", kind: "plain" },
       {
         start: 7,
         end: skillText.length,
@@ -56,14 +80,15 @@ describe("planUserTextRanges", () => {
     ]);
 
     const thread = "[@Feature Thread](thread://t-1?hostId=local)";
-    const threadText = `@notes,${thread}`;
-    expect(planUserTextRanges(threadText, [])).toEqual([
-      { start: 0, end: 6, label: "@notes", kind: "plain" },
+    const threadText = `@a.txt,${thread} @notes`;
+    expect(planUserTextRanges(threadText, [], [], true)).toEqual([
+      { start: 0, end: 6, label: "@a.txt", kind: "plain" },
       {
         start: 7,
-        end: threadText.length,
+        end: 7 + thread.length,
         label: thread,
         kind: "session",
+        href: "thread://t-1?hostId=local",
         display: "Feature Thread",
       },
     ]);

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { discoverHostClientChannel, isHostClientChannelOnline } from "@codexhost/desktop-control";
 import { AppServerHost } from "./app-server-host.js";
+import { DesktopProjectSync } from "./desktop-project-sync.js";
 import { createProductionExternalThreadStore } from "./external-thread-repository.js";
 import { installedHarnessPluginOptions } from "./installed-harness-plugins.js";
 import { hasLauncherManagedUpdateRuntime, prepareDelegationRuntime } from "./run-host-runtime.js";
@@ -201,7 +202,14 @@ export async function runSharedHostService(
         );
         // One Account snapshot cache: the forced refresh of any connection notifies every other.
         const accountInspections = new HarnessAccountInspectionCache();
+        const projectSync =
+          hostEnvironment.CODEXHOST_REMOTE_SSH_MANAGED !== "1"
+            ? new DesktopProjectSync(hostEnvironment, env.CODEXHOST_DATA_DIR, () =>
+                host.clientEvents.projectsChanged(),
+              )
+            : undefined;
         const host = new AppServerHost({
+          projectSync,
           watchRebindRegistry: registry,
           stockCodexPath: values["stock-codex"] ?? "",
           arguments: [],
@@ -320,6 +328,7 @@ export async function runSharedHostService(
         };
         void running.catch(onSignal);
         const desktopOptions = {
+          projectSync,
           environment: hostEnvironment,
           runtimeUrl,
           stockCodex: values["stock-codex"] ?? "",

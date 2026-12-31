@@ -438,6 +438,65 @@
           },
           "list": [3778, 3779]
         },
+        "3782": {
+          "type": "string",
+          "meta": {
+            "default": "adaptive"
+          }
+        },
+        "3783": {
+          "type": "string",
+          "meta": {
+            "min": 1,
+            "max": 64
+          }
+        },
+        "3784": {
+          "type": "string",
+          "meta": {
+            "min": 1,
+            "max": 64
+          }
+        },
+        "3785": {
+          "type": "number",
+          "meta": {
+            "step": 1,
+            "min": 120,
+            "max": 4096
+          }
+        },
+        "3786": {
+          "type": "number",
+          "meta": {
+            "step": 1,
+            "min": 120,
+            "max": 4096
+          }
+        },
+        "3787": {
+          "type": "object",
+          "meta": {
+            "default": {}
+          },
+          "dict": {
+            "id": 3783,
+            "name": 3784,
+            "width": 3785,
+            "height": 3786
+          }
+        },
+        "3788": {
+          "type": "array",
+          "meta": {
+            "default": []
+          },
+          "inner": 3789
+        },
+        "3789": {
+          "type": "any",
+          "meta": {}
+        },
         "3781": {
           "type": "object",
           "meta": {
@@ -445,18 +504,24 @@
           },
           "dict": {
             "searchEngine": 3777,
-            "addressOpening": 3780
+            "addressOpening": 3780,
+            "defaultViewport": 3782,
+            "customViewports": 3788
           }
         }
       }
     },
     "value": {
       "searchEngine": "bing",
-      "addressOpening": "sidebar"
+      "addressOpening": "sidebar",
+      "defaultViewport": "adaptive",
+      "customViewports": []
     },
     "base": {
       "searchEngine": "bing",
-      "addressOpening": "sidebar"
+      "addressOpening": "sidebar",
+      "defaultViewport": "adaptive",
+      "customViewports": []
     },
     "user": {},
     "applies": "live",

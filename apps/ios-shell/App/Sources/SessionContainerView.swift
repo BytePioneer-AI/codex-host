@@ -8,6 +8,7 @@ struct SessionContainerView: View {
     @State private var isShowingSwitcher = false
     @State private var sessionStatus: SessionWebViewController.SessionStatus = .connecting
     @State private var chromeTheme: WebChromeTheme?
+    @StateObject private var settingsSession = NativeSettingsSession()
 
     var body: some View {
         ZStack {
@@ -22,12 +23,25 @@ struct SessionContainerView: View {
                 store: appState.store,
                 pushManager: appState.pushManager,
                 pendingNotificationClick: appState.pendingNotificationClick,
+                settingsSession: settingsSession,
                 onOpenHostSwitcher: {
                     appState.reloadHosts()
-                    isShowingSwitcher = true
+                    if settingsSession.isPresented {
+                        // One sheet at a time: close settings, then show the switcher.
+                        settingsSession.dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                            isShowingSwitcher = true
+                        }
+                    } else {
+                        isShowingSwitcher = true
+                    }
                 },
                 onOpenNotificationSettings: {
-                    appState.isShowingNotificationSettings = true
+                    if settingsSession.isPresented {
+                        settingsSession.isShowingNotificationSettings = true
+                    } else {
+                        appState.isShowingNotificationSettings = true
+                    }
                 },
                 onConsumeNotificationClick: { clickID in
                     appState.consumePendingNotificationClick(id: clickID)
@@ -51,6 +65,14 @@ struct SessionContainerView: View {
             .ignoresSafeArea()
         }
         .preferredColorScheme(preferredScheme)
+        .sheet(isPresented: $settingsSession.isPresented, onDismiss: {
+            settingsSession.didDismiss()
+        }) {
+            NativeSettingsSheet(session: settingsSession, appState: appState)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .preferredColorScheme(preferredScheme)
+        }
         .sheet(isPresented: $isShowingSwitcher) {
             HostSwitcherSheet(
                 appState: appState,
@@ -106,6 +128,7 @@ private struct SessionWebViewRepresentable: UIViewControllerRepresentable {
     let store: KeychainHostStore
     let pushManager: PushNotificationManager
     let pendingNotificationClick: PendingNotificationClick?
+    let settingsSession: NativeSettingsSession
     let onOpenHostSwitcher: () -> Void
     let onOpenNotificationSettings: () -> Void
     let onConsumeNotificationClick: (UUID) -> Void
@@ -144,6 +167,7 @@ private struct SessionWebViewRepresentable: UIViewControllerRepresentable {
         )
         controller.onOpenHostSwitcher = onOpenHostSwitcher
         controller.onOpenNotificationSettings = onOpenNotificationSettings
+        wireSettings(controller)
         controller.onConsumeNotificationClick = onConsumeNotificationClick
         controller.onServerHostIdUpdated = onServerHostIdUpdated
         controller.onStagedPairingCommitted = onStagedPairingCommitted
@@ -154,6 +178,17 @@ private struct SessionWebViewRepresentable: UIViewControllerRepresentable {
         return controller
     }
 
+    private func wireSettings(_ controller: SessionWebViewController) {
+        let session = settingsSession
+        session.controller = controller
+        controller.onPresentSettings = { request in
+            session.present(request)
+        }
+        controller.onDismissSettings = {
+            session.dismiss()
+        }
+    }
+
     static func dismantleUIViewController(_ uiViewController: SessionWebViewController, coordinator: Coordinator) {
         uiViewController.teardownSession()
     }
@@ -161,6 +196,7 @@ private struct SessionWebViewRepresentable: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: SessionWebViewController, context: Context) {
         uiViewController.onOpenHostSwitcher = onOpenHostSwitcher
         uiViewController.onOpenNotificationSettings = onOpenNotificationSettings
+        wireSettings(uiViewController)
         uiViewController.onConsumeNotificationClick = onConsumeNotificationClick
         uiViewController.onServerHostIdUpdated = onServerHostIdUpdated
         uiViewController.onStagedPairingCommitted = onStagedPairingCommitted

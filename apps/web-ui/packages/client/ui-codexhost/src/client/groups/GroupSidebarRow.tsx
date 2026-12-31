@@ -2,9 +2,11 @@
 import { memo, useCallback, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { HostObservable, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SidebarGroupMemberExpand } from "@deepseek-ai/dsh-client-ui-workspace/client";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   IconChevronDownOutlineRegular,
   IconCopyOutlineRegular,
@@ -34,10 +36,15 @@ import {
 import { GroupAvatarStack } from "./GroupAvatarStack.tsx";
 import css from "./GroupSidebar.module.css";
 
+const EMPTY_ARCHIVED_SESSION_IDS: readonly SessionId[] = [];
+const NOOP_SUBSCRIBE = (): (() => void) => () => {};
+
 export interface GroupSidebarRowFace {
   readonly groupStore: GroupStore;
   readonly sessionsList: HostObservable<SessionListState>;
   readonly sessionStatus: HostObservable<SessionStatusSnapshot>;
+  readonly workspacesList?:
+    HostObservable<Pick<WorkspaceSnapshot, "archivedSessionIds">> | undefined;
   readonly groupPanelId: string;
 }
 
@@ -105,6 +112,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
   groupStore,
   sessionsList,
   sessionStatus,
+  workspacesList,
   t,
 }: GroupSidebarRowViewProps): ReactNode {
   const phoneSidebar = usePhoneSidebar();
@@ -120,6 +128,15 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
     [sessionStatus],
   );
   const getSessionStatus = useCallback(() => sessionStatus.getSnapshot(), [sessionStatus]);
+  const subscribeWorkspacesList = useCallback(
+    (fn: () => void) => (workspacesList ? workspacesList.subscribe(fn) : NOOP_SUBSCRIBE()),
+    [workspacesList],
+  );
+  const getArchivedSessionIds = useCallback(
+    () =>
+      workspacesList ? workspacesList.getSnapshot().archivedSessionIds : EMPTY_ARCHIVED_SESSION_IDS,
+    [workspacesList],
+  );
   const subscribeStore = useCallback(
     (fn: () => void) => groupStore.store.subscribe(fn),
     [groupStore],
@@ -131,9 +148,10 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
 
   const list = useSyncExternalStore(subscribeSessionsList, getSessionsList);
   const statuses = useSyncExternalStore(subscribeSessionStatus, getSessionStatus);
+  const archivedSessionIds = useSyncExternalStore(subscribeWorkspacesList, getArchivedSessionIds);
   const lastReadSeq = useSyncExternalStore(subscribeStore, getLastReadSeq);
 
-  const activity = deriveRoomActivity(room, list, statuses);
+  const activity = deriveRoomActivity(room, list, statuses, archivedSessionIds);
   const mixedRemoteHosts = roomRemoteHostSummaries(room);
   const remoteGlobe = showHost ? resolveGroupRemoteGlobe(room, mixedRemoteHosts) : null;
   const hasUnread = !selected && lastReadSeq !== undefined && room.lastSeq > lastReadSeq;
@@ -393,6 +411,7 @@ export const GroupSidebarRowSlot = memo(function GroupSidebarRowSlot({
   groupStore,
   sessionsList,
   sessionStatus,
+  workspacesList,
   groupPanelId,
   usePanelInfo,
   t,
@@ -420,6 +439,7 @@ export const GroupSidebarRowSlot = memo(function GroupSidebarRowSlot({
       groupStore={groupStore}
       sessionsList={sessionsList}
       sessionStatus={sessionStatus}
+      workspacesList={workspacesList}
       groupPanelId={groupPanelId}
       t={t}
     />

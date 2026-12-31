@@ -1322,6 +1322,8 @@ export class CodexAuthController implements CodexAuthCapability {
     readonly skipAccountIds?: readonly string[];
   }): Promise<boolean> {
     if (this.#disposed) return false;
+    // A concurrent check may finish while we await the slot lock. Only bypass a prior success.
+    const prior = this.#standbyRefreshCache.get(options?.targetAccountId ?? "");
     let storeMode: string;
     try {
       storeMode = await readCodexCredentialStoreMode(this.#codexHome);
@@ -1363,6 +1365,7 @@ export class CodexAuthController implements CodexAuthCapability {
       const cached = this.#standbyRefreshCache.get(slotId);
       if (
         cached &&
+        (cached !== prior || cached.result.kind === "auth_expired") &&
         cached.generation === generation &&
         nowMs - cached.cachedAtMs < this.#standbyRefreshCacheTtlMs
       ) {

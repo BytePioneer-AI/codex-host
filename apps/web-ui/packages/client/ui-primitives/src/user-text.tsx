@@ -4,8 +4,8 @@
  * only. Inline references follow the consumer's wrapping policy and keep long
  * labels within its width. Explicit CH `[@label](thread://...?hostId=...)` and
  * DSH `@[label](dsh-session:...)` forms fold to session labels; exact session labels
- * supplied by an adjacent recall decorate their bare `@label` mention; plain
- * `@name` word-boundary tokens decorate by shape alone; explicit Harness
+ * supplied by an adjacent recall decorate their bare `@label` mention.
+ * Only quoted or path-like `@` tokens decorate as files or folders. Explicit Harness
  * delegation carriers fold to their name and plugin icon; explicit Harness
  * command carriers `[@/cmd](subagent://codexhost-command.*)` fold to `/cmd`
  * command chips; and a plain `/name`

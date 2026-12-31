@@ -191,6 +191,9 @@ function fakeRenderer(initial: Record<string, DesktopExtensionStatus> = {}) {
     },
     async evaluate<T>(expression: string): Promise<T> {
       evaluations.push(expression);
+      if (expression.includes("RendererBindingProbe") && expression.includes(".dispose")) {
+        return undefined as T;
+      }
       events.push(expression.includes(".status()") ? "status" : "live");
       if (expression.includes("RendererBindingProbe")) {
         if (this.failBindingRead) throw new Error("Binding unavailable");

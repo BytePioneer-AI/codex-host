@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { open as openAsync, realpath as realpathAsync } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
+import { GROUP_ATTACHMENT_RPC_MAX_BYTES } from "@codexhost/shared-contracts";
 import { imageSize } from "image-size";
 import type { DataDir } from "./store.ts";
 import { RpcError } from "./transport.ts";
@@ -88,6 +89,14 @@ export function inspectImageHeader(bytes: Buffer, mediaType?: string) {
   if (width * height > WEB_IMAGE_LIMITS.maxImagePixels)
     return invalid("IMAGE_TOO_MANY_PIXELS", "Image exceeds 64 million pixels.");
   return { mediaType: actual, width, height, extension: size.type };
+}
+
+export function validateGeneratedGroupImage(data: string): void {
+  const bytes = Buffer.from(data, "base64");
+  if (bytes.length > GROUP_ATTACHMENT_RPC_MAX_BYTES || bytes.toString("base64") !== data) {
+    throw new Error("Invalid group image payload");
+  }
+  inspectImageHeader(bytes);
 }
 
 export function inspectImage(bytes: Buffer, mediaType?: string): PreparedImage {

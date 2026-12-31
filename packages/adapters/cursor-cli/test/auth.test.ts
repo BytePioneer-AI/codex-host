@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 
+import { createAuthSlotStore } from "@codexhost/harness-adapter";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CursorAdapter } from "../src/adapter.js";
@@ -281,6 +282,228 @@ describe("CursorAdapter auth capability", () => {
       ).rejects.toThrow(/non-regular/i);
     } finally {
       await adapter.close();
+    }
+  });
+
+  it("reports unauthenticated when active browser-oauth slot has missing, empty, invalid, or signedOut auth.json", async () => {
+    const cases: Array<{ name: string; content: string | null }> = [
+      { name: "missing", content: null },
+      { name: "empty", content: "" },
+      { name: "missing-token", content: JSON.stringify({}) },
+      { name: "signed-out", content: JSON.stringify({ signedOut: true }) },
+      {
+        name: "signed-out-with-stale-token",
+        content: JSON.stringify({ accessToken: "stale-tok", signedOut: true }),
+      },
+    ];
+
+    for (const testCase of cases) {
+      const root = await makeTempDir();
+      const slotsDir = path.join(root, "auth-slots");
+      const fakeAuthFile = path.join(root, "home", ".cursor", "auth.json");
+      const store = createAuthSlotStore({ harnessId: "cursor-cli", authSlotsDir: slotsDir });
+      await store.upsertSlot(
+        {
+          id: "oauth-stale",
+          label: "user@example.com",
+          email: "user@example.com",
+          plan: "Premium",
+          authKind: "browser-oauth",
+          updatedAt: new Date().toISOString(),
+        },
+        { setActive: true },
+      );
+      if (testCase.content !== null) {
+        await mkdir(path.dirname(fakeAuthFile), { recursive: true });
+        await writeFile(fakeAuthFile, testCase.content);
+      }
+      const fetchAccount = vi.fn(async () => ({
+        email: "user@example.com",
+        plan: "Premium",
+      }));
+      const checkNativeLogin = vi.fn(async () => ({ email: "user@example.com" }));
+      const adapter = new CursorAdapter({
+        environment: { HOME: path.join(root, "home"), PATH: "" },
+        authSlotsDir: slotsDir,
+        authDependencies: {
+          platform: "darwin",
+          authFilePath: () => fakeAuthFile,
+          fetchAccount,
+          checkNativeLogin,
+        },
+      });
+      try {
+        const status = await adapter.auth.handle({ harnessId: "cursor-cli", action: "status" });
+        expect(status.authenticated, testCase.name).toBe(false);
+        expect(status.activeAccountId, testCase.name).toBeUndefined();
+        expect(status.accounts, testCase.name).toHaveLength(1);
+        expect(status.accounts[0], testCase.name).toMatchObject({
+          id: "oauth-stale",
+          authKind: "browser-oauth",
+          active: false,
+        });
+        expect(fetchAccount, testCase.name).not.toHaveBeenCalled();
+        expect(checkNativeLogin, testCase.name).not.toHaveBeenCalled();
+      } finally {
+        await adapter.close();
+      }
+    }
+  });
+
+  it("keeps active api-key slot authenticated without auth.json and valid browser-oauth without probing CLI", async () => {
+    const root = await makeTempDir();
+    const slotsDir = path.join(root, "auth-slots");
+    const fakeAuthFile = path.join(root, "home", ".cursor", "auth.json");
+    const checkNativeLogin = vi.fn(async () => null);
+    const adapter = new CursorAdapter({
+      environment: { HOME: path.join(root, "home"), PATH: "" },
+      authSlotsDir: slotsDir,
+      authDependencies: {
+        platform: "darwin",
+        authFilePath: () => fakeAuthFile,
+        fetchAccount: async () => null,
+        checkNativeLogin,
+      },
+    });
+    try {
+      const apiKeyStatus = await adapter.auth.handle({
+        harnessId: "cursor-cli",
+        action: "loginStart",
+        methodId: "cursor-api-key",
+        secrets: { apiKey: "key_cursor_valid" },
+      });
+      expect(apiKeyStatus.authenticated).toBe(true);
+      expect(apiKeyStatus.activeAccountId).toBeTruthy();
+
+      const status = await adapter.auth.handle({ harnessId: "cursor-cli", action: "status" });
+      expect(status.authenticated).toBe(true);
+      expect(status.activeAccountId).toBe(apiKeyStatus.activeAccountId);
+      expect(checkNativeLogin).not.toHaveBeenCalled();
+
+      // Valid browser-oauth auth.json must report authenticated with zero CLI probes.
+      const store = createAuthSlotStore({ harnessId: "cursor-cli", authSlotsDir: slotsDir });
+      await store.upsertSlot(
+        {
+          id: "oauth-valid",
+          label: "user@example.com",
+          email: "user@example.com",
+          authKind: "browser-oauth",
+          updatedAt: new Date().toISOString(),
+        },
+        { setActive: true },
+      );
+      await mkdir(path.dirname(fakeAuthFile), { recursive: true });
+      await writeFile(fakeAuthFile, JSON.stringify({ accessToken: "live-tok" }));
+      const oauthStatus = await adapter.auth.handle({ harnessId: "cursor-cli", action: "status" });
+      expect(oauthStatus.authenticated).toBe(true);
+      expect(oauthStatus.activeAccountId).toBe("oauth-valid");
+      expect(checkNativeLogin).not.toHaveBeenCalled();
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("verifies os-secret-store browser-oauth slots via cached checkNativeLogin matching slot email", async () => {
+    const cases: Array<{
+      name: string;
+      marker: Record<string, unknown>;
+      storeEnv?: string;
+      loginResult: { email: string | undefined } | null;
+      expectedAuthenticated: boolean;
+      expectedCalls: number;
+    }> = [
+      {
+        name: "signed-out native login",
+        marker: { storedIn: "os-secret-store" },
+        loginResult: null,
+        expectedAuthenticated: false,
+        expectedCalls: 1,
+      },
+      {
+        name: "mismatched email",
+        marker: { storedIn: "os-secret-store" },
+        loginResult: { email: "other@example.com" },
+        expectedAuthenticated: false,
+        expectedCalls: 1,
+      },
+      {
+        name: "matching email (case-insensitive, cached across polls)",
+        marker: { storedIn: "os-secret-store" },
+        loginResult: { email: "user@example.com" },
+        expectedAuthenticated: true,
+        expectedCalls: 1,
+      },
+      {
+        name: "signedOut marker bypasses native probe",
+        marker: { storedIn: "os-secret-store", signedOut: true },
+        loginResult: { email: "user@example.com" },
+        expectedAuthenticated: false,
+        expectedCalls: 0,
+      },
+      {
+        name: "explicit file store bypasses native probe",
+        marker: { storedIn: "os-secret-store" },
+        storeEnv: "file",
+        loginResult: { email: "user@example.com" },
+        expectedAuthenticated: false,
+        expectedCalls: 0,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const root = await makeTempDir();
+      const slotsDir = path.join(root, "auth-slots");
+      const fakeAuthFile = path.join(root, "home", "auth.json");
+      const store = createAuthSlotStore({ harnessId: "cursor-cli", authSlotsDir: slotsDir });
+      await store.upsertSlot(
+        {
+          id: "oauth-os-store",
+          label: "User@example.com",
+          email: "User@example.com",
+          authKind: "browser-oauth",
+          updatedAt: new Date().toISOString(),
+        },
+        { setActive: true },
+      );
+      await mkdir(path.dirname(fakeAuthFile), { recursive: true });
+      await writeFile(fakeAuthFile, JSON.stringify(testCase.marker));
+
+      const checkNativeLogin = vi.fn(async () => testCase.loginResult);
+      const adapter = new CursorAdapter({
+        environment: {
+          HOME: path.join(root, "home"),
+          PATH: "",
+          ...(testCase.storeEnv ? { AGENT_CLI_CREDENTIAL_STORE: testCase.storeEnv } : {}),
+        },
+        authSlotsDir: slotsDir,
+        authDependencies: {
+          platform: "win32",
+          authFilePath: () => fakeAuthFile,
+          fetchAccount: async () => null,
+          checkNativeLogin,
+        },
+      });
+      try {
+        const [first, second] = await Promise.all([
+          adapter.auth.handle({ harnessId: "cursor-cli", action: "status" }),
+          adapter.auth.handle({ harnessId: "cursor-cli", action: "status" }),
+        ]);
+        const third = await adapter.auth.handle({ harnessId: "cursor-cli", action: "status" });
+
+        for (const status of [first, second, third]) {
+          expect(status.authenticated, testCase.name).toBe(testCase.expectedAuthenticated);
+          expect(status.activeAccountId, testCase.name).toBe(
+            testCase.expectedAuthenticated ? "oauth-os-store" : undefined,
+          );
+          expect(status.accounts[0], testCase.name).toMatchObject({
+            id: "oauth-os-store",
+            active: testCase.expectedAuthenticated,
+          });
+        }
+        expect(checkNativeLogin, testCase.name).toHaveBeenCalledTimes(testCase.expectedCalls);
+      } finally {
+        await adapter.close();
+      }
     }
   });
 });

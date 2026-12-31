@@ -3,6 +3,7 @@ import type {
   RendererHostRouting,
 } from "@codexhost/desktop-control/renderer-bindings";
 import {
+  DESKTOP_PROJECT_SYNC_CHANGED_METHOD,
   GROUPS_CHANGED_EVENT,
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   HARNESS_PREFERENCES_CHANGED_METHOD,
@@ -79,21 +80,23 @@ export function createRendererHostClients(
                 listener: (notification: unknown) => void,
               ) {
                 const unsubscribe = target.addNotificationCallback?.(methods, listener);
+                const forwardedMethods = [
+                  THREAD_USAGE_UPDATED_METHOD,
+                  HARNESS_PREFERENCES_CHANGED_METHOD,
+                  HARNESS_DISPLAY_CHANGED_METHOD,
+                  HARNESS_INSPECTION_CHANGED_METHOD,
+                  HARNESS_ACCOUNTS_CHANGED_METHOD,
+                  SKILLS_CHANGED_METHOD,
+                  GROUPS_CHANGED_EVENT,
+                  ROLES_CHANGED_EVENT,
+                  THREAD_QUESTIONS_UPDATED_METHOD,
+                  THREAD_TREE_CHANGED_METHOD,
+                  DESKTOP_PROJECT_SYNC_CHANGED_METHOD,
+                ];
                 if (
                   !messages ||
                   !(typeof methods === "string" ? [methods] : methods).some((method) =>
-                    [
-                      THREAD_USAGE_UPDATED_METHOD,
-                      HARNESS_PREFERENCES_CHANGED_METHOD,
-                      HARNESS_DISPLAY_CHANGED_METHOD,
-                      HARNESS_INSPECTION_CHANGED_METHOD,
-                      HARNESS_ACCOUNTS_CHANGED_METHOD,
-                      SKILLS_CHANGED_METHOD,
-                      GROUPS_CHANGED_EVENT,
-                      ROLES_CHANGED_EVENT,
-                      THREAD_QUESTIONS_UPDATED_METHOD,
-                      THREAD_TREE_CHANGED_METHOD,
-                    ].includes(method),
+                    forwardedMethods.includes(method),
                   )
                 )
                   return () => unsubscribe?.();
@@ -113,18 +116,7 @@ export function createRendererHostClients(
                     !("hostId" in message) ||
                     message.hostId !== route.hostId ||
                     !("method" in message) ||
-                    ![
-                      THREAD_USAGE_UPDATED_METHOD,
-                      HARNESS_PREFERENCES_CHANGED_METHOD,
-                      HARNESS_DISPLAY_CHANGED_METHOD,
-                      HARNESS_INSPECTION_CHANGED_METHOD,
-                      HARNESS_ACCOUNTS_CHANGED_METHOD,
-                      SKILLS_CHANGED_METHOD,
-                      GROUPS_CHANGED_EVENT,
-                      ROLES_CHANGED_EVENT,
-                      THREAD_QUESTIONS_UPDATED_METHOD,
-                      THREAD_TREE_CHANGED_METHOD,
-                    ].includes(String(message.method)) ||
+                    !forwardedMethods.includes(String(message.method)) ||
                     !(typeof methods === "string" ? [methods] : methods).includes(
                       String(message.method),
                     ) ||

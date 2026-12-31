@@ -227,14 +227,14 @@
   width: 100%;
 }
 
+/* Always-visible actions (touch or fit-to-width) need their own row so
+   they cannot cover the last column heading. */
 .tableActions {
-  position: absolute;
-  top: 4px;
-  right: 0;
-  z-index: 2;
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 4px;
+  margin-bottom: 4px;
 }
 
 .tableCopyButton {
@@ -312,6 +312,13 @@
 }
 
 @media (hover: hover) {
+  .tableBlock:not([data-fit-width="true"]) > .tableActions {
+    position: absolute;
+    top: 4px;
+    right: 0;
+    z-index: 2;
+  }
+
   .tableActions {
     opacity: 0;
     pointer-events: none;
@@ -334,15 +341,6 @@
   }
 }
 
-@media (hover: none) {
-  /* Place always-visible table actions above the table on touch devices so they never overlap headers. */
-  .tableActions {
-    position: static;
-    justify-content: flex-end;
-    margin-bottom: 4px;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .tableActions,
   .tableCopyButton {
@@ -360,33 +358,12 @@
   overscroll-behavior-x: contain;
 }
 
-/* Hover-capable inputs reveal wide-table bars on hover or keyboard focus;
-   touch inputs retain native horizontal scrolling. Chromium never repaints state-conditioned
-   scrollbar STYLES (neither hover-conditioned `::-webkit-scrollbar*` rules
-   nor a :hover `scrollbar-color` change reaches the painted bar), so the
-   toggle is `overflow-x` itself — a layout change repaints reliably. The
-   resting padding matches the themed bar's height on the WebKit scrollbar
-   path. There, `scroll` reserves that height even when the table fits.
-   Other engines and overlay scrollbars may reserve a different height.
-   Wheel and trackpad scrolling need the pointer over the table, which is
-   already the hover that re-enables scrolling. */
+/* Hide only the thumb. Swapping padding for a scrollbar shifts the text
+   below the table when zoom rounds their heights differently. */
 @media (hover: hover) {
-  .tableScroll:global(.md-table-wide) {
-    overflow-x: hidden;
-    padding-bottom: var(--dsh-scrollbar-width, 5px);
+  .tableBlock:not(:hover, :focus-within) > .tableScroll:global(.md-table-wide) {
+    --dsh-scrollbar-thumb: transparent;
   }
-
-  .tableScroll:global(.md-table-wide):hover {
-    overflow-x: scroll;
-    padding-bottom: 0;
-  }
-}
-
-/* Keep this after the hover-capable resting rule so keyboard focus also wins
-   when the pointer is outside the table. */
-.tableScroll:global(.md-table-wide):focus-visible {
-  overflow-x: scroll;
-  padding-bottom: 0;
 }
 
 /* Chromium keyboard-focuses scrollable containers by default; the ring uses

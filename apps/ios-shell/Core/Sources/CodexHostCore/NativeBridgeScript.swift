@@ -12,6 +12,7 @@ public enum NativeBridgeScript {
     /// - `window.__codexhostMobileVoiceRecorder` (v1)
     /// - `window.__codexhostNativeHeaderChrome` (v1)
     /// - `window.__codexhostNativeSelectionMenu` (v1)
+    /// - Optional `window.__codexhostMobileSettings` (v1, phones only)
     /// - `window.__codexhostMobileNotifications` (v1)
     /// - `window.__codexhostMobileDownloads` (v1)
     /// - Optional `window.__codexhostNativeRelayTransport` (v1, Relay v2 or official entry only)
@@ -24,7 +25,8 @@ public enum NativeBridgeScript {
         observeAuthStatus401: Bool = true,
         enableNativeRelayTransport: Bool = false,
         initialNotificationRegistrationJSON: String? = nil,
-        stagedAttemptId: String? = nil
+        stagedAttemptId: String? = nil,
+        enableNativeSettings: Bool = false
     ) -> String {
         let encodedHostName = jsonStringLiteral(initialHostName)
         let encodedStagedAttemptId = jsonStringLiteral(
@@ -55,6 +57,7 @@ public enum NativeBridgeScript {
         let headerChromeSnippet = makeNativeHeaderChromeSnippet()
         let selectionMenuSnippet = makeNativeSelectionMenuSnippet()
         let voiceRecorderSnippet = makeMobileVoiceRecorderSnippet()
+        let settingsSnippet = enableNativeSettings ? makeMobileSettingsSnippet() : ""
 
         return """
         (function () {
@@ -178,6 +181,8 @@ public enum NativeBridgeScript {
         \(selectionMenuSnippet)
 
         \(voiceRecorderSnippet)
+
+        \(settingsSnippet)
 
         \(notificationsSnippet)
 
@@ -1297,6 +1302,8 @@ public enum NativeBridgeScript {
     /// only the explicitly approved origins. Main-frame & iframe document navigations are handled
     /// by `WKNavigationDelegate` so external links can hand off to Safari.
     public static func makeContentRuleListJSON(allowedOrigins: [Origin]) -> String {
+        // "popup" stays unblocked: WebKit would drop every cross-origin window.open before
+        // createWebViewWith, so "open in default browser" could never reach UIApplication.open.
         var rules: [[String: Any]] = [
             [
                 "trigger": [
@@ -1309,7 +1316,6 @@ public enum NativeBridgeScript {
                         "raw",
                         "svg-document",
                         "media",
-                        "popup",
                     ],
                 ],
                 "action": [
@@ -1359,7 +1365,7 @@ public enum NativeBridgeScript {
         return escaped
     }
 
-    private static func jsonStringLiteral(_ value: String) -> String {
+    static func jsonStringLiteral(_ value: String) -> String {
         guard let data = try? JSONSerialization.data(
             withJSONObject: [value],
             options: [.withoutEscapingSlashes]

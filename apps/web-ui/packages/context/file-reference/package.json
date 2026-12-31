@@ -20,5 +20,7 @@
     "./src/*": "./src/*",
     "./package.json": "./package.json"
   },
-  "dependencies": {}
+  "dependencies": {
+    "@deepseek-ai/dsh-util-workspace-path": "*"
+  }
 }

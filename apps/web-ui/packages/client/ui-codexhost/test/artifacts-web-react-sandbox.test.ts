@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
+import * as ReactJsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -10,6 +11,7 @@ import {
 import {
   ARTIFACT_REACT_RUNTIME_URL,
   loadArtifactReactRuntimeSource,
+  setArtifactReactRuntimeLoaderForTest,
   setArtifactReactRuntimeSourceForTest,
 } from "../src/client/artifacts/viewer/web-react-sandbox.ts";
 import {
@@ -54,6 +56,7 @@ function executeTranspiledModules(
     (fromPath: string) =>
     (spec: string): unknown => {
       if (spec === "react") return React;
+      if (spec === "react/jsx-runtime" || spec === "react/jsx-dev-runtime") return ReactJsxRuntime;
       let target = spec;
       if (spec.startsWith("./") || spec.startsWith("../")) {
         const base = fromPath.split("/").slice(0, -1);
@@ -331,10 +334,9 @@ export default function App() {
     expect(innerHtml).toContain("ArtifactErrorBoundary");
     expect(innerHtml).toContain(".hero { padding: 24px; }");
     expect(innerHtml).toContain('"components/Badge.tsx"');
-    expect(innerHtml).toContain('__jsx_h("span", { className: "badge" }, text)');
-    expect(innerHtml).toContain(
-      '__jsx_h("main", { className: "hero" }, __jsx_h(Badge, { text: "Offline React" }))',
-    );
+    expect(innerHtml).toContain('require("react/jsx-runtime")');
+    expect(innerHtml).not.toContain("<Badge text=");
+    expect(innerHtml).not.toContain('<span className="badge">');
   });
 
   it("transpiles inline <script type='text/jsx'> inside .html artifacts and injects offline React runtime", async () => {
@@ -374,7 +376,153 @@ export default function App() {
     expect(innerHtml).toContain("__codexhostInlineRequire");
     expect(innerHtml).toContain('type="text/javascript"');
     expect(innerHtml).not.toContain('type="text/jsx"');
-    expect(innerHtml).toContain('__jsx_h("button"');
+    expect(innerHtml).toContain('require("react/jsx-runtime")');
+    expect(innerHtml).not.toContain("Count: {n}</button>");
+  });
+
+  it("supports for-of, for-in, typed for-of, ASI, generic hooks, as const, satisfies, and full ESM re-exports", () => {
+    const files: Record<string, string> = {
+      "lib/math.ts": `
+export const FACTOR = 10 as const
+export function scale(n: number): number {
+  let acc
+  acc = n * FACTOR
+  return acc
+}
+export default function formatScore(n: number): string {
+  return \`\${n}pt\`
+}
+`,
+      "lib/barrel.ts": `
+export * from "./math";
+export { default as formatScore } from "./math";
+export { scale as scaleMetric } from "./math";
+`,
+      "App.tsx": `
+import { useState } from "react";
+import { FACTOR, formatScore, scaleMetric } from "./lib/barrel";
+
+interface Item {
+  id: string;
+  value: number;
+}
+
+const DEFAULTS = {
+  items: [
+    { id: "a", value: 2 },
+    { id: "b", value: 3 },
+  ],
+} as const satisfies { readonly items: readonly Item[] };
+
+const IGNORED_REQUIRE_TEXT = 'require("./never-loaded-from-string")';
+// require("./never-loaded-from-comment")
+const helperObj = { require: (x: string) => x };
+
+export default function App() {
+  const [map] = useState<Record<string, number>>(() => {
+    const out: Record<string, number> = {};
+    for (const item of DEFAULTS.items) {
+      out[item.id] = scaleMetric(item.value);
+    }
+    return out;
+  });
+
+  const typedCollected: string[] = [];
+  for (const entry: Item of DEFAULTS.items) {
+    typedCollected.push(entry.id);
+  }
+
+  let keysSummary = ""
+  for (let k in map) {
+    keysSummary += \`\${k}=\${formatScore(map[k]!)};\`
+  }
+
+  let asiVar
+  asiVar = FACTOR + typedCollected.length
+
+  return (
+    <article data-asi={asiVar} data-ignored={helperObj.require(IGNORED_REQUIRE_TEXT).length > 0}>
+      <p>{keysSummary}</p>
+      <span>{typedCollected.join(",")}</span>
+    </article>
+  );
+}
+`,
+    };
+
+    const appTranspiled = transpileJsxToJs(files["App.tsx"]!, "App.tsx");
+    expect(appTranspiled.imports).toEqual(["react", "./lib/barrel"]);
+    expect(appTranspiled.imports).not.toContain("./never-loaded-from-string");
+    expect(appTranspiled.imports).not.toContain("./never-loaded-from-comment");
+
+    const exportsObj = executeTranspiledModules(files, "App.tsx");
+    const App = exportsObj.default as React.ComponentType;
+    const html = renderToStaticMarkup(React.createElement(App));
+    expect(html).toBe(
+      '<article data-asi="12" data-ignored="true"><p>a=20pt;b=30pt;</p><span>a,b</span></article>',
+    );
+  });
+
+  it("loads React runtime from the dynamic Vite chunk without fetching /artifact-react-runtime.js", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    setArtifactReactRuntimeLoaderForTest(async () => ({
+      ARTIFACT_REACT_RUNTIME_CODE: "globalThis.__CODEXHOST_REACT__ = {};",
+    }));
+
+    const loaded = await loadArtifactReactRuntimeSource();
+    expect(loaded).toBe("globalThis.__CODEXHOST_REACT__ = {};");
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const srcDoc = await buildArtifactWebSrcDoc({
+      entryHtmlBytes: toBytes("export default function App() { return <div>Chunked</div>; }"),
+      entryPath: "App.tsx",
+      mountGeneration: 2,
+      initialTheme: { colorScheme: "light", vars: {} },
+      readRelativeFile: async () => {
+        throw new Error("unexpected");
+      },
+      signal: new AbortController().signal,
+    });
+    expect(decodePackedSrcDocHtml(srcDoc)).toContain("globalThis.__CODEXHOST_REACT__ = {};");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("falls back to fetching /artifact-react-runtime.js when the dynamic Vite chunk import rejects", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response("globalThis.__CODEXHOST_REACT__ = { fallback: true };", {
+        status: 200,
+        headers: { "content-type": "application/javascript" },
+      }),
+    );
+    setArtifactReactRuntimeLoaderForTest(async () => {
+      throw new Error("Failed to fetch dynamically imported module");
+    });
+
+    const loaded = await loadArtifactReactRuntimeSource();
+    expect(loaded).toBe("globalThis.__CODEXHOST_REACT__ = { fallback: true };");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith(ARTIFACT_REACT_RUNTIME_URL);
+  });
+
+  it("rejects SPA fallback HTML responses instead of injecting <!doctype html> as React runtime JS", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response("<!doctype html><html><body>SPA Shell</body></html>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response("  <!DOCTYPE html><html><body>Fallback without HTML MIME</body></html>", {
+          status: 200,
+          headers: { "content-type": "text/plain" },
+        }),
+      );
+
+    await expect(loadArtifactReactRuntimeSource()).rejects.toThrow(/returned HTML/i);
+    await expect(loadArtifactReactRuntimeSource()).rejects.toThrow(/returned HTML/i);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
   it("does not load React runtime for plain HTML artifacts and reports clear fetch errors when runtime is unavailable", async () => {

@@ -919,74 +919,54 @@ export function apply(ctx: Context, config: Config = Config({})): void {
             },
             replaceAttachment: async (oldId, file, limits) => {
               if (sessions.binding(sessionId) === undefined) return t("file.sessionUnavailable");
+              const latestAttachments = conversation.resolveDraftAttachments(
+                shell.snapshot.attachmentIds,
+              );
+              if (!latestAttachments.some((attachment) => attachment.id === oldId)) {
+                return t("attachment.dropBlocked");
+              }
+              if (isImageMediaType(file.type)) {
+                const remainingImages = latestAttachments.filter(
+                  (attachment) => attachment.kind === "image" && attachment.id !== oldId,
+                );
+                const maxMessageBytes = limits?.maxMessageImageBytes ?? 50 * 1024 * 1024;
+                if (
+                  limits !== undefined &&
+                  remainingImages.length + 1 > limits.maxImagesPerMessage
+                ) {
+                  return t("image.tooMany", { count: limits.maxImagesPerMessage });
+                }
+                if (limits !== undefined && file.size > limits.maxImageBytes) {
+                  return t("image.fileTooLarge", { size: imageSizeText(limits.maxImageBytes) });
+                }
+                const totalBytes =
+                  remainingImages.reduce((sum, attachment) => sum + attachment.file.size, 0) +
+                  file.size;
+                if (totalBytes > maxMessageBytes) {
+                  return t("image.totalTooLarge", {
+                    size: imageSizeText(maxMessageBytes),
+                  });
+                }
+              }
               if (!shell.beginAttachmentReplacement(oldId)) return t("attachment.dropBlocked");
               let replacementDraft: ComposerAttachment | undefined;
               try {
-                let uploadSessionId = sessionId;
-                let staged = await conversation.stageAndUploadReplacement(uploadSessionId, file);
-                let owner = inputHub.resolveAttachmentReplacementTarget(sessionId, shell, oldId);
-                if (owner.sessionId !== uploadSessionId) {
-                  if (staged.ok) conversation.releaseDraftAttachments([staged.draft]);
-                  if (
-                    sessions.binding(owner.sessionId) === undefined ||
-                    owner.shell === undefined ||
-                    owner.shell.isDisposed ||
-                    !owner.shell.snapshot.attachmentIds.includes(oldId) ||
-                    owner.shell.snapshot.replacingAttachmentIds?.includes(oldId) !== true
-                  ) {
-                    return t("attachment.dropBlocked");
-                  }
-                  uploadSessionId = owner.sessionId;
-                  staged = await conversation.stageAndUploadReplacement(uploadSessionId, file);
-                  owner = inputHub.resolveAttachmentReplacementTarget(sessionId, shell, oldId);
-                }
-                const targetShell = owner.shell;
-                if (!staged.ok) {
-                  const message = staged.message ?? t("attachment.dropBlocked");
-                  targetShell?.finishAttachmentReplacement(oldId, null, message);
+                // Swap the replacement draft into place immediately so the lightbox dismisses
+                // without blocking on upload while the unredacted original is released at once
+                // and submission remains gated until the replacement upload reaches "ready".
+                const [created] = conversation.createDrafts(sessionId, [file]);
+                if (created === undefined) {
+                  const message = t("attachment.dropBlocked");
+                  shell.finishAttachmentReplacement(oldId, null, message);
                   return message;
                 }
-                replacementDraft = staged.draft;
-                if (targetShell === undefined || sessions.binding(owner.sessionId) === undefined) {
+                replacementDraft = created;
+                if (
+                  sessions.binding(sessionId) === undefined ||
+                  !shell.finishAttachmentReplacement(oldId, replacementDraft.id)
+                ) {
                   const message = t("attachment.dropBlocked");
-                  targetShell?.finishAttachmentReplacement(oldId, null, message);
-                  conversation.releaseDraftAttachments([replacementDraft]);
-                  return message;
-                }
-                if (replacementDraft.kind === "image") {
-                  // Re-validate image count and total bytes against the latest draft right before
-                  // atomic commit so concurrent additions while uploading cannot exceed the cap.
-                  const latestAttachments = conversation.resolveDraftAttachments(
-                    targetShell.snapshot.attachmentIds,
-                  );
-                  const remainingImages = latestAttachments.filter(
-                    (attachment) => attachment.kind === "image" && attachment.id !== oldId,
-                  );
-                  const maxMessageBytes = limits?.maxMessageImageBytes ?? 50 * 1024 * 1024;
-                  if (
-                    limits !== undefined &&
-                    remainingImages.length + 1 > limits.maxImagesPerMessage
-                  ) {
-                    const message = t("image.tooMany", { count: limits.maxImagesPerMessage });
-                    targetShell.finishAttachmentReplacement(oldId, null, message);
-                    conversation.releaseDraftAttachments([replacementDraft]);
-                    return message;
-                  }
-                  const totalBytes =
-                    remainingImages.reduce((sum, attachment) => sum + attachment.file.size, 0) +
-                    replacementDraft.file.size;
-                  if (totalBytes > maxMessageBytes) {
-                    const message = t("image.totalTooLarge", {
-                      size: imageSizeText(maxMessageBytes),
-                    });
-                    targetShell.finishAttachmentReplacement(oldId, null, message);
-                    conversation.releaseDraftAttachments([replacementDraft]);
-                    return message;
-                  }
-                }
-                if (!targetShell.finishAttachmentReplacement(oldId, replacementDraft.id)) {
-                  const message = t("attachment.dropBlocked");
-                  targetShell.finishAttachmentReplacement(oldId, null, message);
+                  shell.finishAttachmentReplacement(oldId, null, message);
                   conversation.releaseDraftAttachments([replacementDraft]);
                   return message;
                 }

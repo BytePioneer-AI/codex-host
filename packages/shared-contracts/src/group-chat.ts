@@ -7,6 +7,7 @@ import {
   GROUP_AVATAR_FILENAME_PATTERN,
   GROUP_ATTACHMENT_ID_MAX_LENGTH,
   GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
+  GROUP_MESSAGE_MAX_ATTACHMENTS,
   GROUP_MEMORY_HARD_MAX_BYTES,
   GROUP_MEMORY_MIN_BYTES,
   GROUP_NOTICE_MAX_LENGTH,
@@ -54,7 +55,9 @@ export {
   GROUP_ATTACHMENT_IMAGE_MAX_PIXELS,
   GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES,
   GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
+  GROUP_MESSAGE_MAX_ATTACHMENTS,
   GROUP_ATTACHMENT_RPC_MAX_BYTES,
+  groupGeneratedImageReply,
   GROUP_CONTEXT_MAX_BYTES,
   GROUP_MEMBER_MENTION_ALL_TARGET,
   GROUP_MEMBER_MENTION_SCHEME,
@@ -198,6 +201,10 @@ export const groupMemberSchema = z.object({
   roleSnapshot: threadRoleSnapshotSchema.optional(),
   harnessId: harnessIdSchema,
   status: groupMemberStatusSchema,
+  /** Consecutive terminal public failures on this seat, independent of membership. */
+  replyFailure: z
+    .object({ count: positiveInteger, triggerSeq: positiveInteger.optional() })
+    .optional(),
   projectless: z.boolean().optional(),
   showInSidebar: z.boolean().optional(),
   /** The room's creation flow made this member's Thread; absent for members added from
@@ -231,6 +238,10 @@ export const groupPendingWakeSchema = z.object({
 
 export const groupRoomRemoteHostSchema = z.object({
   hostId: nonblankString,
+  /** Room-owner peer IDs mapped to directly reachable viewer hosts for explicit navigation. */
+  memberHostIds: z
+    .record(remotePeerHostIdSchema, z.union([z.literal("local"), remotePeerHostIdSchema]))
+    .optional(),
   displayName: nonblankString,
   state: nonblankString.optional(),
   color: z.string().optional(),
@@ -382,7 +393,7 @@ export const groupMessageSchema = z.object({
   triggerSeq: positiveInteger.optional(),
   content: z.string(),
   interactionAnswer: groupInteractionAnswerSchema.optional(),
-  attachments: z.array(groupAttachmentSchema).max(12).optional(),
+  attachments: z.array(groupAttachmentSchema).max(GROUP_MESSAGE_MAX_ATTACHMENTS).optional(),
   mentionedMemberIds: z.array(groupMemberIdSchema),
   mentionAll: z.boolean().optional(),
   visibleToMemberIds: z.array(groupMemberIdSchema).optional(),
@@ -745,7 +756,7 @@ export const groupsPostMessageParamsSchema = z
   .strictObject({
     ...roomIdentity,
     content: z.string().max(64_000),
-    attachments: z.array(groupAttachmentSchema).max(12).optional(),
+    attachments: z.array(groupAttachmentSchema).max(GROUP_MESSAGE_MAX_ATTACHMENTS).optional(),
     replyToSeq: positiveInteger.optional(),
     replyWake: z.boolean().optional(),
     targetMemberIds: z.array(groupMemberIdSchema).optional(),

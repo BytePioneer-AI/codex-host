@@ -328,6 +328,13 @@ export interface ExternalTurnProjectionHost {
     ExternalTurnSteering,
     "hasPending" | "finishPendingAdmission" | "terminal" | "wasInterrupted"
   >;
+  onFinalAgentMessage?(
+    thread: ExternalThread,
+    turnId: HostTurnId,
+    itemId: HostItemId,
+    text: string,
+    wireItems: readonly JsonObject[],
+  ): void;
   onTurnCompleted?(thread: ExternalThread, turn: JsonObject): void;
   onThreadCompacted?(thread: ExternalThread): void;
   readonly queue: Pick<ExternalThreadQueue, "pause">;
@@ -638,6 +645,28 @@ export class ExternalTurnProjection {
         thread.livePlan = params;
       }
       await this.#host.writeJson(message);
+    }
+    if (
+      event.type === "item.completed" &&
+      !ephemeralTurn &&
+      !projection.projector.completed &&
+      event.snapshot.outcome.status === "succeeded" &&
+      event.snapshot.item.type === "agentMessage" &&
+      event.snapshot.item.phase === "final_answer" &&
+      event.snapshot.item.text.trim()
+    ) {
+      const wireTurn = projection.projector.snapshotTurn();
+      const wireItems = Array.isArray(wireTurn.items) ? (wireTurn.items as JsonObject[]) : [];
+      const itemId = result.settledWireItemId ?? event.snapshot.item.itemId;
+      const projectedItem = wireItems.find(
+        (item) =>
+          item.id === itemId && item.type === "agentMessage" && typeof item.text === "string",
+      );
+      const text =
+        typeof projectedItem?.text === "string" && projectedItem.text.trim()
+          ? projectedItem.text
+          : event.snapshot.item.text;
+      this.#host.onFinalAgentMessage?.(thread, event.turnId, itemId, text, wireItems);
     }
     if (event.type === "turn.completed") {
       const turn = completedTurnSnapshot ?? thread.turns.at(-1);

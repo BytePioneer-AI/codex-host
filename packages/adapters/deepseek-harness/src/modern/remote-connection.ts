@@ -987,7 +987,7 @@ export class ModernRemoteConnection {
     }
   }
 
-  readonly #managedExit = (): void => {
+  readonly #managedExit = (code: number | null, signal: NodeJS.Signals | null): void => {
     if (this.#closing || this.#stoppingChild) return;
     const child = this.#child;
     if (child) {
@@ -995,7 +995,10 @@ export class ModernRemoteConnection {
       void this.#stopManagedProcess(child).catch(() => undefined);
     }
     this.#publishFault(
-      new ModernRemoteConnectionError("processExited", "DeepSeek Harness Web exited unexpectedly"),
+      new ModernRemoteConnectionError(
+        "processExited",
+        `DeepSeek Harness Web exited unexpectedly (code ${code}, signal ${signal})`,
+      ),
     );
   };
 

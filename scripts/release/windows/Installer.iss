@@ -6,6 +6,7 @@ AppPublisher=CodexHost
 DefaultDirName={localappdata}\Programs\codexhost
 DefaultGroupName=CodexHost
 DisableProgramGroupPage=yes
+UsePreviousTasks=yes
 PrivilegesRequired=lowest
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputBaseFilename}
@@ -27,6 +28,9 @@ ArchitecturesAllowed=arm64
 ArchitecturesInstallIn64BitMode=arm64
 #endif
 
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+
 [Files]
 ; Extract the new helper before touching an existing installation, including older versions.
 Source: "{#PayloadRoot}\libexec\codexhost-updater.exe"; DestName: "codexhost-install-helper.exe"; Flags: dontcopy
@@ -38,12 +42,12 @@ Source: "{#PayloadRoot}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsub
 Type: files; Name: "{app}\libexec\codexhost-shell.exe"
 Type: filesandordirs; Name: "{app}\libexec\codexhost-shell"
 ; Remove legacy lowercase shortcuts before [Icons] recreates them so NTFS updates filename casing.
-Type: files; Name: "{userdesktop}\codexhost.lnk"
+Type: files; Name: "{userdesktop}\codexhost.lnk"; Check: ReplaceDesktopShortcut
 Type: files; Name: "{userprograms}\codexhost.lnk"
 Type: files; Name: "{userprograms}\codexhost console.lnk"
 
 [Icons]
-Name: "{userdesktop}\CodexHost"; Filename: "{app}\bin\codexhost-start.exe"; WorkingDir: "{app}"
+Name: "{userdesktop}\CodexHost"; Filename: "{app}\bin\codexhost-start.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 Name: "{userprograms}\CodexHost"; Filename: "{app}\bin\codexhost-start.exe"; WorkingDir: "{app}"; AppUserModelID: "com.codexhost.shell"
 Name: "{userprograms}\CodexHost Console"; Filename: "{app}\bin\codexhost-start.exe"; Parameters: "--console"; WorkingDir: "{app}"
 
@@ -60,9 +64,12 @@ Type: filesandordirs; Name: "{app}\libexec\codexhost-shell"
 Type: filesandordirs; Name: "{app}"
 
 [Messages]
-UninstalledAll=%1 was successfully removed from your computer.%n%nTailscale Serve configuration is still retained. Run "tailscale serve status" to check it. If the HTTPS 443 root path points to codexhost, remove only that path with "tailscale serve --https=443 --set-path=/ off" (use the actual HTTPS port if different).
+UninstalledAll=%1 was successfully removed from your computer.%n%nTailscale Serve configuration is still retained. Run "tailscale serve status" to check it. If the HTTPS 443 root path points to CodexHost, remove only that path with "tailscale serve --https=443 --set-path=/ off" (use the actual HTTPS port if different).
 
 [Code]
+var
+  DesktopTaskInitialized: Boolean;
+
 procedure InitializeWizard;
 var
   Dir, Drive: String;
@@ -82,6 +89,39 @@ begin
     WizardForm.DirEdit.Text := Copy(Dir, 5, MaxInt);
 end;
 
+function ExistingInstallation: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\bin\codexhost-start.exe'));
+end;
+
+function ReplaceDesktopShortcut: Boolean;
+begin
+  { A fresh install with the task unchecked must leave existing files alone. }
+  Result := ExistingInstallation or WizardIsTaskSelected('desktopicon');
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+var
+  I: Integer;
+  Arg: String;
+begin
+  { Inno has applied previous tasks by this point, including in silent mode.
+    Only set the initial default so Back and Next keep the user's edits. }
+  if (CurPageID <> wpSelectTasks) or DesktopTaskInitialized then
+    Exit;
+  DesktopTaskInitialized := True;
+  for I := 1 to ParamCount do begin
+    Arg := Uppercase(ParamStr(I));
+    if (Pos('/TASKS=', Arg) = 1) or (Pos('/MERGETASKS=', Arg) = 1) or
+       (Pos('/LOADINF=', Arg) = 1) then
+      Exit;
+  end;
+  { Check before InstallDelete removes the legacy lowercase shortcut. }
+  if ExistingInstallation and
+     not FileExists(ExpandConstant('{userdesktop}\CodexHost.lnk')) then
+    WizardSelectTasks('!desktopicon');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
@@ -95,14 +135,31 @@ begin
       ExpandConstant('{tmp}\codexhost-install-helper.exe'),
       'prepare-install --install-root ' + AddQuotes(AddBackslash(ExpandConstant('{app}')) + '.'),
       ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode, nil) then
-      Result := 'Could not start codexhost installation preparation: ' + SysErrorMessage(ResultCode)
+      Result := 'Could not start CodexHost installation preparation: ' + SysErrorMessage(ResultCode)
     else if ResultCode <> 0 then begin
       Log(Format('codexhost installation preparation failed with exit code %d', [ResultCode]));
-      Result := 'Could not close the running codexhost installation. Close codexhost and try again.';
+      Result := 'Could not close the running CodexHost installation. Close CodexHost and try again.';
     end;
   except
-    Result := 'Could not prepare codexhost installation: ' + GetExceptionMessage;
+    Result := 'Could not prepare CodexHost installation: ' + GetExceptionMessage;
   end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ShellDir: String;
+  ResultCode: Integer;
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+  ShellDir := ExpandConstant('{app}\libexec\codexhost-shell');
+  if not ExecAndLogOutput(
+    ExpandConstant('{sys}\icacls.exe'),
+    AddQuotes(ShellDir) + ' /grant *S-1-15-2-1:(OI)(CI)(RX)',
+    ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, ResultCode, nil) then
+    Log('Could not start icacls for the Electron shell: ' + SysErrorMessage(ResultCode))
+  else if ResultCode <> 0 then
+    Log(Format('Could not grant Electron shell access to All Application Packages (exit code %d)', [ResultCode]));
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

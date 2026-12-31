@@ -19,6 +19,7 @@ import {
   type BrowserTarget,
 } from "./url.ts";
 import type { BrowserAddressOpening, BrowserSearchEngine } from "../../browser-settings.ts";
+import type { BrowserResolvedViewport } from "../../browser-viewport.ts";
 
 /** Live Sidebar Browser preferences, read when each address-bar entry is handled. */
 export interface BrowserPreferences {
@@ -57,6 +58,14 @@ export interface BrowserControllerOptions {
   readonly attachOnly?: boolean;
   readonly initialDisplayUrl?: string;
   readonly onElementAnnotated?: (annotation: BrowserElementAnnotation) => void;
+  readonly viewport?: BrowserResolvedViewport;
+}
+
+function sameResolvedViewport(a: BrowserResolvedViewport, b: BrowserResolvedViewport): boolean {
+  if (a.kind !== b.kind) return false;
+  return (
+    a.kind === "adaptive" || (b.kind === "fixed" && a.width === b.width && a.height === b.height)
+  );
 }
 
 /** Owns input validation and page lifetime without inspecting the carrier type. */
@@ -66,6 +75,7 @@ export class BrowserController implements HostObservable<BrowserControllerState>
   private readonly unsubscribe: () => void;
   private actions: BoundActions<BrowserStore>;
   private checkpoint: BrowserTabState | undefined;
+  private viewport: BrowserResolvedViewport;
   private started = false;
   private disposed = false;
   private disposal: Promise<void> | undefined;
@@ -77,6 +87,7 @@ export class BrowserController implements HostObservable<BrowserControllerState>
   constructor(private readonly options: BrowserControllerOptions) {
     this.actions = options.actions;
     this.checkpoint = options.initial;
+    this.viewport = options.viewport ?? { kind: "adaptive" };
     this.page = options.createPage({
       tabId: options.tabId,
       initial: options.initial,
@@ -155,6 +166,7 @@ export class BrowserController implements HostObservable<BrowserControllerState>
         options.closeTab?.();
       },
     });
+    this.page.presentation.setViewport?.(this.viewport);
     const initialFrame = this.page.frame.getSnapshot();
     if (
       this.checkpoint === undefined &&
@@ -217,6 +229,13 @@ export class BrowserController implements HostObservable<BrowserControllerState>
   mount(viewportId: string): () => void {
     this.publishSaved();
     return this.page.presentation.mount(viewportId);
+  }
+
+  /** Change the logical viewport immediately without recreating the page. */
+  setViewport(viewport: BrowserResolvedViewport): void {
+    if (this.disposed || sameResolvedViewport(this.viewport, viewport)) return;
+    this.viewport = viewport;
+    this.page.presentation.setViewport?.(viewport);
   }
 
   /**
@@ -419,6 +438,7 @@ export interface BrowserMountRequest {
   readonly attachOnly?: boolean;
   readonly initialDisplayUrl?: string;
   readonly onElementAnnotated?: (annotation: BrowserElementAnnotation) => void;
+  readonly viewport?: BrowserResolvedViewport;
 }
 
 /** Plain Slot callbacks and a framework-bound state source, not a desktop protocol. */
@@ -460,6 +480,8 @@ export interface BrowserInjected {
   selectOption(tabId: TabId, popupId: number, optionIndex: number): void;
   /** @param tabId - owning tab dismissing its active `<select>` popup. */
   dismissSelectPopup(tabId: TabId, popupId?: number): void;
+  /** @param tabId - owning tab. @param viewport - resolved logical viewport geometry. */
+  setViewport(tabId: TabId, viewport: BrowserResolvedViewport): void;
 }
 
 /**
@@ -514,6 +536,7 @@ export function createBrowserControllers(
         controllers.set(tabId, held);
         signal.addEventListener("abort", forget, { once: true });
       }
+      if (request.viewport !== undefined) held.controller.setViewport(request.viewport);
       const hide = held.controller.mount(request.viewportId);
       held.controller.start(request.initialUrl, request.attachOnly === true);
       return hide;
@@ -571,6 +594,9 @@ export function createBrowserControllers(
     },
     dismissSelectPopup: (id, popupId) => {
       controller(id)?.dismissSelectPopup(popupId);
+    },
+    setViewport: (id, viewport) => {
+      controller(id)?.setViewport(viewport);
     },
   };
 }

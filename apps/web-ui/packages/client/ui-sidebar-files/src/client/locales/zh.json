@@ -15,7 +15,7 @@
   "error.outsideWorkspace": "这个目录在工作区之外，侧栏不会读取它。",
   "error.remoteOffline": "远程主机当前离线或已禁用，请重新连接后重试。",
   "error.remoteUnsupported": "当前远程主机暂不支持工作区文件浏览。",
-  "error.remoteUpgradeRequired": "远程主机版本过旧，不支持工作区文件浏览，请升级对端 codexhost。",
+  "error.remoteUpgradeRequired": "远程主机版本过旧，不支持工作区文件浏览，请升级对端 CodexHost。",
   "error.unavailable": "读取失败：{message}",
   "filter.all": "全部",
   "filter.changed": "已改动",

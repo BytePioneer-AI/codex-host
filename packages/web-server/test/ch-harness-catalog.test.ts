@@ -137,6 +137,94 @@ it("bounds background retries during a sustained outage and re-probes on a later
   assert.deepEqual((await catalog.models()).routableProviders, ["codex", "fake"]);
 });
 
+it("re-probes a login failure after the cooldown without probing in the background", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const { host, catalog, emitted, requests } = fixture();
+  nativeCodex(host);
+  t.after(() => catalog.close());
+  const request = host.request.bind(host);
+  const loginFailure: HarnessInspection = {
+    status: "unavailable",
+    error: { code: "authenticationRequired", message: "Please sign in", retryable: false },
+  };
+  let signedIn = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    const value = await request<T>(method, params);
+    return !signedIn && method === "codexhost/harness/inspect" && params.harnessId === "fake"
+      ? (loginFailure as T)
+      : value;
+  };
+
+  const initial = await catalog.models();
+  assert.deepEqual(initial.routableProviders, ["codex"]);
+  assert.equal(initial.failures[0]?.id, "fake");
+  t.mock.timers.tick(30_000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(requests().filter(({ params }) => params.harnessId === "fake").length, 1);
+  assert.deepEqual(emitted, []);
+
+  // The CLI signs in again on its own (for example after the network changes):
+  // the next lookup after the cooldown discovers it without a manual refresh.
+  signedIn = true;
+  t.mock.timers.tick(30_000);
+  const recovered = await catalog.models();
+  assert.deepEqual(recovered.routableProviders, ["codex", "fake"]);
+  assert.deepEqual(recovered.failures, []);
+  assert.equal(requests().filter(({ params }) => params.harnessId === "fake").length, 2);
+  assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
+});
+
+it("clears settled non-ready cwd inspections after cooldown recovery while preserving ready and pending entries", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const { host, catalog, emitted, requests } = fixture();
+  nativeCodex(host);
+  t.after(() => catalog.close());
+  const request = host.request.bind(host);
+  const ready = harnessInspectionSchema.parse(host.inspection);
+  const loginFailure: HarnessInspection = {
+    status: "unavailable",
+    error: { code: "authenticationRequired", message: "Please sign in", retryable: false },
+  };
+  const pendingCwd = Promise.withResolvers<HarnessInspection>();
+  let signedIn = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    const value = await request<T>(method, params);
+    if (method !== "codexhost/harness/inspect") return value;
+    if (params.harnessId === "other") return loginFailure as T;
+    if (params.harnessId !== "fake") return value;
+    if (params.cwd === "/ready-cwd") return ready as T;
+    if (params.cwd === "/pending-cwd") return pendingCwd.promise as Promise<T>;
+    return (signedIn ? ready : loginFailure) as T;
+  };
+  const countFor = (harnessId: string, cwd?: string) =>
+    requests().filter(({ params }) => params.harnessId === harnessId && params.cwd === cwd).length;
+
+  await catalog.models();
+  assert.equal((await catalog.inspect("fake", "/failed-cwd")).status, "unavailable");
+  assert.equal((await catalog.inspect("fake", "/ready-cwd")).status, "ready");
+  assert.equal((await catalog.inspect("other", "/failed-cwd")).status, "unavailable");
+  const pendingBefore = catalog.inspect("fake", "/pending-cwd");
+
+  signedIn = true;
+  t.mock.timers.tick(60_000);
+  const recovered = await catalog.models();
+  assert.deepEqual(recovered.routableProviders, ["codex", "fake"]);
+  assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
+
+  assert.equal((await catalog.inspect("fake", "/failed-cwd")).status, "ready");
+  assert.equal(countFor("fake", "/failed-cwd"), 2);
+  assert.equal((await catalog.inspect("fake", "/ready-cwd")).status, "ready");
+  assert.equal(countFor("fake", "/ready-cwd"), 1);
+  assert.equal((await catalog.inspect("other", "/failed-cwd")).status, "unavailable");
+  assert.equal(countFor("other", "/failed-cwd"), 1);
+
+  const pendingAfter = catalog.inspect("fake", "/pending-cwd");
+  assert.equal(countFor("fake", "/pending-cwd"), 1);
+  pendingCwd.resolve(ready);
+  assert.equal((await pendingBefore).status, "ready");
+  assert.equal((await pendingAfter).status, "ready");
+});
+
 it("ignores a late recovery probe after the Host invalidates the Harness", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { host, catalog, emitted, invalidate } = fixture();
@@ -324,6 +412,30 @@ it("honors concurrent refreshes for different Harnesses and deduplicates the sam
   );
 });
 
+it("returns setup guidance instead of host/no-harness when all Harnesses need login or configuration", async (t) => {
+  for (const code of ["authenticationRequired", "configurationRequired"] as const) {
+    const { host, catalog } = fixture();
+    t.after(() => catalog.close());
+    const request = host.request.bind(host);
+    host.request = async <T>(method: string, params: Record<string, unknown>) => {
+      const value = await request<T>(method, params);
+      if (method !== "codexhost/harness/inspect") return value;
+      return {
+        status: "unavailable",
+        error: {
+          code,
+          message: `${code} guidance`,
+          retryable: false,
+        },
+      } as T;
+    };
+    const cold = await catalog.models();
+    assert.equal(cold.default, undefined);
+    assert.deepEqual(cold.routableProviders, []);
+    assert.equal(cold.failures.find(({ id }) => id === "fake")?.setupReason, code);
+  }
+});
+
 it("offers targeted authorization even when no Harness has a model yet", async (t) => {
   const { host, catalog, requests } = fixture();
   t.after(() => catalog.close());
@@ -345,6 +457,10 @@ it("offers targeted authorization even when no Harness has a model yet", async (
   assert.equal(cold.default, undefined);
   assert.deepEqual(cold.routableProviders, []);
   assert.equal(cold.failures.find(({ id }) => id === "fake")?.credentialAccessRequired, true);
+  assert.equal(
+    cold.failures.find(({ id }) => id === "fake")?.setupReason,
+    "credentialAccessRequired",
+  );
   assert.ok(requests().every(({ params }) => !params.credentialAccess));
   assert.ok((await catalog.models(true, "fake")).routableProviders.includes("fake"));
 });
@@ -766,7 +882,7 @@ it("retries model assembly when the directory changes while Codex inspection is 
     if (method === "codexhost/harness/inspect" && params.harnessId === "codex") {
       started.resolve();
       await release.promise;
-      return failed as T;
+      return startupFailure as T;
     }
     return request<T>(method, params);
   };
@@ -793,8 +909,8 @@ it("overlays sessionModels without mutating global failures and works when no gl
   let codexReady = true;
   host.request = async <T>(method: string, params: Record<string, unknown>) => {
     if (method === "codexhost/harness/inspect") {
-      if (params.harnessId === "fake") return failed as T;
-      if (params.harnessId === "codex" && !codexReady) return failed as T;
+      if (params.harnessId === "fake") return startupFailure as T;
+      if (params.harnessId === "codex" && !codexReady) return startupFailure as T;
     }
     return request<T>(method, params);
   };

@@ -88,6 +88,7 @@ import { projectRootTitles } from "./workspaces.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { readThreadMarkdown } from "./ch-thread-markdown.ts";
 import { threadListMeta, threadRecencyMs, threadSidebar } from "./ch-thread-time.ts";
+import { ChArchivedRunning } from "./ch-archived-running.ts";
 import { ChThreadHistory, isInitialHistoryUnavailable } from "./ch-thread-history.ts";
 import {
   WebThreadStates,
@@ -220,6 +221,16 @@ export class ChSessions {
   private catalogDirty = true;
   private catalogMutationSeq = 0;
   private readonly publishedRunning = new Map<string, boolean>();
+  private readonly archivedRunning = new ChArchivedRunning({
+    getRows: () => this.rows,
+    publishedRunning: this.publishedRunning,
+    canRead: () => this.hostOnline && !this.closed,
+    getVisibility: () => this.hiddenGroupVisibilityProvider?.(),
+    readThread: (id) => this.readThread(id),
+    reconcileBackground: (id) => void this.reconcileBackgroundStatus(id),
+    emitStatus: (id, running) => this.events.emit("api-session/status", id, running),
+    emitAdded: (summary) => this.events.emit("api-session/added", summary),
+  });
   private controlsGeneration = 0;
   private readonly controlsLoadedGeneration = new WeakMap<ChThreadHistory, number>();
   private readonly handoffs = new Map<string, ThreadHandoffMetadata | null>();
@@ -1100,6 +1111,7 @@ export class ChSessions {
       rows.set(id, row);
       ownership.set(id, harnessId);
     }
+    await this.archivedRunning.refreshStaleActive(rows, found, archivedIds, deletedIds, ownership);
     await this.tree.supplement(rows, async (id) => {
       const { thread, harnessId } = await this.readThread(id);
       ownership.set(id, harnessId);
@@ -1450,31 +1462,7 @@ export class ChSessions {
         if (row) this.publishDroppedCatalog(row, finalCounts);
       }
     }
-    const emittedAddedIds = new Set<string>();
-    for (const row of summaries) {
-      if (!next.has(row.sessionId)) continue;
-      emittedAddedIds.add(row.sessionId);
-      const previousRow = previousRows.get(row.sessionId);
-      const previousRunning =
-        this.publishedRunning.get(row.sessionId) ??
-        (previousRow ? previousRow.status.type === "active" : undefined);
-      this.publishedRunning.set(row.sessionId, row.running);
-      this.events.emit("api-session/added", row);
-      if (previousRunning !== undefined && previousRunning !== row.running) {
-        this.events.emit("api-session/status", row.sessionId, row.running);
-      }
-    }
-    for (const [id, row] of this.rows) {
-      if (emittedAddedIds.has(id) || deletedIds.has(id) || archivedIds.has(id)) continue;
-      const running = row.status.type === "active";
-      const previousRunning =
-        this.publishedRunning.get(id) ??
-        (previousRows.has(id) ? previousRows.get(id)!.status.type === "active" : undefined);
-      if (previousRunning !== undefined && previousRunning !== running) {
-        this.publishedRunning.set(id, running);
-        this.events.emit("api-session/status", id, running);
-      }
-    }
+    this.archivedRunning.emitCatalogStatus(summaries, next, previousRows, deletedIds, archivedIds);
     // Cached history can slide out of a head page without being deleted.
     if (before)
       for (const id of before.keys())
@@ -2811,7 +2799,8 @@ export class ChSessions {
             continue;
           }
           const previous = this.rows.get(threadId);
-          if (!previous) return;
+          if (!previous)
+            return this.archivedRunning.clearMissingRow(threadId, reply.thread.status.type);
           const visibility = this.hiddenGroupVisibilityProvider?.();
           const thread = threadSidebar.preserve(reply.thread, previous, visibility);
           this.setRow(threadId, thread);
@@ -2922,6 +2911,7 @@ export class ChSessions {
     this.workspaces.setReferenceArchives([...ids].sort());
     this.tree.forgetArchiveHint(id);
     this.messageSearch.updateSessionMetadata(id, { archived });
+    this.archivedRunning.reconcileOnArchive(id, archived);
   }
 
   private async setArchived(

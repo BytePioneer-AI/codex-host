@@ -192,6 +192,7 @@ pub(super) fn clean(command: &mut Command) {
             command.env_remove(key);
         }
     }
+    codexhost_platform::remove_applied_app_proxy(command);
     command
         .env_remove(codexhost_platform::CODEX_DESKTOP_MANAGED_ENV)
         .env_remove(codexhost_platform::CODEX_SERVICE_OWNER_ENV);
@@ -340,8 +341,8 @@ fn serve_command(options: &Options, node_ready: &Path) -> Result<Command, Box<dy
         .env("CODEXHOST_LAUNCHER_PID", std::process::id().to_string())
         .env("CODEXHOST_RUNTIME_DESCRIPTOR_PATH", &descriptor_path)
         .env("CODEXHOST_UPDATE_SERVICE", "1")
-        // Host-side fetch (for example voice transcription) follows the system proxy.
-        .envs(codexhost_platform::proxy_environment());
+        // Host-side fetch and every Harness it starts follow the saved or system proxy.
+        .envs(codexhost_platform::proxy_environment_for(&options.data));
     #[cfg(target_os = "macos")]
     command.env(crate::LAUNCHER_EXEC_DISCLAIMED_ENV, "1");
     let installed = crate::installation_layout::InstalledResources::from_current_executable()?;

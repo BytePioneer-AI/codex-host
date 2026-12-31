@@ -1,5 +1,5 @@
 /** Common browser chrome; a presentation adapter attaches the page inside its content container. */
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import {
   GlobalIcon,
@@ -36,6 +36,17 @@ import type {
   ChromeExtensionStatusSnapshot,
 } from "@codexhost/shared-contracts/chrome-extension-browser";
 import type { BrowserInjected } from "../browser/BrowserController.ts";
+import {
+  decodeBrowserViewportSetting,
+  encodeBrowserViewportSelection,
+  resolveBrowserViewportSelection,
+  type BrowserResolvedViewport,
+} from "../../browser-viewport.ts";
+import type {
+  BrowserViewportBridge,
+  BrowserViewportSettingsSnapshot,
+} from "./BrowserViewportBridge.ts";
+import { BrowserViewportPicker } from "./BrowserViewportPicker.tsx";
 import { emptyBrowserFrame, type BrowserHostUnavailableState } from "../browser/BrowserFrame.ts";
 import { currentBrowserTarget } from "../browser/BrowserPersistence.ts";
 import type { BrowserStore } from "../browser/store.ts";
@@ -58,6 +69,10 @@ import { extractSiteFromUrl } from "./cookie-import-helpers.ts";
 import css from "./Browser.module.css";
 
 const EMPTY_FRAME = emptyBrowserFrame();
+const EMPTY_VIEWPORT_SETTINGS: BrowserViewportSettingsSnapshot = {
+  defaultViewport: "adaptive",
+  customViewports: [],
+};
 
 function formatUnavailableNotice(
   t: TranslateNS<"sidebarBrowser">,
@@ -142,6 +157,7 @@ export type BrowserBodyProps = PropsRuntime<"sidebar.right.pane.tab"> &
       readonly collabStore?: SidebarBrowserCollabStore;
       readonly toggleFullscreen?: (element?: Element | null) => void;
       readonly chromeExtension?: BrowserChromeExtensionBridge;
+      readonly viewportBridge?: BrowserViewportBridge;
     }
   >;
 
@@ -166,6 +182,8 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
     collabStore,
     toggleFullscreen,
     chromeExtension,
+    viewportBridge,
+    setViewport: applyViewport,
     useBrowserState,
     useStore,
     useTabInfo,
@@ -222,6 +240,9 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   );
   const [chromeActionBusy, setChromeActionBusy] = useState(false);
   const [chromeNotified, setChromeNotified] = useState(false);
+  const [viewportSettings, setViewportSettings] = useState<BrowserViewportSettingsSnapshot>(
+    () => viewportBridge?.settings.getSnapshot() ?? EMPTY_VIEWPORT_SETTINGS,
+  );
   useEffect(() => {
     if (chromeExtension === undefined) return;
     setChromeStatus(chromeExtension.status.getSnapshot());
@@ -229,6 +250,68 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       setChromeStatus(chromeExtension.status.getSnapshot());
     });
   }, [chromeExtension]);
+  useEffect(() => {
+    if (viewportBridge === undefined) return;
+    setViewportSettings(viewportBridge.settings.getSnapshot());
+    return viewportBridge.settings.subscribe(() => {
+      setViewportSettings(viewportBridge.settings.getSnapshot());
+    });
+  }, [viewportBridge]);
+  const savedViewportValue = useStore((state) => state.viewportByTab?.[tab.id]);
+  const viewportOverrideSeqRef = useRef(0);
+  const viewportConfirmedRef = useRef({ seq: 0, value: savedViewportValue });
+  const viewportPendingRef = useRef<Array<{ seq: number; optimistic: string | undefined }>>([]);
+  const viewportAppliedRef = useRef(savedViewportValue);
+  const viewportMountedRef = useRef(true);
+  const viewportUnmountRef = useRef<() => void>(() => {});
+  viewportUnmountRef.current = () => {
+    if (!viewportMountedRef.current) return;
+    viewportMountedRef.current = false;
+    viewportPendingRef.current = [];
+    const confirmed = viewportConfirmedRef.current.value;
+    if (viewportAppliedRef.current !== confirmed) {
+      viewportAppliedRef.current = confirmed;
+      props.actions.setViewport(tab.id, confirmed);
+    }
+  };
+  useEffect(() => {
+    viewportMountedRef.current = true;
+    return () => {
+      viewportUnmountRef.current();
+    };
+  }, []);
+  const effectiveViewportValue = savedViewportValue ?? viewportSettings.defaultViewport;
+  const viewportSelection = useMemo(
+    () => decodeBrowserViewportSetting(effectiveViewportValue, viewportSettings.customViewports),
+    [effectiveViewportValue, viewportSettings.customViewports],
+  );
+  const resolvedViewport = useMemo<BrowserResolvedViewport>(
+    () => resolveBrowserViewportSelection(viewportSelection),
+    [viewportSelection],
+  );
+  const viewportKey =
+    resolvedViewport.kind === "adaptive"
+      ? "adaptive"
+      : `${String(resolvedViewport.width)}x${String(resolvedViewport.height)}`;
+  const resolvedViewportRef = useRef(resolvedViewport);
+  resolvedViewportRef.current = resolvedViewport;
+  useEffect(() => {
+    applyViewport?.(tab.id, resolvedViewportRef.current);
+  }, [applyViewport, tab.id, viewportKey]);
+  const currentViewportOverride = (): string | undefined => {
+    let best = viewportConfirmedRef.current;
+    for (const pending of viewportPendingRef.current) {
+      if (pending.seq > best.seq) best = { seq: pending.seq, value: pending.optimistic };
+    }
+    return best.value;
+  };
+  const applyViewportOverride = (): void => {
+    if (!viewportMountedRef.current) return;
+    const value = currentViewportOverride();
+    if (viewportAppliedRef.current === value) return;
+    viewportAppliedRef.current = value;
+    props.actions.setViewport(tab.id, value);
+  };
   const chromeConnected = (chromeStatus?.instances.length ?? 0) > 0;
   const cookieImportBridge = getSidebarCookieImportBridge();
   const cookieImportAvailability = useCookieImportAvailability(
@@ -273,6 +356,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       ...(initialDisplayUrl.current === undefined
         ? {}
         : { initialDisplayUrl: initialDisplayUrl.current }),
+      viewport: resolvedViewportRef.current,
       openTab: (request) => {
         tab.actions.openTab("browser", {
           params: {
@@ -307,6 +391,11 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       : undefined;
   const canOpenInCollabStream =
     frame.collabTab !== true && !isCollabParam.current && externalUrl !== undefined;
+  const hostLockedViewport = frame.collabTab === true || isCollabParam.current;
+  const hostViewport =
+    frame.streamMetrics === undefined
+      ? undefined
+      : { width: frame.streamMetrics.sourceWidth, height: frame.streamMetrics.sourceHeight };
   const isFullscreen = sidebar.fullscreen;
   const canToggleFullscreen = toggleFullscreen !== undefined && panel.host !== "float";
   const fullscreenLabel = t(isFullscreen ? "fullscreen.exit" : "fullscreen.enter");
@@ -453,6 +542,58 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             <IconRefreshOutlineRegular />
           </button>
         </Tooltip>
+        {viewportBridge !== undefined && (
+          <BrowserViewportPicker
+            t={t}
+            value={effectiveViewportValue}
+            defaultViewport={viewportSettings.defaultViewport}
+            customViewports={viewportSettings.customViewports}
+            hostLocked={hostLockedViewport}
+            hostViewport={hostViewport}
+            onSelect={(value) => {
+              const seq = (viewportOverrideSeqRef.current += 1);
+              viewportConfirmedRef.current = { seq, value };
+              applyViewportOverride();
+            }}
+            onSetDefault={async (value) => {
+              const seq = (viewportOverrideSeqRef.current += 1);
+              const optimistic = currentViewportOverride();
+              viewportPendingRef.current.push({ seq, optimistic });
+              applyViewportOverride();
+              const accepted = await viewportBridge.setDefaultViewport(value);
+              viewportPendingRef.current = viewportPendingRef.current.filter(
+                (pending) => pending.seq !== seq,
+              );
+              if (accepted && seq > viewportConfirmedRef.current.seq) {
+                viewportConfirmedRef.current = { seq, value: undefined };
+              }
+              applyViewportOverride();
+              return accepted;
+            }}
+            onSaveTemplate={async (template) => {
+              const seq = (viewportOverrideSeqRef.current += 1);
+              const requested = encodeBrowserViewportSelection({
+                kind: "custom",
+                id: template.id,
+                name: template.name,
+                width: template.width,
+                height: template.height,
+              });
+              viewportPendingRef.current.push({ seq, optimistic: requested });
+              applyViewportOverride();
+              const accepted = await viewportBridge.saveCustomViewport(template);
+              viewportPendingRef.current = viewportPendingRef.current.filter(
+                (pending) => pending.seq !== seq,
+              );
+              if (accepted && seq > viewportConfirmedRef.current.seq) {
+                viewportConfirmedRef.current = { seq, value: requested };
+              }
+              applyViewportOverride();
+              return accepted;
+            }}
+            onDeleteTemplate={async (id) => await viewportBridge.deleteCustomViewport(id)}
+          />
+        )}
         <div className={css.addressBox}>
           <input
             className={[css.address, unknown ? css.addressUnknown : ""].join(" ")}

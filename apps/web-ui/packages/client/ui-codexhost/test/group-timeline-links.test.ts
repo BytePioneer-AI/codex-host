@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { REMOTE_PEER_FILE_PROXY_PATH, type GroupRoom } from "@codexhost/shared-contracts";
+import {
+  harnessIdSchema,
+  hostThreadIdSchema,
+  REMOTE_PEER_FILE_PROXY_PATH,
+  type GroupRoom,
+} from "@codexhost/shared-contracts";
 import type { WorkspaceFileStat } from "@deepseek-ai/dsh-api-workspace-files/types";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
@@ -13,6 +18,9 @@ import {
 import {
   GroupFileOpenTimeoutError,
   GroupSidebarUnavailableError,
+  openGroupExternalLink,
+  openGroupLinkInSidebar,
+  openGroupLinkInSidebarWithFallback,
   openGroupMemorySidebar,
   openGroupWorkspaceFile,
   openGroupWorkspaceSidebar,
@@ -29,7 +37,13 @@ import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/c
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import { resolveThreadLinkSessionId } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import { GROUP_MEMORY_TAB_KIND } from "../src/client/groups/register-group-memory-sidebar.tsx";
-import { GroupStore } from "../src/client/groups/store.ts";
+import {
+  isGroupThreadTargetOffline,
+  isUnindexedRemoteGroupThread,
+  type RemotePeerSummaryLike,
+} from "../src/client/groups/derive.ts";
+import { groupThreadTarget } from "../src/client/groups/subsessions.ts";
+import { GroupStore, type GroupStoreCallbacks } from "../src/client/groups/store.ts";
 
 function makeRoom(overrides: Partial<GroupRoom> = {}): GroupRoom {
   return {
@@ -64,13 +78,14 @@ function makeRoom(overrides: Partial<GroupRoom> = {}): GroupRoom {
   };
 }
 
-function makeGroupStore(room: GroupRoom): GroupStore {
+function makeGroupStore(room: GroupRoom, callbacks: Partial<GroupStoreCallbacks> = {}): GroupStore {
   const store = new GroupStore({
     selectGroupPanel: () => {},
     closeGroupPanelIfActive: () => {},
     openNativeThread: () => {},
     isGroupPanelActive: () => true,
     markMemberSessionsRead: () => {},
+    ...callbacks,
   });
   store.store.update((draft) => {
     draft.rooms = [room];
@@ -1238,6 +1253,156 @@ describe("openGroupWorkspaceFile", () => {
     ).rejects.toBeInstanceOf(GroupSidebarUnavailableError);
   });
 
+  it("opens Group HTTP links in the backing browser tab and routes fallbacks correctly", async () => {
+    const room = makeRoom({
+      roomId: "room-link",
+      members: [{ ...makeRoom().members[0]!, threadId: "session-link" }],
+    });
+    const sessionId = "session-link" as SessionId;
+    const mounted = createSnapshotStore<SessionId | undefined>(sessionId);
+    const openTabIn = vi.fn();
+    const deps = {
+      getActiveRoom: () => room,
+      getSessionCwd: () => room.defaultCwd,
+      getCurrentSidebarSessionId: () => sessionId,
+      getSidebarRight: () => ({
+        mounted,
+        openTabIn,
+        openResourceIn: vi.fn(),
+        tabsIn: () => [{ id: "guide", kind: "guide" }],
+      }),
+      isNavigationCancelled: () => false,
+    };
+
+    await expect(openGroupLinkInSidebar(deps, "https://example.com/image.png")).resolves.toBe(true);
+    expect(openTabIn).toHaveBeenCalledWith(sessionId, "browser", {
+      params: { url: "https://example.com/image.png" },
+      replaceTab: "guide",
+    });
+
+    const unmounted = createSnapshotStore<SessionId | undefined>(undefined);
+    const summaryDeps = {
+      ...deps,
+      getSidebarRight: () => ({ ...deps.getSidebarRight(), mounted: unmounted }),
+      ensureSessionSummary: async () => unmounted.set(sessionId),
+    };
+    await expect(openGroupLinkInSidebar(summaryDeps, "http://example.com")).resolves.toBe(true);
+
+    const existingTabsDeps = {
+      ...deps,
+      getSidebarRight: () => ({
+        ...deps.getSidebarRight(),
+        tabsIn: () => [{ id: "files", kind: "files" }],
+      }),
+    };
+    openTabIn.mockClear();
+    await expect(
+      openGroupLinkInSidebar(existingTabsDeps, "https://example.com/alongside"),
+    ).resolves.toBe(true);
+    expect(openTabIn).toHaveBeenCalledWith(sessionId, "browser", {
+      params: { url: "https://example.com/alongside" },
+    });
+    await expect(
+      openGroupLinkInSidebar(
+        {
+          ...deps,
+          getSidebarRight: () => ({
+            ...deps.getSidebarRight(),
+            openTabIn: () => {
+              throw new Error("unregistered");
+            },
+          }),
+        },
+        "https://example.com/throws",
+      ),
+    ).resolves.toBe(false);
+
+    await expect(openGroupLinkInSidebar(deps, "mailto:test@example.com")).resolves.toBe(false);
+    await expect(
+      openGroupLinkInSidebar({ ...deps, getSidebarRight: () => undefined }, "https://example.com"),
+    ).resolves.toBe(false);
+    await expect(
+      openGroupLinkInSidebar({ ...deps, isNavigationCancelled: () => true }, "https://example.com"),
+    ).resolves.toBe(true);
+    await expect(
+      openGroupLinkInSidebar(
+        {
+          ...deps,
+          mountTimeoutMs: 1,
+          getSidebarRight: () => ({
+            ...deps.getSidebarRight(),
+            mounted: createSnapshotStore<SessionId | undefined>(undefined),
+          }),
+        },
+        "https://example.com",
+      ),
+    ).resolves.toBe(false);
+
+    const external = vi.fn();
+    const sidebar = vi.fn(async () => true);
+    openGroupExternalLink(
+      {
+        linkOpening: "sidebar",
+        browserAvailable: true,
+        openInSidebar: sidebar,
+        openExternal: external,
+      },
+      "https://sidebar",
+    );
+    await Promise.resolve();
+    expect(sidebar).toHaveBeenCalledWith("https://sidebar");
+    expect(external).not.toHaveBeenCalled();
+    openGroupExternalLink(
+      {
+        linkOpening: "new-tab",
+        browserAvailable: true,
+        openInSidebar: sidebar,
+        openExternal: external,
+      },
+      "https://external",
+    );
+    expect(external).toHaveBeenCalledWith("https://external");
+    openGroupExternalLink(
+      {
+        linkOpening: "sidebar",
+        browserAvailable: false,
+        openInSidebar: sidebar,
+        openExternal: external,
+      },
+      "https://unavailable",
+    );
+    expect(external).toHaveBeenCalledWith("https://unavailable");
+    openGroupExternalLink(
+      {
+        linkOpening: "sidebar",
+        browserAvailable: true,
+        openInSidebar: async () => false,
+        openExternal: external,
+      },
+      "https://fallback",
+    );
+    await Promise.resolve();
+    expect(external).toHaveBeenCalledWith("https://fallback");
+    const forcedSidebar = vi.fn(async () => true);
+    openGroupLinkInSidebarWithFallback(forcedSidebar, external, "https://explicit-sidebar");
+    await Promise.resolve();
+    expect(forcedSidebar).toHaveBeenCalledWith("https://explicit-sidebar");
+    expect(external).not.toHaveBeenCalledWith("https://explicit-sidebar");
+    openGroupLinkInSidebarWithFallback(async () => false, external, "https://explicit-fallback");
+    await Promise.resolve();
+    expect(external).toHaveBeenCalledWith("https://explicit-fallback");
+    openGroupLinkInSidebarWithFallback(
+      async () => {
+        throw new Error("sidebar unavailable");
+      },
+      external,
+      "https://explicit-error",
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(external).toHaveBeenCalledWith("https://explicit-error");
+  });
+
   it("opens shared memory as a native right-sidebar tab and falls back cleanly when unavailable", async () => {
     const room = makeRoom({ roomId: "room-mem", defaultCwd: "/workspace/default" });
     const mounted = createSnapshotStore<SessionId | undefined>(sessionId);
@@ -1477,6 +1642,124 @@ describe("openGroupWorkspaceFile", () => {
     expect(localCached?.href).not.toContain("fallbackSession=");
     localCached?.open();
     expect(openSession).toHaveBeenLastCalledWith(targetLocal, undefined, undefined);
+  });
+
+  it("jumps from a peer-owned room to the viewer's direct peer or self, never via the owner", () => {
+    const owner = "remote-peer:owner";
+    const scoped = (host: string, roomHost = owner) =>
+      `web-remote:${btoa(JSON.stringify([roomHost, `${host}\0shared`])).replace(/=+$/u, "")}`;
+    const room = makeRoom({
+      remote: {
+        hostId: owner,
+        displayName: "Owner",
+        memberHostIds: { "remote-peer:c": "remote-peer:direct", "remote-peer:self": "local" },
+      },
+    });
+    const opened: string[] = [];
+    const unavailable = vi.fn();
+    const store = makeGroupStore(room, {
+      openNativeThread: (id) => opened.push(id),
+      onThreadUnavailable: unavailable,
+    });
+    store.jumpToMemberThread(room.roomId, scoped("remote-peer:c"));
+    const direct = resolveThreadLinkSessionId("thread://shared?hostId=remote-peer:direct");
+    expect(opened).toEqual([direct]);
+    expect(store.store.getSnapshot().returnToGroupThreadId).toBe(direct);
+    store.jumpToMemberThread(room.roomId, scoped("remote-peer:self"));
+    store.jumpToMemberThread(room.roomId, scoped("remote-peer:missing"), "shared");
+    store.jumpToMemberThread(room.roomId, scoped("remote-peer:c", "remote-peer:other"));
+    expect(unavailable).toHaveBeenCalledTimes(2);
+    expect(opened).toEqual([direct, "shared"]);
+    expect(store.store.getSnapshot().returnToGroupThreadId).toBe("shared");
+  });
+
+  it("checks the direct target host for preview offline state and avoids misclassifying local-mapped seats as unindexed remote", () => {
+    const owner = "remote-peer:owner";
+    const directHost = "remote-peer:direct";
+    const scoped = (host: string) =>
+      `web-remote:${btoa(JSON.stringify([owner, `${host}\0shared`])).replace(/=+$/u, "")}`;
+    const room = makeRoom({
+      remote: {
+        hostId: owner,
+        displayName: "Owner",
+        state: "connected",
+        memberHostIds: { "remote-peer:c": directHost, "remote-peer:self": "local" },
+      },
+    });
+    const seat = (hostId: string) => ({
+      harnessId: harnessIdSchema.parse("codex"),
+      lastDeliveredSeq: 0,
+      hostId,
+      threadId: hostThreadIdSchema.parse(scoped(hostId)),
+    });
+    const remoteMember = seat("remote-peer:c");
+    const localMappedMember = seat("remote-peer:self");
+    const unmappedMember = seat("remote-peer:missing");
+
+    const directTarget = groupThreadTarget(room, remoteMember.threadId);
+    const localTarget = groupThreadTarget(room, localMappedMember.threadId);
+    const unmappedTarget = groupThreadTarget(room, unmappedMember.threadId);
+    expect(directTarget).toBe(
+      resolveThreadLinkSessionId("thread://shared?hostId=remote-peer:direct"),
+    );
+    expect(localTarget).toBe("shared");
+    expect(unmappedTarget).toBeUndefined();
+
+    const peers = new Map<string, RemotePeerSummaryLike>([
+      [owner, { hostId: owner, displayName: "Owner", state: "connected", online: true }],
+      [directHost, { hostId: directHost, displayName: "Direct", state: "offline", online: false }],
+    ]);
+    expect(isGroupThreadTargetOffline(remoteMember, room, directTarget, undefined, peers)).toBe(
+      true,
+    );
+    expect(isGroupThreadTargetOffline(localMappedMember, room, localTarget, undefined, peers)).toBe(
+      false,
+    );
+    expect(isGroupThreadTargetOffline(unmappedMember, room, unmappedTarget, undefined, peers)).toBe(
+      false,
+    );
+
+    peers.set(directHost, {
+      hostId: directHost,
+      displayName: "Direct",
+      state: "connected",
+      online: true,
+    });
+    expect(isGroupThreadTargetOffline(remoteMember, room, directTarget, undefined, peers)).toBe(
+      false,
+    );
+
+    const offlineRoom = { ...room, remote: { ...room.remote!, state: "offline" } };
+    peers.set(owner, { hostId: owner, displayName: "Owner", state: "offline", online: false });
+    expect(
+      isGroupThreadTargetOffline(unmappedMember, offlineRoom, unmappedTarget, undefined, peers),
+    ).toBe(true);
+    expect(
+      isGroupThreadTargetOffline(localMappedMember, offlineRoom, localTarget, undefined, peers),
+    ).toBe(false);
+
+    const emptySessions: Pick<SessionListState, "byId"> = { byId: {} };
+    const emptyStatuses = new Map();
+    // Desktop keeps the native Thread ID and identifies a remote seat by hostId.
+    const desktopSeat = { ...remoteMember, threadId: hostThreadIdSchema.parse("shared") };
+    expect(
+      isUnindexedRemoteGroupThread(desktopSeat, makeRoom(), emptySessions, emptyStatuses),
+    ).toBe(true);
+    expect(
+      isUnindexedRemoteGroupThread(localMappedMember, room, emptySessions, emptyStatuses),
+    ).toBe(false);
+    expect(isUnindexedRemoteGroupThread(unmappedMember, room, emptySessions, emptyStatuses)).toBe(
+      false,
+    );
+    expect(isUnindexedRemoteGroupThread(remoteMember, room, emptySessions, emptyStatuses)).toBe(
+      true,
+    );
+    const indexedSessions: Pick<SessionListState, "byId"> = {
+      byId: { [directTarget as SessionId]: {} as SessionListState["byId"][SessionId] },
+    };
+    expect(isUnindexedRemoteGroupThread(remoteMember, room, indexedSessions, emptyStatuses)).toBe(
+      false,
+    );
   });
 
   it("syncs returnToGroupThreadId and dismissed state when jumpToMemberThread opens a fallback, ignoring superseded opens", () => {

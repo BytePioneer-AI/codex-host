@@ -4088,3 +4088,71 @@ describe("Renderer Sponsor and About pages", () => {
     }
   });
 });
+
+describe("Renderer Connections targeted refresh", () => {
+  it("refreshes only the rechecked Harness and not its Host peers", async () => {
+    const refreshAll = vi.fn(async () => undefined);
+    const refreshHarness = vi.fn(async () => undefined);
+    const diagnostics: RendererConnectionDiagnostics = {
+      snapshot: () => ({
+        adapter: { state: "ready", reason: "ready", modelUpdates: 1, hook: "request-bridge" },
+        hosts: [
+          {
+            hostId: "local",
+            active: true,
+            agents: [
+              {
+                agent: "zcode",
+                plugin: pluginDescriptor("zcode"),
+                availability: "notInstalled",
+                error: null,
+              },
+              {
+                agent: "pi",
+                plugin: pluginDescriptor("pi"),
+                availability: "ready",
+                error: null,
+              },
+            ],
+          },
+        ],
+      }),
+      refresh: refreshAll,
+      refreshHarness,
+      subscribe: () => () => undefined,
+    };
+    const page = createConnectionsSettingsPage(rendererSettingsMessages("en"), () => diagnostics);
+    const content = new FakeDocument("Win32").createElement("main");
+    const scope = new RendererSettingsPageScope();
+    const cleanup = page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+    });
+    try {
+      await vi.waitFor(() =>
+        expect(descendants(content).some(({ dataset }) => dataset.connectionItem === "zcode")).toBe(
+          true,
+        ),
+      );
+      descendants(content)
+        .find(({ dataset }) => dataset.connectionItem === "zcode")
+        ?.dispatch("click", { target: null });
+      await vi.waitFor(() =>
+        expect(
+          descendants(content).find(({ dataset }) => dataset.connectionAction === "check-install"),
+        ).toBeDefined(),
+      );
+      descendants(content)
+        .find(({ dataset }) => dataset.connectionAction === "check-install")
+        ?.dispatch("click");
+      await vi.waitFor(() =>
+        expect(refreshHarness).toHaveBeenCalledWith("local", "zcode", "retry"),
+      );
+      expect(refreshAll).not.toHaveBeenCalled();
+    } finally {
+      cleanup?.();
+      scope.dispose();
+    }
+  });
+});

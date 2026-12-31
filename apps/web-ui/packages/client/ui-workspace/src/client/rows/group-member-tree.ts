@@ -12,13 +12,7 @@ export interface GroupMemberTreeContext {
   readonly statuses?: SessionStatuses | undefined;
 }
 
-interface CandidateMember {
-  readonly threadId: SessionId;
-  readonly formerThreadIds?: readonly SessionId[] | undefined;
-  readonly displayName: string;
-  readonly openable: boolean;
-  readonly remote?: SidebarGroupMemberItem["remote"] | undefined;
-}
+type CandidateMember = Omit<SidebarGroupMemberItem, "memberId">;
 
 export interface ResolveGroupMemberNodesOptions {
   /**
@@ -29,6 +23,7 @@ export interface ResolveGroupMemberNodesOptions {
 }
 
 function isTransitiveRemoteMember(candidate: CandidateMember, room: SidebarGroupRoomItem): boolean {
+  if (candidate.directHostId !== undefined) return candidate.directHostId === null;
   return (
     room.remote !== undefined &&
     candidate.remote !== undefined &&
@@ -37,7 +32,7 @@ function isTransitiveRemoteMember(candidate: CandidateMember, room: SidebarGroup
 }
 
 function expectedMemberHostId(candidate: CandidateMember, room: SidebarGroupRoomItem): string {
-  return candidate.remote?.hostId ?? room.remote?.hostId ?? "local";
+  return candidate.directHostId ?? candidate.remote?.hostId ?? room.remote?.hostId ?? "local";
 }
 
 function nodeHostId(node: SessionNode): string {
@@ -100,7 +95,7 @@ function buildFallbackMemberNode(
     !archived && !running && pendingInteraction === undefined && status?.completionUnread === true;
   const remote =
     resolveRemoteInfo(candidate.remote) ??
-    resolveRemoteInfo(room.remote) ??
+    (candidate.directHostId === "local" ? undefined : resolveRemoteInfo(room.remote)) ??
     (summary !== undefined ? (summary.projectionValues?.remoteHost ?? undefined) : undefined);
   const hasLoadedNonBlankSummary = summary !== undefined && !summary.blank;
   const updatedAt = summary?.updatedAt ?? room.updatedAt;

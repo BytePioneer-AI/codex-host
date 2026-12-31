@@ -14,6 +14,8 @@ describe("Harness account request contracts", () => {
     });
     for (const value of [
       { label: "no telemetry" },
+      { freshness: "cached" },
+      { balance, freshness: "untrusted" },
       { balance: { amount: -1, currency: "USD" } },
       { balance: { amount: Number.NaN, currency: "USD" } },
       { balance: { amount: 1, currency: "" } },

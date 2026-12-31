@@ -58,9 +58,11 @@ import {
 
 import {
   GROK_ASK_USER_QUESTION_METHOD,
+  GROK_EXIT_PLAN_MODE_METHOD,
+  parseGrokPlanApprovalRequest,
   parseGrokQuestionRequest,
-  type GrokQuestionRequest,
   type GrokQuestionResponse,
+  type GrokReverseRequest,
 } from "./grok-questions.js";
 import {
   grokHomeDir,
@@ -212,7 +214,7 @@ export interface GrokOpenResult {
   signals?: unknown;
 }
 interface ActivePrompt {
-  onQuestion(request: GrokQuestionRequest): Promise<GrokQuestionResponse>;
+  onQuestion(request: GrokReverseRequest): Promise<GrokQuestionResponse>;
   onEvent(event: GrokTransportEvent): void;
   onPermission(request: GrokPermissionRequest): Promise<RequestPermissionResponse>;
 }
@@ -1118,10 +1120,14 @@ export class GrokAcpTransport {
     method: string,
     params: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    if (method !== GROK_ASK_USER_QUESTION_METHOD) throw RequestError.methodNotFound(method);
-    let request: GrokQuestionRequest;
+    const planApproval = method === GROK_EXIT_PLAN_MODE_METHOD;
+    if (!planApproval && method !== GROK_ASK_USER_QUESTION_METHOD)
+      throw RequestError.methodNotFound(method);
+    let request: GrokReverseRequest;
     try {
-      request = parseGrokQuestionRequest(params);
+      request = planApproval
+        ? parseGrokPlanApprovalRequest(params)
+        : parseGrokQuestionRequest(params);
     } catch (error) {
       throw RequestError.invalidParams(undefined, errorText(error));
     }

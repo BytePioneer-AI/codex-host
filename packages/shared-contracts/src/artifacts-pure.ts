@@ -1,3 +1,5 @@
+export { hasInlineJsxScript, isReactWebEntryPath } from "./artifact-jsx-detect.js";
+
 export const ARTIFACTS_CAPABILITY = "artifactsV1";
 export const ARTIFACT_EVENT_SOURCE_KIND = "codexhost-artifact-event";
 export const ARTIFACTS_CHANGED_WEB_EVENT = "codexhost/artifacts-changed";

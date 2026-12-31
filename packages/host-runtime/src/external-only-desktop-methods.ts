@@ -23,6 +23,7 @@ import {
   WORKTREE_CREATE_METHOD,
   WORKTREE_INSPECT_METHOD,
   isHostExtensionManagementMethod,
+  isNetworkProxyMethod,
   isStorageRpcMethod,
 } from "@codexhost/shared-contracts";
 import { isGroupMethod } from "./group-room-requests.js";
@@ -76,6 +77,7 @@ export function isExternalOnlyDesktopMethod(method: string): boolean {
     isUiCardsMethod(method) ||
     isArtifactsMethod(method) ||
     isHostExtensionManagementMethod(method) ||
-    isStorageRpcMethod(method)
+    isStorageRpcMethod(method) ||
+    isNetworkProxyMethod(method)
   );
 }

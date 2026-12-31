@@ -92,10 +92,16 @@ it("preserves the credential refresh restriction for all account inspection path
     frames.mockRestore();
   }
 
-  const inspectAccounts = vi.fn(async () => []);
+  const fallback = { freshness: "cached", balance: { amount: 42, currency: "credits" } };
+  const inspectAccounts = vi.fn(async () => [fallback]);
   Object.assign(native, { inspectAccounts });
-  await adapter.inspectAccounts(readOnly);
+  expect(await adapter.inspectAccounts(readOnly)).toEqual([fallback]);
   expect(inspectAccounts).toHaveBeenCalledWith(readOnly);
+  const targeted = { refresh: true, billingSourceId: "provider:A" };
+  const selected = { ...fallback, billingSourceId: targeted.billingSourceId };
+  inspectAccounts.mockResolvedValueOnce([selected]);
+  expect(await adapter.inspectAccounts(targeted)).toEqual([selected]);
+  expect(inspectAccounts).toHaveBeenLastCalledWith(targeted);
 });
 
 it("does not advertise quota when the plugin disables that optional capability", async () => {

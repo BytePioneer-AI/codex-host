@@ -28,6 +28,10 @@ it.each([
 });
 
 it.each([
+  ["@src/app.ts", { path: "src/app.ts" }],
+  ["@README.md", { path: "README.md" }],
+  ["@README.md:3", { path: "README.md", line: 3 }],
+  ["@src/app.ts#L4-L6", { path: "src/app.ts", line: 4, endLine: 6 }],
   ["src/a.ts:42", { path: "src/a.ts", line: 42 }],
   ["src/a.ts:42:10", { path: "src/a.ts", line: 42 }],
   ["src/a.ts:42-50", { path: "src/a.ts", line: 42, endLine: 50 }],
@@ -85,6 +89,15 @@ it.each([
   "/tmp/a.ts /tmp/b.ts",
   "@scope/pkg",
   "@types/lodash.merge",
+  "@liuxxxu",
+  "@文本",
+  "@src/",
+  "@first.last",
+  "@https://example.com/a.ts",
+  "@//server/file.ts",
+  "@user@example.com",
+  "@cat src/a.ts",
+  "@README.md:0",
   "FOO=src/a.ts",
   "--config=src/a.json",
   "-I/usr/include/a.h",
@@ -150,6 +163,10 @@ it("uses the viewed Thread's file opener without rewriting the path and forwards
   expect(hashRange?.title).toBe("src/a.ts#L42-L50");
   hashRange?.open();
 
+  const mention = resolver?.resolve("@README.md:3");
+  expect(mention?.title).toBe("@README.md:3");
+  mention?.open();
+
   expect(calls).toEqual([
     { path: "Y:\\scratchpad\\样片 demo #1.mp4", options: undefined },
     {
@@ -157,5 +174,6 @@ it("uses the viewed Thread's file opener without rewriting the path and forwards
       options: { line: 42 },
     },
     { path: "src/a.ts", options: { line: 42 } },
+    { path: "README.md", options: { line: 3 } },
   ]);
 });

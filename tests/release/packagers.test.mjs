@@ -453,9 +453,24 @@ describe("platform packagers", () => {
     expect(code).toContain("ExecAndLogOutput(");
     expect(code).toContain("ewWaitUntilTerminated, ResultCode, nil");
     expect(code).toContain("else if ResultCode <> 0 then begin");
-    expect(code).toContain("Could not close the running codexhost installation");
+    expect(code).toContain("Could not close the running CodexHost installation");
     expect(installer).not.toMatch(/CloseApplications\s*=\s*no/i);
     expect(installer).not.toMatch(/taskkill|powershell|\[Run\]/i);
+  });
+
+  it("grants read and execute access to the Windows Electron shell after extraction", async () => {
+    const installer = await readFile(
+      path.join(root, "scripts/release/windows/Installer.iss"),
+      "utf8",
+    );
+    const postInstall =
+      installer.match(
+        /procedure CurStepChanged\(CurStep: TSetupStep\);([\s\S]*?)\r?\nend;/u,
+      )?.[1] ?? "";
+    expect(postInstall).toContain("if CurStep <> ssPostInstall then");
+    expect(postInstall).toContain("ShellDir := ExpandConstant('{app}\\libexec\\codexhost-shell')");
+    expect(postInstall).toContain("ExpandConstant('{sys}\\icacls.exe')");
+    expect(postInstall).toContain("AddQuotes(ShellDir) + ' /grant *S-1-15-2-1:(OI)(CI)(RX)'");
   });
 
   it("stops services and removes autostart and the optional taskbar shortcut only on uninstall", async () => {
@@ -518,16 +533,24 @@ describe("platform packagers", () => {
     expect(installer).toContain("UninstallDisplayName=CodexHost");
     expect(installer).toContain("PrivilegesRequired=lowest");
     expect(installer).toContain("DisableProgramGroupPage=yes");
-    expect(installer.split(/\r?\n/)).toContain('Type: files; Name: "{userdesktop}\\codexhost.lnk"');
+    expect(installer.split(/\r?\n/)).toContain(
+      'Type: files; Name: "{userdesktop}\\codexhost.lnk"; Check: ReplaceDesktopShortcut',
+    );
     expect(installer.split(/\r?\n/)).toContain(
       'Type: files; Name: "{userprograms}\\codexhost.lnk"',
     );
     expect(installer.split(/\r?\n/)).toContain(
       'Type: files; Name: "{userprograms}\\codexhost console.lnk"',
     );
+    expect(installer).toContain("UsePreviousTasks=yes");
+    expect(installer).toContain('Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"');
     expect(installer.split(/\r?\n/)).toContain(
-      'Name: "{userdesktop}\\CodexHost"; Filename: "{app}\\bin\\codexhost-start.exe"; WorkingDir: "{app}"',
+      'Name: "{userdesktop}\\CodexHost"; Filename: "{app}\\bin\\codexhost-start.exe"; WorkingDir: "{app}"; Tasks: desktopicon',
     );
+    expect(installer).toContain("CurPageID <> wpSelectTasks");
+    expect(installer).toContain("FileExists(ExpandConstant('{app}\\bin\\codexhost-start.exe'))");
+    expect(installer).toContain("not FileExists(ExpandConstant('{userdesktop}\\CodexHost.lnk'))");
+    expect(installer).toContain("WizardSelectTasks('!desktopicon')");
     expect(installer.split(/\r?\n/)).toContain(
       'Name: "{userprograms}\\CodexHost"; Filename: "{app}\\bin\\codexhost-start.exe"; WorkingDir: "{app}"; AppUserModelID: "com.codexhost.shell"',
     );

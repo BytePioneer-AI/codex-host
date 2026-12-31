@@ -150,6 +150,7 @@ const runtimeLicenses = [
   },
   { packageName: "lucide", license: "ISC", source: "LICENSE", output: "lucide-LICENSE.txt" },
   { packageName: "parse5", license: "MIT", source: "LICENSE", output: "parse5-LICENSE.txt" },
+  { packageName: "sucrase", license: "MIT", source: "LICENSE", output: "sucrase-LICENSE.txt" },
   {
     packageName: "tailwindcss",
     license: "MIT",
@@ -360,6 +361,17 @@ export async function writeThirdPartyNotices(root, payloadRoot) {
     "License and copyright texts: licenses/DesktopScreenshot-NOTICES.txt",
     "",
   );
+  await copyReleaseFile(
+    path.join(root, "scripts/release/licenses/botark-MIT.txt"),
+    path.join(licensesDirectory, "BotArk-LICENSE.txt"),
+    "BotArk MIT license",
+  );
+  notices.push(
+    "BotArk (qybaihe/botark) protocol references",
+    "License: MIT",
+    "License text: licenses/BotArk-LICENSE.txt",
+    "",
+  );
   await writeFile(
     path.join(payloadRoot, "THIRD_PARTY_NOTICES.txt"),
     `${notices.join("\n").trimEnd()}\n`,
@@ -419,10 +431,12 @@ export function expectedPayloadPaths(target) {
     "licenses/entities-LICENSE.txt",
     "licenses/lucide-LICENSE.txt",
     "licenses/parse5-LICENSE.txt",
+    "licenses/sucrase-LICENSE.txt",
     "licenses/tailwindcss-LICENSE.txt",
     "licenses/ws-LICENSE.txt",
     "licenses/zod-LICENSE.txt",
     "licenses/DesktopScreenshot-NOTICES.txt",
+    "licenses/BotArk-LICENSE.txt",
     "THIRD_PARTY_NOTICES.txt",
   ];
   if (target.hostPlatform === "win32") {

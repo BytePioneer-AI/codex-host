@@ -126,6 +126,12 @@
 | --- | --- |
 | [`harnesses/minimax-code/minimax-code-harness-integration.md`](harnesses/minimax-code/minimax-code-harness-integration.md) | MiniMax Code 独立 ACP 用户插件、原生 Turn 身份与只读历史；构建插件或维护 Adapter 时阅读。 |
 
+### Meta Muse (`muse-app`)
+
+| 文档 | 内容与阅读时机 |
+| --- | --- |
+| [`harnesses/muse-app/muse-app-harness-integration.md`](harnesses/muse-app/muse-app-harness-integration.md) | Meta Muse（`muse.ai`）纯 Node 预装云端插件：HTTPS 控制面、`Noise_XX` 加密网关、多账号 Cookie/临时浏览器登录、Sentinel 出网审批、会话导入与无本地 `cwd` 边界；维护 `muse-app` Adapter 时阅读。 |
+
 ### OpenCode 与 Pi
 
 | 文档 | 内容与阅读时机 |
@@ -155,6 +161,12 @@
 | [`harnesses/grok/questions.md`](harnesses/grok/questions.md) | Grok 原生单选、多选和自由输入的 ACP 接线、答案回传、撤回与验证边界。 |
 | [`harnesses/grok/permission-modes.md`](harnesses/grok/permission-modes.md) | Grok 会话内权限切换、原生生效确认、失败处理与验证范围。 |
 
+### Grok Bot
+
+| 文档 | 内容与阅读时机 |
+| --- | --- |
+| [`harnesses/grok-bot/grok-bot-harness-integration.md`](harnesses/grok-bot/grok-bot-harness-integration.md) | Grok Bot（`grok.com/bot`）纯 Node ConnectRPC 预装插件：PKCE/双租户刷新、账号级共享 Watch 流与降级轮询、4 类审批与提问、多 Bot 导入及云端边界；维护 Grok Bot Adapter 时阅读。 |
+
 ### Copilot
 
 | 文档 | 内容 |
@@ -177,6 +189,7 @@
 
 | 文档 | 内容与阅读时机 |
 | --- | --- |
+| [`product/network-proxy.md`](product/network-proxy.md) | 设置页中的应用级 HTTP(S) 代理：优先级、绕过名单、生效时机与覆盖范围。 |
 | [`product/web-remote-access.md`](product/web-remote-access.md) | 局域网、Tailscale、Relay 与自备隧道连接（2×2 主方式网格）、移动端引导（Android APK / iOS Safari）、自动证书、可信代理与信任边界。 |
 | [`product/multi-remote-peers.md`](product/multi-remote-peers.md) | 多远端 `codexhost web` 主机聚合（Peer Hub）：`/api/peer/v1/*` 契约、`remote-peers-v1.json` 存储、本机管理权限与 SSRF 防护、事件流过滤与统一多主机 UI。 |
 | [`product/self-hosted-relay.md`](product/self-hosted-relay.md) | 自建 Relay：Compose 从源码构建、通配 DNS、443 自动证书与电脑端连接。 |

@@ -100,19 +100,8 @@
   inherits: false;
 }
 
-@property --dsh-table-lead {
-  syntax: "*";
-  inherits: false;
-}
-
-/* Wide markdown tables (the renderer's ≥4-column md-table-wide hook) span
-   the whole transcript width instead of clipping at the 748px message
-   column, while the table content keeps starting at its normal x (the lead
-   padding compensates the negative margin), with `--dsh-chat-viewport-width`
-   (published directly on `.md-table-wide` by `WideTableRegistry`) minus
-   `.scroll`'s inline padding. `--dsh-table-spare` clamps to zero when the
-   transcript is narrower than the message column, so narrow viewports keep
-   the plain in-column scroll with no sideways shift. */
+/* Start the scrollport at the first column, including any list indentation.
+   Wide tables can still use the space to the right of the message column. */
 .body :global(.md-table-wide) {
   --dsh-table-viewport: calc(
     var(
@@ -125,20 +114,14 @@
     0px,
     calc((var(--dsh-table-viewport) - var(--dsh-chat-content-width)) / 2)
   );
-  --dsh-table-lead: calc(
-    var(--dsh-table-spare) + min(var(--dsh-chat-content-width), var(--dsh-table-viewport)) - 100%
-  );
   box-sizing: border-box;
-  width: calc(100% + var(--dsh-table-lead) + var(--dsh-table-spare));
+  width: calc(100% + var(--dsh-table-spare));
   /* The base .tableScroll caps at the column (max-width: 100%); the breakout
      is exactly the case that must exceed it. */
   max-width: none;
-  margin-left: calc(-1 * var(--dsh-table-lead));
-  padding-left: var(--dsh-table-lead);
 }
 
-/* Only the painted table outranks Conversation's z-index 0 width handle. The
-   full-width scroll wrapper and its transparent alignment padding stay below,
+/* Only the painted table outranks Conversation's z-index 0 width handle,
    so a fitting four-column table does not disable the surrounding gutter. */
 .body :global(.md-table-wide) > table {
   position: relative;

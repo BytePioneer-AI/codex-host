@@ -12,9 +12,11 @@ import {
   type IdleReleaseSyncStatus,
 } from "../renderer-idle-release-preference.js";
 import { rendererHarnessPreferenceStatus } from "../renderer-harness-preferences.js";
+import type { NetworkProxyClient } from "../network-proxy-client.js";
 import type { RendererSettingsMessages } from "./localization.js";
 import type { RendererSettingsPageMountContext } from "./core.js";
 import { mountLoadedSessionsTable, type LoadedSessionsClient } from "./loaded-sessions-table.js";
+import { mountNetworkProxyControls } from "./network-proxy-controls.js";
 import {
   mountStorageWorktreesControls,
   type StorageWorktreesClient,
@@ -37,7 +39,8 @@ export interface MountIdleReleaseControlsOptions {
 export function mountIdleReleaseControls(
   context: RendererSettingsPageMountContext,
   messages: RendererSettingsMessages,
-  getLoadedSessionsClient: () => (LoadedSessionsClient & StorageWorktreesClient) | null,
+  getLoadedSessionsClient: () =>
+    (LoadedSessionsClient & StorageWorktreesClient & Partial<NetworkProxyClient>) | null,
   options?: MountIdleReleaseControlsOptions,
 ): () => void {
   const { content } = context;
@@ -115,6 +118,7 @@ export function mountIdleReleaseControls(
     getLoadedSessionsClient,
   );
   const disposeStorage = mountStorageWorktreesControls(context, messages, getLoadedSessionsClient);
+  mountNetworkProxyControls(context, messages, getLoadedSessionsClient);
 
   const statusMessages: Record<Exclude<IdleReleaseSyncStatus, "applied">, string> = {
     pending: messages.idleReleasePending,

@@ -1133,7 +1133,7 @@ describe("WebArtifactsSharing dual-channel public sharing", () => {
   it("compiles TSX and inline-JSX web artifacts and redirects nested HTML entries when packing share bundles", async () => {
     const mockRuntime = Buffer.from("/* mock-react-runtime */", "utf8");
 
-    // 1. App.tsx entry compiles to runnable index.html + artifact-react-runtime.js
+    // 1. App.tsx entry with modern TS/JSX syntax, re-exports, and JSON compiles to runnable index.html + artifact-react-runtime.js
     const { host: tsxHost } = createMockHost({
       [ARTIFACT_WEB_ID]: {
         kind: "web",
@@ -1141,9 +1141,21 @@ describe("WebArtifactsSharing dual-channel public sharing", () => {
         version: 1,
         entryPath: "App.tsx",
         files: {
+          "data.json": {
+            mediaType: "application/json",
+            content: JSON.stringify({ label: "ShareMetrics" }),
+          },
+          "utils.ts": {
+            mediaType: "text/typescript",
+            content: `export const ITEMS = [1, 2, 3] as const satisfies readonly number[];\nexport function sum(xs: readonly number[]): number { let total = 0\n for (const x of xs) total += x\n return total; }`,
+          },
+          "barrel.ts": {
+            mediaType: "text/typescript",
+            content: `export * from "./utils";`,
+          },
           "App.tsx": {
             mediaType: "text/tsx",
-            content: `import React from "react";\nexport default function App() { const n: number = 1\n return <div>{n}</div>; }`,
+            content: `import React, { useState } from "react";\nimport data from "./data.json";\nimport { ITEMS, sum } from "./barrel";\nexport default function App() { const [cfg] = useState<Record<string, number>>({ total: sum(ITEMS) })\n const keys: string[] = [];\n for (let k in cfg) keys.push(k);\n return <div>{data.label}:{cfg.total}:{keys.join(",")}</div>; }`,
           },
         },
       },
@@ -1154,12 +1166,17 @@ describe("WebArtifactsSharing dual-channel public sharing", () => {
     });
     assert.deepEqual(tsxBundle.files.map((f) => f.path).sort(), [
       "artifact-react-runtime.js",
+      "data.json",
       "index.html",
     ]);
     const tsxHtml = tsxBundle.files.find((f) => f.path === "index.html")!.bytes.toString("utf8");
     assert.ok(tsxHtml.includes("./artifact-react-runtime.js"));
-    assert.ok(tsxHtml.includes("__jsx_h"));
+    assert.ok(tsxHtml.includes('require("react/jsx-runtime")'));
+    assert.ok(tsxHtml.includes("__module.exports = "));
+    assert.ok(tsxHtml.includes("for (const x of xs)"));
+    assert.ok(tsxHtml.includes("for (let k in cfg)"));
     assert.equal(tsxHtml.includes(": number"), false);
+    assert.equal(tsxHtml.includes("satisfies"), false);
 
     // 2. Nested HTML entry pages/main.html generates root redirect index.html preserving pages/ base URL
     const { host: nestedHost } = createMockHost({

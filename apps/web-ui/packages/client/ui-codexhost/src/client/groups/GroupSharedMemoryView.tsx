@@ -181,6 +181,7 @@ export interface GroupSharedMemoryViewProps {
   readonly expanded?: boolean | undefined;
   readonly onToggleExpand?: (() => void) | undefined;
   readonly onClose?: (() => void) | undefined;
+  readonly onOpenExternalLink?: ((href: string) => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -199,6 +200,7 @@ export function GroupSharedMemoryView({
   expanded = false,
   onToggleExpand,
   onClose,
+  onOpenExternalLink,
   t,
 }: GroupSharedMemoryViewProps): ReactNode {
   const [draft, setDraft] = useState("");
@@ -496,9 +498,15 @@ export function GroupSharedMemoryView({
     }
   };
 
-  const openExternalLink = useCallback((href: string) => {
-    window.open(href, "_blank", "noopener,noreferrer");
-  }, []);
+  const openExternalLink = useCallback(
+    (href: string) => {
+      (
+        onOpenExternalLink ??
+        ((value: string) => window.open(value, "_blank", "noopener,noreferrer"))
+      )(href);
+    },
+    [onOpenExternalLink],
+  );
 
   const resolveMemoryLink = useMemo<MarkdownLinkResolver>(() => {
     const resolver = (href: string) => {

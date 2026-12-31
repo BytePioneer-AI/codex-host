@@ -468,6 +468,58 @@ describe("AppServerHost availability SWR & cold history capabilities", () => {
     }
   });
 
+  it("keeps same-key ownership across timeout while releasing slots for healthy keys", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "codexhost-availability-same-key-"));
+    const cache = new HarnessAvailabilityCache(path.join(dir, "cache.json"), { timeoutMs: 50 });
+    const gate = Promise.withResolvers<HarnessInspection>();
+    const probe = vi.fn(() => gate.promise);
+    const healthyProbe = vi.fn(async () => readyInspection("Healthy"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const first = cache.inspect({ harnessId: "pi", cwd: "/workspace", refresh: true }, probe);
+      await vi.advanceTimersByTimeAsync(50);
+      await expect(first).resolves.toMatchObject({
+        status: "unavailable",
+        error: { code: "timeout", retryable: true },
+      });
+      expect(probe).toHaveBeenCalledOnce();
+
+      await expect(
+        cache.inspect({ harnessId: "grok", cwd: "/workspace" }, healthyProbe),
+      ).resolves.toMatchObject({ status: "ready" });
+
+      await expect(
+        cache.inspect({ harnessId: "pi", cwd: "/workspace", refresh: true }, probe),
+      ).resolves.toMatchObject({
+        status: "unavailable",
+        error: { code: "timeout", retryable: true },
+      });
+      await expect(
+        cache.inspect({ harnessId: "pi", cwd: "/workspace", credentialAccess: "retry" }, probe),
+      ).resolves.toMatchObject({
+        status: "unavailable",
+        error: { code: "timeout", retryable: true },
+      });
+      expect(probe).toHaveBeenCalledOnce();
+
+      gate.resolve(readyInspection());
+      await vi.advanceTimersByTimeAsync(0);
+      const nextProbe = vi.fn(async () => readyInspection("Fresh"));
+      await expect(
+        cache.inspect({ harnessId: "pi", cwd: "/workspace", refresh: true }, nextProbe),
+      ).resolves.toMatchObject({
+        status: "ready",
+        catalog: { models: [{ label: "Fresh" }] },
+      });
+      expect(nextProbe).toHaveBeenCalledOnce();
+    } finally {
+      gate.resolve(readyInspection());
+      vi.useRealTimers();
+      await cache.flush();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     ["a changed", notInstalledInspection()],
     ["an unchanged", readyInspection()],
@@ -584,17 +636,15 @@ describe("AppServerHost availability SWR & cold history capabilities", () => {
     }
   });
 
-  it("keeps the latest refresh in the cache when older probes complete last", async () => {
+  it("serializes forced refresh behind an ordinary probe and coalesces repeat refresh", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "codexhost-availability-refresh-"));
     const background = Promise.withResolvers<HarnessInspection>();
-    const older = Promise.withResolvers<HarnessInspection>();
-    const latest = Promise.withResolvers<HarnessInspection>();
+    const refreshed = Promise.withResolvers<HarnessInspection>();
     const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
     const inspect = vi
       .spyOn(adapter, "inspect")
       .mockReturnValueOnce(background.promise)
-      .mockReturnValueOnce(older.promise)
-      .mockReturnValueOnce(latest.promise);
+      .mockReturnValueOnce(refreshed.promise);
     let now = 0;
     const cache = new HarnessAvailabilityCache(path.join(dir, "cache.json"), { now: () => now });
     await cache.set("pi", readyInspection("Cached"));
@@ -608,16 +658,19 @@ describe("AppServerHost availability SWR & cold history capabilities", () => {
       });
     try {
       await expect(check()).resolves.toMatchObject({ result: { status: "ready" } });
-      const oldReply = check(true);
-      await vi.waitFor(() => expect(inspect).toHaveBeenCalledTimes(2));
-      const latestReply = check(true);
-      await vi.waitFor(() => expect(inspect).toHaveBeenCalledTimes(3));
-      latest.resolve(notInstalledInspection());
-      await expect(latestReply).resolves.toMatchObject({ result: { status: "notInstalled" } });
-      older.resolve(readyInspection("Older refresh"));
-      await expect(oldReply).resolves.toMatchObject({ result: { status: "ready" } });
-      background.resolve(authenticationRequired);
+      const firstRefresh = check(true);
+      const secondRefresh = check(true);
       await setImmediate();
+      expect(inspect).toHaveBeenCalledOnce();
+      background.resolve(readyInspection("Cached"));
+      await vi.waitFor(() => expect(inspect).toHaveBeenCalledTimes(2));
+      refreshed.resolve(notInstalledInspection());
+      await expect(firstRefresh).resolves.toMatchObject({
+        result: { status: "notInstalled" },
+      });
+      await expect(secondRefresh).resolves.toMatchObject({
+        result: { status: "notInstalled" },
+      });
 
       await expect(cache.get("pi")).resolves.toMatchObject({
         inspection: notInstalledInspection(),
@@ -626,8 +679,127 @@ describe("AppServerHost availability SWR & cold history capabilities", () => {
         { harnessId: "pi" },
       ]);
     } finally {
-      for (const gate of [background, older, latest]) gate.resolve(readyInspection());
+      background.resolve(readyInspection());
+      refreshed.resolve(readyInspection());
       await setup.stop();
+      await cache.flush();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps in-flight ownership across invalidate and rejects stale cache writes", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "codexhost-availability-invalidate-"));
+    try {
+      const cache = new HarnessAvailabilityCache(path.join(dir, "cache.json"));
+      const gates = [
+        Promise.withResolvers<HarnessInspection>(),
+        Promise.withResolvers<HarnessInspection>(),
+      ];
+      let call = 0;
+      const probe = vi.fn(() => gates[call++]!.promise);
+      await cache.set("pi", readyInspection("Initial"));
+
+      const first = cache.inspect({ harnessId: "pi", refresh: true }, probe);
+      const firstOutcome = first.then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
+      await cache.invalidate("pi");
+      const second = cache.inspect({ harnessId: "pi", refresh: true }, probe);
+      await setImmediate();
+      expect(probe).toHaveBeenCalledOnce();
+
+      gates[0]!.resolve(readyInspection("Stale"));
+      const firstError = await firstOutcome;
+      expect(firstError).toBeInstanceOf(Error);
+      expect(String(firstError)).toContain("invalidated");
+      await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(2));
+      gates[1]!.resolve(readyInspection("Fresh"));
+      await expect(second).resolves.toMatchObject({
+        status: "ready",
+        catalog: { models: [{ label: "Fresh" }] },
+      });
+      await expect(cache.get("pi")).resolves.toMatchObject({
+        inspection: { status: "ready", catalog: { models: [{ label: "Fresh" }] } },
+      });
+      await cache.flush();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not revive an invalidated Harness when a waiting refresh resumes", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "codexhost-availability-revive-"));
+    const cache = new HarnessAvailabilityCache(path.join(dir, "cache.json"));
+    const gate = Promise.withResolvers<HarnessInspection>();
+    const probe = vi.fn(() => gate.promise);
+    const events: string[] = [];
+    const stop = cache.subscribe((id) => events.push(id));
+    try {
+      const first = cache.inspect({ harnessId: "pi" }, probe);
+      const firstOutcome = first.then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
+      const waiting = cache.inspect({ harnessId: "pi", refresh: true }, probe);
+      const waitingOutcome = waiting.then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await setImmediate();
+      await cache.invalidate("pi");
+      gate.resolve(readyInspection("Late"));
+
+      const waitingError = await waitingOutcome;
+      expect(waitingError).toBeInstanceOf(Error);
+      expect(String(waitingError)).toContain("invalidated");
+      const firstError = await firstOutcome;
+      expect(firstError).toBeInstanceOf(Error);
+      expect(String(firstError)).toContain("invalidated");
+      expect(probe).toHaveBeenCalledOnce();
+      expect(events).toEqual([]);
+      await expect(cache.get("pi")).resolves.toBeUndefined();
+    } finally {
+      stop();
+      gate.resolve(readyInspection());
+      await cache.flush();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("publishes a late overdue result when a waiting forced refresh returns without starting", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "codexhost-availability-late-"));
+    const cache = new HarnessAvailabilityCache(path.join(dir, "cache.json"), { timeoutMs: 30 });
+    const gate = Promise.withResolvers<HarnessInspection>();
+    const probe = vi.fn(() => gate.promise);
+    const events: string[] = [];
+    const stop = cache.subscribe((id) => events.push(id));
+    await cache.set("pi", readyInspection("Initial"));
+    events.length = 0;
+
+    try {
+      const first = cache.inspect({ harnessId: "pi", refresh: true }, probe);
+      await expect(first).resolves.toMatchObject({
+        status: "unavailable",
+        error: { code: "timeout", retryable: true },
+      });
+      await expect(
+        cache.inspect({ harnessId: "pi", credentialAccess: "retry" }, probe),
+      ).resolves.toMatchObject({
+        status: "unavailable",
+        error: { code: "timeout", retryable: true },
+      });
+      expect(probe).toHaveBeenCalledOnce();
+      gate.resolve(readyInspection("Late"));
+      await vi.waitFor(() => expect(events).toEqual(["pi"]));
+      await expect(cache.get("pi")).resolves.toMatchObject({
+        inspection: { status: "ready", catalog: { models: [{ label: "Late" }] } },
+      });
+    } finally {
+      stop();
+      gate.resolve(readyInspection());
       await cache.flush();
       await rm(dir, { recursive: true, force: true });
     }

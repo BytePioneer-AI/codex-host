@@ -10,7 +10,7 @@ export const CONSOLE_PAGE_HTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>codexhost console</title>
+<title>CodexHost Console</title>
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -23,7 +23,7 @@ export const CONSOLE_PAGE_CSS = `:root { color-scheme: light dark; }
 html, body { margin: 0; height: 100%; background: light-dark(#ffffff, #202020); }
 `;
 
-const MISSING_BUNDLE_SCRIPT = `document.body.textContent = "codexhost console assets are missing. Rebuild codexhost.";\n`;
+const MISSING_BUNDLE_SCRIPT = `document.body.textContent = "CodexHost console assets are missing. Rebuild CodexHost.";\n`;
 
 /** Beside the entrypoint in a release; built by renderer-extension in a source checkout. */
 export function consoleBundleCandidates(appDirectory: string): string[] {

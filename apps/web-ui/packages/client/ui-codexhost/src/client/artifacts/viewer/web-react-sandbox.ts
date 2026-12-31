@@ -1,16 +1,23 @@
 /**
  * Offline React 19 sandbox assembler for `.jsx` / `.tsx` Web Artifacts and HTML with inline JSX scripts.
  *
- * - Lazily fetches and caches `/artifact-react-runtime.js` (zero main-bundle bloat, zero external CDN)
+ * - Lazily imports the Vite-bundled React 19 runtime chunk under `/assets/` (zero main-bundle bloat,
+ *   zero external CDN, works across local Web, Desktop Shell, Relay v2, subpath proxies, PWA, and dev)
+ * - Falls back to a content-validated fetch of `/artifact-react-runtime.js` outside Vite builds
  * - Recursively loads and transpiles relative local modules (`.tsx/.jsx/.ts/.js/.json/.css`, max 32, cycle-safe)
  * - Generates a self-contained HTML shell with CodexHost `--dsw-*` theme adaptation and an `ErrorBoundary`
  *   that reports render errors back to the host's fix-in-chat banner
  */
+import { resolveArtifactRelativePath } from "./web-artifact-path.ts";
 import { decodeText } from "./web-html-pack.ts";
 import { transpileJsxToJs } from "./web-jsx-transpiler.ts";
 
+export { resolveArtifactRelativePath };
 export const ARTIFACT_REACT_RUNTIME_URL = "/artifact-react-runtime.js";
 const MAX_REACT_MODULES = 32;
+
+const HTML_CONTENT_TYPE_RE = /\b(?:text\/html|application\/xhtml\+xml)\b/iu;
+const HTML_BODY_PREFIX_RE = /^(?:\uFEFF)?\s*(?:<!doctype\b|<html\b|<\?xml\b|<)/iu;
 
 const RESOLVE_CANDIDATE_EXTENSIONS = [
   ".tsx",
@@ -31,6 +38,14 @@ const JSON_EXT_RE = /\.json$/iu;
 const INLINE_JSX_SCRIPT_BLOCK_RE =
   /<script\b([^>]*\btype\s*=\s*(?:"text\/(?:jsx|tsx|babel)"|'text\/(?:jsx|tsx|babel)'|text\/(?:jsx|tsx|babel)(?=[\s>]))[^>]*)>([\s\S]*?)<\/script\s*>/giu;
 
+type ReactRuntimeChunkLoader = () => Promise<{
+  readonly ARTIFACT_REACT_RUNTIME_CODE?: string | null;
+}>;
+
+const defaultRuntimeChunkLoader: ReactRuntimeChunkLoader = () =>
+  import("./web-react-runtime-chunk.ts");
+
+let runtimeChunkLoader: ReactRuntimeChunkLoader = defaultRuntimeChunkLoader;
 let cachedRuntimeSource: string | null = null;
 let inflightRuntimePromise: Promise<string> | null = null;
 
@@ -38,43 +53,81 @@ let inflightRuntimePromise: Promise<string> | null = null;
 export function setArtifactReactRuntimeSourceForTest(code: string | null): void {
   cachedRuntimeSource = code;
   inflightRuntimePromise = null;
+  if (code === null) {
+    runtimeChunkLoader = defaultRuntimeChunkLoader;
+  }
 }
 
-/** Lazily fetch and memory-cache `/artifact-react-runtime.js` on first React/JSX artifact open. */
+/** Override or restore the dynamic Vite runtime chunk loader in unit tests. */
+export function setArtifactReactRuntimeLoaderForTest(loader: ReactRuntimeChunkLoader | null): void {
+  runtimeChunkLoader = loader ?? defaultRuntimeChunkLoader;
+  cachedRuntimeSource = null;
+  inflightRuntimePromise = null;
+}
+
+function validateReactRuntimeSource(
+  source: string,
+  label: string,
+  contentType?: string | null,
+): string {
+  if (contentType && HTML_CONTENT_TYPE_RE.test(contentType)) {
+    throw new Error(
+      `Offline React runtime (${label}) returned HTML instead of JavaScript (Content-Type: ${contentType})`,
+    );
+  }
+  if (source.trim().length === 0) {
+    throw new Error(`Offline React runtime (${label}) returned empty content`);
+  }
+  if (HTML_BODY_PREFIX_RE.test(source)) {
+    throw new Error(`Offline React runtime (${label}) returned HTML/markup instead of JavaScript`);
+  }
+  return source;
+}
+
+/** Lazily load and memory-cache the offline React 19 runtime on first React/JSX artifact open. */
 export async function loadArtifactReactRuntimeSource(signal?: AbortSignal): Promise<string> {
   if (cachedRuntimeSource !== null) return cachedRuntimeSource;
   if (signal?.aborted) {
     throw new DOMException("Aborted", "AbortError");
   }
   if (inflightRuntimePromise === null) {
-    if (typeof fetch !== "function") {
-      throw new Error(
-        `Offline React runtime (${ARTIFACT_REACT_RUNTIME_URL}) is unavailable because fetch is not defined`,
-      );
-    }
-    inflightRuntimePromise = fetch(ARTIFACT_REACT_RUNTIME_URL)
-      .then(async (response) => {
-        if (!response.ok) {
-          throw new Error(
-            `Failed to load offline React runtime (${ARTIFACT_REACT_RUNTIME_URL}): HTTP ${String(response.status)}`,
-          );
-        }
-        const text = await response.text();
-        if (text.trim().length === 0) {
-          throw new Error(
-            `Offline React runtime (${ARTIFACT_REACT_RUNTIME_URL}) returned empty content`,
-          );
-        }
-        cachedRuntimeSource = text;
-        return text;
-      })
-      .catch((error: unknown) => {
-        inflightRuntimePromise = null;
-        if (error instanceof Error) throw error;
+    inflightRuntimePromise = (async () => {
+      let chunkCode: string | null | undefined;
+      try {
+        const chunkModule = await runtimeChunkLoader();
+        chunkCode = chunkModule?.ARTIFACT_REACT_RUNTIME_CODE;
+      } catch {
+        // Dynamic chunk import failed (e.g. stale cache or transient error); fall back to fetch.
+        chunkCode = undefined;
+      }
+      if (typeof chunkCode === "string") {
+        const validated = validateReactRuntimeSource(chunkCode, "bundled chunk");
+        cachedRuntimeSource = validated;
+        return validated;
+      }
+      if (typeof fetch !== "function") {
         throw new Error(
-          `Failed to load offline React runtime (${ARTIFACT_REACT_RUNTIME_URL}): ${String(error)}`,
+          `Offline React runtime (${ARTIFACT_REACT_RUNTIME_URL}) is unavailable because fetch is not defined`,
         );
-      });
+      }
+      const response = await fetch(ARTIFACT_REACT_RUNTIME_URL);
+      if (!response.ok) {
+        throw new Error(
+          `Failed to load offline React runtime (${ARTIFACT_REACT_RUNTIME_URL}): HTTP ${String(response.status)}`,
+        );
+      }
+      const contentType = response.headers?.get("content-type") ?? null;
+      const text = await response.text();
+      const validated = validateReactRuntimeSource(text, ARTIFACT_REACT_RUNTIME_URL, contentType);
+      cachedRuntimeSource = validated;
+      return validated;
+    })().catch((error: unknown) => {
+      inflightRuntimePromise = null;
+      if (error instanceof Error) throw error;
+      throw new Error(
+        `Failed to load offline React runtime (${ARTIFACT_REACT_RUNTIME_URL}): ${String(error)}`,
+      );
+    });
   }
   const result = await inflightRuntimePromise;
   if (signal?.aborted) {
@@ -90,31 +143,6 @@ export function escapeInlineScript(code: string): string {
 
 function escapeInlineStyle(css: string): string {
   return css.replace(/<\/(style)/giu, "<\\/$1");
-}
-
-/** Safely resolve a relative path within an artifact (rejects traversal, absolute paths, and URLs). */
-export function resolveArtifactRelativePath(entryPath: string, reference: string): string | null {
-  const cleanRef = reference.split(/[?#]/u)[0]?.trim() ?? "";
-  if (
-    cleanRef.length === 0 ||
-    /^(?:[a-z][a-z\d+.-]*:|[/\\])/iu.test(cleanRef) ||
-    cleanRef.includes("\0")
-  ) {
-    return null;
-  }
-  const baseSegments = entryPath.split("/").slice(0, -1);
-  const refSegments = cleanRef.split("/");
-  const stack = [...baseSegments];
-  for (const seg of refSegments) {
-    if (seg === "" || seg === ".") continue;
-    if (seg === "..") {
-      if (stack.length === 0) return null;
-      stack.pop();
-    } else {
-      stack.push(seg);
-    }
-  }
-  return stack.length > 0 ? stack.join("/") : null;
 }
 
 export type ReadArtifactRelativeBytes = (

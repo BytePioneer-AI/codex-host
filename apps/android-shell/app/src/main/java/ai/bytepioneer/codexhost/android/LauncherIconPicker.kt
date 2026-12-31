@@ -35,7 +35,7 @@ internal class LauncherIconPicker(private val activity: NativeActivity) : Defaul
         }
     }
 
-    fun show() {
+    fun show(onChanged: () -> Unit = {}) {
         if (dialog != null || activity.isFinishing || activity.isDestroyed) return
         val enabled = runCatching { LauncherIcons.active(activity) }.getOrElse {
             activity.tell(R.string.launcher_icon_failed)
@@ -77,7 +77,10 @@ internal class LauncherIconPicker(private val activity: NativeActivity) : Defaul
                 val checked = choices.findViewById<View>(choices.checkedRadioButtonId)
                 val target = checked?.tag as? LauncherIcon ?: return@setPositiveButton
                 runCatching { LauncherIcons.select(activity, target) }
-                    .onSuccess { activity.tell(R.string.launcher_icon_changed) }
+                    .onSuccess {
+                        onChanged()
+                        activity.tell(R.string.launcher_icon_changed)
+                    }
                     .onFailure { activity.tell(R.string.launcher_icon_failed) }
             }
             .setOnDismissListener { if (dialog === it) dialog = null }

@@ -28,10 +28,10 @@ export function relayV2BridgeHeaderValue(): string {
 
 /** Shown to a browser on the public internet that reached a server not opened to it. */
 export const INTERNET_PEER_REFUSED = [
-  "This codexhost Web accepts only devices on this computer's local network or Tailscale.",
+  "This CodexHost Web accepts only devices on this computer's local network or Tailscale.",
   "For access over the internet, use the encrypted relay or Tailscale under Connect devices, or start Web with --public-url.",
   "",
-  "此 codexhost Web 只接受本机所在局域网或 Tailscale 内的设备。",
+  "此 CodexHost Web 只接受本机所在局域网或 Tailscale 内的设备。",
   "需要通过互联网访问时，请在「连接设备」中使用加密中转或 Tailscale，或使用 --public-url 启动 Web。",
   "",
 ].join("\n");

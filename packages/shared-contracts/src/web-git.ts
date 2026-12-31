@@ -160,6 +160,15 @@ export type WebGitReposParams = z.infer<typeof webGitReposParamsSchema>;
 export const webGitReposResultSchema = z.object({
   workspaceRoot: z.string().optional(),
   repos: z.array(gitRepoDescriptorSchema),
+  rootErrors: z
+    .array(
+      z.object({
+        root: z.string(),
+        code: z.enum([WEB_GIT_ERROR_CODES.commandFailed, WEB_GIT_ERROR_CODES.timeout]),
+        message: z.string(),
+      }),
+    )
+    .optional(),
   defaultRepoRoot: z.string().optional(),
   reason: z.string().optional(),
   transport: gitWorkspaceTransportSchema.optional(),

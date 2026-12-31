@@ -153,6 +153,8 @@ async function runHostService(options: HostServiceLaunch, action: "ensure" | "re
       // an unmarked proxy that would look like an explicit user override.
       if (isSystemProxyVariable(source, key)) return false;
       const upper = key.toUpperCase();
+      // The Launcher replaces an earlier saved proxy only when it can still recognize one.
+      if (upper.startsWith("CODEXHOST_APP_PROXY_")) return true;
       if (upper === "CODEX_DESKTOP_MANAGED" || upper === "CODEX_SERVICE_OWNER") return false;
       if (upper === "CODEXHOST_WEB_SERVICE") return value === "0" || value === "1";
       if (

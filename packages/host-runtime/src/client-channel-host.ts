@@ -79,6 +79,7 @@ import { activePreviewFields } from "./external-turn-projection.js";
 import { threadSectionFields } from "./external-thread-repository.js";
 import { readExternalWorkspaceSnapshot } from "./native-workspace-snapshot.js";
 import { listNativeProjects } from "./native-project-list.js";
+import type { DesktopProjectSync } from "./desktop-project-sync.js";
 import {
   NativeClientChannel,
   type NativeClientChannelDependencies,
@@ -259,6 +260,7 @@ export function createControlRequestAbort(
 }
 
 export interface ClientChannelHostDependencies {
+  readonly projectSync?: DesktopProjectSync | undefined;
   readonly events: ClientChannelEvents;
   readonly interactions: ClientInteractionSource;
   environment(): NodeJS.ProcessEnv;
@@ -776,6 +778,17 @@ export class ClientChannelHost {
         this.#host.onNativeDirectInput?.(params.threadId);
       }
       const reply = normalize(await nativeChannel.request(method, nativeParams));
+      if (this.#host.projectSync && method.startsWith("project/") && !("error" in reply)) {
+        try {
+          void this.#host.projectSync
+            .onProjectCommitted(method, nativeParams, reply.result)
+            .catch(() => {
+              // Desktop project sync must never block or fail a confirmed native project mutation.
+            });
+        } catch {
+          // Guard synchronous throws as well as rejected promises.
+        }
+      }
       if (method === "thread/delete" && !("error" in reply) && typeof params.threadId === "string")
         await this.#host.onNativeThreadDeleted?.(params.threadId);
       if (method === "thread/archive" && !("error" in reply) && typeof params.threadId === "string")

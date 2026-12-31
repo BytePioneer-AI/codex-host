@@ -118,7 +118,11 @@ import {
   mapClaudeSubagentSnapshot,
 } from "./claude-history.js";
 import { claudeTranscriptItemId } from "./item-identity.js";
-import { readClaudeNativeTitle, readClaudeTranscript } from "./claude-transcript.js";
+import {
+  readClaudeNativeTitle,
+  readClaudeSubagentTranscript,
+  readClaudeTranscript,
+} from "./claude-transcript.js";
 import {
   isoFromUnix,
   planLimitFromAccountCredits,
@@ -3639,10 +3643,15 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
         readClaudeNativeTitle({ cwd, environment: this.#effectiveEnvironment(), sessionId }),
       readSessionMessages: ({ cwd, sessionId }) =>
         readClaudeTranscript({ cwd, environment: this.#effectiveEnvironment(), sessionId }),
-      readSubagentMessages: ({ cwd, sessionId, nativeSubagentId }) =>
-        withClaudeSdkConfigEnvironment(this.#effectiveEnvironment(), (sdk) =>
-          sdk.getSubagentMessages(sessionId, nativeSubagentId, { dir: cwd }),
-        ),
+      readSubagentMessages: async ({ cwd, sessionId, nativeSubagentId }) => {
+        const environment = this.#effectiveEnvironment();
+        return (
+          (await readClaudeSubagentTranscript({ cwd, environment, sessionId, nativeSubagentId })) ??
+          withClaudeSdkConfigEnvironment(environment, (sdk) =>
+            sdk.getSubagentMessages(sessionId, nativeSubagentId, { dir: cwd }),
+          )
+        );
+      },
     };
   }
 

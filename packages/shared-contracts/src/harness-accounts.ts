@@ -5,6 +5,9 @@ import { accountBalanceSnapshotSchema, accountCreditsSnapshotSchema } from "./th
 
 export { accountBalanceSnapshotSchema, type AccountBalanceSnapshot } from "./thread-usage.js";
 
+// Adapter-owned public identifier. Never a credential or a URL to fetch.
+const billingSourceIdSchema = z.string().min(1).max(256);
+
 const harnessAccountSnapshotObject = z
   .object({
     email: z.string().trim().min(1).max(320).optional(),
@@ -26,7 +29,14 @@ function requireReportedQuota<Shape extends z.ZodRawShape>(schema: z.ZodObject<S
 }
 
 /** Read-only telemetry for the Harness's current native authentication, never a login record. */
-export const harnessAccountSnapshotSchema = requireReportedQuota(harnessAccountSnapshotObject);
+export const harnessAccountSnapshotSchema = requireReportedQuota(
+  harnessAccountSnapshotObject.extend({
+    /** Set when a forced read fell back to a previously successful snapshot. */
+    freshness: z.literal("cached").optional(),
+    /** Advertises that this particular Billing Source supports isolated refresh. */
+    billingSourceId: billingSourceIdSchema.optional(),
+  }),
+);
 export type HarnessAccountSnapshot = z.infer<typeof harnessAccountSnapshotSchema>;
 
 const harnessAccountIdentityShape = {
@@ -47,6 +57,9 @@ export const harnessAccountInspectParamsSchema = z
   .object({
     harnessId: harnessIdSchema,
     refresh: z.boolean().optional(),
+    /** Older clients strictly validate the original snapshot keys. */
+    includeSnapshotMetadata: z.boolean().optional(),
+    billingSourceId: billingSourceIdSchema.optional(),
     /** Notification-driven reads set this false so a cache re-read cannot rotate credentials. */
     allowCredentialRefresh: z.boolean().optional(),
   })

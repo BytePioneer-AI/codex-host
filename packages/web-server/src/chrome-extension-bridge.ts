@@ -95,6 +95,7 @@ export class ChromeExtensionBridge {
   private lastRegistration: ChromeExtensionRegistrationResult | null = null;
   private extensionDirectory: string | null = null;
   private webAppUrl: string | null = null;
+  private appIconRevision = 0;
   private idleDetachMode: ChromeExtensionIdleDetachMode;
   private liveStatusWriteChain: Promise<void> = Promise.resolve();
   private closed = false;
@@ -175,6 +176,25 @@ export class ChromeExtensionBridge {
   setWebAppUrl(url: string): void {
     this.webAppUrl = url;
     this.server.broadcastState({ webAppUrl: url });
+  }
+
+  private async refreshAppIcon(): Promise<void> {
+    if (this.closed || !this.hasConnectedExtension()) return;
+    const revision = ++this.appIconRevision;
+    let appIcon = "obsidian";
+    try {
+      const file = join(this.options.dataDirectory, "desktop-shell-app-icon-v1.json");
+      const saved = JSON.parse(await readFile(file, "utf8"));
+      const icon = typeof saved?.icon === "string" ? saved.icon.trim().toLowerCase() : "";
+      if (["otter-white", "otter-wave", "otter-midnight"].includes(icon)) appIcon = icon;
+    } catch {
+      // Missing or corrupt preferences use the packaged default.
+    }
+    if (this.closed || revision !== this.appIconRevision) return;
+    // Do not resend the side panel login URL on icon changes. Older workers ignore this notification.
+    for (const conn of this.server.listConnections()) {
+      conn.notify("bridge.syncAppIcon", { appIcon });
+    }
   }
 
   onStatusChanged(listener: (snapshot: ChromeExtensionStatusSnapshot) => void): () => void {
@@ -457,7 +477,17 @@ export class ChromeExtensionBridge {
   private registerRpc(): void {
     const { rpc } = this.options;
     if (!rpc) return;
-    rpc.register(CHROME_EXTENSION_STATUS_METHOD, () => this.status());
+    rpc.register(CHROME_EXTENSION_STATUS_METHOD, async (args, context) => {
+      if (
+        args.refreshAppIcon === true &&
+        context.auth?.local &&
+        context.loopback &&
+        !context.relay
+      ) {
+        await this.refreshAppIcon();
+      }
+      return this.status();
+    });
     rpc.register(CHROME_EXTENSION_REGISTER_METHOD, () => this.registerNativeHost());
     rpc.register(CHROME_EXTENSION_SETUP_METHOD, () => this.runGuidedSetup());
     rpc.register(CHROME_EXTENSION_REVEAL_METHOD, () => this.revealExtensionFolder());
@@ -635,6 +665,7 @@ export class ChromeExtensionBridge {
     if (this.webAppUrl) {
       conn.notify("bridge.syncState", { webAppUrl: this.webAppUrl });
     }
+    void this.refreshAppIcon();
     this.emitStatusChanged();
 
     // Eagerly mount any tabs already shared in the Chrome profile so `browser tabs` lists them.

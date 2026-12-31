@@ -135,6 +135,7 @@ export class OfficialRuntimeOwner {
   readonly #clients = new Set<Client>();
   readonly #roleStores = new Set<PendingRoleStore>();
   readonly #turnCompletedListeners = new Set<(threadId: string, turn: JsonObject) => void>();
+  readonly #notificationListeners = new Set<(method: string, params: JsonObject) => void>();
   readonly #clientRequestSentListeners = new Set<(method: string, params: JsonObject) => void>();
   /** Observed active official Turns per Thread, keyed by Turn ID -> live observer clients. */
   readonly #activeTurns = new Map<string, Map<string | null, Set<Client>>>();
@@ -191,6 +192,11 @@ export class OfficialRuntimeOwner {
   onTurnCompleted(listener: (threadId: string, turn: JsonObject) => void): () => void {
     this.#turnCompletedListeners.add(listener);
     return () => this.#turnCompletedListeners.delete(listener);
+  }
+
+  onNotification(listener: (method: string, params: JsonObject) => void): () => void {
+    this.#notificationListeners.add(listener);
+    return () => this.#notificationListeners.delete(listener);
   }
 
   onClientRequestSent(listener: (method: string, params: JsonObject) => void): () => void {
@@ -752,6 +758,15 @@ export class OfficialRuntimeOwner {
         const turnId = turn && typeof turn.id === "string" ? turn.id : null;
         if (!turnId || !this.isTurnCompleted(value.params.threadId, turnId)) {
           this.#markActiveTurn(client, value.params.threadId, turnId, "turn/started");
+        }
+      }
+      if (
+        !("id" in value) &&
+        typeof value.method === "string" &&
+        value.method !== "turn/completed"
+      ) {
+        for (const listener of this.#notificationListeners) {
+          listener(value.method, value.params);
         }
       }
       if (value.method === "turn/completed") {

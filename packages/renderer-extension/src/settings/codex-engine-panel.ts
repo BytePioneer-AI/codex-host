@@ -10,6 +10,7 @@ import {
   CLI_INSTALLATION_CACHE_TTL_MS,
   type CachedCodexInstallation,
 } from "./cli-installation-cache.js";
+import { createConnectionGuidanceCard } from "./connection-guidance.js";
 import type {
   RendererConnectionCodexSnapshot,
   RendererConnectionDiagnostics,
@@ -774,15 +775,12 @@ export function renderCodexInspectorBody(input: {
     status?.status === "authenticationRequired" ||
     codex.error?.code === "authenticationRequired"
   ) {
-    const summary = document.createElement("div");
-    summary.className = "settings-connection-error-summary";
-    const title = document.createElement("strong");
-    title.textContent = messages.codexEngine.authRequiredTitle;
-    const desc = document.createElement("p");
-    desc.textContent = messages.codexEngine.authRequiredDescription;
-    summary.append(title, desc);
     body.append(
-      summary,
+      createConnectionGuidanceCard(document, messages, {
+        code: "authenticationRequired",
+        title: messages.codexEngine.authRequiredTitle,
+        description: messages.codexEngine.authRequiredDescription,
+      }),
       createCopyableCommandBlock(
         document,
         messages.codexEngine.loginTerminal,

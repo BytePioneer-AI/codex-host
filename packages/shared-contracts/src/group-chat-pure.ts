@@ -27,6 +27,7 @@ export const GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH =
   GROUP_ATTACHMENT_FILE_ID_HASH_LENGTH -
   1;
 export const GROUP_ATTACHMENT_RPC_MAX_BYTES = 10 * 1024 * 1024;
+export const GROUP_MESSAGE_MAX_ATTACHMENTS = 12;
 export const GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH =
   Math.ceil(GROUP_ATTACHMENT_RPC_MAX_BYTES / 3) * 4;
 export const GROUP_ATTACHMENT_IMAGE_MAX_PIXELS = 64_000_000;
@@ -36,6 +37,43 @@ export const GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES = [
   "image/webp",
   "image/gif",
 ] as const;
+
+/** Only completed native outputs. Never follow paths or collect input images or tool previews. */
+export function groupGeneratedImageReply(
+  items: readonly unknown[],
+  validate: (data: string) => void,
+): {
+  generatedImages: string[];
+  replyItems: readonly unknown[];
+} {
+  const results = new Set<string>();
+  const latestInput = items.findLastIndex(
+    (item) => !!item && typeof item === "object" && "type" in item && item.type === "userMessage",
+  );
+  const replyItems = items.slice(latestInput + 1);
+  for (const item of replyItems) {
+    if (!item || typeof item !== "object" || !("type" in item) || item.type !== "imageGeneration")
+      continue;
+    if (!("status" in item) || item.status !== "completed" || ("failure" in item && item.failure))
+      continue;
+    if (!("result" in item) || typeof item.result !== "string") continue;
+    const data = item.result.replace(/^data:image\/(?:png|jpeg|webp|gif);base64,/u, "");
+    if (!data || data.length > GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH || data.length % 4) continue;
+    if (!/^[A-Za-z0-9+/]+={0,2}$/u.test(data)) continue;
+    if (results.has(data)) continue;
+    try {
+      validate(data);
+    } catch {
+      // A rejected candidate must neither consume a slot nor select a new reply boundary.
+      continue;
+    }
+    results.add(data);
+    if (results.size === GROUP_MESSAGE_MAX_ATTACHMENTS) break;
+  }
+  // After validating the entire turn, pair images only with text and silence in their own input.
+  // Preserve the normal text-only fallback when there is no new image.
+  return { generatedImages: [...results], replyItems: results.size ? replyItems : items };
+}
 
 export const BUILTIN_GROUP_AVATAR_OTTER_IDS = [
   "otter-core-dev",

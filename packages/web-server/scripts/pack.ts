@@ -313,6 +313,7 @@ for (const [name, file, license] of [
   ["import-meta-resolve", "license", "MIT"],
   ["entities", "LICENSE", "BSD-2-Clause"],
   ["parse5", "LICENSE", "MIT"],
+  ["sucrase", "LICENSE", "MIT"],
 ] as const) {
   cpSync(
     join(repoRoot, "node_modules", name, file),

@@ -14,6 +14,7 @@ const EXTERNAL_FINAL_SNAPSHOT_RETRY_DELAYS_MS = [50, 150] as const;
 
 export interface GroupTurnFinalResult {
   readonly text?: string | undefined;
+  readonly generatedImages?: readonly string[] | undefined;
   readonly commentaryFallback?: string | undefined;
   readonly trailingNoReply?: boolean | undefined;
 }
@@ -23,35 +24,53 @@ type AssistantEntryPhase = "final" | "unphased" | "commentary";
 interface AssistantEntry {
   readonly phase: AssistantEntryPhase;
   readonly text: string;
+  readonly itemId?: string | undefined;
 }
 
-function selectGroupTurnFinal(entries: Iterable<AssistantEntry>): GroupTurnFinalResult {
-  let final: string | undefined;
-  let unphased: string | undefined;
+function selectGroupTurnFinalEntry(entries: Iterable<AssistantEntry>): {
+  readonly result: GroupTurnFinalResult;
+  readonly itemId?: string | undefined;
+} {
+  let final: { text: string; itemId?: string | undefined } | undefined;
+  let unphased: { text: string; itemId?: string | undefined } | undefined;
   let commentary: string | undefined;
-  let lastPrimaryNoReply: string | undefined;
+  let lastPrimaryNoReply: { text: string; itemId?: string | undefined } | undefined;
   let trailingNoReply = false;
-  for (const { phase, text } of entries) {
+  for (const { phase, text, itemId } of entries) {
     if (phase === "commentary") {
       commentary = text;
       continue;
     }
     if (isGroupNoReply(text)) {
-      lastPrimaryNoReply = text;
+      lastPrimaryNoReply = { text, itemId };
       trailingNoReply = true;
       continue;
     }
     trailingNoReply = false;
-    if (phase === "final") final = text;
-    else unphased = text;
+    if (phase === "final") final = { text, itemId };
+    else unphased = { text, itemId };
   }
-  const text = final ?? unphased;
-  if (text !== undefined) {
-    return trailingNoReply ? { text, trailingNoReply: true } : { text };
+  const chosen = final ?? unphased;
+  if (chosen !== undefined) {
+    return {
+      result: trailingNoReply
+        ? { text: chosen.text, trailingNoReply: true }
+        : { text: chosen.text },
+      ...(chosen.itemId !== undefined ? { itemId: chosen.itemId } : {}),
+    };
   }
-  if (lastPrimaryNoReply !== undefined) return { text: lastPrimaryNoReply };
-  if (commentary !== undefined) return { commentaryFallback: commentary };
-  return {};
+  if (lastPrimaryNoReply !== undefined) {
+    return {
+      result: { text: lastPrimaryNoReply.text },
+      ...(lastPrimaryNoReply.itemId !== undefined ? { itemId: lastPrimaryNoReply.itemId } : {}),
+    };
+  }
+  if (commentary !== undefined) return { result: { commentaryFallback: commentary } };
+  return { result: {} };
+}
+
+function selectGroupTurnFinal(entries: Iterable<AssistantEntry>): GroupTurnFinalResult {
+  return selectGroupTurnFinalEntry(entries).result;
 }
 
 function isItem(item: unknown): item is JsonObject {
@@ -81,12 +100,25 @@ function extractWireAssistantEntries(items: readonly unknown[]): AssistantEntry[
     if (!isItem(item)) continue;
     if (item.type !== "agentMessage" || typeof item.text !== "string" || !item.text.trim())
       continue;
+    const itemId = typeof item.id === "string" && item.id.length > 0 ? item.id : undefined;
     if (item.phase === "final_answer" || item.phase === "final") {
-      entries.push({ phase: "final", text: item.text });
+      entries.push({
+        phase: "final",
+        text: item.text,
+        ...(itemId !== undefined ? { itemId } : {}),
+      });
     } else if (item.phase == null) {
-      entries.push({ phase: "unphased", text: item.text });
+      entries.push({
+        phase: "unphased",
+        text: item.text,
+        ...(itemId !== undefined ? { itemId } : {}),
+      });
     } else if (item.phase === "commentary") {
-      entries.push({ phase: "commentary", text: item.text });
+      entries.push({
+        phase: "commentary",
+        text: item.text,
+        ...(itemId !== undefined ? { itemId } : {}),
+      });
     }
   }
   return entries;
@@ -107,6 +139,27 @@ function lastSteeredUserMessageIndex(items: readonly unknown[], hasInitialInput 
   return lastSteer;
 }
 
+function selectWireFinalEntry(items: readonly unknown[]): {
+  readonly result: GroupTurnFinalResult;
+  readonly itemId?: string | undefined;
+} {
+  const steerIndex = lastSteeredUserMessageIndex(items, false);
+  if (steerIndex >= 0) {
+    const afterSteer = selectGroupTurnFinalEntry(
+      extractWireAssistantEntries(items.slice(steerIndex + 1)),
+    );
+    if (afterSteer.result.text !== undefined) return afterSteer;
+    const whole = selectGroupTurnFinalEntry(extractWireAssistantEntries(items));
+    if (whole.result.text !== undefined) return whole;
+    const commentaryFallback =
+      afterSteer.result.commentaryFallback ?? whole.result.commentaryFallback;
+    return {
+      result: commentaryFallback !== undefined ? { commentaryFallback } : {},
+    };
+  }
+  return selectGroupTurnFinalEntry(extractWireAssistantEntries(items));
+}
+
 /**
  * Extract public-facing assistant text from wire Turn items.
  * Prefers `final_answer`/`final` then unphased assistant messages; retains the last
@@ -119,23 +172,56 @@ export function groupTurnFinal(
   groupSteers?: readonly string[],
 ): GroupTurnFinalResult {
   if (hasPrivateGroupInput(items, groupSteers)) return {};
-  const steerIndex = lastSteeredUserMessageIndex(items, false);
-  if (steerIndex >= 0) {
-    const afterSteer = selectGroupTurnFinal(
-      extractWireAssistantEntries(items.slice(steerIndex + 1)),
-    );
-    if (afterSteer.text !== undefined) return afterSteer;
-    const whole = selectGroupTurnFinal(extractWireAssistantEntries(items));
-    if (whole.text !== undefined) return whole;
-    const commentaryFallback = afterSteer.commentaryFallback ?? whole.commentaryFallback;
-    return commentaryFallback !== undefined ? { commentaryFallback } : {};
-  }
-  return selectGroupTurnFinal(extractWireAssistantEntries(items));
+  return selectWireFinalEntry(items).result;
 }
 
 /** Use only public-facing assistant items, not reasoning, commentary, or tool items. */
 export function groupFinalText(items: readonly unknown[]): string | undefined {
   return groupTurnFinal(items).text;
+}
+
+/** Return the wire Item ID of the primary assistant message chosen by `groupTurnFinal`. */
+export function groupTurnFinalItemId(items: readonly unknown[]): string | undefined {
+  return selectWireFinalEntry(items).itemId;
+}
+
+export interface GroupTurnCompletionDetails {
+  readonly status?: string | undefined;
+  readonly errorMessage?: string | undefined;
+  readonly finalItemId?: string | undefined;
+}
+
+export function extractGroupTurnErrorMessage(error: unknown): string | undefined {
+  if (typeof error === "string") return error.trim() ? error : undefined;
+  if (!isItem(error)) return undefined;
+  const message = typeof error.message === "string" ? error.message.trim() : "";
+  const additionalDetails =
+    typeof error.additionalDetails === "string" ? error.additionalDetails.trim() : "";
+  if (message && additionalDetails) {
+    return message.includes(additionalDetails) ? message : `${message}: ${additionalDetails}`;
+  }
+  if (message) return message;
+  if (additionalDetails) return additionalDetails;
+  if (typeof error.codexErrorInfo === "string" && error.codexErrorInfo.trim()) {
+    return error.codexErrorInfo;
+  }
+  if (typeof error.code === "string" && error.code.trim()) {
+    return error.code;
+  }
+  return undefined;
+}
+
+export function extractGroupTurnCompletion(
+  turn: Record<string, unknown>,
+): GroupTurnCompletionDetails {
+  const status = typeof turn.status === "string" ? turn.status : undefined;
+  const errorMessage = status === "failed" ? extractGroupTurnErrorMessage(turn.error) : undefined;
+  const finalItemId = Array.isArray(turn.items) ? groupTurnFinalItemId(turn.items) : undefined;
+  return {
+    ...(status !== undefined ? { status } : {}),
+    ...(errorMessage !== undefined ? { errorMessage } : {}),
+    ...(finalItemId !== undefined ? { finalItemId } : {}),
+  };
 }
 
 function extractSnapshotAssistantEntries(items: HostTurnSnapshot["items"]): AssistantEntry[] {
@@ -232,4 +318,50 @@ export async function readExternalGroupFinalResult(input: {
       await waitMs(delayMs);
     }
   }
+}
+
+export interface ExternalGroupFinalThread<TTurnId extends string = string> {
+  readonly steeredTurnIds: ReadonlySet<TTurnId>;
+  readonly record: {
+    readonly turnMappings: readonly {
+      readonly hostTurnId: string;
+      readonly nativeTurnRef?: NativeTurnRef | undefined;
+    }[];
+  };
+  readonly sessionUnavailable?: boolean | undefined;
+  readonly session: {
+    readSnapshot(): Promise<HarnessResult<HostThreadSnapshot>>;
+  };
+}
+
+export function createExternalGroupFinalReader<TTurnId extends string>(
+  thread: ExternalGroupFinalThread<TTurnId>,
+  turnId: TTurnId,
+  turn: JsonObject,
+): (groupSteers?: readonly string[]) => Promise<GroupTurnFinalResult> {
+  const steered = thread.steeredTurnIds.has(turnId);
+  const nativeTurnRef = thread.record.turnMappings.find(
+    (mapping) => mapping.hostTurnId === turnId,
+  )?.nativeTurnRef;
+  return (groupSteers) =>
+    readExternalGroupFinalResult({
+      turn,
+      steered,
+      groupSteers,
+      nativeTurnRef,
+      readSnapshot:
+        !thread.sessionUnavailable && nativeTurnRef
+          ? () =>
+              thread.sessionUnavailable
+                ? Promise.resolve({
+                    ok: false,
+                    error: {
+                      code: "invalidState",
+                      message: "External Harness Session is unavailable",
+                      retryable: false,
+                    },
+                  })
+                : thread.session.readSnapshot()
+          : undefined,
+    });
 }

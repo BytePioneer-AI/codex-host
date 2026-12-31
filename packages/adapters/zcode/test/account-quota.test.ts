@@ -419,6 +419,10 @@ describe("ZcodeAccountQuota", () => {
     const accountQuota = quota();
     const accounts = await accountQuota.inspectAccounts();
     expect(accounts.map((account) => account.plan)).toEqual(["pro", "ZCODE GLOBAL BUILD"]);
+    expect(accounts.map((account) => account.billingSourceId)).toEqual([
+      "individual-coding-plan",
+      "start-plan",
+    ]);
     expect(accountQuota.credits()).toEqual(accounts[0]?.credits);
     const codingCall = calls.find((call) => call.url.includes("/api/monitor/usage/quota/limit"));
     expect(codingCall?.url).toContain("https://api.z.ai/api/monitor/usage/quota/limit");
@@ -426,6 +430,44 @@ describe("ZcodeAccountQuota", () => {
     const startCall = calls.find((call) => call.url.includes("/billing/balance"));
     expect(startCall?.authorization).toBe(`Bearer ${JWT}`);
     expect(startCall?.deviceMid).toBe(DEVICE_MID);
+  });
+
+  it("isolates Start and Coding Plan inspections even when both are in flight", async () => {
+    const adapter = new ZcodeAdapter({
+      environment,
+      fetch: quotaFetch,
+      resolveInstallation: async () => installation,
+    });
+    try {
+      const read = (billingSourceId: string) =>
+        adapter.inspectAccounts({ refresh: true, billingSourceId });
+      const [start, coding] = await Promise.all([
+        read("start-plan"),
+        read("individual-coding-plan"),
+      ]);
+      expect(start.map((row) => row.billingSourceId)).toEqual(["start-plan"]);
+      expect(coding.map((row) => row.billingSourceId)).toEqual(["individual-coding-plan"]);
+      expect(calls).toHaveLength(2);
+      calls = [];
+      await read("start-plan");
+      expect(calls.map(({ url }) => new URL(url).pathname)).toEqual([
+        "/api/v1/zcode-plan/billing/balance",
+      ]);
+      expect(adapter.credits()).toEqual(coding[0]?.credits);
+      calls = [];
+      await read("individual-coding-plan");
+      expect(calls.map(({ url }) => new URL(url).pathname)).toEqual([
+        "/api/monitor/usage/quota/limit",
+      ]);
+      calls = [];
+      expect(await read("unknown")).toEqual([]);
+      expect(calls).toEqual([]);
+      // A partial inspection must not cool down the first full refresh.
+      await adapter.refreshCredits();
+      expect(calls).toHaveLength(2);
+    } finally {
+      await adapter.close();
+    }
   });
 
   it("omits the Coding Plan when another connection is selected, and stays signed-out cleanly", async () => {

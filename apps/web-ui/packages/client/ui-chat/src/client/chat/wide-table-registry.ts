@@ -3,7 +3,7 @@
  *
  * Publishes `--dsh-chat-viewport-width` directly onto registered `.md-table-wide`
  * elements whenever the owning scrollport resizes so breakout markdown tables
- * span the full transcript width without invalidating unrelated rows.
+ * can extend to the transcript's right edge without invalidating unrelated rows.
  */
 
 export class WideTableRegistry {

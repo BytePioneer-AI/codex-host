@@ -285,6 +285,7 @@ export function createFixture(
     sharedHarnessEnablement?: AppServerHostOptions["sharedHarnessEnablement"];
     availabilityCache?: AppServerHostOptions["availabilityCache"];
     desktopConnected?: AppServerHostOptions["desktopConnected"];
+    projectSync?: AppServerHostOptions["projectSync"];
     environment?: NodeJS.ProcessEnv;
     pluginDirectory?: string;
     pluginLoadTimeoutMs?: number;
@@ -372,6 +373,7 @@ export function createFixture(
       : {}),
     ...(options.availabilityCache ? { availabilityCache: options.availabilityCache } : {}),
     ...(options.desktopConnected ? { desktopConnected: options.desktopConnected } : {}),
+    ...(options.projectSync ? { projectSync: options.projectSync } : {}),
     desktopInput,
     desktopOutput,
     diagnosticOutput,

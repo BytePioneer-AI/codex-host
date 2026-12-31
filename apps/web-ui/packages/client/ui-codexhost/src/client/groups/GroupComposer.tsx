@@ -673,21 +673,28 @@ export const GroupComposer = memo(function GroupComposer({
     return added > 0;
   };
 
-  const replaceAttachment = async (id: string, file: File): Promise<boolean> => {
-    if (draftStoreRef.current.getSnapshot(activeRoomRef.current).sending) return false;
+  const startReplaceAttachment = (id: string, file: File): boolean => {
+    const snap = draftStoreRef.current.getSnapshot(activeRoomRef.current);
+    if (snap.sending) return false;
     if (!attachmentsSupported) {
       if (room.remote !== undefined && isGroupAttachmentsEnabled()) {
         setLocalError(t("composer.remoteAttachmentsUnsupported"));
       }
       return false;
     }
+    const target = snap.attachments.find((item) => item.id === id);
+    if (target === undefined || target.replacing === true) return false;
     setLocalError(null);
-    return draftStoreRef.current.replaceAttachment(
+    // `replaceAttachment` synchronously transitions the draft item to `replacing: true` (blocking
+    // send and showing the composer indicator) before awaiting upload, so the lightbox can dismiss
+    // right away without waiting for network/RPC round-trips.
+    void draftStoreRef.current.replaceAttachment(
       activeRoomRef.current,
       id,
       file,
       t("composer.replaceFailed"),
     );
+    return true;
   };
 
   const removeAttachment = (id: string): void => {
@@ -1925,7 +1932,7 @@ export const GroupComposer = memo(function GroupComposer({
               fileName: previewAttachment.name,
               onInsert: attachmentsSupported ? (file) => enqueueFiles([file]) : undefined,
               onReplace: attachmentsSupported
-                ? (file) => replaceAttachment(previewAttachment.id, file)
+                ? (file) => startReplaceAttachment(previewAttachment.id, file)
                 : undefined,
             }}
           />

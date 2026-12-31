@@ -26,6 +26,7 @@ import {
   type HarnessId,
 } from "@codexhost/shared-contracts";
 
+import { WINDOWS_ROOT_EXITED_PATTERN } from "./executable.js";
 import {
   DeepSeekGenerationProbeError,
   hasDeepSeekModernAuthenticationFingerprint,
@@ -51,9 +52,10 @@ const CLEANUP_REASON_MATCHERS: readonly (readonly [RegExp, string])[] = [
   [/did not close within cleanup bounds/u, "closeTimeout"],
   [/stage=queue/u, "taskkillQueueTimeout"],
   [/stage=taskkill/u, "taskkillTimeout"],
-  [/Windows root (?:already exited|exited while waiting)/u, "rootExited"],
+  [WINDOWS_ROOT_EXITED_PATTERN, "rootExited"],
   [/Windows SystemRoot is unavailable/u, "systemRootUnavailable"],
   [/exited with status (\d+)/u, "taskkillExit$1"],
+  [/exited with status 128 \(reason=(rootNotFound|emptyOutput|unmatchedOutput)(?:[,)])/u, "$1"],
   [/terminated with signal ([A-Za-z0-9]+)/u, "taskkillSignal$1"],
 ];
 

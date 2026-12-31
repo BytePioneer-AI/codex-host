@@ -49,6 +49,8 @@ import {
   type BrowserBodyProps,
   type BrowserChromeExtensionBridge,
 } from "./view/BrowserBody.tsx";
+import type { BrowserViewportBridge } from "./view/BrowserViewportBridge.ts";
+import { createBrowserViewportSettingsBridge } from "./view/viewport-settings-bridge.ts";
 import { BrowserTitle } from "./view/BrowserTitle.tsx";
 import { SidebarBrowserControlDock } from "./view/SidebarBrowserControlDock.tsx";
 import { createBrowserControllers } from "./browser/BrowserController.ts";
@@ -279,6 +281,14 @@ export function apply(ctx: Context): void {
       }),
     "ui-sidebar-browser.settings",
   );
+  const viewportBridgeHandle = createBrowserViewportSettingsBridge({
+    readAccepted: () => settings.getSnapshot().value,
+    set: (field, value) => settings.set(field, value),
+    mutate: (ops) => settings.mutate(ops),
+    subscribe: (listener) => settings.subscribe(listener),
+  });
+  ctx.effect(() => () => viewportBridgeHandle.dispose(), "ui-sidebar-browser.viewport-bridge");
+  const viewportBridge: BrowserViewportBridge = viewportBridgeHandle.bridge;
   const preferences: BrowserPreferences = {
     searchEngine: () => searchEngine.getSnapshot(),
     addressOpening: () => addressOpening.getSnapshot(),
@@ -336,10 +346,10 @@ export function apply(ctx: Context): void {
     },
   }));
   const chromeExtensionStatus = createSnapshotStore<ChromeExtensionStatusSnapshot | null>(null);
-  const refreshChromeExtensionStatus = async (): Promise<void> => {
+  const refreshChromeExtensionStatus = async (refreshAppIcon = false): Promise<void> => {
     const next = await callSidebarBrowserRpc<ChromeExtensionStatusSnapshot>(
       CHROME_EXTENSION_STATUS_METHOD,
-      {},
+      refreshAppIcon ? { refreshAppIcon: true } : {},
     ).catch(() => undefined);
     if (next !== undefined) chromeExtensionStatus.set(next);
   };
@@ -608,6 +618,15 @@ export function apply(ctx: Context): void {
   ctx.inject(["remote"], (scope) => {
     void collabStore.refreshFromServer();
     void refreshChromeExtensionStatus();
+    if (typeof window !== "undefined" && "__CODEXHOST_DESKTOP_SHELL__" in window) {
+      scope.effect(() => {
+        const onIconChange = () => {
+          void refreshChromeExtensionStatus(true);
+        };
+        window.addEventListener("codexhost:app-icon-change", onIconChange);
+        return () => window.removeEventListener("codexhost:app-icon-change", onIconChange);
+      }, "ui-sidebar-browser.desktop-app-icon");
+    }
     scope.effect(
       () =>
         scope.remote.$on(SIDEBAR_BROWSER_COLLAB_CHANGED_EVENT, (raw: unknown) => {
@@ -747,6 +766,7 @@ export function apply(ctx: Context): void {
         readonly collabStore: SidebarBrowserCollabStore;
         readonly toggleFullscreen: (element?: Element | null) => void;
         readonly chromeExtension: BrowserChromeExtensionBridge;
+        readonly viewportBridge: BrowserViewportBridge;
       }
     >();
     scope.effect(
@@ -788,6 +808,7 @@ export function apply(ctx: Context): void {
                   collabStore,
                   toggleFullscreen,
                   chromeExtension: chromeExtensionBridge,
+                  viewportBridge,
                 };
                 controllers.set(sessionId, controller);
                 return controller;

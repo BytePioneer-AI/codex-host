@@ -20,6 +20,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AntigravityAdapter,
+  type AntigravityAdapterOptions,
   AntigravitySession,
   DETACHED_TOOL_CALL_IDLE_TTL_MS,
   normalizeAntigravityError,
@@ -4789,10 +4790,13 @@ describe("Antigravity idle wake Turns", () => {
   /** Lets the wall clock advance between native creation times and Adapter clock readings. */
   const moment = () => new Promise((resolve) => setTimeout(resolve, 10));
 
-  async function setup() {
+  async function setup(adapterOptions?: Partial<AntigravityAdapterOptions>) {
     const home = await mkdtemp(path.join(os.tmpdir(), "agy-wake-"));
     directories.push(home);
-    const { adapter, transports } = fixture({ environment: { HOME: home, USERPROFILE: home } });
+    const { adapter, transports } = fixture({
+      environment: { HOME: home, USERPROFILE: home },
+      ...adapterOptions,
+    });
     const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
     const transport = await start(session, transports);
     const db = await createNativeHistoryDatabase(home, required(transport.sessionId));
@@ -4800,6 +4804,78 @@ describe("Antigravity idle wake Turns", () => {
     answerStep(db, 1, "hello there", "prompt");
     return { home, adapter, transports, session, outputs, transport, db };
   }
+
+  it("proactively promotes a committed text-only reply to final_answer while a background command keeps the prompt open", async () => {
+    const { session, outputs, transport, db } = await setup({
+      replyBoundarySyncDelaysMs: [15, 30, 60],
+    });
+    try {
+      db.prepare("DELETE FROM steps WHERE idx = 1").run();
+      const handler = required(transport.handler);
+      nativeToolCall(
+        db,
+        2,
+        "Launching build...",
+        "cmd-bg-1",
+        "run_command",
+        { command: "sleep 60" },
+        "prompt",
+      );
+      handler.onEvent({ type: "agent.text", text: "Launching build..." });
+      handler.onEvent({
+        type: "tool.call",
+        toolCallId: "cmd-bg-1",
+        name: "run_command",
+        kind: "execute",
+        args: { command: "sleep 60" },
+        status: "pending",
+      });
+      handler.onEvent({
+        type: "tool.update",
+        toolCallId: "cmd-bg-1",
+        status: "completed",
+        rawOutput: "Tool is running as a background task with task id: sess/task-1",
+      });
+      // Model posts a complete text-only reply while the background command holds session/prompt open.
+      handler.onEvent({ type: "agent.text", text: "Block 1 complete, handoff to @Reviewer" });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      answerStep(db, 4, "Block 1 complete, handoff to @Reviewer", "prompt");
+
+      await vi.waitFor(() => {
+        expect(
+          events(outputs).some(
+            (event) =>
+              event.type === "item.completed" &&
+              event.snapshot.item.type === "agentMessage" &&
+              event.snapshot.item.text === "Block 1 complete, handoff to @Reviewer" &&
+              event.snapshot.item.phase === "final_answer",
+          ),
+        ).toBe(true);
+      });
+      // Turn is still open waiting for the background command, yet reply #1 is already completed as final_answer.
+      expect(events(outputs).some((event) => event.type === "turn.completed")).toBe(false);
+
+      // Later the background task finishes, the model posts a second reply, and the prompt finally ends.
+      answerStep(db, 6, "Block 2 complete", "prompt");
+      handler.onEvent({ type: "agent.text", text: "Block 2 complete" });
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(outputs);
+
+      const finalReplies = events(outputs)
+        .filter(
+          (event) =>
+            event.type === "item.completed" &&
+            event.snapshot.item.type === "agentMessage" &&
+            event.snapshot.item.phase === "final_answer",
+        )
+        .map((event) => (event.type === "item.completed" ? event.snapshot.item.text : ""));
+      expect(finalReplies).toEqual(["Block 1 complete, handoff to @Reviewer", "Block 2 complete"]);
+      expectOneTerminalPerItem(outputs);
+      await session.close();
+    } finally {
+      db.close();
+    }
+  });
 
   it("splits a completed planner reply before its late system wake commit", async () => {
     const { home, adapter, session, outputs, transport, db } = await setup();
@@ -8414,6 +8490,126 @@ describe("Antigravity non-blocking schedule decoupling", () => {
       await completed(outputs, "t-bg-cmd", 2_000);
       expect(transport.hasParkedPrompt?.()).toBe(true);
       expect(session.hasBackgroundWork()).toBe(true);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("settles a non-schedule Turn when transcript confirms DONE even if session/prompt never resolves, and accepts follow-up turn.start", async () => {
+    const { home, env } = await makeHome();
+    let controller!: ReturnType<typeof enableParking>;
+    const { adapter, transports } = fixture(
+      {
+        environment: env,
+        backgroundWaitSettleMs: 15,
+        backgroundWaitFallbackMs: 60,
+        backgroundWaitRetryDelaysMs: [15, 25, 40],
+      },
+      (transport) => {
+        controller = enableParking(transport);
+      },
+    );
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    try {
+      const transport = await start(session, transports, "t-no-sched-done");
+      const sessionId = required(transport.sessionId);
+      const h1 = required(controller.prompts[0]?.handler);
+
+      h1.onEvent({ type: "agent.text", text: "Done — ready for your next input." });
+      await appendTranscript(home, sessionId, {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [],
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_200, size: 100_000 });
+
+      await completed(outputs, "t-no-sched-done", 2_000);
+      expect(transport.parkActivePrompt).toHaveBeenCalledTimes(1);
+
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t-no-sched-followup"),
+          input: [{ type: "text", text: "Proceed to step 2" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t-no-sched-followup" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(2));
+      controller.prompts[1]!.handler.onResponse?.();
+      controller.prompts[1]!.deferred.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t-no-sched-followup", 2_000);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("does not settle a non-schedule Turn while a non-daemon background run_command is still running", async () => {
+    const { home, env } = await makeHome();
+    let controller!: ReturnType<typeof enableParking>;
+    const { adapter, transports } = fixture(
+      {
+        environment: env,
+        backgroundWaitSettleMs: 15,
+        backgroundWaitFallbackMs: 60,
+        backgroundWaitRetryDelaysMs: [15, 25, 40],
+      },
+      (transport) => {
+        controller = enableParking(transport);
+      },
+    );
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    try {
+      const transport = await start(session, transports, "t-no-sched-bg-cmd");
+      const sessionId = required(transport.sessionId);
+      const h1 = required(controller.prompts[0]?.handler);
+
+      h1.onEvent({
+        type: "tool.call",
+        toolCallId: "cmd-no-sched-1",
+        name: "run_command",
+        kind: "execute",
+        status: "in_progress",
+        args: { CommandLine: "sleep 12 && echo ok", WaitMsBeforeAsync: 10000 },
+      });
+      h1.onEvent({
+        type: "tool.update",
+        toolCallId: "cmd-no-sched-1",
+        status: "completed",
+        rawOutput: `Tool is running as a background task with task id: ${sessionId}/task-21`,
+      });
+      h1.onEvent({ type: "agent.text", text: "Waiting for background command..." });
+      await appendTranscript(home, sessionId, {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [],
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_100, size: 100_000 });
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(
+        events(outputs).some(
+          (event) => event.type === "turn.completed" && event.turnId === "t-no-sched-bg-cmd",
+        ),
+      ).toBe(false);
+
+      await appendTranscript(home, sessionId, {
+        step_index: 2,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: `Task id "${sessionId}/task-21" finished with result:\nCommand exited with code 0.`,
+      });
+      h1.onEvent({ type: "agent.text", text: "Background command finished." });
+      await appendTranscript(home, sessionId, {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [],
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_500, size: 100_000 });
+
+      await completed(outputs, "t-no-sched-bg-cmd", 2_000);
+      expect(transport.parkActivePrompt).toHaveBeenCalledTimes(1);
     } finally {
       await session.close();
     }

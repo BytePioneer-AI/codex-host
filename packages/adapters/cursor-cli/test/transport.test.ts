@@ -114,8 +114,15 @@ describe("Cursor ACP process boundary", () => {
       const { adapter, root, file } = await windowsBrowserSlot(email, mode);
       writeFileSync(file, marker);
       try {
-        await adapter.auth.handle({ harnessId: "cursor-cli", action: "status" });
-        expect(state.arguments).toHaveLength(0);
+        const status = await adapter.auth.handle({ harnessId: "cursor-cli", action: "status" });
+        const secondStatus = await adapter.auth.handle({
+          harnessId: "cursor-cli",
+          action: "status",
+        });
+        expect(status.authenticated).toBe(expected === "ready");
+        expect(secondStatus.authenticated).toBe(expected === "ready");
+        // Verify active os-secret-store slots once with caching; skip probes without email or in file mode.
+        expect(state.arguments).toEqual(email && !mode ? [["status", "--format", "json"]] : []);
         const result = await adapter.inspect({ cwd: root, refresh: true });
         expect(result.status).toBe(expected);
         if (expected === "unavailable") expect(result.error?.code).toBe("authenticationRequired");

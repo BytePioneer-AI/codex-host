@@ -26,6 +26,7 @@ import {
   type PermissionModeSelectCommand,
   type PermissionModeSelectCompleted,
   type HostEvent,
+  type HostUsageRequest,
   type HostItem,
   type HostTurnSnapshot,
   type HostItemSnapshot,
@@ -36,11 +37,7 @@ import {
 } from "@codexhost/harness-adapter";
 import { sessionImportTitle } from "@codexhost/harness-adapter/session-import";
 import type { HarnessModelCatalog, HostTurnId } from "@codexhost/shared-contracts";
-import {
-  decodeOpenCodeModelRef,
-  resolveOpenCodeVariantSelection,
-  type OpenCodeModelCatalogSnapshot,
-} from "../model-catalog.js";
+import { decodeOpenCodeModelRef, resolveOpenCodeVariantSelection } from "../model-catalog.js";
 import { openCodeCommandCatalog } from "../opencode-adapter.js";
 import type { V2Connection } from "./connection.js";
 import {
@@ -50,8 +47,9 @@ import {
   readMessages,
   terminalItemOutcome,
 } from "./history.js";
-import { v2UsageRequest, type V2OutputTiming } from "./usage.js";
+import { v2ContextUsage, v2UsageRequest, type V2OutputTiming } from "./usage.js";
 import {
+  type V2ModelCatalog,
   V2RequestError,
   errorResult,
   failure,
@@ -133,6 +131,7 @@ export class V2Session implements HarnessSession {
   #timer: ReturnType<typeof setInterval> | undefined;
   #configuring = false;
   #cacheHitRatePercent: number | undefined;
+  #context: ReturnType<typeof v2ContextUsage>;
   /** Assistant messages already published as usage requests. */
   readonly #meteredMessages = new Set<string>();
 
@@ -140,11 +139,11 @@ export class V2Session implements HarnessSession {
     readonly client: OpenCodeClient,
     readonly connection: Pick<V2Connection, "options" | "close">,
     private info: SessionInfo,
-    private models: OpenCodeModelCatalogSnapshot,
+    private models: V2ModelCatalog,
     readonly policy: HarnessExecutionPolicy,
     readonly limit: number,
     readonly onClosed: () => void,
-    readonly refreshModels?: () => Promise<OpenCodeModelCatalogSnapshot>,
+    readonly refreshModels?: () => Promise<V2ModelCatalog>,
   ) {
     this.initialState = v2State(info, models, policy);
     this.initialUsage = v2Usage(info);
@@ -497,13 +496,16 @@ export class V2Session implements HarnessSession {
   #meterUsage(messages: readonly SessionMessageInfo[], historical: boolean): boolean {
     let usable = true;
     const previousCacheHitRate = this.#cacheHitRatePercent;
+    let latestStep: HostUsageRequest | undefined;
     for (const message of messages) {
+      if (message.type === "compaction" && message.status === "completed") latestStep = undefined;
       let request;
       try {
         request = v2UsageRequest(message, historical, this.#active?.outputTiming.get(message.id));
       } catch {
         this.#active?.outputTiming.delete(message.id);
         this.#cacheHitRatePercent = undefined;
+        latestStep = undefined;
         if (this.#meteredMessages.has(message.id)) continue;
         this.#meteredMessages.add(message.id);
         if (!historical) this.#emit({ type: "usage.history", complete: false });
@@ -512,6 +514,7 @@ export class V2Session implements HarnessSession {
       }
       if (!request) continue;
       // Follow native message order, including requests already metered on an earlier refresh.
+      latestStep = request;
       this.#cacheHitRatePercent =
         request.inputTokens > 0 && request.cachedInputTokens !== undefined
           ? (request.cachedInputTokens / request.inputTokens) * 100
@@ -521,11 +524,15 @@ export class V2Session implements HarnessSession {
       this.#active?.outputTiming.delete(message.id);
       this.#emit({ type: "usage.request", request });
     }
-    if (this.#cacheHitRatePercent !== previousCacheHitRate)
-      this.#emit({
-        type: "session.usage.changed",
-        usage: this.#usage(),
-      });
+    const context = v2ContextUsage(latestStep, this.models);
+    if (
+      this.#cacheHitRatePercent !== previousCacheHitRate ||
+      context?.contextUsedTokens !== this.#context?.contextUsedTokens ||
+      context?.contextWindowTokens !== this.#context?.contextWindowTokens
+    ) {
+      this.#context = context;
+      this.#emit({ type: "session.usage.changed", usage: this.#usage() });
+    }
     return usable;
   }
 
@@ -533,7 +540,7 @@ export class V2Session implements HarnessSession {
     const usage = v2Usage(this.info);
     if (this.#cacheHitRatePercent !== undefined)
       usage.cacheHitRatePercent = this.#cacheHitRatePercent;
-    return usage;
+    return { ...usage, ...this.#context };
   }
 
   /** Replays every metered request of the native history, then declares it complete. */

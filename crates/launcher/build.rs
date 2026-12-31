@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const ENGLISH_US_LANG_ID: u16 = 0x0409;
-const COMPANY_NAME: &str = "codexhost";
-const PRODUCT_NAME: &str = "codexhost";
-const LEGAL_COPYRIGHT: &str = "Copyright (c) codexhost contributors";
+const COMPANY_NAME: &str = "CodexHost";
+const PRODUCT_NAME: &str = "CodexHost";
+const LEGAL_COPYRIGHT: &str = "Copyright (c) CodexHost contributors";
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/codexhost.ico");
@@ -28,7 +28,7 @@ fn main() {
         &out_dir,
         "codexhost",
         "codexhost.exe",
-        "codexhost Launcher",
+        "CodexHost Launcher",
         &icon,
         &manifest,
     );
@@ -41,7 +41,7 @@ fn main() {
         &out_dir,
         "codexhost-start",
         "codexhost-start.exe",
-        "codexhost Start Menu Launcher",
+        "CodexHost Start Menu Launcher",
         &icon,
         &manifest,
     );

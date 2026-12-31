@@ -197,7 +197,7 @@
   "linkMenu.openBrowser": "在浏览器中打开",
   "linkMenu.openFile": "用默认应用打开",
   "linkMenu.openFolder": "打开所在文件夹",
-  "linkMenu.openInCodexhost": "在 codexhost 中打开",
+  "linkMenu.openInCodexhost": "在 CodexHost 中打开",
   "linkMenu.saveAs": "另存为…",
   "linkMenu.saveFailed": "无法启动下载",
   "message.accountStopped": "任务已停止",

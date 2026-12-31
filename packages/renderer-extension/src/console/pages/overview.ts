@@ -128,10 +128,10 @@ export function createOverviewPage(
             confirmAction(
               context.content,
               context.signal,
-              chinese ? "停止 codexhost？" : "Stop codexhost?",
+              chinese ? "停止 CodexHost？" : "Stop CodexHost?",
               chinese
-                ? "将关闭所有 codexhost 服务，包括此控制台。运行中的任务和 Web 终端会被中断，会话数据保留。"
-                : "Stop all codexhost services, including this console. Running tasks and Web terminals will be interrupted; session data is kept.",
+                ? "将关闭所有 CodexHost 服务，包括此控制台。运行中的任务和 Web 终端会被中断，会话数据保留。"
+                : "Stop all CodexHost services, including this console. Running tasks and Web terminals will be interrupted; session data is kept.",
               async () => {
                 await consolePost("/api/stop");
                 state.markStopped();

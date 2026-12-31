@@ -56,7 +56,7 @@ it.each([
   [
     "zh-CN",
     "pre-update service shutdown timed out after 60s; service recovery succeeded; updater log: /tmp/updater.log",
-    "更新前停止 codexhost 服务超时，未进行安装。服务已恢复，可继续使用。",
+    "更新前停止 CodexHost 服务超时，未进行安装。服务已恢复，可继续使用。",
   ],
   [
     "zh-CN",

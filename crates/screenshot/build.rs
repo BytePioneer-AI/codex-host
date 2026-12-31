@@ -15,12 +15,12 @@ fn main() {
     let manifest = crate_root.join("windows.manifest");
     winresource::WindowsResource::new()
         .set_language(ENGLISH_US_LANG_ID)
-        .set("CompanyName", "codexhost")
-        .set("ProductName", "codexhost")
-        .set("FileDescription", "codexhost Desktop Screenshot Helper")
+        .set("CompanyName", "CodexHost")
+        .set("ProductName", "CodexHost")
+        .set("FileDescription", "CodexHost Desktop Screenshot Helper")
         .set("OriginalFilename", "codexhost-screenshot.exe")
         .set("InternalName", "codexhost-screenshot")
-        .set("LegalCopyright", "Copyright (c) codexhost contributors")
+        .set("LegalCopyright", "Copyright (c) CodexHost contributors")
         .set_manifest_file(
             manifest
                 .to_str()

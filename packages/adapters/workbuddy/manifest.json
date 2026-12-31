@@ -15,8 +15,8 @@
     },
     "downloads": [{ "label": "WorkBuddy", "url": "https://www.workbuddy.ai/" }],
     "after": {
-      "en": "The bundled CLI may require separate login. Restart codexhost after changing the installation path.",
-      "zh-CN": "内置 CLI 可能需要单独登录。修改安装路径后需重启 codexhost。"
+      "en": "The bundled CLI may require separate login. Restart CodexHost after changing the installation path.",
+      "zh-CN": "内置 CLI 可能需要单独登录。修改安装路径后需重启 CodexHost。"
     }
   },
   "links": {

@@ -1,11 +1,23 @@
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdtempSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   findPiCliEntry,
   findPiPackageDirectory,
+  isTrustedPiInspectAncestor,
+  isTrustedPiInspectDirectory,
   resolvePiExecutable,
+  resolvePiInspectCwd,
   withPiNodeRuntimeOnPath,
 } from "../src/command.js";
 
@@ -355,5 +367,143 @@ describe("Pi Node runtime PATH fallback", () => {
       "/bin",
       "/Applications/Codex.app/Contents/Resources/cua_node/bin",
     ]);
+  });
+});
+
+describe("Pi inspect cwd selection", () => {
+  it("uses a Host-private directory when cwd is omitted or a filesystem root", () => {
+    const dataRoot = temporaryRoot();
+    const profile = temporaryRoot();
+    const root = path.parse(path.resolve(process.cwd())).root;
+    const environment = { CODEXHOST_DATA_DIR: dataRoot, USERPROFILE: profile, HOME: profile };
+    const expected = path.join(dataRoot, "pi-inspect-cwd");
+
+    for (const input of [undefined, root]) {
+      const resolved = resolvePiInspectCwd(input, environment);
+      expect(resolved).toBe(expected);
+      expect(resolved).not.toBe(os.tmpdir());
+      expect(resolved).not.toBe(profile);
+      expect(resolved).not.toBe(path.resolve(os.homedir()));
+      const stats = lstatSync(resolved);
+      expect(stats.isDirectory()).toBe(true);
+      expect(stats.isSymbolicLink()).toBe(false);
+      if (process.platform !== "win32") {
+        expect(stats.mode & 0o077).toBe(0);
+        expect(stats.uid).toBe(process.getuid?.());
+      }
+    }
+
+    expect(resolvePiInspectCwd(undefined, { USERPROFILE: profile, HOME: profile })).toBe(
+      path.join(profile, ".codexhost", "pi-inspect-cwd"),
+    );
+
+    const nestedRoot = path.join(dataRoot, "nested-data");
+    expect(resolvePiInspectCwd(undefined, { CODEXHOST_DATA_DIR: nestedRoot })).toBe(
+      path.join(nestedRoot, "pi-inspect-cwd"),
+    );
+    if (process.platform !== "win32") expect(lstatSync(nestedRoot).mode & 0o077).toBe(0);
+  });
+
+  it("rejects untrusted parent directories instead of falling back to home or cwd", () => {
+    if (process.platform === "win32") return;
+    const unsafeData = temporaryRoot();
+    const unsafeHome = temporaryRoot();
+    chmodSync(unsafeData, 0o777);
+    chmodSync(unsafeHome, 0o777);
+    try {
+      expect(() =>
+        resolvePiInspectCwd(undefined, {
+          CODEXHOST_DATA_DIR: unsafeData,
+          USERPROFILE: unsafeHome,
+          HOME: unsafeHome,
+        }),
+      ).toThrow(/private inspect directory is unavailable/i);
+    } finally {
+      chmodSync(unsafeData, 0o700);
+      chmodSync(unsafeHome, 0o700);
+    }
+  });
+
+  it("rejects a symlinked parent directory and unsafe fallback home", () => {
+    if (process.platform === "win32") return;
+    const unsafeTarget = temporaryRoot();
+    const linkRoot = temporaryRoot();
+    const unsafeHome = temporaryRoot();
+    const link = path.join(linkRoot, "data-link");
+    symlinkSync(unsafeTarget, link, "dir");
+    chmodSync(unsafeTarget, 0o777);
+    chmodSync(unsafeHome, 0o777);
+    try {
+      expect(() =>
+        resolvePiInspectCwd(undefined, {
+          CODEXHOST_DATA_DIR: link,
+          USERPROFILE: unsafeHome,
+          HOME: unsafeHome,
+        }),
+      ).toThrow(/private inspect directory is unavailable/i);
+    } finally {
+      chmodSync(unsafeTarget, 0o700);
+      chmodSync(unsafeHome, 0o700);
+    }
+  });
+
+  it("does not reuse a symlinked private inspect directory", () => {
+    if (process.platform === "win32") return;
+    const dataRoot = temporaryRoot();
+    const outside = temporaryRoot();
+    const stable = path.join(dataRoot, "pi-inspect-cwd");
+    symlinkSync(outside, stable, "dir");
+    const resolved = resolvePiInspectCwd(undefined, { CODEXHOST_DATA_DIR: dataRoot });
+    expect(resolved).not.toBe(stable);
+    expect(resolved).not.toBe(outside);
+    expect(resolved.startsWith(dataRoot)).toBe(true);
+    expect(lstatSync(resolved).isSymbolicLink()).toBe(false);
+  });
+
+  it("rejects ancestor directories owned by another non-root uid", () => {
+    const directory = { isDirectory: () => true, isSymbolicLink: () => false, mode: 0o755 };
+    expect(isTrustedPiInspectAncestor({ ...directory, uid: 2001 }, 1000)).toBe(false);
+    expect(isTrustedPiInspectAncestor({ ...directory, uid: 2001, mode: 0o1777 }, 1000)).toBe(false);
+    expect(isTrustedPiInspectAncestor({ ...directory, uid: 0 }, 1000)).toBe(true);
+    expect(isTrustedPiInspectAncestor({ ...directory, uid: 1000 }, 1000)).toBe(true);
+    expect(isTrustedPiInspectAncestor({ ...directory, uid: 1000, mode: 0o777 }, 1000)).toBe(false);
+    expect(isTrustedPiInspectAncestor({ ...directory, uid: 1000, mode: 0o1777 }, 1000)).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "rejects a private directory whose ancestor uid belongs to another non-root account",
+    () => {
+      const dataRoot = temporaryRoot();
+      const privateDirectory = path.join(dataRoot, "pi-inspect-cwd");
+      mkdirSync(privateDirectory, { mode: 0o700 });
+      const currentUid = process.getuid?.() ?? 1000;
+      expect(
+        isTrustedPiInspectDirectory(privateDirectory, {
+          platform: "linux",
+          currentUid,
+          lstatSync: (candidate) => {
+            const stats = lstatSync(candidate);
+            if (path.resolve(candidate) === path.resolve(dataRoot)) {
+              return {
+                isDirectory: () => stats.isDirectory(),
+                isSymbolicLink: () => stats.isSymbolicLink(),
+                uid: currentUid === 0 ? 1000 : currentUid + 1,
+                mode: 0o755,
+              };
+            }
+            return stats;
+          },
+        }),
+      ).toBe(false);
+      expect(isTrustedPiInspectDirectory(privateDirectory)).toBe(true);
+    },
+  );
+
+  it("preserves an explicit non-root project cwd", () => {
+    const project = temporaryRoot();
+    const profile = temporaryRoot();
+    expect(resolvePiInspectCwd(project, { USERPROFILE: profile, HOME: profile })).toBe(
+      path.resolve(project),
+    );
   });
 });

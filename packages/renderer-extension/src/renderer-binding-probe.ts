@@ -119,6 +119,12 @@ import {
 } from "./versioned-renderer-adapter.js";
 import type { RendererModelClient } from "./renderer-model-client.js";
 import {
+  collectHarnessAgentsToInspect,
+  createHarnessRefreshTarget,
+  HarnessRefreshQueue,
+  harnessObservationForAgent,
+} from "./renderer-refresh-queue.js";
+import {
   clearComposerUsage,
   createComposerUsageSubscriptions,
   initialComposerUsage,
@@ -289,7 +295,7 @@ interface HostHarnessAvailabilityState {
   directoryClient: RendererModelClient | null;
   directoryError?: Error;
   enablement?: HarnessEnablementGetResult;
-  queuedDirectory?: { client: RendererModelClient; promise: Promise<void> };
+  queuedDirectory?: HarnessRefreshQueue;
   changedDirectoryIds: Map<string, symbol>;
   codex: RendererConnectionCodexSnapshot | null;
   codexRequest: Promise<void> | null;
@@ -4063,6 +4069,7 @@ export function installRendererBindingProbe(
     force = false,
     credentialAccess?: "retry",
     directoryChanged: boolean | string = false,
+    skipQueue = false,
   ): Promise<void> {
     if (hostId === "durable") return Promise.resolve();
     const state = hostHarnessAvailabilityState(hostId);
@@ -4112,26 +4119,33 @@ export function installRendererBindingProbe(
       return Promise.resolve();
     }
     if (state.directoryClient !== client) state.changedDirectoryIds.clear();
+    const directoryOnly =
+      directoryChanged || (retry && state.directoryError && state.changedDirectoryIds.size > 0);
+    if (!skipQueue && directoryChanged) {
+      const queued = HarnessRefreshQueue.enqueueIfBusy({
+        state,
+        client,
+        canRun: () =>
+          !disposed && state.directoryClient === client && modelClientForHost(hostId) === client,
+        run: () =>
+          refreshHarnessAvailabilityForHost(
+            hostId,
+            refresh,
+            false,
+            force,
+            credentialAccess,
+            directoryChanged,
+            true,
+          ),
+      });
+      if (queued) return queued;
+    }
     if (typeof directoryChanged === "string") {
       state.changedDirectoryIds.set(directoryChanged, Symbol());
     }
-    const directoryOnly =
-      directoryChanged || (retry && state.directoryError && state.changedDirectoryIds.size > 0);
-    if (directoryChanged && state.request?.client === client) {
-      if (state.queuedDirectory?.client === client) return state.queuedDirectory.promise;
-      const promise = state.request.promise
-        .catch(() => undefined)
-        .then(() => {
-          if (state.queuedDirectory?.promise === promise) delete state.queuedDirectory;
-          if (disposed || state.directoryClient !== client || modelClientForHost(hostId) !== client)
-            return;
-          return refreshHarnessAvailabilityForHost(hostId, false, false, true, undefined, true);
-        });
-      state.queuedDirectory = { client, promise };
-      return promise;
-    }
     // A credential retry must reach the Adapter; an observation started without it cannot stand in.
     if (
+      !skipQueue &&
       state.request?.client === client &&
       (!force || state.request.force) &&
       (!credentialAccess || state.request.credentialAccess === credentialAccess)
@@ -4163,6 +4177,7 @@ export function installRendererBindingProbe(
     const generation = ++state.requestGeneration;
     const promise = (async () => {
       let changedDirectoryIds: Map<string, symbol> | undefined;
+      const hadDirectoryError = state.directoryError !== undefined;
       const codexTask =
         !directoryOnly || !state.codex || state.codex.availability === "checking"
           ? refreshCodexForHost(hostId, refresh || (force && !directoryOnly))
@@ -4259,23 +4274,25 @@ export function installRendererBindingProbe(
           return;
         }
       }
-      const agentsToInspect = new Set(
-        force || directoryOnly
-          ? (state.plugins ?? [])
-              .filter(({ id }) => !directoryOnly || state.availability[id] === "checking")
-              .map(({ id }) => id)
-          : passiveHarnessAvailabilityAgents(state.availability, state.errors),
-      );
-      for (const { id } of state.plugins ?? []) {
-        if (changedDirectoryIds?.has(id)) agentsToInspect.add(id);
-      }
+      const agentsToInspect = collectHarnessAgentsToInspect({
+        plugins: state.plugins,
+        directoryChanged,
+        force,
+        directoryOnly: Boolean(directoryOnly),
+        availability: state.availability,
+        changedDirectoryIds,
+        recoveredDirectoryError: hadDirectoryError,
+        passiveAgents: passiveHarnessAvailabilityAgents(state.availability, state.errors),
+      });
       await Promise.all([
         codexTask,
         ...[...agentsToInspect].map((agent) =>
           observeHarnessAvailability(state, hostId, client, agent, {
-            refresh,
-            forcedRefresh: refresh && force,
-            ...(credentialAccess ? { credentialAccess } : {}),
+            ...harnessObservationForAgent(directoryChanged, agent, {
+              refresh,
+              force,
+              credentialAccess,
+            }),
             isCurrent: () => generation === state.requestGeneration,
           }),
         ),
@@ -4443,7 +4460,11 @@ export function installRendererBindingProbe(
       [...hostIds].map((hostId) => refreshHarnessAvailabilityForHost(hostId, refresh)),
     );
   };
-
+  const refreshHarnessAvailabilityByAgent = createHarnessRefreshTarget({
+    refreshConnectionHosts,
+    refreshHarnessAvailabilityForHost,
+    pendingHost: (target) => hostHarnessAvailabilityState(target).request?.promise,
+  });
   connectionDiagnostics = {
     snapshot(): RendererConnectionSnapshot {
       for (const hostId of modelControl?.knownHostIds?.() ?? []) {
@@ -4493,7 +4514,11 @@ export function installRendererBindingProbe(
         }),
       };
     },
-    refresh(hostId?: string, credentialAccess?: "retry"): Promise<void> {
+    refresh(hostId?: string, credentialAccess?: "retry", agentId?: string): Promise<void> {
+      if (agentId !== undefined) {
+        const targetHost = hostId ?? activeAvailabilityHostId ?? "local";
+        return refreshHarnessAvailabilityByAgent(targetHost, agentId, credentialAccess);
+      }
       if (hostId !== undefined) {
         if (hostId === "durable") return Promise.resolve();
         return refreshConnectionHosts(
@@ -4510,6 +4535,17 @@ export function installRendererBindingProbe(
         credentialAccess
           ? (target) => hostHarnessAvailabilityState(target).request?.promise
           : undefined,
+      );
+    },
+    refreshHarness(
+      hostId: string | undefined,
+      agent: string,
+      credentialAccess?: "retry",
+    ): Promise<void> {
+      return refreshHarnessAvailabilityByAgent(
+        hostId ?? activeAvailabilityHostId ?? "local",
+        agent,
+        credentialAccess,
       );
     },
     async setHarnessEnabled(hostId, agent, enabled) {

@@ -588,15 +588,30 @@ describe("Pi unified auth capability", () => {
 
     const firstInspect = adapter.inspect({ cwd });
     const refreshedInspect = adapter.inspect({ cwd, refresh: true });
+    let refreshedSettled = false;
+    void refreshedInspect.finally(() => {
+      refreshedSettled = true;
+    });
+
+    // Single-flight serialization: refresh waits for the in-flight probe instead of overlapping it.
+    expect(createTransport).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    expect(refreshedSettled).toBe(false);
+    expect(createTransport).toHaveBeenCalledTimes(1);
+
+    releaseFirst();
+    const firstResult = await firstInspect;
+    expect(firstResult.status).toBe("ready");
+    if (firstResult.status === "ready") {
+      expect(firstResult.catalog.models[0]?.label).toContain("model-1");
+    }
 
     const refreshedResult = await refreshedInspect;
     expect(refreshedResult.status).toBe("ready");
     if (refreshedResult.status === "ready") {
       expect(refreshedResult.catalog.models[0]?.label).toContain("model-2");
     }
-
-    releaseFirst();
-    await firstInspect;
+    expect(createTransport).toHaveBeenCalledTimes(2);
 
     // Subsequent cached inspect should keep the refreshed model-2 result, not stale model-1.
     const cached = await adapter.inspect({ cwd });

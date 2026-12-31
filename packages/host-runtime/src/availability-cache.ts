@@ -37,6 +37,9 @@ interface ProbeRun {
   timeoutMs: number;
   /** Settles when the probe exceeds its budget; the probe itself keeps running. */
   overdue: Promise<void>;
+  forced: boolean;
+  forceKey: string;
+  generation: number | undefined;
 }
 
 const OVERDUE = Symbol("overdue");
@@ -122,10 +125,6 @@ export class HarnessAvailabilityCache {
   async invalidate(harnessId: string): Promise<void> {
     this.#generations.set(harnessId, (this.#generations.get(harnessId) ?? 0) + 1);
     this.#forget(harnessId);
-    const prefix = `${harnessId}\u0000`;
-    for (const key of [...this.#probes.keys()]) {
-      if (key.startsWith(prefix)) this.#probes.delete(key);
-    }
     if (!this.#loaded) {
       this.#invalidatedBeforeLoad.add(harnessId);
     }
@@ -145,6 +144,7 @@ export class HarnessAvailabilityCache {
     const isAdmitted = () => this.#generations.get(harnessId) === generation;
     const key = `${harnessId}\u0000${cwd ?? ""}`;
     const force = request.refresh === true || request.credentialAccess !== undefined;
+    const forceKey = `${request.refresh === true ? "1" : "0"}\u0000${request.credentialAccess ?? ""}`;
     let refresh = request.refresh === true;
     if (cwd === undefined && !force) {
       const cached = await this.get(harnessId);
@@ -153,23 +153,53 @@ export class HarnessAvailabilityCache {
       refresh = this.#entries.has(harnessId);
       if (cached) {
         if (!cached.fresh && !this.#probes.has(key))
-          this.#startProbe(key, request, () => probe(true), isAdmitted);
+          this.#startProbe(key, request, () => probe(true), isAdmitted, generation);
         return cached.inspection;
       }
     }
-    const run =
-      (force ? undefined : this.#probes.get(key)) ??
-      this.#startProbe(key, request, () => probe(refresh), isAdmitted);
+    const existing = this.#probes.get(key);
+    let run: ProbeRun;
+    if (existing && existing.generation !== generation) {
+      const prior = await this.#waitForExisting(existing);
+      if (!isAdmitted()) throw new Error("Harness availability check was invalidated");
+      if (prior === "overdue") return this.#timeoutInspection(harnessId, existing.timeoutMs);
+      return this.inspect(request, probe);
+    } else if (existing && (!force || (existing.forced && existing.forceKey === forceKey))) {
+      run = existing;
+    } else if (existing) {
+      // Never overlap a second underlying probe for the same key. A timed-out probe
+      // may still be running, so only its actual settlement releases ownership.
+      const prior = await this.#waitForExisting(existing);
+      if (!isAdmitted()) throw new Error("Harness availability check was invalidated");
+      if (prior === "overdue") return this.#timeoutInspection(harnessId, existing.timeoutMs);
+      return this.inspect(request, probe);
+    } else {
+      run = this.#startProbe(key, request, () => probe(refresh), isAdmitted, generation);
+    }
     const outcome = await Promise.race([run.result, run.overdue.then(() => OVERDUE)]);
     if (outcome !== OVERDUE) return outcome;
+    return this.#timeoutInspection(harnessId, run.timeoutMs);
+  }
+
+  async #waitForExisting(existing: ProbeRun): Promise<"settled" | "overdue"> {
+    return Promise.race([
+      existing.result.then(
+        () => "settled" as const,
+        () => "settled" as const,
+      ),
+      existing.overdue.then(() => "overdue" as const),
+    ]);
+  }
+
+  #timeoutInspection(harnessId: string, timeoutMs: number): HarnessInspection {
     return {
       status: "unavailable",
       error: {
         code: "timeout",
-        message: `Harness '${harnessId}' availability check timed out after ${run.timeoutMs}ms`,
+        message: `Harness '${harnessId}' availability check timed out after ${timeoutMs}ms`,
         retryable: true,
       },
-    } satisfies HarnessInspection;
+    };
   }
 
   async get(
@@ -190,9 +220,12 @@ export class HarnessAvailabilityCache {
     request: AvailabilityRequest,
     call: () => Promise<unknown>,
     isAdmitted: () => boolean,
+    generation: number | undefined,
   ): ProbeRun {
     const { harnessId, timeoutMs: declaredTimeoutMs } = request;
     const cacheable = request.cwd === undefined;
+    const forced = request.refresh === true || request.credentialAccess !== undefined;
+    const forceKey = `${request.refresh === true ? "1" : "0"}\u0000${request.credentialAccess ?? ""}`;
     const timeoutMs =
       declaredTimeoutMs !== undefined && Number.isFinite(declaredTimeoutMs) && declaredTimeoutMs > 0
         ? Math.min(declaredTimeoutMs, this.#timeoutLimitMs ?? Infinity, MAX_PROBE_TIMEOUT_MS)
@@ -202,16 +235,19 @@ export class HarnessAvailabilityCache {
     const isLatest = () => this.#probes.get(key) === run;
     const isCurrent = () => isAdmitted() && isLatest();
     const result = (async () => {
-      const release = await this.#acquireSlot();
-      // An overdue probe returns its slot so it cannot hold back other Harnesses.
-      const timer = setTimeout(() => {
-        overdueReported = true;
-        release();
-        overdue.resolve();
-      }, timeoutMs);
-      timer.unref?.();
+      let release: (() => void) | undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         if (!isAdmitted()) throw new Error("Harness availability check was invalidated");
+        release = await this.#acquireSlot();
+        if (!isAdmitted()) throw new Error("Harness availability check was invalidated");
+        timer = setTimeout(() => {
+          overdueReported = true;
+          release?.();
+          release = undefined;
+          overdue.resolve();
+        }, timeoutMs);
+        timer.unref?.();
         const value = await call();
         if (!isAdmitted()) throw new Error("Harness availability check was invalidated");
         if (cacheable && isCurrent()) {
@@ -225,14 +261,21 @@ export class HarnessAvailabilityCache {
         if (cacheable && isCurrent() && this.#forget(harnessId)) this.#notify(harnessId);
         throw error;
       } finally {
-        clearTimeout(timer);
-        release();
+        if (timer !== undefined) clearTimeout(timer);
+        release?.();
         if (isLatest()) this.#probes.delete(key);
       }
     })();
     // Background callers observe failures through the change notification.
     result.catch(() => undefined);
-    const run: ProbeRun = { result, overdue: overdue.promise, timeoutMs };
+    const run: ProbeRun = {
+      result,
+      overdue: overdue.promise,
+      timeoutMs,
+      forced,
+      forceKey,
+      generation,
+    };
     if (isAdmitted()) this.#probes.set(key, run);
     return run;
   }

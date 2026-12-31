@@ -174,6 +174,57 @@ it("re-probes a login failure after the cooldown without probing in the backgrou
   assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
 });
 
+it("clears settled non-ready cwd inspections after cooldown recovery while preserving ready and pending entries", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const { host, catalog, emitted, requests } = fixture();
+  nativeCodex(host);
+  t.after(() => catalog.close());
+  const request = host.request.bind(host);
+  const ready = harnessInspectionSchema.parse(host.inspection);
+  const loginFailure: HarnessInspection = {
+    status: "unavailable",
+    error: { code: "authenticationRequired", message: "Please sign in", retryable: false },
+  };
+  const pendingCwd = Promise.withResolvers<HarnessInspection>();
+  let signedIn = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    const value = await request<T>(method, params);
+    if (method !== "codexhost/harness/inspect") return value;
+    if (params.harnessId === "other") return loginFailure as T;
+    if (params.harnessId !== "fake") return value;
+    if (params.cwd === "/ready-cwd") return ready as T;
+    if (params.cwd === "/pending-cwd") return pendingCwd.promise as Promise<T>;
+    return (signedIn ? ready : loginFailure) as T;
+  };
+  const countFor = (harnessId: string, cwd?: string) =>
+    requests().filter(({ params }) => params.harnessId === harnessId && params.cwd === cwd).length;
+
+  await catalog.models();
+  assert.equal((await catalog.inspect("fake", "/failed-cwd")).status, "unavailable");
+  assert.equal((await catalog.inspect("fake", "/ready-cwd")).status, "ready");
+  assert.equal((await catalog.inspect("other", "/failed-cwd")).status, "unavailable");
+  const pendingBefore = catalog.inspect("fake", "/pending-cwd");
+
+  signedIn = true;
+  t.mock.timers.tick(60_000);
+  const recovered = await catalog.models();
+  assert.deepEqual(recovered.routableProviders, ["codex", "fake"]);
+  assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
+
+  assert.equal((await catalog.inspect("fake", "/failed-cwd")).status, "ready");
+  assert.equal(countFor("fake", "/failed-cwd"), 2);
+  assert.equal((await catalog.inspect("fake", "/ready-cwd")).status, "ready");
+  assert.equal(countFor("fake", "/ready-cwd"), 1);
+  assert.equal((await catalog.inspect("other", "/failed-cwd")).status, "unavailable");
+  assert.equal(countFor("other", "/failed-cwd"), 1);
+
+  const pendingAfter = catalog.inspect("fake", "/pending-cwd");
+  assert.equal(countFor("fake", "/pending-cwd"), 1);
+  pendingCwd.resolve(ready);
+  assert.equal((await pendingBefore).status, "ready");
+  assert.equal((await pendingAfter).status, "ready");
+});
+
 it("ignores a late recovery probe after the Host invalidates the Harness", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { host, catalog, emitted, invalidate } = fixture();

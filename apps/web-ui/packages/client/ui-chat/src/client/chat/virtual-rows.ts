@@ -190,7 +190,8 @@ export function findSurvivingAnchorFallbackIndex(
 export function resolveDisappearedAnchorFallbackIndex(
   virtualizer: {
     readonly scrollOffset: number | null;
-    getMaxScrollOffset(): number;
+    readonly measurementsCache: readonly { readonly start: number }[];
+    getVirtualItems(): readonly { readonly index: number; readonly start: number }[];
     getVirtualItemForOffset(offset: number): { readonly index: number } | undefined;
   } | null,
   scrollElement: Pick<HTMLElement, "scrollTop" | "scrollHeight" | "clientHeight"> | null,
@@ -216,8 +217,11 @@ export function resolveDisappearedAnchorFallbackIndex(
   if (fallback < 0 || virtualizer.scrollOffset === null) return fallback;
   // iOS momentum can defer a signed layout adjustment. Compare in DOM coordinates
   // and translate the live position back to layout coordinates for the row lookup.
-  const elementMax = Math.max(0, scrollElement.scrollHeight - scrollElement.clientHeight);
-  const holdOffset = virtualizer.getMaxScrollOffset() - elementMax;
+  const first = virtualizer.getVirtualItems()[0];
+  const holdOffset =
+    first === undefined
+      ? 0
+      : (virtualizer.measurementsCache[first.index]?.start ?? first.start) - first.start;
   return hasUnseenScrollWrite(offset - holdOffset, scrollElement)
     ? fallbackAt(scrollElement.scrollTop + holdOffset)
     : fallback;

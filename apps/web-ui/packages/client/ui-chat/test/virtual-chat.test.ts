@@ -947,7 +947,11 @@ describe("SideChatTurnNavigator direct-DOM helpers & WideTableRegistry", () => {
     };
     const fallbackAt = (scrollTop: number, scrollHeight = 500, holdOffset = 0) =>
       resolveDisappearedAnchorFallbackIndex(
-        { ...virtualizer, getMaxScrollOffset: () => scrollHeight - 250 + holdOffset },
+        {
+          ...virtualizer,
+          measurementsCache: [{ start: 0 }, { start: 100 }],
+          getVirtualItems: () => [{ index: 1, start: 100 - holdOffset }],
+        },
         { scrollTop, scrollHeight, clientHeight: 250 },
         20,
         prevRows,

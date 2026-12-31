@@ -4,7 +4,7 @@ import type { TranscriptSnapshot } from "./transcript-ledger.js";
 interface SettlementOptions {
   sync: () => Promise<TranscriptSnapshot | null>;
   reconcile: (ids: readonly string[]) => void;
-  canSettle: () => boolean;
+  canSettle: (transcriptConfirmed: boolean) => boolean;
   onSettled: () => void;
   settleMs?: number;
   fallbackMs?: number;
@@ -182,7 +182,8 @@ export class TurnSettlement {
         return retry();
       }
     }
-    if (!this.options.canSettle() || check.generation !== this.#generation) {
+    const transcriptConfirmed = Boolean(snapshot);
+    if (!this.options.canSettle(transcriptConfirmed) || check.generation !== this.#generation) {
       this.#stopVerification(check);
       return;
     }

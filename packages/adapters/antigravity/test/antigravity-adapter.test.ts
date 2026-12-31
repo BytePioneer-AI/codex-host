@@ -8494,4 +8494,124 @@ describe("Antigravity non-blocking schedule decoupling", () => {
       await session.close();
     }
   });
+
+  it("settles a non-schedule Turn when transcript confirms DONE even if session/prompt never resolves, and accepts follow-up turn.start", async () => {
+    const { home, env } = await makeHome();
+    let controller!: ReturnType<typeof enableParking>;
+    const { adapter, transports } = fixture(
+      {
+        environment: env,
+        backgroundWaitSettleMs: 15,
+        backgroundWaitFallbackMs: 60,
+        backgroundWaitRetryDelaysMs: [15, 25, 40],
+      },
+      (transport) => {
+        controller = enableParking(transport);
+      },
+    );
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    try {
+      const transport = await start(session, transports, "t-no-sched-done");
+      const sessionId = required(transport.sessionId);
+      const h1 = required(controller.prompts[0]?.handler);
+
+      h1.onEvent({ type: "agent.text", text: "Done — ready for your next input." });
+      await appendTranscript(home, sessionId, {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [],
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_200, size: 100_000 });
+
+      await completed(outputs, "t-no-sched-done", 2_000);
+      expect(transport.parkActivePrompt).toHaveBeenCalledTimes(1);
+
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t-no-sched-followup"),
+          input: [{ type: "text", text: "Proceed to step 2" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t-no-sched-followup" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(2));
+      controller.prompts[1]!.handler.onResponse?.();
+      controller.prompts[1]!.deferred.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t-no-sched-followup", 2_000);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("does not settle a non-schedule Turn while a non-daemon background run_command is still running", async () => {
+    const { home, env } = await makeHome();
+    let controller!: ReturnType<typeof enableParking>;
+    const { adapter, transports } = fixture(
+      {
+        environment: env,
+        backgroundWaitSettleMs: 15,
+        backgroundWaitFallbackMs: 60,
+        backgroundWaitRetryDelaysMs: [15, 25, 40],
+      },
+      (transport) => {
+        controller = enableParking(transport);
+      },
+    );
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    try {
+      const transport = await start(session, transports, "t-no-sched-bg-cmd");
+      const sessionId = required(transport.sessionId);
+      const h1 = required(controller.prompts[0]?.handler);
+
+      h1.onEvent({
+        type: "tool.call",
+        toolCallId: "cmd-no-sched-1",
+        name: "run_command",
+        kind: "execute",
+        status: "in_progress",
+        args: { CommandLine: "sleep 12 && echo ok", WaitMsBeforeAsync: 10000 },
+      });
+      h1.onEvent({
+        type: "tool.update",
+        toolCallId: "cmd-no-sched-1",
+        status: "completed",
+        rawOutput: `Tool is running as a background task with task id: ${sessionId}/task-21`,
+      });
+      h1.onEvent({ type: "agent.text", text: "Waiting for background command..." });
+      await appendTranscript(home, sessionId, {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [],
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_100, size: 100_000 });
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(
+        events(outputs).some(
+          (event) => event.type === "turn.completed" && event.turnId === "t-no-sched-bg-cmd",
+        ),
+      ).toBe(false);
+
+      await appendTranscript(home, sessionId, {
+        step_index: 2,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: `Task id "${sessionId}/task-21" finished with result:\nCommand exited with code 0.`,
+      });
+      h1.onEvent({ type: "agent.text", text: "Background command finished." });
+      await appendTranscript(home, sessionId, {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [],
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_500, size: 100_000 });
+
+      await completed(outputs, "t-no-sched-bg-cmd", 2_000);
+      expect(transport.parkActivePrompt).toHaveBeenCalledTimes(1);
+    } finally {
+      await session.close();
+    }
+  });
 });

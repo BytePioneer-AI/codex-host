@@ -28,8 +28,9 @@ import type { VoiceActivityFace, VoiceFace, VoiceInputFace } from "./VoiceInput.
 import {
   getCachedVoiceStatusSnapshot,
   isVoiceLive,
+  refreshCachedVoiceStatus,
   resolveVoicePrimaryAction,
-  subscribeCachedVoiceStatus,
+  useCachedVoiceStatus,
   useVoiceState,
   useVoiceTray,
   VOICE_SHORTCUT_KEYS,
@@ -280,14 +281,12 @@ export function LazyVoiceInputButton({
   t,
 }: PropsRuntime<"conversation.input.right"> & Locale & VoiceButtonFace): ReactNode {
   const state = useVoiceState(voice, sessionId);
-  const voiceStatus = useSyncExternalStore(
-    subscribeCachedVoiceStatus,
-    getCachedVoiceStatusSnapshot,
-  );
+  const voiceStatus = useCachedVoiceStatus();
   const available = voiceStatus.available;
   const [setupOpen, setSetupOpen] = useState(false);
   const stacked = useVoiceTray(tray, sessionId);
   const entryRef = useRef<HTMLSpanElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const live = isVoiceLive(state);
   const inCall = isRealtimeVoiceActive(useRealtimeVoice(realtimeVoice, sessionId));
   const visible = isVoiceButtonVisible({
@@ -368,7 +367,10 @@ export function LazyVoiceInputButton({
       if (!entryRef.current?.contains(event.target as Node)) setSetupOpen(false);
     };
     const closeOnEscape = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setSetupOpen(false);
+      if (event.key === "Escape") {
+        setSetupOpen(false);
+        triggerRef.current?.focus();
+      }
     };
     document.addEventListener("pointerdown", closeOutside, true);
     document.addEventListener("keydown", closeOnEscape);
@@ -377,6 +379,20 @@ export function LazyVoiceInputButton({
       document.removeEventListener("keydown", closeOnEscape);
     };
   }, [setupOpen]);
+
+  const handleTriggerClick = (): void => {
+    if (resolveVoiceButtonClick(available) === "start") {
+      void voice.start(sessionId);
+      return;
+    }
+    if (!voiceStatus.loaded) {
+      void refreshCachedVoiceStatus({ force: true }).then(() => {
+        if (!getCachedVoiceStatusSnapshot().available) setSetupOpen(true);
+      });
+      return;
+    }
+    setSetupOpen((open) => !open);
+  };
 
   if (!visible) return null;
   return (
@@ -420,6 +436,7 @@ export function LazyVoiceInputButton({
           disabled={!available || locked}
         >
           <button
+            ref={triggerRef}
             type="button"
             className={css.icon}
             aria-label={t("voice.label")}
@@ -428,16 +445,13 @@ export function LazyVoiceInputButton({
             onMouseDown={keepDesktopFocus}
             onPointerEnter={() => voice.preload?.()}
             onFocus={() => voice.preload?.()}
-            onClick={() => {
-              if (resolveVoiceButtonClick(available) === "start") void voice.start(sessionId);
-              else setSetupOpen((open) => !open);
-            }}
+            onClick={handleTriggerClick}
           >
             <IconMicrophoneOutlineMedium size={16} />
           </button>
         </Tooltip>
       )}
-      {setupOpen && !available && state.phase === "idle" && (
+      {setupOpen && !available && voiceStatus.loaded && state.phase === "idle" && (
         <div
           className={css.setupPopover}
           role="dialog"
@@ -457,7 +471,14 @@ export function LazyVoiceInputButton({
             >
               {t("voice.setup.configure")}
             </button>
-            <button type="button" className={css.quietButton} onClick={() => setSetupOpen(false)}>
+            <button
+              type="button"
+              className={css.quietButton}
+              onClick={() => {
+                setSetupOpen(false);
+                triggerRef.current?.focus();
+              }}
+            >
               {t("voice.setup.dismiss")}
             </button>
           </div>

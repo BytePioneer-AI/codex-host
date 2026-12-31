@@ -28,6 +28,7 @@ import { watchRemoteListenerSupervisor } from "./remote-listener-supervisor.js";
 import { ModelPriceCatalog, defaultModelPriceDirectory } from "./model-prices.js";
 import { AnnualReportService } from "./annual-report.js";
 import { UsageStatistics } from "./usage-statistics.js";
+import { disposeVoiceLocalModelManagers } from "./voice-local-model.js";
 import {
   createRemoteControlAppServerPlan,
   publishRemoteControlAppServerDescriptor,
@@ -283,6 +284,7 @@ export async function runSharedHostService(
           for (const desktop of desktops) desktop.beginShutdown();
         };
         const closeAll = () => {
+          disposeVoiceLocalModelManagers();
           for (const desktop of desktops) desktop.close();
           host.close();
           owner.close();

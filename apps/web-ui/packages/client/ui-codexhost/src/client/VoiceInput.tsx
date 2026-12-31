@@ -112,14 +112,12 @@ export function VoiceInputButton({
   t,
 }: PropsRuntime<"conversation.input.right"> & Locale & VoiceInputFace) {
   const state = useVoiceState(voice, sessionId);
-  const voiceStatus = useSyncExternalStore(
-    subscribeCachedVoiceStatus,
-    getCachedVoiceStatusSnapshot,
-  );
+  const voiceStatus = useCachedVoiceStatus();
   const available = voiceStatus.available;
   const [setupOpen, setSetupOpen] = useState(false);
   const stacked = useVoiceTray(tray, sessionId);
   const entryRef = useRef<HTMLSpanElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const live = isLive(state);
   const visible = isVoiceButtonVisible({
     live,
@@ -201,7 +199,10 @@ export function VoiceInputButton({
       if (!entryRef.current?.contains(event.target as Node)) setSetupOpen(false);
     };
     const closeOnEscape = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setSetupOpen(false);
+      if (event.key === "Escape") {
+        setSetupOpen(false);
+        triggerRef.current?.focus();
+      }
     };
     document.addEventListener("pointerdown", closeOutside, true);
     document.addEventListener("keydown", closeOnEscape);
@@ -210,6 +211,20 @@ export function VoiceInputButton({
       document.removeEventListener("keydown", closeOnEscape);
     };
   }, [setupOpen]);
+
+  const handleTriggerClick = (): void => {
+    if (resolveVoiceButtonClick(available) === "start") {
+      void voice.start(sessionId);
+      return;
+    }
+    if (!voiceStatus.loaded) {
+      void refreshCachedVoiceStatus({ force: true }).then(() => {
+        if (!getCachedVoiceStatusSnapshot().available) setSetupOpen(true);
+      });
+      return;
+    }
+    setSetupOpen((open) => !open);
+  };
 
   if (!visible) return null;
   return (
@@ -238,22 +253,20 @@ export function VoiceInputButton({
           disabled={!available || locked}
         >
           <button
+            ref={triggerRef}
             type="button"
             className={css.icon}
             aria-label={t("voice.label")}
             aria-expanded={available ? undefined : setupOpen}
             disabled={locked && available}
             onMouseDown={keepDesktopFocus}
-            onClick={() => {
-              if (resolveVoiceButtonClick(available) === "start") void voice.start(sessionId);
-              else setSetupOpen((open) => !open);
-            }}
+            onClick={handleTriggerClick}
           >
             <IconMicrophoneOutlineMedium size={16} />
           </button>
         </Tooltip>
       )}
-      {setupOpen && !available && state.phase === "idle" && (
+      {setupOpen && !available && voiceStatus.loaded && state.phase === "idle" && (
         <div
           className={css.setupPopover}
           role="dialog"
@@ -273,7 +286,14 @@ export function VoiceInputButton({
             >
               {t("voice.setup.configure")}
             </button>
-            <button type="button" className={css.quietButton} onClick={() => setSetupOpen(false)}>
+            <button
+              type="button"
+              className={css.quietButton}
+              onClick={() => {
+                setSetupOpen(false);
+                triggerRef.current?.focus();
+              }}
+            >
               {t("voice.setup.dismiss")}
             </button>
           </div>

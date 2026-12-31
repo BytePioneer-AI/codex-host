@@ -545,7 +545,7 @@ iOS 应用回到前台时，先把旧 Relay 连接的断开事件交给页面，
 
 ## 语音输入
 
-Web 输入框右侧的麦克风与所选 Harness 无关。输入框出现、页面返回前台或语音设置保存后，查询 Host 当前所选语音转写通道是否可用及所需音频格式（`audioFormat`: `"native"` | `"wav"`，按需请求以兼容旧客户端严格校验）：「设置 → 通用 → 语音输入」按协议提供 4 种在线通道及本机离线模型模式——默认 `Codex 默认`（`codex`）检查本机 Codex ChatGPT 文件登录（无凭证、API Key 登录、仅钥匙串登录或身份字段无效时不显示；过期凭证仍显示入口并在转写时提示重新登录）；`OpenAI 兼容（转写接口）`（`openai-compatible`）配置合法 `https://` 或本机回环 `http://` Base URL 即可用（无需 Codex 登录，本机无鉴权服务可留空 API Key）；`DeepSeek ASR`（`deepseek-asr`）配置非空 API Key 即可用（默认直连 `https://api.deepseek.com/v1/tools/asr`，可选自定义 Base URL）；`多模态 Chat 音频`（`openai-chat-audio`）配置合法 Base URL 与非空 Model 即可用（API Key 可选）。所有自定义端点均禁止内嵌 URL 凭据与敏感查询参数，且更换源站（origin）时不会沿用旧 API Key。旧 Host 不支持语音方法时按未配置处理并显示引导浮窗。
+Web 输入框右侧的麦克风与所选 Harness 无关。输入框出现、页面返回前台或语音设置保存后，查询 Host 当前所选语音转写通道是否可用及所需音频格式（`audioFormat`: `"native"` | `"wav"`，按需请求以兼容旧客户端严格校验）：「设置 → 通用 → 语音输入」按协议提供 4 种在线通道及本机离线模型模式——默认 `Codex 默认`（`codex`）检查本机 Codex ChatGPT 文件登录（无凭证、API Key 登录、仅钥匙串登录或身份字段无效时转写不可用，点击按钮打开设置引导；过期凭证仍显示入口并在转写时提示重新登录）；`OpenAI 兼容（转写接口）`（`openai-compatible`）配置合法 `https://` 或本机回环 `http://` Base URL 即可用（无需 Codex 登录，本机无鉴权服务可留空 API Key）；`DeepSeek ASR`（`deepseek-asr`）配置非空 API Key 即可用（默认直连 `https://api.deepseek.com/v1/tools/asr`，可选自定义 Base URL）；`多模态 Chat 音频`（`openai-chat-audio`）配置合法 Base URL 与非空 Model 即可用（API Key 可选）。所有自定义端点均禁止内嵌 URL 凭据与敏感查询参数，且更换源站（origin）时不会沿用旧 API Key。旧 Host 不支持语音方法时按未配置处理并显示引导浮窗。
 
 侧边聊天（Side Chat）的新建与回复输入框在转写通道可用时同样显示麦克风入口，复用同一转写通道、录音条与输入框内提示；转写结果只插入或发送到该侧边聊天的草稿，不写入主会话草稿。与下文主输入框的差异：麦克风位于模型选择器、引用和图片按钮之后；录音条始终是工具栏上方的独立一行，不另设“转写并发送”按钮，由主发送按钮承担；焦点在侧边聊天输入框内时，快捷键与 Esc 只作用于该侧边聊天。侧边聊天任务运行中仍可录音，但 Enter 不触发“转写并发送”，转写文字只留在草稿里，不发送也不排队，需等任务结束后手动发送。转写返回前离开该侧边聊天，或等待“转写并发送”期间增删引用、图片或切换模型时，不自动插入或发送，结果以卡片保留在原侧边聊天；删除侧边聊天或其父会话会丢弃对应录音。
 

@@ -1,5 +1,5 @@
 /** Local offline voice model status, download and cleanup controls. */
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { VoiceLocalModelStatus } from "@codexhost/shared-contracts";
 import { Button, settingsControlStyles } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
@@ -18,29 +18,46 @@ function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function VoiceLocalModelPanel({ t }: Locale): ReactNode {
+export function VoiceLocalModelPanel({
+  t,
+  onReadyChange,
+}: Locale & { readonly onReadyChange?: () => void }): ReactNode {
   const [status, setStatus] = useState<VoiceLocalModelStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const readyRef = useRef<boolean | null>(null);
+  const onReadyChangeRef = useRef(onReadyChange);
+
+  useEffect(() => {
+    onReadyChangeRef.current = onReadyChange;
+  }, [onReadyChange]);
+
+  const applyStatus = useCallback((next: VoiceLocalModelStatus) => {
+    setStatus(next);
+    if (readyRef.current !== null && readyRef.current !== next.ready) {
+      onReadyChangeRef.current?.();
+    }
+    readyRef.current = next.ready;
+  }, []);
 
   const load = useCallback(async () => {
     try {
       const next = await voiceApi.localModel.status();
-      setStatus(next);
+      applyStatus(next);
       setError(null);
       return next;
     } catch {
       setError(t("voiceSettings.local.loadFailed"));
       return null;
     }
-  }, [t]);
+  }, [applyStatus, t]);
 
   useEffect(() => {
     let active = true;
     void voiceApi.localModel.status().then(
       (next) => {
         if (active) {
-          setStatus(next);
+          applyStatus(next);
           setError(null);
         }
       },
@@ -51,7 +68,7 @@ export function VoiceLocalModelPanel({ t }: Locale): ReactNode {
     return () => {
       active = false;
     };
-  }, [t]);
+  }, [applyStatus, t]);
 
   useEffect(() => {
     if (!status || !POLL_STATES.has(status.state)) return;
@@ -66,7 +83,7 @@ export function VoiceLocalModelPanel({ t }: Locale): ReactNode {
     setError(null);
     void operation()
       .then((next) => {
-        setStatus(next);
+        applyStatus(next);
         setError(null);
       })
       .catch(() => setError(t("voiceSettings.local.actionFailed")))
@@ -79,7 +96,7 @@ export function VoiceLocalModelPanel({ t }: Locale): ReactNode {
   const downloading = state === "downloading" || state === "cancelling";
   const progress =
     status && status.totalBytes > 0
-      ? Math.min(100, Math.floor((status.downloadedBytes / status.totalBytes) * 100))
+      ? Math.min(100, Math.max(0, Math.floor((status.downloadedBytes / status.totalBytes) * 100)))
       : 0;
 
   let stateText = t("voiceSettings.local.state.notDownloaded");
@@ -119,7 +136,7 @@ export function VoiceLocalModelPanel({ t }: Locale): ReactNode {
           aria-valuenow={progress}
           aria-label={t("voiceSettings.local.progressLabel")}
         >
-          <span style={{ width: `${progress}%` }} />
+          <span style={{ transform: `scaleX(${progress / 100})` }} />
         </div>
       )}
       {unsupported ? (

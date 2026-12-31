@@ -78,7 +78,10 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
   const selectorRef = useRef<HTMLButtonElement>(null);
   const initialSnapshot = getCachedVoiceConfig();
   const initialMode: VoiceProviderMode = initialSnapshot?.mode ?? "codex";
-  const initialSlot = initialMode === "codex" ? null : slotForMode(initialSnapshot, initialMode);
+  const initialSlot =
+    initialMode === "codex" || initialMode === "local"
+      ? null
+      : slotForMode(initialSnapshot, initialMode);
   const [menuOpen, setMenuOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<VoiceConfigSnapshot | null>(initialSnapshot);
   const [loading, setLoading] = useState(initialSnapshot === null);
@@ -145,6 +148,21 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
     setCachedVoiceConfig(next);
     setSnapshot(next);
     loadDraftForMode(next, next.mode);
+  };
+
+  const refreshSnapshot = (): void => {
+    const run = (attempt: number): void => {
+      void voiceApi.getConfig().then(
+        (next) => {
+          setCachedVoiceConfig(next);
+          setSnapshot(next);
+        },
+        () => {
+          if (attempt === 0) window.setTimeout(() => run(1), 1000);
+        },
+      );
+    };
+    run(0);
   };
 
   const handleModeSelect = (nextMode: VoiceProviderMode): void => {
@@ -359,6 +377,10 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
   const renderedPanelMode: CustomVoiceProviderMode | "local" =
     mode === "local" ? "local" : mode !== "codex" ? mode : lastCustomModeRef.current;
 
+  const panelShowsFeedback = panelPhase !== "closed" && renderedPanelMode !== "local";
+  const rowFeedback = feedback !== null && !panelShowsFeedback ? feedback : null;
+  const rowDescriptionError = rowFeedback?.kind === "error" || loadError !== null;
+
   const expanded =
     panelPhase !== "closed" ? (
       <div
@@ -370,7 +392,7 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
       >
         <div className={css.panelInner}>
           {renderedPanelMode === "local" ? (
-            <VoiceLocalModelPanel t={t} />
+            <VoiceLocalModelPanel t={t} onReadyChange={refreshSnapshot} />
           ) : (
             <form
               className={css.panel}
@@ -553,9 +575,9 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
     <SettingsRow
       title={t("voiceSettings.title")}
       titleId={`${id}-title`}
-      description={subtitle}
-      descriptionTone={loadError !== null ? "error" : "default"}
-      descriptionRole={loadError !== null ? "alert" : undefined}
+      description={rowFeedback?.text ?? subtitle}
+      descriptionTone={rowDescriptionError ? "error" : "default"}
+      descriptionRole={rowDescriptionError ? "alert" : undefined}
       data-voice-settings
       controlClassName={css.controlSlot}
       control={

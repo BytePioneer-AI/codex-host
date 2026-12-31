@@ -80,11 +80,14 @@ export interface CachedVoiceStatus {
   readonly available: boolean;
   readonly audioFormat: "native" | "wav";
   readonly hideInputButton?: boolean;
+  /** False until the Host has answered a status request at least once. */
+  readonly loaded: boolean;
 }
 
 const INITIAL_VOICE_STATUS: CachedVoiceStatus = {
   available: false,
   audioFormat: "native",
+  loaded: false,
 };
 
 let cachedVoiceStatus: CachedVoiceStatus = INITIAL_VOICE_STATUS;
@@ -141,16 +144,22 @@ function scheduleVoiceStatusRetry(): void {
   }, delay);
 }
 
-function publishCachedVoiceStatus(next: CachedVoiceStatus, fetchedAt: number): void {
+function publishCachedVoiceStatus(
+  next: Omit<CachedVoiceStatus, "loaded">,
+  fetchedAt: number,
+): void {
   voiceStatusFetchedAt = fetchedAt;
   if (
+    cachedVoiceStatus.loaded &&
     next.available === cachedVoiceStatus.available &&
     next.audioFormat === cachedVoiceStatus.audioFormat &&
     (next.hideInputButton === true) === (cachedVoiceStatus.hideInputButton === true)
   ) {
     return;
   }
-  cachedVoiceStatus = next;
+  // The first successful publish always replaces the object so subscribers
+  // re-render with `loaded: true`, even when the values match the initial state.
+  cachedVoiceStatus = { ...next, loaded: true };
   for (const listener of [...voiceStatusSubscribers]) listener();
 }
 

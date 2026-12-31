@@ -649,6 +649,64 @@ function notifyVoiceStatusChanged(): void {
   }
 }
 
+const LOCAL_MODEL_BUSY_STATES = new Set<VoiceLocalModelStatus["state"]>([
+  "downloading",
+  "cancelling",
+  "removing",
+]);
+const LOCAL_MODEL_POLL_MS = 2_000;
+const LOCAL_MODEL_POLL_MAX_TICKS = 900;
+let localModelPollTimer: ReturnType<typeof setInterval> | null = null;
+let localModelPollFailures = 0;
+let localModelPollTicks = 0;
+
+/**
+ * Keep watching a local model task after the settings panel unmounts so the
+ * cached voice status refreshes when the download or removal settles.
+ */
+function stopLocalModelPoll(): void {
+  if (localModelPollTimer !== null) {
+    clearInterval(localModelPollTimer);
+    localModelPollTimer = null;
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", stopLocalModelPoll);
+}
+
+function trackLocalModel(initial: VoiceLocalModelStatus): VoiceLocalModelStatus {
+  if (!LOCAL_MODEL_BUSY_STATES.has(initial.state)) {
+    notifyVoiceStatusChanged();
+    return initial;
+  }
+  if (localModelPollTimer === null) {
+    localModelPollFailures = 0;
+    localModelPollTicks = 0;
+    localModelPollTimer = setInterval(() => {
+      localModelPollTicks += 1;
+      if (localModelPollTicks > LOCAL_MODEL_POLL_MAX_TICKS) {
+        stopLocalModelPoll();
+        notifyVoiceStatusChanged();
+        return;
+      }
+      void call<VoiceLocalModelStatus>(VOICE_LOCAL_MODEL_STATUS_METHOD, {}).then(
+        (next) => {
+          localModelPollFailures = 0;
+          if (LOCAL_MODEL_BUSY_STATES.has(next.state)) return;
+          stopLocalModelPoll();
+          notifyVoiceStatusChanged();
+        },
+        () => {
+          localModelPollFailures += 1;
+          if (localModelPollFailures >= 10) stopLocalModelPoll();
+        },
+      );
+    }, LOCAL_MODEL_POLL_MS);
+  }
+  return initial;
+}
+
 export const voiceApi = {
   status: async (): Promise<VoiceStatusResult> =>
     call<VoiceStatusResult>("codexhost/voice/status", { includeAudioFormat: true }),
@@ -660,14 +718,19 @@ export const voiceApi = {
     return saved;
   },
   localModel: {
-    status: async (): Promise<VoiceLocalModelStatus> =>
-      call<VoiceLocalModelStatus>(VOICE_LOCAL_MODEL_STATUS_METHOD, {}),
+    status: async (): Promise<VoiceLocalModelStatus> => {
+      const status = await call<VoiceLocalModelStatus>(VOICE_LOCAL_MODEL_STATUS_METHOD, {});
+      if (LOCAL_MODEL_BUSY_STATES.has(status.state) && localModelPollTimer === null) {
+        trackLocalModel(status);
+      }
+      return status;
+    },
     download: async (): Promise<VoiceLocalModelStatus> =>
-      call<VoiceLocalModelStatus>(VOICE_LOCAL_MODEL_DOWNLOAD_METHOD, {}),
+      trackLocalModel(await call<VoiceLocalModelStatus>(VOICE_LOCAL_MODEL_DOWNLOAD_METHOD, {})),
     cancel: async (): Promise<VoiceLocalModelStatus> =>
-      call<VoiceLocalModelStatus>(VOICE_LOCAL_MODEL_CANCEL_METHOD, {}),
+      trackLocalModel(await call<VoiceLocalModelStatus>(VOICE_LOCAL_MODEL_CANCEL_METHOD, {})),
     remove: async (): Promise<VoiceLocalModelStatus> =>
-      call<VoiceLocalModelStatus>(VOICE_LOCAL_MODEL_REMOVE_METHOD, {}),
+      trackLocalModel(await call<VoiceLocalModelStatus>(VOICE_LOCAL_MODEL_REMOVE_METHOD, {})),
   },
   setConfig: async (input: VoiceConfigUpdateParams): Promise<VoiceConfigSnapshot> => {
     const saved = await call<VoiceConfigSnapshot>(

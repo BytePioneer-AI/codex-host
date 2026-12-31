@@ -1274,12 +1274,20 @@ describe("voice-status-store resilience and recovery", () => {
 
     const release = retainVoiceStatusWatchers();
     await refreshCachedVoiceStatus();
-    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: true, audioFormat: "wav" });
+    expect(getCachedVoiceStatusSnapshot()).toEqual({
+      available: true,
+      audioFormat: "wav",
+      loaded: true,
+    });
     expect(hasPendingVoiceStatusRetry()).toBe(false);
 
     // Transient failure must not erase the last confirmed available status.
     await refreshCachedVoiceStatus({ force: true });
-    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: true, audioFormat: "wav" });
+    expect(getCachedVoiceStatusSnapshot()).toEqual({
+      available: true,
+      audioFormat: "wav",
+      loaded: true,
+    });
     expect(hasPendingVoiceStatusRetry()).toBe(true);
     expect(statusSpy).toHaveBeenCalledTimes(2);
 
@@ -1288,15 +1296,27 @@ describe("voice-status-store resilience and recovery", () => {
     expect(statusSpy).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1);
     expect(statusSpy).toHaveBeenCalledTimes(3);
-    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: true, audioFormat: "wav" });
+    expect(getCachedVoiceStatusSnapshot()).toEqual({
+      available: true,
+      audioFormat: "wav",
+      loaded: true,
+    });
 
     await vi.advanceTimersByTimeAsync(5_000);
     expect(statusSpy).toHaveBeenCalledTimes(4);
-    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: true, audioFormat: "wav" });
+    expect(getCachedVoiceStatusSnapshot()).toEqual({
+      available: true,
+      audioFormat: "wav",
+      loaded: true,
+    });
 
     await vi.advanceTimersByTimeAsync(15_000);
     expect(statusSpy).toHaveBeenCalledTimes(5);
-    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: true, audioFormat: "native" });
+    expect(getCachedVoiceStatusSnapshot()).toEqual({
+      available: true,
+      audioFormat: "native",
+      loaded: true,
+    });
     expect(hasPendingVoiceStatusRetry()).toBe(false);
 
     // No further polling after recovery.
@@ -1311,7 +1331,11 @@ describe("voice-status-store resilience and recovery", () => {
 
     const unsub = subscribeCachedVoiceStatus(() => {});
     await flushMicrotasks();
-    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: false, audioFormat: "native" });
+    expect(getCachedVoiceStatusSnapshot()).toEqual({
+      available: false,
+      audioFormat: "native",
+      loaded: false,
+    });
     expect(hasPendingVoiceStatusRetry()).toBe(true);
     expect(statusSpy).toHaveBeenCalledTimes(1);
 
@@ -1333,7 +1357,11 @@ describe("voice-status-store resilience and recovery", () => {
     expect(hasPendingVoiceStatusRetry()).toBe(true);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(statusSpy).toHaveBeenCalledTimes(6);
-    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: true, audioFormat: "native" });
+    expect(getCachedVoiceStatusSnapshot()).toEqual({
+      available: true,
+      audioFormat: "native",
+      loaded: true,
+    });
     expect(hasPendingVoiceStatusRetry()).toBe(false);
 
     // Fail again while hidden -> retry timer pauses until visible or shell reveal (even within 30s).
@@ -1348,7 +1376,11 @@ describe("voice-status-store resilience and recovery", () => {
     env.setShellHidden(false);
     await flushMicrotasks();
     expect(statusSpy).toHaveBeenCalledTimes(8);
-    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: true, audioFormat: "wav" });
+    expect(getCachedVoiceStatusSnapshot()).toEqual({
+      available: true,
+      audioFormat: "wav",
+      loaded: true,
+    });
     expect(hasPendingVoiceStatusRetry()).toBe(false);
 
     // Releasing the last subscriber cleans up all listeners and pending retry state.
@@ -1371,7 +1403,11 @@ describe("voice-status-store resilience and recovery", () => {
     const release = retainVoiceStatusWatchers();
     await vi.advanceTimersByTimeAsync(2_000);
     expect(statusSpy).toHaveBeenCalledTimes(2);
-    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: true, audioFormat: "native" });
+    expect(getCachedVoiceStatusSnapshot()).toEqual({
+      available: true,
+      audioFormat: "native",
+      loaded: true,
+    });
     expect(hasPendingVoiceStatusRetry()).toBe(false);
     release();
   });
@@ -1389,7 +1425,11 @@ describe("voice-status-store resilience and recovery", () => {
 
     // Authoritative server response hides voice and clears retry flag.
     await refreshCachedVoiceStatus({ force: true });
-    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: false, audioFormat: "native" });
+    expect(getCachedVoiceStatusSnapshot()).toEqual({
+      available: false,
+      audioFormat: "native",
+      loaded: true,
+    });
     expect(hasPendingVoiceStatusRetry()).toBe(false);
 
     // Visibility resume within 30s does not refetch an authoritative result.
@@ -1441,7 +1481,11 @@ describe("voice-status-store resilience and recovery", () => {
     // Fresh budget schedules another retry at 2s and recovers.
     await vi.advanceTimersByTimeAsync(2_000);
     expect(statusSpy).toHaveBeenCalledTimes(5);
-    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: true, audioFormat: "native" });
+    expect(getCachedVoiceStatusSnapshot()).toEqual({
+      available: true,
+      audioFormat: "native",
+      loaded: true,
+    });
     expect(hasPendingVoiceStatusRetry()).toBe(false);
     release();
   });

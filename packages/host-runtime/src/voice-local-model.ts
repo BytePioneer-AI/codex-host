@@ -1,10 +1,11 @@
 /** On-demand local speech transcription model runtime (SenseVoice via sherpa-onnx). */
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createWriteStream, existsSync } from "node:fs";
 import { chmod, mkdir, rename, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { Writable } from "node:stream";
+import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
   VOICE_LOCAL_MODEL_ID,
@@ -16,6 +17,7 @@ const SHERPA_TAG = "v2.0.4";
 const MODEL_URL =
   "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2";
 const MODEL_ARCHIVE_BYTES = 163_002_883;
+const MODEL_ARCHIVE_SHA256 = "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b5952358d83dfd347e";
 export const VOICE_LOCAL_MODEL_NAME = "SenseVoice Small (中英混合 · int8)";
 export const VOICE_LOCAL_MODEL_APPROX_BYTES = 158 * 1024 * 1024;
 const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
@@ -26,6 +28,7 @@ const TOKENS_FILE = "tokens.txt";
 interface RuntimeAsset {
   readonly file: string;
   readonly bytes: number;
+  readonly sha256: string;
 }
 
 const trackedChildren = new Set<ChildProcess>();
@@ -37,22 +40,27 @@ const RUNTIME_ASSETS: Readonly<Record<string, RuntimeAsset>> = {
   "darwin-arm64": {
     file: "sherpa-onnx-v2.0.4-osx-arm64-shared.tar.bz2",
     bytes: 32_212_661,
+    sha256: "c90764fa60b1a9df34e67e2770a41d1f55e7e412c0f8a38cf43415b5ab8e028e",
   },
   "darwin-x64": {
     file: "sherpa-onnx-v2.0.4-osx-x64-shared.tar.bz2",
     bytes: 36_139_889,
+    sha256: "c4b5c47486516affccd26200e14dd0c4553fee1e8239bce901dac4e9948d7bf5",
   },
   "linux-x64": {
     file: "sherpa-onnx-v2.0.4-linux-x64-shared.tar.bz2",
     bytes: 45_551_496,
+    sha256: "941e4d2617bd6cc7a57c0b5db13d1066cecaf1972c500e885bbfd754d441f4d0",
   },
   "linux-arm64": {
     file: "sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu.tar.bz2",
     bytes: 43_867_763,
+    sha256: "e17a7c8a8871863f7d6ea5521d3661ac9700dbf5ee131772834fbe17a1eced4e",
   },
   "win32-x64": {
     file: "sherpa-onnx-v2.0.4-win-x64-shared-MD-Release-no-tts.tar.bz2",
     bytes: 27_600_878,
+    sha256: "1499cb2ef70798fec2cd9061ef7d632b4cd437bb6505d253d19f8fa4156bba24",
   },
 };
 
@@ -101,33 +109,63 @@ function parseIdleTimeoutMs(environment: NodeJS.ProcessEnv, override?: number): 
 export interface VoiceLocalModelAssetPlan {
   readonly runtimeUrl: string;
   readonly runtimeBytes: number;
+  readonly runtimeSha256?: string;
   readonly modelUrl: string;
   readonly modelBytes: number;
+  readonly modelSha256?: string;
 }
 
 export interface LocalVoiceModelDependencies {
   readonly fetcher?: typeof fetch;
   readonly spawner?: typeof spawn;
-  readonly extractor?: (archive: string, destination: string) => Promise<void>;
+  readonly extractor?: (
+    archive: string,
+    destination: string,
+    signal?: AbortSignal,
+  ) => Promise<void>;
   readonly idleTimeoutMs?: number;
   readonly platform?: NodeJS.Platform;
   readonly arch?: string;
   readonly assetPlan?: VoiceLocalModelAssetPlan;
 }
 
-async function defaultExtract(archive: string, destination: string): Promise<void> {
+async function defaultExtract(
+  archive: string,
+  destination: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) throw abortError();
   await new Promise<void>((resolve, reject) => {
     const child = spawn("tar", ["-xjf", archive, "-C", destination, "--strip-components=1"], {
       stdio: ["ignore", "ignore", "pipe"],
     });
+    trackedChildren.add(child);
+    const onAbort = (): void => {
+      child.kill("SIGTERM");
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const detach = (): void => {
+      trackedChildren.delete(child);
+      signal?.removeEventListener("abort", onAbort);
+    };
     let stderr = "";
-    child.stderr?.on("data", (chunk) => {
-      stderr += String(chunk).slice(0, 2000);
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (chunk: string) => {
+      stderr = (stderr + chunk).slice(0, 2000);
     });
-    child.once("error", reject);
-    child.once("exit", (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`tar exited with ${String(code)}: ${stderr.trim()}`));
+    child.once("error", (error) => {
+      detach();
+      reject(error);
+    });
+    child.once("exit", (code, exitSignal) => {
+      detach();
+      if (signal?.aborted) {
+        reject(abortError());
+      } else if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(`tar exited with ${String(code ?? exitSignal)}: ${stderr.trim()}`));
+      }
     });
   });
 }
@@ -173,13 +211,19 @@ export class LocalVoiceModelManager {
   readonly idleTimeoutMs: number;
   private readonly fetcher: typeof fetch;
   private readonly spawner: typeof spawn;
-  private readonly extractor: (archive: string, destination: string) => Promise<void>;
+  private readonly extractor: (
+    archive: string,
+    destination: string,
+    signal?: AbortSignal,
+  ) => Promise<void>;
   private readonly platformKey: string | undefined;
   private readonly platform: NodeJS.Platform;
   private readonly runtimeUrl: string | undefined;
   private readonly runtimeBytes: number;
+  private readonly runtimeSha256: string;
   private readonly modelUrl: string;
   private readonly modelBytes: number;
+  private readonly modelSha256: string;
   private state: VoiceLocalModelState;
   private downloadedBytes = 0;
   private errorCode: string | undefined;
@@ -203,8 +247,10 @@ export class LocalVoiceModelManager {
     this.runtimeUrl =
       dependencies.assetPlan?.runtimeUrl ?? (asset ? runtimeAssetUrl(asset) : undefined);
     this.runtimeBytes = dependencies.assetPlan?.runtimeBytes ?? asset?.bytes ?? 0;
+    this.runtimeSha256 = dependencies.assetPlan?.runtimeSha256 ?? asset?.sha256 ?? "";
     this.modelUrl = dependencies.assetPlan?.modelUrl ?? MODEL_URL;
     this.modelBytes = dependencies.assetPlan?.modelBytes ?? MODEL_ARCHIVE_BYTES;
+    this.modelSha256 = dependencies.assetPlan?.modelSha256 ?? MODEL_ARCHIVE_SHA256;
     this.state = this.filesReady() ? "ready" : "not-downloaded";
     if (this.state === "ready") this.downloadedBytes = this.totalArchiveBytes();
   }
@@ -284,6 +330,7 @@ export class LocalVoiceModelManager {
   private async downloadArchive(
     url: string,
     expectedBytes: number,
+    expectedSha256: string,
     destination: string,
     signal: AbortSignal,
   ): Promise<void> {
@@ -295,32 +342,30 @@ export class LocalVoiceModelManager {
     }
     if (!response.body) throw new VoiceLocalModelError("local-model-failed", "download-failed");
     let received = 0;
-    // Keep an explicit file handle so aborting removes only the current archive.
+    const hash = createHash("sha256");
     const out = createWriteStream(destination, { flags: "w", mode: 0o600 });
+    const counter = new Transform({
+      transform: (chunk: Buffer, _encoding, callback) => {
+        received += chunk.length;
+        this.downloadedBytes += chunk.length;
+        if (received > expectedBytes) {
+          callback(new VoiceLocalModelError("local-model-failed", "verification-failed"));
+          return;
+        }
+        hash.update(chunk);
+        callback(null, chunk);
+      },
+    });
     try {
-      await pipeline(
-        response.body as AsyncIterable<Uint8Array>,
-        new Writable({
-          write: (chunk: Uint8Array, _encoding, callback) => {
-            received += chunk.length;
-            this.downloadedBytes += chunk.length;
-            if (received > expectedBytes) {
-              callback(new VoiceLocalModelError("local-model-failed", "verification-failed"));
-              return;
-            }
-            out.write(Buffer.from(chunk), (error) => callback(error ?? undefined));
-          },
-          final: (callback) => {
-            out.end(() => callback());
-          },
-        }),
-        { signal },
-      );
+      await pipeline(response.body as AsyncIterable<Uint8Array>, counter, out, { signal });
     } finally {
       if (!out.writableFinished) out.destroy();
     }
     if (signal.aborted) throw abortError();
     if (received !== expectedBytes || (await fileSize(destination)) !== expectedBytes) {
+      throw new VoiceLocalModelError("local-model-failed", "verification-failed");
+    }
+    if (expectedSha256.length > 0 && hash.digest("hex") !== expectedSha256) {
       throw new VoiceLocalModelError("local-model-failed", "verification-failed");
     }
   }
@@ -341,13 +386,26 @@ export class LocalVoiceModelManager {
         rm(runtimeTemp, { recursive: true, force: true }),
         rm(modelTemp, { recursive: true, force: true }),
       ]);
-      await this.downloadArchive(this.runtimeUrl, this.runtimeBytes, runtimeArchive, signal);
-      await this.downloadArchive(this.modelUrl, this.modelBytes, modelArchive, signal);
+      await this.downloadArchive(
+        this.runtimeUrl,
+        this.runtimeBytes,
+        this.runtimeSha256,
+        runtimeArchive,
+        signal,
+      );
+      await this.downloadArchive(
+        this.modelUrl,
+        this.modelBytes,
+        this.modelSha256,
+        modelArchive,
+        signal,
+      );
       if (signal.aborted) throw abortError();
       await mkdir(runtimeTemp, { recursive: true, mode: 0o700 });
       await mkdir(modelTemp, { recursive: true, mode: 0o700 });
-      await this.extractor(runtimeArchive, runtimeTemp);
-      await this.extractor(modelArchive, modelTemp);
+      await this.extractor(runtimeArchive, runtimeTemp, signal);
+      await this.extractor(modelArchive, modelTemp, signal);
+      if (signal.aborted) throw abortError();
       const extractedBinary = path.join(runtimeTemp, "bin", runtimeBinaryName(this.platform));
       if (
         !existsSync(extractedBinary) ||
@@ -357,12 +415,19 @@ export class LocalVoiceModelManager {
         throw new VoiceLocalModelError("local-model-failed", "verification-failed");
       }
       if (this.platform !== "win32") await chmod(extractedBinary, 0o755);
+      if (signal.aborted) throw abortError();
       await rm(this.runtimeDir, { recursive: true, force: true });
       await rm(this.modelDir, { recursive: true, force: true });
       await rename(runtimeTemp, this.runtimeDir);
       await rename(modelTemp, this.modelDir);
       await Promise.all([rm(runtimeArchive, { force: true }), rm(modelArchive, { force: true })]);
-      if (signal.aborted) throw abortError();
+      if (signal.aborted) {
+        await Promise.all([
+          rm(this.runtimeDir, { recursive: true, force: true }),
+          rm(this.modelDir, { recursive: true, force: true }),
+        ]).catch(() => undefined);
+        throw abortError();
+      }
       this.downloadedBytes = this.totalArchiveBytes();
       this.state = "ready";
       this.errorCode = undefined;
@@ -372,6 +437,12 @@ export class LocalVoiceModelManager {
         rm(modelArchive, { force: true }),
         rm(runtimeTemp, { recursive: true, force: true }),
         rm(modelTemp, { recursive: true, force: true }),
+        ...(signal.aborted
+          ? [
+              rm(this.runtimeDir, { recursive: true, force: true }),
+              rm(this.modelDir, { recursive: true, force: true }),
+            ]
+          : []),
       ]).catch(() => undefined);
       throw error;
     }
@@ -391,7 +462,13 @@ export class LocalVoiceModelManager {
     this.controller?.abort();
     await this.downloadPromise?.catch(() => undefined);
     this.stopRuntime();
-    await rm(this.root, { recursive: true, force: true });
+    try {
+      await rm(this.root, { recursive: true, force: true });
+    } catch {
+      this.state = "error";
+      this.errorCode = "remove-failed";
+      return this.getStatus();
+    }
     this.downloadedBytes = 0;
     this.errorCode = undefined;
     this.state = "not-downloaded";
@@ -483,11 +560,13 @@ export class LocalVoiceModelManager {
         timedOut = true;
         child.kill("SIGKILL");
       }, TRANSCRIBE_TIMEOUT_MS);
-      child.stdout?.on("data", (chunk) => {
-        output += String(chunk);
+      child.stdout?.setEncoding("utf8");
+      child.stderr?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => {
+        output += chunk;
       });
-      child.stderr?.on("data", (chunk) => {
-        output += String(chunk);
+      child.stderr?.on("data", (chunk: string) => {
+        output += chunk;
       });
       child.once("error", (error) => {
         clearTimeout(timer);

@@ -1,5 +1,6 @@
-import { EventEmitter } from "node:events";
+import { createHash } from "node:crypto";
 import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
+import { PassThrough } from "node:stream";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -45,6 +46,10 @@ function byteStream(bytes: number): ReadableStream<Uint8Array> {
   });
 }
 
+function sha256Bytes(bytes: number): string {
+  return createHash("sha256").update(Buffer.alloc(bytes)).digest("hex");
+}
+
 async function fakeExtractor(archive: string, destination: string): Promise<void> {
   if (archive.includes("runtime")) {
     await mkdir(join(destination, "bin"), { recursive: true });
@@ -55,25 +60,22 @@ async function fakeExtractor(archive: string, destination: string): Promise<void
   }
 }
 
-function fakeChild(options: { stayAlive?: boolean; text?: string } = {}): EventEmitter & {
-  stdout: EventEmitter;
-  stderr: EventEmitter;
+function fakeChild(options: { stayAlive?: boolean; text?: string } = {}): PassThrough & {
+  stdout: PassThrough;
+  stderr: PassThrough;
   kill: ReturnType<typeof vi.fn>;
 } {
-  const child = new EventEmitter() as EventEmitter & {
-    stdout: EventEmitter;
-    stderr: EventEmitter;
+  const child = new PassThrough() as PassThrough & {
+    stdout: PassThrough;
+    stderr: PassThrough;
     kill: ReturnType<typeof vi.fn>;
   };
-  child.stdout = new EventEmitter();
-  child.stderr = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
   child.kill = vi.fn();
   if (!options.stayAlive) {
     queueMicrotask(() => {
-      child.stdout.emit(
-        "data",
-        Buffer.from(`${JSON.stringify({ text: options.text ?? "hello local" })}\n`),
-      );
+      child.stdout.write(`${JSON.stringify({ text: options.text ?? "hello local" })}\n`);
       child.emit("exit", 0, null);
     });
   }
@@ -113,8 +115,10 @@ function dependencies(env: Record<string, string>, extra: LocalVoiceModelDepende
       assetPlan: {
         runtimeUrl: "https://example.invalid/runtime.tar.bz2",
         runtimeBytes: 11,
+        runtimeSha256: sha256Bytes(11),
         modelUrl: "https://example.invalid/model.tar.bz2",
         modelBytes: 13,
+        modelSha256: sha256Bytes(13),
       },
       ...extra,
     },
@@ -192,8 +196,10 @@ describe("local voice model state machine", () => {
       assetPlan: {
         runtimeUrl: "https://example.invalid/runtime.tar.bz2",
         runtimeBytes: 11,
+        runtimeSha256: sha256Bytes(11),
         modelUrl: "https://example.invalid/model.tar.bz2",
         modelBytes: 13,
+        modelSha256: sha256Bytes(13),
       },
     });
     await manager.download();
@@ -215,8 +221,10 @@ describe("local voice model state machine", () => {
       assetPlan: {
         runtimeUrl: "https://example.invalid/runtime.tar.bz2",
         runtimeBytes: 11,
+        runtimeSha256: sha256Bytes(11),
         modelUrl: "https://example.invalid/model.tar.bz2",
         modelBytes: 13,
+        modelSha256: sha256Bytes(13),
       },
     });
     await manager.download();
@@ -263,6 +271,99 @@ describe("local voice model state machine", () => {
     expect(manager.hasScheduledIdleStop()).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect(manager.hasScheduledIdleStop()).toBe(false);
+  });
+
+  it("rejects an archive whose SHA-256 digest does not match the pinned digest", async () => {
+    const dir = await tempDir();
+    const env = { CODEXHOST_DATA_DIR: dir };
+    const { deps } = dependencies(env);
+    const manager = new LocalVoiceModelManager(env, {
+      ...deps,
+      assetPlan: {
+        runtimeUrl: "https://example.invalid/runtime.tar.bz2",
+        runtimeBytes: 11,
+        runtimeSha256: "0".repeat(64),
+        modelUrl: "https://example.invalid/model.tar.bz2",
+        modelBytes: 13,
+        modelSha256: sha256Bytes(13),
+      },
+    });
+    await manager.download();
+    await waitForState(manager, "error");
+    expect(manager.getStatus()).toMatchObject({ state: "error", errorCode: "verification-failed" });
+    expect(existsSync(join(voiceModelRoot(env), "runtime.tar.bz2.part"))).toBe(false);
+    expect(existsSync(join(voiceModelRoot(env), "runtime"))).toBe(false);
+  });
+
+  it("returns to a retryable error state when removing files fails", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    const dir = await tempDir();
+    const env = { CODEXHOST_DATA_DIR: dir };
+    const { deps } = dependencies(env);
+    const manager = new LocalVoiceModelManager(env, deps);
+    await manager.download();
+    await waitForState(manager, "ready");
+    const root = voiceModelRoot(env);
+    await chmod(root, 0o500);
+    try {
+      const status = await manager.remove();
+      expect(status).toMatchObject({ state: "error", errorCode: "remove-failed", ready: false });
+      expect(status.state).not.toBe("removing");
+    } finally {
+      await chmod(root, 0o700);
+    }
+    await manager.remove();
+    expect(manager.getStatus().state).toBe("not-downloaded");
+  });
+
+  it("decodes multibyte UTF-8 output split across chunks without corruption", async () => {
+    const dir = await tempDir();
+    const env = { CODEXHOST_DATA_DIR: dir };
+    const { deps } = dependencies(env);
+    const child = fakeChild({ stayAlive: true });
+    const manager = new LocalVoiceModelManager(env, {
+      ...deps,
+      spawner: vi.fn(() => child as unknown as ChildProcess) as never,
+    });
+    await manager.download();
+    await waitForState(manager, "ready");
+    const audio = join(dir, "sample.wav");
+    await writeFile(audio, "RIFF");
+    const pending = manager.transcribe(audio, "audio/wav");
+    const bytes = Buffer.from(`${JSON.stringify({ text: "你好" })}\n`, "utf8");
+    const splitAt = bytes.indexOf(0xe4) + 2;
+    child.stdout.write(bytes.subarray(0, splitAt));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    child.stdout.write(bytes.subarray(splitAt));
+    child.emit("exit", 0, null);
+    await expect(pending).resolves.toBe("你好");
+  });
+
+  it("aborts extraction and does not commit files when cancelled mid-extract", async () => {
+    const dir = await tempDir();
+    const env = { CODEXHOST_DATA_DIR: dir };
+    const { deps } = dependencies(env);
+    let extractStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      extractStarted = resolve;
+    });
+    const extractor = vi.fn(async (archive: string, destination: string, signal?: AbortSignal) => {
+      extractStarted?.();
+      await new Promise<void>((resolve) => {
+        if (signal?.aborted) return resolve();
+        signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      await fakeExtractor(archive, destination);
+    });
+    const manager = new LocalVoiceModelManager(env, { ...deps, extractor });
+    await manager.download();
+    await started;
+    const cancelled = await manager.cancel();
+    expect(cancelled.state).toBe("cancelled");
+    expect(extractor).toHaveBeenCalled();
+    expect(existsSync(join(voiceModelRoot(env), "runtime"))).toBe(false);
+    expect(existsSync(join(voiceModelRoot(env), "model"))).toBe(false);
+    expect(existsSync(join(voiceModelRoot(env), "runtime.tmp"))).toBe(false);
   });
 });
 

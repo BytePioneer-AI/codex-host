@@ -52,7 +52,9 @@ import {
 import {
   applyReparentDelegations,
   buildCreatedDelegationRecord,
+  buildDetachedDelegationRecord,
   buildUpdatedDelegationStatusRecord,
+  findRecentDelegationRecord,
 } from "./delegation-mutations.js";
 import { MappingStoreError, type MappingStoreErrorCode } from "./errors.js";
 import { GroupRooms, type ReadGroupMessagesOptions } from "./group-rooms.js";
@@ -66,12 +68,18 @@ import {
 } from "./ui-cards.js";
 import {
   applyThreadMetadataPatch,
+  buildProvisionalThreadPayload,
+  collectSubagentSummaries,
+  findSubagentSummaryByNativeId,
+  indexThreadRecord,
   isUsageSnapshotConsistent,
+  nativeSessionKey,
+  nativeTurnKey,
   sameUsageSnapshotPayload,
   threadMetadataOf,
+  unindexThreadRecord,
   withThreadMetadata,
   withoutThreadMetadata,
-  provisionalWorkspaceMetadata,
 } from "./thread-metadata-helpers.js";
 import { canOverwriteTitleSource } from "./title-source.js";
 import {
@@ -107,11 +115,16 @@ import {
   type ThreadMetadataPatch,
 } from "./records.js";
 import {
+  applyRemoveThreadTreePlacement,
+  applyRemoveThreadTreePlacementsForThread,
+  applySetThreadTreePlacement,
   isThreadTreePlacementParseError,
   readThreadTreePlacementsFile,
-  writeThreadTreePlacementsFile,
+  THREAD_TREE_PLACEMENTS_FILE,
   type StoredThreadTreePlacementV1,
+  type ThreadTreePlacementMutationContext,
 } from "./thread-tree-placements.js";
+import { readOptionalPresentationFile } from "./startup-reads.js";
 import {
   parseSectionDefinitions,
   readSectionDefinitionsFile,
@@ -219,15 +232,6 @@ function isAbandonedProvisionalThread(
     (record.pendingInjectedText?.length ?? 0) === 0 &&
     !activeGroupThreadIds?.has(record.hostThreadId)
   );
-}
-
-function nativeSessionKey(ref: { harnessId: string; nativeSessionId: string }): string {
-  return `${ref.harnessId}\u0000${ref.nativeSessionId}`;
-}
-
-function nativeTurnKey(mapping: StoredTurnMappingV1): string {
-  const ref = mapping.nativeTurnRef;
-  return `${ref.harnessId}\u0000${ref.nativeSessionId}\u0000${ref.nativeTurnKey}`;
 }
 
 function sameJson(left: unknown, right: unknown): boolean {
@@ -482,74 +486,50 @@ export class MappingStore {
           await rename(file, quarantine).catch(() => undefined);
         }
       }
-      try {
-        this.#sectionPlacements = await readSectionPlacementsFile(this.#sectionPlacementsPath);
-      } catch {
-        // Placements are presentation state; losing them must not block Thread access.
-        await rename(
-          this.#sectionPlacementsPath,
-          path.join(
-            this.#quarantineDirectory,
-            `section-placements.json.${this.#now().getTime()}.invalid`,
-          ),
-        ).catch(() => undefined);
-        this.#sectionPlacements = [];
-      }
-      try {
-        this.#sectionDefinitions = await readSectionDefinitionsFile(this.#sectionDefinitionsPath);
-      } catch {
-        // Local section definitions are presentation state; losing them must not block Thread access.
-        await rename(
-          this.#sectionDefinitionsPath,
-          path.join(
-            this.#quarantineDirectory,
-            `section-definitions.json.${this.#now().getTime()}.invalid`,
-          ),
-        ).catch(() => undefined);
-        this.#sectionDefinitions = [];
-      }
-      try {
-        this.#threadHandoffs = await readThreadHandoffsFile(this.#threadHandoffsPath);
-      } catch {
-        // Handoff provenance is presentation metadata; losing it must not block Thread access.
-        await rename(
-          this.#threadHandoffsPath,
-          path.join(
-            this.#quarantineDirectory,
-            `thread-handoffs.json.${this.#now().getTime()}.invalid`,
-          ),
-        ).catch(() => undefined);
-        this.#threadHandoffs = new Map();
-      }
-      try {
-        this.#threadTreePlacements = await readThreadTreePlacementsFile(
-          this.#threadTreePlacementsPath,
-        );
-      } catch (error) {
-        if (!isThreadTreePlacementParseError(error)) throw error;
-        // Manual tree placements are presentation state; quarantine only deterministic parse/schema corruption.
-        await rename(
-          this.#threadTreePlacementsPath,
-          path.join(
-            this.#quarantineDirectory,
-            `thread-tree-manual-parents.json.${this.#now().getTime()}.invalid`,
-          ),
-        ).catch(() => undefined);
-        this.#threadTreePlacements = new Map();
-      }
-      try {
-        this.#supersededSessions = await readSupersededSessionsFile(this.#supersededSessionsPath);
-      } catch {
-        // Only import suggestions depend on this; losing it must not block Thread access.
-        await rename(
-          this.#supersededSessionsPath,
-          path.join(
-            this.#quarantineDirectory,
-            `superseded-sessions.json.${this.#now().getTime()}.invalid`,
-          ),
-        ).catch(() => undefined);
-        this.#supersededSessions = [];
-      }
+      const q = this.#quarantineDirectory;
+      const nowMs = this.#now().getTime();
+      // Presentation metadata loss must not block Thread access; quarantine corrupt files.
+      this.#sectionPlacements = await readOptionalPresentationFile(
+        this.#sectionPlacementsPath,
+        q,
+        "section-placements.json",
+        nowMs,
+        readSectionPlacementsFile,
+        () => [],
+      );
+      this.#sectionDefinitions = await readOptionalPresentationFile(
+        this.#sectionDefinitionsPath,
+        q,
+        "section-definitions.json",
+        nowMs,
+        readSectionDefinitionsFile,
+        () => [],
+      );
+      this.#threadHandoffs = await readOptionalPresentationFile(
+        this.#threadHandoffsPath,
+        q,
+        "thread-handoffs.json",
+        nowMs,
+        readThreadHandoffsFile,
+        () => new Map(),
+      );
+      this.#threadTreePlacements = await readOptionalPresentationFile(
+        this.#threadTreePlacementsPath,
+        q,
+        THREAD_TREE_PLACEMENTS_FILE,
+        nowMs,
+        readThreadTreePlacementsFile,
+        () => new Map(),
+        isThreadTreePlacementParseError,
+      );
+      this.#supersededSessions = await readOptionalPresentationFile(
+        this.#supersededSessionsPath,
+        q,
+        "superseded-sessions.json",
+        nowMs,
+        readSupersededSessionsFile,
+        () => [],
+      );
       await this.#loadOfficialRoleSnapshots();
       await this.#loadPendingRoleInstructions();
       this.#initialized = true;
@@ -618,39 +598,23 @@ export class MappingStore {
     nativeSessionId?: string | null,
   ): Promise<StoredThreadSummaryV1 | null> {
     this.#requireInitialized();
-    const childIds = this.#subagentsByParent.get(parentHostThreadId);
-    if (!childIds) return null;
-    for (const childId of childIds) {
-      const candidate = this.#records.get(childId);
-      if (!candidate?.subagent) continue;
-      if (candidate.subagent.nativeSubagentId !== nativeSubagentId) continue;
-      if (
-        nativeSessionId !== undefined &&
-        (candidate.nativeSessionRef?.nativeSessionId ?? null) !== nativeSessionId
-      ) {
-        continue;
-      }
-      return cloneRecord(candidate);
-    }
-    return null;
+    const found = findSubagentSummaryByNativeId(
+      this.#records,
+      this.#subagentsByParent.get(parentHostThreadId),
+      nativeSubagentId,
+      nativeSessionId,
+    );
+    return found ? cloneRecord(found) : null;
   }
 
   /** Indexed listing of Subagent Thread summaries, optionally scoped to one parent Host Thread. */
   async listSubagentThreads(parentHostThreadId?: HostThreadId): Promise<StoredThreadSummaryV1[]> {
     this.#requireInitialized();
-    const results: StoredThreadSummaryV1[] = [];
     const groups =
       parentHostThreadId !== undefined
         ? [this.#subagentsByParent.get(parentHostThreadId)]
         : this.#subagentsByParent.values();
-    for (const childIds of groups) {
-      if (!childIds) continue;
-      for (const childId of childIds) {
-        const candidate = this.#records.get(childId);
-        if (candidate?.subagent) results.push(cloneRecord(candidate));
-      }
-    }
-    return results;
+    return collectSubagentSummaries(this.#records, groups).map(cloneRecord);
   }
 
   async getThreadByCreateRequest(createRequestId: string): Promise<StoredThreadRecordV1 | null> {
@@ -702,16 +666,7 @@ export class MappingStore {
     input: FindRecentDelegationInput,
   ): Promise<StoredDelegationRecordV1 | null> {
     this.#requireInitialized();
-    const threshold = input.since.getTime();
-    const found = [...this.#delegations.values()]
-      .filter(
-        (record) =>
-          record.parentHostThreadId === input.parentHostThreadId &&
-          record.targetHarnessId === input.targetHarnessId &&
-          record.taskDigest === input.taskDigest &&
-          Date.parse(record.createdAt) >= threshold,
-      )
-      .toSorted((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))[0];
+    const found = findRecentDelegationRecord(this.#delegations.values(), input);
     return found ? cloneRecord(found) : null;
   }
 
@@ -775,18 +730,26 @@ export class MappingStore {
   async detachDelegation(delegationId: HostThreadId): Promise<boolean> {
     this.#requireInitialized();
     return this.#enqueueDelegation(async () => {
-      const current = this.#delegations.get(delegationId);
-      if (!current || current.detached || current.status === "creating") return false;
-      const next = {
-        ...current,
-        detached: true as const,
-        revision: current.revision + 1,
-        updatedAt: this.#now().toISOString(),
-      };
+      const next = buildDetachedDelegationRecord(this.#delegations.get(delegationId), this.#now());
+      if (!next) return false;
       await this.#replaceDelegationFile(next);
       this.#setDelegation(delegationId, next);
       return true;
     });
+  }
+
+  #placementContext(): ThreadTreePlacementMutationContext {
+    return {
+      file: this.#threadTreePlacementsPath,
+      nowIso: () => this.#now().toISOString(),
+      delegations: this.#delegations,
+      delegationChildren: this.#delegationChildren,
+      placements: this.#threadTreePlacements,
+      persistDetachedDelegation: async (detached) => {
+        await this.#replaceDelegationFile(detached);
+        this.#setDelegation(detached.delegationId, detached);
+      },
+    };
   }
 
   async listThreadTreePlacements(): Promise<StoredThreadTreePlacementV1[]> {
@@ -794,168 +757,44 @@ export class MappingStore {
     return [...this.#threadTreePlacements.values()].map((entry) => cloneRecord(entry));
   }
 
-  async getThreadTreePlacement(
-    hostThreadId: HostThreadId,
-  ): Promise<StoredThreadTreePlacementV1 | null> {
+  async getThreadTreePlacement(id: HostThreadId): Promise<StoredThreadTreePlacementV1 | null> {
     this.#requireInitialized();
-    const entry = this.#threadTreePlacements.get(hostThreadId);
+    const entry = this.#threadTreePlacements.get(id);
     return entry ? cloneRecord(entry) : null;
   }
 
-  /**
-   * Persist a manual sidebar parent placement after checking for cycles across
-   * the combined effective parent graph (active delegations + manual placements).
-   */
-  async setThreadTreePlacement(
-    hostThreadId: HostThreadId,
-    parentThreadId: HostThreadId,
-  ): Promise<{ placed: boolean; previousParentThreadId: HostThreadId | null }> {
+  async setThreadTreePlacement(hostThreadId: HostThreadId, parentThreadId: HostThreadId) {
     this.#requireInitialized();
     return this.#enqueue(async () => {
-      if (hostThreadId === parentThreadId) {
-        throw new MappingStoreError(
-          "MAPPING_CONFLICT",
-          "Cannot attach a Thread under itself or one of its descendants",
-        );
-      }
-      const effectiveParents = new Map<HostThreadId, HostThreadId>();
-      for (const delegation of this.#delegations.values()) {
-        if (!delegation.detached) {
-          effectiveParents.set(delegation.childHostThreadId, delegation.parentHostThreadId);
-        }
-      }
-      for (const placement of this.#threadTreePlacements.values()) {
-        effectiveParents.set(placement.hostThreadId, placement.parentThreadId);
-      }
-      const previousParentThreadId = effectiveParents.get(hostThreadId) ?? null;
-      if (previousParentThreadId === parentThreadId) {
-        return { placed: false, previousParentThreadId };
-      }
-      // Walk up from the target parent to ensure `hostThreadId` is not an ancestor.
-      const visited = new Set<HostThreadId>([hostThreadId]);
-      let cursor: HostThreadId | undefined = parentThreadId;
-      while (cursor !== undefined) {
-        if (visited.has(cursor)) {
-          throw new MappingStoreError(
-            "MAPPING_CONFLICT",
-            "Cannot attach a Thread under itself or one of its descendants",
-          );
-        }
-        visited.add(cursor);
-        cursor = effectiveParents.get(cursor);
-      }
-      const next = new Map(this.#threadTreePlacements);
-      const delegationId = this.#delegationChildren.get(hostThreadId);
-      const activeDelegation = delegationId ? this.#delegations.get(delegationId) : undefined;
-      if (
-        activeDelegation &&
-        !activeDelegation.detached &&
-        activeDelegation.parentHostThreadId === parentThreadId
-      ) {
-        // Placing a delegated child back under its live delegation parent clears the override.
-        next.delete(hostThreadId);
-      } else {
-        next.set(hostThreadId, {
-          hostThreadId,
-          parentThreadId,
-          placedAt: this.#now().toISOString(),
-        });
-      }
-      this.#threadTreePlacements = await writeThreadTreePlacementsFile(
-        this.#threadTreePlacementsPath,
-        next,
+      const res = await applySetThreadTreePlacement(
+        this.#placementContext(),
+        hostThreadId,
+        parentThreadId,
       );
-      return { placed: true, previousParentThreadId };
+      if (res.nextPlacements) this.#threadTreePlacements = res.nextPlacements;
+      return { placed: res.placed, previousParentThreadId: res.previousParentThreadId };
     });
   }
 
-  async #detachDelegationsCausingCycles(
-    nextPlacements: ReadonlyMap<HostThreadId, StoredThreadTreePlacementV1>,
-    candidateChildren: Iterable<HostThreadId>,
-  ): Promise<void> {
-    const buildEffectiveParents = (): Map<HostThreadId, HostThreadId> => {
-      const effective = new Map<HostThreadId, HostThreadId>();
-      for (const delegation of this.#delegations.values()) {
-        if (!delegation.detached) {
-          effective.set(delegation.childHostThreadId, delegation.parentHostThreadId);
-        }
-      }
-      for (const placement of nextPlacements.values()) {
-        effective.set(placement.hostThreadId, placement.parentThreadId);
-      }
-      return effective;
-    };
-
-    const hasCycleFrom = (
-      start: HostThreadId,
-      parents: ReadonlyMap<HostThreadId, HostThreadId>,
-    ): boolean => {
-      const visited = new Set<HostThreadId>([start]);
-      let cursor = parents.get(start);
-      while (cursor !== undefined) {
-        if (visited.has(cursor)) return true;
-        visited.add(cursor);
-        cursor = parents.get(cursor);
-      }
-      return false;
-    };
-
-    for (const childId of candidateChildren) {
-      if (nextPlacements.has(childId)) continue;
-      const delegationId = this.#delegationChildren.get(childId);
-      const delegation = delegationId ? this.#delegations.get(delegationId) : undefined;
-      if (!delegation || delegation.detached) continue;
-      const effective = buildEffectiveParents();
-      if (!hasCycleFrom(childId, effective)) continue;
-      // Removing a manual override would resurrect a superseded delegation edge that
-      // now forms a cycle (e.g. A->B delegated, B moved under C, A moved under B, C deleted).
-      // Detach the superseded delegation so the persisted effective parent graph stays acyclic.
-      const detached = {
-        ...delegation,
-        detached: true as const,
-        revision: delegation.revision + 1,
-        updatedAt: this.#now().toISOString(),
-      };
-      await this.#replaceDelegationFile(detached);
-      this.#setDelegation(delegation.delegationId, detached);
-    }
-  }
-
-  async removeThreadTreePlacement(
-    hostThreadId: HostThreadId,
-  ): Promise<StoredThreadTreePlacementV1 | null> {
+  async removeThreadTreePlacement(hostThreadId: HostThreadId) {
     this.#requireInitialized();
     return this.#enqueue(async () => {
-      const existing = this.#threadTreePlacements.get(hostThreadId);
-      if (!existing) return null;
-      const next = new Map(this.#threadTreePlacements);
-      next.delete(hostThreadId);
-      await this.#detachDelegationsCausingCycles(next, [hostThreadId]);
-      this.#threadTreePlacements = await writeThreadTreePlacementsFile(
-        this.#threadTreePlacementsPath,
-        next,
-      );
-      return cloneRecord(existing);
+      const res = await applyRemoveThreadTreePlacement(this.#placementContext(), hostThreadId);
+      if (!res) return null;
+      this.#threadTreePlacements = res.nextPlacements;
+      return cloneRecord(res.removed);
     });
   }
 
   async removeThreadTreePlacementsForThread(hostThreadId: HostThreadId): Promise<boolean> {
     this.#requireInitialized();
     return this.#enqueue(async () => {
-      const removedChildren: HostThreadId[] = [];
-      const next = new Map(this.#threadTreePlacements);
-      for (const [key, entry] of next) {
-        if (key === hostThreadId || entry.parentThreadId === hostThreadId) {
-          next.delete(key);
-          if (key !== hostThreadId) removedChildren.push(key);
-        }
-      }
-      if (next.size === this.#threadTreePlacements.size) return false;
-      await this.#detachDelegationsCausingCycles(next, removedChildren);
-      this.#threadTreePlacements = await writeThreadTreePlacementsFile(
-        this.#threadTreePlacementsPath,
-        next,
+      const next = await applyRemoveThreadTreePlacementsForThread(
+        this.#placementContext(),
+        hostThreadId,
       );
+      if (!next) return false;
+      this.#threadTreePlacements = next;
       return true;
     });
   }
@@ -1002,36 +841,9 @@ export class MappingStore {
         if (this.#records.has(input.hostThreadId)) {
           throw new MappingStoreError("DUPLICATE_THREAD_ID", "Host Thread ID already exists");
         }
-        const timestamp = this.#now().toISOString();
-        const record = storedThreadRecordV1Schema.parse({
-          formatVersion: 1,
-          revision: 1,
-          hostThreadId: input.hostThreadId,
-          createRequestId: input.createRequestId,
-          harnessId: input.harnessId,
-          ...(input.importSourceRef ? { importSourceRef: input.importSourceRef } : {}),
-          state: "creating",
-          cwd: input.cwd,
-          title: input.title ?? "",
-          archived: false,
-          transportModelId: input.transportModelId,
-          ephemeral: input.ephemeral,
-          historyMode: input.historyMode,
-          ...provisionalWorkspaceMetadata(input),
-          ...(input.forkSource ? { forkSource: input.forkSource } : {}),
-          ...(input.attachedToThreadId ? { attachedToThreadId: input.attachedToThreadId } : {}),
-          ...(input.inheritedTurnCount !== undefined
-            ? { inheritedTurnCount: input.inheritedTurnCount }
-            : {}),
-          ...(input.subagent ? { subagent: input.subagent } : {}),
-          ...(input.roleSnapshot ? { roleSnapshot: input.roleSnapshot } : {}),
-          ...(input.scheduleRef ? { scheduleRef: input.scheduleRef } : {}),
-          ...(input.showInSidebar !== undefined ? { showInSidebar: input.showInSidebar } : {}),
-          ...(input.pendingInjectedText ? { pendingInjectedText: input.pendingInjectedText } : {}),
-          turnMappings: [],
-          createdAt: timestamp,
-          updatedAt: timestamp,
-        }) as StoredThreadRecordV1;
+        const record = storedThreadRecordV1Schema.parse(
+          buildProvisionalThreadPayload(input, this.#now()),
+        ) as StoredThreadRecordV1;
         await this.#writeNew(record);
         result = cloneRecord(record);
       });
@@ -3145,53 +2957,22 @@ export class MappingStore {
     }
   }
 
+  #recordIndexes() {
+    return {
+      createRequests: this.#createRequests,
+      nativeSessions: this.#nativeSessions,
+      subagentsByParent: this.#subagentsByParent,
+      hostTurns: this.#hostTurns,
+      nativeTurns: this.#nativeTurns,
+    };
+  }
+
   #indexRecord(record: StoredThreadRecordV1): void {
-    this.#createRequests.set(record.createRequestId, record.hostThreadId);
-    if (record.nativeSessionRef && !record.subagent) {
-      this.#nativeSessions.set(nativeSessionKey(record.nativeSessionRef), record.hostThreadId);
-    }
-    if (record.subagent) {
-      let children = this.#subagentsByParent.get(record.subagent.parentHostThreadId);
-      if (!children) {
-        children = new Set();
-        this.#subagentsByParent.set(record.subagent.parentHostThreadId, children);
-      }
-      children.add(record.hostThreadId);
-    }
-    for (const mapping of record.turnMappings) {
-      this.#hostTurns.set(mapping.hostTurnId, record.hostThreadId);
-      this.#nativeTurns.set(nativeTurnKey(mapping), mapping.hostTurnId);
-    }
+    indexThreadRecord(this.#recordIndexes(), record);
   }
 
   #unindexRecord(record: StoredThreadRecordV1): void {
-    if (this.#createRequests.get(record.createRequestId) === record.hostThreadId) {
-      this.#createRequests.delete(record.createRequestId);
-    }
-    if (record.nativeSessionRef && !record.subagent) {
-      const key = nativeSessionKey(record.nativeSessionRef);
-      if (this.#nativeSessions.get(key) === record.hostThreadId) {
-        this.#nativeSessions.delete(key);
-      }
-    }
-    if (record.subagent) {
-      const children = this.#subagentsByParent.get(record.subagent.parentHostThreadId);
-      if (children) {
-        children.delete(record.hostThreadId);
-        if (children.size === 0) {
-          this.#subagentsByParent.delete(record.subagent.parentHostThreadId);
-        }
-      }
-    }
-    for (const mapping of record.turnMappings) {
-      if (this.#hostTurns.get(mapping.hostTurnId) === record.hostThreadId) {
-        this.#hostTurns.delete(mapping.hostTurnId);
-      }
-      const key = nativeTurnKey(mapping);
-      if (this.#nativeTurns.get(key) === mapping.hostTurnId) {
-        this.#nativeTurns.delete(key);
-      }
-    }
+    unindexThreadRecord(this.#recordIndexes(), record);
   }
 
   #enqueueThread<T>(hostThreadId: HostThreadId, operation: () => Promise<T>): Promise<T> {
@@ -3234,8 +3015,7 @@ export class MappingStore {
   }
 
   get #threadTreePlacementsPath(): string {
-    // Dedicated filename so legacy deprecated `thread-tree-placements.json` files are never resurrected.
-    return path.join(this.#directory, "thread-tree-manual-parents.json");
+    return path.join(this.#directory, THREAD_TREE_PLACEMENTS_FILE);
   }
 
   get #supersededSessionsPath(): string {

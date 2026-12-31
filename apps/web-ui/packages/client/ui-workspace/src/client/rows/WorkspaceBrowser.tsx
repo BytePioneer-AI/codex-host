@@ -38,10 +38,8 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import clsx from "clsx";
-import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import {
   AddIcon,
   FolderPlusIcon,
@@ -143,12 +141,9 @@ import {
   type SectionMovePayload,
 } from "./section-dnd.ts";
 import { useFinePointer, useSectionDrag } from "./use-section-drag.ts";
-import { canAttachSessionToParent, canDragSessionForNest } from "./thread-nest-drop.ts";
-import {
-  ThreadNestDragContext,
-  type ThreadNestDragController,
-  type ThreadNestDragState,
-} from "./ThreadNestDragContext.tsx";
+import { ThreadNestDragContext } from "./ThreadNestDragContext.tsx";
+import { useThreadNestDragController } from "./use-thread-nest-drag.ts";
+import { useStableRowDragRegistry } from "./use-stable-row-drag.ts";
 import { touchWorkspaceDropTarget } from "./use-touch-workspace-drag.ts";
 import { projectMoveTargets } from "../session-actions/project-move.ts";
 import {
@@ -257,189 +252,6 @@ interface WorkspaceDragState {
   workspaceId: WorkspaceId;
   overSection?: string | null;
   over: { id: WorkspaceId; half: "before" | "after" } | null;
-}
-
-interface StableRowDragMeta {
-  readonly accountKey: string;
-  readonly sessionId: SessionId;
-  readonly pinned: boolean;
-  readonly blank: boolean;
-  readonly canLocalReorder: boolean;
-  readonly canSectionDragRow: boolean;
-  readonly canProjectDragRow: boolean;
-}
-
-interface StableRowDragHandlers {
-  readonly start: () => void;
-  readonly hover: (half: "before" | "after") => void;
-  readonly clearHover: () => void;
-  readonly drop: (half: "before" | "after") => void;
-  readonly end: (copied?: boolean) => void;
-}
-
-interface CachedStableRowDrag {
-  readonly mode: "local" | "sectionOrProject";
-  readonly canDrag: boolean | undefined;
-  readonly active: boolean;
-  readonly marker: "before" | "after" | null;
-  readonly value: RowDragProps;
-}
-
-interface StableRowDragContext {
-  readonly drag: DragState | null;
-  readonly sectionDrag: ReturnType<typeof useSectionDrag>;
-  readonly dropCommitted: RefObject<boolean>;
-  readonly setDrag: Dispatch<SetStateAction<DragState | null>>;
-  readonly setProjectDrag?: Dispatch<
-    SetStateAction<{ sessionId: SessionId; over: WorkspaceId | null } | null>
-  >;
-  readonly commitDrag: (activeDrag: DragState, over: NonNullable<DragState["over"]>) => void;
-}
-
-/**
- * Stabilize per-row `RowDragProps` identity so `SessionNodeItem`'s `React.memo`
- * comparator (`prev.drag === next.drag`) stays valid during idle renders and
- * session selection switches. Callbacks read latest drag/row metadata through
- * refs and are allocated once per row key.
- */
-function useStableRowDragRegistry(
-  context: StableRowDragContext,
-  liveById: SessionListState["byId"],
-) {
-  const ctxRef = useRef(context);
-  ctxRef.current = context;
-  const metaRef = useRef(new Map<string, StableRowDragMeta>());
-  const handlersRef = useRef(new Map<string, StableRowDragHandlers>());
-  const cacheRef = useRef(new Map<string, CachedStableRowDrag>());
-
-  useEffect(() => {
-    for (const [key, meta] of metaRef.current) {
-      if (liveById[meta.sessionId] === undefined) {
-        metaRef.current.delete(key);
-        handlersRef.current.delete(key);
-        cacheRef.current.delete(key);
-      }
-    }
-  }, [liveById]);
-
-  const getHandlers = (key: string): StableRowDragHandlers => {
-    let handlers = handlersRef.current.get(key);
-    if (handlers !== undefined) return handlers;
-    handlers = {
-      start: () => {
-        const meta = metaRef.current.get(key);
-        if (meta === undefined) return;
-        const ctx = ctxRef.current;
-        if (meta.canProjectDragRow) {
-          ctx.setProjectDrag?.({ sessionId: meta.sessionId, over: null });
-        }
-        if (meta.canLocalReorder) {
-          (ctx.dropCommitted as { current: boolean }).current = false;
-          ctx.setDrag({
-            accountKey: meta.accountKey,
-            sessionId: meta.sessionId,
-            pinned: meta.pinned,
-            over: null,
-          });
-          if (meta.canSectionDragRow) ctx.sectionDrag.startFromUnsectioned(meta.sessionId);
-          else ctx.sectionDrag.end();
-        } else if (meta.canSectionDragRow) {
-          ctx.sectionDrag.startFromUnsectioned(meta.sessionId);
-        }
-      },
-      hover: (half) => {
-        const meta = metaRef.current.get(key);
-        if (meta === undefined || !meta.canLocalReorder) return;
-        const ctx = ctxRef.current;
-        const normalized = meta.blank ? "after" : half;
-        ctx.sectionDrag.clearHover();
-        ctx.setDrag((current) =>
-          current === null
-            ? current
-            : {
-                ...current,
-                over: { id: meta.sessionId, half: normalized },
-              },
-        );
-      },
-      clearHover: () => {
-        const ctx = ctxRef.current;
-        ctx.setDrag((current) => (current?.over ? { ...current, over: null } : current));
-      },
-      drop: (half) => {
-        const meta = metaRef.current.get(key);
-        if (meta === undefined || !meta.canLocalReorder) return;
-        const ctx = ctxRef.current;
-        const normalized = meta.blank ? "after" : half;
-        ctx.sectionDrag.end();
-        if (ctx.drag === null) return;
-        ctx.commitDrag(ctx.drag, { id: meta.sessionId, half: normalized });
-      },
-      end: (copied) => {
-        const meta = metaRef.current.get(key);
-        if (meta === undefined) return;
-        const ctx = ctxRef.current;
-        if (meta.canProjectDragRow) ctx.setProjectDrag?.(null);
-        if (meta.canLocalReorder) {
-          const canFinish = ctx.sectionDrag.canFinishLocalDrop(copied);
-          ctx.sectionDrag.end();
-          if (canFinish && ctx.drag?.over) ctx.commitDrag(ctx.drag, ctx.drag.over);
-          else ctx.setDrag(null);
-          (ctx.dropCommitted as { current: boolean }).current = false;
-        } else {
-          ctx.sectionDrag.end();
-        }
-      },
-    };
-    handlersRef.current.set(key, handlers);
-    return handlers;
-  };
-
-  return (
-    key: string,
-    meta: StableRowDragMeta,
-    active: boolean,
-    marker: "before" | "after" | null,
-  ): RowDragProps | undefined => {
-    metaRef.current.set(key, meta);
-    if (!meta.canLocalReorder && !meta.canSectionDragRow && !meta.canProjectDragRow) {
-      cacheRef.current.delete(key);
-      return undefined;
-    }
-    const mode: "local" | "sectionOrProject" = meta.canLocalReorder ? "local" : "sectionOrProject";
-    const canDrag = mode === "sectionOrProject" ? true : undefined;
-    const effectiveActive = mode === "local" ? active : false;
-    const effectiveMarker = mode === "local" ? marker : null;
-    const cached = cacheRef.current.get(key);
-    if (
-      cached !== undefined &&
-      cached.mode === mode &&
-      cached.canDrag === canDrag &&
-      cached.active === effectiveActive &&
-      cached.marker === effectiveMarker
-    ) {
-      return cached.value;
-    }
-    const handlers = getHandlers(key);
-    const value: RowDragProps = {
-      ...(canDrag === undefined ? {} : { canDrag }),
-      start: handlers.start,
-      active: effectiveActive,
-      marker: effectiveMarker,
-      hover: handlers.hover,
-      clearHover: handlers.clearHover,
-      drop: handlers.drop,
-      end: handlers.end,
-    };
-    cacheRef.current.set(key, {
-      mode,
-      canDrag,
-      active: effectiveActive,
-      marker: effectiveMarker,
-      value,
-    });
-    return value;
-  };
 }
 
 /** Resolve an insertion side across the Workspace header, descendants, and Sessions. */
@@ -843,25 +655,11 @@ function SessionTree({
       setDrag(null);
     },
   });
-  const nestDragStore = useMemo(
-    () => createSnapshotStore<ThreadNestDragState>({ sourceId: null, overTargetId: null }),
-    [],
-  );
-  const nestDragActive = useSyncExternalStore(
-    nestDragStore.subscribe,
-    () => nestDragStore.getSnapshot().sourceId !== null,
-    () => false,
-  );
   const sectionOrderState = useSidebarSectionOrder({
     persistedOrder: sectionOrder,
     keys: sectionOrderKeys,
     setOrder: setSectionOrder,
-    enabled:
-      workspaceReady &&
-      drag === null &&
-      workspaceDrag === null &&
-      !sectionDrag.active &&
-      !nestDragActive,
+    enabled: workspaceReady && drag === null && workspaceDrag === null && !sectionDrag.active,
     ready: workspaceReady,
     canPruneNativeSections,
   });
@@ -898,135 +696,25 @@ function SessionTree({
     () => new Set(rowState.archivedSessionIds),
     [rowState.archivedSessionIds],
   );
-  const nestEnabled = attachSessionToParent !== undefined && workspaceReady;
-  const nestDepsRef = useRef({
+  const { nestDragActive, nestDragController } = useThreadNestDragController({
+    enabled: attachSessionToParent !== undefined && workspaceReady,
     list,
     archivedIdSet,
     sectionedSessionIds: rowState.sectionedSessionIds,
-    sectionDrag,
-    threadView,
-    attachSessionToParent,
-  });
-  useLayoutEffect(() => {
-    nestDepsRef.current = {
-      list,
-      archivedIdSet,
-      sectionedSessionIds: rowState.sectionedSessionIds,
-      sectionDrag,
-      threadView,
-      attachSessionToParent,
-    };
-  });
-  useEffect(() => {
-    if (nestEnabled) return;
-    const current = nestDragStore.getSnapshot();
-    if (current.sourceId !== null || current.overTargetId !== null) {
-      nestDragStore.set({ sourceId: null, overTargetId: null });
-    }
-  }, [nestEnabled, nestDragStore]);
-  useEffect(() => {
-    if (!nestDragActive) return;
-    const sourceId = nestDragStore.getSnapshot().sourceId;
-    if (sourceId !== null && list.byId[sourceId] === undefined) {
-      nestDragStore.set({ sourceId: null, overTargetId: null });
-    }
-  }, [nestDragActive, nestDragStore, list.byId]);
-  useEffect(() => {
-    if (!nestDragActive) return;
-    const cancel = (): void => {
-      const current = nestDragStore.getSnapshot();
-      if (current.sourceId !== null || current.overTargetId !== null) {
-        nestDragStore.set({ sourceId: null, overTargetId: null });
-      }
+    onClearCompetingHover: () => {
+      setDrag((active) => (active?.over ? { ...active, over: null } : active));
+      setProjectDrag((active) => (active?.over ? { ...active, over: null } : active));
+      sectionDrag.clearHover();
+    },
+    onCancelCompetingDrags: () => {
       sessionDropCommitted.current = true;
       setDrag(null);
       setProjectDrag(null);
-      nestDepsRef.current.sectionDrag.end();
-    };
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") cancel();
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("blur", cancel);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("blur", cancel);
-    };
-  }, [nestDragActive, nestDragStore]);
-  const nestDragController = useMemo<ThreadNestDragController | null>(() => {
-    if (!nestEnabled) return null;
-    const clearNest = (): void => {
-      const current = nestDragStore.getSnapshot();
-      if (current.sourceId !== null || current.overTargetId !== null) {
-        nestDragStore.set({ sourceId: null, overTargetId: null });
-      }
-    };
-    return {
-      state: nestDragStore,
-      canDrag: (node) => {
-        const deps = nestDepsRef.current;
-        return canDragSessionForNest({
-          sessionId: node.id,
-          list: deps.list,
-          archivedSet: deps.archivedIdSet,
-        });
-      },
-      canDropUnder: (targetNode) => {
-        const sourceId = nestDragStore.getSnapshot().sourceId;
-        if (sourceId === null) return false;
-        const deps = nestDepsRef.current;
-        return canAttachSessionToParent({
-          sourceId,
-          targetId: targetNode.id,
-          list: deps.list,
-          archivedSet: deps.archivedIdSet,
-          ...(deps.sectionedSessionIds ? { sectionedSet: deps.sectionedSessionIds } : {}),
-        });
-      },
-      start: (sessionId) => {
-        nestDragStore.set({ sourceId: sessionId, overTargetId: null });
-      },
-      hover: (targetId) => {
-        const current = nestDragStore.getSnapshot();
-        if (current.sourceId === null) return;
-        if (targetId !== null) {
-          // Clear competing hover indicators so hovering a nested child row
-          // (where per-row reorder drag is undefined) cannot leave stale markers.
-          setDrag((active) => (active?.over ? { ...active, over: null } : active));
-          setProjectDrag((active) => (active?.over ? { ...active, over: null } : active));
-          nestDepsRef.current.sectionDrag.clearHover();
-        }
-        if (current.overTargetId === targetId) return;
-        nestDragStore.set({ sourceId: current.sourceId, overTargetId: targetId });
-      },
-      drop: (targetId, dropEffect) => {
-        const sourceId = nestDragStore.getSnapshot().sourceId;
-        clearNest();
-        if (sourceId === null || dropEffect === "copy") return;
-        const deps = nestDepsRef.current;
-        if (
-          !canAttachSessionToParent({
-            sourceId,
-            targetId,
-            list: deps.list,
-            archivedSet: deps.archivedIdSet,
-            ...(deps.sectionedSessionIds ? { sectionedSet: deps.sectionedSessionIds } : {}),
-          })
-        ) {
-          return;
-        }
-        // Cancel competing sidebar drags so dragend cannot commit a stale reorder.
-        sessionDropCommitted.current = true;
-        setDrag(null);
-        setProjectDrag(null);
-        deps.sectionDrag.end();
-        void deps.attachSessionToParent?.(sourceId, targetId).then((attached) => {
-          if (attached) deps.threadView.toggle(targetId, true);
-        });
-      },
-      end: clearNest,
-    };
-  }, [nestEnabled, nestDragStore]);
+      sectionDrag.end();
+    },
+    onToggleExpanded: (targetId, expanded) => threadView.toggle(targetId, expanded),
+    attachSessionToParent,
+  });
   const nativeDragActive =
     drag !== null || workspaceDrag !== null || sectionDrag.active || nestDragActive;
   useNativeDragAcceptance(

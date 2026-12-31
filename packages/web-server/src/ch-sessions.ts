@@ -1,4 +1,8 @@
 import { registerRealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
+import {
+  registerAttachThreadParentRpc,
+  registerDetachThreadParentRpc,
+} from "./ch-thread-tree-attach.ts";
 import { isRemoteHostCaller, type WorkspaceFileApplication } from "./workspace-file-actions.ts";
 import {
   extractStartedTurnId,
@@ -35,8 +39,6 @@ import { resolve } from "node:path";
 import {
   NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
-  THREAD_TREE_ATTACH_METHOD,
-  THREAD_TREE_DETACH_METHOD,
   THREAD_SECTION_CAPABILITY,
   THREAD_STEER_STRICT_TARGET_FIELD,
   THREAD_STEER_STRICT_TARGET_PARAM,
@@ -47,12 +49,7 @@ import {
   type ClientThreadSections,
   clientThreadSectionMoveSchema,
   desktopProjectPathKey,
-  clientThreadSectionMutationResultSchema,
-  clientThreadTreeAttachResultSchema,
-  clientThreadTreeDetachResultSchema,
   webThreadMarkdownRequestSchema,
-  webThreadTreeAttachRequestSchema,
-  webThreadTreeDetachRequestSchema,
   webTurnDiffsRequestSchema,
   webToolOutputReferenceSchema,
   encodeHarnessPluginRoute,
@@ -3123,203 +3120,41 @@ export class ChSessions {
       await this.readOwnership(id);
       return readThreadMarkdown(this.host, id);
     });
-    rpc.register("codexhost/attachThreadParent", async (args) => {
-      const parsed = webThreadTreeAttachRequestSchema.safeParse(requestOf(args));
-      if (!parsed.success)
-        throw new RpcError("session/attach-invalid", "Invalid attach Thread request.");
-      const id = this.id(parsed.data.sessionId);
-      const parentId = this.id(parsed.data.parentSessionId);
-      if (id === parentId)
-        throw new RpcError("session/attach-invalid", "Session cannot be attached under itself.");
-      if (this.drafts.has(id) || this.drafts.has(parentId)) {
-        return { attached: false, parentThreadId: parentId, previousParentThreadId: null };
-      }
-      const oldAncestors = this.tree.ancestorsOf(id);
-      const parentAncestors = this.tree.ancestorsOf(parentId);
-      const priorSnapshots = new Map<
-        string,
-        { row: ChThread | undefined; harness: string | undefined }
-      >();
-      for (const targetId of new Set([id, parentId, ...oldAncestors, ...parentAncestors])) {
-        priorSnapshots.set(targetId, {
-          row: this.rows.get(targetId),
-          harness: this.threads.harnessId(targetId),
-        });
-      }
-      let raw: unknown;
-      try {
-        raw = await this.host.request(THREAD_TREE_ATTACH_METHOD, {
-          threadId: id,
-          parentThreadId: parentId,
-        });
-      } catch (error) {
-        if (error instanceof RpcError) {
-          const hostCode = (error.details as { hostCode?: unknown } | undefined)?.hostCode;
-          if (hostCode === -32601)
-            throw new RpcError(
-              "session/attach-unsupported",
-              "Host does not support attaching Threads.",
-            );
-          if (/descendants|itself/i.test(error.message))
-            throw new RpcError("session/attach-cycle", error.message);
-          if (/remote peer/i.test(error.message))
-            throw new RpcError("session/attach-peer-forbidden", error.message);
-        }
-        throw error;
-      }
-      const result = clientThreadTreeAttachResultSchema.parse(raw);
-      for (const targetId of new Set([
-        id,
-        parentId,
-        ...oldAncestors,
-        ...(result.previousParentThreadId ? [result.previousParentThreadId] : []),
-      ])) {
-        const existing = priorSnapshots.get(targetId);
-        priorSnapshots.set(targetId, {
-          row: this.rows.get(targetId) ?? existing?.row,
-          harness: this.threads.harnessId(targetId) ?? existing?.harness,
-        });
-      }
-      const hadCatalog = this.publishedCatalog !== undefined;
-      let refreshed = false;
-      await this.refreshProjects()
-        .then(() => {
-          refreshed = true;
-        })
-        .catch(() => undefined);
-      if (result.attached && refreshed && !this.closed) {
-        const archived = new Set(this.workspaces.localArchivedSessionIds());
-        const newAncestors = this.tree.ancestorsOf(id);
-        const affectedIds = new Set<string>([
-          id,
-          parentId,
-          ...oldAncestors,
-          ...newAncestors,
-          ...(result.previousParentThreadId ? [result.previousParentThreadId] : []),
-        ]);
-        const publishFallbackRow = async (
-          targetId: string,
-          fallbackRow: ChThread | undefined,
-          fallbackHarness: string | undefined,
-        ) => {
-          if (archived.has(targetId) || (hadCatalog && this.publishedCatalog?.has(targetId)))
-            return;
-          let row = this.rows.get(targetId) ?? fallbackRow;
-          let harnessId = this.threads.harnessId(targetId) ?? fallbackHarness;
-          if (!row || !harnessId) {
-            const loaded = await this.readThread(targetId).catch(() => undefined);
-            if (loaded && loaded.thread.archived !== true) {
-              row = loaded.thread;
-              harnessId = loaded.harnessId;
-            }
-          }
-          if (!row || !harnessId || this.closed) return;
-          const restored = !this.rows.has(targetId);
-          if (restored) this.setRow(targetId, row);
-          if (!this.threads.hasHarness(targetId)) this.threads.setHarness(targetId, harnessId);
-          if (restored) await this.syncWorkspace().catch(() => undefined);
-          const currentArchived = new Set(this.workspaces.localArchivedSessionIds());
-          if (this.closed || currentArchived.has(targetId)) return;
-          const descendantCounts = this.computeDescendantCounts(currentArchived);
-          const log = this.threads.view(targetId)?.log;
-          if (log) {
-            for (const [key, value] of Object.entries(
-              this.catalogProjections(row, descendantCounts),
-            ))
-              log.setProjection(key, value);
-          } else {
-            this.publishDroppedCatalog(row, descendantCounts);
-          }
-          this.events.emit(
-            "api-session/added",
-            await this.summary(row, harnessId, descendantCounts),
-          );
-        };
-        for (const targetId of affectedIds) {
-          const prior = priorSnapshots.get(targetId);
-          await publishFallbackRow(targetId, prior?.row, prior?.harness);
-        }
-      }
-      return result;
-    });
-    rpc.register("codexhost/detachThreadParent", async (args) => {
-      const parsed = webThreadTreeDetachRequestSchema.safeParse(requestOf(args));
-      if (!parsed.success)
-        throw new RpcError("session/detach-invalid", "Invalid detach Thread request.");
-      const id = this.id(parsed.data.sessionId);
-      if (this.drafts.has(id)) return { detached: false, previousParentThreadId: null };
-      let priorRow = this.rows.get(id);
-      let priorHarness = this.threads.harnessId(id);
-      let raw: unknown;
-      try {
-        raw = await this.host.request(THREAD_TREE_DETACH_METHOD, { threadId: id });
-      } catch (error) {
-        if (error instanceof RpcError) {
-          const hostCode = (error.details as { hostCode?: unknown } | undefined)?.hostCode;
-          if (hostCode === -32601)
-            throw new RpcError(
-              "session/detach-unsupported",
-              "Host does not support detaching delegated Threads.",
-            );
-          if (/remote peer/i.test(error.message))
-            throw new RpcError("session/detach-peer-forbidden", error.message);
-        }
-        throw error;
-      }
-      const result = clientThreadTreeDetachResultSchema.parse(raw);
-      priorRow = this.rows.get(id) ?? priorRow;
-      priorHarness = this.threads.harnessId(id) ?? priorHarness;
-      const hadCatalog = this.publishedCatalog !== undefined;
-      let refreshed = false;
-      await this.refreshProjects()
-        .then(() => {
-          refreshed = true;
-        })
-        .catch(() => undefined);
-      if (
-        result.detached &&
-        refreshed &&
-        !this.closed &&
-        (!hadCatalog || !this.publishedCatalog?.has(id))
-      ) {
-        const archived = new Set(this.workspaces.localArchivedSessionIds());
-        if (!archived.has(id)) {
-          let row = this.rows.get(id) ?? priorRow;
-          let harnessId = this.threads.harnessId(id) ?? priorHarness;
-          if (!row || !harnessId) {
-            const loaded = await this.readThread(id).catch(() => undefined);
-            if (loaded && loaded.thread.archived !== true) {
-              row = loaded.thread;
-              harnessId = loaded.harnessId;
-            }
-          }
-          if (row && harnessId && !this.closed) {
-            const restored = !this.rows.has(id);
-            if (restored) this.setRow(id, row);
-            if (!this.threads.hasHarness(id)) this.threads.setHarness(id, harnessId);
-            if (restored) await this.syncWorkspace().catch(() => undefined);
-            const currentArchived = new Set(this.workspaces.localArchivedSessionIds());
-            if (!this.closed && !currentArchived.has(id)) {
-              const descendantCounts = this.computeDescendantCounts(currentArchived);
-              const log = this.threads.view(id)?.log;
-              if (log) {
-                for (const [key, value] of Object.entries(
-                  this.catalogProjections(row, descendantCounts),
-                ))
-                  log.setProjection(key, value);
-              } else {
-                this.publishDroppedCatalog(row, descendantCounts);
-              }
-              this.events.emit(
-                "api-session/added",
-                await this.summary(row, harnessId, descendantCounts),
-              );
-            }
-          }
-        }
-      }
-      return result;
-    });
+    const threadTreeRpcDeps = {
+      host: this.host,
+      id: (raw: string) => this.id(raw),
+      hasDraft: (id: string) => this.drafts.has(id),
+      ancestorsOf: (id: string) => this.tree.ancestorsOf(id),
+      getRow: (id: string) => this.rows.get(id),
+      setRow: (id: string, row: ChThread) => this.setRow(id, row),
+      hasRow: (id: string) => this.rows.has(id),
+      getHarness: (id: string) => this.threads.harnessId(id),
+      hasHarness: (id: string) => this.threads.hasHarness(id),
+      setHarness: (id: string, h: string) => this.threads.setHarness(id, h),
+      hasPublishedCatalog: () => this.publishedCatalog !== undefined,
+      isInPublishedCatalog: (id: string) => this.publishedCatalog?.has(id) ?? false,
+      isClosed: () => this.closed,
+      refreshProjects: () => this.refreshProjects(),
+      archivedSessionIds: () => this.workspaces.localArchivedSessionIds(),
+      readThread: (id: string) => this.readThread(id),
+      syncWorkspace: () => this.syncWorkspace(),
+      computeDescendantCounts: (archived: ReadonlySet<string>) =>
+        this.computeDescendantCounts(archived),
+      setCatalogProjections: (id: string, row: ChThread, counts: ReadonlyMap<string, number>) => {
+        const log = this.threads.view(id)?.log;
+        if (!log) return false;
+        for (const [k, v] of Object.entries(this.catalogProjections(row, counts)))
+          log.setProjection(k, v);
+        return true;
+      },
+      publishDroppedCatalog: (row: ChThread, counts: ReadonlyMap<string, number>) =>
+        this.publishDroppedCatalog(row, counts),
+      emitAdded: async (row: ChThread, h: string, counts: ReadonlyMap<string, number>) => {
+        this.events.emit("api-session/added", await this.summary(row, h, counts));
+      },
+    };
+    registerAttachThreadParentRpc(rpc, threadTreeRpcDeps);
+    registerDetachThreadParentRpc(rpc, threadTreeRpcDeps);
     rpc.register("codexhost/resumeInterruptedTurn", async (args) => {
       const { sessionId, turnId } = requestOf<{ sessionId: string; turnId: string }>(args);
       if (typeof sessionId !== "string" || !sessionId || typeof turnId !== "string" || !turnId)

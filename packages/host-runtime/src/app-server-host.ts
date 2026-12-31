@@ -3156,7 +3156,6 @@ export class AppServerHost {
     this.#skills?.start();
     this.#unwatchRoles?.();
     this.#unwatchRoles = this.#roles.watch(() => this.#notifyRolesChanged());
-    await this.#refreshRolesSummary();
     try {
       // The cache may be shared by several connections; each forwards changes to its clients.
       this.#unsubscribeAvailability = this.#options.availabilityCache?.subscribe((harnessId) => {
@@ -3168,6 +3167,7 @@ export class AppServerHost {
           .json({ method: HARNESS_INSPECTION_CHANGED_METHOD, params: { harnessId } })
           .catch((error) => this.#diagnose(error));
       });
+      void this.#refreshRolesSummary();
       // Only a forced account refresh publishes here; cached reads stay silent, so the
       // silent re-reads it triggers cannot feed back into another refresh.
       this.#unsubscribeAccountInspections = this.#accountInspections.subscribe((harnessId) => {

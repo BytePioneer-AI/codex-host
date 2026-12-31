@@ -92,7 +92,7 @@ describe("roles summary markdown", () => {
     expect(md).not.toContain("http");
     expect(roleSummaryStatus(undefined, catalog[0])).toBe("未安装");
     expect(
-      roleSummaryStatus({ slug: "planner", updatedAt: "2026-12-29T00:00:00.000Z" }, catalog[0]),
+      roleSummaryStatus({ slug: "planner", updatedAt: "2026-12-30T00:00:00.000Z" }, catalog[0]),
     ).toBe("已安装");
   });
 });

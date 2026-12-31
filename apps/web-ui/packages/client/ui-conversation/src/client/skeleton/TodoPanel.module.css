@@ -134,6 +134,11 @@
   );
 }
 
+.root[data-running="false"] .lead[data-status="in_progress"],
+.root[data-running="false"] .glyph[data-status="in_progress"] {
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .title {
   flex: 1 1 auto;
   min-width: 0;
@@ -246,6 +251,10 @@
 .item[data-status="in_progress"] .content {
   color: var(--dsw-alias-label-primary);
   font-weight: 500;
+}
+
+.root[data-running="false"] .item[data-status="in_progress"] .content {
+  font-weight: 400;
 }
 
 .glyph {

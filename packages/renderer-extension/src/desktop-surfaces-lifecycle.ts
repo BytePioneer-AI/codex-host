@@ -21,6 +21,11 @@ import {
 import { codexPagePath } from "./codex-schedule-navigation.js";
 import { desktopLabels } from "./desktop-surfaces-labels.js";
 import {
+  DESKTOP_SURFACE_HOST_BACKGROUND,
+  readColorScheme,
+  syncDesktopSurfaceTheme,
+} from "./desktop-surface-theme.js";
+import {
   HARNESS_PREFERENCES_UPDATED_EVENT,
   rendererHarnessPreferenceStatus,
   rendererHarnessPreferences,
@@ -713,18 +718,6 @@ function buildTitlebarCutoutClipPath(
   return `polygon(0px 0px, calc(100% - ${trailingCutout}px) 0px, calc(100% - ${trailingCutout}px) ${cutoutHeight}px, 100% ${cutoutHeight}px, 100% 100%, 0px 100%)`;
 }
 
-function readColorScheme(doc: Document | undefined): "light" | "dark" {
-  const root = doc?.documentElement;
-  if (!root) return "light";
-  const theme = root.getAttribute?.("data-theme");
-  if (theme === "dark" || theme === "light") return theme;
-  if (root.classList?.contains("dark")) return "dark";
-  if (root.classList?.contains("light")) return "light";
-  const computed = doc.defaultView?.getComputedStyle?.(root).colorScheme;
-  if (computed === "dark" || computed === "light") return computed;
-  return doc.defaultView?.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-
 function createRolesSvgIcon(doc: Document): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
   const svg = doc.createElementNS(ns, "svg");
@@ -1050,7 +1043,19 @@ export function installDesktopSurfacesLifecycle(
   };
   ownerWindow.addEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, syncShowGroupsFromPrefs);
 
+  const syncHostSurfaceThemes = (): void => {
+    const targets = {
+      mainSurface: findMainSurface(doc),
+      surfaceBacking: findSurfaceBacking(doc),
+      leftPanel: findDockedLeftPanel(doc),
+    };
+    const mainHost = activeKind !== "group-modal" ? hostContainer : null;
+    syncDesktopSurfaceTheme(doc, mainHost, targets);
+    syncDesktopSurfaceTheme(doc, sidebarHost, targets);
+  };
+
   const syncColorScheme = (): void => {
+    syncHostSurfaceThemes();
     const next = readColorScheme(doc);
     if (next === scheme) return;
     scheme = next;
@@ -1320,7 +1325,7 @@ export function installDesktopSurfacesLifecycle(
     returnBannerEl.style.height = "28px";
     returnBannerEl.style.padding = "0 4px 0 10px";
     returnBannerEl.style.background =
-      "var(--color-background-surface, light-dark(#ffffff, #23262b))";
+      "var(--app-color-background-elevated-primary-opaque, var(--color-background-surface, light-dark(#ffffff, #23262b)))";
     returnBannerEl.style.border =
       "1px solid var(--color-border-default, light-dark(rgba(0,0,0,0.12), rgba(255,255,255,0.14)))";
     returnBannerEl.style.boxShadow = "0 6px 20px rgba(0, 0, 0, 0.14)";
@@ -2193,7 +2198,7 @@ export function installDesktopSurfacesLifecycle(
     container.style.display = "block";
     container.style.overflow = "hidden";
     container.style.background =
-      kind === "group-modal" ? "transparent" : "var(--color-background-default, Canvas)";
+      kind === "group-modal" ? "transparent" : DESKTOP_SURFACE_HOST_BACKGROUND;
     if (kind !== "group-modal") {
       container.style.setProperty("-webkit-app-region", "no-drag");
     }
@@ -2203,6 +2208,7 @@ export function installDesktopSurfacesLifecycle(
     hostContainer = container;
     activeKind = kind;
     syncHostBounds();
+    syncHostSurfaceThemes();
     updateSelectionState();
 
     mountedHandle = runtime.mount(
@@ -2245,6 +2251,7 @@ export function installDesktopSurfacesLifecycle(
     const target = findSidebarGroupsInsertionPoint(scroll);
     target.parent.insertBefore(host, target.before);
     sidebarHost = host;
+    syncHostSurfaceThemes();
     sidebarHandle = runtime.mountGroupsSidebar(shadow, sharedAdapter, {
       isGroupMainActive: () => activeKind === "groups",
     });

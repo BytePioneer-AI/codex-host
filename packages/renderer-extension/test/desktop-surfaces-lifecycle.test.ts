@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  DESKTOP_SIDEBAR_BG_VAR,
+  DESKTOP_SURFACE_BG_VAR,
+  DESKTOP_SURFACE_HOST_BACKGROUND,
+  isOpaqueCssColor,
+} from "../src/desktop-surface-theme.js";
+import {
   DESKTOP_SURFACE_HOST_ATTRIBUTE,
   installDesktopSurfacesLifecycle,
   RETURN_TO_GROUP_BANNER_ATTRIBUTE,
@@ -67,6 +73,8 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
   afterEach(() => {
     delete window.__codexhostDesktopSurfacesV1;
     document.documentElement.removeAttribute("data-platform");
+    document.documentElement.removeAttribute("data-theme");
+    document.documentElement.removeAttribute("style");
     document.body.innerHTML = "";
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -2345,6 +2353,66 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
         delete (window.navigator as Navigator & { windowControlsOverlay?: unknown })
           .windowControlsOverlay;
       }
+    }
+  });
+
+  it("inherits Codex Desktop custom surface and sidebar backgrounds without pinning stale snapshots", async () => {
+    const { aside, main } = setupCodexDesktopDom();
+    document.documentElement.setAttribute("data-theme", "light");
+    document.documentElement.style.setProperty("--app-color-background-surface", "#cce8cf");
+    document.documentElement.style.setProperty("--app-color-background-surface-under", "#bedcc2");
+
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: () => ({ unmount() {} }),
+      mountGroupsSidebar: () => ({ unmount() {} }),
+    };
+
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => undefined,
+      openRoleDraft: async () => undefined,
+    });
+
+    try {
+      lifecycle.open("groups");
+      const host = document.querySelector<HTMLElement>(`[${DESKTOP_SURFACE_HOST_ATTRIBUTE}]`);
+      const sidebar = document.querySelector<HTMLElement>(`[${SIDEBAR_GROUPS_HOST_ATTRIBUTE}]`);
+      expect(host).not.toBeNull();
+      expect(sidebar).not.toBeNull();
+
+      // When Codex Desktop exposes `:root` surface tokens, the host uses live CSS inheritance
+      // (`var(--app-color-background-surface, ...)`) instead of pinning a static fallback color.
+      expect(host?.style.background).toBe(DESKTOP_SURFACE_HOST_BACKGROUND);
+      expect(host?.style.getPropertyValue(DESKTOP_SURFACE_BG_VAR)).toBe("");
+      expect(sidebar?.style.getPropertyValue(DESKTOP_SIDEBAR_BG_VAR)).toBe("");
+
+      // Removing `:root` custom properties falls back to computed opaque host element backgrounds.
+      document.documentElement.style.removeProperty("--app-color-background-surface");
+      document.documentElement.style.removeProperty("--app-color-background-surface-under");
+      main.style.backgroundColor = "rgb(204, 232, 207)";
+      aside.style.backgroundColor = "rgb(190, 220, 194)";
+      // Staying in light mode while updating `:root` style still re-syncs the surface fallback.
+      document.documentElement.style.setProperty("--codex-theme-revision", "2");
+      await Promise.resolve();
+      expect(host?.style.getPropertyValue(DESKTOP_SURFACE_BG_VAR)).toBe("rgb(204, 232, 207)");
+      expect(sidebar?.style.getPropertyValue(DESKTOP_SIDEBAR_BG_VAR)).toBe("rgb(190, 220, 194)");
+
+      // Transparent values never overwrite the fallback with invisible colors.
+      expect(isOpaqueCssColor("transparent")).toBe(false);
+      expect(isOpaqueCssColor("rgba(0, 0, 0, 0)")).toBe(false);
+      expect(isOpaqueCssColor("rgb(255 255 255 / 0%)")).toBe(false);
+      expect(isOpaqueCssColor("#00000000")).toBe(false);
+      expect(isOpaqueCssColor("rgb(204, 232, 207)")).toBe(true);
+
+      // Modal overlays remain transparent.
+      lifecycle.open("group-modal");
+      const modalHost = document.querySelector<HTMLElement>(`[${DESKTOP_SURFACE_HOST_ATTRIBUTE}]`);
+      expect(modalHost?.style.background).toBe("transparent");
+      expect(modalHost?.style.getPropertyValue(DESKTOP_SURFACE_BG_VAR)).toBe("");
+    } finally {
+      lifecycle.dispose();
     }
   });
 });

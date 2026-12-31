@@ -17,6 +17,7 @@ import {
 } from "./image-annotator-core.ts";
 import { computeWheelZoom, normalizeWheelDelta } from "./image-viewport-math.ts";
 import { useBackDismiss } from "./useModalLayer.ts";
+import { useLightboxImage } from "./useLightboxImage.ts";
 import { usePresenceExit } from "./usePresenceExit.ts";
 import css from "./ImageLightbox.module.css";
 
@@ -67,7 +68,7 @@ const LIGHTBOX_DBLCLICK_EPS = 1.01;
  * Bind touch pinch/pan, wheel/trackpad zoom, Shift+Wheel pan, zoomed mouse drag-pan,
  * and double-click zoom/reset onto a single shared (scale, x, y) transform state.
  */
-function bindLightboxGestures(view: HTMLElement, image: HTMLImageElement): () => void {
+function bindLightboxGestures(view: HTMLElement, image: HTMLElement): () => void {
   let scale = 1;
   let x = 0;
   let y = 0;
@@ -359,6 +360,7 @@ function bindLightboxGestures(view: HTMLElement, image: HTMLImageElement): () =>
  *
  * @param props.open - whether the lightbox is open (defaults to `true`).
  * @param props.src - the original image URL.
+ * @param props.thumbnailSrc - an optional list preview to retain until the original decodes.
  * @param props.alt - the image's alt text.
  * @param props.labels - dialog and close-control strings.
  * @param props.onClose - dismiss callback owned by the opener.
@@ -371,6 +373,7 @@ function bindLightboxGestures(view: HTMLElement, image: HTMLImageElement): () =>
 export function ImageLightbox({
   open = true,
   src,
+  thumbnailSrc,
   alt,
   labels,
   onClose,
@@ -382,6 +385,7 @@ export function ImageLightbox({
 }: {
   open?: boolean | undefined;
   src: string;
+  thumbnailSrc?: string | undefined;
   alt: string;
   labels: ImageLightboxLabels;
   onClose: () => void;
@@ -393,13 +397,13 @@ export function ImageLightbox({
 }) {
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const viewRef = useRef<HTMLDivElement | null>(null);
-  const imageRef = useRef<HTMLImageElement | null>(null);
+  const frameRef = useRef<HTMLDivElement | null>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
   const returnFocusTargetRef = useRef<HTMLElement | null>(returnFocusTarget ?? null);
   const navigationRef = useRef(navigation);
   const onCloseRef = useRef(onClose);
 
-  const activeOpen = open && (src !== "" || fallback !== undefined);
+  const activeOpen = open && (src !== "" || !!thumbnailSrc || fallback !== undefined);
   const [prevActiveOpen, setPrevActiveOpen] = useState(activeOpen);
   const [sessionId, setSessionId] = useState(activeOpen ? 1 : 0);
   const [annotatorActive, setAnnotatorActive] = useState(false);
@@ -424,6 +428,7 @@ export function ImageLightbox({
 
   interface LightboxSnapshot {
     readonly src: string;
+    readonly thumbnailSrc: string | undefined;
     readonly alt: string;
     readonly labels: ImageLightboxLabels;
     readonly annotate: ImageLightboxAnnotateProps | undefined;
@@ -433,9 +438,18 @@ export function ImageLightbox({
 
   const lastSnapshotRef = useRef<LightboxSnapshot | null>(null);
   const snapshot = activeOpen
-    ? { src, alt, labels, annotate, navigation, fallback }
+    ? { src, thumbnailSrc, alt, labels, annotate, navigation, fallback }
     : lastSnapshotRef.current;
-  const annotatable = snapshot?.annotate !== undefined && snapshot.src !== "";
+  const original = useLightboxImage(
+    mounted ? (snapshot?.src ?? "") : "",
+    false,
+    leaving ? undefined : onImageError,
+  );
+  const progressive = snapshot?.fallback !== undefined || !!snapshot?.thumbnailSrc;
+  const showOriginal = !!snapshot?.src && (!progressive || original.ready);
+  const preview = useLightboxImage(mounted ? (snapshot?.thumbnailSrc ?? "") : "", true);
+  const hasImage = showOriginal || (!!preview.props.src && preview.ready);
+  const annotatable = snapshot?.annotate !== undefined && showOriginal;
   const annotatorMounted = annotatable && annotatorActive;
   const nav = snapshot?.navigation;
   const overlayKey =
@@ -455,7 +469,7 @@ export function ImageLightbox({
     }
     overlayKeyRef.current = overlayKey;
     if (activeOpen) {
-      lastSnapshotRef.current = { src, alt, labels, annotate, navigation, fallback };
+      lastSnapshotRef.current = { src, thumbnailSrc, alt, labels, annotate, navigation, fallback };
     }
   });
   useEffect(() => {
@@ -472,11 +486,11 @@ export function ImageLightbox({
   useBackDismiss(closeRef, activeOpen, onClose);
 
   useEffect(() => {
-    if (!mounted || annotatorMounted) return;
-    // Keep the gesture state when a thumbnail is replaced by the original image.
-    if (viewRef.current && imageRef.current)
-      return bindLightboxGestures(viewRef.current, imageRef.current);
-  }, [annotatorMounted, mounted, snapshot?.src]);
+    if (!mounted || !hasImage || annotatorMounted) return;
+    // Bind to the slide, not either resolution of the image.
+    if (viewRef.current && frameRef.current)
+      return bindLightboxGestures(viewRef.current, frameRef.current);
+  }, [annotatorMounted, mounted, hasImage, overlayKey]);
 
   useEffect(() => {
     if (!activeOpen) return;
@@ -594,45 +608,58 @@ export function ImageLightbox({
           onClose();
         }}
       />
-      {snapshot.src !== "" ? (
-        <>
+      <div className={css.frame} ref={frameRef} hidden={!hasImage}>
+        {snapshot.src !== "" && (
           <img
-            ref={imageRef}
+            key={snapshot.src}
+            {...original.props}
+            style={preview.fitStyle}
             className={css.image}
-            src={snapshot.src}
+            hidden={!showOriginal}
             alt={snapshot.alt}
             draggable={false}
-            onError={leaving ? undefined : onImageError}
           />
-          {annotatorMounted && snapshot.annotate !== undefined && (
-            <ImageAnnotatorOverlay
-              key={activeOverlayKey}
-              imageRef={imageRef}
-              dialogRef={viewRef}
-              src={snapshot.src}
-              fileName={snapshot.annotate.fileName ?? snapshot.alt}
-              labels={snapshot.labels.annotator}
-              hasNavigation={nav !== undefined}
-              onInsert={snapshot.annotate.onInsert}
-              onReplace={snapshot.annotate.onReplace}
-              ensureOriginalReady={snapshot.annotate.ensureOriginalReady}
-              onCommittingChange={(next) => handleAnnotatorCommittingChange(activeOverlayKey, next)}
-              onLoadError={() => {
-                if (activeOpenRef.current && sessionIdRef.current === sessionId) {
-                  setAnnotatorActive(false);
-                }
-              }}
-              onClose={() => {
-                if (activeOpenRef.current && sessionIdRef.current === sessionId) {
-                  onCloseRef.current();
-                }
-              }}
-            />
-          )}
-        </>
-      ) : snapshot.fallback !== undefined ? (
+        )}
+        {!showOriginal && preview.props.src !== "" && (
+          <img
+            key={`preview:${preview.props.src}`}
+            {...preview.props}
+            style={preview.fitStyle}
+            className={css.image}
+            hidden={!preview.ready}
+            alt={snapshot.alt}
+            draggable={false}
+          />
+        )}
+      </div>
+      {annotatorMounted && snapshot.annotate !== undefined && (
+        <ImageAnnotatorOverlay
+          key={activeOverlayKey}
+          imageRef={original.props.ref}
+          dialogRef={viewRef}
+          src={snapshot.src}
+          fileName={snapshot.annotate.fileName ?? snapshot.alt}
+          labels={snapshot.labels.annotator}
+          hasNavigation={nav !== undefined}
+          onInsert={snapshot.annotate.onInsert}
+          onReplace={snapshot.annotate.onReplace}
+          ensureOriginalReady={snapshot.annotate.ensureOriginalReady}
+          onCommittingChange={(next) => handleAnnotatorCommittingChange(activeOverlayKey, next)}
+          onLoadError={() => {
+            if (activeOpenRef.current && sessionIdRef.current === sessionId) {
+              setAnnotatorActive(false);
+            }
+          }}
+          onClose={() => {
+            if (activeOpenRef.current && sessionIdRef.current === sessionId) {
+              onCloseRef.current();
+            }
+          }}
+        />
+      )}
+      {!hasImage && snapshot.fallback !== undefined && (
         <div className={css.fallback}>{snapshot.fallback}</div>
-      ) : null}
+      )}
       {annotatable && !annotatorActive && (
         <button
           type="button"

@@ -159,6 +159,7 @@ function GalleryHarness({
         next: "Next",
         loading: "Loading…",
         failed: "Failed",
+        retry: "Retry",
       },
     },
     createElement(
@@ -224,9 +225,20 @@ describe("ImageLightboxGalleryProvider", () => {
       expect(document.querySelector('[role="dialog"]')).not.toBeNull();
       expect(document.body.textContent).toContain("1 / 3");
       expect(loadOriginalFirst).toHaveBeenCalledTimes(1);
-      expect(document.querySelector<HTMLImageElement>('[role="dialog"] img')?.src).toContain(
-        "blob:first-original",
-      );
+      const visible = () =>
+        document.querySelector<HTMLImageElement>('[role="dialog"] img:not([hidden])');
+      const original = document.querySelector<HTMLImageElement>('img[src="blob:first-original"]')!;
+      const decoded = Promise.withResolvers<void>();
+      original.decode = () => decoded.promise;
+      await act(async () => {
+        document.querySelector('img[src="blob:first-thumb"]')?.dispatchEvent(new Event("load"));
+        original.dispatchEvent(new Event("load"));
+      });
+      expect(visible()?.src).toBe("blob:first-thumb");
+      expect(document.querySelector("[data-image-annotator-trigger]")).toBeNull();
+      await act(async () => decoded.resolve());
+      expect(visible()?.src).toBe("blob:first-original");
+      expect(document.querySelector("[data-image-annotator-trigger]")).not.toBeNull();
 
       // Navigate right -> second image; first original lease must be released
       await act(async () => {
@@ -238,6 +250,14 @@ describe("ImageLightboxGalleryProvider", () => {
       expect(document.querySelector<HTMLImageElement>('[role="dialog"] img')?.src).toContain(
         "blob:second-original",
       );
+      await act(async () => {
+        document.querySelector('img[src="blob:second-thumb"]')?.dispatchEvent(new Event("load"));
+        document
+          .querySelector('img[src="blob:second-original"]')
+          ?.dispatchEvent(new Event("error"));
+      });
+      expect(visible()?.src).toBe("blob:second-thumb");
+      expect(document.querySelector('[role="status"]')).toBeNull();
 
       // Navigate right -> third lazily-loaded image; second lease released
       await act(async () => {
@@ -249,6 +269,8 @@ describe("ImageLightboxGalleryProvider", () => {
       expect(document.querySelector<HTMLImageElement>('[role="dialog"] img')?.src).toContain(
         "blob:third-lazy",
       );
+      expect(visible()).toBeNull();
+      expect(document.querySelector('[role="status"]')?.textContent).toContain("Loading…");
 
       // Navigate left -> wraps back to second
       await act(async () => {
@@ -379,20 +401,15 @@ describe("ImageLightboxGalleryProvider", () => {
       const staleImg = document.querySelector<HTMLImageElement>('[role="dialog"] img');
       expect(staleImg?.src).toContain("blob:evicted-thumb");
 
-      // Simulate stale blob URL failing (may retry with a cache-busting URL before erroring).
+      // An evicted thumbnail alone isn't a terminal failure while the original is pending.
       await act(async () => {
         document
           .querySelector<HTMLImageElement>('[role="dialog"] img')
           ?.dispatchEvent(new Event("error", { bubbles: false }));
       });
-      const retriedImg = document.querySelector<HTMLImageElement>('[role="dialog"] img');
-      if (retriedImg !== null) {
-        await act(async () => {
-          retriedImg.dispatchEvent(new Event("error", { bubbles: false }));
-        });
-      }
-      expect(document.body.textContent).toContain("Failed");
-      expect(document.querySelector('[role="dialog"] img')).toBeNull();
+      expect(document.body.textContent).toContain("Loading…");
+      expect(document.body.textContent).not.toContain("Failed");
+      expect(document.querySelector('[role="dialog"] img:not([hidden])')).toBeNull();
 
       await act(async () => {
         deferred.resolve({ url: "blob:recovered-original", release });

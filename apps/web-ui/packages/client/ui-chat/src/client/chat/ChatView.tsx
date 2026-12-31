@@ -775,6 +775,7 @@ export function ChatView({
       ...fileImages.labels,
       previous: t("image.previous"),
       next: t("image.next"),
+      retry: t("image.retry"),
     }),
     [fileImages.labels, t],
   );

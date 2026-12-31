@@ -1,5 +1,6 @@
 .backdrop {
   --lightbox-titlebar-offset: var(--dsh-windows-titlebar-height, 0px);
+  --lightbox-max-height: calc(100vh - 80px - var(--lightbox-titlebar-offset));
   --lightbox-top-inset: calc(
     var(--lightbox-titlebar-offset) + max(20px, env(safe-area-inset-top, 20px))
   );
@@ -80,26 +81,40 @@
   animation: lightbox-fade-out 160ms var(--dsw-ease-in) both;
 }
 
+.frame {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  min-width: 0;
+  max-width: min(100%, 1600px);
+  animation: lightbox-zoom var(--dsw-duration-normal) var(--dsw-ease-out) backwards;
+}
+
+.frame[hidden],
+.image[hidden] {
+  display: none;
+}
+
 .image {
   position: relative;
-  max-width: min(100%, 1600px);
-  max-height: calc(100vh - 80px - var(--lightbox-titlebar-offset));
+  max-width: 100%;
+  max-height: var(--lightbox-max-height);
   object-fit: contain;
   border-radius: var(--dsw-radius-lg);
   background: var(--dsw-specific-input-major);
   border: 0;
   box-shadow: var(--dsw-elevation-prominent);
-  animation: lightbox-zoom 220ms var(--dsw-ease-out) backwards;
 }
 
-.image[data-zoomed="true"] {
+.frame[data-zoomed="true"] {
   cursor: grab;
   user-select: none;
   will-change: transform;
   animation: none;
 }
 
-.image[data-panning="true"] {
+.frame[data-panning="true"] {
   cursor: grabbing;
 }
 
@@ -110,15 +125,26 @@
   place-items: center;
 }
 
+.loading,
 .fallbackCard {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font: var(--dsw-font-xs-13);
+}
+
+.loading {
+  color: var(--dsw-alias-label-primary-foreground);
+}
+
+.fallbackCard {
+  flex-direction: column;
   max-width: min(420px, calc(100vw - 96px));
   padding: 12px 18px;
-  border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2-darkmode-thin);
   border-radius: var(--dsw-radius-lg);
   background: var(--dsw-specific-input-major);
   color: var(--dsw-alias-label-secondary);
-  font-size: var(--dsw-font-xs-13-font-size);
-  line-height: var(--dsw-font-xs-13-line-height);
   text-align: center;
   overflow-wrap: break-word;
   box-shadow: var(--dsw-elevation-panel);
@@ -227,6 +253,11 @@
 }
 
 @media (pointer: coarse) {
+  .fallbackCard button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
   .close,
   .navButton {
     width: 44px;
@@ -300,7 +331,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .mask,
-  .image,
+  .frame,
   .fallback,
   .backdrop[data-leaving="true"] .mask,
   .backdrop[data-leaving="true"] .image,

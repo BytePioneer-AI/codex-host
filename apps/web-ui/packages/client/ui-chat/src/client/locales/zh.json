@@ -191,6 +191,7 @@
   "image.next": "下一张 · →",
   "image.open": "查看大图",
   "image.previous": "上一张 · ←",
+  "image.retry": "重试",
   "json.truncated": "… 已截断，共 {total} 字符",
   "linkMenu.copy": "复制链接",
   "linkMenu.copyFailed": "无法复制链接",

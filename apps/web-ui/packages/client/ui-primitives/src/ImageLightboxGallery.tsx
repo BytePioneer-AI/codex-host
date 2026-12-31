@@ -19,6 +19,8 @@ import {
   type RefObject,
 } from "react";
 import { ImageLightbox, type ImageLightboxLabels } from "./ImageLightbox.tsx";
+import { Button } from "./Button.tsx";
+import { StateDot } from "./StateDot.tsx";
 import { routeAnnotatedFileToComposer } from "./image-annotator-core.ts";
 import {
   isLightboxRenderableImagePath,
@@ -60,6 +62,8 @@ export interface LightboxGalleryEntry {
   readonly key: string;
   /** Immediately displayable URL (thumbnail, blob, or resolved media URL), or `""` when lazy-loaded. */
   readonly src: string;
+  /** List thumbnail, separate from the URL used for matching and opening the original. */
+  readonly thumbnailSrc?: string | undefined;
   /** Display name / accessible alt text. */
   readonly alt: string;
   /** Filename used when exporting annotated images. */
@@ -99,6 +103,7 @@ export interface ImageLightboxGalleryLabels extends ImageLightboxLabels {
   readonly loading?: string | undefined;
   /** Error status shown when an image cannot be loaded. */
   readonly failed?: string | undefined;
+  readonly retry?: string | undefined;
 }
 
 export interface ImageLightboxGalleryContextValue {
@@ -210,7 +215,8 @@ export function ImageLightboxGalleryProvider({
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
   const [originalUrl, setOriginalUrl] = useState<string | null>(null);
   const [retryUrl, setRetryUrl] = useState<string | null>(null);
-  const [loadStatus, setLoadStatus] = useState<"idle" | "loading" | "error">("idle");
+  const [attempt, setAttempt] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const collectItemsRef = useRef(collectItems);
   const resolveFilePathRef = useRef(resolveFilePath);
@@ -247,6 +253,7 @@ export function ImageLightboxGalleryProvider({
       const merged: LightboxGalleryEntry = {
         ...matched,
         src: nextSrc,
+        thumbnailSrc: request.fallbackEntry?.thumbnailSrc ?? matched.thumbnailSrc,
         alt: request.alt && request.alt !== "" ? request.alt : matched.alt,
         fileName: request.fileName ?? matched.fileName,
         returnFocusTarget: openerFocusTarget ?? matched.returnFocusTarget,
@@ -364,57 +371,37 @@ export function ImageLightboxGalleryProvider({
     [],
   );
 
-  // Lazily load base URL (when scrolled out or RPC-backed) and upgrade to high-res original lease.
-  useEffect(() => {
+  // Clear the previous slide's URLs before paint, even if the next lease is slow.
+  useLayoutEffect(() => {
     setResolvedUrl(null);
     setOriginalUrl(null);
     setRetryUrl(null);
+    setLoadFailed(false);
     originalReadyPromiseRef.current = null;
-    if (activeEntry === null) {
-      setLoadStatus("idle");
-      return;
-    }
+    if (activeEntry === null) return;
 
     let alive = true;
     let urlLease: LightboxOriginalLease | null = null;
     let originalLease: LightboxOriginalLease | null = null;
 
-    const coldOriginalOnly =
-      activeEntry.src === "" &&
-      activeEntry.loadUrl === undefined &&
-      activeEntry.loadOriginal !== undefined;
-
     if (activeEntry.src === "" && activeEntry.loadUrl !== undefined) {
-      setLoadStatus("loading");
       void activeEntry
         .loadUrl()
         .then((result) => {
-          if (typeof result === "string") {
-            if (!alive) return;
-            setResolvedUrl(result);
-            setRetryUrl(null);
-            setLoadStatus("idle");
-            return;
-          }
           if (!alive) {
-            result.release();
+            if (typeof result !== "string") result.release();
             return;
           }
-          urlLease = result;
-          setResolvedUrl(result.url);
-          setRetryUrl(null);
-          setLoadStatus("idle");
+          if (typeof result !== "string") urlLease = result;
+          const url = typeof result === "string" ? result : result.url;
+          setResolvedUrl(url);
+          if (url === "" && !activeEntry.loadOriginal) setLoadFailed(true);
         })
         .catch(() => {
-          if (!alive) return;
-          setLoadStatus("error");
+          if (alive && !activeEntry.loadOriginal) setLoadFailed(true);
         });
-    } else if (coldOriginalOnly) {
-      setLoadStatus("loading");
-    } else if (activeEntry.src === "") {
-      setLoadStatus("error");
-    } else {
-      setLoadStatus("idle");
+    } else if (activeEntry.src === "" && !activeEntry.loadOriginal) {
+      setLoadFailed(true);
     }
 
     if (activeEntry.loadOriginal !== undefined) {
@@ -427,16 +414,13 @@ export function ImageLightboxGalleryProvider({
           }
           originalLease = resolved;
           setOriginalUrl(resolved.url);
-          setRetryUrl(null);
-          setLoadStatus("idle");
+          setLoadFailed(resolved.url === "");
           return resolved.url;
         })
         .catch(() => {
           if (!alive) return null;
-          if (coldOriginalOnly) {
-            setLoadStatus("error");
-          }
-          // Otherwise keep thumbnail or base URL if original fetch fails.
+          // A usable preview still takes precedence over the error surface.
+          setLoadFailed(true);
           return null;
         });
       originalReadyPromiseRef.current = pendingOriginal;
@@ -455,10 +439,12 @@ export function ImageLightboxGalleryProvider({
         originalLease = null;
       }
     };
-  }, [activeEntry]);
+  }, [activeEntry, attempt]);
 
-  const baseSrc = originalUrl ?? resolvedUrl ?? activeEntry?.src ?? "";
-  const effectiveSrc = loadStatus === "error" ? "" : (retryUrl ?? baseSrc);
+  const base = resolvedUrl ?? activeEntry?.src ?? "";
+  const baseSrc = activeEntry?.loadOriginal ? (originalUrl ?? "") : base;
+  const thumbnailSrc = activeEntry?.thumbnailSrc ?? (activeEntry?.loadOriginal ? base : undefined);
+  const effectiveSrc = loadFailed ? "" : (retryUrl ?? baseSrc);
 
   const handleImageError = useCallback(() => {
     if (activeEntry === null) return;
@@ -469,7 +455,7 @@ export function ImageLightboxGalleryProvider({
         return;
       }
     }
-    setLoadStatus("error");
+    setLoadFailed(true);
   }, [activeEntry, baseSrc, retryUrl]);
 
   const handleInsertAnnotated = useCallback(
@@ -509,16 +495,19 @@ export function ImageLightboxGalleryProvider({
 
   const totalCount = session?.items.length ?? 0;
   const displayAlt = activeEntry?.alt ?? "";
-  const fallbackNode =
-    session !== null && activeEntry !== null && effectiveSrc === "" ? (
-      <div className={css.fallbackCard} role="status">
-        <span>
-          {loadStatus === "error"
-            ? `${labels.failed ?? "Image preview unavailable"}${displayAlt ? ` · ${displayAlt}` : ""}`
-            : (labels.loading ?? displayAlt)}
-        </span>
-      </div>
-    ) : undefined;
+  const fallbackNode = loadFailed ? (
+    <div className={css.fallbackCard}>
+      <span role="status">{labels.failed ?? "Image preview unavailable"}</span>
+      <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>
+        {labels.retry ?? "Retry"}
+      </Button>
+    </div>
+  ) : (
+    <div className={css.loading} role="status">
+      <StateDot state="ongoing" size={20} inheritColor />
+      {labels.loading}
+    </div>
+  );
 
   return (
     <ImageLightboxGalleryContext.Provider value={contextValue}>
@@ -526,6 +515,7 @@ export function ImageLightboxGalleryProvider({
       <ImageLightbox
         open={session !== null && activeEntry !== null}
         src={effectiveSrc}
+        thumbnailSrc={thumbnailSrc}
         alt={displayAlt}
         labels={labels}
         onClose={close}

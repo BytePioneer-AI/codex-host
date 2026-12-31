@@ -537,6 +537,7 @@ const HttpGroupAttachmentImage = memo(function HttpGroupAttachmentImage({
       onClick={(event) =>
         onPreviewImage({
           url: originalUrl,
+          thumbnailSrc: useThumbnail ? displaySrc : undefined,
           name: item.name,
           galleryKey: `group-att:${item.attachmentId}`,
           ...(isSafeGroupFilePath(item.path) ? { filePath: item.path } : {}),

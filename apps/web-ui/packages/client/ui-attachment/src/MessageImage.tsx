@@ -432,6 +432,7 @@ export function MessageImage({
   }, [open, attachment, load]);
 
   const src = preview?.url ?? loaded;
+  const hasOriginal = attachment !== undefined && typeof load.loadOriginal === "function";
   const imgRef = useRef<HTMLImageElement | null>(null);
   const srcRef = useRef<string | null>(src);
   srcRef.current = src;
@@ -561,17 +562,15 @@ export function MessageImage({
       {gallery === null && (
         <ImageLightbox
           open={open && src !== null}
-          src={src === null ? "" : preview !== undefined ? preview.url : (originalSrc ?? src)}
+          src={hasOriginal ? (originalSrc ?? "") : (src ?? "")}
+          thumbnailSrc={hasOriginal ? (src ?? undefined) : undefined}
           alt={label}
           labels={labels.lightbox}
           onClose={close}
           annotate={{
             fileName: label,
             onInsert: (file) => routeAnnotatedFileToComposer(file, frameRef.current),
-            ensureOriginalReady:
-              attachment !== undefined && typeof load.loadOriginal === "function"
-                ? ensureOriginalReady
-                : undefined,
+            ensureOriginalReady: hasOriginal ? ensureOriginalReady : undefined,
           }}
         />
       )}

@@ -1129,7 +1129,7 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
         expect.objectContaining({ credentials: "same-origin" }),
       );
 
-      // Fire load on inline thumbnail, then click to open Lightbox -> Lightbox MUST use original URL, NOT blob:md-thumb-1!
+      // The preview must not replace the original URL used for full-resolution viewing.
       const inlineLocalImg = container.querySelectorAll("img")[1]!;
       await act(async () => {
         inlineLocalImg.dispatchEvent(new Event("load"));
@@ -1141,6 +1141,7 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
       const dialogImg = document.body.querySelector('[role="dialog"] img');
       expect(dialogImg?.getAttribute("src")).toBe(controlledUrl);
       expect(dialogImg?.getAttribute("src")).not.toBe("blob:md-thumb-1");
+      expect(document.querySelector('[role="dialog"] img[src="blob:md-thumb-1"]')).not.toBeNull();
     } finally {
       await act(async () => {
         root.unmount();

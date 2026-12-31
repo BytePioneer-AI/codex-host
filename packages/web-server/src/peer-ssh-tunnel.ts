@@ -859,6 +859,9 @@ export async function installRemoteCodexhost(
       });
       return { ok: false, message: failure.error };
     }
+    if (!result.stdout.includes(SSH_INSTALL_VERSION_MARKER)) {
+      return { ok: false, message: SCRIPT_NOT_RUN_MESSAGE };
+    }
 
     const installedVersion = parseMarkerValue(result.stdout, SSH_INSTALL_VERSION_MARKER);
 
@@ -963,6 +966,9 @@ export async function upgradeRemoteCodexhost(
       });
       return { ok: false, errorCode: failure.errorCode, message: failure.error };
     }
+    if (!result.stdout.includes(SSH_INSTALL_VERSION_MARKER)) {
+      return { ok: false, errorCode: "remote/ssh-failed", message: SCRIPT_NOT_RUN_MESSAGE };
+    }
 
     const installedVersion = parseMarkerValue(result.stdout, SSH_INSTALL_VERSION_MARKER);
     const restarted = result.stdout.includes(SSH_UPGRADE_RESTARTED_MARKER);
@@ -979,6 +985,10 @@ export async function upgradeRemoteCodexhost(
     askpassSession?.close();
   }
 }
+
+/** `StdinNull yes` in the user's SSH config leaves `sh -s` without a script, and it exits with 0. */
+const SCRIPT_NOT_RUN_MESSAGE =
+  "The remote host did not run the setup script; check that the SSH config does not set StdinNull";
 
 /** Allocate an ephemeral free TCP port on `127.0.0.1`. */
 export async function allocateFreeLoopbackPort(): Promise<number> {

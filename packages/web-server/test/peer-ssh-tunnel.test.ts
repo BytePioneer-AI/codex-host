@@ -1226,6 +1226,18 @@ it(
       ].join("\n"),
     );
     assert.equal(commands.length, 3);
+
+    // `StdinNull yes` in the SSH config: the remote shell gets no script and exits with 0.
+    const withoutStdin: SshSpawnFn = (binary, args, options) =>
+      spawnImpl(binary, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
+    const notRun = [
+      await installRemoteCodexhost(config, { askpass, spawnImpl: withoutStdin }),
+      await upgradeRemoteCodexhost(config, { spawnImpl: withoutStdin }),
+    ];
+    assert.deepEqual(
+      notRun.map((result) => result.ok),
+      [false, false],
+    );
     for (const command of commands) assert.doesNotMatch(command, /[\r\n'"]/u);
   },
 );

@@ -1138,4 +1138,89 @@ describe("group mid-turn final reply publishing", () => {
       rmSync(scopeDir, { recursive: true, force: true });
     }
   });
+
+  it("still publishes generated image attachments on turn completion when final text was already published mid-turn", async () => {
+    const fixture = createFixture();
+    fixtures.push(fixture);
+    await fixture.ready;
+
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+    const activeTurns = new Map<string, string>();
+    const knownThreads = new Map<
+      string,
+      {
+        threadId: ReturnType<typeof hostThreadIdSchema.parse>;
+        harnessId?: ReturnType<typeof harnessIdSchema.parse>;
+      }
+    >();
+    let seqTurn = 0;
+    let activeThreadId = "";
+    let activeTurnId = "";
+    const host = new GroupRoomHost({
+      dataDir: fixture.mappingStoreDirectory,
+      store: fixture.mappingStore,
+      getRole: async () => null,
+      getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+      createThread: async ({ harnessId }) => {
+        const threadId = hostThreadIdSchema.parse(`thread-img-${++seqTurn}-${harnessId}`);
+        knownThreads.set(threadId, { threadId, harnessId });
+        return { threadId };
+      },
+      startTurn: async (threadId, _context, claimWake) => {
+        if (!claimWake()) return null;
+        activeThreadId = threadId;
+        activeTurnId = `turn-img-${++seqTurn}`;
+        activeTurns.set(threadId, activeTurnId);
+        return activeTurnId;
+      },
+      activeTurn: (threadId) => activeTurns.get(threadId),
+      changed: () => {},
+      diagnose: () => {},
+    });
+
+    try {
+      const { room } = await host.create({
+        defaultCwd: "/synthetic",
+        members: [{ kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" }],
+      });
+      const [a] = room.members;
+      await host.post({
+        roomId: room.roomId,
+        content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} draw a chart`,
+      });
+      await vi.waitFor(() => expect(activeTurnId).not.toBe(""));
+
+      host.publishMidTurnFinal(activeThreadId, activeTurnId, "final-img-1", "Here is the chart");
+      await vi.waitFor(async () => {
+        const msgs = (await host.read({ roomId: room.roomId })).messages.filter(
+          (m) => m.senderHandle === "a",
+        );
+        expect(msgs.map((m) => m.content)).toEqual(["Here is the chart"]);
+      });
+
+      activeTurns.delete(activeThreadId);
+      host.turnCompleted(
+        activeThreadId,
+        activeTurnId,
+        () => ({ text: "Here is the chart", generatedImages: [pngBase64] }),
+        { finalItemId: "final-img-1" },
+      );
+
+      await vi.waitFor(async () => {
+        const msgs = (await host.read({ roomId: room.roomId })).messages.filter(
+          (m) => m.senderHandle === "a",
+        );
+        expect(msgs).toMatchObject([
+          { content: "Here is the chart" },
+          {
+            content: "",
+            attachments: [{ kind: "image", mediaType: "image/png", width: 1, height: 1 }],
+          },
+        ]);
+      });
+    } finally {
+      host.close();
+    }
+  });
 });

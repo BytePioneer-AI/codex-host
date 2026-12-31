@@ -1326,7 +1326,12 @@ describe("DeepSeek Harness Modern Web Remote connection", () => {
     Object.assign(child, { exitCode: 1 });
     child.emit("exit", 1, null);
 
-    expect(faulted).toHaveBeenCalledWith(expect.objectContaining({ code: "processExited" }));
+    expect(faulted).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: "processExited",
+        message: "DeepSeek Harness Web exited unexpectedly (code 1, signal null)",
+      }),
+    );
     expect(setup.killProcessTree).toHaveBeenCalledOnce();
     await expect(setup.connection.close()).resolves.toBeUndefined();
     expect(setup.killProcessTree).toHaveBeenCalledOnce();

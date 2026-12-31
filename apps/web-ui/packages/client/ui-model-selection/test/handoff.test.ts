@@ -34,57 +34,84 @@ describe("resolveHandoffPoint", () => {
     ).toEqual({ status: "unavailable" });
   });
 
-  it.each(["completed", "unknown"])("accepts a %s end in a single-Turn history", (kind) => {
+  it.each(["completed", "unknown", "max-tokens", "aborted", "interrupted", "error"])(
+    "accepts a %s end in a single-Turn history",
+    (kind) => {
+      expect(
+        resolveHandoffPoint(
+          { openState: "open", running: false },
+          {
+            hasMore: false,
+            entries: [{ event: { type: "turn/end", seq: 4, data: { reason: { kind } } } }],
+          },
+        ),
+      ).toEqual({ status: "ready" });
+    },
+  );
+
+  it.each(["completed", "aborted", "interrupted", "error"])(
+    "is ready without an explicit cut when the latest ended Turn is %s and a retry is running",
+    (kind) => {
+      expect(
+        resolveHandoffPoint(
+          { openState: "open", running: true },
+          {
+            hasMore: false,
+            entries: [
+              { event: { type: "turn/start", seq: 1 } },
+              { event: { type: "turn/end", seq: 4, data: { reason: { kind } } } },
+              { event: { type: "turn/start", seq: 5 } },
+            ],
+          },
+        ),
+      ).toEqual({ status: "ready" });
+    },
+  );
+
+  it.each(["aborted", "interrupted", "error", "max-tokens"])(
+    "keeps the latest %s end instead of falling back to an earlier completed Turn",
+    (latestKind) => {
+      expect(
+        resolveHandoffPoint(
+          { openState: "open", running: false },
+          {
+            hasMore: false,
+            entries: [
+              { event: { type: "turn/end", seq: 10, data: { reason: { kind: "completed" } } } },
+              { event: { type: "turn/end", seq: 20, data: { reason: { kind: latestKind } } } },
+            ],
+          },
+        ),
+      ).toEqual({ status: "ready" });
+    },
+  );
+
+  it.each(["completed", "unknown"])(
+    "cuts at the previous %s end after an ineligible trailing end",
+    (kind) => {
+      expect(
+        resolveHandoffPoint(
+          { openState: "open", running: false },
+          {
+            hasMore: false,
+            entries: [
+              { event: { type: "turn/end", seq: 10, data: { reason: { kind } } } },
+              { event: { type: "turn/end", seq: 20, data: { reason: { kind: "blocked" } } } },
+            ],
+          },
+        ),
+      ).toEqual({ status: "ready", atSeq: 10 });
+    },
+  );
+
+  it("distinguishes ineligible-only histories from a running retry", () => {
     expect(
       resolveHandoffPoint(
         { openState: "open", running: false },
         {
           hasMore: false,
-          entries: [{ event: { type: "turn/end", seq: 4, data: { reason: { kind } } } }],
-        },
-      ),
-    ).toEqual({ status: "ready" });
-  });
-
-  it("is ready without an explicit cut when the latest ended Turn completed", () => {
-    expect(
-      resolveHandoffPoint(
-        { openState: "open", running: true },
-        {
-          hasMore: false,
           entries: [
-            { event: { type: "turn/start", seq: 1 } },
-            { event: { type: "turn/end", seq: 4, data: { reason: { kind: "completed" } } } },
-            { event: { type: "turn/start", seq: 5 } },
-          ],
-        },
-      ),
-    ).toEqual({ status: "ready" });
-  });
-
-  it.each(["completed", "unknown"])("cuts at the previous %s end after an error", (kind) => {
-    expect(
-      resolveHandoffPoint(
-        { openState: "open", running: false },
-        {
-          hasMore: false,
-          entries: [
-            { event: { type: "turn/end", seq: 10, data: { reason: { kind } } } },
-            { event: { type: "turn/end", seq: 20, data: { reason: { kind: "error" } } } },
-          ],
-        },
-      ),
-    ).toEqual({ status: "ready", atSeq: 10 });
-  });
-
-  it("distinguishes failed or aborted histories from a running retry", () => {
-    expect(
-      resolveHandoffPoint(
-        { openState: "open", running: false },
-        {
-          hasMore: false,
-          entries: [
-            { event: { type: "turn/end", seq: 20, data: { reason: { kind: "aborted" } } } },
+            { event: { type: "turn/end", seq: 20, data: { reason: { kind: "blocked" } } } },
           ],
         },
       ),
@@ -95,7 +122,7 @@ describe("resolveHandoffPoint", () => {
         { openState: "open", running: false },
         {
           hasMore: false,
-          entries: [{ event: { type: "turn/end", seq: 20, data: { reason: { kind: "error" } } } }],
+          entries: [{ event: { type: "turn/end", seq: 20, data: {} } }],
         },
       ),
     ).toEqual({ status: "unavailable" });
@@ -106,7 +133,7 @@ describe("resolveHandoffPoint", () => {
         {
           hasMore: false,
           entries: [
-            { event: { type: "turn/end", seq: 20, data: { reason: { kind: "error" } } } },
+            { event: { type: "turn/end", seq: 20, data: { reason: { kind: "blocked" } } } },
             { event: { type: "turn/start", seq: 21 } },
           ],
         },
@@ -120,7 +147,9 @@ describe("resolveHandoffPoint", () => {
         { openState: "open", running: false },
         {
           hasMore: true,
-          entries: [{ event: { type: "turn/end", seq: 20, data: { reason: { kind: "error" } } } }],
+          entries: [
+            { event: { type: "turn/end", seq: 20, data: { reason: { kind: "blocked" } } } },
+          ],
         },
       ),
     ).toEqual({ status: "ready" });

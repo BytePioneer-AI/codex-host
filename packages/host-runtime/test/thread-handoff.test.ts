@@ -450,7 +450,7 @@ describe("thread-handoff packer", () => {
     ).toMatchObject({ ok: false, code: -32080 });
   });
 
-  it("treats only status === 'completed' as completed and rejects failed/interrupted boundaries", () => {
+  it("allows settled completed/failed/interrupted boundaries while keeping inProgress blocked and annotating non-completed turns", () => {
     const turns = [
       makeTurn(1, "Step one", "Done one", { status: "completed" }),
       makeTurn(2, "Step two", "Boom", { status: "failed" }),
@@ -466,39 +466,62 @@ describe("thread-handoff packer", () => {
     });
     expect(autoBoundary.ok).toBe(true);
     if (autoBoundary.ok) {
-      expect(autoBoundary.value.metadata.boundaryTurnNumber).toBe(1);
-      expect(autoBoundary.value.metadata.includedTurnNumbers).toEqual([1]);
+      const { contextText, metadata } = autoBoundary.value;
+      expect(metadata.boundaryTurnNumber).toBe(3);
+      expect(metadata.includedTurnNumbers).toEqual([1, 2, 3]);
+      expect(contextText).not.toContain("Turns: 3 completed");
+      expect(contextText).not.toContain("Recent Completed Turns");
+      expect(contextText).toContain("### Turn 2 [failed]");
+      expect(contextText).toContain("### Turn 3 [interrupted]");
     }
 
-    const recovered = buildThreadHandoffPackage({
+    const withTrailingActive = buildThreadHandoffPackage({
       sourceThreadId: "src",
       sourceHarnessId: harnessIdSchema.parse("pi"),
       targetHarnessId: harnessIdSchema.parse("codex"),
       cwd: "/work",
-      turns: [...turns, makeTurn(4, "Try again", "Done")],
+      turns: [...turns, makeTurn(4, "Still running", "", { status: "inProgress" })],
     });
-    expect(recovered.ok).toBe(true);
-    if (recovered.ok) {
-      const { contextText, metadata } = recovered.value;
-      expect(metadata.includedTurnNumbers).toEqual([1, 2, 3, 4]);
-      expect(contextText).not.toContain("Turns: 4 completed");
-      expect(contextText).not.toContain("Recent Completed Turns");
-      expect(contextText).toContain("### Turn 2 [failed]");
-      expect(contextText).toContain("### Turn 3 [interrupted]");
-      expect(contextText).toContain("### Turn 4\n");
+    expect(withTrailingActive.ok).toBe(true);
+    if (withTrailingActive.ok) {
+      expect(withTrailingActive.value.metadata.boundaryTurnNumber).toBe(3);
+      expect(withTrailingActive.value.metadata.includedTurnNumbers).toEqual([1, 2, 3]);
     }
 
-    for (const badId of ["turn-2", "turn-3"]) {
-      expect(
-        buildThreadHandoffPackage({
-          sourceThreadId: "src",
-          sourceHarnessId: harnessIdSchema.parse("pi"),
-          targetHarnessId: harnessIdSchema.parse("codex"),
-          cwd: "/work",
-          turns,
-          lastTurnId: badId,
-        }),
-      ).toMatchObject({ ok: false, code: -32602 });
+    for (const [turnId, expectedBoundary] of [
+      ["turn-2", 2],
+      ["turn-3", 3],
+    ] as const) {
+      const explicit = buildThreadHandoffPackage({
+        sourceThreadId: "src",
+        sourceHarnessId: harnessIdSchema.parse("pi"),
+        targetHarnessId: harnessIdSchema.parse("codex"),
+        cwd: "/work",
+        turns,
+        lastTurnId: turnId,
+      });
+      expect(explicit.ok).toBe(true);
+      if (explicit.ok) {
+        expect(explicit.value.metadata.boundaryTurnNumber).toBe(expectedBoundary);
+      }
+    }
+
+    const allNonCompletedSettled = buildThreadHandoffPackage({
+      sourceThreadId: "src",
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("codex"),
+      cwd: "/work",
+      turns: [
+        makeTurn(1, "Fail", "429 rate limit", { status: "failed" }),
+        makeTurn(2, "Abort", "", { status: "interrupted" }),
+      ],
+    });
+    expect(allNonCompletedSettled.ok).toBe(true);
+    if (allNonCompletedSettled.ok) {
+      expect(allNonCompletedSettled.value.metadata.boundaryTurnNumber).toBe(2);
+      expect(allNonCompletedSettled.value.metadata.includedTurnNumbers).toEqual([1, 2]);
+      expect(allNonCompletedSettled.value.contextText).toContain("### Turn 1 [failed]");
+      expect(allNonCompletedSettled.value.contextText).toContain("### Turn 2 [interrupted]");
     }
 
     expect(
@@ -507,12 +530,10 @@ describe("thread-handoff packer", () => {
         sourceHarnessId: harnessIdSchema.parse("pi"),
         targetHarnessId: harnessIdSchema.parse("codex"),
         cwd: "/work",
-        turns: [
-          makeTurn(1, "Fail", "Err", { status: "failed" }),
-          makeTurn(2, "Abort", "Cancelled", { status: "interrupted" }),
-        ],
+        turns: [...turns, makeTurn(4, "Active", "", { status: "inProgress" })],
+        lastTurnId: "turn-4",
       }),
-    ).toMatchObject({ ok: false, code: -32080 });
+    ).toMatchObject({ ok: false, code: -32602 });
   });
 
   it("caps Activity bytes so boundary Assistant conclusions survive and reports accurate includedTurnNumbers after oversized headers", () => {

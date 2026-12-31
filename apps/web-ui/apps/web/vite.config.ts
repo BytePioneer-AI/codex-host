@@ -7,6 +7,7 @@ import { defineConfig } from "vite";
 import type { Alias, Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { pdfCollections } from "../../packages/client/ui-sidebar-documentpreview/pdf-collections.ts";
+import { bundleArtifactReactRuntimeIife } from "../../scripts/artifact-react-runtime.ts";
 import { clientBuildEnvironmentDefines } from "../../scripts/client-build-environment.ts";
 import { windowPowerGatePostcssPlugin } from "./power-gate-postcss.ts";
 import { productWebBundleIsolation } from "./product-isolation.ts";
@@ -53,6 +54,29 @@ function clientDocumentTitle(): Plugin {
     name: "dsh-client-document-title",
     transformIndexHtml(html) {
       return html.replace("<title>CodexHost</title>", `<title>${title}</title>`);
+    },
+  };
+}
+
+/**
+ * Populate the lazy-loaded `web-react-runtime-chunk.ts` module with the minified offline
+ * React 19 + ReactDOMClient + JSX runtime IIFE so it ships as a standard hashed `/assets/`
+ * dynamic chunk with zero main-bundle bloat and universal distribution (local Web, Desktop
+ * Shell, Relay v2, subpath reverse proxies, PWA Service Worker, and Vite watch/dev).
+ */
+function inlineArtifactReactRuntimeChunk(): Plugin {
+  const TARGET_SUFFIX =
+    "/packages/client/ui-codexhost/src/client/artifacts/viewer/web-react-runtime-chunk.ts";
+  let cachedRuntime: Promise<string> | undefined;
+  return {
+    name: "dsh-artifact-react-runtime",
+    enforce: "pre",
+    async load(id) {
+      const clean = (id.split("?")[0] ?? "").replaceAll("\\", "/");
+      if (!clean.endsWith(TARGET_SUFFIX)) return null;
+      cachedRuntime ??= bundleArtifactReactRuntimeIife(WEB_UI_ROOT);
+      const code = await cachedRuntime;
+      return `export const ARTIFACT_REACT_RUNTIME_CODE = ${JSON.stringify(code)};\n`;
     },
   };
 }
@@ -365,6 +389,7 @@ export default defineConfig({
   plugins: [
     rejectStandaloneServe(),
     clientDocumentTitle(),
+    inlineArtifactReactRuntimeChunk(),
     isolateExternalUiPrimitivesBridge(),
     stripLegacyKatexFonts(),
     pdfCollections,

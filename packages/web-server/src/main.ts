@@ -633,6 +633,7 @@ if (!values["safe-mode"]) {
           "/icon-512.png",
           "/sw.js",
           "/codexhost-settings.js",
+          "/artifact-react-runtime.js",
           SIDEBAR_BROWSER_PATH,
         ].map((path) => ({ kind: "exact" as const, path })),
       ],
@@ -1526,7 +1527,8 @@ const server = createWebServer((request, response) => {
         : undefined,
       pathname === "/sw.js" ||
         pathname === "/manifest.webmanifest" ||
-        pathname === "/codexhost-settings.js",
+        pathname === "/codexhost-settings.js" ||
+        pathname === "/artifact-react-runtime.js",
     );
   })().catch((error: unknown) => {
     console.error("[http] request failed", error);

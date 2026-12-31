@@ -11,6 +11,7 @@ import {
   ARTIFACT_ID_PATTERN,
   ARTIFACT_REPLY_ID_PATTERN,
 } from "@codexhost/shared-contracts";
+import { computeLineDiffStats } from "../src/artifacts/diff.js";
 import { ArtifactsStore, ArtifactsStoreError } from "../src/index.js";
 
 const tempDirs: string[] = [];
@@ -29,6 +30,11 @@ afterEach(async () => {
 });
 
 describe("ArtifactsStore", () => {
+  it("counts terminated lines without adding a phantom line", () => {
+    expect(computeLineDiffStats("", "one\n")).toEqual({ additions: 1, deletions: 0 });
+    expect(computeLineDiffStats("one\r\n\r\n", "")).toEqual({ additions: 0, deletions: 2 });
+  });
+
   it("creates, reads, lists, patches atomically, diffs, renames, and restores versions with CAS reuse", async () => {
     const root = await makeTempDir();
     let nowMs = Date.parse("2026-06-01T10:00:00.000Z");

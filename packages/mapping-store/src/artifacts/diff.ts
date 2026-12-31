@@ -33,7 +33,8 @@ export function looksBinaryBuffer(buffer: Buffer): boolean {
 
 function splitLines(text: string): string[] {
   if (text.length === 0) return [];
-  return text.replace(/\r\n/gu, "\n").split("\n");
+  const normalized = text.replace(/\r\n/gu, "\n");
+  return (normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized).split("\n");
 }
 
 /**

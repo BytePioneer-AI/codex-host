@@ -1132,7 +1132,11 @@ export function renderRendererModelPicker(
   else if (control.fast.button.parentElement !== control.root)
     control.root.prepend(control.fast.button);
   if (shouldCloseRendererModelPicker(view) && !keepOpenMenu) control.close();
-  else if (modelSelectionDisabled && !keepOpenMenu && popoverOpen(control.modelMenu)) {
+  else if (
+    view.modelSelectionSupported === false &&
+    !keepOpenMenu &&
+    popoverOpen(control.modelMenu)
+  ) {
     control.modelMenu.hidePopover();
   }
   control.modelButton.disabled = modelSelectionDisabled;

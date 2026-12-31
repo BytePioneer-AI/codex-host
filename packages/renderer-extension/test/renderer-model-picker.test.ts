@@ -586,6 +586,69 @@ describe("Renderer combined Model and Thinking picker presentation", () => {
       control.dispose();
     }
   });
+
+  it("keeps the model submenu open during selecting and closes it when modelSelectionSupported becomes false", () => {
+    const baseView: RendererModelControlView = {
+      status: "ready",
+      catalog: catalog(["low", "high"]),
+      selected: model,
+      selectedThinkingOptionId: harnessThinkingOptionIdSchema.parse("low"),
+      modelSelectionSupported: true,
+      thinkingSelectionSupported: true,
+    };
+    const control = mountRendererModelPicker("model-submenu-selecting", vi.fn(), vi.fn());
+    let mainOpen = false;
+    let modelOpen = false;
+    const patchPopover = (
+      element: HTMLElement,
+      get: () => boolean,
+      set: (next: boolean) => void,
+    ) => {
+      element.removeAttribute("popover");
+      const matches = element.matches.bind(element);
+      element.matches = ((selector: string) =>
+        selector === ":popover-open" ? get() : matches(selector)) as typeof element.matches;
+      element.showPopover = () => set(true);
+      element.hidePopover = () => set(false);
+    };
+    patchPopover(
+      control.menu,
+      () => mainOpen,
+      (next) => {
+        mainOpen = next;
+      },
+    );
+    patchPopover(
+      control.modelMenu,
+      () => modelOpen,
+      (next) => {
+        modelOpen = next;
+      },
+    );
+
+    try {
+      renderRendererModelPicker(control, baseView, true, "pi");
+      control.trigger.click();
+      control.modelButton.click();
+      expect(mainOpen).toBe(true);
+      expect(modelOpen).toBe(true);
+
+      renderRendererModelPicker(control, { ...baseView, status: "selecting" }, true, "pi");
+      expect(mainOpen).toBe(true);
+      expect(modelOpen).toBe(true);
+
+      renderRendererModelPicker(
+        control,
+        { ...baseView, modelSelectionSupported: false },
+        true,
+        "pi",
+      );
+      expect(mainOpen).toBe(true);
+      expect(modelOpen).toBe(false);
+    } finally {
+      control.dispose();
+    }
+  });
 });
 
 describe("Renderer Model selection rejection notice", () => {

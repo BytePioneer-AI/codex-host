@@ -10,6 +10,7 @@ import {
   computeReconnectDelayMs,
 } from "../src/index.js";
 import {
+  consumeStreamingMuseChunk,
   extractCleanedAssistantText,
   parseHistoryMessages,
   stripMuseInlinePlaceholders,
@@ -389,8 +390,20 @@ describe("Meta Muse pure-Node Noise_XX + Protobuf + Gateway protocol", () => {
     ).toBe("Hello");
     expect(extractCleanedAssistantText({ status: "completed" })).toBeUndefined();
     expect(extractCleanedAssistantText({ text: "[[hatch_widget:widget-pending]]" })).toBe("");
+    expect(
+      extractCleanedAssistantText({
+        text: "[[hatch_widget:widget-pending]]",
+        content: "Real content",
+      }),
+    ).toBe("Real content");
+    expect(
+      extractCleanedAssistantText({
+        text: "[[hatch_widget:widget-pending]]",
+        transcript: { messages: [{ role: "assistant", text: "From transcript" }] },
+      }),
+    ).toBe("From transcript");
 
-    const parsed = parseHistoryMessages({
+    const parsedFallback = parseHistoryMessages({
       result: {
         chat_events: [
           {
@@ -398,7 +411,7 @@ describe("Meta Muse pure-Node Noise_XX + Protobuf + Gateway protocol", () => {
             role: "assistant",
             message_id: "a-empty-widget",
             seq: 1,
-            display_text: "Draft",
+            display_text: "Real reply",
             payload: {
               role: "assistant",
               status: "completed",
@@ -406,9 +419,81 @@ describe("Meta Muse pure-Node Noise_XX + Protobuf + Gateway protocol", () => {
               text: "[[hatch_widget:widget-pending]]",
             },
           },
+          {
+            event_name: "message.assistant",
+            role: "assistant",
+            message_id: "a-truly-empty-widget",
+            seq: 2,
+            display_text: "[[hatch_widget:widget-pending]]",
+            payload: {
+              role: "assistant",
+              status: "completed",
+              message_id: "a-truly-empty-widget",
+              text: "[[hatch_widget:widget-pending]]",
+            },
+          },
         ],
       },
     });
-    expect(parsed[0]?.text).toBe("");
+    expect(parsedFallback[0]?.text).toBe("Real reply");
+    expect(parsedFallback[1]?.text).toBe("");
+  });
+
+  it("consumes streaming chunks monotonically across split brackets, newlines, and widget markers", () => {
+    const run = (chunks: string[]) => {
+      let raw = "";
+      let emittedRawLen = 0;
+      let text = "";
+      let trimOverlapAfterMarker = false;
+      const steps: string[] = [];
+      for (const delta of chunks) {
+        raw += delta;
+        const result = consumeStreamingMuseChunk(raw.slice(emittedRawLen), {
+          previousText: text,
+          trimOverlapAfterMarker,
+        });
+        emittedRawLen += result.consumedLength;
+        trimOverlapAfterMarker = result.removedTrailingMarker;
+        if (result.text) text += result.text;
+        steps.push(result.text);
+      }
+      return { text, pending: raw.slice(emittedRawLen), steps };
+    };
+
+    expect(run(["Intro\n\n", "[", "docs](https://muse.ai)"])).toEqual({
+      text: "Intro\n\n[docs](https://muse.ai)",
+      pending: "",
+      steps: ["Intro\n\n", "", "[docs](https://muse.ai)"],
+    });
+
+    expect(run(["Keep me\n\n[", "[hatch_widget:widget-pending]]", "\n\nAfter"])).toEqual({
+      text: "Keep me\n\nAfter",
+      pending: "",
+      steps: ["Keep me", "", "\n\nAfter"],
+    });
+
+    expect(run(["First\n", "[[hatch_widget:a]]", "\n\nSecond"])).toEqual({
+      text: "First\n\nSecond",
+      pending: "",
+      steps: ["First\n", "", "\nSecond"],
+    });
+
+    expect(run(["Hello\n\n", "[[hatch_widget:a]]", "\n\nWorld"])).toEqual({
+      text: "Hello\n\nWorld",
+      pending: "",
+      steps: ["Hello\n\n", "", "World"],
+    });
+
+    expect(run(["Before ", "[[hatch_widget:a]]", ", after"])).toEqual({
+      text: "Before , after",
+      pending: "",
+      steps: ["Before ", "", ", after"],
+    });
+
+    expect(run(["First\n\n[[hatch_widget:a]]\n\n[", "[hatch_widget:b]]\n\nWorld"])).toEqual({
+      text: "First\n\nWorld",
+      pending: "",
+      steps: ["First", "\n\nWorld"],
+    });
   });
 });

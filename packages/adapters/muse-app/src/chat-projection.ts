@@ -148,7 +148,12 @@ function findTrailingPendingWidgetMarkerStart(text: string): number {
   return -1;
 }
 
-function removeSpanWithLocalWhitespace(text: string, start: number, end: number): string {
+function removeSpanWithLocalWhitespace(
+  text: string,
+  start: number,
+  end: number,
+  atMessageStart = true,
+): string {
   let lineWsStart = start;
   while (lineWsStart > 0 && (text[lineWsStart - 1] === " " || text[lineWsStart - 1] === "\t")) {
     lineWsStart -= 1;
@@ -188,7 +193,7 @@ function removeSpanWithLocalWhitespace(text: string, start: number, end: number)
       }
     }
 
-    if (nlBeforeStart === 0) return text.slice(nlAfterEnd);
+    if (nlBeforeStart === 0 && atMessageStart) return text.slice(nlAfterEnd);
     if (nlAfterEnd === text.length) return text.slice(0, nlBeforeStart);
     const keptBreaks = breakUnit.repeat(Math.min(Math.max(beforeCount, afterCount), 2));
     return text.slice(0, nlBeforeStart) + keptBreaks + text.slice(nlAfterEnd);
@@ -207,6 +212,105 @@ function removeSpanWithLocalWhitespace(text: string, start: number, end: number)
     return text.slice(0, lineWsStart) + text.slice(lineWsEnd);
   }
   return text.slice(0, start) + text.slice(end);
+}
+
+const TRAILING_WIDGET_MARKER_RE = /\[\[hatch_widget:[^\]\r\n]+\]\][ \t\r\n]*$/u;
+
+export interface StreamingMuseChunkResult {
+  readonly text: string;
+  readonly consumedLength: number;
+  readonly removedTrailingMarker: boolean;
+}
+
+function countTrailingLineBreaks(text: string): number {
+  let index = text.length;
+  let count = 0;
+  while (index > 0 && text[index - 1] === "\n") {
+    index -= index >= 2 && text[index - 2] === "\r" ? 2 : 1;
+    count += 1;
+  }
+  return count;
+}
+
+function trimPostMarkerOverlap(previousText: string, nextText: string): string {
+  if (!previousText || !nextText) return nextText;
+  let out = nextText;
+  const prevBreaks = countTrailingLineBreaks(previousText);
+  if (prevBreaks > 0) {
+    let allowedBreaks = Math.max(0, 2 - prevBreaks);
+    let keepPrefixEnd = 0;
+    let cursor = 0;
+    while (cursor < out.length) {
+      let step = 0;
+      if (out[cursor] === "\n") step = 1;
+      else if (out[cursor] === "\r" && out[cursor + 1] === "\n") step = 2;
+      else break;
+      if (allowedBreaks > 0) {
+        allowedBreaks -= 1;
+        keepPrefixEnd = cursor + step;
+      }
+      cursor += step;
+    }
+    if (cursor > keepPrefixEnd) {
+      out = out.slice(0, keepPrefixEnd) + out.slice(cursor);
+    }
+  } else if (previousText.endsWith(" ") || previousText.endsWith("\t")) {
+    out = out.replace(/^[ \t]+/u, "");
+  }
+  return out;
+}
+
+/**
+ * Incrementally cleans only the unemitted streaming suffix so already-emitted text stays
+ * strictly monotonic and never triggers mid-stream `text.replace` updates.
+ */
+export function consumeStreamingMuseChunk(
+  pendingRaw: string,
+  options?: {
+    readonly previousText?: string | undefined;
+    readonly trimOverlapAfterMarker?: boolean | undefined;
+  },
+): StreamingMuseChunkResult {
+  if (!pendingRaw) {
+    return { text: "", consumedLength: 0, removedTrailingMarker: false };
+  }
+  const previousText = options?.previousText ?? "";
+  const pendingStart = findTrailingPendingWidgetMarkerStart(pendingRaw);
+  let holdStart = pendingRaw.length;
+  if (pendingStart >= 0) {
+    holdStart = pendingStart;
+    while (holdStart > 0 && /[ \t\r\n]/u.test(pendingRaw[holdStart - 1]!)) {
+      holdStart -= 1;
+    }
+  }
+  const readyRaw = pendingRaw.slice(0, holdStart);
+  if (!readyRaw) {
+    return {
+      text: "",
+      consumedLength: 0,
+      removedTrailingMarker: Boolean(options?.trimOverlapAfterMarker),
+    };
+  }
+  const atMessageStart = previousText.length === 0;
+  let cleaned = readyRaw;
+  let removedAny = false;
+  let match: RegExpExecArray | null;
+  while ((match = MUSE_HATCH_WIDGET_MARKER_RE.exec(cleaned)) !== null) {
+    removedAny = true;
+    cleaned = removeSpanWithLocalWhitespace(
+      cleaned,
+      match.index,
+      match.index + match[0].length,
+      atMessageStart,
+    );
+  }
+  if (options?.trimOverlapAfterMarker && previousText) {
+    cleaned = trimPostMarkerOverlap(previousText, cleaned);
+  }
+  const endsWithMarker = removedAny && TRAILING_WIDGET_MARKER_RE.test(readyRaw);
+  const removedTrailingMarker =
+    endsWithMarker || (cleaned.length === 0 && Boolean(options?.trimOverlapAfterMarker));
+  return { text: cleaned, consumedLength: holdStart, removedTrailingMarker };
 }
 
 /**
@@ -234,9 +338,7 @@ export function stripMuseInlinePlaceholders(
   return cleaned;
 }
 
-function extractRawAssistantText(payload: Record<string, unknown>): string | undefined {
-  const direct = firstStr(payload.text, payload.content, payload.final_text);
-  if (direct) return direct;
+function extractTranscriptAssistantText(payload: Record<string, unknown>): string | undefined {
   const transcript = asObj(payload.transcript);
   const messages = Array.isArray(transcript.messages) ? transcript.messages : [];
   const chunks: string[] = [];
@@ -263,8 +365,20 @@ function extractRawAssistantText(payload: Record<string, unknown>): string | und
 }
 
 export function extractCleanedAssistantText(payload: Record<string, unknown>): string | undefined {
-  const raw = extractRawAssistantText(payload);
-  return raw === undefined ? undefined : stripMuseInlinePlaceholders(raw);
+  let sawRaw = false;
+  for (const value of [payload.text, payload.content, payload.final_text]) {
+    if (typeof value !== "string" || value.trim().length === 0) continue;
+    sawRaw = true;
+    const cleaned = stripMuseInlinePlaceholders(value.trim());
+    if (cleaned) return cleaned;
+  }
+  const transcriptText = extractTranscriptAssistantText(payload);
+  if (transcriptText !== undefined) {
+    sawRaw = true;
+    const cleaned = stripMuseInlinePlaceholders(transcriptText);
+    if (cleaned) return cleaned;
+  }
+  return sawRaw ? "" : undefined;
 }
 
 export function extractAssistantText(payload: Record<string, unknown>): string {
@@ -388,8 +502,8 @@ export function parseHistoryMessages(raw: unknown): MuseHistoryMessage[] {
           row.display_text,
           asObj(Array.isArray(payload.items) ? payload.items[0] : {}).text,
         )
-      : (extractCleanedAssistantText(payload) ??
-        stripMuseInlinePlaceholders(firstStr(payload.display_text, row.display_text)));
+      : extractCleanedAssistantText(payload) ||
+        stripMuseInlinePlaceholders(firstStr(payload.display_text, row.display_text));
     const media = isAssistant ? extractMediaPresentations(payload) : [];
     const status = firstStr(payload.status, row.status).toLowerCase();
     const completed =

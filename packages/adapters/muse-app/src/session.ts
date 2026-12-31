@@ -53,6 +53,7 @@ import {
 import {
   MUSE_CHAT_CAPABILITIES,
   applyTextReplace,
+  consumeStreamingMuseChunk,
   extractAckIds,
   extractAssistantMessageId,
   extractAssistantText,
@@ -99,6 +100,16 @@ export interface MuseAppSessionOptions {
   readonly onClose?: (() => void) | undefined;
 }
 
+interface BubbleState {
+  readonly itemId: HostItemId;
+  rawText: string;
+  emittedRawLen: number;
+  trimOverlapAfterMarker: boolean;
+  readonly mediaTexts: string[];
+  text: string;
+  done: boolean;
+}
+
 interface ActiveTurn {
   readonly turnId: HostTurnId;
   readonly startedAtSeq: number;
@@ -107,10 +118,7 @@ interface ActiveTurn {
   settled: boolean;
   userMessageId?: string | undefined;
   firstAssistantMessageId?: string | undefined;
-  readonly bubbles: Map<
-    string,
-    { itemId: HostItemId; rawText: string; text: string; done: boolean }
-  >;
+  readonly bubbles: Map<string, BubbleState>;
   readonly approvals: Map<HostInteractionId, MappedMuseApproval>;
   sendHandle?: MuseSubscriptionHandle | undefined;
   releaseActiveTurn?: (() => void) | undefined;
@@ -570,22 +578,25 @@ export class MuseAppSession implements HarnessSession {
       const bubble = this.#ensureBubble(turn, messageId);
       if (bubble.done) return;
       bubble.rawText += delta;
-      this.#syncBubbleText(
-        turn,
-        bubble,
-        stripMuseInlinePlaceholders(bubble.rawText, { streaming: true }),
-      );
+      const chunk = consumeStreamingMuseChunk(bubble.rawText.slice(bubble.emittedRawLen), {
+        previousText: bubble.text,
+        trimOverlapAfterMarker: bubble.trimOverlapAfterMarker,
+      });
+      bubble.emittedRawLen += chunk.consumedLength;
+      bubble.trimOverlapAfterMarker = chunk.removedTrailingMarker;
+      if (chunk.text) {
+        this.#syncBubbleText(turn, bubble, bubble.text + chunk.text);
+      }
       return;
     }
     if (event.name === "delta.text_replace" && messageId) {
       const bubble = this.#ensureBubble(turn, messageId);
       if (bubble.done) return;
       bubble.rawText = applyTextReplace(bubble.rawText, event.payload);
-      this.#syncBubbleText(
-        turn,
-        bubble,
-        stripMuseInlinePlaceholders(bubble.rawText, { streaming: true }),
-      );
+      const chunk = consumeStreamingMuseChunk(bubble.rawText);
+      bubble.emittedRawLen = chunk.consumedLength;
+      bubble.trimOverlapAfterMarker = chunk.removedTrailingMarker;
+      this.#syncBubbleText(turn, bubble, appendMissingMedia(chunk.text, bubble.mediaTexts));
       return;
     }
     if (event.name === "delta.presentation") {
@@ -593,12 +604,11 @@ export class MuseAppSession implements HarnessSession {
       const targetId = messageId || [...turn.bubbles.keys()].at(-1) || "";
       if (mediaText && targetId) {
         const bubble = this.#ensureBubble(turn, targetId);
-        const suffix = bubble.text ? `\n\n${mediaText}` : mediaText;
-        bubble.rawText += suffix;
-        if (!bubble.done) {
-          this.#syncBubbleText(turn, bubble, bubble.text + suffix);
-        } else {
-          bubble.text += suffix;
+        if (bubble.done) return;
+        if (!bubble.mediaTexts.includes(mediaText)) {
+          bubble.mediaTexts.push(mediaText);
+          const nextText = bubble.text ? `${bubble.text}\n\n${mediaText}` : mediaText;
+          this.#syncBubbleText(turn, bubble, nextText);
         }
       }
       return;
@@ -626,13 +636,24 @@ export class MuseAppSession implements HarnessSession {
       return;
     }
     const bubble = this.#ensureBubble(turn, messageId);
-    const finalText =
-      extractCleanedAssistantText(payload) ?? stripMuseInlinePlaceholders(bubble.rawText);
-    if (finalText !== bubble.text) {
-      bubble.rawText = finalText;
-      this.#syncBubbleText(turn, bubble, finalText);
-    }
     if (!bubble.done) {
+      const displayText =
+        typeof payload.display_text === "string" && payload.display_text.trim()
+          ? stripMuseInlinePlaceholders(payload.display_text.trim())
+          : "";
+      const baseText =
+        extractCleanedAssistantText(payload) ||
+        displayText ||
+        stripMuseInlinePlaceholders(bubble.rawText);
+      const finalText = appendMissingMedia(baseText, bubble.mediaTexts);
+      if (baseText !== bubble.rawText) {
+        bubble.rawText = baseText;
+      }
+      bubble.emittedRawLen = bubble.rawText.length;
+      bubble.trimOverlapAfterMarker = false;
+      if (finalText !== bubble.text) {
+        this.#syncBubbleText(turn, bubble, finalText);
+      }
       bubble.done = true;
       this.#channel.emit({
         kind: "event",
@@ -678,11 +699,7 @@ export class MuseAppSession implements HarnessSession {
     });
   }
 
-  #syncBubbleText(
-    turn: ActiveTurn,
-    bubble: { itemId: HostItemId; rawText: string; text: string; done: boolean },
-    nextText: string,
-  ): void {
+  #syncBubbleText(turn: ActiveTurn, bubble: BubbleState, nextText: string): void {
     if (nextText === bubble.text) return;
     const previous = bubble.text;
     bubble.text = nextText;
@@ -694,12 +711,20 @@ export class MuseAppSession implements HarnessSession {
     this.#emitUpdate(turn.turnId, bubble.itemId, { type: "text.replace", text: nextText });
   }
 
-  #ensureBubble(turn: ActiveTurn, messageId: string) {
+  #ensureBubble(turn: ActiveTurn, messageId: string): BubbleState {
     let bubble = turn.bubbles.get(messageId);
     if (bubble) return bubble;
     if (!turn.firstAssistantMessageId) turn.firstAssistantMessageId = messageId;
     const itemId = hostItemIdSchema.parse(`muse-msg:${messageId}`) as HostItemId;
-    bubble = { itemId, rawText: "", text: "", done: false };
+    bubble = {
+      itemId,
+      rawText: "",
+      emittedRawLen: 0,
+      trimOverlapAfterMarker: false,
+      mediaTexts: [],
+      text: "",
+      done: false,
+    };
     turn.bubbles.set(messageId, bubble);
     this.#channel.emit({
       kind: "event",
@@ -788,17 +813,27 @@ export class MuseAppSession implements HarnessSession {
       if (this.#isEventForOtherTurn(turn, msg.id, msg.replyToMessageId ?? "")) continue;
       if (msg.seq > this.#lastSeq) this.#lastSeq = msg.seq;
       const bubble = this.#ensureBubble(turn, msg.id);
-      if (msg.text && msg.text !== bubble.text) {
-        bubble.rawText = msg.text;
-        this.#syncBubbleText(turn, bubble, msg.text);
-      } else if (msg.completed && !bubble.done && bubble.rawText) {
-        const flushed = stripMuseInlinePlaceholders(bubble.rawText);
+      if (bubble.done) continue;
+      if (msg.text) {
+        const nextText = appendMissingMedia(msg.text, bubble.mediaTexts);
+        if (nextText !== bubble.text) {
+          bubble.rawText = msg.text;
+          bubble.emittedRawLen = bubble.rawText.length;
+          bubble.trimOverlapAfterMarker = false;
+          this.#syncBubbleText(turn, bubble, nextText);
+        }
+      } else if (msg.completed && bubble.rawText) {
+        const flushed = appendMissingMedia(
+          stripMuseInlinePlaceholders(bubble.rawText),
+          bubble.mediaTexts,
+        );
+        bubble.emittedRawLen = bubble.rawText.length;
+        bubble.trimOverlapAfterMarker = false;
         if (flushed !== bubble.text) {
-          bubble.rawText = flushed;
           this.#syncBubbleText(turn, bubble, flushed);
         }
       }
-      if (msg.completed && !bubble.done) {
+      if (msg.completed) {
         bubble.done = true;
         this.#channel.emit({
           kind: "event",
@@ -891,6 +926,17 @@ export class MuseAppSession implements HarnessSession {
 
     for (const bubble of turn.bubbles.values()) {
       if (bubble.done) continue;
+      if (bubble.rawText || bubble.mediaTexts.length > 0) {
+        const flushed = appendMissingMedia(
+          stripMuseInlinePlaceholders(bubble.rawText),
+          bubble.mediaTexts,
+        );
+        bubble.emittedRawLen = bubble.rawText.length;
+        bubble.trimOverlapAfterMarker = false;
+        if (flushed !== bubble.text) {
+          this.#syncBubbleText(turn, bubble, flushed);
+        }
+      }
       bubble.done = true;
       this.#channel.emit({
         kind: "event",
@@ -957,6 +1003,15 @@ export class MuseAppSession implements HarnessSession {
     this.#channel.end();
     this.#onClose?.();
   }
+}
+
+function appendMissingMedia(baseText: string, mediaTexts: readonly string[]): string {
+  let out = baseText;
+  for (const mediaText of mediaTexts) {
+    if (!mediaText || out.includes(mediaText)) continue;
+    out = out ? `${out}\n\n${mediaText}` : mediaText;
+  }
+  return out;
 }
 
 function unsupported(message: string): { ok: false; error: HarnessError } {

@@ -30,11 +30,13 @@ export type GrokWatchEvent =
       readonly messageId?: string | undefined;
     }
   | { readonly type: "cleared"; readonly generation: number }
+  | { readonly type: "seeded"; readonly entries: readonly ParsedGrokTranscriptEntry[] }
   | { readonly type: "gapRecovered"; readonly entries: readonly ParsedGrokTranscriptEntry[] };
 
 export interface GrokWatchSubscriber {
   readonly agentId: string;
   readonly sessionId: string;
+  readonly skipInitialSeed?: boolean | undefined;
   readonly onEvent: (event: GrokWatchEvent) => void;
   readonly onHealthChange?: ((healthy: boolean, error?: unknown) => void) | undefined;
 }
@@ -127,13 +129,13 @@ export class GrokWatchManager {
         sessionId: subscriber.sessionId,
         generation: 0,
         afterUpdatedSeq: "0",
-        seeded: false,
+        seeded: Boolean(subscriber.skipInitialSeed),
         subscribers: new Set(),
       };
       this.#cursors.set(key, cursor);
     }
     cursor.subscribers.add(subscriber);
-    subscriber.onHealthChange?.(this.#healthy);
+    subscriber.onHealthChange?.(isNewTarget ? false : this.#healthy);
 
     if (!this.#loopPromise || isNewTarget) {
       this.#triggerReconnect();
@@ -285,7 +287,8 @@ export class GrokWatchManager {
           ) ?? {};
         const gen = Number(rawPage["generation"]);
         if (Number.isSafeInteger(gen) && gen >= 0) cursor.generation = gen;
-        for (const entry of parseTranscriptPage(rawPage, cursor.agentId, cursor.sessionId)) {
+        const entries = parseTranscriptPage(rawPage, cursor.agentId, cursor.sessionId);
+        for (const entry of entries) {
           cursor.afterUpdatedSeq = maxSeqString(cursor.afterUpdatedSeq, entry.updatedSeq);
         }
         const topWatermark = asString(
@@ -297,6 +300,12 @@ export class GrokWatchManager {
         if (topWatermark)
           cursor.afterUpdatedSeq = maxSeqString(cursor.afterUpdatedSeq, topWatermark);
         cursor.seeded = true;
+        if (entries.length > 0) {
+          this.#emitToScope(cursor.agentId, cursor.sessionId, {
+            type: "seeded",
+            entries,
+          });
+        }
       } catch (error) {
         signal.throwIfAborted();
         if (isGrokAuthError(error)) throw error;
@@ -360,6 +369,7 @@ export class GrokWatchManager {
         break;
       }
       if (this.#restartRequested) {
+        this.#setHealth(false);
         consecutiveFailures = 0;
         continue;
       }

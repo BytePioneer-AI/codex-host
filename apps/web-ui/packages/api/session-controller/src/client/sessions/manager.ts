@@ -3,6 +3,7 @@
 import type { SubagentAddress } from "@deepseek-ai/dsh-subagent/client";
 import {
   WEB_FOLLOW_PROJECTION_KEYS,
+  WEB_INITIAL_HISTORY_PROJECTION,
   type StateVector,
   type StateVectorKey,
 } from "@codexhost/shared-contracts/constants";
@@ -1096,6 +1097,13 @@ export class SessionManager {
       frame.value,
       SessionSeq(frame.seq),
     );
+    if (changed && frame.key === WEB_INITIAL_HISTORY_PROJECTION && frame.value === "ready") {
+      // Only reopen a retained reader that lost its first page. Never replay a submission.
+      const session = this.sessions.get(frame.sessionId);
+      const snapshot = session?.getSnapshot();
+      if (!snapshot?.removed && snapshot?.openError?.code === "host/initial-history-unavailable")
+        void session?.open();
+    }
     if (changed && !LIST_IGNORED_PROJECTION_KEYS.has(frame.key)) {
       this.notifier.markFrameDirty();
     }

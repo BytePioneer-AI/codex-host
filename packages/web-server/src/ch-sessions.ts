@@ -375,7 +375,9 @@ export class ChSessions {
     this.realtime = host.realtime
       ? new ChRealtime(host.realtime, {
           thread: (id, trigger) => this.view(id, false, { trigger }),
-          turnSeen: (id) => this.noteTurnSeen(id),
+          turnSeen: (id) => this.threads.noteTurnSeen(id),
+          awaitingFirstHistory: (id) =>
+            this.controls.size > 0 && this.threads.awaitingFirstHistory(id),
           delta: (event, options) => this.applyRealtimeDelta(event, options),
           interaction: (id) => this.reconcileBackgroundInteractions(id),
           status: (id) => this.reconcileBackgroundStatus(id),
@@ -465,20 +467,6 @@ export class ChSessions {
           },
         })
       : undefined;
-  }
-
-  /** A Turn is known to exist: later empty or shell-only first pages are no longer a valid opening. */
-  private noteTurnSeen(id: string): void {
-    const state = this.threads.get(id);
-    if (state?.nativeFirstHistory) state.nativeFirstHistory = "turnSeen";
-  }
-
-  /** The hinted read ended unreadable: followers of an already published page must re-open it by hand. */
-  private endInitialHistoryFollow(id: string, error: RpcError): void {
-    const state = this.threads.get(id);
-    if (!state) return;
-    delete state.followedOnce;
-    state.view?.log.invalidate(String(error.code), error.message);
   }
 
   private applyRealtimeDelta(event: ChItemDeltaEvent, options?: ChRealtimeDeltaOptions): boolean {
@@ -1589,7 +1577,20 @@ export class ChSessions {
           return this.view(id, false, options);
         });
       }
-      return existing.then(() => this.view(id, false, options));
+      const read = () => this.view(id, false, options);
+      return existing.then(read, (error: unknown) => {
+        // A realtime change queued behind an older read has its own evidence.
+        // A failed background refresh must not consume that change.
+        if (
+          options?.trigger &&
+          isInitialHistoryUnavailable(error) &&
+          !this.closed &&
+          this.controls.size > 0 &&
+          this.threads.awaitingFirstHistory(id)
+        )
+          return read();
+        throw error;
+      });
     }
     const cached = state?.view;
     const row = this.rows.get(id);
@@ -1618,7 +1619,7 @@ export class ChSessions {
           if (swr && expectedView && !expectedView.log.hasFollowers) return expectedView;
           return this.view(id, reuseIdle, options);
         }
-        if (isInitialHistoryUnavailable(error)) this.endInitialHistoryFollow(id, error);
+        if (isInitialHistoryUnavailable(error)) this.threads.endInitialHistoryFollow(id, error);
         throw error;
       })
       .finally(() => this.finishReading(id, reading));
@@ -1742,8 +1743,7 @@ export class ChSessions {
         throw new RpcError("host/resync", "Host snapshot was superseded by a new generation");
       if (view.isLoaded) {
         // The hinted read validated this page; a non-empty one ends the first-turn scope.
-        const state = this.threads.get(id);
-        if (state && view.thread.turns.length > 0) delete state.nativeFirstHistory;
+        if (view.thread.turns.length > 0) this.threads.finishFirstHistory(id);
         break;
       }
       if (this.closed || attempt >= MAX_UNLOADED_REFRESH_RETRIES) {
@@ -4210,7 +4210,7 @@ export class ChSessions {
         });
         startedTurnId = extractStartedTurnId(startedRaw);
       }
-      if (startedTurnId) this.noteTurnSeen(threadId);
+      if (startedTurnId) this.threads.noteTurnSeen(threadId);
       rememberAcceptedTurnHarness({
         row: this.rows.get(threadId),
         threadId,

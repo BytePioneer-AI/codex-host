@@ -60,6 +60,8 @@ import { ChatVirtualStateContext, ChatVirtualUiState } from "./virtual-state-con
 import {
   REMOTE_PEER_FILE_PROXY_PATH,
   WEB_HANDOFF_PROJECTION,
+  WEB_INITIAL_HISTORY_PROJECTION,
+  isAcceptedInitialHistory,
   WEB_THREAD_PROGRESS_PROJECTION,
 } from "@codexhost/shared-contracts/constants";
 import type {
@@ -111,6 +113,7 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
     /** Last failed remote history read; cleared by a successful authoritative read. */
     remoteHistoryError: { code: string; message: string } | null;
     nativeConnection: { state: "connected" | "reconnecting"; message?: string } | null;
+    codexhostInitialHistory: "waiting" | "accepted" | "ready";
     /** Cross-Harness context handoff provenance for derived Threads. */
     codexhostHandoff: ThreadHandoffMetadata | null;
     /** Last confirmed progress of an active native Codex Turn. */
@@ -517,13 +520,15 @@ export function ChatView({
   const openState = useSession((s) => s.openState);
   const historyError = useProjection("remoteHistoryError");
   const nativeConnection = useProjection("nativeConnection");
+  const openError = useSession((s) => s.openError);
+  const initialHistory = useProjection(WEB_INITIAL_HISTORY_PROJECTION);
+  const awaitingHistory = isAcceptedInitialHistory(openError?.code, initialHistory);
   const statusUnconfirmed =
     carrier === "disconnected" ||
     recoveryLasting ||
-    openState === "error" ||
+    (openState === "error" && !awaitingHistory) ||
     !!historyError ||
     nativeConnection?.state === "reconnecting";
-  const openError = useSession((s) => s.openError);
   const hasMore = useSession((s) => s.hasMore);
   const loadingOlder = useSession((s) => s.loadingOlder);
   const olderError = useSession((s) => s.olderError);
@@ -1246,12 +1251,17 @@ export function ChatView({
                           <div className={css.hint}>{t("chat.loadingHistory")}</div>
                         )}
                         {showOpenError && openError !== null && (
-                          <div className={css.openError} role="alert">
+                          <div
+                            className={awaitingHistory ? css.syncing : css.openError}
+                            role={awaitingHistory ? "status" : "alert"}
+                          >
                             <span className={css.openErrorText}>
-                              {t("chat.loadError", {
-                                message: openError.message,
-                                code: openError.code,
-                              })}
+                              {awaitingHistory
+                                ? t("chat.initialHistoryAccepted")
+                                : t("chat.loadError", {
+                                    message: openError.message,
+                                    code: openError.code,
+                                  })}
                             </span>
                             {retryOpen !== undefined && (
                               <Button
@@ -1260,7 +1270,7 @@ export function ChatView({
                                 className={css.openErrorAction}
                                 onClick={retryOpen}
                               >
-                                {t("retry")}
+                                {awaitingHistory ? t("chat.retryHistory") : t("retry")}
                               </Button>
                             )}
                           </div>

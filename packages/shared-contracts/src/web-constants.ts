@@ -1,5 +1,13 @@
 export const WEB_DELETE_SESSION_SIDE_CHATS_METHOD = "codexhost/deleteSessionSideChats";
 export const WEB_ACTIVE_TURN_PROJECTION = "codexhostActiveTurnId";
+/** Reaches session/control even after an unavailable first page has ended session/follow. */
+export const WEB_INITIAL_HISTORY_PROJECTION = "codexhostInitialHistory";
+
+/** Submission intent alone is not evidence that a native Turn was accepted. */
+export function isAcceptedInitialHistory(code: string | undefined, history: unknown): boolean {
+  return code === "host/initial-history-unavailable" && history === "accepted";
+}
+
 export const WEB_THREAD_PROGRESS_PROJECTION = "codexhostThreadProgress";
 export const WEB_REALTIME_TRANSCRIPT_PROJECTION = "codexhostRealtimeTranscript";
 

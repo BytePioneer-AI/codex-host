@@ -1,6 +1,10 @@
 import { useState, useSyncExternalStore } from "react";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
+import {
+  WEB_INITIAL_HISTORY_PROJECTION,
+  isAcceptedInitialHistory,
+} from "@codexhost/shared-contracts/constants";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type { HostObservable, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
@@ -121,6 +125,7 @@ export function resolveHostConnectionToast({
 export function HostConnectionStatus({
   sessionId,
   useSession,
+  useProjection,
   list,
   connection,
   retryHistory,
@@ -156,6 +161,8 @@ export function HostConnectionStatus({
   );
   const openState = useSession((session) => session.openState);
   const openError = useSession((session) => session.openError);
+  const initialHistory = useProjection(WEB_INITIAL_HISTORY_PROJECTION);
+  const awaitingHistory = isAcceptedInitialHistory(openError?.code, initialHistory);
   const [retry, setRetry] = useState<{ id: SessionId; busy: boolean; error?: string }>();
   const retrying = retry?.id === sessionId && !!retry?.busy;
   const retryError = retry?.id === sessionId ? retry?.error : undefined;
@@ -185,7 +192,7 @@ export function HostConnectionStatus({
     computer,
     noticeRecovery,
     host,
-    openState,
+    openState: awaitingHistory ? undefined : openState,
     openError,
     historyError,
     retryError,

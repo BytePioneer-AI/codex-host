@@ -103,6 +103,8 @@ export class ChRealtime {
       thread: (id: string, trigger?: ChRealtimeThreadTrigger) => Promise<unknown>;
       /** A native `turn/started` or `turn/completed` arrived, before any read is scheduled. */
       turnSeen?: (id: string) => void;
+      /** A failed first follow has ended, but the client can still receive a control update. */
+      awaitingFirstHistory?: (id: string) => boolean;
       delta?: (event: ChRealtimeItemDelta, options?: ChRealtimeDeltaOptions) => boolean;
       interaction?: (id: string) => void | Promise<unknown>;
       status?: (id: string) => void | Promise<unknown>;
@@ -221,7 +223,7 @@ export class ChRealtime {
         for (const watched of this.watched.values()) delete watched.ready;
       } else if (this.dirty.size > 0) {
         for (const id of [...this.dirty]) {
-          if (id && !this.watched.has(id)) {
+          if (id && !this.watched.has(id) && !this.callbacks.awaitingFirstHistory?.(id)) {
             this.dirty.delete(id);
             continue;
           }
@@ -402,6 +404,14 @@ export class ChRealtime {
             isUrgentThreadChange(event.method) ? DEFAULT_DEBOUNCE_MS : this.threadDebounceMs,
           );
         }
+      } else if (
+        (event.method === "turn/started" ||
+          event.method === "turn/completed" ||
+          event.method === "item/started" ||
+          event.method === "item/completed") &&
+        this.callbacks.awaitingFirstHistory?.(event.threadId)
+      ) {
+        this.schedule(event.threadId);
       } else if (this.online && isInteractionChange(event.method)) {
         void Promise.resolve(this.callbacks.interaction?.(event.threadId)).catch(
           (error: unknown) => {
@@ -458,7 +468,7 @@ export class ChRealtime {
     this.urgent.delete(id);
     this.immediate.delete(id);
   }
-  private schedule(id: string, delay?: number): void {
+  private schedule(id: string, delay?: number, firstHistoryRetry = false): void {
     const effectiveDelay = delay ?? (id ? this.threadDebounceMs : DEFAULT_DEBOUNCE_MS);
     this.dirty.add(id);
     if (id && effectiveDelay === 0) this.immediate.add(id);
@@ -472,12 +482,12 @@ export class ChRealtime {
     }
     const handle = setTimeout(() => {
       this.timers.delete(id);
-      void this.reconcile(id);
+      void this.reconcile(id, firstHistoryRetry);
     }, effectiveDelay);
     handle.unref();
     this.timers.set(id, { handle, fireAt });
   }
-  private async reconcile(id: string): Promise<void> {
+  private async reconcile(id: string, firstHistoryRetry: boolean): Promise<void> {
     const trigger: ChRealtimeThreadTrigger | undefined = id
       ? (this.triggers.get(id) ?? {
           reset: false,
@@ -496,13 +506,16 @@ export class ChRealtime {
     this.dirty.delete(id);
     this.urgent.delete(id);
     this.immediate.delete(id);
-    if (this.closed || !this.online || (id && !this.watched.has(id))) return;
+    if (this.closed || !this.online) return;
+    const unwatched = !!id && !this.watched.has(id);
+    if (unwatched && !this.callbacks.awaitingFirstHistory?.(id)) return;
     this.running.add(id);
     const catalogReason = id ? undefined : this.catalogReason;
     if (!id) this.catalogReason = undefined;
     const sections = !id && this.sectionsDirty ? this.callbacks.sections : undefined;
     if (sections) this.sectionsDirty = false;
     let retryDelay: number | undefined;
+    let waitForReconnect = false;
     let reconcileFailed = false;
     try {
       if (id) await this.callbacks.thread(id, trigger);
@@ -510,15 +523,18 @@ export class ChRealtime {
       else if (sections) await sections();
     } catch (error) {
       reconcileFailed = true;
-      if (id && isInitialHistoryUnavailable(error)) {
-        // This read is over: no retry timer and no "reconnecting" state. A manual re-read reopens it.
-        this.dirty.delete(id);
-        this.urgent.delete(id);
-        this.immediate.delete(id);
-        this.structuralDirty.delete(id);
-        this.pendingItemStarts.delete(id);
-        this.bufferedDeltas.delete(id);
-        this.triggers.delete(id);
+      // The dirty bit was consumed before the read. Anything queued since then
+      // belongs to a newer change, even if this error closed the last follower.
+      if (id && isInitialHistoryUnavailable(error)) return;
+      if (unwatched) {
+        if (this.closed || !this.callbacks.awaitingFirstHistory?.(id)) return;
+        this.callbacks.error(id, error);
+        if (this.dirty.has(id)) return;
+        // A transport failure can consume the last completion. Allow one retry,
+        // then leave it pending for a reconnect or a new event, without polling.
+        this.dirty.add(id);
+        waitForReconnect = firstHistoryRetry;
+        retryDelay = FOLLOW_RETRY_MS;
         return;
       }
       if (sections) this.sectionsDirty = true;
@@ -592,7 +608,7 @@ export class ChRealtime {
           }
         }
       }
-      if (this.dirty.has(id)) {
+      if (!waitForReconnect && this.dirty.has(id)) {
         const nextDelay =
           retryDelay ??
           (id
@@ -602,7 +618,7 @@ export class ChRealtime {
                 ? DEFAULT_DEBOUNCE_MS
                 : this.threadDebounceMs
             : DEFAULT_DEBOUNCE_MS);
-        this.schedule(id, nextDelay);
+        this.schedule(id, nextDelay, unwatched && retryDelay !== undefined);
       }
     }
   }

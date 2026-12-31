@@ -6,6 +6,7 @@ import type {
   RemoteStreamItem,
   RemoteStreamOptions,
 } from "../../gateway/src/client/remote-stream.ts";
+import { SessionManager } from "../src/client/sessions/manager.ts";
 import { ProjectionValueStore } from "../src/client/sessions/projection-store.ts";
 import type { SessionRemotes } from "../src/client/sessions/remotes.ts";
 import { Session } from "../src/client/sessions/session.ts";
@@ -142,6 +143,42 @@ describe("Session open and event stream error containment", () => {
 
     await session.dispose();
     consoleError.mockRestore();
+  });
+
+  it("reopens only the failed first history on a fresh ready control frame", async () => {
+    let readable = false;
+    const manager = new SessionManager(
+      createRawStreamRemotes(async function* (signal) {
+        if (!readable) throw new RemoteError("host/initial-history-unavailable", "not yet", {});
+        yield openedItem();
+        await waitUntilAborted(signal);
+      }),
+    );
+    const session = manager.get(sessionId);
+    const update = (seq: number, value: string, id = sessionId) =>
+      manager.handleControlFrame({
+        type: "projection",
+        sessionId: id,
+        key: "codexhostInitialHistory",
+        value,
+        seq,
+      });
+    try {
+      await session.open();
+      expect(session.getSnapshot().openError?.code).toBe("host/initial-history-unavailable");
+      readable = true;
+      update(3, "accepted");
+      update(4, "ready", SessionId("other"));
+      update(2, "ready");
+      await Promise.resolve();
+      expect(session.getSnapshot().openState).toBe("error");
+
+      update(4, "ready");
+      await vi.waitFor(() => expect(session.getSnapshot().openState).toBe("open"));
+      expect(session.getSnapshot().openError).toBeNull();
+    } finally {
+      await manager.dispose();
+    }
   });
 
   it("preserves explicit RemoteFailure codes when doOpen fails", async () => {

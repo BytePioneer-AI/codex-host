@@ -81,6 +81,8 @@ export type HarnessResult<T> = { ok: true; value: T } | { ok: false; error: Harn
 
 export interface InspectHarnessAccountInput {
   refresh?: boolean;
+  /** Read only this previously advertised source. Never fall back to all sources. */
+  billingSourceId?: string;
   /** Adapters may refresh native credentials for telemetry; maintenance routes set this false. */
   allowCredentialRefresh?: boolean;
 }
@@ -647,6 +649,8 @@ export interface ItemDetachedEvent {
   type: "item.detached";
   turnId: HostTurnId;
   itemId: HostItemId;
+  /** The native command can run alongside later Turns. It still owns its output and Session. */
+  nonBlocking?: true;
 }
 
 /**

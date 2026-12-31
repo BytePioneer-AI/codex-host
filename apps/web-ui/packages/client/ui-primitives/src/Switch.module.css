@@ -7,7 +7,6 @@
  * Mapped to `--dsw-*` semantic tokens for Light & Dark parity.
  * The on/off appearance keys off aria-checked rather than a parallel class, so
  * the visual state cannot disagree with the state assistive technology reads.
- * The capsule track and circular thumb opt out of the global superellipse.
  */
 .switch {
   --dsh-sw-w: 36px;

@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { HarnessId } from "@codexhost/shared-contracts";
+import { beginOrbDeviceRead, withRemoteQuotas } from "../src/client/use-orb-device-quotas.ts";
 import {
   CLI_UPDATES_DISMISSED_VERSIONS_KEY,
   CLI_UPDATES_MUTED_KEY,
@@ -751,15 +753,35 @@ describe("ops-strip-model", () => {
     expect(updates.map((item) => item.harnessId)).toEqual(["claude-code", "gemini-cli"]);
   });
 
+  it("replaces an in-flight device read when visibility or the current Codex identity changes", () => {
+    const current = { accountId: "current", label: "Codex", email: "a@example.org" };
+    const hidden = beginOrbDeviceRead(null, false, current, new Set(["codex:current"]))!;
+    expect(hidden.hiddenIds).toEqual(["current"]);
+    const shown = beginOrbDeviceRead(hidden, false, current, new Set())!;
+    expect(shown.hiddenIds).toEqual([]);
+    expect(hidden.controller.signal.aborted).toBe(true);
+    expect(beginOrbDeviceRead(shown, false, { ...current })).toBeUndefined();
+    expect(shown.controller.signal.aborted).toBe(false);
+    const switched = beginOrbDeviceRead(shown, false, { ...current, email: "b@example.org" })!;
+    expect(switched.current?.email).toBe("b@example.org");
+    expect(shown.controller.signal.aborted).toBe(true);
+  });
+
   it("reconciles quota fetches without wiping existing quotas on total or partial RPC failure", () => {
+    const account = {
+      accountId: "current",
+      label: "Codex",
+      email: "a@example.org",
+      planType: "plus" as const,
+    };
     const previous = summarizeAccountQuotas({
       locale: "en-US",
       labels: LABELS,
       codexAccounts: [
         {
-          account: { accountId: "acc-1", label: "Codex" },
+          account,
           usage: {
-            accountId: "acc-1",
+            accountId: "current",
             usage: { planFiveHourUsedPercent: 40 },
             freshness: "live",
             observedAt: "2026-12-04T10:00:00Z",
@@ -790,6 +812,106 @@ describe("ops-strip-model", () => {
     });
     expect(codexOnlyFailure.accounts.map((item) => item.harnessId)).toEqual(["codex"]);
     expect(codexOnlyFailure.shouldAdvanceTimestamp).toBe(false);
+
+    // A failed local refresh can retain A while the device query already matches B.
+    const subscriptionKey = "a".repeat(64);
+    const merge = (email: string) =>
+      withRemoteQuotas(
+        codexOnlyFailure.accounts,
+        [
+          {
+            deviceId: "peer",
+            name: "Peer",
+            state: "ready",
+            localCodexMatch: subscriptionKey,
+            rows: [
+              {
+                harnessId: "codex" as HarnessId,
+                harnessName: "Codex",
+                subscriptionKey,
+                credits: { periodType: "five_hour", usedPercent: 80 },
+              },
+            ],
+          },
+        ],
+        "en-US",
+        LABELS,
+        "Local",
+        { ...account, email },
+      );
+    expect(
+      merge("b@example.org").map((a) => [a.deviceSources, a.tightest?.remainingPercent]),
+    ).toEqual([
+      ["Peer", 20],
+      ["Local", 60],
+    ]);
+    expect(merge(account.email).map((a) => a.deviceSources)).toEqual(["Local · Peer"]);
+
+    // Non-Codex Harness accounts with concrete email match locally and avoid duplicate rows.
+    const agKey = "b".repeat(64);
+    const localAg = summarizeAccountQuotas({
+      locale: "en-US",
+      labels: LABELS,
+      codexAccounts: [],
+      harnessInspections: [
+        {
+          harnessId: "antigravity" as HarnessId,
+          harnessName: "Antigravity",
+          account: {
+            email: "alice@example.org",
+            plan: "Pro",
+            credits: { periodType: "weekly", usedPercent: 25 },
+          },
+        },
+      ],
+    });
+    const agId = {
+      key: localAg[0]!.accountKey,
+      harnessId: "antigravity",
+      email: "alice@example.org",
+      plan: "Pro",
+    };
+    const agDevices = [
+      {
+        deviceId: "peer",
+        name: "Peer",
+        state: "ready" as const,
+        localHarnessMatches: { [agKey]: localAg[0]!.accountKey },
+        rows: [
+          {
+            harnessId: "antigravity" as HarnessId,
+            harnessName: "Antigravity",
+            plan: "Pro",
+            subscriptionKey: agKey,
+            credits: { periodType: "weekly" as const, usedPercent: 55 },
+          },
+          {
+            harnessId: "claude-code" as HarnessId,
+            harnessName: "Claude Code",
+            credits: { periodType: "weekly" as const, usedPercent: 70 },
+          },
+        ],
+      },
+    ];
+    expect(
+      withRemoteQuotas(localAg, agDevices, "en-US", LABELS, "Local", undefined, [agId]).map((a) => [
+        a.harnessId,
+        a.deviceSources,
+        a.tightest?.remainingPercent,
+      ]),
+    ).toEqual([
+      ["claude-code", "Peer", 30],
+      ["antigravity", "Local · Peer", 75],
+    ]);
+    expect(
+      withRemoteQuotas(localAg, agDevices, "en-US", LABELS, "Local", undefined, [
+        { ...agId, email: "bob@example.org" },
+      ]).map((a) => [a.harnessId, a.deviceSources]),
+    ).toEqual([
+      ["claude-code", "Peer"],
+      ["antigravity", "Peer"],
+      ["antigravity", "Local"],
+    ]);
 
     const fullEmptySuccess = reconcileFetchedAccountQuotas(previous, {
       codexOk: true,
@@ -1548,6 +1670,15 @@ describe("quota orb account visibility model", () => {
         { harnessId: "codex" },
         hidden,
         knownKeys,
+      ),
+    ).toBe(false);
+    // A hidden remote subscription must not suppress a new local session.
+    expect(
+      shouldBlockLiveQuotaMerge(
+        [],
+        { harnessId: "codex" },
+        [{ key: "device:peer", harnessId: "codex" }],
+        {},
       ),
     ).toBe(false);
     // Nothing hidden: merges always flow.

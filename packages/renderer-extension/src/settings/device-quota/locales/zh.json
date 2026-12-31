@@ -1,0 +1,7 @@
+{
+  "quota.local": "本机",
+  "quota.offline": "离线",
+  "quota.partial": "部分额度不可用",
+  "quota.remote": "已配对设备",
+  "quota.unavailable": "暂时无法获取"
+}

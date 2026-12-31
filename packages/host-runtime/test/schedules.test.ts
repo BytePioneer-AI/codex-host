@@ -12,6 +12,7 @@ import {
   SCHEDULES_RESUME_METHOD,
   SCHEDULES_RUNS_LIST_METHOD,
   SCHEDULES_RUN_NOW_METHOD,
+  SCHEDULES_UPDATE_METHOD,
   hostThreadIdSchema,
   parseGroupContextMessage,
   parseScheduleDeliveryMessage,
@@ -109,7 +110,7 @@ describe("ScheduleEngine & delivery integration", () => {
 
       // Seed a paused schedule with a leftover running run from before restart
       const scheduleId = randomUUID();
-      await store.saveSchedule({
+      const leftover = await store.saveSchedule({
         formatVersion: 1,
         id: scheduleId,
         name: "Leftover",
@@ -142,6 +143,20 @@ describe("ScheduleEngine & delivery integration", () => {
         status: "running",
       });
 
+      // Older Hosts could persist active schedules whose new run cap was already reached.
+      const exhaustedId = randomUUID();
+      await store.saveSchedule({
+        ...leftover,
+        id: exhaustedId,
+        name: "Exhausted",
+        enabled: true,
+        status: "active",
+        maxRuns: 1,
+        completedRuns: 1,
+        nextRunAt: baseNow + 10 * 60_000,
+        lastRunStatus: "completed",
+      });
+
       const engine1 = new ScheduleEngine({
         store,
         now: () => baseNow + 60_000,
@@ -163,6 +178,13 @@ describe("ScheduleEngine & delivery integration", () => {
       const runs = await store.listScheduleRuns(scheduleId);
       expect(runs[0]!.status).toBe("interrupted");
       expect((await store.getSchedule(scheduleId))?.lastRunStatus).toBe("interrupted");
+      expect(await store.getSchedule(exhaustedId)).toMatchObject({
+        status: "completed",
+        enabled: false,
+        nextRunAt: null,
+        completedRuns: 1,
+        lastRunStatus: "completed",
+      });
       engine1.close();
     } finally {
       await store.close();
@@ -478,6 +500,73 @@ describe("ScheduleEngine & delivery integration", () => {
       expect(deliveredMessages[0]!.message).toContain("run=#2");
     } finally {
       watchService.close();
+      engine.close();
+      await store.close();
+    }
+  });
+
+  it("stops an active schedule when its lowered maxRuns has already been reached", async () => {
+    const store = await createStore();
+    let nowMs = Date.parse("2026-06-15T10:00:00Z");
+    const send = vi.fn(async ({ threadId }: ThreadSendInput): Promise<ThreadSendResult> => ({
+      threadId,
+      turnId: "turn-1",
+      harnessId: "codex",
+      status: "running",
+      next: { read: "", wait: "" },
+    }));
+    const engine = new ScheduleEngine({
+      store,
+      now: () => nowMs,
+      sendDirectThread: send,
+      startNewThread: async () => {
+        throw new Error("unused");
+      },
+      readThread: async ({ threadId }) => completedSnapshot(threadId, "turn-1"),
+      postGroupMessage: async () => {
+        throw new Error("unused");
+      },
+    });
+    try {
+      await engine.start();
+      const { schedule } = await engine.create({
+        name: "Three times",
+        prompt: "check",
+        trigger: { kind: "every", intervalMinutes: 5, anchorAt: nowMs, timezone: "UTC" },
+        target: { kind: "thread", threadId: "t-lowered-cap" },
+        maxRuns: 3,
+      });
+      const runNext = async () => {
+        nowMs += 5 * 60_000;
+        await engine.tickNow();
+        await engine.waitForIdle();
+      };
+      await runNext();
+      await runNext();
+      expect(send).toHaveBeenCalledTimes(2);
+      const response = await handleScheduleRequest(
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: SCHEDULES_UPDATE_METHOD,
+          params: { id: schedule.id, maxRuns: 2 },
+        },
+        engine,
+      );
+      await runNext();
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(response).toMatchObject({
+        result: {
+          schedule: { status: "completed", enabled: false, completedRuns: 2, nextRunAt: null },
+        },
+      });
+      expect((await engine.get({ id: schedule.id })).schedule).toMatchObject({
+        status: "completed",
+        enabled: false,
+        completedRuns: 2,
+        nextRunAt: null,
+      });
+    } finally {
       engine.close();
       await store.close();
     }

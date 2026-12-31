@@ -941,3 +941,60 @@ test("startLocalDevServer serves HTTP health, JWKS, and full dev-login + account
     await server.close();
   }
 });
+
+test("POST /v1/share-token issues a 15-minute Ed25519 JWT scoped to codexhost-artifacts-share", async () => {
+  const harness = await createTestHarness({
+    envOverrides: { ALLOW_DEV_AUTH: "true" },
+  });
+  const cookie = await devLoginAndGetCookie(harness);
+  const tokens = await completeDeviceCodeFlow(harness, cookie);
+
+  const shareRes = await harness.req("/v1/share-token", {
+    method: "POST",
+    headers: { authorization: `Bearer ${tokens.accessToken}` },
+  });
+  assert.equal(shareRes.status, 200);
+  const body = await shareRes.json();
+  assert.equal(body.ok, true);
+  assert.equal(typeof body.shareToken, "string");
+
+  const expectedIat = Math.floor(harness.getNow() / 1000);
+  assert.equal(body.expiresAt, (expectedIat + 900) * 1000);
+
+  const jwksRes = await harness.req("/.well-known/jwks.json");
+  const { keys } = await jwksRes.json();
+  const importedPub = await crypto.subtle.importKey(
+    "jwk",
+    { kty: "OKP", crv: "Ed25519", x: keys[0].x },
+    { name: "Ed25519" },
+    false,
+    ["verify"],
+  );
+
+  const claims = await verifyEd25519Jwt(body.shareToken, importedPub, {
+    issuer: "https://account.chost.dev",
+    audience: "codexhost-artifacts-share",
+    kid: keys[0].kid,
+    nowMs: harness.getNow(),
+  });
+  assert.ok(claims);
+  assert.equal(claims.sub, tokens.user.id);
+  assert.equal(typeof claims.sid, "string");
+  assert.ok(claims.sid.length > 0);
+  assert.equal(claims.exp - claims.iat, 900);
+});
+
+test("POST /v1/share-token rejects unauthenticated or invalid bearer tokens with 401", async () => {
+  const harness = await createTestHarness();
+
+  const missingRes = await harness.req("/v1/share-token", { method: "POST" });
+  assert.equal(missingRes.status, 401);
+  assert.deepEqual(await missingRes.json(), { ok: false, error: "unauthorized" });
+
+  const invalidRes = await harness.req("/v1/share-token", {
+    method: "POST",
+    headers: { authorization: "Bearer not-a-valid-jwt" },
+  });
+  assert.equal(invalidRes.status, 401);
+  assert.deepEqual(await invalidRes.json(), { ok: false, error: "unauthorized" });
+});

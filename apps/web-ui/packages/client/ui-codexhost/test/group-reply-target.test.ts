@@ -172,6 +172,24 @@ describe("deriveGroupComposerReplyTarget", () => {
     });
   });
 
+  it("serializes adjacent hand-typed mentions without consuming the boundary character", () => {
+    const xiaoming = makeMember("xiaoming", { displayName: "小明" });
+    const xiaohong = makeMember("xiaohong", { displayName: "小红" });
+    const nested = makeMember("nested", { displayName: "Dev @小明" });
+    const members = [xiaoming, xiaohong, nested];
+    expect(serializeMentionDraft(plainDraft("@小明@小红"), members)).toBe(
+      formatGroupMemberMentionLink("小明", xiaoming.memberId) +
+        formatGroupMemberMentionLink("小红", xiaohong.memberId),
+    );
+    expect(serializeMentionDraft(plainDraft("@小明 @小红"), members)).toBe(
+      `${formatGroupMemberMentionLink("小明", xiaoming.memberId)} ${formatGroupMemberMentionLink("小红", xiaohong.memberId)}`,
+    );
+    expect(serializeMentionDraft(plainDraft("x@Dev @小明"), members)).toBe(
+      `x@Dev ${formatGroupMemberMentionLink("小明", xiaoming.memberId)}`,
+    );
+    expect(serializeMentionDraft(plainDraft("ſ@小明 K@小红"), members)).toBe("ſ@小明 K@小红");
+  });
+
   it("does not use a pinned default when the draft explicitly addresses a muted member", () => {
     const content = serializeMentionDraft(plainDraft("@Muted Bot check"), room.members);
     expect(content).toBe(`${formatGroupMemberMentionLink("Muted Bot", muted.memberId)} check`);

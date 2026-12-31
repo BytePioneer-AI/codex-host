@@ -1,5 +1,7 @@
 import {
   createInstallationManager,
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+  formatManualUpdateCommand,
   installationVersion,
   newerInstallationVersion,
   runInstallationCommand,
@@ -13,13 +15,16 @@ export function createQoderInstallation(
   command?: string,
   variant: QoderVariant = "global",
 ) {
-  const run = (args: string[], timeout?: number) =>
-    runInstallationCommand(
-      resolveQoderExecutable({ environment, variant, ...(command ? { command } : {}) }),
-      args,
+  let selectedExecutable: string | undefined;
+  const run = (args: string[], timeout?: number) => {
+    const executable = resolveQoderExecutable({
       environment,
-      timeout,
-    );
+      variant,
+      ...(command ? { command } : {}),
+    });
+    selectedExecutable = executable;
+    return runInstallationCommand(executable, args, environment, timeout);
+  };
   return createInstallationManager({
     async check() {
       const currentVersion = versionFromOutput(await run(["--version"]));
@@ -78,8 +83,14 @@ export function createQoderInstallation(
         canUpdate: true,
       };
     },
+    manualUpdateCommand: () =>
+      selectedExecutable
+        ? formatManualUpdateCommand(selectedExecutable, ["update"])
+        : variant === "cn"
+          ? "qoderclicn update"
+          : "qodercli update",
     async update() {
-      await run(["update"], 300_000);
+      await run(["update"], DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS);
     },
   });
 }

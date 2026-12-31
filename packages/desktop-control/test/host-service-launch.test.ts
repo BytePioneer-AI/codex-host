@@ -221,6 +221,7 @@ it.each(["0", "1"])(
     vi.stubEnv("CODEXHOST_WEB_SERVICE", webService);
     vi.stubEnv("CODEXHOST_EXTERNAL_CLIENT_PORT", "4402");
     vi.stubEnv("CODEXHOST_CLAUDE_CODE_ENTRYPOINT", "cli");
+    vi.stubEnv("CODEXHOST_CLIENT_EVENT_RETENTION_DAYS", "30");
     const npmPaths = {
       CODEXHOST_NPM_NODE_PATH: path.join(f.root, "node"),
       CODEXHOST_NPM_CLI_PATH: path.join(f.root, "npm-cli.js"),
@@ -262,6 +263,7 @@ it.each(["0", "1"])(
       CODEXHOST_WEB_SERVICE: webService,
       CODEXHOST_EXTERNAL_CLIENT_PORT: "4402",
       CODEXHOST_CLAUDE_CODE_ENTRYPOINT: "cli",
+      CODEXHOST_CLIENT_EVENT_RETENTION_DAYS: "30",
     });
     expect(options.env.PATH).toBe(process.env.PATH);
   },
@@ -273,6 +275,7 @@ it("lets a cold Host discover its own system proxy without losing explicit setti
   vi.stubEnv("HTTP_PROXY", url);
   vi.stubEnv("CODEXHOST_SYSTEM_HTTP_PROXY", createHash("sha256").update(url).digest("hex"));
   vi.stubEnv("HTTPS_PROXY", url);
+  vi.stubEnv("CODEXHOST_APP_PROXY_URL", url);
   native.mockImplementation((_file, _args, _options, callback) => {
     void f.save(f.descriptor).then(() => callback(null, "", ""), callback);
   });
@@ -281,6 +284,7 @@ it("lets a cold Host discover its own system proxy without losing explicit setti
   expect(env).not.toHaveProperty("HTTP_PROXY");
   expect(env).not.toHaveProperty("CODEXHOST_SYSTEM_HTTP_PROXY");
   expect(env.HTTPS_PROXY).toBe(url);
+  expect(env.CODEXHOST_APP_PROXY_URL).toBe(url);
 });
 
 it("does not preserve relative npm installation paths", async () => {

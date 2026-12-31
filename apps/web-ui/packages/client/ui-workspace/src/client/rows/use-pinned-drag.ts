@@ -4,6 +4,7 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceReorderPinnedSessionRequest as Move } from "@deepseek-ai/dsh-api-workspace-controller/types";
 import type { SessionNode } from "../tree.ts";
 import type { RowDragProps } from "./Rows.tsx";
+import { useThreadNestDrag } from "./ThreadNestDragContext.tsx";
 import { touchWorkspaceDropHalf, useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
 
 type Source = Pick<Move, "sessionId" | "expectedSessionIds">;
@@ -38,6 +39,15 @@ export function usePinnedDrag(rows: readonly SessionNode[], reorder: Reorder | u
   const [pending, setPending] = useState(false);
   const press = useRef<SessionId | null>(null);
   const section = useRef<HTMLElement | null>(null);
+  const nestDrag = useThreadNestDrag();
+  useEffect(() => {
+    if (!source || !nestDrag) return;
+    return nestDrag.state.subscribe(() => {
+      if (nestDrag.state.getSnapshot().overTargetId !== null) {
+        setOver((old) => (old === null ? old : null));
+      }
+    });
+  }, [source, nestDrag]);
 
   function start(sessionId: SessionId) {
     const expectedSessionIds = groups.get(sessionId);
@@ -176,6 +186,7 @@ export function usePinnedDrag(rows: readonly SessionNode[], reorder: Reorder | u
           hover:
             cached?.hover ??
             ((position) => actionsRef.current.hover({ targetSessionId: id, position })),
+          clearHover: cached?.clearHover ?? (() => actionsRef.current.hover(null)),
           drop:
             cached?.drop ??
             ((position) => actionsRef.current.drop({ targetSessionId: id, position })),

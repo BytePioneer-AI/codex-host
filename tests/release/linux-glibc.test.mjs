@@ -63,6 +63,7 @@ describe("Linux glibc release baseline", () => {
       "/package/bin/codexhost",
       "/package/libexec/codexhost-shim",
       "/package/libexec/codexhost-updater",
+      "/package/libexec/codexhost-chrome-host",
     ]);
   });
 

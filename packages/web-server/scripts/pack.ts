@@ -35,6 +35,7 @@ import { parseArgs } from "node:util";
 import { build } from "esbuild";
 
 import { readPackagedAdapters } from "../src/packaged-adapters.ts";
+import { shouldCopyChromeExtensionFile } from "../src/pack-release.ts";
 import { CLIENT_GLOBALS, CLIENT_PLUGINS } from "../src/plugins.ts";
 import { WebAssets } from "../src/web-assets.ts";
 import { packWebRuntime, WEB_RUNTIME_PACKAGES } from "../src/pack-web-runtime.ts";
@@ -247,7 +248,10 @@ if (existsSync(chromeHostSource)) {
 }
 const chromeExtensionSource = join(repoRoot, "apps/chrome-extension");
 if (existsSync(join(chromeExtensionSource, "manifest.json"))) {
-  cpSync(chromeExtensionSource, join(out, "chrome-extension"), { recursive: true });
+  cpSync(chromeExtensionSource, join(out, "chrome-extension"), {
+    recursive: true,
+    filter: (source) => shouldCopyChromeExtensionFile(relative(chromeExtensionSource, source)),
+  });
 }
 execFileSync(
   process.execPath,
@@ -309,6 +313,7 @@ for (const [name, file, license] of [
   ["import-meta-resolve", "license", "MIT"],
   ["entities", "LICENSE", "BSD-2-Clause"],
   ["parse5", "LICENSE", "MIT"],
+  ["sucrase", "LICENSE", "MIT"],
 ] as const) {
   cpSync(
     join(repoRoot, "node_modules", name, file),

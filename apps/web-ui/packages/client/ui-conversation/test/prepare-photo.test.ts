@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { markPreOptimizedImageFile } from "@deepseek-ai/dsh-client-ui-primitives";
 import { isPreparablePhotoType, preparePhoto } from "../src/client/prepare-photo.ts";
 
 interface CanvasCall {
@@ -81,61 +82,85 @@ describe("preparePhoto", () => {
     expect(env.createImageBitmapMock).not.toHaveBeenCalled();
   });
 
-  it("keeps small and normal-sized PNG screenshots untouched", async () => {
+  it("skips re-decoding and re-encoding files already optimized by the image annotator", async () => {
     const env = installCanvasEnvironment({
-      bitmapWidth: 1600,
-      bitmapHeight: 1200,
+      bitmapWidth: 3424,
+      bitmapHeight: 1926,
       encode: () => new Blob([new Uint8Array(100)], { type: "image/webp" }),
     });
-    const smallPng = makeFile("small.png", "image/png", 512 * 1024);
-    const result = await preparePhoto(smallPng);
-    expect(result).toBe(smallPng);
+    const annotated = markPreOptimizedImageFile(
+      makeFile("shot-annotated.png", "image/png", 5 * 1024 * 1024),
+    );
+    expect(await preparePhoto(annotated)).toBe(annotated);
+    expect(env.createImageBitmapMock).not.toHaveBeenCalled();
     expect(env.calls).toEqual([]);
-    expect(env.close).toHaveBeenCalledTimes(1);
   });
 
-  it("scales large Retina PNG screenshots to max 2048px and encodes to high-clarity WebP", async () => {
-    const env = installCanvasEnvironment({
-      bitmapWidth: 3024,
-      bitmapHeight: 1964,
-      encode: ({ type }) => new Blob([new Uint8Array(240 * 1024)], { type }),
+  it("keeps 2K and tall PNG screenshots within the 6.6MP / 4 MiB clarity budget untouched", async () => {
+    const env2k = installCanvasEnvironment({
+      bitmapWidth: 2560,
+      bitmapHeight: 1440,
+      encode: () => new Blob([new Uint8Array(100)], { type: "image/webp" }),
     });
-    const retinaPng = makeFile("Screenshot 2026.png", "image/png", 4 * 1024 * 1024, 123456);
+    const screen2k = makeFile("screen-2k.png", "image/png", 2 * 1024 * 1024);
+    expect(await preparePhoto(screen2k)).toBe(screen2k);
+    expect(env2k.calls).toEqual([]);
+    expect(env2k.close).toHaveBeenCalledTimes(1);
+
+    const envTall = installCanvasEnvironment({
+      bitmapWidth: 1440,
+      bitmapHeight: 4500,
+      encode: () => new Blob([new Uint8Array(100)], { type: "image/webp" }),
+    });
+    const tallPng = makeFile("long-page.png", "image/png", 3 * 1024 * 1024);
+    expect(await preparePhoto(tallPng)).toBe(tallPng);
+    expect(envTall.calls).toEqual([]);
+    expect(envTall.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("area-scales 4K PNG screenshots into the 6.6MP budget and encodes to high-clarity WebP", async () => {
+    const env = installCanvasEnvironment({
+      bitmapWidth: 3840,
+      bitmapHeight: 2160,
+      encode: ({ type }) => new Blob([new Uint8Array(520 * 1024)], { type }),
+    });
+    const retinaPng = makeFile("Screenshot 4K.png", "image/png", 6 * 1024 * 1024, 123456);
     const result = await preparePhoto(retinaPng);
 
+    const expectedScale = Math.sqrt(6_600_000 / (3840 * 2160));
     expect(result).not.toBe(retinaPng);
     expect(result.type).toBe("image/webp");
-    expect(result.name).toBe("Screenshot 2026.webp");
-    expect(result.size).toBe(240 * 1024);
+    expect(result.name).toBe("Screenshot 4K.webp");
+    expect(result.size).toBe(520 * 1024);
     expect(result.lastModified).toBe(123456);
     expect(env.calls).toEqual([
       {
-        width: 2048,
-        height: Math.round(1964 * (2048 / 3024)),
+        width: Math.round(3840 * expectedScale),
+        height: Math.round(2160 * expectedScale),
         type: "image/webp",
-        quality: 0.9,
+        quality: 0.94,
       },
     ]);
     expect(env.close).toHaveBeenCalledTimes(1);
   });
 
-  it("compresses PNGs over 1 MiB even when dimensions are within 2048px", async () => {
+  it("compresses dense PNGs over 4 MiB without downscaling when dimensions fit the pixel budget", async () => {
     const env = installCanvasEnvironment({
-      bitmapWidth: 1800,
-      bitmapHeight: 1200,
-      encode: ({ type }) => new Blob([new Uint8Array(300 * 1024)], { type }),
+      bitmapWidth: 2560,
+      bitmapHeight: 1440,
+      encode: ({ type }) => new Blob([new Uint8Array(600 * 1024)], { type }),
     });
-    const heavyPng = makeFile("dense.png", "image/png", 1_500_000);
+    const heavyPng = makeFile("dense.png", "image/png", 5 * 1024 * 1024);
     const result = await preparePhoto(heavyPng);
 
     expect(result.type).toBe("image/webp");
     expect(result.name).toBe("dense.webp");
-    expect(result.size).toBe(300 * 1024);
+    expect(result.size).toBe(600 * 1024);
     expect(env.calls[0]).toMatchObject({
-      width: 1800,
-      height: 1200,
+      width: 2560,
+      height: 1440,
       type: "image/webp",
-      quality: 0.9,
+      quality: 0.94,
     });
   });
 
@@ -145,59 +170,95 @@ describe("preparePhoto", () => {
       bitmapHeight: 2048,
       encode: () => new Blob([new Uint8Array(900 * 1024)], { type: "image/png" }),
     });
-    const hugePng = makeFile("retina.png", "image/png", 3 * 1024 * 1024, 9876);
+    const hugePng = makeFile("retina.png", "image/png", 5 * 1024 * 1024, 9876);
     const result = await preparePhoto(hugePng);
 
+    const expectedScale = Math.sqrt(6_600_000 / (4096 * 2048));
     expect(result).not.toBe(hugePng);
     expect(result.type).toBe("image/png");
     expect(result.name).toBe("retina.png");
     expect(result.size).toBe(900 * 1024);
     expect(result.lastModified).toBe(9876);
     expect(env.calls).toHaveLength(1);
-    expect(env.calls[0]).toMatchObject({ width: 2048, height: 1024, type: "image/webp" });
+    expect(env.calls[0]).toMatchObject({
+      width: Math.round(4096 * expectedScale),
+      height: Math.round(2048 * expectedScale),
+      type: "image/webp",
+    });
   });
 
   it("retains the original PNG when converted output is not smaller or encoding fails", async () => {
     installCanvasEnvironment({
-      bitmapWidth: 2560,
-      bitmapHeight: 1440,
-      encode: ({ type }) => new Blob([new Uint8Array(2 * 1024 * 1024)], { type }),
+      bitmapWidth: 3840,
+      bitmapHeight: 2160,
+      encode: ({ type }) => new Blob([new Uint8Array(6 * 1024 * 1024)], { type }),
     });
-    const png = makeFile("already-compact.png", "image/png", 1_500_000);
+    const png = makeFile("already-compact.png", "image/png", 5 * 1024 * 1024);
     expect(await preparePhoto(png)).toBe(png);
 
     installCanvasEnvironment({
-      bitmapWidth: 2560,
-      bitmapHeight: 1440,
+      bitmapWidth: 3840,
+      bitmapHeight: 2160,
       encode: () => null,
     });
     expect(await preparePhoto(png)).toBe(png);
   });
 
-  it("preserves existing JPEG compression behavior for large JPEG photos", async () => {
+  it("preserves high-clarity JPEG compression behavior for oversized camera photos", async () => {
     const env = installCanvasEnvironment({
       bitmapWidth: 4000,
       bitmapHeight: 3000,
-      encode: ({ type }) => new Blob([new Uint8Array(200 * 1024)], { type }),
+      encode: ({ type }) => new Blob([new Uint8Array(400 * 1024)], { type }),
     });
-    const photo = makeFile("camera.jpeg", "image/jpeg", 3 * 1024 * 1024);
+    const photo = makeFile("camera.jpeg", "image/jpeg", 5 * 1024 * 1024);
     const result = await preparePhoto(photo);
 
+    const expectedScale = Math.sqrt(6_600_000 / (4000 * 3000));
     expect(result.type).toBe("image/jpeg");
     expect(result.name).toBe("camera.jpg");
-    expect(result.size).toBe(200 * 1024);
-    expect(env.calls).toEqual([{ width: 2048, height: 1536, type: "image/jpeg", quality: 0.85 }]);
+    expect(result.size).toBe(400 * 1024);
+    expect(env.calls).toEqual([
+      {
+        width: Math.round(4000 * expectedScale),
+        height: Math.round(3000 * expectedScale),
+        type: "image/jpeg",
+        quality: 0.92,
+      },
+    ]);
     expect(env.canvases).toHaveLength(1);
     expect(env.canvases[0]).toMatchObject({ width: 0, height: 0 });
   });
 
+  it("keeps alpha-preserving WebP/PNG encoding when scaling high-resolution WebP images", async () => {
+    const env = installCanvasEnvironment({
+      bitmapWidth: 4000,
+      bitmapHeight: 3000,
+      encode: ({ type }) => new Blob([new Uint8Array(300 * 1024)], { type }),
+    });
+    const highResWebp = makeFile("sticker-12mp.webp", "image/webp", 1024 * 1024);
+    const result = await preparePhoto(highResWebp);
+    expect(result.type).toBe("image/webp");
+    expect(result.name).toBe("sticker-12mp.webp");
+    expect(env.calls[0]).toMatchObject({ type: "image/webp", quality: 0.94 });
+
+    const fallbackEnv = installCanvasEnvironment({
+      bitmapWidth: 4000,
+      bitmapHeight: 3000,
+      encode: () => new Blob([new Uint8Array(300 * 1024)], { type: "image/png" }),
+    });
+    const fallbackResult = await preparePhoto(highResWebp);
+    expect(fallbackResult.type).toBe("image/png");
+    expect(fallbackResult.name).toBe("sticker-12mp.png");
+    expect(fallbackEnv.calls[0]).toMatchObject({ type: "image/webp", quality: 0.94 });
+  });
+
   it("zeros canvas dimensions in finally even when encoding fails", async () => {
     const env = installCanvasEnvironment({
-      bitmapWidth: 3200,
-      bitmapHeight: 2400,
+      bitmapWidth: 4000,
+      bitmapHeight: 3000,
       encode: () => null,
     });
-    const photo = makeFile("fail.jpeg", "image/jpeg", 3 * 1024 * 1024);
+    const photo = makeFile("fail.jpeg", "image/jpeg", 5 * 1024 * 1024);
     expect(await preparePhoto(photo)).toBe(photo);
     expect(env.canvases).toHaveLength(1);
     expect(env.canvases[0]).toMatchObject({ width: 0, height: 0 });

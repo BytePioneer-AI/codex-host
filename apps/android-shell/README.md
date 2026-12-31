@@ -27,7 +27,9 @@ Open **Your computers → More options → Home screen icon**, select one of the
 
 When the connected Web UI and WebView support the picker, **Settings → Appearance → Home screen icon** opens the same native dialog. The paired, visible main frame can request the dialog through `__codexhostAndroidLauncherIcon`. Only the native confirmation changes the launcher entry. Android stores the choice on this device across computer switches and app updates. **In-app icon** controls the sidebar and tabs for the current connection.
 
-The classic launcher alias retains the original `HostListActivity` component name for upgrades. Each alias starts the same task through a short-lived activity so switching icons can preserve the open session. Some launchers take time to refresh or move the icon.
+The computer list, computer switcher and connecting screen use the phone's home screen icon even before a Web session is available. The bundled official relay shell also uses it for its connecting and pairing screens. Standalone browsers and self-hosted pages keep their own icons. Connection errors keep their warning symbol. Classic remains the default and the APK icon.
+
+The classic launcher alias retains the original `HostListActivity` component name for upgrades. Each alias starts the same task through a short-lived activity so switching icons can preserve the open session. For the otter icons, private aliases of `ComputersActivity` supply the system splash icon on Android 12 and later. These aliases stay enabled and have no launcher entries. Some launchers take time to refresh or move the icon.
 
 ## Pairing and security
 

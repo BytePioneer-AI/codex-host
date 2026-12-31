@@ -13,6 +13,7 @@ import {
   rolesSaveResultSchema,
   type JsonObject,
 } from "@codexhost/shared-contracts";
+import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { expect, it, vi } from "vitest";
 import { runDelegationCli } from "../src/delegation-cli.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
@@ -806,6 +807,57 @@ it("resolves ~fast/~ultrafast Role models and drops Role model/thinking when ove
   expect(clearedCodex).toMatchObject({ roleSlug: baseRole.slug, model: { id: "o1-mini" } });
   expect(clearedCodex).not.toHaveProperty("thinkingOptionId");
   expect(clearedCodex).not.toHaveProperty("config");
+});
+
+it("seeds Roles once the first ready fallback is known without probing the preference twice", async () => {
+  const preferred = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const fallback = new FakeHarnessAdapter(harnessIdSchema.parse("antigravity"));
+  const slow = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+  const release = Promise.withResolvers<void>();
+  const inspect = vi.spyOn(preferred, "inspect").mockResolvedValue({
+    status: "notInstalled",
+    error: { code: "notInstalled", message: "Not installed", retryable: false },
+  });
+  const original = slow.inspect.bind(slow);
+  vi.spyOn(slow, "inspect").mockImplementation(async (input) => {
+    await release.promise;
+    return original(input);
+  });
+  const fixture = createFixture({
+    externalAdapters: new Map([
+      ["pi", preferred],
+      ["antigravity", fallback],
+      ["claude-code", slow],
+    ]),
+  });
+  try {
+    await fixture.ready;
+    await fixture.host.handleClientRequest(HARNESS_PREFERENCES_PATCH_METHOD, {
+      scope: "external",
+      operations: [{ kind: "newThread", lastHarness: "pi" }],
+    });
+    const result = vi.fn();
+    const list = fixture.host.handleClientRequest(ROLES_LIST_METHOD, {}).then(result);
+    try {
+      await vi.waitFor(() => expect(result).toHaveBeenCalled(), { timeout: 2000 });
+      expect(result).toHaveBeenCalledWith(
+        expect.objectContaining({
+          result: expect.objectContaining({
+            roles: expect.arrayContaining([
+              expect.objectContaining({ slug: "lead", harnessId: "antigravity" }),
+            ]),
+          }),
+        }),
+      );
+      expect(inspect).toHaveBeenCalledTimes(1);
+    } finally {
+      release.resolve();
+      await list;
+    }
+  } finally {
+    release.resolve();
+    await stopFixture(fixture);
+  }
 });
 
 it("seeds default Roles with the preferred lastHarness when available, falling back to the first ready adapter", async () => {

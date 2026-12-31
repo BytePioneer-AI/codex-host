@@ -847,4 +847,241 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
       resetNodesCatalogCacheForTests();
     }
   });
+
+  it("propagates onBuffered (processedFrames + queueSize) into bufferedAmount across payload types and send errors", async () => {
+    const { bridge, control } = createMockNativeBridge({
+      fetchJsonImpl: async () => ({ status: 200, bodyText: "{}" }),
+      onOpenSocket: (record, ctrl) => {
+        ctrl.emitOpen(record.id, "");
+      },
+    });
+    control.emitBuffered = (id, payload) => {
+      control.sockets.get(id)?.handlers?.onBuffered?.(payload);
+    };
+
+    const NativeWs = createNativeRelayWebSocketClass(bridge, { pin: PIN_1 });
+    const ws = new NativeWs(`wss://8.8.8.10:28443/v2/connect/${HOST_ID}`);
+    await waitUntil(() => ws.readyState === 1, 1000, "ws open");
+    const sockId = control.calls.openWebSocket[0].id;
+    assert.equal(ws.bufferedAmount, 0);
+
+    // Frame 1: multi-byte UTF-8 string ("aé中😀" = 1 + 2 + 3 + 4 = 10 bytes).
+    ws.send("aé中😀");
+    assert.equal(ws.bufferedAmount, 10);
+
+    // Frame 2: Uint8Array subarray view (byteLength = 5, not underlying buffer length 32).
+    const backing = new Uint8Array(32);
+    backing.fill(7);
+    ws.send(backing.subarray(8, 13));
+    assert.equal(ws.bufferedAmount, 15);
+
+    // Frame 3: ArrayBuffer (byteLength = 4).
+    ws.send(new ArrayBuffer(4));
+    assert.equal(ws.bufferedAmount, 19);
+
+    // Frame 4: DataView slice (byteLength = 6).
+    ws.send(new DataView(backing.buffer, 2, 6));
+    assert.equal(ws.bufferedAmount, 25);
+
+    // Synchronous send error must not leak in-flight bytes or advance frame numbering.
+    const origSendText = bridge.sendWebSocketText;
+    bridge.sendWebSocketText = () => {
+      throw new Error("bridge exploded");
+    };
+    assert.throws(() => ws.send("fail!"), /bridge exploded/);
+    assert.equal(ws.bufferedAmount, 25);
+    bridge.sendWebSocketText = origSendText;
+
+    // Frame 5: Blob queued before synchronous Frame 6 preserves FIFO order.
+    ws.send(new Blob([new Uint8Array(12)]));
+    ws.send("ok"); // Frame 6: 2 bytes
+    assert.equal(ws.bufferedAmount, 39);
+    assert.equal(control.calls.sendText.length, 1, "sync send must wait behind pending Blob");
+
+    await waitUntil(() => control.calls.sendText.length === 2, 1000, "Blob and trailing text sent");
+    assert.equal(control.calls.sendBinary.length, 4);
+    assert.equal(ws.bufferedAmount, 39);
+
+    // Partial ack (frames 1..4 = 25 bytes) + active native OkHttp queue (1024 bytes).
+    control.emitBuffered(sockId, { processedFrames: 4, queueSize: 1024 });
+    assert.equal(ws.bufferedAmount, 14 + 1024);
+
+    // Out-of-order stale processedFrames must not overwrite newer native queueSize.
+    control.emitBuffered(sockId, { processedFrames: 2, queueSize: 9999 });
+    assert.equal(ws.bufferedAmount, 14 + 1024);
+
+    // Drain remaining frames (5..6) while native queue shrinks to 0.
+    control.emitBuffered(sockId, { processedFrames: 6, queueSize: 512 });
+    assert.equal(ws.bufferedAmount, 512);
+    control.emitBuffered(sockId, { processedFrames: 6, queueSize: 0 });
+    assert.equal(ws.bufferedAmount, 0);
+
+    // Closing resets bufferedAmount even with unacked frames in flight.
+    ws.send(new Uint8Array(2048));
+    assert.equal(ws.bufferedAmount, 2048);
+    control.emitClose(sockId, { code: 1000, reason: "done", wasClean: true });
+    assert.equal(ws.bufferedAmount, 0);
+  });
+
+  it("throttles large uploads under UPLOAD_WS_BACKPRESSURE_BYTES on Android-style onBuffered bridges", async () => {
+    const BACKPRESSURE_LIMIT = 1024 * 1024;
+    const UPLOAD_SIZE = Math.floor(2.5 * 1024 * 1024);
+    const nativeFrames = new Map();
+    let maxNativeQueuedBytes = 0;
+    let sawBackpressure = false;
+
+    const { bridge, control } = createMockNativeBridge({
+      fetchJsonImpl: async () => ({ status: 200, bodyText: "{}" }),
+      onOpenSocket: (record, ctrl) => {
+        ctrl.emitOpen(record.id, "");
+        ctrl.emitText(record.id, JSON.stringify({ type: "paired", cdnBaseUrl: "" }));
+      },
+    });
+
+    const trackAndDrain = (id, byteLen) => {
+      let state = nativeFrames.get(id);
+      if (!state) {
+        state = { processed: 0, queued: 0, timer: null };
+        nativeFrames.set(id, state);
+      }
+      state.processed += 1;
+      state.queued += byteLen;
+      if (state.queued > maxNativeQueuedBytes) maxNativeQueuedBytes = state.queued;
+      if (!state.timer) {
+        state.timer = setInterval(() => {
+          state.queued = Math.max(0, state.queued - 256 * 1024);
+          control.sockets.get(id)?.handlers?.onBuffered?.({
+            processedFrames: state.processed,
+            queueSize: state.queued,
+          });
+          if (state.queued === 0) {
+            clearInterval(state.timer);
+            state.timer = null;
+          }
+        }, 16);
+      }
+    };
+
+    const origSendText = bridge.sendWebSocketText;
+    bridge.sendWebSocketText = (id, data) => {
+      origSendText(id, data);
+      trackAndDrain(id, Buffer.byteLength(data, "utf8"));
+    };
+    const origSendBinary = bridge.sendWebSocketBinary;
+    bridge.sendWebSocketBinary = (id, base64Data) => {
+      origSendBinary(id, base64Data);
+      trackAndDrain(id, decodeNativeBridgeBase64(base64Data).byteLength);
+    };
+
+    const NativeWs = createNativeRelayWebSocketClass(bridge, { pin: PIN_1 });
+    const session = new RelayV2MuxSession({
+      relayUrl: "https://8.8.8.10:28443",
+      hostId: HOST_ID,
+      key: PSK,
+      pin: PIN_1,
+      WebSocketImpl: NativeWs,
+    });
+    session.start();
+
+    try {
+      await waitUntil(() => control.calls.openWebSocket.length === 1, 1000, "mux socket opened");
+      const sockId = control.calls.openWebSocket[0].id;
+      await waitUntil(
+        () => control.calls.sendBinary.some((c) => c.id === sockId),
+        1000,
+        "ClientHello sent",
+      );
+      const clientHello = decodeNativeBridgeBase64(control.calls.sendBinary[0].base64Data);
+      const { serverHello } = await acceptClientHandshake({
+        hostId: HOST_ID,
+        psk: PSK,
+        clientHello,
+        meta: { protocol: 2, appVersion: "test", hostId: HOST_ID, tunnelSessionId: sockId },
+      });
+      control.emitBinary(sockId, serverHello);
+      await session.waitUntilReady(1000);
+
+      const uploadBody = new Uint8Array(UPLOAD_SIZE);
+      let loadedMax = 0;
+      const sampleTimer = setInterval(() => {
+        if (session._ws && session._ws.bufferedAmount > BACKPRESSURE_LIMIT) {
+          sawBackpressure = true;
+        }
+      }, 4);
+
+      try {
+        await new Promise((resolve, reject) => {
+          session.openHttpStream({
+            method: "POST",
+            path: "/upload",
+            body: uploadBody,
+            onUploadProgress: ({ loaded }) => {
+              loadedMax = loaded;
+              if (session._ws && session._ws.bufferedAmount > BACKPRESSURE_LIMIT) {
+                sawBackpressure = true;
+              }
+              if (loaded === UPLOAD_SIZE) resolve();
+            },
+            onError: reject,
+          });
+        });
+      } finally {
+        clearInterval(sampleTimer);
+      }
+
+      assert.equal(loadedMax, UPLOAD_SIZE);
+      assert.equal(sawBackpressure, true, "expected bufferedAmount to exceed 1 MiB backpressure");
+      assert.ok(
+        maxNativeQueuedBytes < UPLOAD_SIZE,
+        `expected backpressure to bound native queue below ${UPLOAD_SIZE}, got ${maxNativeQueuedBytes}`,
+      );
+      await waitUntil(() => session._ws?.bufferedAmount === 0, 1500, "native queue drained");
+    } finally {
+      for (const state of nativeFrames.values()) {
+        if (state.timer) clearInterval(state.timer);
+      }
+      session.close();
+    }
+  });
+
+  it("does not deadlock when a bridge never emits onBuffered (iOS / legacy bridge)", async () => {
+    const { bridge, control } = createMockNativeBridge({
+      fetchJsonImpl: async () => ({ status: 200, bodyText: "{}" }),
+      onOpenSocket: (record, ctrl) => {
+        ctrl.emitOpen(record.id, "");
+      },
+    });
+    control.emitBuffered = (id, payload) => {
+      control.sockets.get(id)?.handlers?.onBuffered?.(payload);
+    };
+
+    const NativeWs = createNativeRelayWebSocketClass(bridge, { pin: PIN_1 });
+    const ws = new NativeWs(`wss://8.8.8.10:28443/v2/connect/${HOST_ID}`);
+    await waitUntil(() => ws.readyState === 1, 1000, "ws open");
+    const sockId = control.calls.openWebSocket[0].id;
+
+    // Push past 1 MiB without any onBuffered callbacks (simulating iOS / legacy bridge).
+    ws.send(new Uint8Array(1.5 * 1024 * 1024));
+    assert.ok(ws.bufferedAmount > 1024 * 1024);
+
+    // After the probe timeout elapses with no onBuffered event, bufferedAmount drops to 0.
+    await waitUntil(() => ws.bufferedAmount === 0, 1200, "fallback cleared bufferedAmount");
+
+    // Subsequent sends stay at 0 without stalling.
+    ws.send(new Uint8Array(2 * 1024 * 1024));
+    assert.equal(ws.bufferedAmount, 0);
+
+    // If a severely delayed onBuffered arrives later, recovery re-enables tracking without drift.
+    control.emitBuffered(sockId, { processedFrames: 1, queueSize: 128 });
+    assert.equal(ws.bufferedAmount, 128);
+    ws.send(new Uint8Array(500));
+    assert.equal(ws.bufferedAmount, 628);
+    // Stale processedFrames=2 (the frame sent while unsupported) must not pop the new frame 3.
+    control.emitBuffered(sockId, { processedFrames: 2, queueSize: 64 });
+    assert.equal(ws.bufferedAmount, 564);
+    control.emitBuffered(sockId, { processedFrames: 3, queueSize: 0 });
+    assert.equal(ws.bufferedAmount, 0);
+
+    ws.close();
+  });
 });

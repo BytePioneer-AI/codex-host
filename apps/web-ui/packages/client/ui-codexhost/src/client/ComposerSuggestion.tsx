@@ -1,5 +1,10 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { SettingsRow, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  hasCoarsePrimaryPointer,
+  IconCloseOutlineRegular,
+  SettingsRow,
+  Switch,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import {
@@ -54,6 +59,7 @@ export function ComposerSuggestion({
   useInput,
   inputActions,
   locked,
+  dormant,
   menuOpen,
   bindKeys,
   composing,
@@ -79,12 +85,15 @@ export function ComposerSuggestion({
     SUGGESTING_HARNESSES.has(harness?.id ?? "") &&
     local &&
     (connection === undefined || connection?.state === "connected");
-  // Keep the Runtime subscription across active Turns: turn/completed reaches
-  // the Runtime before the UI can observe running=false, so the subscription
-  // must survive the run for completion to trigger generation.
-  // Claude Code generates in its own process, whatever the page does meanwhile. Keep a
-  // suggestion that arrives while the user types or looks away: it has already been paid for.
-  const subscribed = enabled && sessionReady && (generatesItself || (visiblePage && !locked));
+  // A running Turn needs a subscriber at completion, before the UI sees running=false.
+  // Draft edits pause sampling but keep the last result. Claude Code generates in
+  // its own process, so continue receiving its results even while typing or away.
+  const eligible = enabled && sessionReady && (generatesItself || (visiblePage && !dormant));
+  const subscription = !eligible
+    ? "unsubscribe"
+    : locked && !generatesItself
+      ? "pause"
+      : "subscribe";
   const blocked = !sessionReady || locked || running || submitting;
   const [dismissedTurn, setDismissedTurn] = useState<string | null>(null);
 
@@ -93,24 +102,18 @@ export function ComposerSuggestion({
   }, [threadId]);
 
   useEffect(() => {
-    return () => clearComposerSuggestion(threadId);
-  }, [threadId]);
-
-  useEffect(() => {
-    if (!enabled) clearComposerSuggestion(threadId);
-  }, [enabled, threadId]);
-
-  useEffect(() => {
-    if (running || hasQueuedMessages) clearComposerSuggestion(threadId);
-  }, [running, hasQueuedMessages, threadId]);
-
-  useEffect(() => {
-    if (!subscribed) return;
-    void updateComposerSuggestionSubscription(threadId, "subscribe");
     return () => {
       void updateComposerSuggestionSubscription(threadId, "unsubscribe");
     };
-  }, [subscribed, threadId]);
+  }, [threadId]);
+
+  useEffect(() => {
+    if (running || submitting || hasQueuedMessages) clearComposerSuggestion(threadId);
+  }, [running, submitting, hasQueuedMessages, threadId]);
+
+  useEffect(() => {
+    void updateComposerSuggestionSubscription(threadId, subscription);
+  }, [subscription, threadId]);
 
   const show =
     enabled &&
@@ -120,6 +123,15 @@ export function ComposerSuggestion({
     suggestion !== undefined &&
     suggestion.sourceTurnId !== dismissedTurn;
 
+  const accept = (text: string): boolean => {
+    if (composing() || !composerSuggestionsEnabled()) return false;
+    const span = inputActions.captureInsertion("end");
+    if (span.start !== 0 || span.end !== 0) return false;
+    if (!inputActions.insertText(text, span)) return false;
+    clearComposerSuggestion(threadId);
+    return true;
+  };
+
   useEffect(() => {
     if (!show || suggestion === undefined) return;
     return bindKeys((key) => {
@@ -128,25 +140,46 @@ export function ComposerSuggestion({
         setDismissedTurn(suggestion.sourceTurnId);
         return true;
       }
-      if (composing() || !composerSuggestionsEnabled()) return false;
-      const span = inputActions.captureInsertion("end");
-      if (span.start !== 0 || span.end !== 0) return false;
-      if (!inputActions.insertText(suggestion.text, span)) return false;
-      clearComposerSuggestion(threadId);
-      return true;
+      return accept(suggestion.text);
     });
   });
 
   if (!show || suggestion === undefined) return null;
+  const touch = hasCoarsePrimaryPointer();
   return (
     <div
-      className={css.ghost}
+      className={touch ? `${css.ghost} ${css.touch}` : css.ghost}
       data-composer-suggestion=""
       role="status"
       dir="auto"
-      title={t("suggestion.hint")}
+      title={touch ? undefined : t("suggestion.hint")}
     >
-      {suggestion.text}
+      <span className={css.text}>{suggestion.text}</span>
+      {touch ? (
+        <span className={css.actions}>
+          <button
+            type="button"
+            className={css.accept}
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={() => {
+              accept(suggestion.text);
+            }}
+          >
+            {t("suggestion.accept")}
+          </button>
+          <button
+            type="button"
+            className={css.dismiss}
+            aria-label={t("suggestion.dismiss")}
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={() => {
+              setDismissedTurn(suggestion.sourceTurnId);
+            }}
+          >
+            <IconCloseOutlineRegular size={14} />
+          </button>
+        </span>
+      ) : null}
     </div>
   );
 }

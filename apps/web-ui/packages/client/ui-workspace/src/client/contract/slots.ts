@@ -42,6 +42,7 @@ import type { WebSessionSideChat } from "@codexhost/shared-contracts";
 import type { ReactNode } from "react";
 import type { ConfigFormSnapshot } from "@deepseek-ai/dsh-client-ui-settings/client";
 import type { WorkspacePreferences, ThreadTreeCollapseStyle } from "../workspace-preferences.ts";
+import type { SessionOpeningState } from "../navigation.ts";
 import type {
   HostObservable,
   InjectFace,
@@ -147,7 +148,9 @@ export interface SidebarGroupMemberItem {
   /** Earlier Threads previously bound to this seat before reset/rebind, most recent last. */
   readonly formerThreadIds?: readonly SessionId[] | undefined;
   readonly displayName: string;
-  /** Whether this member Thread can be opened from the Web sidebar (false for offline uncached or transitive foreign-peer members). */
+  /** Viewer-side destination of an owner-scoped seat. Null means no usable direct route. */
+  readonly directHostId?: string | null | undefined;
+  /** Whether the fallback row can be opened from the Web sidebar. */
   readonly openable: boolean;
   readonly remote?:
     | {
@@ -423,6 +426,8 @@ export type WorkspaceBrowserInjected = {
     groupListStatus: HostObservable<SidebarGroupListStatus>;
     /** Active sidebar host & workspace scope filter state. */
     hostScopeFilter: HostObservable<HostScopeFilterState>;
+    /** Current asynchronous session-open resolution progress or error state. */
+    sessionOpening: HostObservable<SessionOpeningState>;
   };
   /** Persist and publish a host & workspace scope filter update. */
   setHostScopeFilter: (
@@ -517,6 +522,8 @@ export type WorkspaceBrowserInjected = {
   moveSessionToSection?: (payload: SectionMovePayload) => Promise<SectionMoveOutcome>;
   /** Move a Thread into a local Codex project (dropping its row on the project); failures raise a notice. */
   moveSessionToProject?: (sessionId: SessionId, workspaceId: WorkspaceId) => void;
+  /** Attach a local Session under a target parent Session via sidebar drag-and-drop. */
+  attachSessionToParent?: (sessionId: SessionId, parentSessionId: SessionId) => Promise<boolean>;
   /** Publish the sidebar's active Host/Workspace-filtered session IDs for row menu actions. */
   setScopedSessionIds?: (ids: ReadonlySet<SessionId> | null) => void;
 };
@@ -568,6 +575,11 @@ export type RowToast =
   | { kind: "recentVisitsStorageFailed" }
   | { kind: "sectionMoveUnknown" }
   | { kind: "sectionMoveFailed"; message: string }
+  | { kind: "threadAttached" }
+  | {
+      kind: "threadAttachFailed";
+      reason: "cycle" | "peerForbidden" | "unsupported" | "failed";
+    }
   | {
       kind: "projectMoveFailed";
       /** See ProjectMoveError; `unknown` means the section write was not confirmed. */

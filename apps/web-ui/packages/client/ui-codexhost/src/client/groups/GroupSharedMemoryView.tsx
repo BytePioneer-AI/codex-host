@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { ArrowExpand01Icon, ArrowShrink01Icon } from "@hugeicons/core-free-icons";
+import { MaximizeIcon, MinimizeIcon } from "@solar-icons/react/linear";
 import {
   GROUP_MEMORY_BYTES_PER_KB,
   GROUP_MEMORY_MAX_BYTES,
@@ -20,8 +20,12 @@ import {
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   THREAD_LINK_PATTERN,
+  orderThreadLinkTargets,
   resolveThreadLinkSessionId,
+  resolveThreadLinkTargets,
+  type ThreadLinkTargets,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
+import { sessionUrlFor, type SessionCatalogLookup } from "../chat-links.ts";
 import {
   Button,
   IconCloseOutlineRegular,
@@ -101,6 +105,24 @@ export function resolveMemoryThreadLink(href: string, defaultHostId = "local"): 
   );
 }
 
+/** Resolve a Group Shared Memory Thread link into primary and optional local-fallback targets. */
+export function resolveMemoryThreadLinkTargets(
+  href: string,
+  defaultHostId = "local",
+): ThreadLinkTargets | undefined {
+  const trimmed = href.trim();
+  const explicit = resolveThreadLinkTargets(trimmed, defaultHostId);
+  if (explicit !== undefined) return explicit;
+  if (/[?&]hostId=/u.test(trimmed)) return undefined;
+  const fallbackId = parseThreadIdFromMemoryLink(trimmed);
+  if (fallbackId === undefined) return undefined;
+  if (defaultHostId === "local") return { sessionId: fallbackId };
+  return resolveThreadLinkTargets(
+    `codex://threads/${encodeURIComponent(fallbackId)}`,
+    defaultHostId,
+  );
+}
+
 function formatKbValue(kb: number): string {
   return Number.isInteger(kb) ? String(kb) : kb.toFixed(1).replace(/\.0$/u, "");
 }
@@ -138,9 +160,9 @@ function isMacLikePlatform(): boolean {
 
 function ExpandToggleIcon({ expanded }: { readonly expanded: boolean }): ReactNode {
   return expanded ? (
-    <UiIcon icon={ArrowShrink01Icon} size={14} />
+    <UiIcon icon={MinimizeIcon} size={14} />
   ) : (
-    <UiIcon icon={ArrowExpand01Icon} size={14} />
+    <UiIcon icon={MaximizeIcon} size={14} />
   );
 }
 
@@ -152,12 +174,14 @@ export interface GroupSharedMemoryViewProps {
   readonly canConfigureMaxBytes?: boolean | undefined;
   readonly groupStore: GroupStore;
   readonly onNotify: (message: string) => void;
-  readonly onJumpThread?: ((threadId: string) => void) | undefined;
+  readonly onJumpThread?: ((threadId: string, fallbackThreadId?: string) => void) | undefined;
+  readonly sessionCatalog?: SessionCatalogLookup | undefined;
   readonly surface: "tab" | "panel" | "modal";
   readonly wide?: boolean | undefined;
   readonly expanded?: boolean | undefined;
   readonly onToggleExpand?: (() => void) | undefined;
   readonly onClose?: (() => void) | undefined;
+  readonly onOpenExternalLink?: ((href: string) => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -170,11 +194,13 @@ export function GroupSharedMemoryView({
   groupStore,
   onNotify,
   onJumpThread,
+  sessionCatalog,
   surface,
   wide = false,
   expanded = false,
   onToggleExpand,
   onClose,
+  onOpenExternalLink,
   t,
 }: GroupSharedMemoryViewProps): ReactNode {
   const [draft, setDraft] = useState("");
@@ -472,38 +498,44 @@ export function GroupSharedMemoryView({
     }
   };
 
-  const openExternalLink = useCallback((href: string) => {
-    window.open(href, "_blank", "noopener,noreferrer");
-  }, []);
+  const openExternalLink = useCallback(
+    (href: string) => {
+      (
+        onOpenExternalLink ??
+        ((value: string) => window.open(value, "_blank", "noopener,noreferrer"))
+      )(href);
+    },
+    [onOpenExternalLink],
+  );
 
   const resolveMemoryLink = useMemo<MarkdownLinkResolver>(() => {
     const resolver = (href: string) => {
       const roomHostId =
         groupStore.store.getSnapshot().rooms.find((room) => room.roomId === roomId)?.remote
           ?.hostId ?? "local";
-      const threadId = resolveMemoryThreadLink(href, roomHostId);
-      if (threadId === undefined) return undefined;
-      const safeUrl =
-        typeof window !== "undefined"
-          ? (() => {
-              const url = new URL(window.location.href);
-              url.searchParams.set("session", threadId);
-              return url.href;
-            })()
-          : `https://codexhost.local/threads/${encodeURIComponent(threadId)}`;
+      const rawTargets = resolveMemoryThreadLinkTargets(href, roomHostId);
+      if (rawTargets === undefined) return undefined;
+      const targets =
+        sessionCatalog === undefined
+          ? rawTargets
+          : orderThreadLinkTargets(rawTargets, sessionCatalog.isKnown);
+      const threadId = targets.sessionId;
       return {
-        href: safeUrl,
+        href: sessionUrlFor(threadId),
         open: () => {
           if (onJumpThread !== undefined) {
-            onJumpThread(threadId);
+            onJumpThread(threadId, targets.fallbackSessionId);
           } else {
-            groupStore.jumpToMemberThread(roomId, threadId);
+            groupStore.jumpToMemberThread(roomId, threadId, targets.fallbackSessionId);
           }
         },
       };
     };
-    return Object.assign(resolver, { autoLinkPattern: THREAD_LINK_PATTERN });
-  }, [groupStore, onJumpThread, roomId]);
+    return Object.assign(resolver, {
+      autoLinkPattern: THREAD_LINK_PATTERN,
+      ...(sessionCatalog === undefined ? {} : { subscribe: sessionCatalog.subscribe }),
+    });
+  }, [groupStore, onJumpThread, roomId, sessionCatalog]);
 
   const memoryBytes = groupUtf8ByteLength(draft);
   const memoryRatio = effectiveMaxBytes > 0 ? memoryBytes / effectiveMaxBytes : 0;

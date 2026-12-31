@@ -8,6 +8,7 @@ import { useTurnMessageTime } from "./turn-message-time.ts";
 import { hasAssistantReplyContent } from "../contract/assistant-content.ts";
 import type { ChatNode } from "../contract/chat-nodes.ts";
 import type { ChatSnapshot } from "../contract/snapshot.ts";
+import { resolveTurnTailActions } from "../conversation-nodes/turn-tail.ts";
 import css from "./TurnTailNodeView.module.css";
 
 type TurnTailNodeViewProps = ChatNodeViewProps<"turn-tail"> &
@@ -65,17 +66,17 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
   const hasLaterChatNode = useChat(
     (snapshot) => (lastContent(snapshot, data.turn, true)?.anchorSeq ?? -1) > data.seq,
   );
-  const isLatestCompletedTurn = useChat((snapshot) => {
-    let latestCompletedTurn: number | undefined;
+  const isLatestTurnTail = useChat((snapshot) => {
     for (let index = snapshot.timeline.turnOrder.length - 1; index >= 0; index -= 1) {
       const candidateTurn = snapshot.timeline.turnOrder[index];
       if (candidateTurn === undefined) continue;
       if (snapshot.timeline.turns.get(candidateTurn)?.data.get("turn-tail") !== undefined) {
-        latestCompletedTurn = candidateTurn;
-        break;
+        return candidateTurn === data.turn;
       }
     }
-    if (latestCompletedTurn !== data.turn) return false;
+    return false;
+  });
+  const hasAlwaysVisibleCompletedReply = useChat((snapshot) => {
     if (data.closing === null) return !data.branchUnavailable;
     const last = lastContent(snapshot, data.turn, false);
     if (last?.kind !== "assistant-step") return !data.branchUnavailable;
@@ -94,8 +95,21 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
   const owner: TurnTailOwnerProps = { turn, seq: closing?.finalNode.seq ?? data.seq, openFile };
   const tail = readOnly === true ? null : renderSlot("conversation.chat.turnTail", owner);
   const canFork = messageFork !== undefined || forkAt !== undefined;
-  const canShowTurnBoundaryActions =
-    closing !== null || (!data.branchUnavailable && (canFork || handoffAt !== undefined));
+  const canHandoff = readOnly !== true && handoffAt !== undefined;
+  const {
+    showActions: canShowTurnBoundaryActions,
+    alwaysReveal: alwaysRevealActions,
+    handoffUnavailable,
+  } = resolveTurnTailActions({
+    closingPresent: closing !== null,
+    branchUnavailable: data.branchUnavailable,
+    canFork,
+    canHandoff,
+    isLatestTurnTail,
+    hasAlwaysVisibleCompletedReply,
+    hasLaterChatNode,
+    historyReady,
+  });
   if (!canShowTurnBoundaryActions)
     return tail === null ? null : (
       <div className={css.root} data-turn-tail={data.turn}>
@@ -126,7 +140,7 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
     <div
       className={css.root}
       data-turn-tail={data.turn}
-      data-actions-reveal={isLatestCompletedTurn ? "always" : "hover"}
+      data-actions-reveal={alwaysRevealActions ? "always" : "hover"}
     >
       <TurnChangesCard
         nodeStore={nodeStore}
@@ -180,14 +194,14 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
         branchDisabled={branchDisabled}
         branchUnavailable={!historyReady || data.branchUnavailable || hasLaterChatNode}
         onHandoff={
-          handoffAt === undefined
+          !canHandoff
             ? undefined
             : () => {
                 if (!historyReady) return;
                 handoffAt(data.seq);
               }
         }
-        handoffUnavailable={!historyReady || data.branchUnavailable || hasLaterChatNode}
+        handoffUnavailable={handoffUnavailable}
         className={css.actions}
         extraActions={assistantActions}
         t={t}

@@ -154,6 +154,7 @@ export const InputBar = memo(function InputBar({
     replacingAttachments || attachmentReplaceError !== undefined || heroDockSubmitHolds.size > 0;
   const responseAnnotations = useInput((s) => s.responseAnnotations) ?? EMPTY_ANNOTATIONS;
   const browserAnnotations = useInput((s) => s.browserAnnotations) ?? EMPTY_BROWSER_ANNOTATIONS;
+  const hasExternalDrafts = useInput((s) => s.hasExternalDrafts) ?? false;
   const hoveredAnnotationId = useInput((s) => s.hoveredResponseAnnotationId);
   const primaryAction = useInput((s) => s.primaryAction);
   const hasQueuedMessages = useInput((s) => s.queue.length > 0) ?? false;
@@ -264,7 +265,8 @@ export const InputBar = memo(function InputBar({
     draftBlank &&
     attachments.length === 0 &&
     responseAnnotations.length === 0 &&
-    browserAnnotations.length === 0;
+    browserAnnotations.length === 0 &&
+    !hasExternalDrafts;
   const uploads = useFileUploads((snapshot) => snapshot);
   const uploadsFailed = attachments.some(
     (attachment) => uploads[attachment.id]?.status === "error",
@@ -350,18 +352,22 @@ export const InputBar = memo(function InputBar({
   // be disabled do lock it — there is no session to choose a model for.
   const modelSeatLocked = pendingCreation || removed || inert || !live;
   const machineBusy = inputPhase === "adjudicating" || inputPhase === "submitting";
-  const suggestionLocked =
+  const suggestionDormant =
     locked ||
     preparingDraft ||
-    activity ||
     (codexPlanMode ?? planActive) ||
     inputPhase !== "plain" ||
     primaryAction !== undefined ||
-    hasQueuedMessages ||
+    hasQueuedMessages;
+  // Draft edits and toolbar activity pause generation without invalidating cached text.
+  const suggestionLocked =
+    suggestionDormant ||
+    activity ||
     hasDraftText ||
     attachments.length > 0 ||
     responseAnnotations.length > 0 ||
-    browserAnnotations.length > 0;
+    browserAnnotations.length > 0 ||
+    hasExternalDrafts;
   // The no-workspace surface remains the resident DOM node but acts as the
   // existing picker trigger. Message controls stay locked until a Session
   // exists; the trigger itself is read-only rather than disabled so pointer
@@ -1318,6 +1324,7 @@ export const InputBar = memo(function InputBar({
               sessionId && live && variant === "composer" && subagent === null
                 ? renderSlot("conversation.input.suggestion", {
                     locked: suggestionLocked,
+                    dormant: suggestionDormant,
                     menuOpen: commandMenuOpen,
                     bindKeys: bindSuggestionKeys,
                     composing,

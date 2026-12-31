@@ -22,6 +22,36 @@ export type {
   UiCardsStoreOptions,
 } from "./ui-cards.js";
 export {
+  ArtifactCasStore,
+  ArtifactsStore,
+  ArtifactsStoreError,
+  buildArtifactDiffFile,
+  computeLineDiffStats,
+  computeWorkspaceSyncState,
+  extractArtifactExcerpt,
+  inferArtifactMediaType,
+  isTextMediaType,
+  looksBinaryBuffer,
+  openArtifactsDatabase,
+  validateWorkspaceSyncRelPath,
+} from "./artifacts/index.js";
+export type {
+  ArtifactFileWriteInput,
+  ArtifactPatchInput,
+  ArtifactSharesListResult,
+  ArtifactSharesRemoveResult,
+  ArtifactStreamEventScopeInput,
+  ArtifactsStoreOptions,
+  CasPutResult,
+  CasReadSliceResult,
+  CreateArtifactInput,
+  DeleteArtifactCommentDraftResult,
+  ListArtifactCommentsInput,
+  RestoreArtifactVersionInput,
+  SweepArtifactsTrashResult,
+  UpdateArtifactInput,
+} from "./artifacts/index.js";
+export {
   delegationStatusSchema,
   storedDelegationRecordV1Schema,
   storedThreadCoreV1Schema,
@@ -56,10 +86,12 @@ export { storedSectionDefinitionsFileV1Schema } from "./section-definitions.js";
 export type { SectionDefinitionPatch } from "./section-definitions.js";
 export { storedSectionPlacementV1Schema, storedThreadSectionSchema } from "./section-placements.js";
 export { storedThreadHandoffV1Schema } from "./thread-handoffs.js";
+export { storedThreadTreePlacementV1Schema } from "./thread-tree-placements.js";
 export { SUPERSEDED_SESSIONS_MAX } from "./superseded-sessions.js";
 export type { StoredSupersededSessionV1 } from "./superseded-sessions.js";
 export type { StoredSectionPlacementV1, StoredThreadSection } from "./section-placements.js";
 export type { StoredThreadHandoffV1 } from "./thread-handoffs.js";
+export type { StoredThreadTreePlacementV1 } from "./thread-tree-placements.js";
 
 export const packageMetadata = {
   name: "@codexhost/mapping-store",

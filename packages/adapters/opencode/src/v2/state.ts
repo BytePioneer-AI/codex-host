@@ -100,10 +100,18 @@ export function v2Locator(ref: NativeSessionRef): {
   }
   return { directory: locator.directory, executionPolicy: locator.executionPolicy };
 }
-export function v2Catalog(
-  models: ModelInfo[],
-  defaultModel: ModelInfo | null,
-): OpenCodeModelCatalogSnapshot {
+export interface V2ModelCatalog extends OpenCodeModelCatalogSnapshot {
+  contextWindow(providerID: string, modelID: string): number | undefined;
+}
+
+export function v2Catalog(models: ModelInfo[], defaultModel: ModelInfo | null): V2ModelCatalog {
+  // Historical requests can use a model that is no longer selectable.
+  const key = (providerID: string, id: string) => JSON.stringify([providerID, id]);
+  const windows = new Map<string, number>();
+  for (const { providerID, id, limit } of models) {
+    if (Number.isSafeInteger(limit?.context) && limit.context > 0)
+      windows.set(key(providerID, id), limit.context);
+  }
   const enabled = models.filter((model) => model.enabled);
   const variants = [...new Set(enabled.flatMap((model) => model.variants.map((v) => v.id)))].sort();
   const identity = (model: ModelInfo) => ({ providerID: model.providerID, modelID: model.id });
@@ -111,6 +119,7 @@ export function v2Catalog(
   const ref = (model: ModelInfo) => index.encode(identity(model));
   const defaultVariantId = encodeOpenCodeVariant(undefined);
   return {
+    contextWindow: (providerID, id) => windows.get(key(providerID, id)),
     catalog: harnessModelCatalogSchema.parse({
       models: enabled.map((model) => ({
         ref: ref(model),

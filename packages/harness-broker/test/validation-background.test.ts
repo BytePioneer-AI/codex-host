@@ -29,6 +29,15 @@ it("accepts an optional boolean sharedCard on question interactions only", () =>
   expect(harnessOutputSchema.safeParse(output({ sharedCard: "yes" })).success).toBe(false);
 });
 
+it("accepts only an explicit non-blocking opt-in on a detached command", () => {
+  const event = { type: "item.detached", turnId: "turn-1", itemId: "item-1" };
+  const accepts = (fields: object) =>
+    harnessOutputSchema.safeParse({ kind: "event", event: { ...event, ...fields } }).success;
+  expect(accepts({})).toBe(true);
+  expect(accepts({ nonBlocking: true })).toBe(true);
+  expect(accepts({ nonBlocking: "true" })).toBe(false);
+});
+
 it("validates explicit compaction receipts", () => {
   const valid = (compactionResult: string) =>
     harnessOutputSchema.safeParse({

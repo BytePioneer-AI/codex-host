@@ -136,6 +136,38 @@ fn service_clean_drops_only_unchanged_system_proxies() {
 }
 
 #[test]
+fn service_clean_drops_an_earlier_saved_proxy_and_restores_the_bypass_list() {
+    const TEST: &str = "host_service::tests::service_clean_drops_an_earlier_saved_proxy_and_restores_the_bypass_list";
+    const CHILD: &str = "CODEXHOST_TEST_SAVED_PROXY_CLEAN";
+    if env::var_os(CHILD).is_some() {
+        let mut command = Command::new("unused");
+        super::clean(&mut command);
+        let changed = |name: &str| {
+            command
+                .get_envs()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.and_then(|value| value.to_str()))
+        };
+        assert_eq!(changed("HTTP_PROXY"), Some(None));
+        assert_eq!(changed("CODEXHOST_APP_PROXY_URL"), Some(None));
+        assert_eq!(changed("NO_PROXY"), Some(Some("mine.example")));
+        assert_eq!(changed("HTTPS_PROXY"), None);
+        return;
+    }
+    let status = Command::new(env::current_exe().unwrap())
+        .args(["--exact", TEST])
+        .env(CHILD, "1")
+        .env("HTTP_PROXY", "http://127.0.0.1:7890")
+        .env("HTTPS_PROXY", "http://127.0.0.1:12345")
+        .env("NO_PROXY", "mine.example,old.example,localhost")
+        .env("CODEXHOST_APP_PROXY_URL", "http://127.0.0.1:7890")
+        .env("CODEXHOST_APP_PROXY_INHERITED_NO_PROXY", "mine.example")
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
 fn service_environment_preserves_opt_in_settings() {
     const TEST: &str = "host_service::tests::service_environment_preserves_opt_in_settings";
     if env::var_os("CODEXHOST_TRACE_ENV_TEST").is_some() {
@@ -145,6 +177,7 @@ fn service_environment_preserves_opt_in_settings() {
             "CODEXHOST_TRACE_SESSION_LIST",
             "CODEXHOST_EXTERNAL_CLIENT_PORT",
             "CODEXHOST_CLAUDE_CODE_ENTRYPOINT",
+            "CODEXHOST_CLIENT_EVENT_RETENTION_DAYS",
         ] {
             assert!(!command.get_envs().any(|(key, _)| key == setting));
         }
@@ -161,6 +194,7 @@ fn service_environment_preserves_opt_in_settings() {
         .env("CODEXHOST_TRACE_SESSION_LIST", "1")
         .env("CODEXHOST_EXTERNAL_CLIENT_PORT", "4402")
         .env("CODEXHOST_CLAUDE_CODE_ENTRYPOINT", "cli")
+        .env("CODEXHOST_CLIENT_EVENT_RETENTION_DAYS", "30")
         .status()
         .unwrap();
     assert!(status.success());
@@ -499,4 +533,110 @@ fn shutdown_stop_timeout_covers_escalation_and_tree_cleanup() {
         super::SHUTDOWN_STOP_TIMEOUT
             > super::SHUTDOWN_ESCALATION_DELAY + super::SHUTDOWN_TREE_CLEANUP_TIMEOUT
     );
+    assert!(
+        super::SHUTDOWN_STOP_TIMEOUT
+            >= super::SHUTDOWN_ESCALATION_DELAY + super::SHUTDOWN_TREE_CLEANUP_MAX_WAIT
+    );
+}
+
+#[test]
+fn tree_cleanup_loop_retries_with_force_terminate_and_exits_within_bound() {
+    // A real sleep can overrun the entire cleanup budget before the first retry.
+    let elapsed = std::cell::Cell::new(Duration::ZERO);
+    let advance = |duration| elapsed.set(elapsed.get() + duration);
+
+    let mut forced = 0usize;
+    super::wait_for_tree_cleanup_bounded(
+        &mut forced,
+        Duration::from_millis(500),
+        Duration::from_millis(50),
+        |_, _| Ok(()),
+        |forced| *forced += 1,
+        || elapsed.get(),
+        advance,
+    )
+    .unwrap();
+    assert_eq!(forced, 0);
+
+    let mut state = (0usize, 0usize);
+    super::wait_for_tree_cleanup_bounded(
+        &mut state,
+        Duration::from_millis(500),
+        Duration::from_millis(50),
+        |(attempts, _), _| {
+            *attempts += 1;
+            if *attempts == 1 {
+                Err("child still alive".into())
+            } else {
+                Ok(())
+            }
+        },
+        |(_, forced)| *forced += 1,
+        || elapsed.get(),
+        advance,
+    )
+    .unwrap();
+    assert_eq!(state, (2, 1));
+
+    let mut forced_stuck = 0usize;
+    elapsed.set(Duration::ZERO);
+    let max_wait = Duration::from_millis(120);
+    let err = super::wait_for_tree_cleanup_bounded(
+        &mut forced_stuck,
+        max_wait,
+        Duration::from_millis(40),
+        |_, step| {
+            advance(step.min(Duration::from_millis(25)));
+            Err("descendant wedged".into())
+        },
+        |forced| {
+            assert!(elapsed.get() < max_wait);
+            *forced += 1;
+        },
+        || elapsed.get(),
+        advance,
+    )
+    .unwrap_err();
+    assert_eq!(elapsed.get(), max_wait);
+    assert!(forced_stuck >= 1);
+    assert!(err.to_string().contains("process-tree cleanup timed out"));
+}
+
+#[test]
+fn cleanup_error_is_returned_only_for_the_matching_supervisor_identity() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = env::temp_dir().join(format!(
+        "codexhost-cleanup-error-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let identity = codexhost_platform::process_identity(std::process::id()).unwrap();
+    let mut wrong_pid = identity;
+    wrong_pid.id += 1;
+    let mut wrong_start = identity;
+    wrong_start.started_at_micros += 1;
+
+    super::publish_cleanup_error(
+        &root,
+        identity.id,
+        identity.started_at_micros,
+        "Shared Host process-tree cleanup timed out after 10000ms: wedged",
+    );
+
+    assert_eq!(super::take_cleanup_error(&root, None), None);
+    assert_eq!(super::take_cleanup_error(&root, Some(&wrong_pid)), None);
+    assert_eq!(super::take_cleanup_error(&root, Some(&wrong_start)), None);
+    assert!(root.join(super::CLEANUP_ERROR_FILE).exists());
+
+    assert_eq!(
+        super::take_cleanup_error(&root, Some(&identity)).as_deref(),
+        Some("Shared Host process-tree cleanup timed out after 10000ms: wedged")
+    );
+    assert!(!root.join(super::CLEANUP_ERROR_FILE).exists());
+    assert_eq!(super::take_cleanup_error(&root, Some(&identity)), None);
+
+    fs::remove_dir_all(root).unwrap();
 }

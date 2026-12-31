@@ -1,0 +1,32 @@
+name = "codexhost-artifacts-share"
+main = "src/index.mjs"
+compatibility_date = "2026-01-01"
+workers_dev = false
+
+[[routes]]
+pattern = "share-api.chost.dev"
+custom_domain = true
+
+[[routes]]
+pattern = "*.chost.page/*"
+zone_name = "chost.page"
+
+[[r2_buckets]]
+binding = "SHARE_BUCKET"
+bucket_name = "codexhost-artifacts-share"
+
+[[d1_databases]]
+binding = "SHARE_DB"
+database_name = "codexhost-artifacts-share"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[triggers]
+crons = ["0 3 * * *"]
+
+[vars]
+ACCOUNT_JWKS_URL = "https://account.chost.dev/.well-known/jwks.json"
+ACCOUNT_ISSUER = "https://account.chost.dev"
+SHARE_BASE_DOMAIN = "chost.page"
+SHARE_API_HOST = "share-api.chost.dev"
+# Set SHARE_COOKIE_SECRET via `wrangler secret put SHARE_COOKIE_SECRET`

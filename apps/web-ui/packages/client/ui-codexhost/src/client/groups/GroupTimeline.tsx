@@ -7,11 +7,12 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { MessageMultiple02Icon } from "@hugeicons/core-free-icons";
+import { Dialog2Icon } from "@solar-icons/react/linear";
 import { stripGroupMentionLinks } from "@codexhost/shared-contracts/group-chat";
 import type {
   GroupAttachment,
@@ -20,7 +21,7 @@ import type {
   GroupRoom,
 } from "@codexhost/shared-contracts";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
-import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import type { TranslateNS, HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   DisclosureRow,
   IconChevronDownOutlineRegular,
@@ -67,6 +68,7 @@ import {
   type GroupOpenFileHandler,
   type GroupOpenFileOptions,
 } from "./GroupMessageMarkdown.tsx";
+import type { SessionCatalogLookup } from "../chat-links.ts";
 import {
   collectGroupLightboxEntries,
   leaseGroupAttachmentImage,
@@ -113,6 +115,10 @@ import {
 } from "./use-group-timeline-scroll.ts";
 import type { MemberPreviewControl } from "./GroupMemberPreview.tsx";
 import { GroupPendingCardDock } from "../ui-cards/PendingCardDock.tsx";
+import {
+  GroupArtifactEventCards,
+  useGroupArtifactEvents,
+} from "../artifacts/entry/GroupArtifactEvents.tsx";
 import { roomCardScopeKey, uiCardsStore } from "../ui-cards/ui-cards-store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -129,6 +135,11 @@ export interface GroupRevealAnnotationRequest {
   readonly annotation: GroupDraftAnnotation;
   readonly seq: number;
 }
+
+export type GroupExternalLinks = Pick<
+  GroupTimelineProps,
+  "onOpenExternalLink" | "onOpenLinkInSidebar" | "browserAvailable"
+>;
 
 export interface GroupTimelineProps {
   readonly preview?: MemberPreviewControl | undefined;
@@ -148,12 +159,16 @@ export interface GroupTimelineProps {
   readonly groupStore: GroupStore;
   readonly revealAnnotationRequest?: GroupRevealAnnotationRequest | null | undefined;
   readonly onLoadEarlier: () => void | boolean | Promise<void | boolean>;
-  readonly onJumpThread: (threadId: string) => void;
+  readonly onJumpThread: (threadId: string, fallbackThreadId?: string) => void;
+  readonly sessionCatalog?: SessionCatalogLookup | undefined;
   readonly onStopMember?: ((memberId: string, threadId: string) => void) | undefined;
   readonly stoppingMemberIds?: ReadonlySet<string> | undefined;
   readonly onReply: (message: GroupMessage) => void;
   readonly onFollowingTailChange?: ((followingTail: boolean) => void) | undefined;
   readonly onOpenFile?: GroupOpenFileHandler | undefined;
+  readonly onOpenExternalLink?: ((href: string) => void) | undefined;
+  readonly onOpenLinkInSidebar?: ((href: string) => void) | undefined;
+  readonly browserAvailable?: HostObservable<boolean> | undefined;
   readonly hideLocalFileActions?: boolean | undefined;
   readonly selectedSenderIds?: ReadonlySet<string> | undefined;
   readonly selectedSenderSummary?: string | undefined;
@@ -163,6 +178,9 @@ export interface GroupTimelineProps {
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
+const noopUnsubscribe = (): void => {};
+const subscribeNever = (): (() => void) => noopUnsubscribe;
+const getFalse = (): boolean => false;
 const OLDER_LOADING_LABEL_DELAY_MS = 200;
 const MAX_FOLD_SENDER_NAMES = 3;
 
@@ -226,11 +244,15 @@ export const GroupTimeline = memo(function GroupTimeline({
   revealAnnotationRequest = null,
   onLoadEarlier,
   onJumpThread,
+  sessionCatalog,
   onStopMember,
   stoppingMemberIds,
   onReply,
   onFollowingTailChange,
   onOpenFile,
+  onOpenExternalLink,
+  onOpenLinkInSidebar,
+  browserAvailable,
   hideLocalFileActions = false,
   selectedSenderIds,
   selectedSenderSummary,
@@ -239,8 +261,14 @@ export const GroupTimeline = memo(function GroupTimeline({
   onAdjustRelayLimit,
   t,
 }: GroupTimelineProps): ReactNode {
+  const isBrowserAvailable = useSyncExternalStore(
+    browserAvailable?.subscribe ?? subscribeNever,
+    browserAvailable?.getSnapshot ?? getFalse,
+    browserAvailable?.getSnapshot ?? getFalse,
+  );
   const timelineFrameRef = useRef<HTMLDivElement | null>(null);
   const galleryRef = useRef<ImageLightboxGalleryContextValue | null>(null);
+  const groupArtifactEvents = useGroupArtifactEvents(room.roomId, room.remote?.hostId);
   const [linkMenu, setLinkMenu] = useState<GroupLinkMenuState | null>(null);
   const activeFilterIds = selectedSenderIds ?? EMPTY_SENDER_FILTER;
   const isFilterActive = activeFilterIds.size > 0;
@@ -382,9 +410,10 @@ export const GroupTimeline = memo(function GroupTimeline({
     [room.members],
   );
   const remoteProxySessionId = isRemoteRoom ? defaultMemberThreadId : undefined;
-  const openExternalLink = useCallback((href: string) => {
+  const defaultOpenExternalLink = useCallback((href: string) => {
     window.open(href, "_blank", "noopener,noreferrer");
   }, []);
+  const openExternalLink = onOpenExternalLink ?? defaultOpenExternalLink;
   const copyText = useCallback(
     (value: string, successText?: string): Promise<boolean> =>
       writeClipboard(value).then((copied) => {
@@ -1026,6 +1055,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     return (
       <GroupTimelineRow
         msg={msg}
+        artifactEvents={groupArtifactEvents.bySeq.get(msg.seq)}
         deliveryReceipt={inlineSteerReceipts.get(msg.seq)}
         privateVisibilityLabel={privateVisibilityLabel}
         interactionAnswerMemberName={interactionAnswerMemberName}
@@ -1061,6 +1091,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         expandCodeLabel={expandCodeLabel}
         collapseCodeLabel={collapseCodeLabel}
         onJumpThread={onJumpThread}
+        sessionCatalog={sessionCatalog}
         onReply={onReply}
         onCopyMessage={copyText}
         onOpenExternalLink={openExternalLink}
@@ -1086,7 +1117,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     const shown = names.slice(0, MAX_FOLD_SENDER_NAMES).join(t("timeline.nameSeparator"));
     return (
       <DisclosureRow
-        icon={<UiIcon icon={MessageMultiple02Icon} size={14} />}
+        icon={<UiIcon icon={Dialog2Icon} size={14} />}
         title={t(
           names.length > MAX_FOLD_SENDER_NAMES ? "timeline.fold.titleMore" : "timeline.fold.title",
           {
@@ -1238,6 +1269,13 @@ export const GroupTimeline = memo(function GroupTimeline({
               </>
             )}
 
+            {groupArtifactEvents.unanchored.length > 0 && (
+              <GroupArtifactEventCards
+                events={groupArtifactEvents.unanchored}
+                hostId={room.remote?.hostId}
+              />
+            )}
+
             <GroupLiveStack
               preview={preview}
               roomId={room.roomId}
@@ -1257,6 +1295,7 @@ export const GroupTimeline = memo(function GroupTimeline({
               cwdOfThread={cwdOfThread}
               stoppingMemberIds={stoppingMemberIds}
               onJumpThread={onJumpThread}
+              sessionCatalog={sessionCatalog}
               onStopMember={onStopMember}
               mdLabels={mdLabels}
               imageLabels={imageLabels}
@@ -1303,7 +1342,8 @@ export const GroupTimeline = memo(function GroupTimeline({
           onClose={closeLinkMenu}
           onPreviewImage={openPreviewInGallery}
           onOpenFileBypassLightbox={invokeOpenFileBypassLightbox}
-          onOpenExternalLink={openExternalLink}
+          onOpenExternalLink={defaultOpenExternalLink}
+          onOpenLinkInSidebar={isBrowserAvailable ? onOpenLinkInSidebar : undefined}
           onCopyText={copyText}
           t={t}
         />

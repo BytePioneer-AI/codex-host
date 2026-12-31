@@ -4,14 +4,13 @@ import {
   isValidDelegationThinking,
 } from "@codexhost/shared-contracts/mentions";
 import { skillReferences } from "@codexhost/shared-contracts/skill-reference";
+import { unquotedFilePath } from "@deepseek-ai/dsh-file-reference/grammar";
 import type { Root, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
+import { isKnownCodeFileName } from "./code-file-types.ts";
 import type { MarkdownLinkResolver } from "./markdown/MarkdownDelegate.tsx";
-
-/** Sentence punctuation a bare `@name` token may carry without being part of the reference. */
-const TRAILING_PUNCTUATION_RE = /[.,;:!?，。；：！？]+$/u;
 
 const HARNESS_URI_PREFIX = "subagent://codexhost.";
 const REMOTE_URI_PREFIX = "subagent://codexhost-remote/";
@@ -84,12 +83,15 @@ function webLinkRanges(text: string, resolveLink?: MarkdownLinkResolver): Ranked
       const end = node.position?.end.offset;
       if (start !== undefined && end !== undefined) {
         for (const match of text.slice(start, end).matchAll(applicationLinks)) {
+          const href = match[1] ?? match[0];
+          if (!href) continue;
+          const matchStart = start + match.index + (match[0].length - href.length);
           ranges.push({
-            start: start + match.index,
-            end: start + match.index + match[0].length,
-            label: match[0],
+            start: matchStart,
+            end: matchStart + href.length,
+            label: href,
             kind: "web",
-            href: match[0],
+            href,
             priority: 2,
           });
         }
@@ -226,7 +228,7 @@ function scanHarnessMentions(text: string): RankedRange[] {
  * `[@Label](thread://<id>?hostId=<hostId>)`. Scanning backward from `](thread://`
  * to the previous `]` keeps worst-case time O(n) even on repeated `\[@` prefixes.
  */
-function scanThreadMentions(text: string): RankedRange[] {
+function scanThreadMentions(text: string, includeHref: boolean): RankedRange[] {
   if (!text.includes(THREAD_ANCHOR)) return [];
   const results: RankedRange[] = [];
   let searchFrom = 0;
@@ -275,11 +277,13 @@ function scanThreadMentions(text: string): RankedRange[] {
     if (start !== -1 && start + 2 < closeBracket) {
       const label = text.slice(start, end);
       const rawDisplay = text.slice(start + 2, closeBracket);
+      const href = text.slice(closeBracket + 2, cursor);
       results.push({
         start,
         end,
         label,
         kind: "session",
+        ...(includeHref ? { href } : {}),
         display: rawDisplay.replace(/\\([\\`*{}[\]()#+.!_<>|~-])/gu, "$1"),
         priority: 0,
       });
@@ -511,7 +515,7 @@ export function planUserTextRanges(
     ...scanHarnessMentions(text),
     ...scanRemoteMentions(text),
     ...scanRoleMentions(text),
-    ...scanThreadMentions(text),
+    ...scanThreadMentions(text, webLinks),
     ...scanDshSessionMentions(text),
     ...(webLinks ? webLinkRanges(text, resolveLink) : []),
   );
@@ -544,7 +548,7 @@ export function planUserTextRanges(
   // Scan plain `/` and `@` tokens only within slices not owned by explicit
   // references; `/` tokens stay whitespace-bounded against the full text.
   const plainRanges: UserTextRange[] = [];
-  const plainTokenRe = /(^|\s)(\/[\w-]+(?=\s|$)|@"[^"\n]+"|@[^\s]+)/gu;
+  const plainTokenRe = /(^|\s)(\/[\w-]+(?=\s|$)|@"[^"\n]+"|@[^\s"]+)/gu;
   for (const gap of gaps) {
     const slice = text.slice(gap.start, gap.end);
     plainTokenRe.lastIndex = 0;
@@ -555,11 +559,14 @@ export function planUserTextRanges(
       // When the token sits at the start of a slice immediately after an
       // explicit reference, require whitespace in the full text before it.
       if (prefix === "" && tokenStart > 0 && !/\s/u.test(text[tokenStart - 1] ?? "")) continue;
-      const rawLabel = m[2] as string;
-      const label = rawLabel.startsWith('@"')
-        ? rawLabel
-        : rawLabel.replace(TRAILING_PUNCTUATION_RE, "");
-      if (label.length <= 1) continue;
+      let label = m[2] as string;
+      if (label.startsWith("@") && !label.startsWith('@"')) {
+        const path = unquotedFilePath(label.slice(1), isKnownCodeFileName);
+        if (path === undefined) {
+          continue;
+        }
+        label = `@${path}`;
+      }
       const tokenEnd = tokenStart + label.length;
       if (label.startsWith("/")) {
         if (!slashNames.includes(label.slice(1))) continue;

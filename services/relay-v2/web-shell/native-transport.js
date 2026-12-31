@@ -12,6 +12,7 @@
 
 const PINNED_NODE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const PINNED_SPKI_PIN_RE = /^[A-Za-z0-9_-]{43}$/;
+const NATIVE_BUFFERED_PROBE_TIMEOUT_MS = 500;
 const STD_BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const STD_BASE64_DECODE = (() => {
   const table = new Int16Array(128).fill(-1);
@@ -270,6 +271,29 @@ export async function fetchJsonViaNativeBridge(bridge, { url, pin = "", timeoutM
   }
 }
 
+function utf8ByteLength(str) {
+  let bytes = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
 function makeCloseEvent(code, reason, wasClean) {
   if (typeof CloseEvent === "function") {
     return new CloseEvent("close", { code, reason, wasClean });
@@ -298,7 +322,18 @@ export function createNativeRelayWebSocketClass(bridge, { pin = "" } = {}) {
       super();
       this._url = String(url);
       this._readyState = 0;
-      this._bufferedAmount = 0;
+      this._sendQueue = [];
+      this._queuedBytes = 0;
+      this._inFlight = [];
+      this._inFlightBytes = 0;
+      this._nativeQueueBytes = 0;
+      this._sentFrames = 0;
+      this._lastProcessedFrames = 0;
+      // Bridges like iOS and older mocks do not emit onBuffered; probe optimistically
+      // and fall back after a short timeout so upload backpressure never deadlocks.
+      this._bufferedMode = "unknown";
+      this._bufferedProbeTimer = null;
+      this._pendingClose = null;
       this._extensions = "";
       this._protocol = "";
       this._binaryType = "blob";
@@ -352,9 +387,28 @@ export function createNativeRelayWebSocketClass(bridge, { pin = "" } = {}) {
         onError: (ev) => {
           this._emitError(typeof ev?.message === "string" ? ev.message : "Native WebSocket error");
         },
+        onBuffered: (ev) => {
+          if (this._readyState === 3 || !ev || typeof ev !== "object") return;
+          this._clearBufferedProbeTimer();
+          this._bufferedMode = "supported";
+          const processed =
+            typeof ev.processedFrames === "number" && Number.isFinite(ev.processedFrames)
+              ? Math.max(0, Math.trunc(ev.processedFrames))
+              : 0;
+          while (this._inFlight.length > 0 && this._inFlight[0].seq <= processed) {
+            this._inFlightBytes = Math.max(0, this._inFlightBytes - this._inFlight.shift().bytes);
+          }
+          if (processed >= this._lastProcessedFrames) {
+            this._lastProcessedFrames = processed;
+            if (typeof ev.queueSize === "number" && Number.isFinite(ev.queueSize)) {
+              this._nativeQueueBytes = Math.max(0, Math.trunc(ev.queueSize));
+            }
+          }
+        },
         onClose: (ev) => {
           if (this._readyState === 3) return;
           this._readyState = 3;
+          this._resetSendState();
           this._cleanupSubscription();
           const code = typeof ev?.code === "number" ? ev.code : 1006;
           const reason = typeof ev?.reason === "string" ? ev.reason : "";
@@ -420,7 +474,8 @@ export function createNativeRelayWebSocketClass(bridge, { pin = "" } = {}) {
     }
 
     get bufferedAmount() {
-      return this._bufferedAmount;
+      if (this._readyState === 3) return 0;
+      return this._queuedBytes + this._inFlightBytes + this._nativeQueueBytes;
     }
 
     get extensions() {
@@ -503,39 +558,173 @@ export function createNativeRelayWebSocketClass(bridge, { pin = "" } = {}) {
       this.dispatchEvent(event);
     }
 
+    _clearBufferedProbeTimer() {
+      if (this._bufferedProbeTimer !== null) {
+        clearTimeout(this._bufferedProbeTimer);
+        this._bufferedProbeTimer = null;
+      }
+    }
+
+    _ensureBufferedProbeTimer() {
+      if (this._bufferedMode !== "unknown" || this._bufferedProbeTimer !== null) return;
+      this._bufferedProbeTimer = setTimeout(() => {
+        this._bufferedProbeTimer = null;
+        if (this._readyState === 3 || this._bufferedMode !== "unknown") return;
+        this._bufferedMode = "unsupported";
+        this._inFlight.length = 0;
+        this._inFlightBytes = 0;
+        this._nativeQueueBytes = 0;
+      }, NATIVE_BUFFERED_PROBE_TIMEOUT_MS);
+    }
+
+    _rollbackInFlight(seq) {
+      const idx = this._inFlight.findIndex((item) => item.seq === seq);
+      if (idx >= 0) {
+        const [removed] = this._inFlight.splice(idx, 1);
+        this._inFlightBytes = Math.max(0, this._inFlightBytes - removed.bytes);
+        if (seq === this._sentFrames) {
+          this._sentFrames -= 1;
+        }
+      }
+      if (this._inFlight.length === 0 && this._bufferedMode === "unknown") {
+        this._clearBufferedProbeTimer();
+      }
+    }
+
+    _resetSendState() {
+      this._clearBufferedProbeTimer();
+      this._sendQueue.length = 0;
+      this._queuedBytes = 0;
+      this._inFlight.length = 0;
+      this._inFlightBytes = 0;
+      this._nativeQueueBytes = 0;
+      this._pendingClose = null;
+    }
+
+    _sendCloseCommand(code, reason) {
+      if (!this._socketId || this._readyState === 3) return;
+      try {
+        bridge.closeWebSocket(this._socketId, code, reason);
+      } catch {
+        this._readyState = 3;
+        this._resetSendState();
+        this._cleanupSubscription();
+      }
+    }
+
+    _flushSendQueue(fromAsync = false) {
+      while (this._sendQueue.length > 0 && this._sendQueue[0].ready) {
+        const entry = this._sendQueue.shift();
+        this._queuedBytes = Math.max(0, this._queuedBytes - entry.bytes);
+        if (this._readyState === 3 || !this._socketId) {
+          this._resetSendState();
+          return;
+        }
+        if (entry.failed) {
+          this._emitError("Failed to read Blob payload");
+          continue;
+        }
+        const trackInFlight = this._bufferedMode !== "unsupported";
+        let seq = 0;
+        if (trackInFlight) {
+          seq = ++this._sentFrames;
+          this._inFlight.push({ seq, bytes: entry.bytes });
+          this._inFlightBytes += entry.bytes;
+          this._ensureBufferedProbeTimer();
+        } else {
+          this._sentFrames += 1;
+        }
+        try {
+          if (entry.kind === "text") {
+            bridge.sendWebSocketText(this._socketId, entry.data);
+          } else {
+            bridge.sendWebSocketBinary(this._socketId, entry.base64);
+          }
+        } catch (err) {
+          if (trackInFlight) {
+            this._rollbackInFlight(seq);
+          }
+          if (fromAsync) {
+            this._emitError(err?.message || "Failed to send WebSocket frame");
+            continue;
+          }
+          throw err;
+        }
+      }
+      if (this._sendQueue.length === 0 && this._pendingClose !== null) {
+        const closeArgs = this._pendingClose;
+        this._pendingClose = null;
+        this._clearBufferedProbeTimer();
+        this._sendCloseCommand(closeArgs.code, closeArgs.reason);
+      }
+    }
+
     send(data) {
       if (this._readyState !== 1 || !this._socketId) {
         throw new DOMException("WebSocket is not open", "InvalidStateError");
       }
+      let entry;
       if (typeof data === "string") {
-        bridge.sendWebSocketText(this._socketId, data);
+        entry = {
+          kind: "text",
+          data,
+          bytes: utf8ByteLength(data),
+          ready: true,
+          failed: false,
+        };
       } else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
-        bridge.sendWebSocketBinary(this._socketId, encodeNativeBridgeBase64(data));
+        entry = {
+          kind: "binary",
+          base64: encodeNativeBridgeBase64(data),
+          bytes: data.byteLength,
+          ready: true,
+          failed: false,
+        };
       } else if (typeof Blob !== "undefined" && data instanceof Blob) {
+        entry = { kind: "binary", base64: "", bytes: data.size, ready: false, failed: false };
         void data
           .arrayBuffer()
           .then((buf) => {
-            if (this._readyState === 1 && this._socketId) {
-              bridge.sendWebSocketBinary(this._socketId, encodeNativeBridgeBase64(buf));
+            if (this._readyState === 3 || !this._socketId) return;
+            const nextBytes = buf.byteLength;
+            if (nextBytes !== entry.bytes) {
+              this._queuedBytes = Math.max(0, this._queuedBytes + (nextBytes - entry.bytes));
+              entry.bytes = nextBytes;
             }
+            entry.base64 = encodeNativeBridgeBase64(buf);
+            entry.ready = true;
+            this._flushSendQueue(true);
           })
-          .catch(() => {});
+          .catch(() => {
+            if (this._readyState === 3 || !this._socketId) return;
+            entry.failed = true;
+            entry.ready = true;
+            this._flushSendQueue(true);
+          });
       } else {
-        bridge.sendWebSocketText(this._socketId, String(data));
+        const text = String(data);
+        entry = {
+          kind: "text",
+          data: text,
+          bytes: utf8ByteLength(text),
+          ready: true,
+          failed: false,
+        };
       }
+      this._sendQueue.push(entry);
+      this._queuedBytes += entry.bytes;
+      this._flushSendQueue(false);
     }
 
     close(code = 1000, reason = "") {
       if (this._readyState === 2 || this._readyState === 3) return;
       this._readyState = 2;
-      if (this._socketId) {
-        try {
-          bridge.closeWebSocket(this._socketId, code, reason);
-        } catch {
-          this._readyState = 3;
-          this._cleanupSubscription();
-        }
+      if (this._sendQueue.length > 0) {
+        this._pendingClose = { code, reason };
+        return;
       }
+      this._clearBufferedProbeTimer();
+      this._sendCloseCommand(code, reason);
     }
   }
 

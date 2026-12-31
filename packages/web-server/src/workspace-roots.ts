@@ -4,6 +4,7 @@ import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import {
   MAX_WORKSPACE_ROOT_PATHS,
+  WEB_GIT_ERROR_CODES,
   desktopProjectPathKey,
   workspaceRootPathKey,
   type GitRepoDescriptor,
@@ -493,9 +494,11 @@ export async function collectExtraWorkspaceGitRepos(options: {
     candidates: Map<string, DiscoveredRepoCandidate>,
     signal?: AbortSignal | undefined,
   ) => Promise<unknown>;
-}): Promise<void> {
+}): Promise<NonNullable<WebGitReposResult["rootErrors"]>> {
   const { workspaceRoot, extraRoots, candidates, maxRepos, signal } = options;
+  const errors: NonNullable<WebGitReposResult["rootErrors"]> = [];
   for (const extraRoot of extraRoots) {
+    signal?.throwIfAborted();
     if (candidates.size >= maxRepos) break;
     if (!extraRoot || extraRoot === workspaceRoot) continue;
     let canonicalExtra: string;
@@ -507,14 +510,27 @@ export async function collectExtraWorkspaceGitRepos(options: {
       continue;
     }
     if (canonicalExtra === workspaceRoot) continue;
-    const topLevel = await options.resolveTopLevel(canonicalExtra, signal);
-    if (topLevel === canonicalExtra && !candidates.has(topLevel)) {
-      candidates.set(topLevel, { repoRoot: topLevel, kind: "subrepo", removable: false });
-    }
-    if (candidates.size < maxRepos) {
-      await options.scanShallowSubrepos(canonicalExtra, candidates, signal);
+    try {
+      const topLevel = await options.resolveTopLevel(canonicalExtra, signal);
+      if (topLevel === canonicalExtra && !candidates.has(topLevel)) {
+        candidates.set(topLevel, { repoRoot: topLevel, kind: "subrepo", removable: false });
+      }
+      if (candidates.size < maxRepos) {
+        await options.scanShallowSubrepos(canonicalExtra, candidates, signal);
+      }
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (
+        !(error instanceof RpcError) ||
+        (error.code !== WEB_GIT_ERROR_CODES.commandFailed &&
+          error.code !== WEB_GIT_ERROR_CODES.timeout)
+      ) {
+        throw error;
+      }
+      errors.push({ root: canonicalExtra, code: error.code, message: error.message });
     }
   }
+  return errors;
 }
 
 /** Find a native Codex project matching an exact absolute root path (single-root preferred). */

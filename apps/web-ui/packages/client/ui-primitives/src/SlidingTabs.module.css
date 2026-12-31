@@ -51,13 +51,14 @@
   --dsh-st-gap: 8px;
   --dsh-st-pad: 2px;
   --dsh-st-ring: 4px;
+  --dsh-st-radius: var(--dsw-radius-sm);
 
   box-sizing: border-box;
   display: inline-flex;
   max-width: 100%;
   min-width: 0;
   vertical-align: middle;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsh-st-radius);
   font-family: var(--dsw-font-family);
   font-size: var(--dsh-st-fs);
   font-weight: 500;
@@ -170,7 +171,7 @@
   padding: 0 var(--dsh-st-px);
   border: 0;
   overflow: clip;
-  border-radius: calc(var(--dsw-radius-sm) - 2px);
+  border-radius: calc(var(--dsh-st-radius) - var(--dsh-st-pad));
   background: none;
   font: inherit;
   color: inherit;
@@ -314,7 +315,7 @@
   left: 0;
   right: 100%;
   z-index: 0;
-  border-radius: calc(var(--dsw-radius-sm) - 2px);
+  border-radius: calc(var(--dsh-st-radius) - var(--dsh-st-pad));
   background: var(--dsh-st-fill);
   opacity: 0;
   pointer-events: none;
@@ -425,6 +426,11 @@
   --dsh-st-gap: 3px;
   --dsh-st-text: var(--dsw-alias-label-tertiary);
   --dsh-st-wash: var(--dsw-specific-sidebar-nav-item-hover);
+}
+
+.root[data-variant="ghost"] .option,
+.root[data-variant="ghost"] .pill {
+  border-radius: var(--dsh-st-radius);
 }
 
 .root[data-variant="ghost"] .scroller {

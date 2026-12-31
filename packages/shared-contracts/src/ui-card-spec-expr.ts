@@ -1,4 +1,6 @@
-export const UI_CARD_SPEC_MAX_EXPR_CHARS = 256;
+import { UI_CARD_SPEC_LIMITS } from "./ui-card-spec-limits.js";
+
+export const UI_CARD_SPEC_MAX_EXPR_CHARS = UI_CARD_SPEC_LIMITS.maxExprChars;
 export const UI_CARD_SPEC_DEFAULT_MAX_STEPS = 500;
 export const UI_CARD_SPEC_MAX_AST_DEPTH = 32;
 
@@ -43,1018 +45,435 @@ export interface InterpolateSpecTextOptions {
 }
 
 export function isForbiddenSpecKey(key: string): boolean {
-  if (FORBIDDEN_SPEC_KEYS.has(key)) return true;
-  if (key.includes(".")) {
-    return key.split(".").some((segment) => FORBIDDEN_SPEC_KEYS.has(segment));
+  return key.includes(".")
+    ? key.split(".").some((segment) => FORBIDDEN_SPEC_KEYS.has(segment))
+    : FORBIDDEN_SPEC_KEYS.has(key);
+}
+
+type Value = UiCardSpecStateValue | Readonly<Record<string, unknown>>;
+type Node =
+  | { kind: "literal"; value: UiCardSpecPrimitive }
+  | { kind: "ident"; name: string }
+  | { kind: "member"; target: Node; key: string | Node }
+  | { kind: "call"; fn: SpecBuiltinFn; args: Node[] }
+  | { kind: "unary"; op: string; arg: Node }
+  | { kind: "binary"; op: string; left: Node; right: Node }
+  | { kind: "conditional"; test: Node; yes: Node; no: Node };
+
+function fail(message: string): never {
+  throw new Error(message);
+}
+
+function safeKey(key: string): string {
+  if (isForbiddenSpecKey(key)) fail(`Access to forbidden property "${key}" is not allowed`);
+  return key;
+}
+
+function readOwn(target: Value, key: string): Value {
+  safeKey(key);
+  if (!target || typeof target !== "object" || Array.isArray(target)) return null;
+  const raw: unknown = Object.getOwnPropertyDescriptor(target, key)?.value;
+  if (typeof raw === "string" || typeof raw === "boolean") return raw;
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (Array.isArray(raw)) return raw.every((item) => typeof item === "string") ? raw : null;
+  return raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+}
+
+function subscript(target: Value, index: Value): Value {
+  if (typeof index === "string") safeKey(index);
+  else if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0) {
+    fail("Expected a string key or nonnegative integer index");
   }
-  return false;
-}
-
-type TokenKind =
-  | "number"
-  | "string"
-  | "boolean"
-  | "null"
-  | "ident"
-  | "op"
-  | "lparen"
-  | "rparen"
-  | "comma"
-  | "dot"
-  | "question"
-  | "colon"
-  | "eof";
-
-interface Token {
-  readonly kind: TokenKind;
-  readonly value: string | number | boolean | null;
-  readonly pos: number;
-}
-
-type ExprNode =
-  | { readonly kind: "literal"; readonly value: UiCardSpecPrimitive }
-  | { readonly kind: "ident"; readonly name: string }
-  | { readonly kind: "member"; readonly object: ExprNode; readonly property: string }
-  | { readonly kind: "unary"; readonly op: "-" | "+" | "!"; readonly operand: ExprNode }
-  | {
-      readonly kind: "binary";
-      readonly op:
-        "*" | "/" | "%" | "+" | "-" | "<" | "<=" | ">" | ">=" | "==" | "!=" | "&&" | "||";
-      readonly left: ExprNode;
-      readonly right: ExprNode;
-    }
-  | {
-      readonly kind: "ternary";
-      readonly test: ExprNode;
-      readonly consequent: ExprNode;
-      readonly alternate: ExprNode;
-    }
-  | { readonly kind: "call"; readonly callee: string; readonly args: readonly ExprNode[] };
-
-class SpecExprError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "SpecExprError";
+  const key = String(index);
+  if (Array.isArray(target) || typeof target === "string") {
+    if (!/^(0|[1-9]\d*)$/u.test(key) || Number(key) >= target.length) return null;
+    if (Array.isArray(target) && !Object.hasOwn(target, key)) return null;
+    return target[Number(key)] ?? null;
   }
+  return readOwn(target, key);
 }
 
-interface FunctionSpec {
-  readonly minArgs: number;
-  readonly maxArgs: number;
+function truthy(value: Value): boolean {
+  if (Array.isArray(value)) return value.length > 0;
+  if (value && typeof value === "object") return Object.keys(value).length > 0;
+  return Boolean(value);
 }
 
-const ALLOWED_FUNCTIONS: Readonly<Record<string, FunctionSpec>> = {
-  round: { minArgs: 1, maxArgs: 2 },
-  floor: { minArgs: 1, maxArgs: 1 },
-  ceil: { minArgs: 1, maxArgs: 1 },
-  abs: { minArgs: 1, maxArgs: 1 },
-  min: { minArgs: 1, maxArgs: 32 },
-  max: { minArgs: 1, maxArgs: 32 },
-  clamp: { minArgs: 3, maxArgs: 3 },
-  formatNumber: { minArgs: 1, maxArgs: 2 },
-  len: { minArgs: 1, maxArgs: 1 },
-};
-
-function isDigit(code: number): boolean {
-  return code >= 48 && code <= 57;
+function equal(a: Value, b: Value): boolean {
+  if (!Array.isArray(a) || !Array.isArray(b)) return a === b;
+  return a.length === b.length && a.every((item, i) => item === b[i]);
 }
 
-function isIdentStart(code: number): boolean {
-  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36;
+function finite(value: Value): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) fail("Expected a finite number");
+  return value === 0 ? 0 : value;
 }
 
-function isIdentPart(code: number): boolean {
-  return isIdentStart(code) || isDigit(code);
+function primitive(value: Value): UiCardSpecPrimitive {
+  if (Array.isArray(value)) return value.join(", ");
+  if (value !== null && typeof value === "object")
+    fail("Expression must evaluate to a primitive value");
+  return typeof value === "number" ? finite(value) : value;
 }
 
-function isWhitespace(code: number): boolean {
-  return code === 32 || code === 9 || code === 10 || code === 13;
+function decimals(value: Value): number {
+  const n = finite(value);
+  if (!Number.isInteger(n) || n < 0 || n > 12) fail("Decimals must be an integer between 0 and 12");
+  return n;
 }
 
-function tokenize(source: string): Token[] {
-  const tokens: Token[] = [];
-  const length = source.length;
-  let index = 0;
+function formatNumber(value: Value, digits?: Value): string {
+  const n = finite(value);
+  const abs = Math.abs(n);
+  const text = digits === undefined ? String(abs) : abs.toFixed(decimals(digits));
+  const sign = n < 0 && Number(text) !== 0 ? "-" : "";
+  if (text.includes("e")) return sign + text;
+  const [integer, fraction] = text.split(".");
+  return sign + integer!.replace(/\B(?=(\d{3})+(?!\d))/gu, ",") + (fraction ? `.${fraction}` : "");
+}
 
-  while (index < length) {
-    const code = source.charCodeAt(index);
+interface SpecBuiltinFn {
+  min: number;
+  max: number;
+  run: (...args: Value[]) => UiCardSpecPrimitive;
+}
 
-    if (isWhitespace(code)) {
-      index += 1;
-      continue;
-    }
+const BUILTINS: ReadonlyMap<string, SpecBuiltinFn> = new Map<string, SpecBuiltinFn>([
+  ["floor", { min: 1, max: 1, run: (x) => Math.floor(finite(x)) }],
+  ["ceil", { min: 1, max: 1, run: (x) => Math.ceil(finite(x)) }],
+  ["abs", { min: 1, max: 1, run: (x) => Math.abs(finite(x)) }],
+  ["min", { min: 1, max: 32, run: (...args) => Math.min(...args.map(finite)) }],
+  ["max", { min: 1, max: 32, run: (...args) => Math.max(...args.map(finite)) }],
+  ["formatNumber", { min: 1, max: 2, run: formatNumber }],
+  [
+    "round",
+    {
+      min: 1,
+      max: 2,
+      run(x, digits = 0) {
+        const factor = 10 ** decimals(digits);
+        return finite(Math.round(finite(x) * factor) / factor);
+      },
+    },
+  ],
+  [
+    "clamp",
+    {
+      min: 3,
+      max: 3,
+      run(x, lower, upper) {
+        const lo = finite(lower);
+        const hi = finite(upper);
+        if (lo > hi) fail("clamp() lower bound must be <= upper bound");
+        return Math.min(hi, Math.max(lo, finite(x)));
+      },
+    },
+  ],
+  [
+    "len",
+    {
+      min: 1,
+      max: 1,
+      run(x) {
+        if (x === null) return 0;
+        if (typeof x === "string" || Array.isArray(x)) return x.length;
+        return fail("len() requires a string or array");
+      },
+    },
+  ],
+]);
 
-    const start = index;
-
-    if (
-      isDigit(code) ||
-      (code === 46 && index + 1 < length && isDigit(source.charCodeAt(index + 1)))
-    ) {
-      let hasDot = false;
-      while (index < length) {
-        const ch = source.charCodeAt(index);
-        if (isDigit(ch)) {
-          index += 1;
-        } else if (ch === 46 && !hasDot) {
-          hasDot = true;
-          index += 1;
-        } else {
-          break;
-        }
-      }
-      const raw = source.slice(start, index);
-      if (raw.endsWith(".")) {
-        throw new SpecExprError(`Invalid number literal "${raw}" at position ${start}`);
-      }
-      const parsed = Number(raw);
-      if (!Number.isFinite(parsed)) {
-        throw new SpecExprError(`Number literal "${raw}" is not finite`);
-      }
-      tokens.push({ kind: "number", value: parsed, pos: start });
-      continue;
-    }
-
-    if (code === 34 || code === 39) {
-      const quote = code;
-      index += 1;
-      let text = "";
-      let closed = false;
-      while (index < length) {
-        const ch = source.charCodeAt(index);
-        if (ch === quote) {
-          index += 1;
-          closed = true;
-          break;
-        }
-        if (ch === 92) {
-          index += 1;
-          if (index >= length) {
-            throw new SpecExprError(`Unterminated escape sequence at position ${start}`);
-          }
-          const escaped = source.charAt(index);
-          index += 1;
-          switch (escaped) {
-            case "n":
-              text += "\n";
-              break;
-            case "r":
-              text += "\r";
-              break;
-            case "t":
-              text += "\t";
-              break;
-            case "\\":
-              text += "\\";
-              break;
-            case "'":
-              text += "'";
-              break;
-            case '"':
-              text += '"';
-              break;
-            default:
-              text += escaped;
-              break;
-          }
-          continue;
-        }
-        text += source.charAt(index);
-        index += 1;
-      }
-      if (!closed) {
-        throw new SpecExprError(`Unterminated string literal at position ${start}`);
-      }
-      tokens.push({ kind: "string", value: text, pos: start });
-      continue;
-    }
-
-    if (isIdentStart(code)) {
-      index += 1;
-      while (index < length && isIdentPart(source.charCodeAt(index))) {
-        index += 1;
-      }
-      const word = source.slice(start, index);
-      if (word === "true") {
-        tokens.push({ kind: "boolean", value: true, pos: start });
-      } else if (word === "false") {
-        tokens.push({ kind: "boolean", value: false, pos: start });
-      } else if (word === "null") {
-        tokens.push({ kind: "null", value: null, pos: start });
-      } else {
-        tokens.push({ kind: "ident", value: word, pos: start });
-      }
-      continue;
-    }
-
-    const three = source.slice(index, index + 3);
-    if (three === "===" || three === "!==") {
-      tokens.push({ kind: "op", value: three === "===" ? "==" : "!=", pos: start });
-      index += 3;
-      continue;
-    }
-
-    const two = source.slice(index, index + 2);
-    if (
-      two === "==" ||
-      two === "!=" ||
-      two === "<=" ||
-      two === ">=" ||
-      two === "&&" ||
-      two === "||"
-    ) {
-      tokens.push({ kind: "op", value: two, pos: start });
-      index += 2;
-      continue;
-    }
-
-    const one = source.charAt(index);
-    index += 1;
-    switch (one) {
-      case "(":
-        tokens.push({ kind: "lparen", value: one, pos: start });
-        break;
-      case ")":
-        tokens.push({ kind: "rparen", value: one, pos: start });
-        break;
-      case ",":
-        tokens.push({ kind: "comma", value: one, pos: start });
-        break;
-      case ".":
-        tokens.push({ kind: "dot", value: one, pos: start });
-        break;
-      case "?":
-        tokens.push({ kind: "question", value: one, pos: start });
-        break;
-      case ":":
-        tokens.push({ kind: "colon", value: one, pos: start });
-        break;
-      case "+":
-      case "-":
-      case "*":
-      case "/":
-      case "%":
-      case "<":
-      case ">":
-      case "!":
-        tokens.push({ kind: "op", value: one, pos: start });
-        break;
-      default:
-        throw new SpecExprError(`Unexpected character "${one}" at position ${start}`);
-    }
+// Keep quotes on string tokens so literal text can never be interpreted as an operator.
+function scan(source: string): string[] {
+  const pattern =
+    /[ \t\r\n]+|\d+\.?\d*|\.\d+|[a-zA-Z_$][\w$]*|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|[!=]==?|[<>]=|&&|\|\||[()[\].,?:+*/%<>!-]/uy;
+  const tokens: string[] = [];
+  while (pattern.lastIndex < source.length) {
+    const pos = pattern.lastIndex;
+    const token = pattern.exec(source)?.[0] ?? fail(`Unexpected character at position ${pos}`);
+    if (!token.trim()) continue;
+    if (token.length > 1 && token.endsWith(".")) fail(`Invalid number literal "${token}"`);
+    tokens.push(token === "===" ? "==" : token === "!==" ? "!=" : token);
   }
-
-  tokens.push({ kind: "eof", value: null, pos: length });
   return tokens;
 }
 
-class Parser {
-  readonly #tokens: readonly Token[];
-  #index = 0;
-  #depth = 0;
+const PRECEDENCE = new Map<string, number>([
+  ["?", 1],
+  ["||", 2],
+  ["&&", 3],
+  ["==", 4],
+  ["!=", 4],
+  ["<", 5],
+  ["<=", 5],
+  [">", 5],
+  [">=", 5],
+  ["+", 6],
+  ["-", 6],
+  ["*", 7],
+  ["/", 7],
+  ["%", 7],
+  [".", 9],
+  ["[", 9],
+]);
+const UNARY = 8;
+const literals = new Map<string, UiCardSpecPrimitive>([
+  ["true", true],
+  ["false", false],
+  ["null", null],
+]);
+const identifier = /^[a-zA-Z_$]/u;
 
-  constructor(tokens: readonly Token[]) {
-    this.#tokens = tokens;
+function parse(source: string): Node {
+  if (typeof source !== "string") fail("Expression must be a string");
+  if (source.length > UI_CARD_SPEC_MAX_EXPR_CHARS) {
+    fail(`Expression exceeds maximum length of ${UI_CARD_SPEC_MAX_EXPR_CHARS} characters`);
+  }
+  if (!source.trim()) fail("Expression is empty");
+  const tokens = scan(source);
+  let cursor = 0;
+  const peek = () => tokens[cursor] ?? "";
+  const take = () => tokens[cursor++] ?? fail("Unexpected end of expression");
+  function expect(token: string): void {
+    if (take() !== token) fail(`Expected "${token}" at token ${cursor}`);
   }
 
-  parse(): ExprNode {
-    const node = this.#parseConditional();
-    const trailing = this.#peek();
-    if (trailing.kind !== "eof") {
-      throw new SpecExprError(
-        `Unexpected token "${String(trailing.value)}" at position ${trailing.pos}`,
-      );
-    }
-    return node;
-  }
-
-  #peek(): Token {
-    return this.#tokens[this.#index] ?? this.#tokens[this.#tokens.length - 1]!;
-  }
-
-  #advance(): Token {
-    const current = this.#peek();
-    if (this.#index < this.#tokens.length - 1) {
-      this.#index += 1;
-    }
-    return current;
-  }
-
-  #matchOp(...ops: readonly string[]): string | null {
-    const token = this.#peek();
-    if (token.kind === "op" && typeof token.value === "string" && ops.includes(token.value)) {
-      this.#advance();
-      return token.value;
-    }
-    return null;
-  }
-
-  #withDepth<T>(fn: () => T): T {
-    this.#depth += 1;
-    if (this.#depth > UI_CARD_SPEC_MAX_AST_DEPTH) {
-      throw new SpecExprError(
-        `Expression exceeds maximum nesting depth of ${UI_CARD_SPEC_MAX_AST_DEPTH}`,
-      );
-    }
-    try {
-      return fn();
-    } finally {
-      this.#depth -= 1;
-    }
-  }
-
-  #parseConditional(): ExprNode {
-    return this.#withDepth(() => {
-      const test = this.#parseLogicalOr();
-      if (this.#peek().kind === "question") {
-        this.#advance();
-        const consequent = this.#parseConditional();
-        if (this.#peek().kind !== "colon") {
-          throw new SpecExprError(
-            `Expected ":" in conditional expression at position ${this.#peek().pos}`,
-          );
-        }
-        this.#advance();
-        const alternate = this.#parseConditional();
-        return { kind: "ternary", test, consequent, alternate };
-      }
-      return test;
-    });
-  }
-
-  #parseLogicalOr(): ExprNode {
-    let left = this.#parseLogicalAnd();
-    while (this.#matchOp("||") !== null) {
-      const right = this.#parseLogicalAnd();
-      left = { kind: "binary", op: "||", left, right };
-    }
-    return left;
-  }
-
-  #parseLogicalAnd(): ExprNode {
-    let left = this.#parseEquality();
-    while (this.#matchOp("&&") !== null) {
-      const right = this.#parseEquality();
-      left = { kind: "binary", op: "&&", left, right };
-    }
-    return left;
-  }
-
-  #parseEquality(): ExprNode {
-    let left = this.#parseComparison();
-    let op = this.#matchOp("==", "!=");
-    while (op !== null) {
-      const right = this.#parseComparison();
-      left = { kind: "binary", op: op as "==" | "!=", left, right };
-      op = this.#matchOp("==", "!=");
-    }
-    return left;
-  }
-
-  #parseComparison(): ExprNode {
-    let left = this.#parseAdditive();
-    let op = this.#matchOp("<", "<=", ">", ">=");
-    while (op !== null) {
-      const right = this.#parseAdditive();
-      left = { kind: "binary", op: op as "<" | "<=" | ">" | ">=", left, right };
-      op = this.#matchOp("<", "<=", ">", ">=");
-    }
-    return left;
-  }
-
-  #parseAdditive(): ExprNode {
-    let left = this.#parseMultiplicative();
-    let op = this.#matchOp("+", "-");
-    while (op !== null) {
-      const right = this.#parseMultiplicative();
-      left = { kind: "binary", op: op as "+" | "-", left, right };
-      op = this.#matchOp("+", "-");
-    }
-    return left;
-  }
-
-  #parseMultiplicative(): ExprNode {
-    let left = this.#parseUnary();
-    let op = this.#matchOp("*", "/", "%");
-    while (op !== null) {
-      const right = this.#parseUnary();
-      left = { kind: "binary", op: op as "*" | "/" | "%", left, right };
-      op = this.#matchOp("*", "/", "%");
-    }
-    return left;
-  }
-
-  #parseUnary(): ExprNode {
-    const op = this.#matchOp("-", "+", "!");
-    if (op !== null) {
-      return this.#withDepth(() => {
-        const operand = this.#parseUnary();
-        return { kind: "unary", op: op as "-" | "+" | "!", operand };
-      });
-    }
-    return this.#parsePostfix();
-  }
-
-  #parsePostfix(): ExprNode {
-    let node = this.#parsePrimary();
-    while (this.#peek().kind === "dot") {
-      this.#advance();
-      const prop = this.#peek();
-      if (prop.kind !== "ident" || typeof prop.value !== "string") {
-        throw new SpecExprError(`Expected property identifier after "." at position ${prop.pos}`);
-      }
-      this.#advance();
-      if (FORBIDDEN_SPEC_KEYS.has(prop.value)) {
-        throw new SpecExprError(`Access to forbidden property "${prop.value}" is not allowed`);
-      }
-      node = { kind: "member", object: node, property: prop.value };
-    }
-    return node;
-  }
-
-  #parsePrimary(): ExprNode {
-    const token = this.#peek();
-    if (
-      token.kind === "number" ||
-      token.kind === "string" ||
-      token.kind === "boolean" ||
-      token.kind === "null"
-    ) {
-      this.#advance();
-      return { kind: "literal", value: token.value };
-    }
-
-    if (token.kind === "ident" && typeof token.value === "string") {
-      this.#advance();
-      const name = token.value;
-      if (FORBIDDEN_SPEC_KEYS.has(name)) {
-        throw new SpecExprError(`Access to forbidden identifier "${name}" is not allowed`);
-      }
-      if (this.#peek().kind === "lparen") {
-        this.#advance();
-        const spec = Object.prototype.hasOwnProperty.call(ALLOWED_FUNCTIONS, name)
-          ? ALLOWED_FUNCTIONS[name]
-          : undefined;
-        if (!spec) {
-          throw new SpecExprError(`Unknown or disallowed function "${name}"`);
-        }
-        const args: ExprNode[] = [];
-        if (this.#peek().kind !== "rparen") {
-          while (true) {
-            args.push(this.#parseConditional());
-            if (this.#peek().kind === "comma") {
-              this.#advance();
-              continue;
-            }
-            break;
-          }
-        }
-        if (this.#peek().kind !== "rparen") {
-          throw new SpecExprError(
-            `Expected ")" after arguments to "${name}" at position ${this.#peek().pos}`,
-          );
-        }
-        this.#advance();
-        if (args.length < spec.minArgs || args.length > spec.maxArgs) {
-          throw new SpecExprError(
-            `Function "${name}" expects ${
-              spec.minArgs === spec.maxArgs
-                ? String(spec.minArgs)
-                : `${spec.minArgs}..${spec.maxArgs}`
-            } arguments, got ${args.length}`,
-          );
-        }
-        return { kind: "call", callee: name, args };
-      }
-      return { kind: "ident", name };
-    }
-
-    if (token.kind === "lparen") {
-      this.#advance();
-      const inner = this.#parseConditional();
-      if (this.#peek().kind !== "rparen") {
-        throw new SpecExprError(`Expected closing ")" at position ${this.#peek().pos}`);
-      }
-      this.#advance();
+  function prefix(depth: number): Node {
+    const token = take();
+    if (token === "(") {
+      const inner = expression(depth + 1);
+      expect(")");
       return inner;
     }
-
-    throw new SpecExprError(
-      token.kind === "eof"
-        ? "Unexpected end of expression"
-        : `Unexpected token "${String(token.value)}" at position ${token.pos}`,
-    );
-  }
-}
-
-type EvalValue = UiCardSpecPrimitive | readonly string[] | Readonly<Record<string, unknown>>;
-
-function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isEvalTruthy(value: EvalValue): boolean {
-  if (value === null) return false;
-  if (typeof value === "boolean") return value;
-  if (typeof value === "number") return value !== 0 && Number.isFinite(value);
-  if (typeof value === "string") return value.length > 0;
-  if (Array.isArray(value)) return value.length > 0;
-  return Object.keys(value).length > 0;
-}
-
-function areValuesEqual(left: EvalValue, right: EvalValue): boolean {
-  if (Array.isArray(left) && Array.isArray(right)) {
-    if (left.length !== right.length) return false;
-    for (let index = 0; index < left.length; index += 1) {
-      if (left[index] !== right[index]) return false;
+    if (["!", "+", "-"].includes(token)) {
+      return { kind: "unary", op: token, arg: expression(depth + 1, UNARY) };
     }
-    return true;
-  }
-  return left === right;
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function assertFiniteNumber(value: EvalValue, context: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new SpecExprError(`${context} requires a finite number`);
-  }
-  return value;
-}
-
-function parseDecimalsArg(value: EvalValue, fnName: string): number {
-  const num = assertFiniteNumber(value, `${fnName} decimals`);
-  if (!Number.isInteger(num) || num < 0 || num > 12) {
-    throw new SpecExprError(`${fnName} decimals must be an integer between 0 and 12`);
-  }
-  return num;
-}
-
-function formatNumberValue(value: number, decimals?: number): string {
-  const normalized = normalizeZero(value);
-  const negative = normalized < 0;
-  const absValue = Math.abs(normalized);
-  const fixed = decimals !== undefined ? absValue.toFixed(decimals) : String(absValue);
-  if (fixed.includes("e") || fixed.includes("E")) {
-    return negative ? `-${fixed}` : fixed;
-  }
-  const dotIndex = fixed.indexOf(".");
-  const intPart = dotIndex === -1 ? fixed : fixed.slice(0, dotIndex);
-  const fracPart = dotIndex === -1 ? "" : fixed.slice(dotIndex);
-  let grouped = "";
-  const length = intPart.length;
-  for (let index = 0; index < length; index += 1) {
-    if (index > 0 && (length - index) % 3 === 0) {
-      grouped += ",";
+    if (token[0] === "'" || token[0] === '"') {
+      const value = token
+        .slice(1, -1)
+        .replace(/\\([\s\S])/gu, (_, c: string) =>
+          c === "n" ? "\n" : c === "r" ? "\r" : c === "t" ? "\t" : c,
+        );
+      return { kind: "literal", value };
     }
-    grouped += intPart[index]!;
-  }
-  const isZero = Number(fixed) === 0;
-  return `${negative && !isZero ? "-" : ""}${grouped}${fracPart}`;
-}
-
-function readOwnProperty(container: unknown, key: string): EvalValue {
-  if (FORBIDDEN_SPEC_KEYS.has(key)) {
-    throw new SpecExprError(`Access to forbidden property "${key}" is not allowed`);
-  }
-  if (!isPlainRecord(container)) {
-    return null;
-  }
-  if (!Object.prototype.hasOwnProperty.call(container, key)) {
-    return null;
-  }
-  const raw = container[key];
-  if (
-    raw === null ||
-    typeof raw === "string" ||
-    typeof raw === "boolean" ||
-    (typeof raw === "number" && Number.isFinite(raw))
-  ) {
-    return raw;
-  }
-  if (Array.isArray(raw) && raw.every((entry) => typeof entry === "string")) {
-    return raw as readonly string[];
-  }
-  if (isPlainRecord(raw)) {
-    return raw;
-  }
-  return null;
-}
-
-function evaluateCall(callee: string, args: readonly EvalValue[]): EvalValue {
-  switch (callee) {
-    case "round": {
-      const value = assertFiniteNumber(args[0]!, "round()");
-      const decimals = args.length === 2 ? parseDecimalsArg(args[1]!, "round()") : 0;
-      const factor = 10 ** decimals;
-      const scaled = value * factor;
-      if (!Number.isFinite(scaled)) {
-        throw new SpecExprError("round() overflowed finite range");
+    if (/^[.\d]/u.test(token)) return { kind: "literal", value: finite(Number(token)) };
+    if (literals.has(token)) return { kind: "literal", value: literals.get(token)! };
+    if (!identifier.test(token)) fail(`Unexpected token "${token}"`);
+    const name = safeKey(token);
+    if (peek() !== "(") return { kind: "ident", name };
+    const fn = BUILTINS.get(name) ?? fail(`Unknown or disallowed function "${name}"`);
+    take();
+    const args: Node[] = [];
+    if (peek() !== ")") {
+      args.push(expression(depth + 1));
+      while (peek() === ",") {
+        take();
+        args.push(expression(depth + 1));
       }
-      return normalizeZero(Math.round(scaled) / factor);
     }
-    case "floor":
-      return normalizeZero(Math.floor(assertFiniteNumber(args[0]!, "floor()")));
-    case "ceil":
-      return normalizeZero(Math.ceil(assertFiniteNumber(args[0]!, "ceil()")));
-    case "abs":
-      return normalizeZero(Math.abs(assertFiniteNumber(args[0]!, "abs()")));
-    case "min": {
-      const nums = args.map((arg) => assertFiniteNumber(arg, "min()"));
-      return normalizeZero(Math.min(...nums));
+    expect(")");
+    if (args.length < fn.min || args.length > fn.max) {
+      fail(`Function "${name}" expects ${fn.min}..${fn.max} arguments, got ${args.length}`);
     }
-    case "max": {
-      const nums = args.map((arg) => assertFiniteNumber(arg, "max()"));
-      return normalizeZero(Math.max(...nums));
+    return { kind: "call", fn, args };
+  }
+
+  // Depth counts nested syntax, not the length of a flat binary chain.
+  function expression(depth: number, min = 1): Node {
+    if (depth > UI_CARD_SPEC_MAX_AST_DEPTH) {
+      fail(`Expression exceeds maximum nesting depth of ${UI_CARD_SPEC_MAX_AST_DEPTH}`);
     }
-    case "clamp": {
-      const value = assertFiniteNumber(args[0]!, "clamp()");
-      const lo = assertFiniteNumber(args[1]!, "clamp()");
-      const hi = assertFiniteNumber(args[2]!, "clamp()");
-      if (lo > hi) {
-        throw new SpecExprError("clamp() lower bound must be <= upper bound");
+    let left = prefix(depth);
+    while ((PRECEDENCE.get(peek()) ?? 0) >= min) {
+      const op = take();
+      if (op === ".") {
+        const key = take();
+        if (!identifier.test(key) || literals.has(key))
+          fail('Expected property identifier after "."');
+        left = { kind: "member", target: left, key: safeKey(key) };
+      } else if (op === "[") {
+        const key = expression(depth + 1);
+        expect("]");
+        if (key.kind === "literal" && typeof key.value === "string") safeKey(key.value);
+        left = { kind: "member", target: left, key };
+      } else if (op === "?") {
+        const yes = expression(depth + 1);
+        expect(":");
+        left = { kind: "conditional", test: left, yes, no: expression(depth + 1) };
+      } else {
+        left = { kind: "binary", op, left, right: expression(depth, PRECEDENCE.get(op)! + 1) };
       }
-      return normalizeZero(Math.min(hi, Math.max(lo, value)));
     }
-    case "formatNumber": {
-      const value = assertFiniteNumber(args[0]!, "formatNumber()");
-      const decimals = args.length === 2 ? parseDecimalsArg(args[1]!, "formatNumber()") : undefined;
-      return formatNumberValue(value, decimals);
+    return left;
+  }
+  const result = expression(1);
+  if (peek()) fail(`Unexpected token "${peek()}"`);
+  return result;
+}
+
+function binary(op: string, a: Value, b: Value): Value {
+  if (op === "==" || op === "!=") return equal(a, b) === (op === "==");
+  if (op === "+" && (typeof a === "string" || typeof b === "string")) {
+    return String(primitive(a) ?? "") + String(primitive(b) ?? "");
+  }
+  if (["<", "<=", ">", ">="].includes(op)) {
+    if (!(
+      (typeof a === "number" && typeof b === "number") ||
+      (typeof a === "string" && typeof b === "string")
+    )) {
+      fail(`Operator "${op}" requires matching number or string operands`);
     }
-    case "len": {
-      const target = args[0]!;
-      if (typeof target === "string" || Array.isArray(target)) {
-        return target.length;
-      }
-      if (target === null) {
-        return 0;
-      }
-      throw new SpecExprError("len() requires a string or array");
-    }
+    if (op === "<") return a < b;
+    if (op === "<=") return a <= b;
+    if (op === ">") return a > b;
+    return a >= b;
+  }
+  const x = finite(a);
+  const y = finite(b);
+  if ((op === "/" || op === "%") && y === 0) fail("Division by zero");
+  switch (op) {
+    case "+":
+      return finite(x + y);
+    case "-":
+      return finite(x - y);
+    case "*":
+      return finite(x * y);
+    case "/":
+      return finite(x / y);
+    case "%":
+      return finite(x % y);
     default:
-      throw new SpecExprError(`Unknown or disallowed function "${callee}"`);
+      return fail(`Unknown operator "${op}"`);
   }
 }
 
-function parseExpressionAst(expr: string): ExprNode {
-  if (typeof expr !== "string") {
-    throw new SpecExprError("Expression must be a string");
-  }
-  if (expr.length > UI_CARD_SPEC_MAX_EXPR_CHARS) {
-    throw new SpecExprError(
-      `Expression exceeds maximum length of ${UI_CARD_SPEC_MAX_EXPR_CHARS} characters`,
-    );
-  }
-  if (expr.trim().length === 0) {
-    throw new SpecExprError("Expression is empty");
-  }
-  const tokens = tokenize(expr);
-  return new Parser(tokens).parse();
-}
-
-function evaluateAstInternal(ast: ExprNode, state: UiCardSpecState, maxSteps: number): EvalValue {
-  let steps = 0;
-
-  function step(): void {
-    steps += 1;
-    if (steps > maxSteps) {
-      throw new SpecExprError(`Expression exceeded maximum evaluation step limit (${maxSteps})`);
-    }
-  }
-
-  function evalNode(node: ExprNode): EvalValue {
-    step();
+function evaluate(
+  source: string,
+  state: UiCardSpecState,
+  limit = UI_CARD_SPEC_DEFAULT_MAX_STEPS,
+): Value {
+  const max = UI_CARD_SPEC_DEFAULT_MAX_STEPS;
+  let remaining = Number.isFinite(limit) ? Math.max(1, Math.min(max, Math.floor(limit))) : max;
+  function visit(node: Node): Value {
+    if (--remaining < 0) fail("Expression exceeded maximum evaluation step limit");
     switch (node.kind) {
       case "literal":
         return node.value;
       case "ident":
-        return readOwnProperty(state, node.name);
+        return readOwn(state, node.name);
       case "member": {
-        const target = evalNode(node.object);
-        return readOwnProperty(target, node.property);
+        const target = visit(node.target);
+        return typeof node.key === "string"
+          ? readOwn(target, node.key)
+          : subscript(target, visit(node.key));
       }
+      case "call":
+        return node.fn.run(...node.args.map(visit));
+      case "conditional":
+        return visit(truthy(visit(node.test)) ? node.yes : node.no);
       case "unary": {
-        const value = evalNode(node.operand);
-        if (node.op === "!") {
-          return !isEvalTruthy(value);
-        }
-        if (node.op === "-") {
-          return normalizeZero(-assertFiniteNumber(value, 'Unary "-"'));
-        }
-        if (typeof value === "number" && Number.isFinite(value)) {
-          return normalizeZero(value);
-        }
-        if (typeof value === "string" && value.trim().length > 0) {
-          const parsed = Number(value);
-          if (Number.isFinite(parsed)) return normalizeZero(parsed);
-        }
-        throw new SpecExprError('Unary "+" requires a finite number or numeric string');
+        const x = visit(node.arg);
+        if (node.op === "!") return !truthy(x);
+        if (node.op === "-") return finite(-finite(x));
+        return finite(typeof x === "string" && x.trim() ? Number(x) : x);
       }
       case "binary": {
-        if (node.op === "&&") {
-          const left = evalNode(node.left);
-          return isEvalTruthy(left) ? evalNode(node.right) : left;
-        }
-        if (node.op === "||") {
-          const left = evalNode(node.left);
-          return isEvalTruthy(left) ? left : evalNode(node.right);
-        }
-
-        const left = evalNode(node.left);
-        const right = evalNode(node.right);
-
-        switch (node.op) {
-          case "==":
-            return areValuesEqual(left, right);
-          case "!=":
-            return !areValuesEqual(left, right);
-          case "<":
-          case "<=":
-          case ">":
-          case ">=": {
-            if (typeof left === "number" && typeof right === "number") {
-              if (!Number.isFinite(left) || !Number.isFinite(right)) {
-                throw new SpecExprError("Comparison operands must be finite numbers");
-              }
-              if (node.op === "<") return left < right;
-              if (node.op === "<=") return left <= right;
-              if (node.op === ">") return left > right;
-              return left >= right;
-            }
-            if (typeof left === "string" && typeof right === "string") {
-              if (node.op === "<") return left < right;
-              if (node.op === "<=") return left <= right;
-              if (node.op === ">") return left > right;
-              return left >= right;
-            }
-            throw new SpecExprError(
-              `Operator "${node.op}" requires matching number or string operands`,
-            );
-          }
-          case "+": {
-            if (typeof left === "number" && typeof right === "number") {
-              const sum = left + right;
-              if (!Number.isFinite(sum)) throw new SpecExprError("Addition result is not finite");
-              return normalizeZero(sum);
-            }
-            if (typeof left === "string" || typeof right === "string") {
-              const leftStr =
-                left === null
-                  ? ""
-                  : typeof left === "string" ||
-                      typeof left === "number" ||
-                      typeof left === "boolean"
-                    ? String(left)
-                    : Array.isArray(left)
-                      ? left.join(", ")
-                      : null;
-              const rightStr =
-                right === null
-                  ? ""
-                  : typeof right === "string" ||
-                      typeof right === "number" ||
-                      typeof right === "boolean"
-                    ? String(right)
-                    : Array.isArray(right)
-                      ? right.join(", ")
-                      : null;
-              if (leftStr === null || rightStr === null) {
-                throw new SpecExprError('String concatenation with "+" does not accept objects');
-              }
-              return leftStr + rightStr;
-            }
-            throw new SpecExprError('Operator "+" requires numbers or strings');
-          }
-          case "-": {
-            const diff =
-              assertFiniteNumber(left, 'Operator "-"') - assertFiniteNumber(right, 'Operator "-"');
-            if (!Number.isFinite(diff)) throw new SpecExprError("Subtraction result is not finite");
-            return normalizeZero(diff);
-          }
-          case "*": {
-            const product =
-              assertFiniteNumber(left, 'Operator "*"') * assertFiniteNumber(right, 'Operator "*"');
-            if (!Number.isFinite(product))
-              throw new SpecExprError("Multiplication result is not finite");
-            return normalizeZero(product);
-          }
-          case "/": {
-            const dividend = assertFiniteNumber(left, 'Operator "/"');
-            const divisor = assertFiniteNumber(right, 'Operator "/"');
-            if (divisor === 0) throw new SpecExprError("Division by zero");
-            const quotient = dividend / divisor;
-            if (!Number.isFinite(quotient))
-              throw new SpecExprError("Division result is not finite");
-            return normalizeZero(quotient);
-          }
-          case "%": {
-            const dividend = assertFiniteNumber(left, 'Operator "%"');
-            const divisor = assertFiniteNumber(right, 'Operator "%"');
-            if (divisor === 0) throw new SpecExprError("Division by zero");
-            const remainder = dividend % divisor;
-            if (!Number.isFinite(remainder))
-              throw new SpecExprError("Remainder result is not finite");
-            return normalizeZero(remainder);
-          }
-        }
-      }
-      case "ternary": {
-        const cond = evalNode(node.test);
-        return isEvalTruthy(cond) ? evalNode(node.consequent) : evalNode(node.alternate);
-      }
-      case "call": {
-        const args = node.args.map((arg) => evalNode(arg));
-        return evaluateCall(node.callee, args);
+        const left = visit(node.left);
+        if (node.op === "&&") return truthy(left) ? visit(node.right) : left;
+        if (node.op === "||") return truthy(left) ? left : visit(node.right);
+        return binary(node.op, left, visit(node.right));
       }
     }
   }
-
-  return evalNode(ast);
+  return visit(parse(source));
 }
 
-function resolveMaxSteps(options?: EvaluateSpecExpressionOptions): number {
-  if (options?.maxSteps === undefined) return UI_CARD_SPEC_DEFAULT_MAX_STEPS;
-  if (!Number.isFinite(options.maxSteps)) return UI_CARD_SPEC_DEFAULT_MAX_STEPS;
-  return Math.max(1, Math.min(Math.floor(options.maxSteps), UI_CARD_SPEC_DEFAULT_MAX_STEPS));
-}
-
-function toPrimitiveResult(value: EvalValue): UiCardSpecPrimitive {
-  if (value === null || typeof value === "string" || typeof value === "boolean") {
-    return value;
-  }
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) {
-      throw new SpecExprError("Expression evaluated to a non-finite number");
-    }
-    return normalizeZero(value);
-  }
-  if (Array.isArray(value)) {
-    return value.join(", ");
-  }
-  throw new SpecExprError("Expression must evaluate to a primitive value");
-}
-
-function resolveDotPath(state: UiCardSpecState, keyPath: string): EvalValue {
-  if (!keyPath || keyPath.trim().length === 0) {
-    throw new SpecExprError("State key path must not be empty");
-  }
-  if (isForbiddenSpecKey(keyPath)) {
-    throw new SpecExprError(`Access to forbidden property "${keyPath}" is not allowed`);
-  }
-  if (Object.prototype.hasOwnProperty.call(state, keyPath)) {
-    return readOwnProperty(state, keyPath);
-  }
-  const segments = keyPath.split(".");
-  let current: unknown = state;
-  for (const segment of segments) {
-    if (segment.length === 0) {
-      throw new SpecExprError(`Invalid state key path "${keyPath}"`);
-    }
-    current = readOwnProperty(current, segment);
-  }
-  return current as EvalValue;
-}
-
-/** Validate syntax, length, AST depth, forbidden keys, and whitelisted function names without evaluating. */
 export function validateSpecExpressionSyntax(expr: string): UiCardSpecSyntaxResult {
   try {
-    parseExpressionAst(expr);
+    parse(expr);
     return { ok: true };
   } catch (error) {
-    return {
-      ok: false,
-      error: error instanceof Error ? error.message : String(error),
-    };
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
 }
 
-/** Safely evaluate a declarative UI card expression against local card state without eval/Function. */
 export function evaluateSpecExpression(
   expr: string,
   state: UiCardSpecState,
   options?: EvaluateSpecExpressionOptions,
 ): UiCardSpecEvalResult {
   try {
-    const ast = parseExpressionAst(expr);
-    const raw = evaluateAstInternal(ast, state, resolveMaxSteps(options));
-    return { ok: true, value: toPrimitiveResult(raw) };
+    return { ok: true, value: primitive(evaluate(expr, state, options?.maxSteps)) };
   } catch (error) {
-    return {
-      ok: false,
-      error: error instanceof Error ? error.message : String(error),
-    };
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
 }
 
-/** Evaluate a node's visibleWhen rule (structured predicate or expression string), failing closed on errors. */
+function evaluateLegacyVisibleWhenObject(
+  rule: UiCardSpecVisibleWhenCondition,
+  state: UiCardSpecState,
+): boolean {
+  const { key, eq, neq, truthy: expected, in: choices } = rule;
+  if (!key.trim() || isForbiddenSpecKey(key)) return false;
+  const path = Object.hasOwn(state, key) ? [key] : key.split(".");
+  if (path.includes("")) return false;
+  const value = path.reduce<Value>(readOwn, state);
+  if (eq === undefined && neq === undefined && expected === undefined && choices === undefined) {
+    return truthy(value);
+  }
+  if (eq !== undefined && !equal(value, eq)) return false;
+  if (neq !== undefined && equal(value, neq)) return false;
+  if (expected !== undefined && truthy(value) !== expected) return false;
+  return (
+    choices === undefined ||
+    ((value === null || typeof value !== "object") && choices.some((item) => item === value))
+  );
+}
+
 export function evaluateSpecVisibleWhen(
   condition: UiCardSpecVisibleWhen | undefined,
   state: UiCardSpecState,
 ): boolean {
   if (condition === undefined) return true;
-  if (typeof condition === "string") {
-    try {
-      const ast = parseExpressionAst(condition);
-      const raw = evaluateAstInternal(ast, state, UI_CARD_SPEC_DEFAULT_MAX_STEPS);
-      return isEvalTruthy(raw);
-    } catch {
-      return false;
-    }
-  }
   try {
-    const current = resolveDotPath(state, condition.key);
-    let hasRule = false;
-    if (condition.eq !== undefined) {
-      hasRule = true;
-      if (!areValuesEqual(current, condition.eq)) return false;
-    }
-    if (condition.neq !== undefined) {
-      hasRule = true;
-      if (areValuesEqual(current, condition.neq)) return false;
-    }
-    if (condition.truthy !== undefined) {
-      hasRule = true;
-      if (isEvalTruthy(current) !== condition.truthy) return false;
-    }
-    if (condition.in !== undefined) {
-      hasRule = true;
-      if (Array.isArray(current) || isPlainRecord(current)) return false;
-      if (!condition.in.some((candidate) => candidate === current)) return false;
-    }
-    return hasRule ? true : isEvalTruthy(current);
+    return typeof condition === "string"
+      ? truthy(evaluate(condition, state))
+      : evaluateLegacyVisibleWhenObject(condition, state);
   } catch {
     return false;
   }
 }
 
 function findClosingMustache(template: string, start: number): number {
-  let index = start;
-  const length = template.length;
-  let activeQuote: number | null = null;
-  while (index < length) {
-    const code = template.charCodeAt(index);
-    if (activeQuote !== null) {
-      if (code === 92) {
-        index += 2;
-        continue;
-      }
-      if (code === activeQuote) {
-        activeQuote = null;
-      }
-      index += 1;
-      continue;
-    }
-    if (code === 34 || code === 39) {
-      activeQuote = code;
-      index += 1;
-      continue;
-    }
-    if (code === 125 && index + 1 < length && template.charCodeAt(index + 1) === 125) {
-      return index;
-    }
-    index += 1;
+  let quote = "";
+  for (let i = start; i < template.length; i++) {
+    const c = template.charAt(i);
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = "";
+    } else if (c === '"' || c === "'") quote = c;
+    else if (template.startsWith("}}", i)) return i;
   }
   return -1;
 }
 
-/** Interpolate `{{ expr }}` placeholders in text, degrading errors or null/non-finite results to `fallback` ("—"). */
 export function interpolateSpecText(
   template: string,
   state: UiCardSpecState,
   options?: InterpolateSpecTextOptions,
 ): string {
-  if (!template.includes("{{")) return template;
-  const fallback = options?.fallback ?? "—";
-  const evalOptions = options?.maxSteps !== undefined ? { maxSteps: options.maxSteps } : undefined;
   let output = "";
   let cursor = 0;
-
   while (cursor < template.length) {
-    const openIndex = template.indexOf("{{", cursor);
-    if (openIndex === -1) {
-      output += template.slice(cursor);
-      break;
-    }
-    output += template.slice(cursor, openIndex);
-    const closeIndex = findClosingMustache(template, openIndex + 2);
-    if (closeIndex === -1) {
-      output += template.slice(openIndex);
-      break;
-    }
-    const rawExpr = template.slice(openIndex + 2, closeIndex);
-    const result = evaluateSpecExpression(rawExpr, state, evalOptions);
-    if (
-      !result.ok ||
-      result.value === null ||
-      (typeof result.value === "number" && !Number.isFinite(result.value))
-    ) {
-      output += fallback;
-    } else {
-      output += String(result.value);
-    }
-    cursor = closeIndex + 2;
+    const open = template.indexOf("{{", cursor);
+    if (open < 0) break;
+    const close = findClosingMustache(template, open + 2);
+    if (close < 0) break;
+    const result = evaluateSpecExpression(template.slice(open + 2, close), state, options);
+    output += template.slice(cursor, open);
+    output +=
+      result.ok && result.value !== null ? String(result.value) : (options?.fallback ?? "—");
+    cursor = close + 2;
   }
-
-  return output;
+  return output + template.slice(cursor);
 }

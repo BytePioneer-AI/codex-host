@@ -38,16 +38,23 @@ async function clientToken(environment: NodeJS.ProcessEnv): Promise<string | und
   }
 }
 
-function missingHostEnvironment(missing: string[], outsideHost: boolean): DelegationControlError {
+export function missingHostEnvironment(
+  missing: readonly string[],
+  outsideHost = false,
+): DelegationControlError {
+  const formattedMissing =
+    missing.length <= 2
+      ? missing.join(" and ")
+      : `${missing.slice(0, -1).join(", ")}, and ${missing[missing.length - 1]}`;
   return new DelegationControlError(
     "RUNTIME_UNREACHABLE",
     outsideHost
       ? "No local CLI credentials were found. Start or update the local Host with its external listener enabled, or configure an external client token."
-      : `${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} required. If this command runs inside native Codex, shell_environment_policy may have filtered the Host-provided CODEXHOST_* variables. Prefer inherit = "all" with ignore_default_excludes = true and a narrow include_only allowlist that contains "CODEXHOST_RUNTIME_ENDPOINT" and "CODEXHOST_RUNTIME_TOKEN" plus the variables required by the platform and invoked tools; do not use unconstrained inherit = "all".`,
+      : `${formattedMissing} ${missing.length === 1 ? "is" : "are"} required. If this command runs inside native Codex, shell_environment_policy may have filtered the Host-provided CODEXHOST_* variables. Prefer inherit = "all" with ignore_default_excludes = true and a narrow include_only allowlist that contains "CODEXHOST_RUNTIME_ENDPOINT" and "CODEXHOST_RUNTIME_TOKEN" plus the variables required by the platform and invoked tools, then retest in a new session loaded with the updated policy; do not use unconstrained inherit = "all".`,
 
     {
       reason: "missing_runtime_environment",
-      missingEnvironmentVariables: missing,
+      missingEnvironmentVariables: [...missing],
       nativeCodexRecovery: {
         recommendedPolicy: {
           inherit: "all",

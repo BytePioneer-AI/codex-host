@@ -6,6 +6,7 @@ import {
   BrowserSettingsFields,
   DEFAULT_BROWSER_ADDRESS_OPENING,
   DEFAULT_BROWSER_SEARCH_ENGINE,
+  DEFAULT_BROWSER_VIEWPORT,
 } from "../src/browser-settings.ts";
 
 interface SchemaNode {
@@ -33,6 +34,7 @@ function expand(schema: SerializedSchema, uid = schema.uid): unknown {
           ),
         }),
     ...(node.list === undefined ? {} : { list: node.list.map((ref) => expand(schema, ref)) }),
+    ...(typeof node.inner === "number" ? { inner: expand(schema, node.inner) } : {}),
   };
 }
 
@@ -57,6 +59,44 @@ describe("sidebar browser settings", () => {
     expect(entry!.base).toEqual({
       searchEngine: DEFAULT_BROWSER_SEARCH_ENGINE,
       addressOpening: DEFAULT_BROWSER_ADDRESS_OPENING,
+      defaultViewport: DEFAULT_BROWSER_VIEWPORT,
+      customViewports: [],
+    });
+  });
+
+  it("fills new viewport fields when reading older settings documents", () => {
+    const schema = z.object(BrowserSettingsFields).default({});
+    expect(schema({ searchEngine: "google", addressOpening: "new-tab" })).toEqual({
+      searchEngine: "google",
+      addressOpening: "new-tab",
+      defaultViewport: DEFAULT_BROWSER_VIEWPORT,
+      customViewports: [],
+    });
+    expect(
+      schema({
+        defaultViewport: "custom:custom-1",
+        customViewports: [{ id: "custom-1", name: "Laptop", width: 1440, height: 900 }],
+      }),
+    ).toMatchObject({
+      defaultViewport: "custom:custom-1",
+      customViewports: [{ id: "custom-1", name: "Laptop", width: 1440, height: 900 }],
+    });
+    // Legacy oversized or malformed templates must not reject the rest of the settings section.
+    expect(
+      schema({
+        searchEngine: "google",
+        customViewports: [
+          { id: "legacy", name: "Old", width: 5120, height: 1440 },
+          { id: 7, width: "bad" },
+        ],
+      }),
+    ).toMatchObject({
+      searchEngine: "google",
+      defaultViewport: DEFAULT_BROWSER_VIEWPORT,
+      customViewports: [
+        { id: "legacy", name: "Old", width: 5120, height: 1440 },
+        { id: 7, width: "bad" },
+      ],
     });
   });
 });

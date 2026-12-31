@@ -158,6 +158,18 @@ export {
   withOptionalChunkPreload,
 } from "./optional-chunk-preload.ts";
 export {
+  COMPOSER_ANNOTATOR_MAX_LONG_EDGE,
+  COMPOSER_ANNOTATOR_PIXEL_BUDGET,
+  COMPOSER_PNG_SOFT_LIMIT_BYTES,
+  MAX_ANNOTATOR_EXPORT_EDGE,
+  MAX_ANNOTATOR_LONG_EXPORT_EDGE,
+  isPreOptimizedImageFile,
+  markPreOptimizedImageFile,
+  resolveAnnotatorExportDimensions,
+  resolveComposerAnnotatorDimensions,
+} from "./image-annotator-export.ts";
+export type { AnnotatorExportProfile } from "./image-annotator-export.ts";
+export {
   ANNOTATED_IMAGE_INSERT_EVENT,
   ANNOTATION_COLORS,
   ANNOTATION_SIZE_PRESETS,
@@ -387,6 +399,10 @@ export type {
 export type { MarkdownLinkMenuTarget } from "./markdown/link-context-menu.ts";
 export { MarkdownText } from "./markdown/MarkdownText.tsx";
 export { MarkdownAnchor } from "./markdown/MarkdownAnchor.tsx";
+export { useDiagramZoom } from "./markdown/DiagramViewer.tsx";
+export { diagramPng } from "./markdown/diagram-png.ts";
+export { renderMermaid } from "./markdown/mermaid.ts";
+export type { MermaidImage } from "./markdown/mermaid.ts";
 export type {
   MarkdownCodeLabels,
   MarkdownFileMentions,
@@ -401,6 +417,14 @@ export type { MarkdownPlainTextMode, MarkdownPlainTextOptions } from "./markdown
 
 export { UiIcon, DEFAULT_UI_ICON_STROKE_WIDTH } from "./UiIcon.tsx";
 export type { UiIconData, UiIconProps } from "./UiIcon.tsx";
+export {
+  BrowserWindowIcon,
+  CornerLeftUpIcon,
+  Heading1Icon,
+  Heading2Icon,
+  Heading3Icon,
+  PdfFileIcon,
+} from "./icons/solar-extras.tsx";
 export { FishLogo, FISH_LOGO_PATH, FISH_LOGO_VIEWBOX } from "./FishLogo.tsx";
 export { BrandWordmark } from "./BrandWordmark.tsx";
 export type { BrandWordmarkProps } from "./BrandWordmark.tsx";
@@ -445,7 +469,6 @@ export {
   IconSettingsExtensionsOutline,
   IconSettingsRemoteOutline,
   IconSettingsResourcesOutline,
-  IconSettingsSponsorOutline,
   IconSettingsUpdatesOutline,
   IconSettingsUsageOutline,
 } from "./icons/settings-nav.tsx";
@@ -471,6 +494,7 @@ export type {
   FileTypeKind,
   FileTypeProjectContext,
 } from "./FileTypeIcon.tsx";
+export { isKnownCodeFileName } from "./code-file-types.ts";
 export {
   PluginArtworkTerminal,
   PluginArtworkLoop,
@@ -531,14 +555,18 @@ export {
   computePreSubmitDistanceFromBottom,
   computeShowReturnButton,
   createFollowPolicyState,
+  didVirtualizerAnchorOffsetChange,
   hasUnseenScrollWrite,
   MAX_PROGRAMMATIC_MARKS,
   OWN_INPUT_FOLLOW_THRESHOLD_PX,
   PROGRAMMATIC_SCROLL_TOLERANCE_PX,
   ProgrammaticScrollMarks,
   REATTACH_DISTANCE_PX,
+  recordPassiveClampReflow,
   reduceFollowPolicy,
   shouldAdjustForRowResize,
+  shouldAdjustVirtualizerItemSizeChange,
+  shouldSuppressVirtualizerAnchorWrite,
   SHOW_RETURN_BUTTON_DISTANCE_PX,
 } from "./chat-scroll/follow-policy.ts";
 export type {
@@ -549,6 +577,7 @@ export type {
   ProgrammaticScrollMark,
   ScrollCause,
   ScrollDirection,
+  VirtualizerResizeAdjustmentInput,
 } from "./chat-scroll/follow-policy.ts";
 export {
   applyMarkedReflowScroll,
@@ -583,11 +612,9 @@ export {
 } from "./chat-scroll/virtual-helpers.ts";
 export type { VirtualRowMeasurerInstance } from "./chat-scroll/virtual-helpers.ts";
 export {
-  createShellResizeDeferrer,
-  isShellResizing,
-  observeShellResize,
-  observeVerticalScrollRect,
-  SHELL_APP_SELECTOR,
-  SHELL_RESIZE_SELECTOR,
-} from "./shell-resize.ts";
-export type { ShellResizeDeferrer } from "./shell-resize.ts";
+  acquireMotionLease,
+  createLayoutTask,
+  createVerticalViewportObserver,
+  layoutMotionFor,
+  replaceMotionLease,
+} from "./layout-motion-gate.ts";

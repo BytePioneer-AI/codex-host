@@ -10,6 +10,7 @@ import {
   resolvePlaywrightCoreSource,
   sanitizeLibreOfficeKitManifest,
   sanitizePlaywrightCoreManifest,
+  shouldCopyChromeExtensionFile,
   shouldCopyPlaywrightCoreFile,
 } from "../src/pack-release.ts";
 
@@ -68,6 +69,33 @@ it("prunes unreachable playwright-core assets while retaining runtime and browse
     "lib/server/chromium/appIcon.png",
   ]) {
     assert.equal(shouldCopyPlaywrightCoreFile(included), true, `expected included: ${included}`);
+  }
+});
+
+it("includes Chrome extension runtime assets while excluding docs, dotfiles, maps, and tests", () => {
+  for (const excluded of [
+    "README.md",
+    ".DS_Store",
+    "icons/.DS_Store",
+    "background.js.map",
+    "background.test.js",
+    "test/helper.js",
+    "__tests__/framing.spec.js",
+  ]) {
+    assert.equal(shouldCopyChromeExtensionFile(excluded), false, `expected excluded: ${excluded}`);
+  }
+  for (const included of [
+    "",
+    "manifest.json",
+    "background.js",
+    "framing.js",
+    "sidepanel.html",
+    "sidepanel.css",
+    "sidepanel.js",
+    "icons/icon-16.png",
+    "icons/icon-128.png",
+  ]) {
+    assert.equal(shouldCopyChromeExtensionFile(included), true, `expected included: ${included}`);
   }
 });
 

@@ -521,4 +521,45 @@ describe("console connection diagnostics", () => {
     expect(setHarnessLaunchSettings).toHaveBeenCalledWith({ harnessId: "pi", path: "/opt/pi" });
     expect(openHarnessWebUi).toHaveBeenCalledWith({ harnessId: "pi" });
   });
+
+  it("refreshes a single Harness without inspecting other Host peers", async () => {
+    const pi = { id: harnessIdSchema.parse("pi"), name: "Pi", version: "1" };
+    const grok = { id: harnessIdSchema.parse("grok"), name: "Grok", version: "1" };
+    const inspectHarness = vi.fn(async () => ({ status: "ready" as const }));
+    const inspectCodexStatus = vi.fn(async () => ({
+      status: "ready" as const,
+      version: "1.0.0",
+    }));
+    const diagnostics = createConsoleConnectionDiagnostics(
+      client({
+        listHarnessPlugins: async () => ({ plugins: [pi, grok] }),
+        inspectHarness: inspectHarness as never,
+        inspectCodexStatus: inspectCodexStatus as never,
+      }),
+    );
+    diagnostics.snapshot();
+    await vi.waitFor(() => expect(inspectHarness).toHaveBeenCalledTimes(2));
+    inspectHarness.mockClear();
+    inspectCodexStatus.mockClear();
+
+    await diagnostics.refresh("local", "retry", "pi");
+    expect(inspectHarness).toHaveBeenCalledTimes(1);
+    expect(inspectHarness).toHaveBeenCalledWith({
+      harnessId: "pi",
+      refresh: true,
+      purpose: "availability",
+      credentialAccess: "retry",
+    });
+    expect(inspectCodexStatus).not.toHaveBeenCalled();
+
+    inspectHarness.mockClear();
+    await diagnostics.refreshHarness?.("local", "grok", "retry");
+    expect(inspectHarness).toHaveBeenCalledTimes(1);
+    expect(inspectHarness).toHaveBeenCalledWith({
+      harnessId: "grok",
+      refresh: true,
+      purpose: "availability",
+      credentialAccess: "retry",
+    });
+  });
 });

@@ -115,5 +115,8 @@ struct RecoveryAndBridgeTests {
         let parsed = try? JSONSerialization.jsonObject(with: Data(ruleJson.utf8)) as? [[String: Any]]
         #expect(parsed != nil)
         #expect(parsed?.count == 1 + 2 * 3)
+        let blocked = (parsed?.first?["trigger"] as? [String: Any])?["resource-type"] as? [String]
+        #expect(blocked?.contains("script") == true)
+        #expect(blocked?.contains("popup") == false)
     }
 }

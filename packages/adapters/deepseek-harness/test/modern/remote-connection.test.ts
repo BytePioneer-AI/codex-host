@@ -1,4 +1,4 @@
-import { spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import type * as childProcess from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -15,6 +15,7 @@ import { killDeepSeekProcessTree } from "../../src/executable.js";
 import { ModernControlStore } from "../../src/modern/control-store.js";
 import {
   ModernRemoteConnection,
+  DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS,
   type ModernRemoteConnectionDependencies,
   type ModernWebSocket,
 } from "../../src/modern/remote-connection.js";
@@ -28,7 +29,7 @@ import {
 
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof childProcess>()),
-  spawnSync: vi.fn(),
+  execFile: vi.fn(),
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -217,6 +218,7 @@ function harness(
     child?: FakeChild;
     createWebSocket?: ModernRemoteConnectionDependencies["createWebSocket"];
     closeTimeoutMs?: number;
+    omitCloseTimeoutMs?: boolean;
     command?: string;
     commandArguments?: readonly string[];
     platform?: NodeJS.Platform;
@@ -260,7 +262,7 @@ function harness(
         startupTimeoutMs: 100,
         unaryTimeoutMs: 100,
         streamOpenTimeoutMs: 100,
-        closeTimeoutMs: options.closeTimeoutMs ?? 20,
+        ...(options.omitCloseTimeoutMs ? {} : { closeTimeoutMs: options.closeTimeoutMs ?? 20 }),
         ...options.connectionOptions,
       },
       dependencies,
@@ -1324,7 +1326,12 @@ describe("DeepSeek Harness Modern Web Remote connection", () => {
     Object.assign(child, { exitCode: 1 });
     child.emit("exit", 1, null);
 
-    expect(faulted).toHaveBeenCalledWith(expect.objectContaining({ code: "processExited" }));
+    expect(faulted).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: "processExited",
+        message: "DeepSeek Harness Web exited unexpectedly (code 1, signal null)",
+      }),
+    );
     expect(setup.killProcessTree).toHaveBeenCalledOnce();
     await expect(setup.connection.close()).resolves.toBeUndefined();
     expect(setup.killProcessTree).toHaveBeenCalledOnce();
@@ -1332,9 +1339,6 @@ describe("DeepSeek Harness Modern Web Remote connection", () => {
 
   it("rejects Windows managed cleanup when the wrapper exits and taskkill returns 128", async () => {
     vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
-    vi.mocked(spawnSync).mockReturnValueOnce({ status: 128, signal: null } as ReturnType<
-      typeof spawnSync
-    >);
     try {
       const child = fakeChild({ exitOnTerm: false });
       Object.assign(child, { pid: 1234 });
@@ -1353,8 +1357,87 @@ describe("DeepSeek Harness Modern Web Remote connection", () => {
       child.emit("exit", 1, null);
 
       await expect(connection.close()).rejects.toMatchObject({ code: "unavailable" });
+      expect(execFile).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+
+  it("uses the Windows default close budget while honoring explicit closeTimeoutMs", async () => {
+    const defaultChild = fakeChild({ exitOnTerm: false });
+    const defaultKill = vi.fn<ModernRemoteConnectionDependencies["killProcessTree"]>((child) => {
+      Object.assign(child, { exitCode: 1 });
+      child.emit("exit", 1, null);
+    });
+    const defaultSetup = harness(
+      vi.fn(() => Promise.resolve(authResponse())),
+      {
+        child: defaultChild,
+        platform: "win32",
+        omitCloseTimeoutMs: true,
+        killProcessTree: defaultKill,
+      },
+    );
+    await defaultSetup.connection.connect();
+    await defaultSetup.connection.close();
+    expect(defaultKill).toHaveBeenCalledOnce();
+    const [, platformArg, timeoutArg] = defaultKill.mock.calls[0]!;
+    expect(platformArg).toBe("win32");
+    expect(timeoutArg).toBeGreaterThan(DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS - 500);
+    expect(timeoutArg).toBeLessThanOrEqual(DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS);
+
+    const explicitChild = fakeChild({ exitOnTerm: false });
+    const explicitKill = vi.fn<ModernRemoteConnectionDependencies["killProcessTree"]>((child) => {
+      Object.assign(child, { exitCode: 1 });
+      child.emit("exit", 1, null);
+    });
+    const explicitSetup = harness(
+      vi.fn(() => Promise.resolve(authResponse())),
+      {
+        child: explicitChild,
+        platform: "win32",
+        closeTimeoutMs: 1,
+        killProcessTree: explicitKill,
+      },
+    );
+    await explicitSetup.connection.connect();
+    await explicitSetup.connection.close();
+    expect(explicitKill).toHaveBeenCalledWith(explicitChild, "win32", 1);
+  });
+
+  it("prefers the process stop failure when delegation bridge cleanup also fails", async () => {
+    const stopError = new Error("Tree termination failed");
+    const child = fakeChild({ exitOnTerm: false });
+    const setup = harness(
+      vi.fn(() => Promise.resolve(authResponse())),
+      {
+        child,
+        closeTimeoutMs: 1,
+        killProcessTree: () => {
+          throw stopError;
+        },
+        connectionOptions: {
+          delegationBridge: true,
+          environment: {
+            CODEXHOST_RUNTIME_ENDPOINT: "http://127.0.0.1:1234",
+            CODEXHOST_RUNTIME_TOKEN: "test-runtime",
+          },
+        },
+      },
+    );
+    await setup.connection.connect();
+    const args = setup.spawn.mock.calls[0]![1];
+    const patchPath = args[args.indexOf("--patch") + 1]!;
+    const cleanupError = new Error("Temporary directory removal failed");
+    vi.mocked(rm).mockRejectedValueOnce(cleanupError);
+    try {
+      await expect(setup.connection.close()).rejects.toMatchObject({
+        code: "unavailable",
+        message: expect.stringContaining("DeepSeek Harness process tree could not be stopped"),
+      });
+      expect(setup.connection.processStopped).toBe(false);
+    } finally {
+      await rm(path.dirname(patchPath), { recursive: true, force: true });
     }
   });
 

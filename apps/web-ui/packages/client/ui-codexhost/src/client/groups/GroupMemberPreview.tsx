@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowDown01Icon, ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
+import { AltArrowDownIcon, ArrowRightUpIcon } from "@solar-icons/react/linear";
 import type { GroupMember } from "@codexhost/shared-contracts";
 import type { ISessions, SessionReference } from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
@@ -20,6 +20,7 @@ export interface MemberPreviewControl {
 interface Props extends PreviewSlot {
   readonly panelId: string;
   readonly member: GroupMember;
+  readonly target: string | undefined;
   readonly sessions: ISessions;
   readonly offline: boolean;
   readonly onCollapse: () => void;
@@ -31,6 +32,7 @@ interface Props extends PreviewSlot {
 export function GroupMemberPreview({
   panelId,
   member,
+  target,
   sessions,
   offline,
   onCollapse,
@@ -39,7 +41,7 @@ export function GroupMemberPreview({
   renderSlot,
   t,
 }: Props): ReactNode {
-  const id = SessionId(member.threadId);
+  const id = target === undefined ? undefined : SessionId(target);
   const panel = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const opener = document.activeElement;
@@ -55,7 +57,7 @@ export function GroupMemberPreview({
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (offline) {
+    if (offline || id === undefined) {
       setReference(undefined);
       return;
     }
@@ -85,7 +87,7 @@ export function GroupMemberPreview({
         variant="outline"
         size="sm"
         onClick={() => {
-          if (reference) void sessions.retryHistory(id).catch(() => setAttempt((n) => n + 1));
+          if (reference && id) void sessions.retryHistory(id).catch(() => setAttempt((n) => n + 1));
           else setAttempt((n) => n + 1);
         }}
       >
@@ -117,9 +119,9 @@ export function GroupMemberPreview({
             type="button"
             className={css.action}
             aria-label={t("member.openThread")}
-            onClick={() => onJumpThread(id)}
+            onClick={() => onJumpThread(member.threadId)}
           >
-            <UiIcon icon={ArrowUpRight01Icon} size={16} />
+            <UiIcon icon={ArrowRightUpIcon} size={16} />
           </button>
         </Tooltip>
         <Tooltip portal label={t("member.previewCollapse")}>
@@ -129,13 +131,13 @@ export function GroupMemberPreview({
             aria-label={t("member.previewCollapse")}
             onClick={onCollapse}
           >
-            <UiIcon icon={ArrowDown01Icon} size={16} />
+            <UiIcon icon={AltArrowDownIcon} size={16} />
           </button>
         </Tooltip>
       </div>
-      {offline ? (
+      {offline || id === undefined ? (
         <div className={css.message} role="status">
-          {t("host.state.offline")}
+          {offline ? t("host.state.offline") : t("member.previewFailed")}
         </div>
       ) : reference === undefined ? (
         loading

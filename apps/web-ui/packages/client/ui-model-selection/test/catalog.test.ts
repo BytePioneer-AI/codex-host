@@ -6,6 +6,7 @@ import type {
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ModelCatalogDirectory } from "../src/client/catalog.ts";
 import { ModelDirectoryResolver } from "../src/client/service.ts";
 
 function makeMemoryStorage(): Storage {
@@ -598,6 +599,178 @@ describe("ModelCatalogDirectory SWR, seeding, and cold-boot snapshot", () => {
       ]),
     );
 
+    harness.dispose();
+  });
+
+  it("times out hung session/modelCatalog calls without looping on passive refresh events", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const harness = createTestHarness({
+        initialHostHome: "/Users/alice",
+        modelCatalog: async () => {
+          calls += 1;
+          if (calls === 1) return new Promise(() => {});
+          return { ok: true, value: hostACatalog };
+        },
+      });
+      const catalog = new ModelCatalogDirectory(harness.ctx, undefined, {
+        requestTimeoutMs: 100,
+      });
+
+      const pending = catalog.load();
+      // Passive refreshes arriving while the RPC is hung must not loop after timeout.
+      catalog.refresh();
+      catalog.refresh();
+
+      const rejection = expect(pending).rejects.toThrow(/timed out/i);
+      await vi.advanceTimersByTimeAsync(110);
+      await rejection;
+
+      expect(calls).toBe(1);
+      expect(catalog.store.getSnapshot()).toMatchObject({
+        status: "error",
+        error: "Model catalog request timed out.",
+      });
+
+      // A subsequent manual retry clears the hung dedupe entry and succeeds.
+      await expect(catalog.load()).resolves.toEqual(hostACatalog);
+      expect(calls).toBe(2);
+      expect(catalog.store.getSnapshot().status).toBe("ready");
+
+      catalog.dispose();
+      harness.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("skips session/modelCatalog fetches and reconnect refreshes for Desktop WSL sessions even before list metadata loads", async () => {
+    const wslSessionId = SessionId(
+      `web-remote:${Buffer.from(JSON.stringify(["remote-wsl:Ubuntu-24.04", "t1"])).toString("base64url")}`,
+    );
+    const requestedSessionIds: Array<SessionId | undefined> = [];
+    const harness = createTestHarness({
+      initialHostHome: "/Users/alice",
+      modelCatalog: async (request) => {
+        requestedSessionIds.push(request?.sessionId);
+        return { ok: true, value: hostACatalog };
+      },
+    });
+    harness.registerSession(wslSessionId, false, undefined);
+
+    const resolver = new ModelDirectoryResolver(harness.ctx);
+    const dir = resolver.directoryFor(wslSessionId);
+    await vi.waitFor(() => {
+      expect(requestedSessionIds).toEqual([undefined]);
+    });
+
+    harness.emitReset();
+    await Promise.resolve();
+    expect(requestedSessionIds).not.toContain(wslSessionId);
+    await expect(dir.load()).rejects.toThrow(/unavailable/i);
+
+    harness.dispose();
+  });
+
+  it("preserves previously persisted ready groups in localStorage when a provider transiently enters failures, and removes it when notInstalled", async () => {
+    const storage = makeMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+    vi.stubGlobal("location", { origin: "http://127.0.0.1:4400" });
+
+    const fullCatalog: ModelCatalog = {
+      default: { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+      groups: [
+        ...hostACatalog.groups,
+        {
+          id: "antigravity",
+          name: "Antigravity CLI",
+          models: [
+            {
+              id: "gemini-3.1-pro",
+              name: "Gemini 3.1 Pro",
+              reasoning: {
+                efforts: [{ id: "high", name: "高" }],
+                defaultEffort: "high",
+              },
+            },
+          ],
+        },
+      ],
+      routableProviders: ["codex", "antigravity"],
+      failures: [],
+      notInstalled: [],
+    };
+    const transientFailureCatalog: ModelCatalog = {
+      default: { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+      groups: hostACatalog.groups,
+      routableProviders: ["codex"],
+      failures: [{ id: "antigravity", name: "Antigravity CLI", message: "Timed out after wake" }],
+      notInstalled: [],
+    };
+    const notInstalledCatalog: ModelCatalog = {
+      default: { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+      groups: hostACatalog.groups,
+      routableProviders: ["codex"],
+      failures: [],
+      notInstalled: [{ id: "antigravity", name: "Antigravity CLI" }],
+    };
+
+    let currentResponse = fullCatalog;
+    const harness = createTestHarness({
+      initialHostHome: "/Users/alice",
+      modelCatalog: async () => ({ ok: true, value: currentResponse }),
+    });
+    const resolver = new ModelDirectoryResolver(harness.ctx);
+    await vi.waitFor(() => {
+      expect(resolver.harnessCatalog.getSnapshot().value?.groups.map((g) => g.id)).toEqual([
+        "codex",
+        "antigravity",
+      ]);
+    });
+
+    // Transient failure: in-memory live store accurately reflects the failure,
+    // while localStorage snapshot keeps antigravity's last known ready group.
+    currentResponse = transientFailureCatalog;
+    await resolver.refreshModels();
+    expect(resolver.harnessCatalog.getSnapshot().value?.failures.map((f) => f.id)).toEqual([
+      "antigravity",
+    ]);
+    expect(resolver.harnessCatalog.getSnapshot().value?.groups.map((g) => g.id)).toEqual(["codex"]);
+
+    // Reloading into a fresh resolver hydrates antigravity cleanly from localStorage.
+    const reloadGate = Promise.withResolvers<{ ok: true; value: ModelCatalog }>();
+    const reloaded = createTestHarness({
+      initialHostHome: "/Users/alice",
+      modelCatalog: async () => reloadGate.promise,
+    });
+    const reloadedResolver = new ModelDirectoryResolver(reloaded.ctx);
+    expect(reloadedResolver.harnessCatalog.getSnapshot().value?.groups.map((g) => g.id)).toEqual([
+      "codex",
+      "antigravity",
+    ]);
+    expect(reloadedResolver.harnessCatalog.getSnapshot().value?.routableProviders).toEqual([
+      "codex",
+      "antigravity",
+    ]);
+    expect(reloadedResolver.harnessCatalog.getSnapshot().value?.failures).toEqual([]);
+    reloaded.dispose();
+
+    // When antigravity transitions to notInstalled, it is removed from the persisted snapshot.
+    currentResponse = notInstalledCatalog;
+    await resolver.refreshModels();
+    const afterUninstall = createTestHarness({
+      initialHostHome: "/Users/alice",
+      modelCatalog: async () => new Promise(() => {}),
+    });
+    const afterUninstallResolver = new ModelDirectoryResolver(afterUninstall.ctx);
+    expect(
+      afterUninstallResolver.harnessCatalog.getSnapshot().value?.groups.map((g) => g.id),
+    ).toEqual(["codex"]);
+    expect(afterUninstallResolver.harnessCatalog.getSnapshot().value?.routableProviders).toEqual([
+      "codex",
+    ]);
+    afterUninstall.dispose();
     harness.dispose();
   });
 });

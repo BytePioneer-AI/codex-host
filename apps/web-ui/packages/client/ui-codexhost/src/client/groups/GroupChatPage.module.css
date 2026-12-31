@@ -1378,6 +1378,8 @@
 }
 
 .needsYouMemberName {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
   font-weight: 600;
   color: var(--dsw-alias-label-primary);
 }
@@ -1387,8 +1389,11 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-.needsYouAction {
+.needsYouItem > button {
   flex: none;
+}
+
+.needsYouAction {
   height: 26px;
   padding: 0 10px;
   border-radius: var(--dsw-radius-md, 8px);
@@ -1398,6 +1403,12 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  .needsYouItem > button {
+    min-height: 44px;
+  }
 }
 
 .needsYouAction:hover {
@@ -2785,23 +2796,47 @@
 
 /* Quiet Quick-Pick @ Row */
 .quickBar {
-  display: flex;
-  align-items: center;
   min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  user-select: none;
 }
 
 .quickChips {
   display: flex;
   align-items: center;
   gap: 6px;
-  overflow-x: auto;
-  scrollbar-width: none;
+  width: max-content;
   padding-inline: 2px;
-  -webkit-overflow-scrolling: touch;
 }
 
-.quickChips::-webkit-scrollbar {
+.quickBar::-webkit-scrollbar {
   display: none;
+}
+
+.quickMember {
+  display: inline-flex;
+  flex: none;
+}
+
+.quickHandle {
+  display: inline-flex;
+  align-items: center;
+  align-self: stretch;
+  margin-inline: -5px -3px;
+  padding-inline: 5px 3px;
+  cursor: grab;
+}
+
+.quickHandle > * {
+  pointer-events: none;
+}
+
+.quickHandle:active,
+.quickBar[data-panning],
+.quickBar[data-panning] .quickChip {
+  cursor: grabbing;
 }
 
 .quickChip {
@@ -3347,6 +3382,15 @@
   justify-content: flex-end;
   gap: 8px;
   max-width: min(calc(var(--dsh-chat-content-width, 748px) * 0.72), 84%);
+}
+
+.agentBody .msgImageGrid {
+  justify-content: flex-start;
+  max-width: 100%;
+}
+
+.agentBody .msgImageGrid:not(:last-child) {
+  margin-bottom: 6px;
 }
 
 .msgImageBtn {

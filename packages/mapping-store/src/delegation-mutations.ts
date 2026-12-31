@@ -4,6 +4,7 @@ import {
   storedDelegationRecordV1Schema,
   type CreateDelegationInput,
   type DelegationStatus,
+  type FindRecentDelegationInput,
   type StoredDelegationRecordV1,
 } from "./records.js";
 
@@ -140,4 +141,36 @@ export async function applyReparentDelegations(
     }
   }
   return updated;
+}
+
+export function findRecentDelegationRecord(
+  delegations: Iterable<StoredDelegationRecordV1>,
+  input: FindRecentDelegationInput,
+): StoredDelegationRecordV1 | null {
+  const threshold = input.since.getTime();
+  return (
+    [...delegations]
+      .filter(
+        (record) =>
+          record.parentHostThreadId === input.parentHostThreadId &&
+          record.targetHarnessId === input.targetHarnessId &&
+          record.taskDigest === input.taskDigest &&
+          Date.parse(record.createdAt) >= threshold,
+      )
+      .toSorted((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))[0] ??
+    null
+  );
+}
+
+export function buildDetachedDelegationRecord(
+  current: StoredDelegationRecordV1 | undefined,
+  now: Date,
+): StoredDelegationRecordV1 | null {
+  if (!current || current.detached || current.status === "creating") return null;
+  return {
+    ...current,
+    detached: true as const,
+    revision: current.revision + 1,
+    updatedAt: now.toISOString(),
+  };
 }

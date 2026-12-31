@@ -92,7 +92,7 @@ export type BuildThreadHandoffResult =
 interface ExtractedTurn {
   id: string | undefined;
   turnNumber: number;
-  completed: boolean;
+  status: "completed" | "failed" | "interrupted" | "inProgress" | "unknown";
   userText: string;
   assistantText: string;
   activities: string[];
@@ -277,7 +277,13 @@ function extractTurn(turn: JsonObject, turnNumber: number, cwd: string): Extract
   return {
     id: typeof turn.id === "string" && turn.id.length > 0 ? turn.id : undefined,
     turnNumber,
-    completed: turn.status === "completed",
+    status:
+      turn.status === "completed" ||
+      turn.status === "failed" ||
+      turn.status === "interrupted" ||
+      turn.status === "inProgress"
+        ? turn.status
+        : "unknown",
     userText: extractUserText(items),
     assistantText: extractAssistantText(items),
     activities: extractTurnActivities(items, cwd),
@@ -345,6 +351,7 @@ function formatHeader(
   boundaryTurnNumber: number,
   totalTurns: number,
   watchSection: string,
+  allCompleted: boolean,
 ): string {
   const sourceLabel = input.sourceHarnessLabel?.trim() || input.sourceHarnessId;
   const targetLabel = input.targetHarnessLabel?.trim() || input.targetHarnessId;
@@ -356,7 +363,7 @@ function formatHeader(
     : targetLabel;
   const directory = `Working Directory: ${input.cwd}`;
   const history = [
-    boundaryTurnNumber < totalTurns
+    boundaryTurnNumber < totalTurns || !allCompleted
       ? `Turns: handoff at Turn ${boundaryTurnNumber} of ${totalTurns}`
       : `Turns: ${totalTurns} completed`,
     `Read earlier or full turns verbatim: "$CODEXHOST_CLI_PATH" thread read ${input.sourceThreadId} --view messages --from <n> --to <m> --format text`,
@@ -372,8 +379,12 @@ function formatHeader(
   return lines.join("\n");
 }
 
+function statusSuffix(turn: ExtractedTurn): string {
+  return turn.status === "completed" ? "" : ` [${turn.status}]`;
+}
+
 function formatTurnAnchor(turn: ExtractedTurn, maxBytes: number): string {
-  const heading = "## Initial Request (Turn 1)\n";
+  const heading = `## Initial Request (Turn 1)${statusSuffix(turn)}\n`;
   const bodyBudget = maxBytes - utf8ByteLength(heading);
   if (bodyBudget <= 0) return "";
   const raw = turn.userText || "(no user text)";
@@ -442,7 +453,7 @@ function formatFullTurn(
   assistantMaxBytes: number,
   activityMaxBytes = MAX_ACTIVITIES_BYTES,
 ): string {
-  const sections: string[] = [`### Turn ${turn.turnNumber}`];
+  const sections: string[] = [`### Turn ${turn.turnNumber}${statusSuffix(turn)}`];
   if (turn.userText && userMaxBytes > 0) {
     const text = truncateHead(
       turn.userText,
@@ -482,7 +493,7 @@ function fitTurnToBudget(
   includeActivities: boolean,
   maxBytes: number,
 ): string {
-  const heading = `### Turn ${turn.turnNumber}\n`;
+  const heading = `### Turn ${turn.turnNumber}${statusSuffix(turn)}\n`;
   if (maxBytes <= utf8ByteLength(heading)) return "";
 
   const standard = formatFullTurn(
@@ -602,7 +613,7 @@ function formatMiddleToc(omittedTurns: readonly ExtractedTurn[], maxBytes: numbe
     const turn = candidates[index];
     if (!turn) continue;
     const snippet = collapseLine(turn.userText, TOC_SNIPPET_MAX_CHARS) || "(no user text)";
-    const line = `#${turn.turnNumber}: ${snippet}`;
+    const line = `#${turn.turnNumber}${statusSuffix(turn)}: ${snippet}`;
     const candidateLines = [line, ...selected];
     const skippedBefore = turn.turnNumber - firstNum;
     const prefix =
@@ -628,6 +639,10 @@ function formatMiddleToc(omittedTurns: readonly ExtractedTurn[], maxBytes: numbe
   return `${heading}${prefix}${selected.join("\n")}`;
 }
 
+export function isSettledHandoffTurnStatus(status: unknown): boolean {
+  return status === "completed" || status === "failed" || status === "interrupted";
+}
+
 export function buildThreadHandoffPackage(
   input: BuildThreadHandoffInput,
 ): BuildThreadHandoffResult {
@@ -639,18 +654,18 @@ export function buildThreadHandoffPackage(
     if (!boundaryTurn) {
       return { ok: false, code: -32080, message: "Handoff boundary Turn was not found" };
     }
-    if (!boundaryTurn.completed) {
-      return { ok: false, code: -32602, message: "Handoff boundary Turn is not completed" };
+    if (!isSettledHandoffTurnStatus(boundaryTurn.status)) {
+      return { ok: false, code: -32602, message: "Handoff boundary Turn is not settled" };
     }
   } else {
     for (let index = extracted.length - 1; index >= 0; index -= 1) {
-      if (extracted[index]?.completed) {
+      if (isSettledHandoffTurnStatus(extracted[index]?.status)) {
         boundaryIndex = index;
         break;
       }
     }
     if (boundaryIndex < 0) {
-      return { ok: false, code: -32080, message: "No completed Turn exists to hand off" };
+      return { ok: false, code: -32080, message: "No settled Turn exists to hand off" };
     }
   }
 
@@ -658,7 +673,7 @@ export function buildThreadHandoffPackage(
   const turn1 = upToBoundary[0];
   const turnK = upToBoundary[boundaryIndex];
   if (!turn1 || !turnK) {
-    return { ok: false, code: -32080, message: "No completed Turn exists to hand off" };
+    return { ok: false, code: -32080, message: "No settled Turn exists to hand off" };
   }
   const boundaryTurnNumber = boundaryIndex + 1;
   const totalTurns = extracted.length;
@@ -666,7 +681,8 @@ export function buildThreadHandoffPackage(
   const wrapperBytes = utf8ByteLength(OPEN_TAG) + utf8ByteLength(CLOSE_TAG);
   const watchSection = formatWatchSnapshot(input.watchSnapshot);
   const maxHeaderBytes = MAX_HANDOFF_BYTES - wrapperBytes - MIN_TURN_SECTION_BYTES;
-  let headerBlock = formatHeader(input, boundaryTurnNumber, totalTurns, watchSection);
+  const allCompleted = upToBoundary.every((turn) => turn.status === "completed");
+  let headerBlock = formatHeader(input, boundaryTurnNumber, totalTurns, watchSection, allCompleted);
   if (watchSection) {
     headerBlock = truncateHead(headerBlock, maxHeaderBytes, "\n[...truncated]");
   }
@@ -679,7 +695,9 @@ export function buildThreadHandoffPackage(
   if (planSection) headerBlock += `\n\n${planSection}`;
 
   const available = Math.max(0, MAX_HANDOFF_BYTES - wrapperBytes - utf8ByteLength(headerBlock));
-  const recentHeading = "\n\n## Recent Completed Turns\n\n";
+  const recentHeading = allCompleted
+    ? "\n\n## Recent Completed Turns\n\n"
+    : "\n\n## Recent Turns\n\n";
   const recentHeadingBytes = utf8ByteLength(recentHeading);
 
   let anchorBlock = "";
@@ -773,7 +791,7 @@ export function buildThreadHandoffPackage(
     body += `\n\n${anchorBlock}`;
     turnSpans.push({
       turnNumber: 1,
-      contentStart: start + "## Initial Request (Turn 1)\n".length,
+      contentStart: start + anchorBlock.indexOf("\n") + 1,
       end: body.length,
     });
   }
@@ -781,7 +799,7 @@ export function buildThreadHandoffPackage(
     body += `\n\n${tocBlock}`;
   }
   if (trailingBlocks.length > 0) {
-    body += "\n\n## Recent Completed Turns\n\n";
+    body += recentHeading;
     for (let index = 0; index < trailingBlocks.length; index += 1) {
       const turn = trailingTurns[index];
       const block = trailingBlocks[index];
@@ -791,7 +809,7 @@ export function buildThreadHandoffPackage(
       body += block;
       turnSpans.push({
         turnNumber: turn.turnNumber,
-        contentStart: start + `### Turn ${turn.turnNumber}\n`.length,
+        contentStart: start + block.indexOf("\n") + 1,
         end: body.length,
       });
     }

@@ -1,4 +1,4 @@
-import { LaptopPhoneSyncIcon } from "@hugeicons/core-free-icons";
+import { DevicesIcon } from "@solar-icons/react/linear";
 import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
@@ -19,6 +19,6 @@ export function RemoteAccessAction({
   return renderAction({
     label: t("remoteAccess"),
     onClick: () => openSection("codexhost-connect-devices"),
-    icon: <UiIcon icon={LaptopPhoneSyncIcon} size={size <= 16 ? 16 : 17} />,
+    icon: <UiIcon icon={DevicesIcon} size={size <= 16 ? 16 : 17} />,
   });
 }

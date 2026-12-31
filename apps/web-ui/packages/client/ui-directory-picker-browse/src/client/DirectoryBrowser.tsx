@@ -48,6 +48,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { DirectoryEntry, DirectoryListing } from "@deepseek-ai/dsh-api-remotes/client";
 import type { Translate } from "@deepseek-ai/dsh-client-locale/client";
+import { DriveMenu } from "./DriveMenu.tsx";
 import css from "./DirectoryBrowser.module.css";
 
 /** Owner-supplied browser props: browse calls, pick semantics, and copy. */
@@ -553,7 +554,12 @@ export function DirectoryBrowser({
         (reason: unknown) => {
           if (seq !== requestSeq.current) return;
           setLoading(false);
-          if (options.announce) setError(failureText(reason));
+          if (options.announce) {
+            // A drive or crumb jump can abort a row's pending preview. Don't
+            // enable Open on that unlisted row if the jump also fails.
+            if (viewRef.current.child === null) setSelected(null);
+            setError(failureText(reason));
+          }
         },
       );
     },
@@ -806,7 +812,7 @@ export function DirectoryBrowser({
       ? null
       : readDraft(crumbSource, pathDraft, scanned.current).tail;
   const crumbs = crumbSource === null ? [] : displayCrumbs(crumbSource, t("browser.home"));
-  const crumbTail = crumbs.at(-1)?.path;
+  const crumbTail = pathDraft === null ? crumbs.at(-1)?.path : undefined;
   useEffect(() => {
     const trail = crumbTrailRef.current;
     if (trail !== null) trail.scrollLeft = trail.scrollWidth;
@@ -933,6 +939,14 @@ export function DirectoryBrowser({
           <div className={css.crumbBar}>
             {pathDraft === null ? (
               <>
+                {crumbSource !== null && (
+                  <DriveMenu
+                    listing={crumbSource}
+                    disabled={parentInert}
+                    navigate={navigate}
+                    t={t}
+                  />
+                )}
                 <span className={css.crumbTrail} role="navigation" ref={crumbTrailRef}>
                   {crumbs.map((crumb, index) => (
                     <span key={crumb.path} className={css.crumbSeat}>

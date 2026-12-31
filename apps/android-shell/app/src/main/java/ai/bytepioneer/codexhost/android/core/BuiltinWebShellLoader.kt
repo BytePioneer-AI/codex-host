@@ -31,6 +31,7 @@ internal data class BuiltinWebShellResponse(
  * non-matching URL, unsupported method, or missing asset.
  */
 internal class BuiltinWebShellLoader(
+    private val openLauncherPng: () -> InputStream? = { null },
     private val openAsset: (String) -> InputStream?,
 ) {
     fun resolveRoute(rawUrl: String, method: String = "GET"): BuiltinWebShellRoute? {
@@ -49,29 +50,22 @@ internal class BuiltinWebShellLoader(
     fun load(rawUrl: String, method: String = "GET"): BuiltinWebShellResponse? {
         val upperMethod = method.trim().uppercase(Locale.ROOT)
         val route = resolveRoute(rawUrl, upperMethod) ?: return null
-        val stream = runCatching { openAsset(route.assetPath) }.getOrNull() ?: return null
+        // The bundled shell uses its favicon as the connecting and pairing emblem.
+        val png = if (route == ROUTES["/favicon.svg"]) runCatching { openLauncherPng() }.getOrNull() else null
+        val stream = png ?: runCatching { openAsset(route.assetPath) }.getOrNull() ?: return null
         val headers = mapOf(
-            "Content-Type" to route.contentTypeHeader,
-            "Cache-Control" to CACHE_CONTROL_NO_CACHE,
+            "Content-Type" to if (png != null) "image/png" else route.contentTypeHeader,
+            "Cache-Control" to if (png != null) "no-store" else CACHE_CONTROL_NO_CACHE,
         )
-        if (upperMethod == "HEAD") {
-            runCatching { stream.close() }
-            return BuiltinWebShellResponse(
-                statusCode = 200,
-                reasonPhrase = "OK",
-                mimeType = route.mimeType,
-                encoding = route.encoding,
-                headers = headers,
-                body = null,
-            )
-        }
+        val head = upperMethod == "HEAD"
+        if (head) runCatching { stream.close() }
         return BuiltinWebShellResponse(
             statusCode = 200,
             reasonPhrase = "OK",
-            mimeType = route.mimeType,
-            encoding = route.encoding,
+            mimeType = if (png != null) "image/png" else route.mimeType,
+            encoding = if (png != null) null else route.encoding,
             headers = headers,
-            body = stream,
+            body = if (head) null else stream,
         )
     }
 

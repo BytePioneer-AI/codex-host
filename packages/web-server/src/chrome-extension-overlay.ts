@@ -1,18 +1,16 @@
 /**
  * Isolated-world in-page collaboration HUD for real Chrome tabs driven via the extension.
  *
- * Renders an unobtrusive edge glow + bottom pill ("Take over" / "Hand back") inside Shadow DOM
- * with a 4.5s heartbeat watchdog so a crashed or disconnected host can never leave a real user
- * webpage locked.
+ * The page removes the Shadow DOM capsule when its lease expires without renewal.
  */
 
 import type { CDPSession } from "playwright-core";
 import type { SidebarBrowserControlState } from "@codexhost/shared-contracts/sidebar-browser";
 
-const OVERLAY_BINDING_NAME = "__codexhostChromeOverlayAction";
-const OVERLAY_HOST_ID = "__codexhost_chrome_overlay_host__";
-const HEARTBEAT_INTERVAL_MS = 1_500;
-const HEARTBEAT_TTL_MS = 4_500;
+const OVERLAY_BINDING_NAME = "__codexhostTabLeaseAction";
+const OVERLAY_HOST_ID = "__codexhost_tab_lease_host__";
+const RENEWAL_INTERVAL_MS = 2_000;
+const LEASE_DURATION_MS = 6_000;
 
 interface OverlayRenderState {
   readonly kind: "idle" | "agent" | "awaiting_user" | "user_control";
@@ -59,7 +57,7 @@ export function buildChromeOverlayScript(state: OverlayRenderState): string {
     const nextState = ${JSON.stringify(state)};
     const HOST_ID = ${JSON.stringify(OVERLAY_HOST_ID)};
     const BINDING = ${JSON.stringify(OVERLAY_BINDING_NAME)};
-    const TTL_MS = ${String(HEARTBEAT_TTL_MS)};
+    const leaseDurationMs = ${String(LEASE_DURATION_MS)};
 
     const sendAction = (action) => {
       try {
@@ -68,30 +66,14 @@ export function buildChromeOverlayScript(state: OverlayRenderState): string {
       } catch {}
     };
 
-    const destroy = () => {
-      if (globalThis.__chOverlayWatchdog) {
-        clearInterval(globalThis.__chOverlayWatchdog);
-        globalThis.__chOverlayWatchdog = null;
-      }
-      const existing = document.getElementById(HOST_ID);
-      if (existing) existing.remove();
-    };
-
+    let host = document.getElementById(HOST_ID);
+    clearTimeout(globalThis.__codexhostTabLeaseTimer);
     if (nextState.kind === "idle") {
-      destroy();
+      host?.remove();
       return;
     }
+    globalThis.__codexhostTabLeaseTimer = setTimeout(() => host?.remove(), leaseDurationMs);
 
-    globalThis.__chOverlayHeartbeat = Date.now();
-    if (!globalThis.__chOverlayWatchdog) {
-      globalThis.__chOverlayWatchdog = setInterval(() => {
-        if (Date.now() - (globalThis.__chOverlayHeartbeat || 0) > TTL_MS) {
-          destroy();
-        }
-      }, 1000);
-    }
-
-    let host = document.getElementById(HOST_ID);
     let shadow = host && host.shadowRoot;
     if (!host) {
       host = document.createElement("div");
@@ -100,16 +82,14 @@ export function buildChromeOverlayScript(state: OverlayRenderState): string {
       shadow = host.attachShadow({ mode: "open" });
       shadow.innerHTML = \`
         <style>
-          .frame { position:fixed; inset:0; pointer-events:none; box-sizing:border-box; border:2px solid transparent; transition:border-color .18s ease, box-shadow .18s ease; }
-          .frame[data-kind="agent"] { border-color:rgba(59,130,246,.72); box-shadow:inset 0 0 18px rgba(59,130,246,.18); }
-          .frame[data-kind="awaiting_user"] { border-color:rgba(245,158,11,.8); box-shadow:inset 0 0 18px rgba(245,158,11,.18); }
-          .frame[data-kind="user_control"] { border-color:rgba(16,185,129,.7); }
-          .pill { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); pointer-events:auto; display:flex; align-items:center; gap:10px; padding:7px 12px 7px 14px; border-radius:999px; background:rgba(18,20,24,.92); color:#f5f7fa; font:500 13px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; box-shadow:0 8px 28px rgba(0,0,0,.28), 0 0 0 1px rgba(255,255,255,.12); backdrop-filter:blur(10px); max-width:min(92vw,520px); }
-          .dot { width:8px; height:8px; border-radius:999px; flex:none; background:#3b82f6; }
-          .pill[data-kind="awaiting_user"] .dot { background:#f59e0b; }
-          .pill[data-kind="user_control"] .dot { background:#10b981; }
+          :host { --accent:#67adff; }
+          :host([data-kind="awaiting_user"]) { --accent:#fbbf24; }
+          :host([data-kind="user_control"]) { --accent:#34d399; }
+          .frame { position:fixed; inset:0; pointer-events:none; box-shadow:inset 0 0 0 2px var(--accent), inset 0 0 12px var(--accent); opacity:.38; }
+          .pill { position:fixed; top:12px; right:12px; pointer-events:none; display:flex; align-items:center; gap:8px; padding:5px 5px 5px 12px; border-radius:999px; background:rgba(18,20,24,.92); color:#f5f7fa; font:500 12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; box-shadow:0 4px 16px rgba(0,0,0,.18), inset 0 0 0 1px rgba(255,255,255,.14); backdrop-filter:blur(10px); max-width:min(calc(100vw - 24px),380px); box-sizing:border-box; }
+          .dot { width:7px; height:7px; border-radius:50%; flex:none; background:var(--accent); }
           .label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-          .btn { border:0; border-radius:999px; padding:4px 11px; font:600 12px/1.2 inherit; cursor:pointer; background:#ffffff; color:#111827; flex:none; }
+          .btn { pointer-events:auto; border:0; border-radius:999px; padding:4px 10px; font:inherit; font-weight:600; cursor:pointer; background:#fff; color:#111827; flex:none; }
           .btn:hover { opacity:.9; }
         </style>
         <div class="frame"></div>
@@ -129,16 +109,12 @@ export function buildChromeOverlayScript(state: OverlayRenderState): string {
     }
 
     host.setAttribute("data-kind", nextState.kind);
-    const frame = shadow.querySelector(".frame");
-    const pill = shadow.querySelector(".pill");
     const label = shadow.querySelector(".label");
     const btn = shadow.querySelector(".btn");
-    if (!frame || !pill || !label || !btn) return;
+    if (!label || !btn) return;
 
     const isZh = String(navigator.language || "").toLowerCase().startsWith("zh");
     const name = nextState.agentLabel || "CodexHost Agent";
-    frame.setAttribute("data-kind", nextState.kind);
-    pill.setAttribute("data-kind", nextState.kind);
 
     if (nextState.kind === "agent") {
       label.textContent = isZh
@@ -166,7 +142,7 @@ export class ChromeTabOverlayController {
     actionText: "",
     reason: "",
   };
-  private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  private renewalTimer: ReturnType<typeof setInterval> | undefined;
   private isolatedContextId: number | undefined;
   private mainFrameId: string | undefined;
   private worldReady: Promise<number | undefined> | undefined;
@@ -232,17 +208,14 @@ export class ChromeTabOverlayController {
   update(state: SidebarBrowserControlState): void {
     if (this.disposed) return;
     this.lastState = toOverlayRenderState(state);
-    this.syncHeartbeat();
+    this.syncRenewal();
     void this.pushRender();
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    if (this.heartbeatTimer !== undefined) {
-      clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = undefined;
-    }
+    clearInterval(this.renewalTimer);
     this.cdp.off("Runtime.bindingCalled", this.onBindingCalled);
     this.cdp.off("Page.frameNavigated", this.onFrameNavigated);
     this.cdp.off("Runtime.executionContextDestroyed", this.onExecutionContextDestroyed);
@@ -309,19 +282,13 @@ export class ChromeTabOverlayController {
     return await this.worldReady;
   }
 
-  private syncHeartbeat(): void {
-    const active = this.lastState.kind !== "idle";
-    if (!active && this.heartbeatTimer !== undefined) {
-      clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = undefined;
-      return;
-    }
-    if (active && this.heartbeatTimer === undefined) {
-      this.heartbeatTimer = setInterval(() => {
-        if (this.disposed || this.lastState.kind === "idle") return;
-        void this.pushRender();
-      }, HEARTBEAT_INTERVAL_MS);
-      this.heartbeatTimer.unref?.();
+  private syncRenewal(): void {
+    if (this.lastState.kind === "idle") {
+      clearInterval(this.renewalTimer);
+      this.renewalTimer = undefined;
+    } else if (this.renewalTimer === undefined) {
+      this.renewalTimer = setInterval(() => void this.pushRender(), RENEWAL_INTERVAL_MS);
+      this.renewalTimer.unref?.();
     }
   }
 
@@ -341,7 +308,7 @@ export class ChromeTabOverlayController {
       if (this.isolatedContextId === contextId) {
         this.isolatedContextId = undefined;
       }
-      // Ignore transient navigation or detach errors; watchdog handles cleanup.
+      // Ignore transient navigation or detach errors; the page lease expires independently.
     }
   }
 }

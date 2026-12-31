@@ -51,6 +51,8 @@ final class SessionWebViewController: UIViewController {
 
     var onOpenHostSwitcher: (() -> Void)?
     var onOpenNotificationSettings: (() -> Void)?
+    var onPresentSettings: ((NativeSettingsRequest) -> Void)?
+    var onDismissSettings: (() -> Void)?
     var onConsumeNotificationClick: ((UUID) -> Void)?
     var onServerHostIdUpdated: ((UUID) -> Void)?
     var onStagedPairingCommitted: ((UUID) -> Void)?
@@ -71,7 +73,7 @@ final class SessionWebViewController: UIViewController {
     private var activeRelayV2: RelayV2Profile?
     private var activeRelayOrigin: Origin?
 
-    private var webView: WKWebView?
+    private(set) var webView: WKWebView?
     private var relayTransport: NativeRelayTransport?
     private let voiceRecorder = NativeVoiceRecorder()
     private let mobileDownloadsBridge = NativeMobileDownloadsBridge()
@@ -124,13 +126,19 @@ final class SessionWebViewController: UIViewController {
 
     // MARK: - Native Chrome & Cover Subviews
 
-    private let webContainer = UIView()
+    let webContainer = UIView()
     private let headerChromeModel = NativeHeaderChromeModel()
+    /// Native settings sheet borrowing the web view (SessionWebViewController+SettingsDock.swift).
+    weak var settingsDockHost: UIView?
+    var settingsSnapshotView: UIView?
+    var settingsDockGeneration: UInt64 = 0
+    var settingsDockPresentation: String?
     private let headerChromeOverlayContainer = PassThroughHeaderChromeContainerView()
     private var headerChromeHostingController: UIHostingController<NativeHeaderChromeOverlayView>?
     private var headerChromeTransitionCount = 0
     private var lastHeaderChromeState: NativeHeaderChromeState = .hidden
     private var headerChromeTransitionRestoreTask: Task<Void, Never>?
+    private var headerChromeSafeAreaResyncTask: Task<Void, Never>?
     private let fallbackPillButton = UIButton(type: .system)
     private let pillDotView = UIView()
     private let pillTitleLabel = UILabel()
@@ -193,6 +201,11 @@ final class SessionWebViewController: UIViewController {
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in
             self?.endHeaderChromeTransitionSuspension()
         }
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        scheduleHeaderChromeSafeAreaResync()
     }
 
     func setStagedPairing(_ pairing: AppState.StagedRelayV2Pairing?) {
@@ -838,7 +851,9 @@ final class SessionWebViewController: UIViewController {
             observeAuthStatus401: observeAuthStatus401,
             enableNativeRelayTransport: enableNativeRelayTransport,
             initialNotificationRegistrationJSON: initialNotificationRegistrationJSON,
-            stagedAttemptId: stagedAttemptId
+            stagedAttemptId: stagedAttemptId,
+            // The sheet borrows the web view; on iPad that would resize the whole app layout.
+            enableNativeSettings: UIDevice.current.userInterfaceIdiom == .phone
         )
         let userScript = WKUserScript(
             source: bridgeSource,
@@ -862,8 +877,17 @@ final class SessionWebViewController: UIViewController {
         config.userContentController = controller
         config.allowsInlineMediaPlayback = true
         config.defaultWebpagePreferences.allowsContentJavaScript = true
+        // Keep CSS viewport pixels 1:1 with UIKit points across phones, foldables, and tablets
+        // so desktop-mode page scaling cannot inflate unfolded inner screens past layout breakpoints
+        // or drift from native Liquid Glass overlay coordinates.
+        config.defaultWebpagePreferences.preferredContentMode = .mobile
 
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = SelectionMenuWebView(frame: .zero, configuration: config)
+        webView.onSelectionMenuAction = { [weak self, weak webView] actionId in
+            guard let self, let webView, self.webView === webView else { return }
+            let script = NativeBridgeScript.makeSelectionMenuActionDispatchScript(actionId: actionId)
+            webView.evaluateJavaScript(script, completionHandler: nil)
+        }
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.isOpaque = false
         webView.backgroundColor = view.backgroundColor
@@ -910,7 +934,9 @@ final class SessionWebViewController: UIViewController {
         clearPendingRelayEvents()
         relayTransport?.invalidateAll()
         relayTransport = nil
+        resetSettingsDock()
         guard let existing = webView else { return }
+        (existing as? SelectionMenuWebView)?.selectionMenuItems = []
         existing.stopLoading()
         existing.navigationDelegate = nil
         existing.uiDelegate = nil
@@ -950,6 +976,7 @@ final class SessionWebViewController: UIViewController {
         failed = true
         retryWhenOnline = retryOnNetwork
         sessionStatus = .error
+        resetSettingsDock()
         coverActive = true
         hideHeaderChromeImmediately()
         fallbackPillTask?.cancel()
@@ -1113,6 +1140,8 @@ final class SessionWebViewController: UIViewController {
     private func hideHeaderChromeImmediately() {
         headerChromeTransitionRestoreTask?.cancel()
         headerChromeTransitionRestoreTask = nil
+        headerChromeSafeAreaResyncTask?.cancel()
+        headerChromeSafeAreaResyncTask = nil
         lastHeaderChromeState = .hidden
         headerChromeOverlayContainer.hitRects = []
         headerChromeOverlayContainer.isHidden = true
@@ -1122,10 +1151,19 @@ final class SessionWebViewController: UIViewController {
     private func beginHeaderChromeTransitionSuspension() {
         headerChromeTransitionRestoreTask?.cancel()
         headerChromeTransitionRestoreTask = nil
+        headerChromeSafeAreaResyncTask?.cancel()
+        headerChromeSafeAreaResyncTask = nil
+        let enteringSuspension = headerChromeTransitionCount == 0
         headerChromeTransitionCount += 1
         headerChromeOverlayContainer.hitRects = []
         headerChromeOverlayContainer.isHidden = true
         headerChromeModel.hideImmediately()
+        if enteringSuspension, opened, !failed, !revoked, let webView {
+            webView.evaluateJavaScript(
+                NativeBridgeScript.makeHeaderChromeTransitionStateScript(suspended: true),
+                completionHandler: nil
+            )
+        }
     }
 
     private func endHeaderChromeTransitionSuspension() {
@@ -1142,11 +1180,12 @@ final class SessionWebViewController: UIViewController {
             return
         }
 
-        // Re-sync native chrome coordinates once bounds and safe areas settle.
-        webView.evaluateJavaScript(
-            "window.dispatchEvent(new Event('resize'));",
-            completionHandler: nil
-        )
+        // Release transition suspension and force Web to re-measure and re-emit coordinates
+        // unconditionally once bounds and safe areas settle.
+        let resumeScript =
+            NativeBridgeScript.makeHeaderChromeTransitionStateScript(suspended: false)
+            + NativeBridgeScript.makeHeaderChromeResyncScript()
+        webView.evaluateJavaScript(resumeScript, completionHandler: nil)
 
         guard lastHeaderChromeState.visible else {
             renderHeaderChromeState(.hidden)
@@ -1154,7 +1193,7 @@ final class SessionWebViewController: UIViewController {
         }
 
         // Wait briefly for a post-transition WebKit measurement before restoring
-        // unchanged geometry (e.g., 180° flips where rects stay identical).
+        // unchanged geometry (e.g., 180° flips or older Web builds without forced resync).
         headerChromeTransitionRestoreTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(60))
             guard let self,
@@ -1167,6 +1206,37 @@ final class SessionWebViewController: UIViewController {
             }
             self.headerChromeTransitionRestoreTask = nil
             self.renderHeaderChromeState(self.lastHeaderChromeState)
+        }
+    }
+
+    private func scheduleHeaderChromeSafeAreaResync() {
+        guard opened,
+              !failed,
+              !revoked,
+              !coverActive,
+              headerChromeTransitionCount == 0,
+              let webView else {
+            return
+        }
+        headerChromeSafeAreaResyncTask?.cancel()
+        headerChromeSafeAreaResyncTask = Task { @MainActor [weak self, weak webView] in
+            try? await Task.sleep(for: .milliseconds(32))
+            guard let self,
+                  let webView,
+                  self.webView === webView,
+                  !Task.isCancelled,
+                  self.opened,
+                  !self.failed,
+                  !self.revoked,
+                  !self.coverActive,
+                  self.headerChromeTransitionCount == 0 else {
+                return
+            }
+            self.headerChromeSafeAreaResyncTask = nil
+            webView.evaluateJavaScript(
+                NativeBridgeScript.makeHeaderChromeResyncScript(),
+                completionHandler: nil
+            )
         }
     }
 
@@ -1609,14 +1679,28 @@ extension SessionWebViewController: WKScriptMessageHandler {
             handleUnauthorizedResponse()
         case "haptics":
             handleHapticsMessage(body)
+        case "updateSelectionMenu":
+            (webView as? SelectionMenuWebView)?.selectionMenuItems = NativeSelectionMenuParser.parse(body)
         case "updateHeaderChrome":
             guard !failed, !revoked else {
                 hideHeaderChromeImmediately()
                 return
             }
             if let state = NativeHeaderChromeParser.parse(body) {
-                applyHeaderChromeState(state)
+                // While the page renders a settings section, keep the glass header the snapshot
+                // behind the sheet shows; the snapshot's removal asks the page for a fresh state.
+                if settingsSnapshotView == nil {
+                    applyHeaderChromeState(state)
+                }
             }
+        case "presentSettings":
+            guard !failed, !revoked, !coverActive else { return }
+            if let request = NativeSettingsIndexParser.parseRequest(body) {
+                onPresentSettings?(request)
+            }
+        case "dismissSettings":
+            hideDockedWebViewForDismissal()
+            onDismissSettings?()
         case "relayFetchJson":
             guard let id = NativeRelayTransport.SessionID(body), let url = body["url"] as? String else { return }
             let pin = body["pin"] as? String
@@ -1872,6 +1956,8 @@ extension SessionWebViewController: WKNavigationDelegate {
         if self.webView === webView {
             notificationClickAttempt = nil
             clearPendingRelayEvents()
+            // A new document starts with no selection; the old page cannot withdraw its items.
+            (webView as? SelectionMenuWebView)?.selectionMenuItems = []
         }
         guard webView === self.webView, !failed, let selectedOrigin else { return }
         if let url = webView.url?.absoluteString, Origin.parse(url) != selectedOrigin {
@@ -1901,6 +1987,7 @@ extension SessionWebViewController: WKNavigationDelegate {
         } else {
             // A subsequent main-frame commit replaces the JS context, so release any active
             // recording and in-flight mobile downloads from the previous document.
+            resetSettingsDock()
             voiceRecorder.cancelImmediately()
             mobileDownloadsBridge.abortActiveDownloads()
         }
@@ -2006,9 +2093,15 @@ extension SessionWebViewController: WKUIDelegate {
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        guard let url = navigationAction.request.url else { return nil }
+        // Only the Host page itself may open windows; subframes never hand URLs to Safari.
+        guard webView === self.webView,
+              !failed,
+              let selectedOrigin,
+              navigationAction.sourceFrame.isMainFrame,
+              BrowserBoundary.matchesSecurityOrigin(navigationAction.sourceFrame.securityOrigin, expected: selectedOrigin),
+              let url = navigationAction.request.url else { return nil }
         let target = url.absoluteString
-        if let selectedOrigin, selectedOrigin.allowsWebNavigation(target: target, isMainFrame: true) {
+        if selectedOrigin.allowsWebNavigation(target: target, isMainFrame: true) {
             webView.load(navigationAction.request)
         } else if Origin.parse(target) != nil {
             UIApplication.shared.open(url, options: [:], completionHandler: nil)

@@ -12,6 +12,7 @@ import {
   HostExtensionRevisionConflict,
   markDefaultHostExtensionSeeded,
   migrateLegacyDesktopExtensionsOnce,
+  peekHostExtensionCatalogMemory,
   prepareHostExtension,
   readHostExtension,
   readHostExtensionAsset,
@@ -43,6 +44,7 @@ import {
   type HostExtensionInstallSource,
   type HostExtensionListItem,
   type HostExtensionOperationStatus,
+  type HostExtensionsCatalogResult,
   type HostExtensionsRpcParams,
   type HostExtensionsRpcResult,
   type ThreadTreeSnapshot,
@@ -51,6 +53,7 @@ import {
 import { errorMessage } from "./desktop-rpc.js";
 import { HostExtensionLikesStore } from "./host-extension-likes.js";
 import { safeHostExtensionErrorMessage } from "./host-extension-requests.js";
+import { writeExtensionsSummary } from "./host-extension-summary.js";
 
 export interface DefaultDesktopCatalogExtension {
   readonly id: string;
@@ -243,6 +246,7 @@ export class HostExtensionManager {
             .filter(({ id }) => configuration.enabled.includes(id))
             .map((entry) => this.#startBackend(entry)),
         );
+        await this.#refreshSummary();
       })
         .catch((error: unknown) => this.diagnose(`Host extensions: ${errorMessage(error)}`))
         .finally(() => {
@@ -414,7 +418,11 @@ export class HostExtensionManager {
       forceRefresh,
       staleWhileRevalidate: input.staleWhileRevalidate ?? !forceRefresh,
       fallbackToCache: true,
+      onCatalogRefreshed: (fresh) => {
+        void this.#refreshSummary(fresh);
+      },
     });
+    if (!result.cached || result.stale) await this.#refreshSummary(result);
     return this.#likes.attachToCatalog(result);
   }
 
@@ -1157,11 +1165,20 @@ export class HostExtensionManager {
     if (this.#closing) throw new Error("Host extensions are closing");
   }
 
+  async #refreshSummary(catalog?: HostExtensionsCatalogResult): Promise<void> {
+    await writeExtensionsSummary(
+      this.dataDir,
+      catalog?.extensions ?? peekHostExtensionCatalogMemory(this.dataDir)?.extensions,
+      (error: unknown) => this.diagnose(`Extensions summary: ${errorMessage(error)}`),
+    );
+  }
+
   async #runLifecycle<T>(operation: () => Promise<T>): Promise<T> {
     this.#activeLifecycleOps += 1;
     try {
       return await this.#run(operation);
     } finally {
+      await this.#refreshSummary();
       this.#activeLifecycleOps -= 1;
     }
   }

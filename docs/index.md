@@ -25,6 +25,7 @@
 | [`architecture/multi-harness-group-chat.md`](architecture/multi-harness-group-chat.md) | 多 Harness 对等群聊（`群聊 / Group Chat`）的房间持久化、`@handle` 代码块免疫路由、16 KiB 游标增量注入、可配置的接力上限、忙时合并与按成员插话、`group read/post` CLI 及 CH Web 侧栏与直跳交互边界；修改群聊能力时阅读。 |
 | [`architecture/schedules.md`](architecture/schedules.md) | 共享 Host 定时任务（`Schedules`）的纯函数时区/Cron 契约、本地文件存储、单聊排队合并、首次新建复用与每次新建收纳、群聊解除暂停投递、`codexhost schedule` CLI 与 Agent 防呆护栏、Peer Hub 聚合及 CH Web UI 边界；修改定时能力时阅读。 |
 | [`architecture/interactive-ui-cards.md`](architecture/interactive-ui-cards.md) | 会话内交互卡片（`codexhost ui decide` 视觉对比决策卡与 `ui render --mode html` 离线沙箱微应用卡）的契约与独立存储、私有 Skill 与三路首轮轻提示、1:1 节点桥接与群聊内嵌、断网沙箱与受控资产代理及唯一回传边界；修改交互卡片能力时阅读。 |
+| [`architecture/artifacts.md`](architecture/artifacts.md) | 持久化产物系统（`Artifacts`）的独立 SQLite/CAS 存储、乐观锁与追加回滚、`codexhost artifact` CLI 与私有 Skill 零污染注入、双容器单 Viewer/视觉并排与卷帘对比/攒批批注/工作区同步及官方 `*.chost.page` 与自带 Cloudflare 双通道分享边界；修改产物能力时阅读。 |
 | [`architecture/harness-executable-discovery.md`](architecture/harness-executable-discovery.md) | Harness CLI 的跨平台发现、连接页安装指引和 DSH 特殊连接范围；修改安装指引、发现或启动逻辑时阅读。 |
 | [`architecture/harness-session-import.md`](architecture/harness-session-import.md) | 原生会话的本地/远程 Host 导入契约、Broker 转发和恢复边界；扩展导入能力时阅读。 |
 | [`architecture/harness-questions.md`](architecture/harness-questions.md) | 外部 Harness 多选提问卡片、原生单选分流、回答归属与生命周期；修改提问交互时阅读。 |
@@ -125,6 +126,12 @@
 | --- | --- |
 | [`harnesses/minimax-code/minimax-code-harness-integration.md`](harnesses/minimax-code/minimax-code-harness-integration.md) | MiniMax Code 独立 ACP 用户插件、原生 Turn 身份与只读历史；构建插件或维护 Adapter 时阅读。 |
 
+### Meta Muse (`muse-app`)
+
+| 文档 | 内容与阅读时机 |
+| --- | --- |
+| [`harnesses/muse-app/muse-app-harness-integration.md`](harnesses/muse-app/muse-app-harness-integration.md) | Meta Muse（`muse.ai`）纯 Node 预装云端插件：HTTPS 控制面、`Noise_XX` 加密网关、多账号 Cookie/临时浏览器登录、Sentinel 出网审批、会话导入与无本地 `cwd` 边界；维护 `muse-app` Adapter 时阅读。 |
+
 ### OpenCode 与 Pi
 
 | 文档 | 内容与阅读时机 |
@@ -154,6 +161,12 @@
 | [`harnesses/grok/questions.md`](harnesses/grok/questions.md) | Grok 原生单选、多选和自由输入的 ACP 接线、答案回传、撤回与验证边界。 |
 | [`harnesses/grok/permission-modes.md`](harnesses/grok/permission-modes.md) | Grok 会话内权限切换、原生生效确认、失败处理与验证范围。 |
 
+### Grok Bot
+
+| 文档 | 内容与阅读时机 |
+| --- | --- |
+| [`harnesses/grok-bot/grok-bot-harness-integration.md`](harnesses/grok-bot/grok-bot-harness-integration.md) | Grok Bot（`grok.com/bot`）纯 Node ConnectRPC 预装插件：PKCE/双租户刷新、账号级共享 Watch 流与降级轮询、4 类审批与提问、多 Bot 导入及云端边界；维护 Grok Bot Adapter 时阅读。 |
+
 ### Copilot
 
 | 文档 | 内容 |
@@ -176,13 +189,14 @@
 
 | 文档 | 内容与阅读时机 |
 | --- | --- |
+| [`product/network-proxy.md`](product/network-proxy.md) | 设置页中的应用级 HTTP(S) 代理：优先级、绕过名单、生效时机与覆盖范围。 |
 | [`product/web-remote-access.md`](product/web-remote-access.md) | 局域网、Tailscale、Relay 与自备隧道连接（2×2 主方式网格）、移动端引导（Android APK / iOS Safari）、自动证书、可信代理与信任边界。 |
 | [`product/multi-remote-peers.md`](product/multi-remote-peers.md) | 多远端 `codexhost web` 主机聚合（Peer Hub）：`/api/peer/v1/*` 契约、`remote-peers-v1.json` 存储、本机管理权限与 SSRF 防护、事件流过滤与统一多主机 UI。 |
 | [`product/self-hosted-relay.md`](product/self-hosted-relay.md) | 自建 Relay：Compose 从源码构建、通配 DNS、443 自动证书与电脑端连接。 |
 | [`product/web-ui-extensions.md`](product/web-ui-extensions.md) | DSH Web 插件安装、原生前后端运行、资源路由、启停、依赖检查、恢复与原包验证边界；使用或维护界面扩展时阅读。 |
 | [`proposals/ui-extension-plugins.md`](proposals/ui-extension-plugins.md) | 界面扩展目标方案与分步状态：Harness 与界面插件分类、统一管理、DSH 纯 Web 首期范围，以及原生插件和 Codex GUI 分端接入背景。 |
 | [`proposals/web-native-extensions.md`](proposals/web-native-extensions.md) | Web 原生扩展 Phase 1 契约：v2 清单、双轨管理、浏览器宿主、Node 后端和市场索引；包含三路并行实现的分工与接口。 |
-| [`product/standalone-web.md`](product/standalone-web.md) | 同仓库 Web/PWA、Electron 独立原生桌面壳、桌面壳缩放、全局后退/前进历史、默认桌面路由、Desktop 已有 SSH/Remote Control 会话、GUI/Web 共享偏好、源码构建、启动隔离及验收限制；开发 Web 或桌面入口时阅读。 |
+| [`product/standalone-web.md`](product/standalone-web.md) | 同仓库 Web/PWA、Electron 独立原生桌面壳、桌面壳缩放、全局后退/前进历史、默认桌面路由、Desktop 已有 SSH / Remote Control / WSL 会话、GUI/Web 共享偏好、源码构建、启动隔离及验收限制；开发 Web 或桌面入口时阅读。 |
 | [`../apps/android-shell/README.md`](../apps/android-shell/README.md) | Android 轻量原生 APK 壳：免 GMS、多电脑管理、扫码配对、同源 WebView 隔离、构建与安全说明。 |
 | [`product/web-ios-keyboard-composer-alignment.md`](product/web-ios-keyboard-composer-alignment.md) | 待解决问题：iOS Safari 软键盘下输入框与屏幕底部不贴合的实测数据、根因（页面被 iOS 多滚、`visualViewport` 不可用）、无效做法与备选方向；处理手机键盘布局前阅读。 |
 | [`../packages/remote-relay/README.md`](../packages/remote-relay/README.md) | 独立 Relay 的启动参数、部署要求、控制证书重载、协议与流量限制、元数据日志和本机验证；自建 Docker 部署见产品文档。 |

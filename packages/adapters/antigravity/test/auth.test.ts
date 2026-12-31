@@ -549,7 +549,7 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
     await controller.dispose();
   });
 
-  it("runs zero-PTY agy login --no-browser with SSH_CLIENT=1, handles loginSubmit, and restores live Keyring on cancel", async () => {
+  it("runs zero-PTY agy login --no-browser without SSH_CLIENT, handles loginSubmit, and restores live Keyring on cancel", async () => {
     const home = await makeTempDir("cx-agy-login-");
     const slotsDir = await makeTempDir("cx-agy-login-slots-");
     const keyring = createMockMacKeyring();
@@ -613,7 +613,8 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
       action: "loginStart",
       methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
     });
-    expect(lastSpawnEnv?.SSH_CLIENT).toBe("1");
+    // On Windows, SSH_CLIENT makes agy store the credential in a file instead of the Keyring.
+    expect(lastSpawnEnv?.SSH_CLIENT).toBeUndefined();
     expect(closeIdleSessions).toHaveBeenCalledOnce();
     expect(startedCancel.activeLogin?.state).toBe("waiting");
     expect(startedCancel.activeLogin?.canSubmitCode).toBe(true);
@@ -880,11 +881,11 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
     await controller.dispose();
   });
 
-  it("falls back to legacy agy acp --login when agy login --no-browser is unsupported", async () => {
+  it("falls back to legacy agy acp --login with SSH_CLIENT=1 when agy login --no-browser is unsupported", async () => {
     const home = await makeTempDir("cx-agy-legacy-");
     const slotsDir = await makeTempDir("cx-agy-legacy-slots-");
     const keyring = createMockMacKeyring();
-    const seenArgs: string[][] = [];
+    const seenLogins: Array<{ args: string[]; sshClient: string | undefined }> = [];
 
     const controller = new AntigravityAuthController({
       environment: { HOME: home },
@@ -897,8 +898,8 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
         resolveExecutable: () => "/fake/agy",
         initialUrlWaitMs: 500,
         submitSettleWaitMs: 500,
-        spawnLoginProcess: (_exec, args) => {
-          seenArgs.push([...args]);
+        spawnLoginProcess: (_exec, args, options) => {
+          seenLogins.push({ args: [...args], sshClient: options.env?.SSH_CLIENT });
           const child = new FakeChildProcess();
           if (args[0] === "login") {
             setImmediate(() => {
@@ -922,9 +923,9 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
       action: "loginStart",
       methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
     });
-    expect(seenArgs).toEqual([
-      ["login", "--no-browser"],
-      ["acp", "--login"],
+    expect(seenLogins).toEqual([
+      { args: ["login", "--no-browser"], sshClient: undefined },
+      { args: ["acp", "--login"], sshClient: "1" },
     ]);
     expect(started.activeLogin?.state).toBe("waiting");
     expect(started.activeLogin?.verificationUri).toContain("client_id=legacy");

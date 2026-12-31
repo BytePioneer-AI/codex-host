@@ -226,11 +226,39 @@ export function writeCatalogSnapshot(catalog: ModelCatalog, hostHome: string | n
     if (typeof localStorage === "undefined") return;
     const sanitized = sanitizeCatalog(catalog);
     if (sanitized === undefined) return;
+    const normalizedHostHome = hostHome !== null && hostHome.length > 0 ? hostHome : null;
+    let catalogToPersist = sanitized;
+    if (catalog.failures.length > 0) {
+      const existing = readCatalogSnapshot();
+      if (existing !== undefined && existing.hostHome === normalizedHostHome) {
+        const failedIds = new Set(catalog.failures.map((failure) => failure.id));
+        const presentGroupIds = new Set(sanitized.groups.map((group) => group.id));
+        const notInstalledIds = new Set((sanitized.notInstalled ?? []).map((item) => item.id));
+        const preservedGroups = existing.catalog.groups.filter(
+          (group) =>
+            failedIds.has(group.id) &&
+            !presentGroupIds.has(group.id) &&
+            !notInstalledIds.has(group.id),
+        );
+        if (preservedGroups.length > 0) {
+          const existingRoutable = new Set(existing.catalog.routableProviders);
+          const nextRoutable = new Set(sanitized.routableProviders);
+          for (const group of preservedGroups) {
+            if (existingRoutable.has(group.id)) nextRoutable.add(group.id);
+          }
+          catalogToPersist = {
+            ...sanitized,
+            groups: [...sanitized.groups, ...preservedGroups],
+            routableProviders: [...nextRoutable],
+          };
+        }
+      }
+    }
     const envelope: StoredCatalogEnvelope = {
       version: SNAPSHOT_VERSION,
-      hostHome: hostHome !== null && hostHome.length > 0 ? hostHome : null,
+      hostHome: normalizedHostHome,
       savedAt: Date.now(),
-      catalog: sanitized,
+      catalog: catalogToPersist,
     };
     localStorage.setItem(snapshotKey(), JSON.stringify(envelope));
   } catch {

@@ -4,7 +4,15 @@ import type {} from "@deepseek-ai/dsh-client-ui-sidebar-files/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import type { WorkspaceFileChangeEvidence } from "@deepseek-ai/dsh-api-workspace-files/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import { fileAddressFor } from "@deepseek-ai/dsh-util-workspace-path";
+import { fileAddressFor, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
+
+/** Expand only authored chat paths. Workspace file names can contain a literal "~" directory. */
+export function resolveChatFilePath(path: string, home: string | undefined): string {
+  if (!home || !/^~[/\\]/u.test(path)) {
+    return path;
+  }
+  return resolveWorkspacePath(home, path.replace(/^~[/\\]+/u, ""));
+}
 
 function isExplicitDirectoryPath(path: string): boolean {
   const normalized = path.replace(/\\/g, "/");

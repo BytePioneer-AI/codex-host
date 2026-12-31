@@ -46,6 +46,9 @@ describe("platform packagers", () => {
     expect(source).toContain("pty.node");
     expect(source).toContain("spawn-helper");
     expect(source).toContain("koffi.node");
+    expect(source).toContain("libexec/codexhost-chrome-host");
+    expect(source).toContain("app/chrome-extension/manifest.json");
+    expect(source).toContain('codesign_executable "$RESOURCES/libexec/codexhost-chrome-host"');
     expect(source).toContain("com.apple.security.get-task-allow");
     expect(source).not.toContain("--preserve-metadata=entitlements");
     expect(source).toContain("codesign --verify --deep --strict");
@@ -59,12 +62,19 @@ describe("platform packagers", () => {
     expect(source).toContain("iconutil -c icns");
     expect(source).toContain("CFBundleIconFile");
     expect(source).toContain("codexhost.icns");
+    expect(source).toMatch(/<key>CFBundleDisplayName<\/key>\s*<string>CodexHost<\/string>/u);
+    expect(source).toMatch(/<key>CFBundleName<\/key>\s*<string>CodexHost<\/string>/u);
+    expect(source).toMatch(/<key>CFBundleExecutable<\/key>\s*<string>codexhost<\/string>/u);
+    expect(source).toMatch(
+      /<key>CFBundleIdentifier<\/key>\s*<string>com\.codexhost\.app<\/string>/u,
+    );
     expect(source).toContain("NSMicrophoneUsageDescription");
     expect(source).toMatch(/<key>LSMinimumSystemVersion<\/key>\s*<string>13\.0<\/string>/u);
     const shellPlist = createMacosShellInfoPlist("0.26.1");
     expect(shellPlist).toContain("NSMicrophoneUsageDescription");
     expect(shellPlist).toMatch(/<key>LSMinimumSystemVersion<\/key>\s*<string>13\.0<\/string>/u);
     expect(source).toContain("create-dmg");
+    expect(source).toContain('--volname "CodexHost"');
     expect(source).toContain("--window-size 800 400");
     expect(source).toContain("--window-pos 200 120");
     expect(source).toContain('--icon "codexhost.app" 200 190');
@@ -177,6 +187,7 @@ describe("platform packagers", () => {
         "app/web-modules/node_modules/@koromix/koffi-darwin-arm64/koffi.node",
         "libexec/codexhost-shim",
         "libexec/codexhost-updater",
+        "libexec/codexhost-chrome-host",
         "bin/codexhost",
       ];
       for (const relative of fixtureFiles) {
@@ -210,6 +221,7 @@ describe("platform packagers", () => {
         "app/web-modules/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper",
         "libexec/codexhost-shim",
         "libexec/codexhost-updater",
+        "libexec/codexhost-chrome-host",
         "bin/codexhost",
       ]);
       // Native .node libraries must not receive --options runtime, whereas executables must.
@@ -441,9 +453,24 @@ describe("platform packagers", () => {
     expect(code).toContain("ExecAndLogOutput(");
     expect(code).toContain("ewWaitUntilTerminated, ResultCode, nil");
     expect(code).toContain("else if ResultCode <> 0 then begin");
-    expect(code).toContain("Could not close the running codexhost installation");
+    expect(code).toContain("Could not close the running CodexHost installation");
     expect(installer).not.toMatch(/CloseApplications\s*=\s*no/i);
     expect(installer).not.toMatch(/taskkill|powershell|\[Run\]/i);
+  });
+
+  it("grants read and execute access to the Windows Electron shell after extraction", async () => {
+    const installer = await readFile(
+      path.join(root, "scripts/release/windows/Installer.iss"),
+      "utf8",
+    );
+    const postInstall =
+      installer.match(
+        /procedure CurStepChanged\(CurStep: TSetupStep\);([\s\S]*?)\r?\nend;/u,
+      )?.[1] ?? "";
+    expect(postInstall).toContain("if CurStep <> ssPostInstall then");
+    expect(postInstall).toContain("ShellDir := ExpandConstant('{app}\\libexec\\codexhost-shell')");
+    expect(postInstall).toContain("ExpandConstant('{sys}\\icacls.exe')");
+    expect(postInstall).toContain("AddQuotes(ShellDir) + ' /grant *S-1-15-2-1:(OI)(CI)(RX)'");
   });
 
   it("stops services and removes autostart and the optional taskbar shortcut only on uninstall", async () => {
@@ -498,11 +525,37 @@ describe("platform packagers", () => {
     expect(script).toContain('ValidateSet("x64", "arm64")');
     expect(script).toContain("Inno Setup 6\\ISCC.exe");
     expect(script).toContain("Inno Setup build");
+    expect(installer).toContain("AppId={{8A7B4E80-A650-4D47-9D05-8D4D7F13E67E}");
+    expect(installer).toContain("AppName=CodexHost");
+    expect(installer).toContain("AppPublisher=CodexHost");
     expect(installer).toContain("DefaultDirName={localappdata}\\Programs\\codexhost");
+    expect(installer).toContain("DefaultGroupName=CodexHost");
+    expect(installer).toContain("UninstallDisplayName=CodexHost");
     expect(installer).toContain("PrivilegesRequired=lowest");
     expect(installer).toContain("DisableProgramGroupPage=yes");
     expect(installer.split(/\r?\n/)).toContain(
-      'Name: "{userdesktop}\\codexhost"; Filename: "{app}\\bin\\codexhost-start.exe"; WorkingDir: "{app}"',
+      'Type: files; Name: "{userdesktop}\\codexhost.lnk"; Check: ReplaceDesktopShortcut',
+    );
+    expect(installer.split(/\r?\n/)).toContain(
+      'Type: files; Name: "{userprograms}\\codexhost.lnk"',
+    );
+    expect(installer.split(/\r?\n/)).toContain(
+      'Type: files; Name: "{userprograms}\\codexhost console.lnk"',
+    );
+    expect(installer).toContain("UsePreviousTasks=yes");
+    expect(installer).toContain('Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"');
+    expect(installer.split(/\r?\n/)).toContain(
+      'Name: "{userdesktop}\\CodexHost"; Filename: "{app}\\bin\\codexhost-start.exe"; WorkingDir: "{app}"; Tasks: desktopicon',
+    );
+    expect(installer).toContain("CurPageID <> wpSelectTasks");
+    expect(installer).toContain("FileExists(ExpandConstant('{app}\\bin\\codexhost-start.exe'))");
+    expect(installer).toContain("not FileExists(ExpandConstant('{userdesktop}\\CodexHost.lnk'))");
+    expect(installer).toContain("WizardSelectTasks('!desktopicon')");
+    expect(installer.split(/\r?\n/)).toContain(
+      'Name: "{userprograms}\\CodexHost"; Filename: "{app}\\bin\\codexhost-start.exe"; WorkingDir: "{app}"; AppUserModelID: "com.codexhost.shell"',
+    );
+    expect(installer.split(/\r?\n/)).toContain(
+      'Name: "{userprograms}\\CodexHost Console"; Filename: "{app}\\bin\\codexhost-start.exe"; Parameters: "--console"; WorkingDir: "{app}"',
     );
     expect(installer).toContain("ArchitecturesAllowed=x64compatible");
     expect(installer).toContain("ArchitecturesAllowed=arm64");

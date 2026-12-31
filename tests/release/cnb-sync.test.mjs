@@ -178,6 +178,120 @@ describe("release-manifest generator", () => {
 
     expect(await readFile(assetPath)).toEqual(originalBytes);
   });
+
+  it("embeds version-matched announcementVisuals, omits mismatched/missing/all-null files, and rejects invalid visuals", async () => {
+    const dir = await createTempDir("codexhost-manifest-visuals-");
+    const assetPath = path.join(dir, "codexhost-0.67.0-macos-arm64.dmg");
+    await writeFile(assetPath, Buffer.from("dmg-payload", "utf8"));
+
+    const validSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 88"><rect x="4" y="4" width="152" height="80" fill="var(--announcement-mini-surface)"/></svg>';
+
+    // Missing file is ignored cleanly.
+    const silentStdout = { write() {} };
+    const missingManifest = await runReleaseManifestCli(
+      [
+        "--tag",
+        "v0.67.0",
+        "--announcement-visuals",
+        path.join(dir, "does-not-exist.json"),
+        assetPath,
+      ],
+      { stdout: silentStdout },
+    );
+    expect(missingManifest).not.toHaveProperty("announcementVisuals");
+
+    // Matching version embeds non-null language arrays and omits empty/all-null language arrays.
+    const matchingPath = path.join(dir, "visuals-match.json");
+    await writeFile(
+      matchingPath,
+      JSON.stringify({
+        version: "0.67.0",
+        zh: [validSvg, null],
+        en: [null, null],
+      }),
+      "utf8",
+    );
+    const matchedManifest = await runReleaseManifestCli(
+      ["--tag", "v0.67.0", `--announcement-visuals=${matchingPath}`, assetPath],
+      { stdout: silentStdout },
+    );
+    expect(matchedManifest.announcementVisuals).toEqual({
+      zh: [validSvg, null],
+    });
+
+    // All-null across both languages omits announcementVisuals altogether.
+    const allNullPath = path.join(dir, "visuals-null.json");
+    await writeFile(allNullPath, JSON.stringify({ version: "0.67.0", zh: [null], en: [] }), "utf8");
+    const allNullManifest = await buildReleaseManifest({
+      tagName: "v0.67.0",
+      files: [assetPath],
+      announcementVisualsFile: allNullPath,
+    });
+    expect(allNullManifest).not.toHaveProperty("announcementVisuals");
+
+    // Mismatched version omits announcementVisuals so patch releases never inherit stale visuals.
+    const mismatchedManifest = await buildReleaseManifest({
+      tagName: "v0.67.1",
+      files: [assetPath],
+      announcementVisualsFile: matchingPath,
+    });
+    expect(mismatchedManifest).not.toHaveProperty("announcementVisuals");
+
+    // Invalid JSON is rejected.
+    const badJsonPath = path.join(dir, "visuals-bad.json");
+    await writeFile(badJsonPath, "{not-valid-json", "utf8");
+    await expect(
+      buildReleaseManifest({
+        tagName: "v0.67.0",
+        files: [assetPath],
+        announcementVisualsFile: badJsonPath,
+      }),
+    ).rejects.toThrow("invalid JSON in announcement visuals file");
+
+    // Oversized SVG (> 8192 UTF-8 bytes) is rejected.
+    const oversizedPath = path.join(dir, "visuals-oversized.json");
+    await writeFile(
+      oversizedPath,
+      JSON.stringify({
+        version: "0.67.0",
+        zh: [`<svg>${"汉".repeat(2_800)}</svg>`],
+      }),
+      "utf8",
+    );
+    await expect(
+      buildReleaseManifest({
+        tagName: "v0.67.0",
+        files: [assetPath],
+        announcementVisualsFile: oversizedPath,
+      }),
+    ).rejects.toThrow("exceeds 8192 UTF-8 bytes");
+
+    // Too many entries (> 12) or empty string entries are rejected.
+    const tooManyPath = path.join(dir, "visuals-too-many.json");
+    await writeFile(
+      tooManyPath,
+      JSON.stringify({ version: "0.67.0", zh: Array(13).fill(null) }),
+      "utf8",
+    );
+    await expect(
+      buildReleaseManifest({
+        tagName: "v0.67.0",
+        files: [assetPath],
+        announcementVisualsFile: tooManyPath,
+      }),
+    ).rejects.toThrow("exceeds maximum of 12 entries");
+
+    const emptyEntryPath = path.join(dir, "visuals-empty-entry.json");
+    await writeFile(emptyEntryPath, JSON.stringify({ version: "0.67.0", en: ["   "] }), "utf8");
+    await expect(
+      buildReleaseManifest({
+        tagName: "v0.67.0",
+        files: [assetPath],
+        announcementVisualsFile: emptyEntryPath,
+      }),
+    ).rejects.toThrow("must be null or a non-empty string");
+  });
 });
 
 describe("CNB release ordering, pruning, and sanitization", () => {
@@ -1365,6 +1479,9 @@ describe("CNB release workflow wiring", () => {
       (step) => step.name === "Validate artifacts and publish the release",
     );
     expect(publishStep.run).toContain(".release-automation/scripts/release/release-manifest.mjs");
+    expect(publishStep.run).toContain(
+      "--announcement-visuals scripts/release/announcement-visuals.json",
+    );
     expect(publishStep.run).toContain("--json isPrerelease --jq .isPrerelease");
     expect(publishStep.run).toContain('files+=("release-metadata/release-manifest.json")');
     expect(publishJob.steps.some((step) => step.with?.name === "release-manifest")).toBe(true);

@@ -33,6 +33,7 @@ export interface RemoteDraftCatalog {
     name: string;
     message: string;
     credentialAccessRequired?: true;
+    setupReason?: "authenticationRequired" | "configurationRequired" | "credentialAccessRequired";
   }>;
 }
 
@@ -43,6 +44,7 @@ export type RemoteDraftCatalogLoader = (() => Promise<RemoteDraftCatalog>) | Cal
 
 export async function loadCatalog(target: Target, call: Call): Promise<RemoteDraftCatalog> {
   const { hostId, epoch } = target;
+  if (hostId.startsWith("remote-wsl:")) return { groups: [], routableProviders: [], failures: [] };
   const installed = plugins.parse(await call({ kind: "projectHarnesses", hostId, epoch }));
   const providers = [{ id: "codex", name: "Codex" }, ...installed.filter((p) => p.id !== "codex")];
   const rows = await Promise.all(
@@ -65,8 +67,30 @@ export async function loadCatalog(target: Target, call: Call): Promise<RemoteDra
             ),
           };
         }
-        if (inspection.status !== "ready" && inspection.status !== "notInstalled")
-          return { failure: { id, name, message: inspection.error.message } };
+        if (inspection.status !== "ready" && inspection.status !== "notInstalled") {
+          const code = inspection.error.code;
+          const setupReason:
+            | "authenticationRequired"
+            | "configurationRequired"
+            | "credentialAccessRequired"
+            | undefined =
+            code === "authenticationRequired" ||
+            code === "configurationRequired" ||
+            code === "credentialAccessRequired"
+              ? code
+              : undefined;
+          return {
+            failure: {
+              id,
+              name,
+              message: inspection.error.message,
+              ...(setupReason ? { setupReason } : {}),
+              ...(code === "credentialAccessRequired"
+                ? { credentialAccessRequired: true as const }
+                : {}),
+            },
+          };
+        }
       } catch {
         return { failure: { id, name, message: "Remote Harness inspection failed." } };
       }
@@ -289,6 +313,9 @@ export class RemoteProjectDraft {
     load: RemoteDraftCatalogLoader,
     promptHint = "",
   ): Promise<RemoteSessionOperation> {
+    // WSL projects use the distribution's defaults. Desktop provides no Harness catalog.
+    if (this.projectId !== null && this.target.hostId.startsWith("remote-wsl:"))
+      return { kind: "create", ...this.target };
     const selection: ModelSelection | undefined =
       this.selection ?? (await this.catalog(load)).default;
     if (!selection) {

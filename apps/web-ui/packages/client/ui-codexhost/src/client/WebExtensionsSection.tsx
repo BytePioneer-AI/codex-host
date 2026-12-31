@@ -8,11 +8,11 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  ArrowUp02Icon,
-  ArrowUpDownIcon,
-  SlidersHorizontalIcon,
-  Upload04Icon,
-} from "@hugeicons/core-free-icons";
+  ArrowUpIcon,
+  TransferVerticalIcon,
+  Tuning2Icon,
+  UploadMinimalisticIcon,
+} from "@solar-icons/react/linear";
 import {
   Button,
   IconCheckOutlineRegular,
@@ -1634,7 +1634,7 @@ export function WebExtensionsSection({
           data-action="update"
           disabled={controlsDisabled}
           aria-busy={isUpdating}
-          icon={!isUpdating ? <UiIcon icon={ArrowUp02Icon} size={12} /> : undefined}
+          icon={!isUpdating ? <UiIcon icon={ArrowUpIcon} size={12} /> : undefined}
           title={t("extensions.updateToVersion", { version: entry.version.replace(/^v/u, "") })}
           onClick={() => handleUpdate(validInstalled, entry)}
         >
@@ -1861,7 +1861,7 @@ export function WebExtensionsSection({
                     data-action="update-extension"
                     disabled={controlsDisabled || !canInstall}
                     aria-busy={isUpdating}
-                    icon={!isUpdating ? <UiIcon icon={ArrowUp02Icon} size={12} /> : undefined}
+                    icon={!isUpdating ? <UiIcon icon={ArrowUpIcon} size={12} /> : undefined}
                     title={t("extensions.updateToVersion", {
                       version: catalogEntry.version.replace(/^v/u, ""),
                     })}
@@ -1944,7 +1944,7 @@ export function WebExtensionsSection({
               className={css.headerActionButton}
               data-action="open-import"
               disabled={!canMutate || !canInstall || recovering || manualInstalling}
-              icon={<UiIcon icon={Upload04Icon} size={13} />}
+              icon={<UiIcon icon={UploadMinimalisticIcon} size={13} />}
               onClick={() => {
                 setInstallError(null);
                 setInstallOpen(true);
@@ -2024,7 +2024,7 @@ export function WebExtensionsSection({
                     setSortMenuOpen((open) => !open);
                   }}
                 >
-                  <UiIcon icon={ArrowUpDownIcon} size={13} />
+                  <UiIcon icon={TransferVerticalIcon} size={13} />
                   <span>{sortModeLabel(sortMode, t)}</span>
                   {sortActive && <span className={css.filterActiveDot} aria-hidden="true" />}
                   <IconChevronDownOutlineRegular size={11} />
@@ -2099,7 +2099,7 @@ export function WebExtensionsSection({
                   setFilterMenuOpen((open) => !open);
                 }}
               >
-                <UiIcon icon={SlidersHorizontalIcon} size={13} />
+                <UiIcon icon={Tuning2Icon} size={13} />
                 <span>
                   {filterActive
                     ? capabilityFilterLabel(capabilityFilter, t)

@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { scanTextRefs } from "../src/client/input/decorations.ts";
 import { DraftEditorRuntime } from "../src/client/input/editor/runtime.ts";
 import type { Lexicon } from "../src/client/input/editor/decorations-plugin.ts";
 
 describe("composer decorations", () => {
+  it("recognizes a workspace file next to an @-prefixed URL", () => {
+    const draft = "@https://example.com/app.ts @./~/app.ts";
+    const refs = scanTextRefs(draft, new Map());
+    expect(refs.map(({ start, end }) => draft.slice(start, end))).toEqual(["@./~/app.ts"]);
+  });
+
   it("keeps plain Chinese text intact and refreshes editable tokens and claims without changing the draft", () => {
     const lexicon = createSnapshotStore<Lexicon>(new Map());
     let claim: string | null = null;

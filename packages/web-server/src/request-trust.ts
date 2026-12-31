@@ -28,10 +28,10 @@ export function relayV2BridgeHeaderValue(): string {
 
 /** Shown to a browser on the public internet that reached a server not opened to it. */
 export const INTERNET_PEER_REFUSED = [
-  "This codexhost Web accepts only devices on this computer's local network or Tailscale.",
+  "This CodexHost Web accepts only devices on this computer's local network or Tailscale.",
   "For access over the internet, use the encrypted relay or Tailscale under Connect devices, or start Web with --public-url.",
   "",
-  "此 codexhost Web 只接受本机所在局域网或 Tailscale 内的设备。",
+  "此 CodexHost Web 只接受本机所在局域网或 Tailscale 内的设备。",
   "需要通过互联网访问时，请在「连接设备」中使用加密中转或 Tailscale，或使用 --public-url 启动 Web。",
   "",
 ].join("\n");
@@ -64,18 +64,19 @@ function lastHeaderValue(value: string | string[] | undefined): string | undefin
   return last === undefined || last === "" ? undefined : last;
 }
 
-/**
- * Whether this request reached the server directly from this computer through a local address.
- * @param request - the request; its socket's local port is the listening port.
- */
-export function isLocalConnection(request: IncomingMessage): boolean {
+/** SSH forwards the Hub's loopback port, so this check alone never grants local privileges. */
+export function isDirectLoopbackSocket(request: IncomingMessage): boolean {
   const address = normalizedAddress(request.socket.remoteAddress);
   if (!isLoopbackAddress(address)) return false;
-  const forwarded = Object.keys(request.headers).some(
+  return !Object.keys(request.headers).some(
     (name) =>
       name === "forwarded" || name.startsWith("x-forwarded-") || name === RELAY_V2_BRIDGE_HEADER,
   );
-  if (forwarded) return false;
+}
+
+/** Whether this request reached the server directly through its own local address and port. */
+export function isLocalConnection(request: IncomingMessage): boolean {
+  if (!isDirectLoopbackSocket(request)) return false;
   try {
     const { hostname, port } = new URL(`http://${request.headers.host ?? ""}`);
     return (

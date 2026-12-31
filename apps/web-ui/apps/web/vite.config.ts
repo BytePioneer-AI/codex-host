@@ -7,6 +7,7 @@ import { defineConfig } from "vite";
 import type { Alias, Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { pdfCollections } from "../../packages/client/ui-sidebar-documentpreview/pdf-collections.ts";
+import { bundleArtifactReactRuntimeIife } from "../../scripts/artifact-react-runtime.ts";
 import { clientBuildEnvironmentDefines } from "../../scripts/client-build-environment.ts";
 import { windowPowerGatePostcssPlugin } from "./power-gate-postcss.ts";
 import { productWebBundleIsolation } from "./product-isolation.ts";
@@ -18,7 +19,7 @@ const STANDALONE_ERROR =
   "apps/web is not a standalone application: bare Vite cannot inject window.__DSH_BOOT__. " +
   "From a repository checkout, run `pnpm dsh web`; an installed package uses `dsh web`. " +
   "For client-plugin HMR, run `pnpm run dev:web`, which starts `dsh web` and the rebuild watchers together.";
-const DEFAULT_CLIENT_TITLE = "DSH Local Build";
+const DEFAULT_CLIENT_TITLE = "CodexHost";
 
 const EXTERNAL_BRIDGE_QUERY = "?dsh-external-bridge";
 /**
@@ -52,7 +53,30 @@ function clientDocumentTitle(): Plugin {
   return {
     name: "dsh-client-document-title",
     transformIndexHtml(html) {
-      return html.replace("<title>DSH Local Build</title>", `<title>${title}</title>`);
+      return html.replace("<title>CodexHost</title>", `<title>${title}</title>`);
+    },
+  };
+}
+
+/**
+ * Populate the lazy-loaded `web-react-runtime-chunk.ts` module with the minified offline
+ * React 19 + ReactDOMClient + JSX runtime IIFE so it ships as a standard hashed `/assets/`
+ * dynamic chunk with zero main-bundle bloat and universal distribution (local Web, Desktop
+ * Shell, Relay v2, subpath reverse proxies, PWA Service Worker, and Vite watch/dev).
+ */
+function inlineArtifactReactRuntimeChunk(): Plugin {
+  const TARGET_SUFFIX =
+    "/packages/client/ui-codexhost/src/client/artifacts/viewer/web-react-runtime-chunk.ts";
+  let cachedRuntime: Promise<string> | undefined;
+  return {
+    name: "dsh-artifact-react-runtime",
+    enforce: "pre",
+    async load(id) {
+      const clean = (id.split("?")[0] ?? "").replaceAll("\\", "/");
+      if (!clean.endsWith(TARGET_SUFFIX)) return null;
+      cachedRuntime ??= bundleArtifactReactRuntimeIife(WEB_UI_ROOT);
+      const code = await cachedRuntime;
+      return `export const ARTIFACT_REACT_RUNTIME_CODE = ${JSON.stringify(code)};\n`;
     },
   };
 }
@@ -123,7 +147,7 @@ function isolateExternalUiPrimitivesBridge(): Plugin {
 
 /**
  * Strip legacy `.woff` and `.ttf` `@font-face` entries from KaTeX stylesheets so
- * modern browsers (`target: "es2022"`) ship only compressed `.woff2` math fonts
+ * modern browsers (`target: "safari15"`) ship only compressed `.woff2` math fonts
  * (saving ~816 KB of redundant font assets on disk).
  */
 function stripLegacyKatexFonts(): Plugin {
@@ -365,6 +389,7 @@ export default defineConfig({
   plugins: [
     rejectStandaloneServe(),
     clientDocumentTitle(),
+    inlineArtifactReactRuntimeChunk(),
     isolateExternalUiPrimitivesBridge(),
     stripLegacyKatexFonts(),
     pdfCollections,
@@ -373,7 +398,7 @@ export default defineConfig({
     emitSriAndIntegrityManifest(),
   ],
   build: {
-    target: "es2022",
+    target: "safari15",
     // Emit .map files without appending sourceMappingURL comments so dev and release builds
     // produce identical chunk bytes and SHA-256 SRI digests.
     sourcemap: "hidden",
@@ -441,6 +466,10 @@ export default defineConfig({
     alias: [
       { find: /^node:module$/, replacement: src("./src/node-module-stub.ts") },
       { find: /^bowser$/, replacement: src("./src/bowser-stub.ts") },
+      {
+        find: /^@excalidraw\/mermaid-to-excalidraw$/,
+        replacement: src("./src/stubs/mermaid-to-excalidraw.ts"),
+      },
       {
         find: /^lodash$/,
         replacement: src(

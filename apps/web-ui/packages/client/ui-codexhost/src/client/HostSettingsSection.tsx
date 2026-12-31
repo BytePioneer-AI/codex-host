@@ -78,6 +78,10 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   font-family: inherit;
 }
 
+.codexhost-colored-brand__image {
+  content: var(--dsh-app-icon-image, normal);
+}
+
 .settings-page__content {
   width: 100%;
   max-width: 660px;
@@ -91,7 +95,7 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
 .settings-page__content[data-page="usage-statistics"],
 .settings-page__content[data-page="resources"],
 .settings-page__content[data-page="delegation"],
-.settings-page__content[data-page="sponsor"] {
+.settings-page__content[data-page="about"] {
   max-width: 820px;
 }
 
@@ -99,7 +103,6 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
 .settings-account-header .settings-section-label,
 .settings-delegation__head .settings-section-label,
 .about-header .settings-section-label,
-.sponsor-header .settings-section-label,
 .console-usage-header .settings-section-label {
   margin: 0;
   padding: 0;
@@ -112,8 +115,7 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
 .settings-page-description,
 .settings-account-header .settings-page-description,
 .settings-delegation__head .settings-page-description,
-.about-header .settings-page-description,
-.sponsor-header .settings-page-description {
+.about-header .settings-page-description {
   margin: 6px 0 28px;
   font-size: var(--dsw-font-xs-13-font-size, 13px);
   line-height: var(--dsw-font-xs-13-line-height, 20px);
@@ -132,8 +134,7 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   margin-bottom: 28px;
 }
 
-.about-header,
-.sponsor-header {
+.about-header {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -151,8 +152,7 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
 .settings-update-header .settings-page-description,
 .settings-about-header .settings-page-description,
 .settings-resources-header .settings-page-description,
-.about-header .settings-page-description,
-.sponsor-header .settings-page-description {
+.about-header .settings-page-description {
   margin: 6px 0 0;
 }
 
@@ -181,7 +181,6 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   .settings-account-header .settings-section-label,
   .settings-delegation__head .settings-section-label,
   .about-header .settings-section-label,
-  .sponsor-header .settings-section-label,
   .console-usage-header .settings-section-label {
     display: none;
   }
@@ -189,8 +188,7 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   .settings-page-description,
   .settings-account-header .settings-page-description,
   .settings-delegation__head .settings-page-description,
-  .about-header .settings-page-description,
-  .sponsor-header .settings-page-description {
+  .about-header .settings-page-description {
     margin: 0 0 16px;
   }
 
@@ -203,8 +201,7 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
     margin-bottom: 16px;
   }
 
-  .about-header,
-  .sponsor-header {
+  .about-header {
     margin-bottom: 0;
   }
 
@@ -214,8 +211,7 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   .settings-update-header .settings-page-description,
   .settings-about-header .settings-page-description,
   .settings-resources-header .settings-page-description,
-  .about-header .settings-page-description,
-  .sponsor-header .settings-page-description {
+  .about-header .settings-page-description {
     margin: 0;
   }
 }
@@ -320,7 +316,14 @@ export function HostSettingsSection({
       load: loadHostSettings,
       getHost: () => host.current,
       mount: (pages, container) => {
-        const unmount = pages.mount(pageId, container, {
+        const scrollTarget =
+          pageId === "about"
+            ? document.documentElement.dataset.codexhostSettingsScrollTarget
+            : undefined;
+        if (scrollTarget === "sponsor") {
+          delete document.documentElement.dataset.codexhostSettingsScrollTarget;
+        }
+        const unmount = pages.mount(scrollTarget === "sponsor" ? "sponsor" : pageId, container, {
           locale: activeLocale,
           colorScheme: activeScheme,
           installationCache: sharedCliInstallationCache,
@@ -353,6 +356,22 @@ export function HostSettingsSection({
       },
     });
   }, [pageId, activeLocale, activeScheme, shadowCss, navigateToPage]);
+  useEffect(() => {
+    if (pageId !== "about") return;
+    const onScrollTarget = (): void => {
+      if (document.documentElement.dataset.codexhostSettingsScrollTarget !== "sponsor") return;
+      const target = host.current?.shadowRoot?.querySelector<HTMLElement>(
+        "[data-about-sponsor-section]",
+      );
+      if (!target) return;
+      delete document.documentElement.dataset.codexhostSettingsScrollTarget;
+      target.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    };
+    window.addEventListener("codexhost:settings-scroll-target", onScrollTarget);
+    return () => {
+      window.removeEventListener("codexhost:settings-scroll-target", onScrollTarget);
+    };
+  }, [pageId]);
   return (
     <>
       {error ? (

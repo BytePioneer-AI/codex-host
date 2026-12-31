@@ -1,6 +1,5 @@
 import {
   CODEX_RESET_CREDITS_ERROR_CODES,
-  codexAccountPlanTypeSchema,
   harnessIdSchema,
   type CodexAccountChanged,
   type CodexAccountListResult,
@@ -17,6 +16,7 @@ import {
   type HarnessPluginListResult,
 } from "@codexhost/shared-contracts";
 
+import { sameCodexQuotaIdentity } from "@codexhost/shared-contracts/constants";
 import { rendererAgentLabel } from "../renderer-agent-icon.js";
 import { codexAccountDisplayName } from "../renderer-codex-account-options.js";
 import { shouldApplyCodexAccountSnapshot } from "../renderer-codex-account-state.js";
@@ -28,9 +28,11 @@ import {
   type AddAccountDialogHandle,
 } from "./accounts-auth-overlays.js";
 import * as accountsCache from "./accounts-cache.js";
+import { createAccountGroupDisclosure } from "./accounts-group-disclosure.js";
 import {
   accountListFocusRestorer,
-  accountPlanLabel,
+  filterAccountRows,
+  buildCodexStandbyRows,
   createAccountsListContainer,
   renderCodexAccountGroup,
   renderCodexAccountRow,
@@ -39,9 +41,18 @@ import {
   type HarnessAccountRowData,
   type UnifiedExternalAccountRow,
 } from "./accounts-list.js";
+import { createAccountsToolbar } from "./accounts-toolbar.js";
+import { collectLocalHarnessQuotaIdentities, type MountDeviceQuota } from "./device-quota.js";
 import { mountAccountResetCountdowns } from "./accounts-reset-time.js";
 import { preserveAccountListScroll } from "./accounts-scroll-anchor.js";
-import type { AccountUsageDisplay, AccountUsageViewState } from "./accounts-usage.js";
+import { createCodexUsage } from "./accounts-codex-usage.js";
+import {
+  createRowQuotaRefresh,
+  currentQuotaTarget,
+  isStandbyQuotaRow,
+  standbyRefreshError,
+} from "./accounts-quota-refresh.js";
+import type { AccountUsageDisplay } from "./accounts-usage.js";
 import type { RendererConnectionDiagnostics } from "./connections-page.js";
 import type { RendererSettingsPageDefinition, RendererSettingsPageMountContext } from "./core.js";
 import {
@@ -84,15 +95,9 @@ export interface RendererCodexAccountClient
 }
 
 export interface AccountsSettingsPageOptions {
+  readonly mountDeviceQuota?: MountDeviceQuota;
   /** Invoked only when the active native Codex credential actually mutates (e.g. Desktop reload). */
   readonly onCodexLiveAccountMutated?: () => void;
-}
-
-function formatCodexSlotPlan(plan: string | undefined): string | null {
-  if (!plan) return null;
-  const parsed = codexAccountPlanTypeSchema.safeParse(plan.toLowerCase());
-  if (parsed.success) return accountPlanLabel(parsed.data);
-  return plan;
 }
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -186,80 +191,20 @@ export function createAccountsSettingsPage(
       conflictBanner.setAttribute("role", "alert");
       conflictBanner.hidden = true;
 
-      const toolbar = document.createElement("div");
-      toolbar.className = "settings-account-toolbar";
-
-      const connected = document.createElement("div");
-      connected.className = "settings-account-count";
-      const connectedLabel = document.createElement("span");
-      connectedLabel.textContent = messages.accountConnected;
-      const connectedCount = document.createElement("span");
-      connected.append(connectedLabel, connectedCount);
-
       let hideEmails = false;
-      const privacyToggle = document.createElement("button");
-      privacyToggle.type = "button";
-      privacyToggle.className = "settings-icon-button settings-account-privacy-toggle";
-      const updatePrivacyToggle = (): void => {
-        const label = hideEmails ? messages.accountEmailsShow : messages.accountEmailsHide;
-        privacyToggle.title = label;
-        privacyToggle.setAttribute("aria-label", label);
-        privacyToggle.setAttribute("aria-pressed", String(hideEmails));
-        privacyToggle.replaceChildren(
-          createRendererSettingsIcon(hideEmails ? "eye-off" : "eye", 15),
-        );
-      };
-      updatePrivacyToggle();
-
-      const searchWrapper = document.createElement("label");
-      searchWrapper.className = "settings-account-search";
-      const search = document.createElement("input");
-      search.type = "search";
-      search.name = "account-search";
-      search.autocomplete = "off";
-      search.spellcheck = false;
-      search.placeholder = messages.accountSearch;
-      search.setAttribute("aria-label", messages.accountSearch);
-      searchWrapper.append(createRendererSettingsIcon("search", 15), search);
-
-      const displayControls = document.createElement("div");
-      displayControls.className = "settings-account-display-controls";
-      displayControls.setAttribute("role", "group");
-      displayControls.setAttribute("aria-label", messages.accountCreditsRemainingQuota);
-      const displayButtons = new Map<AccountUsageDisplay, HTMLButtonElement>();
-      for (const display of ["used", "remaining"] as const) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent =
-          display === "used" ? messages.accountCreditsUsed : messages.accountCreditsRemaining;
-        button.addEventListener("click", () => {
-          usageDisplay = display;
-          render();
-        });
-        displayButtons.set(display, button);
-        displayControls.append(button);
-      }
-
-      const refreshUsage = document.createElement("button");
-      refreshUsage.type = "button";
-      refreshUsage.className = "settings-icon-button";
-      refreshUsage.title = messages.accountCreditsRefresh;
-      refreshUsage.setAttribute("aria-label", messages.accountCreditsRefresh);
-      refreshUsage.append(createRendererSettingsIcon("refresh", 15));
-
-      const addAccountBtn = document.createElement("button");
-      addAccountBtn.type = "button";
-      addAccountBtn.className = "settings-account-add-btn";
-      addAccountBtn.dataset.accountsAction = "add-account";
-      addAccountBtn.setAttribute("aria-haspopup", "dialog");
-      addAccountBtn.hidden = true;
-      addAccountBtn.append(createRendererSettingsIcon("add", 14), messages.harnessAuth.addAccount);
-
-      const toolbarRight = document.createElement("div");
-      toolbarRight.className = "settings-account-toolbar__right";
-      toolbarRight.append(displayControls, refreshUsage, addAccountBtn);
-
-      toolbar.append(connected, privacyToggle, searchWrapper, toolbarRight);
+      const {
+        toolbar,
+        connectedCount,
+        privacyToggle,
+        updatePrivacyToggle,
+        search,
+        displayButtons,
+        refreshUsage,
+        addAccountBtn,
+      } = createAccountsToolbar(document, messages, (display) => {
+        usageDisplay = display;
+        render();
+      });
 
       const {
         container: list,
@@ -304,9 +249,31 @@ export function createAccountsSettingsPage(
         readonly harnessName: string;
         readonly params: Extract<HarnessAuthParams, { action: "switchAccount" | "logout" }>;
       } | null = null;
-      const usageByAccountId = new Map<string, AccountUsageViewState>();
-      const staleCachedUsageIds = new Set<string>();
+      const rowRefresh = createRowQuotaRefresh(
+        context.signal,
+        () => render(),
+        messages.harnessAuth,
+        async (id) => {
+          await probeAuthCandidates("resync", id);
+          if (id !== CODEX_HARNESS_ID) await harnessAccounts.refreshHarness(id);
+        },
+      );
+      const codexUsage = createCodexUsage({
+        signal: context.signal,
+        getInspect: () => getClient()?.inspectCodexAccountUsage,
+        paused: pausedProbes,
+        render: () => render(),
+        persist: () => {
+          hasLiveUpdate = true;
+          persistSnapshot();
+        },
+        setSettledAt: (value) => {
+          codexUsageSettledAt = value;
+        },
+      });
+      const { usage: usageByAccountId, stale: staleCachedUsageIds, load: loadUsage } = codexUsage;
       for (const [accountId, entry] of Object.entries(cachedSnapshot?.codexUsage ?? {})) {
+        if (accountId !== currentAccountId) continue;
         usageByAccountId.set(accountId, {
           status: "ready",
           credits: entry.credits,
@@ -315,11 +282,8 @@ export function createAccountsSettingsPage(
         });
         if (!freshFlags.codexUsage) staleCachedUsageIds.add(accountId);
       }
-      const usageRefreshTokens = new Map<string, number>();
-      const refreshingUsageIds = new Set<string>();
-      let nextUsageRefreshToken = 0;
       let usageDisplay: AccountUsageDisplay = "remaining";
-      let codexSlotsCollapsed = false;
+      const groupDisclosure = createAccountGroupDisclosure(document, () => render());
       const expandedResetAccounts = new Set<string>();
       const initialClient = getClient();
       let codexLoadSettled = !initialClient?.listCodexAccounts || freshFlags.codex;
@@ -347,19 +311,6 @@ export function createAccountsSettingsPage(
       let pluginsSettledAt: number | undefined = freshFlags.plugins
         ? (cachedSnapshot?.settledAt?.plugins ?? cachedSnapshot?.savedAt)
         : undefined;
-
-      const allNonPausedCodexUsageSettled = (list: readonly CodexAccountSummary[]): boolean => {
-        const active = list.filter(
-          (account) => !pausedProbes.has(accountsCache.codexAccountProbeKey(account.accountId)),
-        );
-        if (active.length === 0) return true;
-        return active.every((account) => {
-          if (refreshingUsageIds.has(account.accountId)) return false;
-          if (staleCachedUsageIds.has(account.accountId)) return false;
-          const entry = usageByAccountId.get(account.accountId);
-          return entry?.status === "ready" || entry?.status === "empty";
-        });
-      };
 
       const isInitialLoading = (): boolean =>
         !codexLoadSettled || !harnessLoadSettled || !pluginsLoadSettled || authInFlightCount > 0;
@@ -467,20 +418,17 @@ export function createAccountsSettingsPage(
 
       const toggleCodexQuotaProbe = (account: CodexAccountSummary): void => {
         const key = accountsCache.codexAccountProbeKey(account.accountId);
-        if (pausedProbes.has(key)) {
-          pausedProbes.delete(key);
-          accountsCache.writePausedAccountProbes(document, pausedProbes);
+        const resuming = pausedProbes.delete(key);
+        if (!resuming) pausedProbes.add(key);
+        accountsCache.writePausedAccountProbes(document, pausedProbes);
+        if (codexUsage.requests.get(account.accountId)?.manual) return render();
+        if (resuming) {
+          rowRefresh.clear(CODEX_HARNESS_ID);
           staleCachedUsageIds.add(account.accountId);
+          deviceQuota?.accountChanged();
           loadUsage(accounts);
         } else {
-          pausedProbes.add(key);
-          accountsCache.writePausedAccountProbes(document, pausedProbes);
-          staleCachedUsageIds.delete(account.accountId);
-          refreshingUsageIds.delete(account.accountId);
-          usageRefreshTokens.delete(account.accountId);
-          if (usageByAccountId.get(account.accountId)?.status === "loading") {
-            usageByAccountId.delete(account.accountId);
-          }
+          codexUsage.cancel(account.accountId);
           render();
         }
       };
@@ -490,6 +438,7 @@ export function createAccountsSettingsPage(
         if (pausedProbes.has(key)) {
           pausedProbes.delete(key);
           accountsCache.writePausedAccountProbes(document, pausedProbes);
+          rowRefresh.clear(item.harnessId);
           render();
           if (item.isSecondarySlot && item.authStatus?.mode === "single-slot" && item.accountId) {
             void runHarnessAuthAction(item.harnessId, {
@@ -541,10 +490,11 @@ export function createAccountsSettingsPage(
 
       const probeAuthCandidates = async (
         mode: "initial" | "resync" | "refresh" = "initial",
+        only?: HarnessId,
       ): Promise<void> => {
         const activeClient = getClient();
         if (!activeClient?.harnessAuth || context.signal.aborted) return;
-        const candidates = installedCandidates();
+        const candidates = installedCandidates().filter(({ id }) => !only || id === only);
         if (mode !== "initial") skipInitialAuthProbe = false;
         const targets = accountsCache.selectAuthProbeTargets(candidates, {
           mode,
@@ -598,7 +548,11 @@ export function createAccountsSettingsPage(
                   return;
                 }
                 unavailableHarnesses.delete(candidate.id);
+                const previous = authByHarness.get(candidate.id);
                 authByHarness.set(candidate.id, next);
+                if (only && harnessTelemetry.hasHarnessActiveIdentityChanged(previous, next)) {
+                  harnessAccounts.clearHarness(only);
+                }
                 writeHarnessAuthCachedStatus(document, "local", candidate.id, next, false);
                 changed = true;
                 const availablePicker = pickerCandidates();
@@ -645,14 +599,20 @@ export function createAccountsSettingsPage(
         }
       };
 
-      const notifyCodexLiveAccountMutated = (): void => {
-        codexSettledAt = undefined;
+      const clearCodexUsage = (): void => {
         codexUsageSettledAt = undefined;
         usageByAccountId.clear();
         staleCachedUsageIds.clear();
-        refreshingUsageIds.clear();
-        usageRefreshTokens.clear();
+        codexUsage.requests.clear();
         expandedResetAccounts.clear();
+        resetDialog?.remove();
+        resetDialog = undefined;
+        consumingResetAccountId = null;
+      };
+
+      const notifyCodexLiveAccountMutated = (): void => {
+        codexSettledAt = undefined;
+        clearCodexUsage();
         if (options?.onCodexLiveAccountMutated) {
           loadMessage =
             loadMessage && loadMessageTone === "info"
@@ -683,12 +643,14 @@ export function createAccountsSettingsPage(
       const runHarnessAuthAction = async (
         harnessId: HarnessId,
         params: HarnessAuthParams,
+        manualSlot?: string,
       ): Promise<void> => {
         const activeClient = getClient();
         if (!activeClient?.harnessAuth || pendingActions.has(harnessId) || context.signal.aborted) {
           return;
         }
         const prevStatus = authByHarness.get(harnessId);
+        if (!manualSlot) rowRefresh.clear(harnessId);
         pendingActions.set(harnessId, params);
         bumpAuthGeneration(harnessId);
         loadMessage = null;
@@ -712,6 +674,10 @@ export function createAccountsSettingsPage(
             return;
           }
           bumpAuthGeneration(harnessId);
+          const refreshError = manualSlot
+            ? standbyRefreshError(prevStatus, next, manualSlot, messages.harnessAuth)
+            : undefined;
+          if (refreshError && !liveChanged) throw new Error(refreshError);
           authByHarness.set(harnessId, next);
           writeHarnessAuthCachedStatus(document, "local", harnessId, next, false);
           // A standby quota refresh with unchanged identity already returned the needed snapshot.
@@ -720,6 +686,7 @@ export function createAccountsSettingsPage(
           }
           hasLiveUpdate = true;
           persistSnapshot();
+          if (refreshError) throw new Error(refreshError);
           if (next.error) {
             loadMessage = formatHarnessAuthError(next.error, messages.harnessAuth, harnessId);
             loadMessageTone = "error";
@@ -748,6 +715,7 @@ export function createAccountsSettingsPage(
           if (codexLiveMutated) notifyCodexLiveAccountMutated();
         } catch (error) {
           if (context.signal.aborted) return;
+          if (manualSlot) throw error;
           if (
             isHarnessAuthExternalConflictError(error) &&
             (params.action === "switchAccount" || params.action === "logout") &&
@@ -765,6 +733,31 @@ export function createAccountsSettingsPage(
               harnessId,
             );
             loadMessageTone = "error";
+          }
+          if (
+            harnessId === CODEX_HARNESS_ID &&
+            (params.action === "switchAccount" || params.action === "logout")
+          ) {
+            codexSettledAt = undefined;
+            codexUsageSettledAt = undefined;
+            load({ preserveErrorMessage: true });
+            const resyncGeneration = bumpAuthGeneration(CODEX_HARNESS_ID);
+            void activeClient
+              .harnessAuth({ harnessId: CODEX_HARNESS_ID, action: "status" })
+              .then((fresh) => {
+                if (
+                  context.signal.aborted ||
+                  authGenerationFor(CODEX_HARNESS_ID) !== resyncGeneration
+                ) {
+                  return;
+                }
+                authByHarness.set(CODEX_HARNESS_ID, fresh);
+                writeHarnessAuthCachedStatus(document, "local", CODEX_HARNESS_ID, fresh, false);
+                hasLiveUpdate = true;
+                persistSnapshot();
+                render();
+              })
+              .catch(() => undefined);
           }
         } finally {
           pendingActions.delete(harnessId);
@@ -818,41 +811,6 @@ export function createAccountsSettingsPage(
             render();
           },
         });
-      };
-
-      const buildCodexStandbyRows = (
-        codexAuthStatus: HarnessAuthStatus | undefined,
-        hasLiveCodexAccount: boolean,
-      ): UnifiedExternalAccountRow[] => {
-        if (!codexAuthStatus || codexAuthStatus.accounts.length === 0) return [];
-        const slots = hasLiveCodexAccount
-          ? codexAuthStatus.accounts.filter(
-              (account) => !(account.active || account.id === codexAuthStatus.activeAccountId),
-            )
-          : [...codexAuthStatus.accounts];
-        return slots.map((account) => ({
-          key: `codex:auth:${account.id}`,
-          harnessId: CODEX_HARNESS_ID,
-          harnessName: "Codex",
-          authStatus: codexAuthStatus,
-          accountId: account.id,
-          displayName: account.email ?? account.label,
-          plan: formatCodexSlotPlan(account.plan),
-          provider: null,
-          authKind: account.authKind,
-          isCurrent: false,
-          isSecondarySlot: true,
-          canSwitch: account.switchable !== false,
-          canRemove: account.removable !== false,
-          showOverflowMenu: false,
-          cachedQuotaSummary: account.cachedQuotaSummary ?? null,
-          ...(account.cachedCredits ? { cachedCredits: account.cachedCredits } : {}),
-          ...(account.cachedBalance ? { cachedBalance: account.cachedBalance } : {}),
-          ...(account.cachedQuotaUpdatedAt
-            ? { cachedQuotaUpdatedAt: account.cachedQuotaUpdatedAt }
-            : {}),
-          importLookupLabel: account.email ?? account.label,
-        }));
       };
 
       const buildExternalRows = (): UnifiedExternalAccountRow[] => {
@@ -1122,14 +1080,15 @@ export function createAccountsSettingsPage(
 
       privacyToggle.addEventListener("click", () => {
         hideEmails = !hideEmails;
-        updatePrivacyToggle();
+        updatePrivacyToggle(hideEmails);
         credentialImports.setHideEmails(hideEmails);
         render();
       });
 
       refreshUsage.addEventListener("click", () => {
-        loadUsage(accounts, { force: true });
-        if (freshFlags.codex && getClient()?.listCodexAccounts) load();
+        rowRefresh.clear();
+        deviceQuota?.refresh();
+        refreshCodex(true);
         void refreshHarnessAccounts(true);
         void probeAuthCandidates("refresh");
         void credentialImports.refresh();
@@ -1200,6 +1159,27 @@ export function createAccountsSettingsPage(
         credentialImports.section,
       );
 
+      const currentCodex = () => accounts.find((a) => a.accountId === currentAccountId);
+      const formatDeviceSources = (sources: string | undefined) =>
+        sources ? accountDisplayText(sources, hideEmails) : undefined;
+      const deviceQuota = options?.mountDeviceQuota?.(
+        context,
+        list,
+        () => render(),
+        () => {
+          refreshCodex(true);
+          void refreshHarnessAccounts();
+        },
+        () =>
+          currentAccountId &&
+          !pausedProbes.has(accountsCache.codexAccountProbeKey(currentAccountId))
+            ? currentCodex()
+            : undefined,
+        () =>
+          collectLocalHarnessQuotaIdentities(buildExternalRows(), (item) =>
+            pausedProbes.has(probeKeyForExternalRow(item)),
+          ),
+      );
       const stopCountdowns = mountAccountResetCountdowns(list, messages, context.signal);
       let resetDialog: HTMLDialogElement | undefined;
       let consumingResetAccountId: string | null = null;
@@ -1296,13 +1276,12 @@ export function createAccountsSettingsPage(
               idempotencyKey,
               accountId: account.accountId,
             });
-            if (context.signal.aborted) return;
+            if (context.signal.aborted || resetDialog !== modal) return;
             const outcomeText = resetCreditOutcomeMessage(result.outcome, messages);
             loadMessage = outcomeText;
             loadMessageTone = "info";
             if (result.accountCredits && result.freshness === "live") {
-              usageRefreshTokens.delete(account.accountId);
-              refreshingUsageIds.delete(account.accountId);
+              codexUsage.cancel(account.accountId);
               usageByAccountId.set(account.accountId, {
                 status: "ready",
                 credits: result.accountCredits,
@@ -1310,7 +1289,7 @@ export function createAccountsSettingsPage(
                 observedAt: result.observedAt ?? null,
               });
               staleCachedUsageIds.delete(account.accountId);
-              if (allNonPausedCodexUsageSettled(accounts)) {
+              if (codexUsage.settled(accounts)) {
                 codexUsageSettledAt = Date.now();
               }
               hasLiveUpdate = true;
@@ -1324,7 +1303,7 @@ export function createAccountsSettingsPage(
             render();
             showResult(outcomeText);
           } catch (error) {
-            if (context.signal.aborted) return;
+            if (context.signal.aborted || resetDialog !== modal) return;
             busy = false;
             consumingResetAccountId = null;
             errorBox.textContent = resetCreditErrorMessage(error, messages);
@@ -1461,13 +1440,35 @@ export function createAccountsSettingsPage(
         const nextBodyChildren: Node[] = [];
 
         const codexAuthStatus = authByHarness.get(CODEX_HARNESS_ID);
-        const codexStandbyRows = buildCodexStandbyRows(codexAuthStatus, accounts.length > 0);
+        const codexStandbyRows = buildCodexStandbyRows(
+          CODEX_HARNESS_ID,
+          codexAuthStatus,
+          accounts.length > 0,
+        );
         const allExternalRows = buildExternalRows();
         const availablePicker = pickerCandidates();
         addAccountBtn.hidden = !getClient()?.harnessAuth || availablePicker.length === 0;
         openDialog?.updateCandidates(availablePicker);
 
-        const totalAccounts = accounts.length + codexStandbyRows.length + allExternalRows.length;
+        const query = search.value.trim().toLocaleLowerCase();
+        const devices = deviceQuota?.snapshot(
+          currentAccountId ? usageByAccountId.get(currentAccountId) : undefined,
+        );
+        const {
+          visibleAccounts,
+          visibleCodexStandbyRows,
+          visibleExternalRows,
+          remoteRows,
+          empty: noMatches,
+          count: totalAccounts,
+        } = filterAccountRows(
+          query,
+          accounts,
+          codexStandbyRows,
+          allExternalRows,
+          currentAccountId,
+          devices,
+        );
         connectedCount.textContent =
           totalAccounts === 0 && isInitialLoading() ? "…" : String(totalAccounts);
         updateDisplay(usageDisplay);
@@ -1476,40 +1477,22 @@ export function createAccountsSettingsPage(
         }
 
         const isRefreshing =
+          deviceQuota?.pending ||
           harnessAccounts.refreshing === true ||
-          refreshingUsageIds.size > 0 ||
-          [...usageByAccountId.values()].some((usage) => usage.status === "loading");
+          (!rowRefresh.pending.has(CODEX_HARNESS_ID) && codexUsage.requests.size > 0);
         refreshUsage.disabled =
-          ((!getClient()?.inspectCodexAccountUsage || accounts.length === 0) &&
+          (!deviceQuota &&
+            (!getClient()?.inspectCodexAccountUsage || accounts.length === 0) &&
             !getClient()?.listHarnessAccounts &&
             !getClient()?.harnessAuth) ||
-          isRefreshing;
+          isRefreshing ||
+          rowRefresh.pending.size > 0;
         refreshUsage.dataset.loading = String(isRefreshing);
 
         renderActiveLoginBanner(availablePicker);
         renderConflictBanner();
 
-        const query = search.value.trim().toLocaleLowerCase();
-        const visibleAccounts = accounts.filter((account) =>
-          `Codex ${account.email ?? ""} ${account.label} ${accountPlanLabel(account.planType) ?? ""}`
-            .toLocaleLowerCase()
-            .includes(query),
-        );
-        const visibleCodexStandbyRows = codexStandbyRows.filter((item) => {
-          if (!query) return true;
-          return `Codex ${item.displayName} ${item.plan ?? ""}`.toLocaleLowerCase().includes(query);
-        });
-        const visibleExternalRows = allExternalRows.filter((item) => {
-          if (!query) return true;
-          return `${item.harnessName} ${item.displayName} ${item.plan ?? ""} ${item.provider ?? ""}`
-            .toLocaleLowerCase()
-            .includes(query);
-        });
-
-        if (
-          visibleAccounts.length + visibleCodexStandbyRows.length + visibleExternalRows.length ===
-          0
-        ) {
+        if (noMatches) {
           const empty = document.createElement("div");
           empty.className = "settings-account-empty";
           empty.textContent = query
@@ -1558,8 +1541,7 @@ export function createAccountsSettingsPage(
               openAuthDialogFor({ harnessId: CODEX_HARNESS_ID, mode: "add" });
             },
             onRefresh: () => {
-              loadUsage(accounts, { force: true });
-              refreshInBackground();
+              refreshCodex(true);
               const skipAccountIds = pausedSlotIdsForHarness(CODEX_HARNESS_ID);
               void runHarnessAuthAction(CODEX_HARNESS_ID, {
                 harnessId: CODEX_HARNESS_ID,
@@ -1583,13 +1565,41 @@ export function createAccountsSettingsPage(
           });
         };
 
-        const refreshCodexStandbyAccount = (accountId: string): void => {
-          void runHarnessAuthAction(CODEX_HARNESS_ID, {
-            harnessId: CODEX_HARNESS_ID,
-            action: "status",
-            refresh: true,
-            accountId,
-          });
+        const quotaRefreshFor = (item: UnifiedExternalAccountRow) => {
+          const { harnessId, accountId, authStatus } = item;
+          const busy = pendingActions.has(harnessId);
+          if (accountId && isStandbyQuotaRow(item)) {
+            if (
+              !getClient()?.harnessAuth ||
+              (harnessId === CODEX_HARNESS_ID && (item.authKind !== "chatgpt" || authStatus?.error))
+            ) {
+              return;
+            }
+            const status = { harnessId, action: "status", refresh: true, accountId } as const;
+            return rowRefresh.control(harnessId, accountId, busy, () =>
+              runHarnessAuthAction(harnessId, status, accountId),
+            );
+          }
+          if (
+            !getClient()?.inspectHarnessAccount ||
+            !(item.telemetry || harnessAccounts.sourceHarnessIds.has(harnessId))
+          ) {
+            return;
+          }
+          const sources = harnessAccounts.accounts.filter((row) => row.harnessId === harnessId);
+          const target = currentQuotaTarget(item, sources.length);
+          if (!target) return;
+          return rowRefresh.control(
+            harnessId,
+            target.billingSourceId ?? accountId ?? probeKeyForExternalRow(item),
+            busy,
+            async () => {
+              const ok = await harnessAccounts.refreshHarness(harnessId, true, target);
+              if (!ok) throw new Error(messages.harnessAuth.quotaNoFreshResult);
+              hasLiveUpdate = true;
+              persistSnapshot();
+            },
+          );
         };
 
         const switchCodexAccount = (accountId: string): void => {
@@ -1622,18 +1632,32 @@ export function createAccountsSettingsPage(
               : 0;
           const canUseResetCredit =
             isCurrent && availableResetCards > 0 && Boolean(getClient()?.consumeCodexResetCredit);
+          const quotaRefresh =
+            getClient()?.inspectCodexAccountUsage && activeCodexSlot?.authKind !== "api-key"
+              ? rowRefresh.control(
+                  CODEX_HARNESS_ID,
+                  account.accountId,
+                  codexBusy || codexUsage.requests.has(account.accountId),
+                  async () => {
+                    if (!(await loadUsage(accounts, { target: account.accountId })))
+                      throw new Error(messages.harnessAuth.quotaNoFreshResult);
+                  },
+                )
+              : undefined;
           return renderCodexAccountRow(document, account, messages, {
+            quotaRefresh,
             current: isCurrent,
+            deviceSources:
+              isCurrent && devices?.sources
+                ? accountDisplayText(devices.sources, hideEmails)
+                : undefined,
             usage: accountUsage,
             display: usageDisplay,
             resetExpanded: expandedResetAccounts.has(account.accountId),
             quotaProbePaused: pausedProbes.has(probeKey),
             probeKey,
             onToggleQuotaProbe: () => toggleCodexQuotaProbe(account),
-            onRetry: () => {
-              usageByAccountId.delete(account.accountId);
-              loadUsage(accounts, { force: true });
-            },
+            onRetry: () => (quotaRefresh ? quotaRefresh.run() : refreshCodex(true)),
             onResetExpanded: (open) => {
               if (open) expandedResetAccounts.add(account.accountId);
               else expandedResetAccounts.delete(account.accountId);
@@ -1667,7 +1691,7 @@ export function createAccountsSettingsPage(
           nextBodyChildren.push(
             renderCodexAccountGroup(document, messages, {
               totalCount: visibleCodexTotal,
-              collapsed: query ? false : codexSlotsCollapsed,
+              ...groupDisclosure(CODEX_HARNESS_ID, Boolean(query)),
               pendingAction: pendingActions.get(CODEX_HARNESS_ID),
               notice: codexNotice,
               activeRows: visibleAccounts.map((account) => buildCodexRow(account, true, false)),
@@ -1677,11 +1701,7 @@ export function createAccountsSettingsPage(
               isQuotaProbePaused: (item) => pausedProbes.has(probeKeyForExternalRow(item)),
               probeKeyFor: (item) => probeKeyForExternalRow(item),
               onToggleQuotaProbe: (item) => toggleExternalQuotaProbe(item),
-              onToggleCollapsed: () => {
-                codexSlotsCollapsed = !codexSlotsCollapsed;
-                render();
-              },
-              onRefreshAccount: refreshCodexStandbyAccount,
+              quotaRefreshFor,
               onSwitchAccount: switchCodexAccount,
               onRemoveAccount: removeCodexAccount,
               ...(codexAuthStatus
@@ -1711,8 +1731,10 @@ export function createAccountsSettingsPage(
                 hideEmails,
                 isQuotaProbePaused: (item) => pausedProbes.has(probeKeyForExternalRow(item)),
                 probeKeyFor: (item) => probeKeyForExternalRow(item),
+                deviceSourcesFor: (item) =>
+                  formatDeviceSources(devices?.harnessSources.get(item.key)),
                 onToggleQuotaProbe: (item) => toggleExternalQuotaProbe(item),
-                onRefreshAccount: refreshCodexStandbyAccount,
+                quotaRefreshFor,
                 onSwitchAccount: switchCodexAccount,
                 onRemoveAccount: removeCodexAccount,
                 ...(codexAuthStatus
@@ -1738,7 +1760,7 @@ export function createAccountsSettingsPage(
                   quotaProbePaused: pausedProbes.has(probeKeyForExternalRow(standbyOnly)),
                   probeKey: probeKeyForExternalRow(standbyOnly),
                   onToggleQuotaProbe: () => toggleExternalQuotaProbe(standbyOnly),
-                  onRefreshAccount: refreshCodexStandbyAccount,
+                  quotaRefresh: quotaRefreshFor(standbyOnly),
                   onSwitchAccount: switchCodexAccount,
                   onRemoveAccount: removeCodexAccount,
                   ...(codexAuthStatus
@@ -1771,14 +1793,6 @@ export function createAccountsSettingsPage(
           const isBusy = pendingActions.has(lead.harnessId);
           if (!authStatus) return {};
           return {
-            onRefreshAccount: (accountId: string) => {
-              void runHarnessAuthAction(lead.harnessId, {
-                harnessId: lead.harnessId,
-                action: "status",
-                refresh: true,
-                accountId,
-              });
-            },
             onSwitchAccount: (accountId: string) => {
               void runHarnessAuthAction(lead.harnessId, {
                 harnessId: lead.harnessId,
@@ -1854,6 +1868,7 @@ export function createAccountsSettingsPage(
           if (!singleRow) {
             nextBodyChildren.push(
               renderExternalAccountGroup(document, chunk, messages, {
+                ...groupDisclosure(lead.harnessId, Boolean(query)),
                 display: usageDisplay,
                 hideEmails,
                 pendingAction: pendingActions.get(lead.harnessId),
@@ -1863,7 +1878,10 @@ export function createAccountsSettingsPage(
                     : null,
                 isQuotaProbePaused: (item) => pausedProbes.has(probeKeyForExternalRow(item)),
                 probeKeyFor: (item) => probeKeyForExternalRow(item),
+                deviceSourcesFor: (item) =>
+                  formatDeviceSources(devices?.harnessSources.get(item.key)),
                 onToggleQuotaProbe: (item) => toggleExternalQuotaProbe(item),
+                quotaRefreshFor,
                 ...authHandlers,
               }),
             );
@@ -1877,7 +1895,9 @@ export function createAccountsSettingsPage(
                 isSibling: false,
                 quotaProbePaused: pausedProbes.has(leadProbeKey),
                 probeKey: leadProbeKey,
+                deviceSources: formatDeviceSources(devices?.harnessSources.get(lead.key)),
                 onToggleQuotaProbe: () => toggleExternalQuotaProbe(lead),
+                quotaRefresh: quotaRefreshFor(lead),
                 importAction: credentialImports.button(lead.harnessId, lead.importLookupLabel),
                 ...authHandlers,
               }),
@@ -1885,6 +1905,15 @@ export function createAccountsSettingsPage(
           }
         }
 
+        for (const row of remoteRows) {
+          nextBodyChildren.push(
+            renderExternalAccountRow(document, row, messages, {
+              display: usageDisplay,
+              hideEmails,
+              pendingAction: undefined,
+            }),
+          );
+        }
         body.replaceChildren(...nextBodyChildren);
         restoreFocus();
         restoreScroll();
@@ -1895,97 +1924,7 @@ export function createAccountsSettingsPage(
         if (!value) throw new Error(messages.runtimeCapabilityNotInstalled);
         return value;
       };
-      const loadUsage = (
-        nextAccounts: readonly CodexAccountSummary[],
-        options?: { force?: boolean },
-      ): void => {
-        const inspect = getClient()?.inspectCodexAccountUsage;
-        const saved = [...nextAccounts];
-        const keep = new Set(saved.map((account) => account.accountId));
-        for (const accountId of [...usageByAccountId.keys()]) {
-          if (!keep.has(accountId)) {
-            usageByAccountId.delete(accountId);
-            staleCachedUsageIds.delete(accountId);
-            refreshingUsageIds.delete(accountId);
-            usageRefreshTokens.delete(accountId);
-          }
-        }
-        const force = options?.force === true;
-        const pending = saved.filter(
-          (account) =>
-            !pausedProbes.has(accountsCache.codexAccountProbeKey(account.accountId)) &&
-            (force ||
-              !usageByAccountId.has(account.accountId) ||
-              staleCachedUsageIds.has(account.accountId)),
-        );
-        if (!inspect || pending.length === 0) {
-          render();
-          return;
-        }
-        codexUsageSettledAt = undefined;
-        const requests = pending.map((account) => {
-          staleCachedUsageIds.delete(account.accountId);
-          const token = ++nextUsageRefreshToken;
-          usageRefreshTokens.set(account.accountId, token);
-          refreshingUsageIds.add(account.accountId);
-          const hadReady = usageByAccountId.get(account.accountId)?.status === "ready";
-          if (!hadReady) {
-            usageByAccountId.set(account.accountId, { status: "loading" });
-          }
-          return { account, token, hadReady };
-        });
-        render();
-        void accountsCache.runWithConcurrencyLimit(
-          requests,
-          accountsCache.ACCOUNTS_PROBE_CONCURRENCY,
-          async ({ account, token, hadReady }) => {
-            if (context.signal.aborted) return;
-            try {
-              const result = await inspect(
-                force
-                  ? { accountId: account.accountId, refresh: true }
-                  : { accountId: account.accountId },
-              );
-              if (context.signal.aborted || usageRefreshTokens.get(account.accountId) !== token) {
-                return;
-              }
-              refreshingUsageIds.delete(account.accountId);
-              usageByAccountId.set(
-                account.accountId,
-                result.accountCredits
-                  ? {
-                      status: "ready",
-                      credits: result.accountCredits,
-                      freshness: result.freshness,
-                      observedAt: result.observedAt,
-                    }
-                  : { status: "empty" },
-              );
-              if (allNonPausedCodexUsageSettled(saved)) {
-                codexUsageSettledAt = Date.now();
-              }
-              hasLiveUpdate = true;
-              persistSnapshot();
-            } catch {
-              if (context.signal.aborted || usageRefreshTokens.get(account.accountId) !== token) {
-                return;
-              }
-              codexUsageSettledAt = undefined;
-              if (!hadReady) {
-                usageByAccountId.set(account.accountId, { status: "error" });
-              }
-            } finally {
-              if (usageRefreshTokens.get(account.accountId) === token) {
-                refreshingUsageIds.delete(account.accountId);
-              }
-            }
-            if (!context.signal.aborted) render();
-          },
-          () => context.signal.aborted,
-        );
-      };
-
-      const setAccounts = (result: CodexAccountListResult): void => {
+      const setAccounts = (result: CodexAccountListResult, forceUsage = false): void => {
         if (
           !shouldApplyCodexAccountSnapshot(
             hasAccountSnapshot
@@ -1996,6 +1935,8 @@ export function createAccountsSettingsPage(
         ) {
           return;
         }
+        const initialLoad = !codexLoadSettled;
+        const previous = currentCodex();
         hasAccountSnapshot = true;
         codexLoadSettled = true;
         codexSettledAt = Date.now();
@@ -2005,42 +1946,54 @@ export function createAccountsSettingsPage(
         accountPhase = result.phase;
         accountRevision = result.revision;
         accountInstanceId = result.instanceId;
-        for (const accountId of expandedResetAccounts) {
-          if (!accounts.some((account) => account.accountId === accountId)) {
-            expandedResetAccounts.delete(accountId);
-          }
-        }
+        // The native list has one slot. Its ID (often "current") can survive an identity change.
+        const changed = !sameCodexQuotaIdentity(previous, currentCodex());
+        if (changed) clearCodexUsage();
+        if (initialLoad || changed) deviceQuota?.accountChanged();
         persistSnapshot();
-        loadUsage(accounts);
+        loadUsage(accounts, { force: forceUsage });
       };
 
-      const refreshInBackground = (): void => {
-        if (!client().refreshCodexAccounts) return;
+      // A forced usage read must belong to the current native identity, even without push events.
+      const refreshCodex = (forceUsage = false): void => {
+        const source = getClient();
+        if (!source || (!forceUsage && !source.refreshCodexAccounts)) return;
         void context.runLatest(
-          () => client().refreshCodexAccounts?.() ?? client().listCodexAccounts(),
+          () => source.refreshCodexAccounts?.() ?? source.listCodexAccounts(),
           {
-            success(result) {
-              setAccounts(result);
-            },
+            success: (result) => setAccounts(result, forceUsage),
             failure() {
-              // Keep showing the cached Account list when live metadata refresh fails.
+              // Keep the previous identity and reading together when identity lookup fails.
             },
           },
         );
       };
 
-      const load = (loadOptions?: { readonly preserveInfoMessage?: boolean }): void => {
+      const load = (loadOptions?: {
+        readonly preserveInfoMessage?: boolean;
+        readonly preserveErrorMessage?: boolean;
+      }): void => {
         void context.runLatest(() => client().listCodexAccounts(), {
           success(result) {
-            if (!loadOptions?.preserveInfoMessage || loadMessageTone !== "info") {
+            const keepInfo = loadOptions?.preserveInfoMessage && loadMessageTone === "info";
+            const keepError = loadOptions?.preserveErrorMessage && loadMessageTone === "error";
+            if (!keepInfo && !keepError) {
               loadMessage = null;
             }
             setAccounts(result);
-            refreshInBackground();
+            refreshCodex();
           },
           failure(error) {
+            if (!codexLoadSettled) deviceQuota?.accountChanged();
             codexLoadSettled = true;
-            loadMessage = errorMessage(error, messages.accountLoadFailed);
+            if (!(
+              loadOptions?.preserveErrorMessage &&
+              loadMessage &&
+              loadMessageTone === "error"
+            )) {
+              loadMessage = errorMessage(error, messages.accountLoadFailed);
+              loadMessageTone = "error";
+            }
             render();
           },
         });
@@ -2076,6 +2029,7 @@ export function createAccountsSettingsPage(
             isHarnessDisabled(harnessId) || isHarnessActiveAccountPaused(harnessId),
         },
       );
+      if (codexLoadSettled) deviceQuota?.accountChanged();
 
       const refreshHarnessAccounts = (
         force = false,
@@ -2087,6 +2041,7 @@ export function createAccountsSettingsPage(
           if (outcome === "ok") {
             harnessSettledAt = Date.now();
             hasLiveUpdate = true;
+            deviceQuota?.harnessesChanged?.();
             persistSnapshot();
           } else {
             harnessSettledAt = undefined;
@@ -2095,7 +2050,8 @@ export function createAccountsSettingsPage(
         });
 
       try {
-        unsubscribeHarnessAccounts = getClient()?.subscribeHarnessAccounts?.(() => {
+        unsubscribeHarnessAccounts = getClient()?.subscribeHarnessAccounts?.((event) => {
+          if (event?.harnessId && rowRefresh.deferChange(event.harnessId)) return;
           void refreshHarnessAccounts(false, { silent: true });
           void probeAuthCandidates("resync");
         });

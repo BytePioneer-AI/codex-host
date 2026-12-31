@@ -423,3 +423,114 @@ it("publishes sequenced catalog projections for dropped views during reconcileBa
     true,
   );
 });
+
+it("emits api-session/status(false) when a running delegated child completes and archives before catalog refresh", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "ch-archived-running-catalog-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const host = new FakeChChannel();
+  const parent = host.add("parent-thread", directory);
+  const child = host.add("auto-archived-child", directory);
+  child.parentThreadId = parent.id;
+  child.status = { type: "active" };
+
+  const events = new EventHub(directory);
+  const sessions = new ChSessions(host, new Workspaces(new DataDir(directory), directory), events);
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  const streams = new Streams();
+  sessions.register(rpc, streams);
+
+  const notifications: Array<{ event?: string; args?: unknown[] }> = [];
+  events.handler(
+    {},
+    {
+      id: "events",
+      get closed() {
+        return false;
+      },
+      push: (frame) => notifications.push(frame as { event?: string; args?: unknown[] }),
+      onClose: () => {},
+      end: () => {},
+      fail: (code, message) => {
+        throw new Error(`${code}: ${message}`);
+      },
+    },
+  );
+
+  // Initial list publishes child as running=true.
+  assert.ok((await rpc.dispatch("session/list", { args: { request: {} } })).ok);
+  notifications.length = 0;
+
+  // Child finishes and auto-archives before the next catalog refresh; the server must still
+  // clear its running state instead of skipping archived rows.
+  child.status = { type: "idle" };
+  host.archivedIds.add(child.id);
+  assert.ok((await rpc.dispatch("session/list", { args: { request: { refresh: true } } })).ok);
+
+  assert.deepEqual(
+    notifications.filter(
+      (frame) => frame.event === "api-session/status" && frame.args?.[0] === child.id,
+    ),
+    [{ type: "emit", event: "api-session/status", args: [child.id, false] }],
+  );
+});
+
+it("emits api-session/status(false) when thread/archived arrives after the thread already flipped idle", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "ch-archived-running-realtime-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const host = new FakeChChannel();
+  const child = host.add("realtime-archived-child", directory);
+  child.status = { type: "active" };
+
+  const events = new EventHub(directory);
+  const sessions = new ChSessions(host, new Workspaces(new DataDir(directory), directory), events);
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  const streams = new Streams();
+  sessions.register(rpc, streams);
+
+  const notifications: Array<{ event?: string; args?: unknown[] }> = [];
+  events.handler(
+    {},
+    {
+      id: "events",
+      get closed() {
+        return false;
+      },
+      push: (frame) => notifications.push(frame as { event?: string; args?: unknown[] }),
+      onClose: () => {},
+      end: () => {},
+      fail: (code, message) => {
+        throw new Error(`${code}: ${message}`);
+      },
+    },
+  );
+
+  assert.ok((await rpc.dispatch("session/list", { args: { request: {} } })).ok);
+  notifications.length = 0;
+
+  child.status = { type: "idle" };
+  child.archived = true;
+  host.changed(child.id, "thread/archived");
+
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (
+      notifications.some(
+        (frame) =>
+          frame.event === "api-session/status" &&
+          frame.args?.[0] === child.id &&
+          frame.args?.[1] === false,
+      )
+    ) {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+
+  assert.deepEqual(
+    notifications.filter(
+      (frame) => frame.event === "api-session/status" && frame.args?.[0] === child.id,
+    ),
+    [{ type: "emit", event: "api-session/status", args: [child.id, false] }],
+  );
+});

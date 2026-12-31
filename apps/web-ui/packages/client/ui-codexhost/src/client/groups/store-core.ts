@@ -41,6 +41,7 @@ import type {
 import { copyGroupConfiguration, type GroupCreateSeed } from "./group-create-seed.ts";
 import { clearPersistedRoomComposerDraft } from "./group-store-storage.ts";
 import { GroupRequestError, groupsApi } from "./api.ts";
+import { groupThreadTarget } from "./subsessions.ts";
 import type { GroupComposerDraftStore, GroupDraftAnnotationInput } from "./composer-drafts.ts";
 import { mergeSteerReceiptsForSeq, type GroupSteerReceiptRecord } from "./group-system-notice.ts";
 import {
@@ -192,16 +193,7 @@ function sameJsonValue(a: unknown, b: unknown): boolean {
   return true;
 }
 
-function sameStringList(a: readonly string[], b: readonly string[]): boolean {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
-function sameRoomArrayRefs(a: readonly GroupRoom[], b: readonly GroupRoom[]): boolean {
+function sameList<T>(a: readonly T[], b: readonly T[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
@@ -297,10 +289,15 @@ export interface GroupScrollState {
 export interface GroupStoreCallbacks {
   readonly selectGroupPanel: () => void;
   readonly closeGroupPanelIfActive: () => void;
-  readonly openNativeThread: (threadId: string) => void;
+  readonly openNativeThread: (
+    threadId: string,
+    fallbackThreadId?: string,
+    onOpened?: (openedThreadId: string) => void,
+  ) => void;
   readonly isGroupPanelActive: () => boolean;
   readonly markMemberSessionsRead: (threadIds: readonly string[]) => void;
   readonly onShowInSidebarChange?: (visible: boolean) => void;
+  readonly onThreadUnavailable?: () => void;
 }
 
 export interface GroupChatRuntime {
@@ -408,6 +405,7 @@ export class GroupStoreCore {
   private suppressedMemberThreads = new Map<string, number>();
   /** Latest known SessionListState used to hide recursive delegated descendants of hidden members. */
   private latestSessionList: SessionListState | undefined;
+  private returnContextVersion = 0;
 
   private readonly unsubDerivedStores: () => void;
 
@@ -568,8 +566,7 @@ export class GroupStoreCore {
     this.store.update((draft) => {
       draft.activeRoomId = roomId;
       draft.roomError = null;
-      draft.returnToGroupRoomId = null;
-      draft.returnToGroupThreadId = null;
+      this.resetReturnContext(draft);
       if (prevActiveRoomId !== null && prevActiveRoomId !== roomId) {
         this.shrinkInactiveRoomMessages(draft, prevActiveRoomId);
       } else if (prevActiveRoomId === roomId && !panelActive) {
@@ -1343,24 +1340,47 @@ export class GroupStoreCore {
     return result;
   }
 
-  /** Jump from a Group Chat straight to a member's native Thread, remembering return context. */
-  jumpToMemberThread(roomId: string, threadId: string): void {
+  private resetReturnContext(draft: {
+    returnToGroupRoomId: string | null;
+    returnToGroupThreadId: string | null;
+  }): void {
+    this.returnContextVersion += 1;
+    draft.returnToGroupRoomId = null;
+    draft.returnToGroupThreadId = null;
+  }
+
+  private bindReturnContext(roomId: string, threadId: string): void {
     const key = `${roomId}:${threadId}`;
     this.store.update((draft) => {
       draft.returnToGroupRoomId = roomId;
       draft.returnToGroupThreadId = threadId;
-      if (draft.dismissedReturnKeys.includes(key)) {
+      if (draft.dismissedReturnKeys.includes(key))
         draft.dismissedReturnKeys = draft.dismissedReturnKeys.filter((item) => item !== key);
+    });
+  }
+
+  /** Jump from a Group Chat straight to a member's native Thread, remembering return context. */
+  jumpToMemberThread(roomId: string, requestedId: string, fallbackThreadId?: string): void {
+    const room = this.store.getSnapshot().rooms.find((r) => r.roomId === roomId);
+    const threadId = groupThreadTarget(room, requestedId);
+    if (!threadId) return this.callbacks.onThreadUnavailable?.();
+    if (fallbackThreadId) fallbackThreadId = groupThreadTarget(room, fallbackThreadId);
+    const version = ++this.returnContextVersion;
+    this.bindReturnContext(roomId, threadId);
+    if (fallbackThreadId === undefined || fallbackThreadId === threadId)
+      return this.callbacks.openNativeThread(threadId);
+    this.callbacks.openNativeThread(threadId, fallbackThreadId, (openedId) => {
+      const snap = this.store.getSnapshot();
+      if (this.returnContextVersion === version && snap.returnToGroupRoomId === roomId) {
+        if (snap.returnToGroupThreadId !== openedId) this.bindReturnContext(roomId, openedId);
       }
     });
-    this.callbacks.openNativeThread(threadId);
   }
 
   /** Return to the originating Group Chat from the top return banner. */
   returnToGroup(): void {
     const roomId = this.store.getSnapshot().returnToGroupRoomId;
-    if (roomId === null) return;
-    this.openRoom(roomId);
+    if (roomId !== null) this.openRoom(roomId);
   }
 
   dismissReturnBanner(roomId: string, threadId: string): void {
@@ -1370,8 +1390,7 @@ export class GroupStoreCore {
         draft.dismissedReturnKeys = [...draft.dismissedReturnKeys, key];
       }
       if (draft.returnToGroupRoomId === roomId && draft.returnToGroupThreadId === threadId) {
-        draft.returnToGroupRoomId = null;
-        draft.returnToGroupThreadId = null;
+        this.resetReturnContext(draft);
       }
     });
   }
@@ -1379,10 +1398,7 @@ export class GroupStoreCore {
   clearReturnToGroup(): void {
     const state = this.store.getSnapshot();
     if (state.returnToGroupRoomId === null && state.returnToGroupThreadId === null) return;
-    this.store.update((draft) => {
-      draft.returnToGroupRoomId = null;
-      draft.returnToGroupThreadId = null;
-    });
+    this.store.update((draft) => this.resetReturnContext(draft));
   }
 
   /** Sync latest SessionListState so sidebar hidden-thread sets include recursive delegated descendants. */
@@ -1615,7 +1631,7 @@ export class GroupStoreCore {
       prev.showInSidebar === snap.showInSidebar &&
       prev.listStatus === snap.listStatus &&
       prev.listError === snap.listError &&
-      sameStringList(prev.failedHostIds, snap.failedHostIds) &&
+      sameList(prev.failedHostIds, snap.failedHostIds) &&
       prev.activeRoomId === snap.activeRoomId
     ) {
       return;
@@ -1661,7 +1677,7 @@ export class GroupStoreCore {
     if (
       prev.loading === next.loading &&
       prev.listError === next.listError &&
-      sameStringList(prev.failedHostIds, next.failedHostIds)
+      sameList(prev.failedHostIds, next.failedHostIds)
     ) {
       return;
     }
@@ -1839,7 +1855,7 @@ export class GroupStoreCore {
       return prev !== undefined && sameJsonValue(prev, room) ? prev : room;
     });
     const sorted = sortRooms(stabilized);
-    const roomsUnchanged = sameRoomArrayRefs(prevRooms, sorted);
+    const roomsUnchanged = sameList(prevRooms, sorted);
     const prevLastRead = snap.lastReadSeqByRoom;
     let nextLastRead: Record<string, number> | null = null;
     for (const room of sorted) {
@@ -1857,7 +1873,7 @@ export class GroupStoreCore {
       !sorted.some((room) => room.roomId === snap.returnToGroupRoomId);
     const shouldSettleActiveRoom =
       this.callbacks.isGroupPanelActive() && snap.activeRoomId === null && sorted.length > 0;
-    const failedUnchanged = sameStringList(snap.failedHostIds, failedHostIds);
+    const failedUnchanged = sameList(snap.failedHostIds, failedHostIds);
     const statusUnchanged = snap.listStatus === "ready" && snap.listError === null;
     if (
       !roomsUnchanged ||
@@ -1876,10 +1892,7 @@ export class GroupStoreCore {
         }
         if (!failedUnchanged) draft.failedHostIds = [...failedHostIds];
         if (nextLastRead !== null) draft.lastReadSeqByRoom = nextLastRead;
-        if (shouldClearReturn) {
-          draft.returnToGroupRoomId = null;
-          draft.returnToGroupThreadId = null;
-        }
+        if (shouldClearReturn) this.resetReturnContext(draft);
       });
       if (nextLastRead !== null) writePersistedLastReadSeq(nextLastRead);
       this.syncSidebarRooms(roomsUnchanged ? prevRooms : sorted);
@@ -1917,7 +1930,7 @@ export class GroupStoreCore {
     const merged = this.applyPendingMemberVisibility(mergeRoomSnapshot(existing, room));
     this.trackGroupMemberActivity(current, [merged]);
     const next = sortRooms([...current.filter((item) => item.roomId !== merged.roomId), merged]);
-    const roomsUnchanged = sameRoomArrayRefs(current, next);
+    const roomsUnchanged = sameList(current, next);
     const prevLastRead = snap.lastReadSeqByRoom;
     const recorded = prevLastRead[merged.roomId];
     const shouldAdvanceRead =
@@ -1965,10 +1978,7 @@ export class GroupStoreCore {
       draft.rooms = next;
       if (removedReadEntry) draft.lastReadSeqByRoom = restLastRead;
       if (draft.activeRoomId === roomId) draft.activeRoomId = null;
-      if (draft.returnToGroupRoomId === roomId) {
-        draft.returnToGroupRoomId = null;
-        draft.returnToGroupThreadId = null;
-      }
+      if (draft.returnToGroupRoomId === roomId) this.resetReturnContext(draft);
       if (draft.renameRoomId === roomId) draft.renameRoomId = null;
       if (draft.deleteRoomId === roomId) draft.deleteRoomId = null;
       const { [roomId]: _removedMsgs, ...restMsgs } = draft.messagesByRoom;

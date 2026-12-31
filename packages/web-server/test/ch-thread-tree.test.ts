@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { THREAD_TREE_DETACH_METHOD } from "@codexhost/shared-contracts";
+import { THREAD_TREE_ATTACH_METHOD, THREAD_TREE_DETACH_METHOD } from "@codexhost/shared-contracts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { THREAD_TREE_ANCESTOR_LIMIT } from "../src/ch-thread-tree.ts";
 import { DataDir } from "../src/store.ts";
@@ -26,6 +27,7 @@ class TreeHost extends FakeChChannel {
   handoffs: Record<string, { sourceThreadId: string; createdAtMs: number }> = {};
   pageIds: Set<string> | undefined;
   failures = new Set<string>();
+  pathOnlyArchives = new Set<string>();
   override async request<T>(method: string, params: Record<string, unknown>): Promise<T> {
     if (method === "codexhost/thread/tree/read") {
       this.requests.push({ method, params: structuredClone(params) });
@@ -34,6 +36,32 @@ class TreeHost extends FakeChChannel {
           Object.entries(this.parents).filter(([id]) => !this.pinnedIds.includes(id)),
         ),
         ...(params.includeHandoffs === true ? { handoffs: this.handoffs } : {}),
+      } as T;
+    }
+    if (method === THREAD_TREE_ATTACH_METHOD) {
+      this.requests.push({ method, params: structuredClone(params) });
+      const id = String(params.threadId);
+      const parentId = String(params.parentThreadId);
+      if (this.failures.has(id)) {
+        throw new RpcError("host/rejected", "Remote peer-originated Threads cannot be moved.", {
+          hostCode: -32078,
+        });
+      }
+      if (id === parentId || this.parents[parentId] === id) {
+        throw new RpcError(
+          "host/rejected",
+          "Cannot attach a Thread under itself or one of its descendants.",
+          { hostCode: -32078 },
+        );
+      }
+      const previous = this.parents[id] ?? null;
+      const wasPinned = this.pinnedIds.includes(id);
+      if (wasPinned) this.pinnedIds = this.pinnedIds.filter((entry) => entry !== id);
+      this.parents[id] = parentId;
+      return {
+        attached: previous !== parentId || wasPinned,
+        parentThreadId: parentId,
+        previousParentThreadId: previous,
       } as T;
     }
     if (method === THREAD_TREE_DETACH_METHOD) {
@@ -68,7 +96,13 @@ class TreeHost extends FakeChChannel {
     }
     if (method === "thread/read") {
       const value = result as { thread: { archived?: boolean } };
-      value.thread.archived = this.archivedIds.has(String(params.threadId));
+      const id = String(params.threadId);
+      if (this.pathOnlyArchives.has(id)) {
+        delete value.thread.archived;
+        Object.assign(value.thread, { path: "C:\\codex\\archived_sessions\\rollout.jsonl" });
+      } else {
+        value.thread.archived = this.archivedIds.has(id);
+      }
     }
     return result;
   }
@@ -128,6 +162,7 @@ function fixture(t: TestContext) {
     sessions,
     rpc,
     handlers,
+    streams,
     dispatch,
     call,
     list,
@@ -769,6 +804,148 @@ it("supplements historical native ancestors via ownership/list without calling t
   assert.equal(host.threads.get(parent.id)?.name, "Renamed native parent");
 });
 
+it("hides a path-only archived Codex ancestor from the root page while retaining its edge", async (t) => {
+  const { host, add, list, workspaces } = fixture(t);
+  nativeCodex(host);
+  const parent = add("native-parent");
+  const child = add("native-child");
+  host.parents[child.id] = parent.id;
+  host.pathOnlyArchives.add(parent.id);
+  host.pageIds = new Set([child.id]);
+  const page = await list();
+  assert.ok(workspaces.archivedSessionIds().includes(parent.id));
+  assert.ok(!page.items.some((item) => item.sessionId === parent.id));
+  assert.equal(
+    page.items.find((item) => item.sessionId === child.id)?.projections.values.threadTreeParent,
+    parent.id,
+  );
+});
+
+it("counts off-page archived children before expansion and returns their IDs on cold lists", async (t) => {
+  const { host, add, call, workspaces, handlers, streams } = fixture(t);
+  workspaces.register(new RpcRegistry(), streams);
+  const follow = handlers.get("workspace/follow");
+  assert.ok(follow);
+  const frames: unknown[] = [];
+  const sink: StreamSink = {
+    id: "archives",
+    push(frame) {
+      frames.push(frame);
+    },
+    end() {},
+    fail() {},
+    onClose() {},
+    closed: false,
+  };
+  await follow({}, sink);
+  nativeCodex(host);
+  const parent = add("native-parent");
+  const live = add("native-live");
+  const archived = add("native-archived");
+  const other = add("native-unrelated");
+  host.parents = { [live.id]: parent.id, [archived.id]: parent.id };
+  host.pageIds = new Set([parent.id]);
+  const home = mkdtempSync(join(tmpdir(), "cold-archives-"));
+  const before = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = home;
+  t.after(() => {
+    if (before === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = before;
+    db.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const db = new DatabaseSync(join(home, "state_5.sqlite"));
+  db.exec("CREATE TABLE threads(id TEXT PRIMARY KEY, archived INTEGER)");
+  const write = db.prepare("INSERT OR REPLACE INTO threads VALUES (?, ?)");
+  write.run(archived.id, 1);
+  write.run(other.id, 1);
+  write.run(live.id, 0);
+  const head = () => call<{ items: Summary[]; archivedSessionIds: string[] }>("session/list");
+  const first = await head();
+  assert.equal(first.items[0]?.projections.values.threadTreeDescendantCount, 1);
+  assert.deepEqual(first.archivedSessionIds, [archived.id]);
+  assert.deepEqual(workspaces.localArchivedSessionIds(), []);
+  assert.deepEqual(workspaces.archivedSessionIds(), [archived.id]);
+  const latestArchive = () =>
+    frames.findLast((frame) => (frame as { type: string }).type === "archived");
+  assert.deepEqual(latestArchive(), { type: "archived", archivedSessionIds: [archived.id] });
+  await follow({}, { ...sink, id: "reconnect" });
+  const baseline = frames.at(-1) as { value: { archivedSessionIds: string[] } };
+  assert.deepEqual(baseline.value.archivedSessionIds, [archived.id]);
+  assert.ok(
+    !host.requests.some((r) => r.method === "thread/read" && r.params.threadId === archived.id),
+  );
+  const children = await call<{ items: Summary[] }>("session/list", { parentSessionId: parent.id });
+  assert.ok(children.items.some((r) => r.sessionId === live.id));
+  assert.ok(!children.items.some((r) => r.sessionId === archived.id));
+  write.run(archived.id, 0);
+  host.changed(archived.id, "thread/unarchived");
+  assert.deepEqual(workspaces.archivedSessionIds(), []);
+  const next = await head();
+  assert.equal(next.items[0]?.projections.values.threadTreeDescendantCount, 2);
+  assert.ok(!next.archivedSessionIds.includes(archived.id));
+  assert.deepEqual(latestArchive(), { type: "archived", archivedSessionIds: [] });
+  write.run(archived.id, 1);
+  await call("session/list", { parentSessionId: parent.id });
+  assert.deepEqual(workspaces.archivedSessionIds(), [archived.id]);
+  host.changed(archived.id, "thread/deleted");
+  assert.deepEqual(workspaces.archivedSessionIds(), []);
+});
+
+it("keeps path-only Codex archives out of cold and cached child pages without losing their parent", async (t) => {
+  const { host, add, list, workspaces } = fixture(t);
+  nativeCodex(host);
+  const parent = add("native-parent");
+  const archived = add("native-z-archived");
+  const live = add("native-a-live");
+  host.parents = { [archived.id]: parent.id, [live.id]: parent.id };
+  host.pageIds = new Set([parent.id]);
+  host.pathOnlyArchives.add(archived.id);
+  await list();
+  const query = { parentSessionId: parent.id };
+  const first = await list(query);
+  assert.ok(!first.items.some((item) => item.sessionId === archived.id));
+  assert.ok(first.items.some((item) => item.sessionId === live.id));
+  assert.equal(
+    first.items.find((item) => item.sessionId === parent.id)?.projections.values
+      .threadTreeDescendantCount,
+    1,
+  );
+  assert.ok(workspaces.archivedSessionIds().includes(archived.id));
+  const cached = await list(query);
+  assert.ok(!cached.items.some((item) => item.sessionId === archived.id));
+  const all = await list({ ...query, includeArchived: true });
+  assert.equal(
+    all.items.find((item) => item.sessionId === archived.id)?.projections.values.threadTreeParent,
+    parent.id,
+  );
+});
+
+it("restores an off-page archived child and its count after an unarchive notification", async (t) => {
+  const { host, add, list, workspaces } = fixture(t);
+  nativeCodex(host);
+  const parent = add("native-parent");
+  const child = add("native-child");
+  host.parents[child.id] = parent.id;
+  host.pageIds = new Set([parent.id]);
+  host.pathOnlyArchives.add(child.id);
+  await list();
+  const query = { parentSessionId: parent.id };
+  await list(query);
+  assert.ok(workspaces.archivedSessionIds().includes(child.id));
+
+  host.pathOnlyArchives.delete(child.id);
+  host.changed(child.id, "thread/unarchived");
+  const head = await list();
+  const restored = await list(query);
+  assert.ok(restored.items.some((item) => item.sessionId === child.id));
+  assert.equal(
+    head.items.find((item) => item.sessionId === parent.id)?.projections.values
+      .threadTreeDescendantCount,
+    1,
+  );
+});
+
 it("paginates local descendants stably across archived discoveries without skipping live rows and propagates transient read errors", async (t) => {
   const { host, call, dispatch, add } = fixture(t);
   nativeCodex(host);
@@ -1002,4 +1179,126 @@ it("publishes top-level summaries when detaching unopened non-first-page native 
       ),
     false,
   );
+});
+
+it("attaches a thread under another parent via codexhost/attachThreadParent, refreshes tree/pins, and maps Host errors", async (t) => {
+  const { host, dispatch, call, list, add } = fixture(t);
+  const rootA = add("root-a");
+  const standalone = add("standalone");
+  const child = add("child");
+  const peerChild = add("peer-child");
+  host.pinnedIds = [rootA.id, standalone.id];
+  host.parents = { [child.id]: rootA.id };
+
+  const before = new Map(
+    (await list()).items.map((item) => [item.sessionId, item.projections.values]),
+  );
+  assert.equal(before.get(standalone.id)?.threadTreeParent, null);
+  assert.equal(before.get(rootA.id)?.threadTreeDescendantCount, 1);
+
+  const attached = await call<{
+    attached: boolean;
+    parentThreadId: string;
+    previousParentThreadId: string | null;
+  }>("codexhost/attachThreadParent", {
+    sessionId: standalone.id,
+    parentSessionId: rootA.id,
+  });
+  assert.deepEqual(attached, {
+    attached: true,
+    parentThreadId: rootA.id,
+    previousParentThreadId: null,
+  });
+
+  const after = new Map(
+    (await list()).items.map((item) => [item.sessionId, item.projections.values]),
+  );
+  assert.equal(after.get(standalone.id)?.threadTreeParent, rootA.id);
+  assert.equal(after.get(rootA.id)?.threadTreeDescendantCount, 2);
+
+  // Cycle refusal maps to session/attach-cycle.
+  const cycleRefused = await dispatch("codexhost/attachThreadParent", {
+    sessionId: rootA.id,
+    parentSessionId: standalone.id,
+  });
+  assert.equal(cycleRefused.ok, false);
+  if (!cycleRefused.ok) assert.equal(cycleRefused.error.code, "session/attach-cycle");
+
+  // Remote peer refusal maps to session/attach-peer-forbidden.
+  host.failures.add(peerChild.id);
+  const peerRefused = await dispatch("codexhost/attachThreadParent", {
+    sessionId: peerChild.id,
+    parentSessionId: rootA.id,
+  });
+  assert.equal(peerRefused.ok, false);
+  if (!peerRefused.ok) assert.equal(peerRefused.error.code, "session/attach-peer-forbidden");
+
+  // Legacy Host (-32601) maps to session/attach-unsupported.
+  const origRequest = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === THREAD_TREE_ATTACH_METHOD) {
+      throw new RpcError("host/rejected", "Method not found", { hostCode: -32601 });
+    }
+    return origRequest(method, params);
+  };
+  const unsupported = await dispatch("codexhost/attachThreadParent", {
+    sessionId: child.id,
+    parentSessionId: standalone.id,
+  });
+  assert.equal(unsupported.ok, false);
+  if (!unsupported.ok) assert.equal(unsupported.error.code, "session/attach-unsupported");
+});
+
+it("publishes updated descendant counts for off-page unopened ancestors when attaching across trees", async (t) => {
+  const { host, events, call, list, add } = fixture(t);
+  nativeCodex(host);
+  const firstPage = add("first-page-only");
+  const oldGrandparent = add("old-grandparent");
+  const oldParent = add("old-parent");
+  const child = add("moving-child");
+  const newGrandparent = add("new-grandparent");
+  const newParent = add("new-parent");
+  host.parents = {
+    [oldParent.id]: oldGrandparent.id,
+    [child.id]: oldParent.id,
+    [newParent.id]: newGrandparent.id,
+  };
+  host.pageIds = new Set([firstPage.id]);
+
+  // Head page contains only firstPage; load old/new chains purely via targeted reads (unopened).
+  await list();
+  await list({ sessionId: oldParent.id });
+  await list({ sessionId: newParent.id });
+  await list({ parentSessionId: oldParent.id, limit: 20 });
+
+  const emitted = t.mock.method(events, "emit");
+  const start = emitted.mock.calls.length;
+  const attached = await call<{
+    attached: boolean;
+    parentThreadId: string;
+    previousParentThreadId: string | null;
+  }>("codexhost/attachThreadParent", {
+    sessionId: child.id,
+    parentSessionId: newParent.id,
+  });
+  assert.deepEqual(attached, {
+    attached: true,
+    parentThreadId: newParent.id,
+    previousParentThreadId: oldParent.id,
+  });
+
+  // Without calling list(), fallback publishes must update the moved child and both ancestor chains.
+  const latestById = new Map<string, Summary>();
+  for (const callInfo of emitted.mock.calls.slice(start)) {
+    const [event, value] = callInfo.arguments;
+    if (event === "api-session/added") {
+      const summary = value as Summary;
+      latestById.set(summary.sessionId, summary);
+    }
+  }
+  assert.equal(latestById.get(child.id)?.projections.values.threadTreeParent, newParent.id);
+  assert.equal(latestById.get(oldParent.id)?.projections.values.threadTreeDescendantCount, 0);
+  assert.equal(latestById.get(oldGrandparent.id)?.projections.values.threadTreeDescendantCount, 1);
+  assert.equal(latestById.get(newParent.id)?.projections.values.threadTreeDescendantCount, 1);
+  assert.equal(latestById.get(newGrandparent.id)?.projections.values.threadTreeDescendantCount, 2);
 });

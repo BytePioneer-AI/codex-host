@@ -89,6 +89,7 @@ import {
   storageOpenFolderParamsSchema,
   STORAGE_SUMMARY_METHOD,
   storageSummaryParamsSchema,
+  isNetworkProxyMethod,
   isStorageRpcMethod,
   WORKTREE_STORAGE_CLEAN_METHOD,
   worktreeStorageCleanParamsSchema,
@@ -111,6 +112,7 @@ import {
   type SessionsRecycleResult,
 } from "@codexhost/shared-contracts";
 
+import { sanitizeAuthErrorMessage } from "./account/auth-error-sanitize.js";
 import type { CodexAuthCapability } from "./account/codex-auth.js";
 import { normalizeAdapterSelection } from "./stored-model-ref.js";
 import { storedPreferenceModelMigration } from "./stored-harness-preferences.js";
@@ -123,6 +125,7 @@ import { codexhostDataDirectory } from "./external-clients.js";
 import { ProjectlessWorkspaceSettingsStore } from "./projectless-workspace.js";
 import { isGroupMethod } from "./group-room-requests.js";
 import { isScheduleMethod } from "./schedule-requests.js";
+import { isArtifactsMethod } from "./artifacts/requests.js";
 import { isUiCardsMethod } from "./ui-cards-requests.js";
 import type { RoleCatalogService } from "./role-catalog.js";
 import type { RoleStore } from "./role-store.js";
@@ -130,7 +133,11 @@ import { handleCredentialImports } from "./credential-imports.js";
 import type { HostExtensionManager } from "./host-extension-manager.js";
 import { handleHostExtensionRequest } from "./host-extension-requests.js";
 import { errorMessage, rpcEnvelope, rpcError, type HostRequestOrigin } from "./desktop-rpc.js";
-import { listedHarnessAccounts, listHarnessAccountSources } from "./harness-accounts.js";
+import {
+  listedHarnessAccounts,
+  listHarnessAccountSources,
+  projectAccountInspection,
+} from "./harness-accounts.js";
 import type { HarnessDisplaySettingsStore } from "./harness-display-settings.js";
 import { handleHarnessInstallation, HarnessInstallationError } from "./harness-installation.js";
 import { HarnessInstallationTasks } from "./harness-installation-tasks.js";
@@ -145,6 +152,7 @@ import {
   isModelPriceOverridesMethod,
   ModelPriceOverridesError,
 } from "./model-price-overrides-file.js";
+import { handleNetworkProxyRequest, NetworkProxySettingsError } from "./network-proxy-settings.js";
 import type { ModelPriceCatalog } from "./model-prices.js";
 import { isSessionImportRequest } from "./session-import-requests.js";
 import {
@@ -152,6 +160,12 @@ import {
   type HostReleaseAnnouncement,
 } from "./release-announcement.js";
 import { handleProductTelemetryRequest, type HostProductTelemetry } from "./product-telemetry.js";
+import type { AnnualReportService } from "./annual-report.js";
+import {
+  HostAnnualReportPrompt,
+  handleAnnualReportControlRequest,
+  isAnnualReportControlMethod,
+} from "./annual-report-prompt.js";
 import type { UsageStatistics } from "./usage-statistics.js";
 import { handleWebConnectDevicesRequest } from "./web-connect-devices.js";
 import { readFile } from "node:fs/promises";
@@ -205,6 +219,7 @@ export interface DesktopControlRequestHost {
   readonly enablement: HarnessEnablement;
   readonly modelPrices: ModelPriceCatalog;
   readonly usageStatistics: UsageStatistics | undefined;
+  readonly annualReport?: AnnualReportService | undefined;
   readonly externalAdapters: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
   readonly probeCache?: HarnessProbeCache;
   readonly invalidateAvailability?: (harnessId: string) => void;
@@ -220,6 +235,7 @@ export interface DesktopControlRequestHost {
     adapter: HarnessAdapter,
     refresh?: boolean,
     allowCredentialRefresh?: boolean,
+    billingSourceId?: string,
   ): Promise<HarnessAccountInspectResult>;
   notifyHarnessAuthChanged(
     harnessId: string,
@@ -239,6 +255,7 @@ export interface DesktopControlRequestHost {
   handleGroupRequest(request: JsonRpcRequest, origin?: HostRequestOrigin): Promise<void>;
   handleScheduleRequest(request: JsonRpcRequest): Promise<void>;
   handleUiCardsRequest(request: JsonRpcRequest): Promise<void>;
+  handleArtifactsRequest(request: JsonRpcRequest): Promise<void>;
   handleUpdateRequest(request: JsonRpcRequest): Promise<void>;
   handleConsoleOpen(request: JsonRpcRequest): Promise<void>;
   handleWebOpen(request: JsonRpcRequest): Promise<void>;
@@ -247,39 +264,6 @@ export interface DesktopControlRequestHost {
   inspectHarness(request: JsonRpcRequest): Promise<void>;
   openHarnessWebUi(request: JsonRpcRequest): Promise<void>;
   handleSessionImport(request: JsonRpcRequest): Promise<void>;
-}
-
-const AUTH_SECRET_PATTERNS: readonly RegExp[] = [
-  /Bearer\s+[A-Za-z0-9._~+/-]+=*/giu,
-  /\b(?:sk|xai|ghp|gho|ghu|ghs|ghr|AIza|ya29)[-_A-Za-z0-9]{8,}\b/gu,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/gu,
-  /([?&](?:code|token|access_token|refresh_token|api_key|secret|password|key)=)[^&\s]+/giu,
-  /((?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|token)\s*[:=]\s*["']?)[^\s"',;]+/giu,
-];
-
-function sanitizeAuthErrorMessage(error: unknown, params: HarnessAuthParams): string {
-  const raw = error instanceof Error ? error.message : "";
-  if (!raw.trim()) return "Harness authentication operation failed";
-  let sanitized = raw.replace(/[\r\n\t]+/gu, " ").trim();
-  const submittedSecrets =
-    params.action === "loginStart"
-      ? Object.values(params.secrets ?? {})
-      : params.action === "loginSubmit"
-        ? [params.input]
-        : [];
-  for (const secret of submittedSecrets) {
-    const trimmed = secret.trim();
-    if (trimmed.length >= 3) {
-      sanitized = sanitized.split(trimmed).join("[redacted]");
-    }
-  }
-  for (const pattern of AUTH_SECRET_PATTERNS) {
-    sanitized = sanitized.replace(pattern, (match, prefix?: string) =>
-      typeof prefix === "string" ? `${prefix}[redacted]` : "[redacted]",
-    );
-  }
-  sanitized = sanitized.slice(0, 512).trim();
-  return sanitized || "Harness authentication operation failed";
 }
 
 function inferFallbackCodexAuthOutcome(
@@ -337,6 +321,7 @@ function shouldPrepareAuthSessionInterrupt(
  */
 export class DesktopControlRequests {
   readonly #host: DesktopControlRequestHost;
+  #annualReportPrompt: HostAnnualReportPrompt | undefined;
   readonly #migrationCatalogs = new WeakMap<
     HarnessAdapter,
     { catalog: HarnessModelCatalog; until: number }
@@ -367,6 +352,11 @@ export class DesktopControlRequests {
     this.#host = host;
   }
 
+  #getAnnualReportPrompt(): HostAnnualReportPrompt {
+    this.#annualReportPrompt ??= new HostAnnualReportPrompt(this.#host.environment);
+    return this.#annualReportPrompt;
+  }
+
   /** Returns false when `request` is not a control request, leaving it to Thread routing. */
   async handle(
     request: JsonRpcRequest,
@@ -383,6 +373,10 @@ export class DesktopControlRequests {
     }
     if (isUiCardsMethod(request.method)) {
       this.#host.dispatchReply(request, () => this.#host.handleUiCardsRequest(request));
+      return true;
+    }
+    if (isArtifactsMethod(request.method)) {
+      this.#host.dispatchReply(request, () => this.#host.handleArtifactsRequest(request));
       return true;
     }
     if (isRoleMethod(request.method)) {
@@ -672,6 +666,10 @@ export class DesktopControlRequests {
       }
       return true;
     }
+    if (isAnnualReportControlMethod(request.method)) {
+      await handleAnnualReportControlRequest(this.#host, this.#getAnnualReportPrompt(), request);
+      return true;
+    }
     if (isModelPriceOverridesMethod(request.method)) {
       try {
         const result = await handleModelPriceOverridesRequest(
@@ -682,6 +680,17 @@ export class DesktopControlRequests {
         await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
       } catch (error) {
         if (!(error instanceof ModelPriceOverridesError)) this.#host.diagnose(error);
+        await this.#host.writeJson(rpcError(request, -32000, errorMessage(error)));
+      }
+      return true;
+    }
+    if (isNetworkProxyMethod(request.method)) {
+      try {
+        const { environment } = this.#host;
+        const result = await handleNetworkProxyRequest(environment, request.method, request.params);
+        await this.#host.writeJson(rpcEnvelope(request, { result }));
+      } catch (error) {
+        if (!(error instanceof NetworkProxySettingsError)) this.#host.diagnose(error);
         await this.#host.writeJson(rpcError(request, -32000, errorMessage(error)));
       }
       return true;
@@ -1012,6 +1021,13 @@ export class DesktopControlRequests {
               (error as { code?: unknown }).code === HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
                 ? HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
                 : -32077;
+            if (
+              params.data.action === "switchAccount" ||
+              params.data.action === "logout" ||
+              (params.data.action === "loginStart" && params.data.addAsNewSlot !== true)
+            ) {
+              this.#host.notifyCodexAuthChanged?.({ liveChanged: true });
+            }
             await this.#host.writeJson(
               rpcError(request, errorCode, sanitizeAuthErrorMessage(error, params.data)),
             );
@@ -1188,9 +1204,11 @@ export class DesktopControlRequests {
             adapter,
             params.data.refresh === true,
             params.data.allowCredentialRefresh,
+            params.data.billingSourceId,
           ),
         );
-        await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+        const reply = projectAccountInspection(result, params.data.includeSnapshotMetadata);
+        await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(reply) }));
       });
       return true;
     }
@@ -1351,6 +1369,9 @@ export class DesktopControlRequests {
               error instanceof HarnessInstallationError
                 ? error.message
                 : "Harness version management failed",
+              error instanceof HarnessInstallationError && error.details
+                ? jsonValueSchema.parse(error.details)
+                : undefined,
             ),
           );
         }

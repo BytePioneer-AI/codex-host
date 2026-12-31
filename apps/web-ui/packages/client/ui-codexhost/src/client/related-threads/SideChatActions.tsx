@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
+import { MenuDotsIcon } from "@solar-icons/react/linear";
 import {
   Button,
   IconTrashOutlineRegular,
@@ -54,7 +54,7 @@ export function SideChatActions({
           aria-label={t("sidechat.more", { title: item.title })}
           onClick={() => setOpen((v) => !v)}
         >
-          <UiIcon icon={MoreHorizontalIcon} size={16} />
+          <UiIcon icon={MenuDotsIcon} size={16} />
         </button>
       }
     />

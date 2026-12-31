@@ -643,6 +643,13 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     );
   }
 
+  get artifacts() {
+    return (
+      this.#harnessCatalog?.artifacts ??
+      [...this.#registrations].find((registration) => registration.artifacts)?.artifacts
+    );
+  }
+
   get size(): number {
     return this.#registrations.size;
   }

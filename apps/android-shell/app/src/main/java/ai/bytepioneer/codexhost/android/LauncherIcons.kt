@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.annotation.AnyThread
 import androidx.annotation.DrawableRes
 import androidx.annotation.MainThread
 import androidx.annotation.StringRes
@@ -16,7 +17,19 @@ internal enum class LauncherIcon(val alias: String, @StringRes val title: Int, @
     ;
 
     // The manifest's class prefix is independent of an applicationId suffix.
-    fun component(context: Context) = ComponentName(context, "ai.bytepioneer.codexhost.android.$alias")
+    private fun manifestComponent(context: Context, name: String) =
+        ComponentName(context, "ai.bytepioneer.codexhost.android.$name")
+
+    fun component(context: Context) = manifestComponent(context, alias)
+
+    // These private aliases always resolve to ComputersActivity and stay enabled
+    // when the user changes the launcher icon with a session open.
+    fun mainComponent(context: Context) = when (this) {
+        CLASSIC -> ComponentName(context, ComputersActivity::class.java)
+        WHITE -> manifestComponent(context, "ComputersOtterWhite")
+        WAVE -> manifestComponent(context, "ComputersOtterWave")
+        MIDNIGHT -> manifestComponent(context, "ComputersOtterMidnight")
+    }
 
     val enabledByDefault get() = this == CLASSIC
 
@@ -30,6 +43,7 @@ internal enum class LauncherIcon(val alias: String, @StringRes val title: Int, @
 /** PackageManager owns this device's choice, independently of pairings and WebView storage. */
 @MainThread
 internal object LauncherIcons {
+    @AnyThread
     fun active(context: Context): List<LauncherIcon> = LauncherIcon.entries.filter { icon ->
         when (context.packageManager.getComponentEnabledSetting(icon.component(context))) {
             PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> icon.enabledByDefault
@@ -38,16 +52,23 @@ internal object LauncherIcons {
         }
     }
 
+    // Use the same artwork as the picker. Keep the original in-app mark for
+    // Classic and during an interrupted switch, without changing any aliases.
+    @DrawableRes
+    fun currentMark(context: Context): Int {
+        val selected = runCatching { active(context).singleOrNull() }.getOrNull()
+        return selected?.takeUnless { it == LauncherIcon.CLASSIC }?.icon ?: R.drawable.ic_codexhost_mark
+    }
+
     // A pre-33 process can stop between the two writes. Keep the entry the user launched.
-    fun repair(context: Context, launched: ComponentName?) {
+    fun resolveForLaunch(context: Context, launched: ComponentName?): LauncherIcon =
         runCatching {
             val enabled = active(context)
-            if (enabled.size != 1) {
-                val keep = enabled.find { it.component(context) == launched }
-                select(context, keep ?: enabled.firstOrNull() ?: LauncherIcon.CLASSIC)
-            }
-        }
-    }
+            val keep = enabled.find { it.component(context) == launched }
+                ?: enabled.firstOrNull() ?: LauncherIcon.CLASSIC
+            if (enabled.size != 1) select(context, keep)
+            keep
+        }.getOrDefault(LauncherIcon.CLASSIC)
 
     fun select(context: Context, target: LauncherIcon) {
         val manager = context.packageManager

@@ -363,6 +363,20 @@ export async function runDelegationCli(input: {
       );
       return 0;
     }
+    if (group === "artifact") {
+      const { runArtifactCli } = await import("./artifacts/cli.js");
+      output.write(
+        await runArtifactCli({
+          command,
+          arguments: rest,
+          environment,
+          cwd: process.cwd(),
+          stdin: input.stdin,
+          fetchImpl: input.fetchImpl,
+        }),
+      );
+      return 0;
+    }
     const parsed = parseDelegationArguments(
       group === "events" ? input.arguments.slice(1) : rest,
       group === "thread" && command === "watch-all" ? ["--turn"] : [],

@@ -1185,6 +1185,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
       if (!Array.isArray(value)) return [];
       return value.map((entry) => harnessAccountSnapshotSchema.parse(entry));
     } catch {
+      if (input.billingSourceId) return [];
       const account = await this.inspectAccount(input);
       return account ? [account] : [];
     }

@@ -26,6 +26,7 @@ import {
   type PermissionModeSelectCommand,
   type PermissionModeSelectCompleted,
   type HostEvent,
+  type HostUsageRequest,
   type HostItem,
   type HostTurnSnapshot,
   type HostItemSnapshot,
@@ -36,11 +37,7 @@ import {
 } from "@codexhost/harness-adapter";
 import { sessionImportTitle } from "@codexhost/harness-adapter/session-import";
 import type { HarnessModelCatalog, HostTurnId } from "@codexhost/shared-contracts";
-import {
-  decodeOpenCodeModelRef,
-  resolveOpenCodeVariantSelection,
-  type OpenCodeModelCatalogSnapshot,
-} from "../model-catalog.js";
+import { decodeOpenCodeModelRef, resolveOpenCodeVariantSelection } from "../model-catalog.js";
 import { openCodeCommandCatalog } from "../opencode-adapter.js";
 import type { V2Connection } from "./connection.js";
 import {
@@ -50,8 +47,9 @@ import {
   readMessages,
   terminalItemOutcome,
 } from "./history.js";
-import { v2UsageRequest, type V2OutputTiming } from "./usage.js";
+import { v2ContextUsage, v2UsageRequest, type V2OutputTiming } from "./usage.js";
 import {
+  type V2ModelCatalog,
   V2RequestError,
   errorResult,
   failure,
@@ -70,6 +68,7 @@ import {
 interface ActiveTurn {
   turnId: HostTurnId;
   admitted: boolean;
+  executionEnded?: boolean;
   compact: boolean;
   baseline: Set<string>;
   live: Map<string, HostItem>;
@@ -96,10 +95,10 @@ export function v2Capabilities(catalog: HarnessModelCatalog): HarnessSessionCapa
   };
 }
 
-/** Running v2 compactions project as cancelled in snapshots; only succeeded/failed are terminal live. */
-function isTerminalCompaction(snapshot: HostItemSnapshot): boolean {
+/** Running tools and compactions have a cancelled outcome in cold history. */
+function isSettledDuringTurn(snapshot: HostItemSnapshot): boolean {
   return (
-    snapshot.item.type === "contextCompaction" &&
+    (snapshot.item.type === "contextCompaction" || snapshot.item.type === "toolExecution") &&
     (snapshot.outcome.status === "succeeded" || snapshot.outcome.status === "failed")
   );
 }
@@ -124,6 +123,7 @@ export class V2Session implements HarnessSession {
   readonly outputs = this.#channel.outputs;
   readonly #abort = new AbortController();
   #active: ActiveTurn | undefined;
+  #backgroundRunning = false;
   #closed = false;
   #closePromise: Promise<void> | undefined;
   #pump: Promise<void> | undefined;
@@ -131,6 +131,7 @@ export class V2Session implements HarnessSession {
   #timer: ReturnType<typeof setInterval> | undefined;
   #configuring = false;
   #cacheHitRatePercent: number | undefined;
+  #context: ReturnType<typeof v2ContextUsage>;
   /** Assistant messages already published as usage requests. */
   readonly #meteredMessages = new Set<string>();
 
@@ -138,11 +139,11 @@ export class V2Session implements HarnessSession {
     readonly client: OpenCodeClient,
     readonly connection: Pick<V2Connection, "options" | "close">,
     private info: SessionInfo,
-    private models: OpenCodeModelCatalogSnapshot,
+    private models: V2ModelCatalog,
     readonly policy: HarnessExecutionPolicy,
     readonly limit: number,
     readonly onClosed: () => void,
-    readonly refreshModels?: () => Promise<OpenCodeModelCatalogSnapshot>,
+    readonly refreshModels?: () => Promise<V2ModelCatalog>,
   ) {
     this.initialState = v2State(info, models, policy);
     this.initialUsage = v2Usage(info);
@@ -188,6 +189,15 @@ export class V2Session implements HarnessSession {
     this.#timer = setInterval(() => {
       void this.#refresh();
     }, 400);
+  }
+
+  hasBackgroundWork(): boolean {
+    return !this.#closed && this.#backgroundRunning;
+  }
+
+  async readBackgroundWork(): Promise<boolean> {
+    // Native execution can start before its event reaches the idle-release check.
+    return !this.#closed && Boolean((await this.client.session.active())[this.info.id]);
   }
 
   async readSnapshot() {
@@ -427,7 +437,23 @@ export class V2Session implements HarnessSession {
       return;
     if (event.type === "session.renamed") this.#publishTitle(event.data.title);
     const active = this.#active;
-    if (!active) return;
+    // A wake can start streaming before reconciliation reads the previous durable idle.
+    if (event.type === "session.execution.started") {
+      this.#backgroundRunning = !active || active.executionEnded === true;
+    } else if (
+      event.type === "session.execution.succeeded" ||
+      event.type === "session.execution.failed" ||
+      event.type === "session.execution.interrupted"
+    ) {
+      this.#backgroundRunning = false;
+      if (active) {
+        active.executionEnded = true;
+        void this.#refresh();
+      }
+    }
+    if (!active || active.executionEnded) {
+      return;
+    }
     if (
       FIRST_OUTPUT_EVENTS.has(event.type) &&
       "assistantMessageID" in event.data &&
@@ -470,13 +496,16 @@ export class V2Session implements HarnessSession {
   #meterUsage(messages: readonly SessionMessageInfo[], historical: boolean): boolean {
     let usable = true;
     const previousCacheHitRate = this.#cacheHitRatePercent;
+    let latestStep: HostUsageRequest | undefined;
     for (const message of messages) {
+      if (message.type === "compaction" && message.status === "completed") latestStep = undefined;
       let request;
       try {
         request = v2UsageRequest(message, historical, this.#active?.outputTiming.get(message.id));
       } catch {
         this.#active?.outputTiming.delete(message.id);
         this.#cacheHitRatePercent = undefined;
+        latestStep = undefined;
         if (this.#meteredMessages.has(message.id)) continue;
         this.#meteredMessages.add(message.id);
         if (!historical) this.#emit({ type: "usage.history", complete: false });
@@ -485,6 +514,7 @@ export class V2Session implements HarnessSession {
       }
       if (!request) continue;
       // Follow native message order, including requests already metered on an earlier refresh.
+      latestStep = request;
       this.#cacheHitRatePercent =
         request.inputTokens > 0 && request.cachedInputTokens !== undefined
           ? (request.cachedInputTokens / request.inputTokens) * 100
@@ -494,11 +524,15 @@ export class V2Session implements HarnessSession {
       this.#active?.outputTiming.delete(message.id);
       this.#emit({ type: "usage.request", request });
     }
-    if (this.#cacheHitRatePercent !== previousCacheHitRate)
-      this.#emit({
-        type: "session.usage.changed",
-        usage: this.#usage(),
-      });
+    const context = v2ContextUsage(latestStep, this.models);
+    if (
+      this.#cacheHitRatePercent !== previousCacheHitRate ||
+      context?.contextUsedTokens !== this.#context?.contextUsedTokens ||
+      context?.contextWindowTokens !== this.#context?.contextWindowTokens
+    ) {
+      this.#context = context;
+      this.#emit({ type: "session.usage.changed", usage: this.#usage() });
+    }
     return usable;
   }
 
@@ -506,7 +540,7 @@ export class V2Session implements HarnessSession {
     const usage = v2Usage(this.info);
     if (this.#cacheHitRatePercent !== undefined)
       usage.cacheHitRatePercent = this.#cacheHitRatePercent;
-    return usage;
+    return { ...usage, ...this.#context };
   }
 
   /** Replays every metered request of the native history, then declares it complete. */
@@ -547,12 +581,20 @@ export class V2Session implements HarnessSession {
     if (this.#active !== active || this.#closed) return;
     this.info = info;
     this.#meterUsage(messages, false);
-    const turns = snapshot.turns.filter((t) => !active.baseline.has(t.nativeTurnRef.nativeTurnKey));
-    if (turns.length > 1)
+    const candidates = snapshot.turns.flatMap((turn) => {
+      const key = turn.nativeTurnRef.nativeTurnKey;
+      if (active.baseline.has(key)) {
+        return [];
+      }
+      const prompt = messages.find((message) => message.id === key);
+      return prompt?.type === "synthetic" ? [] : [{ turn, prompt }];
+    });
+    if (candidates.length > 1) {
       throw new Error("Concurrent native prompts cannot be assigned to one Host Turn");
-    const turn = turns[0];
-    if (turn) {
-      const prompt = messages.find((message) => message.id === turn.nativeTurnRef.nativeTurnKey);
+    }
+    const candidate = candidates[0];
+    if (candidate) {
+      const { turn, prompt } = candidate;
       if (
         active.compact
           ? turn.input.length !== 0
@@ -564,8 +606,10 @@ export class V2Session implements HarnessSession {
       const terminal = turn.outcome.status !== "unknown";
       for (const item of turn.items) this.#projectItem(active, item, terminal, true);
       if (terminal) {
-        // A durable idle closes the execution; reject a racing external writer instead of stealing its work.
-        if ((await this.client.session.active())[info.id]) return;
+        // A later synthetic Turn owns the running execution after this Turn's durable idle.
+        if (turn === snapshot.turns.at(-1) && (await this.client.session.active())[info.id]) {
+          return;
+        }
         if (this.#active === active) this.#finish(active, turn);
         return;
       }
@@ -606,13 +650,12 @@ export class V2Session implements HarnessSession {
     if (!old) {
       active.live.set(item.itemId, item);
       this.#emit({ type: "item.started", turnId: active.turnId, item });
-      if (isTerminalCompaction(snapshot)) this.#completeItem(active, snapshot);
-      return;
     }
-    if (isTerminalCompaction(snapshot)) {
+    if (isSettledDuringTurn(snapshot)) {
       this.#completeItem(active, snapshot);
       return;
     }
+    if (!old) return;
     if ((item.type === "agentMessage" || item.type === "reasoning") && "text" in old) {
       if (old.text.startsWith(item.text) && (!durable || !terminal)) return; // Durable text can trail transient deltas.
       if (!item.text.startsWith(old.text)) {
@@ -636,17 +679,6 @@ export class V2Session implements HarnessSession {
           itemId: item.itemId,
           update: { type: "text.append", text: delta },
         });
-    } else if (
-      item.type === "toolExecution" &&
-      item.output &&
-      JSON.stringify(item) !== JSON.stringify(old)
-    ) {
-      this.#emit({
-        type: "item.updated",
-        turnId: active.turnId,
-        itemId: item.itemId,
-        update: { type: "output.replace", output: item.output },
-      });
     }
     active.live.set(item.itemId, item);
   }

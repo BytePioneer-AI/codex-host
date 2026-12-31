@@ -1,3 +1,4 @@
+import { classifyFileType } from "@deepseek-ai/dsh-client-ui-primitives";
 import { isAbsoluteWorkspacePath, pathPartsOf } from "@deepseek-ai/dsh-util-workspace-path";
 import type { ChatFileMentions } from "@deepseek-ai/dsh-client-ui-chat/client";
 
@@ -10,15 +11,19 @@ export interface InlineFileLocation {
 const HASH_LINE_SUFFIX = /#L(\d+)(?:-L(\d+))?$/u;
 const COLON_LINE_SUFFIX = /:(\d+)(?::\d+|-(\d+))?$/u;
 const WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:[/\\]/u;
-const URI_SCHEME_PREFIX = /^[A-Za-z][A-Za-z0-9+.-]*:/u;
 const MULTI_TOKEN_FILE_GAP = /\S\.(?=[\p{L}\p{N}]{0,15}\p{L})[\p{L}\p{N}]{1,16}\s/u;
 
 /**
  * Recognize local absolute or separator-qualified relative file paths with optional
  * 1-based line suffixes (`:line`, `:line:col`, `:line-endLine`, `#Lline`, `#Lline-LendLine`).
- * Directories, bare filenames, URLs, network paths, and ambiguous code stay inert.
+ * An explicit @ also permits a recognized filename without a directory.
+ * Directories, URLs, network paths, and ambiguous code stay inert.
  */
 export function parseInlineFilePath(value: string): InlineFileLocation | undefined {
+  const mention = value.startsWith("@");
+  if (mention) {
+    value = value.slice(1);
+  }
   if (
     value === "" ||
     value.trim() !== value ||
@@ -26,10 +31,10 @@ export function parseInlineFilePath(value: string): InlineFileLocation | undefin
     value.startsWith("'") ||
     value.endsWith("'") ||
     /^[/\\]{2}/u.test(value) ||
-    /\s--?[A-Za-z0-9]/u.test(value) ||
-    (URI_SCHEME_PREFIX.test(value) && !WINDOWS_DRIVE_PREFIX.test(value))
-  )
+    /\s--?[A-Za-z0-9]/u.test(value)
+  ) {
     return undefined;
+  }
 
   let path = value;
   let line: number | undefined;
@@ -48,6 +53,7 @@ export function parseInlineFilePath(value: string): InlineFileLocation | undefin
   }
 
   if (path === "" || path.trim() !== path) return undefined;
+  // Reject URI schemes after stripping a possible filename:line suffix.
   const withoutDrive = WINDOWS_DRIVE_PREFIX.test(path) ? path.slice(2) : path;
   if (
     withoutDrive.includes(":") ||
@@ -58,10 +64,17 @@ export function parseInlineFilePath(value: string): InlineFileLocation | undefin
 
   if (!isAbsoluteWorkspacePath(path)) {
     const sepIndex = path.search(/[/\\]/u);
-    if (sepIndex <= 0) return undefined;
-    const firstSegment = path.slice(0, sepIndex);
-    if (firstSegment.startsWith("-") || firstSegment.startsWith("@") || /[\s=]/u.test(firstSegment))
+    if (sepIndex === 0 || (sepIndex < 0 && !mention)) {
       return undefined;
+    }
+    const firstSegment = sepIndex < 0 ? path : path.slice(0, sepIndex);
+    if (
+      firstSegment.startsWith("-") ||
+      firstSegment.startsWith("@") ||
+      /[\s=]/u.test(firstSegment)
+    ) {
+      return undefined;
+    }
   }
 
   const name = path.split(/[/\\]/u).at(-1) ?? "";
@@ -69,6 +82,14 @@ export function parseInlineFilePath(value: string): InlineFileLocation | undefin
   if (dot <= 0) return undefined;
   const extension = name.slice(dot + 1);
   if (!/^[\p{L}\p{N}]{1,16}$/u.test(extension) || !/\p{L}/u.test(extension)) return undefined;
+
+  // A dotted handle or a scoped package such as @types/lodash.merge can
+  // look like a file. Require a known suffix for these ambiguous spellings.
+  if (mention && /^[^/\\]+(?:\/[^/\\]+)?$/u.test(path)) {
+    if (path.includes("@") || (classifyFileType(name) === "other" && !/^txt$/iu.test(extension))) {
+      return undefined;
+    }
+  }
 
   return line === undefined
     ? { path }

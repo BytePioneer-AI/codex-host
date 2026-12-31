@@ -1,10 +1,12 @@
 import {
+  codexAccountPlanTypeSchema,
   formatAccountBalance,
   type AccountBalanceSnapshot,
   type AccountCreditsSnapshot,
   type CodexAccountSummary,
   type HarnessAuthParams,
   type HarnessAccountListResult,
+  type HarnessAccountSnapshot,
   type HarnessAuthStatus,
   type HarnessId,
   type HarnessPluginDescriptor,
@@ -16,6 +18,7 @@ import { accountDisplayText } from "./account-privacy.js";
 import { resolveCachedQuotaSummary } from "./harness-auth.js";
 import {
   accountUsageColumnLabel,
+  codexUsageFilter,
   renderAccountCreditBalanceBadge,
   renderAccountResetCredits,
   renderAccountUsageGrid,
@@ -23,11 +26,14 @@ import {
   type AccountUsageViewState,
 } from "./accounts-usage.js";
 import { createRendererSettingsIcon } from "./icons.js";
+import type { RowQuotaRefresh } from "./accounts-quota-refresh.js";
+import type { AccountGroupDisclosure } from "./accounts-group-disclosure.js";
 import type { RendererSettingsMessages } from "./localization.js";
 
 let resetDetailsSequence = 0;
 
-export type HarnessAccountRowData = HarnessAccountListResult["accounts"][number];
+export type HarnessAccountRowData = HarnessAccountListResult["accounts"][number] &
+  HarnessAccountSnapshot;
 
 export interface UnifiedExternalAccountRow {
   readonly key: string;
@@ -53,11 +59,94 @@ export interface UnifiedExternalAccountRow {
   readonly importLookupLabel: string;
 }
 
+export function filterAccountRows(
+  query: string,
+  accounts: readonly CodexAccountSummary[],
+  standby: readonly UnifiedExternalAccountRow[],
+  external: readonly UnifiedExternalAccountRow[],
+  currentAccountId: string | null,
+  devices?: {
+    sources: string;
+    harnessSources?: ReadonlyMap<string, string>;
+    rows: UnifiedExternalAccountRow[];
+  },
+) {
+  const matches = (value: string) => !query || value.toLocaleLowerCase().includes(query);
+  const matchesExternal = (item: UnifiedExternalAccountRow) =>
+    matches(
+      `${item.harnessName} ${item.displayName} ${item.plan ?? ""} ${item.provider ?? ""} ${devices?.harnessSources?.get(item.key) ?? ""}`,
+    );
+  const visibleAccounts = accounts.filter((account) => {
+    const sources = account.accountId === currentAccountId ? devices?.sources : "";
+    return matches(
+      `Codex ${account.email ?? ""} ${account.label} ${accountPlanLabel(account.planType) ?? ""} ${sources ?? ""}`,
+    );
+  });
+  const visibleCodexStandbyRows = standby.filter((item) =>
+    matches(`Codex ${item.displayName} ${item.plan ?? ""}`),
+  );
+  const visibleExternalRows = external.filter(matchesExternal);
+  const remoteRows = devices?.rows.filter(matchesExternal) ?? [];
+  return {
+    visibleAccounts,
+    visibleCodexStandbyRows,
+    visibleExternalRows,
+    remoteRows,
+    empty:
+      !visibleAccounts.length &&
+      !visibleCodexStandbyRows.length &&
+      !visibleExternalRows.length &&
+      !remoteRows.length,
+    count: accounts.length + standby.length + external.length + (devices?.rows.length ?? 0),
+  };
+}
+
 function formatSnapshotTimestamp(iso: string): string | null {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return null;
   const pad = (n: number): string => String(n).padStart(2, "0");
   return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function formatCodexSlotPlan(plan: string | undefined): string | null {
+  if (!plan) return null;
+  const parsed = codexAccountPlanTypeSchema.safeParse(plan.toLowerCase());
+  if (parsed.success) return accountPlanLabel(parsed.data);
+  return plan;
+}
+
+export function buildCodexStandbyRows(
+  codexHarnessId: HarnessId,
+  codexAuthStatus: HarnessAuthStatus | undefined,
+  hasLiveCodexAccount: boolean,
+): UnifiedExternalAccountRow[] {
+  if (!codexAuthStatus || codexAuthStatus.accounts.length === 0) return [];
+  const slots = hasLiveCodexAccount
+    ? codexAuthStatus.accounts.filter(
+        (account) => !(account.active || account.id === codexAuthStatus.activeAccountId),
+      )
+    : [...codexAuthStatus.accounts];
+  return slots.map((account) => ({
+    key: `codex:auth:${account.id}`,
+    harnessId: codexHarnessId,
+    harnessName: "Codex",
+    authStatus: codexAuthStatus,
+    accountId: account.id,
+    displayName: account.email ?? account.label,
+    plan: formatCodexSlotPlan(account.plan),
+    provider: null,
+    authKind: account.authKind,
+    isCurrent: false,
+    isSecondarySlot: true,
+    canSwitch: account.switchable !== false,
+    canRemove: account.removable !== false,
+    showOverflowMenu: false,
+    cachedQuotaSummary: account.cachedQuotaSummary ?? null,
+    ...(account.cachedCredits ? { cachedCredits: account.cachedCredits } : {}),
+    ...(account.cachedBalance ? { cachedBalance: account.cachedBalance } : {}),
+    ...(account.cachedQuotaUpdatedAt ? { cachedQuotaUpdatedAt: account.cachedQuotaUpdatedAt } : {}),
+    importLookupLabel: account.email ?? account.label,
+  }));
 }
 
 export function accountPlanLabel(planType: CodexAccountSummary["planType"]): string | null {
@@ -195,6 +284,7 @@ function createAccountPerson(
     quotaPaused?: boolean;
     mark: HTMLElement | null;
     hideAgentLabel?: boolean;
+    deviceSources?: string | undefined;
     extras?: readonly (HTMLElement | null | undefined)[];
   },
 ): HTMLElement {
@@ -262,6 +352,12 @@ function createAccountPerson(
 
   identity.append(title);
   if (metadata.childElementCount > 0) identity.append(metadata);
+  if (input.deviceSources) {
+    const devices = document.createElement("div");
+    devices.className = "settings-account-devices";
+    devices.textContent = input.deviceSources;
+    identity.append(devices);
+  }
 
   const presentExtras = (input.extras ?? []).filter((item): item is HTMLElement => Boolean(item));
   if (presentExtras.length > 0) {
@@ -295,6 +391,55 @@ function renderBalanceReadout(
     : messages.accountBalanceRemaining;
   root.append(amount, caption);
   return root;
+}
+
+function appendQuotaRefresh(
+  actions: HTMLElement,
+  quota: HTMLElement,
+  shownName: string,
+  refresh: RowQuotaRefresh,
+  hasQuota: boolean,
+  hideEmails: boolean,
+  messages: RendererSettingsMessages["harnessAuth"],
+): void {
+  const document = actions.ownerDocument;
+  const { harnessId, accountId, feedback } = refresh;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "settings-account-refresh-slot-btn";
+  button.dataset.accountsRefreshHarness = harnessId;
+  button.dataset.accountsRefreshSlot = accountId;
+  button.dataset.accountFocus = `refresh:${harnessId}:${accountId}`;
+  button.dataset.loading = String(feedback?.state === "loading");
+  button.title = messages.refreshQuota;
+  button.setAttribute("aria-label", `${messages.refreshQuota}: ${shownName}`);
+  button.disabled = refresh.disabled;
+  const icon = document.createElement("span");
+  icon.append(createRendererSettingsIcon("refresh", 14));
+  button.append(icon);
+  button.addEventListener("click", refresh.run);
+  actions.append(button);
+
+  if (!feedback) return;
+  const status = document.createElement("div");
+  status.className = "settings-account-refresh-result";
+  status.dataset.state = feedback.state;
+  status.setAttribute("role", "status");
+  if (feedback.state === "error") {
+    status.textContent = messages.quotaRefreshFailed.replace("{reason}", () =>
+      accountDisplayText(feedback.reason, hideEmails),
+    );
+    if (hasQuota) {
+      const previous = document.createElement("span");
+      previous.className = "settings-account-previous-result";
+      previous.textContent = messages.quotaPreviousResult;
+      status.append(" ", previous);
+    }
+  } else {
+    status.textContent =
+      feedback.state === "loading" ? messages.quotaRefreshing : messages.quotaRefreshed;
+  }
+  quota.append(status);
 }
 
 function buildProbeToggleButton(
@@ -359,6 +504,7 @@ export function renderCodexAccountRow(
   messages: RendererSettingsMessages,
   input: {
     current: boolean;
+    deviceSources?: string | undefined;
     usage: AccountUsageViewState | undefined;
     display: AccountUsageDisplay;
     resetExpanded: boolean;
@@ -369,6 +515,7 @@ export function renderCodexAccountRow(
     importAction?: HTMLElement | null;
     hideEmails?: boolean;
     quotaProbePaused?: boolean;
+    quotaRefresh?: RowQuotaRefresh | undefined;
     probeKey?: string;
     onToggleQuotaProbe?: () => void;
     grouped?: boolean;
@@ -458,6 +605,7 @@ export function renderCodexAccountRow(
     quotaPaused: Boolean(input.quotaProbePaused),
     mark,
     hideAgentLabel: Boolean(input.grouped),
+    deviceSources: input.deviceSources,
     extras: [creditBalanceBadge, reset?.summary, input.importAction, inlineResume],
   });
 
@@ -471,11 +619,22 @@ export function renderCodexAccountRow(
           messages,
           input.display,
           input.onRetry,
-          account.planType === "pro" ? "weekly-only" : "all",
+          codexUsageFilter(account),
         );
 
   const actions = document.createElement("div");
   actions.className = "settings-account-row__actions";
+  if (input.quotaRefresh) {
+    appendQuotaRefresh(
+      actions,
+      quota,
+      name,
+      input.quotaRefresh,
+      input.usage?.status === "ready",
+      Boolean(input.hideEmails),
+      messages.harnessAuth,
+    );
+  }
   if (hasOverflow && input.onOpenOverflow) {
     actions.append(
       buildOverflowButton(
@@ -500,7 +659,7 @@ export function renderCodexAccountRow(
         onToggle: input.onToggleQuotaProbe,
       }),
     );
-  } else {
+  } else if (!input.quotaRefresh) {
     actions.setAttribute("aria-hidden", "true");
   }
 
@@ -635,8 +794,6 @@ function buildSlotControls(
   messages: RendererSettingsMessages,
   input: {
     pendingAction: HarnessAuthParams | undefined;
-    quotaProbePaused?: boolean;
-    onRefreshAccount?: (accountId: string) => void;
     onSwitchAccount?: (accountId: string) => void;
     onRemoveAccount?: (accountId: string) => void;
   },
@@ -645,22 +802,13 @@ function buildSlotControls(
   const accountId = item.accountId;
   if (!authStatus || authStatus.mode === "external-app" || !accountId) return null;
 
-  const canRefreshCodexStandby =
-    item.harnessId !== "codex" || (item.authKind === "chatgpt" && !authStatus.error);
-  const showRefresh = Boolean(
-    !input.quotaProbePaused &&
-    canRefreshCodexStandby &&
-    item.isSecondarySlot &&
-    authStatus.mode === "single-slot" &&
-    input.onRefreshAccount,
-  );
   const showSwitch = Boolean(item.canSwitch && input.onSwitchAccount);
   const showRemove = Boolean(
     item.canRemove &&
     input.onRemoveAccount &&
     (item.isSecondarySlot || !item.isCurrent || authStatus.mode === "coexistence"),
   );
-  if (!showRefresh && !showSwitch && !showRemove) return null;
+  if (!showSwitch && !showRemove) return null;
 
   const controls = document.createElement("div");
   controls.className = "settings-account-slot__controls";
@@ -707,28 +855,6 @@ function buildSlotControls(
         input.onSwitchAccount?.(accountId);
       });
       controls.append(switchBtn);
-    }
-
-    if (showRefresh) {
-      const refreshBtn = document.createElement("button");
-      refreshBtn.type = "button";
-      refreshBtn.className = "settings-account-refresh-slot-btn";
-      refreshBtn.dataset.accountsRefreshHarness = item.harnessId;
-      refreshBtn.dataset.accountsRefreshSlot = accountId;
-      refreshBtn.dataset.accountFocus = `harness:${item.key}:refresh`;
-      refreshBtn.dataset.loading = String(
-        input.pendingAction?.action === "status" &&
-          input.pendingAction.refresh &&
-          input.pendingAction.accountId === accountId,
-      );
-      refreshBtn.title = messages.harnessAuth.refreshQuota;
-      refreshBtn.setAttribute("aria-label", `${messages.harnessAuth.refreshQuota}: ${shownName}`);
-      refreshBtn.disabled = Boolean(input.pendingAction);
-      refreshBtn.append(createRendererSettingsIcon("refresh", 13));
-      refreshBtn.addEventListener("click", () => {
-        input.onRefreshAccount?.(accountId);
-      });
-      controls.append(refreshBtn);
     }
 
     if (showRemove) {
@@ -819,9 +945,10 @@ export function renderExternalAccountRow(
     grouped?: boolean;
     quotaProbePaused?: boolean;
     probeKey?: string;
+    deviceSources?: string | undefined;
     scopeOrder?: ReadonlyMap<string, number>;
     importAction?: HTMLElement | null;
-    onRefreshAccount?: (accountId: string) => void;
+    quotaRefresh?: RowQuotaRefresh | undefined;
     onSwitchAccount?: (accountId: string) => void;
     onRemoveAccount?: (accountId: string) => void;
     onToggleQuotaProbe?: () => void;
@@ -906,6 +1033,7 @@ export function renderExternalAccountRow(
     quotaPaused: Boolean(input.quotaProbePaused),
     mark: logo,
     hideAgentLabel: Boolean(input.grouped),
+    deviceSources: input.deviceSources,
     extras: [
       creditBalanceBadge,
       standbyReset?.summary,
@@ -923,6 +1051,17 @@ export function renderExternalAccountRow(
 
   const actions = document.createElement("div");
   actions.className = "settings-account-row__actions";
+  if (input.quotaRefresh) {
+    appendQuotaRefresh(
+      actions,
+      quota,
+      shownName,
+      input.quotaRefresh,
+      hasQuotaReadout,
+      Boolean(input.hideEmails),
+      messages.harnessAuth,
+    );
+  }
   if (hasOverflow && input.onOpenOverflow) {
     actions.append(
       buildOverflowButton(
@@ -943,7 +1082,7 @@ export function renderExternalAccountRow(
         onToggle: input.onToggleQuotaProbe,
       }),
     );
-  } else {
+  } else if (!input.quotaRefresh) {
     actions.setAttribute("aria-hidden", "true");
   }
 
@@ -967,19 +1106,53 @@ export function renderExternalAccountRow(
   return row;
 }
 
+function renderGroupCount(
+  document: Document,
+  messages: RendererSettingsMessages,
+  harnessId: string,
+  harnessName: string,
+  count: number,
+  input: AccountGroupDisclosure,
+): HTMLElement {
+  const text = messages.harnessAuth.accountsCountBadge.replace("{count}", String(count));
+  if (!input.onToggleCollapsed) {
+    const countEl = document.createElement("span");
+    countEl.className = "settings-account-group__count";
+    countEl.textContent = text;
+    return countEl;
+  }
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "settings-account-group__count settings-account-group__count-btn";
+  toggle.dataset.accountFocus = `${harnessId}:group:toggle`;
+  toggle.setAttribute("aria-expanded", String(!input.collapsed));
+  const action = input.collapsed
+    ? messages.harnessAuth.accountGroupExpand
+    : messages.harnessAuth.accountGroupCollapse;
+  toggle.setAttribute("aria-label", action.replace("{harness}", harnessName));
+  const label = document.createElement("span");
+  label.textContent = text;
+  const chevron = createRendererSettingsIcon("chevron-down", 11);
+  chevron.classList.add("settings-account-group__chevron");
+  toggle.append(label, chevron);
+  toggle.addEventListener("click", input.onToggleCollapsed);
+  return toggle;
+}
+
 export function renderExternalAccountGroup(
   document: Document,
   items: readonly UnifiedExternalAccountRow[],
   messages: RendererSettingsMessages,
-  input: {
+  input: AccountGroupDisclosure & {
     display: AccountUsageDisplay;
     hideEmails: boolean;
     pendingAction: HarnessAuthParams | undefined;
     importActionFor?: (item: UnifiedExternalAccountRow, index: number) => HTMLElement | null;
     isQuotaProbePaused?: (item: UnifiedExternalAccountRow) => boolean;
     probeKeyFor?: (item: UnifiedExternalAccountRow) => string;
+    deviceSourcesFor?: (item: UnifiedExternalAccountRow) => string | undefined;
     onToggleQuotaProbe?: (item: UnifiedExternalAccountRow) => void;
-    onRefreshAccount?: (accountId: string) => void;
+    quotaRefreshFor?: (item: UnifiedExternalAccountRow) => RowQuotaRefresh | undefined;
     onSwitchAccount?: (accountId: string) => void;
     onRemoveAccount?: (accountId: string) => void;
     onOpenOverflow?: (anchor: HTMLButtonElement) => void;
@@ -989,6 +1162,7 @@ export function renderExternalAccountGroup(
   const group = document.createElement("section");
   group.className = "settings-account-group";
   group.dataset.harnessGroup = lead.harnessId;
+  if (input.collapsed) group.dataset.collapsed = "true";
   group.setAttribute("aria-label", lead.harnessName);
 
   const head = document.createElement("div");
@@ -1030,13 +1204,9 @@ export function renderExternalAccountGroup(
     titleWrap.append(providerEl);
   }
 
-  const countEl = document.createElement("span");
-  countEl.className = "settings-account-group__count";
-  countEl.textContent = messages.harnessAuth.accountsCountBadge.replace(
-    "{count}",
-    String(items.length),
+  titleWrap.append(
+    renderGroupCount(document, messages, lead.harnessId, lead.harnessName, items.length, input),
   );
-  titleWrap.append(countEl);
 
   identity.append(logo, titleWrap);
 
@@ -1058,6 +1228,8 @@ export function renderExternalAccountGroup(
   }
 
   head.append(identity, actions);
+  group.append(head);
+  if (input.collapsed) return group;
 
   const slots = document.createElement("div");
   slots.className = "settings-account-group__slots";
@@ -1074,29 +1246,29 @@ export function renderExternalAccountGroup(
         isSibling: index > 0,
         grouped: true,
         quotaProbePaused: input.isQuotaProbePaused?.(item) ?? false,
+        deviceSources: input.deviceSourcesFor?.(item),
         ...(probeKey ? { probeKey } : {}),
         ...(scopeOrder ? { scopeOrder } : {}),
         ...(input.onToggleQuotaProbe
           ? { onToggleQuotaProbe: () => input.onToggleQuotaProbe?.(item) }
           : {}),
         importAction: input.importActionFor?.(item, index) ?? null,
-        ...(input.onRefreshAccount ? { onRefreshAccount: input.onRefreshAccount } : {}),
+        quotaRefresh: input.quotaRefreshFor?.(item),
         ...(input.onSwitchAccount ? { onSwitchAccount: input.onSwitchAccount } : {}),
         ...(input.onRemoveAccount ? { onRemoveAccount: input.onRemoveAccount } : {}),
       }),
     );
   });
 
-  group.append(head, slots);
+  group.append(slots);
   return group;
 }
 
 export function renderCodexAccountGroup(
   document: Document,
   messages: RendererSettingsMessages,
-  input: {
+  input: AccountGroupDisclosure & {
     totalCount: number;
-    collapsed: boolean;
     pendingAction: HarnessAuthParams | undefined;
     notice?: string | null;
     activeRows: readonly HTMLElement[];
@@ -1105,9 +1277,9 @@ export function renderCodexAccountGroup(
     hideEmails: boolean;
     isQuotaProbePaused?: (item: UnifiedExternalAccountRow) => boolean;
     probeKeyFor?: (item: UnifiedExternalAccountRow) => string;
+    deviceSourcesFor?: (item: UnifiedExternalAccountRow) => string | undefined;
     onToggleQuotaProbe?: (item: UnifiedExternalAccountRow) => void;
-    onToggleCollapsed?: () => void;
-    onRefreshAccount?: (accountId: string) => void;
+    quotaRefreshFor?: (item: UnifiedExternalAccountRow) => RowQuotaRefresh | undefined;
     onSwitchAccount?: (accountId: string) => void;
     onRemoveAccount?: (accountId: string) => void;
     onOpenOverflow?: (anchor: HTMLButtonElement) => void;
@@ -1140,38 +1312,7 @@ export function renderCodexAccountGroup(
   nameEl.translate = false;
   titleWrap.append(nameEl);
 
-  const countText = messages.harnessAuth.accountsCountBadge.replace(
-    "{count}",
-    String(input.totalCount),
-  );
-  if (input.onToggleCollapsed && input.standbyItems.length > 0) {
-    const toggleBtn = document.createElement("button");
-    toggleBtn.type = "button";
-    toggleBtn.className = "settings-account-group__count settings-account-group__count-btn";
-    toggleBtn.dataset.codexSlotsToggle = "true";
-    toggleBtn.dataset.accountFocus = "codex:group:toggle";
-    toggleBtn.setAttribute("aria-expanded", String(!input.collapsed));
-    toggleBtn.setAttribute(
-      "aria-label",
-      input.collapsed
-        ? messages.harnessAuth.codexSlotsExpand
-        : messages.harnessAuth.codexSlotsCollapse,
-    );
-    const labelSpan = document.createElement("span");
-    labelSpan.textContent = countText;
-    const chevron = createRendererSettingsIcon("chevron-down", 11);
-    chevron.classList.add("settings-account-group__chevron");
-    toggleBtn.append(labelSpan, chevron);
-    toggleBtn.addEventListener("click", () => {
-      input.onToggleCollapsed?.();
-    });
-    titleWrap.append(toggleBtn);
-  } else {
-    const countEl = document.createElement("span");
-    countEl.className = "settings-account-group__count";
-    countEl.textContent = countText;
-    titleWrap.append(countEl);
-  }
+  titleWrap.append(renderGroupCount(document, messages, "codex", "Codex", input.totalCount, input));
 
   identity.append(logo, titleWrap);
 
@@ -1197,6 +1338,18 @@ export function renderCodexAccountGroup(
   if (input.notice) {
     group.append(createCodexNoticeBanner(document, input.notice));
   }
+  if (input.collapsed) {
+    // The rows already apply probe-paused and usage-state rules. Preserve the first
+    // visible usage error: its existing Retry handler refreshes all active Codex accounts.
+    const usageError = input.activeRows
+      .map((row) => row.querySelector<HTMLElement>('.settings-account-quotas[data-state="error"]'))
+      .find((quota) => quota !== null);
+    if (usageError) {
+      usageError.classList.add("settings-account-codex-notice");
+      group.append(usageError);
+    }
+    return group;
+  }
 
   const slots = document.createElement("div");
   slots.className = "settings-account-group__slots";
@@ -1205,28 +1358,27 @@ export function renderCodexAccountGroup(
     slots.append(row);
   }
 
-  if (!input.collapsed) {
-    input.standbyItems.forEach((item, index) => {
-      const probeKey = input.probeKeyFor?.(item);
-      slots.append(
-        renderExternalAccountRow(document, item, messages, {
-          display: input.display,
-          hideEmails: input.hideEmails,
-          pendingAction: input.pendingAction,
-          isSibling: input.activeRows.length > 0 || index > 0,
-          grouped: true,
-          quotaProbePaused: input.isQuotaProbePaused?.(item) ?? false,
-          ...(probeKey ? { probeKey } : {}),
-          ...(input.onToggleQuotaProbe
-            ? { onToggleQuotaProbe: () => input.onToggleQuotaProbe?.(item) }
-            : {}),
-          ...(input.onRefreshAccount ? { onRefreshAccount: input.onRefreshAccount } : {}),
-          ...(input.onSwitchAccount ? { onSwitchAccount: input.onSwitchAccount } : {}),
-          ...(input.onRemoveAccount ? { onRemoveAccount: input.onRemoveAccount } : {}),
-        }),
-      );
-    });
-  }
+  input.standbyItems.forEach((item, index) => {
+    const probeKey = input.probeKeyFor?.(item);
+    slots.append(
+      renderExternalAccountRow(document, item, messages, {
+        display: input.display,
+        hideEmails: input.hideEmails,
+        pendingAction: input.pendingAction,
+        isSibling: input.activeRows.length > 0 || index > 0,
+        grouped: true,
+        quotaProbePaused: input.isQuotaProbePaused?.(item) ?? false,
+        deviceSources: input.deviceSourcesFor?.(item),
+        ...(probeKey ? { probeKey } : {}),
+        ...(input.onToggleQuotaProbe
+          ? { onToggleQuotaProbe: () => input.onToggleQuotaProbe?.(item) }
+          : {}),
+        quotaRefresh: input.quotaRefreshFor?.(item),
+        ...(input.onSwitchAccount ? { onSwitchAccount: input.onSwitchAccount } : {}),
+        ...(input.onRemoveAccount ? { onRemoveAccount: input.onRemoveAccount } : {}),
+      }),
+    );
+  });
 
   if (slots.childElementCount > 0) {
     group.append(slots);

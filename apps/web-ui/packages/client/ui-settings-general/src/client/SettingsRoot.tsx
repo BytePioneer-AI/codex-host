@@ -41,7 +41,6 @@ import {
   IconSettingsOutlineMedium,
   IconSettingsRemoteOutline,
   IconSettingsResourcesOutline,
-  IconSettingsSponsorOutline,
   IconSettingsUpdatesOutline,
   IconSettingsUsageOutline,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -53,6 +52,8 @@ import { filterSettingsGroups, type SettingsNavGroupBucket } from "./settings-se
 import { GeneralItemRenderProvider } from "./general-item-context.ts";
 import css from "./SettingsRoot.module.css";
 import { DesktopUpdateIndicator } from "./DesktopUpdateIndicator.tsx";
+import { NativeSettingsHost } from "./NativeSettingsHost.tsx";
+import { getNativeSettingsBridge } from "./native-settings.ts";
 
 const RECOVERY_CONFIRMATION_MS = 2_000;
 const SETTINGS_MODAL_EXIT_MS = 140;
@@ -104,8 +105,6 @@ function renderNavIcon(row: SettingsSectionRow) {
       return <IconSettingsUpdatesOutline className={css.navIcon} size={16} />;
     case "about":
       return <IconSettingsAboutOutline className={css.navIcon} size={16} />;
-    case "sponsor":
-      return <IconSettingsSponsorOutline className={css.navIcon} size={16} />;
     case "extensions":
       return <IconSettingsExtensionsOutline className={css.navIcon} size={16} />;
     default:
@@ -439,7 +438,19 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
     SETTINGS_MODAL_EXIT_MS,
   );
   const shortcut = useShortcuts((rows) => rows.find((row) => row.id === "settings.open"));
+  const [nativeSettings] = useState(getNativeSettingsBridge);
   const { close, openSection } = actions;
+  const handleSelectSection = useCallback(
+    (id: string) => {
+      delete document.documentElement.dataset.codexhostSettingsScrollTarget;
+      actions.select(id);
+    },
+    [actions],
+  );
+  const handleClose = useCallback(() => {
+    delete document.documentElement.dataset.codexhostSettingsScrollTarget;
+    close();
+  }, [close]);
   useEffect(() => {
     const consumeHashSection = (): void => {
       const hash = window.location.hash;
@@ -448,8 +459,16 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
           ? "codexhost-connect-devices"
           : hash === "#updates"
             ? "codexhost-updates"
-            : null;
+            : hash === "#about" || hash === "#sponsor"
+              ? "codexhost-about"
+              : null;
       if (targetSection === null) return;
+      if (hash === "#sponsor") {
+        document.documentElement.dataset.codexhostSettingsScrollTarget = "sponsor";
+        window.dispatchEvent(new Event("codexhost:settings-scroll-target"));
+      } else {
+        delete document.documentElement.dataset.codexhostSettingsScrollTarget;
+      }
       openSection(targetSection);
       const url = new URL(window.location.href);
       url.hash = "";
@@ -475,6 +494,7 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
   // freshly localized text on locale change, and the trigger/header/close
   // seats re-render through their own outlets' subscriptions.
   const rows = useSections((s) => s);
+  const nativeGroups = useMemo(() => groupSections(rows, t), [rows, t]);
   const desktopUpdate = useDesktopUpdate((state) => state);
   const connectionState = useConnectionState((state) => state);
   const previousConnectionState = useRef(connectionState);
@@ -647,18 +667,31 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
           onOpen={openDesktopUpdate}
         />
       </div>
-      {panelMounted && (
-        <SettingsPanel
-          open={open}
-          leaving={panelLeaving}
-          rows={rows}
-          t={t}
-          renderSlot={renderSlot}
-          activeId={activeId}
-          onSelect={actions.select}
-          onClose={close}
-        />
-      )}
+      {nativeSettings !== undefined
+        ? open && (
+            <NativeSettingsHost
+              bridge={nativeSettings}
+              groups={nativeGroups}
+              t={t}
+              renderSlot={renderSlot}
+              activeId={activeId}
+              onSelect={handleSelectSection}
+              onIndex={actions.open}
+              onClose={handleClose}
+            />
+          )
+        : panelMounted && (
+            <SettingsPanel
+              open={open}
+              leaving={panelLeaving}
+              rows={rows}
+              t={t}
+              renderSlot={renderSlot}
+              activeId={activeId}
+              onSelect={handleSelectSection}
+              onClose={handleClose}
+            />
+          )}
       {/* Dialog chrome and `#root` inert ownership live inside each step's
           visible branch. A step still deciding (private facts loading)
           renders null, so nothing paints or blocks while it decides. */}

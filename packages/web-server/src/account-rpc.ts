@@ -20,11 +20,13 @@ import {
   loadOrCreateAccountConnectIdentity,
   serveAccountConnectPairHttp,
   type AccountConnectPairHandler,
+  type AccountConnectIdentity,
 } from "./account-connect-pair.ts";
 import {
   AccountDevicePairingService,
   type AccountDevicePairingOptions,
 } from "./account-device-pairing.ts";
+import { isSshPeerRecord, type PeerRecord } from "./peer-host-store.ts";
 import type { Settings } from "./settings.ts";
 import type { DataDir } from "./store.ts";
 import { CloudSyncEngine } from "./sync-engine.ts";
@@ -32,6 +34,7 @@ import type { EventHub, RpcRegistry } from "./transport.ts";
 
 export interface WebAccountServices {
   readonly accountClient: AccountClient;
+  readonly connectIdentity?: AccountConnectIdentity | undefined;
   readonly syncEngine: CloudSyncEngine;
   readonly devicePairing?: AccountDevicePairingService | undefined;
   readonly accountConnectPair?: AccountConnectPairHandler | undefined;
@@ -89,7 +92,10 @@ export function createPeerPairingBridgeOptions(
       options?: { allowSameAccountUpdate?: boolean },
     ): Promise<unknown>;
     allPeerClients(): readonly {
-      record: { peerId: string; nodeId?: string | undefined; enabled: boolean };
+      record: Pick<
+        PeerRecord,
+        "peerId" | "nodeId" | "enabled" | "transportKind" | "ssh" | "origin"
+      >;
       manifest?: { nodeId?: string | undefined } | undefined;
       isHttpReady: boolean;
     }[];
@@ -116,12 +122,15 @@ export function createPeerPairingBridgeOptions(
       peerManager.allPeerClients().map((c) => ({
         peerId: c.record.peerId,
         nodeId: c.manifest?.nodeId ?? c.record.nodeId,
+        isSsh: isSshPeerRecord(c.record),
         online: c.record.enabled ? c.isHttpReady : false,
         enabled: c.record.enabled,
       })),
     removePairedPeerByNodeId: (nodeId) => {
       for (const c of peerManager.allPeerClients()) {
-        if ((c.manifest?.nodeId ?? c.record.nodeId) === nodeId) peerManager.remove(c.record.peerId);
+        if ((c.manifest?.nodeId ?? c.record.nodeId) !== nodeId || isSshPeerRecord(c.record))
+          continue;
+        peerManager.remove(c.record.peerId);
       }
     },
     onDevicesObserved: (devices) => {
@@ -236,6 +245,7 @@ export function createWebAccountServices(options: {
     accountClient,
     syncEngine,
     ...(devicePairing ? { devicePairing } : {}),
+    connectIdentity,
     ...(accountConnectPair ? { accountConnectPair } : {}),
   };
 }

@@ -12,7 +12,10 @@ import {
 
 import {
   clearAccountsPageSnapshot,
+  writeAccountsPageSnapshot,
   clearPausedAccountProbes,
+  codexAccountProbeKey,
+  writePausedAccountProbes,
 } from "../../src/settings/accounts-cache.js";
 import { openAccountSwitcherPopover } from "../../src/settings/accounts-auth-overlays.js";
 import {
@@ -20,6 +23,7 @@ import {
   type AccountsSettingsPageOptions,
   type RendererCodexAccountClient,
 } from "../../src/settings/accounts-page.js";
+import { mountDeviceQuota } from "../../src/settings/device-quota.js";
 import { mountHarnessAuthPanel } from "../../src/settings/harness-auth.js";
 import { rendererSettingsMessages } from "../../src/settings/localization.js";
 
@@ -102,7 +106,7 @@ function createCodexMultiSlotStatus(overrides: Partial<HarnessAuthStatus> = {}):
 
 function createLiveCodexList(
   email = "alice@example.com",
-  planType: "team" | "plus" = "team",
+  planType: "team" | "plus" | "pro" = "team",
   accountId = "acct-alice",
 ): CodexAccountListResult {
   return {
@@ -150,11 +154,17 @@ function mountPage(
   options?: {
     locale?: "zh-CN" | "en";
     pageOptions?: AccountsSettingsPageOptions;
+    pausedCodexId?: string;
+    cachedCodex?: CodexAccountListResult;
     diagnosticsAgents?: readonly { agent: "claude-code"; availability: "ready"; error: null }[];
   },
 ) {
   clearAccountsPageSnapshot(document);
   clearPausedAccountProbes(document);
+  if (options?.cachedCodex)
+    writeAccountsPageSnapshot(document, { codex: options.cachedCodex, settled: { codex: true } });
+  if (options?.pausedCodexId)
+    writePausedAccountProbes(document, new Set([codexAccountProbeKey(options.pausedCodexId)]));
   const content = document.createElement("div");
   document.body.append(content);
   const controller = new AbortController();
@@ -207,6 +217,287 @@ afterEach(() => {
 });
 
 describe("Codex multi-account settings page UI", () => {
+  it("includes paired quotas in the account list by default and keeps matching Codex controls", async () => {
+    let signedIn = true;
+    const subscriptionKey = "a".repeat(64);
+    const credits = { periodType: "seven_day", usedPercent: 16 };
+    const mounted = mountPage(
+      {
+        listCodexAccounts: async () => createLiveCodexList(),
+        inspectCodexAccountUsage: async () => createLiveCodexUsage(),
+        consumeCodexResetCredit: async () => ({ outcome: "reset", freshness: "live" }),
+      },
+      {
+        pageOptions: {
+          mountDeviceQuota: mountDeviceQuota(rendererSettingsMessages("zh-CN"), async () =>
+            signedIn
+              ? [
+                  {
+                    deviceId: "peer",
+                    name: "Workstation",
+                    state: "ready",
+                    localCodexMatch: subscriptionKey,
+                    rows: [
+                      { harnessId: CODEX_ID, harnessName: "Codex", credits, subscriptionKey },
+                      { harnessId: CLAUDE_ID, harnessName: "Claude Code", credits },
+                    ],
+                  },
+                ]
+              : [],
+          ),
+        },
+      },
+    );
+    try {
+      const { content } = mounted;
+      await vi.waitFor(() => expect(content.textContent).toContain("Workstation"));
+      expect(content.querySelector(".settings-account-header button")).toBeNull();
+      expect(content.querySelectorAll(".settings-account-row")).toHaveLength(2);
+      const current = content.querySelector('[data-account-id="acct-alice"]');
+      expect(current?.textContent).toContain("本机 · Workstation");
+      expect(current?.textContent).toContain("75%");
+      expect(content.querySelector('[data-harness-id="claude-code"]')?.textContent).toContain(
+        "84%",
+      );
+      const search = content.querySelector<HTMLInputElement>('input[type="search"]')!;
+      search.value = "Claude";
+      search.dispatchEvent(new Event("input"));
+      expect(content.querySelectorAll(".settings-account-row")).toHaveLength(1);
+      expect(content.textContent).toContain("Workstation");
+      signedIn = false;
+      window.dispatchEvent(new CustomEvent("codexhost:account-auth-updated"));
+      expect(content.textContent).not.toContain("Workstation");
+      search.value = "";
+      search.dispatchEvent(new Event("input"));
+      expect(content.querySelectorAll(".settings-account-row")).toHaveLength(1);
+      expect(content.textContent).toContain("alice@example.com");
+    } finally {
+      mounted.dispose();
+    }
+  });
+
+  it("keeps a peer subscription separate when the page still shows a cached Codex account", async () => {
+    const cached = createLiveCodexList("alice@example.com", "plus", "current");
+    const subscriptionKey = "b".repeat(64);
+    const mounted = mountPage(
+      { listCodexAccounts: async () => createLiveCodexList("bob@example.com", "plus", "current") },
+      {
+        cachedCodex: cached,
+        pageOptions: {
+          mountDeviceQuota: mountDeviceQuota(rendererSettingsMessages("zh-CN"), async (_, args) => {
+            // The local Host and peer now use Bob. Only a request bound to Alice prevents a match.
+            const expected = args.expectedLocalCodex as { email?: string } | undefined;
+            return [
+              {
+                deviceId: "peer",
+                name: "Workstation",
+                state: "ready",
+                localCodexMatch:
+                  expected?.email === "alice@example.com" ? undefined : subscriptionKey,
+                rows: [
+                  {
+                    harnessId: CODEX_ID,
+                    harnessName: "Codex",
+                    subscriptionKey,
+                    credits: { periodType: "seven_day", usedPercent: 16 },
+                  },
+                ],
+              },
+            ];
+          }),
+        },
+      },
+    );
+    try {
+      const { content } = mounted;
+      await vi.waitFor(() => expect(content.textContent).toContain("Workstation"));
+      expect(content.textContent).toContain("alice@example.com");
+      expect(content.querySelectorAll(".settings-account-row")).toHaveLength(2);
+      expect(content.querySelector('[data-account-id="current"]')?.textContent).not.toContain(
+        "Workstation",
+      );
+    } finally {
+      mounted.dispose();
+    }
+  });
+
+  it("drops the previous reading when another Codex identity reuses the current ID", async () => {
+    let account = createLiveCodexList("alice@example.com", "plus", "current");
+    let publish!: (next: CodexAccountListResult) => void;
+    const mounted = mountPage({
+      listCodexAccounts: async () => account,
+      subscribeCodexAccounts(listener) {
+        publish = listener;
+        return () => {};
+      },
+      inspectCodexAccountUsage: async ({ accountId }) => ({
+        ...createLiveCodexUsage(),
+        accountId,
+        accountCredits: {
+          periodType: "five_hour",
+          usedPercent: account.accounts[0]?.email === "alice@example.com" ? 25 : 58,
+        },
+      }),
+    });
+    try {
+      const row = () => mounted.content.querySelector('[data-account-id="current"]')?.textContent;
+      await vi.waitFor(() => expect(row()).toContain("75%"));
+      account = { ...createLiveCodexList("bob@example.com", "plus", "current"), revision: 2 };
+      publish(account);
+      expect(row()).not.toContain("75%");
+      await vi.waitFor(() => expect(row()).toContain("42%"));
+    } finally {
+      mounted.dispose();
+    }
+  });
+
+  it("rechecks the live Codex identity before polling quota or refreshing manually", async () => {
+    const alice = createLiveCodexList("alice@example.com", "plus", "current");
+    let live: CodexAccountListResult | undefined = alice;
+    let usedPercent = 25;
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const mounted = mountPage(
+      {
+        listCodexAccounts: async () => alice,
+        refreshCodexAccounts: async () => {
+          if (!live) throw new Error("Identity unavailable");
+          return live;
+        },
+        inspectCodexAccountUsage: async ({ accountId, refresh }) => ({
+          ...createLiveCodexUsage(),
+          accountId,
+          accountCredits: { periodType: "five_hour", usedPercent: refresh ? usedPercent : 25 },
+        }),
+      },
+      {
+        pageOptions: {
+          mountDeviceQuota: mountDeviceQuota(rendererSettingsMessages("zh-CN"), async () =>
+            live ? [] : [{ deviceId: "peer", name: "Workstation", state: "offline", rows: [] }],
+          ),
+        },
+      },
+    );
+    try {
+      const row = () => mounted.content.querySelector('[data-account-id="current"]')?.textContent;
+      await vi.waitFor(() => expect(row()).toContain("75%"));
+      live = createLiveCodexList("bob@example.com", "plus", "current");
+      usedPercent = 58;
+      await vi.advanceTimersByTimeAsync(12 * 60_000);
+      expect(row()).toContain("42%");
+      expect.soft(row()).toContain("bob@example.com");
+
+      live = undefined;
+      usedPercent = 90;
+      mounted.content.querySelector<HTMLButtonElement>('button[aria-label="刷新额度"]')!.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mounted.content.textContent).toContain("Workstation");
+      expect(row()).toContain("42%");
+      expect(row()).not.toContain("10%");
+    } finally {
+      mounted.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["error", "empty", "filtered"])(
+    "keeps matching peer quota visible when the local reading is %s",
+    async (state) => {
+      const subscriptionKey = "c".repeat(64);
+      const mounted = mountPage(
+        {
+          listCodexAccounts: async () => createLiveCodexList("alice@example.com", "pro"),
+          inspectCodexAccountUsage: async () => {
+            if (state === "error") throw new Error("Local account unavailable");
+            return {
+              ...createLiveCodexUsage(),
+              accountCredits:
+                state === "empty" ? undefined : { periodType: "five_hour", usedPercent: 25 },
+            };
+          },
+        },
+        {
+          pageOptions: {
+            mountDeviceQuota: mountDeviceQuota(rendererSettingsMessages("zh-CN"), async () => [
+              {
+                deviceId: "peer",
+                name: "Workstation",
+                state: "ready",
+                localCodexMatch: subscriptionKey,
+                rows: [
+                  {
+                    harnessId: CODEX_ID,
+                    harnessName: "Codex",
+                    subscriptionKey,
+                    credits: { periodType: "seven_day", usedPercent: 16 },
+                  },
+                ],
+              },
+            ]),
+          },
+        },
+      );
+      try {
+        const { content } = mounted;
+        await vi.waitFor(() => expect(content.textContent).toContain("Workstation"));
+        expect(content.querySelectorAll(".settings-account-row")).toHaveLength(2);
+        expect(content.textContent).toContain("84%");
+        expect(content.querySelector('[data-account-id="acct-alice"]')?.textContent).not.toContain(
+          "Workstation",
+        );
+      } finally {
+        mounted.dispose();
+      }
+    },
+  );
+
+  it("uses the new account's probe preference for device matching after a switch", async () => {
+    let switchAccount!: (next: CodexAccountListResult) => void;
+    let matchLocalCodex: unknown;
+    let expectedLocalCodex: unknown;
+    const mounted = mountPage(
+      {
+        listCodexAccounts: async () => createLiveCodexList(),
+        inspectCodexAccountUsage: async ({ accountId }) => ({
+          ...createLiveCodexUsage(),
+          accountId,
+        }),
+        subscribeCodexAccounts(listener) {
+          switchAccount = listener;
+          return () => {};
+        },
+      },
+      {
+        pausedCodexId: "acct-alice",
+        pageOptions: {
+          mountDeviceQuota: mountDeviceQuota(rendererSettingsMessages("zh-CN"), async (_, args) => {
+            matchLocalCodex = args.matchLocalCodex;
+            expectedLocalCodex = args.expectedLocalCodex;
+            return [];
+          }),
+        },
+      },
+    );
+    try {
+      const { content } = mounted;
+      await vi.waitFor(() =>
+        expect(content.querySelector('[data-account-id="acct-alice"]')).toBeTruthy(),
+      );
+      expect(matchLocalCodex).toBe(false);
+      switchAccount({ ...createLiveCodexList("bob@example.com", "plus", "acct-bob"), revision: 2 });
+      expect(matchLocalCodex).toBe(true);
+      expect(expectedLocalCodex).toEqual({
+        accountId: "acct-bob",
+        email: "bob@example.com",
+        planType: "plus",
+      });
+      switchAccount({ ...createLiveCodexList(), revision: 3 });
+      expect(matchLocalCodex).toBe(false);
+      expect(expectedLocalCodex).toBeUndefined();
+    } finally {
+      mounted.dispose();
+    }
+  });
+
   it("renders active Codex row with live quota, reset credits, and Pi import alongside cached standby slot without probing standby", async () => {
     const inspectCodexAccountUsage = vi.fn(async () => createLiveCodexUsage());
     const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
@@ -287,19 +578,24 @@ describe("Codex multi-account settings page UI", () => {
         expect.objectContaining({ harnessId: CODEX_ID, action: "status", refresh: true }),
       );
 
-      // Collapse / expand toggle hides standby slot while keeping active row visible.
+      // Collapse hides both account rows; expanding restores both.
       const collapseToggle = mounted.content.querySelector<HTMLButtonElement>(
-        '[data-codex-slots-toggle="true"]',
+        '[data-account-focus="codex:group:toggle"]',
       );
       expect(collapseToggle?.getAttribute("aria-expanded")).toBe("true");
       collapseToggle!.click();
       expect(mounted.content.querySelector('[data-account-slot-id="chatgpt-bob"]')).toBeNull();
       expect(
         mounted.content.querySelector('.settings-account-slot[data-active="true"]'),
-      ).toBeTruthy();
+      ).toBeNull();
 
-      mounted.content.querySelector<HTMLButtonElement>('[data-codex-slots-toggle="true"]')!.click();
+      mounted.content
+        .querySelector<HTMLButtonElement>('[data-account-focus="codex:group:toggle"]')!
+        .click();
       expect(mounted.content.querySelector('[data-account-slot-id="chatgpt-bob"]')).toBeTruthy();
+      expect(
+        mounted.content.querySelector('.settings-account-slot[data-active="true"]'),
+      ).toBeTruthy();
     } finally {
       mounted.dispose();
     }
@@ -1012,6 +1308,12 @@ describe("Codex multi-account settings page UI", () => {
         });
       });
 
+      await vi.waitFor(() => {
+        const row = mounted.content.querySelector('[data-account-slot-id="chatgpt-free"]');
+        expect(row?.textContent).toContain("刷新失败 · 凭证已过期");
+        expect(row?.textContent).toContain("上次结果");
+      });
+
       // Clicking global toolbar refresh triggers Codex standby refresh with refresh: true.
       const globalRefreshBtn = mounted.content.querySelector<HTMLButtonElement>(
         'button[aria-label="刷新额度"]',
@@ -1253,6 +1555,80 @@ describe("WorkBuddy account balance settings rows", () => {
       expect(mounted.content.textContent).toContain("WorkBuddy · 剩余余额");
       expect(mounted.content.textContent).toContain("WorkBuddy AI");
       expect(mounted.content.textContent).toContain("WorkBuddy CN");
+    } finally {
+      mounted.dispose();
+    }
+  });
+
+  it("refreshes live Codex account and auth status on switchAccount failure while preserving the error banner", async () => {
+    let listCalls = 0;
+    const listCodexAccounts = vi.fn(async () => {
+      listCalls += 1;
+      return createLiveCodexList("alice@example.com", "plus", "acct-alice");
+    });
+    const refreshCodexAccounts = vi.fn(async () => ({
+      ...createLiveCodexList("alice@example.com", "plus", "acct-alice"),
+      revision: 2,
+    }));
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.harnessId === CODEX_ID && params.action === "switchAccount") {
+        throw new Error(
+          'Codex credential storage is currently "auto" (reported by Codex config/read). Set cli_auth_credentials_store = "file" in ~/.codex/config.toml to enable multi-account switching.',
+        );
+      }
+      if (params.harnessId === CODEX_ID) {
+        return createCodexMultiSlotStatus();
+      }
+      throw Object.assign(new Error("unsupported"), { code: -32078 });
+    });
+
+    const mounted = mountPage(
+      {
+        listCodexAccounts,
+        refreshCodexAccounts,
+        harnessAuth,
+      },
+      { locale: "zh-CN" },
+    );
+
+    try {
+      await vi.waitFor(() => {
+        expect(
+          mounted.content.querySelector(
+            '[data-accounts-switch-harness="codex"][data-accounts-switch-slot="chatgpt-bob"]',
+          ),
+        ).toBeTruthy();
+      });
+
+      const listCallsBefore = listCalls;
+      const refreshCallsBefore = refreshCodexAccounts.mock.calls.length;
+      const statusCallsBefore = harnessAuth.mock.calls.filter(
+        ([p]) => p.harnessId === CODEX_ID && p.action === "status",
+      ).length;
+
+      mounted.content
+        .querySelector<HTMLButtonElement>(
+          '[data-accounts-switch-harness="codex"][data-accounts-switch-slot="chatgpt-bob"]',
+        )!
+        .click();
+
+      await vi.waitFor(() => {
+        expect(listCalls).toBeGreaterThan(listCallsBefore);
+        expect(refreshCodexAccounts.mock.calls.length).toBeGreaterThan(refreshCallsBefore);
+        expect(
+          harnessAuth.mock.calls.filter(([p]) => p.harnessId === CODEX_ID && p.action === "status")
+            .length,
+        ).toBeGreaterThan(statusCallsBefore);
+      });
+
+      // Error banner stays visible with localized config/read guidance, and active Codex account remains signed in.
+      const notice = mounted.content.querySelector('[data-tone="error"]');
+      expect(notice?.textContent).toContain('cli_auth_credentials_store = "file"');
+      expect(notice?.textContent).toContain('"auto"');
+      const activeRow = mounted.content.querySelector<HTMLElement>(
+        '.settings-account-slot[data-active="true"]',
+      );
+      expect(activeRow?.textContent).toContain("alice@example.com");
     } finally {
       mounted.dispose();
     }

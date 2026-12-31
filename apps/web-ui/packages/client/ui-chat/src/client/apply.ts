@@ -44,6 +44,7 @@ import type { ChatSnapshot } from "./contract/snapshot.ts";
 import { EMPTY_CHAT_SNAPSHOT } from "./contract/snapshot.ts";
 import { ApprovalCommand } from "./chat/ApprovalCommand.tsx";
 import { ChatView } from "./chat/ChatView.tsx";
+import { loadHandoffModelCatalog, registerSidebarHandoffAction } from "./chat/sidebar-handoff.tsx";
 import {
   ReadOnlyChatView,
   ReadOnlySessionPreview,
@@ -68,7 +69,7 @@ import {
   type ChatSettings,
 } from "../chat-settings.ts";
 import { LinkOpeningRow, type LinkOpeningRowInjected } from "./settings/LinkOpeningRow.tsx";
-import { openWorkspaceLink } from "./open-workspace-link.ts";
+import { openWorkspaceLink, resolveChatFilePath } from "./open-workspace-link.ts";
 import { useTurnDataValue } from "./chat/use-turn-data.ts";
 import { bindDisclosure } from "./chat/use-disclosure.ts";
 
@@ -139,6 +140,15 @@ export const inject = [
  * @param ctx - Client root context.
  */
 export function apply(ctx: Context): void {
+  const chatFilePath = (sessionId: SessionId, path: string): string => {
+    const remote = ctx.sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.remoteHost;
+    // A remote session may not have its projection yet. Never substitute the Hub's home.
+    const isRemote =
+      remote != null ||
+      sessionId.startsWith("web-remote:") ||
+      sessionId.startsWith("remote-control:");
+    return resolveChatFilePath(path, isRemote ? remote?.homeDir : ctx.remote.$host?.home);
+  };
   const quotaNotice = createSnapshotStore<QuotaNoticeState | null>(null);
   let quotaNoticeSeq = 0;
   const handoffRequest = createSnapshotStore<ChatHandoffModalRequest | null>(null);
@@ -155,6 +165,7 @@ export function apply(ctx: Context): void {
       });
     },
   });
+  const sidebarHandoff = registerSidebarHandoffAction(ctx);
   // Each hold is its own token, so a release can only drop the hold it was
   // issued for: one arriving after a dismissal or a later acquisition leaves
   // that newer hold alone.
@@ -359,8 +370,14 @@ export function apply(ctx: Context): void {
             fileMentions: (owner: TurnTailOwnerProps) =>
               ctx.get("chatFileMentions")?.forClosing(owner, sessionId),
             readFilePreview: (path, range, signal) =>
-              ctx.remote.workspaceFiles.read(sessionId, path, range, signal),
-            openFile: async (path, options) => {
+              ctx.remote.workspaceFiles.read(
+                sessionId,
+                chatFilePath(sessionId, path),
+                range,
+                signal,
+              ),
+            openFile: async (rawPath, options) => {
+              const path = chatFilePath(sessionId, rawPath);
               const cwd = ctx.sessions.list.getSnapshot().byId[sessionId]?.cwd;
               if (options?.external || options?.reveal) {
                 let absolutePath = resolveWorkspacePath(cwd, path);
@@ -396,7 +413,9 @@ export function apply(ctx: Context): void {
                 .openReference("skill", { ref: `/${name}` });
             },
             resolveLink: chatLinks?.resolveForSession?.(sessionId) ?? chatLinks?.resolve,
-            saveFileAs: saveAs ? (path: string) => saveAs(sessionId, path) : undefined,
+            saveFileAs: saveAs
+              ? (path: string) => saveAs(sessionId, chatFilePath(sessionId, path))
+              : undefined,
             openLinkInSidebar,
             openExternalLink: (url) => {
               if (linkOpening.getSnapshot() === "sidebar" && openLinkInSidebar(url)) return;
@@ -462,23 +481,7 @@ export function apply(ctx: Context): void {
             clearMessageRevealRequest: (seq) => {
               ctx.get("conversation")?.clearMessageRevealRequest?.(seq);
             },
-            loadModelCatalog: canHandoff
-              ? async () => {
-                  const modelDirectories = ctx.get("modelDirectories" as never) as
-                    | {
-                        loadCatalog?: () => Promise<
-                          import("@deepseek-ai/dsh-api-remotes/client").ModelCatalog
-                        >;
-                      }
-                    | undefined;
-                  if (typeof modelDirectories?.loadCatalog === "function") {
-                    return modelDirectories.loadCatalog();
-                  }
-                  const response = await ctx.remote.session.modelCatalog(undefined);
-                  if (!response.ok) throw new Error(response.error.message);
-                  return response.value;
-                }
-              : undefined,
+            loadModelCatalog: canHandoff ? () => loadHandoffModelCatalog(ctx) : undefined,
             loadHandoffRoles:
               canHandoff && chatHandoff.loadRoles !== undefined
                 ? () => chatHandoff.loadRoles!()
@@ -495,35 +498,7 @@ export function apply(ctx: Context): void {
                 ? () => chatHandoff.loadGroupMemberships!(sessionId)
                 : undefined,
             handoff: canHandoff
-              ? async ({
-                  atSeq,
-                  targetHarnessId,
-                  targetModel,
-                  targetThinkingOptionId,
-                  targetRoleSlug,
-                  rebindGroupMembers,
-                  rebindWatches,
-                  expectedGroupMember,
-                }) => {
-                  const result = await chatHandoff.handoff({
-                    sessionId,
-                    ...(atSeq === undefined ? {} : { atSeq }),
-                    targetHarnessId,
-                    ...(targetModel === undefined ? {} : { targetModel }),
-                    ...(targetThinkingOptionId === undefined ? {} : { targetThinkingOptionId }),
-                    ...(targetRoleSlug === undefined ? {} : { targetRoleSlug }),
-                    ...(rebindGroupMembers === undefined ? {} : { rebindGroupMembers }),
-                    ...(rebindWatches === undefined ? {} : { rebindWatches }),
-                    ...(expectedGroupMember === undefined ? {} : { expectedGroupMember }),
-                  });
-                  chatHandoff.onHandoffCompleted?.(sessionId, result);
-                  const targetId = result.sessionId as SessionId;
-                  if (ctx.uiWorkspace.continueSession !== undefined) {
-                    await ctx.uiWorkspace.continueSession(sessionId, targetId);
-                  } else {
-                    ctx.uiWorkspace.openSession(targetId);
-                  }
-                }
+              ? (input) => sidebarHandoff.runHandoff(sessionId, input)
               : undefined,
           };
         },
@@ -603,7 +578,7 @@ export function apply(ctx: Context): void {
               ctx.sidebarRight,
               sessionId,
               parent.cwd,
-              path,
+              chatFilePath(sessionId, path),
               options?.line,
               options?.change,
             );

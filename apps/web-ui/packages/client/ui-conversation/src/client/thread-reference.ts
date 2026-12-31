@@ -5,14 +5,39 @@ export const THREAD_REFERENCE_MIME = "application/x-codexhost-thread-reference";
 export const THREAD_REFERENCE_SOURCE = "codexhost-thread";
 const REMOTE_HOST_ID_PATTERN = /^remote-(?:peer:|ssh(?:-|:)|control:).+/u;
 
-/** Bare message links, excluding surrounding prose punctuation and embedded URL schemes. */
+/**
+ * Bare message links, excluding surrounding prose punctuation and embedded URL schemes.
+ * The link itself is capture group 1; match 0 may include one leading boundary character
+ * because Safari 15 does not support RegExp lookbehind assertions.
+ */
 export const THREAD_LINK_PATTERN =
-  /(?<![\w:/])(?:codex:\/\/threads\/|thread:\/\/)[^\s<>()\[\]`"'，。！？；：、（）【】「」『』《》“”‘’]+(?<![.,;:!])/gu;
+  /(?:^|[^\w:/])((?:codex:\/\/threads\/|thread:\/\/)[^\s<>()\[\]`"'，。！？；：、（）【】「」『』《》“”‘’]*[^\s<>()\[\]`"'，。！？；：、（）【】「」『』《》“”‘’.,;:!])/gu;
 
 export interface ThreadReference {
   threadId: string;
   hostId: string;
   title: string;
+}
+
+export interface ThreadLinkTargets {
+  readonly sessionId: string;
+  /**
+   * Secondary Session identity when an explicit `?hostId=local` link appears inside a remote
+   * session: the remote host's own links carry `?hostId=local`, while one-way unpaired links
+   * from the viewing host also land verbatim with `?hostId=local`.
+   */
+  readonly fallbackSessionId?: string | undefined;
+}
+
+function encodeRemoteSessionId(hostId: string, threadId: string): string {
+  const bytes = new TextEncoder().encode(JSON.stringify([hostId, threadId]));
+  return (
+    "web-remote:" +
+    btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""))
+      .replaceAll("+", "-")
+      .replaceAll("/", "_")
+      .replace(/=+$/u, "")
+  );
 }
 
 export function threadReferenceOf(session: {
@@ -67,17 +92,60 @@ export function resolveThreadLinkSessionId(
     if (!id || !hostId || /[\u0000-\u001f\u007f]/u.test(id + hostId)) return;
     if (hostId === "local") return id;
     if (!REMOTE_HOST_ID_PATTERN.test(hostId)) return;
-    const bytes = new TextEncoder().encode(JSON.stringify([hostId, id]));
-    return (
-      "web-remote:" +
-      btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""))
-        .replaceAll("+", "-")
-        .replaceAll("/", "_")
-        .replace(/=+$/u, "")
-    );
+    return encodeRemoteSessionId(hostId, id);
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Resolve a native Thread link into primary (and optional fallback) Web Session identities.
+ * Inside a remote session, an explicit `thread://<id>?hostId=local` link is ambiguous between
+ * a Thread local to that remote Peer (its own copy/mention or outbound-translated self-link)
+ * and a local Thread sent verbatim before mutual pairing; prefer the remote Peer with a local
+ * fallback so both work without corrupting one-way unpaired references.
+ */
+export function resolveThreadLinkTargets(
+  href: string,
+  defaultHostId = "local",
+): ThreadLinkTargets | undefined {
+  const direct = resolveThreadLinkSessionId(href, defaultHostId);
+  if (direct === undefined) return undefined;
+  const hostScopedMatch = /^thread:\/\/([^/?#\s<>]+)\?hostId=([^&#\s]+)$/u.exec(href);
+  if (
+    hostScopedMatch?.[2] !== undefined &&
+    defaultHostId !== "local" &&
+    REMOTE_HOST_ID_PATTERN.test(defaultHostId) &&
+    !/[\u0000-\u001f\u007f]/u.test(defaultHostId)
+  ) {
+    try {
+      if (decodeURIComponent(hostScopedMatch[2]) === "local") {
+        return {
+          sessionId: encodeRemoteSessionId(defaultHostId, direct),
+          fallbackSessionId: direct,
+        };
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return { sessionId: direct };
+}
+
+/**
+ * Narrow an ambiguous remote/local target pair using already-loaded Session knowledge so
+ * hover/middle-click URLs and immediate opens hit the known host without an extra lookup.
+ */
+export function orderThreadLinkTargets(
+  targets: ThreadLinkTargets,
+  isKnown: (sessionId: string) => boolean,
+): ThreadLinkTargets {
+  if (targets.fallbackSessionId === undefined) return targets;
+  const primaryKnown = isKnown(targets.sessionId);
+  const fallbackKnown = isKnown(targets.fallbackSessionId);
+  if (primaryKnown && !fallbackKnown) return { sessionId: targets.sessionId };
+  if (fallbackKnown && !primaryKnown) return { sessionId: targets.fallbackSessionId };
+  return targets;
 }
 
 /** Web Session identity for an explicit native Thread link, never inferred from titles. */

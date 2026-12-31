@@ -293,7 +293,7 @@ fn serve_command(options: &Options, node_ready: &Path) -> Result<Command, Box<dy
         .arg("--ch-launcher")
         .arg(&launcher_executable)
         .env("CODEXHOST_DATA_DIR", &data)
-        .envs(codexhost_platform::proxy_environment())
+        .envs(codexhost_platform::proxy_environment_for(&options.data))
         .stderr(Stdio::piped());
     if let Some(dev_web_ui) = &options.dev_web_ui {
         command.env(DEV_WEB_UI_ENV, dev_web_ui);

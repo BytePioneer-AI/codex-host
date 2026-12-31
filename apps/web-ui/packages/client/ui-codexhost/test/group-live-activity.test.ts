@@ -731,6 +731,186 @@ describe("deriveLiveActivityFromEvents", () => {
     expect(formatLiveActivityPhrase(question!, tZh)).toBe("等待你的回答");
   });
 
+  it("clears obsolete progressUpdates on mid-turn user steer while ignoring synthetic user/message events", () => {
+    const userSteer = (text: string, time: number, kind = "user"): SessionEventLikeEntry =>
+      durable(
+        "user/message",
+        {
+          id: `u-${String(nextSeq)}` as MessageId,
+          role: "user",
+          content: [{ type: "text", text }],
+          source: { kind },
+        } as unknown as Extract<SessionEvent, { type: "user/message" }>["data"],
+        time,
+      );
+
+    const beforeSteer: SessionEventLikeEntry[] = [
+      durable("turn/start", { turn: 1 }, 10_000),
+      userSteer("Initial task", 10_010),
+      assistantMsg(
+        [
+          { type: "text", text: "Earlier progress update before steer" },
+          {
+            type: "tool-call",
+            id: "c1" as ToolCallId,
+            name: "bash",
+            arguments: '{"command":"run"}',
+          },
+        ],
+        1,
+      ),
+      toolResult("c1"),
+      // Synthetic runtime-context snapshot must NOT clear genuine progress updates.
+      userSteer("Current runtime context snapshot", 12_000, "runtime-context"),
+      userSteer('{"cardId":"card-1"}', 12_100, "codexhost-ui-card"),
+    ];
+    const withSynthetic = deriveLiveActivityFromEvents(beforeSteer, undefined, 9_000);
+    expect(withSynthetic?.progressUpdates?.map((u) => u.text)).toEqual([
+      "Earlier progress update before steer",
+    ]);
+
+    // Real mid-turn user steer clears pre-steer progress updates and preserves later ones + active tools.
+    const afterSteer: SessionEventLikeEntry[] = [
+      ...beforeSteer,
+      toolCall("c-inflight", "bash", { command: "long-job" }),
+      userSteer("Switch to the updated plan now", 15_000),
+    ];
+    const rightAfterSteer = deriveLiveActivityFromEvents(afterSteer, undefined, 9_000);
+    expect(rightAfterSteer).toMatchObject({
+      phase: "tool",
+      startedAtMs: 10_000,
+      toolTarget: "long-job",
+    });
+    expect(rightAfterSteer?.progressUpdates).toBeUndefined();
+
+    const withFreshProgress = deriveLiveActivityFromEvents(
+      [
+        ...afterSteer,
+        toolResult("c-inflight"),
+        assistantMsg(
+          [
+            { type: "text", text: "Switched to the updated plan" },
+            {
+              type: "tool-call",
+              id: "c2" as ToolCallId,
+              name: "bash",
+              arguments: '{"command":"step2"}',
+            },
+          ],
+          2,
+        ),
+      ],
+      undefined,
+      9_000,
+    );
+    expect(withFreshProgress?.progressUpdates?.map((u) => u.text)).toEqual([
+      "Switched to the updated plan",
+    ]);
+  });
+
+  it("clears pre-post progressUpdates when a mid-turn group post CLI tool succeeds for the same room", () => {
+    const failedToolResult = (callId: string): SessionEventLikeEntry => {
+      const message: ToolResultMessage = {
+        id: `res-err-${String(nextSeq)}` as MessageId,
+        role: "tool",
+        toolCallId: callId as ToolCallId,
+        content: [{ type: "text", text: "failed" }],
+        isError: true,
+        source: { kind: "tool", toolName: "bash" },
+      };
+      return durable("tool/result", { turn: 1, step: 1, message });
+    };
+
+    const base: SessionEventLikeEntry[] = [
+      durable("turn/start", { turn: 1 }, 10_000),
+      assistantMsg(
+        [
+          { type: "text", text: "Stale progress before group post" },
+          {
+            type: "tool-call",
+            id: "c-work" as ToolCallId,
+            name: "bash",
+            arguments: '{"command":"python build.py"}',
+          },
+        ],
+        1,
+      ),
+      toolResult("c-work"),
+    ];
+
+    // Posting to a DIFFERENT room or a failed post must NOT clear room-A's progress.
+    const otherRoomOrFailed = deriveLiveActivityFromEvents(
+      [
+        ...base,
+        toolCall("c-other", "bash", {
+          command: 'codexhost group post room-OTHER --message "sync"',
+        }),
+        toolResult("c-other"),
+        toolCall("c-fail", "bash", {
+          command: 'codexhost group post room-A --message "sync"',
+        }),
+        failedToolResult("c-fail"),
+      ],
+      undefined,
+      9_000,
+      { roomId: "room-A" },
+    );
+    expect(otherRoomOrFailed?.progressUpdates?.map((u) => u.text)).toEqual([
+      "Stale progress before group post",
+    ]);
+
+    // Succeeding `group post` for room-A clears pre-post prose (even with identical replay timestamps).
+    const afterRoomPost = deriveLiveActivityFromEvents(
+      [
+        ...base,
+        toolCall("c-post", "bash", {
+          command:
+            '& $env:CODEXHOST_CLI_PATH group post room-A --message "Mid-turn progress update" --format compact',
+        }),
+        toolResult("c-post"),
+        toolCall("c-next", "bash", { command: "python step2.py" }),
+      ],
+      undefined,
+      9_000,
+      { roomId: "room-A" },
+    );
+    expect(afterRoomPost).toMatchObject({
+      phase: "tool",
+      toolTarget: "python step2.py",
+    });
+    expect(afterRoomPost?.progressUpdates).toBeUndefined();
+
+    // Fresh progress emitted AFTER the group post appears normally.
+    const afterFreshProgress = deriveLiveActivityFromEvents(
+      [
+        ...base,
+        toolCall("c-post", "bash", {
+          command:
+            '& $env:CODEXHOST_CLI_PATH group post room-A --message "Mid-turn progress update"',
+        }),
+        toolResult("c-post"),
+        assistantMsg(
+          [
+            { type: "text", text: "Finished step 2, running verification" },
+            {
+              type: "tool-call",
+              id: "c-step2" as ToolCallId,
+              name: "bash",
+              arguments: '{"command":"verify.py"}',
+            },
+          ],
+          3,
+        ),
+      ],
+      undefined,
+      9_000,
+      { roomId: "room-A" },
+    );
+    expect(afterFreshProgress?.progressUpdates?.map((u) => u.text)).toEqual([
+      "Finished step 2, running verification",
+    ]);
+  });
+
   it("returns null for closed turns (turn/end seen) unless pendingKind overrides", () => {
     const closedEntries: SessionEventLikeEntry[] = [
       durable("turn/start", { turn: 1 }, 70_000),
@@ -2033,5 +2213,110 @@ describe("GroupLiveObserver", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("clears superseded progressUpdates when a persisted mid-turn GroupMessage arrives while the member stays in tool/thinking phase and on cold reload", () => {
+    const fake = createFakeSessions();
+    const observer = new GroupLiveObserver(fake.sessions, {
+      graceMs: 2_500,
+      throttleMs: 0,
+      now: () => 100_000,
+    });
+    const alice = makeMember("m-alice", "t-alice", "Alice");
+    const target = { member: alice, status: "running" as const };
+
+    observer.sync({ active: true, roomId: "room-1", targets: [target], messages: [] });
+    const source = fake.sources.get("t-alice")!;
+    source.append(durable("turn/start", { turn: 1 }, 100_000));
+    source.append(
+      durable(
+        "assistant/message",
+        {
+          turn: 1,
+          step: 1,
+          message: {
+            id: "m-old" as MessageId,
+            role: "assistant",
+            content: [
+              { type: "text", text: "Earlier progress before mid-turn post" },
+              {
+                type: "tool-call",
+                id: "c-old" as ToolCallId,
+                name: "bash",
+                arguments: '{"command":"python build.py"}',
+              },
+            ],
+            source: { kind: "model", provider: "test", model: "test" },
+          },
+          stream: [],
+        },
+        105_000,
+      ),
+    );
+    expect(observer.getSnapshot().entries[0]?.activity.progressUpdates?.map((u) => u.text)).toEqual(
+      ["Earlier progress before mid-turn post"],
+    );
+
+    // Persisted GroupMessage arrives at t=110_000 while Alice stays in tool phase (even via a
+    // helper script whose tool args did not mention `group post`).
+    const postedMsg: GroupMessage = {
+      ...makeAgentMessage("m-alice", 45, "Mid-turn status report posted to room"),
+      createdAt: new Date(110_000).toISOString(),
+    };
+    observer.sync({
+      active: true,
+      roomId: "room-1",
+      targets: [target],
+      messages: [postedMsg],
+    });
+    const afterPost = observer.getSnapshot().entries[0]?.activity;
+    expect(afterPost?.phase).toBe("tool");
+    expect(afterPost?.progressUpdates).toBeUndefined();
+
+    // Fresh progress emitted AFTER the persisted GroupMessage appears cleanly.
+    source.append(toolResult("c-old"));
+    source.append(
+      durable(
+        "assistant/message",
+        {
+          turn: 1,
+          step: 2,
+          message: {
+            id: "m-new" as MessageId,
+            role: "assistant",
+            content: [
+              { type: "text", text: "Latest batch check completed" },
+              {
+                type: "tool-call",
+                id: "c-new" as ToolCallId,
+                name: "bash",
+                arguments: '{"command":"python next.py"}',
+              },
+            ],
+            source: { kind: "model", provider: "test", model: "test" },
+          },
+          stream: [],
+        },
+        115_000,
+      ),
+    );
+    expect(observer.getSnapshot().entries[0]?.activity.progressUpdates?.map((u) => u.text)).toEqual(
+      ["Latest batch check completed"],
+    );
+
+    // Cold room re-entry (fresh slot replaying full open-turn entries) must keep filtering out
+    // the 105_000 pre-post update while keeping the 115_000 post-message update.
+    observer.sync({ active: true, roomId: "room-2", targets: [], messages: [] });
+    observer.sync({
+      active: true,
+      roomId: "room-1",
+      targets: [target],
+      messages: [postedMsg],
+    });
+    expect(observer.getSnapshot().entries[0]?.activity.progressUpdates?.map((u) => u.text)).toEqual(
+      ["Latest batch check completed"],
+    );
+
+    observer.dispose();
   });
 });

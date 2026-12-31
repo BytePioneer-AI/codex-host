@@ -23,7 +23,20 @@ export interface ResolvedHandoffPoint {
   readonly atSeq?: number;
 }
 
-/** A historical end can bound a handoff even when its execution result is unknown. */
+const SETTLED_HANDOFF_END_KINDS = new Set([
+  "completed",
+  "unknown",
+  "max-tokens",
+  "aborted",
+  "interrupted",
+  "error",
+]);
+
+function isEligibleHandoffTurnEndKind(kind: string | undefined): boolean {
+  return kind !== undefined && SETTLED_HANDOFF_END_KINDS.has(kind);
+}
+
+/** Any settled terminal turn end can bound a handoff; ineligible trailing ends fall back. */
 export function resolveHandoffPoint(
   session: HandoffSessionSnapshotLike | undefined,
   window: HandoffEventWindowLike | undefined,
@@ -35,8 +48,7 @@ export function resolveHandoffPoint(
   for (let i = window.entries.length - 1; i >= 0; i -= 1) {
     const event = window.entries[i]?.event;
     if (event?.type !== "turn/end") continue;
-    const kind = event.data?.reason?.kind;
-    if (kind === "completed" || kind === "unknown") {
+    if (isEligibleHandoffTurnEndKind(event.data?.reason?.kind)) {
       if (!sawLaterEnd) return { status: "ready" };
       if (typeof event.seq === "number") return { status: "ready", atSeq: event.seq };
     }

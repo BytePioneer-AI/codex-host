@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { ArrowExpand02Icon, ArrowShrink02Icon } from "@hugeicons/core-free-icons";
+import { MaximizeIcon, MinimizeIcon } from "@solar-icons/react/linear";
 import clsx from "clsx";
 import { writeRichClipboard } from "../clipboard.ts";
 import { IconCheckOutlineRegular, IconCopyOutlineRegular } from "../icons/index.tsx";
@@ -230,7 +230,7 @@ export function MarkdownTable({
               aria-pressed={fitWidth}
               onClick={() => setFitWidth((prev) => !prev)}
             >
-              <UiIcon icon={fitWidth ? ArrowExpand02Icon : ArrowShrink02Icon} size={14} />
+              <UiIcon icon={fitWidth ? MaximizeIcon : MinimizeIcon} size={14} />
             </button>
           </Tooltip>
         )}

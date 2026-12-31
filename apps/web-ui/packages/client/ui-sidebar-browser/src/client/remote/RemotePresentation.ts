@@ -7,6 +7,12 @@ import {
   type SidebarBrowserServerMessage,
 } from "@codexhost/shared-contracts/sidebar-browser";
 import type { BrowserStreamMetrics } from "../browser/BrowserFrame.ts";
+import {
+  BROWSER_VIEWPORT_MAX,
+  computeBrowserViewportFit,
+  computeFixedViewportLayout,
+  type BrowserResolvedViewport,
+} from "../../browser-viewport.ts";
 import type { BrowserPresentation } from "../view/BrowserPresentation.ts";
 import css from "./Remote.module.css";
 import { TouchScroll } from "./TouchScroll.ts";
@@ -154,6 +160,10 @@ export interface NativeIframeSpec {
 export interface RemotePresentationCallbacks {
   /** Fired when the displayed canvas geometry or proportional shrink scale changes. */
   readonly onStreamMetrics?: (metrics: BrowserStreamMetrics | undefined) => void;
+  /** Fired when mounted into a viewport host. */
+  readonly onMount?: () => void;
+  /** Fired when unmounted from a viewport host. */
+  readonly onUnmount?: () => void;
 }
 
 /** Owns the canvas (stream mode) or native iframe (local port-forward mode); the frame owns the connection. */
@@ -176,6 +186,8 @@ export class RemotePresentation implements BrowserPresentation {
       }
     | undefined;
   private viewportMessage: Extract<ViewerMessage, { type: "viewport" }> | undefined;
+  private viewport: BrowserResolvedViewport = { kind: "adaptive" };
+  private iframeResizeObserver: ResizeObserver | undefined;
   private visibleValue = false;
   private touchEnabled = detectCoarsePointer();
   private releasedWhileHidden = false;
@@ -186,7 +198,7 @@ export class RemotePresentation implements BrowserPresentation {
   /**
    * @param send - forwards viewer state and input to the connection.
    * @param inputLabel - accessible name of the keyboard focus target.
-   * @param callbacks - optional user-interaction and proportional-scale hooks.
+   * @param callbacks - optional user-interaction, proportional-scale, and mount/unmount hooks.
    */
   constructor(
     private readonly send: (message: ViewerMessage) => void,
@@ -211,12 +223,35 @@ export class RemotePresentation implements BrowserPresentation {
     } else {
       this.streamCleanup = this.mountStream(host);
     }
+    this.callbacks?.onMount?.();
     return () => {
       if (this.mountedHost !== host) return;
+      if (host.dataset !== undefined) delete host.dataset.sidebarBrowserViewport;
       this.mountedHost = undefined;
       this.teardownIframe();
       this.teardownStream();
+      this.callbacks?.onUnmount?.();
     };
+  }
+
+  /** Apply the fixed logical viewport or restore adaptive container measurement. */
+  setViewport(viewport: BrowserResolvedViewport): void {
+    if (
+      this.viewport.kind === viewport.kind &&
+      (viewport.kind === "adaptive" ||
+        (this.viewport.kind === "fixed" &&
+          this.viewport.width === viewport.width &&
+          this.viewport.height === viewport.height))
+    ) {
+      return;
+    }
+    this.viewport = viewport;
+    this.appliedLayoutInput = undefined;
+    if (this.rootElement !== undefined) {
+      this.syncViewportMessage();
+      this.applyCanvasLayout(true);
+    }
+    this.applyIframeViewport();
   }
 
   /** Switch between native local-forwarded iframe rendering and canvas stream rendering. */
@@ -241,6 +276,11 @@ export class RemotePresentation implements BrowserPresentation {
   }
 
   private teardownIframe(): void {
+    this.iframeResizeObserver?.disconnect();
+    this.iframeResizeObserver = undefined;
+    if (this.mountedHost?.dataset !== undefined) {
+      delete this.mountedHost.dataset.sidebarBrowserViewport;
+    }
     const iframe = this.iframeElement;
     this.iframeElement = undefined;
     iframe?.remove();
@@ -271,6 +311,47 @@ export class RemotePresentation implements BrowserPresentation {
     iframe.src = spec.localUrl;
     this.iframeElement = iframe;
     host.append(iframe);
+    this.applyIframeViewport();
+    if (typeof ResizeObserver === "function") {
+      this.iframeResizeObserver = new ResizeObserver(() => {
+        this.applyIframeViewport();
+      });
+      this.iframeResizeObserver.observe(host);
+    }
+  }
+
+  private applyIframeViewport(): void {
+    const iframe = this.iframeElement;
+    const host = this.mountedHost;
+    if (iframe === undefined || host === undefined) return;
+    if (this.viewport.kind === "adaptive") {
+      if (host.dataset !== undefined) delete host.dataset.sidebarBrowserViewport;
+      iframe.style.position = "";
+      iframe.style.left = "";
+      iframe.style.top = "";
+      iframe.style.width = "";
+      iframe.style.height = "";
+      iframe.style.transform = "";
+      iframe.style.transformOrigin = "";
+      iframe.style.flex = "";
+      return;
+    }
+    if (host.dataset !== undefined) host.dataset.sidebarBrowserViewport = "fixed";
+    const rect = host.getBoundingClientRect();
+    const fit = computeBrowserViewportFit(
+      this.viewport.width,
+      this.viewport.height,
+      rect.width,
+      rect.height,
+    );
+    iframe.style.position = "absolute";
+    iframe.style.left = `${String(fit.offsetX)}px`;
+    iframe.style.top = `${String(fit.offsetY)}px`;
+    iframe.style.width = `${String(this.viewport.width)}px`;
+    iframe.style.height = `${String(this.viewport.height)}px`;
+    iframe.style.transform = `scale(${String(fit.scale)})`;
+    iframe.style.transformOrigin = "top left";
+    iframe.style.flex = "0 0 auto";
   }
 
   private mountStream(host: HTMLElement): () => void {
@@ -305,13 +386,7 @@ export class RemotePresentation implements BrowserPresentation {
       const width = Math.round(bounds.width);
       const height = Math.round(bounds.height);
       this.containerSize = { width: bounds.width, height: bounds.height };
-      if (width > 0 && height > 0) {
-        const previous = this.viewportMessage;
-        if (previous?.width !== width || previous.height !== height) {
-          this.viewportMessage = { type: "viewport", width, height };
-          this.send(this.viewportMessage);
-        }
-      }
+      this.syncViewportMessage();
       this.applyCanvasLayout(false);
       this.setVisible(
         width > 0 &&
@@ -386,8 +461,9 @@ export class RemotePresentation implements BrowserPresentation {
   ): Promise<void> {
     const canvas = this.canvas;
     if (canvas === undefined) return;
+    const payloadOffset = Math.min(SIDEBAR_BROWSER_FRAME_HEADER_BYTES, frame.byteLength);
     const image = await createImageBitmap(
-      new Blob([frame.slice(SIDEBAR_BROWSER_FRAME_HEADER_BYTES)], {
+      new Blob([new Uint8Array(frame, payloadOffset)], {
         type: header.format === "png" ? "image/png" : "image/jpeg",
       }),
     );
@@ -428,12 +504,35 @@ export class RemotePresentation implements BrowserPresentation {
     else delete this.canvas.dataset.annotating;
   }
 
+  private syncViewportMessage(): void {
+    let width: number;
+    let height: number;
+    if (this.viewport.kind === "fixed") {
+      // Keep outgoing viewport messages inside the shared contract range; older/synced values
+      // above the protocol limit would otherwise be dropped by the Host parser.
+      width = Math.min(BROWSER_VIEWPORT_MAX, Math.max(1, Math.round(this.viewport.width)));
+      height = Math.min(BROWSER_VIEWPORT_MAX, Math.max(1, Math.round(this.viewport.height)));
+    } else {
+      width = Math.round(this.containerSize.width);
+      height = Math.round(this.containerSize.height);
+      if (!(width > 0 && height > 0)) return;
+    }
+    const previous = this.viewportMessage;
+    if (previous?.width === width && previous.height === height) return;
+    this.viewportMessage = { type: "viewport", width, height };
+    this.send(this.viewportMessage);
+  }
+
   /** Forget the canvas and any native iframe; the frame closes the connection. */
   dispose(): void {
     this.annotating = false;
     this.nativeIframe = undefined;
+    if (this.mountedHost?.dataset !== undefined) {
+      delete this.mountedHost.dataset.sidebarBrowserViewport;
+    }
     this.mountedHost = undefined;
     this.rootElement = undefined;
+    this.viewport = { kind: "adaptive" };
     this.teardownIframe();
     this.teardownStream();
     this.canvas = undefined;
@@ -470,7 +569,20 @@ export class RemotePresentation implements BrowserPresentation {
       containerWidth: hostWidth,
       containerHeight: hostHeight,
     };
-    const layout = computeStreamCanvasLayout(header.width, header.height, hostWidth, hostHeight);
+    let layout: BrowserStreamMetrics & { readonly framed: boolean };
+    if (this.viewport.kind === "fixed") {
+      // Fit the actual frame source so a Host-owned or collaborative viewport that ignored the
+      // requested size is neither stretched nor mismatched with pointer and overlay coordinates.
+      const fixed = computeFixedViewportLayout(header.width, header.height, hostWidth, hostHeight);
+      const framed =
+        hostWidth > 0 &&
+        hostHeight > 0 &&
+        (fixed.displayWidth < hostWidth - FRAMED_MARGIN_THRESHOLD_PX ||
+          fixed.displayHeight < hostHeight - FRAMED_MARGIN_THRESHOLD_PX);
+      layout = { ...fixed, framed };
+    } else {
+      layout = computeStreamCanvasLayout(header.width, header.height, hostWidth, hostHeight);
+    }
     canvas.style.width = `${String(layout.displayWidth)}px`;
     canvas.style.height = `${String(layout.displayHeight)}px`;
     canvas.style.left = `${String(layout.offsetX)}px`;

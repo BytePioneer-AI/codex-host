@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { chmodSync, lstatSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -42,6 +43,7 @@ import {
 import { mapPiSnapshot, type PiSessionHistory } from "../src/pi-history.js";
 import type { PiUsageObservation } from "../src/pi-usage.js";
 import { encodePiModelRef } from "../src/pi-model-catalog.js";
+import { logPiSessionLifecycle, PiInspectionCoordinator } from "../src/pi-inspection.js";
 import type { PiNativeCommand } from "../src/pi-slash-commands.js";
 import {
   PiRpcFaultError,
@@ -1262,6 +1264,736 @@ describe("Pi HarnessAdapter Session", () => {
     await expect(adapter.inspect({ cwd: "/other" })).resolves.toMatchObject({ status: "ready" });
     expect(dependencies.createTransport).toHaveBeenCalledTimes(3);
     await adapter.close();
+  });
+
+  it("coalesces concurrent forced refreshes per cwd and serializes behind an ordinary probe", async () => {
+    const { adapter, dependencies, transports } = fixture();
+    const modelsGate = Promise.withResolvers<null>();
+    const ordinary = adapter.inspect({ cwd: "/synthetic" });
+    transports[0]?.getAvailableThinkingLevels.mockReturnValueOnce(modelsGate.promise);
+    const firstRefresh = adapter.inspect({ cwd: "/synthetic", refresh: true });
+    const secondRefresh = adapter.inspect({ cwd: "/synthetic", refresh: true });
+    expect(dependencies.createTransport).toHaveBeenCalledTimes(1);
+    modelsGate.resolve(null);
+    await expect(ordinary).resolves.toMatchObject({ status: "ready" });
+    await vi.waitFor(() => expect(dependencies.createTransport).toHaveBeenCalledTimes(2));
+    await expect(firstRefresh).resolves.toMatchObject({ status: "ready" });
+    await expect(secondRefresh).resolves.toMatchObject({ status: "ready" });
+    expect(dependencies.createTransport).toHaveBeenCalledTimes(2);
+    expect(transports[0]?.close).toHaveBeenCalledTimes(1);
+    await adapter.close();
+  });
+
+  it.each([false, true])(
+    "does not reuse an invalidated in-flight inspection (refresh: %s)",
+    async (refresh) => {
+      const firstGate = Promise.withResolvers<void>();
+      const transports: FakePiTransport[] = [];
+      let calls = 0;
+      const coordinator = new PiInspectionCoordinator({
+        createTransport: () => {
+          calls += 1;
+          const transport = new FakePiTransport();
+          const modelId = calls === 1 ? "model-1" : "model-2";
+          transport.state = { ...transport.state, provider: "openai", modelId };
+          transport.getAvailableModels.mockResolvedValue([
+            { provider: "openai", id: modelId, reasoning: false },
+          ]);
+          if (calls === 1) transport.start.mockImplementationOnce(() => firstGate.promise);
+          transports.push(transport);
+          return transport;
+        },
+        normalizeError: (error, fallbackCode) => ({
+          code: fallbackCode,
+          message: error instanceof Error ? error.message : String(error),
+          retryable: true,
+        }),
+      });
+      try {
+        const firstInspect = coordinator.inspect({ cwd: "/synthetic", refresh });
+        expect(transports).toHaveLength(1);
+        coordinator.clearCache();
+        const secondInspect = coordinator.inspect({ cwd: "/synthetic", refresh });
+        expect(transports).toHaveLength(1);
+        firstGate.resolve();
+        const [firstResult, secondResult] = await Promise.all([firstInspect, secondInspect]);
+        expect(firstResult).toMatchObject({
+          status: "ready",
+          catalog: { models: [{ label: expect.stringContaining("model-1") }] },
+        });
+        expect(secondResult).toMatchObject({
+          status: "ready",
+          catalog: { models: [{ label: expect.stringContaining("model-2") }] },
+        });
+        expect(transports).toHaveLength(2);
+        const cached = await coordinator.inspect({ cwd: "/synthetic" });
+        expect(cached).toMatchObject({
+          status: "ready",
+          catalog: { models: [{ label: expect.stringContaining("model-2") }] },
+        });
+        expect(transports).toHaveLength(2);
+      } finally {
+        coordinator.close();
+      }
+    },
+  );
+
+  it("skips a queued inspection invalidated before it starts and runs the newer generation", async () => {
+    const firstGate = Promise.withResolvers<void>();
+    const transports: FakePiTransport[] = [];
+    let calls = 0;
+    const coordinator = new PiInspectionCoordinator({
+      createTransport: () => {
+        calls += 1;
+        const transport = new FakePiTransport();
+        const modelId = calls === 1 ? "model-1" : "model-2";
+        transport.state = { ...transport.state, provider: "openai", modelId };
+        transport.getAvailableModels.mockResolvedValue([
+          { provider: "openai", id: modelId, reasoning: false },
+        ]);
+        if (calls === 1) transport.start.mockImplementationOnce(() => firstGate.promise);
+        transports.push(transport);
+        return transport;
+      },
+      normalizeError: (error, fallbackCode) => ({
+        code: fallbackCode,
+        message: error instanceof Error ? error.message : String(error),
+        retryable: true,
+      }),
+    });
+    try {
+      const first = coordinator.inspect({ cwd: "/synthetic" });
+      const queued = coordinator.inspect({ cwd: "/synthetic", refresh: true });
+      coordinator.clearCache();
+      const newer = coordinator.inspect({ cwd: "/synthetic", refresh: true });
+      expect(transports).toHaveLength(1);
+      firstGate.resolve();
+      const [firstResult, queuedResult, newerResult] = await Promise.all([first, queued, newer]);
+      expect(firstResult).toMatchObject({
+        status: "ready",
+        catalog: { models: [{ label: expect.stringContaining("model-1") }] },
+      });
+      expect(queuedResult).toMatchObject({
+        status: "error",
+        error: {
+          retryable: true,
+          stage: "startup",
+          message: expect.stringContaining("invalidated"),
+        },
+      });
+      expect(newerResult).toMatchObject({
+        status: "ready",
+        catalog: { models: [{ label: expect.stringContaining("model-2") }] },
+      });
+      expect(transports).toHaveLength(2);
+      const cached = await coordinator.inspect({ cwd: "/synthetic" });
+      expect(cached).toMatchObject({
+        status: "ready",
+        catalog: { models: [{ label: expect.stringContaining("model-2") }] },
+      });
+      expect(transports).toHaveLength(2);
+    } finally {
+      coordinator.close();
+    }
+  });
+
+  it("counts queued refresh wait against the inspection deadline", async () => {
+    const { adapter, dependencies, transports } = fixture();
+    const firstClose = Promise.withResolvers<void>();
+    const secondClose = Promise.withResolvers<void>();
+    vi.mocked(dependencies.createTransport).mockImplementation((options) => {
+      const transport = new FakePiTransport();
+      transport.options = options;
+      const index = transports.length;
+      if (index === 0) {
+        transport.start.mockReturnValueOnce(new Promise(() => undefined));
+        transport.close.mockImplementation(() => firstClose.promise);
+      } else if (index === 1) {
+        transport.start.mockReturnValueOnce(new Promise(() => undefined));
+        transport.close.mockImplementation(() => secondClose.promise);
+      }
+      transports.push(transport);
+      return transport;
+    });
+    vi.useFakeTimers();
+    try {
+      const first = adapter.inspect({ cwd: "/synthetic" });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(transports[0]?.close).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(7_000);
+      const refreshed = adapter.inspect({ cwd: "/synthetic", refresh: true });
+      let refreshedSettled = false;
+      void refreshed.finally(() => {
+        refreshedSettled = true;
+      });
+      await vi.advanceTimersByTimeAsync(3_000);
+      firstClose.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(first).resolves.toMatchObject({
+        status: "error",
+        error: {
+          retryable: true,
+          message: expect.stringContaining("timed out after 20000ms"),
+        },
+      });
+      expect(dependencies.createTransport).toHaveBeenCalledTimes(2);
+      expect(transports[1]?.close).not.toHaveBeenCalled();
+      expect(refreshedSettled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(transports[1]?.close).toHaveBeenCalledOnce();
+      expect(refreshedSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(11_999);
+      expect(refreshedSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(refreshedSettled).toBe(true);
+      await expect(refreshed).resolves.toMatchObject({
+        status: "error",
+        error: {
+          code: "unavailable",
+          stage: "cleanup",
+          retryable: true,
+          message: expect.stringContaining("cleanup timed out after 12000ms"),
+        },
+      });
+      expect(dependencies.createTransport).toHaveBeenCalledTimes(2);
+      expect(transports[1]?.close).toHaveBeenCalledOnce();
+    } finally {
+      firstClose.resolve();
+      secondClose.resolve();
+      vi.useRealTimers();
+      await adapter.close();
+    }
+  });
+
+  it("invalidates only the refreshed cwd cache", async () => {
+    const { adapter, dependencies } = fixture();
+    await adapter.inspect({ cwd: "/a" });
+    await adapter.inspect({ cwd: "/b" });
+    expect(dependencies.createTransport).toHaveBeenCalledTimes(2);
+    await adapter.inspect({ cwd: "/a", refresh: true });
+    expect(dependencies.createTransport).toHaveBeenCalledTimes(3);
+    await expect(adapter.inspect({ cwd: "/b" })).resolves.toMatchObject({ status: "ready" });
+    expect(dependencies.createTransport).toHaveBeenCalledTimes(3);
+    await adapter.close();
+  });
+
+  it("times out an unresponsive inspection and closes its transport", async () => {
+    const { adapter, dependencies, transports } = fixture({ inspectionTimeoutMs: 30 });
+    vi.mocked(dependencies.createTransport).mockImplementationOnce((options) => {
+      const transport = new FakePiTransport();
+      transport.options = options;
+      transport.start.mockReturnValueOnce(new Promise(() => undefined));
+      transports.push(transport);
+      return transport;
+    });
+    const result = await adapter.inspect({ cwd: "/synthetic" });
+    expect(result).toMatchObject({
+      status: "error",
+      error: { retryable: true, message: expect.stringContaining("timed out after 30ms") },
+    });
+    expect(transports[0]?.close).toHaveBeenCalledOnce();
+    await adapter.close();
+  });
+
+  it("uses the 20s default inspection timeout and exposes the Host availability budget", async () => {
+    const defaultAdapter = fixture().adapter;
+    expect(defaultAdapter.availabilityTimeoutMs).toBe(40_000);
+    const customAdapter = fixture({ inspectionTimeoutMs: 12_345 }).adapter;
+    expect(customAdapter.availabilityTimeoutMs).toBe(32_345);
+    const customCloseAdapter = fixture({ inspectionTimeoutMs: 1_000, closeTimeoutMs: 500 }).adapter;
+    expect(customCloseAdapter.availabilityTimeoutMs).toBe(21_000);
+    await defaultAdapter.close();
+    await customAdapter.close();
+    await customCloseAdapter.close();
+
+    const { adapter, dependencies, transports } = fixture();
+    vi.mocked(dependencies.createTransport).mockImplementationOnce((options) => {
+      const transport = new FakePiTransport();
+      transport.options = options;
+      transport.start.mockReturnValueOnce(new Promise(() => undefined));
+      transports.push(transport);
+      return transport;
+    });
+    vi.useFakeTimers();
+    try {
+      const pending = adapter.inspect({ cwd: "/synthetic" });
+      let settled = false;
+      void pending.finally(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(19_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toMatchObject({
+        status: "error",
+        error: { retryable: true, message: expect.stringContaining("timed out after 20000ms") },
+      });
+    } finally {
+      vi.useRealTimers();
+      await adapter.close();
+    }
+  });
+
+  it("keeps the availability budget above slow cleanup after an inspection timeout", async () => {
+    const { adapter, dependencies, transports } = fixture();
+    expect(adapter.availabilityTimeoutMs).toBe(40_000);
+    vi.mocked(dependencies.createTransport).mockImplementationOnce((options) => {
+      const transport = new FakePiTransport();
+      transport.options = options;
+      transport.start.mockReturnValueOnce(new Promise(() => undefined));
+      transport.close.mockImplementationOnce(
+        () => new Promise<void>((resolve) => setTimeout(resolve, 12_000)),
+      );
+      transports.push(transport);
+      return transport;
+    });
+    vi.useFakeTimers();
+    try {
+      const pending = adapter.inspect({ cwd: "/synthetic" });
+      let settled = false;
+      void pending.finally(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(transports[0]?.close).toHaveBeenCalledOnce();
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(11_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toMatchObject({
+        status: "error",
+        error: { retryable: true, message: expect.stringContaining("timed out after 20000ms") },
+      });
+      expect(settled).toBe(true);
+      expect(20_000 + 12_000).toBeLessThan(adapter.availabilityTimeoutMs);
+    } finally {
+      vi.useRealTimers();
+      await adapter.close();
+    }
+  });
+
+  it("bounds blocking cleanup with the cleanup deadline and reuses in-flight close", async () => {
+    const { adapter, dependencies, transports } = fixture();
+    expect(adapter.availabilityTimeoutMs).toBe(40_000);
+    const closeGate = Promise.withResolvers<void>();
+    vi.mocked(dependencies.createTransport).mockImplementationOnce((options) => {
+      const transport = new FakePiTransport();
+      transport.options = options;
+      transport.start.mockReturnValueOnce(new Promise(() => undefined));
+      transport.close.mockImplementation(() => closeGate.promise);
+      transports.push(transport);
+      return transport;
+    });
+    vi.useFakeTimers();
+    try {
+      const first = adapter.inspect({ cwd: "/synthetic" });
+      let firstSettled = false;
+      void first.finally(() => {
+        firstSettled = true;
+      });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(transports[0]?.close).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(first).resolves.toMatchObject({
+        status: "error",
+        error: {
+          code: "unavailable",
+          retryable: true,
+          stage: "cleanup",
+          message: expect.stringContaining("cleanup timed out after 15000ms"),
+        },
+      });
+      expect(firstSettled).toBe(true);
+      expect(dependencies.createTransport).toHaveBeenCalledOnce();
+
+      const second = adapter.inspect({ cwd: "/synthetic" });
+      let secondSettled = false;
+      void second.finally(() => {
+        secondSettled = true;
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(dependencies.createTransport).toHaveBeenCalledOnce();
+      expect(secondSettled).toBe(false);
+      expect(transports[0]?.close).toHaveBeenCalledOnce();
+      closeGate.resolve();
+      await expect(second).resolves.toMatchObject({ status: "ready" });
+      expect(dependencies.createTransport).toHaveBeenCalledTimes(2);
+    } finally {
+      closeGate.resolve();
+      vi.useRealTimers();
+      await adapter.close();
+    }
+  });
+
+  it("reuses one safe fallback inspect directory across omitted-cwd probes", async () => {
+    const dataRoot = await mkdtemp(path.join(os.tmpdir(), "pi-inspect-fallback-"));
+    try {
+      await writeFile(path.join(dataRoot, "pi-inspect-cwd"), "occupied");
+      const { adapter, dependencies } = fixture({ environment: { CODEXHOST_DATA_DIR: dataRoot } });
+      try {
+        const first = adapter.inspect();
+        const second = adapter.inspect();
+        expect(dependencies.createTransport).toHaveBeenCalledOnce();
+        const selected = vi.mocked(dependencies.createTransport).mock.calls[0]?.[0]?.cwd;
+        expect(selected).toEqual(expect.any(String));
+        expect(selected).not.toBe(dataRoot);
+        expect(path.dirname(selected as string)).toBe(await realpath(dataRoot));
+        await expect(Promise.all([first, second])).resolves.toEqual([
+          expect.objectContaining({ status: "ready" }),
+          expect.objectContaining({ status: "ready" }),
+        ]);
+        expect(dependencies.createTransport).toHaveBeenCalledOnce();
+        await expect(adapter.inspect()).resolves.toMatchObject({ status: "ready" });
+        expect(dependencies.createTransport).toHaveBeenCalledOnce();
+        const freshDirectories = (await readdir(dataRoot)).filter(
+          (name) => name !== "pi-inspect-cwd" && name.startsWith("pi-inspect-"),
+        );
+        expect(freshDirectories).toHaveLength(1);
+      } finally {
+        await adapter.close();
+      }
+    } finally {
+      await rm(dataRoot, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "re-validates the cached default inspect directory before reuse",
+    async () => {
+      const dataRoot = await mkdtemp(path.join(os.tmpdir(), "pi-inspect-revalidate-"));
+      try {
+        const { adapter, dependencies } = fixture({
+          environment: { CODEXHOST_DATA_DIR: dataRoot },
+        });
+        try {
+          await expect(adapter.inspect()).resolves.toMatchObject({ status: "ready" });
+          expect(dependencies.createTransport).toHaveBeenCalledOnce();
+          const firstCwd = vi.mocked(dependencies.createTransport).mock.calls[0]?.[0]?.cwd;
+          expect(firstCwd).toBe(path.join(await realpath(dataRoot), "pi-inspect-cwd"));
+          expect(lstatSync(firstCwd as string).mode & 0o077).toBe(0);
+
+          chmodSync(firstCwd as string, 0o755);
+
+          await expect(adapter.inspect()).resolves.toMatchObject({ status: "ready" });
+          expect(dependencies.createTransport).toHaveBeenCalledTimes(2);
+          const secondCwd = vi.mocked(dependencies.createTransport).mock.calls[1]?.[0]?.cwd;
+          expect(secondCwd).toEqual(expect.any(String));
+          expect(secondCwd).not.toBe(firstCwd);
+          expect(path.dirname(secondCwd as string)).toBe(await realpath(dataRoot));
+          expect(lstatSync(secondCwd as string).mode & 0o077).toBe(0);
+        } finally {
+          await adapter.close();
+        }
+      } finally {
+        await rm(dataRoot, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("returns a startup error when no trusted private inspect directory exists", async () => {
+    const blockerRoot = await mkdtemp(path.join(os.tmpdir(), "pi-inspect-blocked-"));
+    try {
+      const blocker = path.join(blockerRoot, "blocker");
+      await writeFile(blocker, "file");
+      const { adapter } = fixture({
+        environment: {
+          CODEXHOST_DATA_DIR: path.join(blocker, "child"),
+          USERPROFILE: blocker,
+          HOME: blocker,
+        },
+      });
+      try {
+        await expect(adapter.inspect()).resolves.toMatchObject({
+          status: "error",
+          error: { code: "unavailable", retryable: true, stage: "startup" },
+        });
+      } finally {
+        await adapter.close();
+      }
+    } finally {
+      await rm(blockerRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("releases background cleanup ownership once the old close settles", async () => {
+    const { adapter, dependencies, transports } = fixture();
+    const closeGate = Promise.withResolvers<void>();
+    vi.mocked(dependencies.createTransport).mockImplementationOnce((options) => {
+      const transport = new FakePiTransport();
+      transport.options = options;
+      transport.start.mockReturnValueOnce(new Promise(() => undefined));
+      transport.close.mockImplementation(() => closeGate.promise);
+      transports.push(transport);
+      return transport;
+    });
+    vi.useFakeTimers();
+    try {
+      const first = adapter.inspect({ cwd: "/synthetic" });
+      await vi.advanceTimersByTimeAsync(35_000);
+      await expect(first).resolves.toMatchObject({
+        status: "error",
+        error: { stage: "cleanup", retryable: true },
+      });
+      closeGate.resolve();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(adapter.inspect({ cwd: "/synthetic" })).resolves.toMatchObject({
+        status: "ready",
+      });
+      expect(dependencies.createTransport).toHaveBeenCalledTimes(2);
+      expect(transports[0]?.close).toHaveBeenCalledOnce();
+      await adapter.close();
+      expect(transports[0]?.close).toHaveBeenCalledOnce();
+    } finally {
+      closeGate.resolve();
+      vi.useRealTimers();
+      await adapter.close();
+    }
+  });
+
+  it("bounds retry cleanup waits on a stalled close promise", async () => {
+    const { adapter, dependencies, transports } = fixture();
+    const closeGate = Promise.withResolvers<void>();
+    vi.mocked(dependencies.createTransport).mockImplementationOnce((options) => {
+      const transport = new FakePiTransport();
+      transport.options = options;
+      transport.start.mockReturnValueOnce(new Promise(() => undefined));
+      transport.close.mockImplementation(() => closeGate.promise);
+      transports.push(transport);
+      return transport;
+    });
+    vi.useFakeTimers();
+    try {
+      const first = adapter.inspect({ cwd: "/synthetic" });
+      await vi.advanceTimersByTimeAsync(35_000);
+      await expect(first).resolves.toMatchObject({
+        status: "error",
+        error: { stage: "cleanup", retryable: true },
+      });
+      expect(dependencies.createTransport).toHaveBeenCalledOnce();
+
+      const second = adapter.inspect({ cwd: "/synthetic" });
+      let secondSettled = false;
+      void second.finally(() => {
+        secondSettled = true;
+      });
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(secondSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(second).resolves.toMatchObject({
+        status: "error",
+        error: {
+          code: "unavailable",
+          stage: "cleanup",
+          retryable: true,
+          message: expect.stringContaining("cleanup timed out after 15000ms"),
+        },
+      });
+      expect(secondSettled).toBe(true);
+      expect(dependencies.createTransport).toHaveBeenCalledOnce();
+      expect(transports[0]?.close).toHaveBeenCalledOnce();
+
+      closeGate.resolve();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(adapter.inspect({ cwd: "/synthetic" })).resolves.toMatchObject({
+        status: "ready",
+      });
+      expect(dependencies.createTransport).toHaveBeenCalledTimes(2);
+      expect(transports[0]?.close).toHaveBeenCalledOnce();
+    } finally {
+      closeGate.resolve();
+      vi.useRealTimers();
+      await adapter.close();
+    }
+  });
+
+  it("shares one total deadline across cleanup wait, probe, and new cleanup", async () => {
+    const { adapter, dependencies, transports } = fixture();
+    const oldCloseGate = Promise.withResolvers<void>();
+    const newCloseGate = Promise.withResolvers<void>();
+    vi.mocked(dependencies.createTransport).mockImplementation((options) => {
+      const transport = new FakePiTransport();
+      transport.options = options;
+      if (transports.length === 0) {
+        transport.start.mockReturnValueOnce(new Promise(() => undefined));
+        transport.close.mockImplementation(() => oldCloseGate.promise);
+      } else if (transports.length === 1) {
+        transport.start.mockReturnValueOnce(new Promise(() => undefined));
+        transport.close.mockImplementation(() => newCloseGate.promise);
+      }
+      transports.push(transport);
+      return transport;
+    });
+    vi.useFakeTimers();
+    try {
+      const first = adapter.inspect({ cwd: "/synthetic" });
+      await vi.advanceTimersByTimeAsync(35_000);
+      await expect(first).resolves.toMatchObject({
+        status: "error",
+        error: { stage: "cleanup", retryable: true },
+      });
+      expect(dependencies.createTransport).toHaveBeenCalledOnce();
+
+      const second = adapter.inspect({ cwd: "/synthetic" });
+      let secondSettled = false;
+      void second.finally(() => {
+        secondSettled = true;
+      });
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(dependencies.createTransport).toHaveBeenCalledOnce();
+      expect(secondSettled).toBe(false);
+
+      oldCloseGate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dependencies.createTransport).toHaveBeenCalledTimes(2);
+      expect(transports[1]?.close).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(transports[1]?.close).toHaveBeenCalledOnce();
+      expect(secondSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(second).resolves.toMatchObject({
+        status: "error",
+        error: {
+          code: "unavailable",
+          stage: "cleanup",
+          retryable: true,
+          message: expect.stringContaining("cleanup timed out after 1000ms"),
+        },
+      });
+      expect(secondSettled).toBe(true);
+      expect(dependencies.createTransport).toHaveBeenCalledTimes(2);
+      expect(transports[0]?.close).toHaveBeenCalledOnce();
+      expect(transports[1]?.close).toHaveBeenCalledOnce();
+
+      const third = adapter.inspect({ cwd: "/synthetic" });
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(third).resolves.toMatchObject({
+        status: "error",
+        error: { stage: "cleanup", retryable: true },
+      });
+      expect(dependencies.createTransport).toHaveBeenCalledTimes(2);
+      expect(transports[1]?.close).toHaveBeenCalledOnce();
+
+      newCloseGate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(adapter.inspect({ cwd: "/synthetic" })).resolves.toMatchObject({
+        status: "ready",
+      });
+      expect(dependencies.createTransport).toHaveBeenCalledTimes(3);
+    } finally {
+      oldCloseGate.resolve();
+      newCloseGate.resolve();
+      vi.useRealTimers();
+      await adapter.close();
+    }
+  });
+
+  it("waits for the shared close promise when timeout races normal close", async () => {
+    const { adapter, dependencies, transports } = fixture({ inspectionTimeoutMs: 30 });
+    const closeGate = Promise.withResolvers<void>();
+    vi.mocked(dependencies.createTransport).mockImplementationOnce((options) => {
+      const transport = new FakePiTransport();
+      transport.options = options;
+      transport.close.mockImplementationOnce(() => closeGate.promise);
+      transports.push(transport);
+      return transport;
+    });
+    vi.useFakeTimers();
+    try {
+      const pending = adapter.inspect({ cwd: "/synthetic" });
+      let settled = false;
+      void pending.finally(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transports[0]?.close).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(30);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transports[0]?.close).toHaveBeenCalledOnce();
+      expect(settled).toBe(false);
+      closeGate.resolve();
+      await expect(pending).resolves.toMatchObject({
+        status: "error",
+        error: { retryable: true, message: expect.stringContaining("timed out after 30ms") },
+      });
+      await Promise.resolve();
+      expect(settled).toBe(true);
+      expect(transports[0]?.close).toHaveBeenCalledOnce();
+    } finally {
+      closeGate.resolve();
+      vi.useRealTimers();
+      await adapter.close();
+    }
+  });
+
+  it("retries failed cleanup for the same cwd before creating another transport", async () => {
+    const { adapter, dependencies, transports } = fixture();
+    const closeError = new Error("Pi process tree did not exit");
+    vi.mocked(dependencies.createTransport).mockImplementationOnce((options) => {
+      const transport = new FakePiTransport();
+      transport.options = options;
+      transport.close
+        .mockRejectedValueOnce(closeError)
+        .mockRejectedValueOnce(closeError)
+        .mockResolvedValue(undefined);
+      transports.push(transport);
+      return transport;
+    });
+    await expect(adapter.inspect({ cwd: "/synthetic" })).resolves.toMatchObject({
+      status: "error",
+      error: {
+        code: "unavailable",
+        retryable: true,
+        stage: "cleanup",
+        message: expect.stringContaining("did not exit"),
+      },
+    });
+    expect(transports[0]?.close).toHaveBeenCalledOnce();
+    expect(dependencies.createTransport).toHaveBeenCalledOnce();
+
+    await expect(adapter.inspect({ cwd: "/synthetic" })).resolves.toMatchObject({
+      status: "error",
+      error: {
+        code: "unavailable",
+        retryable: true,
+        stage: "cleanup",
+        message: expect.stringContaining("did not exit"),
+      },
+    });
+    expect(transports[0]?.close).toHaveBeenCalledTimes(2);
+    expect(dependencies.createTransport).toHaveBeenCalledOnce();
+
+    await expect(adapter.inspect({ cwd: "/synthetic" })).resolves.toMatchObject({
+      status: "ready",
+    });
+    expect(transports[0]?.close).toHaveBeenCalledTimes(3);
+    expect(dependencies.createTransport).toHaveBeenCalledTimes(2);
+    await adapter.close();
+    expect(transports[0]?.close).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not create a queued refresh transport after the adapter closes", async () => {
+    const { adapter, dependencies, transports } = fixture();
+    const thinkingGate = Promise.withResolvers<null>();
+    const ordinary = adapter.inspect({ cwd: "/synthetic" });
+    transports[0]?.getAvailableThinkingLevels.mockReturnValueOnce(thinkingGate.promise);
+    const queued = adapter.inspect({ cwd: "/synthetic", refresh: true });
+    await adapter.close();
+    await expect(queued).resolves.toMatchObject({
+      status: "unavailable",
+      error: { code: "invalidState", retryable: false },
+    });
+    thinkingGate.resolve(null);
+    await expect(ordinary).resolves.toMatchObject({
+      status: "unavailable",
+      error: { code: "invalidState", retryable: false },
+    });
+    await Promise.resolve();
+    expect(dependencies.createTransport).toHaveBeenCalledOnce();
   });
 
   it("does not publish Thinking support from an older cwd after a refresh", async () => {
@@ -5047,4 +5779,66 @@ describe("Pi HarnessAdapter Session", () => {
       await rm(cwd, { recursive: true, force: true });
     }
   });
+});
+
+it("logs structured Pi session transport lifecycle to stderr with pid changes", () => {
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  try {
+    logPiSessionLifecycle(
+      "catalog-refresh",
+      "/home/demo/sessions/session-1.jsonl",
+      101,
+      202,
+      "sess-1",
+    );
+    expect(stdout).not.toHaveBeenCalled();
+    expect(stderr).toHaveBeenCalledOnce();
+    const line = String(stderr.mock.calls[0]![0]);
+    expect(line.startsWith("[pi-session] ")).toBe(true);
+    expect(JSON.parse(line.slice("[pi-session] ".length).trim())).toMatchObject({
+      event: "pi-session-transport",
+      reason: "catalog-refresh",
+      previousPid: 101,
+      pid: 202,
+      sessionId: "sess-1",
+    });
+  } finally {
+    stdout.mockRestore();
+    stderr.mockRestore();
+  }
+});
+
+it("logs ordinary resume to stderr without writing lifecycle text to stdout", async () => {
+  const { adapter } = fixture();
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  try {
+    const opened = await adapter.open({
+      kind: "resume",
+      cwd: "/synthetic",
+      nativeRef: nativeSessionRefSchema.parse({
+        harnessId: "pi",
+        nativeSessionId: "pi-session-1",
+        locator: { sessionFile: "/synthetic/pi-session.jsonl" },
+        formatVersion: 1,
+      }),
+    });
+    expect(opened).toMatchObject({ ok: true });
+    expect(stdout.mock.calls.map(([chunk]) => String(chunk)).join("")).not.toContain(
+      "[pi-session]",
+    );
+    const line = stderr.mock.calls
+      .map(([chunk]) => String(chunk))
+      .find((text) => text.includes("[pi-session]"));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!.slice("[pi-session] ".length).trim())).toMatchObject({
+      reason: "resume",
+      sessionId: "pi-session-1",
+    });
+  } finally {
+    stdout.mockRestore();
+    stderr.mockRestore();
+    await adapter.close();
+  }
 });

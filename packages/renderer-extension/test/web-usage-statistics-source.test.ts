@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  createWebAnnualReportShareTransport,
   createWebUsageStatisticsSource,
   webServerCall,
 } from "../src/web-usage-statistics-source.js";
@@ -100,5 +101,69 @@ describe("web usage statistics transport", () => {
     );
     await source.hosts(controller.signal);
     expect(call).toHaveBeenCalledWith("codexhost/remote-peers/list", {}, controller.signal);
+  });
+
+  it("preserves RPC error code in webServerCall", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        result: {
+          ok: false,
+          error: { code: "ARTIFACT_NOT_FOUND", message: "Artifact missing" },
+        },
+      }),
+    }));
+    vi.stubGlobal("crypto", { getRandomValues: (bytes: Uint8Array) => bytes.fill(1) });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await expect(webServerCall("codexhost/artifacts/get", {})).rejects.toMatchObject({
+        message: "Artifact missing",
+        code: "ARTIFACT_NOT_FOUND",
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("refreshes full official profile after claimSubdomain omits baseDomain and omits undefined ttlDays on publish", async () => {
+    const fullProfile = {
+      subdomains: ["alice"],
+      maxSubdomains: 1,
+      activeShares: 0,
+      maxShares: 50,
+      usedBytes: 0,
+      quotaBytes: 100 * 1024 * 1024,
+      baseDomain: "chost.page",
+    };
+    const call = vi.fn(async (method: string, _args: Record<string, unknown>) => {
+      if (method === "codexhost/artifacts/share/subdomain/claim") {
+        return { subdomain: "alice", subdomains: ["alice"] };
+      }
+      if (method === "codexhost/artifacts/share/status") {
+        return { officialProfile: fullProfile };
+      }
+      return { ok: true };
+    });
+    const transport = createWebAnnualReportShareTransport(call);
+
+    await expect(transport.claimSubdomain("Alice")).resolves.toEqual(fullProfile);
+    expect(call).toHaveBeenCalledWith("codexhost/artifacts/share/status", {}, undefined);
+
+    await transport.publishShare({
+      artifactId: "art_1",
+      version: 1,
+      provider: "cloudflare_byo",
+      accessMode: "public",
+    });
+    const publishArgs = call.mock.calls.find(
+      ([method]) => method === "codexhost/artifacts/share/publish",
+    )?.[1];
+    expect(publishArgs).toEqual({
+      artifactId: "art_1",
+      version: 1,
+      provider: "cloudflare_byo",
+      accessMode: "public",
+    });
+    expect("ttlDays" in (publishArgs ?? {})).toBe(false);
   });
 });

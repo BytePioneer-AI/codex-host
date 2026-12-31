@@ -34,6 +34,8 @@ const ANSI_ESCAPE = /\u001b\[[0-9;?]*[a-zA-Z]|\u001b\][^\u0007\u001b]*(?:\u0007|
 const CURSOR_LOGIN_URL_PATTERN = /https:\/\/(?:www\.)?cursor\.(?:com|sh)\/login[^\s"'<>]*/iu;
 const INITIAL_OUTPUT_WAIT_MS = 1_500;
 const COMMAND_TIMEOUT_MS = 10_000;
+const OS_STORE_STATUS_TTL_MS = 15_000;
+const OS_STORE_STATUS_TIMEOUT_MS = 3_000;
 const LOGIN_TIMEOUT_MS = 15 * 60_000;
 const KILL_GRACE_MS = 2_000;
 const AUTH_FILE_NAME = "auth.json";
@@ -93,6 +95,11 @@ export interface CursorAuthDependencies {
   ) => CursorAuthProcess;
   runLogout?: (environment: NodeJS.ProcessEnv) => Promise<void>;
   fetchAccount?: (environment: NodeJS.ProcessEnv) => Promise<HarnessAccountSnapshot | null>;
+  checkNativeLogin?: (
+    environment: NodeJS.ProcessEnv,
+    command: string | undefined,
+    timeoutMs?: number,
+  ) => Promise<{ email: string | undefined } | null>;
   now?: () => Date;
   initialWaitMs?: number;
   loginTimeoutMs?: number;
@@ -230,19 +237,28 @@ async function readOptionalFile(filePath: string): Promise<Buffer | null> {
   }
 }
 
-function hasValidCursorAuthJson(content: Buffer | null): boolean {
-  if (!content || content.length === 0) return false;
+function parseCursorAuthJson(content: Buffer | null) {
+  const empty = { valid: false, storedInOsSecretStore: false, signedOut: false };
+  if (!content || content.length === 0) return empty;
   try {
-    const parsed = JSON.parse(content.toString("utf8")) as Record<string, unknown>;
-    return (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      ((typeof parsed.accessToken === "string" && parsed.accessToken.trim().length > 0) ||
-        (typeof parsed.refreshToken === "string" && parsed.refreshToken.trim().length > 0))
-    );
+    const parsed = JSON.parse(content.toString("utf8")) as Record<string, unknown> | null;
+    if (typeof parsed !== "object" || parsed === null) return empty;
+    const signedOut = parsed.signedOut === true;
+    const hasToken =
+      (typeof parsed.accessToken === "string" && parsed.accessToken.trim().length > 0) ||
+      (typeof parsed.refreshToken === "string" && parsed.refreshToken.trim().length > 0);
+    return {
+      valid: !signedOut && hasToken,
+      storedInOsSecretStore: parsed.storedIn === "os-secret-store",
+      signedOut,
+    };
   } catch {
-    return false;
+    return empty;
   }
+}
+
+function hasValidCursorAuthJson(content: Buffer | null): boolean {
+  return parseCursorAuthJson(content).valid;
 }
 
 function sanitizeCursorError(raw: string, fallback: string): string {
@@ -280,6 +296,7 @@ export class CursorAuthController implements HarnessAuthCapability {
   readonly #spawnLogin: NonNullable<CursorAuthDependencies["spawnLogin"]>;
   readonly #runLogout: NonNullable<CursorAuthDependencies["runLogout"]>;
   readonly #fetchAccount: NonNullable<CursorAuthDependencies["fetchAccount"]>;
+  readonly #checkNativeLogin: NonNullable<CursorAuthDependencies["checkNativeLogin"]>;
   readonly #now: () => Date;
   readonly #initialWaitMs: number;
   readonly #loginTimeoutMs: number;
@@ -287,13 +304,21 @@ export class CursorAuthController implements HarnessAuthCapability {
   #activeEnvOverride: NodeJS.ProcessEnv = {};
   #envLoadPromise: Promise<void> | undefined;
   #browserStoreCheck: Promise<void> | undefined;
+  #osStoreStatusCache:
+    { login: { email: string | undefined } | null; expiresAt: number } | undefined;
+  #osStoreStatusProbe: Promise<{ email: string | undefined } | null> | undefined;
+  #osStoreStatusEpoch = 0;
   #activeLogin: ActiveCursorLogin | undefined;
   #disposed = false;
 
   constructor(options: CursorAuthOptions) {
     this.#baseEnvironment = { ...options.baseEnvironment };
     this.#command = options.command;
-    this.#onAuthChanged = options.onAuthChanged;
+    this.#onAuthChanged = () => {
+      this.#osStoreStatusCache = undefined;
+      this.#osStoreStatusEpoch += 1;
+      options.onAuthChanged();
+    };
     this.#platform = options.dependencies?.platform ?? process.platform;
     this.#now = options.dependencies?.now ?? (() => new Date());
     this.#initialWaitMs = options.dependencies?.initialWaitMs ?? INITIAL_OUTPUT_WAIT_MS;
@@ -325,6 +350,10 @@ export class CursorAuthController implements HarnessAuthCapability {
       });
     this.#fetchAccount =
       options.dependencies?.fetchAccount ?? ((environment) => fetchCursorAccount({ environment }));
+    this.#checkNativeLogin =
+      options.dependencies?.checkNativeLogin ??
+      ((environment, command, timeoutMs) =>
+        cursorNativeLogin(environment, command, undefined, timeoutMs));
     if (options.authSlotsDir) {
       this.#store = createAuthSlotStore({
         harnessId: CURSOR_HARNESS_ID,
@@ -360,13 +389,15 @@ export class CursorAuthController implements HarnessAuthCapability {
     if (!this.#store || this.#baseEnvironment.AGENT_CLI_CREDENTIAL_STORE?.trim()) return;
     try {
       const file = await readOptionalFile(this.#authFilePath(this.effectiveEnvironment()));
-      if (!file || hasValidCursorAuthJson(file)) return;
-      if (JSON.parse(file.toString("utf8"))?.storedIn !== "os-secret-store") return;
+      const authState = parseCursorAuthJson(file);
+      if (!file || authState.valid || !authState.storedInOsSecretStore || authState.signedOut) {
+        return;
+      }
       const index = await this.#store.readIndex();
       const slot = index.slots.find((entry) => entry.id === index.activeSlotId);
       const email = slot?.email?.trim().toLowerCase();
       if (slot?.authKind !== "browser-oauth" || !email) return;
-      const login = await cursorNativeLogin(this.#baseEnvironment, this.#command);
+      const login = await this.#checkNativeLogin(this.#baseEnvironment, this.#command);
       if (login?.email === email) override.AGENT_CLI_CREDENTIAL_STORE = undefined;
     } catch {
       // Never select an unverified OS account or overwrite the native marker.
@@ -402,6 +433,8 @@ export class CursorAuthController implements HarnessAuthCapability {
 
   async dispose(): Promise<void> {
     this.#disposed = true;
+    this.#osStoreStatusCache = undefined;
+    this.#osStoreStatusEpoch += 1;
     const active = this.#activeLogin;
     if (active) {
       const shouldRestore = active.state !== "succeeded";
@@ -461,15 +494,64 @@ export class CursorAuthController implements HarnessAuthCapability {
     };
   }
 
+  async #verifyOsStoreSlotLogin(email: string | undefined): Promise<boolean> {
+    const expectedEmail = email?.trim().toLowerCase();
+    if (!expectedEmail || this.#baseEnvironment.AGENT_CLI_CREDENTIAL_STORE?.trim()) return false;
+    const cached = this.#osStoreStatusCache;
+    if (cached && this.#now().getTime() < cached.expiresAt) {
+      return cached.login?.email?.trim().toLowerCase() === expectedEmail;
+    }
+    let probe = this.#osStoreStatusProbe;
+    if (!probe) {
+      const epoch = this.#osStoreStatusEpoch;
+      probe = this.#checkNativeLogin(
+        this.#baseEnvironment,
+        this.#command,
+        OS_STORE_STATUS_TIMEOUT_MS,
+      )
+        .catch(() => null)
+        .then((login) => {
+          if (this.#osStoreStatusEpoch === epoch && !this.#disposed) {
+            this.#osStoreStatusCache = {
+              login,
+              expiresAt: this.#now().getTime() + OS_STORE_STATUS_TTL_MS,
+            };
+          }
+          return login;
+        })
+        .finally(() => {
+          if (this.#osStoreStatusProbe === probe) this.#osStoreStatusProbe = undefined;
+        });
+      this.#osStoreStatusProbe = probe;
+    }
+    return (await probe)?.email?.trim().toLowerCase() === expectedEmail;
+  }
+
   async #buildStatus(): Promise<HarnessAuthStatus> {
     const emptyIndex: AuthSlotIndex = { schemaVersion: 1, slots: [] };
     const index: AuthSlotIndex = this.#store
       ? await this.#store.readIndex().catch(() => emptyIndex)
       : emptyIndex;
 
-    const authFile = this.#authFilePath(this.effectiveEnvironment());
+    const env = this.effectiveEnvironment();
+    const hasEnvApiKey = Boolean(env.CURSOR_API_KEY?.trim());
+    const authFile = this.#authFilePath(env);
     const liveAuthContent = await readOptionalFile(authFile).catch(() => null);
-    const hasLiveFileAuth = hasValidCursorAuthJson(liveAuthContent);
+    const liveAuth = parseCursorAuthJson(liveAuthContent);
+    const hasLiveFileAuth = liveAuth.valid;
+
+    const indexedActiveSlot = index.activeSlotId
+      ? index.slots.find((entry) => entry.id === index.activeSlotId)
+      : undefined;
+    const activeSlotValid = indexedActiveSlot
+      ? indexedActiveSlot.authKind === "api-key"
+        ? hasEnvApiKey
+        : hasLiveFileAuth
+          ? true
+          : liveAuth.storedInOsSecretStore && !liveAuth.signedOut
+            ? await this.#verifyOsStoreSlotLogin(indexedActiveSlot.email)
+            : false
+      : false;
 
     const accounts: HarnessAuthAccount[] = index.slots.map((slot) => ({
       id: slot.id,
@@ -478,18 +560,14 @@ export class CursorAuthController implements HarnessAuthCapability {
       ...(slot.plan ? { plan: slot.plan } : {}),
       ...(slot.provider ? { provider: slot.provider } : {}),
       authKind: slot.authKind,
-      active: index.activeSlotId === slot.id,
+      active: activeSlotValid && indexedActiveSlot?.id === slot.id,
       switchable: true,
       removable: true,
       ...(slot.cachedQuotaSummary ? { cachedQuotaSummary: slot.cachedQuotaSummary } : {}),
       updatedAt: slot.updatedAt,
     }));
 
-    const activeSlot = accounts.find((entry) => entry.active);
-    const env = this.effectiveEnvironment();
-    const hasEnvApiKey = Boolean(env.CURSOR_API_KEY?.trim());
-
-    if (!activeSlot) {
+    if (!indexedActiveSlot) {
       if (hasEnvApiKey) {
         accounts.push({
           id: "cursor:env-api-key",

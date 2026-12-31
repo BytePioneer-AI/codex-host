@@ -9,12 +9,13 @@ import type {
   PropsRuntime,
 } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  CornerLeftUpIcon,
   IconWarningOutlineRegular,
   MenuItemButton,
   Toast,
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { CornerLeftUpIcon } from "@hugeicons/core-free-icons";
+
 import type {} from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
 import { ApiError, threadTreeApi } from "./api.ts";
@@ -162,6 +163,30 @@ export function registerDetachThreadParentAction(ctx: Context): void {
         detachingStore.set(new Set(inFlight));
       });
   };
+
+  const attachInFlight = new Set<SessionId>();
+  ctx.inject(["uiWorkspace"], (scope) => {
+    scope.effect(() => {
+      if (typeof scope.uiWorkspace.setThreadParentAttachHandler !== "function") return;
+      return scope.uiWorkspace.setThreadParentAttachHandler(async (sessionId, parentSessionId) => {
+        if (attachInFlight.has(sessionId)) return "unchanged";
+        attachInFlight.add(sessionId);
+        try {
+          const result = await threadTreeApi.attachParent(sessionId, parentSessionId);
+          return result.attached ? "attached" : "unchanged";
+        } catch (error: unknown) {
+          if (error instanceof ApiError) {
+            if (error.code === "session/attach-cycle") return "cycle";
+            if (error.code === "session/attach-peer-forbidden") return "peerForbidden";
+            if (error.code === "session/attach-unsupported") return "unsupported";
+          }
+          return "failed";
+        } finally {
+          attachInFlight.delete(sessionId);
+        }
+      });
+    }, "ui-codexhost: thread parent drag attach handler");
+  });
 
   ctx.slots.inject("sidebar.workspaces.session.menu.item", () =>
     ctx.slots.register(

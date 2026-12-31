@@ -629,4 +629,37 @@ describe("bindPhoneRightbarMotion (fullscreen iOS Navigation Push)", () => {
       f.binding.dispose();
     }
   });
+
+  it("allows touch swipe navigation at unfolded foldable width (890px) while data-phone is active", () => {
+    const f = createFixture(false);
+    f.frame.getBoundingClientRect = () =>
+      ({ width: 890, height: 626, left: 0, top: 0, right: 890, bottom: 626 }) as DOMRect;
+    Object.defineProperty(f.panel, "offsetWidth", { configurable: true, value: 890 });
+    f.binding.dispose();
+
+    const onExpandedChange = vi.fn();
+    const binding = bindPhoneRightbarMotion(
+      f.frame,
+      {
+        element: f.panel,
+        expanded: false,
+        paint: () => {},
+        onExpandedChange,
+      },
+      f.stage,
+      f.backdrop,
+      createPhoneStageCoordinator(),
+    );
+    try {
+      withSyncRaf(() => {
+        f.chat.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 878, clientY: 300 }], 100));
+        f.chat.dispatchEvent(makeTouchEvent("touchmove", [{ clientX: 860, clientY: 302 }], 116));
+        f.chat.dispatchEvent(makeTouchEvent("touchmove", [{ clientX: 300, clientY: 305 }], 148));
+        f.chat.dispatchEvent(makeTouchEvent("touchend", [], 160, [{ clientX: 280, clientY: 305 }]));
+      });
+      expect(onExpandedChange).toHaveBeenCalledWith(true);
+    } finally {
+      binding.dispose();
+    }
+  });
 });

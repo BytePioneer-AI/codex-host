@@ -2,6 +2,7 @@ import {
   accountCreditsWindowLabel,
   formatAccountCreditBalance,
   type AccountCreditsSnapshot,
+  type CodexAccountSummary,
 } from "@codexhost/shared-contracts";
 
 import { formatRendererCreditsReset, rendererCreditsTone } from "../renderer-credits-control.js";
@@ -146,6 +147,35 @@ export function accountUsageColumnLabel(
     : messages.accountCreditsUsedQuota;
 }
 
+export function codexUsageFilter(account: CodexAccountSummary): AccountUsageWindowFilter {
+  return account.planType === "pro" ? "weekly-only" : "all";
+}
+
+export function hasVisibleCodexUsage(
+  account: CodexAccountSummary,
+  state: AccountUsageViewState | undefined,
+  messages: RendererSettingsMessages,
+): boolean {
+  return (
+    state?.status === "ready" &&
+    (visibleUsageWindows(state.credits, codexUsageFilter(account)).length > 0 ||
+      Boolean(formatAccountCreditBalance(state.credits.creditBalance, messages.locale)))
+  );
+}
+
+function visibleUsageWindows(credits: AccountCreditsSnapshot, filter: AccountUsageWindowFilter) {
+  const windows = [
+    ...(credits.usedPercent !== undefined
+      ? [{ source: credits, usedPercent: credits.usedPercent }]
+      : []),
+    ...(credits.productUsage ?? []).map((source) => ({ source, usedPercent: source.usagePercent })),
+  ];
+  return windows.filter(
+    ({ source }) =>
+      filter === "all" || source.periodType === "weekly" || source.periodType === "seven_day",
+  );
+}
+
 /** Sort by native period, and align shared scopes consistently across a group when provided. */
 function orderedUsageWindows(
   credits: AccountCreditsSnapshot,
@@ -153,17 +183,7 @@ function orderedUsageWindows(
   filter: AccountUsageWindowFilter,
   scopeOrder?: ReadonlyMap<string, number>,
 ): AccountUsageWindow[] {
-  const windows = [
-    ...(credits.usedPercent !== undefined
-      ? [{ source: credits, usedPercent: credits.usedPercent }]
-      : []),
-    ...(credits.productUsage ?? []).map((source) => ({ source, usedPercent: source.usagePercent })),
-  ];
-  return windows
-    .filter(
-      ({ source }) =>
-        filter === "all" || source.periodType === "weekly" || source.periodType === "seven_day",
-    )
+  return visibleUsageWindows(credits, filter)
     .sort((a, b) => {
       const periodDiff =
         quotaPeriodOrder[a.source.periodType ?? "unknown"] -

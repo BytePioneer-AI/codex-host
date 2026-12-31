@@ -40,11 +40,15 @@ import {
   type ImageAnnotatorLabels,
 } from "./image-annotator-core.ts";
 import {
+  ExportCancelledError,
   copyPngPromiseToClipboard,
   downloadPngBlob,
   exportCompositePng,
+  markPreOptimizedImageFile,
   probeImagePixelReadable,
   readImagePixels,
+  resolveOriginalExportSource,
+  type AnnotatorExportProfile,
 } from "./image-annotator-export.ts";
 import {
   clamp,
@@ -99,6 +103,8 @@ export interface ImageAnnotatorProps {
   readonly onInsert?: ((file: File) => boolean | void | Promise<boolean | void>) | undefined;
   /** Replace the currently previewed staged composer image with the exported PNG file. */
   readonly onReplace?: ((file: File) => boolean | void | Promise<boolean | void>) | undefined;
+  /** Optional async hook resolving the full-resolution original URL if a thumbnail upgrade is in flight. */
+  readonly ensureOriginalReady?: (() => Promise<string | null>) | undefined;
   /** Dismiss the enclosing lightbox. */
   readonly onClose: () => void;
   /** Notify the enclosing lightbox when the annotator owns active canvas gestures (tool !== "view"). */
@@ -117,6 +123,7 @@ export default function ImageAnnotator({
   hasNavigation = false,
   onInsert,
   onReplace,
+  ensureOriginalReady,
   onClose,
   onActiveToolChange,
   onCommittingChange,
@@ -193,6 +200,7 @@ export default function ImageAnnotator({
     computeStageBounds(window.innerWidth, window.innerHeight),
   );
   const dockBottomInsetRef = useRef<number | undefined>(undefined);
+  const windowTopInsetRef = useRef<number>(0);
   const spacePressedRef = useRef<boolean>(false);
   const statusTimerRef = useRef<number | null>(null);
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
@@ -237,7 +245,13 @@ export default function ImageAnnotator({
   );
 
   const getStage = useCallback(
-    () => computeStageBounds(window.innerWidth, window.innerHeight, dockBottomInsetRef.current),
+    () =>
+      computeStageBounds(
+        window.innerWidth,
+        window.innerHeight,
+        dockBottomInsetRef.current,
+        windowTopInsetRef.current,
+      ),
     [],
   );
 
@@ -728,7 +742,10 @@ export default function ImageAnnotator({
     const dialog = dialogRef.current;
     let syncRafId: number | null = null;
 
-    const syncDockClearance = () => {
+    const syncStageInsets = () => {
+      if (dialog !== null)
+        windowTopInsetRef.current =
+          Number.parseFloat(window.getComputedStyle(dialog).scrollPaddingTop) || 0;
       if (dockWrapRef.current === null) return;
       const dockHeight = dockWrapRef.current.getBoundingClientRect().height;
       if (dockHeight > 0) {
@@ -745,7 +762,7 @@ export default function ImageAnnotator({
 
     const handleResize = () => {
       cancelViewportAnim();
-      syncDockClearance();
+      syncStageInsets();
       if (!viewportReadyRef.current || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
         syncViewportCanvasAndImage();
         return;
@@ -797,7 +814,7 @@ export default function ImageAnnotator({
       sourceSnapshotKeyRef.current = "";
       readableSourceImgRef.current = null;
       mosaicProbeKeyRef.current = "";
-      syncDockClearance();
+      syncStageInsets();
       syncViewportCanvasAndImage();
       probePixelReadability();
     };
@@ -861,10 +878,10 @@ export default function ImageAnnotator({
       syncViewportCanvasAndImage();
     };
 
-    syncDockClearance();
+    syncStageInsets();
     syncViewportCanvasAndImage();
     const rafId = window.requestAnimationFrame(() => {
-      syncDockClearance();
+      syncStageInsets();
       syncViewportCanvasAndImage();
     });
     probePixelReadability();
@@ -947,31 +964,56 @@ export default function ImageAnnotator({
     setRedoStack([]);
   }, [commitTextDraft]);
 
-  const renderCompositeBlob = useCallback(async () => {
-    if (!commitTextDraft(true)) {
-      throw new Error("TEXT_TOO_TALL");
-    }
-    const snapshotItems: readonly AnnotationItem[] = [...itemsRef.current];
-    const img = imageRef.current;
-    if (img === null || !img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
-      throw new Error("Image is not ready");
-    }
-    const sourceKey = `${img.currentSrc || img.src}:${img.naturalWidth}x${img.naturalHeight}`;
-    const readableSource =
-      readableSourceImgRef.current?.key === sourceKey ? readableSourceImgRef.current.img : null;
-    return exportCompositePng({
-      img,
-      fallbackSrc: src,
-      readableSource,
-      items: snapshotItems,
-      onCorsImageLoaded: (corsImage) => {
-        readableSourceImgRef.current = { key: sourceKey, img: corsImage };
-      },
-    });
-  }, [commitTextDraft, imageRef, src]);
+  const renderCompositeBlob = useCallback(
+    async (profile: AnnotatorExportProfile = "archive") => {
+      if (!commitTextDraft(true)) {
+        throw new Error("TEXT_TOO_TALL");
+      }
+      const img = imageRef.current;
+      if (img === null || !img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+        throw new Error("Image is not ready");
+      }
+      const baseNatW = img.naturalWidth;
+      const baseNatH = img.naturalHeight;
+      let snapshotItems: readonly AnnotationItem[] = [...itemsRef.current];
+      const { img: targetImg, fallbackSrc: targetFallbackSrc } = await resolveOriginalExportSource({
+        initialImg: img,
+        initialSrc: src,
+        getCurrentImg: () => imageRef.current,
+        isStillActive: () => mountedRef.current,
+        ensureOriginalReady,
+      });
+
+      if (
+        targetImg.naturalWidth > 0 &&
+        targetImg.naturalHeight > 0 &&
+        (targetImg.naturalWidth !== baseNatW || targetImg.naturalHeight !== baseNatH)
+      ) {
+        const scaleX = targetImg.naturalWidth / baseNatW;
+        const scaleY = targetImg.naturalHeight / baseNatH;
+        snapshotItems = snapshotItems.map((item) => scaleAnnotationItem(item, scaleX, scaleY));
+      }
+
+      const sourceKey = `${targetImg.currentSrc || targetImg.src}:${targetImg.naturalWidth}x${targetImg.naturalHeight}`;
+      const readableSource =
+        readableSourceImgRef.current?.key === sourceKey ? readableSourceImgRef.current.img : null;
+      return exportCompositePng({
+        img: targetImg,
+        fallbackSrc: targetFallbackSrc,
+        readableSource,
+        items: snapshotItems,
+        profile,
+        onCorsImageLoaded: (corsImage) => {
+          readableSourceImgRef.current = { key: sourceKey, img: corsImage };
+        },
+      });
+    },
+    [commitTextDraft, ensureOriginalReady, imageRef, src],
+  );
 
   const handleExportError = useCallback(
     (error: unknown) => {
+      if (error instanceof ExportCancelledError) return;
       if (error instanceof Error && error.message === "TEXT_TOO_TALL") return;
       const isSecurityError = error instanceof DOMException && error.name === "SecurityError";
       announceStatus(isSecurityError ? labels.toastCorsError : labels.toastExportError);
@@ -983,9 +1025,10 @@ export default function ImageAnnotator({
     try {
       const blobPromise = renderCompositeBlob().then((res) => res.blob);
       const copied = await copyPngPromiseToClipboard(blobPromise);
+      if (!mountedRef.current) return;
       announceStatus(copied ? labels.toastCopied : labels.toastExportError);
     } catch (error) {
-      handleExportError(error);
+      if (mountedRef.current) handleExportError(error);
     }
   }, [
     announceStatus,
@@ -998,11 +1041,12 @@ export default function ImageAnnotator({
   const handleSavePng = useCallback(async () => {
     try {
       const { blob } = await renderCompositeBlob();
+      if (!mountedRef.current) return;
       const outputName = buildAnnotatedFilename(fileName);
       await downloadPngBlob(blob, outputName, document);
-      announceStatus(labels.toastSaved);
+      if (mountedRef.current) announceStatus(labels.toastSaved);
     } catch (error) {
-      handleExportError(error);
+      if (mountedRef.current) handleExportError(error);
     }
   }, [announceStatus, fileName, handleExportError, labels.toastSaved, renderCompositeBlob]);
 
@@ -1019,13 +1063,16 @@ export default function ImageAnnotator({
       activeDraftRef.current = null;
       if (hadActiveDraft) redrawCanvas();
       try {
-        const { blob } = await renderCompositeBlob();
+        const { blob, mimeType } = await renderCompositeBlob("composer");
         if (!mountedRef.current) return;
-        const outputName = buildAnnotatedFilename(fileName);
-        const file = new File([blob], outputName, {
-          type: "image/png",
-          lastModified: Date.now(),
-        });
+        const ext = mimeType === "image/jpeg" ? "jpg" : mimeType === "image/webp" ? "webp" : "png";
+        const outputName = buildAnnotatedFilename(fileName, new Date(), ext);
+        const file = markPreOptimizedImageFile(
+          new File([blob], outputName, {
+            type: mimeType,
+            lastModified: Date.now(),
+          }),
+        );
         const callback = mode === "replace" && onReplace !== undefined ? onReplace : onInsert;
         if (callback !== undefined) {
           const accepted = await callback(file);

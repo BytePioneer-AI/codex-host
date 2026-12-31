@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { UserMultiple02Icon } from "@hugeicons/core-free-icons";
+import { UsersGroupRoundedIcon } from "@solar-icons/react/linear";
 import { DEFAULT_GROUP_MAX_AGENT_HOPS } from "@codexhost/shared-contracts/group-chat";
 import { localizeHarnessPresentation } from "@codexhost/shared-contracts/constants";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
@@ -2714,7 +2714,11 @@ function GroupEditorModalContent({
                   </div>
                   {existingMembers.length === 0 && selected.length === 0 ? (
                     <div className={css.rosterEmpty}>
-                      <UiIcon icon={UserMultiple02Icon} size={28} className={css.rosterEmptyIcon} />
+                      <UiIcon
+                        icon={UsersGroupRoundedIcon}
+                        size={28}
+                        className={css.rosterEmptyIcon}
+                      />
                       <p className={css.rosterEmptyText}>{t("editor.selectedEmpty")}</p>
                     </div>
                   ) : existingMembers.length > 0 ? (

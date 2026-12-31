@@ -18,11 +18,11 @@ export function createSettingsShellStore(): EngineStoreHandle<State, Actions> {
     init: (): State => ({ open: false, activeId: undefined as string | undefined }),
     actions: {
       open: (d) => {
+        d.activeId = undefined;
         d.open = true;
       },
       close: (d) => {
         d.open = false;
-        d.activeId = undefined;
       },
       select: (d, id: string) => {
         d.activeId = id;

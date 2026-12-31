@@ -4,7 +4,7 @@ import type { SidebarBrowserCollabTabSummary } from "@codexhost/shared-contracts
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { TabRecord } from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import { Cursor02Icon } from "@hugeicons/core-free-icons";
+import { CursorIcon } from "@solar-icons/react/linear";
 import {
   Button,
   IconCloseOutlineRegular,
@@ -112,7 +112,7 @@ export function SidebarBrowserControlDock({
               fallbackClassName={css.fallbackGlyph}
             />
           ) : (
-            <UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.65} />
+            <UiIcon icon={CursorIcon} size={14} strokeWidth={1.65} />
           )}
         </span>
         <span className={css.headline} title={handoffReason ?? headlineText}>
@@ -136,7 +136,7 @@ export function SidebarBrowserControlDock({
               <Button
                 variant="ghost"
                 size="sm"
-                icon={<UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.7} />}
+                icon={<UiIcon icon={CursorIcon} size={14} strokeWidth={1.7} />}
                 className={`${css.actionButton} ${css.takeoverButton}`}
                 onClick={() => {
                   void collabStore.takeover(primary.tabKey);

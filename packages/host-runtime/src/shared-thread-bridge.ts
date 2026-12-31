@@ -11,6 +11,7 @@ import {
   threadOwnershipListResultSchema,
   type ThreadOwnership,
   type ThreadTreeHandoff,
+  THREAD_TREE_ATTACH_METHOD,
   THREAD_TREE_DETACH_METHOD,
   THREAD_TREE_SNAPSHOT_METHOD,
   THREAD_TREE_UNWATCH_METHOD,
@@ -21,7 +22,11 @@ import {
   IDLE_RELEASE_SETTINGS_METHOD,
   SESSIONS_RECYCLE_METHOD,
   USAGE_STATISTICS_METHOD,
+  ANNUAL_REPORT_METHOD,
+  ANNUAL_REPORT_PROMPT_GET_METHOD,
+  ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
   SKILLS_LIST_METHOD,
+  isNetworkProxyMethod,
   isStorageRpcMethod,
   THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_HISTORY_METHOD,
@@ -99,6 +104,7 @@ const LIST_CHANGING_METHODS = new Set([
   "codexhost/thread/pins/set",
   "codexhost/thread/pins/reorder",
   "codexhost/thread/sections/move",
+  THREAD_TREE_ATTACH_METHOD,
   THREAD_TREE_DETACH_METHOD,
   "thread/archive",
   "thread/delete",
@@ -185,9 +191,20 @@ export class SharedThreadBridge {
     this.#lists.clear();
   }
 
+  #pruneLists(nowMs: number): void {
+    // Each distinct search can retain a complete catalog. Drop the expired prefix even
+    // when nobody asks for the same query again. Existing callers still own their Promises.
+    for (const [key, entry] of this.#lists) {
+      const age = nowMs - entry.startedAtMs;
+      if (age >= 0 && age < SHARED_LIST_REUSE_MS) break;
+      this.#lists.delete(key);
+    }
+  }
+
   start(publish: (message: JsonObject) => void): void {
     this.#publish = publish;
     const discover = (): void => {
+      if (this.#lists.size) this.#pruneLists((this.options.now ?? Date.now)());
       if (this.#peer) this.#watchSections(this.#peer);
       else void this.#connect().catch(this.options.diagnose);
     };
@@ -496,15 +513,20 @@ export class SharedThreadBridge {
     return (
       this.options.delegateCreates &&
       (isStorageRpcMethod(method) ||
+        isNetworkProxyMethod(method) ||
         [
           LOADED_SESSIONS_METHOD,
           IDLE_RELEASE_SETTINGS_METHOD,
           SESSIONS_RECYCLE_METHOD,
           USAGE_STATISTICS_METHOD,
+          ANNUAL_REPORT_METHOD,
+          ANNUAL_REPORT_PROMPT_GET_METHOD,
+          ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
           SKILLS_LIST_METHOD,
           THREAD_HANDOFF_METHOD,
           THREAD_HANDOFF_CAPABILITIES_METHOD,
           THREAD_HANDOFF_HISTORY_METHOD,
+          THREAD_TREE_ATTACH_METHOD,
           THREAD_TREE_DETACH_METHOD,
           THREAD_QUESTIONS_PENDING_METHOD,
           UPDATE_RECOVERY_GET_METHOD,
@@ -766,23 +788,27 @@ export class SharedThreadBridge {
     delete query.limit;
     if (query.sortKey === "section_position") query.sortKey = "updated_at";
     const key = JSON.stringify([requireComplete, query]);
-    const now = this.options.now ?? Date.now;
     try {
+      const nowMs = (this.options.now ?? Date.now)();
       const cached = this.#lists.get(key);
       let rows: JsonObject[] | null;
       if (
         cached &&
         cached.generation === this.#listGeneration &&
-        now() - cached.startedAtMs < SHARED_LIST_REUSE_MS &&
+        nowMs >= cached.startedAtMs &&
+        nowMs - cached.startedAtMs < SHARED_LIST_REUSE_MS &&
         // A new strict walk checks the nested peer again; continuations can reuse it.
         (!requireComplete || cached.pending || typeof params.cursor === "string")
       ) {
         rows = await cached.rows;
       } else {
+        this.#pruneLists(nowMs);
+        // A strict refresh must move the key to the end to preserve expiry order.
+        if (cached) this.#lists.delete(key);
         // Registered before any await so concurrent pages join this walk.
         const entry = {
           generation: this.#listGeneration,
-          startedAtMs: now(),
+          startedAtMs: nowMs,
           pending: true,
           rows: this.#connect().then((peer) =>
             peer ? this.#rows(peer, query, requireComplete) : null,

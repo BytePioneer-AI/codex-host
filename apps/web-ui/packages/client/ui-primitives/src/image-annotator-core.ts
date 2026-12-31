@@ -233,12 +233,17 @@ export function resolveImageAnnotatorLabels(
  * so the annotator can fall back to copying the exported PNG to the clipboard.
  */
 export interface ImageLightboxAnnotateProps {
-  /** Base file name used when naming the exported annotated PNG. */
+  /** Base file name used when naming the exported annotated image. */
   readonly fileName?: string | undefined;
   /** Insert the annotated image into the active composer as a new attachment. */
   readonly onInsert?: ((file: File) => boolean | void | Promise<boolean | void>) | undefined;
   /** Replace the currently previewed staged composer image with the annotated export. */
   readonly onReplace?: ((file: File) => boolean | void | Promise<boolean | void>) | undefined;
+  /**
+   * Optional async hook that resolves to the full-resolution original URL once any in-flight
+   * thumbnail-to-original upgrade finishes, preventing exports from capturing a low-res preview.
+   */
+  readonly ensureOriginalReady?: (() => Promise<string | null>) | undefined;
 }
 
 /** Scale a stroke preset factor proportionally to the image's natural resolution. */
@@ -310,10 +315,11 @@ export function nextAnnotationNumber(items: readonly AnnotationItem[]): number {
   return max + 1;
 }
 
-/** Build a filesystem-safe PNG filename preserving the original base name when present. */
+/** Build a filesystem-safe annotated filename preserving the original base name when present. */
 export function buildAnnotatedFilename(
   baseName: string | undefined,
   now: Date = new Date(),
+  extension: "png" | "jpg" | "webp" = "png",
 ): string {
   const clean = String(baseName ?? "")
     .replace(/\.[^.]+$/u, "")
@@ -321,7 +327,7 @@ export function buildAnnotatedFilename(
     .replace(/^-+|-+$/gu, "")
     .slice(0, 36);
   const stamp = now.toISOString().replace(/[-:T]/gu, "").slice(0, 14);
-  return `${clean || "annotated"}-${stamp}.png`;
+  return `${clean || "annotated"}-${stamp}.${extension}`;
 }
 
 /**

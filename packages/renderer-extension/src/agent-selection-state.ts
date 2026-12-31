@@ -10,9 +10,38 @@ export type ExternalRendererAgent = string;
 export const DEFAULT_RENDERER_AGENTS: readonly RendererAgent[] = ["codex"];
 export type RendererAgentAvailability =
   "checking" | "ready" | "notInstalled" | "unavailable" | "error";
-export type PickerAgentAvailability = RendererAgentAvailability | "credentialAccessRequired";
+export type PickerGuidanceAvailability =
+  "authenticationRequired" | "configurationRequired" | "credentialAccessRequired";
+export type PickerAgentAvailability = RendererAgentAvailability | PickerGuidanceAvailability;
 export function isPickerAgentSelectable(status?: PickerAgentAvailability): boolean {
   return status === "ready" || status === "credentialAccessRequired";
+}
+export function isPickerGuidanceAvailability(
+  status?: PickerAgentAvailability,
+): status is PickerGuidanceAvailability {
+  return (
+    status === "authenticationRequired" ||
+    status === "configurationRequired" ||
+    status === "credentialAccessRequired"
+  );
+}
+export function mergePickerGuidanceAvailability(
+  availability: Partial<Record<string, RendererAgentAvailability>>,
+  errors: Partial<Record<string, { readonly code?: string } | null>>,
+): Partial<Record<string, PickerAgentAvailability>> {
+  const merged: Partial<Record<string, PickerAgentAvailability>> = { ...availability };
+  for (const [agent, error] of Object.entries(errors)) {
+    const code = error?.code;
+    if (
+      availability[agent] !== "notInstalled" &&
+      (code === "authenticationRequired" ||
+        code === "configurationRequired" ||
+        code === "credentialAccessRequired")
+    ) {
+      merged[agent] = code;
+    }
+  }
+  return merged;
 }
 export type ComposerAgentPhase = "draft" | "locked";
 

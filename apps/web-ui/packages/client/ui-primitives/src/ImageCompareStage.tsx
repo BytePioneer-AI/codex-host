@@ -15,7 +15,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { ArrowExpand01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import { CheckIcon, MaximizeIcon } from "@solar-icons/react/linear";
 import { focusWithoutRing } from "./focus.ts";
 import {
   IconChevronDownOutlineRegular,
@@ -605,7 +605,7 @@ export function ImageCompareStage({
                 title={resolvedLabels.zoomAriaLabel}
                 onClick={() => onZoom(swipeZoomTargetId)}
               >
-                <UiIcon icon={ArrowExpand01Icon} size={14} />
+                <UiIcon icon={MaximizeIcon} size={14} />
               </button>
             )}
           </div>
@@ -676,7 +676,7 @@ export function ImageCompareStage({
                           onZoom(item.id);
                         }}
                       >
-                        <UiIcon icon={ArrowExpand01Icon} size={13} />
+                        <UiIcon icon={MaximizeIcon} size={13} />
                       </button>
                     )}
                   </div>
@@ -707,7 +707,7 @@ export function ImageCompareStage({
                             {item.badge}
                           </span>
                           <span className={css.sideBadgeCheck} aria-hidden={!showBadgeCheck}>
-                            <UiIcon icon={Tick02Icon} size={12} strokeWidth={2.3} />
+                            <UiIcon icon={CheckIcon} size={12} strokeWidth={2.3} />
                           </span>
                         </span>
                       )}
@@ -844,7 +844,7 @@ export function ImageCompareStage({
               title={resolvedLabels.zoomAriaLabel}
               onClick={() => onZoom(displayedItem.id)}
             >
-              <UiIcon icon={ArrowExpand01Icon} size={14} />
+              <UiIcon icon={MaximizeIcon} size={14} />
             </button>
           )}
         </div>

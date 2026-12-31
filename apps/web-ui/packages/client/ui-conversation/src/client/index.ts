@@ -211,6 +211,11 @@ export type {
   TokenSpan,
 } from "./contract/draft-editor.ts";
 export type { ComposerBlock, ComposerBlocks } from "./contract/composer-blocks.ts";
+export {
+  registerComposerExternalDraftProvider,
+  type ComposerExternalDraftPayload,
+  type ComposerExternalDraftProvider,
+} from "./input/composer-submission-pipeline.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {

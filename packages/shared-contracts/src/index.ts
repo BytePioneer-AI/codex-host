@@ -1,4 +1,5 @@
 export * from "./client-channel.js";
+export * from "./desktop-project-sync.js";
 export * from "./chrome-extension-browser.js";
 export * from "./state-vector.js";
 export * from "./native-codex-goal.js";
@@ -40,6 +41,8 @@ export * from "./harness-presentation.js";
 export * from "./account-credits-presentation.js";
 export * from "./model-price-overrides.js";
 export * from "./usage-statistics.js";
+export * from "./annual-report.js";
+export * from "./annual-report-pure.js";
 export * from "./thread-prewarm.js";
 export * from "./thread-questions.js";
 export {
@@ -192,6 +195,7 @@ export * from "./group-chat.js";
 export * from "./schedules-pure.js";
 export * from "./schedules.js";
 export * from "./ui-cards.js";
+export * from "./artifacts.js";
 export * from "./web.js";
 export * from "./web-git.js";
 export * from "./workspace-content-search.js";
@@ -225,6 +229,7 @@ export {
   type LoadedSession,
 } from "./loaded-sessions.js";
 export * from "./worktree-storage.js";
+export * from "./network-proxy.js";
 export {
   SESSIONS_RECYCLE_METHOD,
   sessionRecycleHarnessOutcomeSchema,
@@ -256,6 +261,8 @@ export {
   harnessAccountInspectResultSchema,
   harnessAccountListParamsSchema,
   harnessAccountListResultSchema,
+  deviceQuotaSnapshotSchema,
+  deviceQuotaResultSchema,
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   harnessAccountsChangedSchema,
 } from "./harness-accounts.js";
@@ -268,6 +275,8 @@ export type {
   HarnessAccountInspectResult,
   HarnessAccountListParams,
   HarnessAccountListResult,
+  DeviceQuotaRow,
+  DeviceQuotaResult,
   HarnessAccountsChanged,
 } from "./harness-accounts.js";
 
@@ -598,6 +607,7 @@ export {
   updateReleaseHistoryEntrySchema,
   updateReleaseHistoryParamsSchema,
   updateReleaseHistoryResultSchema,
+  updateRestartTargetSchema,
   updateRestartWhenIdleParamsSchema,
   updateRestartWhenIdleResultSchema,
   updateRestartWhenIdleStateSchema,
@@ -631,6 +641,7 @@ export type {
   UpdateReleaseHistoryEntry,
   UpdateReleaseHistoryParams,
   UpdateReleaseHistoryResult,
+  UpdateRestartTarget,
   UpdateRestartWhenIdleParams,
   UpdateRestartWhenIdleResult,
   UpdateRestartWhenIdleState,
@@ -645,6 +656,7 @@ export {
   RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD,
   RELEASE_ANNOUNCEMENT_GET_METHOD,
   RELEASE_ANNOUNCEMENT_MAX_THEMES,
+  RELEASE_ANNOUNCEMENT_MAX_VISUAL_SVG_LENGTH,
   releaseAnnouncementAcknowledgeParamsSchema,
   releaseAnnouncementContentSchema,
   releaseAnnouncementGetParamsSchema,
@@ -803,6 +815,7 @@ export {
   type WebUiExtensionsState,
 } from "./web-ui-extensions.js";
 export {
+  DESKTOP_REMOTE_SESSION_HOST_ID,
   queueReorderItemIdsSchema,
   remoteDeliveryReplySchema,
   remoteQueueSnapshotSchema,
@@ -885,6 +898,9 @@ export {
   remotePeerSyncMeshParamsSchema,
   remotePeerEnableRelayParamsSchema,
   remotePeerEnableRelayResultSchema,
+  remotePeerBindAccountParamsSchema,
+  remotePeerBindAccountResultSchema,
+  remotePeerBindAccountErrorSchema,
   remotePeerUpdateParamsSchema,
   remotePeerIdParamsSchema,
   remotePeerRemoveResultSchema,
@@ -995,6 +1011,8 @@ export {
   type RemotePeerSyncMeshParams,
   type RemotePeerEnableRelayParams,
   type RemotePeerEnableRelayResult,
+  type RemotePeerBindAccountParams,
+  type RemotePeerBindAccountResult,
   type RemotePeerUpdateParams,
   type RemotePeerIdParams,
   type RemotePeerRemoveResult,

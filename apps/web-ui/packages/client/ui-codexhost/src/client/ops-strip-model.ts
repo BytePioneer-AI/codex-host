@@ -38,6 +38,18 @@ export interface OpsAccountQuota {
   readonly accountKey: string;
   /** True for a temporary placeholder synthesized from a live session event without stable identity. */
   readonly isLivePlaceholder?: boolean;
+  /** Original local identity, retained with its readings when a refresh fails. */
+  readonly codexAccount?: CodexAccountSummary;
+  /** Non-Codex local identity metadata for host-side cross-device matching (in-memory only). */
+  readonly harnessIdentity?: {
+    readonly email: string;
+    readonly label?: string;
+    readonly plan?: string;
+    readonly balanceLabel?: string;
+  };
+  readonly deviceSources?: string;
+  readonly remote?: boolean;
+  readonly unstableKey?: boolean;
   readonly harnessId: string;
   readonly harnessName: string;
   readonly shortName: string;
@@ -166,7 +178,7 @@ export function shortHarnessName(harnessId: string, harnessName: string): string
   return firstWord.length <= 14 ? firstWord : `${firstWord.slice(0, 13)}…`;
 }
 
-function codexPlanLabel(planType: CodexAccountSummary["planType"]): string | undefined {
+export function codexPlanLabel(planType: string | undefined): string | undefined {
   if (!planType || planType === "unknown") return undefined;
   switch (planType) {
     case "free":
@@ -484,6 +496,7 @@ export function summarizeAccountQuotas(input: {
     results.push({
       id: uniqueId(`codex:${account.accountId}`),
       accountKey: codexAccountKey(account.accountId),
+      codexAccount: account,
       harnessId: "codex",
       harnessName: "Codex",
       shortName: "Codex",
@@ -523,6 +536,16 @@ export function summarizeAccountQuotas(input: {
         harnessName: inspection.harnessName,
         shortName: shortHarnessName(inspection.harnessId, inspection.harnessName),
         ...(accountLabel && accountLabel !== inspection.harnessName ? { accountLabel } : {}),
+        ...(account.email
+          ? {
+              harnessIdentity: {
+                email: account.email,
+                ...(account.label ? { label: account.label } : {}),
+                ...(account.plan ? { plan: account.plan } : {}),
+                ...(account.balance?.label ? { balanceLabel: account.balance.label } : {}),
+              },
+            }
+          : {}),
         ...(account.plan ? { plan: account.plan } : {}),
         ...(tightest ? { tightest } : {}),
         // Omit empty-cap-only placeholder windows when falling back to a balance.

@@ -197,12 +197,13 @@ export function clearAllComposerSuggestions(): void {
 /** Updates the page's active Thread eligibility and owns its dedicated lifecycle stream. */
 export async function updateComposerSuggestionSubscription(
   threadId: string,
-  action: "subscribe" | "unsubscribe",
+  action: "subscribe" | "pause" | "unsubscribe",
   signal?: AbortSignal,
 ): Promise<void> {
-  if (action === "unsubscribe") {
-    activeThreads.delete(threadId);
-    clearComposerSuggestion(threadId);
+  if (action !== "subscribe") {
+    // Pausing releases the same host subscription but keeps this page's cached text.
+    if (action === "unsubscribe") clearComposerSuggestion(threadId);
+    if (!activeThreads.delete(threadId)) return;
     if (activeThreads.size === 0) closeFeed();
     void postSubscription(threadId, "unsubscribe", signal);
     return;

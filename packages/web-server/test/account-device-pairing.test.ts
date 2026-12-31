@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -8,6 +8,7 @@ import {
   ACCOUNT_DEVICE_PAIR_CHANGED_EVENT,
   ACCOUNT_DEVICE_RPC,
   DEVICE_PAIR_LAN_UNREACHABLE_ERROR,
+  REMOTE_PEERS_CHANGED_EVENT,
 } from "@codexhost/shared-contracts";
 import { AccountClient } from "../src/account-client.ts";
 import {
@@ -17,7 +18,11 @@ import {
   type LocalShareInfo,
   type PairedPeerEntry,
 } from "../src/account-device-pairing.ts";
-import { createWebAccountServices, registerAccountAndSyncRpc } from "../src/account-rpc.ts";
+import {
+  createPeerPairingBridgeOptions,
+  createWebAccountServices,
+  registerAccountAndSyncRpc,
+} from "../src/account-rpc.ts";
 import { ACCOUNT_SESSION_FILENAME } from "../src/account-store.ts";
 import {
   decryptPeerShareEnvelope,
@@ -469,6 +474,62 @@ describe("device-pair-crypto", () => {
 });
 
 describe("AccountDevicePairingService", () => {
+  it("uses live paired peers for stale account rows only while connected", async (t) => {
+    const now = 1_000_000;
+    const stale = { name: "Workstation", platform: "linux", online: false, lastSeenAt: 1_000 };
+    const devices = [
+      { ...stale, deviceId: "connected" },
+      { ...stale, deviceId: "disabled" },
+      { ...stale, deviceId: "unpaired" },
+      { ...stale, deviceId: "fresh", online: true, lastSeenAt: now - 100 },
+    ];
+    let connected = false;
+    const serviceUrl = "https://account.example";
+    const service = new AccountDevicePairingService({
+      accountClient: {
+        serviceUrl,
+        status: () => ({ configured: true, serviceUrl, state: "signed-in" }),
+        currentAccessToken: () => undefined,
+        fetchAuthorized: async (path) =>
+          Response.json(path === "/v1/devices" ? { devices } : { requests: [] }),
+      },
+      localDeviceId: "self",
+      getLocalName: () => "Local",
+      now: () => now,
+      autoPair: false,
+      resolveSelfShare: async () => ({ error: "none" }),
+      introducePeer: async () => undefined,
+      listPairedPeers: () => [
+        { peerId: "p1", nodeId: "connected", online: connected, enabled: true },
+        { peerId: "p2", nodeId: "disabled", online: true, enabled: false },
+        { peerId: "p3", nodeId: "fresh", online: false, enabled: true },
+      ],
+    });
+    t.after(() => service.stop());
+
+    // A peer can finish connecting while directory lookup is in flight.
+    const pending = service.listDevices();
+    connected = true;
+    const rows = (await pending).devices;
+    assert.deepEqual(
+      rows.map((d) => [d.deviceId, d.online, d.paired, d.lastSeenAt]),
+      [
+        ["connected", true, true, now],
+        ["disabled", false, true, stale.lastSeenAt],
+        ["unpaired", false, false, stale.lastSeenAt],
+        ["fresh", true, true, now - 100],
+      ],
+    );
+
+    connected = false;
+    const disconnected = (await service.listDevices()).devices.find(
+      (d) => d.deviceId === "connected",
+    );
+    assert.equal(disconnected?.online, false);
+    assert.equal(disconnected?.pairedPeerId, "p1");
+    assert.equal(disconnected?.lastSeenAt, stale.lastSeenAt);
+  });
+
   it("completes E2EE bidirectional pairing end-to-end, clears server records, and never leaks plaintext tokens", async () => {
     const dirA = mkdtempSync(join(tmpdir(), "codexhost-pair-a-"));
     const dirB = mkdtempSync(join(tmpdir(), "codexhost-pair-b-"));
@@ -2256,6 +2317,36 @@ describe("AccountDevicePairingService", () => {
     });
     const relayUrl = `http://127.0.0.1:${String((relayServer.address() as { port: number }).port)}`;
 
+    const dir = mkdtempSync(join(tmpdir(), "codexhost-revoke-"));
+    const store = new PeerHostStore(new DataDir(dir));
+    const paired = {
+      peerId: "account-peer",
+      nodeId: "dev-revoked",
+      name: "Remote",
+      origin: "https://remote.example",
+      token: "account-token",
+      enabled: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const ssh = {
+      ...paired,
+      peerId: "ssh-peer",
+      origin: "ssh://remote.example:22",
+      token: "ssh-token",
+      transportKind: "ssh" as const,
+      ssh: { host: "remote.example", authMode: "key" as const },
+      sshKeyPath: join(dir, "ssh-key"),
+    };
+    writeFileSync(ssh.sshKeyPath, "fixture");
+    store.save([paired, ssh]);
+    const events = new EventHub(dir);
+    const manager = new PeerHostManager(store, async () => [], events);
+    t.after(() => {
+      manager.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
     let fakeNow = 1_000_000;
     const service = new AccountDevicePairingService({
       accountClient: {
@@ -2290,8 +2381,7 @@ describe("AccountDevicePairingService", () => {
         token: "tok-self",
         name: localName,
       }),
-      introducePeer: async () => undefined,
-      listPairedPeers: () => [],
+      ...createPeerPairingBridgeOptions(manager, events, REMOTE_PEERS_CHANGED_EVENT),
       autoPair: true,
     });
 
@@ -2319,8 +2409,11 @@ describe("AccountDevicePairingService", () => {
         (err: unknown) => err instanceof Error && /unauthorized/i.test(err.message),
       );
 
-      // 4. revokeDevice() suppresses future Relay finalize from the revoked device.
+      // 4. Revocation removes the account peer but the independent SSH route survives.
       await service.revokeDevice("dev-revoked");
+      assert.deepEqual(store.load(), [ssh]);
+      assert.ok(existsSync(ssh.sshKeyPath));
+      service.syncPairedPeersState();
       const hooks = service.relayPresenceHooks();
       const finAck = await hooks.onPairFinalize!({
         requestId: "req-revoked",

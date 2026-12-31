@@ -8,6 +8,7 @@ import {
   PathLabel,
   type DiffBlockLabels,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { explicitWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import type { ChatNodeStore } from "../contract/snapshot.ts";
 import type { ChatViewSlotProps, OpenFileOptions } from "../contract/slots.ts";
 import { ChangeStat } from "./ChangeStat.tsx";
@@ -77,10 +78,12 @@ export const TurnChangesCard = memo(function TurnChangesCard({
   const hiddenCount = files.length - visibleFiles.length;
   const openChangedFile = (file: FileChange): void => {
     if (openFile === undefined) return;
+    // Only disambiguate the navigation target. Diff lookups use the original Host path.
+    const target = explicitWorkspacePath(file.path);
     const loaded = full.diffs(file);
     if (loaded !== undefined) {
       setOpenChangeFailed(false);
-      openFile(file.path, {
+      openFile(target, {
         change: {
           origin: { kind: "turn", turn },
           ...(file.revision === undefined ? {} : { revision: file.revision }),
@@ -91,7 +94,7 @@ export const TurnChangesCard = memo(function TurnChangesCard({
     }
     setOpenChangeFailed(false);
     if (loadTurnDiffs === undefined) {
-      openFile(file.path);
+      openFile(target);
       return;
     }
     void loadTurnDiffs(turn, file.path).then(
@@ -99,10 +102,10 @@ export const TurnChangesCard = memo(function TurnChangesCard({
         const matching = diffs.filter((diff) => diff.path === file.path);
         if (matching.length === 0) {
           setOpenChangeFailed(true);
-          openFile(file.path);
+          openFile(target);
           return;
         }
-        openFile(file.path, {
+        openFile(target, {
           change: {
             origin: { kind: "turn", turn },
             ...(file.revision === undefined ? {} : { revision: file.revision }),
@@ -112,7 +115,7 @@ export const TurnChangesCard = memo(function TurnChangesCard({
       },
       () => {
         setOpenChangeFailed(true);
-        openFile(file.path);
+        openFile(target);
       },
     );
   };

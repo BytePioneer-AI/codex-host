@@ -1,0 +1,871 @@
+/* Structured data artifact viewer: tabular virtualized grid, collapsible semantic tree, and field-level diff. */
+
+.stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+}
+
+/* ==================== Top Toolbar ==================== */
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
+  flex: none;
+  min-width: 0;
+}
+
+.toolbarGroup {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.toolbarActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.metaText {
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.searchWrap {
+  width: 210px;
+  max-width: 100%;
+  min-width: 120px;
+}
+
+/* ==================== Sheet Tabs & Numeric Stats Strip ==================== */
+
+.sheetBar {
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: var(--dsw-specific-sidebar-fill);
+  flex: none;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.statsBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 7px 16px;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: var(--dsw-specific-sidebar-fill);
+  flex: none;
+  min-width: 0;
+}
+
+.statsToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: var(--dsw-radius-xs);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.statsToggle:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.statCapsules {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.statCapsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: var(--dsw-radius-sm);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
+  font: var(--dsw-font-xxxs-11);
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+  max-width: 100%;
+}
+
+.statHeader {
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.statPair {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.statLabel {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.statVal {
+  font-family: var(--dsw-font-mono);
+  color: var(--dsw-alias-label-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==================== Virtualized Data Table ==================== */
+
+.tableViewport {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: var(--dsw-alias-bg-base);
+}
+
+.tableInner {
+  position: relative;
+  min-width: 100%;
+  padding-bottom: 72px;
+}
+
+.tableHeaderSticky {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--dsw-specific-sidebar-fill);
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+}
+
+.tableHeaderRow,
+.tableFilterRow,
+.tableBodyRow {
+  display: flex;
+  align-items: stretch;
+  min-width: 100%;
+}
+
+.tableFilterRow {
+  border-top: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
+}
+
+.rowNumHeader,
+.rowNumCell {
+  flex: none;
+  width: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border-right: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.headerCell {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  box-sizing: border-box;
+  border: none;
+  border-right: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xxs-12);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.headerCell:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.headerCellSorted {
+  color: var(--dsw-alias-link);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 6%, transparent);
+}
+
+.headerCellNumeric {
+  flex-direction: row-reverse;
+  text-align: right;
+}
+
+.headerLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sortIcon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 0.45;
+  transition:
+    opacity var(--dsw-duration-instant) var(--dsw-ease-out),
+    color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.headerCell:hover .sortIcon {
+  opacity: 0.85;
+}
+
+.sortIconActive {
+  opacity: 1;
+  color: var(--dsw-alias-link);
+}
+
+.filterCell {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 4px 6px;
+  box-sizing: border-box;
+  border-right: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+}
+
+.filterInput {
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: var(--dsw-radius-xs);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-specific-input-major);
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xxs-12);
+  box-sizing: border-box;
+  outline: none;
+  transition: border-color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.filterInput:focus {
+  border-color: var(--dsw-alias-brand-primary);
+}
+
+.tableVirtualBody {
+  position: relative;
+  width: 100%;
+}
+
+.tableBodyRow {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 34px;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
+  transition: background-color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.tableBodyRowAlt {
+  background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 58%, var(--dsw-alias-bg-base));
+}
+
+.tableBodyRow:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.dataCell {
+  flex: none;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0 12px;
+  box-sizing: border-box;
+  border: none;
+  border-right: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-13);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.dataCell:hover {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 7%, transparent);
+}
+
+.dataCellNumeric {
+  justify-content: flex-end;
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.dataCellCopied {
+  background: var(--dsw-alias-file-diff-added-bg);
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.cellText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ==================== Hierarchical Interactive Tree ==================== */
+
+.treeViewport {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 16px 76px;
+  box-sizing: border-box;
+}
+
+.treeVirtualList {
+  position: relative;
+  width: 100%;
+  max-width: 980px;
+  margin: 0 auto;
+}
+
+.treeRow {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 8px;
+  border-radius: var(--dsw-radius-xs);
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: 1.4;
+  transition: background-color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.treeRow:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.treeRowMatch {
+  background: color-mix(in srgb, var(--dsw-static-amber-500) 11%, transparent);
+}
+
+.treeRowMatch:hover {
+  background: color-mix(in srgb, var(--dsw-static-amber-500) 16%, transparent);
+}
+
+.treeIndent {
+  display: inline-flex;
+  align-items: stretch;
+  height: 100%;
+  flex: none;
+}
+
+.treeGuide {
+  width: 18px;
+  height: 100%;
+  border-left: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  margin-left: 7px;
+  box-sizing: border-box;
+}
+
+.treeExpander {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-xs);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-instant) var(--dsw-ease-out),
+    color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.treeExpander:hover {
+  background: var(--dsw-alias-interactive-bg-active);
+  color: var(--dsw-alias-label-primary);
+}
+
+.treeExpanderSpacer {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+
+.treeContent {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.treeKey {
+  flex: none;
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.treeKeyClickable {
+  cursor: pointer;
+}
+
+.treeColon {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.treeValueString {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.treeValueNumber {
+  color: var(--dsw-alias-link);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.treeValueBoolean {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--dsw-radius-xs);
+  background: color-mix(in srgb, var(--dsw-static-amber-500) 13%, transparent);
+  color: var(--dsw-alias-state-warn-label);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.treeValueNull {
+  color: var(--dsw-alias-label-tertiary);
+  font-style: italic;
+  white-space: nowrap;
+}
+
+.treeSummaryBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-markdown-tag);
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.treeRowActions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.treeRow:hover .treeRowActions,
+.treeRow:focus-within .treeRowActions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.treeActionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--dsw-radius-xs);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxxs-11);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--dsw-duration-instant) var(--dsw-ease-out),
+    color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.treeActionBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover-solid);
+  color: var(--dsw-alias-label-primary);
+}
+
+/* ==================== Structured Compare Diff ==================== */
+
+.diffViewport {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 16px 48px;
+  box-sizing: border-box;
+}
+
+.diffInner {
+  max-width: 980px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.diffCard {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 10px 14px;
+  border-radius: var(--dsw-radius-md);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
+  overflow: hidden;
+}
+
+.diffCard::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+}
+
+.diffCardAdded::before {
+  background: var(--dsw-alias-file-diff-added-marker);
+}
+
+.diffCardRemoved::before {
+  background: var(--dsw-alias-file-diff-deleted-marker);
+}
+
+.diffCardChanged::before {
+  background: var(--dsw-alias-state-warn-primary);
+}
+
+.diffCardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.diffPathRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.diffKindBadge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--dsw-radius-pill);
+  font: var(--dsw-font-xxxs-11);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.diffKindAdded {
+  background: var(--dsw-alias-file-diff-added-bg);
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.diffKindRemoved {
+  background: var(--dsw-alias-file-diff-deleted-bg);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.diffKindChanged {
+  background: color-mix(in srgb, var(--dsw-static-amber-500) 14%, transparent);
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.diffPath {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.diffValuesGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: stretch;
+  gap: 8px;
+}
+
+.diffValuesSingle {
+  display: flex;
+  flex-direction: column;
+}
+
+.diffArrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.diffValueBox {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 10px;
+  border-radius: var(--dsw-radius-sm);
+  min-width: 0;
+}
+
+.diffValueBefore {
+  background: color-mix(in srgb, var(--dsw-alias-file-diff-deleted-bg) 68%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.diffValueAfter {
+  background: color-mix(in srgb, var(--dsw-alias-file-diff-added-bg) 68%, transparent);
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.diffValueLabel {
+  font: var(--dsw-font-xxxs-11);
+  color: var(--dsw-alias-label-tertiary);
+  font-weight: 500;
+}
+
+.diffValueCode {
+  margin: 0;
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 160px;
+  overflow: auto;
+}
+
+/* ==================== Source Pane, Banners & States ==================== */
+
+.noticeBanner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: color-mix(in srgb, var(--dsw-static-amber-500) 10%, transparent);
+  color: var(--dsw-alias-state-warn-label);
+  font: var(--dsw-font-xxs-12);
+  flex: none;
+}
+
+.sourcePane {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px 76px;
+  box-sizing: border-box;
+}
+
+.sourceInner {
+  max-width: 960px;
+  margin: 0 auto;
+}
+
+.stateBox {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  gap: 10px;
+  padding: 36px 20px;
+  text-align: center;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xs-13);
+}
+
+.truncatedFooter {
+  padding: 10px 16px;
+  text-align: center;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
+  border-top: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+}
+
+/* ==================== Floating Bottom Dock ==================== */
+
+.dock {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 18;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 24px);
+  padding: 4px 6px;
+  border-radius: var(--dsw-radius-xl);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-menu-surface-fill);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  box-shadow: var(--dsw-elevation-prominent-shadow);
+  overflow-x: auto;
+}
+
+.dock :global(button) {
+  white-space: nowrap;
+  flex: none;
+}
+
+.dockDivider {
+  width: var(--dsw-hairline-width);
+  height: 16px;
+  background: var(--dsw-alias-border-l2);
+  flex: none;
+}
+
+/* ==================== Responsive & Touch Parity ==================== */
+
+@media (max-width: 600px) {
+  .toolbar {
+    padding: 8px 12px;
+  }
+
+  .searchWrap {
+    width: 100%;
+    flex: 1 1 160px;
+  }
+
+  .filterInput {
+    font-size: var(--dsw-font-base-16-font-size);
+    height: 30px;
+  }
+
+  .treeViewport,
+  .diffViewport,
+  .sourcePane {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+
+  .diffValuesGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .diffArrow {
+    transform: rotate(90deg);
+  }
+}
+
+@media (pointer: coarse) {
+  .treeRowActions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .dock :global(button),
+  .headerCell,
+  .statsToggle {
+    min-height: 44px;
+  }
+
+  .treeActionBtn {
+    min-height: 32px;
+    padding: 0 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .statsToggle,
+  .headerCell,
+  .sortIcon,
+  .filterInput,
+  .tableBodyRow,
+  .dataCell,
+  .treeRow,
+  .treeExpander,
+  .treeRowActions,
+  .treeActionBtn {
+    transition: none;
+  }
+}

@@ -2610,22 +2610,47 @@ describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Len
       new Request("https://app.chost.dev/assets/ConnectDevicesSection-test.js"),
       tab.id,
     );
-    const postPromise = sw.dispatchFetch(
+    const readOnlyPostPromise = sw.dispatchFetch(
+      new Request("https://app.chost.dev/api/session/list", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ includeArchived: false }),
+      }),
+      tab.id,
+    );
+    const writePostPromise = sw.dispatchFetch(
+      new Request("https://app.chost.dev/api/session/prompt", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: "do not duplicate" }),
+      }),
+      tab.id,
+    );
+    const mutatePostPromise = sw.dispatchFetch(
       new Request("https://app.chost.dev/api/mutate", { method: "POST", body: "{}" }),
       tab.id,
     );
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(slowSeen, true);
 
+    const freshSeenBodies = new Map();
     const pairFresh = sw.createPortPair();
     pairFresh.port1.onmessage = ({ data }) => {
       if (data.type !== "HTTP_REQ") return;
+      freshSeenBodies.set(data.path, data.body ? utf8Decode(new Uint8Array(data.body)) : "");
       pairFresh.port1.postMessage({
         id: data.id,
         ok: true,
         status: 200,
-        headers: { "content-type": "text/javascript; charset=utf-8" },
-        body: utf8Encode("/* recovered */").buffer,
+        headers: {
+          "content-type":
+            data.path === "/api/session/list"
+              ? "application/json; charset=utf-8"
+              : "text/javascript; charset=utf-8",
+        },
+        body: utf8Encode(
+          data.path === "/api/session/list" ? JSON.stringify({ retried: true }) : "/* recovered */",
+        ).buffer,
       });
     };
     await sw.dispatchMessage(
@@ -2634,10 +2659,178 @@ describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Len
       [pairFresh.port2],
     );
 
-    const [getRes, postRes] = await Promise.all([getPromise, postPromise]);
+    const [getRes, readOnlyPostRes, writePostRes, mutatePostRes] = await Promise.all([
+      getPromise,
+      readOnlyPostPromise,
+      writePostPromise,
+      mutatePostPromise,
+    ]);
     assert.equal(getRes.response.status, 200);
     assert.equal(await getRes.response.text(), "/* recovered */");
-    assert.equal(postRes.response.status, 503, "non-idempotent POST must not retry on rebind");
+    assert.equal(readOnlyPostRes.response.status, 200);
+    assert.deepEqual(await readOnlyPostRes.response.json(), { retried: true });
+    assert.equal(
+      freshSeenBodies.get("/api/session/list"),
+      JSON.stringify({ includeArchived: false }),
+      "retried read-only POST must preserve original JSON body",
+    );
+    assert.equal(
+      writePostRes.response.status,
+      503,
+      "non-idempotent /api/session/prompt POST must not retry on rebind",
+    );
+    assert.equal(
+      mutatePostRes.response.status,
+      503,
+      "non-idempotent POST must not retry on rebind",
+    );
+    assert.equal(freshSeenBodies.has("/api/session/prompt"), false);
+    assert.equal(freshSeenBodies.has("/api/mutate"), false);
+
+    // 3. Even whitelisted read-only POST retries at most once across back-to-back rebinds.
+    const pairStall1 = sw.createPortPair();
+    const pairStall2 = sw.createPortPair();
+    await sw.dispatchMessage(
+      tab,
+      { type: "BIND_TUNNEL", hostId: "host-mobile", appVersion: "0.43.0" },
+      [pairStall1.port2],
+    );
+    const doubleRebindPromise = sw.dispatchFetch(
+      new Request("https://app.chost.dev/api/session/list", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      }),
+      tab.id,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    await sw.dispatchMessage(
+      tab,
+      { type: "BIND_TUNNEL", hostId: "host-mobile", appVersion: "0.43.0" },
+      [pairStall2.port2],
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    await sw.dispatchMessage(
+      tab,
+      { type: "BIND_TUNNEL", hostId: "host-mobile", appVersion: "0.43.0" },
+      [sw.createPortPair().port2],
+    );
+    const doubleRebindRes = await doubleRebindPromise;
+    assert.equal(
+      doubleRebindRes.response.status,
+      503,
+      "read-only POST must not retry more than once",
+    );
+  });
+
+  it("isolates single-request head timeout without cascading SW_NEED_BIND to concurrent POSTs and probes only silent tunnels", async () => {
+    const sw = createSwTestSandbox({ headTimeoutMs: 60 });
+    const tab = sw.addClient("tab-head-iso");
+    const pair = sw.createPortPair();
+    const abortedIds = [];
+    let siblingReqId = null;
+
+    pair.port1.onmessage = ({ data }) => {
+      if (data.type === "HTTP_ABORT") {
+        abortedIds.push(data.id);
+        return;
+      }
+      if (data.type !== "HTTP_REQ") return;
+      if (data.path === "/api/session/list") {
+        // Intentionally never reply to trigger single-request head timeout.
+        return;
+      }
+      if (data.path === "/api/fast-ping") {
+        pair.port1.postMessage({
+          id: data.id,
+          ok: true,
+          status: 200,
+          headers: { "content-type": "application/json" },
+          body: utf8Encode(JSON.stringify({ ok: true })).buffer,
+        });
+        return;
+      }
+      if (data.path === "/api/session/prompt") {
+        siblingReqId = data.id;
+        // Completes 45ms after launch (< 60ms own timeout) but after slowReq times out at t=60ms.
+        setTimeout(() => {
+          pair.port1.postMessage({
+            id: data.id,
+            ok: true,
+            status: 200,
+            headers: { "content-type": "application/json" },
+            body: utf8Encode(JSON.stringify({ delivered: true })).buffer,
+          });
+        }, 45);
+      }
+    };
+
+    await sw.dispatchMessage(
+      tab,
+      { type: "BIND_TUNNEL", hostId: "host-iso", appVersion: "0.43.0" },
+      [pair.port2],
+    );
+
+    // 1. Healthy tunnel with recent activity: slow request times out alone without SW_NEED_BIND or SW_PROBE_TUNNEL.
+    const slowReq = sw.dispatchFetch(
+      new Request("https://app.chost.dev/api/session/list", { method: "POST", body: "{}" }),
+      tab.id,
+    );
+    await new Promise((r) => setTimeout(r, 25));
+    const fastReq = sw.dispatchFetch(
+      new Request("https://app.chost.dev/api/fast-ping", { method: "GET" }),
+      tab.id,
+    );
+    const siblingPost = sw.dispatchFetch(
+      new Request("https://app.chost.dev/api/session/prompt", {
+        method: "POST",
+        body: JSON.stringify({ text: "stay alive" }),
+      }),
+      tab.id,
+    );
+
+    const [fastRes, slowRes, siblingRes] = await Promise.all([fastReq, slowReq, siblingPost]);
+    assert.equal(fastRes.response.status, 200);
+    assert.equal(slowRes.response.status, 503);
+    assert.equal(
+      siblingRes.response.status,
+      200,
+      "concurrent in-flight POST must survive a sibling request head timeout",
+    );
+    assert.deepEqual(await siblingRes.response.json(), { delivered: true });
+    assert.equal(
+      tab.messages.some((m) => m.type === "SW_NEED_BIND"),
+      false,
+      "single-request timeout must not trigger SW_NEED_BIND cascade",
+    );
+    assert.equal(
+      tab.messages.some((m) => m.type === "SW_PROBE_TUNNEL"),
+      false,
+      "recently active tunnel needs no liveness probe",
+    );
+    assert.ok(abortedIds.length >= 1 && !abortedIds.includes(siblingReqId));
+
+    // 2. Completely silent tunnel: head timeout sends non-destructive SW_PROBE_TUNNEL (still no SW_NEED_BIND).
+    await new Promise((r) => setTimeout(r, 70));
+    const silentSlowRes = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/api/session/list", { method: "POST", body: "{}" }),
+      tab.id,
+    );
+    assert.equal(silentSlowRes.response.status, 503);
+    assert.equal(
+      tab.messages.some((m) => m.type === "SW_NEED_BIND"),
+      false,
+      "silent tunnel head timeout must not send destructive SW_NEED_BIND",
+    );
+    assert.equal(
+      tab.messages.some((m) => m.type === "SW_PROBE_TUNNEL"),
+      true,
+      "silent tunnel head timeout should trigger non-destructive SW_PROBE_TUNNEL",
+    );
+
+    // 3. Default rebind timeout is widened to 5000ms for 5GA mobile wakeups.
+    const swSrc = readFileSync(new URL("./sw.js", import.meta.url), "utf8");
+    assert.match(swSrc, /const DEFAULT_REBIND_TIMEOUT_MS = 5000;/);
   });
 
   it("routes empty event.clientId unambiguously for single-tab Safari fetches while preserving multi-tab isolation", async () => {
@@ -3056,9 +3249,14 @@ describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Len
         swListeners.get(type)?.delete(fn);
       },
     };
+    let probeCount = 0;
     const fakeSession = {
       hostId: "host-rebind-test",
       openHttpStream: () => () => {},
+      probeLiveness: () => {
+        probeCount += 1;
+        return Promise.resolve(true);
+      },
     };
 
     const bridge = await registerAndBindServiceWorker(fakeSession, {
@@ -3094,6 +3292,12 @@ describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Len
       3,
       "VERIFY_TUNNEL -> SW_NEED_BIND must produce exactly one BIND_TUNNEL",
     );
+
+    // SW_PROBE_TUNNEL probes the underlying mux session without closing or rebinding the active port.
+    emitSwMessage({ type: "SW_PROBE_TUNNEL" }, worker);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(probeCount, 1, "SW_PROBE_TUNNEL must call session.probeLiveness()");
+    assert.equal(bindCount(), 3, "SW_PROBE_TUNNEL on a bound port must not trigger BIND_TUNNEL");
 
     bridge.unbind();
   });
@@ -3791,6 +3995,129 @@ describe("Relay v2 No-SW HTTP/DOM Parity & Tunnel ES-Module Loader", () => {
       );
     } finally {
       harness.session.close();
+    }
+  });
+
+  it("enforces response head timeout in fetchOverSessionNoSw for normal requests while exempting SSE streams and active uploads", async () => {
+    const prevTimeout = globalThis.__CODEXHOST_NO_SW_HEAD_TIMEOUT_MS__;
+    const prevUploadHook = globalThis.__DSH_FILE_UPLOAD__;
+    const prevLocation = globalThis.location;
+    globalThis.__CODEXHOST_NO_SW_HEAD_TIMEOUT_MS__ = 50;
+    const cancelledPaths = [];
+    const fakeSession = {
+      openHttpStream({ path, onHead, onUploadProgress }) {
+        const timers = [];
+        if (path === "/api/events" || path === "/api/sse-stream" || path === "/api/upload-hook") {
+          timers.push(
+            setTimeout(() => {
+              onHead({
+                status: 200,
+                headers:
+                  path === "/api/upload-hook"
+                    ? { "content-type": "application/json" }
+                    : { "content-type": "text/event-stream" },
+              });
+            }, 80),
+          );
+        } else if (path === "/api/upload-progress") {
+          timers.push(setTimeout(() => onUploadProgress?.({ loaded: 1, total: 3 }), 25));
+          timers.push(setTimeout(() => onUploadProgress?.({ loaded: 2, total: 3 }), 55));
+          timers.push(
+            setTimeout(() => {
+              onHead({
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
+            }, 85),
+          );
+        }
+        return () => {
+          cancelledPaths.push(path);
+          for (const t of timers) clearTimeout(t);
+        };
+      },
+    };
+    try {
+      // 1. Hung non-SSE request rejects on head timeout and cancels the mux stream.
+      await assert.rejects(
+        () =>
+          fetchOverSessionNoSw(
+            fakeSession,
+            new URL("https://app.chost.dev/api/session/list"),
+            { method: "POST", body: "{}" },
+            null,
+          ),
+        /head timed out/i,
+      );
+      assert.deepEqual(cancelledPaths, ["/api/session/list"]);
+
+      // 2. Event-stream requests (by path or Accept header) are exempted from head timeout.
+      const sseByPath = await fetchOverSessionNoSw(
+        fakeSession,
+        new URL("https://app.chost.dev/api/events"),
+        { method: "GET" },
+        null,
+      );
+      assert.equal(sseByPath.status, 200);
+      assert.deepEqual(cancelledPaths, ["/api/session/list"]);
+      await sseByPath.body?.cancel();
+
+      const sseByAccept = await fetchOverSessionNoSw(
+        fakeSession,
+        new URL("https://app.chost.dev/api/sse-stream"),
+        { method: "GET", headers: { accept: "text/event-stream" } },
+        null,
+      );
+      assert.equal(sseByAccept.status, 200);
+      assert.deepEqual(cancelledPaths, ["/api/session/list", "/api/events"]);
+      await sseByAccept.body?.cancel();
+
+      // 3. Uploads via installFileUploadHook bypass head timeout entirely.
+      delete globalThis.__DSH_FILE_UPLOAD__;
+      globalThis.location = {
+        origin: "https://app.chost.dev",
+        href: "https://app.chost.dev/",
+      };
+      installFileUploadHook(() => fakeSession);
+      const hookUpload = await globalThis.__DSH_FILE_UPLOAD__.fetch(
+        "https://app.chost.dev/api/upload-hook",
+        { method: "POST", body: new Uint8Array([1, 2, 3]) },
+      );
+      assert.equal(hookUpload.status, 200);
+      assert.deepEqual(cancelledPaths, ["/api/session/list", "/api/events", "/api/sse-stream"]);
+      await hookUpload.body?.cancel();
+
+      // 4. Direct fetchOverSessionNoSw resets head timeout on active upload progress.
+      const progressUpload = await fetchOverSessionNoSw(
+        fakeSession,
+        new URL("https://app.chost.dev/api/upload-progress"),
+        { method: "POST", body: new Uint8Array([1, 2, 3]) },
+        null,
+      );
+      assert.equal(progressUpload.status, 200);
+      assert.deepEqual(cancelledPaths, [
+        "/api/session/list",
+        "/api/events",
+        "/api/sse-stream",
+        "/api/upload-hook",
+      ]);
+      await progressUpload.body?.cancel();
+    } finally {
+      if (prevUploadHook === undefined) {
+        delete globalThis.__DSH_FILE_UPLOAD__;
+      } else {
+        globalThis.__DSH_FILE_UPLOAD__ = prevUploadHook;
+      }
+      if (prevLocation === undefined) {
+        delete globalThis.location;
+      } else {
+        globalThis.location = prevLocation;
+      }
+      if (prevTimeout === undefined) {
+        delete globalThis.__CODEXHOST_NO_SW_HEAD_TIMEOUT_MS__;
+      } else {
+        globalThis.__CODEXHOST_NO_SW_HEAD_TIMEOUT_MS__ = prevTimeout;
+      }
     }
   });
 

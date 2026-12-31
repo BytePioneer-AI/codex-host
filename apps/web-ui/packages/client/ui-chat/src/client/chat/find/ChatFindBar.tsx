@@ -1,11 +1,11 @@
 import { useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import {
-  ArrowDown01Icon,
-  ArrowUp01Icon,
-  Cancel01Icon,
-  Search01Icon,
-} from "@hugeicons/core-free-icons";
+  AltArrowDownIcon,
+  AltArrowUpIcon,
+  CloseIcon,
+  MagnifierIcon,
+} from "@solar-icons/react/linear";
 import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewSlotProps } from "../../contract/slots.ts";
 import type { ChatFindState } from "./use-chat-find.ts";
@@ -140,7 +140,7 @@ export function ChatFindBar({ find, topOffset = 0, portalTarget, t }: ChatFindBa
           find.inputRef.current?.focus();
         }}
       >
-        <UiIcon icon={Search01Icon} className={css.searchIcon} size={16} />
+        <UiIcon icon={MagnifierIcon} className={css.searchIcon} size={16} />
         <input
           ref={find.inputRef}
           type="text"
@@ -176,7 +176,7 @@ export function ChatFindBar({ find, topOffset = 0, portalTarget, t }: ChatFindBa
           disabled={find.totalMatches <= 0 || find.searching || find.jumping}
           onClick={() => find.step(-1)}
         >
-          <UiIcon icon={ArrowUp01Icon} size={16} />
+          <UiIcon icon={AltArrowUpIcon} size={16} />
         </button>
         <button
           type="button"
@@ -187,7 +187,7 @@ export function ChatFindBar({ find, topOffset = 0, portalTarget, t }: ChatFindBa
           disabled={find.totalMatches <= 0 || find.searching || find.jumping}
           onClick={() => find.step(1)}
         >
-          <UiIcon icon={ArrowDown01Icon} size={16} />
+          <UiIcon icon={AltArrowDownIcon} size={16} />
         </button>
         <button
           type="button"
@@ -197,7 +197,7 @@ export function ChatFindBar({ find, topOffset = 0, portalTarget, t }: ChatFindBa
           data-chat-find-close=""
           onClick={find.close}
         >
-          <UiIcon icon={Cancel01Icon} size={16} />
+          <UiIcon icon={CloseIcon} size={16} />
         </button>
       </div>
     </search>

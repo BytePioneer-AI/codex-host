@@ -8,7 +8,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { Copy01Icon } from "@hugeicons/core-free-icons";
+import { CopyIcon } from "@solar-icons/react/linear";
 import {
   Button,
   Modal,
@@ -1134,7 +1134,7 @@ export function EditPeerModal({
                       {linkCopied ? (
                         <CheckMarkIcon className={css.testCheckIcon} />
                       ) : (
-                        <UiIcon icon={Copy01Icon} size={14} />
+                        <UiIcon icon={CopyIcon} size={14} />
                       )}
                       <span>
                         {t(linkCopied ? "connectDevices.copied" : "remotePeers.copyLink")}

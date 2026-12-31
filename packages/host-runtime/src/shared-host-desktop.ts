@@ -79,9 +79,11 @@ export function sharedHostDesktop(
     runtimeUrl: string;
     stockCodex: string;
     official: PreparedLocalCodex;
+    projectSync?: AppServerHostOptions["projectSync"];
     owner: SharedThreadOwner;
     sharedExternalStoreOwner?: AppServerHostOptions["sharedExternalStoreOwner"];
     delegatedThreadActivity?: AppServerHostOptions["delegatedThreadActivity"];
+    sharedArtifacts?: AppServerHostOptions["sharedArtifacts"];
     hostExtensions?: HostExtensionManager | undefined;
     store: ExternalThreadStore;
     prices: ModelPriceCatalog;
@@ -114,6 +116,8 @@ export function sharedHostDesktop(
       stockCodexPath: options.stockCodex,
       arguments: [],
       environment,
+      projectSync: request ? options.projectSync : undefined,
+      ...(options.sharedArtifacts ? { sharedArtifacts: options.sharedArtifacts } : {}),
       hostExtensions: options.hostExtensions,
       desktopInput: streams.input,
       desktopOutput: streams.output,

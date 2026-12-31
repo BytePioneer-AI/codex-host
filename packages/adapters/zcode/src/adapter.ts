@@ -131,11 +131,7 @@ export class ZcodeAdapter implements HarnessAdapter {
     });
   }
   inspectAccounts(input?: InspectHarnessAccountInput) {
-    return this.#closed
-      ? Promise.resolve([])
-      : this.#accountQuota.inspectAccounts(
-          input?.allowCredentialRefresh === false ? { allowCredentialRefresh: false } : undefined,
-        );
+    return this.#closed ? Promise.resolve([]) : this.#accountQuota.inspectAccounts(input);
   }
   async inspectAccount(input?: InspectHarnessAccountInput) {
     return (await this.inspectAccounts(input))[0] ?? null;

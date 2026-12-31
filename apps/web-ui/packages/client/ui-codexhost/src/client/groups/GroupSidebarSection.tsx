@@ -2,7 +2,7 @@
 import { useCallback, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import { Add01Icon, ViewOffIcon } from "@hugeicons/core-free-icons";
+import { AddIcon, EyeOffIcon } from "@solar-icons/react/linear";
 import {
   IconChevronDownOutlineRegular,
   Tooltip,
@@ -24,6 +24,7 @@ export function GroupSidebarSection({
   groupStore,
   sessionsList,
   sessionStatus,
+  workspacesList,
   groupPanelId,
   usePanelInfo,
   t,
@@ -101,7 +102,7 @@ export function GroupSidebarSection({
                 groupStore.setShowInSidebar(false, { notify: true });
               }}
             >
-              <UiIcon icon={ViewOffIcon} size={14} />
+              <UiIcon icon={EyeOffIcon} size={14} />
             </button>
           </Tooltip>
           {allowCreate && (
@@ -115,7 +116,7 @@ export function GroupSidebarSection({
                   handleOpenCreate();
                 }}
               >
-                <UiIcon icon={Add01Icon} size={14} />
+                <UiIcon icon={AddIcon} size={14} />
               </button>
             </Tooltip>
           )}
@@ -130,7 +131,7 @@ export function GroupSidebarSection({
           )}
           {allowCreate && visibleRooms.length === 0 && state.listStatus === "ready" && (
             <button type="button" className={css.emptyAction} onClick={handleOpenCreate}>
-              <UiIcon icon={Add01Icon} size={13} />
+              <UiIcon icon={AddIcon} size={13} />
               <span>{t("section.createHint")}</span>
             </button>
           )}
@@ -147,6 +148,7 @@ export function GroupSidebarSection({
                 groupStore={groupStore}
                 sessionsList={sessionsList}
                 sessionStatus={sessionStatus}
+                workspacesList={workspacesList}
                 groupPanelId={groupPanelId}
                 t={t}
               />

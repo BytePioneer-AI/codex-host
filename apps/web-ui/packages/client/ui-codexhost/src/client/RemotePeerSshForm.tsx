@@ -1,6 +1,6 @@
 /** SSH remote peer connection fields, test feedback, and focused remote setup view. */
 import { useId, type ReactNode } from "react";
-import { AlertCircleIcon, Cancel01Icon, Download04Icon } from "@hugeicons/core-free-icons";
+import { CloseIcon, DangerCircleIcon, DownloadMinimalisticIcon } from "@solar-icons/react/linear";
 import type { RemotePeerColor } from "@codexhost/shared-contracts";
 import {
   Checkbox,
@@ -31,9 +31,9 @@ function SetupHeroIcon({ phase }: { phase: SshSetupPhase }) {
     return <StateDot state="ongoing" size={16} inheritColor />;
   }
   if (phase === "error") {
-    return <UiIcon icon={AlertCircleIcon} size={18} />;
+    return <UiIcon icon={DangerCircleIcon} size={18} />;
   }
-  return <UiIcon icon={Download04Icon} size={18} />;
+  return <UiIcon icon={DownloadMinimalisticIcon} size={18} />;
 }
 
 type StepVisualState = "pending" | "active" | "done" | "error";
@@ -46,7 +46,7 @@ function SetupStepBadge({ stepNumber, state }: { stepNumber: number; state: Step
       ) : state === "active" ? (
         <StateDot state="ongoing" size={12} inheritColor />
       ) : state === "error" ? (
-        <UiIcon icon={Cancel01Icon} size={11} />
+        <UiIcon icon={CloseIcon} size={11} />
       ) : (
         stepNumber
       )}

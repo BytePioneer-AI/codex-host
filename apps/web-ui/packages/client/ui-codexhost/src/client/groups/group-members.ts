@@ -57,13 +57,20 @@ export function createMemberOrder(roomId: string | null) {
       };
     },
     getSnapshot: order.getSnapshot,
-    move(ids: readonly string[], active: string, over: string) {
+    move(ids: readonly string[], active: string, over: string, roster?: readonly string[]) {
       const from = ids.indexOf(active);
       const to = ids.indexOf(over);
       if (from < 0 || to < 0 || from === to) return;
-      const next = [...ids];
-      next.splice(from, 1);
-      next.splice(to, 0, active);
+      const moved = [...ids];
+      moved.splice(from, 1);
+      moved.splice(to, 0, active);
+      // The mention strip omits muted seats. Only replace the displayed slots in the full order.
+      let next = moved;
+      if (roster && roster.length !== ids.length) {
+        const displayed = new Set(ids);
+        let index = 0;
+        next = roster.map((id) => (displayed.has(id) ? moved[index++]! : id));
+      }
       if (key !== null && typeof window !== "undefined") {
         try {
           const raw = JSON.stringify(next);

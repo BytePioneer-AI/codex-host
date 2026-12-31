@@ -100,8 +100,8 @@ import {
 import { GrokSessionImport } from "./session-import.js";
 import {
   GrokQuestions,
-  type GrokQuestionRequest,
   type GrokQuestionResponse,
+  type GrokReverseRequest,
 } from "./grok-questions.js";
 import { grokMediaResolveRoots } from "./local-media-markdown.js";
 import { GrokSubagentLifecycle } from "./grok-subagent-lifecycle.js";
@@ -198,7 +198,7 @@ export interface GrokAcpTransportLike {
     text: string,
     onEvent: (event: GrokTransportEvent) => void,
     onPermission: (request: GrokPermissionRequest) => Promise<RequestPermissionResponse>,
-    onQuestion: (request: GrokQuestionRequest) => Promise<GrokQuestionResponse>,
+    onQuestion: (request: GrokReverseRequest) => Promise<GrokQuestionResponse>,
   ): Promise<PromptResponse>;
   compact(
     userContext: string | undefined,

@@ -63,14 +63,14 @@ describe("DeepSeek installation", () => {
     mocks.npm.mockResolvedValue({ canUpdate: true, update: mocks.update });
     expect(await installation("check")).toMatchObject({
       latestVersion: "0.2.3",
-      latestVerifiedVersion: "0.4.0-rc.1",
+      latestVerifiedVersion: "0.4.0-rc.2",
     });
     await expect(installation("update")).resolves.toMatchObject({ confirmationRequired: true });
     mocks.fetch.mockResolvedValue(JSON.stringify({ version: "0.2.4" }));
     await expect(installation("update", "0.2.3")).resolves.toMatchObject({
       currentVersion: "0.2.0-rc.2",
       latestVersion: "0.2.4",
-      latestVerifiedVersion: "0.4.0-rc.1",
+      latestVerifiedVersion: "0.4.0-rc.2",
       confirmationRequired: true,
     });
     expect(mocks.update).not.toHaveBeenCalled();
@@ -148,7 +148,7 @@ describe("DeepSeek installation", () => {
         npx,
         ["--yes", "--prefer-online", "@deepseek-ai/dsh@0.2.1-rc.3", "--version"],
         expectedEnvironment,
-        600_000,
+        1_800_000,
       );
       expect(mocks.run).toHaveBeenNthCalledWith(
         3,

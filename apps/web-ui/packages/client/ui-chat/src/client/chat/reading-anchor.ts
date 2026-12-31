@@ -1,7 +1,4 @@
-import {
-  createShellResizeDeferrer,
-  readResizeObserverBoxSize,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { createLayoutTask, readResizeObserverBoxSize } from "@deepseek-ai/dsh-client-ui-primitives";
 
 /**
  * A live anchor for rewrapping a mounted message. Only row keys and pixel offsets
@@ -130,6 +127,22 @@ export function readViewportAndColumnResize(
   return { viewportHeight, viewportWidth, colWidth };
 }
 
+/** Extract column border-box block height from a ResizeObserver batch without DOM reads. */
+export function readColumnBlockHeight(
+  entries: readonly ResizeObserverEntry[] | undefined,
+  colTarget: HTMLElement,
+): number | null {
+  if (entries === undefined) return null;
+  let colHeight: number | null = null;
+  for (const entry of entries) {
+    if (entry.target === colTarget) {
+      const box = readResizeObserverBoxSize(entry, "border-box");
+      if (box !== null) colHeight = Math.round(box.blockSize);
+    }
+  }
+  return colHeight;
+}
+
 /**
  * Debounce width-resize settle work, deferring through an active shell divider
  * drag so offscreen cache pruning and `setSettledWidth` run once on release.
@@ -153,7 +166,7 @@ export function createWidthResizeSettler(
     pendingWidth = null;
     if (settled !== null) onSettle(settled);
   };
-  const deferrer = createShellResizeDeferrer(el, flush);
+  const layoutTask = createLayoutTask(el, flush);
   return {
     schedule(width: number): void {
       pendingWidth = width;
@@ -161,11 +174,11 @@ export function createWidthResizeSettler(
         clearTimeout(timerRef.current);
         timerRef.current = null;
       }
-      if (deferrer.defer()) return;
+      if (layoutTask.deferIfMoving()) return;
       timerRef.current = setTimeout(flush, delayMs);
     },
     dispose(): void {
-      deferrer.dispose();
+      layoutTask.dispose();
       pendingWidth = null;
       if (timerRef.current !== null) {
         clearTimeout(timerRef.current);

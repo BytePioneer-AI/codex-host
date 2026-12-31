@@ -43,7 +43,8 @@ export function isHostBootstrapDiscoveryVariable(key: string): boolean {
 /** Desktop variables the Independent Host accepts besides codexhost's own `CODEXHOST_*` context. */
 export function isDesktopContextVariable(key: string): boolean {
   // The shared service owns the proxy values, so Desktop cannot supply their provenance.
-  if (/^CODEXHOST_SYSTEM_(HTTP|HTTPS|ALL)_PROXY$/i.test(key)) return false;
+  if (/^CODEXHOST_(SYSTEM_((HTTP|HTTPS|ALL)_PROXY|PROXY_FALLBACKS)|APP_PROXY_.+)$/i.test(key))
+    return false;
   return key.startsWith("CODEXHOST_") || DESKTOP_CONTEXT_ENV.includes(key);
 }
 

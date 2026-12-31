@@ -34,12 +34,17 @@ export function remoteWorkspaceHostId(workspaceId: string): string | undefined {
 export function remoteHostDisplayName(
   host: Pick<RemoteWorkspaceHost, "hostId" | "displayName">,
 ): string {
-  return (
-    host.displayName ??
-    (host.hostId.startsWith("remote-control:")
-      ? "Remote Control"
-      : host.hostId.replace(/^remote-(?:peer|ssh-(?:discovered|codex-managed)):/u, ""))
-  );
+  if (host.displayName !== undefined) return host.displayName;
+  if (host.hostId.startsWith("remote-control:")) return "Remote Control";
+  if (host.hostId.startsWith("remote-wsl:")) {
+    const raw = host.hostId.slice("remote-wsl:".length);
+    try {
+      return `WSL: ${decodeURIComponent(raw)}`;
+    } catch {
+      return `WSL: ${raw}`;
+    }
+  }
+  return host.hostId.replace(/^remote-(?:peer|ssh-(?:discovered|codex-managed)):/u, "");
 }
 interface RemoteWorkspaceThread {
   sessionId: string;

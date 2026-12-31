@@ -1,0 +1,156 @@
+/* Diagram viewer stage: ZoomViewport canvas, transparent annotate overlay, compare pill, and bottom dock. */
+
+.stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  background: var(--dsw-alias-bg-base);
+  overflow: hidden;
+}
+
+.canvasHost {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  background-color: var(--dsw-specific-sidebar-fill);
+  background-image: radial-gradient(circle, var(--dsw-alias-border-l2) 0.85px, transparent 0.85px);
+  background-size: 20px 20px;
+  overflow: hidden;
+}
+
+:global(body[data-ds-dark-theme]) .canvasHost {
+  background-color: var(--dsw-alias-bg-base);
+}
+
+.surfaceWrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 100%;
+  min-height: 100%;
+  padding: 32px 24px 80px;
+  box-sizing: border-box;
+}
+
+.imageBox {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-base);
+}
+
+.diagramImage {
+  display: block;
+  user-select: none;
+  pointer-events: none;
+}
+
+.compareDiagramWrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 44px 24px 74px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.compareDiagramImage {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+}
+
+.annotateOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  cursor: crosshair;
+  border-radius: var(--dsw-radius-md);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 4%, transparent);
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width)
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 42%, transparent);
+}
+
+.sourcePane {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px 24px 72px;
+}
+
+.sourceInner {
+  max-width: 920px;
+  margin: 0 auto;
+}
+
+.stateBox {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  gap: 8px;
+  padding: 32px 20px;
+  text-align: center;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xs-13);
+}
+
+.dock {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 18;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 24px);
+  padding: 4px 6px;
+  border-radius: var(--dsw-radius-xl);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-menu-surface-fill);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  box-shadow: var(--dsw-elevation-prominent-shadow);
+  overflow-x: auto;
+}
+
+.dock :global(button) {
+  white-space: nowrap;
+  flex: none;
+}
+
+.dockDivider {
+  width: var(--dsw-hairline-width);
+  height: 16px;
+  background: var(--dsw-alias-border-l2);
+  flex: none;
+}
+
+@media (max-width: 600px) {
+  .surfaceWrap {
+    padding: 16px 12px 72px;
+  }
+
+  .sourcePane {
+    padding: 12px 12px 72px;
+  }
+}
+
+@media (pointer: coarse) {
+  .dock :global(button) {
+    min-height: 40px;
+  }
+}

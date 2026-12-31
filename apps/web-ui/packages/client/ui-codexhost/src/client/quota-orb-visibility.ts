@@ -166,7 +166,7 @@ export function buildQuotaProbeFilter(
   return {
     hiddenCodexKeys: new Set(
       hiddenAccounts
-        .filter((account) => account.harnessId === "codex")
+        .filter((account) => account.key.startsWith("codex:"))
         .map((account) => account.key),
     ),
     skippedHarnessIds,
@@ -189,18 +189,20 @@ export function shouldBlockLiveQuotaMerge(
   if (shouldSkipHarnessProbe(entry.harnessId, hiddenKeys, knownHarnessAccountKeys)) {
     return true;
   }
-  if (entry.harnessId === "codex" && hiddenAccounts.some((a) => a.harnessId === "codex")) {
+  if (entry.harnessId === "codex" && hiddenAccounts.some((a) => a.key.startsWith("codex:"))) {
     return !previous.some((account) => account.harnessId === "codex");
   }
   return false;
 }
 
 /**
- * Placeholder entries synthesized from a live session carry no stable identity and must neither
- * be hidden nor persisted into the custom ring order.
+ * Placeholders and indistinguishable remote billing sources have no stable preference key.
  */
-export function isSortableQuotaAccount(account: { readonly isLivePlaceholder?: boolean }): boolean {
-  return account.isLivePlaceholder !== true;
+export function isSortableQuotaAccount(account: {
+  readonly isLivePlaceholder?: boolean;
+  readonly unstableKey?: boolean;
+}): boolean {
+  return !account.isLivePlaceholder && !account.unstableKey;
 }
 
 /**

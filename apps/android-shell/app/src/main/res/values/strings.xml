@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">codexhost</string>
+    <string name="app_name">CodexHost</string>
     <string name="host_list">Your computers</string>
     <string name="host_list_subtitle">Tap a computer to open its workspace</string>
-    <string name="host_list_empty">No computers yet. Scan the connection QR code from codexhost on your computer.</string>
+    <string name="host_list_empty">No computers yet. Scan the connection QR code from CodexHost on your computer.</string>
     <string name="host_list_empty_title">No computers connected</string>
     <string name="host_list_empty_body">Sign in to automatically discover all your computers, or scan a QR code without an account.</string>
     <string name="add_host">Scan to add</string>
@@ -33,7 +33,7 @@
     <string name="update_download_failed">Could not download the update. You can try again or open it in the browser.</string>
     <string name="update_verify_failed">Downloaded APK checksum verification failed.</string>
     <string name="update_install_permission_title">Allow app updates</string>
-    <string name="update_install_permission_message">Allow codexhost to install app packages in system settings, then return to continue installing %1$s.</string>
+    <string name="update_install_permission_message">Allow CodexHost to install app packages in system settings, then return to continue installing %1$s.</string>
     <string name="update_open_settings">Open settings</string>
     <string name="update_open_browser">Open in browser</string>
     <string name="download_apk">Download APK</string>
@@ -51,7 +51,7 @@
     <string name="pair_title">Add a computer</string>
     <string name="scan_tab">Scan QR</string>
     <string name="manual_tab">Enter manually</string>
-    <string name="scan_description">Point the camera at the connection QR code in codexhost on your computer.</string>
+    <string name="scan_description">Point the camera at the connection QR code in CodexHost on your computer.</string>
     <string name="camera_unavailable">Camera unavailable. Enter the connection link manually.</string>
     <string name="camera_permission">Allow camera access</string>
     <string name="switch_to_manual">Enter manually instead</string>
@@ -64,8 +64,8 @@
     <string name="token_invalid">The access token is no longer valid. Scan a new code.</string>
     <string name="scan_again">Scan again</string>
     <string name="rate_limited">Too many sign-in attempts. Wait a while before trying again.</string>
-    <string name="host_unreachable">Could not reach this computer. Check its network and that codexhost is running.</string>
-    <string name="host_rejected">The computer did not return a valid codexhost sign-in.</string>
+    <string name="host_unreachable">Could not reach this computer. Check its network and that CodexHost is running.</string>
+    <string name="host_rejected">The computer did not return a valid CodexHost sign-in.</string>
     <string name="storage_error">Could not read or update the secure computer list.</string>
     <string name="webview_unsupported">Update or enable Android System WebView to open a protected session.</string>
     <string name="webview_pinned_relay_unsupported">Update Android System WebView to connect to a self-hosted relay using a custom certificate.</string>

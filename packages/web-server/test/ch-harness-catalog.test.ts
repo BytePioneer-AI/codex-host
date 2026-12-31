@@ -12,14 +12,26 @@ const failed: HarnessInspection = {
   status: "unavailable",
   error: { code: "authenticationRequired", message: "Please log in", retryable: true },
 };
-function fixture() {
+const startupFailure: HarnessInspection = {
+  status: "unavailable",
+  error: { code: "unavailable", message: "Harness could not start", retryable: true },
+};
+function fixture(modelInspectTimeoutMs?: number) {
   const host = new FakeChChannel();
   const events = new EventHub("/unused");
   const emitted: string[] = [];
   events.emit = (event) => {
     emitted.push(event);
   };
-  const catalog = new ChHarnessCatalog(host, events);
+  const catalog = new ChHarnessCatalog(
+    host,
+    events,
+    async () => [],
+    undefined,
+    undefined,
+    undefined,
+    modelInspectTimeoutMs,
+  );
   emitted.length = 0; // Initial hello.
   const invalidate = (harnessId = "fake", directoryChanged?: boolean) => {
     for (const listener of host.listeners)
@@ -35,6 +47,7 @@ function fixture() {
 }
 
 it("caches failures until Host invalidation, then rereads all cwd entries only for that Harness", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const { host, catalog, emitted, invalidate, requests } = fixture();
   t.after(() => catalog.close());
   const request = host.request.bind(host);
@@ -48,6 +61,7 @@ it("caches failures until Host invalidation, then rereads all cwd entries only f
     await catalog.inspect("fake", cwd);
   }
   await catalog.inspect("other");
+  t.mock.timers.tick(30_000);
   assert.equal(requests().length, 4);
   result = harnessInspectionSchema.parse(host.inspection);
   invalidate();
@@ -56,6 +70,188 @@ it("caches failures until Host invalidation, then rereads all cwd entries only f
     assert.equal((await catalog.inspect("fake", cwd)).status, "ready");
   assert.equal((await catalog.inspect("other")).status, "unavailable");
   assert.equal(requests().length, 7);
+});
+
+it("retries a transient plugin failure and republishes the model catalog without a client refresh", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { host, catalog, emitted, requests } = fixture();
+  nativeCodex(host);
+  t.after(() => catalog.close());
+  const request = host.request.bind(host);
+  const retry = Promise.withResolvers<HarnessInspection>();
+  let fakeCalls = 0;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    const value = await request<T>(method, params);
+    if (method !== "codexhost/harness/inspect" || params.harnessId !== "fake") return value;
+    return (++fakeCalls === 1 ? startupFailure : await retry.promise) as T;
+  };
+
+  const initial = await catalog.models();
+  assert.deepEqual(initial.routableProviders, ["codex"]);
+  assert.equal(initial.failures[0]?.id, "fake");
+  t.mock.timers.tick(1_000);
+  assert.deepEqual((await catalog.models()).routableProviders, ["codex"]);
+  assert.deepEqual(emitted, []);
+
+  retry.resolve(harnessInspectionSchema.parse(host.inspection));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
+  const recovered = await catalog.models();
+  assert.deepEqual(recovered.routableProviders, ["codex", "fake"]);
+  assert.deepEqual(recovered.failures, []);
+  assert.deepEqual(
+    requests()
+      .filter(({ params }) => params.harnessId === "fake")
+      .map(({ params }) => params),
+    [{ harnessId: "fake" }, { harnessId: "fake" }],
+  );
+});
+
+it("bounds background retries during a sustained outage and re-probes on a later lookup", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const { host, catalog, emitted, requests } = fixture();
+  nativeCodex(host);
+  t.after(() => catalog.close());
+  const request = host.request.bind(host);
+  let available = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    const value = await request<T>(method, params);
+    return !available && method === "codexhost/harness/inspect" && params.harnessId === "fake"
+      ? (startupFailure as T)
+      : value;
+  };
+
+  await catalog.models();
+  for (const delay of [1_000, 5_000, 15_000]) {
+    t.mock.timers.tick(delay);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  assert.equal(requests().filter(({ params }) => params.harnessId === "fake").length, 4);
+  assert.deepEqual(emitted, []);
+
+  available = true;
+  t.mock.timers.tick(59_999);
+  assert.deepEqual((await catalog.models()).routableProviders, ["codex"]);
+  t.mock.timers.tick(1);
+  assert.equal(requests().filter(({ params }) => params.harnessId === "fake").length, 4);
+  assert.deepEqual((await catalog.models()).routableProviders, ["codex", "fake"]);
+});
+
+it("re-probes a login failure after the cooldown without probing in the background", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const { host, catalog, emitted, requests } = fixture();
+  nativeCodex(host);
+  t.after(() => catalog.close());
+  const request = host.request.bind(host);
+  const loginFailure: HarnessInspection = {
+    status: "unavailable",
+    error: { code: "authenticationRequired", message: "Please sign in", retryable: false },
+  };
+  let signedIn = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    const value = await request<T>(method, params);
+    return !signedIn && method === "codexhost/harness/inspect" && params.harnessId === "fake"
+      ? (loginFailure as T)
+      : value;
+  };
+
+  const initial = await catalog.models();
+  assert.deepEqual(initial.routableProviders, ["codex"]);
+  assert.equal(initial.failures[0]?.id, "fake");
+  t.mock.timers.tick(30_000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(requests().filter(({ params }) => params.harnessId === "fake").length, 1);
+  assert.deepEqual(emitted, []);
+
+  // The CLI signs in again on its own (for example after the network changes):
+  // the next lookup after the cooldown discovers it without a manual refresh.
+  signedIn = true;
+  t.mock.timers.tick(30_000);
+  const recovered = await catalog.models();
+  assert.deepEqual(recovered.routableProviders, ["codex", "fake"]);
+  assert.deepEqual(recovered.failures, []);
+  assert.equal(requests().filter(({ params }) => params.harnessId === "fake").length, 2);
+  assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
+});
+
+it("clears settled non-ready cwd inspections after cooldown recovery while preserving ready and pending entries", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const { host, catalog, emitted, requests } = fixture();
+  nativeCodex(host);
+  t.after(() => catalog.close());
+  const request = host.request.bind(host);
+  const ready = harnessInspectionSchema.parse(host.inspection);
+  const loginFailure: HarnessInspection = {
+    status: "unavailable",
+    error: { code: "authenticationRequired", message: "Please sign in", retryable: false },
+  };
+  const pendingCwd = Promise.withResolvers<HarnessInspection>();
+  let signedIn = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    const value = await request<T>(method, params);
+    if (method !== "codexhost/harness/inspect") return value;
+    if (params.harnessId === "other") return loginFailure as T;
+    if (params.harnessId !== "fake") return value;
+    if (params.cwd === "/ready-cwd") return ready as T;
+    if (params.cwd === "/pending-cwd") return pendingCwd.promise as Promise<T>;
+    return (signedIn ? ready : loginFailure) as T;
+  };
+  const countFor = (harnessId: string, cwd?: string) =>
+    requests().filter(({ params }) => params.harnessId === harnessId && params.cwd === cwd).length;
+
+  await catalog.models();
+  assert.equal((await catalog.inspect("fake", "/failed-cwd")).status, "unavailable");
+  assert.equal((await catalog.inspect("fake", "/ready-cwd")).status, "ready");
+  assert.equal((await catalog.inspect("other", "/failed-cwd")).status, "unavailable");
+  const pendingBefore = catalog.inspect("fake", "/pending-cwd");
+
+  signedIn = true;
+  t.mock.timers.tick(60_000);
+  const recovered = await catalog.models();
+  assert.deepEqual(recovered.routableProviders, ["codex", "fake"]);
+  assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
+
+  assert.equal((await catalog.inspect("fake", "/failed-cwd")).status, "ready");
+  assert.equal(countFor("fake", "/failed-cwd"), 2);
+  assert.equal((await catalog.inspect("fake", "/ready-cwd")).status, "ready");
+  assert.equal(countFor("fake", "/ready-cwd"), 1);
+  assert.equal((await catalog.inspect("other", "/failed-cwd")).status, "unavailable");
+  assert.equal(countFor("other", "/failed-cwd"), 1);
+
+  const pendingAfter = catalog.inspect("fake", "/pending-cwd");
+  assert.equal(countFor("fake", "/pending-cwd"), 1);
+  pendingCwd.resolve(ready);
+  assert.equal((await pendingBefore).status, "ready");
+  assert.equal((await pendingAfter).status, "ready");
+});
+
+it("ignores a late recovery probe after the Host invalidates the Harness", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { host, catalog, emitted, invalidate } = fixture();
+  nativeCodex(host);
+  t.after(() => catalog.close());
+  const request = host.request.bind(host);
+  const retry = Promise.withResolvers<HarnessInspection>();
+  let fakeCalls = 0;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    const value = await request<T>(method, params);
+    if (method === "codexhost/harness/inspect" && params.harnessId === "fake") {
+      if (++fakeCalls === 1) return startupFailure as T;
+      if (fakeCalls === 2) return retry.promise as Promise<T>;
+    }
+    return value;
+  };
+
+  await catalog.models();
+  t.mock.timers.tick(1_000);
+  invalidate("fake", true);
+  const refreshed = await catalog.models();
+  assert.deepEqual(refreshed.routableProviders, ["codex", "fake"]);
+
+  retry.resolve(failed);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual((await catalog.models()).routableProviders, refreshed.routableProviders);
+  assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
 });
 
 it("shares in-flight inspections and retains ready results until invalidated", async (t) => {
@@ -216,6 +412,30 @@ it("honors concurrent refreshes for different Harnesses and deduplicates the sam
   );
 });
 
+it("returns setup guidance instead of host/no-harness when all Harnesses need login or configuration", async (t) => {
+  for (const code of ["authenticationRequired", "configurationRequired"] as const) {
+    const { host, catalog } = fixture();
+    t.after(() => catalog.close());
+    const request = host.request.bind(host);
+    host.request = async <T>(method: string, params: Record<string, unknown>) => {
+      const value = await request<T>(method, params);
+      if (method !== "codexhost/harness/inspect") return value;
+      return {
+        status: "unavailable",
+        error: {
+          code,
+          message: `${code} guidance`,
+          retryable: false,
+        },
+      } as T;
+    };
+    const cold = await catalog.models();
+    assert.equal(cold.default, undefined);
+    assert.deepEqual(cold.routableProviders, []);
+    assert.equal(cold.failures.find(({ id }) => id === "fake")?.setupReason, code);
+  }
+});
+
 it("offers targeted authorization even when no Harness has a model yet", async (t) => {
   const { host, catalog, requests } = fixture();
   t.after(() => catalog.close());
@@ -237,6 +457,10 @@ it("offers targeted authorization even when no Harness has a model yet", async (
   assert.equal(cold.default, undefined);
   assert.deepEqual(cold.routableProviders, []);
   assert.equal(cold.failures.find(({ id }) => id === "fake")?.credentialAccessRequired, true);
+  assert.equal(
+    cold.failures.find(({ id }) => id === "fake")?.setupReason,
+    "credentialAccessRequired",
+  );
   assert.ok(requests().every(({ params }) => !params.credentialAccess));
   assert.ok((await catalog.models(true, "fake")).routableProviders.includes("fake"));
 });
@@ -658,7 +882,7 @@ it("retries model assembly when the directory changes while Codex inspection is 
     if (method === "codexhost/harness/inspect" && params.harnessId === "codex") {
       started.resolve();
       await release.promise;
-      return failed as T;
+      return startupFailure as T;
     }
     return request<T>(method, params);
   };
@@ -685,8 +909,8 @@ it("overlays sessionModels without mutating global failures and works when no gl
   let codexReady = true;
   host.request = async <T>(method: string, params: Record<string, unknown>) => {
     if (method === "codexhost/harness/inspect") {
-      if (params.harnessId === "fake") return failed as T;
-      if (params.harnessId === "codex" && !codexReady) return failed as T;
+      if (params.harnessId === "fake") return startupFailure as T;
+      if (params.harnessId === "codex" && !codexReady) return startupFailure as T;
     }
     return request<T>(method, params);
   };
@@ -1179,4 +1403,300 @@ it("deduplicates concurrent non-refresh models() reads while refresh=true still 
 
   await catalog.models(true);
   assert.equal(displayEntryReads, 2);
+});
+
+it("surfaces Codex inspection timeout and RPC failures instead of silently dropping Codex, and avoids an infinite refresh loop", async (t) => {
+  const host = new FakeChChannel();
+  const events = new EventHub("/unused");
+  const emitted: string[] = [];
+  events.emit = (event) => {
+    emitted.push(event);
+  };
+  const catalog = new ChHarnessCatalog(
+    host,
+    events,
+    async () => [],
+    undefined,
+    undefined,
+    undefined,
+    30,
+  );
+  t.after(() => catalog.close());
+  emitted.length = 0;
+
+  let codexCalls = 0;
+  const slowCodex = Promise.withResolvers<HarnessInspection>();
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/inspect" && params.harnessId === "codex") {
+      codexCalls += 1;
+      if (codexCalls === 1) return slowCodex.promise as Promise<T>;
+      throw new RpcError("host/rejected", "Relay endpoint unreachable");
+    }
+    return request<T>(method, params);
+  };
+
+  // First read times out Codex -> Codex failure is surfaced instead of silently omitted.
+  const first = await catalog.models();
+  assert.deepEqual(first.routableProviders, ["fake"]);
+  assert.equal(first.failures.length, 1);
+  assert.equal(first.failures[0]?.id, "codex");
+  assert.match(first.failures[0]?.message ?? "", /timed out/u);
+
+  // When the timed-out probe later settles non-ready, one change event fires and the
+  // immediate non-refresh reread consumes the settled error without starting another probe.
+  slowCodex.resolve({
+    status: "error",
+    error: { code: "unavailable", message: "Upstream /models failed", retryable: true },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
+
+  const afterSettle = await catalog.models();
+  assert.equal(codexCalls, 1, "settled failure should be consumed without re-probing");
+  assert.deepEqual(afterSettle.failures, [
+    { id: "codex", name: "Codex", message: "Upstream /models failed" },
+  ]);
+
+  // Explicit refresh probes fresh and surfaces thrown RPC errors in failures as well.
+  const afterRefresh = await catalog.models(true, "codex");
+  assert.equal(codexCalls, 2);
+  assert.deepEqual(afterRefresh.failures, [
+    { id: "codex", name: "Codex", message: "Relay endpoint unreachable" },
+  ]);
+});
+
+it("includes concrete Codex failure details in host/no-harness when no Harness is ready", async (t) => {
+  const { host, catalog } = fixture();
+  t.after(() => catalog.close());
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/plugins/list") return { plugins: [] } as T;
+    if (method === "codexhost/harness/inspect" && params.harnessId === "codex") {
+      throw new RpcError("host/rejected", "Magpie relay timed out");
+    }
+    return request<T>(method, params);
+  };
+  await assert.rejects(catalog.models(), (error: unknown) => {
+    assert.ok(error instanceof RpcError);
+    assert.equal(error.code, "host/no-harness");
+    assert.match(error.message, /Codex: Magpie relay timed out/u);
+    return true;
+  });
+});
+
+it("does not cache stale failure when a timed-out Codex inspection settles after invalidation", async (t) => {
+  const { host, catalog, invalidate } = fixture(30);
+  t.after(() => catalog.close());
+  let codexCalls = 0;
+  const stale = Promise.withResolvers<HarnessInspection>();
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/plugins/list") return { plugins: [] } as T;
+    if (method === "codexhost/harness/inspect" && params.harnessId === "codex") {
+      codexCalls += 1;
+      if (codexCalls === 1) return stale.promise as Promise<T>;
+      return {
+        status: "ready",
+        catalog: {
+          models: [{ ref: { id: "gpt-5.4" }, label: "GPT-5.4" }],
+          defaultModel: { id: "gpt-5.4" },
+          thinkingOptions: [],
+        },
+        capabilities: {
+          configuration: {
+            selectModel: true,
+            selectThinkingOption: false,
+            selectPermissionMode: false,
+            permissionModeScope: "live",
+          },
+          history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+        },
+      } as T;
+    }
+    return request<T>(method, params);
+  };
+
+  // Initial read times out Codex while no other harness exists.
+  await assert.rejects(catalog.models(), { code: "host/no-harness" });
+  // Invalidate Codex before the timed-out probe settles.
+  invalidate("codex");
+  stale.reject(new RpcError("host/rejected", "Stale timeout error"));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  // Next normal read must re-probe the recovered Host instead of returning the stale failure.
+  const recovered = await catalog.models();
+  assert.equal(codexCalls, 2);
+  assert.deepEqual(recovered.routableProviders, ["codex"]);
+  assert.deepEqual(recovered.failures, []);
+});
+
+it("uses an already resolved replacement when an older model read finishes last", async (t) => {
+  const { host, catalog, invalidate } = fixture();
+  t.after(() => catalog.close());
+  nativeCodex(host);
+  const request = host.request.bind(host);
+  const started = Promise.withResolvers<void>();
+  const stale = Promise.withResolvers<HarnessInspection>();
+  let calls = 0;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/inspect" && params.harnessId === "codex" && ++calls === 1) {
+      started.resolve();
+      return stale.promise as Promise<T>;
+    }
+    return request<T>(method, params);
+  };
+  const first = catalog.models();
+  await started.promise;
+  invalidate("codex");
+  const current = await catalog.models();
+  stale.resolve(failed);
+  assert.deepEqual(current.routableProviders, ["codex", "fake"]);
+  assert.deepEqual(await first, current);
+  assert.equal(calls, 2);
+});
+
+it("ignores a Codex inspection invalidated before its timeout", async (t) => {
+  const { host, catalog, emitted, invalidate } = fixture(30);
+  t.after(() => catalog.close());
+  nativeCodex(host);
+  const request = host.request.bind(host);
+  const started = Promise.withResolvers<void>();
+  const stale = Promise.withResolvers<HarnessInspection>();
+  let calls = 0;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/inspect" && params.harnessId === "codex" && ++calls === 1) {
+      started.resolve();
+      return stale.promise as Promise<T>;
+    }
+    return request<T>(method, params);
+  };
+  const first = catalog.models();
+  await started.promise;
+  invalidate("codex");
+  assert.deepEqual((await first).routableProviders, ["fake"]);
+  stale.reject(new RpcError("host/rejected", "Obsolete inspection"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const next = await catalog.models();
+  assert.deepEqual(next.routableProviders, ["codex", "fake"]);
+  assert.deepEqual(next.failures, []);
+  assert.equal(calls, 2);
+  assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
+});
+
+it("clears settled failed inspections on same-epoch resume hello while preserving ready and notInstalled caches", async (t) => {
+  const host = new FakeChChannel();
+  nativeCodex(host);
+  const events = new EventHub("/unused");
+  const emitted: string[] = [];
+  events.emit = (event) => {
+    emitted.push(event);
+  };
+  const catalog = new ChHarnessCatalog(
+    host,
+    events,
+    async () => [],
+    undefined,
+    undefined,
+    () => host.epoch,
+  );
+  t.after(() => catalog.close());
+  emitted.length = 0;
+
+  let fakeRecovered = false;
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/plugins/list") {
+      return {
+        plugins: [
+          { id: "fake", name: "CH Harness", version: "1.0.0" },
+          { id: "missing", name: "Missing Harness", version: "1.0.0" },
+        ],
+      } as T;
+    }
+    if (method === "codexhost/harness/inspect") {
+      if (params.harnessId === "missing") {
+        host.requests.push({ method, params });
+        return {
+          status: "notInstalled",
+          error: { code: "notInstalled", message: "Not installed", retryable: false },
+        } as T;
+      }
+      if (params.harnessId === "fake" && !fakeRecovered) {
+        host.requests.push({ method, params });
+        return {
+          status: "unavailable",
+          error: { code: "authenticationRequired", message: "Please sign in", retryable: false },
+        } as T;
+      }
+    }
+    return request<T>(method, params);
+  };
+
+  const countFor = (harnessId: string) =>
+    host.requests.filter(
+      (r) => r.method === "codexhost/harness/inspect" && r.params.harnessId === harnessId,
+    ).length;
+
+  const initial = await catalog.models();
+  assert.deepEqual(initial.routableProviders, ["codex"]);
+  assert.deepEqual(
+    initial.failures.map((f) => f.id),
+    ["fake"],
+  );
+  assert.deepEqual(
+    initial.notInstalled.map((item) => item.id),
+    ["missing"],
+  );
+  assert.equal(countFor("codex"), 1);
+  assert.equal(countFor("fake"), 1);
+  assert.equal(countFor("missing"), 1);
+
+  // Same-epoch non-reset resume hello clears only failed caches, preserves ready & notInstalled,
+  // and emits one change notification so clients re-read and recover immediately.
+  fakeRecovered = true;
+  for (const listener of host.listeners) {
+    listener({
+      type: "hello",
+      version: 1,
+      cursor: { epoch: host.epoch, sequence: ++host.sequence },
+      reset: false,
+    });
+  }
+  assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
+
+  const recovered = await catalog.models();
+  assert.deepEqual(recovered.routableProviders, ["codex", "fake"]);
+  assert.deepEqual(recovered.failures, []);
+  assert.deepEqual(
+    recovered.notInstalled.map((item) => item.id),
+    ["missing"],
+  );
+  assert.equal(countFor("codex"), 1, "ready Harness cache must stay warm across same-epoch resume");
+  assert.equal(
+    countFor("missing"),
+    1,
+    "notInstalled Harness cache must stay warm across same-epoch resume",
+  );
+  assert.equal(
+    countFor("fake"),
+    2,
+    "previously failed Harness must be re-probed after same-epoch resume",
+  );
+
+  // Another same-epoch resume when nothing is failed emits nothing and triggers zero re-probes.
+  emitted.length = 0;
+  for (const listener of host.listeners) {
+    listener({
+      type: "hello",
+      version: 1,
+      cursor: { epoch: host.epoch, sequence: ++host.sequence },
+      reset: false,
+    });
+  }
+  assert.deepEqual(emitted, []);
+  await catalog.models();
+  assert.equal(countFor("codex"), 1);
+  assert.equal(countFor("fake"), 2);
+  assert.equal(countFor("missing"), 1);
 });

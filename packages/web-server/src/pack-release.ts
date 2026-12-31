@@ -57,6 +57,17 @@ export function shouldCopyPlaywrightCoreFile(relativePath: string): boolean {
   );
 }
 
+/** Keep Chrome MV3 extension runtime files and icons; omit docs, dotfiles, maps, and tests. */
+export function shouldCopyChromeExtensionFile(relativePath: string): boolean {
+  const normalized = relativePath.replaceAll("\\", "/");
+  if (!normalized) return true;
+  if (/(?:^|\/)\./u.test(normalized)) return false;
+  if (/\.(?:map|pdb|md)$/u.test(normalized)) return false;
+  if (/(?:^|\/)(?:__tests__|tests?|node_modules)(?:\/|$)/u.test(normalized)) return false;
+  if (/\.(?:test|spec)\.[^/]+$/u.test(normalized)) return false;
+  return true;
+}
+
 /** Strip removed CLI entrypoints from the vendored LibreOffice Kit package manifest. */
 export function sanitizeLibreOfficeKitManifest(
   manifest: Record<string, unknown>,
@@ -273,6 +284,17 @@ export async function packReleaseWebShared(options: {
     title: "CodexHost",
   }).exportPlugins(web);
 
+  const chromeExtensionSource = join(root, "apps/chrome-extension");
+  if (!existsSync(join(chromeExtensionSource, "manifest.json"))) {
+    throw new Error(
+      `Missing Chrome extension manifest: ${join(chromeExtensionSource, "manifest.json")}`,
+    );
+  }
+  cpSync(chromeExtensionSource, join(app, "chrome-extension"), {
+    recursive: true,
+    filter: (source) => shouldCopyChromeExtensionFile(relative(chromeExtensionSource, source)),
+  });
+
   // Keep Node's ordinary ESM and caller-relative require resolution inside web-modules.
   writeFileSync(join(app, "web-server.mjs"), 'import "./web-modules/server.mjs";\n');
   const releaseVersion =
@@ -335,6 +357,7 @@ export async function packReleaseWebShared(options: {
     ["node_modules/image-size/LICENSE", "image-size-MIT.txt"],
     ["node_modules/js-yaml/LICENSE", "js-yaml-MIT.txt"],
     ["node_modules/import-meta-resolve/license", "import-meta-resolve-MIT.txt"],
+    ["node_modules/sucrase/LICENSE", "sucrase-MIT.txt"],
     ["scripts/release/licenses/werift-0.28.0-NOTICES.txt", "werift-NOTICES.txt"],
     ["node_modules/werift/THIRD_PARTY_LICENSES_LIBWEBRTC.txt", "werift-libwebrtc-NOTICES.txt"],
   ] as const)

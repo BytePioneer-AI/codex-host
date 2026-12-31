@@ -20,6 +20,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AntigravityAdapter,
+  type AntigravityAdapterOptions,
   AntigravitySession,
   DETACHED_TOOL_CALL_IDLE_TTL_MS,
   normalizeAntigravityError,
@@ -4131,9 +4132,154 @@ describe("inspection and errors", () => {
     expect(normalizeAntigravityError(new Error("please login"))).toMatchObject({
       code: "authenticationRequired",
     });
+    const killedTimeout = Object.assign(new Error("Command failed: agy models"), {
+      killed: true,
+      code: null,
+      signal: "SIGKILL",
+    });
+    expect(normalizeAntigravityError(killedTimeout)).toMatchObject({
+      code: "unavailable",
+      retryable: true,
+    });
+    const etimedout = Object.assign(new Error("connect ETIMEDOUT"), { code: "ETIMEDOUT" });
+    expect(normalizeAntigravityError(etimedout)).toMatchObject({
+      code: "unavailable",
+      retryable: true,
+    });
+  });
+
+  it("retires the ACP transport after authenticationRequired and resumes the same nativeSessionId on the next Turn", async () => {
+    let firstTurnDone = false;
+    const { adapter, transports } = fixture({}, (transport, index) => {
+      transport.prompt = vi.fn(
+        (parts: readonly AntigravityPromptInputPart[], handler: AntigravityActivePromptHandler) => {
+          transport.parts = parts;
+          transport.handler = handler;
+          if (index === 0) {
+            if (!firstTurnDone) {
+              firstTurnDone = true;
+              return Promise.resolve({ stopReason: "end_turn" });
+            }
+            return Promise.reject(
+              new AntigravityTransportError("authenticationRequired", "OAuth token expired"),
+            );
+          }
+          handler.onEvent({ type: "agent.text", text: "recovered" });
+          return Promise.resolve({ stopReason: "end_turn" });
+        },
+      );
+    });
+    const { session, outputs } = await sessionOf(
+      await adapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    try {
+      const firstTransport = await start(session, transports, "t1");
+      await completed(outputs, "t1");
+      const nativeSessionId = required(session.nativeRef?.nativeSessionId);
+      expect(firstTransport.close).not.toHaveBeenCalled();
+
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t2"),
+          input: [{ type: "text", text: "after wake" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t2" } });
+      await completed(outputs, "t2");
+      expect(
+        events(outputs).find((event) => event.type === "turn.completed" && event.turnId === "t2"),
+      ).toMatchObject({
+        outcome: { status: "failed", error: { code: "authenticationRequired" } },
+      });
+      expect(firstTransport.close).toHaveBeenCalledTimes(1);
+      expect(firstTransport.isClosed).toBe(true);
+      expect(events(outputs).some((event) => event.type === "session.faulted")).toBe(false);
+
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t3"),
+          input: [{ type: "text", text: "retry" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t3" } });
+      await completed(outputs, "t3");
+      expect(transports).toHaveLength(2);
+      expect(transports[1]!.openSession).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "resume", sessionId: nativeSessionId }),
+      );
+      expect(
+        events(outputs).find((event) => event.type === "turn.completed" && event.turnId === "t3"),
+      ).toMatchObject({ outcome: { status: "succeeded" } });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("defers recycling after authenticationRequired while background work is active and recycles once idle", async () => {
+    let parked = true;
+    const { adapter, transports } = fixture({}, (transport, index) => {
+      if (index === 0) {
+        transport.hasParkedPrompt = vi.fn(() => parked);
+      }
+      transport.prompt = vi.fn(
+        (parts: readonly AntigravityPromptInputPart[], handler: AntigravityActivePromptHandler) => {
+          transport.parts = parts;
+          transport.handler = handler;
+          if (index === 0) {
+            return Promise.reject(
+              new AntigravityTransportError("authenticationRequired", "OAuth token expired"),
+            );
+          }
+          return Promise.resolve({ stopReason: "end_turn" });
+        },
+      );
+    });
+    const { session, outputs } = await sessionOf(
+      await adapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    try {
+      const firstTransport = await start(session, transports, "t1");
+      await completed(outputs, "t1");
+      const nativeSessionId = required(session.nativeRef?.nativeSessionId);
+      // Background work is active, so the stale transport must not be closed yet.
+      expect(firstTransport.close).not.toHaveBeenCalled();
+
+      // Still busy on t2: stays on transport 0.
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t2"),
+          input: [{ type: "text", text: "still busy" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t2" } });
+      await completed(outputs, "t2");
+      expect(firstTransport.close).not.toHaveBeenCalled();
+      expect(transports).toHaveLength(1);
+
+      // Once background work finishes, the next Turn recycles the transport and resumes cleanly.
+      parked = false;
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t3"),
+          input: [{ type: "text", text: "now idle" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t3" } });
+      await completed(outputs, "t3");
+      expect(firstTransport.close).toHaveBeenCalledTimes(1);
+      expect(transports).toHaveLength(2);
+      expect(transports[1]!.openSession).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "resume", sessionId: nativeSessionId }),
+      );
+      expect(
+        events(outputs).find((event) => event.type === "turn.completed" && event.turnId === "t3"),
+      ).toMatchObject({ outcome: { status: "succeeded" } });
+    } finally {
+      await session.close();
+    }
   });
   it.skipIf(process.platform === "win32")(
-    "checks version without a Session, caches by cwd, and refreshes explicitly",
+    "checks version without a Session, shares cache across cwd, and refreshes explicitly",
     async () => {
       const home = await mkdtemp(path.join(os.tmpdir(), "agy-inspect-"));
       directories.push(home);
@@ -4156,7 +4302,7 @@ describe("inspection and errors", () => {
       ]);
       await adapter.inspect({ cwd: home, refresh: true });
       await adapter.inspect({ cwd: process.cwd() });
-      expect((await readFile(calls, "utf8")).split("models")).toHaveLength(4);
+      expect((await readFile(calls, "utf8")).split("models")).toHaveLength(3);
       expect(transports).toHaveLength(0);
       await writeFile(command, "#!/bin/sh\necho 'agy 1.5.7'\n");
       expect(await adapter.inspect({ cwd: home, refresh: true })).toMatchObject({
@@ -4259,7 +4405,7 @@ describe("inspection and errors", () => {
     },
   );
   it.skipIf(process.platform === "win32")(
-    "refreshing project availability invalidates the default model catalog without mixing directories",
+    "refreshing project availability invalidates the cached model catalog",
     async () => {
       const project = await mkdtemp(path.join(os.tmpdir(), "agy-catalog-"));
       directories.push(project);
@@ -4278,12 +4424,43 @@ describe("inspection and errors", () => {
       await adapter.inspect({ cwd: project });
       await writeModels("new-model");
       await adapter.inspect({ cwd: project, purpose: "availability", refresh: true });
-      expect(await adapter.inspect()).toMatchObject({
+      const defaultCatalog = await adapter.inspect();
+      expect(defaultCatalog).toMatchObject({
         catalog: { models: [{ ref: { id: "new-model" }, label: await realpath(process.cwd()) }] },
       });
-      expect(await adapter.inspect({ cwd: project })).toMatchObject({
-        catalog: { models: [{ ref: { id: "new-model" }, label: await realpath(project) }] },
-      });
+      expect(await adapter.inspect({ cwd: project })).toBe(defaultCatalog);
+    },
+  );
+  it.skipIf(process.platform === "win32")(
+    "shares the inspect catalog cache across working directories and re-probes on refresh",
+    async () => {
+      const dirA = await mkdtemp(path.join(os.tmpdir(), "agy-inspect-a-"));
+      const dirB = await mkdtemp(path.join(os.tmpdir(), "agy-inspect-b-"));
+      directories.push(dirA, dirB);
+      const command = path.join(dirA, "agy");
+      const calls = path.join(dirA, "calls");
+      await writeFile(
+        command,
+        `#!/bin/sh\nprintf '%s\\n' "$1" >> '${calls}'\nif [ "$1" = '--version' ]; then echo 'agy 1.5.8'; else printf 'gemini-high\\tGemini High\\n'; fi\n`,
+      );
+      await chmod(command, 0o755);
+      const { adapter } = fixture({ command });
+      const first = await adapter.inspect({ cwd: dirA });
+      const second = await adapter.inspect({ cwd: dirB });
+      expect(first.status).toBe("ready");
+      expect(second).toBe(first);
+      expect((await readFile(calls, "utf8")).split("\n").filter(Boolean)).toEqual([
+        "--version",
+        "models",
+      ]);
+      const refreshed = await adapter.inspect({ cwd: dirB, refresh: true });
+      expect(refreshed.status).toBe("ready");
+      expect((await readFile(calls, "utf8")).split("\n").filter(Boolean)).toEqual([
+        "--version",
+        "models",
+        "--version",
+        "models",
+      ]);
     },
   );
   it.skipIf(process.platform === "win32")(
@@ -4388,7 +4565,7 @@ describe("Antigravity foreground native commits", () => {
     }
   });
 
-  it.each(["no write", "unreadable"])(
+  it.each(["no write", "unreadable", "context-only reply"])(
     "does not fabricate an identity or drop substantive output as ephemeral for success with %s",
     async (mode) => {
       const { outputs, transport, db } = await setup();
@@ -4396,7 +4573,10 @@ describe("Antigravity foreground native commits", () => {
         if (mode === "unreadable") db.exec("ALTER TABLE steps RENAME TO unavailable_steps");
         required(transport.handler).onEvent({
           type: "agent.text",
-          text: "output is not a boundary",
+          text:
+            mode === "context-only reply"
+              ? "CHARACTER_LIMIT_HINT\nuser\n<USER_REQUEST>\ntask\n</USER_REQUEST>"
+              : "output is not a boundary",
         });
         transport.result.resolve({ stopReason: "end_turn" });
         await completed(outputs);
@@ -4786,10 +4966,13 @@ describe("Antigravity idle wake Turns", () => {
   /** Lets the wall clock advance between native creation times and Adapter clock readings. */
   const moment = () => new Promise((resolve) => setTimeout(resolve, 10));
 
-  async function setup() {
+  async function setup(adapterOptions?: Partial<AntigravityAdapterOptions>) {
     const home = await mkdtemp(path.join(os.tmpdir(), "agy-wake-"));
     directories.push(home);
-    const { adapter, transports } = fixture({ environment: { HOME: home, USERPROFILE: home } });
+    const { adapter, transports } = fixture({
+      environment: { HOME: home, USERPROFILE: home },
+      ...adapterOptions,
+    });
     const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
     const transport = await start(session, transports);
     const db = await createNativeHistoryDatabase(home, required(transport.sessionId));
@@ -4797,6 +4980,78 @@ describe("Antigravity idle wake Turns", () => {
     answerStep(db, 1, "hello there", "prompt");
     return { home, adapter, transports, session, outputs, transport, db };
   }
+
+  it("proactively promotes a committed text-only reply to final_answer while a background command keeps the prompt open", async () => {
+    const { session, outputs, transport, db } = await setup({
+      replyBoundarySyncDelaysMs: [15, 30, 60],
+    });
+    try {
+      db.prepare("DELETE FROM steps WHERE idx = 1").run();
+      const handler = required(transport.handler);
+      nativeToolCall(
+        db,
+        2,
+        "Launching build...",
+        "cmd-bg-1",
+        "run_command",
+        { command: "sleep 60" },
+        "prompt",
+      );
+      handler.onEvent({ type: "agent.text", text: "Launching build..." });
+      handler.onEvent({
+        type: "tool.call",
+        toolCallId: "cmd-bg-1",
+        name: "run_command",
+        kind: "execute",
+        args: { command: "sleep 60" },
+        status: "pending",
+      });
+      handler.onEvent({
+        type: "tool.update",
+        toolCallId: "cmd-bg-1",
+        status: "completed",
+        rawOutput: "Tool is running as a background task with task id: sess/task-1",
+      });
+      // Model posts a complete text-only reply while the background command holds session/prompt open.
+      handler.onEvent({ type: "agent.text", text: "Block 1 complete, handoff to @Reviewer" });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      answerStep(db, 4, "Block 1 complete, handoff to @Reviewer", "prompt");
+
+      await vi.waitFor(() => {
+        expect(
+          events(outputs).some(
+            (event) =>
+              event.type === "item.completed" &&
+              event.snapshot.item.type === "agentMessage" &&
+              event.snapshot.item.text === "Block 1 complete, handoff to @Reviewer" &&
+              event.snapshot.item.phase === "final_answer",
+          ),
+        ).toBe(true);
+      });
+      // Turn is still open waiting for the background command, yet reply #1 is already completed as final_answer.
+      expect(events(outputs).some((event) => event.type === "turn.completed")).toBe(false);
+
+      // Later the background task finishes, the model posts a second reply, and the prompt finally ends.
+      answerStep(db, 6, "Block 2 complete", "prompt");
+      handler.onEvent({ type: "agent.text", text: "Block 2 complete" });
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(outputs);
+
+      const finalReplies = events(outputs)
+        .filter(
+          (event) =>
+            event.type === "item.completed" &&
+            event.snapshot.item.type === "agentMessage" &&
+            event.snapshot.item.phase === "final_answer",
+        )
+        .map((event) => (event.type === "item.completed" ? event.snapshot.item.text : ""));
+      expect(finalReplies).toEqual(["Block 1 complete, handoff to @Reviewer", "Block 2 complete"]);
+      expectOneTerminalPerItem(outputs);
+      await session.close();
+    } finally {
+      db.close();
+    }
+  });
 
   it("splits a completed planner reply before its late system wake commit", async () => {
     const { home, adapter, session, outputs, transport, db } = await setup();
@@ -4832,6 +5087,107 @@ describe("Antigravity idle wake Turns", () => {
       db.close();
     }
   });
+
+  it("keeps echoed Antigravity context out of streamed and reopened planner replies", async () => {
+    const { home, adapter, session, outputs, transport, db } = await setup();
+    try {
+      const handler = required(transport.handler);
+      const nativeRef = required(session.initialState.nativeRef);
+      const header = "\nCHARACTER_LIMIT_HINT\nuser\n";
+      const request =
+        "<USER_REQUEST>\n[watch] done\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>";
+      const system =
+        "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\nnotice\n</SYSTEM_MESSAGE>";
+      const example = "Example:\n```text" + header + request + "\n```\nCHARACTER_LIMIT_HINT";
+      const expected = ["hello there", "First.", "Second.", example];
+      handler.onEvent({ type: "agent.text", text: "hello there" });
+      // SQLite may already contain the entire response before ACP delivers the first chunk.
+      const chunks = [
+        "First.\nCHAR",
+        "ACTER_LIMIT_HINT\nuser\n",
+        request.slice(0, 6),
+        request.slice(6),
+        "\n" + request,
+      ];
+      answerStep(db, 2, chunks.join(""), "prompt");
+      for (const text of chunks) {
+        handler.onEvent({ type: "agent.text", text });
+      }
+      const second = ("Second." + header + system).replaceAll("\n", "\r\n");
+      handler.onEvent({ type: "agent.text", text: second });
+      answerStep(db, 3, second, "prompt");
+      answerStep(db, 4, example, "prompt");
+      handler.onEvent({ type: "agent.text", text: example });
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(outputs);
+
+      const deltas = events(outputs).flatMap((event) =>
+        event.type === "item.updated" && event.update.type === "text.append"
+          ? [event.update.text]
+          : [],
+      );
+      expect.soft(deltas.join("")).toEqual(expected.join(""));
+      const replies = events(outputs).flatMap((event) =>
+        event.type === "item.completed" && event.snapshot.item.type === "agentMessage"
+          ? [event.snapshot.item]
+          : [],
+      );
+      expect.soft(replies).toMatchObject(expected.map((text) => ({ text, phase: "final_answer" })));
+      expectOneTerminalPerItem(outputs);
+      await session.close();
+      const reopened = await adapter.open({ kind: "resume", cwd: home, nativeRef });
+      assert(reopened.ok);
+      const cold = await reopened.value.readSnapshot();
+      assert(cold.ok);
+      expect(cold.value.turns[0]?.items).toMatchObject(
+        expected.map((text) => ({ item: { text, phase: "final_answer" } })),
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each(["immediate", "after reasoning", "first line", "first line CRLF"])(
+    "keeps replies separate after a context-only response (%s)",
+    async (scenario) => {
+      const { outputs, transport, db } = await setup();
+      try {
+        const handler = required(transport.handler);
+        handler.onEvent({ type: "agent.text", text: "hello there" });
+        const prefix = scenario.startsWith("first line") ? "" : "\n";
+        const echo = (
+          prefix + "CHARACTER_LIMIT_HINT\nuser\n<USER_REQUEST>\ntask\n</USER_REQUEST>"
+        ).replaceAll("\n", scenario.endsWith("CRLF") ? "\r\n" : "\n");
+        for (const text of [echo.slice(0, 4), echo.slice(4)]) {
+          handler.onEvent({ type: "agent.text", text });
+        }
+        if (scenario === "after reasoning") {
+          handler.onEvent({ type: "agent.thought", text: "moving on" });
+        }
+        answerStep(db, 2, echo, "prompt");
+        answerStep(db, 3, "Second.", "prompt");
+        handler.onEvent({ type: "agent.text", text: "Second." });
+        answerStep(db, 4, "Third.", "prompt");
+        handler.onEvent({ type: "agent.text", text: "Third." });
+        transport.result.resolve({ stopReason: "end_turn" });
+        await completed(outputs);
+        expectOneTerminalPerItem(outputs);
+        const replies = events(outputs).flatMap((event) =>
+          event.type === "item.completed" && event.snapshot.item.type === "agentMessage"
+            ? [[event.snapshot.item.text, event.snapshot.item.phase]]
+            : [],
+        );
+        expect(replies).toEqual([
+          ["hello there", "final_answer"],
+          ["", undefined],
+          ["Second.", "final_answer"],
+          ["Third.", "final_answer"],
+        ]);
+      } finally {
+        db.close();
+      }
+    },
+  );
 
   it("steps past a closed whitespace planner reply instead of merging later replies", async () => {
     const { session, outputs, transport, db } = await setup();
@@ -8310,6 +8666,126 @@ describe("Antigravity non-blocking schedule decoupling", () => {
       await completed(outputs, "t-bg-cmd", 2_000);
       expect(transport.hasParkedPrompt?.()).toBe(true);
       expect(session.hasBackgroundWork()).toBe(true);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("settles a non-schedule Turn when transcript confirms DONE even if session/prompt never resolves, and accepts follow-up turn.start", async () => {
+    const { home, env } = await makeHome();
+    let controller!: ReturnType<typeof enableParking>;
+    const { adapter, transports } = fixture(
+      {
+        environment: env,
+        backgroundWaitSettleMs: 15,
+        backgroundWaitFallbackMs: 60,
+        backgroundWaitRetryDelaysMs: [15, 25, 40],
+      },
+      (transport) => {
+        controller = enableParking(transport);
+      },
+    );
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    try {
+      const transport = await start(session, transports, "t-no-sched-done");
+      const sessionId = required(transport.sessionId);
+      const h1 = required(controller.prompts[0]?.handler);
+
+      h1.onEvent({ type: "agent.text", text: "Done — ready for your next input." });
+      await appendTranscript(home, sessionId, {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [],
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_200, size: 100_000 });
+
+      await completed(outputs, "t-no-sched-done", 2_000);
+      expect(transport.parkActivePrompt).toHaveBeenCalledTimes(1);
+
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t-no-sched-followup"),
+          input: [{ type: "text", text: "Proceed to step 2" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t-no-sched-followup" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(2));
+      controller.prompts[1]!.handler.onResponse?.();
+      controller.prompts[1]!.deferred.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t-no-sched-followup", 2_000);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("does not settle a non-schedule Turn while a non-daemon background run_command is still running", async () => {
+    const { home, env } = await makeHome();
+    let controller!: ReturnType<typeof enableParking>;
+    const { adapter, transports } = fixture(
+      {
+        environment: env,
+        backgroundWaitSettleMs: 15,
+        backgroundWaitFallbackMs: 60,
+        backgroundWaitRetryDelaysMs: [15, 25, 40],
+      },
+      (transport) => {
+        controller = enableParking(transport);
+      },
+    );
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    try {
+      const transport = await start(session, transports, "t-no-sched-bg-cmd");
+      const sessionId = required(transport.sessionId);
+      const h1 = required(controller.prompts[0]?.handler);
+
+      h1.onEvent({
+        type: "tool.call",
+        toolCallId: "cmd-no-sched-1",
+        name: "run_command",
+        kind: "execute",
+        status: "in_progress",
+        args: { CommandLine: "sleep 12 && echo ok", WaitMsBeforeAsync: 10000 },
+      });
+      h1.onEvent({
+        type: "tool.update",
+        toolCallId: "cmd-no-sched-1",
+        status: "completed",
+        rawOutput: `Tool is running as a background task with task id: ${sessionId}/task-21`,
+      });
+      h1.onEvent({ type: "agent.text", text: "Waiting for background command..." });
+      await appendTranscript(home, sessionId, {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [],
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_100, size: 100_000 });
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(
+        events(outputs).some(
+          (event) => event.type === "turn.completed" && event.turnId === "t-no-sched-bg-cmd",
+        ),
+      ).toBe(false);
+
+      await appendTranscript(home, sessionId, {
+        step_index: 2,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: `Task id "${sessionId}/task-21" finished with result:\nCommand exited with code 0.`,
+      });
+      h1.onEvent({ type: "agent.text", text: "Background command finished." });
+      await appendTranscript(home, sessionId, {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [],
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_500, size: 100_000 });
+
+      await completed(outputs, "t-no-sched-bg-cmd", 2_000);
+      expect(transport.parkActivePrompt).toHaveBeenCalledTimes(1);
     } finally {
       await session.close();
     }

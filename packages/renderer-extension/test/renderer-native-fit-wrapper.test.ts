@@ -266,6 +266,28 @@ afterEach(() => {
 });
 
 describe("Composer native fit-control wrapper handling", () => {
+  it("respects Desktop visibility changes before and after a picker substitution", () => {
+    const { control, nativeModelButton, nativePermissionButton } = mountFitComposer();
+    nativeModelButton.hidden = true;
+    nativePermissionButton.setAttribute("aria-hidden", "false");
+    reconcileComposerNativeControls(control, true, true);
+    expect(nativePermissionButton.hidden).toBe(true);
+    expect(nativeModelButton.getAttribute("aria-hidden")).toBe("true");
+
+    reconcileComposerNativeControls(control, false, false);
+    expect(nativeModelButton.hidden).toBe(true);
+    expect(nativeModelButton.hasAttribute("aria-hidden")).toBe(false);
+    expect(nativePermissionButton.hidden).toBe(false);
+    expect(nativePermissionButton.getAttribute("aria-hidden")).toBe("false");
+
+    nativeModelButton.hidden = false;
+    nativePermissionButton.hidden = true;
+    reconcileComposerNativeControls(control, false, false);
+    disposeComposerAgentControl(control);
+    expect(nativeModelButton.hidden).toBe(false);
+    expect(nativePermissionButton.hidden).toBe(true);
+  });
+
   it("escapes permissions fit-wrapper, collapses empty fit-wrappers via owned attributes, and emits zero mutations when idle", () => {
     const fixture = mountFitComposer();
     const {

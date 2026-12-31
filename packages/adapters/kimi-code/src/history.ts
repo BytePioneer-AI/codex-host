@@ -288,7 +288,9 @@ function collectKimiWireTurns(wireContent: string): Map<number, KimiNativeTurnBu
       if (typeof record.promptId === "string") turn.promptId = record.promptId;
       if (typeof record.time === "number") turn.startedAtMs = record.time;
 
-      if (Array.isArray(record.input)) {
+      // Both live observation and history consume this input. A task prompt can lack a trigger.
+      const origin = record.origin as Record<string, unknown> | undefined;
+      if (!turn.autonomous && origin?.kind !== "task" && Array.isArray(record.input)) {
         for (const item of record.input) {
           if (typeof item === "object" && item !== null) {
             const raw = item as Record<string, unknown>;
@@ -746,7 +748,7 @@ export async function parseKimiWireLog(
     snapshots.push({
       nativeTurnRef: createKimiNativeTurnRef(sessionId, turnId),
       checkpoint: createKimiNativeCheckpointRef(sessionId, turnId),
-      input: turn.input.length > 0 ? turn.input : [{ type: "text", text: "" }],
+      input: turn.input,
       items,
       outcome,
       ...(turn.model ? { model: kimiModelRef(turn.model) } : {}),

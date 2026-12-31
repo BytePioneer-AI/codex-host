@@ -1716,10 +1716,15 @@ const notMaterialized: NativeClientReply = {
     message: `thread ${thread.id} is not materialized yet; thread/turns/list is unavailable before first user message`,
   },
 };
+const ephemeralTurnsUnsupportedError = {
+  code: -32600,
+  message: "ephemeral threads do not support thread/turns/list",
+};
 
 it.each([
   ["turnSeen", "a legal empty page", emptyPage],
   ["turnSeen", "the not-materialized error", notMaterialized],
+  ["turnSeen", "the ephemeral-unsupported error", { error: ephemeralTurnsUnsupportedError }],
   [
     "new",
     "a running Turn without items",
@@ -1742,8 +1747,8 @@ it.each([
   expect(lists()).toBe(3);
 });
 
-it("treats an empty page or the not-materialized error before the first send as final", async () => {
-  for (const page of [emptyPage, notMaterialized]) {
+it("treats an empty page or an unmaterialized-history error before the first send as final", async () => {
+  for (const page of [emptyPage, notMaterialized, { error: ephemeralTurnsUnsupportedError }]) {
     const { lists, read } = firstHistoryChannel([page]);
     expect((await read("new")).turnsPage).toEqual({ data: [], nextCursor: null });
     expect(lists()).toBe(1);
@@ -1797,6 +1802,15 @@ it("ends a persistent opening page with a read error at the shared deadline, nev
     await vi.advanceTimersByTimeAsync(FIRST_HISTORY_DEADLINE_MS);
     await unsupportedExpect;
     expect(unsupported.lists()).toBe(23);
+
+    const ephemeral = firstHistoryChannel([{ error: ephemeralTurnsUnsupportedError }]);
+    const ephemeralRead = ephemeral.read("turnSeen");
+    const ephemeralExpect = expect(ephemeralRead).rejects.toMatchObject(
+      ephemeralTurnsUnsupportedError,
+    );
+    await vi.advanceTimersByTimeAsync(FIRST_HISTORY_DEADLINE_MS);
+    await ephemeralExpect;
+    expect(ephemeral.lists()).toBe(23);
   } finally {
     vi.useRealTimers();
   }
@@ -2013,11 +2027,20 @@ it("handles ephemeral threads in snapshot without failing on unsupported turns/q
     },
   });
   await expect(
-    persistentErrChannel.snapshot("native-thread", {
+    persistentErrChannel.snapshot("native-thread", {}, { readOnly: true }),
+  ).rejects.toMatchObject(ephemeralTurnsError);
+  vi.useFakeTimers();
+  try {
+    const pending = persistentErrChannel.snapshot("native-thread", {
       acknowledgeHistory: true,
       nativeFirstHistory: "turnSeen",
-    }),
-  ).rejects.toMatchObject(ephemeralTurnsError);
+    });
+    const rejected = expect(pending).rejects.toMatchObject(ephemeralTurnsError);
+    await vi.advanceTimersByTimeAsync(FIRST_HISTORY_DEADLINE_MS);
+    await rejected;
+  } finally {
+    vi.useRealTimers();
+  }
 
   const ephemeralInternalErrChannel = new NativeClientChannel({
     events: new ClientChannelEvents(),

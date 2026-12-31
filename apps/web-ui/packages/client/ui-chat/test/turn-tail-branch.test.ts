@@ -4,7 +4,10 @@ import type {
   FinalAssistantChatData,
   TurnTailChatData,
 } from "../src/client/contract/chat-nodes.ts";
-import { turnTailDefinition } from "../src/client/conversation-nodes/turn-tail.ts";
+import {
+  resolveTurnTailActions,
+  turnTailDefinition,
+} from "../src/client/conversation-nodes/turn-tail.ts";
 
 function buildTailContext(options: {
   turn: number;
@@ -133,5 +136,98 @@ describe("turnTailDefinition branch availability", () => {
       );
       expect((built?.value as TurnTailChatData | undefined)?.branchUnavailable).toBe(true);
     }
+  });
+});
+
+describe("resolveTurnTailActions handoff availability on stopped/failed turns", () => {
+  it("shows, always-reveals, and enables handoff on the latest stopped/failed turn with closing === null", () => {
+    expect(
+      resolveTurnTailActions({
+        closingPresent: false,
+        branchUnavailable: true,
+        canFork: true,
+        canHandoff: true,
+        isLatestTurnTail: true,
+        hasAlwaysVisibleCompletedReply: false,
+        hasLaterChatNode: false,
+        historyReady: true,
+      }),
+    ).toEqual({
+      showActions: true,
+      alwaysReveal: true,
+      handoffUnavailable: false,
+    });
+  });
+
+  it("keeps hover reveal on earlier failed turns and hides empty action bar when handoff is disabled", () => {
+    expect(
+      resolveTurnTailActions({
+        closingPresent: false,
+        branchUnavailable: true,
+        canFork: true,
+        canHandoff: true,
+        isLatestTurnTail: false,
+        hasAlwaysVisibleCompletedReply: false,
+        hasLaterChatNode: false,
+        historyReady: true,
+      }),
+    ).toEqual({
+      showActions: true,
+      alwaysReveal: false,
+      handoffUnavailable: false,
+    });
+
+    expect(
+      resolveTurnTailActions({
+        closingPresent: false,
+        branchUnavailable: true,
+        canFork: true,
+        canHandoff: false,
+        isLatestTurnTail: true,
+        hasAlwaysVisibleCompletedReply: false,
+        hasLaterChatNode: false,
+        historyReady: true,
+      }),
+    ).toEqual({
+      showActions: false,
+      alwaysReveal: false,
+      handoffUnavailable: false,
+    });
+  });
+
+  it("marks handoff unavailable when history is not ready or a later chat node follows", () => {
+    expect(
+      resolveTurnTailActions({
+        closingPresent: true,
+        branchUnavailable: true,
+        canFork: false,
+        canHandoff: true,
+        isLatestTurnTail: true,
+        hasAlwaysVisibleCompletedReply: false,
+        hasLaterChatNode: true,
+        historyReady: true,
+      }),
+    ).toEqual({
+      showActions: true,
+      alwaysReveal: false,
+      handoffUnavailable: true,
+    });
+
+    expect(
+      resolveTurnTailActions({
+        closingPresent: false,
+        branchUnavailable: true,
+        canFork: false,
+        canHandoff: true,
+        isLatestTurnTail: true,
+        hasAlwaysVisibleCompletedReply: false,
+        hasLaterChatNode: false,
+        historyReady: false,
+      }),
+    ).toEqual({
+      showActions: true,
+      alwaysReveal: true,
+      handoffUnavailable: true,
+    });
   });
 });

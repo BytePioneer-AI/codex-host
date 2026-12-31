@@ -145,6 +145,7 @@ import { runArchiveSession } from "./archive-run.ts";
 
 export { ReferenceSessionMenuItem } from "./session-actions/ReferenceSession.tsx";
 export type {
+  OpenSessionOptions,
   SessionCreationFailureReason,
   SessionCreationState,
   StartSessionOptions,
@@ -857,6 +858,16 @@ export function apply(ctx: Context): void {
       ? (payload) => sectionMoveCoordinator.move(payload)
       : undefined,
     moveSessionToProject,
+    attachSessionToParent: async (sessionId, parentSessionId) => {
+      const outcome = await uiWorkspace.attachThreadParent(sessionId, parentSessionId);
+      if (outcome === "attached") {
+        notify({ kind: "threadAttached" });
+        return true;
+      }
+      if (outcome === "unchanged") return false;
+      notify({ kind: "threadAttachFailed", reason: outcome });
+      return false;
+    },
     setScopedSessionIds: (ids) => {
       scopedSessionIdsStore.set(ids);
     },
@@ -881,6 +892,7 @@ export function apply(ctx: Context): void {
       groupRooms: uiWorkspace.groupRooms,
       groupListStatus: uiWorkspace.groupListStatus,
       hostScopeFilter: hostScopeFilterStore,
+      sessionOpening: uiWorkspace.opening,
     },
   });
   const pickerInjected = (): WorkspacePickerInjected => ({

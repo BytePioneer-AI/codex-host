@@ -294,7 +294,7 @@ export function cursorSnapshot(
         nativeTurnKey: identity.id,
         formatVersion: 1,
       }),
-      input: [{ type: "text", text }],
+      input: identity.notification ? [] : [{ type: "text", text }],
       ...(cursorForkAvailable() && (index === native.length - 1 || native[index + 1]?.rewindRoot)
         ? { checkpoint: cursorCheckpoint(sessionId, identity.id) }
         : {}),

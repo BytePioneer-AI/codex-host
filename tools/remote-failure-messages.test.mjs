@@ -32,7 +32,7 @@ it.each([
   [45, "Node.js"],
   [56, "npm"],
   [57, "Codex CLI（命令行工具）"],
-  [58, "codexhost"],
+  [58, "CodexHost"],
 ])("names the missing tool for SSH exit code %s", async (code, tool) => {
   const source = await readFile(path.join(repository, "crates/updater/src/ssh.rs"), "utf8");
   const message = source.match(new RegExp(`Some\\(${code}\\) => "([^"]+)"`))?.[1];

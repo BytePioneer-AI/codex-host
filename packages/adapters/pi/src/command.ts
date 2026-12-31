@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import path from "node:path";
 
 import {
@@ -307,15 +307,175 @@ function isFilesystemRoot(cwd: string): boolean {
   return resolved === path.parse(resolved).root;
 }
 
-function writableDirectory(candidate: string | undefined): string | undefined {
-  if (!candidate || !path.isAbsolute(candidate) || isFilesystemRoot(candidate)) return undefined;
+export type PiInspectDirectoryStats = Pick<fs.Stats, "isDirectory" | "isSymbolicLink"> & {
+  readonly uid: number;
+  readonly mode: number;
+};
+
+export interface PiInspectTrustOptions {
+  platform?: NodeJS.Platform;
+  currentUid?: number;
+  lstatSync?: (directory: string) => PiInspectDirectoryStats;
+  realpathSync?: (directory: string) => string;
+}
+
+function trustCurrentUid(
+  platform: NodeJS.Platform,
+  options?: PiInspectTrustOptions,
+): number | undefined {
+  if (platform === "win32") return undefined;
+  if (options?.currentUid !== undefined) return options.currentUid;
+  return typeof process.getuid === "function" ? process.getuid() : undefined;
+}
+
+function trustLstat(
+  options?: PiInspectTrustOptions,
+): (directory: string) => PiInspectDirectoryStats {
+  return options?.lstatSync ?? ((directory) => fs.lstatSync(directory));
+}
+
+function trustRealpath(options?: PiInspectTrustOptions): (directory: string) => string {
+  return options?.realpathSync ?? ((directory) => fs.realpathSync(directory));
+}
+
+export function isTrustedPiInspectAncestor(
+  stats: Pick<PiInspectDirectoryStats, "isDirectory" | "isSymbolicLink" | "uid" | "mode">,
+  currentUid: number | undefined,
+): boolean {
+  if (!stats.isDirectory() || stats.isSymbolicLink()) return false;
+  if (currentUid !== undefined) {
+    if ((stats.mode & 0o022) !== 0 && (stats.mode & 0o1000) === 0) return false;
+    if (stats.uid !== currentUid && stats.uid !== 0) return false;
+  }
+  return true;
+}
+
+function isTrustedPrivateDirectoryStats(
+  stats: PiInspectDirectoryStats,
+  currentUid: number | undefined,
+): boolean {
+  if (stats.isSymbolicLink() || !stats.isDirectory()) return false;
+  if (currentUid !== undefined) {
+    if (stats.uid !== currentUid) return false;
+    if ((stats.mode & 0o077) !== 0) return false;
+  }
+  return true;
+}
+
+function trustedParentChain(
+  parentInput: string,
+  options?: PiInspectTrustOptions,
+): string | undefined {
+  const platform = options?.platform ?? process.platform;
+  const currentUid = trustCurrentUid(platform, options);
+  const lstat = trustLstat(options);
+  const realpath = trustRealpath(options);
+  const parent = path.resolve(parentInput);
   try {
-    if (!fs.statSync(candidate).isDirectory()) return undefined;
-    fs.accessSync(candidate, fs.constants.R_OK | fs.constants.W_OK);
-    return candidate;
+    const stats = lstat(parent);
+    if (stats.isSymbolicLink() || !stats.isDirectory()) return undefined;
+    if (currentUid !== undefined) {
+      if (stats.uid !== currentUid) return undefined;
+      if ((stats.mode & 0o022) !== 0) return undefined;
+    }
+    const real = realpath(parent);
+    let current = real;
+    while (true) {
+      const ancestor = lstat(current);
+      if (!isTrustedPiInspectAncestor(ancestor, currentUid)) return undefined;
+      const next = path.dirname(current);
+      if (next === current) break;
+      current = next;
+    }
+    return real;
   } catch {
     return undefined;
   }
+}
+
+export function isTrustedPiInspectDirectory(
+  directory: string,
+  options?: PiInspectTrustOptions,
+): boolean {
+  const platform = options?.platform ?? process.platform;
+  const currentUid = trustCurrentUid(platform, options);
+  const lstat = trustLstat(options);
+  try {
+    const resolved = path.resolve(directory);
+    if (!isTrustedPrivateDirectoryStats(lstat(resolved), currentUid)) return false;
+    return trustedParentChain(path.dirname(resolved), options) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+const PI_INSPECT_HOST_DIRECTORY = "pi-inspect-cwd";
+
+function hostDataDirectories(environment: NodeJS.ProcessEnv): string[] {
+  const explicit = environment.CODEXHOST_DATA_DIR?.trim();
+  const home = environment.USERPROFILE || environment.HOME || homedir();
+  const candidates = [
+    explicit ? path.resolve(explicit) : undefined,
+    path.resolve(home, ".codexhost"),
+  ];
+  return [
+    ...new Set(candidates.filter((candidate): candidate is string => candidate !== undefined)),
+  ];
+}
+
+function trustedParentDirectory(candidate: string): string | undefined {
+  const parent = path.resolve(candidate);
+  try {
+    try {
+      fs.lstatSync(parent);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+      fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+    }
+    return trustedParentChain(parent);
+  } catch {
+    return undefined;
+  }
+}
+
+function verifiedPrivateDirectory(directory: string): string | undefined {
+  try {
+    const currentUid = trustCurrentUid(process.platform);
+    return isTrustedPrivateDirectoryStats(fs.lstatSync(directory), currentUid)
+      ? directory
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function createPrivateSubdirectory(parent: string): string | undefined {
+  const stable = path.join(parent, PI_INSPECT_HOST_DIRECTORY);
+  try {
+    try {
+      fs.lstatSync(stable);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+      fs.mkdirSync(stable, { mode: 0o700 });
+    }
+    const verified = verifiedPrivateDirectory(stable);
+    if (verified) return verified;
+    const fresh = fs.mkdtempSync(path.join(parent, "pi-inspect-"));
+    if (process.platform !== "win32") fs.chmodSync(fresh, 0o700);
+    return verifiedPrivateDirectory(fresh);
+  } catch {
+    return undefined;
+  }
+}
+
+function privateInspectDirectory(environment: NodeJS.ProcessEnv): string {
+  for (const candidate of hostDataDirectories(environment)) {
+    const parent = trustedParentDirectory(candidate);
+    if (parent === undefined) continue;
+    const directory = createPrivateSubdirectory(parent);
+    if (directory !== undefined) return directory;
+  }
+  throw new Error("Pi Host private inspect directory is unavailable");
 }
 
 export function resolvePiInspectCwd(
@@ -325,10 +485,5 @@ export function resolvePiInspectCwd(
   if (typeof inputCwd === "string" && inputCwd.length > 0 && !isFilesystemRoot(inputCwd)) {
     return path.resolve(inputCwd);
   }
-  const candidates = [environment.USERPROFILE, environment.HOME, homedir(), tmpdir()];
-  for (const candidate of candidates) {
-    const usable = writableDirectory(candidate);
-    if (usable) return usable;
-  }
-  return inputCwd && inputCwd.length > 0 ? path.resolve(inputCwd) : process.cwd();
+  return privateInspectDirectory(environment);
 }

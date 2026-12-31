@@ -95,6 +95,16 @@ if (args[0] === "login" && args.includes("--device-auth")) {
       process.exit(0);
     }, 80);
   }
+} else if (args[0] === "status") {
+  if (process.env.MOCK_GROK_STATUS_MODE === "ignore-sigterm") {
+    if (process.env.MOCK_GROK_PID_FILE) writeFileSync(process.env.MOCK_GROK_PID_FILE, String(process.pid));
+    process.on("SIGTERM", () => {});
+    setInterval(() => {}, 10_000);
+  } else {
+    if (process.env.MOCK_GROK_STATUS_EXIT) process.exit(Number(process.env.MOCK_GROK_STATUS_EXIT));
+    if (process.env.MOCK_GROK_STATUS_JSON) process.stdout.write(process.env.MOCK_GROK_STATUS_JSON);
+    process.exit(0);
+  }
 } else if (args[0] === "logout") {
   rmSync(path.join(grokHome, "auth.json"), { force: true });
   process.exit(0);
@@ -711,5 +721,228 @@ describe("GrokAdapter.auth capability", () => {
     expect(reactivated.authenticated).toBe(true);
     expect(reactivated.activeAccountId).toBe(oauthSlotId);
     expect(await readFile(authJsonPath, "utf8")).toBe(savedRaw);
+  }, 15_000);
+
+  it("recognizes Unified Grok Build OIDC auth.json as read-only without probing CLI or mutating credentials", async () => {
+    const root = await makeTempDir("codexhost-grok-unified-auth-");
+    const grokHome = path.join(root, "grok-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    const { command: mockCli, logFile } = await createMockGrokCli(root);
+    await mkdir(grokHome, { recursive: true });
+    const authJsonPath = path.join(grokHome, "auth.json");
+    const unifiedPayload = JSON.stringify({
+      unified: {
+        oidc_issuer: "https://cursor.com",
+        api_origin: "https://api2.cursor.sh",
+        auth_mode: "oidc",
+        email: "oidc@example.com",
+        key: "secret-oidc-token",
+      },
+    });
+    await writeFile(authJsonPath, unifiedPayload);
+
+    const adapter = new GrokAdapter({
+      command: mockCli,
+      environment: {
+        GROK_HOME: grokHome,
+        MOCK_GROK_STATUS_JSON: JSON.stringify({
+          status: "unauthenticated",
+          isAuthenticated: false,
+        }),
+      },
+      authSlotsDir,
+    });
+    adapters.push(adapter);
+
+    const status = await adapter.auth.handle({ harnessId: GROK_ID, action: "status" });
+    expect(status.authenticated).toBe(true);
+    expect(status.activeAccountId).toBe("grok-native-readonly");
+    expect(status.accounts).toEqual([
+      expect.objectContaining({
+        id: "grok-native-readonly",
+        email: "oidc@example.com",
+        authKind: "oauth",
+        active: true,
+        removable: false,
+        switchable: false,
+      }),
+    ]);
+    expect(JSON.stringify(status)).not.toContain("secret-oidc-token");
+    expect(await fileExists(logFile)).toBe(false);
+
+    // Neither explicit nor default logout may delete or call `grok logout` for read-only OIDC.
+    const afterExplicit = await adapter.auth.handle({
+      harnessId: GROK_ID,
+      action: "logout",
+      accountId: "grok-native-readonly",
+    });
+    expect(afterExplicit.authenticated).toBe(true);
+    const afterDefault = await adapter.auth.handle({ harnessId: GROK_ID, action: "logout" });
+    expect(afterDefault.authenticated).toBe(true);
+    expect(await readFile(authJsonPath, "utf8")).toBe(unifiedPayload);
+    expect(await fileExists(logFile)).toBe(false);
+
+    // Protect Unified Grok Build auth.json even when an older xAI slot exists in index.json.
+    const slotDir = path.join(authSlotsDir, "grok");
+    await mkdir(path.join(slotDir, "slots", "oauth-old"), { recursive: true });
+    await writeFile(
+      path.join(slotDir, "slots", "oauth-old", "auth.json"),
+      JSON.stringify({ "https://auth.x.ai::cli": { key: "old-key" } }),
+    );
+    await writeFile(
+      path.join(slotDir, "index.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        activeSlotId: "oauth-old",
+        slots: [
+          {
+            id: "oauth-old",
+            label: "Old xAI",
+            provider: "xai",
+            authKind: "oauth",
+            updatedAt: "2026-09-01T00:00:00.000Z",
+          },
+        ],
+      }),
+    );
+
+    const withStaleSlot = await adapter.auth.handle({ harnessId: GROK_ID, action: "status" });
+    expect(withStaleSlot.authenticated).toBe(true);
+    expect(withStaleSlot.activeAccountId).toBe("grok-native-readonly");
+    expect(withStaleSlot.accounts.find((a) => a.id === "grok-native-readonly")).toMatchObject({
+      active: true,
+      removable: false,
+      switchable: false,
+    });
+    expect(withStaleSlot.accounts.find((a) => a.id === "oauth-old")).toMatchObject({
+      active: false,
+      removable: true,
+      switchable: false,
+    });
+    await expect(
+      adapter.auth.handle({
+        harnessId: GROK_ID,
+        action: "switchAccount",
+        accountId: "oauth-old",
+      }),
+    ).rejects.toThrow(/read-only/i);
+    expect(await readFile(authJsonPath, "utf8")).toBe(unifiedPayload);
+
+    const afterStaleLogout = await adapter.auth.handle({
+      harnessId: GROK_ID,
+      action: "logout",
+      accountId: "oauth-old",
+    });
+    expect(afterStaleLogout.accounts.some((a) => a.id === "oauth-old")).toBe(false);
+    expect(afterStaleLogout.authenticated).toBe(true);
+    expect(await readFile(authJsonPath, "utf8")).toBe(unifiedPayload);
+    expect(await fileExists(logFile)).toBe(false);
+  });
+
+  it("falls back to read-only `grok status` when auth.json is absent and skips it when env API key is active", async () => {
+    const root = await makeTempDir("codexhost-grok-status-fallback-");
+    const grokHome = path.join(root, "grok-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    const { command: mockCli, logFile } = await createMockGrokCli(root);
+    await mkdir(grokHome, { recursive: true });
+    const envState: NodeJS.ProcessEnv = {
+      GROK_HOME: grokHome,
+      MOCK_GROK_STATUS_JSON: JSON.stringify({
+        status: "authenticated",
+        isAuthenticated: true,
+        hasAccessToken: true,
+        hasRefreshToken: true,
+      }),
+    };
+
+    const adapter = new GrokAdapter({
+      command: mockCli,
+      environment: envState,
+      authSlotsDir,
+    });
+    adapters.push(adapter);
+
+    const signedIn = await adapter.auth.handle({ harnessId: GROK_ID, action: "status" });
+    expect(signedIn.authenticated).toBe(true);
+    expect(signedIn.activeAccountId).toBe("grok-native-readonly");
+    expect(signedIn.accounts).toEqual([
+      expect.objectContaining({
+        id: "grok-native-readonly",
+        authKind: "oauth",
+        active: true,
+        removable: false,
+        switchable: false,
+      }),
+    ]);
+
+    const afterLogout = await adapter.auth.handle({ harnessId: GROK_ID, action: "logout" });
+    expect(afterLogout.authenticated).toBe(true);
+    const invocations = (await readFile(logFile, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { args: string[] });
+    expect(invocations.some((entry) => entry.args[0] === "logout")).toBe(false);
+
+    // Unauthenticated or failing `grok status` reports logged out.
+    envState.MOCK_GROK_STATUS_JSON = JSON.stringify({
+      status: "unauthenticated",
+      isAuthenticated: false,
+      hasAccessToken: false,
+    });
+    expect(
+      (await adapter.auth.handle({ harnessId: GROK_ID, action: "status" })).authenticated,
+    ).toBe(false);
+    envState.MOCK_GROK_STATUS_EXIT = "1";
+    expect(
+      (await adapter.auth.handle({ harnessId: GROK_ID, action: "status" })).authenticated,
+    ).toBe(false);
+
+    // Env API key takes precedence and skips spawning `grok status`.
+    delete envState.MOCK_GROK_STATUS_EXIT;
+    const callsBeforeEnv = (await readFile(logFile, "utf8")).trim().split("\n").length;
+    envState.XAI_API_KEY = "ambient-xai-key";
+    const envStatus = await adapter.auth.handle({ harnessId: GROK_ID, action: "status" });
+    expect(envStatus.authenticated).toBe(true);
+    expect(envStatus.activeAccountId).toBe("grok-env-api-key");
+    const callsAfterEnv = (await readFile(logFile, "utf8")).trim().split("\n").length;
+    expect(callsAfterEnv).toBe(callsBeforeEnv);
+  });
+
+  it("returns unauthenticated within the 3s probe deadline when `grok status` ignores SIGTERM", async () => {
+    const root = await makeTempDir("codexhost-grok-status-timeout-");
+    const grokHome = path.join(root, "grok-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    const pidFile = path.join(root, "mock-status.pid");
+    const { command: mockCli } = await createMockGrokCli(root);
+    await mkdir(grokHome, { recursive: true });
+
+    const adapter = new GrokAdapter({
+      command: mockCli,
+      environment: {
+        GROK_HOME: grokHome,
+        MOCK_GROK_STATUS_MODE: "ignore-sigterm",
+        MOCK_GROK_PID_FILE: pidFile,
+      },
+      authSlotsDir,
+    });
+    adapters.push(adapter);
+
+    const startedAt = Date.now();
+    try {
+      const status = await adapter.auth.handle({ harnessId: GROK_ID, action: "status" });
+      const elapsedMs = Date.now() - startedAt;
+      expect(status.authenticated).toBe(false);
+      expect(elapsedMs).toBeLessThan(5_000);
+    } finally {
+      const rawPid = await readFile(pidFile, "utf8").catch(() => "");
+      const pid = Number(rawPid.trim());
+      if (Number.isInteger(pid) && pid > 0) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // Already exited.
+        }
+      }
+    }
   }, 15_000);
 });

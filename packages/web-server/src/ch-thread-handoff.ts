@@ -87,7 +87,7 @@ export async function handoffChThread(
   if (boundary.kind === "unavailable") {
     return handoffUnavailable(
       threadId,
-      "No completed Turn exists at this handoff point. Reopen the conversation.",
+      "No settled Turn exists at this handoff point. Reopen the conversation.",
     );
   }
   const params = threadHandoffParamsSchema.safeParse({

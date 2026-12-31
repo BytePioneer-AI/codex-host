@@ -285,6 +285,7 @@ export function createFixture(
     sharedHarnessEnablement?: AppServerHostOptions["sharedHarnessEnablement"];
     availabilityCache?: AppServerHostOptions["availabilityCache"];
     desktopConnected?: AppServerHostOptions["desktopConnected"];
+    projectSync?: AppServerHostOptions["projectSync"];
     environment?: NodeJS.ProcessEnv;
     pluginDirectory?: string;
     pluginLoadTimeoutMs?: number;
@@ -294,6 +295,7 @@ export function createFixture(
     /** Adapters without Fake Session state, e.g. a real plugin used by an integration test. */
     additionalAdapters?: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
     mappingStore?: AppServerHostOptions["mappingStore"];
+    queuePersistence?: AppServerHostOptions["queuePersistence"];
     mappingStoreDirectory?: string;
     closeMappingStoreOnExit?: boolean;
     desktopOutput?: PassThrough;
@@ -313,6 +315,7 @@ export function createFixture(
     onCreateRequestRoute?: AppServerHostOptions["onCreateRequestRoute"];
     modelPrices?: AppServerHostOptions["modelPrices"];
     usageStatistics?: AppServerHostOptions["usageStatistics"];
+    annualReport?: AppServerHostOptions["annualReport"];
     codexResetCreditsFetch?: AppServerHostOptions["codexResetCreditsFetch"];
   } = {},
 ) {
@@ -370,10 +373,12 @@ export function createFixture(
       : {}),
     ...(options.availabilityCache ? { availabilityCache: options.availabilityCache } : {}),
     ...(options.desktopConnected ? { desktopConnected: options.desktopConnected } : {}),
+    ...(options.projectSync ? { projectSync: options.projectSync } : {}),
     desktopInput,
     desktopOutput,
     diagnosticOutput,
     mappingStore,
+    ...(options.queuePersistence ? { queuePersistence: options.queuePersistence } : {}),
     ...(options.closeMappingStoreOnExit !== undefined
       ? { closeMappingStoreOnExit: options.closeMappingStoreOnExit }
       : {}),
@@ -411,6 +416,7 @@ export function createFixture(
     ...(options.webOpener ? { webOpener: options.webOpener } : {}),
     ...(options.modelPrices ? { modelPrices: options.modelPrices } : {}),
     ...(options.usageStatistics ? { usageStatistics: options.usageStatistics } : {}),
+    ...(options.annualReport ? { annualReport: options.annualReport } : {}),
     ...(options.accountControl ? { accountControl: options.accountControl } : {}),
     ...(options.codexAuth ? { codexAuth: options.codexAuth } : {}),
     ...(options.officialRuntimeScope ? { officialRuntimeScope: options.officialRuntimeScope } : {}),

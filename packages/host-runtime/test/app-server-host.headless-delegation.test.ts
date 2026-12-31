@@ -336,6 +336,7 @@ it("supports native and saved defaults for headless Codex delegations and export
     const clientDeveloperInstructions = `${roleEnvelope}\n\n${formatHostSkillsPrompt({
       uiCards: true,
       sidebarBrowser: true,
+      artifacts: true,
       dataDirectory: directory,
     })}`;
     expect(threadStarts.at(-1)).toMatchObject({

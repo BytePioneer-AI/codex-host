@@ -33,7 +33,7 @@
 | `CODEXHOST_RUNTIME_CACHE_DIR` | 覆盖 npm 桌面壳 Electron 运行时共享缓存根目录。 | `<数据目录>/runtime`（仅接受绝对路径，相对路径会被忽略） | 无 |
 | `CODEXHOST_DESKTOP_PROXY_SERVER` | 仅 Windows：为通过 CodexHost 启动的官方 Codex Desktop 单独配置 Chromium 代理服务器。 | 不设置（沿用系统代理）；`http://host[:port]` 或 `https://host[:port]` | 无 |
 | `CODEXHOST_DESKTOP_PROXY_BYPASS_LIST` | 仅 Windows：配合 `CODEXHOST_DESKTOP_PROXY_SERVER` 设置分号分隔的 Chromium 代理绕过规则（不可包含 `<-loopback>`）。 | 空 | 无 |
-| `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` | 标准代理环境变量：桌面扩展下载（市场索引、发布元数据、图标、安装包）按其路由，优先级与 HTTPS 回退到 HTTP 代理的规则同 undici。回环地址与 `NO_PROXY` 命中始终直连；SOCKS 等不支持的代理值按直连处理。 | 未设置时直连；小写名优先于大写名，空白值视为未设置（启动器会把用户代理设置注入这些变量） | 无 |
+| `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` | 标准代理环境变量：桌面扩展下载（市场索引、发布元数据、图标、安装包）按其路由，优先级与 HTTPS 回退到 HTTP 代理的规则同 undici。回环地址与 `NO_PROXY` 命中始终直连；SOCKS 等不支持的代理值按直连处理。 | 未设置时直连；小写名优先于大写名，空白值视为未设置（启动器会把用户代理设置注入这些变量） | 设置 → 资源管理 → [网络代理](../product/network-proxy.md)（环境变量优先） |
 | `CODEXHOST_DISABLE_WAYLAND` | 仅 Linux：禁用自动附加的 Wayland Ozone/IME 参数，回退到 XWayland/X11。 | Wayland 会话默认启用；设为 `1` 或 `true` 禁用 | 无 |
 | `CODEXHOST_GH_COMMAND` | 覆盖更新检查调用 GitHub CLI（`gh`）的可执行文件路径。 | 自动在 `PATH` 及常见目录查找 `gh` | 无 |
 | `CODEXHOST_DESKTOP_EXTENSIONS_CATALOG_URL` | 覆盖扩展市场主索引地址（需为有效 `https://` URL）。 | 官方主索引地址 | 无 |
@@ -54,6 +54,7 @@
 | `CODEXHOST_WEB_PUBLIC_URL` | 指定远程访问链接与二维码首选的公开 HTTP(S) 根地址（不含路径、查询串与用户信息）。 | 未设置 | 支持持久化（`service.json` / `codexhost web --public-url`） |
 | `CODEXHOST_WEB_TRUSTED_PROXIES` | 逗号分隔的可信反向代理 IP 列表，仅匹配来源才采信 `x-forwarded-*` 请求头。 | 未设置（忽略转发头） | 支持持久化（`service.json` / `codexhost web --trusted-proxy`） |
 | `CODEXHOST_WEB_STUN_URLS` | 覆盖侧栏浏览器 WebRTC 直连使用的逗号分隔 `stun:` 服务器列表；设为空字符串禁用 STUN。 | 内置默认 STUN 列表 | 无 |
+| `CODEXHOST_ARTIFACTS_SHARE_API_URL` | 覆盖 Artifacts 官方公网在线分享 API 端点（面向自托管或测试环境）。 | `https://share-api.chost.dev` | 无 |
 | `CODEXHOST_DEFAULT_WORKSPACE` | 前台 `web-server` 默认工作区根目录。 | `~/codexhost-workspace` | CLI `--workspace` |
 | `CODEXHOST_HARNESSES` | 逗号分隔的前台 Web 启用 Harness 列表（`all` 表示全部）。 | 启用全部已打包会话 Harness | CLI `--harness` |
 | `CODEXHOST_IMPORT_RECENT` | 启动前台 `web-server` 时自动导入最近原生会话的条数上限。 | 未设置（不自动导入） | CLI `--import-recent` |
@@ -67,6 +68,7 @@
 | `CODEXHOST_DISABLE_PEER_PAIRING` | 禁用 `/api/peer/v1/peers` 与 SSH 互配引入端点。 | 默认开启；设为 `1` 禁用 | 无 |
 | `CODEXHOST_DISABLE_PEER_DELEGATION` | 禁用 `/api/peer/v1/delegation` 跨机委派端点。 | 默认开启；设为 `1` 禁用 | 无 |
 | `CODEXHOST_DISABLE_PEER_TERMINALS` | 禁用 `/api/peer/v1/terminals/*` 远端侧栏终端端点及相关能力声明。 | 默认开启；设为 `1` 禁用 | 无 |
+| `CODEXHOST_DISABLE_PEER_SIDEBAR_BROWSER` | 禁用 `/api/peer/v1/sidebar-browser` 远端侧栏浏览器串流端点及相关能力声明。 | 默认开启；设为 `1` 禁用 | 无 |
 | `CODEXHOST_RELAY_DATA_DIR` | 自建 `remote-relay` 服务端保存证书与注册名称的数据目录。 | `./data`（Docker 镜像默认 `/data`） | CLI `--data-dir` |
 | `CODEXHOST_RELAY_ACME_DIRECTORY` | 覆盖 `remote-relay` 与 Web 端自动申请证书使用的 ACME 目录 URL（如 Let's Encrypt staging 或自建 CA）。 | 默认生产 ACME 目录 | 无 |
 | `CODEXHOST_SSH_ASKPASS_TIMEOUT_MS` | 覆盖内置跨平台 OpenSSH `SSH_ASKPASS` 交互回调超时时间（毫秒）。 | `120000`（正整数） | 无 |
@@ -97,6 +99,8 @@
 | `CODEXHOST_KIMI_COMMAND` | Kimi Code | 覆写 `kimi` 可执行文件路径 | 否 |
 | `CODEXHOST_KIRO_COMMAND` | Kiro CLI | 覆写 `kiro-cli` 可执行文件路径 | 否 |
 | `CODEXHOST_MINIMAX_CODE_COMMAND` | MiniMax Code | 覆写 MiniMax Code 可执行文件路径 | 支持 UI 配置（推荐） |
+| `CODEXHOST_MUSE_COMMAND` | Muse Code | 覆写 `muse` 可执行文件路径 | 否 |
+| `CODEXHOST_MUSE_PROVIDER` | Muse Code | 覆写 `muse serve --provider`（如 `meta` / `echo` / `local`） | 否 |
 | `CODEXHOST_OMP_COMMAND` | OMP | 覆写 `omp` 可执行文件路径 | 否 |
 | `CODEXHOST_OPENCODE_COMMAND` | OpenCode | 覆写 `opencode` 可执行文件路径 | 否 |
 | `CODEXHOST_PI_COMMAND` | Pi | 覆写 `pi` 可执行文件路径 | 否 |

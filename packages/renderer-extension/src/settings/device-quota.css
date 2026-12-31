@@ -1,0 +1,6 @@
+.settings-account-devices {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+  color: var(--settings-muted);
+  font-size: var(--dsw-font-xs-13-font-size, 13px);
+}

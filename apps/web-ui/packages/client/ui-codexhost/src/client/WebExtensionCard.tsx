@@ -9,15 +9,15 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import { HeartIcon } from "@solar-icons/react/dynamic/heart";
 import {
-  ChartColumnIcon,
-  CubeIcon,
-  FavouriteIcon,
+  BoxIcon,
+  ChartIcon,
   GitForkIcon,
-  Link02Icon,
-  PanelLeftIcon,
+  LinkIcon,
+  PanelLeftCloseIcon,
   SparklesIcon,
-} from "@hugeicons/core-free-icons";
+} from "@solar-icons/react/linear";
 import {
   IconCheckCircleFillRegular,
   IconCheckOutlineRegular,
@@ -62,15 +62,15 @@ function CategoryGlyph({
     case "appearance":
       return <UiIcon icon={SparklesIcon} {...shared} />;
     case "interface":
-      return <UiIcon icon={PanelLeftIcon} {...shared} />;
+      return <UiIcon icon={PanelLeftCloseIcon} {...shared} />;
     case "workflow":
       return <UiIcon icon={GitForkIcon} {...shared} />;
     case "analytics":
-      return <UiIcon icon={ChartColumnIcon} {...shared} />;
+      return <UiIcon icon={ChartIcon} {...shared} />;
     case "integrations":
-      return <UiIcon icon={Link02Icon} {...shared} />;
+      return <UiIcon icon={LinkIcon} {...shared} />;
     default:
-      return <UiIcon icon={CubeIcon} {...shared} />;
+      return <UiIcon icon={BoxIcon} {...shared} />;
   }
 }
 
@@ -263,7 +263,7 @@ export function ExtensionHeartIcon({
   readonly filled: boolean;
   readonly size?: number;
 }): ReactNode {
-  return <UiIcon icon={FavouriteIcon} size={size} fill={filled ? "currentColor" : "none"} />;
+  return <UiIcon icon={HeartIcon} size={size} weight={filled ? "Bold" : "Linear"} />;
 }
 
 export function WebExtensionPlatformBadge({

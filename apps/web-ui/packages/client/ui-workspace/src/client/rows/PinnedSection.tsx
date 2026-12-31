@@ -183,6 +183,9 @@ export function PinnedSection({
                     hover: (half) => {
                       sectionDrag.hoverSectionRow(section.id, node.id, half);
                     },
+                    clearHover: () => {
+                      sectionDrag.clearHover();
+                    },
                     drop: (half, dropEffect) => {
                       sectionDrag.dropSectionRow(section.id, node.id, half, dropEffect);
                     },

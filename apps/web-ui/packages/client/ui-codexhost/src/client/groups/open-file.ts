@@ -1,5 +1,6 @@
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
+import type {} from "@deepseek-ai/dsh-client-ui-sidebar-browser/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-files/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
@@ -62,8 +63,16 @@ function subscribeGroupSidebarRequest(listener: () => void): () => void {
   };
 }
 
-import { resolveGroupWorkspaceSessionId } from "./open-file-session.ts";
-export { resolveGroupWorkspaceSessionId };
+import {
+  openGroupExternalLink,
+  openGroupLinkInSidebarWithFallback,
+  resolveGroupWorkspaceSessionId,
+} from "./open-file-session.ts";
+export {
+  openGroupExternalLink,
+  openGroupLinkInSidebarWithFallback,
+  resolveGroupWorkspaceSessionId,
+};
 
 export interface OpenGroupWorkspaceFileDeps {
   readonly getActiveRoom: () => GroupRoom | undefined;
@@ -246,6 +255,90 @@ export async function openGroupWorkspaceSidebar(
   });
 }
 
+export async function openGroupLinkInSidebar(
+  deps: Pick<
+    OpenGroupWorkspaceFileDeps,
+    | "getActiveRoom"
+    | "getSessionCwd"
+    | "ensureSessionSummary"
+    | "selectGroupSidebarSession"
+    | "getCurrentSidebarSessionId"
+    | "getSidebarRight"
+    | "isNavigationCancelled"
+    | "subscribeNavigation"
+    | "mountTimeoutMs"
+  >,
+  url: string,
+): Promise<boolean> {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+
+  const room = deps.getActiveRoom();
+  if (room === undefined) return false;
+  const sidebar = deps.getSidebarRight();
+  if (sidebar === undefined) return false;
+  const preferred = deps.getCurrentSidebarSessionId?.(room.roomId);
+  const sessionId = resolveGroupWorkspaceSessionId(room, deps.getSessionCwd, preferred);
+  if (sessionId === undefined) return false;
+
+  const startRoomId = room.roomId;
+  const requestSeq = beginGroupSidebarRequest();
+  const isCancelled = (): boolean =>
+    requestSeq !== latestGroupSidebarRequestSeq ||
+    Boolean(deps.isNavigationCancelled?.()) ||
+    deps.getActiveRoom()?.roomId !== startRoomId;
+  const readySource = sidebar.ready ?? sidebar.mounted;
+  const subscribeCancel = (listener: () => void): (() => void) => {
+    const unsubNav = deps.subscribeNavigation?.(listener);
+    const unsubRequest = subscribeGroupSidebarRequest(listener);
+    return () => {
+      unsubNav?.();
+      unsubRequest();
+    };
+  };
+
+  if (readySource.getSnapshot() !== sessionId) {
+    if (deps.ensureSessionSummary !== undefined) {
+      try {
+        await deps.ensureSessionSummary(sessionId);
+      } catch {
+        return false;
+      }
+      if (isCancelled()) return true;
+    }
+    deps.selectGroupSidebarSession?.(startRoomId, sessionId);
+    const mountResult = await waitForSidebarMounted(
+      readySource,
+      sessionId,
+      deps.mountTimeoutMs ?? 2000,
+      { isCancelled, subscribeCancel },
+    );
+    if (mountResult === "cancelled" || isCancelled()) return true;
+    if (mountResult !== "mounted" || readySource.getSnapshot() !== sessionId) return false;
+  } else if (isCancelled()) {
+    return true;
+  } else {
+    deps.selectGroupSidebarSession?.(startRoomId, sessionId);
+  }
+
+  const existingTabs = sidebar.tabsIn?.(sessionId) ?? [];
+  const soleGuideTab =
+    existingTabs.length === 1 && existingTabs[0]?.kind === "guide" ? existingTabs[0] : undefined;
+  try {
+    sidebar.openTabIn(sessionId, "browser", {
+      params: { url },
+      ...(soleGuideTab !== undefined ? { replaceTab: soleGuideTab.id } : {}),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
 /**
  * Open or activate the Group Shared Memory tab inside Web's native right sidebar.
  * Returns `true` when handled by the right sidebar (or cancelled mid-navigation),

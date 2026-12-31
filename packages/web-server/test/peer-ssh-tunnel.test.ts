@@ -829,6 +829,11 @@ it("refuses to treat a port-stolen TCP listener as ready and retries until ssh c
   const boundPort = await tunnel.open({ remotePort: 4400, interactive: false });
   assert.equal(boundPort, legitPort);
   assert.equal(attempt, 2);
+  const first = tunnel.liveSignal();
+  assert.ok(first && !first.aborted);
+  assert.equal(await tunnel.open({ remotePort: 4400, interactive: false }), legitPort);
+  assert.ok(first.aborted);
+  assert.equal(tunnel.liveSignal()?.aborted, false);
 });
 
 it("aborts in-flight SSH reconnect on remove and never writes the deleted peer back to disk", async (t) => {

@@ -19,6 +19,7 @@ import {
   composerSuggestionParamsSchema,
   NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
+  THREAD_TREE_ATTACH_METHOD,
   THREAD_TREE_DETACH_METHOD,
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
@@ -79,6 +80,7 @@ import { activePreviewFields } from "./external-turn-projection.js";
 import { threadSectionFields } from "./external-thread-repository.js";
 import { readExternalWorkspaceSnapshot } from "./native-workspace-snapshot.js";
 import { listNativeProjects } from "./native-project-list.js";
+import type { DesktopProjectSync } from "./desktop-project-sync.js";
 import {
   NativeClientChannel,
   type NativeClientChannelDependencies,
@@ -94,6 +96,7 @@ import { isGroupMethod } from "./group-room-requests.js";
 import { isScheduleMethod } from "./schedule-requests.js";
 import { mergeDeveloperInstructionsWithHostSkills } from "./host-skills-prompt.js";
 import { shouldInjectSidebarBrowserPrompt } from "./sidebar-browser-prompt.js";
+import { isArtifactsMethod } from "./artifacts/requests.js";
 import { isUiCardsMethod } from "./ui-cards-requests.js";
 
 const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
@@ -132,6 +135,7 @@ const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   "codexhost/thread/command/execute": "host",
   "codexhost/thread/pins/set": "host",
   "codexhost/thread/pins/reorder": "host",
+  [THREAD_TREE_ATTACH_METHOD]: "host",
   [THREAD_TREE_DETACH_METHOD]: "host",
   "codexhost/thread/usage/inspect": "host",
   "codexhost/thread/inspect": "native",
@@ -189,6 +193,7 @@ export async function prepareClientNativeThreadStart(
     {
       uiCards: allowUiCards,
       sidebarBrowser: allowSidebarBrowser,
+      artifacts: allowSidebarBrowser,
       environment,
     },
   );
@@ -215,7 +220,10 @@ export interface ClientInteractionSource {
   respondQuestion(response: JsonValue): Promise<boolean>;
 }
 
-export function toConsoleHostReply(message: JsonValue): ConsoleHostReply {
+export function toConsoleHostReply(
+  message: JsonValue,
+  options?: { readonly includeErrorData?: boolean },
+): ConsoleHostReply {
   if (isRecord(message) && "result" in message) {
     return { result: (message.result ?? null) as JsonValue };
   }
@@ -224,6 +232,9 @@ export function toConsoleHostReply(message: JsonValue): ConsoleHostReply {
     error: {
       code: typeof error?.code === "number" ? error.code : -32603,
       message: typeof error?.message === "string" ? error.message : "Host request failed",
+      ...(options?.includeErrorData && error?.data !== undefined
+        ? { data: error.data as JsonValue }
+        : {}),
     },
   };
 }
@@ -251,6 +262,7 @@ export function createControlRequestAbort(
 }
 
 export interface ClientChannelHostDependencies {
+  readonly projectSync?: DesktopProjectSync | undefined;
   readonly events: ClientChannelEvents;
   readonly interactions: ClientInteractionSource;
   environment(): NodeJS.ProcessEnv;
@@ -610,7 +622,8 @@ export class ClientChannelHost {
       method !== THREAD_TREE_DETACH_METHOD &&
       !isGroupMethod(method) &&
       !isScheduleMethod(method) &&
-      !isUiCardsMethod(method)
+      !isUiCardsMethod(method) &&
+      !isArtifactsMethod(method)
     ) {
       const location = await this.#host.locateExternalThread(params.threadId);
       if (location.kind === "error") return { error: location.error };
@@ -767,6 +780,17 @@ export class ClientChannelHost {
         this.#host.onNativeDirectInput?.(params.threadId);
       }
       const reply = normalize(await nativeChannel.request(method, nativeParams));
+      if (this.#host.projectSync && method.startsWith("project/") && !("error" in reply)) {
+        try {
+          void this.#host.projectSync
+            .onProjectCommitted(method, nativeParams, reply.result)
+            .catch(() => {
+              // Desktop project sync must never block or fail a confirmed native project mutation.
+            });
+        } catch {
+          // Guard synchronous throws as well as rejected promises.
+        }
+      }
       if (method === "thread/delete" && !("error" in reply) && typeof params.threadId === "string")
         await this.#host.onNativeThreadDeleted?.(params.threadId);
       if (method === "thread/archive" && !("error" in reply) && typeof params.threadId === "string")

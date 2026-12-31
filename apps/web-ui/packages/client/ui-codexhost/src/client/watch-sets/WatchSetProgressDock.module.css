@@ -102,6 +102,28 @@
   white-space: nowrap;
 }
 
+.groupSummary {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 4px 8px;
+}
+
+.groupSummary > .summary {
+  flex: 1 0 auto;
+  max-width: 100%;
+}
+
+.groupSummary > [data-tone] {
+  flex: none;
+  box-sizing: border-box;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .statusTag {
   display: block;
   box-sizing: border-box;

@@ -60,7 +60,7 @@ function fixture(initial: unknown[] = [connection], unsupported = false) {
   };
 }
 describe("native SSH configuration", () => {
-  it("exports display-only SSH and Remote Control catalog without credentials", async () => {
+  it("exports display-only SSH, Remote Control and WSL connections without credentials", async () => {
     const f = fixture([
       connection,
       {
@@ -70,11 +70,20 @@ describe("native SSH configuration", () => {
         autoConnect: true,
         credential: "private",
       },
+      {
+        hostId: "remote-wsl:Ubuntu-24.04",
+        source: "wsl",
+        displayName: "WSL: Ubuntu",
+        autoConnect: true,
+        distro: "Ubuntu-24.04",
+      },
+      { hostId: "remote-wsl:", displayName: "Missing distribution", autoConnect: true },
       { hostId: "wsl:linux", displayName: "WSL", autoConnect: true },
     ]);
     expect(await f.client.catalog?.()).toEqual([
       { hostId: connection.hostId, displayName: "Office", autoConnect: false },
       { hostId: "remote-control:fixture", displayName: "custom-gateway", autoConnect: true },
+      { hostId: "remote-wsl:Ubuntu-24.04", displayName: "WSL: Ubuntu", autoConnect: true },
     ]);
     expect(f.sent.map((item) => item.url)).toEqual(["vscode://codex/refresh-remote-connections"]);
   });
@@ -213,7 +222,7 @@ describe("native SSH configuration", () => {
   it("keeps native WSL and Remote Control entries out of SSH configuration saves", async () => {
     const f = fixture([
       connection,
-      { hostId: "wsl:Ubuntu", source: "wsl" },
+      { hostId: "remote-wsl:Ubuntu", source: "wsl" },
       { hostId: "remote-control:mac", source: "remote-control" },
     ]);
     expect(await f.client.list()).toEqual([connection]);

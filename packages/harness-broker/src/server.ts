@@ -15,6 +15,7 @@ import type {
 
 import {
   HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
+  harnessAccountInspectParamsSchema,
   harnessAccountListParamsSchema,
   harnessAccountSnapshotSchema,
   harnessAuthStatusSchema,
@@ -106,13 +107,14 @@ export interface HarnessBrokerServer {
   close(): Promise<void>;
 }
 
+const accountInspectionInput = harnessAccountInspectParamsSchema.omit({ harnessId: true });
 function accountInspectionArgs(params: unknown): [] | [InspectHarnessAccountInput] {
-  const { refresh, allowCredentialRefresh } = harnessAccountListParamsSchema.parse(params);
-  if (refresh === undefined && allowCredentialRefresh === undefined) return [];
+  const { refresh, allowCredentialRefresh, billingSourceId } = accountInspectionInput.parse(params);
   const input: InspectHarnessAccountInput = {};
   if (refresh !== undefined) input.refresh = refresh;
   if (allowCredentialRefresh !== undefined) input.allowCredentialRefresh = allowCredentialRefresh;
-  return [input];
+  if (billingSourceId) input.billingSourceId = billingSourceId;
+  return Object.keys(input).length ? [input] : [];
 }
 
 function harnessError(message: string, retryable = true): HarnessError {

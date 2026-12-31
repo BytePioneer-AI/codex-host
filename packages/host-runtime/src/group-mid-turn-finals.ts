@@ -8,6 +8,7 @@ import {
   type GroupRoom,
 } from "@codexhost/shared-contracts";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
+import type { GroupTurnFinalResult } from "./group-turn-text.js";
 import { normalizeComparableGroupText } from "./group-wakes.js";
 
 export interface PublishedMidTurnFinal {
@@ -113,6 +114,23 @@ export function hasFlightPosted(
     flight.cliPostedContents.length > 0 ||
     flight.publishedFinals.length > 0
   );
+}
+
+export function shouldSkipCompletedFlightFinal(
+  flight: Pick<MidTurnFinalFlight, "interrupted" | "steered" | "cliAppended" | "cliPostedContents">,
+  result: Pick<
+    GroupTurnFinalResult,
+    "text" | "commentaryFallback" | "trailingNoReply" | "generatedImages"
+  >,
+): boolean {
+  if (flight.interrupted || flight.steered) return true;
+  const hasCliPost = Boolean(flight.cliAppended) || flight.cliPostedContents.length > 0;
+  const { text, commentaryFallback, trailingNoReply, generatedImages } = result;
+  if (text && (isGroupNoReply(text) || (hasCliPost && trailingNoReply))) return true;
+  if (!text?.trim() && commentaryFallback && hasGroupNoReplyDirective(commentaryFallback)) {
+    return true;
+  }
+  return !text?.trim() && !commentaryFallback?.trim() && !generatedImages?.length;
 }
 
 export function resolveCompletedFlightReply(input: {
@@ -352,6 +370,7 @@ export function publishExternalMidTurnFinal<TTurnId extends string>(
  */
 export class OfficialTurnUserMessageTracker {
   readonly #turns = new Map<string, JsonObject[]>();
+  readonly #completedTurns = new Set<string>();
 
   #key(threadId: string, turnId: string): string {
     return `${threadId}\0${turnId}`;
@@ -385,7 +404,14 @@ export class OfficialTurnUserMessageTracker {
   }
 
   clearTurn(threadId: string, turnId: string): void {
-    this.#turns.delete(this.#key(threadId, turnId));
+    const key = this.#key(threadId, turnId);
+    this.#turns.delete(key);
+    this.#completedTurns.delete(key);
+    if (this.#completedTurns.size >= MAX_TRACKED_OFFICIAL_TURNS) {
+      const oldest = this.#completedTurns.values().next().value;
+      if (oldest !== undefined) this.#completedTurns.delete(oldest);
+    }
+    this.#completedTurns.add(key);
   }
 
   clearThread(threadId: string): void {
@@ -393,10 +419,14 @@ export class OfficialTurnUserMessageTracker {
     for (const key of this.#turns.keys()) {
       if (key.startsWith(prefix)) this.#turns.delete(key);
     }
+    for (const key of this.#completedTurns) {
+      if (key.startsWith(prefix)) this.#completedTurns.delete(key);
+    }
   }
 
   clear(): void {
     this.#turns.clear();
+    this.#completedTurns.clear();
   }
 
   observeNotification(method: unknown, params: JsonObject, groups: MidTurnFinalPublisher): void {
@@ -404,6 +434,13 @@ export class OfficialTurnUserMessageTracker {
     if (!threadId) return;
     if (method === "thread/closed") {
       this.clearThread(threadId);
+      return;
+    }
+    if (method === "turn/started") {
+      const turn = isPlainObject(params.turn) ? params.turn : null;
+      if (turn && typeof turn.id === "string") {
+        this.#completedTurns.delete(this.#key(threadId, turn.id));
+      }
       return;
     }
     if (method === "turn/completed") {
@@ -418,6 +455,7 @@ export class OfficialTurnUserMessageTracker {
     ) {
       return;
     }
+    if (this.#completedTurns.has(this.#key(threadId, params.turnId))) return;
     if (params.item.type === "userMessage") {
       this.observe(threadId, params.turnId, params.item, method === "item/completed");
       return;

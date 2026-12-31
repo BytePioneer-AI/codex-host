@@ -190,6 +190,7 @@ import {
   hasFlightPosted,
   publishMidTurnGroupFinal,
   resolveCompletedFlightReply,
+  shouldSkipCompletedFlightFinal,
   waitForMidTurnPublishes,
   type EarlyMidTurnFinal,
   type PublishedMidTurnFinal,
@@ -4477,6 +4478,7 @@ export class GroupRoomHost {
           this.#detachStickyState(threadId);
         }
         delete flight.pendingSteerTurnIds;
+        drainEarlyMidTurnFinals(this.#midTurnFinalCtx, threadId, flight);
         if (
           !this.#closed &&
           !flight.steered &&
@@ -4621,7 +4623,6 @@ export class GroupRoomHost {
         }
       }
       if (flight.turnId) {
-        drainEarlyMidTurnFinals(this.#midTurnFinalCtx, threadId, flight);
         const early = flight.early.get(flight.turnId);
         this.#drainEarlyTurnNotifications(threadId, flight.early, flight.turnId, priorStickyTarget);
         if (early) {
@@ -5291,40 +5292,24 @@ export class GroupRoomHost {
       this.#recordTurnNotification(threadId, turnId, roomId, silent, failed);
     };
     if (details?.status === "failed") {
-      if (flight.interrupted || flight.steered) {
-        emit(true);
-        return;
-      }
+      if (flight.interrupted || flight.steered) return emit(true);
       await waitForMidTurnPublishes(flight);
-      if (flight.interrupted || flight.steered) {
-        emit(true);
-        return;
-      }
+      if (flight.interrupted || flight.steered) return emit(true);
       const appended = await this.#appendFailureNotice(threadId, flight, details.errorMessage);
-      if (flight.interrupted || flight.steered || !appended) {
-        emit(true);
-        return;
-      }
-      emit(false, true);
-      return;
+      if (flight.interrupted || flight.steered || !appended) return emit(true);
+      return emit(false, true);
     }
     if (details?.status === "interrupted" || details?.status === "cancelled") return emit(true);
     if (flight.interrupted || flight.steered) return emit(!hasFlightPosted(flight));
     await waitForMidTurnPublishes(flight);
     const raw = await finalText(await flight.steering?.confirmed());
-    const { text, commentaryFallback, trailingNoReply, generatedImages }: GroupTurnFinalResult =
-      typeof raw === "string" ? { text: raw } : (raw ?? {});
+    const result: GroupTurnFinalResult = typeof raw === "string" ? { text: raw } : (raw ?? {});
     if (this.#closed) return;
     const posted = await this.#lock(roomId, async () => {
       this.#cliPostedWithoutTurn.delete(roomThreadKey(roomId, threadId));
-      const hasCliPost = Boolean(flight.cliAppended) || flight.cliPostedContents.length > 0;
       const hasAlreadyPosted = hasFlightPosted(flight);
       if (
-        flight.interrupted ||
-        flight.steered ||
-        (text && (isGroupNoReply(text) || (hasCliPost && trailingNoReply))) ||
-        (!text?.trim() && commentaryFallback && hasGroupNoReplyDirective(commentaryFallback)) ||
-        (!text?.trim() && !commentaryFallback?.trim() && !generatedImages?.length) ||
+        shouldSkipCompletedFlightFinal(flight, result) ||
         this.#memberBindingGeneration(roomId, memberId) !== flight.bindingGeneration
       ) {
         return hasAlreadyPosted;
@@ -5335,16 +5320,16 @@ export class GroupRoomHost {
       );
       if (!room || !sender) return hasAlreadyPosted;
       const attachments =
-        !trailingNoReply && generatedImages?.length
-          ? await storeGroupGeneratedImages(this.#dataDir(), generatedImages)
+        !result.trailingNoReply && result.generatedImages?.length
+          ? await storeGroupGeneratedImages(this.#dataDir(), result.generatedImages)
           : [];
       if (flight.interrupted || flight.steered || this.#closed) return hasAlreadyPosted;
       const decision = resolveCompletedFlightReply({
         room,
         sender,
         flight,
-        primary: text,
-        commentaryFallback,
+        primary: result.text,
+        commentaryFallback: result.commentaryFallback,
         finalItemId: details?.finalItemId,
         hasAttachments: attachments.length > 0,
         relayValid: this.#relayValid(room.roomId, flight.wake.relayGeneration),

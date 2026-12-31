@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import {
   GROUPS_CREATE_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
@@ -17,6 +18,8 @@ import {
   type JsonObject,
 } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { OwnedOfficialBackend } from "../src/codex-runtime/official-runtime-owner.js";
+import { OfficialRuntimeScope } from "../src/codex-runtime/official-runtime-scope.js";
 import { GroupRoomHost } from "../src/group-room-host.js";
 import { groupTurnFinalItemId } from "../src/group-turn-text.js";
 import { createFixture, messageParams, stopFixture, turnEvent } from "./app-server-host-fixture.js";
@@ -762,6 +765,377 @@ describe("group mid-turn final reply publishing", () => {
       });
     } finally {
       host.close();
+    }
+  });
+
+  it("drains early-buffered mid-turn finals before post-startTurn persistence awaits and preserves order when turnCompleted arrives mid-await", async () => {
+    const fixture = createFixture();
+    fixtures.push(fixture);
+    await fixture.ready;
+
+    const activeTurns = new Map<string, string>();
+    const knownThreads = new Map<
+      string,
+      {
+        threadId: ReturnType<typeof hostThreadIdSchema.parse>;
+        harnessId?: ReturnType<typeof harnessIdSchema.parse>;
+      }
+    >();
+    let seqTurn = 0;
+    let pausedSave = false;
+    let releaseSave: (() => void) | undefined;
+    const origSave = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
+    const wrappedStore = Object.assign(Object.create(Object.getPrototypeOf(fixture.mappingStore)), {
+      ...fixture.mappingStore,
+      getGroupRoom: fixture.mappingStore.getGroupRoom.bind(fixture.mappingStore),
+      listGroupRooms: fixture.mappingStore.listGroupRooms.bind(fixture.mappingStore),
+      appendGroupMessage: fixture.mappingStore.appendGroupMessage.bind(fixture.mappingStore),
+      readGroupMessages: fixture.mappingStore.readGroupMessages.bind(fixture.mappingStore),
+      saveGroupRoom: async (room: Parameters<typeof origSave>[0]) => {
+        if (pausedSave) {
+          pausedSave = false;
+          await new Promise<void>((resolve) => {
+            releaseSave = resolve;
+          });
+        }
+        return origSave(room);
+      },
+    }) as typeof fixture.mappingStore;
+
+    let host!: GroupRoomHost;
+    let turn1Id = "";
+    let alphaThreadId = "";
+    host = new GroupRoomHost({
+      store: wrappedStore,
+      getRole: async () => null,
+      getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+      createThread: async ({ harnessId }) => {
+        const threadId = hostThreadIdSchema.parse(`thread-drain-${++seqTurn}-${harnessId}`);
+        knownThreads.set(threadId, { threadId, harnessId });
+        return { threadId };
+      },
+      startTurn: async (threadId, _context, claimWake) => {
+        if (!claimWake()) return null;
+        turn1Id = `turn-drain-${++seqTurn}`;
+        alphaThreadId = threadId;
+        activeTurns.set(threadId, turn1Id);
+        // Buffer A and B before startTurn returns, then pause the post-startTurn save lock.
+        host.publishMidTurnFinal(threadId, turn1Id, "drain-a", "Early A");
+        host.publishMidTurnFinal(threadId, turn1Id, "drain-b", "Early B");
+        pausedSave = true;
+        return turn1Id;
+      },
+      activeTurn: (threadId) => activeTurns.get(threadId),
+      changed: () => {},
+      diagnose: () => {},
+    });
+
+    try {
+      const { room } = await host.create({
+        defaultCwd: "/synthetic",
+        members: [{ kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" }],
+      });
+      const [a] = room.members;
+      await host.post({
+        roomId: room.roomId,
+        content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} start`,
+      });
+      await vi.waitFor(() => expect(releaseSave).toBeDefined());
+
+      // While post-startTurn save is awaiting, C and turnCompleted arrive concurrently.
+      host.publishMidTurnFinal(alphaThreadId, turn1Id, "drain-c", "Late C");
+      activeTurns.delete(alphaThreadId);
+      host.turnCompleted(alphaThreadId, turn1Id, () => "Late C", { finalItemId: "drain-c" });
+      releaseSave!();
+
+      await vi.waitFor(async () => {
+        const msgs = (await host.read({ roomId: room.roomId })).messages.filter(
+          (m) => m.senderHandle === "a",
+        );
+        expect(msgs.map((m) => m.content)).toEqual(["Early A", "Early B", "Late C"]);
+      });
+    } finally {
+      host.close();
+    }
+  });
+
+  it("recovers an unpublished final reply followed by trailing [[NO_REPLY]] even when an earlier mid-turn final succeeded", async () => {
+    const fixture = createFixture();
+    fixtures.push(fixture);
+    await fixture.ready;
+
+    const activeTurns = new Map<string, string>();
+    const knownThreads = new Map<
+      string,
+      {
+        threadId: ReturnType<typeof hostThreadIdSchema.parse>;
+        harnessId?: ReturnType<typeof harnessIdSchema.parse>;
+      }
+    >();
+    let seqTurn = 0;
+    let failOnce = false;
+    const origAppend = fixture.mappingStore.appendGroupMessage.bind(fixture.mappingStore);
+    const wrappedStore = Object.assign(Object.create(Object.getPrototypeOf(fixture.mappingStore)), {
+      ...fixture.mappingStore,
+      getGroupRoom: fixture.mappingStore.getGroupRoom.bind(fixture.mappingStore),
+      listGroupRooms: fixture.mappingStore.listGroupRooms.bind(fixture.mappingStore),
+      saveGroupRoom: fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore),
+      readGroupMessages: fixture.mappingStore.readGroupMessages.bind(fixture.mappingStore),
+      appendGroupMessage: async (...args: Parameters<typeof origAppend>) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error("Transient mid-turn append error");
+        }
+        return origAppend(...args);
+      },
+    }) as typeof fixture.mappingStore;
+
+    let startedTurnId = "";
+    const host = new GroupRoomHost({
+      store: wrappedStore,
+      getRole: async () => null,
+      getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+      createThread: async ({ harnessId }) => {
+        const threadId = hostThreadIdSchema.parse(`thread-recover-${++seqTurn}-${harnessId}`);
+        knownThreads.set(threadId, { threadId, harnessId });
+        return { threadId };
+      },
+      startTurn: async (threadId, _context, claimWake) => {
+        if (!claimWake()) return null;
+        startedTurnId = `turn-recover-${++seqTurn}`;
+        activeTurns.set(threadId, startedTurnId);
+        return startedTurnId;
+      },
+      activeTurn: (threadId) => activeTurns.get(threadId),
+      changed: () => {},
+      diagnose: () => {},
+    });
+
+    try {
+      const { room } = await host.create({
+        defaultCwd: "/synthetic",
+        members: [{ kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" }],
+      });
+      const [a] = room.members;
+      await host.post({
+        roomId: room.roomId,
+        content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} start`,
+      });
+      await vi.waitFor(() => expect(startedTurnId).not.toBe(""));
+
+      host.publishMidTurnFinal(a!.threadId, startedTurnId, "rec-a", "Step A ok");
+      await vi.waitFor(async () =>
+        expect((await host.read({ roomId: room.roomId })).messages.at(-1)?.content).toBe(
+          "Step A ok",
+        ),
+      );
+      failOnce = true;
+      host.publishMidTurnFinal(a!.threadId, startedTurnId, "rec-b", "Step B recovered");
+      await vi.waitFor(() => expect(failOnce).toBe(false));
+
+      activeTurns.delete(a!.threadId);
+      host.turnCompleted(
+        a!.threadId,
+        startedTurnId,
+        () => ({ text: "Step B recovered", trailingNoReply: true }),
+        { finalItemId: "rec-b" },
+      );
+      await vi.waitFor(async () => {
+        const msgs = (await host.read({ roomId: room.roomId })).messages.filter(
+          (m) => m.senderHandle === "a",
+        );
+        expect(msgs.map((m) => m.content)).toEqual(["Step A ok", "Step B recovered"]);
+      });
+    } finally {
+      host.close();
+    }
+  });
+
+  it("publishes official mid-turn finals observed on a peer OfficialRuntimeOwner connection even when turn/completed wins on that peer", async () => {
+    const connections: Array<{ stdin: PassThrough; stdout: PassThrough; close: () => void }> = [];
+    const backendClosed = Promise.withResolvers<{ code: number | null; signal: string | null }>();
+    const threadId = "official-peer-thread-1";
+    const turnId = "official-peer-turn-1";
+    let startedOnHost = false;
+
+    let peerConn: { stdin: PassThrough; stdout: PassThrough; close: () => void } | undefined;
+    let hostConn: { stdin: PassThrough; stdout: PassThrough; close: () => void } | undefined;
+
+    const backend: OwnedOfficialBackend = {
+      closed: backendClosed.promise,
+      start: async () => {},
+      connect: async () => {
+        const stdin = new PassThrough();
+        const stdout = new PassThrough();
+        const stderr = new PassThrough();
+        const connClosed = Promise.withResolvers<{ code: number | null; signal: string | null }>();
+        const close = () => {
+          stdout.end();
+          stderr.end();
+          connClosed.resolve({ code: 0, signal: null });
+        };
+        const entry = { stdin, stdout, close };
+        let buf = "";
+        stdin.on("data", (chunk: Buffer | string) => {
+          buf += String(chunk);
+          while (buf.includes("\n")) {
+            const idx = buf.indexOf("\n");
+            const line = buf.slice(0, idx).trim();
+            buf = buf.slice(idx + 1);
+            if (!line) continue;
+            const req = JSON.parse(line) as {
+              id?: unknown;
+              method?: string;
+              params?: { clientInfo?: { name?: string } };
+            };
+            if (req.id === undefined || !req.method) continue;
+            if (req.method === "initialize") {
+              if (req.params?.clientInfo?.name === "peer-gui") peerConn = entry;
+              else hostConn = entry;
+              stdout.write(`${JSON.stringify({ id: req.id, result: { userAgent: "test" } })}\n`);
+            } else if (req.method === "thread/start") {
+              stdout.write(
+                `${JSON.stringify({
+                  id: req.id,
+                  result: {
+                    thread: {
+                      id: threadId,
+                      cwd: "/synthetic",
+                      createdAt: 1_700_000_000,
+                      updatedAt: 1_700_000_000,
+                    },
+                  },
+                })}\n`,
+              );
+            } else if (req.method === "turn/start") {
+              startedOnHost = true;
+              hostConn = entry;
+              stdout.write(
+                `${JSON.stringify({
+                  id: req.id,
+                  result: { turn: { id: turnId, status: "inProgress", items: [] } },
+                })}\n`,
+              );
+              stdout.write(
+                `${JSON.stringify({
+                  method: "turn/started",
+                  params: { threadId, turn: { id: turnId, status: "inProgress", items: [] } },
+                })}\n`,
+              );
+            } else {
+              stdout.write(`${JSON.stringify({ id: req.id, result: {} })}\n`);
+            }
+          }
+        });
+        connections.push(entry);
+        return { stdin, stdout, stderr, closed: connClosed.promise, close };
+      },
+      stop: async () => {
+        for (const c of connections) c.close();
+        backendClosed.resolve({ code: 0, signal: null });
+      },
+    };
+
+    const scopeDir = mkdtempSync(path.join(tmpdir(), "ch-peer-mid-"));
+    const scope = new OfficialRuntimeScope({
+      diagnosticOutput: new PassThrough(),
+      permanentHome: path.join(scopeDir, ".codex"),
+      createBackend: () => backend,
+    });
+    const peerClient = scope.owner.attach(() => {});
+    try {
+      await scope.start();
+      const fixture = createFixture({ officialRuntimeScope: scope });
+      fixtures.push(fixture);
+      await fixture.ready;
+      await vi.waitFor(() => fixture.mappingStore.listGroupRooms());
+      await peerClient.initialize({
+        clientInfo: { name: "peer-gui", version: "1" },
+        capabilities: { experimentalApi: true },
+      });
+      await vi.waitFor(() => expect(peerConn).toBeDefined());
+
+      const call = async (method: string, params: JsonObject = {}) => {
+        const response = await fixture.host.handleClientRequest(method, params);
+        if ("error" in response) throw new Error(response.error.message);
+        return response.result;
+      };
+      const { room } = groupsCreateResultSchema.parse(
+        await call(GROUPS_CREATE_METHOD, {
+          defaultCwd: "/synthetic",
+          unmentionedPolicy: "none",
+          members: [{ kind: "harness", harnessId: "codex", handle: "codex", displayName: "Codex" }],
+        }),
+      );
+      const [codex] = room.members;
+      await call(GROUPS_POST_MESSAGE_METHOD, {
+        roomId: room.roomId,
+        content: `${formatGroupMemberMentionLink("Codex", codex!.memberId)} start`,
+      });
+      await vi.waitFor(() => {
+        expect(startedOnHost).toBe(true);
+        expect(hostConn).toBeDefined();
+      });
+
+      // Peer connection delivers final #1, final #2, and turn/completed ahead of Host's connection.
+      for (const frame of [
+        {
+          method: "item/completed",
+          params: {
+            threadId,
+            turnId,
+            item: { id: "peer-f1", type: "agentMessage", phase: "final_answer", text: "Peer F1" },
+          },
+        },
+        {
+          method: "item/completed",
+          params: {
+            threadId,
+            turnId,
+            item: { id: "peer-f2", type: "agentMessage", phase: "final_answer", text: "Peer F2" },
+          },
+        },
+        {
+          method: "turn/completed",
+          params: {
+            threadId,
+            turn: {
+              id: turnId,
+              status: "completed",
+              items: [
+                { id: "peer-f1", type: "agentMessage", phase: "final_answer", text: "Peer F1" },
+                { id: "peer-f2", type: "agentMessage", phase: "final_answer", text: "Peer F2" },
+              ],
+            },
+          },
+        },
+      ]) {
+        peerConn!.stdout.write(`${JSON.stringify(frame)}\n`);
+      }
+
+      // Lagging duplicate on Host's connection arrives after turn/completed.
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      hostConn!.stdout.write(
+        `${JSON.stringify({
+          method: "item/completed",
+          params: {
+            threadId,
+            turnId,
+            item: { id: "peer-f1", type: "agentMessage", phase: "final_answer", text: "Peer F1" },
+          },
+        })}\n`,
+      );
+
+      await vi.waitFor(async () => {
+        const msgs = groupsReadMessagesResultSchema
+          .parse(await call(GROUPS_READ_MESSAGES_METHOD, { roomId: room.roomId }))
+          .messages.filter((m) => m.senderHandle === "codex");
+        expect(msgs.map((m) => m.content)).toEqual(["Peer F1", "Peer F2"]);
+      });
+    } finally {
+      peerClient.close();
+      await scope.stop();
+      rmSync(scopeDir, { recursive: true, force: true });
     }
   });
 });

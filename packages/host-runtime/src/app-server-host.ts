@@ -2263,6 +2263,9 @@ export class AppServerHost {
     this.#unsubscribeGroupTurns = groupProxy
       ? () => undefined
       : (() => {
+          const unsubscribeNotifications = owner.onNotification((method, params) => {
+            this.#officialTurnUserMessages.observeNotification(method, params, this.#groups);
+          });
           const unsubscribeTurnCompleted = owner.onTurnCompleted((id, turn) => {
             if (typeof turn.id === "string" && turn.id.length > 0) {
               this.#options.watchRebindRegistry?.noteThreadTurnCompleted?.(id, turn.id);
@@ -2279,6 +2282,7 @@ export class AppServerHost {
                   ),
                 extractGroupTurnCompletion(turn),
               );
+              this.#officialTurnUserMessages.clearTurn(id, turn.id);
             }
           });
           // Same-owner fallback: observe Desktop-forwarded official requests directly at the
@@ -2305,6 +2309,7 @@ export class AppServerHost {
             }
           });
           return () => {
+            unsubscribeNotifications();
             unsubscribeTurnCompleted();
             unsubscribeClientRequests();
           };
@@ -5743,7 +5748,6 @@ export class AppServerHost {
   async #observeOfficialTurnLifecycle(value: JsonValue): Promise<void> {
     if (!isRecord(value) || !isRecord(value.params)) return;
     const params = value.params;
-    this.#officialTurnUserMessages.observeNotification(value.method, params, this.#groups);
     if (value.method === "thread/closed" && typeof params.threadId === "string") {
       await this.#questions.closeWhere((request) => request.threadId === params.threadId);
       this.#activeOfficialTurns.delete(params.threadId);

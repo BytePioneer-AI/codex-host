@@ -6,9 +6,6 @@ import type {
   ModelProviderGroup,
 } from "@deepseek-ai/dsh-api-session-controller/types";
 
-/** Below this many Harnesses, hide the "Hide unused Agents" CTA (matches Desktop picker). */
-export const HARNESS_GROUP_CTA_THRESHOLD = 5;
-
 export type HarnessMenuEntry =
   | {
       readonly kind: "ready";
@@ -45,8 +42,6 @@ export interface HarnessMenuLayout {
   readonly more: readonly HarnessMenuEntry[];
   /** True in bound-handoff mode when no other Harness is ready, offering same-Harness handoff. */
   readonly showSameHarnessHandoff: boolean;
-  /** True when nothing is folded into More yet and the list is long enough to suggest managing groups. */
-  readonly showHideUnusedCta: boolean;
 }
 
 export interface BuildHarnessMenuLayoutInput {
@@ -152,6 +147,5 @@ export function buildHarnessMenuLayout(input: BuildHarnessMenuLayoutInput): Harn
     main,
     more,
     showSameHarnessHandoff,
-    showHideUnusedCta: more.length === 0 && all.length > HARNESS_GROUP_CTA_THRESHOLD,
   };
 }

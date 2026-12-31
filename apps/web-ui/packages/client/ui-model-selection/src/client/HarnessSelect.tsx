@@ -1,6 +1,6 @@
 /** Native Harness identity picker beside the independent model/effort control, with Roles as peers. */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { KeyIcon, ShieldCheckIcon, Tuning2Icon } from "@solar-icons/react/linear";
+import { SettingsIcon } from "@solar-icons/react/linear";
 import {
   harnessIconSources,
   IconCheckOutlineRegular,
@@ -306,6 +306,16 @@ export function HarnessSelect({
     openConnections?.(agentId);
   };
 
+  const setupActionLabel = (entry: Extract<HarnessMenuEntry, { kind: "setup" }>): string => {
+    if (entry.setupReason === "authenticationRequired") {
+      return t("harness.setupAuthAction");
+    }
+    if (entry.setupReason === "configurationRequired") {
+      return t("harness.setupConfigAction");
+    }
+    return t("harness.setupAccessAction");
+  };
+
   const setupAriaLabel = (entry: Extract<HarnessMenuEntry, { kind: "setup" }>): string => {
     if (entry.setupReason === "authenticationRequired") {
       return t("harness.setupAuthAria", { name: entry.name });
@@ -342,7 +352,10 @@ export function HarnessSelect({
       entry.kind === "setup" ? setupLabel : entry.kind === "error" ? entry.message : displayLabel;
 
     return (
-      <div key={`${mode}:${entry.id}`} className={css.row}>
+      <div
+        key={`${mode}:${entry.id}`}
+        className={showSetup ? `${css.row} ${css.rowSetup}` : css.row}
+      >
         <button
           type="button"
           role="menuitem"
@@ -396,7 +409,7 @@ export function HarnessSelect({
           ) : showSetup ? (
             <button
               type="button"
-              className={`${css.rowActionButton} ${css.setupButton}`}
+              className={css.setupButton}
               data-harness-setup={entry.setupReason}
               aria-label={setupLabel}
               title={setupLabel}
@@ -405,17 +418,7 @@ export function HarnessSelect({
                 handleOpenConnections(entry.id);
               }}
             >
-              <UiIcon
-                icon={
-                  entry.setupReason === "authenticationRequired"
-                    ? KeyIcon
-                    : entry.setupReason === "configurationRequired"
-                      ? Tuning2Icon
-                      : ShieldCheckIcon
-                }
-                size={13}
-                aria-hidden="true"
-              />
+              {setupActionLabel(entry)}
             </button>
           ) : showError ? (
             <button
@@ -436,12 +439,25 @@ export function HarnessSelect({
     );
   };
 
+  const renderManageButton = () =>
+    openConnections === undefined ? null : (
+      <button
+        type="button"
+        className={css.headerManageButton}
+        data-harness-manage=""
+        onClick={() => {
+          close();
+          openConnections();
+        }}
+      >
+        <UiIcon icon={SettingsIcon} size={12} aria-hidden="true" />
+        <span>{t("harness.manage")}</span>
+      </button>
+    );
+
   const rowMode: "draft" | "handoff" = boundHandoffEnabled ? "handoff" : "draft";
   const showRoleGroup = roleRows.length > 0;
-  const hasHarnessColumnContent =
-    layout.main.length > 0 ||
-    layout.more.length > 0 ||
-    (layout.showHideUnusedCta && openConnections !== undefined);
+  const hasHarnessColumnContent = layout.main.length > 0 || layout.more.length > 0;
   const twoColumn = draftMode && showRoleGroup && hasHarnessColumnContent;
   const hasSecondaryContent =
     layout.showSameHarnessHandoff || layout.main.length > 0 || layout.more.length > 0;
@@ -482,33 +498,9 @@ export function HarnessSelect({
               <div className={css.group}>
                 {layout.more.map((entry) => renderEntryRow(entry, rowMode))}
               </div>
-              {openConnections !== undefined && (
-                <button
-                  type="button"
-                  className={css.manageLink}
-                  onClick={() => {
-                    close();
-                    openConnections();
-                  }}
-                >
-                  {t("harness.manage")} →
-                </button>
-              )}
             </div>
           )}
         </>
-      )}
-      {layout.showHideUnusedCta && openConnections !== undefined && (
-        <button
-          type="button"
-          className={css.hideUnusedCta}
-          onClick={() => {
-            close();
-            openConnections();
-          }}
-        >
-          ⚙ {t("harness.hideUnusedCta")} →
-        </button>
       )}
     </>
   );
@@ -674,8 +666,12 @@ export function HarnessSelect({
               </div>
             </div>
             <div className={`${css.column} ${css.harnessColumn}`}>
-              <div className={`${css.sectionLabel} ${css.columnTitle}`} role="presentation">
-                {t("roles.harnessSection")}
+              <div
+                className={`${css.sectionLabel} ${css.columnTitle} ${css.sectionHeader}`}
+                role="presentation"
+              >
+                <span>{t("roles.harnessSection")}</span>
+                {renderManageButton()}
               </div>
               <div className={css.columnScroll}>
                 <SlidingListHighlight
@@ -702,18 +698,33 @@ export function HarnessSelect({
             {boundHandoffEnabled && layout.boundEntry !== undefined && (
               <div className={css.group}>{renderEntryRow(layout.boundEntry, "current")}</div>
             )}
-            {boundHandoffEnabled && hasSecondaryContent && (
-              <>
-                {layout.boundEntry !== undefined && (
-                  <div className={css.separator} role="separator" />
-                )}
-                {hasHandoffTarget && (
-                  <div className={css.sectionLabel} role="presentation">
-                    {t("harness.handoffSection")}
+            {boundHandoffEnabled
+              ? hasSecondaryContent && (
+                  <>
+                    {layout.boundEntry !== undefined && (
+                      <div className={css.separator} role="separator" />
+                    )}
+                    {(hasHandoffTarget || openConnections !== undefined) && (
+                      <div
+                        className={`${css.sectionLabel} ${css.sectionHeader}`}
+                        role="presentation"
+                      >
+                        <span>
+                          {hasHandoffTarget
+                            ? t("harness.handoffSection")
+                            : t("roles.harnessSection")}
+                        </span>
+                        {renderManageButton()}
+                      </div>
+                    )}
+                  </>
+                )
+              : openConnections !== undefined && (
+                  <div className={`${css.sectionLabel} ${css.sectionHeader}`} role="presentation">
+                    <span>{t("roles.harnessSection")}</span>
+                    {renderManageButton()}
                   </div>
                 )}
-              </>
-            )}
             {harnessListContent}
           </>
         )}

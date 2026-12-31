@@ -33,7 +33,7 @@ import type { RendererAdapterStatus } from "./versioned-renderer-adapter.js";
 // user already sees (translated) on the Connections settings page.
 function pickerGroupMessages(): Pick<
   ReturnType<typeof rendererSettingsMessages>,
-  "locale" | "pickerMoreAgentsLabel" | "pickerManageLink" | "pickerHideUnusedAgentsCta"
+  "locale" | "pickerMoreAgentsLabel" | "pickerManageLink"
 > & {
   readonly ownershipErrorLabel: string;
   readonly handoffSectionLabel: string;
@@ -82,21 +82,16 @@ type AgentAvailability = Partial<Record<ExternalRendererAgent, PickerAgentAvaila
 
 export const CONTROL_ATTRIBUTE = "data-codexhost-agent-control";
 const AGENT_MENU_WIDTH = 224;
-// Below this many enabled Agents, the picker stays a flat list — grouping
-// only earns its keep once there are enough Harnesses to make scanning slow.
-const AGENT_GROUP_CTA_THRESHOLD = 5;
 
 interface AgentOptionControl {
   row: HTMLElement;
   button: HTMLButtonElement;
+  actionSlot: HTMLElement;
   check: HTMLElement;
   swap: HTMLElement;
-  // Shared 24x24 slot: renders as an Install ("+") action when the Agent is
-  // not installed, or a red error ("!") action once it has failed — the two
-  // are mutually exclusive since `RendererAgentAvailability` is a single
-  // enum value. The error mode has no error *details* to show inline (the
-  // picker only ever receives the coarse availability enum, not the full
-  // `CodexhostError`), so it links out to Settings → Connections instead.
+  // Shared action slot: renders as an Install ("+") action when the Agent is
+  // not installed, a borderless soft-blue text action when setup/sign-in is
+  // required, or a red error ("!") action once it has failed.
   action: HTMLButtonElement | null;
 }
 
@@ -514,17 +509,20 @@ export function mountRendererAgentPicker(
             control.style.cursor = "pointer";
             control.addEventListener("pointerenter", () => {
               if (!control.disabled) {
-                control.style.background =
-                  control.dataset.mode === "setup"
-                    ? "light-dark(rgba(37, 99, 235, 0.16), rgba(96, 165, 250, 0.22))"
-                    : "rgba(127, 127, 127, 0.16)";
+                if (control.dataset.mode === "setup") {
+                  control.style.opacity = "1";
+                  control.style.background =
+                    "light-dark(rgba(37, 99, 235, 0.12), rgba(96, 165, 250, 0.16))";
+                } else {
+                  control.style.background = "rgba(127, 127, 127, 0.16)";
+                }
               }
             });
             control.addEventListener("pointerleave", () => {
-              control.style.background =
-                control.dataset.mode === "setup"
-                  ? "light-dark(rgba(37, 99, 235, 0.10), rgba(96, 165, 250, 0.14))"
-                  : "transparent";
+              if (control.dataset.mode === "setup") {
+                control.style.opacity = "0.88";
+              }
+              control.style.background = "transparent";
             });
             control.addEventListener("click", (event) => {
               event.stopPropagation();
@@ -553,7 +551,7 @@ export function mountRendererAgentPicker(
     actionSlot.append(check, swap);
     if (action) actionSlot.append(action);
     row.append(button, actionSlot);
-    options[agent] = { row, button, check, swap, action };
+    options[agent] = { row, button, actionSlot, check, swap, action };
     rowsByAgent.set(agent, row);
   }
 
@@ -569,13 +567,66 @@ export function mountRendererAgentPicker(
   handoffSeparator.style.margin = "4px 2px";
   handoffSeparator.style.background = "rgba(127, 127, 127, 0.16)";
 
+  const createHeaderManageButton = (): HTMLButtonElement => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.setAttribute("data-codexhost-picker-manage", "");
+    btn.style.display = "inline-flex";
+    btn.style.alignItems = "center";
+    btn.style.gap = "4px";
+    btn.style.padding = "2px 6px";
+    btn.style.marginRight = "-4px";
+    btn.style.border = "0";
+    btn.style.borderRadius = "4px";
+    btn.style.background = "transparent";
+    btn.style.color = "inherit";
+    btn.style.opacity = "0.72";
+    btn.style.font = "500 11px/1.2 system-ui, sans-serif";
+    btn.style.whiteSpace = "nowrap";
+    btn.style.cursor = "pointer";
+    btn.append(createRendererSettingsIcon("settings", 12), groupMessages.pickerManageLink);
+    btn.addEventListener("pointerenter", () => {
+      btn.style.opacity = "1";
+      btn.style.background = "rgba(127, 127, 127, 0.12)";
+    });
+    btn.addEventListener("pointerleave", () => {
+      btn.style.opacity = "0.72";
+      btn.style.background = "transparent";
+    });
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      close();
+      openConnectionsSettings(trigger);
+    });
+    return btn;
+  };
+
+  const harnessHeader = document.createElement("div");
+  harnessHeader.setAttribute("role", "presentation");
+  harnessHeader.setAttribute("data-codexhost-picker-harness-header", "");
+  harnessHeader.style.display = "flex";
+  harnessHeader.style.alignItems = "center";
+  harnessHeader.style.justifyContent = "space-between";
+  harnessHeader.style.gap = "8px";
+  harnessHeader.style.padding = "2px 8px 3px";
+  harnessHeader.style.font = "600 11px/1.2 system-ui, sans-serif";
+  const harnessTitle = document.createElement("span");
+  harnessTitle.textContent = "Harness";
+  harnessTitle.style.opacity = "0.65";
+  harnessHeader.append(harnessTitle, createHeaderManageButton());
+
   const handoffHeading = document.createElement("div");
   handoffHeading.setAttribute("role", "presentation");
-  handoffHeading.textContent = groupMessages.handoffSectionLabel;
   handoffHeading.style.display = "none";
+  handoffHeading.style.alignItems = "center";
+  handoffHeading.style.justifyContent = "space-between";
+  handoffHeading.style.gap = "8px";
   handoffHeading.style.padding = "4px 8px";
   handoffHeading.style.font = "400 11px/15px system-ui, sans-serif";
-  handoffHeading.style.opacity = "0.62";
+  const handoffHeadingLabel = document.createElement("span");
+  handoffHeadingLabel.textContent = groupMessages.handoffSectionLabel;
+  handoffHeadingLabel.style.opacity = "0.62";
+  handoffHeading.append(handoffHeadingLabel, createHeaderManageButton());
 
   const sameHandoffRow = document.createElement("div");
   sameHandoffRow.style.position = "relative";
@@ -702,48 +753,7 @@ export function mountRendererAgentPicker(
   moreRows.style.display = "flex";
   moreRows.style.flexDirection = "column";
   moreRows.style.gap = "2px";
-  const manageLink = document.createElement("button");
-  manageLink.type = "button";
-  manageLink.textContent = `${groupMessages.pickerManageLink} →`;
-  manageLink.style.display = "flex";
-  manageLink.style.width = "100%";
-  manageLink.style.height = "28px";
-  manageLink.style.marginTop = "2px";
-  manageLink.style.padding = "0 12px";
-  manageLink.style.border = "0";
-  manageLink.style.borderRadius = "4px";
-  manageLink.style.background = "transparent";
-  manageLink.style.color = "#6d9fff";
-  manageLink.style.font = "500 11px/1 system-ui, sans-serif";
-  manageLink.style.cursor = "pointer";
-  manageLink.addEventListener("click", () => openConnectionsSettings(trigger));
-  morePanel.append(moreRows, manageLink);
-
-  const cta = document.createElement("button");
-  cta.type = "button";
-  cta.style.display = "none";
-  cta.style.alignItems = "center";
-  cta.style.gap = "6px";
-  cta.style.width = "100%";
-  cta.style.height = "32px";
-  cta.style.marginTop = "2px";
-  cta.style.padding = "0 8px";
-  cta.style.borderWidth = "1px 0 0 0";
-  cta.style.borderStyle = "solid";
-  cta.style.borderColor = "rgba(127, 127, 127, 0.16)";
-  cta.style.background = "transparent";
-  cta.style.color = "inherit";
-  cta.style.font = "500 12px/1 system-ui, sans-serif";
-  cta.style.opacity = "0.72";
-  cta.style.cursor = "pointer";
-  cta.textContent = `⚙ ${groupMessages.pickerHideUnusedAgentsCta} →`;
-  cta.addEventListener("pointerenter", () => {
-    cta.style.background = "rgba(127, 127, 127, 0.1)";
-  });
-  cta.addEventListener("pointerleave", () => {
-    cta.style.background = "transparent";
-  });
-  cta.addEventListener("click", () => openConnectionsSettings(trigger));
+  morePanel.append(moreRows);
 
   let notInstalled = new Set<RendererAgent>();
   let mainAgents: RendererAgent[] = [...enabledAgents];
@@ -808,8 +818,9 @@ export function mountRendererAgentPicker(
         .filter((el): el is HTMLDivElement => !!el),
     );
     const hasSecondaryRows = mainAgents.length > 0 || moreAgents.length > 0 || showSameHandoff;
+    harnessHeader.style.display = boundHandoffAgent === null ? "flex" : "none";
     handoffSeparator.style.display = boundRow && hasSecondaryRows ? "block" : "none";
-    handoffHeading.style.display = boundHandoffAgent && hasSecondaryRows ? "block" : "none";
+    handoffHeading.style.display = boundHandoffAgent && hasSecondaryRows ? "flex" : "none";
     if (boundHandoffAgent && showSameHandoff) {
       const plugin = plugins.find(({ id }) => id === boundHandoffAgent);
       sameHandoffIconSlot.replaceChildren(
@@ -824,10 +835,8 @@ export function mountRendererAgentPicker(
     }
     handoffFooter.style.display = boundHandoffAgent ? "block" : "none";
     const showMoreGroup = moreAgents.length > 0;
-    const showCta = !showMoreGroup && enabledAgents.length > AGENT_GROUP_CTA_THRESHOLD;
     moreToggle.style.display = showMoreGroup ? "flex" : "none";
     morePanel.style.display = showMoreGroup && moreOpen ? "flex" : "none";
-    cta.style.display = showCta ? "flex" : "none";
     moreLabel.textContent = `${groupMessages.pickerMoreAgentsLabel} (${moreAgents.length})`;
     moreArrow.textContent = moreOpen ? "▾" : "▸";
   };
@@ -1096,10 +1105,10 @@ export function mountRendererAgentPicker(
     handoffSeparator,
     handoffHeading,
     sameHandoffRow,
+    harnessHeader,
     mainGroup,
     moreToggle,
     morePanel,
-    cta,
     handoffFooter,
     settingsSection,
   );
@@ -1327,6 +1336,31 @@ export function renderRendererAgentPicker(
     option.button.style.background = selected ? "rgba(127, 127, 127, 0.16)" : "transparent";
     option.button.style.cursor = option.button.disabled ? "not-allowed" : "pointer";
     option.button.style.opacity = option.button.disabled && !selected ? "0.5" : "1";
+    const nextButtonPadding = showSetup ? "0 6px 0 8px" : "0 34px 0 8px";
+    if (option.button.style.padding !== nextButtonPadding) {
+      option.button.style.padding = nextButtonPadding;
+    }
+    if (showSetup) {
+      if (option.actionSlot.style.position !== "static") {
+        option.actionSlot.style.position = "static";
+        option.actionSlot.style.top = "";
+        option.actionSlot.style.right = "";
+        option.actionSlot.style.width = "auto";
+        option.actionSlot.style.height = "auto";
+        option.actionSlot.style.flex = "none";
+        option.actionSlot.style.marginRight = "4px";
+        option.actionSlot.style.pointerEvents = "auto";
+      }
+    } else if (option.actionSlot.style.position !== "absolute") {
+      option.actionSlot.style.position = "absolute";
+      option.actionSlot.style.top = "6px";
+      option.actionSlot.style.right = "4px";
+      option.actionSlot.style.width = "24px";
+      option.actionSlot.style.height = "24px";
+      option.actionSlot.style.flex = "";
+      option.actionSlot.style.marginRight = "";
+      option.actionSlot.style.pointerEvents = "none";
+    }
     option.check.style.visibility = selected ? "visible" : "hidden";
     option.swap.style.visibility =
       boundHandoff && !selected && !option.button.disabled && !actionVisible ? "visible" : "hidden";
@@ -1344,46 +1378,63 @@ export function renderRendererAgentPicker(
           ? availability[externalAgent]
           : "";
       const mode = showError ? "error" : showSetup ? "setup" : "install";
-      const modeChanged =
-        action.dataset.mode !== mode || (action.dataset.setupKind ?? "") !== setupKind;
+      const isZh = pickerGroupMessages().locale === "zh-CN";
+      const setupActionText =
+        setupKind === "authenticationRequired"
+          ? isZh
+            ? "去登录"
+            : "Sign in"
+          : setupKind === "configurationRequired"
+            ? isZh
+              ? "去配置"
+              : "Set up"
+            : isZh
+              ? "去授权"
+              : "Authorize";
+      const nextText = mode === "setup" ? setupActionText : showError ? "!" : "+";
       if (action.dataset.mode !== mode) action.dataset.mode = mode;
       if ((action.dataset.setupKind ?? "") !== setupKind) {
         if (setupKind) action.dataset.setupKind = setupKind;
         else delete action.dataset.setupKind;
       }
-      if (modeChanged || (mode !== "setup" && action.textContent !== (showError ? "!" : "+"))) {
-        if (mode === "setup") {
-          const iconName =
-            setupKind === "authenticationRequired"
-              ? "key-round"
-              : setupKind === "configurationRequired"
-                ? "sliders"
-                : "shield-check";
-          action.replaceChildren(createRendererSettingsIcon(iconName, 13));
-        } else {
-          const text = showError ? "!" : "+";
-          if (action.textContent !== text) action.textContent = text;
+      if (action.textContent !== nextText) {
+        action.textContent = nextText;
+      }
+      if (showSetup) {
+        if (action.style.position !== "static") {
+          action.style.position = "static";
+          action.style.inset = "";
+          action.style.width = "auto";
+          action.style.height = "auto";
+          action.style.padding = "2px 6px";
+          action.style.borderRadius = "5px";
+          action.style.whiteSpace = "nowrap";
         }
+      } else if (action.style.position !== "absolute") {
+        action.style.position = "absolute";
+        action.style.inset = "0";
+        action.style.width = "24px";
+        action.style.height = "24px";
+        action.style.padding = "0";
+        action.style.borderRadius = "4px";
+        action.style.whiteSpace = "";
       }
       action.style.color = showError
         ? "#f87171"
         : showSetup
           ? "light-dark(#2563eb, #8ec0fa)"
           : "inherit";
-      action.style.background = showSetup
-        ? "light-dark(rgba(37, 99, 235, 0.10), rgba(96, 165, 250, 0.14))"
-        : "transparent";
+      action.style.background = "transparent";
       action.style.font = showError
         ? "800 13px/1 system-ui, sans-serif"
         : showSetup
-          ? "500 13px/1 system-ui, sans-serif"
+          ? "500 11px/1.2 system-ui, sans-serif"
           : "600 18px/1 system-ui, sans-serif";
-      action.style.opacity = showError || showSetup ? "1" : "0.72";
+      action.style.opacity = showError ? "1" : showSetup ? "0.88" : "0.72";
       const name = rendererAgentLabel(
         agent,
         control.plugins.find(({ id }) => id === agent),
       );
-      const isZh = pickerGroupMessages().locale === "zh-CN";
       const label = showError
         ? `${name} connection error — open Settings for details`
         : showSetup

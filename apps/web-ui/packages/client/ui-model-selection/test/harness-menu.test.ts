@@ -32,7 +32,6 @@ describe("buildHarnessMenuLayout", () => {
       ["devin", "notInstalled"],
     ]);
     expect(layout.showSameHarnessHandoff).toBe(false);
-    expect(layout.showHideUnusedCta).toBe(false);
   });
 
   it("pins the bound Harness at the top and keeps Main/More partitioning for handoff targets", () => {
@@ -74,7 +73,7 @@ describe("buildHarnessMenuLayout", () => {
     expect(layout.more.map((entry) => entry.id)).toEqual(["codebuddy"]);
   });
 
-  it("shows the hide-unused CTA when there are more than 5 Harnesses and none are folded into More", () => {
+  it("keeps all Harnesses in Main when none are folded into More", () => {
     const layout = buildHarnessMenuLayout({
       harnesses: ["codex", "claude-code", "pi", "grok", "antigravity", "qwen-code"].map((id) => ({
         id,
@@ -88,7 +87,8 @@ describe("buildHarnessMenuLayout", () => {
       boundHandoffEnabled: false,
     });
 
-    expect(layout.showHideUnusedCta).toBe(true);
+    expect(layout.main).toHaveLength(6);
+    expect(layout.more).toEqual([]);
   });
 
   it("honors custom Codex order in Main and folds Codex into More when listed in moreHarnesses", () => {

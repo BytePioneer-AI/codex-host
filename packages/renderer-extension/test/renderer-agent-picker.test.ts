@@ -248,8 +248,11 @@ describe("Renderer Agent picker presentation", () => {
       const grokAction = picker.options.grok?.action;
       expect(grokAction?.dataset.mode).toBe("setup");
       expect(grokAction?.dataset.setupKind).toBe("authenticationRequired");
-      expect(grokAction?.textContent).not.toBe("!");
-      expect(grokAction?.querySelector("svg")).not.toBeNull();
+      expect(grokAction?.textContent).toMatch(/^(Sign in|去登录)$/);
+      expect(grokAction?.style.background).toBe("transparent");
+      expect(grokAction?.querySelector("svg")).toBeNull();
+      expect(picker.menu.querySelector("[data-codexhost-picker-harness-header]")).not.toBeNull();
+      expect(picker.menu.querySelector("[data-codexhost-picker-manage]")).not.toBeNull();
       const piAction = picker.options.pi?.action;
       expect(piAction?.dataset.mode).toBe("error");
       expect(piAction?.textContent).toBe("!");

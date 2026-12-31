@@ -8,7 +8,8 @@
   );
   max-width: calc(var(--dsh-composer-card-max-width) - 28px);
   /* Cancel the stack gap and tuck the square bottom behind the rounded Composer card. */
-  margin: 0 auto calc(0px - var(--dsh-composer-stack-gap) - 16px);
+  --todo-tray-tuck: 16px;
+  margin: 0 auto calc(0px - var(--dsh-composer-stack-gap) - var(--todo-tray-tuck));
   /* Pale accent wash for the whole tray, with a slightly deeper tone for completed steps. */
   --todo-tray-wash: 6%;
   --todo-tray-fill: 14%;
@@ -24,7 +25,9 @@
 .surface {
   box-sizing: border-box;
   overflow: hidden;
-  padding-bottom: 16px;
+  /* Keep the composited fill clipped to the rounded corners in WebKit. */
+  isolation: isolate;
+  padding-bottom: var(--todo-tray-tuck);
   border: var(--dsw-hairline-width) solid var(--dsw-specific-input-tray-border);
   border-bottom: 0;
   border-radius: var(--dsw-radius-composer-tray) var(--dsw-radius-composer-tray) 0 0;
@@ -82,7 +85,7 @@
 .header:focus-visible,
 .dismissButton:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid
-    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+    var(--dsw-focus-ring-color, var(--dsw-alias-button-tinted-label));
   outline-offset: -2px;
 }
 
@@ -97,7 +100,7 @@
   border: 0;
   border-radius: var(--dsw-radius-md);
   background: transparent;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   cursor: pointer;
   transition:
     background-color var(--dsw-duration-instant) var(--dsw-ease-out),
@@ -165,7 +168,7 @@
   display: inline-grid;
   flex: none;
   place-items: center;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
 }
 
@@ -182,7 +185,7 @@
 
 /* Reach through the surface's tucked bottom so the fill meets the Composer's rounded corners. */
 .progressTrackCollapsed {
-  bottom: -16px;
+  bottom: calc(0px - var(--todo-tray-tuck));
 }
 
 .progressFill {
@@ -292,11 +295,7 @@
       var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) -
       var(--dsh-composer-dock-inset)
   );
-  margin-bottom: calc(0px - var(--dsh-composer-stack-gap));
-}
-
-.root:has(+ :global([data-queue-dock])) .surface {
-  padding-bottom: 0;
+  --todo-tray-tuck: 0px;
 }
 
 /* When InputBar renders its own upper .topRail (and no QueueDock sits between),
@@ -307,17 +306,7 @@
     )
   )
   .root:not(:has(+ :global([data-queue-dock]))) {
-  margin-bottom: calc(0px - var(--dsh-composer-stack-gap));
-}
-
-:global(
-    [data-slot="conversation.input.dock"]:has(
-      + [data-slot="conversation.composer.bar"] [data-composer-top-bar]
-    )
-  )
-  .root:not(:has(+ :global([data-queue-dock])))
-  .surface {
-  padding-bottom: 0;
+  --todo-tray-tuck: 0px;
 }
 
 @media (pointer: coarse) {

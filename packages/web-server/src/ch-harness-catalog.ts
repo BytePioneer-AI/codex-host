@@ -261,6 +261,24 @@ export class ChHarnessCatalog {
     this.modelRecoveries.delete(id);
   }
 
+  /** Decides how a completed catalog inspection can recover when it is not ready. */
+  private recordModelFailure(id: string, key: string, result: HarnessInspection): void {
+    if (result.status === "ready" || result.status === "notInstalled") return;
+    if (isTransientModelFailure(result)) {
+      const recovery: ModelInspectionRecovery = {};
+      this.modelRecoveries.set(id, recovery);
+      this.scheduleModelRecovery(id, key, recovery);
+      return;
+    }
+    // Installing, signing in, and authorizing credentials need user action, so
+    // these failures are not retried in the background. They still expire: a
+    // later lookup after the cooldown re-inspects, because the native CLI can
+    // recover on its own (for example a silent credential refresh after the
+    // network changes) without any action inside CodexHost.
+    this.cancelModelRecovery(id);
+    this.modelRecoveries.set(id, { retryAfter: Date.now() + MODEL_RECOVERY_COOLDOWN_MS });
+  }
+
   private scheduleModelRecovery(
     id: string,
     key: string,
@@ -300,6 +318,7 @@ export class ChHarnessCatalog {
     this.inspections.set(key, Promise.resolve(result));
     this.resolvedInspections.set(key, result);
     this.inFlightModels = undefined;
+    this.recordModelFailure(id, key, result);
     this.events.emit("codexhost/harness-inspection-changed");
   }
   inspectPreferWarmed(
@@ -325,6 +344,7 @@ export class ChHarnessCatalog {
   ): Promise<HarnessInspection> {
     const key = JSON.stringify([id, cwd]);
     const retryCredentials = refresh === "re-detect";
+    let cooldownExpired = false;
     if (refresh) {
       const pending = this.pendingRefreshes.get(id);
       if (pending && this.inspections.get(key) === pending.inspection) {
@@ -339,6 +359,7 @@ export class ChHarnessCatalog {
       this.cancelModelRecovery(id);
       this.inspections.delete(key);
       this.resolvedInspections.delete(key);
+      cooldownExpired = true;
     }
     let inspection = this.inspections.get(key);
     if (!inspection) {
@@ -373,15 +394,12 @@ export class ChHarnessCatalog {
             this.resolvedInspections.delete(key);
           } else if (this.inspections.get(key) === inspection) {
             this.resolvedInspections.set(key, result);
-            if (
-              cwd === undefined &&
-              id !== "codex" &&
-              !this.closed &&
-              isTransientModelFailure(result)
-            ) {
-              const recovery: ModelInspectionRecovery = {};
-              this.modelRecoveries.set(id, recovery);
-              this.scheduleModelRecovery(id, key, recovery);
+            if (cwd === undefined && id !== "codex" && !this.closed) {
+              this.recordModelFailure(id, key, result);
+              // A lookup after the cooldown recovered a previously failed Harness:
+              // tell other open selectors to re-read the catalog.
+              if (cooldownExpired && result.status === "ready")
+                this.events.emit("codexhost/harness-inspection-changed");
             }
           }
           return result;

@@ -137,6 +137,43 @@ it("bounds background retries during a sustained outage and re-probes on a later
   assert.deepEqual((await catalog.models()).routableProviders, ["codex", "fake"]);
 });
 
+it("re-probes a login failure after the cooldown without probing in the background", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const { host, catalog, emitted, requests } = fixture();
+  nativeCodex(host);
+  t.after(() => catalog.close());
+  const request = host.request.bind(host);
+  const loginFailure: HarnessInspection = {
+    status: "unavailable",
+    error: { code: "authenticationRequired", message: "Please sign in", retryable: false },
+  };
+  let signedIn = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    const value = await request<T>(method, params);
+    return !signedIn && method === "codexhost/harness/inspect" && params.harnessId === "fake"
+      ? (loginFailure as T)
+      : value;
+  };
+
+  const initial = await catalog.models();
+  assert.deepEqual(initial.routableProviders, ["codex"]);
+  assert.equal(initial.failures[0]?.id, "fake");
+  t.mock.timers.tick(30_000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(requests().filter(({ params }) => params.harnessId === "fake").length, 1);
+  assert.deepEqual(emitted, []);
+
+  // The CLI signs in again on its own (for example after the network changes):
+  // the next lookup after the cooldown discovers it without a manual refresh.
+  signedIn = true;
+  t.mock.timers.tick(30_000);
+  const recovered = await catalog.models();
+  assert.deepEqual(recovered.routableProviders, ["codex", "fake"]);
+  assert.deepEqual(recovered.failures, []);
+  assert.equal(requests().filter(({ params }) => params.harnessId === "fake").length, 2);
+  assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
+});
+
 it("ignores a late recovery probe after the Host invalidates the Harness", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { host, catalog, emitted, invalidate } = fixture();

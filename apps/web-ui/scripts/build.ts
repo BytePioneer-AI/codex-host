@@ -32,10 +32,10 @@ import { extname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
-import { build as buildEsbuild } from "esbuild";
 import { build as buildShell } from "vite";
 import { build as buildTsdown } from "tsdown";
 import type { TsdownBundle, UserConfig } from "tsdown";
+import { bundleArtifactReactRuntimeIife } from "./artifact-react-runtime.ts";
 
 const brotliAsync = promisify(brotliCompress);
 const gzipAsync = promisify(gzip);
@@ -122,40 +122,14 @@ function appendDistAssetIntegrity(targetDist: string, fileName: string): void {
 }
 
 /**
- * Bundle an offline React 19 + ReactDOMClient + JSX runtime IIFE into `dist/artifact-react-runtime.js`
- * so React/JSX/TSX Web Artifacts run with zero external CDN requests and zero main-bundle bloat.
+ * Emit `dist/artifact-react-runtime.js` for server-side public Artifact sharing
+ * (`packages/web-server/src/artifacts/web-react-bundle.ts`) and legacy fetch fallback.
+ * Browser clients load the same IIFE through Vite's lazy `/assets/` dynamic chunk.
  */
 async function buildArtifactReactRuntime(targetDist: string): Promise<void> {
   const outfile = join(targetDist, "artifact-react-runtime.js");
-  const entrySource = [
-    'import * as React from "react";',
-    'import * as ReactDOMClient from "react-dom/client";',
-    'import * as ReactJsxRuntime from "react/jsx-runtime";',
-    "globalThis.__CODEXHOST_REACT__ = Object.freeze({",
-    "  React,",
-    "  ReactDOMClient,",
-    "  ReactJsxRuntime,",
-    "});",
-  ].join("\n");
-  await buildEsbuild({
-    stdin: {
-      contents: entrySource,
-      resolveDir: root,
-      sourcefile: "artifact-react-runtime-entry.js",
-      loader: "js",
-    },
-    bundle: true,
-    format: "iife",
-    platform: "browser",
-    target: ["es2020"],
-    minify: true,
-    legalComments: "none",
-    define: {
-      "process.env.NODE_ENV": '"production"',
-    },
-    outfile,
-    logLevel: "warning",
-  });
+  const runtimeCode = await bundleArtifactReactRuntimeIife(root);
+  writeFileSync(outfile, runtimeCode, "utf8");
   appendDistAssetIntegrity(targetDist, "artifact-react-runtime.js");
 }
 

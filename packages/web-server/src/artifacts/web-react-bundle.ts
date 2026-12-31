@@ -174,7 +174,7 @@ async function collectReactModuleGraph(options: {
 
     if (JSON_EXT_RE.test(current.path)) {
       const parsed: unknown = JSON.parse(current.code);
-      modules.set(current.path, `module.exports = ${JSON.stringify(parsed)};`);
+      modules.set(current.path, `__module.exports = ${JSON.stringify(parsed)};`);
       continue;
     }
 
@@ -258,6 +258,11 @@ function __makeRequire(fromPath) {
 export function loadDefaultReactRuntimeBytes(explicitDistDir?: string): Buffer {
   const candidates = [
     ...(explicitDistDir ? [resolve(explicitDistDir, SHARED_REACT_RUNTIME_PATH)] : []),
+    resolve(
+      import.meta.dirname,
+      "../../../../apps/web-ui/apps/web/dist",
+      SHARED_REACT_RUNTIME_PATH,
+    ),
     resolve(import.meta.dirname, "../../../../apps/web-ui/dist", SHARED_REACT_RUNTIME_PATH),
     resolve(import.meta.dirname, "../../web", SHARED_REACT_RUNTIME_PATH),
   ];

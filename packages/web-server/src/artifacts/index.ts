@@ -65,7 +65,8 @@ export function registerWebArtifactsAndSharing(
   const { assetRoots, ...sharingBase } = options;
   const distBase = assetRoots?.buildRoot ?? assetRoots?.repoRoot;
   const reactRuntimeDistDir =
-    assetRoots?.packedRoot ?? (distBase !== undefined ? resolve(distBase, "dist") : undefined);
+    assetRoots?.packedRoot ??
+    (distBase !== undefined ? resolve(distBase, "apps/web/dist") : undefined);
   const artifacts = createWebArtifacts(options.host, options.events, options.peers);
   artifacts.register(rpc);
   createWebArtifactsSharing({ ...sharingBase, reactRuntimeDistDir }).register(rpc);

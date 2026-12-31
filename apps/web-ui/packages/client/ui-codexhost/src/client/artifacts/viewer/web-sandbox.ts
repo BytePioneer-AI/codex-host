@@ -11,13 +11,12 @@ import {
   packHtml,
   type ReadHtmlRelative,
 } from "./web-html-pack.ts";
-import type { ArtifactReadFileResult } from "@codexhost/shared-contracts/artifacts";
-import { hasInlineJsxScript, isReactWebEntryPath } from "./web-jsx-transpiler.ts";
 import {
-  buildArtifactReactHtml,
-  resolveArtifactRelativePath,
-  transformInlineJsxHtml,
-} from "./web-react-sandbox.ts";
+  hasInlineJsxScript,
+  isReactWebEntryPath,
+  type ArtifactReadFileResult,
+} from "@codexhost/shared-contracts/artifacts";
+import { resolveArtifactRelativePath } from "./web-artifact-path.ts";
 
 export { resolveArtifactRelativePath };
 
@@ -543,6 +542,7 @@ export async function buildArtifactWebSrcDoc(options: {
   const decodedEntry = decodeText(options.entryHtmlBytes);
   let rawHtml = decodedEntry;
   if (isReactWebEntryPath(options.entryPath)) {
+    const { buildArtifactReactHtml } = await import("./web-react-sandbox.ts");
     rawHtml = await buildArtifactReactHtml({
       entryCode: decodedEntry,
       entryPath: options.entryPath,
@@ -550,6 +550,7 @@ export async function buildArtifactWebSrcDoc(options: {
       signal: options.signal,
     });
   } else if (hasInlineJsxScript(decodedEntry)) {
+    const { transformInlineJsxHtml } = await import("./web-react-sandbox.ts");
     rawHtml = await transformInlineJsxHtml({
       html: decodedEntry,
       entryPath: options.entryPath,

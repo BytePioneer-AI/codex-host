@@ -173,6 +173,7 @@ const runtimeLicenses = [
   },
   { packageName: "lucide", license: "ISC", source: "LICENSE", output: "lucide-LICENSE.txt" },
   { packageName: "parse5", license: "MIT", source: "LICENSE", output: "parse5-LICENSE.txt" },
+  { packageName: "sucrase", license: "MIT", source: "LICENSE", output: "sucrase-LICENSE.txt" },
   {
     packageName: "tailwindcss",
     license: "MIT",
@@ -348,6 +349,7 @@ export function expectedNpmPackagePaths(target) {
     "licenses/entities-LICENSE.txt",
     "licenses/lucide-LICENSE.txt",
     "licenses/parse5-LICENSE.txt",
+    "licenses/sucrase-LICENSE.txt",
     "licenses/tailwindcss-LICENSE.txt",
     "licenses/ws-LICENSE.txt",
     "licenses/zod-LICENSE.txt",

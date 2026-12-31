@@ -19,6 +19,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { DelegationControlError } from "../src/delegation-types.js";
+import { storeGroupGeneratedImages } from "../src/group-attachments.js";
 import {
   RemoteGroupMemberCoordinator,
   type RemoteGroupMemberBridge,
@@ -1622,11 +1623,32 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
     expect(rebound.member.cwd).toBeUndefined();
   });
 
+  const imageBytes = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const generatedImages = Array.from({ length: 12 }, (_, n) =>
+    Buffer.concat([imageBytes, Buffer.from([n])]).toString("base64"),
+  );
+  const candidates = [Buffer.from("not an image").toString("base64"), ...generatedImages];
+
+  it("counts only stored raster images towards the group attachment limit", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "group-images-"));
+    try {
+      const attachments = await storeGroupGeneratedImages(dir, candidates);
+      expect(attachments).toHaveLength(12);
+      expect(new Set(attachments.map((a) => a.attachmentId)).size).toBe(12);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps monitoring an accepted attachment Turn without turnId across a brief disconnect (#16)", async () => {
     const threadId = hostThreadIdSchema.parse("thr-att-accepted");
     let readCalls = 0;
     let capturedClientId: string | undefined;
-    const completed: Array<{ turnId: string; text?: string }> = [];
+    const completed: Array<{ turnId: string; text?: string; generatedImages?: readonly string[] }> =
+      [];
 
     const coordinator = new RemoteGroupMemberCoordinator({
       bridge: {
@@ -1654,7 +1676,10 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
               turn: {
                 id: "real-remote-turn-99",
                 status: "completed",
-                finalResult: { text: "Analyzed the attached screenshot." },
+                finalResult: {
+                  text: "Analyzed the attached screenshot.",
+                  generatedImages: candidates,
+                },
               },
             };
           }
@@ -1663,7 +1688,7 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
       },
       callbacks: {
         onTurnCompleted: (_key, turnId, finalResult) => {
-          completed.push({ turnId, text: finalResult?.text });
+          completed.push({ turnId, ...finalResult });
         },
         onThreadIdle: () => {},
         onThreadCompacted: () => {},
@@ -1688,6 +1713,7 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
       expect(completed[0]).toEqual({
         turnId: returnedTurnId,
         text: "Analyzed the attached screenshot.",
+        generatedImages,
       });
     } finally {
       coordinator.close();

@@ -28,6 +28,7 @@ import {
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError, type DelegationControlErrorCode } from "./delegation-types.js";
+import { parseGeneratedGroupImages } from "./group-attachments.js";
 import type { InspectedGroupMemberThread } from "./group-member-config.js";
 import type { CompactGroupMemberOutcome, InspectedGroupMemberUsage } from "./group-member-usage.js";
 import { GroupWakeSuperseded } from "./group-native-turns.js";
@@ -378,11 +379,18 @@ function parseFinalResult(raw: unknown): GroupTurnFinalResult | undefined {
   const commentaryFallback =
     typeof raw.commentaryFallback === "string" ? raw.commentaryFallback : undefined;
   const trailingNoReply = raw.trailingNoReply === true ? true : undefined;
-  if (text === undefined && commentaryFallback === undefined && trailingNoReply === undefined) {
+  const generatedImages = parseGeneratedGroupImages(raw.generatedImages);
+  if (
+    !generatedImages.length &&
+    text === undefined &&
+    commentaryFallback === undefined &&
+    !trailingNoReply
+  ) {
     return undefined;
   }
   return {
     ...(text !== undefined ? { text } : {}),
+    ...(generatedImages.length ? { generatedImages } : {}),
     ...(commentaryFallback !== undefined ? { commentaryFallback } : {}),
     ...(trailingNoReply !== undefined ? { trailingNoReply } : {}),
   };

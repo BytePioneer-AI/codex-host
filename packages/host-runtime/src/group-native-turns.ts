@@ -1,7 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
+  groupGeneratedImageReply,
+  hasGroupNoReplyDirective,
   hasPrivateGroupInput,
+  isGroupNoReply,
   hostThreadIdSchema,
   parseRoleModelRef,
   type ThreadRoleSnapshot,
@@ -16,6 +19,7 @@ import {
 import { DelegationControlError } from "./delegation-types.js";
 import { errorMessage } from "./desktop-rpc.js";
 import type { NewGroupThread } from "./group-room-members.js";
+import { validateGeneratedGroupImage } from "./group-attachments.js";
 import { groupTurnFinal, type GroupTurnFinalResult } from "./group-turn-text.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { isOfficialThreadMissing } from "./official-thread-read.js";
@@ -236,6 +240,21 @@ async function requestFinalWithRetry(
   }
 }
 
+function officialGroupFinal(
+  items: readonly unknown[],
+  groupSteers?: readonly string[],
+): GroupTurnFinalResult | undefined {
+  if (hasPrivateGroupInput(items, groupSteers)) return undefined;
+  const { generatedImages, replyItems } = groupGeneratedImageReply(
+    items,
+    validateGeneratedGroupImage,
+  );
+  const final = groupTurnFinal(replyItems, groupSteers);
+  if (final.trailingNoReply || (final.text && isGroupNoReply(final.text))) return final;
+  if (final.commentaryFallback && hasGroupNoReplyDirective(final.commentaryFallback)) return final;
+  return generatedImages.length ? { ...final, generatedImages } : final;
+}
+
 export async function readOfficialGroupFinalResult(
   request: Request,
   threadId: string,
@@ -250,10 +269,11 @@ export async function readOfficialGroupFinalResult(
     Array.isArray(turn.items) &&
     turn.items.length
   ) {
-    if (hasPrivateGroupInput(turn.items, groupSteers)) return {};
-    const inline = groupTurnFinal(turn.items, groupSteers);
-    if (inline.text !== undefined) return inline;
-    if (turn.itemsView === "full") return inline;
+    const inline = officialGroupFinal(turn.items, groupSteers);
+    if (!inline) return {};
+    // A legacy inline image may precede a final answer, silence marker or private follow-up.
+    if (turn.itemsView === "full" || (inline.text !== undefined && !inline.generatedImages?.length))
+      return inline;
     inlineFallback = inline.commentaryFallback;
   }
   const items: unknown[] = [];
@@ -284,12 +304,14 @@ export async function readOfficialGroupFinalResult(
         object(thread) && Array.isArray(thread.turns)
           ? thread.turns.find((item) => object(item) && item.id === turn.id)
           : undefined;
+      if (object(exact) && (exact.itemsView === "summary" || exact.itemsView === "notLoaded"))
+        return {};
       if (!object(exact) || !Array.isArray(exact.items)) {
         return inlineFallback !== undefined ? { commentaryFallback: inlineFallback } : {};
       }
-      if (hasPrivateGroupInput(exact.items, groupSteers)) return {};
-      const readResult = groupTurnFinal(exact.items, groupSteers);
-      if (readResult.text !== undefined) return readResult;
+      const readResult = officialGroupFinal(exact.items, groupSteers);
+      if (!readResult) return {};
+      if (readResult.text !== undefined || readResult.generatedImages?.length) return readResult;
       const commentaryFallback = readResult.commentaryFallback ?? inlineFallback;
       return commentaryFallback !== undefined ? { commentaryFallback } : {};
     }
@@ -303,9 +325,9 @@ export async function readOfficialGroupFinalResult(
     if (cursor && cursors.has(cursor)) throw new Error("Native Codex repeated a Turn Item cursor");
     if (cursor) cursors.add(cursor);
   } while (cursor);
-  if (hasPrivateGroupInput(items, groupSteers)) return {};
-  const listed = groupTurnFinal(items, groupSteers);
-  if (listed.text !== undefined) return listed;
+  const listed = officialGroupFinal(items, groupSteers);
+  if (!listed) return {};
+  if (listed.text !== undefined || listed.generatedImages?.length) return listed;
   const commentaryFallback = listed.commentaryFallback ?? inlineFallback;
   return commentaryFallback !== undefined ? { commentaryFallback } : {};
 }

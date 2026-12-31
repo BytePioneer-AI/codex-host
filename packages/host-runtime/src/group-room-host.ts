@@ -127,7 +127,11 @@ import {
   unconfirmedSteerNotice,
 } from "./group-steer.js";
 import { buildGroupQuestionAnswerWriteback } from "./group-interactions.js";
-import { readGroupAttachmentImage, uploadGroupAttachment } from "./group-attachments.js";
+import {
+  readGroupAttachmentImage,
+  storeGroupGeneratedImages,
+  uploadGroupAttachment,
+} from "./group-attachments.js";
 import { openGroupLocalFile, type GroupLocalFileOpener } from "./group-local-files.js";
 import {
   inspectGroupMembersConfig,
@@ -5260,58 +5264,46 @@ export class GroupRoomHost {
       emit(false, true);
       return;
     }
-    if (details?.status === "interrupted" || details?.status === "cancelled") {
-      emit(true);
-      return;
-    }
+    if (details?.status === "interrupted" || details?.status === "cancelled") return emit(true);
     if (flight.interrupted || flight.steered) {
-      const hasCliPost = Boolean(flight.cliAppended) || flight.cliPostedContents.length > 0;
-      emit(!hasCliPost);
-      return;
+      return emit(!flight.cliAppended && flight.cliPostedContents.length === 0);
     }
     const raw = await finalText(await flight.steering?.confirmed());
-    const primary = typeof raw === "string" ? raw : raw?.text;
-    const commentaryFallback = typeof raw === "string" ? undefined : raw?.commentaryFallback;
-    const trailingNoReply = typeof raw === "string" ? false : raw?.trailingNoReply === true;
-    const hasPrimary = Boolean(primary?.trim());
+    const { text, commentaryFallback, trailingNoReply, generatedImages }: GroupTurnFinalResult =
+      typeof raw === "string" ? { text: raw } : (raw ?? {});
     if (this.#closed) return;
     const posted = await this.#lock(roomId, async () => {
       this.#cliPostedWithoutTurn.delete(roomThreadKey(roomId, threadId));
       const hasCliPost = Boolean(flight.cliAppended) || flight.cliPostedContents.length > 0;
-      if (flight.interrupted || flight.steered) {
+      if (flight.interrupted || flight.steered) return hasCliPost;
+      if (text && (isGroupNoReply(text) || (hasCliPost && trailingNoReply))) return hasCliPost;
+      if (!text?.trim() && commentaryFallback && hasGroupNoReplyDirective(commentaryFallback))
         return hasCliPost;
-      }
-      if (hasPrimary && (isGroupNoReply(primary!) || (hasCliPost && trailingNoReply))) {
+      if (!text?.trim() && !commentaryFallback?.trim() && !generatedImages?.length)
         return hasCliPost;
-      }
-      if (!hasPrimary && !commentaryFallback?.trim()) {
+      if (this.#memberBindingGeneration(roomId, memberId) !== flight.bindingGeneration)
         return hasCliPost;
-      }
-      if (this.#memberBindingGeneration(roomId, memberId) !== flight.bindingGeneration) {
-        return hasCliPost;
-      }
       const room = await this.options.store.getGroupRoom(roomId);
       const sender = room?.members.find(
         (m) => m.memberId === memberId && memberThreadKey(m) === threadId && m.status !== "removed",
       );
       if (!room || !sender) return hasCliPost;
-      let content: string | undefined = hasPrimary ? primary : undefined;
-      if (content === undefined) {
-        // Rescue commentary-only turns only when no CLI post was sent, relays are active,
-        // and the commentary explicitly @mentions an eligible unblocked teammate to continue a relay.
-        if (
-          flight.isPrivate ||
-          hasCliPost ||
-          !commentaryFallback?.trim() ||
-          !room.allowAgentMentions ||
-          room.relayPaused ||
-          !this.#relayValid(room.roomId, flight.wake.relayGeneration)
-        ) {
-          return hasCliPost;
-        }
-        if (isGroupNoReply(commentaryFallback) || hasGroupNoReplyDirective(commentaryFallback)) {
-          return hasCliPost;
-        }
+      const attachments =
+        !trailingNoReply && generatedImages?.length
+          ? await storeGroupGeneratedImages(this.#dataDir(), generatedImages)
+          : [];
+      if (flight.interrupted || flight.steered || this.#closed) return hasCliPost;
+      let content = text?.trim() ? text : "";
+      // An image may accompany an eligible handoff. Never expose unrelated progress text.
+      if (
+        !content &&
+        !flight.isPrivate &&
+        !hasCliPost &&
+        commentaryFallback?.trim() &&
+        room.allowAgentMentions &&
+        !room.relayPaused &&
+        this.#relayValid(room.roomId, flight.wake.relayGeneration)
+      ) {
         const canonical = canonicalizeAgentGroupMentions(
           commentaryFallback,
           room.members,
@@ -5334,16 +5326,17 @@ export class GroupRoomHost {
               !this.options.isBlocked?.(memberThreadKey(target)))
           );
         });
-        if (relayTargets.length === 0) return hasCliPost;
-        content = commentaryFallback;
+        if (relayTargets.length > 0) content = commentaryFallback;
       }
+      if (!content && !attachments.length) return hasCliPost;
       if (
         hasCliPost &&
         flight.cliPostedContents.includes(
           normalizeComparableGroupText(content, room.members, sender.memberId),
         )
       ) {
-        return true;
+        if (!attachments.length) return true;
+        content = "";
       }
       const suppressMemberIds = resolveCliSuppressedMemberIds(
         room,
@@ -5352,7 +5345,8 @@ export class GroupRoomHost {
         this.#flights,
         this.#pending,
       );
-      await this.#publish(room, { roomId, content }, sender, flight, turnId, {
+      const reply = { roomId, content, attachments };
+      await this.#publish(room, reply, sender, flight, turnId, {
         ...(flight.isPrivate ? { privateReply: true } : {}),
         ...(suppressMemberIds.size > 0 ? { suppressMemberIds } : {}),
         onAppended: markPublished,

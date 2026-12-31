@@ -828,24 +828,11 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
       </div>
     ) : null;
 
-  if (msg.senderType === "user") {
-    const segments = userSegments ?? [];
-    const userAnnotations = userParsed?.annotations ?? EMPTY_GROUP_ANNOTATIONS;
-    const userBrowserAnnotations =
-      userParsed?.browserAnnotations ?? EMPTY_GROUP_BROWSER_ANNOTATIONS;
-    const msgAttachments = msg.attachments ?? [];
-    const imageAttachments = msgAttachments.filter(
-      (item): item is GroupAttachment => item.kind === "image",
-    );
-    const fileAttachments = msgAttachments.filter(
-      (item): item is GroupAttachment => item.kind === "file",
-    );
-    const interactionAnswer = msg.interactionAnswer;
-    const receiptMemberName =
-      interactionAnswer !== undefined
-        ? interactionAnswerMemberName?.trim() || interactionAnswer.memberName
-        : undefined;
-    const hasText = (userParsed?.body.trim().length ?? 0) > 0;
+  const renderAttachments = (): ReactNode => {
+    if (msg.attachments === undefined || msg.attachments.length === 0) return null;
+    const imageAttachments = msg.attachments.filter((item) => item.kind === "image");
+    const fileAttachments =
+      msg.senderType === "user" ? msg.attachments.filter((item) => item.kind === "file") : [];
     const useCustomRpc = hasCustomGroupRpcTransport();
     const attachmentDownloadUrl = (item: GroupAttachment): string | undefined =>
       !useCustomRpc &&
@@ -933,48 +920,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
       );
     };
     return (
-      <div
-        className={css.userRow}
-        data-group-msg-seq={msg.seq}
-        data-group-msg-private={isPrivate ? "true" : undefined}
-      >
-        {msg.schedule !== undefined && (
-          <div
-            className={clsx(css.scheduleBadge, css.scheduleBadgeUser)}
-            title={t("timeline.scheduleBadge", { name: msg.schedule.name })}
-            data-group-msg-schedule={msg.schedule.id}
-          >
-            <UiIcon icon={ClockCircleIcon} size={11} />
-            <span className={css.scheduleBadgeText}>
-              {t("timeline.scheduleBadge", { name: msg.schedule.name })}
-            </span>
-          </div>
-        )}
-        {isPrivate && (
-          <div
-            className={clsx(css.privateBadge, css.privateBadgeUser)}
-            title={privateVisibilityLabel}
-            data-group-msg-private-badge=""
-          >
-            <PrivateLockIcon size={11} />
-            <span className={css.privateBadgeText}>{privateVisibilityLabel}</span>
-          </div>
-        )}
-        {userAnnotations.length > 0 && (
-          <div className={css.annotationRow} data-message-annotations="">
-            {userAnnotations.map((annotation, index) => (
-              <ResponseAnnotationChip
-                key={`${String(index)}:${annotation.text}`}
-                index={index + 1}
-                annotation={annotation}
-                labels={annotationLabels}
-              />
-            ))}
-          </div>
-        )}
-        {userBrowserAnnotations.length > 0 && (
-          <GroupBrowserAnnotationChips annotations={userBrowserAnnotations} t={t} />
-        )}
+      <>
         {imageAttachments.length > 0 && (
           <div className={css.msgImageGrid}>
             {imageAttachments.map((item) => {
@@ -1025,6 +971,65 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
         {fileAttachments.length > 0 && (
           <div className={css.msgFileList}>{fileAttachments.map(renderAttachmentCard)}</div>
         )}
+      </>
+    );
+  };
+
+  if (msg.senderType === "user") {
+    const segments = userSegments ?? [];
+    const userAnnotations = userParsed?.annotations ?? EMPTY_GROUP_ANNOTATIONS;
+    const userBrowserAnnotations =
+      userParsed?.browserAnnotations ?? EMPTY_GROUP_BROWSER_ANNOTATIONS;
+    const interactionAnswer = msg.interactionAnswer;
+    const receiptMemberName =
+      interactionAnswer !== undefined
+        ? interactionAnswerMemberName?.trim() || interactionAnswer.memberName
+        : undefined;
+    const hasText = (userParsed?.body.trim().length ?? 0) > 0;
+    return (
+      <div
+        className={css.userRow}
+        data-group-msg-seq={msg.seq}
+        data-group-msg-private={isPrivate ? "true" : undefined}
+      >
+        {msg.schedule !== undefined && (
+          <div
+            className={clsx(css.scheduleBadge, css.scheduleBadgeUser)}
+            title={t("timeline.scheduleBadge", { name: msg.schedule.name })}
+            data-group-msg-schedule={msg.schedule.id}
+          >
+            <UiIcon icon={ClockCircleIcon} size={11} />
+            <span className={css.scheduleBadgeText}>
+              {t("timeline.scheduleBadge", { name: msg.schedule.name })}
+            </span>
+          </div>
+        )}
+        {isPrivate && (
+          <div
+            className={clsx(css.privateBadge, css.privateBadgeUser)}
+            title={privateVisibilityLabel}
+            data-group-msg-private-badge=""
+          >
+            <PrivateLockIcon size={11} />
+            <span className={css.privateBadgeText}>{privateVisibilityLabel}</span>
+          </div>
+        )}
+        {userAnnotations.length > 0 && (
+          <div className={css.annotationRow} data-message-annotations="">
+            {userAnnotations.map((annotation, index) => (
+              <ResponseAnnotationChip
+                key={`${String(index)}:${annotation.text}`}
+                index={index + 1}
+                annotation={annotation}
+                labels={annotationLabels}
+              />
+            ))}
+          </div>
+        )}
+        {userBrowserAnnotations.length > 0 && (
+          <GroupBrowserAnnotationChips annotations={userBrowserAnnotations} t={t} />
+        )}
+        {renderAttachments()}
         {interactionAnswer !== undefined && receiptMemberName !== undefined ? (
           <div
             className={clsx(css.interactionAnswerBubble, isPrivate && css.userBubblePrivate)}
@@ -1150,6 +1155,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
     !isRemoteRoom && senderHostId !== undefined && memberVisual?.hostDisplayName !== undefined;
   const effectiveRemoteSender = isRemoteSender ?? (isRemoteRoom || senderHostId !== undefined);
   const answerKey = groupAnswerKey(msg.seq);
+  const hasText = msg.content.trim().length > 0;
 
   return (
     <article
@@ -1244,7 +1250,8 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           data-selection-seq={String(msg.seq)}
           onClick={onAnswerClick}
         >
-          {(!msg.uiCardId || msg.uiCardId.length === 0) && msg.content.trim().length > 0 && (
+          {renderAttachments()}
+          {(!msg.uiCardId || msg.uiCardId.length === 0) && hasText && (
             <AgentMessageMarkdown
               content={msg.content}
               localImagePreviews
@@ -1301,7 +1308,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           )}
         </div>
         <div className={css.agentFooter}>
-          {msg.content.trim().length > 0 && (
+          {hasText && (
             <Tooltip
               label={copied ? t("timeline.copied") : t("timeline.copy")}
               side="bottom"

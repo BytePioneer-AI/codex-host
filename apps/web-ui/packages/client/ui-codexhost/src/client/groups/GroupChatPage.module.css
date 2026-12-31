@@ -3384,6 +3384,15 @@
   max-width: min(calc(var(--dsh-chat-content-width, 748px) * 0.72), 84%);
 }
 
+.agentBody .msgImageGrid {
+  justify-content: flex-start;
+  max-width: 100%;
+}
+
+.agentBody .msgImageGrid:not(:last-child) {
+  margin-bottom: 6px;
+}
+
 .msgImageBtn {
   padding: 0;
   border: 0.5px solid var(--dsw-alias-border-l2);

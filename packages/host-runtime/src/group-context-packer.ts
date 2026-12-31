@@ -348,6 +348,11 @@ function perMessageTruncationSuffix(
 function formatAttachmentLines(message: GroupMessage): string[] {
   const lines: string[] = [];
   for (const attachment of message.attachments ?? []) {
+    // The actual images travel separately. Do not put the room Host's cache path in replies.
+    if (message.senderType === "agent" && attachment.kind === "image") {
+      lines.push(`[image: ${attachment.name}]`);
+      continue;
+    }
     lines.push(
       attachment.kind === "image"
         ? `[image: ${attachment.name} path="${attachment.path}"]`

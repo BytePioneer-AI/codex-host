@@ -2550,7 +2550,7 @@ export class AppServerHost {
       roles: this.#roles,
       roleCatalog: this.#roleCatalog,
       notifyRolesChanged: () => this.#notifyRolesChanged(),
-      onRolesSummaryRefresh: (result) => this.#refreshRolesSummary(result?.roles),
+      onRolesSummaryRefresh: () => this.#refreshRolesSummary(),
       ...uiCardsBridge.createHostControlDispatchers({
         proxy: groupProxy,
         requestParams: requestObject,

@@ -156,6 +156,46 @@ describe("writeRolesSummary", () => {
     expect((await stat(join(home, ROLES_SUMMARY_RELATIVE_PATH))).size).toBeGreaterThan(0);
   });
 
+  it("skips invalid Role files and prefers frontmatter updatedAt over mtime", async () => {
+    const home = await tempDir();
+    await mkdir(join(home, "roles"), { recursive: true });
+    const valid = join(home, "roles", "valid.md");
+    await writeFile(
+      valid,
+      [
+        "---",
+        "avatar: builtin:pm-otter",
+        "accentColor: mist",
+        "name: 有效角色",
+        "description: 可用",
+        "harnessId: pi",
+        "updatedAt: 2026-12-29T10:00:00.000Z",
+        "---",
+        "",
+        "instructions",
+      ].join("\n"),
+    );
+    await utimes(valid, new Date("2026-01-01T00:00:00.000Z"), new Date("2026-01-01T00:00:00.000Z"));
+    await writeFile(
+      join(home, "roles", "invalid.md"),
+      ["---", "name: 无效角色", "---", "", "missing harnessId and avatar"].join("\n"),
+    );
+    await writeRolesSummary({
+      codexhostHome: home,
+      catalogRoles: [
+        {
+          slug: "valid",
+          name: { en: "Valid", "zh-CN": "有效角色" },
+          description: { en: "Ready", "zh-CN": "可用" },
+          updatedAt: "2026-12-29T10:00:00.000Z",
+        },
+      ],
+    });
+    const text = await readFile(join(home, ROLES_SUMMARY_RELATIVE_PATH), "utf8");
+    expect(text).toContain("**有效角色** (valid) | harness: pi | status: 已安装");
+    expect(text).not.toContain("无效角色");
+  });
+
   it("serializes concurrent refreshes so an older snapshot cannot overwrite newer state", async () => {
     const home = await tempDir();
     let release!: () => void;

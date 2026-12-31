@@ -15,7 +15,6 @@ import {
   rolesListParamsSchema,
   rolesSaveParamsSchema,
   type CatalogRoleAvatar,
-  type RolesCatalogResult,
 } from "@codexhost/shared-contracts";
 import type { JsonRpcRequest } from "@codexhost/protocol-core";
 import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
@@ -41,7 +40,7 @@ export async function handleRoleRequest(
   store: RoleStore,
   catalog?: RoleCatalogService,
   onChanged?: () => void,
-  onSummaryRefresh?: (result?: RolesCatalogResult) => Promise<void> | void,
+  onSummaryRefresh?: () => Promise<void> | void,
 ) {
   const invalid = () => rpcError(request, -32602, "Invalid Role request");
   const reply = (result: unknown) =>
@@ -89,9 +88,9 @@ export async function handleRoleRequest(
       }
       const params = rolesCatalogParamsSchema.safeParse(request.params ?? {});
       if (!params.success) return invalid();
-      const result = await catalog.getCatalog(params.data);
-      if (params.data.refresh) await onSummaryRefresh?.(result);
-      return reply(result);
+      // Catalog refresh itself notifies the summary writer via onCatalogRefreshed
+      // after a successful commit, avoiding stale snapshots captured before likes.
+      return reply(await catalog.getCatalog(params.data));
     }
     case ROLES_LIKE_METHOD: {
       if (!catalog) {

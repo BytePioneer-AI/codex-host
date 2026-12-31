@@ -109,7 +109,6 @@ import {
   type LoadedSession,
   type SessionsRecycleParams,
   type SessionsRecycleResult,
-  type RolesCatalogResult,
 } from "@codexhost/shared-contracts";
 
 import type { CodexAuthCapability } from "./account/codex-auth.js";
@@ -236,7 +235,7 @@ export interface DesktopControlRequestHost {
   roles: RoleStore;
   roleCatalog?: RoleCatalogService;
   notifyRolesChanged?: () => void;
-  onRolesSummaryRefresh?: (result?: RolesCatalogResult) => Promise<void> | void;
+  onRolesSummaryRefresh?: () => Promise<void> | void;
   handleGroupRequest(request: JsonRpcRequest, origin?: HostRequestOrigin): Promise<void>;
   handleScheduleRequest(request: JsonRpcRequest): Promise<void>;
   handleUiCardsRequest(request: JsonRpcRequest): Promise<void>;

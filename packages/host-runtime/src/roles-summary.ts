@@ -1,7 +1,11 @@
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { parse } from "yaml";
-import { roleCatalogDocumentSchema, roleSlugSchema } from "@codexhost/shared-contracts";
+import {
+  agentRoleSchema,
+  roleCatalogDocumentSchema,
+  roleSlugSchema,
+} from "@codexhost/shared-contracts";
 
 export const ROLES_SUMMARY_RELATIVE_PATH = "cache/roles-summary.md";
 const MAX_DESCRIPTION_CHARS = 160;
@@ -166,13 +170,21 @@ async function readInstalledRoles(codexhostHome: string): Promise<SummaryRole[]>
       if (!header) continue;
       const metadata: unknown = parse(header[1] ?? "");
       if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) continue;
-      const fields = metadata as Record<string, unknown>;
-      roles.push({
-        slug: slug.data,
-        ...(typeof fields.name === "string" ? { name: fields.name } : {}),
-        ...(typeof fields.description === "string" ? { description: fields.description } : {}),
-        ...(typeof fields.harnessId === "string" ? { harnessId: fields.harnessId } : {}),
+      // Match RoleStore#parseFile: frontmatter updatedAt overrides mtime, and
+      // invalid Role files must not be reported as installed.
+      const parsed = agentRoleSchema.safeParse({
         updatedAt: info.mtime.toISOString(),
+        ...metadata,
+        slug: slug.data,
+        instructions: text.slice(header[0].length),
+      });
+      if (!parsed.success) continue;
+      roles.push({
+        slug: parsed.data.slug,
+        name: parsed.data.name,
+        description: parsed.data.description,
+        harnessId: parsed.data.harnessId,
+        updatedAt: parsed.data.updatedAt,
       });
     } catch {
       // Ignore a single unreadable Role file; the summary is best-effort.

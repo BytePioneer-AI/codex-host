@@ -499,6 +499,14 @@ export class RoleCatalogService {
       : first;
   }
 
+  #notifyCatalogRefreshed(result: RolesCatalogResult): void {
+    try {
+      this.#onCatalogRefreshed?.(result);
+    } catch {
+      // Summary refresh is best-effort and never blocks the catalog request.
+    }
+  }
+
   async #fetchWithFallback(refresh: boolean): Promise<RolesCatalogResult> {
     const generation = ++this.#catalogGeneration;
     const startNowMs = this.#now();
@@ -559,20 +567,27 @@ export class RoleCatalogService {
         preferPrimaryGraceMs: refresh ? this.#preferPrimaryGraceMs : 0,
         timeoutMs: this.#timeoutMs,
         onPrimaryFresher: (fresherDocument) => {
-          void commitCache(fresherDocument);
+          void commitCache(fresherDocument).then((fresherCached) => {
+            if (fresherCached) {
+              this.#notifyCatalogRefreshed({
+                roles: fresherCached.document.roles,
+                fetchedAt: fresherCached.fetchedAt,
+              });
+            }
+          });
         },
       });
       const committed = await commitCache(document);
+      if (committed) {
+        this.#notifyCatalogRefreshed({
+          roles: committed.document.roles,
+          fetchedAt: committed.fetchedAt,
+        });
+      }
       const active = committed ?? this.#memoryCache;
-      const result: RolesCatalogResult = active
+      return active
         ? { roles: active.document.roles, fetchedAt: active.fetchedAt }
         : { roles: document.roles, fetchedAt: new Date(this.#now()).toISOString() };
-      try {
-        this.#onCatalogRefreshed?.(result);
-      } catch {
-        // Summary refresh is best-effort and never blocks the catalog request.
-      }
-      return result;
     } catch (error) {
       const summary = errorMessage(error) || "No catalog URLs configured";
       this.#diagnose(`Role catalog fetch failed: ${summary}`);

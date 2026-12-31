@@ -944,16 +944,12 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     });
 
     // Prefer `agy login --no-browser` (agy >= 1.5.28, required when a unified Google session is
-    // active) and fall back to legacy `agy acp --login` with `SSH_CLIENT=1` on older CLIs.
-    const loginEnv: NodeJS.ProcessEnv = {
-      ...this.#environment,
-      SSH_CLIENT: this.#environment.SSH_CLIENT || "1",
-    };
-
+    // active). It prints the URL without `SSH_CLIENT`, which on Windows would make agy store the
+    // credential in a file instead of the Keyring that this Host and later agy runs read.
     const initial = await this.#startLoginAttempt(
       executable,
       ANTIGRAVITY_LOGIN_ARGS,
-      loginEnv,
+      this.#environment,
       backupLivePayload,
       addAsNewSlot,
       previousActiveSlotId,
@@ -964,10 +960,11 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       !initial.verificationUri &&
       LEGACY_LOGIN_FALLBACK_PATTERN.test(`${initial.stderrTail}\n${initial.stdoutTail}`)
     ) {
+      // Older CLIs only have `agy acp --login`, which prints the URL in an SSH session.
       await this.#startLoginAttempt(
         executable,
         ANTIGRAVITY_LEGACY_LOGIN_ARGS,
-        loginEnv,
+        { ...this.#environment, SSH_CLIENT: this.#environment.SSH_CLIENT || "1" },
         backupLivePayload,
         addAsNewSlot,
         previousActiveSlotId,

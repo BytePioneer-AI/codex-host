@@ -54,7 +54,7 @@
 | Harness | 账号模式 | 支持原语与方式 | 关键边界与缓存清理 |
 | --- | --- | --- | --- |
 | `claude-code` | `single-slot` | `browser-oauth`（隔离临时 `CLAUDE_CONFIG_DIR` + `BROWSER` 钩子）、`secret-form`（API Key / 网关 Token / OAuth Token） | macOS Keychain 槽位 + Broker `auth: true`；清空检查与额度缓存 |
-| `antigravity` | `single-slot` | `browser-oauth`（`agy acp --login` + `SSH_CLIENT=1`） | Keyring 6 步回读校验切槽 + Broker `auth: true`；清空 `#cache` 与 `#quota` |
+| `antigravity` | `single-slot` | `browser-oauth`（`agy login --no-browser`；旧版 CLI 回退到 `agy acp --login` + `SSH_CLIENT=1`） | Keyring 6 步回读校验切槽 + Broker `auth: true`；清空 `#cache` 与 `#quota` |
 | `kimi-code` | `single-slot` | `device-code`（支持 `mainland-cn`/`global`）、`secret-form` | 多文件槽位 + `config.toml` 段级合并 + ACP `logout`；清空检查与命令缓存 |
 | `grok` | `single-slot` | `device-code`、`secret-form`（`XAI_API_KEY`） | OAuth 与 `XAI_API_KEY` 严格互斥；切号/登出同步清空 `#credits` |
 | `doubao` | `single-slot` | `qr-image`（`doubao login --qr=png`） | 换号前先 `doubao logout`；清空 `#inspections` 全部键 |

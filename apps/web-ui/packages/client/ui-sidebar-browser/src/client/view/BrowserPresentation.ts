@@ -1,4 +1,6 @@
 /** The presentation face is separate from page navigation and terminal disposal. */
+import type { BrowserResolvedViewport } from "../../browser-viewport.ts";
+
 export interface BrowserPresentation {
   /**
    * Attach the page inside a committed content container.
@@ -6,4 +8,9 @@ export interface BrowserPresentation {
    * @returns ends physical attachment, without disposing the navigation model; a later mount may reload the page.
    */
   mount(viewportId: string): () => void;
+  /**
+   * Apply the fixed logical viewport or return to adaptive container sizing.
+   * @param viewport - resolved viewport geometry.
+   */
+  setViewport?(viewport: BrowserResolvedViewport): void;
 }

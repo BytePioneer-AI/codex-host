@@ -215,6 +215,10 @@ export const whitelistedUiSettingsSchema = z
       .object({
         searchEngine: z.enum(["bing", "google", "baidu", "duckduckgo"]).optional(),
         addressOpening: z.enum(["sidebar", "new-tab"]).optional(),
+        defaultViewport: z.string().optional(),
+        // Accept legacy/malformed entries here; clients filter them so one bad template does
+        // not invalidate the whole synced UI settings payload.
+        customViewports: z.array(z.unknown()).optional(),
       })
       .strip()
       .optional(),

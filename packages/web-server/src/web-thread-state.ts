@@ -1,6 +1,7 @@
 /** Per-Thread Web gateway state, keyed once by canonical Thread id. */
 import { WEB_INITIAL_HISTORY_PROJECTION } from "@codexhost/shared-contracts";
 import type { ChThreadHistory } from "./ch-thread-history.ts";
+import type { RpcError } from "./transport.ts";
 import { isRecord, threadSidebar } from "./ch-thread-time.ts";
 import type { WebGroupsSidebarVisibility } from "./group-sidebar-visibility.ts";
 import type { ChThread } from "./ch-thread-types.ts";
@@ -117,29 +118,39 @@ export class WebThreadStates {
   /** A Turn is known to exist: later empty or shell-only first pages are no longer a valid opening. */
   noteTurnSeen(id: string): void {
     const state = this.states.get(id);
-    if (!state?.nativeFirstHistory) return;
-    state.nativeFirstHistory = "turnSeen";
-    const log = state.view?.log;
+    if (state?.nativeFirstHistory) state.nativeFirstHistory = "turnSeen";
+    const log = state?.view?.log;
     if (log?.projections[WEB_INITIAL_HISTORY_PROJECTION] === "waiting")
       log.setProjection(WEB_INITIAL_HISTORY_PROJECTION, "accepted");
   }
 
-  /** Only retry an accepted first Turn whose history reader has already failed. */
-  awaitingFirstHistory(id: string): boolean {
+  /** End this read, keeping the independent control stream informed of confirmed admission. */
+  endInitialHistoryFollow(id: string, error: RpcError): void {
     const state = this.states.get(id);
-    return (
-      state?.nativeFirstHistory === "turnSeen" &&
-      state.view?.log.projections[WEB_INITIAL_HISTORY_PROJECTION] === "accepted"
+    if (!state) return;
+    delete state.followedOnce;
+    state.view?.log.setProjection(
+      WEB_INITIAL_HISTORY_PROJECTION,
+      state.nativeFirstHistory === "turnSeen" || this.awaitingFirstHistory(id)
+        ? "accepted"
+        : "waiting",
     );
+    state.view?.log.invalidate(String(error.code), error.message);
+  }
+
+  /** A resync clears the Host read hint, but the page still needs its ready signal. */
+  awaitingFirstHistory(id: string): boolean {
+    return this.view(id)?.log.projections[WEB_INITIAL_HISTORY_PROJECTION] === "accepted";
   }
 
   /** A validated, nonempty page lets failed readers follow again. */
   finishFirstHistory(id: string): void {
     const state = this.states.get(id);
-    if (!state?.nativeFirstHistory) return;
+    if (!state) return;
     delete state.nativeFirstHistory;
     const log = state.view?.log;
-    if (log && log.projections[WEB_INITIAL_HISTORY_PROJECTION] !== undefined)
+    const status = log?.projections[WEB_INITIAL_HISTORY_PROJECTION];
+    if (log && (status === "accepted" || status === "waiting"))
       log.setProjection(WEB_INITIAL_HISTORY_PROJECTION, "ready");
   }
 

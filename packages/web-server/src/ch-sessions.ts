@@ -45,7 +45,6 @@ import {
   WEB_ACTIVE_TURN_PROJECTION,
   WEB_FOLLOW_PROJECTION_KEYS,
   WEB_HANDOFF_PROJECTION,
-  WEB_INITIAL_HISTORY_PROJECTION,
   clientThreadSectionsSchema,
   type ClientThreadSections,
   clientThreadSectionMoveSchema,
@@ -468,18 +467,6 @@ export class ChSessions {
           },
         })
       : undefined;
-  }
-
-  /** End this read, keeping the independent control stream informed of confirmed admission. */
-  private endInitialHistoryFollow(id: string, error: RpcError): void {
-    const state = this.threads.get(id);
-    if (!state) return;
-    delete state.followedOnce;
-    state.view?.log.setProjection(
-      WEB_INITIAL_HISTORY_PROJECTION,
-      state.nativeFirstHistory === "turnSeen" ? "accepted" : "waiting",
-    );
-    state.view?.log.invalidate(String(error.code), error.message);
   }
 
   private applyRealtimeDelta(event: ChItemDeltaEvent, options?: ChRealtimeDeltaOptions): boolean {
@@ -1590,7 +1577,20 @@ export class ChSessions {
           return this.view(id, false, options);
         });
       }
-      return existing.then(() => this.view(id, false, options));
+      const read = () => this.view(id, false, options);
+      return existing.then(read, (error: unknown) => {
+        // A realtime change queued behind an older read has its own evidence.
+        // A failed background refresh must not consume that change.
+        if (
+          options?.trigger &&
+          isInitialHistoryUnavailable(error) &&
+          !this.closed &&
+          this.controls.size > 0 &&
+          this.threads.awaitingFirstHistory(id)
+        )
+          return read();
+        throw error;
+      });
     }
     const cached = state?.view;
     const row = this.rows.get(id);
@@ -1619,7 +1619,7 @@ export class ChSessions {
           if (swr && expectedView && !expectedView.log.hasFollowers) return expectedView;
           return this.view(id, reuseIdle, options);
         }
-        if (isInitialHistoryUnavailable(error)) this.endInitialHistoryFollow(id, error);
+        if (isInitialHistoryUnavailable(error)) this.threads.endInitialHistoryFollow(id, error);
         throw error;
       })
       .finally(() => this.finishReading(id, reading));

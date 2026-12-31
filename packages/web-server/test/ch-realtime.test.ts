@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { it } from "node:test";
+import { it, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   NATIVE_CODEX_GOAL_METHOD,
@@ -1227,7 +1227,22 @@ it("ends an unreadable first-turn history once, without automatic retries, and r
   assert.equal("nativeFirstHistory" in (host.snapshotOptions.at(-1) ?? {}), false);
 });
 
-it("ends every follower and refuses the cached empty page when a background re-read finds the first history unreadable", async (t) => {
+it("ends every follower and refuses the cached empty page when a background re-read finds the first history unreadable", (t) =>
+  recoverFirstHistory(t, "unwatched"));
+
+it("keeps completion received during a failing first history read with live followers", (t) =>
+  recoverFirstHistory(t, "watched"));
+
+it("runs a completion read queued behind a failing first history background read", (t) =>
+  recoverFirstHistory(t, "queued"));
+
+it("keeps waiting for real history when resync drops the first history hint", (t) =>
+  recoverFirstHistory(t, "resync"));
+
+async function recoverFirstHistory(
+  t: TestContext,
+  phase: "unwatched" | "watched" | "queued" | "resync",
+) {
   const root = mkdtempSync(join(tmpdir(), "ch-first-history-swr-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const host = nativeCodex(new FakeChChannel());
@@ -1264,13 +1279,11 @@ it("ends every follower and refuses the cached empty page when a background re-r
   const failures: string[] = [];
   const quietSink = () => {
     const base = sink().sink;
-    return {
-      ...base,
-      fail(code: string) {
-        failures.push(code);
-        base.end();
-      },
-    } as StreamSink;
+    base.fail = (code) => {
+      failures.push(code);
+      base.end();
+    };
+    return base;
   };
   await follow(args, quietSink());
   await follow(args, quietSink());
@@ -1278,13 +1291,14 @@ it("ends every follower and refuses the cached empty page when a background re-r
   const snapshot = host.snapshot.bind(host);
   const release = Promise.withResolvers<void>();
   t.after(() => release.resolve());
-  let holdRead = false;
+  let holdRead = phase === "watched" || phase === "queued";
   let reading = false;
   host.snapshot = async (id, options) => {
     if (options?.nativeFirstHistory === "turnSeen") {
       if (holdRead) {
         reading = true;
         await release.promise;
+        if (phase === "resync") throw new RpcError("host/resync", "new generation");
       }
       throw new RpcError("host/rejected", "unreadable", { hostCode: -32603 });
     }
@@ -1294,32 +1308,50 @@ it("ends every follower and refuses the cached empty page when a background re-r
   const control = sink();
   t.after(() => control.sink.end());
   await defined(streams.endpoints.get("session/control"))({}, control.sink);
-  host.changed(threadId, "turn/started");
-  await follow(args, quietSink());
-  await wait(() => failures.length >= 3);
-  assert.ok(failures.every((code) => code === "host/initial-history-unavailable"));
-  const failed = quietSink();
-  await assert.rejects(follow(args, failed), { code: "host/initial-history-unavailable" });
-  failed.end();
-
   const history = () =>
     control.frames
       .map((frame) => frame as { sessionId?: string; key?: string; value?: unknown })
       .filter((frame) => frame.sessionId === threadId && frame.key === "codexhostInitialHistory")
       .map((frame) => frame.value);
-  assert.deepEqual(history(), ["accepted"]);
-  // Completion can race an item-triggered read that still sees the old, unreadable page.
-  holdRead = true;
-  host.changed(threadId, "item/started");
+  // Let the cached follower finish warming before a realtime read starts.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  host.changed(threadId, "turn/started");
+  if (phase !== "watched") await follow(args, quietSink());
+  if (!holdRead) {
+    await wait(() => failures.length >= 3);
+    assert.equal(failures.length, 3);
+    const failed = quietSink();
+    await assert.rejects(follow(args, failed), { code: "host/initial-history-unavailable" });
+    failed.end();
+    assert.deepEqual(history(), ["accepted"]);
+    holdRead = true;
+    host.changed(threadId, "item/started");
+  }
   await wait(() => reading);
   Object.assign(host.realtime, { snapshot });
+  if (phase === "resync") {
+    const reads = host.snapshotOptions.length;
+    release.resolve();
+    await wait(() => host.snapshotOptions.length > reads);
+    assert.equal(host.snapshotOptions.at(-1)?.nativeFirstHistory, undefined);
+    // Even a manual reopen must not publish the empty page after the hint was dropped.
+    const early = quietSink();
+    await assert.rejects(follow(args, early), { code: "host/initial-history-unavailable" });
+    early.end();
+    assert.deepEqual(history(), ["accepted"]);
+  }
+  // Completion may arrive while a prior read still sees an unreadable page.
   gate.resolve();
   assert.ok((await submission).ok);
+  if (phase === "queued") await delay(200); // Let the event debounce behind the background read.
   release.resolve();
   await wait(() => history().includes("ready"));
   const reopened = sink();
   await follow(args, reopened.sink);
   assert.match(JSON.stringify(reopened.frames), /CH response: hi/);
+  if (phase === "watched" || phase === "queued")
+    assert.equal(failures.length, phase === "watched" ? 2 : 3);
+  assert.ok(failures.every((code) => code === "host/initial-history-unavailable"));
   assert.deepEqual(history(), ["accepted", "ready"]);
   assert.equal(host.requests.filter(({ method }) => method === "turn/start").length, 1);
-});
+}

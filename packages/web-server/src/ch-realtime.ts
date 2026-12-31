@@ -523,20 +523,10 @@ export class ChRealtime {
       else if (sections) await sections();
     } catch (error) {
       reconcileFailed = true;
-      // A one-off read for a failed follower must not retry itself. Keep any newer
-      // progress queued during this read, especially a racing turn/completed.
-      if (unwatched) return;
-      if (id && isInitialHistoryUnavailable(error)) {
-        // No retry timer or reconnect notice. A new change or a manual read can still recover.
-        this.dirty.delete(id);
-        this.urgent.delete(id);
-        this.immediate.delete(id);
-        this.structuralDirty.delete(id);
-        this.pendingItemStarts.delete(id);
-        this.bufferedDeltas.delete(id);
-        this.triggers.delete(id);
-        return;
-      }
+      // The dirty bit was consumed before the read. Anything queued since then
+      // belongs to a newer change, even if this error closed the last follower.
+      // Neither a one-off read nor this terminal error schedules its own retry.
+      if (unwatched || (id && isInitialHistoryUnavailable(error))) return;
       if (sections) this.sectionsDirty = true;
       if (id) this.structuralDirty.add(id);
       if (

@@ -2,6 +2,7 @@
 import type { ChHostClient } from "./ch-host-client.ts";
 import {
   WEB_HANDOFF_PROJECTION,
+  WEB_INITIAL_HISTORY_PROJECTION,
   WEB_REALTIME_TRANSCRIPT_PROJECTION,
   type ArtifactStreamEvent,
   type ClientSnapshotOptions,
@@ -278,7 +279,16 @@ export class ChThreadHistory extends ChThreadView {
     realtime: NonNullable<ChHostClient["realtime"]>,
   ): Promise<ClientThreadSnapshot> {
     let hint = this.firstHistory?.();
-    if (!hint) return this.readSnapshot(realtime);
+    if (!hint) {
+      const page = await this.readSnapshot(realtime);
+      // A resync retires the Host hint, not a confirmed Turn in this journal.
+      if (
+        this.log.projections[WEB_INITIAL_HISTORY_PROJECTION] === "accepted" &&
+        isOpeningPage(page)
+      )
+        throw initialHistoryUnavailable();
+      return page;
+    }
     let snapshot = await this.readFirstHistory(realtime, hint);
     // A Turn appeared while an empty first read was in flight: judge once more as `turnSeen`.
     if (hint === "new" && this.firstHistory?.() === "turnSeen" && isOpeningPage(snapshot)) {

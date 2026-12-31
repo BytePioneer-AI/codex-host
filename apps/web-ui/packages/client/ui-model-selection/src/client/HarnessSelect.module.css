@@ -374,6 +374,17 @@
   opacity: 1;
 }
 
+.setupButton {
+  color: var(--dsw-alias-link);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+}
+
+.setupButton:hover,
+.setupButton:focus-visible {
+  color: var(--dsw-alias-link);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent);
+}
+
 .errorButton {
   color: #f87171;
   font:

@@ -4,10 +4,12 @@ import {
 } from "./agent-group-preference.js";
 import {
   isPickerAgentSelectable,
+  isPickerGuidanceAvailability,
   type ComposerAgentPhase,
   type ExternalRendererAgent,
-  type RendererAgent,
   type PickerAgentAvailability,
+  type PickerGuidanceAvailability,
+  type RendererAgent,
 } from "./agent-selection-state.js";
 import type { CodexAccountSummary, HarnessPluginDescriptor } from "@codexhost/shared-contracts";
 import { createRendererAgentIcon, rendererAgentLabel } from "./renderer-agent-icon.js";
@@ -18,7 +20,7 @@ import {
   type RendererModelSelectionNotice,
 } from "./renderer-model-selection-notice.js";
 import { requestConnectionsPageFocus } from "./settings/connections-page.js";
-import { createRendererSettingsBrandGlyph } from "./settings/icons.js";
+import { createRendererSettingsBrandGlyph, createRendererSettingsIcon } from "./settings/icons.js";
 import {
   rendererSettingsMessages,
   resolveRendererSettingsLocale,
@@ -144,6 +146,8 @@ export interface RendererAgentPickerView {
   downloadVisible: Partial<Record<ExternalRendererAgent, boolean>>;
   /** True while availability is `error`. In-flight retries must keep that status, not flash back to `checking`. */
   errorVisible: Partial<Record<ExternalRendererAgent, boolean>>;
+  /** True when the Harness needs sign-in, configuration, or credential authorization rather than reporting an error. */
+  setupVisible: Partial<Record<ExternalRendererAgent, boolean>>;
 }
 
 export function rendererAgentMenuPlacement(
@@ -220,6 +224,11 @@ export function rendererAgentPickerView(
       .filter((agent): agent is ExternalRendererAgent => agent !== "codex")
       .map((agent) => [agent, availability[agent] === "error"]),
   ) as Partial<Record<ExternalRendererAgent, boolean>>;
+  const setupVisible = Object.fromEntries(
+    agents
+      .filter((agent): agent is ExternalRendererAgent => agent !== "codex")
+      .map((agent) => [agent, isPickerGuidanceAvailability(availability[agent])]),
+  ) as Partial<Record<ExternalRendererAgent, boolean>>;
   return {
     label: rendererAgentLabel(state.agent, plugin),
     triggerDisabled:
@@ -230,6 +239,7 @@ export function rendererAgentPickerView(
     optionDisabled,
     downloadVisible,
     errorVisible,
+    setupVisible,
   };
 }
 
@@ -503,19 +513,22 @@ export function mountRendererAgentPicker(
             control.style.background = "transparent";
             control.style.cursor = "pointer";
             control.addEventListener("pointerenter", () => {
-              if (!control.disabled) control.style.background = "rgba(127, 127, 127, 0.16)";
+              if (!control.disabled) {
+                control.style.background =
+                  control.dataset.mode === "setup"
+                    ? "light-dark(rgba(37, 99, 235, 0.16), rgba(96, 165, 250, 0.22))"
+                    : "rgba(127, 127, 127, 0.16)";
+              }
             });
             control.addEventListener("pointerleave", () => {
-              control.style.background = "transparent";
+              control.style.background =
+                control.dataset.mode === "setup"
+                  ? "light-dark(rgba(37, 99, 235, 0.10), rgba(96, 165, 250, 0.14))"
+                  : "transparent";
             });
             control.addEventListener("click", (event) => {
               event.stopPropagation();
-              // "error" mode has nothing more to show inline — the picker
-              // only knows the coarse availability enum, not the full
-              // `CodexhostError` — so it hands off to Settings, which does.
-              // `requestConnectionsPageFocus` makes sure Settings opens
-              // straight to *this* Agent's row, not just the page.
-              if (control.dataset.mode === "error") {
+              if (control.dataset.mode === "error" || control.dataset.mode === "setup") {
                 requestConnectionsPageFocus(agent);
                 openConnectionsSettings(trigger);
               } else {
@@ -1304,8 +1317,10 @@ export function renderRendererAgentPicker(
     const selected = agent === state.agent && draftRole === undefined;
     const externalAgent = agent !== "codex" ? (agent as ExternalRendererAgent) : null;
     const showInstall = externalAgent !== null && view.downloadVisible[externalAgent] === true;
+    const showSetup =
+      !selected && externalAgent !== null && view.setupVisible[externalAgent] === true;
     const showError = externalAgent !== null && view.errorVisible[externalAgent] === true;
-    const actionVisible = showInstall || showError;
+    const actionVisible = showInstall || showSetup || showError;
     setDisabled(option.button, view.optionDisabled[agent] ?? true);
     setAttributeIfChanged(option.button, "aria-checked", String(selected));
     setAttributeIfChanged(option.button, "aria-pressed", String(selected));
@@ -1322,22 +1337,68 @@ export function renderRendererAgentPicker(
       action.style.display = "inline-flex";
       action.style.visibility = actionVisible ? "visible" : "hidden";
       action.style.pointerEvents = actionVisible ? "auto" : "none";
-      const mode = showError ? "error" : "install";
-      const text = showError ? "!" : "+";
+      const setupKind: PickerGuidanceAvailability | "" =
+        showSetup &&
+        externalAgent !== null &&
+        isPickerGuidanceAvailability(availability[externalAgent])
+          ? availability[externalAgent]
+          : "";
+      const mode = showError ? "error" : showSetup ? "setup" : "install";
+      const modeChanged =
+        action.dataset.mode !== mode || (action.dataset.setupKind ?? "") !== setupKind;
       if (action.dataset.mode !== mode) action.dataset.mode = mode;
-      if (action.textContent !== text) action.textContent = text;
-      action.style.color = showError ? "#f87171" : "inherit";
+      if ((action.dataset.setupKind ?? "") !== setupKind) {
+        if (setupKind) action.dataset.setupKind = setupKind;
+        else delete action.dataset.setupKind;
+      }
+      if (modeChanged || (mode !== "setup" && action.textContent !== (showError ? "!" : "+"))) {
+        if (mode === "setup") {
+          const iconName =
+            setupKind === "authenticationRequired"
+              ? "key-round"
+              : setupKind === "configurationRequired"
+                ? "sliders"
+                : "shield-check";
+          action.replaceChildren(createRendererSettingsIcon(iconName, 13));
+        } else {
+          const text = showError ? "!" : "+";
+          if (action.textContent !== text) action.textContent = text;
+        }
+      }
+      action.style.color = showError
+        ? "#f87171"
+        : showSetup
+          ? "light-dark(#2563eb, #8ec0fa)"
+          : "inherit";
+      action.style.background = showSetup
+        ? "light-dark(rgba(37, 99, 235, 0.10), rgba(96, 165, 250, 0.14))"
+        : "transparent";
       action.style.font = showError
         ? "800 13px/1 system-ui, sans-serif"
-        : "600 18px/1 system-ui, sans-serif";
-      action.style.opacity = showError ? "1" : "0.72";
+        : showSetup
+          ? "500 13px/1 system-ui, sans-serif"
+          : "600 18px/1 system-ui, sans-serif";
+      action.style.opacity = showError || showSetup ? "1" : "0.72";
       const name = rendererAgentLabel(
         agent,
         control.plugins.find(({ id }) => id === agent),
       );
+      const isZh = pickerGroupMessages().locale === "zh-CN";
       const label = showError
         ? `${name} connection error — open Settings for details`
-        : `Install ${name}`;
+        : showSetup
+          ? setupKind === "authenticationRequired"
+            ? isZh
+              ? `${name} 未登录，点击前往设置登录`
+              : `${name} not signed in — open Settings to sign in`
+            : setupKind === "configurationRequired"
+              ? isZh
+                ? `${name} 待配置，点击前往设置配置`
+                : `${name} setup required — open Settings to configure`
+              : isZh
+                ? `${name} 待授权，点击前往设置授权`
+                : `${name} access needed — open Settings to authorize`
+          : `Install ${name}`;
       setAttributeIfChanged(action, "aria-label", label);
       if (action.title !== label) action.title = label;
       setAttributeIfChanged(action, "aria-hidden", String(!actionVisible));

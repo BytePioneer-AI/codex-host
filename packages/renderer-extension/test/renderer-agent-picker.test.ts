@@ -118,6 +118,7 @@ describe("Renderer Agent picker presentation", () => {
       optionDisabled: { codex: false, pi: true, "claude-code": true, grok: true },
       downloadVisible: { pi: false, "claude-code": false, grok: false },
       errorVisible: { pi: false, "claude-code": false, grok: false },
+      setupVisible: { pi: false, "claude-code": false, grok: false },
     });
   });
 
@@ -163,6 +164,7 @@ describe("Renderer Agent picker presentation", () => {
       optionDisabled: { codex: true, pi: true },
       downloadVisible: { pi: false },
       errorVisible: { pi: false },
+      setupVisible: { pi: false },
     });
   });
 
@@ -189,6 +191,7 @@ describe("Renderer Agent picker presentation", () => {
       optionDisabled: { codex: false, pi: true },
       downloadVisible: { pi: true },
       errorVisible: { pi: false },
+      setupVisible: { pi: false },
     });
   });
 
@@ -204,7 +207,55 @@ describe("Renderer Agent picker presentation", () => {
       optionDisabled: { codex: false, pi: true },
       downloadVisible: { pi: false },
       errorVisible: { pi: true },
+      setupVisible: { pi: false },
     });
+  });
+
+  it("surfaces a soft guidance setup action (never red error) for auth/config/credential states", () => {
+    expect(
+      rendererAgentPickerView(
+        { agent: "codex", phase: "draft" },
+        "ready",
+        false,
+        ["codex", "grok", "kimi-code", "zcode"],
+        {
+          grok: "authenticationRequired",
+          "kimi-code": "configurationRequired",
+          zcode: "credentialAccessRequired",
+        },
+      ),
+    ).toEqual({
+      label: "Codex",
+      triggerDisabled: false,
+      nativeModelHidden: false,
+      optionDisabled: { codex: false, grok: true, "kimi-code": true, zcode: false },
+      downloadVisible: { grok: false, "kimi-code": false, zcode: false },
+      errorVisible: { grok: false, "kimi-code": false, zcode: false },
+      setupVisible: { grok: true, "kimi-code": true, zcode: true },
+    });
+
+    const picker = mountRendererAgentPicker(
+      "composer-setup",
+      ["codex", "grok", "pi"],
+      () => {},
+      () => {},
+    );
+    try {
+      renderRendererAgentPicker(picker, { agent: "codex", phase: "draft" }, "ready", false, {
+        grok: "authenticationRequired",
+        pi: "error",
+      });
+      const grokAction = picker.options.grok?.action;
+      expect(grokAction?.dataset.mode).toBe("setup");
+      expect(grokAction?.dataset.setupKind).toBe("authenticationRequired");
+      expect(grokAction?.textContent).not.toBe("!");
+      expect(grokAction?.querySelector("svg")).not.toBeNull();
+      const piAction = picker.options.pi?.action;
+      expect(piAction?.dataset.mode).toBe("error");
+      expect(piAction?.textContent).toBe("!");
+    } finally {
+      picker.dispose();
+    }
   });
 
   it("does not treat a first-load check as a connection error", () => {
@@ -216,6 +267,7 @@ describe("Renderer Agent picker presentation", () => {
       optionDisabled: { codex: false, pi: true },
       downloadVisible: { pi: false },
       errorVisible: { pi: false },
+      setupVisible: { pi: false },
     });
   });
 
@@ -344,6 +396,12 @@ describe("Renderer Agent picker presentation", () => {
         "claude-code": false,
         devin: false,
         "cursor-cli": true,
+      },
+      setupVisible: {
+        pi: false,
+        "claude-code": false,
+        devin: false,
+        "cursor-cli": false,
       },
     });
   });

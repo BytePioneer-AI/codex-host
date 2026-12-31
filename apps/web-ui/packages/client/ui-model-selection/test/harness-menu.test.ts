@@ -126,4 +126,50 @@ describe("buildHarnessMenuLayout", () => {
       ["devin", "notInstalled"],
     ]);
   });
+
+  it("classifies auth/config/credential setup failures as setup entries rather than error entries", () => {
+    const layout = buildHarnessMenuLayout({
+      harnesses: [{ id: "codex", name: "Codex", models: [{ id: "gpt-5.4", name: "GPT-5.4" }] }],
+      failures: [
+        {
+          id: "grok",
+          name: "Grok Bot",
+          message: "Sign in required",
+          setupReason: "authenticationRequired",
+        },
+        {
+          id: "kimi-code",
+          name: "Kimi Code",
+          message: "Provider missing",
+          setupReason: "configurationRequired",
+        },
+        {
+          id: "zcode",
+          name: "ZCode",
+          message: "Authorize",
+          credentialAccessRequired: true,
+        },
+        {
+          id: "broken",
+          name: "Broken",
+          message: "Process crashed",
+        },
+      ],
+      notInstalled: [],
+      boundHarnessId: null,
+      boundHandoffEnabled: false,
+    });
+
+    expect(
+      layout.main.map((entry) =>
+        entry.kind === "setup" ? [entry.id, entry.kind, entry.setupReason] : [entry.id, entry.kind],
+      ),
+    ).toEqual([
+      ["codex", "ready"],
+      ["grok", "setup", "authenticationRequired"],
+      ["kimi-code", "setup", "configurationRequired"],
+      ["zcode", "setup", "credentialAccessRequired"],
+      ["broken", "error"],
+    ]);
+  });
 });

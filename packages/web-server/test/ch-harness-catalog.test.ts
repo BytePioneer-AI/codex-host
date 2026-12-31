@@ -345,6 +345,10 @@ it("offers targeted authorization even when no Harness has a model yet", async (
   assert.equal(cold.default, undefined);
   assert.deepEqual(cold.routableProviders, []);
   assert.equal(cold.failures.find(({ id }) => id === "fake")?.credentialAccessRequired, true);
+  assert.equal(
+    cold.failures.find(({ id }) => id === "fake")?.setupReason,
+    "credentialAccessRequired",
+  );
   assert.ok(requests().every(({ params }) => !params.credentialAccess));
   assert.ok((await catalog.models(true, "fake")).routableProviders.includes("fake"));
 });

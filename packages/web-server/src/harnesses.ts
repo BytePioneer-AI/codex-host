@@ -46,7 +46,13 @@ export interface HarnessCatalog {
     default: { provider: string; model: string };
     routableProviders: string[];
     groups: ModelGroup[];
-    failures: Array<{ id: string; name: string; message: string }>;
+    failures: Array<{
+      id: string;
+      name: string;
+      message: string;
+      credentialAccessRequired?: true;
+      setupReason?: "authenticationRequired" | "configurationRequired" | "credentialAccessRequired";
+    }>;
     notInstalled?: Array<{ id: string; name: string; installUrl?: string }>;
     harnessOrder?: string[];
     moreHarnesses?: string[];

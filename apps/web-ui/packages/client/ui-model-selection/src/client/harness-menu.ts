@@ -2,6 +2,7 @@
 import type {
   ModelCatalogFailure,
   ModelCatalogNotInstalled,
+  ModelCatalogSetupReason,
   ModelProviderGroup,
 } from "@deepseek-ai/dsh-api-session-controller/types";
 
@@ -14,6 +15,13 @@ export type HarnessMenuEntry =
       readonly id: string;
       readonly name: string;
       readonly hasModels: boolean;
+    }
+  | {
+      readonly kind: "setup";
+      readonly id: string;
+      readonly name: string;
+      readonly message: string;
+      readonly setupReason: ModelCatalogSetupReason;
     }
   | {
       readonly kind: "error";
@@ -84,12 +92,25 @@ export function buildHarnessMenuLayout(input: BuildHarnessMenuLayoutInput): Harn
   for (const failure of input.failures) {
     if (seen.has(failure.id)) continue;
     seen.add(failure.id);
-    all.push({
-      kind: "error",
-      id: failure.id,
-      name: failure.name,
-      message: failure.message,
-    });
+    const setupReason =
+      failure.setupReason ??
+      (failure.credentialAccessRequired ? "credentialAccessRequired" : undefined);
+    if (setupReason !== undefined) {
+      all.push({
+        kind: "setup",
+        id: failure.id,
+        name: failure.name,
+        message: failure.message,
+        setupReason,
+      });
+    } else {
+      all.push({
+        kind: "error",
+        id: failure.id,
+        name: failure.name,
+        message: failure.message,
+      });
+    }
   }
   for (const missing of input.notInstalled) {
     if (seen.has(missing.id)) continue;

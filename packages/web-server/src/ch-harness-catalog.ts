@@ -33,6 +33,19 @@ interface ModelInspectionRecovery {
   retryAfter?: number;
 }
 
+function setupReasonOf(
+  code: string,
+): "authenticationRequired" | "configurationRequired" | "credentialAccessRequired" | undefined {
+  if (
+    code === "authenticationRequired" ||
+    code === "configurationRequired" ||
+    code === "credentialAccessRequired"
+  ) {
+    return code;
+  }
+  return undefined;
+}
+
 function isTransientModelFailure(inspection: HarnessInspection): boolean {
   return (
     inspection.status !== "ready" &&
@@ -701,20 +714,21 @@ export class ChHarnessCatalog {
     );
     const projectHarness = ready.find((value) => value.id === projectHarnessId);
     const first = projectHarness ?? ready[0];
-    const failures = values.flatMap(({ id, name, inspection }) =>
-      inspection.status !== "ready" && inspection.status !== "notInstalled"
-        ? [
-            {
-              id,
-              name,
-              message: inspection.error.message,
-              ...(inspection.error.code === "credentialAccessRequired"
-                ? { credentialAccessRequired: true as const }
-                : {}),
-            },
-          ]
-        : [],
-    );
+    const failures = values.flatMap(({ id, name, inspection }) => {
+      if (inspection.status === "ready" || inspection.status === "notInstalled") return [];
+      const setupReason = setupReasonOf(inspection.error.code);
+      return [
+        {
+          id,
+          name,
+          message: inspection.error.message,
+          ...(setupReason ? { setupReason } : {}),
+          ...(inspection.error.code === "credentialAccessRequired"
+            ? { credentialAccessRequired: true as const }
+            : {}),
+        },
+      ];
+    });
     const notInstalled = values.flatMap(({ id, name, links, inspection }) => {
       if (inspection.status !== "notInstalled") return [];
       const installUrl = links?.installation ?? links?.documentation ?? links?.website;

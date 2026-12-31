@@ -1,5 +1,6 @@
 /** Native Harness identity picker beside the independent model/effort control, with Roles as peers. */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { KeyIcon, ShieldCheckIcon, Tuning2Icon } from "@solar-icons/react/linear";
 import {
   harnessIconSources,
   IconCheckOutlineRegular,
@@ -12,6 +13,7 @@ import {
   SlidingListHighlight,
   StateDot,
   Toast,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ThreadRoleSnapshot } from "@codexhost/shared-contracts";
@@ -299,9 +301,19 @@ export function HarnessSelect({
     openConnections?.(entry.id);
   };
 
-  const handleErrorDetails = (agentId: string): void => {
+  const handleOpenConnections = (agentId: string): void => {
     close();
     openConnections?.(agentId);
+  };
+
+  const setupAriaLabel = (entry: Extract<HarnessMenuEntry, { kind: "setup" }>): string => {
+    if (entry.setupReason === "authenticationRequired") {
+      return t("harness.setupAuthAria", { name: entry.name });
+    }
+    if (entry.setupReason === "configurationRequired") {
+      return t("harness.setupConfigAria", { name: entry.name });
+    }
+    return t("harness.setupAccessAria", { name: entry.name });
   };
 
   const renderEntryRow = (
@@ -322,9 +334,12 @@ export function HarnessSelect({
     const showInstall =
       entry.kind === "notInstalled" &&
       (entry.installUrl !== undefined || openConnections !== undefined);
+    const showSetup = entry.kind === "setup" && openConnections !== undefined;
     const showError = entry.kind === "error" && openConnections !== undefined;
     const displayLabel = labelOverride ?? entry.name;
-    const title = entry.kind === "error" ? entry.message : displayLabel;
+    const setupLabel = entry.kind === "setup" ? setupAriaLabel(entry) : undefined;
+    const title =
+      entry.kind === "setup" ? setupLabel : entry.kind === "error" ? entry.message : displayLabel;
 
     return (
       <div key={`${mode}:${entry.id}`} className={css.row}>
@@ -378,6 +393,30 @@ export function HarnessSelect({
             >
               +
             </button>
+          ) : showSetup ? (
+            <button
+              type="button"
+              className={`${css.rowActionButton} ${css.setupButton}`}
+              data-harness-setup={entry.setupReason}
+              aria-label={setupLabel}
+              title={setupLabel}
+              onClick={(event) => {
+                event.stopPropagation();
+                handleOpenConnections(entry.id);
+              }}
+            >
+              <UiIcon
+                icon={
+                  entry.setupReason === "authenticationRequired"
+                    ? KeyIcon
+                    : entry.setupReason === "configurationRequired"
+                      ? Tuning2Icon
+                      : ShieldCheckIcon
+                }
+                size={13}
+                aria-hidden="true"
+              />
+            </button>
           ) : showError ? (
             <button
               type="button"
@@ -386,7 +425,7 @@ export function HarnessSelect({
               title={t("harness.errorAria", { name: entry.name })}
               onClick={(event) => {
                 event.stopPropagation();
-                handleErrorDetails(entry.id);
+                handleOpenConnections(entry.id);
               }}
             >
               !

@@ -44,6 +44,7 @@ export interface HarnessAuthPanelOptions {
   readonly hideEmails?: boolean;
   readonly onAuthChanged?: (status: HarnessAuthStatus) => void;
   readonly onLoginSuccess?: (status: HarnessAuthStatus) => void;
+  readonly onUnavailable?: () => void;
   readonly onClose?: () => void;
 }
 
@@ -480,6 +481,7 @@ export function mountHarnessAuthPanel(
     transientError = null;
     pendingForceMutation = null;
     section.hidden = true;
+    options.onUnavailable?.();
   };
 
   const schedulePollIfNeeded = (): void => {
@@ -679,6 +681,7 @@ export function mountHarnessAuthPanel(
     }
     if (!force && cache.unavailable) {
       section.hidden = true;
+      options.onUnavailable?.();
       return;
     }
     if (loading || busyAction !== null || disposed || signal.aborted) return;

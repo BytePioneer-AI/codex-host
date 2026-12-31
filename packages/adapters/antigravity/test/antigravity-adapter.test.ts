@@ -4132,6 +4132,151 @@ describe("inspection and errors", () => {
     expect(normalizeAntigravityError(new Error("please login"))).toMatchObject({
       code: "authenticationRequired",
     });
+    const killedTimeout = Object.assign(new Error("Command failed: agy models"), {
+      killed: true,
+      code: null,
+      signal: "SIGKILL",
+    });
+    expect(normalizeAntigravityError(killedTimeout)).toMatchObject({
+      code: "unavailable",
+      retryable: true,
+    });
+    const etimedout = Object.assign(new Error("connect ETIMEDOUT"), { code: "ETIMEDOUT" });
+    expect(normalizeAntigravityError(etimedout)).toMatchObject({
+      code: "unavailable",
+      retryable: true,
+    });
+  });
+
+  it("retires the ACP transport after authenticationRequired and resumes the same nativeSessionId on the next Turn", async () => {
+    let firstTurnDone = false;
+    const { adapter, transports } = fixture({}, (transport, index) => {
+      transport.prompt = vi.fn(
+        (parts: readonly AntigravityPromptInputPart[], handler: AntigravityActivePromptHandler) => {
+          transport.parts = parts;
+          transport.handler = handler;
+          if (index === 0) {
+            if (!firstTurnDone) {
+              firstTurnDone = true;
+              return Promise.resolve({ stopReason: "end_turn" });
+            }
+            return Promise.reject(
+              new AntigravityTransportError("authenticationRequired", "OAuth token expired"),
+            );
+          }
+          handler.onEvent({ type: "agent.text", text: "recovered" });
+          return Promise.resolve({ stopReason: "end_turn" });
+        },
+      );
+    });
+    const { session, outputs } = await sessionOf(
+      await adapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    try {
+      const firstTransport = await start(session, transports, "t1");
+      await completed(outputs, "t1");
+      const nativeSessionId = required(session.nativeRef?.nativeSessionId);
+      expect(firstTransport.close).not.toHaveBeenCalled();
+
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t2"),
+          input: [{ type: "text", text: "after wake" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t2" } });
+      await completed(outputs, "t2");
+      expect(
+        events(outputs).find((event) => event.type === "turn.completed" && event.turnId === "t2"),
+      ).toMatchObject({
+        outcome: { status: "failed", error: { code: "authenticationRequired" } },
+      });
+      expect(firstTransport.close).toHaveBeenCalledTimes(1);
+      expect(firstTransport.isClosed).toBe(true);
+      expect(events(outputs).some((event) => event.type === "session.faulted")).toBe(false);
+
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t3"),
+          input: [{ type: "text", text: "retry" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t3" } });
+      await completed(outputs, "t3");
+      expect(transports).toHaveLength(2);
+      expect(transports[1]!.openSession).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "resume", sessionId: nativeSessionId }),
+      );
+      expect(
+        events(outputs).find((event) => event.type === "turn.completed" && event.turnId === "t3"),
+      ).toMatchObject({ outcome: { status: "succeeded" } });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("defers recycling after authenticationRequired while background work is active and recycles once idle", async () => {
+    let parked = true;
+    const { adapter, transports } = fixture({}, (transport, index) => {
+      if (index === 0) {
+        transport.hasParkedPrompt = vi.fn(() => parked);
+      }
+      transport.prompt = vi.fn(
+        (parts: readonly AntigravityPromptInputPart[], handler: AntigravityActivePromptHandler) => {
+          transport.parts = parts;
+          transport.handler = handler;
+          if (index === 0) {
+            return Promise.reject(
+              new AntigravityTransportError("authenticationRequired", "OAuth token expired"),
+            );
+          }
+          return Promise.resolve({ stopReason: "end_turn" });
+        },
+      );
+    });
+    const { session, outputs } = await sessionOf(
+      await adapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    try {
+      const firstTransport = await start(session, transports, "t1");
+      await completed(outputs, "t1");
+      const nativeSessionId = required(session.nativeRef?.nativeSessionId);
+      // Background work is active, so the stale transport must not be closed yet.
+      expect(firstTransport.close).not.toHaveBeenCalled();
+
+      // Still busy on t2: stays on transport 0.
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t2"),
+          input: [{ type: "text", text: "still busy" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t2" } });
+      await completed(outputs, "t2");
+      expect(firstTransport.close).not.toHaveBeenCalled();
+      expect(transports).toHaveLength(1);
+
+      // Once background work finishes, the next Turn recycles the transport and resumes cleanly.
+      parked = false;
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t3"),
+          input: [{ type: "text", text: "now idle" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t3" } });
+      await completed(outputs, "t3");
+      expect(firstTransport.close).toHaveBeenCalledTimes(1);
+      expect(transports).toHaveLength(2);
+      expect(transports[1]!.openSession).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "resume", sessionId: nativeSessionId }),
+      );
+      expect(
+        events(outputs).find((event) => event.type === "turn.completed" && event.turnId === "t3"),
+      ).toMatchObject({ outcome: { status: "succeeded" } });
+    } finally {
+      await session.close();
+    }
   });
   it.skipIf(process.platform === "win32")(
     "checks version without a Session, shares cache across cwd, and refreshes explicitly",

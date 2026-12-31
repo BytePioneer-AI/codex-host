@@ -6,7 +6,11 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
-import type { HarnessErrorCode } from "@codexhost/harness-adapter";
+import {
+  sanitizeDiagnosticTail,
+  type HarnessError,
+  type HarnessErrorCode,
+} from "@codexhost/harness-adapter";
 import type { AntigravityAppDataDir } from "./native-app-data.js";
 
 import type {
@@ -63,6 +67,32 @@ export class AntigravityTransportError extends Error {
         return "unavailable";
     }
   }
+}
+
+export function normalizeAntigravityError(error: unknown): HarnessError {
+  if (error instanceof AntigravityTransportError)
+    return {
+      code: error.toHarnessErrorCode(),
+      message: sanitizeDiagnosticTail(error.message),
+      retryable: error.retryable,
+      ...(error.diagnostic ? { diagnostic: sanitizeDiagnosticTail(error.diagnostic) } : {}),
+    };
+  const message = sanitizeDiagnosticTail(error instanceof Error ? error.message : String(error));
+  const code = (error as NodeJS.ErrnoException)?.code;
+  const isTimeout =
+    code !== "ENOENT" && ((error as { killed?: unknown })?.killed === true || code === "ETIMEDOUT");
+  return {
+    code:
+      code === "ENOENT"
+        ? "notInstalled"
+        : isTimeout
+          ? "unavailable"
+          : /authenticat|sign.?in|login|credential/iu.test(message)
+            ? "authenticationRequired"
+            : "nativeFailure",
+    message,
+    retryable: isTimeout,
+  };
 }
 
 export interface AntigravityAcpConfigOptionChoice {

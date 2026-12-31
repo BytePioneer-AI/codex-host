@@ -672,4 +672,105 @@ describe("ModelCatalogDirectory SWR, seeding, and cold-boot snapshot", () => {
 
     harness.dispose();
   });
+
+  it("preserves previously persisted ready groups in localStorage when a provider transiently enters failures, and removes it when notInstalled", async () => {
+    const storage = makeMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+    vi.stubGlobal("location", { origin: "http://127.0.0.1:4400" });
+
+    const fullCatalog: ModelCatalog = {
+      default: { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+      groups: [
+        ...hostACatalog.groups,
+        {
+          id: "antigravity",
+          name: "Antigravity CLI",
+          models: [
+            {
+              id: "gemini-3.1-pro",
+              name: "Gemini 3.1 Pro",
+              reasoning: {
+                efforts: [{ id: "high", name: "高" }],
+                defaultEffort: "high",
+              },
+            },
+          ],
+        },
+      ],
+      routableProviders: ["codex", "antigravity"],
+      failures: [],
+      notInstalled: [],
+    };
+    const transientFailureCatalog: ModelCatalog = {
+      default: { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+      groups: hostACatalog.groups,
+      routableProviders: ["codex"],
+      failures: [{ id: "antigravity", name: "Antigravity CLI", message: "Timed out after wake" }],
+      notInstalled: [],
+    };
+    const notInstalledCatalog: ModelCatalog = {
+      default: { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+      groups: hostACatalog.groups,
+      routableProviders: ["codex"],
+      failures: [],
+      notInstalled: [{ id: "antigravity", name: "Antigravity CLI" }],
+    };
+
+    let currentResponse = fullCatalog;
+    const harness = createTestHarness({
+      initialHostHome: "/Users/alice",
+      modelCatalog: async () => ({ ok: true, value: currentResponse }),
+    });
+    const resolver = new ModelDirectoryResolver(harness.ctx);
+    await vi.waitFor(() => {
+      expect(resolver.harnessCatalog.getSnapshot().value?.groups.map((g) => g.id)).toEqual([
+        "codex",
+        "antigravity",
+      ]);
+    });
+
+    // Transient failure: in-memory live store accurately reflects the failure,
+    // while localStorage snapshot keeps antigravity's last known ready group.
+    currentResponse = transientFailureCatalog;
+    await resolver.refreshModels();
+    expect(resolver.harnessCatalog.getSnapshot().value?.failures.map((f) => f.id)).toEqual([
+      "antigravity",
+    ]);
+    expect(resolver.harnessCatalog.getSnapshot().value?.groups.map((g) => g.id)).toEqual(["codex"]);
+
+    // Reloading into a fresh resolver hydrates antigravity cleanly from localStorage.
+    const reloadGate = Promise.withResolvers<{ ok: true; value: ModelCatalog }>();
+    const reloaded = createTestHarness({
+      initialHostHome: "/Users/alice",
+      modelCatalog: async () => reloadGate.promise,
+    });
+    const reloadedResolver = new ModelDirectoryResolver(reloaded.ctx);
+    expect(reloadedResolver.harnessCatalog.getSnapshot().value?.groups.map((g) => g.id)).toEqual([
+      "codex",
+      "antigravity",
+    ]);
+    expect(reloadedResolver.harnessCatalog.getSnapshot().value?.routableProviders).toEqual([
+      "codex",
+      "antigravity",
+    ]);
+    expect(reloadedResolver.harnessCatalog.getSnapshot().value?.failures).toEqual([]);
+    reloaded.dispose();
+
+    // When antigravity transitions to notInstalled, it is removed from the persisted snapshot.
+    currentResponse = notInstalledCatalog;
+    await resolver.refreshModels();
+    const afterUninstall = createTestHarness({
+      initialHostHome: "/Users/alice",
+      modelCatalog: async () => new Promise(() => {}),
+    });
+    const afterUninstallResolver = new ModelDirectoryResolver(afterUninstall.ctx);
+    expect(
+      afterUninstallResolver.harnessCatalog.getSnapshot().value?.groups.map((g) => g.id),
+    ).toEqual(["codex"]);
+    expect(afterUninstallResolver.harnessCatalog.getSnapshot().value?.routableProviders).toEqual([
+      "codex",
+    ]);
+    afterUninstall.dispose();
+    harness.dispose();
+  });
 });

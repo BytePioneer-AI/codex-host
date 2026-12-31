@@ -1583,3 +1583,120 @@ it("ignores a Codex inspection invalidated before its timeout", async (t) => {
   assert.equal(calls, 2);
   assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
 });
+
+it("clears settled failed inspections on same-epoch resume hello while preserving ready and notInstalled caches", async (t) => {
+  const host = new FakeChChannel();
+  nativeCodex(host);
+  const events = new EventHub("/unused");
+  const emitted: string[] = [];
+  events.emit = (event) => {
+    emitted.push(event);
+  };
+  const catalog = new ChHarnessCatalog(
+    host,
+    events,
+    async () => [],
+    undefined,
+    undefined,
+    () => host.epoch,
+  );
+  t.after(() => catalog.close());
+  emitted.length = 0;
+
+  let fakeRecovered = false;
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/plugins/list") {
+      return {
+        plugins: [
+          { id: "fake", name: "CH Harness", version: "1.0.0" },
+          { id: "missing", name: "Missing Harness", version: "1.0.0" },
+        ],
+      } as T;
+    }
+    if (method === "codexhost/harness/inspect") {
+      if (params.harnessId === "missing") {
+        host.requests.push({ method, params });
+        return {
+          status: "notInstalled",
+          error: { code: "notInstalled", message: "Not installed", retryable: false },
+        } as T;
+      }
+      if (params.harnessId === "fake" && !fakeRecovered) {
+        host.requests.push({ method, params });
+        return {
+          status: "unavailable",
+          error: { code: "authenticationRequired", message: "Please sign in", retryable: false },
+        } as T;
+      }
+    }
+    return request<T>(method, params);
+  };
+
+  const countFor = (harnessId: string) =>
+    host.requests.filter(
+      (r) => r.method === "codexhost/harness/inspect" && r.params.harnessId === harnessId,
+    ).length;
+
+  const initial = await catalog.models();
+  assert.deepEqual(initial.routableProviders, ["codex"]);
+  assert.deepEqual(
+    initial.failures.map((f) => f.id),
+    ["fake"],
+  );
+  assert.deepEqual(
+    initial.notInstalled.map((item) => item.id),
+    ["missing"],
+  );
+  assert.equal(countFor("codex"), 1);
+  assert.equal(countFor("fake"), 1);
+  assert.equal(countFor("missing"), 1);
+
+  // Same-epoch non-reset resume hello clears only failed caches, preserves ready & notInstalled,
+  // and emits one change notification so clients re-read and recover immediately.
+  fakeRecovered = true;
+  for (const listener of host.listeners) {
+    listener({
+      type: "hello",
+      version: 1,
+      cursor: { epoch: host.epoch, sequence: ++host.sequence },
+      reset: false,
+    });
+  }
+  assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
+
+  const recovered = await catalog.models();
+  assert.deepEqual(recovered.routableProviders, ["codex", "fake"]);
+  assert.deepEqual(recovered.failures, []);
+  assert.deepEqual(
+    recovered.notInstalled.map((item) => item.id),
+    ["missing"],
+  );
+  assert.equal(countFor("codex"), 1, "ready Harness cache must stay warm across same-epoch resume");
+  assert.equal(
+    countFor("missing"),
+    1,
+    "notInstalled Harness cache must stay warm across same-epoch resume",
+  );
+  assert.equal(
+    countFor("fake"),
+    2,
+    "previously failed Harness must be re-probed after same-epoch resume",
+  );
+
+  // Another same-epoch resume when nothing is failed emits nothing and triggers zero re-probes.
+  emitted.length = 0;
+  for (const listener of host.listeners) {
+    listener({
+      type: "hello",
+      version: 1,
+      cursor: { epoch: host.epoch, sequence: ++host.sequence },
+      reset: false,
+    });
+  }
+  assert.deepEqual(emitted, []);
+  await catalog.models();
+  assert.equal(countFor("codex"), 1);
+  assert.equal(countFor("fake"), 2);
+  assert.equal(countFor("missing"), 1);
+});

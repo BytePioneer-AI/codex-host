@@ -13,6 +13,7 @@ export * from "./harness-route-limit.js";
 export * from "./reasoning-transcript.js";
 export * from "./harness-presentation-pure.js";
 export * from "./account-credits-presentation.js";
+export * from "./device-quota-rows.js";
 export * from "./host-extension-ranking.js";
 export * from "./roles-pure.js";
 export * from "./remote-peers-pure.js";

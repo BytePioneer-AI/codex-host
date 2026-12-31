@@ -261,6 +261,8 @@ export {
   harnessAccountInspectResultSchema,
   harnessAccountListParamsSchema,
   harnessAccountListResultSchema,
+  deviceQuotaSnapshotSchema,
+  deviceQuotaResultSchema,
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   harnessAccountsChangedSchema,
 } from "./harness-accounts.js";
@@ -273,6 +275,8 @@ export type {
   HarnessAccountInspectResult,
   HarnessAccountListParams,
   HarnessAccountListResult,
+  DeviceQuotaRow,
+  DeviceQuotaResult,
   HarnessAccountsChanged,
 } from "./harness-accounts.js";
 

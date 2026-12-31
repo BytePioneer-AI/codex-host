@@ -18,6 +18,7 @@ import { accountDisplayText } from "./account-privacy.js";
 import { resolveCachedQuotaSummary } from "./harness-auth.js";
 import {
   accountUsageColumnLabel,
+  codexUsageFilter,
   renderAccountCreditBalanceBadge,
   renderAccountResetCredits,
   renderAccountUsageGrid,
@@ -56,6 +57,48 @@ export interface UnifiedExternalAccountRow {
   readonly cachedBalance?: AccountBalanceSnapshot;
   readonly cachedQuotaUpdatedAt?: string;
   readonly importLookupLabel: string;
+}
+
+export function filterAccountRows(
+  query: string,
+  accounts: readonly CodexAccountSummary[],
+  standby: readonly UnifiedExternalAccountRow[],
+  external: readonly UnifiedExternalAccountRow[],
+  currentAccountId: string | null,
+  devices?: {
+    sources: string;
+    harnessSources?: ReadonlyMap<string, string>;
+    rows: UnifiedExternalAccountRow[];
+  },
+) {
+  const matches = (value: string) => !query || value.toLocaleLowerCase().includes(query);
+  const matchesExternal = (item: UnifiedExternalAccountRow) =>
+    matches(
+      `${item.harnessName} ${item.displayName} ${item.plan ?? ""} ${item.provider ?? ""} ${devices?.harnessSources?.get(item.key) ?? ""}`,
+    );
+  const visibleAccounts = accounts.filter((account) => {
+    const sources = account.accountId === currentAccountId ? devices?.sources : "";
+    return matches(
+      `Codex ${account.email ?? ""} ${account.label} ${accountPlanLabel(account.planType) ?? ""} ${sources ?? ""}`,
+    );
+  });
+  const visibleCodexStandbyRows = standby.filter((item) =>
+    matches(`Codex ${item.displayName} ${item.plan ?? ""}`),
+  );
+  const visibleExternalRows = external.filter(matchesExternal);
+  const remoteRows = devices?.rows.filter(matchesExternal) ?? [];
+  return {
+    visibleAccounts,
+    visibleCodexStandbyRows,
+    visibleExternalRows,
+    remoteRows,
+    empty:
+      !visibleAccounts.length &&
+      !visibleCodexStandbyRows.length &&
+      !visibleExternalRows.length &&
+      !remoteRows.length,
+    count: accounts.length + standby.length + external.length + (devices?.rows.length ?? 0),
+  };
 }
 
 function formatSnapshotTimestamp(iso: string): string | null {
@@ -241,6 +284,7 @@ function createAccountPerson(
     quotaPaused?: boolean;
     mark: HTMLElement | null;
     hideAgentLabel?: boolean;
+    deviceSources?: string | undefined;
     extras?: readonly (HTMLElement | null | undefined)[];
   },
 ): HTMLElement {
@@ -308,6 +352,12 @@ function createAccountPerson(
 
   identity.append(title);
   if (metadata.childElementCount > 0) identity.append(metadata);
+  if (input.deviceSources) {
+    const devices = document.createElement("div");
+    devices.className = "settings-account-devices";
+    devices.textContent = input.deviceSources;
+    identity.append(devices);
+  }
 
   const presentExtras = (input.extras ?? []).filter((item): item is HTMLElement => Boolean(item));
   if (presentExtras.length > 0) {
@@ -454,6 +504,7 @@ export function renderCodexAccountRow(
   messages: RendererSettingsMessages,
   input: {
     current: boolean;
+    deviceSources?: string | undefined;
     usage: AccountUsageViewState | undefined;
     display: AccountUsageDisplay;
     resetExpanded: boolean;
@@ -554,6 +605,7 @@ export function renderCodexAccountRow(
     quotaPaused: Boolean(input.quotaProbePaused),
     mark,
     hideAgentLabel: Boolean(input.grouped),
+    deviceSources: input.deviceSources,
     extras: [creditBalanceBadge, reset?.summary, input.importAction, inlineResume],
   });
 
@@ -567,7 +619,7 @@ export function renderCodexAccountRow(
           messages,
           input.display,
           input.onRetry,
-          account.planType === "pro" ? "weekly-only" : "all",
+          codexUsageFilter(account),
         );
 
   const actions = document.createElement("div");
@@ -893,6 +945,7 @@ export function renderExternalAccountRow(
     grouped?: boolean;
     quotaProbePaused?: boolean;
     probeKey?: string;
+    deviceSources?: string | undefined;
     scopeOrder?: ReadonlyMap<string, number>;
     importAction?: HTMLElement | null;
     quotaRefresh?: RowQuotaRefresh | undefined;
@@ -980,6 +1033,7 @@ export function renderExternalAccountRow(
     quotaPaused: Boolean(input.quotaProbePaused),
     mark: logo,
     hideAgentLabel: Boolean(input.grouped),
+    deviceSources: input.deviceSources,
     extras: [
       creditBalanceBadge,
       standbyReset?.summary,
@@ -1096,6 +1150,7 @@ export function renderExternalAccountGroup(
     importActionFor?: (item: UnifiedExternalAccountRow, index: number) => HTMLElement | null;
     isQuotaProbePaused?: (item: UnifiedExternalAccountRow) => boolean;
     probeKeyFor?: (item: UnifiedExternalAccountRow) => string;
+    deviceSourcesFor?: (item: UnifiedExternalAccountRow) => string | undefined;
     onToggleQuotaProbe?: (item: UnifiedExternalAccountRow) => void;
     quotaRefreshFor?: (item: UnifiedExternalAccountRow) => RowQuotaRefresh | undefined;
     onSwitchAccount?: (accountId: string) => void;
@@ -1191,6 +1246,7 @@ export function renderExternalAccountGroup(
         isSibling: index > 0,
         grouped: true,
         quotaProbePaused: input.isQuotaProbePaused?.(item) ?? false,
+        deviceSources: input.deviceSourcesFor?.(item),
         ...(probeKey ? { probeKey } : {}),
         ...(scopeOrder ? { scopeOrder } : {}),
         ...(input.onToggleQuotaProbe
@@ -1221,6 +1277,7 @@ export function renderCodexAccountGroup(
     hideEmails: boolean;
     isQuotaProbePaused?: (item: UnifiedExternalAccountRow) => boolean;
     probeKeyFor?: (item: UnifiedExternalAccountRow) => string;
+    deviceSourcesFor?: (item: UnifiedExternalAccountRow) => string | undefined;
     onToggleQuotaProbe?: (item: UnifiedExternalAccountRow) => void;
     quotaRefreshFor?: (item: UnifiedExternalAccountRow) => RowQuotaRefresh | undefined;
     onSwitchAccount?: (accountId: string) => void;
@@ -1311,6 +1368,7 @@ export function renderCodexAccountGroup(
         isSibling: input.activeRows.length > 0 || index > 0,
         grouped: true,
         quotaProbePaused: input.isQuotaProbePaused?.(item) ?? false,
+        deviceSources: input.deviceSourcesFor?.(item),
         ...(probeKey ? { probeKey } : {}),
         ...(input.onToggleQuotaProbe
           ? { onToggleQuotaProbe: () => input.onToggleQuotaProbe?.(item) }

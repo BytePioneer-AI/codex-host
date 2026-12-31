@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   getLiveQuotaEntry,
+  localQuotaHarnessId,
   publishOrbLiveQuota,
   publishSessionLiveQuota,
   readOrbLiveQuotaCredits,
@@ -12,6 +13,34 @@ describe("live-quota-store orb snapshot seeding", () => {
   afterEach(() => {
     resetLiveQuotaStore();
   });
+
+  it.each(["antigravity", "codex", "claude-code", "workbuddy", "example-plugin"])(
+    "keeps remote %s sessions out of the local live quota cache",
+    (harnessId) => {
+      const credits = { usedPercent: 66, periodType: "five_hour" as const };
+      const snapshot =
+        harnessId === "workbuddy"
+          ? { accountBalance: { amount: 355.14, currency: "credits" } }
+          : { accountCredits: credits };
+      publishOrbLiveQuota({ harnessId, ...snapshot });
+      for (const hostId of ["local", undefined]) {
+        const local = localQuotaHarnessId("thread", harnessId, hostId);
+        expect(getLiveQuotaEntry(local)).toMatchObject(snapshot);
+      }
+
+      // Session IDs must isolate remote drafts even before their host projection arrives.
+      for (const [sessionId, hostId] of [
+        ["web-remote:thread", "local"],
+        ["web-remote:draft-1", undefined],
+        ["remote-control:thread", undefined],
+        ["thread", "remote-peer:demo"],
+      ] as const) {
+        const remote = localQuotaHarnessId(sessionId, harnessId, hostId);
+        expect(remote).toBeUndefined();
+        expect(getLiveQuotaEntry(remote)).toBeUndefined();
+      }
+    },
+  );
 
   it("seeds already-published orb credits across deduplicated refreshes and isolates harnesses", () => {
     const codexCredits = {

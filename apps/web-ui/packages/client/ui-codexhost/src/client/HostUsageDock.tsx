@@ -9,8 +9,12 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import type { UseProjection } from "@deepseek-ai/dsh-api-session-controller/client";
-import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
+import type {
+  SessionListState,
+  UseProjection,
+} from "@deepseek-ai/dsh-api-session-controller/client";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import type { PropsLocale, SnapshotSelectorHook } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   createLayoutTask,
   Tooltip,
@@ -36,6 +40,7 @@ import type {} from "./SessionHarnessIcon.tsx";
 import { HostRpcError, opsStripApi } from "./api.ts";
 import {
   getLiveQuotaEntry,
+  localQuotaHarnessId,
   publishSessionLiveQuota,
   readOrbLiveQuotaCredits,
   subscribeLiveQuota,
@@ -52,7 +57,11 @@ import {
 } from "./HostUsageSubagentBreakdown.tsx";
 import css from "./HostUsageDock.module.css";
 
-type HostUsageDockProps = PropsLocale<"codexhostImport"> & { useProjection: UseProjection };
+type HostUsageDockProps = PropsLocale<"codexhostImport"> & {
+  readonly sessionId: SessionId;
+  readonly useSessions: SnapshotSelectorHook<SessionListState>;
+  readonly useProjection: UseProjection;
+};
 type Translate = HostUsageDockProps["t"];
 
 interface DetailRow {
@@ -774,12 +783,25 @@ class UsageDockBoundary extends Component<UsageDockBoundaryProps, UsageDockBound
 }
 
 /** Independent metrics and remaining-quota controls, backed by the same projection. */
-export function HostUsageDock({ useProjection, t }: HostUsageDockProps) {
+export function HostUsageDock({ sessionId, useSessions, useProjection, t }: HostUsageDockProps) {
   const projection = useProjection("codexhostUsage");
   const harness = useProjection("harnessIdentity");
+  const harnessId = useSessions((s) => {
+    const values = s.byId[sessionId]?.projectionValues;
+    return localQuotaHarnessId(
+      sessionId,
+      harness?.id,
+      values?.remoteHost?.hostId ?? values?.threadReference?.hostId,
+    );
+  });
   return (
-    <UsageDockBoundary projection={projection} harnessId={harness?.id}>
-      <HostUsageDockBody projection={projection} harness={harness} t={t} />
+    <UsageDockBoundary key={sessionId} projection={projection} harnessId={harness?.id}>
+      <HostUsageDockBody
+        projection={projection}
+        harness={harness}
+        localHarnessId={harnessId}
+        t={t}
+      />
     </UsageDockBoundary>
   );
 }
@@ -787,8 +809,10 @@ export function HostUsageDock({ useProjection, t }: HostUsageDockProps) {
 function HostUsageDockBody({
   projection,
   harness,
+  localHarnessId: harnessId,
   t,
 }: {
+  localHarnessId: string | undefined;
   projection: CodexHostUsageProjection | null | undefined;
   harness: { readonly id: string; readonly name: string } | null | undefined;
   t: Translate;
@@ -807,7 +831,6 @@ function HostUsageDockBody({
       return next;
     });
   }, []);
-  const harnessId = harness?.id;
   const harnessName = harness?.name;
   const [orbSyncedAccount, setOrbSyncedAccount] = useState<HostAccountCredits | undefined>(() =>
     projectedAccount === undefined && projectedBalance === undefined
@@ -823,7 +846,7 @@ function HostUsageDockBody({
   const lastSessionHarnessRef = useRef<string | undefined>(harnessId);
   const lastSessionSeqRef = useRef(0);
 
-  // Publish live session quota changes into the shared store so the floating orb updates in lockstep.
+  // Only local sessions exchange live quota updates with the floating orb.
   useEffect(() => {
     if (lastSessionHarnessRef.current !== harnessId) {
       lastSessionHarnessRef.current = harnessId;

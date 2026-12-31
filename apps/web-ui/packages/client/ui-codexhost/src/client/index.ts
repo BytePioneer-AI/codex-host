@@ -192,6 +192,7 @@ import { LazyConnectDevicesSection } from "./LazyConnectDevicesSection.tsx";
 import { LazyAccountSettingsSection } from "./LazyAccountSettingsSection.tsx";
 import {
   ACCOUNT_DEVICE_PAIR_CHANGED_EVENT,
+  dispatchAccountAuthUpdatedEvent,
   dispatchDevicePairChangedEvent,
   normalizeDevicePairStatus,
 } from "./account-api.ts";
@@ -1963,6 +1964,21 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(
     () => bindRemotePeerIconAvailability(ctx),
     "ui-codexhost: remote peers server changed",
+  );
+  ctx.effect(
+    () =>
+      ctx.remote.$on("codexhost/account/changed", (update: unknown) => {
+        // Native Codex also uses this event name, but has no CodexHost sign-in state.
+        if (
+          update &&
+          typeof update === "object" &&
+          "state" in update &&
+          update.state === "signed-out"
+        ) {
+          dispatchAccountAuthUpdatedEvent();
+        }
+      }),
+    "ui-codexhost: clear account views after sign-out",
   );
   ctx.effect(
     () =>

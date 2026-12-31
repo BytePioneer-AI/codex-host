@@ -89,6 +89,45 @@ export const harnessAccountListResultSchema = z
   .strict();
 export type HarnessAccountListResult = z.infer<typeof harnessAccountListResultSchema>;
 
+/** Display-only device telemetry. Never send the native login record or raw account ID. */
+export const deviceQuotaRowSchema = requireReportedQuota(
+  harnessAccountSnapshotObject.omit({ email: true, label: true }).extend({
+    ...harnessAccountIdentityShape,
+    balance: accountBalanceSnapshotSchema.pick({ amount: true, currency: true }).strip().optional(),
+    preferenceKey: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/u)
+      .optional(),
+    subscriptionKey: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/u)
+      .optional(),
+    cachedAt: z.string().datetime().optional(),
+  }),
+);
+export type DeviceQuotaRow = z.infer<typeof deviceQuotaRowSchema>;
+
+export const deviceQuotaSnapshotSchema = z
+  .object({
+    rows: z.array(deviceQuotaRowSchema).max(129),
+    partial: z.boolean(),
+  })
+  .strict();
+
+export const deviceQuotaResultSchema = z.array(
+  z.object({
+    deviceId: z.string().min(1),
+    name: z.string().min(1),
+    state: z.enum(["ready", "partial", "offline", "unavailable"]),
+    rows: deviceQuotaSnapshotSchema.shape.rows,
+    localCodexMatch: deviceQuotaRowSchema.shape.subscriptionKey,
+    localHarnessMatches: z
+      .record(z.string().regex(/^[a-f0-9]{64}$/u), z.string().min(1))
+      .optional(),
+  }),
+);
+export type DeviceQuotaResult = z.infer<typeof deviceQuotaResultSchema>;
+
 export { HARNESS_ACCOUNTS_CHANGED_METHOD };
 export const harnessAccountsChangedSchema = z.object({ harnessId: harnessIdSchema.optional() });
 export type HarnessAccountsChanged = z.infer<typeof harnessAccountsChangedSchema>;

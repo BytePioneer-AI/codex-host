@@ -150,6 +150,9 @@ export function QuotaOrbPopover({
           ) : null}
         </div>
 
+        {account.deviceSources ? (
+          <div className={css.deviceSources}>{account.deviceSources}</div>
+        ) : null}
         {account.windows.length > 0 ? (
           <div className={css.windowList}>
             {account.windows.map((window, index) => {

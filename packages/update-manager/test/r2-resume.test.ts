@@ -277,42 +277,46 @@ describe(".part cross-mirror Range resume and low-speed watchdog", () => {
         // Trickle 32 bytes every 25ms (~1.28 KiB/s) — never triggers stallTimeoutMs (500ms),
         // but violates minSpeedBytesPerSecond (16 KiB/s) over lowSpeedWindowMs (90ms).
         let offset = 0;
-        const stream = new ReadableStream<Uint8Array>({
-          async pull(controller) {
-            if (init?.signal?.aborted) {
+        // Do not count a prefetched chunk as delivered while the downloader is still writing.
+        const stream = new ReadableStream<Uint8Array>(
+          {
+            async pull(controller) {
+              if (init?.signal?.aborted) {
+                slowStreamAborted = true;
+                controller.error(new DOMException("Aborted", "AbortError"));
+                return;
+              }
+              if (offset >= payload.length) {
+                controller.close();
+                return;
+              }
+              await new Promise<void>((resolve) => {
+                const timer = setTimeout(resolve, 25);
+                init?.signal?.addEventListener(
+                  "abort",
+                  () => {
+                    clearTimeout(timer);
+                    slowStreamAborted = true;
+                    resolve();
+                  },
+                  { once: true },
+                );
+              });
+              if (init?.signal?.aborted) {
+                controller.error(new DOMException("Aborted", "AbortError"));
+                return;
+              }
+              const next = payload.subarray(offset, Math.min(payload.length, offset + 32));
+              offset += next.length;
+              slowBytesDelivered = offset;
+              controller.enqueue(next);
+            },
+            cancel() {
               slowStreamAborted = true;
-              controller.error(new DOMException("Aborted", "AbortError"));
-              return;
-            }
-            if (offset >= payload.length) {
-              controller.close();
-              return;
-            }
-            await new Promise<void>((resolve) => {
-              const timer = setTimeout(resolve, 25);
-              init?.signal?.addEventListener(
-                "abort",
-                () => {
-                  clearTimeout(timer);
-                  slowStreamAborted = true;
-                  resolve();
-                },
-                { once: true },
-              );
-            });
-            if (init?.signal?.aborted) {
-              controller.error(new DOMException("Aborted", "AbortError"));
-              return;
-            }
-            const next = payload.subarray(offset, Math.min(payload.length, offset + 32));
-            offset += next.length;
-            slowBytesDelivered = offset;
-            controller.enqueue(next);
+            },
           },
-          cancel() {
-            slowStreamAborted = true;
-          },
-        });
+          { highWaterMark: 0 },
+        );
         return new Response(stream, {
           status: 200,
           headers: { "content-length": String(payload.length) },

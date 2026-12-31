@@ -856,6 +856,14 @@
   white-space: nowrap;
 }
 
+.deviceSources {
+  margin-top: 3px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 .accountMeta {
   min-width: 0;
   overflow: hidden;

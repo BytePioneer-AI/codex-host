@@ -135,7 +135,7 @@ async function readJson(file: string): Promise<unknown> {
 
 interface CatalogSnapshot {
   readonly fetchedAt: string;
-  readonly roles: SummaryRole[];
+  readonly roles: readonly SummaryRole[];
 }
 
 const lastKnownCatalog = new Map<string, CatalogSnapshot>();

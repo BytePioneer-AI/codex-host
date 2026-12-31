@@ -380,23 +380,74 @@ function joinOrderedChunkMap(map: Map<number, string[]>): string {
   return indices.map((index) => compactParts(map.get(index) ?? [])).join("");
 }
 
+export interface LiveActivityTrackerOptions {
+  readonly roomId?: string | null | undefined;
+}
+
+const GROUP_POST_SUBCOMMAND_RE = /\bgroup\s+post\b/iu;
+const GROUP_POST_CLI_RE = /(?:codexhost(?:\.exe)?|CODEXHOST_CLI_PATH)\S*["']?\s+group\s+post\b/iu;
+const GROUP_POST_CLI_VAR_TARGET_RE =
+  /(?:codexhost(?:\.exe)?|CODEXHOST_CLI_PATH)\S*["']?\s+group\s+post\s+["']?(?:\$|\$\{|%)/iu;
+
+function isRealUserSteerEvent(event: {
+  readonly surfaceOp?: unknown;
+  readonly data?: unknown;
+}): boolean {
+  if (event.surfaceOp !== undefined && event.surfaceOp !== "append") return false;
+  if (event.data !== null && typeof event.data === "object") {
+    const source = (event.data as { readonly source?: unknown }).source;
+    if (source !== null && typeof source === "object") {
+      const kind = (source as { readonly kind?: unknown }).kind;
+      if (typeof kind === "string" && kind !== "user") {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function isGroupPostCommand(toolName: string, argsRaw: string, roomId?: string | null): boolean {
+  const normalizedName = toolName.trim();
+  const isCommandTool =
+    classifyLiveTool(normalizedName) === "command" ||
+    normalizedName === "run_command" ||
+    normalizedName === "commandExecution";
+  if (!isCommandTool || !argsRaw.trim()) return false;
+  const parsed = parseArgsObject(argsRaw);
+  const cmd = readStringArg(parsed, argsRaw, ["command", "cmd", "CommandLine"], false);
+  if (cmd === undefined || !GROUP_POST_SUBCOMMAND_RE.test(cmd)) return false;
+  const normalizedRoomId =
+    typeof roomId === "string" && roomId.trim().length > 0 ? roomId.trim() : undefined;
+  if (normalizedRoomId !== undefined) {
+    if (cmd.includes(normalizedRoomId)) return true;
+    return GROUP_POST_CLI_VAR_TARGET_RE.test(cmd);
+  }
+  return GROUP_POST_CLI_RE.test(cmd);
+}
+
 /**
  * Incremental tracker for the latest Turn in a SessionEventSource window.
  * Consumes `SessionEventWindow.change` deltas in O(1) per chunk without forcing
  * `MutableSessionEventSource` rope materialization or full-turn rescans.
  */
 export class LiveActivityTracker {
+  private readonly roomId: string | null;
   private latestTurn: TrackedLatestTurnInfo | null = null;
   private closedTurnStreaming: ClosedTurnStreamingSnapshot | null = null;
   private lastDurableSeqInTurn = -1;
   private readonly completedCallIds = new Set<string>();
   private readonly activeTools = new Map<string, ActiveToolRecord>();
+  private readonly pendingGroupPostCallIds = new Set<string>();
   private readonly streamTextByIndex = new Map<number, string[]>();
   private readonly nonBlankStreamTextIndices = new Set<number>();
   private readonly streamReasoningByIndex = new Map<number, string[]>();
   private currentAttemptId: string | undefined;
   private settledText: string | undefined;
   private settledReasoning: string | undefined;
+
+  constructor(options?: LiveActivityTrackerOptions) {
+    this.roomId = options?.roomId ?? null;
+  }
   private hasThinkingSignal = false;
   private cachedReasoningText: string | undefined;
   private cachedReasoningHeadline: string | undefined;
@@ -426,9 +477,20 @@ export class LiveActivityTracker {
     this.resetOpenTurnState();
   }
 
+  clearProgressUpdates(): boolean {
+    if (this.progressUpdates.length === 0 && this.lastArchivedDraft === null) {
+      return false;
+    }
+    this.progressUpdates = [];
+    this.lastArchivedDraft = null;
+    this.cachedProgressUpdatesSnapshot = undefined;
+    return true;
+  }
+
   private resetOpenTurnState(): void {
     this.completedCallIds.clear();
     this.activeTools.clear();
+    this.pendingGroupPostCallIds.clear();
     this.clearStepText();
     this.streamReasoningByIndex.clear();
     this.currentAttemptId = undefined;
@@ -870,6 +932,21 @@ export class LiveActivityTracker {
       this.lastDurableSeqInTurn = event.seq;
     }
     switch (event.type) {
+      case "user/message": {
+        if (!isRealUserSteerEvent(event as { surfaceOp?: unknown; data?: unknown })) {
+          return "noop";
+        }
+        const hadProgress = this.clearProgressUpdates();
+        const hadText = this.settledText !== undefined || this.nonBlankStreamTextIndices.size > 0;
+        const hadReasoning =
+          this.settledReasoning !== undefined || this.streamReasoningByIndex.size > 0;
+        this.clearStepText();
+        this.streamReasoningByIndex.clear();
+        this.settledReasoning = undefined;
+        this.cachedReasoningText = undefined;
+        this.cachedReasoningHeadline = undefined;
+        return hadProgress || hadText || hadReasoning ? "lifecycle" : "noop";
+      }
       case "step/start": {
         this.hasThinkingSignal = true;
         this.archiveCurrentStepText({
@@ -901,7 +978,11 @@ export class LiveActivityTracker {
             reasoningParts.push(block.text);
           } else if (block.type === "tool-call") {
             hasToolCalls = true;
-            this.upsertActiveTool(String(block.id), {
+            const callId = String(block.id);
+            if (isGroupPostCommand(block.name, block.arguments, this.roomId)) {
+              this.pendingGroupPostCallIds.add(callId);
+            }
+            this.upsertActiveTool(callId, {
               name: block.name,
               argsRaw: block.arguments,
               streamingOnly: false,
@@ -947,7 +1028,11 @@ export class LiveActivityTracker {
           isSettled: true,
         });
         this.clearStepText();
-        this.upsertActiveTool(String(event.data.callId), {
+        const callId = String(event.data.callId);
+        if (isGroupPostCommand(event.data.name, event.data.arguments, this.roomId)) {
+          this.pendingGroupPostCallIds.add(callId);
+        }
+        this.upsertActiveTool(callId, {
           name: event.data.name,
           argsRaw: event.data.arguments,
           streamingOnly: false,
@@ -957,6 +1042,7 @@ export class LiveActivityTracker {
       case "tool/result": {
         this.hasThinkingSignal = true;
         const callId = String(event.data.message.toolCallId);
+        const wasGroupPost = this.pendingGroupPostCallIds.delete(callId);
         this.completedCallIds.add(callId);
         this.activeTools.delete(callId);
         this.archiveCurrentStepText({
@@ -969,6 +1055,9 @@ export class LiveActivityTracker {
         this.clearStepText();
         this.settledReasoning = undefined;
         this.streamReasoningByIndex.clear();
+        if (wasGroupPost && event.data.message.isError !== true) {
+          this.clearProgressUpdates();
+        }
         return "lifecycle";
       }
       default:
@@ -1102,8 +1191,9 @@ export function deriveLiveActivityFromEvents(
   entries: readonly SessionEventLikeEntry[],
   pendingKind: GroupPendingInteractionKind | undefined,
   fallbackStartedAtMs: number,
+  options?: LiveActivityTrackerOptions,
 ): GroupMemberLiveActivity | null {
-  const tracker = new LiveActivityTracker();
+  const tracker = new LiveActivityTracker(options);
   tracker.resetFromEntries(entries);
   return tracker.derive(pendingKind, fallbackStartedAtMs);
 }

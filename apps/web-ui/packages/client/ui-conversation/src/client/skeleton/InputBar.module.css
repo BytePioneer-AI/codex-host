@@ -24,6 +24,12 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* Keep the phone status bar compact above the home indicator without leaving
+   the full safe-area height as empty space below it. */
+:global([data-phone]) .root .dockSurface {
+  padding-bottom: max(4px, calc(env(safe-area-inset-bottom, 0px) - 23px));
+}
+
 :global([data-phone]) .root:not(.hero) .dockSurface {
   margin-inline: calc(-1 * max(var(--dsh-composer-side-clearance), env(safe-area-inset-left, 0px)))
     calc(-1 * max(var(--dsh-composer-side-clearance), env(safe-area-inset-right, 0px)));

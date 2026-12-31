@@ -53,8 +53,10 @@ function responseData(
 
 function contextUsage(
   value: unknown,
-): Pick<HostUsage, "contextUsedTokens" | "contextWindowTokens"> {
+): Pick<HostUsage, "contextUsedTokens" | "contextWindowTokens"> | null {
   if (!isRecord(value)) throw new Error("Pi RPC context Usage is invalid");
+  // Pi reports null tokens after a compaction until the next assistant response.
+  if (value.tokens === null) return null;
   return parseHostUsage({
     contextUsedTokens: value.tokens,
     contextWindowTokens: value.contextWindow,

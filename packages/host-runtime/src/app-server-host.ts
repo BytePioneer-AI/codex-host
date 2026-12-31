@@ -608,7 +608,7 @@ type LocalThreadCatalog = {
   sharedOwners?: ReadonlyMap<string, string>;
 };
 
-import { artifactThreadWorkspace, nativeArtifactWorkspace } from "./artifacts/host-bridge.js";
+import { artifactThreadWorkspace } from "./artifacts/host-bridge.js";
 import { isArtifactsMethod } from "./artifacts/index.js";
 import { ClientChannelEvents } from "./client-channel-events.js";
 import {
@@ -2202,15 +2202,22 @@ export class AppServerHost {
         this.#externalRuntime.get(id)?.activeTurnId ??
         this.#externalRuntime.get(id)?.admittingTurnId ??
         this.#liveActiveOfficialTurnId(id),
-      resolveThreadCwd: async (id) => {
+      resolveThreadCwd: async (id, purpose) => {
         const external =
           this.#externalRuntime.get(id)?.record ??
           (await this.#repository.findSummary(id).catch(() => undefined));
-        if (external?.cwd) return artifactThreadWorkspace(external);
-        // The shared owner can read native metadata without an attached Desktop.
-        if (options.externalOnly && !options.officialRuntimeScope) return undefined;
-        const official = await this.#readThreadMetadata(id).catch(() => null);
-        return nativeArtifactWorkspace(id, official, options.environment ?? process.env);
+        const hasNative = !options.externalOnly || !!options.officialRuntimeScope;
+        if (!external?.cwd && !hasNative) return undefined;
+        const source = external?.cwd
+          ? external
+          : await this.#readThreadMetadata(id).catch(() => null);
+        if (purpose === "file") return source?.cwd;
+        return artifactThreadWorkspace(
+          source,
+          options.environment ?? process.env,
+          external?.cwd ? undefined : id,
+          hasNative ? (projectId) => this.#readProjectRootPaths(projectId) : undefined,
+        );
       },
       clientEvents: this.clientEvents,
       writeNotification: (message) => this.#writer.json(message),

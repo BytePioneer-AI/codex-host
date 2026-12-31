@@ -399,11 +399,11 @@ export class ArtifactsStore {
       db.prepare(
         `INSERT INTO artifacts (
           id, kind, title, excerpt, entry_path,
-          project_path, origin_thread_id, origin_room_id,
+          project_path, workspace_root, origin_thread_id, origin_room_id,
           source_ui_card_id, workspace_sync_path, workspace_sync_sha256,
           head_version, file_count, total_bytes,
           created_at, updated_at, deleted_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?, ?, ?, ?, NULL)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?, ?, ?, ?, NULL)`,
       ).run(
         artifactId,
         kind,
@@ -411,6 +411,7 @@ export class ArtifactsStore {
         excerpt,
         entryPath,
         projectPath,
+        input.workspaceRoot !== projectPath ? (input.workspaceRoot ?? null) : null,
         originThreadId,
         originRoomId,
         sourceUiCardId,
@@ -1415,6 +1416,12 @@ export class ArtifactsStore {
     kind: ArtifactKind = "document",
   ): string {
     return resolveContainedWorkspaceTarget(projectPath, rawRelPath, kind).relPath;
+  }
+
+  /** Keep the binding root local to the store, out of the public artifact summary. */
+  workspaceRoot(artifactId: string): string | null {
+    const row = this.#selectArtifactRow(this.#openDb(), artifactId);
+    return row?.workspace_root ?? row?.project_path ?? null;
   }
 
   workspaceSync(params: ArtifactWorkspaceSyncParams): Promise<ArtifactWorkspaceSyncResult> {

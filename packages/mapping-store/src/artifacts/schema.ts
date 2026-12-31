@@ -23,6 +23,7 @@ const ARTIFACTS_SCHEMA_SQL = `
     excerpt TEXT NOT NULL,
     entry_path TEXT NOT NULL,
     project_path TEXT,
+    workspace_root TEXT,
     origin_thread_id TEXT,
     origin_room_id TEXT,
     source_ui_card_id TEXT,
@@ -158,6 +159,9 @@ function ensureIncrementalMigrations(db: DatabaseSync): void {
   const columns = db.prepare("PRAGMA table_info(artifacts)").all() as unknown as Array<{
     readonly name: string;
   }>;
+  if (!columns.some((col) => col.name === "workspace_root")) {
+    db.exec("ALTER TABLE artifacts ADD COLUMN workspace_root TEXT;");
+  }
   if (!columns.some((col) => col.name === "workspace_sync_sha256")) {
     db.exec("ALTER TABLE artifacts ADD COLUMN workspace_sync_sha256 TEXT;");
   }

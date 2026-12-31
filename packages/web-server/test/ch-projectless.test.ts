@@ -83,7 +83,13 @@ it("keeps a Desktop-only projectless assignment in both the Session list and ope
   const { root, host, call } = setup(t);
   host.add("scratch", join(root, "scratch"), "Scratch", false);
   host.projectSnapshot.projectless.push("selected");
-  type Projections = { values: { sessionListMetadata: { projectless?: boolean } } };
+  host.add("moved", join(root, "scratch"), "Moved", false);
+  host.projectSnapshot.assignments.moved = "project-selected";
+  host.add("missing", join(root, "other"), "Missing project", false);
+  host.projectSnapshot.assignments.missing = "unknown";
+  type Projections = {
+    values: { sessionListMetadata: { projectless?: boolean; projectPath?: string | null } };
+  };
   const list = await call<{ items: Array<{ sessionId: string; projections: Projections }> }>(
     "session/list",
   );
@@ -91,6 +97,10 @@ it("keeps a Desktop-only projectless assignment in both the Session list and ope
     list.items.find((row) => row.sessionId === id)?.projections.values.sessionListMetadata;
   assert.equal(metadata("scratch")?.projectless, true);
   assert.equal(metadata("selected")?.projectless, undefined);
+  assert.equal(metadata("moved")?.projectPath, root);
+  assert.equal(metadata("missing")?.projectPath, null);
+  const assigned = await call<Projections>("session/projections", { sessionId: "moved" });
+  assert.equal(assigned.values.sessionListMetadata.projectPath, root);
   const opened = await call<Projections>("session/projections", { sessionId: "scratch" });
   assert.equal(opened.values.sessionListMetadata.projectless, true);
 });

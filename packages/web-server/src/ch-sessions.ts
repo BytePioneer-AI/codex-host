@@ -82,6 +82,7 @@ import type { Inspection } from "./harnesses.ts";
 import { nativePermissionView } from "./session-presentation.ts";
 import {
   insideProjectFolder,
+  listWorkspaceResolver,
   nativeProjectRootOwners,
   projectGroupRoot,
 } from "./ch-project-groups.ts";
@@ -213,6 +214,7 @@ export class ChSessions {
   private rows = new Map<string, ChThread>();
   private workspaceForList = (row: ChThread): ChThread => row;
   private publishedCatalog: Map<string, string> | undefined;
+  private readonly pendingWorkspaceSummaries = new Set<string>();
   private headCatalog:
     | {
         readonly epoch: string | undefined;
@@ -1262,17 +1264,11 @@ export class ChSessions {
     const { projects, assignments, pinnedProjects } = snapshot;
     timing.count("projects", projects.length);
     if (this.closed) return;
+    const previous = this.workspaceForList;
     timing.measureSync("workspace_sync", () => {
       const groups = new Map<string, string | undefined>();
       const projectless = new Set(snapshot.projectless.filter((id) => !assignments[id]));
-      // An opened history replaces the list projection with another thread/read.
-      // Use the same Desktop assignment for both, without changing execution cwd.
-      this.workspaceForList = (row) => {
-        if (row.projectId) return row;
-        const assigned = assignments[row.id];
-        if (row.workspaceKind === "projectless" && assigned) return { ...row, projectId: assigned };
-        return projectless.has(row.id) ? { ...row, workspaceKind: "projectless" } : row;
-      };
+      this.workspaceForList = listWorkspaceResolver(snapshot, projectless);
       if (snapshot.nativeProjects) {
         const roots = nativeProjectRootOwners(projects);
         const projectFor = this.nativeProjectResolver(snapshot, roots);
@@ -1326,6 +1322,46 @@ export class ChSessions {
       this.workspaces.syncReferencedSessions(sessions, groups, projectless, projects, assignments);
       this.workspaces.setReferencePinnedProjects(projects, pinnedProjects);
     });
+    const changed: ChThread[] = [];
+    for (const row of this.rows.values()) {
+      const workspace = this.workspaceForList(row);
+      if (this.threads.syncListWorkspace(workspace) && this.controls.size) {
+        const frame = this.threads.droppedListFrame(row, this.hiddenGroupVisibilityProvider?.());
+        if (frame) for (const sink of this.controls) sink.push(frame);
+      }
+      // A periodic Desktop refresh has no accompanying catalog diff for unopened rows.
+      if (
+        provided ||
+        !this.publishedCatalog?.has(row.id) ||
+        this.threads.view(row.id) ||
+        this.threads.get(row.id)?.retiredListMetadata
+      )
+        continue;
+      const before = previous(row);
+      if (
+        this.pendingWorkspaceSummaries.has(row.id) ||
+        before.projectPath !== workspace.projectPath ||
+        before.projectId !== workspace.projectId ||
+        before.workspaceKind !== workspace.workspaceKind
+      )
+        changed.push(row);
+    }
+    if (!changed.length) return;
+    const counts = this.computeDescendantCounts();
+    await Promise.all(
+      changed.map(async (row) => {
+        const key = this.catalogKey(row, counts);
+        if (this.publishedCatalog?.get(row.id) !== key) {
+          // The workspace resolver has already advanced, even if a Host read fails.
+          this.pendingWorkspaceSummaries.add(row.id);
+          const summary = await this.summary(row, undefined, counts);
+          if (this.closed || this.rows.get(row.id) !== row) return;
+          this.events.emit("api-session/added", summary);
+          this.publishedCatalog?.set(row.id, key);
+        }
+        this.pendingWorkspaceSummaries.delete(row.id);
+      }),
+    );
   }
   private nativeProjectResolver(
     projects: ChProjectSnapshot,
@@ -1364,6 +1400,7 @@ export class ChSessions {
       this.tree.continuation(row.id),
       row.cwd,
       workspace.workspaceKind === "projectless" && !workspace.projectId,
+      workspace.projectPath === undefined ? false : workspace.projectPath,
       threadRecencyMs(row),
       row.status.type,
       activeFlagsOf(row.status),
@@ -1382,6 +1419,7 @@ export class ChSessions {
     const parsed = threadRoleSnapshotSchema.safeParse(row.roleSnapshot);
     return parsed.success ? parsed.data : (this.roleSnapshots.get(row.id) ?? null);
   }
+
   private catalogProjections(row: ChThread, descendantCounts?: ReadonlyMap<string, number>) {
     return {
       title: threadListTitle(row),
@@ -1452,6 +1490,7 @@ export class ChSessions {
       this.workspaces.setReferenceArchives([...archivedIds].sort()),
     );
     this.publishedCatalog = next;
+    this.pendingWorkspaceSummaries.clear();
     // Previously opened Threads retain sequenced browser projections even after
     // unfollow. Cached catalog hints cannot replace them. Push the authoritative
     // metadata through the existing control stream without rereading any history.
@@ -4619,11 +4658,14 @@ export class ChSessions {
       const droppedIds = this.threads.droppedViewIds();
       const droppedDescendantCounts =
         droppedIds.length > 0 ? this.computeDescendantCounts() : undefined;
+      const visibility = this.hiddenGroupVisibilityProvider?.();
       for (const id of droppedIds) {
         if (sink.closed) break;
         const row = this.rows.get(id);
         const seq = row ? this.threads.reserveDroppedProjectionSeq(id) : undefined;
         if (!row || seq === undefined) continue;
+        const frame = this.threads.droppedListFrame(row, visibility, seq);
+        if (frame) sink.push(frame);
         for (const [key, value] of Object.entries(
           this.catalogProjections(row, droppedDescendantCounts),
         ))
@@ -5195,11 +5237,11 @@ export class ChSessions {
       if (!reconnect && last?.catalog === catalog && last.rows === rows && now - last.at < 60_000)
         return;
       this.lastPeriodicSyncAt = now;
-      this.refreshing = this.syncWorkspace()
-        .then(async () => {
-          if (this.closed) return undefined;
-          await this.pins.refresh();
-          this.workspaceSync = { catalog, rows, at: Date.now() };
+      // Rebuilding changed summaries can wait for worktree I/O. Refresh pins
+      // independently so that a slow checkout doesn't block the periodic poll.
+      this.refreshing = Promise.all([this.syncWorkspace(), this.refreshPins()])
+        .then(() => {
+          if (!this.closed) this.workspaceSync = { catalog, rows, at: Date.now() };
           return undefined;
         })
         .finally(() => {

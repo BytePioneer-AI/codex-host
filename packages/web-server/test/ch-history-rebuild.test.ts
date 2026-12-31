@@ -300,7 +300,8 @@ it("replays dropped-view catalog updates after control reconnect with increasing
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const host = new FakeChChannel();
   const parent = host.add("parent", directory, "Parent title");
-  const idle = host.add("idle", directory, "Initial title");
+  const idle = host.add("idle", join(directory, "scratch"), "Initial title", false);
+  idle.showInSidebar = false;
   let parents: Record<string, string> = {};
   const request = host.request.bind(host);
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> =>
@@ -366,12 +367,36 @@ it("replays dropped-view catalog updates after control reconnect with increasing
     }
   };
 
+  const visibility = { hiddenIds: new Set([idle.id]), visibleIds: new Set<string>() };
+  sessions.setHiddenGroupVisibilityProvider(() => visibility);
   const control1 = await open("session/control");
   await list();
   const first = await follow(idle.id);
   first.close();
-  await minutes(11);
+  const initial = first.snapshot.projections.values.sessionListMetadata as Record<string, unknown>;
+  assert.equal(initial.projectless, true);
+  assert.equal(initial.showInSidebar, false);
+  const metadata = () =>
+    control1.frames.filter(
+      (frame) =>
+        frame.type === "projection" &&
+        frame.sessionId === idle.id &&
+        frame.key === "sessionListMetadata",
+    );
+  const assigned: Record<string, unknown> = { ...initial, projectPath: directory };
+  delete assigned.projectless;
   const reads = host.snapshots;
+  host.projectSnapshot.assignments[idle.id] = "project-parent";
+  await minutes(1);
+  assert.deepEqual(metadata().at(-1)?.value, assigned);
+  const count = metadata().length;
+  await minutes(10);
+  assert.equal(metadata().length, count);
+  delete host.projectSnapshot.assignments[idle.id];
+  await minutes(1);
+  assert.deepEqual(metadata().at(-1)?.value, initial);
+  assert.ok((metadata().at(-1)?.seq ?? 0) > first.snapshot.cursor);
+  assert.equal(host.snapshots, reads);
 
   const rename = await rpc.dispatch("session/rename", {
     args: { request: { sessionId: idle.id, title: "Renamed while online" } },
@@ -388,7 +413,10 @@ it("replays dropped-view catalog updates after control reconnect with increasing
 
   // Disconnect control, then mutate both title and tree parent while the view remains dropped.
   control1.close();
+  visibility.hiddenIds.clear();
+  visibility.visibleIds.add(idle.id);
   idle.name = "Renamed while offline";
+  host.projectSnapshot.assignments[idle.id] = "project-parent";
   parents = { [idle.id]: parent.id };
   await list();
 
@@ -405,6 +433,8 @@ it("replays dropped-view catalog updates after control reconnect with increasing
     .filter((frame) => frame.type === "projection" && frame.sessionId === idle.id);
   const replayedTitle = replayed.find((frame) => frame.key === "title");
   const replayedParent = replayed.find((frame) => frame.key === "threadTreeParent");
+  delete assigned.showInSidebar;
+  assert.deepEqual(replayed.find((frame) => frame.key === "sessionListMetadata")?.value, assigned);
   assert.equal(replayedTitle?.value, "Renamed while offline");
   assert.equal(replayedParent?.value, parent.id);
   assert.ok(

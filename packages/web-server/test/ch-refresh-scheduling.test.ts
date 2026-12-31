@@ -111,6 +111,55 @@ async function setup(
   };
 }
 
+it(
+  "retries an unopened Thread's changed project after a failed periodic summary",
+  { timeout: 3000 },
+  async (t) => {
+    const host = new FakeChChannel();
+    const b = await setup(t, host);
+    const updates: string[] = [];
+    const updated = Promise.withResolvers<void>();
+    b.events.emit = (event, ...args) => {
+      if (event !== "api-session/added") return;
+      const summary = args[0] as {
+        sessionId: string;
+        projections: { values: { sessionListMetadata: { projectPath: string } } };
+      };
+      if (summary.sessionId === "thread") {
+        updates.push(summary.projections.values.sessionListMetadata.projectPath);
+        updated.resolve();
+      }
+    };
+    const request = host.request.bind(host);
+    let offline = true;
+    host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+      if (method === "codexhost/harness/plugins/list" && offline)
+        throw new Error("Host temporarily unavailable");
+      return request<T>(method, params);
+    };
+    for (const listener of host.listeners)
+      listener({
+        type: "harness-inspection-changed",
+        harnessId: "fake",
+        directoryChanged: true,
+        cursor: { epoch: host.epoch, sequence: ++host.sequence },
+      });
+    const root = join(b.root, "b");
+    host.projectSnapshot.projects.push({ id: "b", name: "B", rootPaths: [root] });
+    host.projectSnapshot.assignments.thread = "b";
+    await b.tick(60_000);
+    assert.equal(b.workspaces.ownerOf("thread")?.path, root);
+    assert.deepEqual(updates, []);
+    offline = false;
+    await b.tick(10_000);
+    await updated.promise;
+    assert.deepEqual(updates, [root]);
+    await b.tick(60_000);
+    assert.deepEqual(updates, [root]);
+    assert.equal(b.directoryReads().length, 0);
+  },
+);
+
 it("skips idle workspace polls and reconciles native projects and pins after a minute", async (t) => {
   const b = await setup(t);
   const projects = t.mock.method(b.host, "projects");

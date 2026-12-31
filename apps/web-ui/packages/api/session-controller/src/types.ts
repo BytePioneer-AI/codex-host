@@ -61,6 +61,8 @@ export interface SessionListMetadata {
   readonly showInSidebar?: boolean | undefined;
   /** A working directory allocated for this Session is not a project. */
   readonly projectless?: boolean | undefined;
+  /** Null means an assigned project has no known root. Older servers omit this field. */
+  readonly projectPath?: string | null | undefined;
   /** Originating scheduled run metadata for schedule-created Sessions. */
   readonly scheduleRef?:
     | {

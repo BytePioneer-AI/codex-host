@@ -589,6 +589,7 @@ export function useArtifactViewer({
 
   return {
     detail,
+    reconnectRevision: storeSnap.reconnectRevision,
     content,
     versions,
     loading,

@@ -355,7 +355,11 @@ export function computeWorkspaceSyncState(input: {
   return "diverged";
 }
 
-function selectArtifactForSync(db: DatabaseSync, artifactId: string): ArtifactRow {
+function workspaceRoot(artifact: ArtifactRow): string | null {
+  return artifact.workspace_root ?? artifact.project_path;
+}
+
+function selectArtifactForSync(db: DatabaseSync, artifactId: string) {
   const artifact = db.prepare("SELECT * FROM artifacts WHERE id = ?").get(artifactId) as
     ArtifactRow | undefined;
   if (!artifact) {
@@ -370,13 +374,14 @@ function selectArtifactForSync(db: DatabaseSync, artifactId: string): ArtifactRo
       `Cannot sync deleted artifact: ${artifactId}`,
     );
   }
-  if (!artifact.project_path) {
+  const projectPath = workspaceRoot(artifact);
+  if (!projectPath) {
     throw new ArtifactsStoreError(
       ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
       `Artifact ${artifactId} has no projectPath for workspace sync`,
     );
   }
-  return artifact;
+  return { artifact, projectPath };
 }
 
 function selectEntrySha256(db: DatabaseSync, artifact: ArtifactRow): string {
@@ -401,9 +406,8 @@ export async function runArtifactWorkspaceSync(
   params: ArtifactWorkspaceSyncParams,
 ): Promise<ArtifactWorkspaceSyncResult> {
   const parsed = artifactWorkspaceSyncParamsSchema.parse(params);
-  const artifact = selectArtifactForSync(ctx.db, parsed.artifactId);
+  const { artifact, projectPath } = selectArtifactForSync(ctx.db, parsed.artifactId);
   const artifactSha256 = selectEntrySha256(ctx.db, artifact);
-  const projectPath = artifact.project_path!;
 
   if (parsed.action === "unbind") {
     const nowIso = ctx.now().toISOString();
@@ -730,11 +734,12 @@ export async function syncArtifactWorkspaceIfDiskAhead(
   const artifact = ctx.db.prepare("SELECT * FROM artifacts WHERE id = ?").get(artifactId) as
     ArtifactRow | undefined;
   if (!artifact || artifact.deleted_at !== null) return null;
-  if (!artifact.workspace_sync_path || !artifact.project_path) return null;
+  const root = workspaceRoot(artifact);
+  if (!artifact.workspace_sync_path || !root) return null;
 
   try {
     const target = resolveContainedWorkspaceTarget(
-      artifact.project_path,
+      root,
       artifact.workspace_sync_path,
       artifact.kind,
       artifact.entry_path,
@@ -788,11 +793,12 @@ export async function syncArtifactWorkspaceIfArtifactAhead(
   const artifact = ctx.db.prepare("SELECT * FROM artifacts WHERE id = ?").get(artifactId) as
     ArtifactRow | undefined;
   if (!artifact || artifact.deleted_at !== null) return "skipped";
-  if (!artifact.workspace_sync_path || !artifact.project_path) return "skipped";
+  const root = workspaceRoot(artifact);
+  if (!artifact.workspace_sync_path || !root) return "skipped";
 
   try {
     const target = resolveContainedWorkspaceTarget(
-      artifact.project_path,
+      root,
       artifact.workspace_sync_path,
       artifact.kind,
       artifact.entry_path,

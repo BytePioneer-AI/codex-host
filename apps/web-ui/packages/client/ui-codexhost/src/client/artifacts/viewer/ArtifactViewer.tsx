@@ -18,7 +18,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { extractMarkdownHeadings } from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/markdown-toc";
 import { remoteSessionHostIdOf } from "../../groups/derive.ts";
-import { canOpenArtifactLocally } from "../artifacts-api-extra.ts";
+import { canOpenArtifactLocally, syncArtifactWorkspace } from "../artifacts-api-extra.ts";
 import {
   artifactsStore,
   resolveDefaultAskTarget,
@@ -158,7 +158,7 @@ export function ArtifactViewer({
   useEffect(() => {
     setDiagramImage(null);
     setBindWorkspaceOpen(false);
-  }, [artifactId, requestSeq]);
+  }, [artifactId, hostId, requestSeq]);
 
   const entryMediaType = state.detail?.files.find(
     (f) => f.path === state.detail?.artifact.entryPath,
@@ -193,6 +193,48 @@ export function ArtifactViewer({
     typeof state.detail?.artifact.projectPath === "string" &&
     state.detail.artifact.projectPath.trim().length > 0;
   const isBindableKind = state.detail !== null;
+  // A Thread can have a file workspace even while its assigned project is unavailable.
+  // Let the host confirm it without exposing the worktree path in the public summary.
+  const unboundScope =
+    !isDeleted &&
+    state.detail?.artifact.id === artifactId &&
+    state.detail.artifact.originThreadId &&
+    state.detail.artifact.projectPath === null &&
+    state.detail.artifact.workspaceSyncPath === null
+      ? `${hostId ?? ""}:${artifactId}`
+      : null;
+  const [bindableScope, setBindableScope] = useState<string | null>(null);
+  useEffect(() => {
+    if (!unboundScope) {
+      setBindableScope(null);
+      return;
+    }
+    // Retry an inconclusive probe on a fresh detail or reconnect, without polling.
+    if (bindableScope === unboundScope) return;
+    const controller = new AbortController();
+    void syncArtifactWorkspace({ artifactId, action: "status", hostId }, controller.signal)
+      .then((result) => {
+        if (
+          !controller.signal.aborted &&
+          result.artifactId === artifactId &&
+          result.state === "unbound" &&
+          result.boundPath === null
+        )
+          setBindableScope(unboundScope);
+      })
+      .catch(() => {
+        // Artifacts with no workspace have no binding action.
+      });
+    return () => controller.abort();
+  }, [artifactId, hostId, unboundScope, bindableScope, state.detail, state.reconnectRevision]);
+
+  const canBindWorkspace =
+    hasProjectPath || (unboundScope !== null && bindableScope === unboundScope);
+  const showWorkspaceSync = canBindWorkspace || state.detail?.artifact.workspaceSyncPath != null;
+  const handleWorkspaceSync = useCallback(
+    () => artifactsStore.notifyMutation(artifactId, hostId),
+    [artifactId, hostId],
+  );
 
   const guardUnsaved = useCallback(
     (action: () => void) => {
@@ -586,7 +628,7 @@ export function ArtifactViewer({
           exporting={exportApi.exporting}
           canOpenLocal={canOpenArtifactLocally(hostId)}
           showBindWorkspace={
-            isBindableKind && hasProjectPath && state.detail.artifact.workspaceSyncPath === null
+            isBindableKind && canBindWorkspace && state.detail.artifact.workspaceSyncPath === null
           }
           leadingSlot={leadingSlot}
           showBack={onBack !== undefined}
@@ -668,7 +710,7 @@ export function ArtifactViewer({
         </div>
       )}
 
-      {state.detail !== null && isBindableKind && hasProjectPath && !isDeleted && (
+      {state.detail !== null && isBindableKind && showWorkspaceSync && !isDeleted && (
         <WorkspaceSyncBar
           artifactId={artifactId}
           title={state.detail.artifact.title}
@@ -682,7 +724,7 @@ export function ArtifactViewer({
           onBindModalOpenChange={setBindWorkspaceOpen}
           hasUnsavedChanges={isDirty}
           hostId={hostId}
-          onSynced={() => artifactsStore.notifyMutation(artifactId, hostId)}
+          onSynced={handleWorkspaceSync}
           onNotify={notify}
           t={t}
         />

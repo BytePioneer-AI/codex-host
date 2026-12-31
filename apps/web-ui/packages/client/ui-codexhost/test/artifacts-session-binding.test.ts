@@ -284,6 +284,17 @@ describe("origin session resolution & library grouping", () => {
       null,
     ]);
     expect(items[0]?.projectPath).toBeNull();
+    const assigned = (projectPath: string | null): SessionListState["byId"] => ({
+      ...sessions,
+      ["scratch" as SessionId]: {
+        ...makeSessionSummary("scratch", "Notes", "/temporary/work"),
+        projectionValues: {
+          sessionListMetadata: { blank: false, lastPromptAt: null, projectPath },
+        },
+      },
+    });
+    expect(resolveLibraryProjects(items, assigned("/atlas")).at(-1)?.projectPath).toBe("/atlas");
+    expect(resolveLibraryProjects(items, assigned(null)).at(-1)?.projectPath).toBeNull();
   });
 
   it("groups artifacts by session, project, and flat modes with deleted & unlinked handling", () => {

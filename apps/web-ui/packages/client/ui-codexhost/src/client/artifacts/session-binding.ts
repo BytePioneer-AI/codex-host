@@ -271,9 +271,11 @@ function normalizeProjectKey(projectPath: string): string {
 }
 
 function originSession(session: SessionListState["byId"][SessionId]): ResolvedOriginSession {
-  const projectPath = session.projectionValues?.sessionListMetadata?.projectless
-    ? undefined
-    : session.cwd?.trim();
+  const metadata = session.projectionValues?.sessionListMetadata;
+  const projectPath =
+    metadata?.projectless || metadata?.projectPath === null
+      ? undefined
+      : metadata?.projectPath?.trim() || session.cwd?.trim();
   return {
     status: "alive",
     sessionId: String(session.id),

@@ -190,6 +190,7 @@ export function findSurvivingAnchorFallbackIndex(
 export function resolveDisappearedAnchorFallbackIndex(
   virtualizer: {
     readonly scrollOffset: number | null;
+    getMaxScrollOffset(): number;
     getVirtualItemForOffset(offset: number): { readonly index: number } | undefined;
   } | null,
   scrollElement: Pick<HTMLElement, "scrollTop" | "scrollHeight" | "clientHeight"> | null,
@@ -212,8 +213,13 @@ export function resolveDisappearedAnchorFallbackIndex(
   const fallback = fallbackAt(offset);
   // A process fold can race the browser's scroll event. Only read live geometry
   // for a disappearing anchor, and keep passive floor clamps on the old anchor.
-  return fallback >= 0 && hasUnseenScrollWrite(offset, scrollElement)
-    ? fallbackAt(scrollElement.scrollTop)
+  if (fallback < 0 || virtualizer.scrollOffset === null) return fallback;
+  // iOS momentum can defer a signed layout adjustment. Compare in DOM coordinates
+  // and translate the live position back to layout coordinates for the row lookup.
+  const elementMax = Math.max(0, scrollElement.scrollHeight - scrollElement.clientHeight);
+  const holdOffset = virtualizer.getMaxScrollOffset() - elementMax;
+  return hasUnseenScrollWrite(offset - holdOffset, scrollElement)
+    ? fallbackAt(scrollElement.scrollTop + holdOffset)
     : fallback;
 }
 

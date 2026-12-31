@@ -945,9 +945,9 @@ describe("SideChatTurnNavigator direct-DOM helpers & WideTableRegistry", () => {
       scrollOffset: 210,
       getVirtualItemForOffset: (offset: number) => ({ index: Math.floor(offset / 100) }),
     };
-    const fallbackAt = (scrollTop: number, scrollHeight = 500) =>
+    const fallbackAt = (scrollTop: number, scrollHeight = 500, holdOffset = 0) =>
       resolveDisappearedAnchorFallbackIndex(
-        virtualizer,
+        { ...virtualizer, getMaxScrollOffset: () => scrollHeight - 250 + holdOffset },
         { scrollTop, scrollHeight, clientHeight: 250 },
         20,
         prevRows,
@@ -957,6 +957,10 @@ describe("SideChatTurnNavigator direct-DOM helpers & WideTableRegistry", () => {
     expect(fallbackAt(210)).toBe(1);
     expect(fallbackAt(30)).toBe(-1);
     expect(fallbackAt(30, 280)).toBe(1); // Passive floor clamp, not a reader scroll.
+    // During iOS momentum the virtualizer can hold a signed adjustment above the DOM offset.
+    expect(fallbackAt(60, 500, 150)).toBe(1); // Layout offset is still 210.
+    expect(fallbackAt(100, 500, 150)).toBe(1); // Live layout offset 250 still folds.
+    expect(fallbackAt(225, 500, -100)).toBe(-1); // Live layout offset 125 survives.
     // When no turn-process header exists, falls back to first surviving row of the same Turn.
     const nextWithoutHeader = [mkRow("u1", 1, "user"), mkRow("ans2", 2, "assistant-step")];
     const nextWithoutHeaderIdx = new Map(nextWithoutHeader.map((r, i) => [r.key, i]));

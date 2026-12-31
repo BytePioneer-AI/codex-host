@@ -1,4 +1,5 @@
 import type { JsonObject, RoutedHarnessId } from "@codexhost/protocol-core";
+import { finalReplyIndexes } from "@codexhost/session-runtime";
 
 import {
   DelegationControlError,
@@ -65,67 +66,26 @@ function isFinalPhase(value: unknown): boolean {
   return value === "final" || value === "final_answer";
 }
 
-function isUnmarkedPhase(value: unknown): boolean {
-  return value === undefined || value === null;
-}
-
 function agentText(item: JsonObject): string | null {
   return typeof item.text === "string" && item.text.trim() ? item.text : null;
 }
 
-function isSynchronousTool(item: JsonObject): boolean {
-  return item.type !== "agentMessage" && item.type !== "userMessage" && item.type !== "reasoning";
-}
-
-/** Include every explicit final and the last unmarked reply of each user-steer segment. */
 function messageTurn(
   turn: JsonObject,
   turnNumber: number,
   running: boolean,
 ): DelegationMessageTurn {
   const status = running ? "running" : turnStatus(turn.status);
-  const items = Array.isArray(turn.items) ? turn.items : [];
-  const selectedReplies = new Set<number>();
-  let candidate: number | null = null;
-  let candidateBlocked = false;
-  let segmentHasFinal = false;
-  if (status !== "running") {
-    for (const [index, item] of items.entries()) {
-      if (!isRecord(item)) {
-        if (candidate !== null) candidateBlocked = true;
-        continue;
-      }
-      if (item.type === "userMessage") {
-        if (!segmentHasFinal && candidate !== null && !candidateBlocked) {
-          selectedReplies.add(candidate);
-        }
-        candidate = null;
-        candidateBlocked = false;
-        segmentHasFinal = false;
-        continue;
-      }
-      if (item.type === "agentMessage") {
-        const text = agentText(item);
-        if (isFinalPhase(item.phase)) {
-          segmentHasFinal = true;
-          if (text !== null && stringValue(item.id)) selectedReplies.add(index);
-        } else if (isUnmarkedPhase(item.phase)) {
-          if (text !== null) {
-            candidate = index;
-            candidateBlocked = false;
-          }
-        } else if (candidate !== null) candidateBlocked = true;
-        continue;
-      }
-      if (isSynchronousTool(item) && candidate !== null) candidateBlocked = true;
-    }
-    if (!segmentHasFinal && candidate !== null && !candidateBlocked) {
-      selectedReplies.add(candidate);
-    }
-  }
+  const items = Array.isArray(turn.items)
+    ? turn.items.map((item) => (isRecord(item) ? item : null))
+    : [];
+  const selectedReplies =
+    status === "running"
+      ? new Set<number>()
+      : finalReplyIndexes(items, { completed: status === "completed", text: agentText });
   const messages: DelegationMessage[] = [];
   for (const [index, item] of items.entries()) {
-    if (!isRecord(item)) continue;
+    if (!item) continue;
     if (item.type === "userMessage") {
       const id = stringValue(item.id);
       const text = textFromUserItem(item);

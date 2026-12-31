@@ -172,37 +172,43 @@ describe("delegation Turn-range messages", () => {
     },
   );
 
-  it("keeps every nonempty final in order; an empty final does not fall back to commentary", () => {
+  it("keeps the last nonempty final per Turn and never promotes commentary", () => {
     const snapshot = read([
       {
         id: "t1",
         status: "completed",
         items: [
           agent("a", "First final", "final"),
-          agent("b", "Last final", "final"),
+          { type: "commandExecution", id: "tool" },
+          agent("b", "Last final", "final_answer"),
           agent("blank", " ", "final"),
         ],
       },
       {
         id: "t2",
         status: "completed",
-        items: [agent("p", "Commentary", "commentary"), agent("blank", " ", "final")],
+        items: [
+          agent("p", "Unmarked"),
+          agent("c", "Commentary", "commentary"),
+          agent("blank", " ", "final"),
+        ],
       },
     ]);
     expect(snapshot.turns?.[0]?.messages).toEqual([]);
     expect(snapshot.turns?.[1]?.messages).toEqual([
-      { id: "a", role: "agent", text: "First final", phase: "final" },
       { id: "b", role: "agent", text: "Last final", phase: "final" },
     ]);
   });
 
-  it("keeps every final and user input in order while excluding explicit commentary", () => {
+  it("keeps only the last final per input, including replies separated by tool work", () => {
     const turns: JsonObject[] = [
       {
         id: "t",
         status: "completed",
         items: [
           user("u1", "Question"),
+          agent("waiting", "First progress", "final_answer"),
+          { type: "commandExecution", id: "tool" },
           agent("a1", "First answer", "final"),
           agent("p1", "Hidden commentary", "commentary"),
           user("u2", "Follow up"),
@@ -217,7 +223,6 @@ describe("delegation Turn-range messages", () => {
       { id: "u1", role: "user", text: "Question" },
       { id: "a1", role: "agent", phase: "final", text: "First answer" },
       { id: "u2", role: "user", text: "Follow up" },
-      { id: "a2", role: "agent", phase: "final", text: "Second answer" },
       { id: "a3", role: "agent", phase: "final", text: "Third answer" },
     ]);
     expect(JSON.stringify(snapshot)).not.toContain("Hidden");

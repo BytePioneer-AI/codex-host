@@ -657,7 +657,7 @@ export class TurnProjector {
    * ran tools: Harnesses may keep one message Item open across tool calls, but a DSH Step reads
    * strictly as "narrate, then act".
    */
-  private writableBlock(itemId: string): NarrationBlock {
+  private writableBlock(itemId: string, generatedImage = false): NarrationBlock {
     const existing = this.blockByItem.get(itemId);
     const narration = this.narration.get(itemId);
     const kind = narration?.kind ?? "text";
@@ -672,8 +672,14 @@ export class TurnProjector {
       !this.stepOpen ||
       this.stepHasTools ||
       this.messageCommitted ||
+      // Folding selects whole Steps. An image result must not pin adjacent progress text.
+      (generatedImage && this.blocks.some((block) => block.kind === "text")) ||
       (kind === "text" &&
-        this.blocks.some((block) => block.kind === "text" && block.itemId !== itemId))
+        this.blocks.some(
+          (block) =>
+            (block.kind === "text" && block.itemId !== itemId) ||
+            (block.kind === "image" && !block.viewed),
+        ))
     ) {
       this.closeStep();
       this.openStep();
@@ -695,7 +701,7 @@ export class TurnProjector {
   }
 
   private setImage(item: Extract<HostItem, { type: "imageView" | "imageGeneration" }>): void {
-    const block = this.writableBlock(item.itemId);
+    const block = this.writableBlock(item.itemId, item.type === "imageGeneration");
     block.attachment = item.attachment;
     block.viewed = item.type === "imageView";
   }

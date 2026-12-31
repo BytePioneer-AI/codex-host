@@ -211,6 +211,7 @@ export class ChSessions {
   private readonly attachments: ChAttachments | undefined;
   private readonly fileInputs: ChFileInputs | undefined;
   private rows = new Map<string, ChThread>();
+  private workspaceForList = (row: ChThread): ChThread => row;
   private publishedCatalog: Map<string, string> | undefined;
   private headCatalog:
     | {
@@ -1263,6 +1264,15 @@ export class ChSessions {
     if (this.closed) return;
     timing.measureSync("workspace_sync", () => {
       const groups = new Map<string, string | undefined>();
+      const projectless = new Set(snapshot.projectless.filter((id) => !assignments[id]));
+      // An opened history replaces the list projection with another thread/read.
+      // Use the same Desktop assignment for both, without changing execution cwd.
+      this.workspaceForList = (row) => {
+        if (row.projectId) return row;
+        const assigned = assignments[row.id];
+        if (row.workspaceKind === "projectless" && assigned) return { ...row, projectId: assigned };
+        return projectless.has(row.id) ? { ...row, workspaceKind: "projectless" } : row;
+      };
       if (snapshot.nativeProjects) {
         const roots = nativeProjectRootOwners(projects);
         const projectFor = this.nativeProjectResolver(snapshot, roots);
@@ -1287,7 +1297,6 @@ export class ChSessions {
       for (const project of projects) {
         for (const rootPath of project.rootPaths) knownProjectRoots.add(rootPath);
       }
-      const projectless = new Set(snapshot.projectless.filter((id) => !assignments[id]));
       for (const row of this.rows.values()) {
         if (row.workspaceKind === "projectless" && !row.projectId && !assignments[row.id])
           projectless.add(row.id);
@@ -1349,10 +1358,12 @@ export class ChSessions {
    * catalog thousands of times and starves interactive history frames.
    */
   private catalogKey(row: ChThread, descendantCounts?: ReadonlyMap<string, number>): string {
+    const workspace = this.workspaceForList(row);
     return JSON.stringify([
       threadListTitle(row),
       this.tree.continuation(row.id),
       row.cwd,
+      workspace.workspaceKind === "projectless" && !workspace.projectId,
       threadRecencyMs(row),
       row.status.type,
       activeFlagsOf(row.status),
@@ -1637,6 +1648,7 @@ export class ChSessions {
           : undefined,
         {
           firstHistory: () => this.threads.get(id)?.nativeFirstHistory,
+          workspaceForList: (thread) => this.workspaceForList(thread),
           canEditQueueItem: (input, projected, allowsAttachments) =>
             canEditQueuedInput(input, projected, allowsAttachments, {
               ...(this.images ? { images: this.images } : {}),
@@ -1989,7 +2001,7 @@ export class ChSessions {
       harnessIdentity: { id: harnessId, name: await this.catalog.name(harnessId) },
       worktreeInfo: await readSessionWorktreeInfo(row.cwd),
       sessionListMetadata: threadListMeta(
-        row,
+        this.workspaceForList(row),
         false,
         undefined,
         this.hiddenGroupVisibilityProvider?.(),

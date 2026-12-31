@@ -81,6 +81,7 @@ export class ChThreadHistory extends ChThreadView {
   private readonly prewarmImages:
     ((turns: readonly ChTurn[], rolloutPath?: string) => Promise<void>) | undefined;
   private readonly firstHistory: (() => ClientSnapshotOptions["nativeFirstHistory"]) | undefined;
+  private readonly workspaceForList: ((thread: ChThread) => ChThread) | undefined;
   ownerSnapshot: ClientThreadSnapshot | undefined;
   private lastHeadReadAt = 0;
   private prefetchState: "idle" | "pending" | "done" = "idle";
@@ -116,6 +117,7 @@ export class ChThreadHistory extends ChThreadView {
       retryRealtimeTranscript?: () => void;
       /** Read-time first-turn hint of a just-created official Thread; see `nativeFirstHistory`. */
       firstHistory?: () => ClientSnapshotOptions["nativeFirstHistory"];
+      workspaceForList?: (thread: ChThread) => ChThread;
     },
   ) {
     const pagination = { cursor: null as string | null };
@@ -144,6 +146,7 @@ export class ChThreadHistory extends ChThreadView {
     this.canEditQueueItem = options?.canEditQueueItem;
     this.prewarmImages = options?.prewarmImages;
     this.firstHistory = options?.firstHistory;
+    this.workspaceForList = options?.workspaceForList;
     this.hostThreadId = options?.hostThreadId ?? thread.id;
     this.overrideThreadIdentity = options?.hostThreadId !== undefined;
     this.viewId = thread.id;
@@ -203,7 +206,7 @@ export class ChThreadHistory extends ChThreadView {
   }
 
   private viewThread(thread: ChThread): ChThread {
-    if (!this.overrideThreadIdentity) return thread;
+    if (!this.overrideThreadIdentity) return this.workspaceForList?.(thread) ?? thread;
     if (thread.id !== this.hostThreadId) {
       throw new RpcError("remote/read-failed", "Remote identity mismatch");
     }

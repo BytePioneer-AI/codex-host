@@ -3,6 +3,7 @@ import path from "node:path";
 import type { GroupRoomStore, GroupRoomHost } from "../group-room-host.js";
 import type { ClientChannelEvents } from "../client-channel-events.js";
 import { codexhostDataDirectory } from "../external-clients.js";
+import { readNativeWorkspaceSnapshot } from "../native-workspace-snapshot.js";
 import type { ExternalThreadRepository } from "../external-thread-repository.js";
 import {
   ArtifactsService,
@@ -11,6 +12,38 @@ import {
   type ArtifactUiCardLookup,
   type ResolvedArtifactGroupContext,
 } from "./service.js";
+
+/** Only explicit no-project metadata rules out a legacy Thread's cwd. */
+export function artifactThreadWorkspace(
+  thread:
+    | {
+        readonly cwd?: string | undefined;
+        readonly projectId?: string | null | undefined;
+        readonly projectlessWorkspace?: unknown;
+        readonly projectless?: boolean | undefined;
+      }
+    | null
+    | undefined,
+) {
+  if (!thread?.cwd?.trim()) return undefined;
+  return !thread.projectId && (thread.projectlessWorkspace || thread.projectless)
+    ? { cwd: thread.cwd, projectless: true as const }
+    : thread.cwd;
+}
+
+/** Desktop may only record the no-project choice in its local workspace snapshot. */
+export async function nativeArtifactWorkspace(
+  id: string,
+  thread: Parameters<typeof artifactThreadWorkspace>[0],
+  environment: NodeJS.ProcessEnv,
+) {
+  if (thread?.cwd && !thread.projectId) {
+    const snapshot = await readNativeWorkspaceSnapshot(environment).catch(() => null);
+    if (snapshot?.assignments[id]) return thread.cwd;
+    if (snapshot?.projectless.includes(id)) return { cwd: thread.cwd, projectless: true as const };
+  }
+  return artifactThreadWorkspace(thread);
+}
 
 export interface CreateHostArtifactsBindingInput {
   readonly sharedArtifacts?: ArtifactsService | undefined;
@@ -95,11 +128,9 @@ export function createHostArtifactsService(
     resolveThreadCwd: async (threadId) => {
       if (input.resolveThreadCwd) {
         const direct = await input.resolveThreadCwd(threadId);
-        if (typeof direct === "string" && direct.trim().length > 0) return direct;
+        if (typeof direct === "string" ? direct.trim() : direct) return direct;
       }
-      const record = await input.repository?.find(threadId);
-      if (record?.cwd) return record.cwd;
-      return null;
+      return artifactThreadWorkspace(await input.repository?.find(threadId));
     },
     resolveGroupContextForThread: async (
       threadId,

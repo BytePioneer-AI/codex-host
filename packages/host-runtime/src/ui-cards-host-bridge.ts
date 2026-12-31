@@ -31,6 +31,7 @@ import {
   createHostArtifactsService,
   handleArtifactsRequest,
   type ArtifactsService,
+  type ArtifactThreadCwdResolver,
   type HostArtifactsBinding,
 } from "./artifacts/index.js";
 import { handleUiCardsRequest } from "./ui-cards-requests.js";
@@ -338,9 +339,7 @@ export function createHostAuxiliaryEngines(input: {
     ((input: ThreadMailInput) => Promise<ThreadSendResult | ThreadSendMailboxResult>) | undefined;
   readonly isThreadWaiting: (threadId: string) => boolean;
   readonly resolveActiveTurnId?: UiCardActiveTurnResolver | undefined;
-  readonly resolveThreadCwd?:
-    | ((threadId: string) => Promise<string | null | undefined> | string | null | undefined)
-    | undefined;
+  readonly resolveThreadCwd?: ArtifactThreadCwdResolver | undefined;
   readonly clientEvents: ClientChannelEvents;
   readonly writeNotification: (message: JsonObject) => Promise<void>;
   readonly diagnose: (error: unknown) => void;

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -23,6 +23,10 @@ import { JsonLineCollector } from "./app-server-host-fixture.js";
 
 it("supports native and saved defaults for headless Codex delegations and exports their Threads", async () => {
   const directory = mkdtempSync(path.join(tmpdir(), "headless-delegation-"));
+  writeFileSync(
+    path.join(directory, ".codex-global-state.json"),
+    JSON.stringify({ "projectless-thread-ids": ["native-scratch"] }),
+  );
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const stderr = new PassThrough();
@@ -86,7 +90,7 @@ it("supports native and saved defaults for headless Codex delegations and export
         response = {
           result: {
             thread: {
-              id: "native-child",
+              id: (request.params as JsonObject).threadId,
               cwd: directory,
               title: "Native",
               status: { type: "active" },
@@ -133,7 +137,7 @@ it("supports native and saved defaults for headless Codex delegations and export
     desktopInput: new PassThrough(),
     desktopOutput: new PassThrough(),
     diagnosticOutput: new PassThrough(),
-    environment: { CODEXHOST_DATA_DIR: directory },
+    environment: { CODEX_HOME: directory, CODEXHOST_DATA_DIR: directory },
     mappingStore,
     officialRuntimeScope: scope,
     externalAdapters: new Map(),
@@ -163,6 +167,31 @@ it("supports native and saved defaults for headless Codex delegations and export
       turnId: "native-turn",
       status: "running",
     });
+    // A headless native Thread can publish artifacts before a Desktop attaches.
+    const created = await host.artifacts.createFromCli({
+      threadId: "native-child",
+      title: "Report",
+      inlineFiles: [{ path: "document.md", content: "Ready" }],
+    });
+    const card = await host.uiCards.createHtmlCard({
+      threadId: "native-child",
+      title: "Preview",
+      interactionMode: "passive",
+      html: "<p>Preview</p>",
+    });
+    const promoted = await host.artifacts.promoteFromUiCard({ cardId: card.cardId });
+    for (const { artifact } of [created, promoted]) {
+      expect((await host.artifacts.get({ artifactId: artifact.id })).artifact).toMatchObject({
+        originThreadId: "native-child",
+        projectPath: directory,
+      });
+    }
+    const scratch = await host.artifacts.createFromCli({
+      threadId: "native-scratch",
+      title: "Scratch",
+      inlineFiles: [{ path: "document.md", content: "Notes" }],
+    });
+    expect(scratch.artifact.projectPath).toBeNull();
     const exported = await api.exportThread?.({ threadId: "native-child" });
     expect(exported).toMatchObject({
       threadId: "native-child",

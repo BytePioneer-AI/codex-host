@@ -270,6 +270,18 @@ function normalizeProjectKey(projectPath: string): string {
   return stripped.length > 0 ? stripped : trimmed;
 }
 
+function originSession(session: SessionListState["byId"][SessionId]): ResolvedOriginSession {
+  const projectPath = session.projectionValues?.sessionListMetadata?.projectless
+    ? undefined
+    : session.cwd?.trim();
+  return {
+    status: "alive",
+    sessionId: String(session.id),
+    title: session.displayTitle?.trim() || session.title?.trim() || "",
+    ...(projectPath ? { projectPath } : {}),
+  };
+}
+
 /** Resolve an artifact's `originThreadId` against the current `sessionsById` map. */
 export function resolveOriginSession(
   originThreadId: string | null | undefined,
@@ -297,32 +309,34 @@ export function resolveOriginSession(
 
   for (const candidateId of directCandidates) {
     const found = sessionsById[candidateId as SessionId];
-    if (found !== undefined) {
-      const title = found.displayTitle?.trim() || found.title?.trim() || "";
-      return {
-        status: "alive",
-        sessionId: String(found.id),
-        title,
-        ...(found.cwd ? { projectPath: found.cwd } : {}),
-      };
-    }
+    if (found !== undefined) return originSession(found);
   }
 
   for (const session of Object.values(sessionsById)) {
     if (session === undefined) continue;
     const candidateId = String(session.id);
-    if (matchesSessionId(candidateId, trimmed, normalizedHost)) {
-      const title = session.displayTitle?.trim() || session.title?.trim() || "";
-      return {
-        status: "alive",
-        sessionId: candidateId,
-        title,
-        ...(session.cwd ? { projectPath: session.cwd } : {}),
-      };
-    }
+    if (matchesSessionId(candidateId, trimmed, normalizedHost)) return originSession(session);
   }
 
   return { status: "deleted", originThreadId: trimmed };
+}
+
+/** Fill in missing paths for display only. Keep persisted summaries and their cache untouched. */
+export function resolveLibraryProjects(
+  items: readonly ArtifactSummary[],
+  sessionsById: SessionListState["byId"],
+): readonly ArtifactSummary[] {
+  const paths = new Map<string, string | undefined>();
+  return items.map((item) => {
+    const id = item.originThreadId?.trim();
+    if (!id || item.projectPath?.trim()) return item;
+    if (!paths.has(id)) {
+      const origin = resolveOriginSession(id, sessionsById);
+      paths.set(id, origin.status === "alive" ? origin.projectPath : undefined);
+    }
+    const projectPath = paths.get(id);
+    return projectPath ? { ...item, projectPath } : item;
+  });
 }
 
 /** Group artifacts for the global library page by session or project, preserving recency order. */

@@ -68,6 +68,8 @@ export const threadSidebar = {
 export function threadListMeta(
   row: {
     readonly id?: string;
+    readonly workspaceKind?: string | undefined;
+    readonly projectId?: string | null | undefined;
     updatedAt: number;
     recencyAt?: number | null | undefined;
     showInSidebar?: unknown;
@@ -81,6 +83,7 @@ export function threadListMeta(
   },
 ): Record<string, unknown> {
   const result: Record<string, unknown> = { blank, lastPromptAt: threadRecencyMs(row) };
+  if (row.workspaceKind === "projectless" && !row.projectId) result.projectless = true;
   const effectiveShow =
     typeof row.id === "string" && visibility !== undefined
       ? effectiveThreadShowInSidebar(

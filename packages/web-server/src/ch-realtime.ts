@@ -103,6 +103,8 @@ export class ChRealtime {
       thread: (id: string, trigger?: ChRealtimeThreadTrigger) => Promise<unknown>;
       /** A native `turn/started` or `turn/completed` arrived, before any read is scheduled. */
       turnSeen?: (id: string) => void;
+      /** A failed first follow has ended, but the client can still receive a control update. */
+      awaitingFirstHistory?: (id: string) => boolean;
       delta?: (event: ChRealtimeItemDelta, options?: ChRealtimeDeltaOptions) => boolean;
       interaction?: (id: string) => void | Promise<unknown>;
       status?: (id: string) => void | Promise<unknown>;
@@ -402,6 +404,15 @@ export class ChRealtime {
             isUrgentThreadChange(event.method) ? DEFAULT_DEBOUNCE_MS : this.threadDebounceMs,
           );
         }
+      } else if (
+        this.online &&
+        (event.method === "turn/started" ||
+          event.method === "turn/completed" ||
+          event.method === "item/started" ||
+          event.method === "item/completed") &&
+        this.callbacks.awaitingFirstHistory?.(event.threadId)
+      ) {
+        this.schedule(event.threadId);
       } else if (this.online && isInteractionChange(event.method)) {
         void Promise.resolve(this.callbacks.interaction?.(event.threadId)).catch(
           (error: unknown) => {
@@ -496,7 +507,9 @@ export class ChRealtime {
     this.dirty.delete(id);
     this.urgent.delete(id);
     this.immediate.delete(id);
-    if (this.closed || !this.online || (id && !this.watched.has(id))) return;
+    if (this.closed || !this.online) return;
+    const unwatched = !!id && !this.watched.has(id);
+    if (unwatched && !this.callbacks.awaitingFirstHistory?.(id)) return;
     this.running.add(id);
     const catalogReason = id ? undefined : this.catalogReason;
     if (!id) this.catalogReason = undefined;
@@ -510,8 +523,11 @@ export class ChRealtime {
       else if (sections) await sections();
     } catch (error) {
       reconcileFailed = true;
+      // A one-off read for a failed follower must not retry itself. Keep any newer
+      // progress queued during this read, especially a racing turn/completed.
+      if (unwatched) return;
       if (id && isInitialHistoryUnavailable(error)) {
-        // This read is over: no retry timer and no "reconnecting" state. A manual re-read reopens it.
+        // No retry timer or reconnect notice. A new change or a manual read can still recover.
         this.dirty.delete(id);
         this.urgent.delete(id);
         this.immediate.delete(id);

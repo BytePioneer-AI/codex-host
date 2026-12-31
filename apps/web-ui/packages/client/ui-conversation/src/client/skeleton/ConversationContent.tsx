@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
+import {
+  WEB_INITIAL_HISTORY_PROJECTION,
+  isAcceptedInitialHistory,
+} from "@codexhost/shared-contracts/constants";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { layoutMotionFor, readResizeObserverBoxSize } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
@@ -90,6 +94,7 @@ export function ConversationContent(props: ConversationContentProps) {
     phase,
     hero,
     useSession,
+    useProjection,
     useSessions,
     useSessionStatus,
     useWorkspaces,
@@ -377,6 +382,8 @@ export function ConversationContent(props: ConversationContentProps) {
   const switchingWorkspace = hero && workspacePick !== undefined;
   const sessionLoadFailed =
     !switchingWorkspace && sessionId !== undefined && session?.openState === "error";
+  const initialHistory = useProjection(WEB_INITIAL_HISTORY_PROJECTION);
+  const awaitingHistory = isAcceptedInitialHistory(session?.openError?.code, initialHistory);
   const sessionUnsupported = sessionLoadFailed && session?.openError?.code === "remote/unsupported";
   const preparingSession =
     switchingWorkspace || (!sessionLoadFailed && sessionId === undefined && !workspaceRequired);
@@ -409,7 +416,11 @@ export function ConversationContent(props: ConversationContentProps) {
             ? {
                 disabled: true,
                 placeholder: t(
-                  sessionUnsupported ? "placeholder.loadUnsupported" : "placeholder.loadFailed",
+                  awaitingHistory
+                    ? "placeholder.preparing"
+                    : sessionUnsupported
+                      ? "placeholder.loadUnsupported"
+                      : "placeholder.loadFailed",
                 ),
               }
             : {

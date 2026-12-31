@@ -36,7 +36,7 @@ interface TurnsPage {
   nextCursor: string | null;
 }
 
-/** A hinted first read ended without readable history; the user re-reads manually, nothing retries it. */
+/** A hinted read ended without readable history. No timer retries it. */
 export const INITIAL_HISTORY_UNAVAILABLE = "host/initial-history-unavailable";
 const INITIAL_HISTORY_MESSAGE =
   "Codex has not finished creating this conversation's history. Retry reading it.";

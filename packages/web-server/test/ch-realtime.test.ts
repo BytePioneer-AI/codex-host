@@ -1253,7 +1253,7 @@ it("ends every follower and refuses the cached empty page when a background re-r
   const draft = await rpc.dispatch("session/create", { args: { request: { cwd: root } } });
   assert.ok(draft.ok);
   const sessionId = (draft.value as { sessionId: string }).sessionId;
-  void rpc.dispatch("session/prompt", {
+  const submission = rpc.dispatch("session/prompt", {
     args: { request: { sessionId, requestId: "first", content: [{ type: "text", text: "hi" }] } },
   });
   await wait(() => [...host.threads.keys()].some((id) => id.startsWith("native-created-")));
@@ -1264,21 +1264,62 @@ it("ends every follower and refuses the cached empty page when a background re-r
   const failures: string[] = [];
   const quietSink = () => {
     const base = sink().sink;
-    return { ...base, fail: (code: string) => failures.push(code) } as StreamSink;
+    return {
+      ...base,
+      fail(code: string) {
+        failures.push(code);
+        base.end();
+      },
+    } as StreamSink;
   };
   await follow(args, quietSink());
   await follow(args, quietSink());
 
   const snapshot = host.snapshot.bind(host);
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  let holdRead = false;
+  let reading = false;
   host.snapshot = async (id, options) => {
-    if (options?.nativeFirstHistory === "turnSeen")
+    if (options?.nativeFirstHistory === "turnSeen") {
+      if (holdRead) {
+        reading = true;
+        await release.promise;
+      }
       throw new RpcError("host/rejected", "unreadable", { hostCode: -32603 });
+    }
     return snapshot(id, options);
   };
   Object.assign(host.realtime, { snapshot: host.snapshot });
-  sessions["noteTurnSeen"](threadId);
+  const control = sink();
+  t.after(() => control.sink.end());
+  await defined(streams.endpoints.get("session/control"))({}, control.sink);
+  host.changed(threadId, "turn/started");
   await follow(args, quietSink());
   await wait(() => failures.length >= 3);
   assert.ok(failures.every((code) => code === "host/initial-history-unavailable"));
-  await assert.rejects(follow(args, quietSink()), { code: "host/initial-history-unavailable" });
+  const failed = quietSink();
+  await assert.rejects(follow(args, failed), { code: "host/initial-history-unavailable" });
+  failed.end();
+
+  const history = () =>
+    control.frames
+      .map((frame) => frame as { sessionId?: string; key?: string; value?: unknown })
+      .filter((frame) => frame.sessionId === threadId && frame.key === "codexhostInitialHistory")
+      .map((frame) => frame.value);
+  assert.deepEqual(history(), ["accepted"]);
+  // Completion can race an item-triggered read that still sees the old, unreadable page.
+  holdRead = true;
+  host.changed(threadId, "item/started");
+  await wait(() => reading);
+  Object.assign(host.realtime, { snapshot });
+  gate.resolve();
+  assert.ok((await submission).ok);
+  release.resolve();
+  await wait(() => history().includes("ready"));
+  const reopened = sink();
+  await follow(args, reopened.sink);
+  assert.match(JSON.stringify(reopened.frames), /CH response: hi/);
+  assert.deepEqual(history(), ["accepted", "ready"]);
+  assert.equal(host.requests.filter(({ method }) => method === "turn/start").length, 1);
 });

@@ -1,4 +1,5 @@
 /** Per-Thread Web gateway state, keyed once by canonical Thread id. */
+import { WEB_INITIAL_HISTORY_PROJECTION } from "@codexhost/shared-contracts";
 import type { ChThreadHistory } from "./ch-thread-history.ts";
 import { isRecord, threadSidebar } from "./ch-thread-time.ts";
 import type { WebGroupsSidebarVisibility } from "./group-sidebar-visibility.ts";
@@ -111,6 +112,35 @@ export class WebThreadStates {
 
   view(id: string): ChThreadHistory | undefined {
     return this.states.get(id)?.view;
+  }
+
+  /** A Turn is known to exist: later empty or shell-only first pages are no longer a valid opening. */
+  noteTurnSeen(id: string): void {
+    const state = this.states.get(id);
+    if (!state?.nativeFirstHistory) return;
+    state.nativeFirstHistory = "turnSeen";
+    const log = state.view?.log;
+    if (log?.projections[WEB_INITIAL_HISTORY_PROJECTION] === "waiting")
+      log.setProjection(WEB_INITIAL_HISTORY_PROJECTION, "accepted");
+  }
+
+  /** Only retry an accepted first Turn whose history reader has already failed. */
+  awaitingFirstHistory(id: string): boolean {
+    const state = this.states.get(id);
+    return (
+      state?.nativeFirstHistory === "turnSeen" &&
+      state.view?.log.projections[WEB_INITIAL_HISTORY_PROJECTION] === "accepted"
+    );
+  }
+
+  /** A validated, nonempty page lets failed readers follow again. */
+  finishFirstHistory(id: string): void {
+    const state = this.states.get(id);
+    if (!state?.nativeFirstHistory) return;
+    delete state.nativeFirstHistory;
+    const log = state.view?.log;
+    if (log && log.projections[WEB_INITIAL_HISTORY_PROJECTION] !== undefined)
+      log.setProjection(WEB_INITIAL_HISTORY_PROJECTION, "ready");
   }
 
   harnessId(id: string): string | undefined {

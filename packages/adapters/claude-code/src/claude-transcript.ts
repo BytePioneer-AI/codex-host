@@ -25,13 +25,11 @@ async function existingFile(file: string): Promise<boolean> {
   }
 }
 
-export async function findClaudeTranscript(input: {
-  cwd: string;
-  environment: NodeJS.ProcessEnv;
-  sessionId: string;
-}): Promise<string | null> {
+async function findProjectFile(
+  input: { cwd: string; environment: NodeJS.ProcessEnv },
+  name: string,
+): Promise<string | null> {
   const projectsDirectory = path.join(configDirectory(input.environment), "projects");
-  const name = `${input.sessionId}.jsonl`;
   const expected = path.join(projectsDirectory, projectDirectoryName(input.cwd), name);
   if (await existingFile(expected)) return expected;
 
@@ -46,6 +44,14 @@ export async function findClaudeTranscript(input: {
     if (await existingFile(candidate)) return candidate;
   }
   return null;
+}
+
+export function findClaudeTranscript(input: {
+  cwd: string;
+  environment: NodeJS.ProcessEnv;
+  sessionId: string;
+}): Promise<string | null> {
+  return findProjectFile(input, `${input.sessionId}.jsonl`);
 }
 
 async function* transcriptLines(transcript: string): AsyncGenerator<string> {
@@ -91,7 +97,26 @@ export async function readClaudeTranscript(input: {
   sessionId: string;
 }): Promise<unknown[] | null> {
   const transcript = await findClaudeTranscript(input);
-  if (!transcript) return null;
+  return transcript ? readTranscriptRecords(transcript, input.sessionId) : null;
+}
+
+/**
+ * Reads one Subagent's complete transcript. Parallel tool calls fork its parentUuid chain, and
+ * the Agent SDK's getSubagentMessages() returns a single branch without the other calls and results.
+ */
+export async function readClaudeSubagentTranscript(input: {
+  cwd: string;
+  environment: NodeJS.ProcessEnv;
+  sessionId: string;
+  nativeSubagentId: string;
+}): Promise<unknown[] | null> {
+  if (/[/\\]/u.test(input.nativeSubagentId)) return null;
+  const name = path.join(input.sessionId, "subagents", `agent-${input.nativeSubagentId}.jsonl`);
+  const transcript = await findProjectFile(input, name);
+  return transcript ? readTranscriptRecords(transcript, input.sessionId) : null;
+}
+
+async function readTranscriptRecords(transcript: string, sessionId: string): Promise<unknown[]> {
   const messages = new Map<string, Record<string, unknown>>();
   for await (const line of transcriptLines(transcript)) {
     if (line.trim().length === 0) continue;
@@ -109,7 +134,7 @@ export async function readClaudeTranscript(input: {
     ) {
       continue;
     }
-    messages.set(entry.uuid, { ...entry, session_id: input.sessionId });
+    messages.set(entry.uuid, { ...entry, session_id: sessionId });
   }
   return [...messages.values()];
 }

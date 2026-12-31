@@ -105,6 +105,31 @@ async function seedNativeSession(input: {
     await mkdir(subagentsDir, { recursive: true });
     const subUserUuid = randomUUID();
     const subAssistantUuid = randomUUID();
+    // Claude Code chains parallel calls to each other and every result to its own call.
+    const [firstCall, secondCall, firstResult, secondResult] = [
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+    ];
+    const parallelEntries = (
+      [
+        [firstCall, subUserUuid, "assistant", toolUse("read-a", "a.txt")],
+        [secondCall, firstCall, "assistant", toolUse("read-b", "b.txt")],
+        [firstResult, firstCall, "user", toolResult("read-a", "contents of a")],
+        [secondResult, secondCall, "user", toolResult("read-b", "contents of b")],
+      ] as const
+    ).map(([uuid, parent, role, content]) => ({
+      type: role,
+      uuid,
+      parentUuid: parent,
+      isSidechain: true,
+      agentId: input.subagent?.agentId,
+      cwd: input.cwd,
+      sessionId,
+      timestamp: new Date((timestampMs += 1_000)).toISOString(),
+      message: { role, content: [content] },
+    }));
     const subEntries = [
       {
         type: "user",
@@ -117,10 +142,11 @@ async function seedNativeSession(input: {
         timestamp: new Date((timestampMs += 1_000)).toISOString(),
         message: { role: "user", content: input.subagent.prompt },
       },
+      ...parallelEntries,
       {
         type: "assistant",
         uuid: subAssistantUuid,
-        parentUuid: subUserUuid,
+        parentUuid: secondResult,
         isSidechain: true,
         agentId: input.subagent.agentId,
         cwd: input.cwd,
@@ -140,6 +166,14 @@ async function seedNativeSession(input: {
   }
 
   return { sessionId, turnCheckpoints, transcriptPath };
+}
+
+function toolUse(id: string, file: string) {
+  return { type: "tool_use", id, name: "Read", input: { file_path: file } };
+}
+
+function toolResult(id: string, content: string) {
+  return { type: "tool_result", tool_use_id: id, content };
 }
 
 async function fileExists(target: string): Promise<boolean> {
@@ -253,6 +287,17 @@ describe("ClaudeCodeAdapter isolated CLAUDE_CONFIG_DIR", () => {
     expect(subagentSnapshot.ok).toBe(true);
     if (!subagentSnapshot.ok) throw new Error(subagentSnapshot.error.message);
     expect(subagentSnapshot.value.turns).toHaveLength(1);
+    expect(subagentSnapshot.value.turns[0]?.items).toMatchObject([
+      {
+        item: { output: { content: [{ text: "contents of a" }] } },
+        outcome: { status: "succeeded" },
+      },
+      {
+        item: { output: { content: [{ text: "contents of b" }] } },
+        outcome: { status: "succeeded" },
+      },
+      { item: { type: "agentMessage", text: "subagent answer" } },
+    ]);
 
     // Host process.env must remain untouched.
     expect(process.env.CLAUDE_CONFIG_DIR).toBe(hostConfigDir);

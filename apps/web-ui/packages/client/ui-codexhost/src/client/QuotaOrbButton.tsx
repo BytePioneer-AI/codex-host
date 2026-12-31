@@ -113,7 +113,7 @@ export function QuotaOrbButton({
       tabIndex={settingsOpen ? -1 : undefined}
       aria-haspopup="dialog"
       aria-expanded={popoverOpen}
-      aria-label={`${account.harnessName} ${t("usage.quota.remaining")} ${description}`}
+      aria-label={`${account.harnessName} ${account.deviceSources ? account.deviceSources + " · " : ""}${t("usage.quota.remaining")} ${description}`}
       onClick={onClick}
     >
       <span className={css.orbGauge} aria-hidden="true">

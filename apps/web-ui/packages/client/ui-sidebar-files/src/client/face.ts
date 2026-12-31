@@ -27,6 +27,7 @@ import type { WorkspaceFileWatchFrame } from "@deepseek-ai/dsh-api-workspace-fil
 import type { FileReferenceCandidate } from "@deepseek-ai/dsh-file-reference/types";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { DirectoryNode } from "./directory-node.ts";
+export { childPath } from "./root.ts";
 
 /**
  * Observe one directory without recursively watching its descendants.
@@ -109,20 +110,6 @@ export function createList(remote: WorkspaceFilesListRemote): ListWorkspaceDirec
   };
 }
 
-/**
- * The absolute path of one child entry.
- *
- * Joined with `/` whatever the parent's separators: the Host resolves mixed
- * separators, and the tree only needs a stable key.
- * @param parent - absolute path of the listed directory.
- * @param name - the entry's basename.
- * @returns the child's absolute path.
- */
-export function childPath(parent: string, name: string): string {
-  if (parent === ".") return name;
-  return `${parent.replace(/[/\\]+$/, "")}/${name}`;
-}
-
 /** The tree's injected business face, as the body receives it. */
 export interface FilesInjected {
   /** Refresh the open directory tree. @param tabId - owning tab. */
@@ -136,6 +123,18 @@ export interface FilesInjected {
    * @param signal - the tab record's lifetime.
    */
   readonly start: (tabId: TabId, root: string, signal: AbortSignal) => void;
+  /**
+   * Synchronize secondary source folder roots for a multi-root workspace on this tab.
+   */
+  readonly syncExtraRoots?: (
+    tabId: TabId,
+    extraRoots: readonly string[],
+    signal: AbortSignal,
+  ) => void;
+  /**
+   * Subscribe to the workspace's ordered source folder paths for this session.
+   */
+  readonly useWorkspaceRoots?: (cwd?: string) => readonly string[];
   /**
    * List one directory into the store.
    * @param tabId - the tab being drawn.
@@ -183,6 +182,7 @@ export function filesFace(
   list: ListWorkspaceDirectory,
   watch: WatchWorkspaceDirectory,
   searchPaths?: SearchWorkspacePaths,
+  workspaceRootsFor?: (sessionId: SessionId) => (cwd?: string) => readonly string[],
 ): (
   sessionId: SessionId,
   actions: BoundActions<ReturnType<typeof createFilesStore>>,
@@ -193,7 +193,8 @@ export function filesFace(
   ): FilesInjected => {
     /** Per tab, per absolute path: the listing generation a settlement must match; the latest request wins. */
     const generations = new Map<TabId, Map<string, number>>();
-    const roots = new Map<TabId, DirectoryNode>();
+    const primaryRoots = new Map<TabId, string>();
+    const roots = new Map<TabId, Map<string, DirectoryNode>>();
     const nextGeneration = (tabId: TabId, path: string): number => {
       const byPath = generations.get(tabId) ?? new Map<string, number>();
       generations.set(tabId, byPath);
@@ -218,66 +219,120 @@ export function filesFace(
         return result.ok ? result.value : undefined;
       });
     };
+    const createNode = (tabId: TabId, rootPath: string, signal: AbortSignal): DirectoryNode => {
+      const node = new DirectoryNode(
+        rootPath,
+        (path, lifetime) => load(tabId, path, lifetime),
+        (path, lifetime) => watch(sessionId, path, lifetime),
+        (path, error) => {
+          if (roots.get(tabId)?.get(rootPath) === node)
+            actions.failed(
+              tabId,
+              path,
+              new RemoteError(
+                "gateway/internal",
+                error instanceof Error ? error.message : String(error),
+                {},
+              ),
+            );
+        },
+        signal,
+      );
+      return node;
+    };
+    const closeTabNodes = (tabId: TabId): void => {
+      const tabNodes = roots.get(tabId);
+      if (tabNodes) {
+        for (const node of tabNodes.values()) void node.close();
+      }
+      roots.delete(tabId);
+      primaryRoots.delete(tabId);
+      generations.delete(tabId);
+    };
     return {
       refresh: (tabId) => {
-        void roots.get(tabId)?.refreshTree();
+        const tabNodes = roots.get(tabId);
+        if (!tabNodes) return;
+        for (const node of tabNodes.values()) void node.refreshTree();
       },
       setAutoRefresh: (tabId, enabled) => {
         actions.autoRefresh(tabId, enabled);
-        roots.get(tabId)?.setAutomatic(enabled);
+        const tabNodes = roots.get(tabId);
+        if (!tabNodes) return;
+        for (const node of tabNodes.values()) node.setAutomatic(enabled);
       },
       start(tabId, root, signal) {
-        const previous = roots.get(tabId);
-        if (signal.aborted || previous?.path === root) return;
-        if (previous === undefined) {
+        const previousPrimary = primaryRoots.get(tabId);
+        if (signal.aborted || previousPrimary === root) return;
+        if (previousPrimary === undefined) {
           signal.addEventListener(
             "abort",
             () => {
-              void roots.get(tabId)?.close();
-              roots.delete(tabId);
-              generations.delete(tabId);
+              closeTabNodes(tabId);
               actions.forget(tabId);
             },
             { once: true },
           );
         } else {
-          void previous.close();
-          generations.delete(tabId);
+          closeTabNodes(tabId);
         }
         actions.start(tabId, root);
-        const node = new DirectoryNode(
-          root,
-          (path, lifetime) => load(tabId, path, lifetime),
-          (path, lifetime) => watch(sessionId, path, lifetime),
-          (path, error) => {
-            if (roots.get(tabId) === node)
-              actions.failed(
-                tabId,
-                path,
-                new RemoteError(
-                  "gateway/internal",
-                  error instanceof Error ? error.message : String(error),
-                  {},
-                ),
-              );
-          },
-          signal,
-        );
-        roots.set(tabId, node);
+        const node = createNode(tabId, root, signal);
+        const tabNodes = new Map<string, DirectoryNode>([[root, node]]);
+        roots.set(tabId, tabNodes);
+        primaryRoots.set(tabId, root);
         node.open();
+      },
+      syncExtraRoots(tabId, extraRoots, signal) {
+        if (signal.aborted) return;
+        const primary = primaryRoots.get(tabId);
+        const tabNodes = roots.get(tabId);
+        if (primary === undefined || tabNodes === undefined) return;
+        const desired = new Set(extraRoots.filter((entry) => entry !== "" && entry !== primary));
+        for (const [existingPath, node] of [...tabNodes.entries()]) {
+          if (existingPath === primary || desired.has(existingPath)) continue;
+          void node.close();
+          tabNodes.delete(existingPath);
+          actions.pruneRoot(tabId, existingPath, [primary, ...desired]);
+        }
+        for (const extraPath of desired) {
+          if (tabNodes.has(extraPath)) continue;
+          actions.ensureExpanded(tabId, extraPath);
+          const node = createNode(tabId, extraPath, signal);
+          tabNodes.set(extraPath, node);
+          node.open();
+        }
       },
       load: (tabId, path, signal) => {
         void load(tabId, path, signal);
       },
       toggle(tabId, parentPath, path, expanded, signal) {
         if (signal.aborted) return;
-        const root = roots.get(tabId);
-        if (root === undefined) return;
-        const parent = root.find(parentPath);
+        const tabNodes = roots.get(tabId);
+        if (tabNodes === undefined) return;
+        // Top-level root header toggle in multi-root mode.
+        if (parentPath === "" && tabNodes.has(path)) {
+          actions.toggled(tabId, path);
+          return;
+        }
+        let ownerRoot: DirectoryNode | undefined;
+        let parent: DirectoryNode | undefined;
+        for (const rootNode of tabNodes.values()) {
+          const found = rootNode.find(parentPath);
+          if (found !== undefined) {
+            ownerRoot = rootNode;
+            parent = found;
+            break;
+          }
+        }
         if (parent === undefined && !expanded.includes(parentPath)) return;
         const collapsing = expanded.includes(path);
         const next = collapsing ? expanded.filter((value) => value !== path) : [...expanded, path];
-        root.setExpanded(next);
+        if (ownerRoot !== undefined) {
+          ownerRoot.setExpanded(next);
+        } else {
+          for (const rootNode of tabNodes.values()) rootNode.setExpanded(next);
+        }
         if (collapsing) void parent?.collapse(path);
         else parent?.expand(path, next);
         actions.toggled(tabId, path);
@@ -286,6 +341,11 @@ export function filesFace(
         ? {}
         : {
             searchPaths: (query, signal) => searchPaths(sessionId, query, signal),
+          }),
+      ...(workspaceRootsFor === undefined
+        ? {}
+        : {
+            useWorkspaceRoots: workspaceRootsFor(sessionId),
           }),
     };
   };

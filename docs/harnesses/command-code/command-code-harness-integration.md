@@ -53,12 +53,13 @@ Command Code 的 Taste 由原生 CLI 管理，插件原样沿用，不强制关�
 ## 错误、用量与关闭
 
 - ACP 错误与原生错误统一归一化：未认证（`-32000` 或认证消息）→ `authenticationRequired`；额度/积分不足→ `quotaExhausted`；429→ `rateLimited`；`-32602`→ `invalidRequest`；`-32601`→ `unsupported`；未知 Session→ `sessionNotFound`；并发 Prompt→ `sessionBusy`；超时或 5xx→可重试 `unavailable`；其余保留脱敏后的原生消息。
-- 会话用量来自 ACP `usage_update`：显示有效的已用上下文与窗口 Token，以及带 `costSource: "native"` 的 USD 成本；缺失或无效字段省略。没有请求级计量、缓存率、全局用量统计或账号额度。
+- 会话用量来自 ACP `usage_update`：显示有效的已用上下文与窗口 Token，以及带 `costSource: "native"` 的 USD 成本；缺失或无效字段省略。没有请求级计量、缓存率或全局用量统计。
+- 账号额度使用当前活跃凭据，通过只读的 Command Code 账单接口读取。额度卡片展示服务端返回的 5 小时和周窗口，以及可用余额。已验证的 Go 套餐显示 10 积分月度窗口，重置时间来自订阅周期。其他套餐只展示已知余额和窗口，不推算未返回的月度上限。
 - `close` 幂等：取消待决交互与进行中的 Turn、尝试原生 `session/close`、关闭子进程并结束输出流。
 
 ## 不支持的能力
 
-Fork、跨目录 Fork、回滚、会话导入、原生 Subagent 转写/委派卡片、自主 Turn、运行中插话（steer）、请求级计量、全局用量统计、账号额度、浏览器/终端站内登录流程均未提供。子代理任务只作为普通工具调用显示；Taste 由原生配置与文件管理，不是宿主可选项。
+Fork、跨目录 Fork、回滚、会话导入、原生 Subagent 转写/委派卡片、自主 Turn、运行中插话（steer）、请求级计量、全局用量统计、浏览器/终端站内登录流程均未提供。子代理任务只作为普通工具调用显示；Taste 由原生配置与文件管理，不是宿主可选项。
 
 ## 已知限制
 

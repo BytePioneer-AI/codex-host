@@ -1,8 +1,8 @@
 /** Global Back/Forward buttons beside the sidebar toggle. */
 import type { ReactNode } from "react";
 import clsx from "clsx";
-import { ChevronLeft, ChevronRight } from "lucide-react";
-import { Tooltip, type TooltipSide } from "@deepseek-ai/dsh-client-ui-primitives";
+import { AltArrowLeftIcon, AltArrowRightIcon } from "@solar-icons/react/linear";
+import { Tooltip, type TooltipSide, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { InjectFace, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SidebarRootInjected } from "./contract/slots.ts";
 import css from "./HistoryNavigation.module.css";
@@ -68,14 +68,14 @@ export function HistoryNavigation({
         backShortcut,
         canGoBack,
         goBack,
-        <ChevronLeft size={15} strokeWidth={1.7} aria-hidden="true" />,
+        <UiIcon icon={AltArrowLeftIcon} size={15} />,
       )}
       {button(
         t("history.forward"),
         forwardShortcut,
         canGoForward,
         goForward,
-        <ChevronRight size={15} strokeWidth={1.7} aria-hidden="true" />,
+        <UiIcon icon={AltArrowRightIcon} size={15} />,
       )}
     </div>
   );

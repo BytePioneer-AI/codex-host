@@ -38,7 +38,7 @@ describe("Hermes native installation", () => {
       "/chosen/hermes",
       ["update", "--yes", "--no-gateway-restart"],
       {},
-      300_000,
+      1_800_000,
     );
   });
 

@@ -50,6 +50,7 @@ describe.each(["last-Turn", "Fork-derived"] as const)("%s rollback preparation",
     const store = new MappingStore({ directory });
     const repository = new ExternalThreadRepository(store);
     const adapter = new FakeHarnessAdapter(harnessId);
+    Object.assign(adapter, { supportsAdditionalDirectories: true });
     const adapters = new Map<ExternalHarnessId, HarnessAdapter>([["pi", adapter]]);
     const runtime = new ExternalThreadRuntime({
       adapters,
@@ -88,6 +89,7 @@ describe.each(["last-Turn", "Fork-derived"] as const)("%s rollback preparation",
           transportModelId: "codexhost/pi-native",
           ephemeral: false,
           historyMode: "paginated",
+          runtimeWorkspaceRoots: ["/synthetic", "/additional"],
           ...(id === "target"
             ? {
                 forkSource: {
@@ -121,7 +123,14 @@ describe.each(["last-Turn", "Fork-derived"] as const)("%s rollback preparation",
           undefined,
           kind === "last-Turn",
         );
-        runtime.register({ record, session, sessionId: id, thread: { id }, turns: [] });
+        runtime.register({
+          record,
+          session,
+          sessionId: id,
+          thread: { id },
+          turns: [],
+          openDirectories: ["/additional"],
+        });
       }
       const resolved = await runtime.resolve("target");
       if (resolved.kind !== "external") throw new Error("Fixture target did not resolve");
@@ -147,12 +156,16 @@ describe.each(["last-Turn", "Fork-derived"] as const)("%s rollback preparation",
       });
 
       expect(open).toHaveBeenCalledWith(
-        expect.objectContaining({ kind: kind === "last-Turn" ? "rollbackLastTurn" : "fork" }),
+        expect.objectContaining({
+          kind: kind === "last-Turn" ? "rollbackLastTurn" : "fork",
+          additionalDirectories: ["/additional"],
+        }),
       );
       if (failure === "old close failed") {
         // Commit precedes replace: legacy close failure must not abandon the committed candidate.
         expect(result).toMatchObject({ ok: true });
         expect(runtime.get(target.id)?.session).toBe(candidate);
+        expect(runtime.get(target.id)?.openDirectories).toEqual(["/additional"]);
         expect(runtime.get(target.id)?.record).toEqual(await store.getThread(target.id));
         await expect(candidate.readSnapshot()).resolves.toMatchObject({ ok: true });
         const recovered = await runtime.resolve(target.id);

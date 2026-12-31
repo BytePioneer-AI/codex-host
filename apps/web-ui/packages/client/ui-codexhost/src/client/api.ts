@@ -12,6 +12,8 @@ import {
   CODEX_RESET_CREDITS_CONSUME_METHOD,
   DROPPED_FOLDER_RESOLVE_METHOD,
   GITHUB_STAR_ADD_METHOD,
+  ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
+  ANNUAL_REPORT_PROMPT_GET_METHOD,
   GITHUB_STAR_PROMPT_ACTION_METHOD,
   GITHUB_STAR_PROMPT_GET_METHOD,
   HARNESS_INSTALLATION_METHOD,
@@ -21,8 +23,11 @@ import {
   RELEASE_ANNOUNCEMENT_GET_METHOD,
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
+  VOICE_PREPARE_METHOD,
 } from "@codexhost/shared-contracts/constants";
 import type {
+  AnnualReportPromptGetParams,
+  AnnualReportPromptGetResult,
   CodexAccountListResult,
   CodexAccountUsageResult,
   CodexInstallationState,
@@ -38,6 +43,7 @@ import type {
   HarnessAccountInspectResult,
   HarnessAccountSourceListResult,
   HarnessCommandCatalog,
+  HarnessInspection,
   HarnessInstallationState,
   HarnessInstallationTask,
   HarnessPluginListResult,
@@ -52,6 +58,8 @@ import type {
   RelayMigrateToV2Params,
   RelayMigrateToV2Result,
   RemotePeerAddParams,
+  RemotePeerBindAccountParams,
+  RemotePeerBindAccountResult,
   RemotePeerCreateDirResult,
   RemotePeerCreateWorkspaceParams,
   RemotePeerDeleteWorkspaceParams,
@@ -85,10 +93,13 @@ import type {
   VoiceConfigUpdateParams,
   VoiceStatusResult,
   VoiceTranscribeResult,
+  WebAccessRouteKind,
   WebAccessState,
   WebBackgroundState,
   WebFileDiff,
+  WebRelaySelfUpdateResult,
   WebRelayState,
+  WebRelayV2Node,
   WebTailscaleState,
   WebThreadMarkdownResult,
   WebThreadTreeAttachResult,
@@ -96,15 +107,19 @@ import type {
 } from "@codexhost/shared-contracts";
 
 import type { RestoredQueuedMessage } from "@deepseek-ai/dsh-client-ui-conversation/client";
+import { composerSuggestionsEnabled } from "./composer-suggestions.ts";
 import type { DesktopScreenshotProgress } from "./desktop-screenshot.ts";
+import type { MobileApnsPreferences } from "./shell-notifications.ts";
 import { compactRelaySettings, type WebRelaySetSettings } from "./relay-v2-link.ts";
 import {
+  parseRemotePeerEditableResult,
   parseRemotePeerListResultWithSsh,
   parseRemotePeerSummaryWithSsh,
   parseSshInstallResult,
   parseSshListConfigHostsResult,
   parseSshTestResult,
   REMOTE_PEER_SSH_METHODS,
+  type RemotePeerEditableResult,
   type RemotePeerSshConnectParams,
   type RemotePeerSshRespondAuthParams,
   type RemotePeerSummaryWithSsh,
@@ -132,7 +147,11 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, args: Record<string, unknown>): Promise<T> {
+async function call<T>(
+  method: string,
+  args: Record<string, unknown>,
+  options?: { readonly signal?: AbortSignal; readonly keepalive?: boolean },
+): Promise<T> {
   const response = await fetch(`api/${method}`, {
     method: "POST",
     credentials: "same-origin",
@@ -143,6 +162,8 @@ async function call<T>(method: string, args: Record<string, unknown>): Promise<T
       method,
       payload: { args },
     }),
+    ...(options?.signal ? { signal: options.signal } : {}),
+    ...(options?.keepalive ? { keepalive: true } : {}),
   });
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
   const envelope = (await response.json()) as {
@@ -157,21 +178,76 @@ async function call<T>(method: string, args: Record<string, unknown>): Promise<T
   return envelope.result.value;
 }
 
+export const realtimeVoiceApi = {
+  start: (sessionId: string, voiceSessionId: string, sdp: string) =>
+    call<{ sdp: string }>("codexhost/realtimeVoice/start", { sessionId, voiceSessionId, sdp }),
+  stop: (sessionId: string, voiceSessionId: string) =>
+    call("codexhost/realtimeVoice/stop", { sessionId, voiceSessionId }, { keepalive: true }),
+};
+
 export class HostRpcError extends Error {
   constructor(
     message: string,
     readonly code?: number,
+    readonly data?: unknown,
   ) {
     super(message);
   }
 }
 
-async function callHostRpc<T>(
+const HOST_RPC_DEDUPE_METHODS = new Set<string>([
+  "codexhost/update/check",
+  GITHUB_STAR_PROMPT_GET_METHOD,
+  PROJECTLESS_WORKSPACE_GET_METHOD,
+  RELEASE_ANNOUNCEMENT_GET_METHOD,
+  "codexhost/account/list",
+  "codexhost/account/usage/inspect",
+  "codexhost/harness/accounts/sources",
+  "codexhost/harness/accounts/inspect",
+  "codexhost/harness/plugins/list",
+  HARNESS_INSTALLATION_METHOD,
+  CODEX_INSTALLATION_METHOD,
+]);
+
+interface InFlightHostRpc {
+  readonly controller: AbortController;
+  readonly promise: Promise<unknown>;
+  callers: number;
+}
+
+const inFlightHostRpcs = new Map<string, InFlightHostRpc>();
+
+function stableHostRpcKey(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((item) => stableHostRpcKey(item)).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entryValue]) => entryValue !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableHostRpcKey(v)}`).join(",")}}`;
+}
+
+function hostRpcDedupeKey(method: string, params: Record<string, unknown>): string | null {
+  if (!HOST_RPC_DEDUPE_METHODS.has(method)) return null;
+  if (params.refresh === true || params.force === true) return null;
+  if (
+    (method === HARNESS_INSTALLATION_METHOD || method === CODEX_INSTALLATION_METHOD) &&
+    params.action !== "check"
+  ) {
+    return null;
+  }
+  return `${method}\0${stableHostRpcKey(params)}`;
+}
+
+function abortReasonOf(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+}
+
+async function fetchHostRpc<T>(
   method: string,
   params: Record<string, unknown>,
   signal: AbortSignal,
   failureMessage: string,
-  priority: "high" | "low" | "auto" = "low",
+  priority: "high" | "low" | "auto",
 ): Promise<T> {
   const init: RequestInit & { priority?: "high" | "low" | "auto" } = {
     method: "POST",
@@ -185,12 +261,12 @@ async function callHostRpc<T>(
   const response = await fetch("api/ch/v1/rpc", init);
   let reply: {
     result?: T;
-    error?: { code?: number; message?: string };
+    error?: { code?: number; message?: string; data?: unknown };
   } | null = null;
   try {
     reply = (await response.json()) as {
       result?: T;
-      error?: { code?: number; message?: string };
+      error?: { code?: number; message?: string; data?: unknown };
     };
   } catch {
     reply = null;
@@ -199,15 +275,90 @@ async function callHostRpc<T>(
     throw new HostRpcError(
       reply?.error?.message ?? (response.ok ? failureMessage : `HTTP ${String(response.status)}`),
       typeof reply?.error?.code === "number" ? reply.error.code : undefined,
+      reply?.error?.data,
     );
   }
   return reply.result as T;
 }
 
-export async function checkHostUpdate(signal: AbortSignal): Promise<UpdateCheckResult> {
+async function callHostRpc<T>(
+  method: string,
+  params: Record<string, unknown>,
+  signal: AbortSignal,
+  failureMessage: string,
+  priority: "high" | "low" | "auto" = "low",
+): Promise<T> {
+  if (signal.aborted) {
+    throw abortReasonOf(signal);
+  }
+  const dedupeKey = hostRpcDedupeKey(method, params);
+  if (dedupeKey === null) {
+    return fetchHostRpc<T>(method, params, signal, failureMessage, priority);
+  }
+  let entry = inFlightHostRpcs.get(dedupeKey);
+  if (!entry) {
+    const controller = new AbortController();
+    const created: InFlightHostRpc = {
+      controller,
+      promise: Promise.resolve(),
+      callers: 0,
+    };
+    const promise = fetchHostRpc<T>(
+      method,
+      params,
+      controller.signal,
+      failureMessage,
+      priority,
+    ).finally(() => {
+      if (inFlightHostRpcs.get(dedupeKey) === created) {
+        inFlightHostRpcs.delete(dedupeKey);
+      }
+    });
+    Object.assign(created, { promise });
+    entry = created;
+    inFlightHostRpcs.set(dedupeKey, entry);
+  }
+  const active = entry;
+  active.callers += 1;
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      active.callers -= 1;
+      if (active.callers <= 0) {
+        if (inFlightHostRpcs.get(dedupeKey) === active) {
+          inFlightHostRpcs.delete(dedupeKey);
+        }
+        active.controller.abort(signal.reason);
+      }
+      reject(abortReasonOf(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    active.promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        resolve(value as T);
+      },
+      (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+export async function checkHostUpdate(
+  signal: AbortSignal,
+  options?: { readonly force?: boolean },
+): Promise<UpdateCheckResult> {
   return callHostRpc<UpdateCheckResult>(
     "codexhost/update/check",
-    {},
+    options?.force ? { force: true } : {},
     signal,
     "Update check failed",
   );
@@ -412,23 +563,13 @@ export async function getReleaseAnnouncement(
   signal: AbortSignal,
   params: ReleaseAnnouncementGetParams = {},
 ): Promise<ReleaseAnnouncementGetResult> {
-  const response = await fetch("api/ch/v1/rpc", {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      method: RELEASE_ANNOUNCEMENT_GET_METHOD,
-      params,
-    }),
+  return callHostRpc<ReleaseAnnouncementGetResult>(
+    RELEASE_ANNOUNCEMENT_GET_METHOD,
+    params as Record<string, unknown>,
     signal,
-  });
-  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
-  const reply = (await response.json()) as {
-    result?: ReleaseAnnouncementGetResult;
-    error?: { message?: string };
-  };
-  if (reply.error) throw new Error(reply.error.message ?? "Release announcement check failed");
-  return reply.result as ReleaseAnnouncementGetResult;
+    "Release announcement check failed",
+    "low",
+  );
 }
 
 export async function acknowledgeReleaseAnnouncement(version: string) {
@@ -447,6 +588,47 @@ export async function acknowledgeReleaseAnnouncement(version: string) {
   };
   if (reply.error)
     throw new Error(reply.error.message ?? "Release announcement acknowledge failed");
+}
+
+export async function getAnnualReportPrompt(
+  signal: AbortSignal,
+  params: AnnualReportPromptGetParams = {},
+): Promise<AnnualReportPromptGetResult> {
+  const response = await fetch("api/ch/v1/rpc", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      method: ANNUAL_REPORT_PROMPT_GET_METHOD,
+      params,
+    }),
+    signal,
+  });
+  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
+  const reply = (await response.json()) as {
+    result?: AnnualReportPromptGetResult;
+    error?: { message?: string };
+  };
+  if (reply.error) throw new Error(reply.error.message ?? "Annual report prompt check failed");
+  return reply.result as AnnualReportPromptGetResult;
+}
+
+export async function acknowledgeAnnualReportPrompt(year: number): Promise<void> {
+  const response = await fetch("api/ch/v1/rpc", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      method: ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
+      params: { year },
+    }),
+  });
+  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
+  const reply = (await response.json()) as {
+    error?: { message?: string };
+  };
+  if (reply.error)
+    throw new Error(reply.error.message ?? "Annual report prompt acknowledge failed");
 }
 
 const voiceStatusListeners = new Set<() => void>();
@@ -479,6 +661,10 @@ export const voiceApi = {
     return () => {
       voiceStatusListeners.delete(listener);
     };
+  },
+  /** Best effort; transcription works without it. */
+  prepare: (): void => {
+    void call(VOICE_PREPARE_METHOD, {}).catch(() => undefined);
   },
   transcribe: async (audio: Blob, signal: AbortSignal): Promise<VoiceTranscribeResult> => {
     const response = await fetch("api/voice/transcribe", {
@@ -716,8 +902,23 @@ export async function copyText(text: string): Promise<void> {
 }
 
 export const accessTokenApi = {
+  projectLink: (workspaceId: string, id: string) =>
+    call<{ url: string }>("codexhost/projectLink", { workspaceId, id }),
+  revokeProjectLink: async (id: string): Promise<void> => {
+    await call("codexhost/projectLinkRevoke", { id });
+  },
+  setProjectLinkRoute: async (route: WebAccessRouteKind | null): Promise<void> => {
+    await call("codexhost/projectSharingSet", { route });
+  },
+  setProjectSharing: async (enabled: boolean): Promise<void> => {
+    await call("codexhost/projectSharingSet", { enabled });
+  },
   relay: async (enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState> =>
     call<WebRelayState>("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
+  probeRelayNodes: async (options?: { force?: boolean }): Promise<WebRelayV2Node[]> =>
+    call<WebRelayV2Node[]>("codexhost/relayProbeV2Nodes", options?.force ? { force: true } : {}),
+  updateSelfHostedRelay: async (): Promise<WebRelaySelfUpdateResult> =>
+    call<WebRelaySelfUpdateResult>("codexhost/relayUpdateSelfHosted", {}),
   migrateToV2: async (params: RelayMigrateToV2Params = {}): Promise<RelayMigrateToV2Result> =>
     call<RelayMigrateToV2Result>(
       RELAY_MIGRATE_TO_V2_METHOD,
@@ -729,9 +930,14 @@ export const accessTokenApi = {
     call<WebBackgroundState["autostart"]>("codexhost/autostartSet", { enabled }),
   serve: async (enabled: boolean): Promise<{ state: WebTailscaleState; error?: string }> =>
     call<{ state: WebTailscaleState; error?: string }>("codexhost/tailscaleServeSet", { enabled }),
-  get: async (): Promise<WebAccessState> => call<WebAccessState>("codexhost/accessTokenGet", {}),
+  get: async (): Promise<WebAccessState> =>
+    call<WebAccessState>("codexhost/accessTokenGet", { includeProjectLinkRoute: true }),
+  activeRoutes: (signal: AbortSignal) =>
+    call<WebAccessRouteKind[]>("codexhost/accessRoutesGet", {}, { signal }),
   regenerate: async (): Promise<WebAccessState> => {
-    const next = await call<WebAccessState>("codexhost/accessTokenRegenerate", {});
+    const next = await call<WebAccessState>("codexhost/accessTokenRegenerate", {
+      includeProjectLinkRoute: true,
+    });
     const relayV2 = getRelayV2Global();
     if (
       typeof next.secret === "string" &&
@@ -749,15 +955,37 @@ export const accessTokenApi = {
 };
 
 export const pushApi = {
-  config: () => call<{ publicKey: string; subscriptions: number }>("codexhost/pushConfig", {}),
-  subscribe: (subscription: PushSubscriptionJSON) =>
+  config: (endpoint?: string) =>
+    call<{ publicKey: string; subscriptions: number; muteChildSessions: boolean }>(
+      "codexhost/pushConfig",
+      { endpoint },
+    ),
+  subscribe: (subscription: PushSubscriptionJSON, muteChildSessions?: boolean) =>
     call<{ subscribed: boolean }>("codexhost/pushSubscribe", {
+      muteChildSessions,
       subscription,
       userAgent: navigator.userAgent,
     }),
   unsubscribe: (endpoint: string) =>
     call<{ subscribed: boolean }>("codexhost/pushUnsubscribe", { endpoint }),
   test: (endpoint: string) => call<{ sent: number }>("codexhost/pushTest", { endpoint }),
+};
+
+export const apnsApi = {
+  register: (payload: {
+    deviceId: string;
+    alertToken?: string;
+    pushToStartToken?: string;
+    activityToken?: string;
+    environment: "production" | "sandbox";
+    gatewayUrl?: string;
+    preferences: MobileApnsPreferences;
+  }) =>
+    call<{ registered: true; devices: number; hostId?: string }>("codexhost/apnsRegister", payload),
+  unregister: (deviceId: string) =>
+    call<{ registered: false; devices: number }>("codexhost/apnsUnregister", { deviceId }),
+  test: (deviceId: string) =>
+    call<{ sent: number; reason?: string }>("codexhost/apnsTest", { deviceId }),
 };
 
 export const importApi = {
@@ -815,21 +1043,24 @@ export const sentMessageEditApi = {
   send: (sessionId: string, atSeq: number, text: string) =>
     call<{ status: "accepted" | "rejected" | "unconfirmed" | "reverted"; message?: string }>(
       "codexhost/editMessage",
-      { request: { sessionId, atSeq, text } },
+      {
+        request: { sessionId, atSeq, text, composerSuggestions: composerSuggestionsEnabled() },
+      },
     ),
 };
 
 /** In-place rewind withdraws the target Turn (and later Turns) and returns its text for composer refill. */
 export const messageRewindApi = {
-  rewind: (sessionId: string, atSeq: number) =>
+  rewind: (sessionId: string, atSeq: number, rangeId: string) =>
     call<{
       status: "rewound" | "rejected" | "unconfirmed";
+      reason?: "rangeChanged";
       text?: string;
       rpcId?: string;
       interrupted?: boolean;
       turnsRemoved?: number;
       message?: string;
-    }>("codexhost/rewindMessage", { request: { sessionId, atSeq } }),
+    }>("codexhost/rewindMessage", { request: { sessionId, atSeq, rangeId } }),
 };
 
 /** Cross-Harness context handoff: creates a new target Thread with packaged context. */
@@ -919,18 +1150,75 @@ function parseRemotePeerAddResult(value: unknown): {
   return rawPairing === undefined ? { peer } : { peer, pairing: rawPairing };
 }
 
+export type RemotePeerAvailabilityListener = (
+  availability: readonly (readonly [string, boolean])[],
+  options?: { readonly retryUnavailable?: boolean },
+) => void;
+
+let remotePeerAvailabilityListener: RemotePeerAvailabilityListener | undefined;
+let remotePeersListRequestSeq = 0;
+let remotePeersListAppliedSeq = 0;
+let remotePeersRetryUnavailableMinSeq = 0;
+
+/** Register the listener that syncs peer connectivity snapshots returned by `remotePeersApi.list()`. */
+export function setRemotePeerAvailabilityListener(
+  listener: RemotePeerAvailabilityListener | undefined,
+): () => void {
+  remotePeerAvailabilityListener = listener;
+  return () => {
+    if (remotePeerAvailabilityListener === listener) {
+      remotePeerAvailabilityListener = undefined;
+    }
+  };
+}
+
 export const remotePeersApi = {
-  list: async (options?: { refreshLatest?: boolean }) =>
-    parseRemotePeerListResultWithSsh(
-      await call<unknown>(
-        REMOTE_PEERS_METHODS.list,
-        options?.refreshLatest ? { refreshLatest: true } : {},
-      ),
+  list: async (options?: { refreshLatest?: boolean; retryUnavailable?: boolean }) => {
+    const requestSeq = (remotePeersListRequestSeq += 1);
+    if (options?.retryUnavailable && requestSeq > remotePeersRetryUnavailableMinSeq) {
+      remotePeersRetryUnavailableMinSeq = requestSeq;
+    }
+    let result: ReturnType<typeof parseRemotePeerListResultWithSsh>;
+    try {
+      result = parseRemotePeerListResultWithSsh(
+        await call<unknown>(
+          REMOTE_PEERS_METHODS.list,
+          options?.refreshLatest ? { refreshLatest: true } : {},
+        ),
+      );
+    } catch (error) {
+      if (remotePeersRetryUnavailableMinSeq === requestSeq) {
+        remotePeersRetryUnavailableMinSeq = 0;
+      }
+      throw error;
+    }
+    if (requestSeq > remotePeersListAppliedSeq) {
+      remotePeersListAppliedSeq = requestSeq;
+      const retryUnavailable =
+        remotePeersRetryUnavailableMinSeq > 0 && requestSeq >= remotePeersRetryUnavailableMinSeq;
+      if (retryUnavailable) {
+        remotePeersRetryUnavailableMinSeq = 0;
+      }
+      remotePeerAvailabilityListener?.(
+        result.peers.map(
+          (peer) => [peer.peerId, peer.enabled && peer.state === "connected"] as const,
+        ),
+        retryUnavailable ? { retryUnavailable: true } : undefined,
+      );
+    }
+    return result;
+  },
+  getEditable: async (peerId: string): Promise<RemotePeerEditableResult> =>
+    parseRemotePeerEditableResult(
+      await call<unknown>(REMOTE_PEERS_METHODS.getEditable, { peerId }),
     ),
   setLocalName: async (name: string | null): Promise<RemotePeerSetLocalNameResult> =>
     call<RemotePeerSetLocalNameResult>(REMOTE_PEERS_METHODS.setLocalName, { name }),
-  switchTarget: async (peerId: string): Promise<RemotePeerSwitchTargetResult> =>
-    call<RemotePeerSwitchTargetResult>(REMOTE_PEERS_METHODS.switchTarget, { peerId }),
+  switchTarget: async (
+    peerId: string,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<RemotePeerSwitchTargetResult> =>
+    call<RemotePeerSwitchTargetResult>(REMOTE_PEERS_METHODS.switchTarget, { peerId }, options),
   upgrade: async (input: RemotePeerUpgradeParams): Promise<RemotePeerUpgradeResult> =>
     call<RemotePeerUpgradeResult>(
       REMOTE_PEERS_METHODS.upgrade,
@@ -952,6 +1240,16 @@ export const remotePeersApi = {
     call<RemotePeerPairingReport>(REMOTE_PEERS_METHODS.syncLinks, input),
   enableRelay: async (input: RemotePeerEnableRelayParams): Promise<RemotePeerEnableRelayResult> =>
     call<RemotePeerEnableRelayResult>(REMOTE_PEERS_METHODS.enableRelay, input),
+  bindAccount: async (
+    input: RemotePeerBindAccountParams,
+    signal?: AbortSignal,
+  ): Promise<RemotePeerBindAccountResult> => {
+    const timeout = AbortSignal.timeout(60_000);
+    return call<RemotePeerBindAccountResult>(REMOTE_PEERS_METHODS.bindAccount, input, {
+      keepalive: input.action === "cancel",
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+  },
   listSshConfigHosts: async () =>
     parseSshListConfigHostsResult(await call<unknown>(REMOTE_PEER_SSH_METHODS.listConfigHosts, {})),
   testSsh: async (input: RemotePeerSshConnectParams) =>
@@ -1001,6 +1299,21 @@ export const remotePeersApi = {
     input: RemotePeerDeleteWorkspaceParams,
   ): Promise<RemotePeerWorkspaceMutationResult> =>
     call<RemotePeerWorkspaceMutationResult>(REMOTE_PEERS_METHODS.deleteWorkspace, input),
+};
+
+export const harnessInspectApi = {
+  inspect: async (params: {
+    harnessId: string;
+    cwd?: string;
+    hostId?: string;
+    refresh?: boolean;
+  }): Promise<HarnessInspection> =>
+    call<HarnessInspection>("codexhost/harness/inspect", {
+      harnessId: params.harnessId,
+      ...(params.cwd ? { cwd: params.cwd } : {}),
+      ...(params.hostId && params.hostId !== "local" ? { hostId: params.hostId } : {}),
+      ...(params.refresh ? { refresh: true } : {}),
+    }),
 };
 
 export const remoteDelegationApi = {

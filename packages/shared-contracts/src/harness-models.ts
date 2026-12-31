@@ -316,6 +316,8 @@ export const harnessSessionCapabilitiesSchema = z
      * Thread gets its latest plan again. Otherwise a plan stays with the Turn that made it.
      */
     persistentPlan: z.boolean().optional(),
+    /** The Harness itself predicts the user's next message, on request through `composerSuggestions`. */
+    composerSuggestions: z.boolean().optional(),
   })
   .strict();
 

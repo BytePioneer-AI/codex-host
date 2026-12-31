@@ -29,6 +29,7 @@ export type NewGroupThread = Pick<GroupMember, "harnessId"> & {
   title: string;
   role?: AgentRole | undefined;
   model?: AgentRole["model"];
+  storedModel?: boolean;
   thinkingOptionId?: AgentRole["thinkingOptionId"];
   permissionModeId?: HarnessPermissionModeId;
   projectlessWorkspace?: GroupProjectlessWorkspace | undefined;
@@ -136,11 +137,20 @@ export async function planGroupMember(
   if (input.handle && takenHandles.has(input.handle.toLowerCase()))
     throw invalid(`Group handle @${input.handle} is already taken or reserved`);
 
+  const takenNames = new Set([
+    ...RESERVED_MENTION_NAMES,
+    ...bound.map((m) => m.displayName.trim().toLowerCase()),
+    ...bound.map((m) => m.handle.toLowerCase()),
+  ]);
+
   const targetHostId = input.hostId;
   let role: AgentRole | undefined;
   let thread: MemberThread;
   let start: MemberPlan["start"];
   let initialCwd: string | undefined;
+  let snapshot: ThreadRoleSnapshot | undefined;
+  let displayName: string;
+  let handle: string;
   if (input.kind === "existing") {
     const candidateKey = groupMemberThreadKey(targetHostId, input.threadId);
     if (bound.some((m) => groupMemberThreadKey(m.hostId, m.threadId) === candidateKey))
@@ -161,6 +171,12 @@ export async function planGroupMember(
       throw new DelegationControlError("THREAD_NOT_FOUND", "Member Thread is unavailable");
     thread = existing;
     initialCwd = existing.cwd;
+    snapshot = thread.roleSnapshot;
+    displayName = uniqueDisplayName(
+      input.displayName ?? snapshot?.name ?? thread.harnessId,
+      takenNames,
+    );
+    handle = input.handle ?? newHandle(snapshot?.slug ?? thread.harnessId, takenHandles);
   } else {
     let harnessId: GroupMember["harnessId"];
     if (input.kind === "role") {
@@ -179,7 +195,16 @@ export async function planGroupMember(
         throw new DelegationControlError("ROLE_NOT_FOUND", `Role not found: ${input.roleSlug}`);
       harnessId = role.harnessId;
     } else harnessId = input.harnessId;
-    const title = input.displayName ?? role?.name ?? harnessId;
+    snapshot = role ? roleSnapshot(role) : undefined;
+    displayName = uniqueDisplayName(input.displayName ?? snapshot?.name ?? harnessId, takenNames);
+    handle = input.handle ?? newHandle(snapshot?.slug ?? harnessId, takenHandles);
+    const hasExplicitLabel = Boolean(input.displayName?.trim() || snapshot?.name?.trim());
+    const roomTitle = room.title.trim();
+    const title = hasExplicitLabel
+      ? displayName
+      : roomTitle
+        ? `${roomTitle} · ${displayName}`
+        : displayName;
     thread = { threadId: hostThreadIdSchema.parse(memberId), harnessId };
     initialCwd = input.cwd;
     if (targetHostId !== undefined) {
@@ -197,8 +222,9 @@ export async function planGroupMember(
           ...(input.kind === "role" ? { roleSlug: input.roleSlug } : {}),
           ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
           title,
-          model: input.model ?? role?.model,
-          thinkingOptionId: input.thinkingOptionId ?? role?.thinkingOptionId,
+          // Leave inherited values to the Peer that owns the Role and its catalog.
+          model: input.model,
+          thinkingOptionId: input.thinkingOptionId,
           ...(input.permissionModeId ? { permissionModeId: input.permissionModeId } : {}),
           ...(input.worktree === true
             ? { worktree: true, branch: `codexhost-group-${memberId}` }
@@ -229,6 +255,7 @@ export async function planGroupMember(
               title,
               role,
               model: input.model ?? role?.model,
+              ...(input.model === undefined && role?.model ? { storedModel: true } : {}),
               thinkingOptionId: input.thinkingOptionId ?? role?.thinkingOptionId,
               ...(input.permissionModeId ? { permissionModeId: input.permissionModeId } : {}),
               ...(room.projectlessWorkspace && input.cwd === undefined
@@ -240,17 +267,7 @@ export async function planGroupMember(
       };
     }
   }
-  const snapshot = role ? roleSnapshot(role) : thread.roleSnapshot;
   const note = input.note ?? (role?.description.trim() ? role.description : undefined);
-  const takenNames = new Set([
-    ...RESERVED_MENTION_NAMES,
-    ...bound.map((m) => m.displayName.trim().toLowerCase()),
-    ...bound.map((m) => m.handle.toLowerCase()),
-  ]);
-  const displayName = uniqueDisplayName(
-    input.displayName ?? snapshot?.name ?? thread.harnessId,
-    takenNames,
-  );
   const member: GroupMember = {
     memberId,
     threadId: thread.threadId,
@@ -260,7 +277,7 @@ export async function planGroupMember(
       ? { cwdPinned: true }
       : {}),
     harnessId: thread.harnessId,
-    handle: input.handle ?? newHandle(snapshot?.slug ?? thread.harnessId, takenHandles),
+    handle,
     displayName,
     ...(note === undefined ? {} : { note }),
     ...(snapshot ? { roleSlug: snapshot.slug, roleSnapshot: snapshot } : {}),

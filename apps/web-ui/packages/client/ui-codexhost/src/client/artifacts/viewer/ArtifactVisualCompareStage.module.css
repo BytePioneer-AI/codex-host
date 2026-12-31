@@ -1,0 +1,270 @@
+/* Shared Side-by-Side & Swipe Curtain visual comparison stage with frosted floating dock. */
+
+.root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.rootPending {
+  opacity: 0;
+}
+
+.surfaceWeb {
+  background: var(--dsw-specific-sidebar-fill);
+}
+
+.surfaceDiagram {
+  background-color: var(--dsw-specific-sidebar-fill);
+  background-image: radial-gradient(circle, var(--dsw-alias-border-l2) 0.85px, transparent 0.85px);
+  background-size: 20px 20px;
+}
+
+:global(body[data-ds-dark-theme]) .surfaceDiagram {
+  background-color: var(--dsw-alias-bg-base);
+}
+
+/* ---- Mode A: Side-by-Side equal columns ---- */
+
+.sideGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.sidePane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sidePane + .sidePane {
+  border-left: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+}
+
+.paneContent {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ---- Mode B: Swipe Curtain overlapping layers ---- */
+
+.swipeStage {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.swipeLayer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.swipeFromLayer {
+  clip-path: inset(0 calc(100% - var(--compare-split, 50%)) 0 0);
+}
+
+.swipeDragging .swipeLayer {
+  pointer-events: none;
+  user-select: none;
+}
+
+.dragShield {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  cursor: ew-resize;
+}
+
+/* Full-height hairline curtain divider + centered handle */
+
+.dividerRail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--compare-split, 50%);
+  z-index: 15;
+  width: 28px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ew-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.dividerLine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: var(--dsw-alias-brand-primary);
+  box-shadow: var(--dsw-shadow-lv1);
+  pointer-events: none;
+}
+
+.dividerHandle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 36px;
+  border-radius: var(--dsw-radius-pill);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-prominent-shadow);
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
+  pointer-events: none;
+}
+
+:global(body[data-ds-dark-theme]) .dividerHandle {
+  background: var(--dsw-alias-bg-layer-2);
+  border-color: var(--dsw-alias-border-l4);
+}
+
+.dividerRail:hover .dividerHandle,
+.swipeDragging .dividerHandle {
+  border-color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-brand-primary);
+}
+
+.swipeDragging .dividerHandle {
+  transform: scale(var(--dsw-press-scale));
+}
+
+.dividerRail:focus-visible .dividerHandle {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+
+/* Quiet frosted version badges */
+
+.versionChip {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--dsw-radius-pill);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-menu-surface-fill);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  box-shadow: var(--dsw-shadow-lv1);
+  pointer-events: none;
+  user-select: none;
+}
+
+.versionChipTarget {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, var(--dsw-alias-border-l2));
+  color: var(--dsw-alias-label-primary);
+}
+
+.targetDot {
+  width: 5px;
+  height: 5px;
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+  background: var(--dsw-alias-brand-primary);
+  flex: none;
+}
+
+.chipLeft {
+  left: 8px;
+  right: auto;
+}
+
+.chipRight {
+  left: auto;
+  right: 8px;
+}
+
+/* Frosted floating bottom dock */
+
+.dock {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 24px);
+  padding: 4px 6px;
+  border-radius: var(--dsw-radius-xl);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-menu-surface-fill);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  box-shadow: var(--dsw-elevation-prominent-shadow);
+  overflow-x: auto;
+}
+
+.dock :global(button) {
+  white-space: nowrap;
+  flex: none;
+}
+
+.dockDivider {
+  width: var(--dsw-hairline-width);
+  height: 16px;
+  background: var(--dsw-alias-border-l2);
+  flex: none;
+}
+
+@media (pointer: coarse) {
+  .dividerRail {
+    width: 44px;
+  }
+
+  .dock :global(button) {
+    min-height: 40px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dividerHandle {
+    transition: none;
+  }
+
+  .swipeDragging .dividerHandle {
+    transform: none;
+  }
+}

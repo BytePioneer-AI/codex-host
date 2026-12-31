@@ -22,7 +22,7 @@ const expectedTargets = [
 describe("release targets", () => {
   it("defines the complete release target matrix", () => {
     expect(supportedReleaseTargets()).toEqual(expectedTargets);
-    expect(NODE_VERSION).toBe("24.22.1");
+    expect(NODE_VERSION).toBe("24.24.0");
     expect(Object.values(RELEASE_TARGETS).map((target) => target.rustTarget)).toEqual([
       "aarch64-apple-darwin",
       "x86_64-apple-darwin",
@@ -67,6 +67,30 @@ describe("release targets", () => {
     expect(parseReleaseArguments(["--target", "linux-arm64"], "linux")).toMatchObject({
       help: false,
       target: { id: "linux-arm64" },
+      skipBuild: false,
+      reuseSharedJs: undefined,
+    });
+    expect(
+      parseReleaseArguments(
+        ["--target", "linux-x64", "--skip-build", "--reuse-shared-js", "build/shared-js"],
+        "linux",
+      ),
+    ).toMatchObject({
+      help: false,
+      target: { id: "linux-x64" },
+      skipBuild: true,
+      reuseSharedJs: "build/shared-js",
+    });
+    expect(
+      parseReleaseArguments(
+        ["--target=macos-arm64", "--reuse-shared-js=build/shared-js"],
+        "darwin",
+      ),
+    ).toMatchObject({
+      help: false,
+      target: { id: "macos-arm64" },
+      skipBuild: false,
+      reuseSharedJs: "build/shared-js",
     });
     expect(parseReleaseArguments(["--help"], "darwin")).toEqual({ help: true });
     expect(releaseUsage()).toContain("release:package");
@@ -77,6 +101,15 @@ describe("release targets", () => {
     expect(() =>
       parseReleaseArguments(["--target", "macos-arm64", "--target", "macos-x64"], "darwin"),
     ).toThrow("may only be provided once");
+    expect(() =>
+      parseReleaseArguments(
+        ["--target", "macos-arm64", "--reuse-shared-js", "a", "--reuse-shared-js=b"],
+        "darwin",
+      ),
+    ).toThrow("--reuse-shared-js may only be provided once");
+    expect(() =>
+      parseReleaseArguments(["--target", "macos-arm64", "--reuse-shared-js"], "darwin"),
+    ).toThrow("--reuse-shared-js requires a value");
     expect(() => parseReleaseArguments(["--output", "build"], "darwin")).toThrow(
       "unknown release option",
     );

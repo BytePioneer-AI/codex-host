@@ -1,3 +1,4 @@
+import { mkdir } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 import type {
   HarnessResult,
@@ -8,8 +9,19 @@ import type {
 import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
 import type { JsonObject } from "@codexhost/protocol-core";
-import { harnessIdSchema } from "@codexhost/shared-contracts";
+import {
+  harnessCommandDescriptorSchema,
+  harnessIdSchema,
+  hostTurnIdSchema,
+} from "@codexhost/shared-contracts";
 
+import { ExternalThreadQueue } from "../src/external-thread-queue.js";
+import {
+  FileExternalThreadQueueStore,
+  type PersistedExternalThreadQueue,
+  externalThreadQueuePath,
+} from "../src/external-thread-queue-store.js";
+import { formatUiCardsFirstTurnPrompt } from "../src/ui-cards-prompt.js";
 import {
   JsonLineCollector,
   closeFixture,
@@ -42,6 +54,115 @@ async function restartWithUnloadedPiThread() {
 }
 
 describe("External Thread follow-up queue", () => {
+  it.each(["unknown", "refused", "unwritable", "unwritable-command"])(
+    "protects a queued start across update recovery (%s)",
+    async (outcome) => {
+      const fixture = createFixture();
+      try {
+        const threadId = await startPiThread(fixture);
+        const session = fixture.adapter.sessions[0];
+        if (!session) throw new Error("Missing fake session");
+        const command = outcome === "unwritable-command";
+        const unwritable = outcome === "unwritable" || command;
+        const runCommand = vi.fn(async () => {
+          throw new Error("Unexpected dispatch");
+        });
+        if (command) {
+          const review = harnessCommandDescriptorSchema.parse({
+            id: "fake.review",
+            invocation: "/review",
+            label: "Review",
+            argumentMode: "text",
+          });
+          session.commands = {
+            list: async () => ({ ok: true, value: { commands: [review] } }),
+            execute: runCommand,
+          };
+        }
+        const files = new FileExternalThreadQueueStore(fixture.mappingStoreDirectory);
+        if (unwritable) {
+          // A directory at the queue file path makes atomic publication fail even as admin.
+          await mkdir(externalThreadQueuePath(fixture.mappingStoreDirectory, threadId), {
+            recursive: true,
+          });
+        }
+        const added = await fixture.host.handleClientRequest("thread/queue/add", {
+          threadId,
+          input: text(command ? "/review changes" : "deliver once"),
+          clientUserMessageId: "once",
+        });
+        const { id } = (added.result as { queuedSubmission: { id: string } }).queuedSubmission;
+        const execute = vi.spyOn(session, "execute");
+        let protectedAtDispatch = false;
+        execute.mockImplementationOnce(async () => {
+          const record = (await files.loadAll()).find((row) => row.threadId === threadId);
+          protectedAtDispatch = record?.blockedItemIds?.includes(id) === true;
+          if (outcome === "unknown") throw new Error("Lost reply");
+          return {
+            ok: false,
+            error: { code: "internalError", message: "Refused", retryable: false },
+          };
+        });
+        const result = await fixture.host.handleClientRequest("thread/queue/start", {
+          threadId,
+          queuedSubmissionId: id,
+        });
+        expect(result).toHaveProperty("error");
+        expect(runCommand).not.toHaveBeenCalled();
+        expect(execute).toHaveBeenCalledTimes(unwritable ? 0 : 1);
+        expect(protectedAtDispatch).toBe(!unwritable);
+        if (unwritable) {
+          expect(result).toMatchObject({
+            error: { code: -32072, message: "Cannot save queued input before starting" },
+          });
+          expect((await fixture.host.clientSnapshot(threadId)).queue?.items).toMatchObject([
+            { id },
+          ]);
+          return;
+        }
+        await closeFixture(fixture);
+        const restored = new ExternalThreadQueue({ persistence: files });
+        const recovery = await restored.loadFromPersistence({ autoResume: true });
+        expect(restored.snapshot(threadId).items).toMatchObject([{ id }]);
+        expect(recovery.autoStartThreadIds).toEqual(outcome === "unknown" ? [] : [threadId]);
+        await files.flush();
+      } finally {
+        await stopFixture(fixture);
+      }
+    },
+  );
+
+  it("waits for the refusal to persist and surfaces a failed retry", async () => {
+    const failedWrites: (PersistedExternalThreadQueue | null | undefined)[] = [];
+    let pending: PersistedExternalThreadQueue | null | undefined;
+    let full = false;
+    const queue = new ExternalThreadQueue({
+      persistence: {
+        loadAll: async () => [],
+        save: (_, record) => {
+          pending = structuredClone(record);
+        },
+        flush: async (threadId) => {
+          const record = pending;
+          pending = undefined;
+          if (full) {
+            failedWrites.push(threadId === "thread" ? record : undefined);
+            throw new Error("Disk full");
+          }
+        },
+      },
+    });
+    const item = queue.add("thread", text("send once"));
+    const guard = queue.guardStart("thread", item.id);
+    await guard.prepare();
+    guard.dispatch();
+    full = true;
+    await expect(Promise.resolve(guard.failed(true))).rejects.toMatchObject({ code: -32072 });
+    const released = { version: 1, threadId: "thread", items: [item], pausedReason: null };
+    expect(failedWrites).toEqual([released, released]);
+    expect(queue.head("thread")).toEqual(item);
+  });
+
   it.each(["alone", "later", "write"])("restores queue head (%s)", async (phase) => {
     const sharedHarnessEnablement = new HarnessEnablementStore();
     const enabled = { version: 1 as const, disabledIds: [] };
@@ -168,9 +289,13 @@ describe("External Thread follow-up queue", () => {
         codexhostQueueStartIfEmpty: true,
       });
       expect(added).toHaveProperty("result.queuedSubmission.clientUserMessageId", "new-message");
+      const uiHint = formatUiCardsFirstTurnPrompt({ dataDirectory: fixture.mappingStoreDirectory });
       await vi.waitFor(() =>
         expect(execute).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ type: "turn.start", input: text("new follow-up") }),
+          expect.objectContaining({
+            type: "turn.start",
+            input: text(`${uiHint}\n\nnew follow-up`),
+          }),
         ),
       );
       await vi.waitFor(async () =>
@@ -294,8 +419,12 @@ describe("External Thread follow-up queue", () => {
           queuedSubmissionId: laterItem.id,
         }),
       ).resolves.toHaveProperty("result.turn.id");
+      const uiHint = formatUiCardsFirstTurnPrompt({ dataDirectory: fixture.mappingStoreDirectory });
       expect(execute).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ type: "turn.start", input: text("later follow-up") }),
+        expect.objectContaining({
+          type: "turn.start",
+          input: text(`${uiHint}\n\nlater follow-up`),
+        }),
       );
       expect((await fixture.host.clientSnapshot(threadId)).queue?.items).toMatchObject([
         { clientUserMessageId: "earlier-message" },
@@ -911,6 +1040,113 @@ describe("External Thread follow-up queue", () => {
       await stopFixture(fixture);
     }
   });
+
+  it.each(["manual", "automatic", "send-now"])(
+    "advances the reordered head after an autonomous Turn interrupts queue admission (%s)",
+    async (mode) => {
+      const fixture = createFixture();
+      try {
+        const threadId = await startPiThread(fixture);
+        const session = fixture.adapter.sessions[0];
+        if (!session) throw new Error("Fake Session was not opened");
+        if (mode === "automatic") await startPiTurn(fixture, threadId);
+        for (const id of ["first", "second"]) {
+          await fixture.host.handleClientRequest("thread/queue/add", {
+            threadId,
+            input: text(id),
+            clientUserMessageId: id,
+          });
+        }
+        const [first, second] = (await fixture.host.clientSnapshot(threadId)).queue?.items ?? [];
+        if (!first || !second) throw new Error("Missing queued items");
+        const wake = hostTurnIdSchema.parse("queue-wake");
+        const execute = vi.spyOn(session, "execute");
+        execute.mockImplementationOnce(async () => {
+          await fixture.host.handleClientRequest("thread/queue/reorder", {
+            threadId,
+            queuedSubmissionIds: [second.id],
+          });
+          session.publishAutonomousTurn(wake, text("background"));
+          await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", wake));
+          return {
+            ok: false,
+            error: { code: "sessionBusy", message: "autonomous", retryable: true },
+          };
+        });
+        if (mode === "automatic") session.succeedTurn();
+        else if (mode === "send-now")
+          await fixture.host.handleClientRequest("codexhost/thread/queue/send-now", {
+            threadId,
+            itemId: first.id,
+          });
+        else await fixture.host.handleClientRequest("thread/queue/start", { threadId });
+        await vi.waitFor(async () => {
+          const queue = (await fixture.host.clientSnapshot(threadId)).queue;
+          expect(queue?.items.map((item) => item.clientUserMessageId)).toEqual(["first"]);
+          expect(queue?.pausedReason).toBeNull();
+        });
+        expect(execute.mock.calls.at(-1)?.[0]).toMatchObject({
+          type: "turn.start",
+          input: [{ text: expect.stringMatching(/second$/u) }],
+        });
+      } finally {
+        await stopFixture(fixture);
+      }
+    },
+  );
+
+  it.each(["thread/queue/start", "codexhost/thread/queue/send-now"])(
+    "pauses %s when refusal cleanup fails across an autonomous completion",
+    async (method) => {
+      const flush = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+      const fixture = createFixture({
+        queuePersistence: { loadAll: async () => [], save: () => {}, flush },
+      });
+      try {
+        const threadId = await startPiThread(fixture);
+        const session = fixture.adapter.sessions[0];
+        if (!session) throw new Error("Fake Session was not opened");
+        const added = await fixture.host.handleClientRequest("thread/queue/add", {
+          threadId,
+          input: text("keep me"),
+          clientUserMessageId: "queued",
+        });
+        const { id } = (added.result as { queuedSubmission: { id: string } }).queuedSubmission;
+        const cleanup = Promise.withResolvers<void>();
+        const write = Promise.withResolvers<void>();
+        vi.spyOn(session, "execute").mockImplementationOnce(async () => {
+          flush
+            .mockImplementationOnce(() => {
+              cleanup.resolve();
+              return write.promise;
+            })
+            .mockRejectedValueOnce(new Error("Disk full"));
+          return {
+            ok: false,
+            error: { code: "sessionBusy", message: "autonomous", retryable: true },
+          };
+        });
+        const response = fixture.host.handleClientRequest(method, {
+          threadId,
+          ...(method === "thread/queue/start" ? { queuedSubmissionId: id } : { itemId: id }),
+        });
+        await cleanup.promise;
+        const wake = hostTurnIdSchema.parse("queue-wake");
+        session.publishAutonomousTurn(wake, text("background"));
+        await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", wake));
+        write.reject(new Error("Disk full"));
+        expect(await response).toMatchObject({
+          error: { code: -32072, message: "Cannot save queued input after refusal" },
+        });
+        expect((await fixture.host.clientSnapshot(threadId)).queue).toMatchObject({
+          pausedReason: "failed",
+          items: [{ clientUserMessageId: "queued" }],
+        });
+      } finally {
+        await stopFixture(fixture);
+      }
+    },
+  );
 
   it("pauses the queue when turn.start returns sessionBusy without an autonomous Turn occupying the Thread", async () => {
     const fixture = createFixture();

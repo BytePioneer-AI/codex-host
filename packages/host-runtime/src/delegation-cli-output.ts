@@ -1,8 +1,9 @@
 import type { WatchSetSnapshot } from "./delegation-watch-set.js";
-import type {
-  HarnessAccountInspectResult,
-  HarnessModelRef,
-  SessionsRecycleResult,
+import {
+  encodeThreadLinkComponent,
+  type HarnessAccountInspectResult,
+  type HarnessModelRef,
+  type SessionsRecycleResult,
 } from "@codexhost/shared-contracts";
 
 import type { DelegationCliCommand } from "./delegation-cli-help.js";
@@ -58,7 +59,7 @@ function accountRow(inspection: HarnessAccountInspectResult): {
 function threadLink(threadId: string, hostId?: string): string {
   return hostId && hostId !== "local"
     ? remoteThreadLink(threadId, hostId)
-    : `codex://threads/${threadId}`;
+    : `codex://threads/${encodeThreadLinkComponent(threadId)}`;
 }
 
 function watchOutput(watch: DelegationStartResult["watch"] | ThreadSendMailboxResult["watch"]): {
@@ -144,7 +145,7 @@ function snapshotOutput(
 ): unknown {
   const common = {
     thread: snapshot.hostId
-      ? `thread://${snapshot.threadId}?hostId=${encodeURIComponent(snapshot.hostId)}`
+      ? remoteThreadLink(snapshot.threadId, snapshot.hostId)
       : threadLink(snapshot.threadId),
     harnessId: snapshot.harnessId,
     status: snapshot.status,

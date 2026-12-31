@@ -13,9 +13,47 @@ export const EXCLUDED_SELECTION = [
   "textarea",
 ].join(",");
 
+/** Editable inputs whose selections should never trigger response annotation actions. */
+const EDITABLE_SELECTION = "[contenteditable='true'], textarea, input";
+
+/**
+ * Non-prose UI chrome that routinely sits immediately adjacent to an answer body
+ * (turn-tail action rows/timestamps, buttons, aria-hidden labels). Overshooting a
+ * drag selection past the last line of an answer lands the DOM Range end inside or
+ * past these elements even though `user-select: none` prevents them from highlighting.
+ */
+const NON_SELECTABLE_CHROME = "[data-turn-tail], button, [aria-hidden='true']";
+
+function isNonSelectableChrome(el: Element): boolean {
+  if (el.closest(NON_SELECTABLE_CHROME) !== null) return true;
+  const view = el.ownerDocument.defaultView;
+  if (view === null) return false;
+  for (let cur: Element | null = el; cur !== null; cur = cur.parentElement) {
+    if (cur === el.ownerDocument.body || cur === el.ownerDocument.documentElement) break;
+    const style = view.getComputedStyle(cur);
+    const val = (style.userSelect || style.getPropertyValue("-webkit-user-select")).trim();
+    if (val === "none") return true;
+    if (val === "text" || val === "all" || val === "contain") return false;
+  }
+  return false;
+}
+
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
+const SHOW_ELEMENT = 1;
 const SHOW_TEXT = 4;
+const FILTER_ACCEPT = 1;
+const FILTER_REJECT = 2;
+const FILTER_SKIP = 3;
+
+export type ResolvedAnswerSelection =
+  | { readonly kind: "none" }
+  | {
+      readonly kind: "ready";
+      readonly host: Element;
+      readonly range: Range;
+      readonly streaming: boolean;
+    };
 
 /** Blocks whose edges are line breaks of their own, as Desktop's serializer reads them. */
 const BLOCK_TAGS = new Set([
@@ -38,6 +76,127 @@ export function isInsideAnnotationMark(element: Element | null, host: Element): 
     if (node.hasAttribute("data-annotation-mark")) return true;
   }
   return false;
+}
+
+function elementOfNode(node: Node): Element | null {
+  return node.nodeType === ELEMENT_NODE ? (node as Element) : node.parentElement;
+}
+
+/**
+ * Resolve a live browser selection against `[data-selection-answer]` hosts inside `root`.
+ *
+ * Browsers routinely place drag-selection endpoints on outer wrappers, on the zero-offset
+ * boundary of a following sibling, or inside non-prose chrome such as code-block toolbars
+ * and margin annotation marks even when every selected character belongs to a single answer.
+ * Walking only the text slices actually intersected by `range` recovers a tightly clamped
+ * range inside that single answer while still rejecting editable inputs, selections spanning
+ * multiple answers, or selections that include real prose outside the answer.
+ */
+export function resolveAnswerSelectionRange(root: Element, range: Range): ResolvedAnswerSelection {
+  if (range.collapsed) return { kind: "none" };
+  const startEl = elementOfNode(range.startContainer);
+  const endEl = elementOfNode(range.endContainer);
+  if (startEl?.closest(EDITABLE_SELECTION) != null) {
+    return { kind: "none" };
+  }
+  // If the drag ended inside an editable input/composer, allow clamping only when
+  // the selection started inside the transcript root (dragged downward past the
+  // last answer into the composer right below it).
+  if (endEl?.closest(EDITABLE_SELECTION) != null && (startEl === null || !root.contains(startEl))) {
+    return { kind: "none" };
+  }
+
+  const commonEl = elementOfNode(range.commonAncestorContainer);
+  if (commonEl === null) return { kind: "none" };
+  if (!root.contains(commonEl) && !commonEl.contains(root)) return { kind: "none" };
+  // Walk from `commonEl` (pruned by `range.intersectsNode`) so real prose outside `root`
+  // is still inspected and rejected before clamping benign edge bleed inside `root`.
+  const walkRoot = commonEl;
+
+  // When the entire selection sits inside a single text node, resolve directly without a walker.
+  if (range.startContainer.nodeType === TEXT_NODE && range.startContainer === range.endContainer) {
+    const textNode = range.startContainer as Text;
+    if (range.endOffset <= range.startOffset) return { kind: "none" };
+    const parent = textNode.parentElement;
+    if (parent === null || parent.closest(EXCLUDED_SELECTION) != null) return { kind: "none" };
+    const host = parent.closest("[data-selection-answer]");
+    if (host === null || !root.contains(host)) return { kind: "none" };
+    return {
+      kind: "ready",
+      host,
+      range: range.cloneRange(),
+      streaming: host.hasAttribute("data-selection-answer-streaming"),
+    };
+  }
+
+  const doc = root.ownerDocument;
+  const walker = doc.createTreeWalker(walkRoot, SHOW_ELEMENT | SHOW_TEXT, {
+    acceptNode(node) {
+      if (node.nodeType === ELEMENT_NODE) {
+        const el = node as Element;
+        if (el.matches(EXCLUDED_SELECTION)) return FILTER_REJECT;
+        if (!range.intersectsNode(el)) return FILTER_REJECT;
+        return FILTER_SKIP;
+      }
+      return range.intersectsNode(node) ? FILTER_ACCEPT : FILTER_SKIP;
+    },
+  });
+
+  let ownerHost: Element | null = null;
+  let firstNode: Text | null = null;
+  let firstOffset = 0;
+  let lastNode: Text | null = null;
+  let lastOffset = 0;
+
+  for (let next = walker.nextNode(); next !== null; next = walker.nextNode()) {
+    const textNode = next as Text;
+    if (textNode.length === 0) continue;
+    const sliceStart = textNode === range.startContainer ? range.startOffset : 0;
+    const sliceEnd = textNode === range.endContainer ? range.endOffset : textNode.length;
+    if (sliceEnd <= sliceStart) continue;
+
+    const parent = textNode.parentElement;
+    if (parent === null || parent.closest(EXCLUDED_SELECTION) != null) continue;
+
+    const host = parent.closest("[data-selection-answer]");
+    if (host === null || !root.contains(host)) {
+      // Non-selectable chrome (e.g. turn-tail timestamps, action buttons, status banners,
+      // or any `user-select: none` element) never counts as external selected prose.
+      if (isNonSelectableChrome(parent)) continue;
+      // Genuine non-whitespace selectable prose outside any answer means the selection crosses out of the answer.
+      if (textNode.data.slice(sliceStart, sliceEnd).trim() !== "") {
+        return { kind: "none" };
+      }
+      continue;
+    }
+
+    if (ownerHost !== null && ownerHost !== host) {
+      return { kind: "none" };
+    }
+    ownerHost = host;
+    if (firstNode === null) {
+      firstNode = textNode;
+      firstOffset = sliceStart;
+    }
+    lastNode = textNode;
+    lastOffset = sliceEnd;
+  }
+
+  if (ownerHost === null || firstNode === null || lastNode === null) {
+    return { kind: "none" };
+  }
+
+  const clamped = doc.createRange();
+  clamped.setStart(firstNode, firstOffset);
+  clamped.setEnd(lastNode, lastOffset);
+  return clamped.collapsed
+    ? { kind: "none" }
+    : {
+        kind: "ready",
+        host: ownerHost,
+        range: clamped,
+        streaming: ownerHost.hasAttribute("data-selection-answer-streaming"),
+      };
 }
 
 /** Project the selection using the same block and line boundaries as Desktop. */

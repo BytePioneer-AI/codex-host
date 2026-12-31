@@ -79,13 +79,28 @@ export async function fixtureCli() {
       DOUBAO_FIXTURE_SCENARIO: scenario,
     }),
     invocations: async (): Promise<
-      Array<{ argv: string[]; pid: number; delegation: string | null }>
+      Array<{
+        argv: string[];
+        pid: number;
+        delegation: string | null;
+        runtimeToken: string | null;
+        runtimeEndpoint: string | null;
+        cliPath: string | null;
+      }>
     > =>
       (await readFile(log, "utf8").catch(() => ""))
         .split("\n")
         .filter(Boolean)
         .map(
-          (line) => JSON.parse(line) as { argv: string[]; pid: number; delegation: string | null },
+          (line) =>
+            JSON.parse(line) as {
+              argv: string[];
+              pid: number;
+              delegation: string | null;
+              runtimeToken: string | null;
+              runtimeEndpoint: string | null;
+              cliPath: string | null;
+            },
         ),
     remove: () => rm(root, { recursive: true, force: true }),
   };

@@ -71,6 +71,10 @@ function hasText(data: AssistantChatData): data is FinalAssistantChatData {
   );
 }
 
+function isForkableTurnEndReason(kind: string): boolean {
+  return kind === "completed" || kind === "unknown" || kind === "max-tokens";
+}
+
 function tailData(context: ConversationNodeContext<TurnTailState>): TurnTailChatData | null {
   const end =
     context.state === undefined
@@ -89,23 +93,6 @@ function tailData(context: ConversationNodeContext<TurnTailState>): TurnTailChat
     )
     .sort((left, right) => left.finalNode.seq - right.finalNode.seq);
   const closing = finalized.findLast(hasText) ?? null;
-  let latestTranscriptSeq = finalized.at(-1)?.finalNode.seq;
-  for (const match of context.matches) {
-    const event = match.event;
-    const candidate =
-      event.type === "tool/call" ||
-      (event.type === "tool/result" && event.surfaceOp === "append") ||
-      (event.type === "turn/end" && event.data.reason.kind === "error") ||
-      event.type === "llm/retry"
-        ? event.seq
-        : undefined;
-    if (
-      candidate !== undefined &&
-      (latestTranscriptSeq === undefined || candidate > latestTranscriptSeq)
-    ) {
-      latestTranscriptSeq = candidate;
-    }
-  }
   const tokenUsage =
     context.start?.event.type === "turn/start"
       ? deriveTurnTokenUsage(context.matches.map((match) => match.event).filter(isSessionEvent))
@@ -115,7 +102,7 @@ function tailData(context: ConversationNodeContext<TurnTailState>): TurnTailChat
     seq: end.event.seq,
     time: end.event.time,
     closing,
-    branchUnavailable: closing === null || latestTranscriptSeq !== closing.finalNode.seq,
+    branchUnavailable: !isForkableTurnEndReason(end.event.data.reason.kind),
     ...(tokenUsage === undefined ? {} : { tokenUsage }),
   };
 }

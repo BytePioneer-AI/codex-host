@@ -142,7 +142,8 @@ internal abstract class NativeActivity : AppCompatActivity() {
         }
     }
 
-    private val notificationSettings = NotificationSettingsDialog(this)
+    protected val notificationSettings = NotificationSettingsDialog(this)
+    protected val launcherIconPicker by lazy { LauncherIconPicker(this) }
 
     internal fun showNotificationSettings() = notificationSettings.show()
 

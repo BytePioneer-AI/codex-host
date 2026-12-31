@@ -104,6 +104,103 @@ func ParseByteSize(raw string) (int64, error) {
 	return int64(scaled), nil
 }
 
+// ParseBandwidthRate parses a non-negative throughput rate into bytes per second.
+// Supports bit rates (bps, Kbps, Mbps, Gbps, b/s, Kb/s, Mb/s, Gb/s), byte rates
+// (B/s, KB/s, MB/s, GB/s, KiB/s, MiB/s, GiB/s, Bps, KBps, MBps, GBps), and plain
+// ParseByteSize byte-per-second values (e.g. "500KB", "0").
+func ParseBandwidthRate(raw string) (int64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "0" {
+		return 0, nil
+	}
+	if strings.HasPrefix(s, "-") {
+		return 0, fmt.Errorf("bandwidth rate %q must be non-negative", raw)
+	}
+
+	numEnd := 0
+	dotSeen := false
+	for numEnd < len(s) {
+		ch := s[numEnd]
+		if ch >= '0' && ch <= '9' {
+			numEnd++
+			continue
+		}
+		if ch == '.' && !dotSeen {
+			dotSeen = true
+			numEnd++
+			continue
+		}
+		break
+	}
+	if numEnd == 0 || (numEnd == 1 && s[0] == '.') {
+		return 0, fmt.Errorf("invalid bandwidth rate %q", raw)
+	}
+
+	numPart := s[:numEnd]
+	unitRaw := strings.TrimSpace(s[numEnd:])
+	if unitRaw == "" {
+		return ParseByteSize(s)
+	}
+
+	// Distinguish byte-per-second suffixes (e.g. KB/s, MB/s, MiB/s, MBps) from
+	// bit-per-second suffixes (e.g. Mbps, Kbps, Mb/s).
+	isBits := false
+	var mult float64
+	switch unitRaw {
+	case "bps", "b/s", "bit/s", "bits/s":
+		isBits, mult = true, 1
+	case "kbps", "Kbps", "kb/s", "Kb/s", "kbit/s", "Kbit/s":
+		isBits, mult = true, 1_000
+	case "mbps", "Mbps", "mb/s", "Mb/s", "mbit/s", "Mbit/s":
+		isBits, mult = true, 1_000_000
+	case "gbps", "Gbps", "gb/s", "Gb/s", "gbit/s", "Gbit/s":
+		isBits, mult = true, 1_000_000_000
+	case "Bps", "B/s":
+		mult = 1
+	case "KBps", "KB/s":
+		mult = 1_000
+	case "MBps", "MB/s":
+		mult = 1_000_000
+	case "GBps", "GB/s":
+		mult = 1_000_000_000
+	case "KiBps", "KiB/s":
+		mult = 1024
+	case "MiBps", "MiB/s":
+		mult = 1024 * 1024
+	case "GiBps", "GiB/s":
+		mult = 1024 * 1024 * 1024
+	default:
+		// Also accept case-insensitive byte/s forms like "kb/s" if not matched above,
+		// and fallback to ParseByteSize for plain byte sizes like "500KB" or "2MB".
+		lower := strings.ToLower(unitRaw)
+		if strings.HasSuffix(lower, "/s") {
+			trimmedUnit := strings.TrimSuffix(unitRaw, unitRaw[len(unitRaw)-2:])
+			return ParseByteSize(numPart + trimmedUnit)
+		}
+		return ParseByteSize(s)
+	}
+
+	f, err := strconv.ParseFloat(numPart, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
+		return 0, fmt.Errorf("invalid bandwidth rate %q", raw)
+	}
+	if f == 0 {
+		return 0, nil
+	}
+	bytesPerSec := f * mult
+	if isBits {
+		bytesPerSec /= 8
+	}
+	scaled := math.Round(bytesPerSec)
+	if scaled < 1 {
+		scaled = 1
+	}
+	if scaled > float64(math.MaxInt64) {
+		return 0, fmt.Errorf("bandwidth rate %q overflows int64", raw)
+	}
+	return int64(scaled), nil
+}
+
 // DisabledHostEntry records when and why a hostId was disabled via the admin API.
 type DisabledHostEntry struct {
 	Reason     string `json:"reason,omitempty"`
@@ -111,13 +208,14 @@ type DisabledHostEntry struct {
 }
 
 type persistedPolicyFile struct {
-	SchemaVersion     int                          `json:"schemaVersion"`
-	UpdatedAt         string                       `json:"updatedAt,omitempty"`
-	RateBytesPerSec   *int64                       `json:"rateBytesPerSec,omitempty"`
-	DailyQuotaBytes   *int64                       `json:"dailyQuotaBytes,omitempty"`
-	MonthlyQuotaBytes *int64                       `json:"monthlyQuotaBytes,omitempty"`
-	BillingDay        *int                         `json:"billingDay,omitempty"`
-	DisabledHosts     map[string]DisabledHostEntry `json:"disabledHosts,omitempty"`
+	SchemaVersion          int                          `json:"schemaVersion"`
+	UpdatedAt              string                       `json:"updatedAt,omitempty"`
+	RateBytesPerSec        *int64                       `json:"rateBytesPerSec,omitempty"`
+	DailyQuotaBytes        *int64                       `json:"dailyQuotaBytes,omitempty"`
+	AccountDailyQuotaBytes *int64                       `json:"accountDailyQuotaBytes,omitempty"`
+	MonthlyQuotaBytes      *int64                       `json:"monthlyQuotaBytes,omitempty"`
+	BillingDay             *int                         `json:"billingDay,omitempty"`
+	DisabledHosts          map[string]DisabledHostEntry `json:"disabledHosts,omitempty"`
 }
 
 type hostTokenBucket struct {
@@ -134,24 +232,27 @@ type PolicyManager struct {
 	dataDir string
 	nowFn   func() time.Time
 
-	defaultRate         int64
-	defaultDailyQuota   int64
-	defaultMonthlyQuota int64
-	defaultBillingDay   int
+	defaultRate              int64
+	defaultDailyQuota        int64
+	defaultAccountDailyQuota int64
+	defaultMonthlyQuota      int64
+	defaultBillingDay        int
 
-	rateAtomic         atomic.Int64
-	dailyQuotaAtomic   atomic.Int64
-	monthlyQuotaAtomic atomic.Int64
-	billingDayAtomic   atomic.Int64
+	rateAtomic              atomic.Int64
+	dailyQuotaAtomic        atomic.Int64
+	accountDailyQuotaAtomic atomic.Int64
+	monthlyQuotaAtomic      atomic.Int64
+	billingDayAtomic        atomic.Int64
 
 	saveMu sync.Mutex
 
-	mu                   sync.RWMutex
-	overrideRate         *int64
-	overrideDailyQuota   *int64
-	overrideMonthlyQuota *int64
-	overrideBillingDay   *int
-	disabledHosts        map[string]DisabledHostEntry
+	mu                        sync.RWMutex
+	overrideRate              *int64
+	overrideDailyQuota        *int64
+	overrideAccountDailyQuota *int64
+	overrideMonthlyQuota      *int64
+	overrideBillingDay        *int
+	disabledHosts             map[string]DisabledHostEntry
 
 	rlMu     sync.Mutex
 	limiters map[string]*hostTokenBucket
@@ -159,7 +260,12 @@ type PolicyManager struct {
 
 // NewPolicyManager initializes a PolicyManager with CLI defaults and loads persisted overrides if present.
 func NewPolicyManager(dataDir string, defaultRate, defaultDailyQuota, defaultMonthlyQuota int64, defaultBillingDay int, nowFn func() time.Time) (*PolicyManager, error) {
-	if defaultRate < 0 || defaultDailyQuota < 0 || defaultMonthlyQuota < 0 {
+	return NewPolicyManagerWithAccountQuota(dataDir, defaultRate, defaultDailyQuota, 0, defaultMonthlyQuota, defaultBillingDay, nowFn)
+}
+
+// NewPolicyManagerWithAccountQuota initializes a PolicyManager including the per-account daily quota default.
+func NewPolicyManagerWithAccountQuota(dataDir string, defaultRate, defaultDailyQuota, defaultAccountDailyQuota, defaultMonthlyQuota int64, defaultBillingDay int, nowFn func() time.Time) (*PolicyManager, error) {
+	if defaultRate < 0 || defaultDailyQuota < 0 || defaultAccountDailyQuota < 0 || defaultMonthlyQuota < 0 {
 		return nil, errors.New("policy limits must be non-negative")
 	}
 	if defaultBillingDay == 0 {
@@ -172,14 +278,15 @@ func NewPolicyManager(dataDir string, defaultRate, defaultDailyQuota, defaultMon
 		nowFn = time.Now
 	}
 	pm := &PolicyManager{
-		dataDir:             dataDir,
-		nowFn:               nowFn,
-		defaultRate:         defaultRate,
-		defaultDailyQuota:   defaultDailyQuota,
-		defaultMonthlyQuota: defaultMonthlyQuota,
-		defaultBillingDay:   defaultBillingDay,
-		disabledHosts:       make(map[string]DisabledHostEntry),
-		limiters:            make(map[string]*hostTokenBucket),
+		dataDir:                  dataDir,
+		nowFn:                    nowFn,
+		defaultRate:              defaultRate,
+		defaultDailyQuota:        defaultDailyQuota,
+		defaultAccountDailyQuota: defaultAccountDailyQuota,
+		defaultMonthlyQuota:      defaultMonthlyQuota,
+		defaultBillingDay:        defaultBillingDay,
+		disabledHosts:            make(map[string]DisabledHostEntry),
+		limiters:                 make(map[string]*hostTokenBucket),
 	}
 
 	if dataDir != "" {
@@ -200,6 +307,10 @@ func (p *PolicyManager) syncAtomicsLocked() {
 	if p.overrideDailyQuota != nil {
 		daily = *p.overrideDailyQuota
 	}
+	accountDaily := p.defaultAccountDailyQuota
+	if p.overrideAccountDailyQuota != nil {
+		accountDaily = *p.overrideAccountDailyQuota
+	}
 	monthly := p.defaultMonthlyQuota
 	if p.overrideMonthlyQuota != nil {
 		monthly = *p.overrideMonthlyQuota
@@ -210,6 +321,7 @@ func (p *PolicyManager) syncAtomicsLocked() {
 	}
 	p.rateAtomic.Store(rate)
 	p.dailyQuotaAtomic.Store(daily)
+	p.accountDailyQuotaAtomic.Store(accountDaily)
 	p.monthlyQuotaAtomic.Store(monthly)
 	p.billingDayAtomic.Store(int64(billingDay))
 }
@@ -229,6 +341,11 @@ func (p *PolicyManager) DailyQuotaBytes() int64 {
 	return p.dailyQuotaAtomic.Load()
 }
 
+// AccountDailyQuotaBytes returns the active per-account UTC daily traffic cap in bytes (0 = unlimited).
+func (p *PolicyManager) AccountDailyQuotaBytes() int64 {
+	return p.accountDailyQuotaAtomic.Load()
+}
+
 // MonthlyQuotaBytes returns the active node-wide UTC monthly traffic cap in bytes (0 = unlimited).
 func (p *PolicyManager) MonthlyQuotaBytes() int64 {
 	return p.monthlyQuotaAtomic.Load()
@@ -237,10 +354,11 @@ func (p *PolicyManager) MonthlyQuotaBytes() int64 {
 // Snapshot returns the currently active traffic protection limits.
 func (p *PolicyManager) Snapshot() PolicySnapshot {
 	return PolicySnapshot{
-		RateBytesPerSec:   p.RateBytesPerSec(),
-		DailyQuotaBytes:   p.DailyQuotaBytes(),
-		MonthlyQuotaBytes: p.MonthlyQuotaBytes(),
-		BillingDay:        p.BillingDay(),
+		RateBytesPerSec:        p.RateBytesPerSec(),
+		DailyQuotaBytes:        p.DailyQuotaBytes(),
+		AccountDailyQuotaBytes: p.AccountDailyQuotaBytes(),
+		MonthlyQuotaBytes:      p.MonthlyQuotaBytes(),
+		BillingDay:             p.BillingDay(),
 	}
 }
 
@@ -254,11 +372,20 @@ func (p *PolicyManager) UpdateLimits(rate, dailyQuota, monthlyQuota *int64, bill
 // If persistence fails, in-memory state remains untouched. When non-nil, onCommitted runs while
 // policy commits are serialized so dependent components observe the exact commit order.
 func (p *PolicyManager) UpdateLimitsAndRun(rate, dailyQuota, monthlyQuota *int64, billingDay *int, onCommitted func(PolicySnapshot)) (PolicySnapshot, error) {
+	return p.UpdateLimitsWithAccountAndRun(rate, dailyQuota, nil, monthlyQuota, billingDay, onCommitted)
+}
+
+// UpdateLimitsWithAccountAndRun persists candidate policy overrides (including accountDailyQuota)
+// to disk before publishing them in memory.
+func (p *PolicyManager) UpdateLimitsWithAccountAndRun(rate, dailyQuota, accountDailyQuota, monthlyQuota *int64, billingDay *int, onCommitted func(PolicySnapshot)) (PolicySnapshot, error) {
 	if rate != nil && *rate < 0 {
 		return PolicySnapshot{}, errors.New("rateBytesPerSec must be >= 0")
 	}
 	if dailyQuota != nil && *dailyQuota < 0 {
 		return PolicySnapshot{}, errors.New("dailyQuotaBytes must be >= 0")
+	}
+	if accountDailyQuota != nil && *accountDailyQuota < 0 {
+		return PolicySnapshot{}, errors.New("accountDailyQuotaBytes must be >= 0")
 	}
 	if monthlyQuota != nil && *monthlyQuota < 0 {
 		return PolicySnapshot{}, errors.New("monthlyQuotaBytes must be >= 0")
@@ -275,6 +402,7 @@ func (p *PolicyManager) UpdateLimitsAndRun(rate, dailyQuota, monthlyQuota *int64
 	p.mu.RLock()
 	nextRate := cloneInt64Ptr(p.overrideRate)
 	nextDaily := cloneInt64Ptr(p.overrideDailyQuota)
+	nextAccountDaily := cloneInt64Ptr(p.overrideAccountDailyQuota)
 	nextMonthly := cloneInt64Ptr(p.overrideMonthlyQuota)
 	nextBillingDay := cloneIntPtr(p.overrideBillingDay)
 	if rate != nil {
@@ -285,6 +413,10 @@ func (p *PolicyManager) UpdateLimitsAndRun(rate, dailyQuota, monthlyQuota *int64
 		v := *dailyQuota
 		nextDaily = &v
 	}
+	if accountDailyQuota != nil {
+		v := *accountDailyQuota
+		nextAccountDaily = &v
+	}
 	if monthlyQuota != nil {
 		v := *monthlyQuota
 		nextMonthly = &v
@@ -293,7 +425,7 @@ func (p *PolicyManager) UpdateLimitsAndRun(rate, dailyQuota, monthlyQuota *int64
 		v := *billingDay
 		nextBillingDay = &v
 	}
-	candidate := p.buildPersistedFileLocked(nextRate, nextDaily, nextMonthly, nextBillingDay, p.disabledHosts)
+	candidate := p.buildPersistedFileLocked(nextRate, nextDaily, nextAccountDaily, nextMonthly, nextBillingDay, p.disabledHosts)
 	p.mu.RUnlock()
 
 	if err := p.writePolicyFile(candidate); err != nil {
@@ -303,6 +435,7 @@ func (p *PolicyManager) UpdateLimitsAndRun(rate, dailyQuota, monthlyQuota *int64
 	p.mu.Lock()
 	p.overrideRate = nextRate
 	p.overrideDailyQuota = nextDaily
+	p.overrideAccountDailyQuota = nextAccountDaily
 	p.overrideMonthlyQuota = nextMonthly
 	p.overrideBillingDay = nextBillingDay
 	p.syncAtomicsLocked()
@@ -356,7 +489,7 @@ func (p *PolicyManager) DisableHost(hostID, reason string) (DisabledHostEntry, e
 		nextDisabled[k] = v
 	}
 	nextDisabled[hostID] = entry
-	candidate := p.buildPersistedFileLocked(p.overrideRate, p.overrideDailyQuota, p.overrideMonthlyQuota, p.overrideBillingDay, nextDisabled)
+	candidate := p.buildPersistedFileLocked(p.overrideRate, p.overrideDailyQuota, p.overrideAccountDailyQuota, p.overrideMonthlyQuota, p.overrideBillingDay, nextDisabled)
 	p.mu.RUnlock()
 
 	if err := p.writePolicyFile(candidate); err != nil {
@@ -385,7 +518,7 @@ func (p *PolicyManager) EnableHost(hostID string) error {
 			nextDisabled[k] = v
 		}
 	}
-	candidate := p.buildPersistedFileLocked(p.overrideRate, p.overrideDailyQuota, p.overrideMonthlyQuota, p.overrideBillingDay, nextDisabled)
+	candidate := p.buildPersistedFileLocked(p.overrideRate, p.overrideDailyQuota, p.overrideAccountDailyQuota, p.overrideMonthlyQuota, p.overrideBillingDay, nextDisabled)
 	p.mu.RUnlock()
 
 	if err := p.writePolicyFile(candidate); err != nil {
@@ -401,12 +534,17 @@ func (p *PolicyManager) EnableHost(hostID string) error {
 // WaitRate paces n bytes for hostID according to the active per-host token bucket.
 // It returns (true, nil) if the caller had to wait due to rate limiting, or (false, ctx.Err()) on cancellation.
 func (p *PolicyManager) WaitRate(ctx context.Context, hostID string, n int64) (bool, error) {
-	rate := p.RateBytesPerSec()
-	if rate <= 0 || n <= 0 || hostID == "" {
+	return p.WaitRateWithLimit(ctx, hostID, p.RateBytesPerSec(), n)
+}
+
+// WaitRateWithLimit paces n bytes for subject according to an explicit rate limit in bytes/sec.
+// When rate <= 0, no rate limiting is applied.
+func (p *PolicyManager) WaitRateWithLimit(ctx context.Context, subject string, rate, n int64) (bool, error) {
+	if rate <= 0 || n <= 0 || subject == "" {
 		return false, nil
 	}
 
-	b := p.getOrCreateLimiter(hostID, rate)
+	b := p.getOrCreateLimiter(subject, rate)
 
 	b.mu.Lock()
 	now := p.nowFn()
@@ -453,7 +591,7 @@ func (p *PolicyManager) WaitRate(ctx context.Context, hostID string, n int64) (b
 		// Refund this cancelled frame's reservation so unsent bytes do not penalize subsequent traffic.
 		b.mu.Lock()
 		cancelNow := p.nowFn()
-		curRate := p.RateBytesPerSec()
+		curRate := rate
 		if curRate <= 0 {
 			curRate = b.lastRate
 		}
@@ -538,6 +676,10 @@ func (p *PolicyManager) loadFromDisk() error {
 		v := *f.DailyQuotaBytes
 		p.overrideDailyQuota = &v
 	}
+	if f.AccountDailyQuotaBytes != nil && *f.AccountDailyQuotaBytes >= 0 {
+		v := *f.AccountDailyQuotaBytes
+		p.overrideAccountDailyQuota = &v
+	}
 	if f.MonthlyQuotaBytes != nil && *f.MonthlyQuotaBytes >= 0 {
 		v := *f.MonthlyQuotaBytes
 		p.overrideMonthlyQuota = &v
@@ -554,14 +696,15 @@ func (p *PolicyManager) loadFromDisk() error {
 	return nil
 }
 
-func (p *PolicyManager) buildPersistedFileLocked(rate, daily, monthly *int64, billingDay *int, disabled map[string]DisabledHostEntry) persistedPolicyFile {
+func (p *PolicyManager) buildPersistedFileLocked(rate, daily, accountDaily, monthly *int64, billingDay *int, disabled map[string]DisabledHostEntry) persistedPolicyFile {
 	f := persistedPolicyFile{
-		SchemaVersion:     policySchemaVersion,
-		UpdatedAt:         p.nowFn().UTC().Format(time.RFC3339),
-		RateBytesPerSec:   cloneInt64Ptr(rate),
-		DailyQuotaBytes:   cloneInt64Ptr(daily),
-		MonthlyQuotaBytes: cloneInt64Ptr(monthly),
-		BillingDay:        cloneIntPtr(billingDay),
+		SchemaVersion:          policySchemaVersion,
+		UpdatedAt:              p.nowFn().UTC().Format(time.RFC3339),
+		RateBytesPerSec:        cloneInt64Ptr(rate),
+		DailyQuotaBytes:        cloneInt64Ptr(daily),
+		AccountDailyQuotaBytes: cloneInt64Ptr(accountDaily),
+		MonthlyQuotaBytes:      cloneInt64Ptr(monthly),
+		BillingDay:             cloneIntPtr(billingDay),
 	}
 	if len(disabled) > 0 {
 		f.DisabledHosts = make(map[string]DisabledHostEntry, len(disabled))

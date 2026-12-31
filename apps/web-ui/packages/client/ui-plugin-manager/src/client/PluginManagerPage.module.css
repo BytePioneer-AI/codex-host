@@ -32,9 +32,9 @@
 }
 
 /* macOS hiddenInset titlebar: the frame's top clearance keeps the head below
-   the window's top strip in both sidebar states so it never jumps, and the head
-   owns the window drag over its own box — clearance included — so this page's
-   top strip drags without a frame band. */
+   the floating top strip when the sidebar column is hidden (0px when expanded),
+   and the head owns the window drag over its own box — clearance included — so
+   this page's top strip drags without a frame band. */
 :global([data-platform="darwin"]) .pageHead {
   padding-top: calc(28px + var(--dsh-frame-top-clearance, 0px));
 }
@@ -219,7 +219,7 @@
   /* The hover surface reaches 8px past the content on both sides while the
      row's content stays aligned with the page header. */
   margin: 0 -8px;
-  border-radius: var(--dsw-radius-xl);
+  border-radius: var(--dsw-alias-settings-card-radius, var(--dsw-radius-md));
   /* The page itself scrolls on the base surface. Anything that scrolls inside
      a card draws the l2 thumb (ui-theme styles/scrollbar.css rebinding contract). */
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
@@ -307,7 +307,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  border-radius: var(--dsw-radius-xl);
+  border-radius: var(--dsw-alias-settings-card-radius, var(--dsw-radius-md));
 }
 
 .cardOpen:focus-visible {

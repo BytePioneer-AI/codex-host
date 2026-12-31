@@ -66,6 +66,84 @@ describe("Renderer CDP Control Session", () => {
     ).toBeNull();
   });
 
+  it("prefers exact primary windows over initialRoute conversation windows", () => {
+    const primary = target("page-a");
+    const conversation = target("page-b", "app://-/index.html?initialRoute=%2Flocal%2Fthread-1");
+
+    expect(selectPrimaryRendererTarget([conversation, primary])).toBe(primary);
+    expect(selectPrimaryRendererTarget([conversation, primary], "page-a")).toBe(primary);
+    expect(selectPrimaryRendererTarget([conversation, primary], "page-b")).toBe(primary);
+  });
+
+  it("selects a sole valid local initialRoute window when no primary window remains", () => {
+    const conversation = target(
+      "page-b",
+      "app://-/index.html?initialRoute=%2Flocal%2F019d9c00-example_1.a",
+    );
+    const lowercaseEncoded = target(
+      "page-b-lower",
+      "app://-/index.html?initialRoute=%2flocal%2fabc",
+    );
+
+    expect(selectPrimaryRendererTarget([conversation])).toBe(conversation);
+    expect(selectPrimaryRendererTarget([conversation], "closed-page-a")).toBe(conversation);
+    expect(selectPrimaryRendererTarget([lowercaseEncoded], "closed-page-a")).toBe(lowercaseEncoded);
+    expect(
+      selectPrimaryRendererTarget([
+        target("overlay", "app://-/avatar-overlay.html"),
+        target("detached", "app://-/detached.html"),
+        {
+          ...target("worker", "app://-/index.html?initialRoute=%2Flocal%2Fworker"),
+          type: "worker",
+        },
+        target("extra-param", "app://-/index.html?initialRoute=%2Flocal%2Fother&window=second"),
+        conversation,
+      ]),
+    ).toBe(conversation);
+  });
+
+  it("rejects unknown queries, non-local or unsafe initialRoute values, and non-page targets", () => {
+    const invalidTargets = [
+      target("empty-query", "app://-/index.html?"),
+      target("window-param", "app://-/index.html?window=second"),
+      target("extra-param", "app://-/index.html?initialRoute=%2Flocal%2Fok&detached=true"),
+      target(
+        "duplicate-param",
+        "app://-/index.html?initialRoute=%2Flocal%2Fa&initialRoute=%2Flocal%2Fb",
+      ),
+      target("hash", "app://-/index.html?initialRoute=%2Flocal%2Fok#sidechat=1"),
+      target("settings", "app://-/index.html?initialRoute=%2Fsettings"),
+      target("overlay-route", "app://-/index.html?initialRoute=%2Favatar-overlay"),
+      target("empty-id", "app://-/index.html?initialRoute=%2Flocal%2F"),
+      target("dot", "app://-/index.html?initialRoute=%2Flocal%2F."),
+      target("dotdot", "app://-/index.html?initialRoute=%2Flocal%2F.."),
+      target("traversal", "app://-/index.html?initialRoute=%2Flocal%2F..%2Fsettings"),
+      target("nested", "app://-/index.html?initialRoute=%2Flocal%2Fa%2Fb"),
+      target("double-encoded", "app://-/index.html?initialRoute=%2Flocal%2Fa%252Fb"),
+      target("backslash", "app://-/index.html?initialRoute=%2Flocal%2Fa%5Cb"),
+      target("route-query", "app://-/index.html?initialRoute=%2Flocal%2Fok%3FhostId%3Dssh%3Aprod"),
+      target("external-url", "app://-/index.html?initialRoute=https%3A%2F%2Fevil.example"),
+      target("scheme-relative", "app://-/index.html?initialRoute=%2F%2Fevil.example"),
+      target("overlay", "app://-/avatar-overlay.html"),
+      target("detached", "app://-/detached.html"),
+      { ...target("worker", "app://-/index.html?initialRoute=%2Flocal%2Fok"), type: "worker" },
+      { ...target("iframe", "app://-/index.html?initialRoute=%2Flocal%2Fok"), type: "iframe" },
+    ];
+
+    for (const invalidTarget of invalidTargets) {
+      expect(selectPrimaryRendererTarget([invalidTarget])).toBeNull();
+    }
+  });
+
+  it("refuses to pick arbitrarily between multiple initialRoute candidates without a match", () => {
+    const first = target("page-b", "app://-/index.html?initialRoute=%2Flocal%2Fthread-1");
+    const second = target("page-c", "app://-/index.html?initialRoute=%2Flocal%2Fthread-2");
+
+    expect(selectPrimaryRendererTarget([first, second])).toBeNull();
+    expect(selectPrimaryRendererTarget([first, second], "closed-page-a")).toBeNull();
+    expect(selectPrimaryRendererTarget([first, second], "page-c")).toBe(second);
+  });
+
   it("registers future-document injection before evaluating the current document", async () => {
     const client = rendererClient();
     const source = "globalThis.__codexhostInstalled = true";
@@ -328,6 +406,176 @@ describe("Renderer CDP Control Session", () => {
     expect(session.snapshot.target.id).toBe("page-1");
     expect(first.close).not.toHaveBeenCalled();
     expect(replacement.close).toHaveBeenCalledOnce();
+    session.close();
+  });
+
+  it("adopts a sole local initialRoute conversation window after the primary window closes", async () => {
+    const first = rendererClient();
+    const fallback = rendererClient();
+    const conversation = target("page-b", "app://-/index.html?initialRoute=%2Flocal%2Fexample");
+    const secondConversation = target("page-c", "app://-/index.html?initialRoute=%2Flocal%2Fother");
+    let inventory = [target("page-a")];
+    const connect = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(fallback);
+    const session = await createRendererCdpControlSession({
+      rendererCdpEndpoint: "http://127.0.0.1:43123",
+      rendererSource: "production renderer",
+      pollIntervalMs: 1,
+      timeoutMs: 100,
+      operations: {
+        listTargets: vi.fn(async () => inventory),
+        connect,
+        installDraftPrewarmPolicy: vi.fn(async () => ({
+          state: "ready" as const,
+          reason: "owned-request-bridge" as const,
+        })),
+      },
+    });
+
+    inventory = [conversation];
+    await expect(session.ensureInstalled()).resolves.toMatchObject({
+      target: { id: "page-b" },
+    });
+    expect(first.close).toHaveBeenCalledOnce();
+
+    // Opening another initialRoute window keeps the already-adopted target.
+    inventory = [secondConversation, conversation];
+    await expect(session.ensureInstalled()).resolves.toMatchObject({
+      target: { id: "page-b" },
+    });
+    expect(connect).toHaveBeenCalledTimes(2);
+    session.close();
+    expect(fallback.close).toHaveBeenCalledOnce();
+  });
+
+  it("disposes the old probe only when replacing with a different target", async () => {
+    const primary = rendererClient();
+    const fallback = rendererClient();
+    const restoredPrimary = rendererClient();
+    const sameTargetReconnect = rendererClient();
+    const disposeExpression = "window.__codexhostRendererBindingProbeV1?.dispose?.()";
+    const order: string[] = [];
+    const origFallbackClose = fallback.close;
+    fallback.close = vi.fn(() => {
+      order.push("fallback.close");
+      origFallbackClose();
+    });
+    fallback.evaluateSpy.mockImplementation(async (expression: string) => {
+      if (expression === disposeExpression) {
+        order.push("fallback.dispose");
+        throw new Error("old target closing");
+      }
+      return readyBinding();
+    });
+
+    const conversation = target("page-b", "app://-/index.html?initialRoute=%2Flocal%2Fexample");
+    let inventory = [target("page-a")];
+    const connect = vi
+      .fn()
+      .mockResolvedValueOnce(primary)
+      .mockResolvedValueOnce(fallback)
+      .mockResolvedValueOnce(restoredPrimary)
+      .mockResolvedValueOnce(sameTargetReconnect);
+    const session = await createRendererCdpControlSession({
+      rendererCdpEndpoint: "http://127.0.0.1:43123",
+      rendererSource: "production renderer",
+      pollIntervalMs: 1,
+      timeoutMs: 100,
+      operations: {
+        listTargets: vi.fn(async () => inventory),
+        connect,
+        installDraftPrewarmPolicy: vi.fn(async () => ({
+          state: "ready" as const,
+          reason: "owned-request-bridge" as const,
+        })),
+      },
+    });
+
+    inventory = [conversation];
+    await expect(session.ensureInstalled()).resolves.toMatchObject({
+      target: { id: "page-b" },
+    });
+    expect(primary.evaluateSpy).toHaveBeenCalledWith(disposeExpression, 1_000);
+
+    // Switching back from adopted initialRoute target B to exact primary A disposes B first
+    // and still completes replacement even if dispose fails.
+    inventory = [target("page-a-new")];
+    await expect(session.ensureInstalled()).resolves.toMatchObject({
+      target: { id: "page-a-new" },
+    });
+    expect(fallback.evaluateSpy).toHaveBeenCalledWith(disposeExpression, 1_000);
+    expect(order).toEqual(["fallback.dispose", "fallback.close"]);
+
+    // Same-target reconnect must never dispose the live page's probe.
+    restoredPrimary.evaluateSpy.mockRejectedValueOnce(new Error("transient read failure"));
+    await expect(session.ensureInstalled()).resolves.toMatchObject({
+      target: { id: "page-a-new" },
+    });
+    expect(restoredPrimary.evaluateSpy).not.toHaveBeenCalledWith(
+      disposeExpression,
+      expect.anything(),
+    );
+    expect(restoredPrimary.close).toHaveBeenCalledOnce();
+    session.close();
+  });
+
+  it("keeps the previous snapshot when replacing with an initialRoute window fails", async () => {
+    const first = rendererClient();
+    const fallback = rendererClient();
+    const conversation = target("page-b", "app://-/index.html?initialRoute=%2Flocal%2Fexample");
+    let inventory = [target("page-a")];
+    let installs = 0;
+    const session = await createRendererCdpControlSession({
+      rendererCdpEndpoint: "http://127.0.0.1:43123",
+      rendererSource: "production renderer",
+      pollIntervalMs: 1,
+      timeoutMs: 100,
+      operations: {
+        listTargets: vi.fn(async () => inventory),
+        connect: vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(fallback),
+        installDraftPrewarmPolicy: vi.fn(async () => {
+          installs += 1;
+          if (installs > 1) throw new Error("bridge unavailable");
+          return { state: "ready" as const, reason: "owned-request-bridge" as const };
+        }),
+      },
+    });
+
+    inventory = [conversation];
+    await expect(session.ensureInstalled()).rejects.toThrow("bridge unavailable");
+    expect(session.snapshot.target.id).toBe("page-a");
+    expect(first.close).not.toHaveBeenCalled();
+    expect(fallback.close).toHaveBeenCalledOnce();
+    session.close();
+  });
+
+  it("times out conservatively when the primary window closes leaving multiple initialRoute windows", async () => {
+    const first = rendererClient();
+    let inventory = [target("page-a")];
+    const connect = vi.fn().mockResolvedValueOnce(first);
+    const session = await createRendererCdpControlSession({
+      rendererCdpEndpoint: "http://127.0.0.1:43123",
+      rendererSource: "production renderer",
+      pollIntervalMs: 5,
+      timeoutMs: 40,
+      operations: {
+        listTargets: vi.fn(async () => inventory),
+        connect,
+        installDraftPrewarmPolicy: vi.fn(async () => ({
+          state: "ready" as const,
+          reason: "owned-request-bridge" as const,
+        })),
+      },
+    });
+
+    inventory = [
+      target("page-b", "app://-/index.html?initialRoute=%2Flocal%2Fthread-1"),
+      target("page-c", "app://-/index.html?initialRoute=%2Flocal%2Fthread-2"),
+    ];
+    await expect(session.ensureInstalled()).rejects.toThrow(
+      "Primary Codex Renderer CDP target did not become ready",
+    );
+    expect(session.snapshot.target.id).toBe("page-a");
+    expect(connect).toHaveBeenCalledOnce();
     session.close();
   });
 

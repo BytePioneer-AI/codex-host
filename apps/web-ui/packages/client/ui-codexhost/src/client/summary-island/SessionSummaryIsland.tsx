@@ -15,6 +15,7 @@ import {
   type ReactNode,
 } from "react";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { createLayoutTask } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   SessionListState,
   SessionSummary,
@@ -33,16 +34,25 @@ import type {
   ParentCatalogSnapshot,
   RelatedThreadsStore,
 } from "../related-threads/related-threads-store.ts";
-import type { FloatingSummaryIslandLabels } from "./FloatingSummaryIsland.tsx";
 import { LazyFloatingSummaryIsland } from "./LazyFloatingSummaryIsland.tsx";
 import { SummaryIslandToggleButton } from "./SummaryIslandToggleButton.tsx";
+import { SummaryIslandUiCardPreviewModal } from "./SummaryIslandUiCardPreviewModal.tsx";
+import {
+  createSummaryIslandLabels,
+  resolveThreadUiCardsHostId,
+  useThreadSummaryUiCards,
+} from "./ui-cards-section.ts";
 import {
   buildSummaryIslandSections,
   computeSummaryIslandLayout,
   deriveGitChangesSummary,
   deriveRelatedSubagentsSummary,
   extractDelegatedSubsessionIdentity,
+  parseSummaryIslandChatWidthPx,
+  pendingKindFromActiveFlags,
   resolveSummaryIslandState,
+  sameActiveFlags,
+  summaryActiveFlags,
   sameSubsessionIdentity,
   summaryIslandPreferenceStore,
   type SummaryIslandLayout,
@@ -74,11 +84,10 @@ function sameLayout(a: SummaryIslandLayout | undefined, b: SummaryIslandLayout):
   );
 }
 
-function readChatContentWidthPx(host: HTMLElement): number | undefined {
+function readChatContentWidthPx(host: HTMLElement, hostWidth: number): number | undefined {
   const target = host.querySelector<HTMLElement>("[data-conversation-content]") ?? host;
   const raw = getComputedStyle(target).getPropertyValue("--dsh-chat-content-width").trim();
-  const parsed = Number.parseFloat(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  return parseSummaryIslandChatWidthPx(raw, hostWidth);
 }
 
 export interface SessionSummaryIslandController {
@@ -145,7 +154,7 @@ export interface SessionSummaryIslandInjected {
   readonly openSession: (sessionId: SessionId) => void;
 }
 
-const SESSION_SECTION_ORDER = ["subagents", "changes", "subsessions"] as const;
+const SESSION_SECTION_ORDER = ["subagents", "ui-cards", "changes", "subsessions"] as const;
 const EMPTY_RELATED_CATALOG: ParentCatalogSnapshot = Object.freeze({
   headRevision: 0,
   status: "idle" as const,
@@ -245,6 +254,8 @@ export interface DescendantDescriptor extends SummaryIslandSubsessionIdentity {
   readonly title: string;
   readonly running: boolean;
   readonly updatedAt: number;
+  /** Host active-state flags, including pending interactions for unopened Threads. */
+  readonly activeFlags?: readonly string[] | undefined;
 }
 
 const EMPTY_DESCENDANTS: readonly DescendantDescriptor[] = Object.freeze([]);
@@ -317,11 +328,13 @@ export function selectSessionDescendants(
     }
     if (!isDescendantSummary(summary, rootSessionId, rootHostId, byId)) continue;
     descendants ??= [];
+    const activeFlags = summaryActiveFlags(summary);
     descendants.push({
       id: summary.id,
       title: sessionTitleOf(summary),
       running: summary.running ?? false,
       updatedAt: summary.updatedAt,
+      ...(activeFlags === undefined ? {} : { activeFlags }),
       ...extractDelegatedSubsessionIdentity(summary),
     });
   }
@@ -342,6 +355,7 @@ export function sameDescendantDescriptors(
       a.title !== b.title ||
       a.running !== b.running ||
       a.updatedAt !== b.updatedAt ||
+      !sameActiveFlags(a.activeFlags, b.activeFlags) ||
       !sameSubsessionIdentity(a, b)
     ) {
       return false;
@@ -363,7 +377,7 @@ export function selectActiveSubsessionsForDescendants(
   const active: SummaryIslandSubsessionItem[] = [];
   for (const desc of descendants) {
     const live = statuses.get(desc.id);
-    const kind = live?.pendingInteraction?.kind;
+    const kind = live?.pendingInteraction?.kind ?? pendingKindFromActiveFlags(desc.activeFlags);
     let status: SummaryIslandSubsessionStatus | null = null;
     if (kind === "approval" || kind === "plan-review" || kind === "question") {
       status = "needsYou";
@@ -429,6 +443,7 @@ function useSessionSummarySlice(
 ): {
   readonly summaryCwd: string | undefined;
   readonly isRemote: boolean;
+  readonly uiCardsHostId: string | undefined;
   readonly activeSubsessions: readonly SummaryIslandSubsessionItem[];
 } {
   const summaryCwd = useSessions((s) =>
@@ -451,7 +466,8 @@ function useSessionSummarySlice(
   );
   const isRemote =
     sessionId === undefined ? false : isRemoteSessionSummary(sessionId, remoteHostId);
-  return { summaryCwd, isRemote, activeSubsessions };
+  const uiCardsHostId = resolveThreadUiCardsHostId(sessionId, remoteHostId);
+  return { summaryCwd, isRemote, uiCardsHostId, activeSubsessions };
 }
 
 type SessionToggleProps = PropsRuntime<"conversation.session.header.utilities"> &
@@ -471,7 +487,7 @@ export function SessionSummaryIslandToggle({
 }: SessionToggleProps): ReactNode {
   const sessionBlank = useSession((s) => s.blank);
   const running = useSession((s) => s.running);
-  const { summaryCwd, isRemote, activeSubsessions } = useSessionSummarySlice(
+  const { summaryCwd, isRemote, uiCardsHostId, activeSubsessions } = useSessionSummarySlice(
     sessionId,
     useSessions,
     useSessionStatus,
@@ -512,10 +528,15 @@ export function SessionSummaryIslandToggle({
 
   const eligible = !sessionBlank && paneLayout.visible && !isRightExpanded;
   const relatedSubagents = useRelatedSubagentsSummary(sessionId, relatedStore, isRemote, false);
+  const { section: uiCardsSection } = useThreadSummaryUiCards(
+    eligible ? sessionId : undefined,
+    eligible ? uiCardsHostId : undefined,
+  );
+  // Subscribe read-only here: `SessionFloatingSummaryIsland` owns lazy Git status refreshes.
   const { state: gitState, changeCount } = useGitSummaryStatus({
     gitStore,
     sessionId: !isRemote ? sessionId : undefined,
-    enabled: eligible && !isRemote,
+    enabled: false,
     refreshToken: running,
   });
 
@@ -525,10 +546,20 @@ export function SessionSummaryIslandToggle({
     return buildSummaryIslandSections({
       order: SESSION_SECTION_ORDER,
       subagents: relatedSubagents,
+      uiCards: uiCardsSection,
       changes,
       subsessions: activeSubsessions,
     });
-  }, [eligible, relatedSubagents, activeSubsessions, isRemote, gitState, changeCount, summaryCwd]);
+  }, [
+    eligible,
+    relatedSubagents,
+    uiCardsSection,
+    activeSubsessions,
+    isRemote,
+    gitState,
+    changeCount,
+    summaryCwd,
+  ]);
 
   const handleToggle = useCallback(() => {
     if (paneLayout.mode === "overlay") {
@@ -538,9 +569,9 @@ export function SessionSummaryIslandToggle({
     summaryIslandPreferenceStore.toggle();
   }, [controller, paneLayout.mode, sessionId]);
 
-  if (!eligible || sections.length === 0) return null;
-
   const islandState = resolveSummaryIslandState(paneLayout, pinnedOpen, overlayOpen, false);
+  const canLazyLoadGitOnOpen = !isRemote && Boolean(summaryCwd) && !gitState.reposLoaded;
+  if (!eligible || (sections.length === 0 && !canLazyLoadGitOnOpen)) return null;
 
   return (
     <SummaryIslandToggleButton
@@ -574,7 +605,7 @@ export function SessionFloatingSummaryIsland({
 }: SessionOverlayProps): ReactNode {
   const probeRef = useRef<HTMLSpanElement | null>(null);
   const running = useSession((s) => s.running) ?? false;
-  const { summaryCwd, isRemote, activeSubsessions } = useSessionSummarySlice(
+  const { summaryCwd, isRemote, uiCardsHostId, activeSubsessions } = useSessionSummarySlice(
     sessionId,
     useSessions,
     useSessionStatus,
@@ -588,28 +619,36 @@ export function SessionFloatingSummaryIsland({
     if (host == null) return;
     const contentEl = host.querySelector<HTMLElement>("[data-conversation-content]");
     const measure = (): void => {
+      const hostWidth = host.clientWidth;
       controller.setPaneLayout(
         sessionId,
-        computeSummaryIslandLayout(host.clientWidth, readChatContentWidthPx(host)),
+        computeSummaryIslandLayout(hostWidth, readChatContentWidthPx(host, hostWidth)),
       );
     };
     measure();
+    const layoutTask = createLayoutTask(host, measure);
+    const onGeometryChange = (): void => {
+      if (layoutTask.deferIfMoving()) return;
+      measure();
+    };
     let mutationObserver: MutationObserver | undefined;
     if (contentEl !== null && typeof MutationObserver !== "undefined") {
-      mutationObserver = new MutationObserver(measure);
+      mutationObserver = new MutationObserver(onGeometryChange);
       mutationObserver.observe(contentEl, { attributes: true, attributeFilter: ["style"] });
     }
     if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", measure);
+      window.addEventListener("resize", onGeometryChange);
       return () => {
-        window.removeEventListener("resize", measure);
+        layoutTask.dispose();
+        window.removeEventListener("resize", onGeometryChange);
         mutationObserver?.disconnect();
         controller.clearPaneLayout(sessionId);
       };
     }
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(onGeometryChange);
     observer.observe(host);
     return () => {
+      layoutTask.dispose();
       observer.disconnect();
       mutationObserver?.disconnect();
       controller.clearPaneLayout(sessionId);
@@ -673,16 +712,21 @@ export function SessionFloatingSummaryIsland({
 
   const eligible =
     sessionId !== undefined && phase === "active" && paneLayout.visible && !isRightExpanded;
+  const islandWantsOpen = paneLayout.mode === "overlay" ? overlayOpen : pinnedOpen;
   const relatedSubagents = useRelatedSubagentsSummary(
     sessionId,
     relatedStore,
     isRemote,
     sessionId !== undefined && phase === "active",
   );
+  const uiCards = useThreadSummaryUiCards(
+    phase === "active" ? sessionId : undefined,
+    phase === "active" ? uiCardsHostId : undefined,
+  );
   const { state: gitState, changeCount } = useGitSummaryStatus({
     gitStore,
     sessionId: sessionId !== undefined && !isRemote ? sessionId : undefined,
-    enabled: eligible && !isRemote,
+    enabled: eligible && islandWantsOpen && !isRemote,
     refreshToken: running,
   });
 
@@ -692,6 +736,7 @@ export function SessionFloatingSummaryIsland({
     return buildSummaryIslandSections({
       order: SESSION_SECTION_ORDER,
       subagents: relatedSubagents,
+      uiCards: uiCards.section,
       changes,
       subsessions: activeSubsessions,
     });
@@ -699,6 +744,7 @@ export function SessionFloatingSummaryIsland({
     eligible,
     sessionId,
     relatedSubagents,
+    uiCards.section,
     activeSubsessions,
     isRemote,
     gitState,
@@ -735,30 +781,7 @@ export function SessionFloatingSummaryIsland({
     controller.setOverlayOpen(sessionId, false);
   }, [controller, sessionId]);
 
-  const labels = useMemo<FloatingSummaryIslandLabels>(
-    () => ({
-      regionLabel: t("summaryIsland.regionLabel"),
-      memoryTitle: t("summaryIsland.memoryTitle"),
-      memoryEmpty: t("summaryIsland.memoryEmpty"),
-      subagentsTitle: t("summaryIsland.subagentsTitle"),
-      formatSubagentsWorking: (count) =>
-        t("summaryIsland.subagentsWorking", { count: String(count) }),
-      formatSubagentsDone: (count) => t("summaryIsland.subagentsDone", { count: String(count) }),
-      formatSubagentsSidechats: (count) =>
-        t(count === 1 ? "summaryIsland.subagentsSidechatOne" : "summaryIsland.subagentsSidechats", {
-          count: String(count),
-        }),
-      subsessionsTitle: t("summaryIsland.subsessionsTitle"),
-      subsessionRunning: t("summaryIsland.subsessionRunning"),
-      subsessionNeedsYou: t("summaryIsland.subsessionNeedsYou"),
-      changesTitle: t("summaryIsland.changesTitle"),
-      formatChangesCount: (count) =>
-        t(count === 1 ? "summaryIsland.changesCountOne" : "summaryIsland.changesCount", {
-          count: String(count),
-        }),
-    }),
-    [t],
-  );
+  const labels = useMemo(() => createSummaryIslandLabels(t), [t]);
 
   const handleOpenChanges = useMemo(
     () => (sessionId === undefined ? undefined : () => openGitChanges(sessionId)),
@@ -791,12 +814,19 @@ export function SessionFloatingSummaryIsland({
           layout={paneLayout}
           onOpenSubagents={handleOpenSubagents}
           onOpenSideChat={handleOpenSideChat}
+          onSelectUiCard={uiCards.onSelectUiCard}
           onOpenSubsession={openSession}
           onOpenChanges={handleOpenChanges}
           onRequestClose={handleCloseOverlay}
           surface="session"
         />
       )}
+      <SummaryIslandUiCardPreviewModal
+        uiCards={uiCards}
+        threadId={sessionId}
+        hostId={uiCardsHostId}
+        t={t}
+      />
     </>
   );
 }

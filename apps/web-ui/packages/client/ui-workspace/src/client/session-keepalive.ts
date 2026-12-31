@@ -38,6 +38,8 @@ export const WARM_SESSION_ASSEMBLY_OVERHEAD_FACTOR = 1.8;
 /** Time-to-live for a single-slot read-only pointerdown/hover prewarm lease (2s). */
 export const SPECULATIVE_WARM_TTL_MS = 2_000;
 
+const SUSTAINED_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-sustained";
+
 export interface SessionKeepaliveOptions {
   readonly maxStoppedSessions?: number;
   readonly maxStoppedBytes?: number;
@@ -45,6 +47,14 @@ export interface SessionKeepaliveOptions {
   readonly maxTotalBytes?: number;
   readonly assemblyOverheadFactor?: number;
   readonly speculativeWarmTtlMs?: number;
+}
+
+export interface SessionKeepaliveDiagnostics {
+  readonly heldCount: number;
+  readonly runningCount: number;
+  /** Sum of raw `ISessions.estimatedBytes` across currently retained warm sessions (including speculative). */
+  readonly estimatedBytes: number;
+  readonly speculativeActive: boolean;
 }
 
 interface HeldSession {
@@ -105,9 +115,18 @@ export class SessionKeepalive {
     this.active = true;
     const stopSessions = this.sessions.list.subscribe(() => this.reconcile());
     const stopWorkspaces = this.workspaces.list.subscribe(() => this.reconcile());
+    const onSustainedHidden = (): void => {
+      this.evictStoppedWarmSessions();
+    };
+    const browserWindow =
+      typeof window !== "undefined" && typeof window.addEventListener === "function"
+        ? window
+        : undefined;
+    browserWindow?.addEventListener(SUSTAINED_WINDOW_HIDDEN_EVENT, onSustainedHidden);
     this.reconcile();
     return () => {
       this.active = false;
+      browserWindow?.removeEventListener(SUSTAINED_WINDOW_HIDDEN_EVENT, onSustainedHidden);
       stopSessions();
       stopWorkspaces();
       this.cancelSpeculativeWarm();
@@ -119,6 +138,26 @@ export class SessionKeepalive {
       this.lastVisited = undefined;
       for (const { reference } of held) reference.release();
     };
+  }
+
+  /**
+   * Release stopped, non-protected warm sessions and any speculative prewarm
+   * lease when the window has been hidden for an extended period. Active
+   * foreground views and background running sessions remain untouched.
+   */
+  evictStoppedWarmSessions(): number {
+    if (!this.active) return 0;
+    this.cancelSpeculativeWarm();
+    const list = this.sessions.list.getSnapshot();
+    let evicted = 0;
+    for (const id of [...this.recent.keys()]) {
+      if (this.running.has(id) || list.byId[id]?.running === true || this.isProtectedView(id, list))
+        continue;
+      this.recent.delete(id);
+      evicted += 1;
+    }
+    if (evicted > 0) this.reconcile();
+    return evicted;
   }
 
   /**
@@ -189,6 +228,32 @@ export class SessionKeepalive {
     this.speculative = undefined;
     clearTimeout(current.timer);
     current.reference.release();
+  }
+
+  /** Read-only snapshot of retained warm session counts and estimated bytes. */
+  getDiagnostics(): SessionKeepaliveDiagnostics {
+    let runningCount = 0;
+    let estimatedBytes = 0;
+    for (const id of this.held.keys()) {
+      if (this.running.has(id)) runningCount += 1;
+      const raw = this.sessions.estimatedBytes?.(id) ?? 0;
+      if (Number.isFinite(raw) && raw > 0) {
+        estimatedBytes += raw;
+      }
+    }
+    const speculative = this.speculative;
+    if (speculative !== undefined && !this.held.has(speculative.sessionId)) {
+      const raw = this.sessions.estimatedBytes?.(speculative.sessionId) ?? 0;
+      if (Number.isFinite(raw) && raw > 0) {
+        estimatedBytes += raw;
+      }
+    }
+    return {
+      heldCount: this.held.size,
+      runningCount,
+      estimatedBytes,
+      speculativeActive: speculative !== undefined,
+    };
   }
 
   /** Called only after accepted navigation, before releasing the previous main-view reference. */

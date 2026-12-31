@@ -1,3 +1,4 @@
+import type { WebRealtimeTranscriptProjection } from "@codexhost/shared-contracts";
 /**
  * Pure semantic virtual row projection, size estimation, and message/annotation
  * target resolution for the virtualized primary Chat transcript.
@@ -16,6 +17,7 @@ import { storedTurnProcessEntry } from "../stores.ts";
 import {
   computeGroupOuterHidden,
   computeNodeProcessState,
+  isIndependentProcessToolNode,
   messageIdOfNode,
 } from "./chat-row-visibility.ts";
 import { chatRenderKey } from "./render-entry.ts";
@@ -43,6 +45,10 @@ export type ChatVirtualRow =
       readonly compactAnswer: boolean;
       readonly messageId?: string | undefined;
       readonly seq?: number | undefined;
+    })
+  | (VirtualRowBase & {
+      readonly kind: "voice-transcript";
+      readonly message: WebRealtimeTranscriptProjection["messages"][number];
     })
   | (VirtualRowBase & {
       readonly kind: "group";
@@ -75,6 +81,7 @@ export interface BuildVirtualRowsInput {
   readonly sessionId: string;
   readonly entries: readonly RenderEntry[];
   readonly nodeStore: ChatNodeStore;
+  readonly realtimeTranscript?: WebRealtimeTranscriptProjection | undefined;
   readonly groupedView: ConversationGroupedView<"chat"> | undefined;
   readonly chatStoreState: Readonly<ChatStoreState>;
   readonly foldCompleted: boolean;
@@ -89,6 +96,8 @@ export interface BuildVirtualRowsInput {
   readonly hasTopChrome: boolean;
   /** Optional lookup for user-expanded process group height estimation. */
   readonly isGroupOpen?: ((groupKey: string) => boolean) | undefined;
+  /** Transient Turn number force-expanded by in-thread search without mutating persisted open state. */
+  readonly searchRevealedTurn?: number | null | undefined;
 }
 
 function turnOfNode(node: ChatNode | undefined): number | null {
@@ -109,11 +118,102 @@ export function estimateChatRowSize(row: ChatVirtualRow, layout: ChatRowLayout):
   return typeof row.estimatedSize === "number" ? row.estimatedSize : row.estimatedSize(layout);
 }
 
-// Bound the work even for a single unbroken code or log line.
-const MAX_ESTIMATE_CHARS = 3328;
-const MAX_REPLY_HEIGHT = 1280;
+export function findRowIndexForTurn(
+  rows: readonly ChatVirtualRow[],
+  turn: number,
+  atOrAfter = false,
+): number {
+  for (let i = 0; i < rows.length; i += 1) {
+    const rowTurn = rows[i]!.turn;
+    if (rowTurn === null) continue;
+    if (atOrAfter ? rowTurn >= turn : rowTurn === turn) return i;
+  }
+  return -1;
+}
 
-// Half-em Latin and full-em CJK. Blank Markdown lines separate blocks by a margin.
+export function resolveTurnAtReadingLine(
+  virtualizer: { getVirtualItemForOffset(offset: number): { readonly index: number } | undefined },
+  rows: readonly ChatVirtualRow[],
+  scrollTop: number,
+  viewportHeight: number,
+): number | null {
+  if (rows.length === 0) return null;
+  const readingY = scrollTop + Math.min(96, viewportHeight * 0.2);
+  const hit = virtualizer.getVirtualItemForOffset(readingY);
+  const startIndex = hit?.index ?? 0;
+  for (let i = startIndex; i >= 0; i -= 1) {
+    const turn = rows[i]?.turn;
+    if (turn !== null && turn !== undefined) return turn;
+  }
+  for (let i = startIndex + 1; i < rows.length; i += 1) {
+    const turn = rows[i]?.turn;
+    if (turn !== null && turn !== undefined) return turn;
+  }
+  return null;
+}
+
+/**
+ * When a released reader's anchor row disappears from the virtual list (for example,
+ * when a completed Turn folds its process rows), resolve the surviving row index that
+ * preserves the reader's Turn context:
+ * 1. the same Turn's `turn-process` disclosure header,
+ * 2. the first surviving row belonging to the same Turn,
+ * 3. the nearest surviving preceding row from the previous snapshot.
+ */
+export function findSurvivingAnchorFallbackIndex(
+  prevRows: readonly ChatVirtualRow[],
+  prevAnchorIndex: number,
+  nextRows: readonly ChatVirtualRow[],
+  nextRowKeyToIndex: ReadonlyMap<string, number>,
+): number {
+  const prevAnchor = prevRows[prevAnchorIndex];
+  if (prevAnchor === undefined || nextRowKeyToIndex.has(prevAnchor.key)) return -1;
+  if (prevAnchor.turn !== null) {
+    let firstSameTurn = -1;
+    for (let i = 0; i < nextRows.length; i += 1) {
+      const row = nextRows[i]!;
+      if (row.turn !== prevAnchor.turn) continue;
+      if (row.kind === "node" && row.nodeKind === "turn-process") return i;
+      if (firstSameTurn === -1) firstSameTurn = i;
+    }
+    if (firstSameTurn !== -1) return firstSameTurn;
+  }
+  for (let i = prevAnchorIndex - 1; i >= 0; i -= 1) {
+    const idx = nextRowKeyToIndex.get(prevRows[i]!.key);
+    if (idx !== undefined) return idx;
+  }
+  return -1;
+}
+
+/** Resolve a fallback row index when the reader's current offset anchor disappeared across a row update. */
+export function resolveDisappearedAnchorFallbackIndex(
+  virtualizer: {
+    readonly scrollOffset: number | null;
+    getVirtualItemForOffset(offset: number): { readonly index: number } | undefined;
+  } | null,
+  scrollElement: { readonly scrollTop: number } | null,
+  headerInset: number,
+  prevRows: readonly ChatVirtualRow[],
+  nextRows: readonly ChatVirtualRow[],
+  nextRowKeyToIndex: ReadonlyMap<string, number>,
+): number {
+  if (virtualizer === null || scrollElement === null || prevRows === nextRows) return -1;
+  if (prevRows.length === 0 || nextRows.length === 0) return -1;
+  const offset = virtualizer.scrollOffset ?? scrollElement.scrollTop;
+  const anchorItem =
+    (headerInset > 0 ? virtualizer.getVirtualItemForOffset(offset + headerInset) : undefined) ??
+    virtualizer.getVirtualItemForOffset(offset);
+  return anchorItem === undefined
+    ? -1
+    : findSurvivingAnchorFallbackIndex(prevRows, anchorItem.index, nextRows, nextRowKeyToIndex);
+}
+
+// Bound the work even for a single unbroken code or log line.
+const MAX_ESTIMATE_CHARS = 6144;
+const MAX_REPLY_HEIGHT = 2400;
+
+// Half-em Latin and full-em CJK. Blank Markdown lines separate blocks by a margin,
+// fenced code blocks add header/padding chrome, and inline image lines reserve media height.
 function estimateTextHeight(
   text: string,
   width: number,
@@ -121,14 +221,36 @@ function estimateTextHeight(
   markdown: boolean,
 ): number {
   const columns = Math.max(1, Math.floor((2 * width) / fontSize));
+  const codeColumns = Math.max(1, Math.floor(columns * 0.85));
   const lineHeight = fontSize + 9;
   const end = Math.min(text.length, MAX_ESTIMATE_CHARS);
   let height = 0;
   let used = 0;
+  let lineStart = 0;
+  let inFence = false;
   for (let i = 0; i <= end; i += 1) {
     if (i === end || text.charCodeAt(i) === 10) {
-      height += used === 0 && markdown ? 12 : Math.max(1, Math.ceil(used / columns)) * lineHeight;
+      if (markdown && i > lineStart) {
+        if (text.startsWith("```", lineStart) || text.startsWith("~~~", lineStart)) {
+          inFence = !inFence;
+          if (inFence) height += 44;
+          used = 0;
+          lineStart = i + 1;
+          if (height >= MAX_REPLY_HEIGHT) break;
+          continue;
+        }
+        if (!inFence && text.startsWith("![", lineStart)) {
+          height += 240;
+          used = 0;
+          lineStart = i + 1;
+          if (height >= MAX_REPLY_HEIGHT) break;
+          continue;
+        }
+      }
+      const cols = inFence ? codeColumns : columns;
+      height += used === 0 && markdown ? 12 : Math.max(1, Math.ceil(used / cols)) * lineHeight;
       used = 0;
+      lineStart = i + 1;
       if (height >= MAX_REPLY_HEIGHT) break;
     } else {
       used += text.charCodeAt(i) >= 0x2e80 ? 2 : 1;
@@ -161,9 +283,19 @@ function estimateNodeSize(
       if (groupPart === "reasoning") return 40;
       let height = 0;
       for (const block of node.data.blocks) {
-        if (block.kind !== "text" || !block.text) continue;
-        if (height > 0) height += 12;
-        height += estimateTextHeight(block.text, width, fontSize, true);
+        if (block.kind === "text" && block.text) {
+          if (height > 0) height += 12;
+          height += estimateTextHeight(block.text, width, fontSize, true);
+        } else if (block.kind === "image") {
+          if (height > 0) height += 12;
+          height += 260;
+        } else if (block.kind === "viewed-images") {
+          if (height > 0) height += 8;
+          height += 36;
+        } else if (block.kind === "reasoning" && groupPart !== "response") {
+          if (height > 0) height += 8;
+          height += 40;
+        }
         if (height >= MAX_REPLY_HEIGHT) break;
       }
       return height === 0 ? 140 : gap + Math.min(MAX_REPLY_HEIGHT, height);
@@ -173,7 +305,7 @@ function estimateNodeSize(
     case "turn-tail":
       return node.data.closing === null ? 40 : gap + 4 + actions;
     case "tool-call":
-      return 56;
+      return gap + (isIndependentProcessToolNode(node) ? 180 : 68);
     case "compaction":
     case "command":
       return 52;
@@ -182,6 +314,8 @@ function estimateNodeSize(
     case "model-retry":
       return 48;
     default:
+      if ((node.kind as string) === "ui-card") return gap + 280;
+      if ((node.kind as string) === "artifact") return gap + 96;
       return 72;
   }
 }
@@ -316,6 +450,35 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
     }
   };
 
+  const speech = input.realtimeTranscript?.messages ?? [];
+  let speechIndex = 0;
+  const appendSpeechBefore = (anchorSeq: number): void => {
+    for (; speechIndex < speech.length; speechIndex++) {
+      const message = speech[speechIndex]!;
+      if (message.afterSeq >= anchorSeq) break;
+      const key = `voice:${message.id}`;
+      raw.push({
+        kind: "voice-transcript",
+        key,
+        turn: null,
+        isUserInput: message.role === "user",
+        isOutputForRunningDivider: message.role === "assistant",
+        isTurnProcessHeader: false,
+        isCompactAnswer: false,
+        isResponsePart: false,
+        build: (gapBefore, isLatestUserInput) => ({
+          kind: "voice-transcript",
+          key,
+          message,
+          gapBefore,
+          turn: null,
+          isLatestUserInput,
+          estimatedSize: 56,
+        }),
+      });
+    }
+  };
+
   for (let i = 0; i < input.entries.length; i += 1) {
     const entry = input.entries[i]!;
     if (splicedSubmissionIndex !== -1 && i === input.entries.length - 1) {
@@ -325,16 +488,23 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
     if (entry.kind === "node") {
       const node = input.nodeStore.get(entry.key) as ChatNode | undefined;
       if (node === undefined) continue;
+      appendSpeechBefore(node.anchorSeq);
       const processPresentation = input.nodeStore.processSource(entry.key).getSnapshot();
       const specTurn = processPresentation?.spec.turn;
       const storedEntry =
         specTurn === undefined ? undefined : storedTurnProcessEntry(input.chatStoreState, specTurn);
+      const forceOpen =
+        specTurn !== undefined &&
+        input.searchRevealedTurn !== undefined &&
+        input.searchRevealedTurn !== null &&
+        specTurn === input.searchRevealedTurn;
       const processState = computeNodeProcessState(
         node,
         processPresentation,
         storedEntry,
         input.foldCompleted,
         entry.groupPart,
+        forceOpen,
       );
       if (processState.processHidden) continue;
 
@@ -374,13 +544,20 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
       const group = input.groupedView?.groupSource(entry.key)?.getSnapshot();
       if (group === undefined || group.members.length === 0) continue;
       const firstKey = group.members[0]?.key ?? "";
+      const firstNode = input.nodeStore.get(firstKey);
+      if (firstNode) appendSpeechBefore(firstNode.anchorSeq);
       const firstProcess = input.nodeStore.processSource(firstKey).getSnapshot();
       const groupTurn = group.data.turn;
       const storedEntry =
         groupTurn === undefined
           ? undefined
           : storedTurnProcessEntry(input.chatStoreState, groupTurn);
-      if (computeGroupOuterHidden(firstProcess, storedEntry, input.foldCompleted)) {
+      const forceOpen =
+        groupTurn !== undefined &&
+        input.searchRevealedTurn !== undefined &&
+        input.searchRevealedTurn !== null &&
+        groupTurn === input.searchRevealedTurn;
+      if (computeGroupOuterHidden(firstProcess, storedEntry, input.foldCompleted, forceOpen)) {
         continue;
       }
 
@@ -411,6 +588,7 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
     }
   }
 
+  appendSpeechBefore(Infinity);
   for (let i = 0; i < input.pendingInputs.length; i += 1) {
     if (i === splicedSubmissionIndex) continue;
     pushPendingItem(input.pendingInputs[i]!);
@@ -599,12 +777,14 @@ export function findMessageRevealTarget(input: {
   readonly groupedView: ConversationGroupedView<"chat"> | undefined;
   readonly nodeStore: ChatNodeStore;
   readonly messageId?: string | undefined;
+  readonly seq?: number | undefined;
   readonly query: string;
   readonly snippet: string;
 }): SemanticRevealResolution | null {
-  const { entries, groupedView, nodeStore, messageId, query, snippet } = input;
+  const { entries, groupedView, nodeStore, messageId, seq, query, snippet } = input;
 
-  if (typeof messageId === "string" && messageId !== "") {
+  const hasExplicitMessageId = typeof messageId === "string" && messageId !== "";
+  if (hasExplicitMessageId) {
     let reasoningFallback: SemanticRevealResolution | null = null;
     for (const entry of entries) {
       if (entry.kind === "node") {
@@ -634,7 +814,48 @@ export function findMessageRevealTarget(input: {
         }
       }
     }
-    return reasoningFallback;
+    if (reasoningFallback !== null || seq === undefined) return reasoningFallback;
+  }
+
+  if (typeof seq === "number" && Number.isFinite(seq)) {
+    let reasoningFallback: SemanticRevealResolution | null = null;
+    for (const entry of entries) {
+      if (entry.kind === "node") {
+        const node = nodeStore.get(entry.key) as ChatNode | undefined;
+        const nodeMessageId = messageIdOfNode(node);
+        if (
+          node?.anchorSeq === seq &&
+          (!hasExplicitMessageId || nodeMessageId === undefined || nodeMessageId === messageId)
+        ) {
+          const match: SemanticRevealResolution = {
+            rowKey: chatRenderKey(entry),
+            turnToExpand: turnExpansionForNode(entry.key, nodeStore),
+          };
+          if (entry.groupPart !== "reasoning") return match;
+          reasoningFallback ??= match;
+        }
+      } else {
+        const group = groupedView?.groupSource(entry.key)?.getSnapshot();
+        if (group === undefined) continue;
+        for (const member of group.members) {
+          const node = nodeStore.get(member.key) as ChatNode | undefined;
+          const nodeMessageId = messageIdOfNode(node);
+          if (
+            node?.anchorSeq === seq &&
+            (!hasExplicitMessageId || nodeMessageId === undefined || nodeMessageId === messageId)
+          ) {
+            const match: SemanticRevealResolution = {
+              rowKey: chatRenderKey(entry),
+              turnToExpand: turnExpansionForNode(member.key, nodeStore),
+              groupKeyToExpand: entry.key,
+            };
+            if (member.groupPart !== "reasoning") return match;
+            reasoningFallback ??= match;
+          }
+        }
+      }
+    }
+    if (reasoningFallback !== null || hasExplicitMessageId) return reasoningFallback;
   }
 
   const tokens = normalizeSearchText(query)

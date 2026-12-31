@@ -17,7 +17,7 @@ export const DEFAULT_GROUP_MAX_AGENT_HOPS = 10;
 export const LEGACY_MAX_GROUP_AGENT_HOPS = 20;
 export const MAX_GROUP_AGENT_HOPS = 200;
 export const GROUP_NOTICE_MAX_LENGTH = 2_000;
-export const MAX_FORMER_THREAD_IDS_PER_SEAT = 32;
+const MAX_FORMER_THREAD_IDS_PER_SEAT = 32;
 export const GROUP_ATTACHMENT_ID_MAX_LENGTH = 256;
 export const GROUP_ATTACHMENT_FILE_ID_PREFIX = "web-file:";
 export const GROUP_ATTACHMENT_FILE_ID_HASH_LENGTH = 64;
@@ -27,6 +27,7 @@ export const GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH =
   GROUP_ATTACHMENT_FILE_ID_HASH_LENGTH -
   1;
 export const GROUP_ATTACHMENT_RPC_MAX_BYTES = 10 * 1024 * 1024;
+export const GROUP_MESSAGE_MAX_ATTACHMENTS = 12;
 export const GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH =
   Math.ceil(GROUP_ATTACHMENT_RPC_MAX_BYTES / 3) * 4;
 export const GROUP_ATTACHMENT_IMAGE_MAX_PIXELS = 64_000_000;
@@ -36,6 +37,43 @@ export const GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES = [
   "image/webp",
   "image/gif",
 ] as const;
+
+/** Only completed native outputs. Never follow paths or collect input images or tool previews. */
+export function groupGeneratedImageReply(
+  items: readonly unknown[],
+  validate: (data: string) => void,
+): {
+  generatedImages: string[];
+  replyItems: readonly unknown[];
+} {
+  const results = new Set<string>();
+  const latestInput = items.findLastIndex(
+    (item) => !!item && typeof item === "object" && "type" in item && item.type === "userMessage",
+  );
+  const replyItems = items.slice(latestInput + 1);
+  for (const item of replyItems) {
+    if (!item || typeof item !== "object" || !("type" in item) || item.type !== "imageGeneration")
+      continue;
+    if (!("status" in item) || item.status !== "completed" || ("failure" in item && item.failure))
+      continue;
+    if (!("result" in item) || typeof item.result !== "string") continue;
+    const data = item.result.replace(/^data:image\/(?:png|jpeg|webp|gif);base64,/u, "");
+    if (!data || data.length > GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH || data.length % 4) continue;
+    if (!/^[A-Za-z0-9+/]+={0,2}$/u.test(data)) continue;
+    if (results.has(data)) continue;
+    try {
+      validate(data);
+    } catch {
+      // A rejected candidate must neither consume a slot nor select a new reply boundary.
+      continue;
+    }
+    results.add(data);
+    if (results.size === GROUP_MESSAGE_MAX_ATTACHMENTS) break;
+  }
+  // After validating the entire turn, pair images only with text and silence in their own input.
+  // Preserve the normal text-only fallback when there is no new image.
+  return { generatedImages: [...results], replyItems: results.size ? replyItems : items };
+}
 
 export const BUILTIN_GROUP_AVATAR_OTTER_IDS = [
   "otter-core-dev",
@@ -66,9 +104,12 @@ export const BUILTIN_GROUP_AVATAR_IDS = [
   ...BUILTIN_GROUP_AVATAR_STUDIO_IDS,
 ] as const;
 
+export const GROUP_AVATAR_FILENAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}\.(png|jpg|jpeg|webp)$/u;
+
 export type BuiltinGroupAvatarId = (typeof BUILTIN_GROUP_AVATAR_IDS)[number];
 export type BuiltinGroupAvatar = `builtin:${BuiltinGroupAvatarId}`;
-export type GroupRoomAvatar = "mosaic" | "stack" | BuiltinGroupAvatar;
+export type CustomGroupAvatar = `custom:${string}`;
+export type GroupRoomAvatar = "mosaic" | "stack" | BuiltinGroupAvatar | CustomGroupAvatar;
 
 const BUILTIN_GROUP_AVATAR_ID_SET: ReadonlySet<string> = new Set(BUILTIN_GROUP_AVATAR_IDS);
 
@@ -76,8 +117,17 @@ export function isBuiltinGroupAvatarId(value: string): value is BuiltinGroupAvat
   return BUILTIN_GROUP_AVATAR_ID_SET.has(value);
 }
 
+export function isCustomGroupAvatar(value: unknown): value is CustomGroupAvatar {
+  return (
+    typeof value === "string" &&
+    value.startsWith("custom:") &&
+    GROUP_AVATAR_FILENAME_PATTERN.test(value.slice("custom:".length))
+  );
+}
+
 export function isGroupRoomAvatar(value: unknown): value is GroupRoomAvatar {
   if (value === "mosaic" || value === "stack") return true;
+  if (isCustomGroupAvatar(value)) return true;
   return (
     typeof value === "string" &&
     value.startsWith("builtin:") &&
@@ -590,6 +640,8 @@ export interface ParsedGroupContextEntry {
   readonly from: string;
   readonly senderType?: "user" | "agent" | "system";
   readonly private?: boolean;
+  readonly scheduled?: boolean;
+  readonly scheduleName?: string;
   readonly content: string;
 }
 
@@ -624,12 +676,28 @@ function readXmlAttribute(attrs: string, name: string): string | undefined {
   return match?.[1] === undefined ? undefined : unescapeGroupXml(match[1]);
 }
 
+function stripLeadingRoleEnvelopeForGroup(text: string): string {
+  if (!text.startsWith("<codexhost_role ")) return text;
+  const openEnd = text.indexOf(">", "<codexhost_role ".length);
+  if (openEnd === -1) return text;
+  const closeTag = "</codexhost_role>";
+  let searchFrom = openEnd + 1;
+  while (searchFrom <= text.length) {
+    const closeIndex = text.indexOf(closeTag, searchFrom);
+    if (closeIndex === -1) return text;
+    const rest = text.slice(closeIndex + closeTag.length).trimStart();
+    if (rest.startsWith("<codexhost_group ") && !rest.includes(closeTag)) return rest;
+    searchFrom = closeIndex + closeTag.length;
+  }
+  return text;
+}
+
 /**
  * Parse a `<codexhost_group ...>...</codexhost_group>` wake envelope sent to a member Thread
  * into display-ready structured data, supporting both slim and legacy envelopes.
  */
 export function parseGroupContextMessage(text: string): ParsedGroupContextMessage | null {
-  const trimmed = text.trim();
+  const trimmed = stripLeadingRoleEnvelopeForGroup(text.trim());
   if (!trimmed.startsWith("<codexhost_group ") || !trimmed.endsWith("</codexhost_group>")) {
     return null;
   }
@@ -662,11 +730,15 @@ export function parseGroupContextMessage(text: string): ParsedGroupContextMessag
           ? "user"
           : "agent";
     const isPrivate = readXmlAttribute(attrs, "private") === "true";
+    const isScheduled = readXmlAttribute(attrs, "scheduled") === "true";
+    const scheduleName = readXmlAttribute(attrs, "schedule_name");
     messages.push({
       ...(seq === undefined ? {} : { seq }),
       from,
       senderType,
       ...(isPrivate ? { private: true } : {}),
+      ...(isScheduled ? { scheduled: true } : {}),
+      ...(scheduleName !== undefined ? { scheduleName } : {}),
       content: unescapeGroupXml(rawContent),
     });
   }

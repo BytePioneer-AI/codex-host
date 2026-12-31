@@ -1,6 +1,15 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import type { HostExtensionBackendContext } from "@codexhost/shared-contracts";
+import {
+  terminateWindowsProcessTree,
+  terminateWindowsProcessTreeSync,
+} from "@codexhost/harness-discovery";
+import type {
+  ExtensionBackendServices,
+  HostExtensionBackendContext,
+} from "@codexhost/shared-contracts";
 import {
   extensionHarnessPresentationSchema,
   extensionNotificationEventSchema,
@@ -9,7 +18,11 @@ import {
   type ExtensionNotificationEvent,
   type ExtensionThreadUnreadSnapshot,
 } from "@codexhost/shared-contracts";
-import { createExtensionWindows } from "./windows.js";
+import {
+  closeExtensionWindowById,
+  createExtensionWindows,
+  extensionWindowIdForDataDir,
+} from "./windows.js";
 
 export type ExtensionBackendEntry = Pick<
   HostExtensionBackendContext,
@@ -60,7 +73,9 @@ type HostCall =
   | { op: "watchNotifications"; watchId: number }
   | { op: "unwatchNotifications"; watchId: number }
   | { op: "harness"; harnessId: string }
-  | { op: "showHost"; route: string };
+  | { op: "showHost"; route: string }
+  | { op: "windowOpen"; options: { url: string; width: number; height: number } }
+  | { op: "windowClose" };
 type HostCallLane = keyof typeof HOST_CALL_LIMITS;
 
 type BackendExports = { activate?: (context: HostExtensionBackendContext) => unknown };
@@ -92,7 +107,7 @@ function hostCallLane(op: HostCall["op"]): HostCallLane {
   )
     return "activity";
   if (op === "harness") return "harness";
-  if (op === "showHost") return "window";
+  if (op === "showHost" || op === "windowOpen" || op === "windowClose") return "window";
   return "settings";
 }
 
@@ -160,7 +175,7 @@ function backendChild(
     )
       return "activity";
     if (op === "harness") return "harness";
-    if (op === "showHost") return "window";
+    if (op === "showHost" || op === "windowOpen" || op === "windowClose") return "window";
     return "settings";
   };
   const limitErrorFor = (lane: HostCallLane): string => {
@@ -278,7 +293,12 @@ function backendChild(
     if (command.op === "activate") {
       const { extensionId, extensionDir, dataDir } = command.entry;
       const windowService = windows(command.entry.desktopShell, dataDir, command.entry.hostDataDir);
-      closeWindow = () => windowService.close();
+      let openedWindow = false;
+      closeWindow = async () => {
+        if (!openedWindow) return;
+        openedWindow = false;
+        await callHost({ op: "windowClose" }, true).catch(() => undefined);
+      };
       const module = await loadEntry(command.entry);
       const owner = typeof module.activate === "function" ? module : module.default;
       if (typeof owner?.activate !== "function")
@@ -334,7 +354,20 @@ function backendChild(
             callHost({ op: "harness", harnessId }) as Promise<ExtensionHarnessPresentation | null>,
         },
         windows: {
-          ...windowService,
+          get available() {
+            return windowService.available;
+          },
+          get clickThroughSupported() {
+            return windowService.clickThroughSupported;
+          },
+          open: async (options) => {
+            openedWindow = true;
+            await callHost({ op: "windowOpen", options });
+          },
+          close: async () => {
+            openedWindow = false;
+            await callHost({ op: "windowClose" }, true);
+          },
           showHost: async (route = "/") => {
             await callHost({ op: "showHost", route });
           },
@@ -478,11 +511,40 @@ const reapAll = () => {
   for (const reap of reapOnExit) reap();
 };
 
+/**
+ * Compose the child bootstrap once and hand it to Node as a temp module file.
+ * Windows caps a command line at 32767 characters, so the backend source and its
+ * constants cannot travel through `--eval`.
+ */
+let bootstrapFile: string | undefined;
+function backendBootstrapFile(): string {
+  if (bootstrapFile !== undefined) return bootstrapFile;
+  const directory = mkdtempSync(path.join(tmpdir(), "codexhost-extension-backend-"));
+  const file = path.join(directory, "bootstrap.mjs");
+  writeFileSync(
+    file,
+    `(${backendChild.toString()})(url => import(url), ${MAX_IPC_BYTES}, ${JSON.stringify(HOST_CALL_LIMITS)}, ${JSON.stringify(IPC_ERRORS)}, ${JSON.stringify(BACKEND_ENTRY_CHANGED)}, ${createExtensionWindows.toString()})`,
+    "utf8",
+  );
+  process.once("exit", () => {
+    try {
+      rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      // Temp dir cleanup must never change the Host exit code.
+    }
+  });
+  bootstrapFile = file;
+  return file;
+}
+
 export class ExtensionBackendProcess {
   readonly #child;
+  readonly #env: NodeJS.ProcessEnv;
   readonly #closed: Promise<void>;
   readonly #pending = new Map<number, (reply: Reply) => void>();
   readonly #hostCalls = new Set<Promise<unknown>>();
+  readonly #windowCleanups = new Set<Promise<void>>();
+  readonly #openWindowIds = new Set<string>();
   readonly #unreadWatches = new Map<number, () => void>();
   readonly #notificationWatches = new Map<number, () => void>();
   readonly #inFlightByLane: Record<HostCallLane, number> = {
@@ -498,49 +560,48 @@ export class ExtensionBackendProcess {
   #stop: Promise<void> | undefined;
   readonly #methods = new Set<string>();
   #entry: ExtensionBackendEntry | undefined;
+  #windowService: ExtensionBackendServices["windows"] | undefined;
 
   constructor(options: ExtensionBackendOptions) {
+    this.#env = {
+      SystemRoot: process.env.SystemRoot,
+      PATH: process.env.PATH,
+      USERPROFILE: process.env.USERPROFILE,
+      HOME: process.env.HOME,
+      APPDATA: process.env.APPDATA,
+      LOCALAPPDATA: process.env.LOCALAPPDATA,
+      TEMP: process.env.TEMP,
+      TMP: process.env.TMP,
+      DISPLAY: process.env.DISPLAY,
+      WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY,
+      XDG_SESSION_TYPE: process.env.XDG_SESSION_TYPE,
+      XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+      DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+      LANG: process.env.LANG,
+      LC_ALL: process.env.LC_ALL,
+      CODEXHOST_LAUNCHER_EXECUTABLE: process.env.CODEXHOST_LAUNCHER_EXECUTABLE,
+      CODEXHOST_RUNTIME_CACHE_DIR: process.env.CODEXHOST_RUNTIME_CACHE_DIR,
+      CODEXHOST_SHELL_APP_DIR: process.env.CODEXHOST_SHELL_APP_DIR,
+      ...options.env,
+      NODE_OPTIONS: undefined,
+    };
     this.#child = spawn(
       process.execPath,
-      [
-        "--unhandled-rejections=strict",
-        "--max-old-space-size=128",
-        "--input-type=module",
-        "--eval",
-        `(${backendChild.toString()})(url => import(url), ${MAX_IPC_BYTES}, ${JSON.stringify(HOST_CALL_LIMITS)}, ${JSON.stringify(IPC_ERRORS)}, ${JSON.stringify(BACKEND_ENTRY_CHANGED)}, ${createExtensionWindows.toString()})`,
-      ],
+      ["--unhandled-rejections=strict", "--max-old-space-size=128", backendBootstrapFile()],
       {
         stdio: ["ignore", "ignore", "ignore", "ipc"],
         serialization: "advanced",
-        env: {
-          SystemRoot: process.env.SystemRoot,
-          PATH: process.env.PATH,
-          USERPROFILE: process.env.USERPROFILE,
-          HOME: process.env.HOME,
-          APPDATA: process.env.APPDATA,
-          LOCALAPPDATA: process.env.LOCALAPPDATA,
-          TEMP: process.env.TEMP,
-          TMP: process.env.TMP,
-          DISPLAY: process.env.DISPLAY,
-          WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY,
-          XDG_SESSION_TYPE: process.env.XDG_SESSION_TYPE,
-          XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
-          XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
-          DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
-          LANG: process.env.LANG,
-          LC_ALL: process.env.LC_ALL,
-          ...options.env,
-          NODE_OPTIONS: undefined,
-        },
+        env: this.#env,
         detached: process.platform !== "win32",
         windowsHide: true,
       },
     );
     if (!reapOnExit.size) process.on("exit", reapAll);
-    reapOnExit.add(this.#killTree);
+    reapOnExit.add(this.#killTreeSync);
     this.#closed = new Promise((resolve) =>
       this.#child.once("close", () => {
-        reapOnExit.delete(this.#killTree);
+        reapOnExit.delete(this.#killTreeSync);
         if (!reapOnExit.size) process.off("exit", reapAll);
         resolve();
       }),
@@ -549,12 +610,16 @@ export class ExtensionBackendProcess {
       this.#methods.clear();
       this.#clearUnreadWatches();
       this.#clearNotificationWatches();
+      void this.#cleanupOrphanWindows();
       for (const [id, finish] of this.#pending) finish({ id, ok: false, error: message });
       if (!this.#stopping) options.diagnose?.(message);
     };
     this.#child.on("error", (error) => failed(error.message));
+    this.#child.on("disconnect", () => {
+      void this.#cleanupOrphanWindows();
+    });
     this.#child.on("exit", (code, signal) => {
-      this.#killTree();
+      void this.#killTreeAsync();
       failed(`Backend exited (${signal ?? code})`);
     });
     this.#child.on("message", (text: unknown) => {
@@ -588,6 +653,8 @@ export class ExtensionBackendProcess {
           "unwatchNotifications",
           "harness",
           "showHost",
+          "windowOpen",
+          "windowClose",
         ].includes(request.op)
       )
         return;
@@ -703,12 +770,69 @@ export class ExtensionBackendProcess {
           }
           if (request.op === "showHost") {
             if (!this.#entry || this.#stopping) throw new Error("Backend is not active");
-            return createExtensionWindows(
-              this.#entry.desktopShell,
-              this.#entry.dataDir,
-              this.#entry.hostDataDir,
-            )
+            return this.#getWindowService()
               .showHost(request.route)
+              .then(() => null);
+          }
+          if (request.op === "windowOpen") {
+            if (!this.#entry || this.#stopping || this.#reaped)
+              throw new Error("Backend is not active");
+            const rawOptions = request.options as Partial<{
+              url: unknown;
+              width: unknown;
+              height: unknown;
+            }> | null;
+            if (
+              !rawOptions ||
+              typeof rawOptions !== "object" ||
+              typeof rawOptions.url !== "string" ||
+              typeof rawOptions.width !== "number" ||
+              typeof rawOptions.height !== "number"
+            ) {
+              throw new Error("Invalid window options");
+            }
+            const windowService = this.#getWindowService();
+            const windowId = extensionWindowIdForDataDir(this.#entry.dataDir);
+            const wasOpen = this.#openWindowIds.has(windowId);
+            if (windowService.available) {
+              this.#openWindowIds.add(windowId);
+            }
+            return windowService
+              .open({
+                url: rawOptions.url,
+                width: rawOptions.width,
+                height: rawOptions.height,
+              })
+              .then(
+                () => {
+                  if (this.#stopping || !this.#child.connected || this.#reaped) {
+                    void this.#cleanupOrphanWindows();
+                    throw new Error("Backend is not active");
+                  }
+                  return null;
+                },
+                (error) => {
+                  if (!wasOpen) {
+                    const msg = error instanceof Error ? error.message : "";
+                    if (
+                      msg.includes("unavailable") ||
+                      msg.includes("loopback HTTP URL") ||
+                      msg.includes("Invalid window size") ||
+                      msg.includes("rejected")
+                    ) {
+                      this.#openWindowIds.delete(windowId);
+                    }
+                  }
+                  throw error;
+                },
+              );
+          }
+          if (request.op === "windowClose") {
+            if (!this.#entry) return null;
+            const windowId = extensionWindowIdForDataDir(this.#entry.dataDir);
+            this.#openWindowIds.delete(windowId);
+            return this.#getWindowService()
+              .close()
               .then(() => null);
           }
           if (request.op === "activity") {
@@ -729,22 +853,29 @@ export class ExtensionBackendProcess {
         })
         .then(
           (value) => this.#sendSettingsReply({ id: request.id, ok: true, value }),
-          () =>
+          (error) =>
             this.#sendSettingsReply({
               id: request.id,
               ok: false,
               error:
-                request.op === "showHost"
-                  ? "Could not open the CodexHost Desktop Shell window"
-                  : request.op === "watchUnread" || request.op === "unwatchUnread"
-                    ? "Could not subscribe to Host Thread unread state"
-                    : request.op === "watchNotifications" || request.op === "unwatchNotifications"
-                      ? "Could not subscribe to Host notifications"
-                      : request.op === "harness"
-                        ? "Could not read Harness metadata"
-                        : request.op === "activity"
-                          ? "Could not read Host activity"
-                          : "Could not read or save backend settings",
+                request.op === "windowOpen"
+                  ? error instanceof Error && error.message
+                    ? error.message.slice(0, 512)
+                    : "CodexHost Desktop Shell managed windows are unavailable"
+                  : request.op === "windowClose"
+                    ? "Could not close the CodexHost Desktop Shell window"
+                    : request.op === "showHost"
+                      ? "Could not open the CodexHost Desktop Shell window"
+                      : request.op === "watchUnread" || request.op === "unwatchUnread"
+                        ? "Could not subscribe to Host Thread unread state"
+                        : request.op === "watchNotifications" ||
+                            request.op === "unwatchNotifications"
+                          ? "Could not subscribe to Host notifications"
+                          : request.op === "harness"
+                            ? "Could not read Harness metadata"
+                            : request.op === "activity"
+                              ? "Could not read Host activity"
+                              : "Could not read or save backend settings",
             }),
         )
         .finally(() => {
@@ -790,7 +921,7 @@ export class ExtensionBackendProcess {
     }
   }
 
-  #killTree = (): void => {
+  #killTreeSync = (): void => {
     const pid = this.#child.pid;
     if (pid === undefined || this.#reaped) return;
     this.#reaped = true;
@@ -802,19 +933,39 @@ export class ExtensionBackendProcess {
         // Fall back to the direct child if the group no longer exists.
       }
     } else if (this.#child.exitCode === null && this.#child.signalCode === null) {
-      const taskkill = path.win32.join(
-        process.env.SystemRoot ?? "C:\\Windows",
-        "System32",
-        "taskkill.exe",
-      );
-      spawnSync(taskkill, ["/PID", String(pid), "/T", "/F"], {
-        windowsHide: true,
-        stdio: "ignore",
-        timeout: 2_000,
+      terminateWindowsProcessTreeSync(pid, { timeoutMs: 2_000 });
+    }
+    try {
+      this.#child.kill("SIGKILL");
+    } catch {
+      // Process may already have exited.
+    }
+  };
+
+  async #killTreeAsync(): Promise<void> {
+    const pid = this.#child.pid;
+    if (pid === undefined || this.#reaped) return;
+    this.#reaped = true;
+    if (process.platform !== "win32") {
+      try {
+        process.kill(-pid, "SIGKILL");
+        return;
+      } catch {
+        // Fall back to the direct child if the group no longer exists.
+      }
+    } else if (this.#child.exitCode === null && this.#child.signalCode === null) {
+      await terminateWindowsProcessTree(pid, {
+        exited: this.#closed,
+        hasExited: () => this.#child.exitCode !== null || this.#child.signalCode !== null,
+        timeoutMs: 2_000,
       });
     }
-    this.#child.kill("SIGKILL");
-  };
+    try {
+      this.#child.kill("SIGKILL");
+    } catch {
+      // Process may already have exited.
+    }
+  }
 
   #clearUnreadWatches(): void {
     for (const unsubscribe of this.#unreadWatches.values()) unsubscribe();
@@ -826,13 +977,60 @@ export class ExtensionBackendProcess {
     this.#notificationWatches.clear();
   }
 
+  #getWindowService(): ExtensionBackendServices["windows"] {
+    if (!this.#entry) throw new Error("Backend is not active");
+    return (this.#windowService ??= createExtensionWindows(
+      this.#entry.desktopShell,
+      this.#entry.dataDir,
+      this.#entry.hostDataDir,
+      this.#env,
+    ));
+  }
+
+  #effectiveHostDataDir(): string | undefined {
+    if (!this.#entry) return undefined;
+    if (typeof this.#entry.hostDataDir === "string" && path.isAbsolute(this.#entry.hostDataDir)) {
+      return this.#entry.hostDataDir;
+    }
+    if (typeof this.#entry.dataDir === "string" && path.isAbsolute(this.#entry.dataDir)) {
+      return this.#entry.dataDir;
+    }
+    return undefined;
+  }
+
+  #cleanupOrphanWindows(): Promise<void> {
+    const windowIds = [...this.#openWindowIds];
+    this.#openWindowIds.clear();
+    if (windowIds.length === 0) return Promise.resolve();
+    const hostDataDir = this.#effectiveHostDataDir();
+    const primaryWindowId = this.#entry ? extensionWindowIdForDataDir(this.#entry.dataDir) : null;
+    const tasks: Array<Promise<void>> = [];
+    if (this.#windowService && primaryWindowId && windowIds.includes(primaryWindowId)) {
+      tasks.push(this.#windowService.close().catch(() => undefined));
+    }
+    if (hostDataDir) {
+      for (const windowId of windowIds) {
+        if (this.#windowService && windowId === primaryWindowId) continue;
+        tasks.push(closeExtensionWindowById(hostDataDir, windowId));
+      }
+    }
+    if (tasks.length === 0) return Promise.resolve();
+    const cleanup = Promise.allSettled(tasks).then(() => undefined);
+    this.#windowCleanups.add(cleanup);
+    void cleanup.finally(() => {
+      this.#windowCleanups.delete(cleanup);
+    });
+    return cleanup;
+  }
+
   async terminate(): Promise<void> {
     this.#stopping = true;
     this.#clearUnreadWatches();
     this.#clearNotificationWatches();
-    this.#killTree();
+    const orphanCleanup = this.#cleanupOrphanWindows();
+    await this.#killTreeAsync();
     await this.#closed;
-    await Promise.allSettled(this.#hostCalls);
+    await Promise.allSettled([...this.#hostCalls, orphanCleanup, ...this.#windowCleanups]);
   }
 
   #request(command: Command, timeout: number): Promise<unknown> {
@@ -854,7 +1052,7 @@ export class ExtensionBackendProcess {
       };
       const timer = setTimeout(() => {
         this.#methods.clear();
-        this.#killTree();
+        void this.#killTreeAsync();
         finish({ id, ok: false, error: `Backend ${command.op} timed out` });
       }, timeout);
       this.#pending.set(id, finish);

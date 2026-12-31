@@ -5,6 +5,7 @@ import { GROUP_MEMORY_MAX_BYTES } from "@codexhost/shared-contracts/group-chat";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { Modal } from "@deepseek-ai/dsh-client-ui-primitives";
 import { GroupSharedMemoryView } from "./GroupSharedMemoryView.tsx";
+import type { SessionCatalogLookup } from "../chat-links.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupMemoryModal.module.css";
 
@@ -44,7 +45,9 @@ export interface GroupMemoryModalProps {
   readonly groupStore: GroupStore;
   readonly onClose: () => void;
   readonly onNotify: (message: string) => void;
-  readonly onJumpThread?: ((threadId: string) => void) | undefined;
+  readonly onJumpThread?: ((threadId: string, fallbackThreadId?: string) => void) | undefined;
+  readonly onOpenExternalLink?: ((href: string) => void) | undefined;
+  readonly sessionCatalog?: SessionCatalogLookup | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -63,6 +66,8 @@ function GroupMemoryFallbackSurface({
   onClose,
   onNotify,
   onJumpThread,
+  onOpenExternalLink,
+  sessionCatalog,
   t,
 }: GroupMemoryModalProps): ReactNode {
   const [expanded, setExpanded] = useState(false);
@@ -110,6 +115,8 @@ function GroupMemoryFallbackSurface({
       groupStore={groupStore}
       onNotify={onNotify}
       onJumpThread={onJumpThread}
+      onOpenExternalLink={onOpenExternalLink}
+      sessionCatalog={sessionCatalog}
       surface={expanded ? "modal" : "panel"}
       wide={expanded}
       expanded={expanded}

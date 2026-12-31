@@ -14,7 +14,18 @@
  * the shell so edits rebuild live without 43 separate tsdown watchers.
  */
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, globSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  globSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { extname, join, relative, resolve } from "node:path";
@@ -24,6 +35,7 @@ import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 import { build as buildShell } from "vite";
 import { build as buildTsdown } from "tsdown";
 import type { TsdownBundle, UserConfig } from "tsdown";
+import { bundleArtifactReactRuntimeIife } from "./artifact-react-runtime.ts";
 
 const brotliAsync = promisify(brotliCompress);
 const gzipAsync = promisify(gzip);
@@ -95,18 +107,62 @@ if (!watch || values["legacy-plugins"]) {
   }
 }
 
-/** Update `dist/asset-integrity.json` with `codexhost-settings.js` after copying it in. */
-function appendSettingsIntegrity(targetDist: string): void {
-  const settingsPath = join(targetDist, "codexhost-settings.js");
+/** Update `dist/asset-integrity.json` with a static asset placed directly into `targetDist`. */
+function appendDistAssetIntegrity(targetDist: string, fileName: string): void {
+  const assetPath = join(targetDist, fileName);
   const manifestPath = join(targetDist, "asset-integrity.json");
-  if (!existsSync(settingsPath) || !existsSync(manifestPath)) return;
+  if (!existsSync(assetPath) || !existsSync(manifestPath)) return;
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, string>;
-  const digest = createHash("sha256").update(readFileSync(settingsPath)).digest("base64");
-  manifest["/codexhost-settings.js"] = `sha256-${digest}`;
+  const digest = createHash("sha256").update(readFileSync(assetPath)).digest("base64");
+  manifest[`/${fileName}`] = `sha256-${digest}`;
   const sorted = Object.fromEntries(
     Object.entries(manifest).sort(([left], [right]) => left.localeCompare(right)),
   );
   writeFileSync(manifestPath, `${JSON.stringify(sorted, null, 2)}\n`);
+}
+
+/**
+ * Emit `dist/artifact-react-runtime.js` for server-side public Artifact sharing
+ * (`packages/web-server/src/artifacts/web-react-bundle.ts`) and legacy fetch fallback.
+ * Browser clients load the same IIFE through Vite's lazy `/assets/` dynamic chunk.
+ */
+async function buildArtifactReactRuntime(targetDist: string): Promise<void> {
+  const outfile = join(targetDist, "artifact-react-runtime.js");
+  const runtimeCode = await bundleArtifactReactRuntimeIife(root);
+  writeFileSync(outfile, runtimeCode, "utf8");
+  appendDistAssetIntegrity(targetDist, "artifact-react-runtime.js");
+}
+
+/**
+ * Copy Excalidraw's local Latin fonts (~480 KB) into `dist/assets/excalidraw/fonts/`,
+ * intentionally skipping the ~13 MB `Xiaolai` CJK handwriting subset directory so it loads
+ * on demand when selected online and falls back gracefully to system fonts offline.
+ */
+function copyExcalidrawFonts(targetDist: string): number {
+  const candidates = [
+    resolve(root, "../../node_modules/@excalidraw/excalidraw/dist/prod/fonts"),
+    resolve(root, "node_modules/@excalidraw/excalidraw/dist/prod/fonts"),
+    resolve(
+      root,
+      "packages/client/ui-codexhost/node_modules/@excalidraw/excalidraw/dist/prod/fonts",
+    ),
+  ];
+  const sourceDir = candidates.find((candidate) => existsSync(candidate));
+  if (sourceDir === undefined) {
+    throw new Error("Missing @excalidraw/excalidraw/dist/prod/fonts; run npm install first.");
+  }
+
+  const destDir = join(targetDist, "assets/excalidraw/fonts");
+  rmSync(destDir, { recursive: true, force: true });
+  mkdirSync(destDir, { recursive: true });
+
+  let copied = 0;
+  for (const entry of readdirSync(sourceDir, { withFileTypes: true })) {
+    if (entry.name === "Xiaolai") continue;
+    cpSync(join(sourceDir, entry.name), join(destDir, entry.name), { recursive: true });
+    copied++;
+  }
+  return copied;
 }
 
 /** Pre-compress eligible static assets into sibling `.br` (q11) and `.gz` (level 9) files. */
@@ -165,8 +221,11 @@ if (!watch) {
   });
   if (existsSync(settingsPage)) {
     copyFileSync(settingsPage, settingsTarget);
-    appendSettingsIntegrity(distDir);
+    appendDistAssetIntegrity(distDir, "codexhost-settings.js");
   }
+  await buildArtifactReactRuntime(distDir);
+  const copiedFontDirs = copyExcalidrawFonts(distDir);
+  console.log(`codexhost web: copied ${String(copiedFontDirs)} Excalidraw font family dir(s)`);
   const compressedCount = await precompressDistAssets(distDir);
   console.log(
     `codexhost web: pre-compressed ${String(compressedCount)} static asset(s) (.br + .gz)`,
@@ -178,6 +237,8 @@ if (!watch) {
     build: { outDir: distDir, watch: {}, emptyOutDir: false },
   });
   if (existsSync(settingsPage)) copyFileSync(settingsPage, settingsTarget);
+  await buildArtifactReactRuntime(distDir);
+  copyExcalidrawFonts(distDir);
   console.log("codexhost web: watching unified browser bundle");
   const stop = async (): Promise<void> => {
     if ("close" in shell) await shell.close();

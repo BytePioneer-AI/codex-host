@@ -8,7 +8,7 @@ const creditFormats = new Map<string, Intl.NumberFormat>();
 function creditFormat(locale: string): Intl.NumberFormat {
   let formatter = creditFormats.get(locale);
   if (!formatter) {
-    formatter = new Intl.NumberFormat(locale, { maximumFractionDigits: 6 });
+    formatter = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
     creditFormats.set(locale, formatter);
   }
   return formatter;
@@ -41,6 +41,15 @@ export function indexUsageCredits(rows: UsageStatisticsResult["credits"]): Usage
   return { byHarness, byModel };
 }
 
+function formatCreditAmount(format: Intl.NumberFormat, amount: number): string {
+  const zero = format.format(0);
+  if (amount === 0) return `${zero} credits`;
+  if (format.format(Math.abs(amount)) === zero) {
+    return `${amount < 0 ? ">-" : "<"}${format.format(0.01)} credits`;
+  }
+  return `${format.format(amount)} credits`;
+}
+
 /** USD is primary; native credits remain separate, source-labelled display lines. */
 export function costWithCredits(
   totals: UsageStatisticsTotals,
@@ -66,7 +75,7 @@ export function costWithCredits(
   const format = creditFormat(options.locale);
   const credits = [...groups].map(([harness, amount]) => ({
     label: options.harness === harness ? null : options.harnessName(harness),
-    amount: `${format.format(amount)} credits`,
+    amount: formatCreditAmount(format, amount),
   }));
   const usd = cost(totals);
   return {

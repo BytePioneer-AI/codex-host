@@ -12,13 +12,7 @@ export interface GroupMemberTreeContext {
   readonly statuses?: SessionStatuses | undefined;
 }
 
-interface CandidateMember {
-  readonly threadId: SessionId;
-  readonly formerThreadIds?: readonly SessionId[] | undefined;
-  readonly displayName: string;
-  readonly openable: boolean;
-  readonly remote?: SidebarGroupMemberItem["remote"] | undefined;
-}
+type CandidateMember = Omit<SidebarGroupMemberItem, "memberId">;
 
 export interface ResolveGroupMemberNodesOptions {
   /**
@@ -26,6 +20,31 @@ export interface ResolveGroupMemberNodesOptions {
    * subtrees beneath that member row (Activity View group rows).
    */
   readonly includeFormerThreads?: boolean | undefined;
+}
+
+function isTransitiveRemoteMember(candidate: CandidateMember, room: SidebarGroupRoomItem): boolean {
+  if (candidate.directHostId !== undefined) return candidate.directHostId === null;
+  return (
+    room.remote !== undefined &&
+    candidate.remote !== undefined &&
+    candidate.remote.hostId !== room.remote.hostId
+  );
+}
+
+function expectedMemberHostId(candidate: CandidateMember, room: SidebarGroupRoomItem): string {
+  return candidate.directHostId ?? candidate.remote?.hostId ?? room.remote?.hostId ?? "local";
+}
+
+function nodeHostId(node: SessionNode): string {
+  return node.remote?.hostId ?? node.reference?.hostId ?? "local";
+}
+
+function summaryHostId(summary: SessionListState["byId"][SessionId]): string {
+  return (
+    summary?.projectionValues?.remoteHost?.hostId ??
+    summary?.projectionValues?.threadReference?.hostId ??
+    "local"
+  );
 }
 
 function resolveRemoteInfo(
@@ -47,13 +66,25 @@ function buildFallbackMemberNode(
   parentRowKey: string,
   context: GroupMemberTreeContext | undefined,
 ): SessionNode {
-  const isLocalRoom = room.remote === undefined;
-  const summary = isLocalRoom ? context?.list?.byId[candidate.threadId] : undefined;
+  const transitiveRemote = isTransitiveRemoteMember(candidate, room);
+  const expectedHostId = expectedMemberHostId(candidate, room);
+  const rawSummary = transitiveRemote ? undefined : context?.list?.byId[candidate.threadId];
+  const summary =
+    rawSummary !== undefined && summaryHostId(rawSummary) === expectedHostId
+      ? rawSummary
+      : undefined;
+  const hostMatchesContext =
+    !transitiveRemote &&
+    (rawSummary !== undefined
+      ? summary !== undefined
+      : expectedHostId === "local" || candidate.threadId.startsWith("web-remote:"));
   const archived =
-    isLocalRoom && (context?.archivedSessionIds?.includes(candidate.threadId) ?? false);
+    hostMatchesContext && (context?.archivedSessionIds?.includes(candidate.threadId) ?? false);
   const pinned =
-    isLocalRoom && !archived && (context?.pinnedSessionIds?.includes(candidate.threadId) ?? false);
-  const status = isLocalRoom ? context?.statuses?.get(candidate.threadId) : undefined;
+    hostMatchesContext &&
+    !archived &&
+    (context?.pinnedSessionIds?.includes(candidate.threadId) ?? false);
+  const status = hostMatchesContext ? context?.statuses?.get(candidate.threadId) : undefined;
   const pendingKind = status?.pendingInteraction?.kind;
   const pendingInteraction =
     pendingKind === "approval" || pendingKind === "plan-review" || pendingKind === "question"
@@ -64,8 +95,8 @@ function buildFallbackMemberNode(
     !archived && !running && pendingInteraction === undefined && status?.completionUnread === true;
   const remote =
     resolveRemoteInfo(candidate.remote) ??
-    resolveRemoteInfo(room.remote) ??
-    (isLocalRoom ? (summary?.projectionValues?.remoteHost ?? undefined) : undefined);
+    (candidate.directHostId === "local" ? undefined : resolveRemoteInfo(room.remote)) ??
+    (summary !== undefined ? (summary.projectionValues?.remoteHost ?? undefined) : undefined);
   const hasLoadedNonBlankSummary = summary !== undefined && !summary.blank;
   const updatedAt = summary?.updatedAt ?? room.updatedAt;
 
@@ -101,12 +132,13 @@ function buildFallbackMemberNode(
 
 /**
  * Resolve top-level member nodes for an expanded Group Chat row in roster order:
- * - Uses `forestById` (preserving full delegation subtrees) for loaded local members.
+ * - Uses `forestById` (preserving full delegation subtrees) for host-matched loaded members
+ *   (both local and direct remote Peer members, while excluding transitive foreign-peer seats).
  * - Drops members already covered as descendants of another member in the same room,
  *   independently of member ordering (`[B, A]` vs `[A, B]`).
- * - Retains fallback rows for active members absent from `rawForest` (remote/offline
- *   members as disabled rows with remote markers; blank/unloaded/archived local members
- *   as clickable entries that load/open by ID).
+ * - Retains fallback rows for active members absent from `rawForest` (offline/transitive
+ *   remote members as disabled rows with remote markers; blank/unloaded/archived reachable
+ *   members as clickable entries that load/open by ID).
  * - Optionally attaches former seat Threads and their subtrees beneath their member row.
  */
 export function resolveGroupMemberNodes(
@@ -123,7 +155,7 @@ export function resolveGroupMemberNodes(
       : (room.memberThreadIds ?? []).map((threadId) => ({
           threadId,
           displayName: threadId,
-          openable: room.remote === undefined,
+          openable: room.remote === undefined || room.remote.state === "connected",
         }));
   if (rawMembers.length === 0) return [];
 
@@ -137,34 +169,35 @@ export function resolveGroupMemberNodes(
 
   const resolvedForest = new Map<string, SessionNode>();
   const coveredByAncestor = new Set<string>();
-  if (room.remote === undefined) {
-    for (const candidate of candidates) {
-      const node = forestById.get(candidate.threadId);
-      if (node === undefined) continue;
-      resolvedForest.set(candidate.threadId, node);
-      for (const descendantId of node.tree?.descendantIds ?? []) {
-        coveredByAncestor.add(descendantId);
-      }
+  for (const candidate of candidates) {
+    if (isTransitiveRemoteMember(candidate, room)) continue;
+    const node = forestById.get(candidate.threadId);
+    if (node === undefined) continue;
+    if (nodeHostId(node) !== expectedMemberHostId(candidate, room)) continue;
+    resolvedForest.set(candidate.threadId, node);
+    for (const descendantId of node.tree?.descendantIds ?? []) {
+      coveredByAncestor.add(descendantId);
     }
   }
 
   const formerChildrenByThreadId = new Map<string, SessionNode[]>();
   if (
     options?.includeFormerThreads === true &&
-    room.remote === undefined &&
     candidates.some((candidate) => (candidate.formerThreadIds?.length ?? 0) > 0)
   ) {
     const memberRootIds = new Set(candidates.map((candidate) => candidate.threadId));
     const claimedFormerIds = new Set<string>();
     const pendingFormer: { readonly owner: CandidateMember; readonly node: SessionNode }[] = [];
     for (const candidate of candidates) {
+      if (isTransitiveRemoteMember(candidate, room)) continue;
+      const expectedHostId = expectedMemberHostId(candidate, room);
       for (const formerThreadId of candidate.formerThreadIds ?? []) {
         if (formerThreadId === candidate.threadId) continue;
         if (memberRootIds.has(formerThreadId)) continue;
         if (coveredByAncestor.has(formerThreadId)) continue;
         if (claimedFormerIds.has(formerThreadId)) continue;
         const node = forestById.get(formerThreadId);
-        if (node === undefined) continue;
+        if (node === undefined || nodeHostId(node) !== expectedHostId) continue;
         claimedFormerIds.add(formerThreadId);
         pendingFormer.push({ owner: candidate, node });
       }

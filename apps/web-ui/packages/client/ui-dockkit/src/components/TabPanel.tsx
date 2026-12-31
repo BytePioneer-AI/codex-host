@@ -25,6 +25,7 @@ import type { ReactNode, RefObject } from "react";
 import clsx from "clsx";
 import {
   Button,
+  createLayoutTask,
   focusWithoutRing,
   IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
@@ -36,6 +37,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { DockZone, LayoutState, PaneNode, TabId, TabRecord } from "../contract/types.ts";
 import { getTab } from "../engine/tree.ts";
+import { stripTabSpace } from "./measure.ts";
 import type { PaneCallbacks, SplitBlock } from "./render.ts";
 import { TabMenu } from "./TabMenu.tsx";
 import { TabTitle } from "./TabTitle.tsx";
@@ -179,7 +181,6 @@ const TAB_MIN_WIDTH = 68;
 const TAB_MIN_WIDTH_COARSE = 72;
 const TAB_MAX_WIDTH = 160;
 const TAB_MARGIN_X = 2;
-const OVERFLOW_BUTTON_FALLBACK_FOOTPRINT = 32;
 
 function minChipWidth(): number {
   if (
@@ -229,8 +230,6 @@ function scrollActiveChipIntoView(element: HTMLElement, chip: HTMLElement, smoot
 function useStripMetrics(
   stripRef: RefObject<HTMLDivElement | null>,
   boxRef: RefObject<HTMLDivElement | null>,
-  fillRef: RefObject<HTMLDivElement | null>,
-  overflowWrapRef: RefObject<HTMLSpanElement | null>,
   tabs: readonly TabId[],
   canAdd: boolean,
 ): boolean {
@@ -246,17 +245,7 @@ function useStripMetrics(
 
     const sync = (): void => {
       if (strip.clientWidth > 0 && box.clientWidth > 0) {
-        const fillWidth = fillRef.current?.clientWidth ?? 0;
-        let overflowFootprint = 0;
-        if (overflowingRef.current) {
-          const wrapWidth = overflowWrapRef.current?.offsetWidth ?? 0;
-          const gap = Number.parseFloat(getComputedStyle(strip).columnGap);
-          overflowFootprint =
-            wrapWidth > 0
-              ? wrapWidth + (Number.isFinite(gap) ? gap : 4)
-              : OVERFLOW_BUTTON_FALLBACK_FOOTPRINT;
-        }
-        const available = box.clientWidth + fillWidth + overflowFootprint;
+        const available = stripTabSpace(strip);
         const floor = minChipWidth();
         const count = Math.max(1, tabs.length);
         const perTab = Math.floor(available / count) - TAB_MARGIN_X;
@@ -285,10 +274,15 @@ function useStripMetrics(
 
     box.addEventListener("scroll", onScroll, { passive: true });
     if (typeof ResizeObserver !== "undefined") {
-      const observer = new ResizeObserver(sync);
+      const layoutTask = createLayoutTask(box, sync);
+      const observer = new ResizeObserver(() => {
+        if (layoutTask.deferIfMoving()) return;
+        sync();
+      });
       observer.observe(strip);
       observer.observe(box);
       return () => {
+        layoutTask.dispose();
         box.removeEventListener("scroll", onScroll);
         observer.disconnect();
       };
@@ -297,7 +291,7 @@ function useStripMetrics(
     return () => {
       box.removeEventListener("scroll", onScroll);
     };
-  }, [stripRef, boxRef, fillRef, overflowWrapRef, tabs, canAdd]);
+  }, [stripRef, boxRef, tabs, canAdd]);
 
   return overflowing;
 }
@@ -376,17 +370,8 @@ export function TabStrip({
   const [chips] = useState(() => new Map<TabId, HTMLElement>());
   const stripRef = useRef<HTMLDivElement | null>(null);
   const stripTabs = useRef<HTMLDivElement | null>(null);
-  const stripFillRef = useRef<HTMLDivElement | null>(null);
-  const overflowWrapRef = useRef<HTMLSpanElement | null>(null);
   const canAdd = callbacks.canAddTab(pane.id);
-  const overflowing = useStripMetrics(
-    stripRef,
-    stripTabs,
-    stripFillRef,
-    overflowWrapRef,
-    pane.tabs,
-    canAdd,
-  );
+  const overflowing = useStripMetrics(stripRef, stripTabs, pane.tabs, canAdd);
   useActiveChipInView(stripTabs, chips, pane.tabs, pane.activeTabId);
   useEffect(() => {
     const element = stripTabs.current;
@@ -452,17 +437,20 @@ export function TabStrip({
     chip.focus();
   };
 
+  // Floating panes render before this row, so its drag box would override their own
+  // subtraction. Windows keeps the claim because TabLayout subtracts each float again
+  // after every strip; macOS withdraws it, as its recall watcher (window-drag/recall.ts)
+  // measures marked rows only and would miss a float moving across one.
+  const claimsWindowDrag =
+    state.floats.length === 0 || document.documentElement.hasAttribute("data-windows-titlebar");
+
   return (
-    // The window drag claim is withdrawn while any pane floats: a floating pane
-    // renders among this surface's cells in tab-id order, so one sorted before this
-    // row would sit earlier in the document, where this row's drag box overrides the
-    // float's own subtraction and swallows the panel's header and controls.
     <div
       ref={stripRef}
       className={css.tabStrip}
       role="tablist"
       data-dockkit-strip={pane.id}
-      data-window-drag={state.floats.length === 0 ? true : undefined}
+      data-window-drag={claimsWindowDrag || undefined}
     >
       <div
         ref={stripTabs}
@@ -711,7 +699,7 @@ export function TabStrip({
         )}
       </div>
       {overflowing && (
-        <span ref={overflowWrapRef} className={css.overflowWrap} data-dockkit-overflow-wrap>
+        <span className={css.overflowWrap} data-dockkit-overflow-wrap>
           <Menu
             open={active && overflowOpen}
             onClose={() => setOverflowOpen(false)}
@@ -812,7 +800,7 @@ export function TabStrip({
           </button>
         </Tooltip>
       )}
-      <div ref={stripFillRef} className={css.stripFill} data-dockkit-strip-fill />
+      <div className={css.stripFill} data-dockkit-strip-fill />
       {!(callbacks.hideSplitWhenBlocked && block !== undefined) && (
         <Tooltip
           label={

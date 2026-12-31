@@ -1,0 +1,27 @@
+{
+  "manifestVersion": 1,
+  "id": "muse-app",
+  "name": "Meta Muse",
+  "version": "0.0.0",
+  "adapterApiVersion": 1,
+  "entry": "./dist/plugin.js",
+  "icon": "./assets/icon.svg",
+  "notice": {
+    "en": "Connects to muse.ai cloud workspaces via an unofficial community protocol. Does not execute local files or shell commands, and does not support Confidential VM (CVM) accounts.",
+    "zh-CN": "通过非公开社区协议接入 muse.ai 云端空间，不访问本机文件或 Shell，不支持机密虚拟机（CVM）账号。"
+  },
+  "installation": {
+    "commands": [],
+    "before": {
+      "en": "Meta Muse runs in the cloud and requires no local CLI installation. Sign in with your muse.ai account in Connections by pasting session cookies (Cookie header, Copy as cURL, or Netscape cookie jar) or using local browser sign-in.",
+      "zh-CN": "Meta Muse 运行在云端，无需安装本地 CLI。请在连接设置中粘贴 muse.ai 会话 Cookie（支持 Cookie 请求头、Copy as cURL 或 Netscape cookie jar），或使用本机临时浏览器完成登录。"
+    },
+    "after": {
+      "en": "Standard muse.ai workspaces are supported. Accounts enrolled with Confidential VM (CVM) recovery challenges must continue using the muse.ai web app.",
+      "zh-CN": "支持标准 muse.ai 云端空间；启用机密虚拟机（CVM）恢复验证的账号请继续在 muse.ai 网页端使用。"
+    }
+  },
+  "links": {
+    "website": "https://muse.ai"
+  }
+}

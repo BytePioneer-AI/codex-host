@@ -1,4 +1,8 @@
-import { sanitizeDiagnosticTail } from "./diagnostics.js";
+import { redactCredentialValues, sanitizeDiagnosticTail } from "./diagnostics.js";
+
+type CredentialRedactor = (value: string) => string;
+const TERMINAL_ESCAPE_SEQUENCE = /\x1B\[[0-?]*[ -/]*[@-~]/gu;
+const CONTROL_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
 const CREDENTIAL_KIND = String.raw`(?:api[-_]?key|(?:(?:access|auth|refresh)[-_]?)?token|password|secret|authorization|auth|credentials?)`;
 const CREDENTIAL_NAME = String.raw`(?:[\w-]*[-_])?${CREDENTIAL_KIND}`;
@@ -40,21 +44,25 @@ function redactUrlParameters(parameters: string): string {
   });
 }
 
-function redactPlainText(text: string): string {
-  return sanitizeDiagnosticTail(text.replace(SENSITIVE_ARGUMENT, "$1[redacted]"));
+function redactPlainText(text: string, redactValues: CredentialRedactor): string {
+  return redactValues(text.replace(SENSITIVE_ARGUMENT, "$1[redacted]"));
 }
 
-function redactUrl(url: string, redactAuthority = false): string {
+function redactUrl(
+  url: string,
+  redactAuthority: boolean,
+  redactValues: CredentialRedactor,
+): string {
   return url.replace(
     /^([a-z][a-z\d+.-]*:\/\/)([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/iu,
     (_, scheme: string, authority: string, path: string, query = "", fragment = "") => {
       const host = redactAuthority
         ? "[redacted]"
-        : redactPlainText(authority.slice(authority.lastIndexOf("@") + 1));
+        : redactPlainText(authority.slice(authority.lastIndexOf("@") + 1), redactValues);
       return (
         scheme +
         host +
-        redactPlainText(path) +
+        redactPlainText(path, redactValues) +
         redactUrlParameters(query) +
         redactUrlParameters(fragment)
       );
@@ -148,6 +156,7 @@ function redactDiagnosticUrl(
   authorityStart: number,
   quotedSpans: readonly QuotedSpan[],
   quotedIndex: number,
+  redactValues: CredentialRedactor,
 ): { url: string; end: number } {
   const closingQuote = URL_QUOTES.has(text[urlStart - 1]!) ? text[urlStart - 1] : undefined;
   const userinfo = findWrappedUserinfoEnd(text, authorityStart, closingQuote);
@@ -242,12 +251,13 @@ function redactDiagnosticUrl(
     url: redactUrl(
       url + text.slice(offset, end),
       Boolean(closingQuote && userinfo.redactAuthority),
+      redactValues,
     ).replaceAll("\t", ""),
     end,
   };
 }
 
-function redactDiagnostic(text: string): string {
+function redactSecrets(text: string, redactValues: CredentialRedactor): string {
   const quotedSpans = Array.from(text.matchAll(SPANNED_SENSITIVE_ARGUMENT), (match) => ({
     start: match.index,
     end: match.index + match[0].length,
@@ -275,17 +285,18 @@ function redactDiagnostic(text: string): string {
         authorityStart,
         quotedSpans,
         quotedIndex,
+        redactValues,
       );
-      redacted += sanitizeDiagnosticTail(text.slice(offset, urlStart)) + url;
+      redacted += redactValues(text.slice(offset, urlStart)) + url;
       offset = end;
       DIAGNOSTIC_TOKEN.lastIndex = end;
     } else {
-      redacted += sanitizeDiagnosticTail(text.slice(offset, start));
+      redacted += redactValues(text.slice(offset, start));
       redacted += `${argument}[redacted]`;
       offset = start + matched.length;
     }
   }
-  return redacted + sanitizeDiagnosticTail(text.slice(offset));
+  return redacted + redactValues(text.slice(offset));
 }
 
 /**
@@ -294,7 +305,19 @@ function redactDiagnostic(text: string): string {
  * cut to its tail (see sanitizeDiagnosticTail), so callers bound the result after redaction.
  */
 export function redactDiagnosticSecrets(value: string): string {
-  return redactDiagnostic(
-    value.replace(/\x1B\[[0-?]*[ -/]*[@-~]/gu, "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " "),
+  return redactSecrets(
+    value.replace(TERMINAL_ESCAPE_SEQUENCE, "").replace(CONTROL_CHARACTERS, " "),
+    sanitizeDiagnosticTail,
+  );
+}
+
+/** Redacts recognized credentials for display while preserving line breaks and the text prefix. */
+export function redactMultilineSecrets(value: string): string {
+  return redactSecrets(
+    value
+      .replace(TERMINAL_ESCAPE_SEQUENCE, "")
+      .replace(/\r\n?/gu, "\n")
+      .replace(CONTROL_CHARACTERS, (character) => (character === "\n" ? character : " ")),
+    redactCredentialValues,
   );
 }

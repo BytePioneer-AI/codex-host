@@ -26,11 +26,22 @@ import {
   hostTurnIdSchema,
   type GroupMessage,
   type GroupRoom,
+  type GroupRoomId,
   type HarnessId,
   type HostThreadId,
   type HostTurnId,
   type NativeSessionRef,
+  type ScheduleRecord,
+  type ScheduleRunRecord,
   type ThreadHandoffMetadata,
+  type ThreadTitleSource,
+  type UiCardAssetId,
+  type UiCardAssetMeta,
+  type UiCardExpiredReason,
+  type UiCardId,
+  type UiCardRecord,
+  type UiCardScope,
+  type UiCardSubmission,
 } from "@codexhost/shared-contracts";
 
 import {
@@ -38,7 +49,37 @@ import {
   planAntigravityTurnRepair,
   type SnapshotTurnIdentity,
 } from "./antigravity-turn-repair.js";
+import {
+  applyReparentDelegations,
+  buildCreatedDelegationRecord,
+  buildUpdatedDelegationStatusRecord,
+} from "./delegation-mutations.js";
+import { MappingStoreError, type MappingStoreErrorCode } from "./errors.js";
 import { GroupRooms, type ReadGroupMessagesOptions } from "./group-rooms.js";
+import { SchedulesStore, type ListScheduleRunsOptions } from "./schedules.js";
+import {
+  UiCardsStore,
+  type MarkUiCardReceiptResult,
+  type ReadUiCardAssetResult,
+  type SaveUiCardAssetInput,
+  type UiCardListFilter,
+} from "./ui-cards.js";
+import {
+  applyThreadMetadataPatch,
+  isUsageSnapshotConsistent,
+  sameUsageSnapshotPayload,
+  threadMetadataOf,
+  withThreadMetadata,
+  withoutThreadMetadata,
+  provisionalWorkspaceMetadata,
+} from "./thread-metadata-helpers.js";
+import { canOverwriteTitleSource } from "./title-source.js";
+import {
+  TurnMappingsCache,
+  type TurnMappingsCacheOptions,
+  type TurnMappingsCacheStats,
+} from "./turn-mappings-cache.js";
+import { failuresBeforeRollback, removeUnmappedFailedTurns } from "./failed-turns.js";
 import {
   MAX_PENDING_INJECTED_TEXTS,
   THREAD_METADATA_FIELDS,
@@ -53,6 +94,7 @@ import {
   type FindRecentDelegationInput,
   type InjectedTurnPrefix,
   type RebindSubagentSessionInput,
+  type RemoveFailedTurnsInput,
   type ReplaceReadySessionAfterLastTurnInput,
   type ReplaceReadySessionInput,
   type StoredDelegationRecordV1,
@@ -101,29 +143,7 @@ import {
   type LockRecord,
 } from "./lock-file.js";
 
-export type MappingStoreErrorCode =
-  | "STORE_LOCKED"
-  | "STORE_NOT_INITIALIZED"
-  | "THREAD_NOT_FOUND"
-  | "DELEGATION_NOT_FOUND"
-  | "DUPLICATE_THREAD_ID"
-  | "DUPLICATE_DELEGATION_ID"
-  | "DUPLICATE_CREATE_REQUEST"
-  | "DUPLICATE_NATIVE_SESSION"
-  | "MAPPING_CONFLICT"
-  | "INVALID_RECORD"
-  | "IO_ERROR";
-
-export class MappingStoreError extends Error {
-  constructor(
-    readonly code: MappingStoreErrorCode,
-    message: string,
-    options?: ErrorOptions,
-  ) {
-    super(message, options);
-    this.name = "MappingStoreError";
-  }
-}
+export { MappingStoreError, type MappingStoreErrorCode };
 
 export interface MappingStoreOptions {
   directory: string;
@@ -131,6 +151,7 @@ export interface MappingStoreOptions {
   now?: () => Date;
   beforeReplace?: (record: StoredThreadRecordV1) => Promise<void> | void;
   diagnose?: (message: string) => void;
+  turnMappingsCache?: TurnMappingsCacheOptions;
 }
 
 export interface UpsertTurnMappingsMetadataBatch {
@@ -153,8 +174,6 @@ interface GlobalIndexReservation {
   readonly hostTurnIds: HostTurnId[];
   readonly nativeTurnKeys: string[];
 }
-
-const MAX_CACHED_TURN_MAPPING_THREADS = 128;
 
 function cloneRecord<T>(record: T): T {
   return structuredClone(record);
@@ -230,27 +249,6 @@ function sameTurns(left: StoredTurnMappingV1[], right: StoredTurnMappingV1[]): b
   );
 }
 
-function failuresBeforeRollback(
-  record: StoredThreadRecordV1,
-  retained: StoredTurnMappingV1[],
-): StoredThreadRecordV1["failedTurns"] {
-  if (!record.failedTurns) return;
-  const undone = new Set(
-    record.turnMappings.slice(retained.length).map(({ hostTurnId }) => hostTurnId),
-  );
-  const kept = record.failedTurns
-    .filter(
-      ({ hostTurnId, afterTurnId }) =>
-        !undone.has(hostTurnId) && (afterTurnId === undefined || !undone.has(afterTurnId)),
-    )
-    .map((failure) => ({
-      ...failure,
-      nativeTurnRef: retained.find(({ hostTurnId }) => hostTurnId === failure.hostTurnId)
-        ?.nativeTurnRef,
-    }));
-  return kept.length ? kept : undefined;
-}
-
 function retainedTurnTimes(
   turnTimes: StoredThreadRecordV1["turnTimes"],
   retained: readonly StoredTurnMappingV1[],
@@ -261,168 +259,6 @@ function retainedTurnTimes(
     Object.entries(turnTimes).filter(([turnId]) => keepIds.has(turnId)),
   ) as Record<HostTurnId, StoredTurnTimingV1>;
   return Object.keys(kept).length ? kept : undefined;
-}
-
-/** Records must not persist credentials, such as a token embedded in a Git remote URL. */
-function withoutUrlCredentials(value: string): string {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return withoutUnparsedUrlCredentials(value);
-  }
-  // `user:token@host:path` parses as an opaque `user:` URL with no host; treat it as unparsed.
-  if (!url.host) return withoutUnparsedUrlCredentials(value);
-  // An ssh user name (usually `git`) identifies the account, not a secret.
-  const keepUser = url.protocol === "ssh:" || url.protocol === "git+ssh:";
-  if (!url.password && (keepUser || !url.username)) return value;
-  url.password = "";
-  if (!keepUser) url.username = "";
-  return url.toString();
-}
-
-/**
- * Fallback for text the URL parser rejects (a malformed port, or an scp-style remote such as
- * git@host:path). A user name alone is kept for ssh and scp-style remotes; any other user info
- * in front of the authority is dropped so a malformed value cannot smuggle a token into storage.
- */
-function withoutUnparsedUrlCredentials(value: string): string {
-  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(value);
-  const authorityStart = scheme ? scheme[0].length : 0;
-  const authorityEnd = value.slice(authorityStart).search(scheme ? /[/?#]/ : /\//);
-  const authority =
-    authorityEnd === -1
-      ? value.slice(authorityStart)
-      : value.slice(authorityStart, authorityStart + authorityEnd);
-  // A URL password may itself contain "@"; an scp-style path may too, after the host.
-  const at = scheme ? authority.lastIndexOf("@") : authority.indexOf("@");
-  if (at === -1) return value;
-  const userInfo = authority.slice(0, at);
-  const protocol = scheme?.[1]?.toLowerCase();
-  const keepUser = scheme ? protocol === "ssh" || protocol === "git+ssh" : true;
-  const kept = keepUser && !userInfo.includes(":") ? `${userInfo}@` : "";
-  return value.slice(0, authorityStart) + kept + value.slice(authorityStart + at + 1);
-}
-
-/** The Desktop metadata file content for a record, or null when it carries none. */
-function threadMetadataOf(
-  record: Pick<StoredThreadSummaryV1, (typeof THREAD_METADATA_FIELDS)[number] | "hostThreadId">,
-): StoredThreadMetadataV1 | null {
-  const fields = Object.fromEntries(
-    THREAD_METADATA_FIELDS.filter((name) => record[name] !== undefined).map((name) => [
-      name,
-      record[name],
-    ]),
-  );
-  if (Object.keys(fields).length === 0) return null;
-  return { formatVersion: 1, hostThreadId: record.hostThreadId, ...fields };
-}
-
-/** The record as written to the Thread file, which older releases must still accept. */
-function withoutThreadMetadata(record: StoredThreadRecordV1): StoredThreadRecordV1 {
-  const {
-    usageSnapshot,
-    turnTimes,
-    preview,
-    projectId,
-    projectlessWorkspace,
-    daybreakEnabled,
-    gitInfo,
-    ...core
-  } = record;
-  void [
-    usageSnapshot,
-    turnTimes,
-    preview,
-    projectId,
-    projectlessWorkspace,
-    daybreakEnabled,
-    gitInfo,
-  ];
-  return core;
-}
-
-function sameUsageSnapshotPayload(
-  left: StoredUsageSnapshotV1 | undefined,
-  right: StoredUsageSnapshotV1 | undefined,
-): boolean {
-  if (!left || !right) return left === right;
-  return (
-    sameJson(left.nativeSessionRef, right.nativeSessionRef) &&
-    left.lastHostTurnId === right.lastHostTurnId &&
-    left.turnCount === right.turnCount &&
-    sameJson(left.values, right.values)
-  );
-}
-
-function isUsageSnapshotConsistent(record: StoredThreadRecordV1): boolean {
-  const saved = record.usageSnapshot;
-  if (!saved) return true;
-  if (
-    record.state !== "ready" ||
-    !record.nativeSessionRef ||
-    !sameJson(saved.nativeSessionRef, record.nativeSessionRef)
-  ) {
-    return false;
-  }
-  if (saved.turnCount !== undefined && record.turnMappings.length < saved.turnCount) {
-    return false;
-  }
-  if (
-    saved.lastHostTurnId !== undefined &&
-    !record.turnMappings.some((mapping) => mapping.hostTurnId === saved.lastHostTurnId)
-  ) {
-    return false;
-  }
-  return true;
-}
-
-function withThreadMetadata(
-  record: StoredThreadRecordV1,
-  metadata: StoredThreadMetadataV1,
-): StoredThreadRecordV1 {
-  const core = withoutThreadMetadata(record);
-  for (const name of THREAD_METADATA_FIELDS) {
-    if (metadata[name] !== undefined) Object.assign(core, { [name]: metadata[name] });
-  }
-  return core;
-}
-
-function applyThreadMetadataPatch(
-  current: StoredThreadRecordV1,
-  patch: ThreadMetadataPatch,
-): StoredThreadRecordV1 {
-  const next = { ...current };
-  if (patch.cwd !== undefined) {
-    if (!patch.cwd || !path.isAbsolute(patch.cwd)) {
-      throw new Error("External Thread cwd must be an absolute path");
-    }
-    next.cwd = patch.cwd;
-  }
-  if (patch.preview !== undefined) {
-    if (patch.preview === null) delete next.preview;
-    else next.preview = patch.preview;
-  }
-  if (patch.projectId !== undefined) {
-    if (patch.projectId === null) delete next.projectId;
-    else next.projectId = patch.projectId;
-  }
-  if (patch.projectlessWorkspace !== undefined) {
-    if (patch.projectlessWorkspace === null) delete next.projectlessWorkspace;
-    else next.projectlessWorkspace = patch.projectlessWorkspace;
-  }
-  if (patch.daybreakEnabled !== undefined) next.daybreakEnabled = patch.daybreakEnabled;
-  if (patch.gitInfo !== undefined) {
-    const gitInfo: NonNullable<StoredThreadRecordV1["gitInfo"]> = {};
-    for (const name of ["branch", "originUrl", "sha"] as const) {
-      const value =
-        patch.gitInfo[name] === undefined ? current.gitInfo?.[name] : patch.gitInfo[name];
-      if (value) gitInfo[name] = name === "originUrl" ? withoutUrlCredentials(value) : value;
-    }
-    if (Object.keys(gitInfo).length === 0) delete next.gitInfo;
-    else next.gitInfo = gitInfo;
-  }
-  return next;
 }
 
 function systemErrorCode(error: unknown): string | null {
@@ -441,10 +277,18 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
+// Delegations share indexes with each other, but never with group or UI writes.
+// Symbol keys cannot collide with a Thread ID.
+const DELEGATION_WRITES = Symbol("delegations");
+const SHARED_WRITES = Symbol("shared");
+type WriteKey = HostThreadId | typeof DELEGATION_WRITES | typeof SHARED_WRITES;
+
 export class MappingStore {
   readonly #backupsDirectory: string;
   readonly #delegationsDirectory: string;
   readonly #groupRooms: GroupRooms;
+  readonly #schedules: SchedulesStore;
+  readonly #uiCards: UiCardsStore;
   readonly #handoffsDirectory: string;
   readonly #beforeReplace: MappingStoreOptions["beforeReplace"];
   readonly #directory: string;
@@ -459,7 +303,7 @@ export class MappingStore {
   readonly #records = new Map<HostThreadId, StoredThreadSummaryV1>();
   #summariesSnapshot: StoredThreadSummaryV1[] | null = null;
   readonly #hasTurnMappings = new Set<HostThreadId>();
-  readonly #turnMappingsCache = new Map<HostThreadId, StoredTurnMappingV1[]>();
+  readonly #turnMappingsCache: TurnMappingsCache;
   readonly #pendingRoleInstructions = new Map<string, string>();
   readonly #officialRoleSnapshots = new Map<string, ThreadRoleSnapshot>();
   readonly #delegations = new Map<HostThreadId, StoredDelegationRecordV1>();
@@ -481,8 +325,7 @@ export class MappingStore {
   #threadTreePlacements = new Map<HostThreadId, StoredThreadTreePlacementV1>();
   #threadHandoffs = new Map<HostThreadId, ThreadHandoffMetadata>();
   #supersededSessions: StoredSupersededSessionV1[] = [];
-  readonly #threadWriteTails = new Map<HostThreadId, Promise<void>>();
-  #globalWriteTail: Promise<void> = Promise.resolve();
+  readonly #writeTails = new Map<WriteKey, Promise<void>>();
   #initialized = false;
 
   constructor(options: MappingStoreOptions) {
@@ -490,6 +333,12 @@ export class MappingStore {
     this.#threadsDirectory = path.join(this.#directory, "threads");
     this.#delegationsDirectory = path.join(this.#directory, "delegations");
     this.#groupRooms = new GroupRooms(path.join(this.#directory, "groups"), options.diagnose);
+    this.#schedules = new SchedulesStore(path.join(this.#directory, "schedules"), options.diagnose);
+    this.#now = options.now ?? (() => new Date());
+    this.#uiCards = new UiCardsStore(path.join(this.#directory, "ui-cards"), {
+      now: this.#now,
+      diagnose: options.diagnose,
+    });
     this.#handoffsDirectory = path.join(this.#directory, "handoffs");
     this.#backupsDirectory = path.join(this.#directory, "backups");
     this.#quarantineDirectory = path.join(this.#directory, "quarantine");
@@ -497,9 +346,13 @@ export class MappingStore {
     this.#metadataDirectory = path.join(this.#directory, "thread-metadata");
     this.#lockPath = path.join(this.#directory, "store.lock");
     this.#instanceId = options.instanceId ?? randomUUID();
-    this.#now = options.now ?? (() => new Date());
     this.#beforeReplace = options.beforeReplace;
     this.#diagnose = options.diagnose;
+    this.#turnMappingsCache = new TurnMappingsCache(options.turnMappingsCache);
+  }
+
+  get turnMappingsCacheStats(): TurnMappingsCacheStats {
+    return this.#turnMappingsCache.stats();
   }
 
   async initialize(): Promise<void> {
@@ -517,6 +370,8 @@ export class MappingStore {
     try {
       await this.#cleanupResidue();
       await this.#groupRooms.initialize();
+      await this.#schedules.initialize();
+      await this.#uiCards.initialize();
       const activeGroupThreadIds = new Set<HostThreadId>();
       for (const room of await this.#groupRooms.list()) {
         for (const member of room.members) {
@@ -862,31 +717,19 @@ export class MappingStore {
 
   async createDelegation(input: CreateDelegationInput): Promise<StoredDelegationRecordV1> {
     this.#requireInitialized();
-    if (this.#delegations.has(input.delegationId)) {
-      throw new MappingStoreError("DUPLICATE_DELEGATION_ID", "Delegation ID already exists");
-    }
-    if (this.#delegationChildren.has(input.childHostThreadId)) {
-      throw new MappingStoreError("MAPPING_CONFLICT", "Child Thread already has a Delegation");
-    }
-    if (input.requestId && this.#delegationRequests.has(input.requestId)) {
-      throw new MappingStoreError(
-        "DUPLICATE_CREATE_REQUEST",
-        "Delegation Request ID already exists",
-      );
-    }
-    const timestamp = this.#now().toISOString();
-    const record = storedDelegationRecordV1Schema.parse({
-      formatVersion: 1,
-      revision: 1,
-      ...input,
-      status: input.status ?? "creating",
-      createdAt: timestamp,
-      updatedAt: timestamp,
-    }) as StoredDelegationRecordV1;
-    await this.#replaceDelegationFile(record);
-    this.#indexDelegation(record);
-    this.#setDelegation(record.delegationId, record);
-    return cloneRecord(record);
+    return this.#enqueueDelegation(async () => {
+      const record = buildCreatedDelegationRecord({
+        delegations: this.#delegations,
+        delegationChildren: this.#delegationChildren,
+        delegationRequests: this.#delegationRequests,
+        input,
+        now: this.#now(),
+      });
+      await this.#replaceDelegationFile(record);
+      this.#indexDelegation(record);
+      this.#setDelegation(record.delegationId, record);
+      return cloneRecord(record);
+    });
   }
 
   async setDelegationStatus(
@@ -894,30 +737,44 @@ export class MappingStore {
     status: DelegationStatus,
   ): Promise<StoredDelegationRecordV1> {
     this.#requireInitialized();
-    return this.#enqueue(async () => {
+    return this.#enqueueDelegation(async () => {
       const current = this.#delegations.get(delegationId);
-      if (!current) {
-        throw new MappingStoreError("DELEGATION_NOT_FOUND", "Delegation was not found");
-      }
-      if (current.status === status) return cloneRecord(current);
-      const terminal = new Set<DelegationStatus>(["completed", "failed", "interrupted"]);
-      if (terminal.has(current.status) && !terminal.has(status)) return cloneRecord(current);
-      const next = storedDelegationRecordV1Schema.parse({
-        ...current,
-        revision: current.revision + 1,
-        status,
-        updatedAt: this.#now().toISOString(),
-      }) as StoredDelegationRecordV1;
+      const next = buildUpdatedDelegationStatusRecord(current, status, this.#now());
+      if (!next) return cloneRecord(current!);
       await this.#replaceDelegationFile(next);
       this.#setDelegation(delegationId, next);
       return cloneRecord(next);
     });
   }
 
+  /**
+   * Moves direct delegated children of `fromParentHostThreadId` to `toParentHostThreadId`.
+   * Preserves `createdAt` / `updatedAt`, skips detached records, and skips any child that would
+   * create a self-loop or cycle.
+   */
+  async reparentDelegations(
+    fromParentHostThreadId: HostThreadId,
+    toParentHostThreadId: HostThreadId,
+    options?: { onError?: (error: unknown, delegationId: HostThreadId) => void },
+  ): Promise<StoredDelegationRecordV1[]> {
+    this.#requireInitialized();
+    return this.#enqueueDelegation(() =>
+      applyReparentDelegations({
+        delegations: this.#delegations,
+        delegationChildren: this.#delegationChildren,
+        fromParentHostThreadId,
+        toParentHostThreadId,
+        replaceDelegationFile: (next) => this.#replaceDelegationFile(next),
+        setDelegation: (delegationId, next) => this.#setDelegation(delegationId, next),
+        onError: options?.onError,
+      }),
+    );
+  }
+
   /** Keep the creation receipt for retries and terminal events, but drop the live parent edge. */
   async detachDelegation(delegationId: HostThreadId): Promise<boolean> {
     this.#requireInitialized();
-    return this.#enqueue(async () => {
+    return this.#enqueueDelegation(async () => {
       const current = this.#delegations.get(delegationId);
       if (!current || current.detached || current.status === "creating") return false;
       const next = {
@@ -1105,7 +962,7 @@ export class MappingStore {
 
   async removeDelegation(delegationId: HostThreadId): Promise<void> {
     this.#requireInitialized();
-    return this.#enqueue(async () => {
+    return this.#enqueueDelegation(async () => {
       const current = this.#delegations.get(delegationId);
       await rm(this.#delegationPath(delegationId), { force: true });
       if (current) {
@@ -1160,10 +1017,7 @@ export class MappingStore {
           transportModelId: input.transportModelId,
           ephemeral: input.ephemeral,
           historyMode: input.historyMode,
-          ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
-          ...(input.projectlessWorkspace
-            ? { projectlessWorkspace: input.projectlessWorkspace }
-            : {}),
+          ...provisionalWorkspaceMetadata(input),
           ...(input.forkSource ? { forkSource: input.forkSource } : {}),
           ...(input.attachedToThreadId ? { attachedToThreadId: input.attachedToThreadId } : {}),
           ...(input.inheritedTurnCount !== undefined
@@ -1171,6 +1025,8 @@ export class MappingStore {
             : {}),
           ...(input.subagent ? { subagent: input.subagent } : {}),
           ...(input.roleSnapshot ? { roleSnapshot: input.roleSnapshot } : {}),
+          ...(input.scheduleRef ? { scheduleRef: input.scheduleRef } : {}),
+          ...(input.showInSidebar !== undefined ? { showInSidebar: input.showInSidebar } : {}),
           ...(input.pendingInjectedText ? { pendingInjectedText: input.pendingInjectedText } : {}),
           turnMappings: [],
           createdAt: timestamp,
@@ -1280,7 +1136,7 @@ export class MappingStore {
         nativeSessionRef: input.nativeSessionRef,
         turnMappings: input.turnMappings,
         forkSource: input.forkSource,
-        failedTurns: failuresBeforeRollback(current, input.turnMappings),
+        ...failuresBeforeRollback(current, input.turnMappings),
       };
     });
   }
@@ -1330,7 +1186,7 @@ export class MappingStore {
         ...current,
         nativeSessionRef: input.nativeSessionRef,
         turnMappings: input.turnMappings,
-        failedTurns: failuresBeforeRollback(current, input.turnMappings),
+        ...failuresBeforeRollback(current, input.turnMappings, input.removeFailedTurnIds),
       };
     });
   }
@@ -1358,7 +1214,7 @@ export class MappingStore {
         ...current,
         nativeSessionRef: input.nativeSessionRef,
         turnMappings: input.turnMappings,
-        failedTurns: failuresBeforeRollback(current, input.turnMappings),
+        ...failuresBeforeRollback(current, input.turnMappings, input.removeFailedTurnIds),
       };
     });
   }
@@ -1377,6 +1233,13 @@ export class MappingStore {
     const retained = new Set<string>(current.turnMappings.map((mapping) => mapping.hostTurnId));
     const prior = current.usageMeasurements;
     const merged: UsageMeasurementsSnapshot = {};
+    const outputTimings = mergeUsageOutputTimings(
+      prior && sameJson(prior.nativeSessionRef, expectedNativeSessionRef)
+        ? prior.values.outputTimings?.filter((value) => retained.has(value.turnId))
+        : undefined,
+      parsed.outputTimings?.filter((value) => retained.has(value.turnId)),
+    );
+    if (outputTimings.length) merged.outputTimings = outputTimings;
     if (prior && sameJson(prior.nativeSessionRef, expectedNativeSessionRef)) {
       for (const field of ["outputTokensPerSecond", "timeToFirstOutputMs"] as const) {
         const value = prior.values[field];
@@ -1388,13 +1251,6 @@ export class MappingStore {
       if (value && retained.has(value.turnId) && (!merged[field] || value.at >= merged[field].at))
         merged[field] = value;
     }
-    const outputTimings = mergeUsageOutputTimings(
-      prior && sameJson(prior.nativeSessionRef, expectedNativeSessionRef)
-        ? prior.values.outputTimings
-        : undefined,
-      parsed.outputTimings,
-    ).filter((value) => retained.has(value.turnId));
-    if (outputTimings.length) merged.outputTimings = outputTimings;
     const next = { ...current };
     if (Object.keys(merged).length)
       next.usageMeasurements = { nativeSessionRef: expectedNativeSessionRef, values: merged };
@@ -1655,7 +1511,7 @@ export class MappingStore {
         blocker !== undefined;
         blocker = this.#findConflictingInflight(coreNext, hostThreadId)
       ) {
-        const tail = this.#threadWriteTails.get(blocker);
+        const tail = this.#writeTails.get(blocker);
         if (!tail) break;
         await tail;
       }
@@ -1746,6 +1602,16 @@ export class MappingStore {
           : {}),
       };
     });
+  }
+
+  async removeFailedTurns(input: RemoveFailedTurnsInput): Promise<StoredThreadRecordV1> {
+    return this.#update(input.hostThreadId, (current) =>
+      removeUnmappedFailedTurns(
+        current,
+        input,
+        (message) => new MappingStoreError("MAPPING_CONFLICT", message),
+      ),
+    );
   }
 
   /** Rekey only confirmed Antigravity foreground boundaries, without replacing Host identities. */
@@ -1845,7 +1711,7 @@ export class MappingStore {
     options?: {
       ifUnnamed?: boolean;
       expectedTitle?: string | undefined;
-      source?: "prompt-fallback" | "native";
+      source?: ThreadTitleSource;
     },
   ): Promise<StoredThreadRecordV1> {
     return this.#update(
@@ -1853,14 +1719,17 @@ export class MappingStore {
       (current) => {
         if (options && "expectedTitle" in options && current.title !== options.expectedTitle)
           return null;
-        if (
-          options?.ifUnnamed &&
-          current.title &&
-          !(options.source === "native" && current.titleIsPromptFallback)
-        )
-          return null;
-        const next = { ...current, title };
-        if (options?.source === "prompt-fallback") next.titleIsPromptFallback = true;
+        if (options?.ifUnnamed) {
+          if (options.source) {
+            if (!canOverwriteTitleSource(current, options.source)) return null;
+          } else if (current.title) {
+            return null;
+          }
+        }
+        const source: ThreadTitleSource =
+          options?.source ?? (options?.ifUnnamed ? "native" : "user");
+        const next: StoredThreadRecordV1 = { ...current, title, titleSource: source };
+        if (source === "prompt-fallback") next.titleIsPromptFallback = true;
         else delete next.titleIsPromptFallback;
         return next;
       },
@@ -2316,11 +2185,6 @@ export class MappingStore {
     return this.#groupRooms.listStrict();
   }
 
-  async listGroupRoomIds(): Promise<string[]> {
-    this.#requireInitialized();
-    return this.#groupRooms.listIds();
-  }
-
   async getGroupRoom(roomId: string): Promise<GroupRoom | null> {
     this.#requireInitialized();
     return this.#groupRooms.get(roomId);
@@ -2339,7 +2203,11 @@ export class MappingStore {
 
   async deleteGroupRoom(roomId: string): Promise<boolean> {
     this.#requireInitialized();
-    return this.#enqueue(() => this.#groupRooms.delete(roomId));
+    return this.#enqueue(async () => {
+      const deleted = await this.#groupRooms.delete(roomId);
+      await this.#uiCards.deleteCardsByRoom(roomId).catch(() => undefined);
+      return deleted;
+    });
   }
 
   /** Appends a caller-assigned sequence. Room metadata is written separately via saveGroupRoom. */
@@ -2357,14 +2225,6 @@ export class MappingStore {
     return this.#groupRooms.readMessages(roomId, options);
   }
 
-  async readFormerGroupSeatThreads(
-    room: GroupRoom,
-    signal: AbortSignal,
-  ): Promise<ReadonlyMap<string, readonly HostThreadId[]>> {
-    this.#requireInitialized();
-    return this.#groupRooms.readFormerSeatThreads(room, signal);
-  }
-
   async readGroupMemory(roomId: string): Promise<string> {
     this.#requireInitialized();
     return this.#groupRooms.readMemory(roomId);
@@ -2373,6 +2233,140 @@ export class MappingStore {
   async writeGroupMemory(roomId: string, content: string): Promise<string> {
     this.#requireInitialized();
     return this.#enqueue(() => this.#groupRooms.writeMemory(roomId, content));
+  }
+
+  async listSchedules(): Promise<ScheduleRecord[]> {
+    this.#requireInitialized();
+    return this.#schedules.list();
+  }
+
+  async getSchedule(scheduleId: string): Promise<ScheduleRecord | null> {
+    this.#requireInitialized();
+    return this.#schedules.get(scheduleId);
+  }
+
+  async saveSchedule(record: ScheduleRecord): Promise<ScheduleRecord> {
+    this.#requireInitialized();
+    return this.#schedules.save(record);
+  }
+
+  async deleteSchedule(scheduleId: string): Promise<boolean> {
+    this.#requireInitialized();
+    return this.#schedules.delete(scheduleId);
+  }
+
+  async listScheduleRuns(
+    scheduleId: string,
+    options?: ListScheduleRunsOptions,
+  ): Promise<ScheduleRunRecord[]> {
+    this.#requireInitialized();
+    return this.#schedules.listRuns(scheduleId, options);
+  }
+
+  async appendScheduleRun(run: ScheduleRunRecord): Promise<ScheduleRunRecord> {
+    this.#requireInitialized();
+    return this.#schedules.appendRun(run);
+  }
+
+  async updateScheduleRun(run: ScheduleRunRecord): Promise<ScheduleRunRecord> {
+    this.#requireInitialized();
+    return this.#schedules.updateRun(run);
+  }
+
+  async appendOrCoalesceSkipScheduleRun(
+    run: ScheduleRunRecord,
+    options?: { readonly replaceRunId?: string | undefined },
+  ): Promise<ScheduleRunRecord> {
+    this.#requireInitialized();
+    return this.#schedules.appendOrCoalesceSkipRun(run, options);
+  }
+
+  async markRunningScheduleRunsInterrupted(
+    finishedAtMs: number,
+    reason?: string,
+  ): Promise<ScheduleRunRecord[]> {
+    this.#requireInitialized();
+    return this.#schedules.markRunningInterrupted(finishedAtMs, reason);
+  }
+
+  async createUiCard(card: UiCardRecord): Promise<UiCardRecord> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.createCard(card));
+  }
+  async updateUiCardScope(
+    cardId: UiCardId,
+    scope: UiCardScope,
+    nowIso?: string,
+  ): Promise<UiCardRecord> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.updateCardScope(cardId, scope, nowIso));
+  }
+  async getUiCard(cardId: UiCardId): Promise<UiCardRecord | null> {
+    this.#requireInitialized();
+    return this.#uiCards.getCard(cardId);
+  }
+  async listUiCards(filter?: UiCardListFilter): Promise<UiCardRecord[]> {
+    this.#requireInitialized();
+    return this.#uiCards.listCards(filter);
+  }
+  async submitUiCard(
+    cardId: UiCardId,
+    submission: UiCardSubmission,
+    nowIso?: string,
+  ): Promise<UiCardRecord> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.submitCard(cardId, submission, nowIso));
+  }
+  async dismissUiCard(cardId: UiCardId, reason?: string, nowIso?: string): Promise<UiCardRecord> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.dismissCard(cardId, reason, nowIso));
+  }
+  async expireUiCard(
+    cardId: UiCardId,
+    reason: UiCardExpiredReason,
+    nowIso?: string,
+  ): Promise<UiCardRecord> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.expireCard(cardId, reason, nowIso));
+  }
+  async expireUiCardsByThread(
+    threadId: HostThreadId,
+    reason: UiCardExpiredReason,
+    nowIso?: string,
+  ): Promise<UiCardRecord[]> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.expireCardsByThread(threadId, reason, nowIso));
+  }
+  async expireUiCardsByRoom(
+    roomId: GroupRoomId,
+    reason: UiCardExpiredReason,
+    nowIso?: string,
+  ): Promise<UiCardRecord[]> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.expireCardsByRoom(roomId, reason, nowIso));
+  }
+  async markUiCardReceiptDelivered(
+    cardId: UiCardId,
+    deliveredAt?: string,
+  ): Promise<MarkUiCardReceiptResult> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.markReceiptDelivered(cardId, deliveredAt));
+  }
+  async saveUiCardAsset(input: SaveUiCardAssetInput): Promise<UiCardAssetMeta> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.saveAsset(input));
+  }
+  async readUiCardAsset(assetId: UiCardAssetId): Promise<ReadUiCardAssetResult | null> {
+    this.#requireInitialized();
+    return this.#uiCards.readAsset(assetId);
+  }
+  async deleteUiCardsByThread(threadId: HostThreadId): Promise<number> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.deleteCardsByThread(threadId));
+  }
+  async deleteUiCardsByRoom(roomId: GroupRoomId): Promise<number> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#uiCards.deleteCardsByRoom(roomId));
   }
 
   /** Lists all persisted handoff relationships (official Codex and External Harness Targets). */
@@ -2516,14 +2510,16 @@ export class MappingStore {
         }
       });
     }
+    await this.#enqueue(() => this.#uiCards.deleteCardsByThread(hostThreadId)).catch(
+      () => undefined,
+    );
   }
 
   async close(): Promise<void> {
-    while (true) {
-      const pending = [this.#globalWriteTail, ...this.#threadWriteTails.values()];
-      await Promise.all(pending);
-      if (this.#threadWriteTails.size === 0) break;
-    }
+    do {
+      await Promise.all([...this.#writeTails.values(), this.#schedules.flush()]);
+    } while (this.#writeTails.size > 0);
+    await this.#schedules.flush();
     this.#initialized = false;
     this.#turnMappingsCache.clear();
     try {
@@ -2567,7 +2563,7 @@ export class MappingStore {
         blocker !== undefined;
         blocker = this.#findConflictingInflight(next, hostThreadId, allowOwn)
       ) {
-        const tail = this.#threadWriteTails.get(blocker);
+        const tail = this.#writeTails.get(blocker);
         if (!tail) break;
         await tail;
       }
@@ -2645,7 +2641,7 @@ export class MappingStore {
       blocker !== undefined;
       blocker = this.#findConflictingInflight(record, null)
     ) {
-      const tail = this.#threadWriteTails.get(blocker);
+      const tail = this.#writeTails.get(blocker);
       if (!tail) break;
       await tail;
     }
@@ -3020,20 +3016,10 @@ export class MappingStore {
     this.#setSummary(record.hostThreadId, record);
     if (record.turnMappings.length > 0) {
       this.#hasTurnMappings.add(record.hostThreadId);
-      this.#setCachedTurnMappings(record.hostThreadId, record.turnMappings);
+      this.#turnMappingsCache.set(record.hostThreadId, record.turnMappings);
     } else {
       this.#hasTurnMappings.delete(record.hostThreadId);
       this.#turnMappingsCache.delete(record.hostThreadId);
-    }
-  }
-
-  #setCachedTurnMappings(hostThreadId: HostThreadId, turnMappings: StoredTurnMappingV1[]): void {
-    this.#turnMappingsCache.delete(hostThreadId);
-    this.#turnMappingsCache.set(hostThreadId, turnMappings);
-    while (this.#turnMappingsCache.size > MAX_CACHED_TURN_MAPPING_THREADS) {
-      const oldest = this.#turnMappingsCache.keys().next().value;
-      if (oldest === undefined) break;
-      this.#turnMappingsCache.delete(oldest);
     }
   }
 
@@ -3056,19 +3042,17 @@ export class MappingStore {
       if (!this.#hasTurnMappings.has(hostThreadId)) {
         return hydrateRecord(summary, []);
       }
-      const cached = this.#turnMappingsCache.get(hostThreadId);
+      const cached = this.#turnMappingsCache.get(hostThreadId, promoteCache);
       if (cached !== undefined) {
-        if (promoteCache) this.#setCachedTurnMappings(hostThreadId, cached);
         return hydrateRecord(summary, cached);
       }
       if (syncWrites) {
-        await this.#threadWriteTails.get(hostThreadId);
+        await this.#writeTails.get(hostThreadId);
         const afterWrite = this.#records.get(hostThreadId);
         if (!afterWrite) return null;
         if (afterWrite !== summary) continue;
-        const cachedAfterWrite = this.#turnMappingsCache.get(hostThreadId);
+        const cachedAfterWrite = this.#turnMappingsCache.get(hostThreadId, promoteCache);
         if (cachedAfterWrite !== undefined) {
-          if (promoteCache) this.#setCachedTurnMappings(hostThreadId, cachedAfterWrite);
           return hydrateRecord(afterWrite, cachedAfterWrite);
         }
       }
@@ -3077,7 +3061,7 @@ export class MappingStore {
         loaded = await this.#readTurnMappingsFromDisk(hostThreadId);
       } catch (error) {
         if (syncWrites && systemErrorCode(error) === "ENOENT") {
-          await this.#threadWriteTails.get(hostThreadId);
+          await this.#writeTails.get(hostThreadId);
           if (!this.#records.has(hostThreadId)) return null;
           if (attempt < 3) continue;
         }
@@ -3088,7 +3072,7 @@ export class MappingStore {
       if (current !== summary) continue;
       if (loaded.revision !== current.revision) {
         if (syncWrites && attempt < 3) {
-          await this.#threadWriteTails.get(hostThreadId);
+          await this.#writeTails.get(hostThreadId);
           continue;
         }
         throw new MappingStoreError(
@@ -3096,7 +3080,7 @@ export class MappingStore {
           "Mapping Store record revision mismatch while loading Turn mappings",
         );
       }
-      if (promoteCache) this.#setCachedTurnMappings(hostThreadId, loaded.turnMappings);
+      if (promoteCache) this.#turnMappingsCache.set(hostThreadId, loaded.turnMappings);
       return hydrateRecord(current, loaded.turnMappings);
     }
     const summary = this.#records.get(hostThreadId);
@@ -3105,7 +3089,7 @@ export class MappingStore {
     const cached = this.#turnMappingsCache.get(hostThreadId);
     if (cached !== undefined) return hydrateRecord(summary, cached);
     if (syncWrites) {
-      await this.#threadWriteTails.get(hostThreadId);
+      await this.#writeTails.get(hostThreadId);
       const afterWrite = this.#records.get(hostThreadId);
       if (!afterWrite) return null;
       const cachedAfterWrite = this.#turnMappingsCache.get(hostThreadId);
@@ -3121,7 +3105,7 @@ export class MappingStore {
       );
     }
     if (current === summary && promoteCache) {
-      this.#setCachedTurnMappings(hostThreadId, loaded.turnMappings);
+      this.#turnMappingsCache.set(hostThreadId, loaded.turnMappings);
     }
     return hydrateRecord(current, loaded.turnMappings);
   }
@@ -3210,31 +3194,22 @@ export class MappingStore {
     }
   }
 
-  #enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    const next = this.#globalWriteTail.then(operation);
-    this.#globalWriteTail = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    return next;
+  #enqueueThread<T>(hostThreadId: HostThreadId, operation: () => Promise<T>): Promise<T> {
+    return this.#enqueue(operation, hostThreadId);
   }
 
-  #enqueueThread<T>(hostThreadId: HostThreadId, operation: () => Promise<T>): Promise<T> {
-    const previous = this.#threadWriteTails.get(hostThreadId) ?? Promise.resolve();
+  #enqueueDelegation<T>(operation: () => Promise<T>): Promise<T> {
+    return this.#enqueue(operation, DELEGATION_WRITES);
+  }
+
+  #enqueue<T>(operation: () => Promise<T>, key: WriteKey = SHARED_WRITES): Promise<T> {
+    const previous = this.#writeTails.get(key) ?? Promise.resolve();
     const next = previous.then(operation);
-    const settled = next.then(
-      () => {
-        if (this.#threadWriteTails.get(hostThreadId) === settled) {
-          this.#threadWriteTails.delete(hostThreadId);
-        }
-      },
-      () => {
-        if (this.#threadWriteTails.get(hostThreadId) === settled) {
-          this.#threadWriteTails.delete(hostThreadId);
-        }
-      },
-    );
-    this.#threadWriteTails.set(hostThreadId, settled);
+    const clear = (): void => {
+      if (this.#writeTails.get(key) === settled) this.#writeTails.delete(key);
+    };
+    const settled = next.then(clear, clear);
+    this.#writeTails.set(key, settled);
     return next;
   }
 

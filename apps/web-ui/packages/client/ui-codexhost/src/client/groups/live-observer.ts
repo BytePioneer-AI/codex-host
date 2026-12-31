@@ -64,6 +64,13 @@ export interface GroupLiveMetaSnapshot {
   readonly needsYouMemberIds: readonly string[];
 }
 
+export interface GroupLiveDiagnostics {
+  readonly activeRoomId: string | null;
+  readonly retainedCount: number;
+  readonly graceCount: number;
+  readonly estimatedBytes: number;
+}
+
 export interface GroupLiveStopGuard {
   readonly roomId?: string | null | undefined;
   readonly threadId?: string | undefined;
@@ -126,6 +133,33 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
     if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameLiveTarget(a: GroupLiveObserverTarget, b: GroupLiveObserverTarget): boolean {
+  return (
+    a.status === b.status &&
+    a.pendingKind === b.pendingKind &&
+    a.member.memberId === b.member.memberId &&
+    a.member.threadId === b.member.threadId &&
+    a.member.displayName === b.member.displayName &&
+    a.member.harnessId === b.member.harnessId &&
+    a.member.roleSlug === b.member.roleSlug &&
+    a.member.roleSnapshot?.name === b.member.roleSnapshot?.name &&
+    a.member.roleSnapshot?.accentColor === b.member.roleSnapshot?.accentColor &&
+    JSON.stringify(a.member.roleSnapshot?.avatar) === JSON.stringify(b.member.roleSnapshot?.avatar)
+  );
+}
+
+/** Returns whether two live-observer target lists match in order and rendered member metadata. */
+export function sameLiveTargetList(
+  prev: readonly GroupLiveObserverTarget[],
+  next: readonly GroupLiveObserverTarget[],
+): boolean {
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    if (!sameLiveTarget(prev[i]!, next[i]!)) return false;
   }
   return true;
 }
@@ -331,6 +365,28 @@ export class GroupLiveObserver {
   };
 
   getMetaSnapshot = (): GroupLiveMetaSnapshot => this.metaSnapshot;
+
+  getDiagnostics(): GroupLiveDiagnostics {
+    let retainedCount = 0;
+    let graceCount = 0;
+    let estimatedBytes = 0;
+    for (const slot of this.slots.values()) {
+      if (slot.inGracePeriod) graceCount += 1;
+      if (slot.ref !== null) {
+        retainedCount += 1;
+        const raw = this.sessions?.estimatedBytes?.(slot.threadId as SessionId) ?? 0;
+        if (Number.isFinite(raw) && raw > 0) {
+          estimatedBytes += raw;
+        }
+      }
+    }
+    return {
+      activeRoomId: this.disposed ? null : this.roomId,
+      retainedCount,
+      graceCount,
+      estimatedBytes,
+    };
+  }
 
   sync(input: GroupLiveObserverSyncInput): void {
     if (this.disposed) return;
@@ -678,6 +734,7 @@ export class GroupLiveObserver {
     if (this.disposed) return;
     this.disposed = true;
     this.releaseAllSlots();
+    this.roomId = null;
     if (this.throttleTimer !== null) {
       clearTimeout(this.throttleTimer);
       this.throttleTimer = null;

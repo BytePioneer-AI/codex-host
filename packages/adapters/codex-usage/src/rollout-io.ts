@@ -165,6 +165,18 @@ export async function* rolloutBytes(file: string, signal: AbortSignal): AsyncGen
   }
 }
 
+// Native rollouts can pad a JSON object past the entire preview. Skip JSON
+// whitespace only for the preview, leaving the bytes yielded to the parser intact.
+function unpaddedEnd(part: Buffer): number {
+  let end = part.length;
+  while (end > 0) {
+    const byte = part[end - 1];
+    if (byte !== 0x20 && byte !== 0x09 && byte !== 0x0d) break;
+    end--;
+  }
+  return end;
+}
+
 function copyEdgeBytes(
   parts: readonly Buffer[],
   total: number,
@@ -187,13 +199,14 @@ function copyEdgeBytes(
   for (let i = parts.length - 1; i >= 0 && offset > 0; i--) {
     const part = parts[i];
     if (!part) continue;
-    const count = Math.min(part.length, offset);
-    part.copy(out, offset - count, part.length - count, part.length);
+    const end = offset === length ? unpaddedEnd(part) : part.length;
+    const count = Math.min(end, offset);
+    part.copy(out, offset - count, end - count, end);
     offset -= count;
   }
   // Skip leading UTF-8 continuation bytes so the suffix decodes cleanly from a code point boundary.
-  let start = 0;
-  while (start < 3 && start < out.length && ((out[start] ?? 0) & 0xc0) === 0x80) start += 1;
+  let start = offset;
+  while (start < out.length && ((out[start] ?? 0) & 0xc0) === 0x80) start += 1;
   return out.subarray(start);
 }
 
@@ -237,10 +250,10 @@ export async function* rolloutLines(
         if (slice.length > MAX_LINE) throw new Error("Codex rollout line exceeds the safety limit");
         if (shouldDecode && slice.length > PEEK_BYTES * 2) {
           const head = slice.subarray(0, PEEK_BYTES).toString("utf8").slice(0, 1024);
-          let tailStart = slice.length - PEEK_BYTES;
-          while (tailStart < slice.length && ((slice[tailStart] ?? 0) & 0xc0) === 0x80)
-            tailStart += 1;
-          const tail = slice.subarray(tailStart).toString("utf8").slice(-1024);
+          const tailEnd = unpaddedEnd(slice);
+          let tailStart = Math.max(0, tailEnd - PEEK_BYTES);
+          while (tailStart < tailEnd && ((slice[tailStart] ?? 0) & 0xc0) === 0x80) tailStart += 1;
+          const tail = slice.subarray(tailStart, tailEnd).toString("utf8").slice(-1024);
           if (!shouldDecode(head, tail)) {
             start = end + 1;
             continue;

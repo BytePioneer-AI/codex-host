@@ -496,6 +496,48 @@ describe("background update manager", () => {
     expect(discovered?.status.error).not.toContain("secret");
   });
 
+  it("writes restart_desktop_shell when requested and requires a data directory", async () => {
+    const root = await temporaryDirectory();
+    const common = await commonOptions(root);
+    const npmFiles = {
+      nodePath: path.join(root, "node", "node"),
+      npmCliPath: path.join(root, "node", "npm-cli.js"),
+      npmLauncherPath: path.join(root, "npm", "bin", "codexhost.js"),
+    };
+    for (const filePath of Object.values(npmFiles)) {
+      await mkdir(path.dirname(filePath), { recursive: true });
+      await writeFile(filePath, "fixture\n");
+    }
+    const manager = createBackgroundUpdateManager({
+      platform: "linux",
+      randomId: () => "shell-restart",
+      prefetchNpm: async () => {},
+    });
+    await expect(
+      manager.prepareNpm({
+        ...common,
+        ...npmFiles,
+        packageRoot: path.join(root, "package"),
+        restartDesktopShell: true,
+      }),
+    ).rejects.toThrow("data directory");
+
+    const prepared = await manager.prepareNpm({
+      ...common,
+      ...npmFiles,
+      packageRoot: path.join(root, "package"),
+      dataDirectory: path.join(root, "data"),
+      restartTarget: "web",
+      restartDesktopShell: true,
+    });
+    const request = JSON.parse(await readFile(prepared.requestPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    expect(request.restart_target).toBe("web");
+    expect(request.restart_desktop_shell).toBe(true);
+  });
+
   it("strictly validates persisted status", async () => {
     const root = await temporaryDirectory();
     const statusPath = path.join(root, "status.json");

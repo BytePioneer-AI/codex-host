@@ -7,7 +7,8 @@
  */
 import { lazy, Suspense, useCallback, useSyncExternalStore, type ReactNode } from "react";
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
-import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
+import type { HostObservable, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
+import type {} from "@deepseek-ai/dsh-client-ui-sidebar-browser/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import { GROUP_MEMORY_MAX_BYTES } from "@codexhost/shared-contracts/group-chat";
 import { IconSparkleRegular } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -15,6 +16,7 @@ import { canConfigureGroupSharedMemoryMaxBytes } from "./derive.ts";
 const LoadedGroupSharedMemoryView = lazy(async () => ({
   default: (await import("./GroupSharedMemoryView.tsx")).GroupSharedMemoryView,
 }));
+import type { SessionCatalogLookup } from "../chat-links.ts";
 import type { GroupStore } from "./store.ts";
 
 export const GROUP_MEMORY_TAB_KIND = "codexhost-group-memory";
@@ -29,6 +31,8 @@ declare module "@deepseek-ai/dsh-client-ui-sidebar-right/client" {
 
 export interface GroupMemoryTabInjected {
   readonly groupStore: GroupStore;
+  readonly sessionCatalog?: SessionCatalogLookup | undefined;
+  readonly onOpenExternalLink?: ((href: string) => void) | undefined;
 }
 
 type GroupMemoryTabBodyProps = PropsRuntime<"sidebar.right.pane.tab"> &
@@ -47,7 +51,13 @@ function GroupMemoryTabTitle({ t }: GroupMemoryTabTitleProps): ReactNode {
   );
 }
 
-function GroupMemoryTabBody({ useTabInfo, groupStore, t }: GroupMemoryTabBodyProps): ReactNode {
+function GroupMemoryTabBody({
+  useTabInfo,
+  groupStore,
+  sessionCatalog,
+  onOpenExternalLink,
+  t,
+}: GroupMemoryTabBodyProps): ReactNode {
   const { navigation, fullscreen } = useTabInfo();
   const subscribeStore = useCallback(
     (listener: () => void) => groupStore.store.subscribe(listener),
@@ -72,9 +82,9 @@ function GroupMemoryTabBody({ useTabInfo, groupStore, t }: GroupMemoryTabBodyPro
   );
 
   const handleJumpThread = useCallback(
-    (threadId: string) => {
+    (threadId: string, fallbackThreadId?: string) => {
       if (room === undefined) return;
-      groupStore.jumpToMemberThread(room.roomId, threadId);
+      groupStore.jumpToMemberThread(room.roomId, threadId, fallbackThreadId);
     },
     [groupStore, room],
   );
@@ -104,6 +114,8 @@ function GroupMemoryTabBody({ useTabInfo, groupStore, t }: GroupMemoryTabBodyPro
         groupStore={groupStore}
         onNotify={handleNotify}
         onJumpThread={handleJumpThread}
+        onOpenExternalLink={onOpenExternalLink}
+        sessionCatalog={sessionCatalog}
         surface="tab"
         wide={fullscreen}
         t={t}
@@ -116,7 +128,40 @@ export function registerGroupMemorySidebar(
   ctx: ClientContext,
   groupStore: GroupStore,
   localeNamespace: "codexhostGroups",
+  sessionCatalog?: SessionCatalogLookup,
+  linkOpening?: HostObservable<"sidebar" | "new-tab">,
+  browserAvailable?: HostObservable<boolean>,
 ): void {
+  const openGroupMemoryExternalLink = (url: string): void => {
+    const openExternal = (): void => {
+      window.open(url, "_blank", "noopener,noreferrer");
+    };
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      openExternal();
+      return;
+    }
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      linkOpening?.getSnapshot() !== "sidebar" ||
+      browserAvailable?.getSnapshot() !== true
+    ) {
+      openExternal();
+      return;
+    }
+    const sessionId = ctx.sidebarRight.mounted.getSnapshot();
+    if (sessionId === undefined) {
+      openExternal();
+      return;
+    }
+    try {
+      ctx.sidebarRight.openTabIn(sessionId, "browser", { params: { url } });
+    } catch {
+      openExternal();
+    }
+  };
   const t = ctx.locale.bind(localeNamespace);
 
   ctx.effect(
@@ -138,7 +183,11 @@ export function registerGroupMemorySidebar(
             name: "sidebar.right.pane.tab",
             key: GROUP_MEMORY_TAB_ID,
             locale: localeNamespace,
-            inject: (): GroupMemoryTabInjected => ({ groupStore }),
+            inject: (): GroupMemoryTabInjected => ({
+              groupStore,
+              sessionCatalog,
+              onOpenExternalLink: openGroupMemoryExternalLink,
+            }),
           },
           GroupMemoryTabBody,
         ),

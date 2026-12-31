@@ -24,6 +24,10 @@ export interface PeerDelegationBridgeOptions {
   peerManager: Pick<PeerHostManager, "client" | "delegationHosts"> &
     Partial<Pick<PeerHostManager, "peerTokens" | "nodeIdForHostId" | "peerHost">>;
   peerAttachments?: Pick<RemotePeerAttachments, "upload" | "prompt"> | undefined;
+  forwardBrowser?: (
+    request: c.SidebarBrowserBridgeRequest,
+    signal: AbortSignal,
+  ) => Promise<c.SidebarBrowserBridgeResponse>;
   dataDirectory: string;
   timeoutMs?: number;
 }
@@ -291,7 +295,9 @@ export async function startPeerDelegationBridge(
       const pathname = (request.url ?? "/").split("?")[0];
       if (
         request.method !== "POST" ||
-        (pathname !== BRIDGE_ROUTE && pathname !== c.PEER_GROUP_MEMBER_BRIDGE_ROUTE)
+        (pathname !== BRIDGE_ROUTE &&
+          pathname !== c.PEER_GROUP_MEMBER_BRIDGE_ROUTE &&
+          pathname !== c.SIDEBAR_BROWSER_BRIDGE_ROUTE)
       ) {
         sendJson(response, 404, {
           ok: false,
@@ -310,6 +316,18 @@ export async function startPeerDelegationBridge(
           ok: false,
           error: { code: "INVALID_ARGUMENT", message: "Bridge request must be valid JSON" },
         });
+        return;
+      }
+      if (pathname === c.SIDEBAR_BROWSER_BRIDGE_ROUTE) {
+        const parsed = c.sidebarBrowserBridgeRequestSchema.safeParse(parsedJson);
+        if (!parsed.success || !options.forwardBrowser) {
+          sendJson(response, 404, {});
+          return;
+        }
+        const abort = new AbortController();
+        response.once("close", () => abort.abort());
+        if (!response.destroyed)
+          sendJson(response, 200, await options.forwardBrowser(parsed.data, abort.signal));
         return;
       }
       if (pathname === c.PEER_GROUP_MEMBER_BRIDGE_ROUTE) {

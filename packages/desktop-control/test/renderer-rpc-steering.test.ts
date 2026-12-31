@@ -84,11 +84,14 @@ function fixture(
   const snapshots = [controller.collectAppStateSnapshot];
   if (options.ambiguous) snapshots.push(makeController().collectAppStateSnapshot);
   const install = vi.fn(() => true);
+  let manager = { kind: "main-process-rpc" };
+  const routing = { forHost: () => ({ manager }) };
   const window: Record<string, unknown> = {
-    __codexhostHostRoutingV1: { forHost: () => ({ manager: { kind: "main-process-rpc" } }) },
+    __codexhostHostRoutingV1: routing,
     __codexhostInstallRpcSteeringV1: install,
   };
   const globals = { window, document };
+  const evaluationLosses: ("request" | "response")[] = [];
   const command = vi.fn(
     async (method: string, params: Record<string, unknown> = {}): Promise<unknown> => {
       if (method === "Runtime.evaluate") return { result: remote({}) };
@@ -125,10 +128,26 @@ function fixture(
     install,
     command,
     window,
+    loseEvaluations(...losses: ("request" | "response")[]) {
+      evaluationLosses.push(...losses);
+    },
+    replaceManager() {
+      manager = { kind: "main-process-rpc" };
+    },
+    navigate() {
+      globals.window = {
+        __codexhostHostRoutingV1: routing,
+        __codexhostInstallRpcSteeringV1: install,
+      };
+    },
     client: {
       command,
       async evaluate<T>(expression: string): Promise<T> {
-        return vm.runInNewContext(expression, globals) as T;
+        const loss = evaluationLosses.shift();
+        if (loss === "request") throw new Error("CDP request lost");
+        const result = vm.runInNewContext(expression, globals) as T;
+        if (loss === "response") throw new Error("CDP response lost");
+        return result;
       },
     },
   };
@@ -170,24 +189,269 @@ describe("native RPC steering owner discovery", () => {
     });
     logged.mockRestore();
   });
-  it("backs off heap discovery after a failure instead of repeating it every monitor tick", async () => {
-    const f = fixture({ ambiguous: true });
+  it.each([
+    { losses: [], delays: [5_000, 10_000] },
+    { losses: ["request"], delays: [5_000, 10_000] },
+    { losses: ["response"], delays: [5_000, 10_000] },
+    { losses: ["request", "request"], delays: [60_000, 60_000] },
+  ] as const)(
+    "backs off failed heap discovery with lost backoff writes $losses",
+    async ({ losses, delays }) => {
+      const f = fixture({ ambiguous: true });
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      let now = 1_000;
+      const client = {
+        ...f.client,
+        async command(method: string, params?: Record<string, unknown>) {
+          if (method === "Runtime.queryObjects") f.loseEvaluations(...losses);
+          return f.command(method, params);
+        },
+      };
+      const discover = () => installRendererRpcSteeringDirect(client, () => now);
+      const discoveries = () =>
+        f.command.mock.calls.filter(([method]) => method === "Runtime.queryObjects").length;
+      try {
+        for (const [index, delay] of delays.entries()) {
+          await discover();
+          expect(discoveries()).toBe(index + 1);
+          now += delay - 1;
+          await discover();
+          expect(discoveries()).toBe(index + 1);
+          now += 1;
+        }
+        await discover();
+        expect(discoveries()).toBe(3);
+        now += 300_000;
+        await discover();
+        expect(discoveries()).toBe(3);
+      } finally {
+        logged.mockRestore();
+      }
+    },
+  );
+  it.each([null, 0, 60_000])(
+    "stops heap discovery after three actual failures until the page changes (reservation loss recovery delay: %s)",
+    async (recoveryDelay) => {
+      const f = fixture({ ambiguous: true });
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      let now = 1_000;
+      const discover = () => installRendererRpcSteeringDirect(f.client, () => now);
+      const discoveries = () =>
+        f.command.mock.calls.filter(([method]) => method === "Runtime.queryObjects").length;
+      try {
+        await discover();
+        now += 5_000;
+        await discover();
+        now += 10_000;
+        if (recoveryDelay !== null) {
+          f.loseEvaluations("response", "request", "response");
+          for (let i = 0; i < 3; i++) {
+            await discover();
+            expect(discoveries()).toBe(2);
+          }
+          // A reconnect can recover the reservation before or after lease expiry.
+          now += recoveryDelay;
+          await installRendererRpcSteeringDirect({ ...f.client }, () => now);
+        } else {
+          await discover();
+        }
+        expect(discoveries()).toBe(3);
+        now += 300_000;
+        await discover();
+        expect(discoveries()).toBe(3);
+
+        f.replaceManager();
+        await discover();
+        expect(discoveries()).toBe(3);
+
+        f.navigate();
+        await discover();
+        expect(discoveries()).toBe(4);
+        now += 5_000;
+        await discover();
+        expect(discoveries()).toBe(5);
+      } finally {
+        logged.mockRestore();
+      }
+    },
+  );
+  it.each([61_000, 300_000])(
+    "recovers only its own unclaimed reservation across pages and a reconnect after %sms",
+    async (delay) => {
+      const a = fixture({ ambiguous: true });
+      // Each fixture owns its own CDP Realm and heap, while the Controller is shared.
+      const b = fixture({ ambiguous: true });
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      let now = 1_000;
+      const discoveries = (f: typeof a) =>
+        f.command.mock.calls.filter(([method]) => method === "Runtime.queryObjects").length;
+      try {
+        await installRendererRpcSteeringDirect(a.client, () => now);
+        now += 5_000;
+        await installRendererRpcSteeringDirect(a.client, () => now);
+        now += 10_000;
+        a.loseEvaluations("response");
+        await installRendererRpcSteeringDirect(a.client, () => now);
+        expect(discoveries(a)).toBe(2);
+        await installRendererRpcSteeringDirect(b.client, () => now);
+        expect(discoveries(b)).toBe(1);
+
+        now += delay;
+        const reconnected = { ...a.client };
+        await installRendererRpcSteeringDirect(reconnected, () => now);
+        expect(discoveries(a)).toBe(3);
+        now += 300_000;
+        await installRendererRpcSteeringDirect(reconnected, () => now);
+        expect(discoveries(a)).toBe(3);
+        await installRendererRpcSteeringDirect(b.client, () => now);
+        expect(discoveries(b)).toBe(2);
+      } finally {
+        logged.mockRestore();
+      }
+    },
+  );
+  it("bounds the lost reservation tokens sent to each page and stops sending expired tokens", async () => {
+    const f = fixture();
+    const expressions: string[] = [];
+    let now = Date.now();
+    const client = {
+      ...f.client,
+      async evaluate<T>(expression: string): Promise<T> {
+        expressions.push(expression);
+        // Lose the reservation request before it can create any page state.
+        if (expression.includes("window.__codexhostRpcSteeringDiscoveryV1 ="))
+          throw new Error("CDP request lost");
+        return f.client.evaluate<T>(expression);
+      },
+    };
+    const tokens = (expression: string) =>
+      expression.match(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gu) ?? [];
+    for (let i = 0; i < 40; i++) await installRendererRpcSteeringDirect(client, () => now);
+    expect(
+      Math.max(...expressions.map((expression) => tokens(expression).length)),
+    ).toBeLessThanOrEqual(33);
+    expect(expressions).toHaveLength(40);
+    expect(f.command).not.toHaveBeenCalled();
+    const firstToken = tokens(expressions[0] as string).at(-1);
+    const lastToken = tokens(expressions.at(-1) as string).at(-1);
+
+    // A healthy unrelated page needs only one evaluation, even with lost tokens.
+    f.window.__codexhostRpcSteeringV1 = {
+      controller: f.controller,
+      forHost: f.controller.forHost,
+    };
+    const probe = {
+      ...f.client,
+      async evaluate<T>(expression: string): Promise<T> {
+        expressions.push(expression);
+        return f.client.evaluate<T>(expression);
+      },
+    };
+    now += 300_000;
+    await installRendererRpcSteeringDirect(probe, () => now);
+    expect(expressions).toHaveLength(41);
+    expect(tokens(expressions.at(-1) as string)).toContain(lastToken);
+    expect(tokens(expressions.at(-1) as string)).not.toContain(firstToken);
+    now += 300_001;
+    await installRendererRpcSteeringDirect(probe, () => now);
+    expect(expressions).toHaveLength(42);
+    expect(tokens(expressions.at(-1) as string)).toHaveLength(1);
+  });
+  it("restores the budget after installation even if a later evaluation fails", async () => {
+    const f = fixture();
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let evaluationUnavailable = false;
+    const client = {
+      command: f.command,
+      async evaluate<T>(expression: string): Promise<T> {
+        if (evaluationUnavailable) throw new Error("CDP unavailable");
+        return f.client.evaluate<T>(expression);
+      },
+    };
+    f.install
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(false)
+      .mockImplementationOnce(() => {
+        f.window.__codexhostRpcSteeringV1 = {
+          controller: f.controller,
+          forHost: f.controller.forHost,
+          release: () => delete f.window.__codexhostRpcSteeringV1,
+        };
+        evaluationUnavailable = true;
+        return true;
+      });
     let now = 1_000;
-    const discoveries = () =>
-      f.command.mock.calls.filter(([method]) => method === "Runtime.queryObjects").length;
-    await installRendererRpcSteeringDirect(f.client, () => now);
-    expect(discoveries()).toBe(1);
-    now += 4_999;
-    await installRendererRpcSteeringDirect(f.client, () => now);
-    expect(discoveries()).toBe(1);
-    now += 1;
-    await installRendererRpcSteeringDirect(f.client, () => now);
-    expect(discoveries()).toBe(2);
-    now += 9_999;
-    await installRendererRpcSteeringDirect(f.client, () => now);
-    expect(discoveries()).toBe(2);
-    logged.mockRestore();
+    try {
+      await expect(installRendererRpcSteeringDirect(client, () => now)).resolves.toBe(false);
+      now += 5_000;
+      await expect(installRendererRpcSteeringDirect(client, () => now)).resolves.toBe(false);
+      now += 10_000;
+      await expect(installRendererRpcSteeringDirect(client, () => now)).resolves.toBe(true);
+      evaluationUnavailable = false;
+      f.controller.forHost = () => undefined;
+      await expect(installRendererRpcSteeringDirect(client, () => now)).resolves.toBe(true);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+  it("does not install a discovery from a previous page into a new realm", async () => {
+    const f = fixture();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const client = {
+      evaluate: f.client.evaluate,
+      async command(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+        if (
+          method === "Runtime.callFunctionOn" &&
+          String(params.functionDeclaration).includes("__codexhostInstallRpcSteeringV1")
+        )
+          f.navigate();
+        return f.command(method, params);
+      },
+    };
+    try {
+      await expect(installRendererRpcSteeringDirect(client)).resolves.toBe(false);
+      expect(f.install).not.toHaveBeenCalled();
+    } finally {
+      logged.mockRestore();
+    }
+  });
+  it("keeps a newer attempt's backoff when an expired discovery finishes", async () => {
+    const f = fixture();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let startQuery!: () => void;
+    let finishQuery!: () => void;
+    const started = new Promise<void>((resolve) => (startQuery = resolve));
+    const blocked = new Promise<void>((resolve) => (finishQuery = resolve));
+    let firstQuery = true;
+    const client = {
+      evaluate: f.client.evaluate,
+      async command(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+        if (method === "Runtime.queryObjects" && firstQuery) {
+          firstQuery = false;
+          startQuery();
+          await blocked;
+        }
+        return f.command(method, params);
+      },
+    };
+    let now = 1_000;
+    try {
+      const first = installRendererRpcSteeringDirect(client, () => now);
+      await started;
+      now += 60_000;
+      f.install.mockReturnValueOnce(false);
+      await expect(installRendererRpcSteeringDirect(client, () => now)).resolves.toBe(false);
+      f.loseEvaluations("request");
+      finishQuery();
+      await expect(first).resolves.toBe(false);
+      now += 5_000;
+      await expect(installRendererRpcSteeringDirect(client, () => now)).resolves.toBe(false);
+      now += 5_000;
+      await expect(installRendererRpcSteeringDirect(client, () => now)).resolves.toBe(true);
+    } finally {
+      finishQuery();
+      logged.mockRestore();
+    }
   });
   it("keeps a wrapper that still owns forHost and reinstalls one a later install displaced", async () => {
     const f = fixture();

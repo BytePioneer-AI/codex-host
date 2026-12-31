@@ -630,4 +630,37 @@ describe.skipIf(process.platform === "win32")("scripts/install-macos.sh", () => 
       expect(url).not.toContain("cnb.cool");
     }
   });
+
+  it("detects Developer ID Application signatures to clear quarantine only on unsigned or community builds", async () => {
+    const root = await makeTempWorkspace();
+    const result = runInstallerSnippet(
+      `
+      source "${INSTALL_SCRIPT}"
+      official=$'Executable=/Applications/codexhost.app/Contents/MacOS/codexhost\nAuthority=Developer ID Application: Example Dev (ABC123DEF4)\nAuthority=Developer ID Certification Authority\nAuthority=Apple Root CA'
+      spoofed=$'Authority=Developer ID Application: Spoofed Local'
+      adhoc=$'Executable=/Applications/codexhost.app/Contents/MacOS/codexhost\nSignature=adhoc'
+      other=$'Authority=Self Signed Dev'
+      codesign_output_has_developer_id "$official" && echo "official=yes" || echo "official=no"
+      codesign_output_has_developer_id "$spoofed" && echo "spoofed=yes" || echo "spoofed=no"
+      codesign_output_has_developer_id "$adhoc" && echo "adhoc=yes" || echo "adhoc=no"
+      codesign_output_has_developer_id "$other" && echo "other=yes" || echo "other=no"
+      `,
+      { binDir: path.join(root, "bin") },
+    );
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "official=yes",
+      "spoofed=no",
+      "adhoc=no",
+      "other=no",
+    ]);
+
+    const source = await readFile(INSTALL_SCRIPT, "utf8");
+    expect(source).toContain('if is_developer_id_signed_app "$STAGED_APP"; then');
+    expect(source).toContain('if [[ "$has_developer_id" -eq 0 ]]; then');
+    expect(source).toContain("com.apple.quarantine");
+    expect(source).not.toContain("macos-signing");
+    expect(source).not.toContain("macos-local-signing");
+  });
 });

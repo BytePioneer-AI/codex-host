@@ -48,9 +48,36 @@ export interface ModelDirectoryState {
   status: "idle" | "loading" | "ready" | "selecting" | "error";
   /** Selection submitted by the latest `select` until it settles; null otherwise. */
   pending: ModelSelection | null;
+  /** True while a blank draft optimistically displays a pending selection ahead of Host confirmation. */
+  optimistic?: boolean;
+  /** Which control initiated the in-flight selection so sibling controls do not spin together. */
+  pendingSource?: "harness" | "model" | null;
   /** Whole-request or selection failure text; null when none. */
   error: string | null;
 }
+
+interface PendingDraftSubmission {
+  generation: number;
+  selection: ModelSelection;
+  roleSlug: string | null | undefined;
+  previous: ModelSelection | null;
+  previousEffort: string | undefined;
+  nextEffort: string | undefined;
+  resolve: (result: RemoteResult<void>) => void;
+}
+
+export interface ModelSelectionErrorProjection {
+  readonly harnessId?: string;
+  readonly message: string;
+}
+
+export interface ModelDirectoryOptions {
+  readonly projectedError?: ObservableSnapshot<unknown>;
+  readonly harnessIdentity?: ObservableSnapshot<unknown>;
+  readonly projectionSettleTimeoutMs?: number;
+}
+
+const DEFAULT_PROJECTION_SETTLE_TIMEOUT_MS = 8_000;
 
 /** One session's shared directory controller; disposed with the session scope. */
 export class ModelDirectory {
@@ -66,14 +93,29 @@ export class ModelDirectory {
     notInstalled: [],
     status: "idle",
     pending: null,
+    optimistic: false,
+    pendingSource: null,
     error: null,
   });
 
   /** Latest selection operation wins; an older response never overwrites a newer one. */
   private generation = 0;
   private disposed = false;
+  private projectedVersion = 0;
+  private acknowledgedEffort?: { selection: ModelSelection; projection: unknown };
+  private optimisticSelection: ModelSelection | null = null;
+  private pendingSource: "harness" | "model" | null = null;
+  private draftInFlight: Promise<RemoteResult<void>> | undefined;
+  private queuedDraftSubmission: PendingDraftSubmission | undefined;
+  private projectionTimedOut = false;
+  private projectionSettleTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly projectedError: ObservableSnapshot<unknown> | undefined;
+  private readonly harnessIdentity: ObservableSnapshot<unknown> | undefined;
+  private readonly projectionSettleTimeoutMs: number;
   private readonly unsubscribeCatalog: () => void;
   private readonly unsubscribeSelection: () => void;
+  private readonly unsubscribeProjectedError: (() => void) | undefined;
+  private readonly unsubscribeHarnessIdentity: (() => void) | undefined;
 
   /**
    * @param sessions - the session wire face (captured from the plugin's root connection).
@@ -83,6 +125,7 @@ export class ModelDirectory {
    * @param projected - durable model selection projected from Session history.
    * @param isBlank - whether this Session has no first message yet.
    * @param track - desktop-only callback after a successful user selection.
+   * @param options - optional session-level error/identity projections and settle timeout.
    */
   constructor(
     private readonly sessions: Pick<TypertClientRemote["session"], "selectModel">,
@@ -92,11 +135,26 @@ export class ModelDirectory {
     private readonly projected: ObservableSnapshot<unknown>,
     private readonly isBlank: () => boolean,
     private readonly track?: TrackProductEvent,
+    options?: ModelDirectoryOptions,
   ) {
+    this.projectedError = options?.projectedError;
+    this.harnessIdentity = options?.harnessIdentity;
+    this.projectionSettleTimeoutMs =
+      options?.projectionSettleTimeoutMs ?? DEFAULT_PROJECTION_SETTLE_TIMEOUT_MS;
     this.unsubscribeCatalog = catalog.store.subscribe(() => {
       this.syncInputs();
     });
     this.unsubscribeSelection = projected.subscribe(() => {
+      this.projectedVersion += 1;
+      if (this.store.getSnapshot().pending === null) {
+        this.optimisticSelection = null;
+      }
+      this.syncInputs();
+    });
+    this.unsubscribeProjectedError = this.projectedError?.subscribe(() => {
+      this.syncInputs();
+    });
+    this.unsubscribeHarnessIdentity = this.harnessIdentity?.subscribe(() => {
       this.syncInputs();
     });
     this.syncInputs();
@@ -108,15 +166,20 @@ export class ModelDirectory {
    */
   async load(): Promise<ModelDirectoryState> {
     this.assertAvailable();
-    await this.catalog.load();
-    this.syncInputs();
+    this.clearProjectionSettleTimer();
+    this.projectionTimedOut = false;
+    try {
+      await this.catalog.load();
+    } finally {
+      this.syncInputs();
+    }
     return this.store.getSnapshot();
   }
 
   /**
-   * Select the complete provider/model/reasoning selection. The durable
-   * projection frame updates the shared current; failures surface on the store
-   * and return with the operation so each entry can present its own failure.
+   * Select the complete provider/model/reasoning selection. Blank drafts update
+   * optimistically when the catalog is ready, coalescing rapid switches so only
+   * the latest intent reaches the Host; failures roll back to the durable projection.
    * @param selection - provider, provider-owned model id, and optional adapter-owned effort.
    * @param roleSlug - draft-only Role binding: a slug binds, null clears, omitted keeps it.
    * @returns the selection outcome, including the original Remote failure.
@@ -130,11 +193,105 @@ export class ModelDirectory {
     const nextEffort =
       selection.reasoningEffort ?? this.catalog.reasoningFor(selection)?.defaultEffort;
     const generation = ++this.generation;
+    const blank = this.isBlank();
+    const catalog = this.catalog.store.getSnapshot();
+    const canOptimistic = blank && catalog.status === "ready" && catalog.value !== null;
+    const source: "harness" | "model" =
+      previous?.provider !== selection.provider || roleSlug !== undefined ? "harness" : "model";
+    this.pendingSource = source;
+    this.optimisticSelection = canOptimistic ? selection : null;
     this.store.update((s) => {
       s.status = "selecting";
       s.pending = selection;
+      s.optimistic = canOptimistic;
+      s.pendingSource = source;
       s.error = null;
     });
+    if (canOptimistic) {
+      this.syncInputs();
+    }
+    const submission: Omit<PendingDraftSubmission, "resolve"> = {
+      generation,
+      selection,
+      roleSlug,
+      previous,
+      previousEffort,
+      nextEffort,
+    };
+    if (blank) {
+      return this.enqueueDraftSelect(submission);
+    }
+    return this.executeSelect(submission);
+  }
+
+  /**
+   * Wait for any in-flight or queued blank-draft selection to settle so first
+   * send uses the latest selection shown in the UI rather than an earlier one.
+   */
+  async waitForPendingDraftSelect(): Promise<RemoteResult<void>> {
+    if (!this.isBlank() || this.draftInFlight === undefined) {
+      return { ok: true, value: undefined };
+    }
+    let lastResult: RemoteResult<void> = { ok: true, value: undefined };
+    while (this.draftInFlight !== undefined) {
+      lastResult = await this.draftInFlight;
+    }
+    return lastResult;
+  }
+
+  private enqueueDraftSelect(
+    submission: Omit<PendingDraftSubmission, "resolve">,
+  ): Promise<RemoteResult<void>> {
+    return new Promise<RemoteResult<void>>((resolve) => {
+      const next: PendingDraftSubmission = { ...submission, resolve };
+      if (this.draftInFlight !== undefined) {
+        const superseded = this.queuedDraftSubmission;
+        if (
+          superseded !== undefined &&
+          next.roleSlug === undefined &&
+          superseded.roleSlug !== undefined &&
+          superseded.selection.provider === next.selection.provider
+        ) {
+          next.roleSlug = superseded.roleSlug;
+        }
+        superseded?.resolve({ ok: true, value: undefined });
+        this.queuedDraftSubmission = next;
+        return;
+      }
+      const run = async (initial: PendingDraftSubmission): Promise<RemoteResult<void>> => {
+        let current: PendingDraftSubmission | undefined = initial;
+        let lastResult: RemoteResult<void> = { ok: true, value: undefined };
+        while (current !== undefined) {
+          const result = await this.executeSelect(current);
+          lastResult = result;
+          current.resolve(result);
+          current = this.queuedDraftSubmission;
+          this.queuedDraftSubmission = undefined;
+        }
+        return lastResult;
+      };
+      const loop = run(next).finally(() => {
+        if (this.draftInFlight === loop) this.draftInFlight = undefined;
+      });
+      this.draftInFlight = loop;
+    });
+  }
+
+  private async executeSelect({
+    generation,
+    selection,
+    roleSlug,
+    previous,
+    previousEffort,
+    nextEffort,
+  }: Omit<PendingDraftSubmission, "resolve">): Promise<RemoteResult<void>> {
+    const startProjectedVersion = this.projectedVersion;
+    const effortOnly =
+      !this.isBlank() &&
+      roleSlug === undefined &&
+      previous?.provider === selection.provider &&
+      previous.model === selection.model;
+    const startProjection = this.projected.getSnapshot();
     const result = await this.sessions.selectModel({
       sessionId: this.sessionId,
       provider: selection.provider,
@@ -148,9 +305,19 @@ export class ModelDirectory {
       return result.ok ? { ok: true, value: undefined } : result;
     }
     if (!result.ok) {
+      this.optimisticSelection = null;
+      this.pendingSource = null;
+      this.store.update((s) => {
+        s.pending = null;
+        s.optimistic = false;
+        s.pendingSource = null;
+      });
+      this.syncInputs();
       this.store.update((s) => {
         s.status = "error";
         s.pending = null;
+        s.optimistic = false;
+        s.pendingSource = null;
         s.error = `${result.error.code}: ${result.error.message}`;
       });
       return result;
@@ -172,12 +339,22 @@ export class ModelDirectory {
           switch_to: nextEffort ?? "default",
         });
     }
-    this.store.update((s) => {
-      s.status = "ready";
-      s.pending = null;
-      s.error = null;
-    });
-    this.syncInputs();
+    this.pendingSource = null;
+    if (this.projectedVersion !== startProjectedVersion) {
+      this.optimisticSelection = null;
+    }
+    const confirmed = result.value?.selected;
+    if (
+      effortOnly &&
+      !this.isBlank() &&
+      confirmed?.provider === selection.provider &&
+      confirmed.model === selection.model &&
+      this.projected.getSnapshot() === startProjection
+    ) {
+      // The unary acknowledgement can arrive before its matching follow frame.
+      this.acknowledgedEffort = { selection: confirmed, projection: startProjection };
+    }
+    this.syncInputs(true);
     if (!this.isBlank() && previous?.model !== selection.model) {
       this.catalog.refresh?.();
     }
@@ -190,9 +367,18 @@ export class ModelDirectory {
   resetConnected(): void {
     if (this.disposed) return;
     ++this.generation;
+    this.clearProjectionSettleTimer();
+    this.projectionTimedOut = false;
+    this.acknowledgedEffort = undefined;
+    this.optimisticSelection = null;
+    this.pendingSource = null;
+    this.queuedDraftSubmission?.resolve({ ok: true, value: undefined });
+    this.queuedDraftSubmission = undefined;
     this.store.update((state) => {
       if (state.status === "selecting") state.status = "idle";
       state.pending = null;
+      state.optimistic = false;
+      state.pendingSource = null;
       state.error = null;
     });
     this.syncInputs();
@@ -201,8 +387,39 @@ export class ModelDirectory {
   /** Scope teardown: late settlements lose write access to the store. */
   dispose(): void {
     this.disposed = true;
+    this.clearProjectionSettleTimer();
+    this.optimisticSelection = null;
+    this.pendingSource = null;
+    this.queuedDraftSubmission?.resolve({ ok: true, value: undefined });
+    this.queuedDraftSubmission = undefined;
     this.unsubscribeSelection();
+    this.unsubscribeProjectedError?.();
+    this.unsubscribeHarnessIdentity?.();
     this.unsubscribeCatalog();
+  }
+
+  private clearProjectionSettleTimer(): void {
+    if (this.projectionSettleTimer !== undefined) {
+      clearTimeout(this.projectionSettleTimer);
+      this.projectionSettleTimer = undefined;
+    }
+  }
+
+  private ensureProjectionSettleTimer(): void {
+    if (
+      this.disposed ||
+      this.projectionTimedOut ||
+      this.projectionSettleTimer !== undefined ||
+      this.projectionSettleTimeoutMs <= 0
+    ) {
+      return;
+    }
+    this.projectionSettleTimer = setTimeout(() => {
+      this.projectionSettleTimer = undefined;
+      if (this.disposed) return;
+      this.projectionTimedOut = true;
+      this.syncInputs();
+    }, this.projectionSettleTimeoutMs);
   }
 
   private assertAvailable(): void {
@@ -211,18 +428,37 @@ export class ModelDirectory {
     }
   }
 
-  private syncInputs(): void {
+  private syncInputs(selectionSettled = false): void {
     if (this.disposed) return;
     const catalog = this.catalog.store.getSnapshot();
-    const projected = modelSelectionProjection(this.projected.getSnapshot());
+    const rawProjection = this.projected.getSnapshot();
+    const projected = modelSelectionProjection(rawProjection);
+    const projectedError = parseModelSelectionError(this.projectedError?.getSnapshot());
+    const harnessIdentity = parseHarnessIdentity(this.harnessIdentity?.getSnapshot());
+    if (this.acknowledgedEffort?.projection !== rawProjection) this.acknowledgedEffort = undefined;
     const blank = this.isBlank();
+    if (!blank) {
+      this.optimisticSelection = null;
+    }
     // A started (non-blank) Session's Harness and Model are fixed by the Host;
     // an empty `{ lastUsed: null, next: null }` placeholder means controls have
     // not landed yet and must never fall back to the blank-draft global default.
     const unresolvedProjected =
       projected === undefined || (!blank && projected.lastUsed === null && projected.next === null);
-    const intended = unresolvedProjected ? undefined : (projected.next ?? catalog.value?.default);
-    const boundHarnessId = projected?.lastUsed?.provider ?? null;
+    if (!unresolvedProjected) {
+      this.clearProjectionSettleTimer();
+      this.projectionTimedOut = false;
+    }
+    const optimistic = blank ? this.optimisticSelection : null;
+    const intended = unresolvedProjected
+      ? undefined
+      : (optimistic ??
+        this.acknowledgedEffort?.selection ??
+        projected.next ??
+        catalog.value?.default);
+    const boundHarnessId =
+      projected?.lastUsed?.provider ??
+      (!blank ? (projectedError?.harnessId ?? harnessIdentity?.id ?? null) : null);
     const harnesses = catalog.value?.groups ?? [];
     const groups = harnesses.filter((group) => group.id === (boundHarnessId ?? intended?.provider));
     const reasoning = intended === undefined ? undefined : this.catalog.reasoningFor(intended);
@@ -231,12 +467,15 @@ export class ModelDirectory {
       effort === undefined
         ? undefined
         : (reasoning?.efforts.find((level) => level.id === effort)?.name ?? effort);
-    if (catalog.status !== "ready" || catalog.value === null || unresolvedProjected) {
+    const currentSnapshot = this.store.getSnapshot();
+    const pending = selectionSettled ? null : currentSnapshot.pending;
+    if (catalog.status !== "ready" || catalog.value === null) {
+      this.clearProjectionSettleTimer();
       this.store.set({
         current:
           catalog.value === null || (!blank && unresolvedProjected)
             ? null
-            : this.store.getSnapshot().current,
+            : currentSnapshot.current,
         ...(retainedEffort === undefined ? {} : { retainedEffort }),
         routable: null,
         groups,
@@ -251,12 +490,95 @@ export class ModelDirectory {
         modelFavorites: catalog.value?.modelFavorites ?? {},
         preferencesAvailable: catalog.value?.preferencesAvailable ?? false,
         status: catalog.status === "error" ? "error" : "loading",
-        pending: this.store.getSnapshot().pending,
-        error: catalog.error,
+        pending,
+        optimistic: false,
+        pendingSource: this.pendingSource,
+        error:
+          catalog.error ?? (catalog.status === "error" ? (projectedError?.message ?? null) : null),
       });
       return;
     }
-    const selection = projected.next ?? catalog.value.default;
+    if (unresolvedProjected) {
+      const boundHarnessUnavailable =
+        boundHarnessId !== null && !harnesses.some((group) => group.id === boundHarnessId);
+      const catalogHasNoReadyGroups = harnesses.length === 0;
+      if (projectedError !== undefined) {
+        this.clearProjectionSettleTimer();
+        this.projectionTimedOut = true;
+        this.store.set({
+          current: null,
+          routable: false,
+          groups,
+          harnesses,
+          boundHarnessId,
+          isBlank: blank,
+          failures: catalog.value.failures,
+          notInstalled: catalog.value.notInstalled ?? [],
+          harnessOrder: catalog.value.harnessOrder ?? [],
+          moreHarnesses: catalog.value.moreHarnesses ?? [],
+          rememberedSelections: catalog.value.rememberedSelections ?? {},
+          modelFavorites: catalog.value.modelFavorites ?? {},
+          preferencesAvailable: catalog.value.preferencesAvailable ?? false,
+          status: "error",
+          pending,
+          optimistic: false,
+          pendingSource: this.pendingSource,
+          error: projectedError.message,
+        });
+        return;
+      }
+      if (catalogHasNoReadyGroups || boundHarnessUnavailable || this.projectionTimedOut) {
+        this.clearProjectionSettleTimer();
+        this.projectionTimedOut = true;
+        const hasVisibleContext =
+          groups.length > 0 || catalog.value.failures.length > 0 || catalogHasNoReadyGroups;
+        this.store.set({
+          current: null,
+          routable: false,
+          groups,
+          harnesses,
+          boundHarnessId,
+          isBlank: blank,
+          failures: catalog.value.failures,
+          notInstalled: catalog.value.notInstalled ?? [],
+          harnessOrder: catalog.value.harnessOrder ?? [],
+          moreHarnesses: catalog.value.moreHarnesses ?? [],
+          rememberedSelections: catalog.value.rememberedSelections ?? {},
+          modelFavorites: catalog.value.modelFavorites ?? {},
+          preferencesAvailable: catalog.value.preferencesAvailable ?? false,
+          status: hasVisibleContext ? "ready" : "error",
+          pending,
+          optimistic: false,
+          pendingSource: this.pendingSource,
+          error: hasVisibleContext ? null : "Model selection did not load in time.",
+        });
+        return;
+      }
+      this.ensureProjectionSettleTimer();
+      this.store.set({
+        current: !blank ? null : currentSnapshot.current,
+        ...(retainedEffort === undefined ? {} : { retainedEffort }),
+        routable: null,
+        groups,
+        harnesses,
+        boundHarnessId,
+        isBlank: blank,
+        failures: catalog.value.failures,
+        notInstalled: catalog.value.notInstalled ?? [],
+        harnessOrder: catalog.value.harnessOrder ?? [],
+        moreHarnesses: catalog.value.moreHarnesses ?? [],
+        rememberedSelections: catalog.value.rememberedSelections ?? {},
+        modelFavorites: catalog.value.modelFavorites ?? {},
+        preferencesAvailable: catalog.value.preferencesAvailable ?? false,
+        status: "loading",
+        pending,
+        optimistic: false,
+        pendingSource: this.pendingSource,
+        error: null,
+      });
+      return;
+    }
+    const selection = intended;
     // Provider is the legacy wire field for Harness identity. Native history fixes it;
     // before the first Turn, the Harness picker may change it through the same selection RPC.
     const routable =
@@ -281,8 +603,10 @@ export class ModelDirectory {
       rememberedSelections: catalog.value.rememberedSelections ?? {},
       modelFavorites: catalog.value.modelFavorites ?? {},
       preferencesAvailable: catalog.value.preferencesAvailable ?? false,
-      status: this.store.getSnapshot().status === "selecting" ? "selecting" : "ready",
-      pending: this.store.getSnapshot().pending,
+      status: pending !== null ? "selecting" : "ready",
+      pending,
+      optimistic: optimistic !== null && pending !== null,
+      pendingSource: this.pendingSource,
       error: null,
     });
   }
@@ -290,4 +614,32 @@ export class ModelDirectory {
 
 function modelSelectionProjection(value: unknown): ModelSelectionProjection | undefined {
   return value === undefined ? undefined : (value as ModelSelectionProjection);
+}
+
+function parseModelSelectionError(value: unknown): ModelSelectionErrorProjection | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  if ("lastUsed" in value) return undefined;
+  const record = value as Record<string, unknown>;
+  if (typeof record.message !== "string" || record.message.trim().length === 0) return undefined;
+  const harnessId =
+    typeof record.harnessId === "string" && record.harnessId.trim().length > 0
+      ? record.harnessId
+      : undefined;
+  return {
+    ...(harnessId === undefined ? {} : { harnessId }),
+    message: record.message,
+  };
+}
+
+function parseHarnessIdentity(value: unknown): { readonly id: string } | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.id !== "string" ||
+    record.id.trim().length === 0 ||
+    typeof record.name !== "string"
+  ) {
+    return undefined;
+  }
+  return { id: record.id };
 }

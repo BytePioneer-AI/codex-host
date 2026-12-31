@@ -1,5 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 
+import { terminateWindowsProcessTree } from "@codexhost/harness-discovery";
+
 import type { OfficialAppServerExit } from "./official-app-server-connection.js";
 
 const STARTUP_ERROR_CODES = [
@@ -117,6 +119,12 @@ export class OfficialProcessLifecycle {
 
   /** Best-effort hard-close for existing Host shutdown paths. Not exit evidence. */
   requestClose(): void {
+    if (process.platform === "win32") {
+      void this.#terminateWindowsTree().then((ok) => {
+        if (!ok) this.#signal("SIGKILL");
+      });
+      return;
+    }
     this.#signal("SIGTERM");
   }
 
@@ -147,11 +155,32 @@ export class OfficialProcessLifecycle {
       }
       if (await this.#waitForExit()) return this.#exit.promise;
     }
+    if (process.platform === "win32") {
+      await this.#terminateWindowsTree();
+      if (await this.#waitForExit()) return this.#exit.promise;
+      this.#signal("SIGKILL");
+      if (await this.#waitForExit()) return this.#exit.promise;
+      throw new OfficialProcessStopTimeoutError();
+    }
     this.#signal("SIGTERM");
     if (await this.#waitForExit()) return this.#exit.promise;
     this.#signal("SIGKILL");
     if (await this.#waitForExit()) return this.#exit.promise;
     throw new OfficialProcessStopTimeoutError();
+  }
+
+  async #terminateWindowsTree(): Promise<boolean> {
+    const pid = this.#child.pid;
+    if (this.#result || pid === undefined) return true;
+    const result = await terminateWindowsProcessTree(pid, {
+      exited: this.#exit.promise.then(() => undefined),
+      hasExited: () =>
+        this.#result !== undefined ||
+        this.#child.exitCode !== null ||
+        this.#child.signalCode !== null,
+      timeoutMs: Math.max(this.#timeoutMs, 5_000),
+    });
+    return result.ok;
   }
 
   #signal(signal: NodeJS.Signals): void {

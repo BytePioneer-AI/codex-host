@@ -4,6 +4,7 @@ import { cliCredentialsPath, readCliCredentials } from "./cli-credentials.js";
 import {
   DELEGATION_RUNTIME_ENDPOINT_ENV,
   DELEGATION_RUNTIME_TOKEN_ENV,
+  DELEGATION_THREAD_ID_ENV,
   DelegationControlError,
   EXTERNAL_CLIENT_TOKEN_ENV,
   EXTERNAL_CLIENT_TOKEN_FILE_ENV,
@@ -37,16 +38,23 @@ async function clientToken(environment: NodeJS.ProcessEnv): Promise<string | und
   }
 }
 
-function missingHostEnvironment(missing: string[], outsideHost: boolean): DelegationControlError {
+export function missingHostEnvironment(
+  missing: readonly string[],
+  outsideHost = false,
+): DelegationControlError {
+  const formattedMissing =
+    missing.length <= 2
+      ? missing.join(" and ")
+      : `${missing.slice(0, -1).join(", ")}, and ${missing[missing.length - 1]}`;
   return new DelegationControlError(
     "RUNTIME_UNREACHABLE",
     outsideHost
       ? "No local CLI credentials were found. Start or update the local Host with its external listener enabled, or configure an external client token."
-      : `${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} required. If this command runs inside native Codex, shell_environment_policy may have filtered the Host-provided CODEXHOST_* variables. Prefer inherit = "all" with ignore_default_excludes = true and a narrow include_only allowlist that contains "CODEXHOST_RUNTIME_ENDPOINT" and "CODEXHOST_RUNTIME_TOKEN" plus the variables required by the platform and invoked tools; do not use unconstrained inherit = "all".`,
+      : `${formattedMissing} ${missing.length === 1 ? "is" : "are"} required. If this command runs inside native Codex, shell_environment_policy may have filtered the Host-provided CODEXHOST_* variables. Prefer inherit = "all" with ignore_default_excludes = true and a narrow include_only allowlist that contains "CODEXHOST_RUNTIME_ENDPOINT" and "CODEXHOST_RUNTIME_TOKEN" plus the variables required by the platform and invoked tools, then retest in a new session loaded with the updated policy; do not use unconstrained inherit = "all".`,
 
     {
       reason: "missing_runtime_environment",
-      missingEnvironmentVariables: missing,
+      missingEnvironmentVariables: [...missing],
       nativeCodexRecovery: {
         recommendedPolicy: {
           inherit: "all",
@@ -99,6 +107,12 @@ export async function resolveRuntimeConnection(
   if (endpoint || token) throw missingHostEnvironment(missing, false);
   const client = await clientToken(environment);
   if (!client) {
+    // A managed session process keeps its Thread identity marker even after its runtime credentials
+    // are cleared or filtered. Never let that incomplete session silently become the local CLI.
+    // CODEXHOST_CLI_PATH and CODEXHOST_CLI_NODE_PATH are not identity markers: both launchers set
+    // the CLI path on every command they forward, and an npm install without its own Node needs the
+    // Node path from the user.
+    if (environment[DELEGATION_THREAD_ID_ENV]) throw missingHostEnvironment(missing, false);
     const local = await readCliCredentials(cliCredentialsPath(environment));
     if (!local) throw missingHostEnvironment(missing, true);
     return { endpoint: local.endpoint, token: local.token, kind: "client" };

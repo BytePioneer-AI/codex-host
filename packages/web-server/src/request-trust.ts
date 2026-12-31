@@ -8,6 +8,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { isIP, type Socket } from "node:net";
 import type { IncomingMessage } from "node:http";
+import { CHROME_EXTENSION_ID } from "@codexhost/shared-contracts/chrome-extension-browser";
 
 import { isLocalNetworkAddress, isSharedAddressSpace } from "./network-urls.ts";
 
@@ -27,10 +28,10 @@ export function relayV2BridgeHeaderValue(): string {
 
 /** Shown to a browser on the public internet that reached a server not opened to it. */
 export const INTERNET_PEER_REFUSED = [
-  "This codexhost Web accepts only devices on this computer's local network or Tailscale.",
+  "This CodexHost Web accepts only devices on this computer's local network or Tailscale.",
   "For access over the internet, use the encrypted relay or Tailscale under Connect devices, or start Web with --public-url.",
   "",
-  "此 codexhost Web 只接受本机所在局域网或 Tailscale 内的设备。",
+  "此 CodexHost Web 只接受本机所在局域网或 Tailscale 内的设备。",
   "需要通过互联网访问时，请在「连接设备」中使用加密中转或 Tailscale，或使用 --public-url 启动 Web。",
   "",
 ].join("\n");
@@ -39,7 +40,7 @@ export const INTERNET_PEER_REFUSED = [
  * One spelling per address, so configured proxies match the peer addresses Node reports:
  * lowercase, IPv4-mapped IPv6 as plain IPv4, and other IPv6 in compressed (RFC 5952) form.
  */
-function normalizedAddress(address: string | undefined): string {
+export function normalizedAddress(address: string | undefined): string {
   const value = (address ?? "").trim().toLowerCase();
   const mapped = value.startsWith("::ffff:") ? value.slice("::ffff:".length) : undefined;
   if (mapped !== undefined && isIP(mapped) === 4) return mapped;
@@ -52,7 +53,7 @@ function normalizedAddress(address: string | undefined): string {
   }
 }
 
-function isLoopbackAddress(address: string): boolean {
+export function isLoopbackAddress(address: string): boolean {
   return address === "::1" || (isIP(address) === 4 && address.startsWith("127."));
 }
 
@@ -63,18 +64,19 @@ function lastHeaderValue(value: string | string[] | undefined): string | undefin
   return last === undefined || last === "" ? undefined : last;
 }
 
-/**
- * Whether this request reached the server directly from this computer through a local address.
- * @param request - the request; its socket's local port is the listening port.
- */
-export function isLocalConnection(request: IncomingMessage): boolean {
+/** SSH forwards the Hub's loopback port, so this check alone never grants local privileges. */
+export function isDirectLoopbackSocket(request: IncomingMessage): boolean {
   const address = normalizedAddress(request.socket.remoteAddress);
   if (!isLoopbackAddress(address)) return false;
-  const forwarded = Object.keys(request.headers).some(
+  return !Object.keys(request.headers).some(
     (name) =>
       name === "forwarded" || name.startsWith("x-forwarded-") || name === RELAY_V2_BRIDGE_HEADER,
   );
-  if (forwarded) return false;
+}
+
+/** Whether this request reached the server directly through its own local address and port. */
+export function isLocalConnection(request: IncomingMessage): boolean {
+  if (!isDirectLoopbackSocket(request)) return false;
   try {
     const { hostname, port } = new URL(`http://${request.headers.host ?? ""}`);
     return (
@@ -102,7 +104,11 @@ export class RequestTrust {
 
   /** Whether this request arrived through a Relay v1 TLS socket or the in-process Relay v2 bridge. */
   isRelay(request: IncomingMessage): boolean {
-    if (this.relaySockets.has(request.socket)) return true;
+    return this.relaySockets.has(request.socket) || this.isRelayV2Bridge(request);
+  }
+
+  isRelayV2Bridge(request: IncomingMessage): boolean {
+    if (this.relaySockets.has(request.socket)) return false;
     const address = normalizedAddress(request.socket.remoteAddress);
     if (!isLoopbackAddress(address)) return false;
     const token = request.headers[RELAY_V2_BRIDGE_HEADER];
@@ -211,6 +217,13 @@ export class RequestTrust {
     return forwarded ?? normalizedAddress(request.socket.remoteAddress);
   }
 
+  /** Relay v2 records activity at the tunnel. Never report the loopback bridge as the user. */
+  connectionIp(request: IncomingMessage): string | null {
+    if (this.isRelayV2Bridge(request)) return null;
+    const address = this.clientAddress(request);
+    return isIP(address) ? address : null;
+  }
+
   /** Whether the browser reached this server over HTTPS, as far as can be trusted. */
   secure(request: IncomingMessage): boolean {
     if (this.isRelay(request)) return true;
@@ -218,6 +231,14 @@ export class RequestTrust {
       this.fromTrustedProxy(request) &&
       lastHeaderValue(request.headers["x-forwarded-proto"]) === "https"
     );
+  }
+
+  /** Honor the adjacent proxy's external host only when the socket is trusted. */
+  requestHost(request: IncomingMessage): string | undefined {
+    const forwardedHost = this.fromTrustedProxy(request)
+      ? lastHeaderValue(request.headers["x-forwarded-host"])
+      : undefined;
+    return forwardedHost ?? request.headers.host;
   }
 
   /**
@@ -229,13 +250,22 @@ export class RequestTrust {
     if (origin === undefined || origin === "null") return origin === undefined;
     const relay = this.relaySockets.get(request.socket);
     if (relay !== undefined) return origin === relay.origin;
-    const forwardedHost = this.fromTrustedProxy(request)
-      ? lastHeaderValue(request.headers["x-forwarded-host"])
-      : undefined;
     try {
-      return new URL(origin).host === (forwardedHost ?? request.headers.host);
+      return new URL(origin).host === this.requestHost(request);
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Content-Security-Policy `frame-ancestors` directive. Allows the local Chrome extension side
+   * panel iframe to embed the Web UI only on direct local (non-relay) requests.
+   */
+  frameAncestorsCsp(request: IncomingMessage): string {
+    return !this.isRelay(request) &&
+      isLocalConnection(request) &&
+      request.headers["sec-fetch-dest"] === "iframe"
+      ? `frame-ancestors 'self' chrome-extension://${CHROME_EXTENSION_ID}`
+      : "frame-ancestors 'self'";
   }
 }

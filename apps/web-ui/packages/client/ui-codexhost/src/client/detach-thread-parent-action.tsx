@@ -9,11 +9,13 @@ import type {
   PropsRuntime,
 } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  CornerLeftUpIcon,
   IconWarningOutlineRegular,
   MenuItemButton,
   Toast,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { CornerLeftUp } from "lucide-react";
+
 import type {} from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
 import { ApiError, threadTreeApi } from "./api.ts";
@@ -95,7 +97,7 @@ function DetachThreadParentMenuItem({
   if (!canDetachSessionFromParent({ archived, session })) return null;
   return (
     <MenuItemButton
-      icon={<CornerLeftUp size={15} strokeWidth={1.7} aria-hidden="true" />}
+      icon={<UiIcon icon={CornerLeftUpIcon} size={15} />}
       disabled={detaching}
       onSelect={() => {
         if (detaching) return;

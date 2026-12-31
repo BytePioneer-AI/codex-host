@@ -18,10 +18,4 @@ export function apply(ctx: ClientContext): void {
       yield ctx.slots.register({ name: "sidebar.brand.name", priority: 1 }, CodexHostName);
     }),
   );
-  ctx.slots.inject("conversation.hero.brand.mark" as "sidebar.brand.mark", () =>
-    ctx.slots.register(
-      { name: "conversation.hero.brand.mark" as "sidebar.brand.mark", priority: 1 },
-      CodexHostMark,
-    ),
-  );
 }

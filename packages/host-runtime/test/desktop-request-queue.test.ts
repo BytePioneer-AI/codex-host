@@ -35,6 +35,24 @@ describe("DesktopRequestQueue", () => {
     expect(drained).toBe(true);
   });
 
+  it("routes an exact interrupt past a queued steer before it starts", async () => {
+    const queue = new DesktopRequestQueue();
+    const gate = Promise.withResolvers<void>();
+    const preceding = queue.run("a", () => gate.promise);
+    const pending = queue.groupSteer("a", "target", async () => {});
+    const key = (turnId: string, threadId = "a") =>
+      queue.routingKey({ id: 7, method: "turn/interrupt", params: { threadId, turnId } }, threadId);
+    try {
+      expect(key("wrong")).toBe("a");
+      expect(key("target", "b")).toBe("b");
+      expect(key("target")).toBeUndefined();
+    } finally {
+      gate.resolve();
+      await Promise.all([preceding, pending]);
+    }
+    expect(key("target")).toBe("a");
+  });
+
   it("returns failures to the caller without poisoning subsequent routing or drain", async () => {
     const queue = new DesktopRequestQueue();
     const failure = new Error("routing failed");

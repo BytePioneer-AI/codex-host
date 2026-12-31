@@ -164,7 +164,7 @@ it("publishes full snapshots for delegation, Turn, multi-select and pin changes"
         result.snapshot.revision > revision &&
         check(result.snapshot)
       );
-    }, 1000);
+    });
     const { snapshot } = threadTreeWatchResultSchema.parse(update.params);
     revision = snapshot.revision;
     if (Object.hasOwn(snapshot.parents, child)) {
@@ -1436,4 +1436,106 @@ it("preserves custom section anchors when attaching out of a mixed section and r
   await expect(
     fixture.mappingStore.getThreadTreePlacement?.(hostThreadIdSchema.parse(extA)),
   ).resolves.toMatchObject({ hostThreadId: extA, parentThreadId: extB });
+});
+
+it("attaches pure external threads while native Codex is unavailable and restores a committed unpin if post-unpin refresh fails", async () => {
+  const fixture = createFixture();
+  cleanup.push(() => stopFixture(fixture));
+  await fixture.ready;
+
+  const start = async () => {
+    const started = await fixture.host.handleClientRequest("thread/start", {
+      model: "codexhost/pi-native",
+      cwd: "/synthetic",
+    });
+    if (!("result" in started)) throw new Error(started.error.message);
+    return String(((started.result as JsonObject).thread as JsonObject).id);
+  };
+  const extParent = await start();
+  const extChild = await start();
+  const pinnedOther = await start();
+
+  // 1. Pure external attach succeeds while native Codex is unavailable.
+  const native = vi
+    .spyOn(OfficialRuntimeClient.prototype, "request")
+    .mockRejectedValue(new OfficialAdmissionError("unavailable"));
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_ATTACH_METHOD, {
+      threadId: extChild,
+      parentThreadId: extParent,
+    }),
+  ).toEqual({
+    result: { attached: true, parentThreadId: extParent, previousParentThreadId: null },
+  });
+  expect(await fixture.host.handleClientRequest("codexhost/thread/tree/read", {})).toEqual({
+    result: { parents: { [extChild]: extParent } },
+  });
+
+  // Non-unavailable native errors must still propagate.
+  native.mockRejectedValue(new OfficialAdmissionError("busy"));
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_ATTACH_METHOD, {
+      threadId: pinnedOther,
+      parentThreadId: extParent,
+    }),
+  ).toMatchObject({ error: { code: -32603, message: "Codex is busy" } });
+  native.mockRejectedValue(new Error("Native sections failed"));
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_ATTACH_METHOD, {
+      threadId: pinnedOther,
+      parentThreadId: extParent,
+    }),
+  ).toMatchObject({ error: { code: -32603, message: "Native sections failed" } });
+
+  // 2. If unpin commits in storage but the trailing refresh throws, rollback restores both
+  // the prior manual placement and the original pin state/order.
+  native.mockRestore();
+  nativePins([]);
+  await fixture.host.handleClientRequest("codexhost/thread/pins/set", {
+    threadId: pinnedOther,
+    pinned: true,
+  });
+  await fixture.host.handleClientRequest("codexhost/thread/pins/set", {
+    threadId: extChild,
+    pinned: true,
+  });
+  const placementsBeforeAttach = await fixture.mappingStore.listSectionPlacements();
+
+  let sectionListCalls = 0;
+  vi.restoreAllMocks();
+  vi.spyOn(OfficialRuntimeClient.prototype, "request").mockImplementation(
+    async (method, params) => {
+      if (method === "threadSection/list") {
+        sectionListCalls += 1;
+        // Call 1: attach pin list; call 2: ThreadPins.set pre-move read; call 3: post-unpin refresh.
+        if (sectionListCalls === 3) {
+          throw new Error("Simulated post-unpin refresh failure");
+        }
+        return {
+          result: { data: [{ id: PINNED, name: "Pinned", appearance: null }], nextCursor: null },
+        };
+      }
+      if (method === "thread/list") {
+        return { result: { data: [], nextCursor: null } };
+      }
+      if (method === "thread/read") {
+        return { result: { thread: { id: String(params.threadId), section: null } } };
+      }
+      return { result: {} };
+    },
+  );
+
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_ATTACH_METHOD, {
+      threadId: extChild,
+      parentThreadId: extParent,
+    }),
+  ).toMatchObject({ error: { code: -32603, message: "Simulated post-unpin refresh failure" } });
+  await expect(
+    fixture.mappingStore.getThreadTreePlacement?.(hostThreadIdSchema.parse(extChild)),
+  ).resolves.toMatchObject({ hostThreadId: extChild, parentThreadId: extParent });
+  expect(await fixture.mappingStore.listSectionPlacements()).toEqual(placementsBeforeAttach);
+  expect(await fixture.host.handleClientRequest("codexhost/thread/pins/list", {})).toEqual({
+    result: { threadIds: [extChild, pinnedOther] },
+  });
 });

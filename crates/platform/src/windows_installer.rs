@@ -1,23 +1,30 @@
 //! Installation-time shutdown scoped to exact executable paths, not image names.
 
+use std::fmt::Display;
 use std::io;
+#[cfg(target_os = "windows")]
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::{
-    ERROR_FAIL_NOACTION_REBOOT, ERROR_FAIL_SHUTDOWN, FILETIME, HANDLE, WAIT_OBJECT_0, WIN32_ERROR,
-};
+#[cfg(target_os = "windows")]
+use windows::Win32::Foundation::{FILETIME, HANDLE, WAIT_OBJECT_0, WIN32_ERROR};
+#[cfg(target_os = "windows")]
 use windows::Win32::System::RestartManager::{
     CCH_RM_SESSION_KEY, RM_UNIQUE_PROCESS, RmEndSession, RmForceShutdown, RmRegisterResources,
     RmShutdown, RmStartSession,
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
 };
+#[cfg(target_os = "windows")]
 use windows::core::{Owned, PWSTR};
 
-use crate::{PlatformError, node_entrypoint_path, windows_process};
+use crate::PlatformError;
+#[cfg(target_os = "windows")]
+use crate::{node_entrypoint_path, windows_process};
 
+#[cfg(target_os = "windows")]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn SetConsoleCtrlHandler(
@@ -26,8 +33,10 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+#[cfg(target_os = "windows")]
 struct RestartSession(u32);
 
+#[cfg(target_os = "windows")]
 impl Drop for RestartSession {
     fn drop(&mut self) {
         unsafe {
@@ -36,11 +45,13 @@ impl Drop for RestartSession {
     }
 }
 
+#[cfg(target_os = "windows")]
 struct Application {
     handle: Owned<HANDLE>,
     identity: RM_UNIQUE_PROCESS,
 }
 
+#[cfg(target_os = "windows")]
 fn executable_key(path: &Path) -> String {
     node_entrypoint_path(path)
         .to_string_lossy()
@@ -48,6 +59,7 @@ fn executable_key(path: &Path) -> String {
         .to_lowercase()
 }
 
+#[cfg(target_os = "windows")]
 fn restart_result(operation: &str, result: WIN32_ERROR) -> Result<(), PlatformError> {
     if result.0 == 0 {
         Ok(())
@@ -59,6 +71,7 @@ fn restart_result(operation: &str, result: WIN32_ERROR) -> Result<(), PlatformEr
     }
 }
 
+#[cfg(target_os = "windows")]
 fn applications(executable_keys: &[String]) -> Result<Vec<Application>, PlatformError> {
     let mut applications = Vec::new();
     for entry in windows_process::process_entries()? {
@@ -138,10 +151,57 @@ fn applications(executable_keys: &[String]) -> Result<Vec<Application>, Platform
     Ok(applications)
 }
 
+/// Completes shutdown after `RmShutdown`. Whenever `RmShutdown` returns any
+/// non-zero error, still-running targets fall back to exact-instance
+/// termination (`PID + ProcessStartTime`); an error is returned only if a
+/// target still has not exited after waiting.
+fn finish_shutdown_targets<T, E>(
+    rm_shutdown_error: u32,
+    targets: &[T],
+    mut pid_of: impl FnMut(&T) -> u32,
+    mut is_exited: impl FnMut(&T) -> bool,
+    mut terminate_instance: impl FnMut(&T) -> Result<(), E>,
+    mut wait_for_exit: impl FnMut(&T) -> bool,
+) -> Result<(), PlatformError>
+where
+    E: Display,
+{
+    let force_remaining = rm_shutdown_error != 0;
+    for target in targets {
+        let mut terminate_error = None;
+        if force_remaining
+            && !is_exited(target)
+            && let Err(error) = terminate_instance(target)
+        {
+            terminate_error = Some(error.to_string());
+        }
+        if !wait_for_exit(target) {
+            let pid = pid_of(target);
+            if let Some(error) = terminate_error {
+                return Err(PlatformError::Invalid(format!(
+                    "RmShutdown failed ({}); fallback terminate for installer target PID {pid} failed and target did not exit: {error}",
+                    io::Error::from_raw_os_error(rm_shutdown_error as i32),
+                )));
+            }
+            if force_remaining {
+                return Err(PlatformError::Invalid(format!(
+                    "RmShutdown failed ({}); installer target PID {pid} did not exit after fallback terminate",
+                    io::Error::from_raw_os_error(rm_shutdown_error as i32),
+                )));
+            }
+            return Err(PlatformError::Invalid(format!(
+                "installer target PID {pid} did not exit",
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Requests Windows shutdown, with a forced fallback for unresponsive applications.
 /// Only processes whose executable matches one of the supplied absolute files are
 /// registered; other users of files in the installation are left to the installer's
 /// normal file-in-use checks. Applications are not automatically restarted.
+#[cfg(target_os = "windows")]
 pub fn shutdown_processes_for_executables(executables: &[PathBuf]) -> Result<(), PlatformError> {
     let keys = executables
         .iter()
@@ -185,49 +245,30 @@ pub fn shutdown_processes_for_executables(executables: &[PathBuf]) -> Result<(),
         if ignored_ctrl_c {
             let _ = unsafe { SetConsoleCtrlHandler(None, 0) };
         }
-        // Headless processes may have no Restart Manager shutdown mechanism. They
-        // can still be terminated by exact instance; never fall back to image names.
-        let force_remaining = result == ERROR_FAIL_SHUTDOWN || result == ERROR_FAIL_NOACTION_REBOOT;
-        if !force_remaining && result.0 != 0 {
-            let running = applications
-                .iter()
-                .filter(|app| unsafe { WaitForSingleObject(*app.handle, 0) } != WAIT_OBJECT_0)
-                .map(|app| app.identity.dwProcessId.to_string())
-                .collect::<Vec<_>>();
-            if !running.is_empty() {
-                restart_result(
-                    &format!(
-                        "RmShutdown for installer target PIDs {}",
-                        running.join(", ")
-                    ),
-                    result,
-                )?;
-            }
-        }
-        for application in &applications {
-            if force_remaining
-                && unsafe { WaitForSingleObject(*application.handle, 0) } != WAIT_OBJECT_0
-            {
+        // Headless or protected targets may cause RmShutdown to return an error
+        // beyond ERROR_FAIL_SHUTDOWN / ERROR_FAIL_NOACTION_REBOOT. Fall back to
+        // exact PID + ProcessStartTime termination; never fall back to image names.
+        finish_shutdown_targets(
+            result.0,
+            &applications,
+            |application| application.identity.dwProcessId,
+            |application| unsafe { WaitForSingleObject(*application.handle, 0) } == WAIT_OBJECT_0,
+            |application| {
                 let created = application.identity.ProcessStartTime;
                 let started_at_micros = ((u64::from(created.dwHighDateTime) << 32)
                     | u64::from(created.dwLowDateTime))
                     / 10;
-                if let Err(error) = windows_process::terminate_process_instance(
+                windows_process::terminate_process_instance(
                     application.identity.dwProcessId,
                     started_at_micros,
                     1,
-                ) && unsafe { WaitForSingleObject(*application.handle, 0) } != WAIT_OBJECT_0
-                {
-                    return Err(error.into());
-                }
-            }
-            if unsafe { WaitForSingleObject(*application.handle, 5_000) } != WAIT_OBJECT_0 {
-                return Err(PlatformError::Invalid(format!(
-                    "installer target PID {} did not exit",
-                    application.identity.dwProcessId
-                )));
-            }
-        }
+                )
+                .map(|_| ())
+            },
+            |application| {
+                (unsafe { WaitForSingleObject(*application.handle, 5_000) }) == WAIT_OBJECT_0
+            },
+        )?;
     }
     if applications(&keys)?.is_empty() {
         Ok(())
@@ -238,6 +279,95 @@ pub fn shutdown_processes_for_executables(executables: &[PathBuf]) -> Result<(),
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 #[path = "windows_installer_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::finish_shutdown_targets;
+
+    #[test]
+    fn skips_fallback_termination_when_rm_shutdown_succeeds() {
+        let mut terminated = Vec::new();
+        finish_shutdown_targets(
+            0,
+            &[101_u32, 202],
+            |pid| *pid,
+            |_| false,
+            |pid| -> Result<(), &'static str> {
+                terminated.push(*pid);
+                Ok(())
+            },
+            |_| true,
+        )
+        .expect("clean RmShutdown should succeed without fallback terminate");
+        assert!(terminated.is_empty());
+    }
+
+    #[test]
+    fn falls_back_to_exact_instance_termination_for_any_nonzero_rm_shutdown_error() {
+        for rm_error in [5_u32, 351, 352, 1603] {
+            let mut terminated = Vec::new();
+            let targets = [(10_u32, true), (20, false), (30, false)];
+            finish_shutdown_targets(
+                rm_error,
+                &targets,
+                |(pid, _)| *pid,
+                |(_, exited)| *exited,
+                |(pid, _)| -> Result<(), &'static str> {
+                    terminated.push(*pid);
+                    Ok(())
+                },
+                |_| true,
+            )
+            .expect("alive targets terminated by exact instance should succeed");
+            assert_eq!(terminated, vec![20, 30], "rm_error={rm_error}");
+        }
+    }
+
+    #[test]
+    fn succeeds_if_target_exits_after_fallback_terminate_returns_error() {
+        let mut terminated = Vec::new();
+        finish_shutdown_targets(
+            5,
+            &[42_u32],
+            |pid| *pid,
+            |_| false,
+            |pid| -> Result<(), &'static str> {
+                terminated.push(*pid);
+                Err("access denied because process is already terminating")
+            },
+            |_| true,
+        )
+        .expect("process that exited during wait must not fail shutdown");
+        assert_eq!(terminated, vec![42]);
+    }
+
+    #[test]
+    fn fails_only_when_target_does_not_exit_after_fallback_termination() {
+        let still_alive = finish_shutdown_targets(
+            5,
+            &[77_u32],
+            |pid| *pid,
+            |_| false,
+            |_| -> Result<(), &'static str> { Ok(()) },
+            |_| false,
+        )
+        .expect_err("target still alive after fallback terminate must fail");
+        assert!(still_alive.to_string().contains("PID 77"));
+        assert!(still_alive.to_string().contains("RmShutdown failed"));
+
+        let terminate_failed = finish_shutdown_targets(
+            1603,
+            &[88_u32],
+            |pid| *pid,
+            |_| false,
+            |_| -> Result<(), &'static str> { Err("denied") },
+            |_| false,
+        )
+        .expect_err("failed terminate with still-alive target must surface error");
+        assert!(terminate_failed.to_string().contains("PID 88"));
+        assert!(terminate_failed.to_string().contains("denied"));
+    }
+}

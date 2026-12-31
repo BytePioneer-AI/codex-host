@@ -10,6 +10,8 @@ import { createConsoleConnectionDiagnostics } from "./connection-diagnostics.js"
 import consoleCss from "./console.css";
 import consoleComponentsCss from "./components.css";
 import connectDevicesCss from "./pages/connect-devices.css";
+import receiptCss from "./receipt.css";
+import annualReportCss from "./annual-report/annual-report.css";
 import usageCss from "./usage/usage.css";
 import { h } from "./dom.js";
 import { consoleMessages, type ConsoleMessages } from "./messages.js";
@@ -38,7 +40,9 @@ import {
   createDefaultRendererSettingsPages,
 } from "../settings/pages.js";
 import settingsCss from "../settings/shell.css";
+import updatesPageCss from "../settings/updates-page.css";
 import tailwindCss from "../settings/tailwind.css";
+import { createRendererUpdatePageCache } from "../settings/update-cache.js";
 
 interface NavigationSection {
   label: string;
@@ -100,7 +104,7 @@ function statusCard(
         "div",
         { className: "console-status-card__meta" },
         [
-          version && `codexhost ${version}`,
+          version && `CodexHost ${version}`,
           overview?.inspect?.desktop &&
             (overview.inspect.desktop.version === "unknown" ||
             overview.inspect.desktop.version === "0.0.0.0"
@@ -124,7 +128,7 @@ export function startConsoleApp(document: Document): void {
   const settingsMessages = rendererSettingsMessages(locale);
   const messages = consoleMessages(locale);
   document.documentElement.lang = locale;
-  document.title = `codexhost ${messages.title}`;
+  document.title = `CodexHost ${messages.title}`;
 
   const state = new ConsoleState();
   const manager = hostRequestManager();
@@ -146,6 +150,7 @@ export function startConsoleApp(document: Document): void {
     subscribeHarnessInspectionChanged,
   );
   const updateClient = consoleUpdateClient();
+  const updateCache = createRendererUpdatePageCache({ persist: true });
   const remoteConnections = createConsoleRemoteConnections(manager);
   const settingsPages = createDefaultRendererSettingsPages(
     settingsMessages,
@@ -157,6 +162,14 @@ export function startConsoleApp(document: Document): void {
     () => null,
     () => remoteConnections,
     (method, params, _hostId, signal) => manager.sendRequest(method, params, signal),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    updateCache,
   );
   const navigate = (pageId: string): void => {
     window.location.hash = pageId;
@@ -200,7 +213,7 @@ export function startConsoleApp(document: Document): void {
   // Constructable sheets: the page CSP forbids inline style elements.
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(
-    `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${consoleComponentsCss}\n${usageCss}\n${consoleCss}\n${coloredBrandCss}\n${connectDevicesCss}`,
+    `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${updatesPageCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${annualReportCss}\n${consoleCss}\n${coloredBrandCss}\n${connectDevicesCss}`,
   );
   shadow.adoptedStyleSheets = [sheet];
 
@@ -300,14 +313,14 @@ export function startConsoleApp(document: Document): void {
           document,
           "main",
           { className: "settings-page", role: "status" },
-          h(document, "h1", {}, locale === "zh-CN" ? "codexhost 已停止" : "codexhost stopped"),
+          h(document, "h1", {}, locale === "zh-CN" ? "CodexHost 已停止" : "CodexHost stopped"),
           h(
             document,
             "p",
             {},
             locale === "zh-CN"
-              ? "控制台也已关闭。会话数据保留；下次使用时重新启动 codexhost。"
-              : "The console is also closed. Session data is kept. Start codexhost again when needed.",
+              ? "控制台也已关闭。会话数据保留；下次使用时重新启动 CodexHost。"
+              : "The console is also closed. Session data is kept. Start CodexHost again when needed.",
           ),
         ),
       );

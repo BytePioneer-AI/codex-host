@@ -6,17 +6,45 @@ import {
 import { brandString } from "@deepseek-ai/dsh-brand";
 import type { SessionId } from "@deepseek-ai/dsh-session";
 import { formatSessionReferenceMention } from "../../../context/session-reference/src/uri.ts";
+import {
+  resolveThreadLinkSessionId,
+  THREAD_LINK_PATTERN,
+} from "../../ui-conversation/src/client/thread-reference.ts";
 import { planUserTextRanges } from "../src/user-text-ranges.ts";
 
 describe("planUserTextRanges", () => {
   const commandLink = (invocation: string) =>
     `[@${invocation}](${harnessCommandMentionPath(invocation)})`;
 
-  it("keeps explicit command, skill, and thread references intact when preceded by a plain @ token", () => {
+  it("keeps known filenames, paths and recalled sessions without claiming arbitrary names", () => {
+    const text =
+      "@liuxxxu 普通 @文本。 @notes @Makefile， @MakefileBot @constructor @Dockerfile\n" +
+      '@https://example.com/app.ts @README.md， @src/LICENSE @docs/ @"Makefile" @.env @Review';
+    const labels = [
+      "@Makefile",
+      "@Dockerfile",
+      "@README.md",
+      "@src/LICENSE",
+      "@docs/",
+      '@"Makefile"',
+      "@.env",
+      "@Review",
+    ];
+    expect(planUserTextRanges(text, ["Review"])).toEqual(
+      labels.map((label) => ({
+        start: text.indexOf(label),
+        end: text.indexOf(label) + label.length,
+        label,
+        kind: label === "@Review" ? "session" : "plain",
+      })),
+    );
+  });
+
+  it("keeps explicit command, skill, and thread references intact after a file token", () => {
     const command = commandLink("/plan");
-    const commandText = `@notes,${command}`;
+    const commandText = `@a.txt,${command}`;
     expect(planUserTextRanges(commandText, [])).toEqual([
-      { start: 0, end: 6, label: "@notes", kind: "plain" },
+      { start: 0, end: 6, label: "@a.txt", kind: "plain" },
       {
         start: 7,
         end: commandText.length,
@@ -26,9 +54,9 @@ describe("planUserTextRanges", () => {
       },
     ]);
 
-    const adjacentCommand = `@notes${command}`;
+    const adjacentCommand = `@a.txt${command}`;
     expect(planUserTextRanges(adjacentCommand, [])).toEqual([
-      { start: 0, end: 6, label: "@notes", kind: "plain" },
+      { start: 0, end: 6, label: "@a.txt", kind: "plain" },
       {
         start: 6,
         end: adjacentCommand.length,
@@ -39,9 +67,9 @@ describe("planUserTextRanges", () => {
     ]);
 
     const skill = '[$eli5](/skills/eli5/SKILL.md "Read this skill")';
-    const skillText = `@notes,${skill}`;
+    const skillText = `@a.txt,${skill}`;
     expect(planUserTextRanges(skillText, [])).toEqual([
-      { start: 0, end: 6, label: "@notes", kind: "plain" },
+      { start: 0, end: 6, label: "@a.txt", kind: "plain" },
       {
         start: 7,
         end: skillText.length,
@@ -52,14 +80,15 @@ describe("planUserTextRanges", () => {
     ]);
 
     const thread = "[@Feature Thread](thread://t-1?hostId=local)";
-    const threadText = `@notes,${thread}`;
-    expect(planUserTextRanges(threadText, [])).toEqual([
-      { start: 0, end: 6, label: "@notes", kind: "plain" },
+    const threadText = `@a.txt,${thread} @notes`;
+    expect(planUserTextRanges(threadText, [], [], true)).toEqual([
+      { start: 0, end: 6, label: "@a.txt", kind: "plain" },
       {
         start: 7,
-        end: threadText.length,
+        end: 7 + thread.length,
         label: thread,
         kind: "session",
+        href: "thread://t-1?hostId=local",
         display: "Feature Thread",
       },
     ]);
@@ -353,16 +382,59 @@ describe("planUserTextRanges", () => {
         display: "Codex",
       },
     ]);
+
+    // Explicit Model / Thinking carriers on both local and remote Harnesses fold to chips; invalid suffixes stay plain.
+    const localModel =
+      "[@Claude Code · Opus 5.5 · Extra High](subagent://codexhost.claude-code/m/claude-opus-4-6/t/xhigh)";
+    const remoteModel =
+      "[@Mac Studio · Pi · Fast](subagent://codexhost-remote/remote-peer%3Astudio/pi/m/codex-alice%2Fgpt-5.4~fast/t/high)";
+    const withModels = `Use ${localModel} and ${remoteModel}`;
+    expect(planUserTextRanges(withModels, [])).toEqual([
+      {
+        start: withModels.indexOf(localModel),
+        end: withModels.indexOf(localModel) + localModel.length,
+        label: localModel,
+        kind: "harness",
+        display: "Claude Code · Opus 5.5 · Extra High",
+      },
+      {
+        start: withModels.indexOf(remoteModel),
+        end: withModels.indexOf(remoteModel) + remoteModel.length,
+        label: remoteModel,
+        kind: "harness",
+        display: "Mac Studio · Pi · Fast",
+      },
+    ]);
+    expect(planUserTextRanges("[@Bad](subagent://codexhost.codex/m/%ZZ)", [])).toEqual([]);
+    expect(planUserTextRanges("[@Bad](subagent://codexhost.codex/t/%00)", [])).toEqual([]);
+    expect(planUserTextRanges("[@Bad](subagent://codexhost.codex/t/%20)", [])).toEqual([]);
+    expect(planUserTextRanges("[@Good](subagent://codexhost.codex/t/high%20effort)", [])).toEqual([
+      {
+        start: 0,
+        end: "[@Good](subagent://codexhost.codex/t/high%20effort)".length,
+        label: "[@Good](subagent://codexhost.codex/t/high%20effort)",
+        kind: "harness",
+        display: "Good",
+      },
+    ]);
   });
 });
 
 describe("application links in sent user text", () => {
-  const pattern = /codex:\/\/threads\/[^\s`]+|thread:\/\/[^\s`]+/gu;
+  const resolverFor = (hostId = "local") =>
+    Object.assign(
+      (href: string) =>
+        resolveThreadLinkSessionId(href, hostId) === undefined
+          ? undefined
+          : { href, open: () => {} },
+      { autoLinkPattern: THREAD_LINK_PATTERN },
+    );
+  const resolver = resolverFor();
   it("projects bare and Markdown targets while excluding code and images", () => {
     const bare = "codex://threads/older-session";
     const explicit = "[older](thread://older-session?hostId=local)";
     const text = `${bare} ${explicit} \`${bare}\` ![image](${bare})`;
-    expect(planUserTextRanges(text, [], [], true, pattern)).toEqual([
+    expect(planUserTextRanges(text, [], [], true, resolver)).toEqual([
       { start: 0, end: bare.length, label: bare, kind: "web", href: bare },
       {
         start: bare.length + 1,
@@ -372,6 +444,78 @@ describe("application links in sent user text", () => {
         href: "thread://older-session?hostId=local",
       },
     ]);
-    expect(planUserTextRanges(text, [], [], false, pattern)).toEqual([]);
+    expect(planUserTextRanges(text, [], [], false, resolver)).toEqual([]);
+  });
+
+  it.each([
+    "codex://threads/foo）bar",
+    "codex://threads/）bar",
+    "codex://threads/foo.",
+    "codex://threads/foo:",
+    "thread://foo）bar?hostId=local",
+    "thread://foo%EF%BC%89bar?hostId=local",
+  ])("recognizes complete explicit destinations: %s", (href) => {
+    for (const target of [href, `<${href}>`]) {
+      const text = `[child](${target})`;
+      expect(planUserTextRanges(text, [], [], true, resolver)).toEqual([
+        { start: 0, end: text.length, label: text, kind: "web", href },
+      ]);
+      expect(resolveThreadLinkSessionId(href)).toBeDefined();
+    }
+  });
+
+  it("does not project explicit targets with invalid queries", () => {
+    expect(
+      planUserTextRanges("[child](thread://foo）bar?hostId=local&extra=1)", [], [], true, resolver),
+    ).toEqual([]);
+  });
+
+  it("resolves an explicit host-relative destination using the viewing session's host", () => {
+    const href = "thread://foo）bar";
+    const text = `[child](<${href}>)`;
+    expect(planUserTextRanges(text, [], [], true, resolverFor("remote-peer:b"))).toEqual([
+      { start: 0, end: text.length, label: text, kind: "web", href },
+    ]);
+  });
+
+  it("attaches href to [@title](thread://...) session chips only when webLinks is enabled", () => {
+    const localChip =
+      "[@修正问题并复验 1% 测试](thread://01a2bcc4-cfcc-7960-80f4-a7be372fb31e?hostId=local)";
+    const bareChip = "[@Child](thread://child-1)";
+    const text = `${localChip} 以及 ${bareChip}`;
+    expect(planUserTextRanges(text, [], [], true, resolverFor("remote-peer:b"))).toEqual([
+      {
+        start: 0,
+        end: localChip.length,
+        label: localChip,
+        kind: "session",
+        display: "修正问题并复验 1% 测试",
+        href: "thread://01a2bcc4-cfcc-7960-80f4-a7be372fb31e?hostId=local",
+      },
+      {
+        start: localChip.length + 4,
+        end: text.length,
+        label: bareChip,
+        kind: "session",
+        display: "Child",
+        href: "thread://child-1",
+      },
+    ]);
+    expect(planUserTextRanges(text, [], [], false, resolverFor("remote-peer:b"))).toEqual([
+      {
+        start: 0,
+        end: localChip.length,
+        label: localChip,
+        kind: "session",
+        display: "修正问题并复验 1% 测试",
+      },
+      {
+        start: localChip.length + 4,
+        end: text.length,
+        label: bareChip,
+        kind: "session",
+        display: "Child",
+      },
+    ]);
   });
 });

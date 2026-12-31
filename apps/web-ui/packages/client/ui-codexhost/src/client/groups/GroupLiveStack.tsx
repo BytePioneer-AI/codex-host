@@ -12,7 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { PanelBottomOpen, PanelBottomClose } from "lucide-react";
+import { PanelBottomCloseIcon, PanelBottomOpenIcon } from "@solar-icons/react/linear";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
@@ -22,6 +22,7 @@ import {
   IconChevronUpOutlineRegular,
   IconWarningOutlineRegular,
   Tooltip,
+  UiIcon,
   type MarkdownLabels,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
@@ -32,6 +33,7 @@ import {
   type GroupLinkMenuState,
   type GroupMarkdownImageLabels,
 } from "./GroupMessageMarkdown.tsx";
+import type { SessionCatalogLookup } from "../chat-links.ts";
 import {
   formatLiveActivityPhrase,
   formatLiveProgressOffset,
@@ -79,7 +81,8 @@ export interface GroupLiveStackProps {
   readonly harnessLabelOf: (harnessId: string) => string;
   readonly cwdOfThread?: ((threadId: string) => string | undefined) | undefined;
   readonly stoppingMemberIds?: ReadonlySet<string> | undefined;
-  readonly onJumpThread: (threadId: string) => void;
+  readonly onJumpThread: (threadId: string, fallbackThreadId?: string) => void;
+  readonly sessionCatalog?: SessionCatalogLookup | undefined;
   readonly onStopMember?: ((memberId: string, threadId: string) => void) | undefined;
   readonly mdLabels: MarkdownLabels;
   readonly imageLabels: GroupMarkdownImageLabels;
@@ -119,6 +122,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
   cwdOfThread,
   stoppingMemberIds,
   onJumpThread,
+  sessionCatalog,
   onStopMember,
   mdLabels,
   imageLabels,
@@ -288,7 +292,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
         const previewLabel = expanded
           ? t("member.previewCollapse")
           : t("member.previewTitle", { name: member.displayName });
-        const PreviewIcon = expanded ? PanelBottomClose : PanelBottomOpen;
+        const previewIcon = expanded ? PanelBottomCloseIcon : PanelBottomOpenIcon;
         const previewButton =
           preview && (expanded || !memberIsRemote || memberHost.online) ? (
             <Tooltip portal label={previewLabel}>
@@ -300,7 +304,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                 aria-label={previewLabel}
                 onClick={() => preview.toggle(member)}
               >
-                <PreviewIcon size={15} strokeWidth={1.7} aria-hidden="true" />
+                <UiIcon icon={previewIcon} size={15} />
               </button>
             </Tooltip>
           ) : null;
@@ -391,6 +395,8 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                     onOpenExternalLink={onOpenExternalLink}
                     onOpenFileLink={onOpenFileLink}
                     onOpenContextMenu={onOpenContextMenu}
+                    onJumpThread={onJumpThread}
+                    sessionCatalog={sessionCatalog}
                   />
                 </div>
               </div>
@@ -495,6 +501,8 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                     onOpenExternalLink={onOpenExternalLink}
                     onOpenFileLink={onOpenFileLink}
                     onOpenContextMenu={onOpenContextMenu}
+                    onJumpThread={onJumpThread}
+                    sessionCatalog={sessionCatalog}
                   />
                   <span className={css.streamingCursor} aria-hidden="true" />
                 </div>
@@ -678,6 +686,8 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                         onOpenExternalLink={onOpenExternalLink}
                         onOpenFileLink={onOpenFileLink}
                         onOpenContextMenu={onOpenContextMenu}
+                        onJumpThread={onJumpThread}
+                        sessionCatalog={sessionCatalog}
                       />
                       <span className={css.streamingCursor} aria-hidden="true" />
                     </div>

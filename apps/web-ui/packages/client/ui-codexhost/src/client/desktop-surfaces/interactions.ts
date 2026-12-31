@@ -3,7 +3,11 @@
  * into `PendingQuestionLike` carriers consumed by `GroupInteractionTray` / `PendingInteractionBody`.
  * Mirrors the answer encoding contract of `packages/web-server/src/ch-interactions.ts`.
  */
-import type { ClientInteraction, GroupMemberInteractionEntry } from "@codexhost/shared-contracts";
+import {
+  elicitationApprovalResult,
+  type ClientInteraction,
+  type GroupMemberInteractionEntry,
+} from "@codexhost/shared-contracts";
 import type {
   ApprovalCardActionEffect,
   ApprovalCardFileDiff,
@@ -146,16 +150,7 @@ export function encodeClientInteractionResult(
     if ("actionId" in asRecord(asRecord(params.requestedSchema).properties)) {
       return { action: "accept", content: { actionId: action.id } };
     }
-    if (action.effect === "deny") return { action: "decline" };
-    if (action.effect === "allowOnce") return { action: "accept", content: {} };
-    if (action.effect === "allowForSession" || action.effect === "allowAlways") {
-      return {
-        action: "accept",
-        content: {},
-        _meta: { persist: action.effect === "allowAlways" ? "always" : "session" },
-      };
-    }
-    throw new Error("Host approval action is unsupported by this client version");
+    return elicitationApprovalResult(action);
   }
 
   const method = pending.request.method;
@@ -165,16 +160,23 @@ export function encodeClientInteractionResult(
   if (value === null && method === "mcpServer/elicitation/request") {
     return { action: "cancel" };
   }
-  const answers = Object.create(null) as Record<string, { answers: string[] }>;
+  // Keep Object.prototype so strict IPC serializers (e.g. capnweb) accept the payload,
+  // while defining properties directly to prevent __proto__ mutation.
+  const answers: Record<string, { answers: string[] }> = {};
   for (const answer of value?.answers ?? []) {
     const question = interaction.questions.find((item) => item.id === answer.id);
     if (!question) throw new Error("Unknown native question");
     if (question.type === "choice" && answer.custom && !question.allowOther) {
       throw new Error("This native question only accepts its listed choices");
     }
-    answers[answer.id] = {
-      answers: [...answer.selected, ...(answer.custom ? [answer.custom] : [])],
-    };
+    Object.defineProperty(answers, answer.id, {
+      value: {
+        answers: [...answer.selected, ...(answer.custom ? [answer.custom] : [])],
+      },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return { answers };
 }

@@ -12,7 +12,7 @@ import type { AgentRole, GroupRoom } from "@codexhost/shared-contracts";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { HostObservable, PropsLocale, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { Button, Checkbox, Modal, Toast } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, Checkbox, Input, Modal, Tag, Toast } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import overlayCss from "./GroupOverlays.module.css";
@@ -21,6 +21,7 @@ import type { GroupStore, GroupStoreState } from "./store.ts";
 
 interface GroupOverlaySnapshot {
   readonly createModalOpen: boolean;
+  readonly createSeed: GroupStoreState["createSeed"];
   readonly renameRoom: GroupRoom | undefined;
   readonly deleteRoom: GroupRoom | undefined;
   readonly rooms: readonly GroupRoom[];
@@ -237,6 +238,7 @@ export function GroupOverlays({
     if (
       prev !== null &&
       prev.createModalOpen === raw.createModalOpen &&
+      prev.createSeed === raw.createSeed &&
       prev.renameRoom === renameRoom &&
       prev.deleteRoom === deleteRoom &&
       prev.rooms === raw.rooms &&
@@ -247,6 +249,7 @@ export function GroupOverlays({
     }
     const next: GroupOverlaySnapshot = {
       createModalOpen: raw.createModalOpen,
+      createSeed: raw.createSeed,
       renameRoom,
       deleteRoom,
       rooms: raw.rooms,
@@ -490,6 +493,7 @@ export function GroupOverlays({
       <GroupEditorModal
         open={state.createModalOpen}
         mode="create"
+        createSeed={state.createSeed}
         rolesStore={rolesStore}
         loadRoles={loadRoles}
         harnessCatalog={harnessCatalog}
@@ -514,7 +518,6 @@ export function GroupOverlays({
           <>
             <Button
               variant="outline"
-              size="sm"
               disabled={renaming}
               onClick={() => groupStore.closeRenameModal()}
             >
@@ -522,7 +525,6 @@ export function GroupOverlays({
             </Button>
             <Button
               variant="primary"
-              size="sm"
               disabled={renaming || renameDraft.trim() === ""}
               onClick={() => void confirmRename()}
             >
@@ -531,25 +533,16 @@ export function GroupOverlays({
           </>
         }
       >
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          <input
+        <div className={overlayCss.renameField}>
+          <Input
             type="text"
+            className={overlayCss.renameInput}
             data-modal-autofocus
             aria-label={t("rename.label")}
             placeholder={t("rename.placeholder")}
             value={renameDraft}
             disabled={renaming}
-            style={{
-              width: "100%",
-              height: 36,
-              padding: "0 11px",
-              boxSizing: "border-box",
-              borderRadius: 10,
-              border: "0.5px solid var(--dsw-alias-border-l2)",
-              background: "var(--dsw-alias-bg-layer-2)",
-              color: "var(--dsw-alias-label-primary)",
-              fontSize: 13.5,
-            }}
+            invalid={renameError !== null}
             onChange={(e) => {
               setRenameDraft(e.target.value);
               setRenameError(null);
@@ -565,10 +558,7 @@ export function GroupOverlays({
             }}
           />
           {renameError !== null && (
-            <div
-              style={{ fontSize: 12, color: "var(--dsw-alias-state-error-primary)" }}
-              role="alert"
-            >
+            <div className={overlayCss.errorText} role="alert">
               {renameError}
             </div>
           )}
@@ -587,7 +577,6 @@ export function GroupOverlays({
           <>
             <Button
               variant="outline"
-              size="sm"
               disabled={deleting}
               onClick={() => groupStore.closeDeleteModal()}
             >
@@ -595,7 +584,6 @@ export function GroupOverlays({
             </Button>
             <Button
               variant="primary"
-              size="sm"
               disabled={deleting}
               className={overlayCss.dangerConfirmBtn}
               onClick={() => void confirmDelete()}
@@ -691,31 +679,21 @@ export function GroupOverlays({
                         />
                       </div>
                       <div className={overlayCss.candidateBadges}>
-                        <span
-                          className={`${overlayCss.badge} ${
-                            candidate.createdByRoom ? overlayCss.badgeNeutral : overlayCss.badgeWarn
-                          }`}
-                        >
+                        <Tag tone={candidate.createdByRoom ? "neutral" : "warning"}>
                           {candidate.isFormer
                             ? t("delete.badgeFormer")
                             : candidate.createdByRoom
                               ? t("delete.badgeRoomCreated")
                               : t("delete.badgePreExisting")}
-                        </span>
+                        </Tag>
                         {candidate.sharedWithOtherRoom && (
-                          <span className={`${overlayCss.badge} ${overlayCss.badgeWarn}`}>
-                            {t("delete.badgeShared")}
-                          </span>
+                          <Tag tone="warning">{t("delete.badgeShared")}</Tag>
                         )}
                         {candidate.running ? (
-                          <span className={`${overlayCss.badge} ${overlayCss.badgeDanger}`}>
-                            {t("delete.badgeRunning")}
-                          </span>
+                          <Tag tone="danger">{t("delete.badgeRunning")}</Tag>
                         ) : (
                           !candidate.statusKnown && (
-                            <span className={`${overlayCss.badge} ${overlayCss.badgeWarn}`}>
-                              {t("delete.badgeStatusUnknown")}
-                            </span>
+                            <Tag tone="warning">{t("delete.badgeStatusUnknown")}</Tag>
                           )
                         )}
                       </div>

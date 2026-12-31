@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -78,7 +78,16 @@ it("picks a dropped folder only when its first level singles it out", async (t) 
   await symlink(join(home, "d/twin"), join(home, "g/twin"));
   assert.deepEqual(await shell("twin", ["x.txt"], join(home, "g/twin"), [join(home, "c/twin")]), {
     status: "resolved",
-    path: join(home, "c/twin"),
+    path: join(home, "g/twin"),
+  });
+  // Broken symlinks and symlinks to non-directories are still rejected.
+  await symlink(join(home, "missing-dir"), join(home, "g/broken"));
+  assert.deepEqual(await shell("broken", [], join(home, "g/broken"), []), {
+    status: "not-found",
+  });
+  await symlink(join(home, "d/twin/x.txt"), join(home, "g/file-link"));
+  assert.deepEqual(await shell("file-link", [], join(home, "g/file-link"), []), {
+    status: "not-found",
   });
   // An empty dropped folder never binds to a non-empty one of the same name.
   assert.deepEqual(await resolve("backup", [], [join(home, "e/backup")]), {
@@ -155,15 +164,74 @@ it("names a folder only on a strong, fully searched match", async (t) => {
     search([join(home, "a/Report")], false),
   );
   assert.equal(cut.status, "ambiguous");
-  // Symbolic link candidates are skipped.
+  // Symbolic links pointing to real directories are resolved; broken or non-directory links are skipped.
   assert.deepEqual(
     await resolveDroppedFolder(
       { name: "Linked", children: ["one.md"], complete: true },
       signal,
       search([join(home, "d/Linked")]),
     ),
+    { status: "resolved", path: join(home, "d/Linked") },
+  );
+  await symlink(join(home, "d/does-not-exist"), join(home, "d/Broken"));
+  await symlink(join(home, "d/Real/one.md"), join(home, "d/FileLink"));
+  assert.deepEqual(
+    await resolveDroppedFolder(
+      { name: "Broken", children: [], complete: true },
+      signal,
+      search([join(home, "d/Broken")]),
+    ),
     { status: "not-found" },
   );
+  assert.deepEqual(
+    await resolveDroppedFolder(
+      { name: "FileLink", children: [], complete: true },
+      signal,
+      search([join(home, "d/FileLink")]),
+    ),
+    { status: "not-found" },
+  );
+  // macOS `/private/tmp` and `/private/var` (realpath of `/tmp` and `/var/folders`) are accepted,
+  // while other `/private/*` system paths stay rejected.
+  if (process.platform === "darwin") {
+    const privateTemp = await mkdtemp(join("/private/tmp", "dropped-folders-private-"));
+    t.after(() => rm(privateTemp, { recursive: true, force: true }));
+    await tree(privateTemp, { Payload: ["a.txt"] });
+    const privateTmpFolder = join(privateTemp, "Payload");
+    assert.deepEqual(
+      await resolveDroppedFolder(
+        { name: "Payload", children: ["a.txt"], complete: true, path: privateTmpFolder },
+        signal,
+        search([]),
+      ),
+      { status: "resolved", path: privateTmpFolder },
+    );
+    assert.deepEqual(
+      await resolveDroppedFolder(
+        { name: "Payload", children: ["a.txt"], complete: true },
+        signal,
+        search([privateTmpFolder]),
+      ),
+      { status: "resolved", path: privateTmpFolder },
+    );
+    const realVarHome = await realpath(home);
+    assert.deepEqual(
+      await resolveDroppedFolder(
+        { name: "Real", children: ["one.md"], complete: true, path: join(realVarHome, "d/Real") },
+        signal,
+        search([]),
+      ),
+      { status: "resolved", path: join(realVarHome, "d/Real") },
+    );
+    assert.deepEqual(
+      await resolveDroppedFolder(
+        { name: "etc", children: [], complete: true, path: "/private/etc" },
+        signal,
+        search(["/private/etc"]),
+      ),
+      { status: "not-found" },
+    );
+  }
 });
 
 it("stays undecided when the search could not reach every candidate", async (t) => {

@@ -152,8 +152,8 @@ function serviceSummary(
           : [
               "warning",
               t(
-                "本机不是正式发布版本，无法从这里更新；请在远程电脑上手动更新 codexhost。",
-                "This computer is not running a published release, so it cannot update the remote. Update codexhost on the remote computer manually.",
+                "本机不是正式发布版本，无法从这里更新；请在远程电脑上手动更新 CodexHost。",
+                "This computer is not running a published release, so it cannot update the remote. Update CodexHost on the remote computer manually.",
               ),
             ],
       );

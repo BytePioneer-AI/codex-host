@@ -97,10 +97,12 @@ export const AssistantNodeView = memo(function AssistantNodeView({
       ref={answer}
       className={selectionAnswerClassName}
       data-selection-answer={answerKey}
+      data-selection-answer-settled={data.status === "settled" || undefined}
       data-selection-answer-streaming={data.status === "running" || undefined}
       onClick={onAnswerClick}
     >
       <AssistantMarkdown
+        nodeKey={node.key}
         blocks={data.blocks}
         groupPart={groupPart}
         useDisclosure={useDisclosure}

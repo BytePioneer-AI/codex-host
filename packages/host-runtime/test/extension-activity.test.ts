@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ClientThreadSnapshot } from "@codexhost/shared-contracts";
 import { ExtensionActivity } from "../src/extension-activity.js";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
+import { NativeClientChannel, type NativeClientReply } from "../src/native-client-channel.js";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -1223,4 +1224,84 @@ it("honors event suppression flags and restored turn notification events", async
   events.setTurnNotificationClassifier(undefined);
   await expect.poll(() => received.length).toBe(2);
   expect(received[1]).toMatchObject({ kind: "approval", requestId: 42 });
+});
+
+it("ignores ephemeral native threads without retrying unsupported turns/list or recording sessions", async () => {
+  const events = new ClientChannelEvents();
+  const diagnose = vi.fn();
+  const request = vi.fn(
+    async (method: string, params: Record<string, unknown>): Promise<NativeClientReply> => {
+      if (method === "thread/read") {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        return {
+          result: {
+            thread: {
+              id: String(params.threadId),
+              cwd: "/synthetic",
+              modelProvider: "openai",
+              createdAt: 1,
+              updatedAt: 2,
+              status: { type: "active" },
+              ephemeral: true,
+              turns: [],
+            },
+          },
+        };
+      }
+      if (method === "thread/turns/list") {
+        return {
+          error: { code: -32600, message: "ephemeral threads do not support thread/turns/list" },
+        };
+      }
+      throw new Error(`Unexpected native method ${method}`);
+    },
+  );
+  const channel = new NativeClientChannel({
+    events,
+    request,
+    respond: async () => undefined,
+  });
+  const activity = new ExtensionActivity({
+    events,
+    snapshot: (id) => channel.snapshot(id, { truncateToolOutput: true }),
+    seedActiveThreadIds: () => ["eph-seeded"],
+    diagnose,
+    retryDelaysMs: [10, 20, 40],
+  });
+  cleanup.push(() => activity.close());
+
+  activity.start();
+  await activity.whenSeeded();
+
+  // Live ephemeral thread notifications must not trigger snapshots or diagnostics either.
+  channel.observeMessage({
+    method: "thread/started",
+    params: {
+      thread: {
+        id: "eph-live",
+        cwd: "/synthetic",
+        modelProvider: "openai",
+        createdAt: 1,
+        updatedAt: 2,
+        status: { type: "idle" },
+        ephemeral: true,
+        turns: [],
+      },
+    },
+  });
+  channel.observeMessage({
+    method: "turn/started",
+    params: { threadId: "eph-live", turn: { id: "turn-eph" } },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  expect(diagnose).not.toHaveBeenCalled();
+  expect(activity.read().sessions).toEqual([]);
+  expect(activity.read().running).toBe(0);
+  expect(
+    request.mock.calls.filter(
+      ([method, params]) =>
+        method === "thread/read" && (params as Record<string, unknown>).threadId === "eph-live",
+    ),
+  ).toHaveLength(0);
 });

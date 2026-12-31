@@ -49,8 +49,10 @@ async function setup(
     sseKeepAliveMs?: number;
     untouchedToolIdleTimeoutMs?: number;
     toolReinitTimeoutMs?: number;
+    environment?: NodeJS.ProcessEnv;
   } = {},
 ) {
+  const { environment: extraEnvironment, ...bridgeOptions } = options;
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "desktop-mcp-test-")));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const events = path.join(root, "events.jsonl");
@@ -61,8 +63,9 @@ async function setup(
       ...process.env,
       HOME: root,
       BROWSER_USE_ACCESS_PIPE_PATH: "synthetic-desktop-pipe",
+      ...extraEnvironment,
     },
-    ...options,
+    ...bridgeOptions,
   });
   if (!created) throw new Error("Missing fixture bridge");
   const bridge = created;
@@ -2481,3 +2484,79 @@ it("fails when an application/json response exceeds the byte limit without endin
   input.write(JSON.stringify(initializationRequest) + "\n");
   expect(await connection).toBe(1);
 }, 5_000);
+
+it("inherits proxy, CA, and runtime environment variables into bridged MCP processes without leaking unrelated secrets", async () => {
+  const f = await setup({
+    environment: {
+      HTTP_PROXY: "http://127.0.0.1:7897",
+      HTTPS_PROXY: "http://127.0.0.1:7897",
+      ALL_PROXY: "socks5://127.0.0.1:7897",
+      NO_PROXY: "127.0.0.1,localhost,::1",
+      http_proxy: "http://127.0.0.1:7897",
+      https_proxy: "http://127.0.0.1:7897",
+      all_proxy: "socks5://127.0.0.1:7897",
+      no_proxy: "127.0.0.1,localhost,::1",
+      NODE_USE_ENV_PROXY: "1",
+      TMPDIR: "/tmp/codexhost-fixture-tmp",
+      LANG: "en_US.UTF-8",
+      LC_ALL: "en_US.UTF-8",
+      TZ: "UTC",
+      SSL_CERT_FILE: "/tmp/codexhost-fixture-ca.pem",
+      NODE_EXTRA_CA_CERTS: "/tmp/codexhost-fixture-extra-ca.pem",
+      CODEXHOST_SYSTEM_HTTPS_PROXY: "internal-marker-digest",
+      UNRELATED_SECRET: "do-not-leak",
+    },
+  });
+  const overridden = await f.rewrite({
+    ...f.server,
+    env: {
+      ...f.server.env,
+      HTTPS_PROXY: "http://127.0.0.1:9999",
+    },
+  });
+  const config = jsonObjectSchema.parse(overridden.params.config["mcp_servers.node_repl"]);
+  const { client } = await f.connect(config);
+  const result = await client.callTool({
+    name: "echo",
+    arguments: {
+      envKeys: [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "NODE_USE_ENV_PROXY",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "TZ",
+        "SSL_CERT_FILE",
+        "NODE_EXTRA_CA_CERTS",
+        "CODEXHOST_SYSTEM_HTTPS_PROXY",
+        "UNRELATED_SECRET",
+      ],
+    },
+  });
+  expect(jsonObjectSchema.parse(result.structuredContent).env).toEqual({
+    HTTP_PROXY: "http://127.0.0.1:7897",
+    HTTPS_PROXY: "http://127.0.0.1:9999",
+    ALL_PROXY: "socks5://127.0.0.1:7897",
+    NO_PROXY: "127.0.0.1,localhost,::1",
+    http_proxy: "http://127.0.0.1:7897",
+    https_proxy: process.platform === "win32" ? "http://127.0.0.1:9999" : "http://127.0.0.1:7897",
+    all_proxy: "socks5://127.0.0.1:7897",
+    no_proxy: "127.0.0.1,localhost,::1",
+    NODE_USE_ENV_PROXY: "1",
+    TMPDIR: "/tmp/codexhost-fixture-tmp",
+    LANG: "en_US.UTF-8",
+    LC_ALL: "en_US.UTF-8",
+    TZ: "UTC",
+    SSL_CERT_FILE: "/tmp/codexhost-fixture-ca.pem",
+    NODE_EXTRA_CA_CERTS: "/tmp/codexhost-fixture-extra-ca.pem",
+    CODEXHOST_SYSTEM_HTTPS_PROXY: null,
+    UNRELATED_SECRET: null,
+  });
+});

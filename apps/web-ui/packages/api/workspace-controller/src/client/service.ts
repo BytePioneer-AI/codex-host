@@ -5,6 +5,9 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { RemoteFailure, RemoteResult } from "@deepseek-ai/dsh-typert-protocol";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import type {
+  WorkspaceArchiveSessionRequest,
+  WorkspaceArchiveValue,
+  WorkspaceCreateRequest,
   WorkspaceCreateThreadSectionValue,
   WorkspaceDeleteThreadSectionValue,
   WorkspaceReorderPinnedSessionRequest,
@@ -38,6 +41,19 @@ export class WorkspaceArchiveError extends Error {
   }
 }
 
+/**
+ * Open a registered local Workspace root directory failed on the Host.
+ * `rpcError.code` distinguishes missing/invalid directories from unavailable environments.
+ */
+export class WorkspaceOpenDirectoryError extends Error {
+  override readonly name = "WorkspaceOpenDirectoryError";
+
+  /** @param rpcError - Host business or folded carrier failure. */
+  constructor(readonly rpcError: RemoteFailure) {
+    super(`workspace open directory failed: ${rpcError.code}: ${rpcError.message}`);
+  }
+}
+
 /** Bare observable source for the Workspace Controller snapshot. */
 export interface WorkspaceSource {
   /** Read the identity-stable current snapshot. */
@@ -59,7 +75,7 @@ export interface IWorkspaces {
    * @param input - Host create payload.
    * @returns the created or idempotently resolved Workspace.
    */
-  create(input: { path: string }): Promise<WorkspaceView>;
+  create(input: WorkspaceCreateRequest): Promise<WorkspaceView>;
   /**
    * Initialize or reuse the default Workspace.
    * @param signal - caller lifetime.
@@ -87,14 +103,16 @@ export interface IWorkspaces {
   /**
    * Archive a Session from Workspace grouping surfaces.
    * @param sessionId - Session to archive.
-   * @param options - `stopActivity` asks the Host to stop the Session's running work instead of refusing.
+   * @param options - `stopActivity` asks the Host to stop the Session's running work instead of refusing;
+   *   `scope: "tree"` archives the delegation tree in one write.
+   * @returns the Host archive set; `failedSessionIds` names the descendants a tree archive left unarchived.
    * @throws {WorkspaceArchiveError} when the Host refuses; without `stopActivity` a Session with
    *   running work fails as `workspace/session-active`, its details naming what runs.
    */
   archiveSession(
     sessionId: SessionId,
-    options?: { readonly stopActivity?: boolean },
-  ): Promise<void>;
+    options?: Pick<WorkspaceArchiveSessionRequest, "stopActivity" | "scope">,
+  ): Promise<WorkspaceArchiveValue>;
   /**
    * Unarchive a Session from the archived Session list.
    * @param sessionId - Session to unarchive.
@@ -116,6 +134,8 @@ export interface IWorkspaces {
   unpinSession(sessionId: SessionId): Promise<void>;
   /** Pin or unpin a Workspace in the shared sidebar projection. */
   setWorkspacePinned?(workspaceId: WorkspaceId, pinned: boolean): Promise<void>;
+  /** Open a registered local Workspace root directory in the Host file manager. */
+  openDirectory?(workspaceId: WorkspaceId, path?: string): Promise<void>;
   /** Place a local project in a sidebar section, or return it to Workspaces. */
   moveWorkspaceToSection?(
     workspaceId: WorkspaceId,
@@ -166,7 +186,7 @@ export class WorkspaceController extends Service implements IWorkspaces {
     this.list = model;
   }
 
-  async create(input: { path: string }): Promise<WorkspaceView> {
+  async create(input: WorkspaceCreateRequest): Promise<WorkspaceView> {
     const result = await this.model.create(input);
     if (!result.ok) throw new WorkspaceCreateError(result.error);
     return result.value.workspace;
@@ -196,10 +216,11 @@ export class WorkspaceController extends Service implements IWorkspaces {
 
   async archiveSession(
     sessionId: SessionId,
-    options: { readonly stopActivity?: boolean } = {},
-  ): Promise<void> {
+    options: Pick<WorkspaceArchiveSessionRequest, "stopActivity" | "scope"> = {},
+  ): Promise<WorkspaceArchiveValue> {
     const result = await this.model.archiveSession(sessionId, options);
     if (!result.ok) throw new WorkspaceArchiveError(result.error);
+    return result.value;
   }
 
   async unarchiveSession(sessionId: SessionId): Promise<void> {
@@ -308,6 +329,14 @@ export class WorkspaceController extends Service implements IWorkspaces {
   async setWorkspacePinned(workspaceId: WorkspaceId, pinned: boolean): Promise<void> {
     const result = await this.model.setWorkspacePinned({ workspaceId, pinned });
     if (!result.ok) throw commandError(pinned ? "pin" : "unpin", result.error);
+  }
+
+  async openDirectory(workspaceId: WorkspaceId, path?: string): Promise<void> {
+    const result = await this.model.openDirectory({
+      workspaceId,
+      ...(path === undefined ? {} : { path }),
+    });
+    if (!result.ok) throw new WorkspaceOpenDirectoryError(result.error);
   }
 
   async insertSessionBefore(

@@ -1,0 +1,14 @@
+{
+  "history.back": "뒤로",
+  "history.forward": "앞으로",
+  "panels.customizeHeading": "사이드바에 표시",
+  "panels.label": "전역 패널",
+  "panels.settings.description": "왼쪽 핸들을 드래그해 순서를 바꾸고 이름을 클릭해 항목을 표시하거나 숨기세요.",
+  "panels.settings.reorder": "{label} 순서 변경",
+  "panels.settings.reset": "기본값으로 재설정",
+  "panels.settings.title": "사이드바 탐색 항목",
+  "session.new": "새 Session",
+  "session.new.label": "새 Session",
+  "toggle.collapse": "사이드바 접기",
+  "toggle.open": "사이드바 열기"
+}

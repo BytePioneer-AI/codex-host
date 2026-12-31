@@ -104,6 +104,11 @@
   padding: 12px 8px;
 }
 
+.container.fullViewport {
+  min-height: 100dvh;
+  background: var(--dsw-alias-bg-base, Canvas);
+}
+
 .container.compact .card {
   padding: 14px;
 }

@@ -7,8 +7,10 @@ import { it } from "node:test";
 import {
   officeEngineArtifacts,
   packReleaseWebDependencies,
+  resolvePlaywrightCoreSource,
   sanitizeLibreOfficeKitManifest,
   sanitizePlaywrightCoreManifest,
+  shouldCopyChromeExtensionFile,
   shouldCopyPlaywrightCoreFile,
 } from "../src/pack-release.ts";
 
@@ -57,6 +59,7 @@ it("prunes unreachable playwright-core assets while retaining runtime and browse
     "",
     "package.json",
     "LICENSE",
+    "NOTICE",
     "browsers.json",
     "index.js",
     "index.mjs",
@@ -66,6 +69,33 @@ it("prunes unreachable playwright-core assets while retaining runtime and browse
     "lib/server/chromium/appIcon.png",
   ]) {
     assert.equal(shouldCopyPlaywrightCoreFile(included), true, `expected included: ${included}`);
+  }
+});
+
+it("includes Chrome extension runtime assets while excluding docs, dotfiles, maps, and tests", () => {
+  for (const excluded of [
+    "README.md",
+    ".DS_Store",
+    "icons/.DS_Store",
+    "background.js.map",
+    "background.test.js",
+    "test/helper.js",
+    "__tests__/framing.spec.js",
+  ]) {
+    assert.equal(shouldCopyChromeExtensionFile(excluded), false, `expected excluded: ${excluded}`);
+  }
+  for (const included of [
+    "",
+    "manifest.json",
+    "background.js",
+    "framing.js",
+    "sidepanel.html",
+    "sidepanel.css",
+    "sidepanel.js",
+    "icons/icon-16.png",
+    "icons/icon-128.png",
+  ]) {
+    assert.equal(shouldCopyChromeExtensionFile(included), true, `expected included: ${included}`);
   }
 });
 
@@ -83,9 +113,10 @@ it("strips removed CLI exports and bin from vendored LibreOffice Kit and playwri
   assert.ok("bin" in originalKit);
 
   const originalPlaywright = JSON.parse(
-    readFileSync(join(repoRoot, "node_modules/playwright-core/package.json"), "utf8"),
+    readFileSync(join(resolvePlaywrightCoreSource(repoRoot), "package.json"), "utf8"),
   ) as Record<string, unknown>;
   const sanitizedPlaywright = sanitizePlaywrightCoreManifest(originalPlaywright);
+  assert.equal(sanitizedPlaywright.version, "1.66.1");
   assert.equal("types" in sanitizedPlaywright, false);
   const pwExports = sanitizedPlaywright.exports as Record<string, unknown>;
   assert.equal("./lib/tools/cli-client/program" in pwExports, false);
@@ -109,15 +140,38 @@ it("packs and loads pruned playwright-core, koffi, koffi/indirect, and shared-ch
     },
   });
 
-  // 1. Pruned playwright-core + sanitized manifest
-  assert.equal(existsSync(join(dependencies, "playwright-core/types")), false);
-  assert.equal(existsSync(join(dependencies, "playwright-core/lib/vite")), false);
-  assert.equal(existsSync(join(dependencies, "playwright-core/lib/tools")), false);
-  assert.equal(existsSync(join(dependencies, "playwright-core/bin")), false);
-  assert.equal(existsSync(join(dependencies, "playwright-core/browsers.json")), true);
+  // 1. Pruned playwright-core + sanitized manifest + licenses + 1.66+ runtime bundle
+  const packedPlaywrightDir = join(dependencies, "playwright-core");
+  assert.equal(existsSync(join(packedPlaywrightDir, "types")), false);
+  assert.equal(existsSync(join(packedPlaywrightDir, "lib/vite")), false);
+  assert.equal(existsSync(join(packedPlaywrightDir, "lib/tools")), false);
+  assert.equal(existsSync(join(packedPlaywrightDir, "bin")), false);
+  assert.equal(existsSync(join(packedPlaywrightDir, "browsers.json")), true);
+  assert.equal(existsSync(join(packedPlaywrightDir, "LICENSE")), true);
+  if (existsSync(join(resolvePlaywrightCoreSource(repoRoot), "NOTICE"))) {
+    assert.equal(existsSync(join(packedPlaywrightDir, "NOTICE")), true);
+  }
+  assert.equal(existsSync(join(packedPlaywrightDir, "lib/bootstrap.js")), true);
+  assert.equal(existsSync(join(packedPlaywrightDir, "lib/coreBundle.js")), true);
+  assert.equal(existsSync(join(packedPlaywrightDir, "lib/utilsBundle.js")), true);
+  const packedCoreBundle = readFileSync(join(packedPlaywrightDir, "lib/coreBundle.js"), "utf8");
+  for (const symbol of [
+    "ariaSnapshotJSON",
+    "getByRef",
+    "pickLocator",
+    "AbortSignal",
+    "injectedScriptSource",
+  ]) {
+    assert.equal(
+      packedCoreBundle.includes(symbol),
+      true,
+      `expected relocated coreBundle.js to contain ${symbol}`,
+    );
+  }
   const packedPwManifest = JSON.parse(
-    readFileSync(join(dependencies, "playwright-core/package.json"), "utf8"),
-  ) as { exports: Record<string, unknown>; types?: unknown };
+    readFileSync(join(packedPlaywrightDir, "package.json"), "utf8"),
+  ) as { version: string; exports: Record<string, unknown>; types?: unknown };
+  assert.equal(packedPwManifest.version, "1.66.1");
   assert.equal("./lib/tools/cli-client/program" in packedPwManifest.exports, false);
   assert.equal(packedPwManifest.types, undefined);
 
@@ -149,10 +203,14 @@ it("packs and loads pruned playwright-core, koffi, koffi/indirect, and shared-ch
       import koffiIndirectEsm from "koffi/indirect";
       import * as kit from "@deepseek-ai/libreoffice-kit";
       const require = createRequire(import.meta.url);
+      const pwCoreBundle = require("playwright-core/lib/coreBundle");
       const koffiCjs = require("koffi");
       const koffiIndirectCjs = require("koffi/indirect");
       console.log(JSON.stringify({
         playwrightLaunch: typeof chromium.launchPersistentContext,
+        playwrightVersion: pwCoreBundle.getPlaywrightVersion(),
+        playwrightServerPage: typeof pwCoreBundle.server?.Page,
+        playwrightInProcess: typeof pwCoreBundle.inprocess?.createInProcessPlaywright,
         koffiEsmVersion: koffiEsm.version,
         koffiCjsVersion: koffiCjs.version,
         koffiIndirectEsmVersion: koffiIndirectEsm.version,
@@ -168,6 +226,9 @@ it("packs and loads pruned playwright-core, koffi, koffi/indirect, and shared-ch
   });
   const parsed = JSON.parse(output) as {
     playwrightLaunch: string;
+    playwrightVersion: string;
+    playwrightServerPage: string;
+    playwrightInProcess: string;
     koffiEsmVersion: string;
     koffiCjsVersion: string;
     koffiIndirectEsmVersion: string;
@@ -175,6 +236,9 @@ it("packs and loads pruned playwright-core, koffi, koffi/indirect, and shared-ch
     kitExports: number;
   };
   assert.equal(parsed.playwrightLaunch, "function");
+  assert.equal(parsed.playwrightVersion, "1.66.1");
+  assert.equal(parsed.playwrightServerPage, "function");
+  assert.equal(parsed.playwrightInProcess, "function");
   assert.match(parsed.koffiEsmVersion, /^\d+\.\d+\.\d+/u);
   assert.equal(parsed.koffiCjsVersion, parsed.koffiEsmVersion);
   assert.equal(parsed.koffiIndirectEsmVersion, parsed.koffiEsmVersion);

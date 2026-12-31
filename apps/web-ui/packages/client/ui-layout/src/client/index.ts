@@ -18,7 +18,7 @@ import { AppFrame } from "./AppFrame.tsx";
 import { createLayoutStore } from "./stores.ts";
 import { LayoutController } from "./service.ts";
 import type { ShortcutCommandId } from "@deepseek-ai/dsh-client-shortcuts/client";
-import { en, zh } from "./shortcut-locales.ts";
+import { type LayoutShortcutLocaleKey, loaders as localeLoaders } from "./shortcut-locales.ts";
 import { ThemePresenter } from "./theme-presenter.ts";
 
 // Contract exports only (export-convergence rule: cross-package consumers
@@ -28,7 +28,7 @@ import { ThemePresenter } from "./theme-presenter.ts";
 // against; the frame components and the store factory are package-internal.
 export { LayoutController } from "./service.ts";
 export type { ILayout, MainPanelId, PanelInfo } from "./service.ts";
-export type { RightbarDefaultWidth } from "./stores.ts";
+export type { RightbarDefaultWidth, RightbarFocusPolicy } from "./stores.ts";
 
 /** Selector hook over root-scoped panel selection. */
 export type UsePanelInfo = SnapshotSelectorHook<PanelInfo>;
@@ -45,7 +45,7 @@ declare module "@deepseek-ai/cordis" {
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface LocaleNamespaceMap {
     /** Layout keyboard command labels. */
-    "shortcuts.layout": keyof typeof zh;
+    "shortcuts.layout": LayoutShortcutLocaleKey;
   }
 
   interface GlobalStandardProps {
@@ -162,6 +162,8 @@ export interface RightbarOwnerProps {
    * Independent of whether a track is currently reserved, preventing push/overlay oscillation.
    */
   trackedCenterWidth?: number;
+  /** Whether the frame is currently in phone/foldable overlay-drawer presentation. */
+  phone?: boolean;
 }
 
 /** Required services (cordis fiber inject — the loader passes all module exports as an object plugin). */
@@ -174,7 +176,10 @@ export const inject = ["slots", "theme", "locale", "shortcuts"];
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
-  ctx.effect(() => ctx.locale.register("shortcuts.layout", { zh, en }), "layout: command labels");
+  ctx.effect(
+    () => ctx.locale.registerLazy("shortcuts.layout", localeLoaders),
+    "layout: command labels",
+  );
   const t = ctx.locale.bind("shortcuts.layout");
 
   ctx.effect(() => {

@@ -9,6 +9,7 @@ import type {
   SessionStatusSnapshot,
 } from "@deepseek-ai/dsh-client-ui-session/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
+import { deriveActivityView } from "@deepseek-ai/dsh-client-ui-workspace/src/client/activity-view.ts";
 import {
   collectHiddenGroupThreadIds,
   deriveRoomActivity,
@@ -21,11 +22,9 @@ import {
   DEFAULT_HISTORY_SUBSESSIONS_LIMIT,
   selectVisibleSubsessions,
 } from "../src/client/groups/GroupSubsessionsMenu.tsx";
-import {
-  en as groupsEn,
-  zh as groupsZh,
-  type GroupsLocaleKey,
-} from "../src/client/groups/locales.ts";
+import groupsEn from "../src/client/groups/locales/en.json";
+import groupsZh from "../src/client/groups/locales/zh.json";
+import { type GroupsLocaleKey } from "../src/client/groups/locales.ts";
 import { GroupStore } from "../src/client/groups/store.ts";
 
 function makeRoom(
@@ -34,6 +33,7 @@ function makeRoom(
   members: ReadonlyArray<{
     readonly memberId: string;
     readonly threadId: string;
+    readonly hostId?: GroupRoom["members"][number]["hostId"];
     readonly formerThreadIds?: string[];
     readonly displayName?: string;
     readonly status?: "active" | "muted" | "removed";
@@ -59,6 +59,7 @@ function makeRoom(
     members: members.map((member) => ({
       memberId: member.memberId,
       threadId: member.threadId,
+      ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
       ...(member.formerThreadIds !== undefined ? { formerThreadIds: member.formerThreadIds } : {}),
       handle: member.memberId,
       displayName: member.displayName ?? member.memberId,
@@ -322,6 +323,82 @@ describe("group delegated subsession derivation", () => {
       SessionId("t-bob"),
     ]);
   });
+
+  it.each(["local", "remote-peer:direct"] as const)(
+    "uses the %s route for sidebar visibility and activity folding",
+    (hostId) => {
+      const owner = "remote-peer:owner";
+      const peer = "remote-peer:seat";
+      const encode = (host: string, thread: string) =>
+        `web-remote:${btoa(JSON.stringify([host, thread])).replace(/=+$/u, "")}`;
+      const scoped = (thread: string) => encode(owner, `${peer}\0${thread}`);
+      const target = (thread: string) => (hostId === "local" ? thread : encode(hostId, thread));
+      const remote = { hostId, displayName: "Direct", state: "connected", online: true };
+      const roomFor = (showInSidebar: boolean) => {
+        const room = makeRoom(
+          "r",
+          "Team",
+          [
+            {
+              memberId: "seat",
+              hostId: peer,
+              threadId: scoped("current"),
+              formerThreadIds: [scoped("old")],
+              showInSidebar,
+            },
+          ],
+          { remote: { hostId: owner, displayName: "Owner", memberHostIds: { [peer]: hostId } } },
+        );
+        if (hostId !== "local") room.members[0]!.remote = remote;
+        return room;
+      };
+      const row = (name: string, parent?: string) => {
+        const summary = makeSummary(target(name), {
+          hostId,
+          running: true,
+          parent: parent ? target(parent) : null,
+        });
+        if (hostId === "local") return summary;
+        return {
+          ...summary,
+          projectionValues: {
+            ...summary.projectionValues,
+            threadReference: { hostId, threadId: name },
+            remoteHost: remote,
+          },
+        };
+      };
+      const list = makeList([
+        row("current"),
+        row("child", "current"),
+        row("grand", "child"),
+        row("old"),
+        row("old-child", "old"),
+      ]);
+      const state = {
+        pinnedSessionIds: [],
+        archivedSessionIds: [],
+        archivedFilter: "default",
+      } as const;
+      for (const visible of [false, true]) {
+        const room = roomFor(visible);
+        const rooms = deriveSidebarGroupRooms([room], list);
+        const hidden = visible ? [] : [target("current"), target("child"), target("grand")];
+        expect(rooms[0]?.memberThreadIds).toEqual([target("current")]);
+        expect(rooms[0]?.members?.[0]?.formerThreadIds).toEqual([target("old")]);
+        expect(new Set(rooms[0]?.hiddenMemberThreadIds)).toEqual(new Set(hidden));
+        expect(collectHiddenGroupThreadIds([room], list)).toEqual(new Set(hidden));
+        expect(deriveSidebarGroupRooms([room])[0]?.hiddenMemberThreadIds).toEqual(
+          visible ? [] : [target("current")],
+        );
+        const activity = deriveActivityView(list, state, new Map(), rooms);
+        expect(activity.rows.map((node) => node.id).sort()).toEqual(
+          visible ? [target("current"), target("old")].sort() : [],
+        );
+        expect(activity.entries.filter((entry) => entry.kind === "group")).toHaveLength(1);
+      }
+    },
+  );
 
   it("aggregates member and subsession activity and returns to quiet when all finish", () => {
     const room = makeRoom("room-act", "Ops", [
@@ -794,5 +871,146 @@ describe("group delegated subsession derivation", () => {
       threadHarnessName: "Codex",
     });
     expect(derived.items[1]?.threadRoleSnapshot).toBeUndefined();
+  });
+
+  it("tracks remote member delegated subsessions, former-seat activity, hidden sets, and return origin inside a local mixed room", () => {
+    const remoteHostId = "remote-peer:peer-1";
+    const remoteMemberId = `web-remote:${Buffer.from(JSON.stringify([remoteHostId, "t-rem"])).toString("base64url")}`;
+    const remoteFormerId = `web-remote:${Buffer.from(JSON.stringify([remoteHostId, "t-rem-old"])).toString("base64url")}`;
+    const remoteChildId = `web-remote:${Buffer.from(JSON.stringify([remoteHostId, "t-rem-child"])).toString("base64url")}`;
+    const remoteGrandchildId = `web-remote:${Buffer.from(JSON.stringify([remoteHostId, "t-rem-grand"])).toString("base64url")}`;
+
+    const makeMixedRoom = (remoteVisible: boolean) =>
+      makeRoom("room-local-mixed", "Mixed Squad", [
+        { memberId: "m-local", threadId: "t-local", displayName: "Local", showInSidebar: false },
+        {
+          memberId: "m-remote",
+          threadId: remoteMemberId,
+          hostId: remoteHostId,
+          formerThreadIds: [remoteFormerId],
+          displayName: "Remote Peer 1",
+          showInSidebar: remoteVisible,
+        },
+      ]);
+
+    const list = makeList([
+      makeSummary("t-local", { title: "Local Root" }),
+      makeSummary("t-local-child", { title: "Local Child", parent: "t-local" }),
+      makeSummary(remoteMemberId, { title: "Remote Root", hostId: remoteHostId }),
+      makeSummary(remoteFormerId, {
+        title: "Remote Former Root",
+        hostId: remoteHostId,
+        running: true,
+      }),
+      makeSummary(remoteChildId, {
+        title: "Remote Child",
+        parent: remoteMemberId,
+        hostId: remoteHostId,
+        running: true,
+      }),
+      makeSummary(remoteGrandchildId, {
+        title: "Remote Grandchild",
+        parent: remoteChildId,
+        hostId: remoteHostId,
+      }),
+      // Cross-host collision with another peer must not be attributed.
+      makeSummary("collision-other-peer", {
+        title: "Wrong Peer Child",
+        parent: remoteMemberId,
+        hostId: "remote-peer:peer-2",
+        running: true,
+      }),
+    ]);
+
+    const hiddenRoom = makeMixedRoom(false);
+    const hiddenIds = collectHiddenGroupThreadIds([hiddenRoom], list);
+    expect([...hiddenIds].sort()).toEqual(
+      ["t-local", "t-local-child", remoteChildId, remoteGrandchildId, remoteMemberId].sort(),
+    );
+
+    const visibleRoom = makeMixedRoom(true);
+    const hiddenOnlyLocal = collectHiddenGroupThreadIds([visibleRoom], list);
+    expect([...hiddenOnlyLocal].sort()).toEqual(["t-local", "t-local-child"]);
+
+    const delegated = deriveRoomDelegatedThreads(hiddenRoom, list, new Map());
+    expect(delegated.items.map((item) => item.threadId).sort()).toEqual(
+      ["t-local-child", remoteChildId, remoteGrandchildId].sort(),
+    );
+    expect(delegated.activeSubsessionsByMember["m-remote"]).toEqual({
+      totalCount: 2,
+      runningCount: 1,
+      needsYouCount: 0,
+      activeCount: 1,
+    });
+
+    const activity = deriveRoomActivity(hiddenRoom, list, new Map());
+    // 1 running delegated child (remoteChildId) + 1 running former remote seat (remoteFormerId)
+    expect(activity.runningCount).toBe(2);
+
+    const origin = resolveThreadGroupOrigin([hiddenRoom], SessionId(remoteGrandchildId), list);
+    expect(origin?.room.roomId).toBe("room-local-mixed");
+    expect(origin?.delegatedByMember?.memberId).toBe("m-remote");
+  });
+
+  it("excludes archived delegated subsessions and archived former seats while preserving unarchived grandchildren", () => {
+    const room = makeRoom("room-archive-filter", "Archive Filter Room", [
+      {
+        memberId: "m-reviewer",
+        threadId: "t-reviewer",
+        formerThreadIds: ["t-reviewer-former"],
+        displayName: "Reviewer",
+      },
+    ]);
+
+    const list = makeList([
+      makeSummary("t-reviewer", { title: "Reviewer Root" }),
+      makeSummary("t-reviewer-former", { title: "Former Seat", running: true }),
+      makeSummary("sub-archived-stale", {
+        title: "Archived Delegated Subsession",
+        parent: "t-reviewer",
+        running: true,
+        updatedAt: 3_000,
+      }),
+      makeSummary("sub-live-grandchild", {
+        title: "Unarchived Grandchild",
+        parent: "sub-archived-stale",
+        running: false,
+        updatedAt: 4_000,
+      }),
+      makeSummary("sub-active", {
+        title: "Active Subsession",
+        parent: "t-reviewer",
+        running: false,
+        updatedAt: 2_000,
+      }),
+    ]);
+
+    const statuses = makeStatuses([
+      ["t-reviewer-former", { running: true }],
+      ["sub-archived-stale", { running: true }],
+      ["sub-active", { running: false }],
+    ]);
+
+    const archivedIds = [SessionId("sub-archived-stale"), SessionId("t-reviewer-former")];
+
+    const delegated = deriveRoomDelegatedThreads(room, list, statuses, archivedIds);
+    expect(delegated.items.map((item) => item.threadId)).toEqual([
+      SessionId("sub-live-grandchild"),
+      SessionId("sub-active"),
+    ]);
+    expect(delegated.runningCount).toBe(0);
+    expect(delegated.activeCount).toBe(0);
+    expect(delegated.totalCount).toBe(2);
+    expect(delegated.activeSubsessionsByMember["m-reviewer"]).toEqual({
+      totalCount: 2,
+      runningCount: 0,
+      needsYouCount: 0,
+      activeCount: 0,
+    });
+
+    const activity = deriveRoomActivity(room, list, statuses, archivedIds);
+    expect(activity.runningCount).toBe(0);
+    expect(activity.subsessionRunningCount).toBe(0);
+    expect(activity.subsessionTotalCount).toBe(2);
   });
 });

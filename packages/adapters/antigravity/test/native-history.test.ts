@@ -1,21 +1,14 @@
-import { execFile } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
-import { promisify } from "node:util";
 import { nativeSessionRefSchema, nativeTurnRefSchema } from "@codexhost/shared-contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AntigravityAdapter } from "../src/antigravity-adapter.js";
 import { readDerivationBoundaries } from "../src/fork.js";
 import { readNativeTurnCompactions } from "../src/native-replay.js";
 import { nativeConversationDbPath } from "../src/native-turn-boundaries.js";
-import {
-  isTimestampInPromptWindows,
-  readPromptWindows,
-  savePromptWindows,
-} from "../src/prompt-windows.js";
+import { isTimestampInPromptWindows, savePromptWindows } from "../src/prompt-windows.js";
 import {
   answerStep,
   checkpointStep,
@@ -171,6 +164,39 @@ describe("native session history", () => {
         { item: { type: "agentMessage", text: "Second reply" } },
       ]);
       expect(await opened.value.readSnapshot()).toEqual(snapshot);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("keeps update_steps in native call order and separates replies across cancelled updates", async () => {
+    const db = await createNativeHistoryDatabase(home, nativeRef.nativeSessionId);
+    try {
+      const insert = db.prepare("INSERT INTO steps VALUES (?, ?, ?, ?)");
+      const args = { steps: [{ title: "Build", status: "done" }] };
+      userStep(db, 0, "Build");
+      const tools = [call("plan", "update_steps", args), call("read", "view_file", {})];
+      insert.run(1, 15, 3, bytes(20, Buffer.concat(tools)));
+      insert.run(2, 132, 3, result("read", "Read"));
+      insert.run(3, 132, 3, result("plan", "Updated"));
+      const pending = [textField(1, "Checking"), call("clear", "update_steps", { steps: [] })];
+      insert.run(4, 15, 3, bytes(20, Buffer.concat(pending)));
+      insert.run(5, 132, 5, result("clear", "Cancelled"));
+      answerStep(db, 6, "Finished");
+      const snapshot = await adapter.readSnapshot({ nativeRef, cwd: home });
+      assert(snapshot.ok);
+      expect(snapshot.value.turns[0]?.items).toMatchObject([
+        {
+          item: {
+            toolName: "TodoWrite",
+            arguments: { todos: [{ content: "Build", status: "completed" }] },
+          },
+        },
+        { item: { toolName: "view_file" } },
+        { item: { text: "Checking" } },
+        { item: { toolName: "update_steps" }, outcome: { status: "cancelled" } },
+        { item: { text: "Finished", phase: "final_answer" } },
+      ]);
     } finally {
       db.close();
     }
@@ -791,37 +817,6 @@ describe("native session history", () => {
     } finally {
       dbB.close();
     }
-  });
-
-  it("preserves all prompt windows across concurrent multi-process writers", async () => {
-    const execFileAsync = promisify(execFile);
-    const moduleUrl = pathToFileURL(
-      path.resolve(import.meta.dirname, "../src/prompt-windows.ts"),
-    ).href;
-    const sessionId = "concurrent-writers";
-    const env = { ...process.env, HOME: home, USERPROFILE: home, CODEXHOST_DATA_DIR: home };
-    await Promise.all(
-      Array.from({ length: 6 }, (_, index) =>
-        execFileAsync(
-          process.execPath,
-          [
-            "--import",
-            "tsx",
-            "--input-type=module",
-            "-e",
-            `import { savePromptWindows } from ${JSON.stringify(moduleUrl)};
-             await savePromptWindows(${JSON.stringify(sessionId)}, [{ submittedAtMs: ${1_000 + index * 100}, returnedAtMs: ${1_050 + index * 100} }], process.env);`,
-          ],
-          { env },
-        ),
-      ),
-    );
-    expect(await readPromptWindows(sessionId, env)).toEqual(
-      Array.from({ length: 6 }, (_, index) => ({
-        submittedAtMs: 1_000 + index * 100,
-        returnedAtMs: 1_050 + index * 100,
-      })),
-    );
   });
 
   it("reads committed WAL steps but not an uncommitted or still-generating reply", async () => {

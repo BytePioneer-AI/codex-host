@@ -43,7 +43,8 @@
 }
 
 .trigger:hover,
-.trigger[aria-expanded="true"] {
+.trigger[aria-expanded="true"],
+.trigger[data-switching="true"] {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
@@ -83,12 +84,56 @@
   height: 26px;
 }
 
+.triggerLabelGroup {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.triggerShimmer {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.triggerShimmerContent {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.triggerShimmerContent > span {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .triggerName {
+  display: block;
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.triggerTrailing {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+
+.triggerDotGrid {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.collapsedDotGrid {
+  color: var(--dsw-alias-label-primary);
 }
 
 .triggerChevron {
@@ -149,6 +194,19 @@
   font: var(--dsw-font-xxs-12);
   color: var(--dsw-alias-label-tertiary);
   font-variant-numeric: tabular-nums;
+}
+
+.optionSpinner {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+
+.optionDotGrid {
+  color: var(--dsw-alias-label-secondary);
 }
 
 @media (pointer: coarse) {

@@ -8,11 +8,13 @@ import {
   type HarnessSessionState,
 } from "@codexhost/harness-adapter";
 import {
+  catalogModelForRef,
   harnessPermissionModeIdSchema,
   harnessIdSchema,
   nativeSessionRefSchema,
   harnessModelCatalogSchema,
   type HarnessModelCatalog,
+  type HarnessThinkingOptionId,
   type NativeSessionRef,
 } from "@codexhost/shared-contracts";
 import { decodeOpenCodePermissionModeId } from "../permission-modes.js";
@@ -21,9 +23,21 @@ import {
   encodeOpenCodeModelRef,
   encodeOpenCodeVariant,
   openCodeModelIndex,
+  tryEncodeOpenCodeVariant,
 } from "../model-catalog.js";
 
 export const harnessId = harnessIdSchema.parse("opencode");
+
+export class V2RequestError extends Error {
+  constructor(
+    message: string,
+    readonly code: HarnessError["code"] = "invalidRequest",
+  ) {
+    super(message);
+    this.name = "V2RequestError";
+  }
+}
+
 export function failure(
   message: string,
   code: HarnessError["code"] = "nativeFailure",
@@ -37,7 +51,10 @@ export function failure(
 export function errorResult(error: unknown) {
   return {
     ok: false as const,
-    error: failure(error instanceof Error ? error.message : String(error)),
+    error: failure(
+      error instanceof Error ? error.message : String(error),
+      error instanceof V2RequestError ? error.code : "nativeFailure",
+    ),
   };
 }
 export function sameDirectory(left: string, right: string) {
@@ -83,34 +100,50 @@ export function v2Locator(ref: NativeSessionRef): {
   }
   return { directory: locator.directory, executionPolicy: locator.executionPolicy };
 }
-export function v2Catalog(
-  models: ModelInfo[],
-  defaultModel: ModelInfo | null,
-): OpenCodeModelCatalogSnapshot {
+export interface V2ModelCatalog extends OpenCodeModelCatalogSnapshot {
+  contextWindow(providerID: string, modelID: string): number | undefined;
+}
+
+export function v2Catalog(models: ModelInfo[], defaultModel: ModelInfo | null): V2ModelCatalog {
+  // Historical requests can use a model that is no longer selectable.
+  const key = (providerID: string, id: string) => JSON.stringify([providerID, id]);
+  const windows = new Map<string, number>();
+  for (const { providerID, id, limit } of models) {
+    if (Number.isSafeInteger(limit?.context) && limit.context > 0)
+      windows.set(key(providerID, id), limit.context);
+  }
   const enabled = models.filter((model) => model.enabled);
   const variants = [...new Set(enabled.flatMap((model) => model.variants.map((v) => v.id)))].sort();
   const identity = (model: ModelInfo) => ({ providerID: model.providerID, modelID: model.id });
   const index = openCodeModelIndex(enabled.map(identity));
   const ref = (model: ModelInfo) => index.encode(identity(model));
+  const defaultVariantId = encodeOpenCodeVariant(undefined);
   return {
+    contextWindow: (providerID, id) => windows.get(key(providerID, id)),
     catalog: harnessModelCatalogSchema.parse({
       models: enabled.map((model) => ({
         ref: ref(model),
         label: `${model.providerID} / ${model.name}`,
         resolvedModelLabel: `${model.providerID}/${model.id}`,
         supportedThinkingOptionIds: [
-          encodeOpenCodeVariant(undefined),
-          ...model.variants.map((v) => encodeOpenCodeVariant(v.id)),
+          defaultVariantId,
+          ...[...new Set(model.variants.map((v) => v.id))].flatMap((v) => {
+            const id = tryEncodeOpenCodeVariant(v);
+            return id ? [id] : [];
+          }),
         ],
       })),
       ...(defaultModel && enabled.some((m) => ref(m).id === ref(defaultModel).id)
         ? { defaultModel: ref(defaultModel) }
         : {}),
-      thinkingOptions: [undefined, ...variants].map((v) => ({
-        id: encodeOpenCodeVariant(v),
-        label: v ?? "Default",
-      })),
-      defaultThinkingOptionId: encodeOpenCodeVariant(undefined),
+      thinkingOptions: [
+        { id: defaultVariantId, label: "Default" },
+        ...variants.flatMap((v) => {
+          const id = tryEncodeOpenCodeVariant(v);
+          return id ? [{ id, label: v }] : [];
+        }),
+      ],
+      defaultThinkingOptionId: defaultVariantId,
     }),
     index,
   };
@@ -139,10 +172,13 @@ export function v2State(
         index,
       )
     : undefined;
-  const entry = catalog.models.find((candidate) => candidate.ref.id === model?.id);
+  const entry = catalogModelForRef(catalog, model);
   const mode = session.permissions?.findLast(
     (rule) => rule.action === "*" && rule.resource === "*",
   );
+  const effectiveThinkingOptionId = entry
+    ? effectiveV2Variant(session.model?.variant, entry)
+    : undefined;
   return {
     nativeRef: v2Ref(session, policy),
     ...(model ? { effectiveModel: model } : {}),
@@ -152,7 +188,7 @@ export function v2State(
           availableThinkingOptions: catalog.thinkingOptions.filter((v) =>
             entry.supportedThinkingOptionIds?.includes(v.id),
           ),
-          effectiveThinkingOptionId: effectiveVariant(session.model?.variant, entry),
+          ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),
         }
       : {}),
     effectivePermissionModeId: decodeMode(mode?.effect),
@@ -162,14 +198,22 @@ export function v2State(
  * OpenCode v2 reads its default variant back as the string "default"; it is
  * the catalog's Default option unless the model names a variant "default".
  */
-function effectiveVariant(
+export function effectiveV2Variant(
   variant: string | undefined,
   entry: HarnessModelCatalog["models"][number],
-) {
-  const id = encodeOpenCodeVariant(variant);
-  return variant === "default" && !entry.supportedThinkingOptionIds?.includes(id)
-    ? encodeOpenCodeVariant(undefined)
-    : id;
+): HarnessThinkingOptionId | undefined {
+  let id: HarnessThinkingOptionId;
+  try {
+    id = encodeOpenCodeVariant(variant);
+  } catch {
+    return undefined;
+  }
+  if (entry.supportedThinkingOptionIds?.includes(id)) return id;
+  if (variant === "default") {
+    const fallback = encodeOpenCodeVariant(undefined);
+    return entry.supportedThinkingOptionIds?.includes(fallback) ? fallback : undefined;
+  }
+  return undefined;
 }
 function decodeMode(effect?: string) {
   return effect === "allow" || effect === "ask"
@@ -179,12 +223,24 @@ function decodeMode(effect?: string) {
 
 export function v2Usage(session: SessionInfo) {
   const tokens = session.tokens;
-  return parseHostUsage({
+  // Validate the native counters before adding them. Like v2UsageRequest, publish input
+  // including cache and output including reasoning, so the generic meter can split them.
+  const native = parseHostUsage({
     inputTokens: tokens.input,
     outputTokens: tokens.output,
     reasoningOutputTokens: tokens.reasoning,
     cachedInputTokens: tokens.cache.read,
     cacheWriteInputTokens: tokens.cache.write,
     totalCostUsd: session.cost,
+  });
+  const inputTokens = tokens.input + tokens.cache.read + tokens.cache.write;
+  const outputTokens = tokens.output + tokens.reasoning;
+  const totalTokens = inputTokens + outputTokens;
+  return parseHostUsage({
+    ...native,
+    // An unrepresentable derived count must not invalidate otherwise reliable usage.
+    inputTokens: Number.isSafeInteger(inputTokens) ? inputTokens : undefined,
+    outputTokens: Number.isSafeInteger(outputTokens) ? outputTokens : undefined,
+    totalTokens: Number.isSafeInteger(totalTokens) ? totalTokens : undefined,
   });
 }

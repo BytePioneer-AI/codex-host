@@ -6,11 +6,14 @@ import { packageMetadata as protocolCore } from "@codexhost/protocol-core";
 import { packageMetadata as sharedContracts } from "@codexhost/shared-contracts";
 import { packageMetadata as updateManager } from "@codexhost/update-manager";
 
-export { loadHarnessPlugins } from "./harness-plugin-loader.js";
+export { createImportGate, loadHarnessPlugins } from "./harness-plugin-loader.js";
 export type {
+  ImportGate,
+  ImportGateSlot,
   LoadHarnessPluginsOptions,
   HarnessPluginDiagnostic,
 } from "./harness-plugin-loader.js";
+export { isLoadTimeoutPlaceholder } from "./harness-plugin-loader.js";
 export { HarnessPluginRegistry } from "./harness-plugin-registry.js";
 export { installedHarnessPluginOptions } from "./installed-harness-plugins.js";
 export { ClientChannelEvents } from "./client-channel-events.js";
@@ -53,6 +56,93 @@ export {
   createRemoteGroupMemberBridge,
 } from "./group-remote-members.js";
 export { GroupRoomHost } from "./group-room-host.js";
+export { ScheduleEngine } from "./schedule-engine.js";
+export type { ScheduleEngineOptions, ScheduleEngineStore } from "./schedule-engine.js";
+export { handleScheduleRequest, isScheduleMethod } from "./schedule-requests.js";
+export type { ScheduleRpc } from "./schedule-requests.js";
+export { UiCardsService } from "./ui-cards-service.js";
+export type {
+  CreateDecideCardInput,
+  CreateHtmlCardInput,
+  CreateSpecCardInput,
+  UiCardsChangedPayload,
+  UiCardsServiceOptions,
+  UiCardsStoreLike,
+  WaitForUiCardResult,
+} from "./ui-cards-service.js";
+export { handleUiCardsRequest, isUiCardsMethod } from "./ui-cards-requests.js";
+export type { UiCardsRpc } from "./ui-cards-requests.js";
+export {
+  ARTIFACT_CLI_HELP,
+  ARTIFACTS_CLI_COMMENTS_LIST,
+  ARTIFACTS_CLI_COMMENTS_REPLY,
+  ARTIFACTS_CLI_COMMENTS_RESOLVE,
+  ARTIFACTS_CLI_CREATE,
+  ARTIFACTS_CLI_LIST,
+  ARTIFACTS_CLI_READ,
+  ARTIFACTS_CLI_RESTORE,
+  ARTIFACTS_CLI_UPDATE,
+  ARTIFACTS_CLI_VERSIONS,
+  ARTIFACTS_SKILL_NAME,
+  ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS,
+  ARTIFACTS_SKILL_VERSION,
+  ArtifactsService,
+  CODEXHOST_ARTIFACTS_SKILL,
+  artifactCliHelp,
+  artifactsSkillPath,
+  createHostArtifactsService,
+  ensureArtifactsSkill,
+  handleArtifactsRequest,
+  isArtifactsControlPostRoute,
+  isArtifactsMethod,
+  routeArtifactsPostRequest,
+  runArtifactCli,
+} from "./artifacts/index.js";
+export type {
+  ArtifactActiveTurnResolver,
+  ArtifactThreadCwdResolver,
+  ArtifactUiCardLookup,
+  ArtifactsChangedPayload,
+  ArtifactsCliApi,
+  ArtifactsRpc,
+  ArtifactsServiceOptions,
+  ArtifactsSkillInstallResult,
+  ArtifactsSkillInstallStatus,
+  ArtifactsSkillLocationOptions,
+  CliArtifactDiskFileInput,
+  CliArtifactInlineFileInput,
+  CreateArtifactFromCliInput,
+  CreateHostArtifactsBindingInput,
+  HostArtifactsBinding,
+  ListArtifactCommentsFromCliInput,
+  ReplyArtifactCommentFromCliInput,
+  ResolvedArtifactGroupContext,
+  ResolveArtifactCommentFromCliInput,
+  RestoreArtifactFromCliInput,
+  UpdateArtifactFromCliInput,
+} from "./artifacts/index.js";
+export {
+  CODEXHOST_UI_SKILL,
+  UI_CARDS_SKILL_NAME,
+  ensureUiCardsSkill,
+  uiCardsSkillPath,
+} from "./ui-cards-skill.js";
+export {
+  HOST_SKILLS_PROMPT_CLOSE,
+  HOST_SKILLS_PROMPT_HEADER,
+  HOST_SKILLS_PROMPT_OPEN,
+  formatGroupSidebarBrowserRule,
+  formatHostSkillsPrompt,
+  mergeDeveloperInstructionsWithHostSkills,
+} from "./host-skills-prompt.js";
+export type { HostSkillLocationOptions, HostSkillsPromptOptions } from "./host-skills-prompt.js";
+export {
+  appendUiCardsDeveloperInstructions,
+  formatGroupUiCardsRule,
+  formatUiCardsFirstTurnPrompt,
+  isManagedOfficialDeveloperInstructions,
+  withFirstTurnUiCardsInjectedText,
+} from "./ui-cards-prompt.js";
 export type {
   RemoteGroupHostStatus,
   RemoteGroupMemberBridge,
@@ -64,6 +154,47 @@ export type {
 } from "./group-remote-members.js";
 export { startDelegationControlServer } from "./delegation-control-server.js";
 export { installDelegationSkills, CODEXHOST_DELEGATION_SKILL } from "./delegation-skill.js";
+export {
+  CODEXHOST_BROWSER_SKILL,
+  SIDEBAR_BROWSER_SKILL_NAME,
+  installSidebarBrowserSkill,
+  sidebarBrowserSkillPath,
+} from "./sidebar-browser-skill.js";
+export type {
+  SidebarBrowserSkillInstallResult,
+  SidebarBrowserSkillInstallStatus,
+} from "./sidebar-browser-skill.js";
+export {
+  formatSidebarBrowserPrompt,
+  mergeDeveloperInstructionsWithSidebarBrowserPrompt,
+  shouldInjectSidebarBrowserPrompt,
+} from "./sidebar-browser-prompt.js";
+export type { SidebarBrowserPromptGateContext } from "./sidebar-browser-prompt.js";
+export {
+  SIDEBAR_BROWSER_CONTROL_ROUTE,
+  SidebarBrowserBridgeClientError,
+  forwardSidebarBrowserBridgeRequest,
+  readSidebarBrowserBridgeDescriptor,
+  readSidebarBrowserBridgeDescriptors,
+  resolveSidebarBrowserAgentLabel,
+  routeSidebarBrowserControlRequest,
+  sidebarBrowserBridgeDescriptorPath,
+  sidebarBrowserBridgeDirectory,
+} from "./sidebar-browser-bridge-client.js";
+export type {
+  SidebarBrowserBridgeClientOptions,
+  SidebarBrowserBridgeCommandResult,
+  SidebarBrowserControlApi,
+  SidebarBrowserThreadMetadata,
+} from "./sidebar-browser-bridge-client.js";
+export {
+  SIDEBAR_BROWSER_HELP,
+  formatSidebarBrowserCompactOutput,
+  materializeSidebarBrowserInlineFiles,
+  parseSidebarBrowserCommand,
+  runSidebarBrowserCli,
+  sidebarBrowserCliHelp,
+} from "./sidebar-browser-cli.js";
 export {
   DELEGATION_CLI_PATH_ENV,
   DELEGATION_CLI_NODE_PATH_ENV,
@@ -124,6 +255,50 @@ export type {
 } from "./remote-host-lifecycle.js";
 export { createHostUpdateCoordinator } from "./update-coordinator.js";
 export {
+  UPDATE_RECOVERY_MANIFEST_FILENAME,
+  UPDATE_RECOVERY_MANIFEST_VERSION,
+  UPDATE_SHUTDOWN_CANCEL_BUDGET_MS,
+  cancelActiveExternalTurnsBounded,
+  consumeUpdateRecoveryManifest,
+  mergeUpdateRecoveryThreads,
+  mergeUpdateRunningTasks,
+  readUpdateRecoveryManifest,
+  updateRecoveryManifestPath,
+  updateRecoveryManifestSchema,
+  updateRecoveryThreadSnapshotSchema,
+  writeUpdateRecoveryManifest,
+} from "./update-recovery-manifest.js";
+export type {
+  UpdateRecoveryManifest,
+  UpdateRecoveryThreadSnapshot,
+} from "./update-recovery-manifest.js";
+export {
+  UPDATE_RECOVERY_MAX_CONCURRENCY,
+  UPDATE_RECOVERY_STALE_MANIFEST_MS,
+  UpdateRecoveryRunner,
+  buildAutoResumeTurnInput,
+  createHostUpdateRecoveryRunner,
+} from "./update-recovery-runner.js";
+export type {
+  HostUpdateRecoveryAdapters,
+  UpdateRecoveryPrepareResult,
+  UpdateRecoveryRunnerOptions,
+  UpdateRecoveryThreadResumeOutcome,
+} from "./update-recovery-runner.js";
+export {
+  EXTERNAL_THREAD_QUEUE_DIRNAME,
+  EXTERNAL_THREAD_QUEUE_MAX_BYTES,
+  EXTERNAL_THREAD_QUEUE_STORE_VERSION,
+  FileExternalThreadQueueStore,
+  externalThreadQueueDirectory,
+  externalThreadQueueFilename,
+  externalThreadQueuePath,
+} from "./external-thread-queue-store.js";
+export type {
+  ExternalThreadQueuePersistence,
+  PersistedExternalThreadQueue,
+} from "./external-thread-queue-store.js";
+export {
   DEFAULT_DESKTOP_CATALOG_EXTENSIONS,
   HostExtensionManager,
   type DefaultDesktopCatalogExtension,
@@ -131,6 +306,7 @@ export {
 export type {
   CreateHostUpdateCoordinatorOptions,
   HostUpdateCoordinator,
+  HostUpdatePendingIntent,
 } from "./update-coordinator.js";
 export { classifyThreadPurpose, RequestRouteObservationTracker } from "./route-observation.js";
 export type {

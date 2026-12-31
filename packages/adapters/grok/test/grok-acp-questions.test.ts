@@ -19,6 +19,7 @@ const scenario = process.env.QUESTION_SCENARIO;
 const send = value => process.stdout.write(JSON.stringify({jsonrpc:'2.0', ...value})+'\\n');
 let operation;
 const ask = () => {
+ if(scenario==='plan') return send({id:'question',method:'_x.ai/exit_plan_mode',params:{sessionId:'fixture',toolCallId:'tool-1',planContent:'# Plan'}});
  const params = { sessionId: scenario==='foreign'?'foreign':'fixture', toolCallId:'tool-1', mode:'default',
    questions:[{question:'Choose', multiSelect:true, options:[{label:'A',description:'First'},{label:'B',description:'Second'}]}] };
  if(scenario==='malformed') params.questions = [];
@@ -111,6 +112,29 @@ describe.skipIf(process.platform === "win32")("Grok ACP question reverse request
       expect(await f.response()).toMatchObject({
         result: { outcome: "accepted", answers: { Choose: ["A", "B"] } },
       });
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("answers the native plan approval request", async () => {
+    const f = await fixture("plan");
+    try {
+      const onQuestion = vi.fn(async (): Promise<GrokQuestionResponse> => ({
+        outcome: "approved",
+      }));
+      await f.transport.runTurn(
+        "plan",
+        () => undefined,
+        async () => ({ outcome: { outcome: "cancelled" } }),
+        onQuestion,
+      );
+      expect(onQuestion).toHaveBeenCalledWith({
+        sessionId: "fixture",
+        toolCallId: "tool-1",
+        plan: "# Plan",
+      });
+      expect(await f.response()).toMatchObject({ result: { outcome: "approved" } });
     } finally {
       await f.close();
     }

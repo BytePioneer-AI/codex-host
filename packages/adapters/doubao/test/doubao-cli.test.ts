@@ -11,7 +11,7 @@ import {
   nativeSessionRefSchema,
 } from "@codexhost/shared-contracts";
 import type { HarnessSession } from "@codexhost/harness-adapter";
-import { runDoubaoCli } from "../src/command.js";
+import { doubaoCliFailure, runDoubaoCli } from "../src/command.js";
 import { DoubaoAdapter } from "../src/index.js";
 import { alive, fixtureCli, record } from "./helpers.js";
 
@@ -47,6 +47,21 @@ async function lastPid(): Promise<number> {
 }
 
 describe("Doubao inspection", () => {
+  it.each([
+    ["Error: Cannot find module '/private/cli.js'", "Node.js could not find a module"],
+    ["Error: unexpected failure (TOKEN=private)", "Node.js module loader error"],
+  ])("summarizes Node loader failures without exposing stderr: %s", (error, reason) => {
+    const failure = doubaoCliFailure({
+      exitCode: 1,
+      stdout: "",
+      stderr: `node:internal/modules/cjs/loader:1503\n  throw err;\n  ^\n\n${error}\n    at /private/cli.js:1`,
+    });
+    expect(failure).toMatchObject({
+      code: "nativeFailure",
+      message: `Doubao CLI failed (exit 1): ${reason}; run doubao --version in a terminal for details`,
+    });
+  });
+
   it("separates not installed, signed out and ready states without opening a Session", async () => {
     const missing = createAdapter({
       environment: {
@@ -110,15 +125,50 @@ describe("Doubao inspection", () => {
     expect(after.some(({ argv }) => argv[0] === "acp")).toBe(false);
     await Promise.all([missing.close(), signedOut.close(), ready.close()]);
   }, 30_000);
+
+  it("keeps Host delegation credentials out of non-session helper processes", async () => {
+    const adapter = createAdapter({
+      environment: {
+        ...cli.environment(),
+        CODEXHOST_RUNTIME_ENDPOINT: "http://127.0.0.1:1",
+        CODEXHOST_RUNTIME_TOKEN: "base-runtime-token",
+        CODEXHOST_THREAD_ID: "thread-1",
+        CODEXHOST_CLI_PATH: "/host/codexhost",
+      },
+    });
+    expect(await adapter.inspect({ cwd })).toMatchObject({ status: "ready" });
+    expect(await adapter.sessionImport.listCandidates()).toMatchObject({ ok: true, value: [] });
+    const invocations = await cli.invocations();
+    expect(invocations.length).toBeGreaterThan(0);
+    expect(
+      invocations.every(
+        ({ delegation, runtimeToken, runtimeEndpoint, cliPath }) =>
+          delegation === null &&
+          runtimeToken === null &&
+          runtimeEndpoint === null &&
+          cliPath === null,
+      ),
+    ).toBe(true);
+  }, 30_000);
 });
 
 describe("Doubao Sessions over the native CLI process", () => {
   it("creates, runs, closes and resumes the same native Session with stable Turn identity", async () => {
-    const adapter = createAdapter({ environment: cli.environment() });
+    const adapter = createAdapter({
+      environment: {
+        ...cli.environment(),
+        // The Host's shared base credential, which a Session's Thread-bound environment replaces.
+        CODEXHOST_RUNTIME_ENDPOINT: "http://127.0.0.1:1",
+        CODEXHOST_RUNTIME_TOKEN: "base-runtime-token",
+      },
+    });
     const session = await opened(adapter, {
       kind: "create",
       cwd,
-      environment: { CODEXHOST_THREAD_ID: "thread-1" },
+      environment: {
+        CODEXHOST_THREAD_ID: "thread-1",
+        CODEXHOST_RUNTIME_TOKEN: "bound-runtime-token",
+      },
       model: harnessModelRefSchema.parse({ id: "doubao-seed-code" }),
       thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
     });
@@ -127,7 +177,10 @@ describe("Doubao Sessions over the native CLI process", () => {
       effectiveThinkingOptionId: "high",
       effectivePermissionModeId: "default",
     });
-    expect((await cli.invocations()).at(-1)?.delegation).toBe("thread-1");
+    expect((await cli.invocations()).at(-1)).toMatchObject({
+      delegation: "thread-1",
+      runtimeToken: "bound-runtime-token",
+    });
     const outputs = record(session);
     expect(await session.readSnapshot()).toMatchObject({ ok: true, value: { turns: [] } });
     expect(
@@ -167,6 +220,15 @@ describe("Doubao Sessions over the native CLI process", () => {
       cwd,
       nativeRef,
       knownTurnRefs: [completed.nativeTurnRef!],
+      environment: {
+        CODEXHOST_THREAD_ID: "thread-1",
+        CODEXHOST_RUNTIME_TOKEN: "bound-runtime-token",
+      },
+    });
+    // A resumed Session receives its Thread-bound environment over the adapter's base token.
+    expect((await cli.invocations()).at(-1)).toMatchObject({
+      delegation: "thread-1",
+      runtimeToken: "bound-runtime-token",
     });
     const snapshot = await resumed.readSnapshot();
     expect(snapshot).toMatchObject({

@@ -72,7 +72,7 @@ import {
   compactionEvidenceForTurn,
   historyUsage,
   historyUsageRequests,
-  nativeRawHistoryRows,
+  nativeHistoryRows,
   pendingNativeHistoryRewind,
   readNativeHistory,
   snapshotFromHistory,
@@ -112,6 +112,29 @@ type ModelContext = Pick<
   "contextWindowTokens" | "contextUsedTokens" | "contextUsagePercent"
 >;
 
+/** Native `usage_update` frames that carry credit deltas or per-request credit totals
+ *  (mirrors the CLI's `AcpUsagePublisher` and Desktop's credit reader currency rule). */
+function carriesCreditUsage(update: Record<string, unknown>): boolean {
+  const requestCredits = record(update._meta)["codebuddy.ai/requestCredits"];
+  if (
+    requestCredits &&
+    typeof requestCredits === "object" &&
+    !Array.isArray(requestCredits) &&
+    Object.values(requestCredits).some(
+      (value) => typeof value === "number" && Number.isFinite(value) && value > 0,
+    )
+  )
+    return true;
+  const cost = record(update.cost);
+  const currency = text(cost.currency);
+  return (
+    (!currency || currency === "credit") &&
+    typeof cost.amount === "number" &&
+    Number.isFinite(cost.amount) &&
+    cost.amount > 0
+  );
+}
+
 export class CodeBuddySession implements HarnessSession {
   readonly harnessId;
   #commands: HarnessCommandCatalog = { commands: [] };
@@ -141,7 +164,7 @@ export class CodeBuddySession implements HarnessSession {
   #hasTurn = false;
   #usage: HostUsage | null = null;
   #publishedTitle: string | undefined;
-  #refreshingUsage = false;
+  #refreshingUsage: Promise<void> | null = null;
   #context: ModelContext = {};
   #pendingModel: { id: string; context?: ModelContext } | undefined;
 
@@ -264,11 +287,11 @@ export class CodeBuddySession implements HarnessSession {
       this.#usage = historyUsage(history);
       this.#meterHistory(history, true);
       rewind = pendingNativeHistoryRewind(history);
-      // A pending rewind anchored at a nonexistent parent cannot be restored; fail closed
-      // before touching the client even though the display/usage reads tolerate the gap.
+      // A pending rewind must restore against a strict, acyclic parent chain; tolerant
+      // display/usage reads must not let a broken chain reach native rollback.
       if (rewind?.forkPointId) {
         const knownIds = new Set(
-          nativeRawHistoryRows(history)
+          nativeHistoryRows(history)
             .map((row) => text(row.id))
             .filter(Boolean),
         );
@@ -336,12 +359,36 @@ export class CodeBuddySession implements HarnessSession {
       if (this.input.kind === "create" && this.input.executionPolicy === "unattended-full-access") {
         // Unlike bypassPermissions, the native fullAccess option also covers HIGH/CRITICAL actions.
         await this.#configure("mode", "fullAccess");
-      } else if (this.input.permissionModeId || text(saved.mode))
-        await this.#configure("mode", this.input.permissionModeId ?? text(saved.mode));
-      if (this.input.model || text(saved.model))
-        await this.#configure("model", this.input.model?.id ?? text(saved.model));
-      if (this.input.thinkingOptionId || text(saved.thinking))
-        await this.#configure("thought_level", this.input.thinkingOptionId ?? text(saved.thinking));
+      } else if (this.input.permissionModeId) {
+        await this.#configure("mode", this.input.permissionModeId);
+      } else if (
+        text(saved.mode) &&
+        text(saved.mode) !== this.#config?.state.effectivePermissionModeId
+      ) {
+        await this.#configure("mode", text(saved.mode));
+      }
+      if (this.input.model) {
+        await this.#configure("model", this.input.model.id);
+      } else if (
+        text(saved.model) &&
+        text(saved.model) !== this.#config?.state.effectiveModel?.id
+      ) {
+        await this.#configure("model", text(saved.model));
+      }
+      if (this.input.thinkingOptionId) {
+        await this.#configure("thought_level", this.input.thinkingOptionId);
+      } else {
+        const savedThinking = text(saved.thinking);
+        if (
+          savedThinking &&
+          savedThinking !== this.#config?.state.effectiveThinkingOptionId &&
+          this.#config?.state.availableThinkingOptions?.some(
+            (option) => option.id === savedThinking,
+          )
+        ) {
+          await this.#configure("thought_level", savedThinking);
+        }
+      }
       this.#assertClient(generation);
       if (!this.profile.staticCommandCatalog && replay.commands) this.#commands = replay.commands;
       this.initialState = { ...this.#state };
@@ -476,23 +523,25 @@ export class CodeBuddySession implements HarnessSession {
         this.#apply(config);
       }
     }
-    if (
-      update.sessionUpdate === "usage_update" &&
-      typeof update.used === "number" &&
-      typeof update.size === "number" &&
-      update.size > 0
-    ) {
-      const context = {
-        contextUsedTokens: update.used,
-        contextWindowTokens: update.size,
-        contextUsagePercent: (update.used / update.size) * 100,
-      };
-      if (this.#pendingModel?.context) this.#pendingModel.context = context;
-      else {
-        this.#context = context;
-        this.#emitUsage();
+    if (update.sessionUpdate === "usage_update") {
+      if (typeof update.used === "number" && typeof update.size === "number" && update.size > 0) {
+        const context = {
+          contextUsedTokens: update.used,
+          contextWindowTokens: update.size,
+          contextUsagePercent: (update.used / update.size) * 100,
+        };
+        if (this.#pendingModel?.context) this.#pendingModel.context = context;
+        else {
+          this.#context = context;
+          this.#emitUsage();
+        }
+        void this.refreshUsage();
+      } else if (carriesCreditUsage(update)) {
+        // Team-member and generation-tool credits (and steps with an unresolved context
+        // budget) arrive as `used: 0, size: 0` frames carrying credit metadata. Re-read
+        // persisted history for `totalCredits` without overwriting the known context window.
+        void this.refreshUsage();
       }
-      void this.refreshUsage();
     }
     if (!this.#active?.cancelled) this.#active?.output.update(update);
   }
@@ -541,6 +590,9 @@ export class CodeBuddySession implements HarnessSession {
     const active = this.#active;
     if (!active?.autonomous || active.autonomous.round !== round || active.done) return;
     try {
+      // A trailing size:0 credit notification may have started a history read. Let it apply
+      // while this round still owns the active slot before #finish clears #active.
+      if (!active.cancelled && this.#refreshingUsage) await this.#refreshingUsage;
       const outcome: TurnOutcome = { status: active.cancelled ? "cancelled" : "succeeded" };
       if (active.cancelled) {
         const recovery = (async () => {
@@ -613,6 +665,10 @@ export class CodeBuddySession implements HarnessSession {
       this.profile,
       this.#configurationRequest(),
       this.environment,
+      (intermediate) => {
+        this.#assertClient(generation);
+        this.#apply(intermediate);
+      },
     );
     this.#assertClient(generation);
     this.#apply(confirmed);
@@ -659,7 +715,11 @@ export class CodeBuddySession implements HarnessSession {
   /** Read persisted request usage without waiting for the ACP prompt (including tool waits). */
   async refreshUsage(): Promise<void> {
     if (this.#refreshingUsage || this.#closed || this.#fault || this.#replay || !this.#ref) return;
-    this.#refreshingUsage = true;
+    let finish!: () => void;
+    const running = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    this.#refreshingUsage = running;
     const active = this.#active,
       generation = this.#generation;
     try {
@@ -678,7 +738,8 @@ export class CodeBuddySession implements HarnessSession {
       // The native file may not exist yet or may be mid-append. Telemetry must not fail a Turn;
       // the next native usage notification, explicit refresh or terminal snapshot retries.
     } finally {
-      this.#refreshingUsage = false;
+      this.#refreshingUsage = null;
+      finish();
     }
   }
 
@@ -967,10 +1028,12 @@ export class CodeBuddySession implements HarnessSession {
       );
       if (active.done || this.#closed) return;
       // A drain can persist before this Host terminal read; the prompt response names
-      // the Host input row. Without that identity, accept one new Turn only when no drain overlapped.
+      // the Host input row. An inputless notification cannot identify a Host prompt.
       const drainOverlapped = this.#autonomous.announcements !== drainBefore;
       const userMessageId = text(response.userMessageId);
-      const added = snapshot.turns.filter((turn) => !before.has(turn.nativeTurnRef.nativeTurnKey));
+      const added = snapshot.turns.filter(
+        (turn) => turn.input.length > 0 && !before.has(turn.nativeTurnRef.nativeTurnKey),
+      );
       const persisted = userMessageId
         ? added.find((turn) => turn.nativeTurnRef.nativeTurnKey === userMessageId)
         : !drainOverlapped && added.length === 1

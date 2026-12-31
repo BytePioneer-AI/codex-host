@@ -28,7 +28,8 @@ import {
 } from "../src/client/edit-state.ts";
 import { applyTabIndentation } from "../src/client/InlineTextEditor.tsx";
 import { createTextStore, editDocumentKey } from "../src/client/store.ts";
-import { en, zh } from "../src/client/locales.ts";
+import en from "../src/client/locales/en.json";
+import zh from "../src/client/locales/zh.json";
 
 describe("Markdown TOC extraction and tree building", () => {
   it("extracts ATX and Setext headings while skipping frontmatter, code fences, and blockquotes", () => {
@@ -81,6 +82,48 @@ describe("Markdown TOC extraction and tree building", () => {
       "安装步骤",
       "安装步骤-2",
     ]);
+  });
+
+  it("keeps underscores in titles and does not read a list item above a rule as a heading", () => {
+    const markdown = [
+      "# 1. Set foo_bar_baz and `__init__`",
+      "",
+      "- last item",
+      "---",
+      "",
+      "1. last step",
+      "---",
+      "",
+      "## _Next_ **steps**",
+    ].join("\n");
+    expect(extractMarkdownHeadings(markdown).map((h) => [h.text, h.line, h.index])).toEqual([
+      ["1. Set foo_bar_baz and __init__", 1, 0],
+      ["Next steps", 9, 1],
+    ]);
+  });
+
+  it("strips emphasis with adjacent or repeated markers", () => {
+    const texts = (markdown: string) => extractMarkdownHeadings(markdown).map((h) => h.text);
+    expect(texts("## **aa****bb**")).toEqual(["aabb"]);
+    expect(texts("## *aa**bb*")).toEqual(["aabb"]);
+    expect(texts("## **aa** **bb**")).toEqual(["aa bb"]);
+    expect(texts("## \\**not bold**")).toEqual(["*not bold*"]);
+    expect(texts("## \\*italic\\*")).toEqual(["*italic*"]);
+    expect(texts("## 𠮷_name_ and 𠮷**bold**")).toEqual(["𠮷_name_ and 𠮷bold"]);
+  });
+
+  it.each([
+    [
+      ["Setup", "Setup", "Setup-2", "Setup"],
+      ["setup", "setup-2", "setup-2-2", "setup-3"],
+    ],
+    [
+      ["Setup", "Setup-2", "Setup", "Setup"],
+      ["setup", "setup-2", "setup-3", "setup-4"],
+    ],
+  ])("keeps generated heading IDs unique alongside literal suffixes", (titles, ids) => {
+    const headings = extractMarkdownHeadings(titles.map((title) => `## ${title}`).join("\n"));
+    expect(headings.map((heading) => heading.id)).toEqual(ids);
   });
 
   it("normalizes indent relative to shallowest heading and filters case-insensitively", () => {

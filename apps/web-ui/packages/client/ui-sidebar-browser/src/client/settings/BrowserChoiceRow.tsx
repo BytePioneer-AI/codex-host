@@ -2,9 +2,13 @@
 import { useId, useRef, useState } from "react";
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import { IconChevronDownOutlineRegular, Menu } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  IconChevronDownOutlineRegular,
+  Menu,
+  SettingsRow,
+  settingsControlStyles,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { SidebarBrowserKey } from "../locales.ts";
-import css from "./BrowserChoiceRow.module.css";
 
 /** Registration-side values for one preference row. */
 export interface BrowserChoiceRowInjected {
@@ -52,7 +56,7 @@ export function BrowserChoiceRow({
       ref={selectorRef}
       id={selectorId}
       type="button"
-      className={css.selector}
+      className={settingsControlStyles.trigger}
       // The name reads the setting and then its current choice.
       aria-labelledby={`${titleId} ${selectorId}`}
       aria-describedby={descriptionId}
@@ -62,35 +66,38 @@ export function BrowserChoiceRow({
         setOpen((current) => !current);
       }}
     >
-      {selected === undefined ? "" : t(selected.label)}
-      <IconChevronDownOutlineRegular className={open ? css.chevronOpen : css.chevron} />
+      <span className={settingsControlStyles.triggerLabel}>
+        {selected === undefined ? "" : t(selected.label)}
+      </span>
+      <IconChevronDownOutlineRegular
+        size={14}
+        className={open ? settingsControlStyles.chevronOpen : settingsControlStyles.chevron}
+      />
     </button>
   );
 
   return (
-    <div className={css.row}>
-      <div className={css.rowText}>
-        <div className={css.title} id={titleId}>
-          {t(title)}
-        </div>
-        <div className={css.desc} id={descriptionId}>
-          {t(description)}
-        </div>
-      </div>
-      <Menu
-        open={open}
-        onClose={closeMenu}
-        items={choices.map((choice) => ({ id: choice.id, label: t(choice.label) }))}
-        selectedId={value}
-        onSelect={(id: string) => {
-          selectorRef.current?.focus({ preventScroll: true });
-          closeMenu();
-          choose(id);
-        }}
-        align="end"
-        portal
-        anchor={selector}
-      />
-    </div>
+    <SettingsRow
+      title={t(title)}
+      titleId={titleId}
+      description={t(description)}
+      descriptionId={descriptionId}
+      control={
+        <Menu
+          open={open}
+          onClose={closeMenu}
+          items={choices.map((choice) => ({ id: choice.id, label: t(choice.label) }))}
+          selectedId={value}
+          onSelect={(id: string) => {
+            selectorRef.current?.focus({ preventScroll: true });
+            closeMenu();
+            choose(id);
+          }}
+          align="end"
+          portal
+          anchor={selector}
+        />
+      }
+    />
   );
 }

@@ -13,6 +13,24 @@ import {
 const isRecord = (value: unknown): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+// Desktop lists native models for the Provider on each Thread. External Threads use
+// a marker, but a user may also have a real Provider with that name. Let Codex decide.
+export function isUnconfiguredExternalModelList(
+  method: string,
+  params: JsonObject,
+  error: unknown,
+): boolean {
+  return (
+    method === "model/list" &&
+    params.modelProvider === "codexhost" &&
+    isRecord(error) &&
+    error.code === -32600 &&
+    isRecord(error.data) &&
+    error.data.type === "modelProviderNotConfigured" &&
+    error.data.modelProvider === params.modelProvider
+  );
+}
+
 export function canInheritOfficialForkModel(
   params: JsonObject,
 ): params is JsonObject & { threadId: string } {
@@ -79,9 +97,19 @@ export async function updateNativeThreadSettings(
   threadId: string,
   settings: JsonObject,
   onConfirmed?: () => void,
+  options?: {
+    readonly allowClampedApprovalPolicy?: boolean;
+    readonly clampedApprovalGraceMs?: number;
+  },
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let clampedTimer: ReturnType<typeof setTimeout> | undefined;
   let listener: (value: JsonValue) => void = () => {};
+  const settingsWithoutApproval: JsonObject = { ...settings };
+  delete settingsWithoutApproval.approvalPolicy;
+  const allowClamped =
+    options?.allowClampedApprovalPolicy === true && settings.approvalPolicy !== undefined;
+  const clampedGraceMs = options?.clampedApprovalGraceMs ?? 500;
   const confirmed = new Promise<JsonObject>((resolve, reject) => {
     timer = setTimeout(() => reject(new Error("Codex settings confirmation timed out")), 15_000);
     listener = (value) => {
@@ -113,7 +141,17 @@ export async function updateNativeThreadSettings(
         }
         if ((applied.serviceTier ?? "default") !== (settings.serviceTier ?? "default")) return;
       }
-      if (!nativePermissionSettingsMatch(settings, applied)) return;
+      if (!nativePermissionSettingsMatch(settings, applied)) {
+        if (allowClamped && nativePermissionSettingsMatch(settingsWithoutApproval, applied)) {
+          if (clampedTimer !== undefined) clearTimeout(clampedTimer);
+          clampedTimer = setTimeout(() => {
+            onConfirmed?.();
+            resolve(applied);
+          }, clampedGraceMs);
+        }
+        return;
+      }
+      if (clampedTimer !== undefined) clearTimeout(clampedTimer);
       onConfirmed?.();
       resolve(applied);
     };
@@ -129,11 +167,12 @@ export async function updateNativeThreadSettings(
     return applied;
   } finally {
     clearTimeout(timer);
+    if (clampedTimer !== undefined) clearTimeout(clampedTimer);
     notifications.delete(listener);
   }
 }
 
-function nativeSkills(result: JsonObject) {
+function nativeSkills(result: JsonObject, globalOnly = false) {
   const skills = new Map<string, { name: string; path: string }>();
   const commands = [];
   const warnings: string[] = [];
@@ -147,6 +186,13 @@ function nativeSkills(result: JsonObject) {
       warnings.push(`Codex Skill error: ${JSON.stringify(error)}`);
     }
     for (const skill of entry.skills) {
+      // Filter before deduplication so a repo Skill cannot shadow a global one.
+      if (
+        globalOnly &&
+        (!isRecord(skill) ||
+          (skill.scope !== "user" && skill.scope !== "system" && skill.scope !== "admin"))
+      )
+        continue;
       if (isRecord(skill) && skill.enabled === false) continue;
       const command = harnessCommandDescriptorSchema.safeParse(
         isRecord(skill)
@@ -195,9 +241,13 @@ export function nativeThreadSkillInput(result: JsonObject, name: string): JsonOb
 }
 
 /** A draft has no Thread yet, so it can offer Skills but not `/compact` or `/review`. */
-export function nativeDraftSkillCommands(skills: JsonObject) {
-  const catalog = nativeThreadCommands(skills);
-  return { ...catalog, commands: catalog.commands.filter(({ kind }) => kind === "skill") };
+export function nativeDraftSkillCommands(skills: JsonObject, globalOnly = false) {
+  const { commands, warnings } = nativeSkills(skills, globalOnly);
+  return harnessCommandCatalogSchema.parse({
+    source: "live",
+    commands,
+    ...(warnings.length ? { warnings } : {}),
+  });
 }
 
 export function nativeThreadCommands(skills: JsonObject) {

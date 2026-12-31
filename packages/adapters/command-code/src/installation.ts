@@ -16,6 +16,7 @@ export function createCommandCodeInstallation(
   launchCommand?: string,
 ) {
   let update: ((version: string) => Promise<void>) | undefined;
+  let manualUpdateCommand: string | undefined;
   return createInstallationManager({
     async check() {
       const invocation = resolveCommandCode(environment, launchCommand);
@@ -32,6 +33,7 @@ export function createCommandCodeInstallation(
         npm = null;
       }
       update = npm?.canUpdate ? npm.update : undefined;
+      manualUpdateCommand = npm?.manualUpdateCommand;
       const latestVersion = npm ? await npm.latest().catch(() => "Unknown") : "Unknown";
       const known = latestVersion !== "Unknown";
       const canUpdate = Boolean(npm?.canUpdate);
@@ -49,6 +51,7 @@ export function createCommandCodeInstallation(
             }),
       };
     },
+    manualUpdateCommand: () => manualUpdateCommand,
     async update(state) {
       if (!update) throw new Error("This Command Code installation requires a manual update");
       await update(state.latestVersion);

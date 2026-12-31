@@ -42,7 +42,8 @@ import { DeveloperToolsRow, type DeveloperToolsRowInjected } from "./DeveloperTo
 import { SettingsDocumentAction } from "./SettingsDocumentAction.tsx";
 import type { SettingsDocumentActionInjected } from "./SettingsDocumentAction.tsx";
 import { SettingsDocumentStore } from "./settings-document-store.ts";
-import { en, zh, type SettingsKey } from "./locales.ts";
+import { buildAppearanceSectionKeywords, buildGeneralSectionKeywords } from "./settings-search.ts";
+import { type SettingsKey, loaders as localeLoaders } from "./locales.ts";
 
 export type { CloseLabelProps, HeaderContentProps, TriggerContentProps } from "./chrome.tsx";
 export type { GeneralSectionComponentProps, GeneralSectionInjected } from "./GeneralSection.tsx";
@@ -100,7 +101,7 @@ export function apply(ctx: ClientContext): void {
       DeveloperToolsRow,
     ),
   );
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-settings-general: dictionaries");
+  ctx.effect(() => ctx.locale.registerLazy(NS, localeLoaders), "ui-settings-general: dictionaries");
   const connection = ctx.get("connection") as ConnectionHandle;
   const carrier = (
     globalThis as typeof globalThis & {
@@ -188,6 +189,7 @@ export function apply(ctx: ClientContext): void {
                 group: e.options.group,
                 icon: e.options.icon,
                 badge: e.options.badge,
+                keywords: e.options.keywords,
               }))
               .sort((a, b) => a.order - b.order);
           }
@@ -225,18 +227,30 @@ export function apply(ctx: ClientContext): void {
   ctx.slots.inject("sidebar.settings", () => {
     const shellHandle = createSettingsShellStore();
     const shellInstance = shellHandle.create();
+    desktopUpdate.setOpenUpdatesSection(() =>
+      shellInstance.actions.openSection("codexhost-updates"),
+    );
     const shellStore: typeof shellHandle = { ...shellHandle, create: () => shellInstance };
     const sectionRedirects = new Map<string, () => void>();
+    const openSection = (id: string): void => {
+      const isLegacySponsor = id === "codexhost-sponsor" || id === "sponsor";
+      if (isLegacySponsor) {
+        document.documentElement.dataset.codexhostSettingsScrollTarget = "sponsor";
+        window.dispatchEvent(new Event("codexhost:settings-scroll-target"));
+      } else {
+        delete document.documentElement.dataset.codexhostSettingsScrollTarget;
+      }
+      const resolvedId = isLegacySponsor ? "codexhost-about" : id;
+      const redirect = sectionRedirects.get(resolvedId);
+      if (redirect) {
+        shellInstance.actions.close();
+        redirect();
+        return;
+      }
+      shellInstance.actions.openSection(resolvedId);
+    };
     const disposeNavigation = ctx.reflect.provide("settingsNavigation", {
-      openSection: (id: string) => {
-        const redirect = sectionRedirects.get(id);
-        if (redirect) {
-          shellInstance.actions.close();
-          redirect();
-          return;
-        }
-        shellInstance.actions.openSection(id);
-      },
+      openSection,
       registerSectionRedirect: (id: string, handler: () => void) => {
         sectionRedirects.set(id, handler);
         return () => {
@@ -354,6 +368,7 @@ export function apply(ctx: ClientContext): void {
         group: "preferences",
         icon: "appearance",
         label: () => t("appearance.nav"),
+        keywords: () => buildAppearanceSectionKeywords(t),
         locale: NS,
         inject: createPreferenceItemsInjected,
       },
@@ -369,6 +384,7 @@ export function apply(ctx: ClientContext): void {
         group: "preferences",
         icon: "settings",
         label: () => t("general.nav"),
+        keywords: () => buildGeneralSectionKeywords(t),
         locale: NS,
         inject: createPreferenceItemsInjected,
       },

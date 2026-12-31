@@ -31,8 +31,10 @@ export interface WorkspaceView {
   readonly workspaceId: WorkspaceId;
   /** Canonical project identity when Codex owns the workspace. */
   readonly projectId?: string;
-  /** Canonical host directory path. */
+  /** Canonical host directory path (primary root). */
   readonly path: string;
+  /** Ordered source folders for multi-root workspaces; first entry matches `path`. */
+  readonly rootPaths?: readonly string[];
   /** User-visible title. */
   readonly title: string;
   /** Sessions accounted to this Workspace in manual order. */
@@ -64,6 +66,8 @@ declare module "@deepseek-ai/dsh-typert-protocol" {
       readonly sessionId: SessionId;
       readonly beforeSessionId?: SessionId;
     };
+    /** The request names an archive scope this backend does not serve; nothing was written. */
+    "session/archive-invalid": {};
     /** The verb needs an interaction the composed backend does not serve. */
     "directory-picker/unavailable": { readonly capability: string };
     /** The target is not fully qualified, or the backend cannot list it. */
@@ -78,6 +82,8 @@ declare module "@deepseek-ai/dsh-typert-protocol" {
 /** Existing directory requested for Workspace adoption. */
 export interface WorkspaceCreateRequest {
   readonly path: string;
+  readonly rootPaths?: readonly string[];
+  readonly title?: string;
 }
 
 /** Created or previously registered Workspace. */
@@ -107,6 +113,18 @@ export interface WorkspaceDeleteValue {
   readonly deleted: true;
 }
 
+/** Local Workspace directory requested to open in the Host file manager. */
+export interface WorkspaceOpenDirectoryRequest {
+  readonly workspaceId: WorkspaceId;
+  /** Registered root folder path; omitted opens the primary root. */
+  readonly path?: string;
+}
+
+/** Receipt after opening a registered local Workspace folder. */
+export interface WorkspaceOpenDirectoryValue {
+  readonly opened: true;
+}
+
 /** DOM-insertBefore-like Workspace order mutation. */
 export interface WorkspaceInsertBeforeRequest {
   readonly workspaceId: WorkspaceId;
@@ -128,7 +146,8 @@ export interface WorkspaceInsertSessionBeforeRequest {
 /** Session requested for archival from Workspace grouping surfaces. */
 export interface WorkspaceArchiveSessionRequest {
   readonly sessionId: SessionId;
-  readonly scope?: "single";
+  /** `"tree"` archives or restores the Session together with its delegation tree. */
+  readonly scope?: "single" | "tree";
   /**
    * Stop the Session's running work — its turn, subagent descendants, owned
    * background jobs, and active schedules — instead of refusing the archive
@@ -156,6 +175,11 @@ export type WorkspaceDeleteSessionValue = Record<string, never>;
 /** Complete archived Session set after a mutation. */
 export interface WorkspaceArchiveValue {
   readonly archivedSessionIds: readonly SessionId[];
+  /**
+   * Descendants a `"tree"` archive left unarchived, such as running ones; omitted
+   * when nothing was left behind.
+   */
+  readonly failedSessionIds?: readonly SessionId[];
 }
 
 /** Session requested for pinning ahead of unpinned Sessions on grouping surfaces. */
@@ -287,6 +311,7 @@ export interface WorkspaceThreadSection {
 export interface WorkspaceBaseline {
   /** Shared owner allocates no-project cwd on first submission. */
   readonly canStartProjectless?: boolean;
+  readonly projectAccess?: "owner" | "guest";
   readonly items: readonly WorkspaceView[];
   readonly archivedSessionIds: readonly SessionId[];
   /** Registry-global pin set, most recently pinned first. */
@@ -301,6 +326,7 @@ export interface WorkspaceBaseline {
 
 /** One ordered Workspace change after a generation's baseline. */
 export type WorkspaceFollowIncrement =
+  | { readonly type: "projectSharing"; readonly enabled: boolean }
   | { readonly type: "upsert"; readonly workspace: WorkspaceView }
   | { readonly type: "remove"; readonly workspaceId: WorkspaceId }
   | { readonly type: "order"; readonly workspaceIds: readonly WorkspaceId[] }

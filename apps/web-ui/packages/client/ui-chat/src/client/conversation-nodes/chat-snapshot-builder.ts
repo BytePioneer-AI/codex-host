@@ -150,6 +150,7 @@ class MutableChatNodeStore implements ChatNodeStore {
   private readonly dirtyProcessKeys = new Set<string>();
   private readonly turnKinds = new Map<number, Map<string, TurnKindNodes>>();
   private readonly dirtyTurnKinds = new Set<TurnKindNodes>();
+  private readonly changeListeners = new Set<() => void>();
   private valuesCache: readonly ChatConversationViewNode[] = EMPTY_LIST;
   private valuesDirty = false;
 
@@ -221,6 +222,13 @@ class MutableChatNodeStore implements ChatNodeStore {
     return this.valuesCache;
   }
 
+  subscribe(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
   replace(nodes: readonly ChatConversationViewNode[]): void {
     const previous = new Map(this.byKey);
     this.byKey.clear();
@@ -279,6 +287,9 @@ class MutableChatNodeStore implements ChatNodeStore {
     for (const key of dirty) this.sources.get(key)?.publish();
     for (const key of dirtyProcesses) this.processSources.get(key)?.publish();
     for (const collection of dirtyTurnKinds) collection.publish();
+    if (dirty.length > 0 && this.changeListeners.size > 0) {
+      for (const listener of [...this.changeListeners]) listener();
+    }
   }
 }
 

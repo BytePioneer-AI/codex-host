@@ -131,8 +131,14 @@ function nativeFixture(compactionStatus: "completed" | "failed" | "cancelled" = 
 describe("WorkBuddy native slash commands", () => {
   it("advertises the fixed native commands before opening a Session", () => {
     const adapter = new WorkBuddyAdapter({ clientFactory: nativeFixture().clientFactory });
-    adapters.push(adapter);
+    const cnAdapter = new WorkBuddyAdapter({
+      distribution: "cn",
+      clientFactory: nativeFixture().clientFactory,
+    });
+    adapters.push(adapter, cnAdapter);
     expect(adapter.commandCatalog).toEqual(WORKBUDDY_COMMAND_CATALOG);
+    expect(adapter.liveCommandCatalog).toBeUndefined();
+    expect(cnAdapter.liveCommandCatalog).toBeUndefined();
     expect(adapter.commandCatalog?.commands.map(({ id, invocation }) => [id, invocation])).toEqual([
       ["workbuddy.compact", "/compact"],
       ["workbuddy.init", "/init"],

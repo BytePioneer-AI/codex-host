@@ -24,6 +24,26 @@
       "types": "./dist/sidebar-browser.d.ts",
       "import": "./dist/sidebar-browser.js"
     },
+    "./artifacts": {
+      "types": "./dist/artifacts-pure.d.ts",
+      "import": "./dist/artifacts-pure.js"
+    },
+    "./artifact-jsx": {
+      "types": "./dist/artifact-jsx-transpiler.d.ts",
+      "import": "./dist/artifact-jsx-transpiler.js"
+    },
+    "./chrome-extension-browser": {
+      "types": "./dist/chrome-extension-browser.d.ts",
+      "import": "./dist/chrome-extension-browser.js"
+    },
+    "./browser-annotation": {
+      "types": "./dist/browser-annotation.d.ts",
+      "import": "./dist/browser-annotation.js"
+    },
+    "./browser-annotation-engine": {
+      "types": "./dist/browser-annotation-engine.d.ts",
+      "import": "./dist/browser-annotation-engine.js"
+    },
     "./constants": {
       "types": "./dist/constants.d.ts",
       "import": "./dist/constants.js"
@@ -52,6 +72,10 @@
       "types": "./dist/group-chat-pure.d.ts",
       "import": "./dist/group-chat-pure.js"
     },
+    "./schedules": {
+      "types": "./dist/schedules-pure.d.ts",
+      "import": "./dist/schedules-pure.js"
+    },
     "./schemas": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
@@ -61,6 +85,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
+    "sucrase": "3.35.1",
     "zod": "4.6.7"
   }
 }

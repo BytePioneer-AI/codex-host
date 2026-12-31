@@ -1,0 +1,13 @@
+{
+  "failed": "No se pudo mostrar esta imagen.",
+  "loading": "Cargando imagen...",
+  "preview": "Vista previa de imagen: {name}",
+  "title": "Imagen",
+  "unsupported": "La vista previa de imagen requiere el contenido completo del archivo.",
+  "zoomControls": "Controles de zoom",
+  "zoomFitWidth": "Ajustar al ancho",
+  "zoomIn": "Acercar",
+  "zoomMenu": "Elegir zoom",
+  "zoomOut": "Alejar",
+  "zoomValue": "{percent}%"
+}

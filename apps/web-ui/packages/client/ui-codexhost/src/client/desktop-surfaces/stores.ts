@@ -57,6 +57,7 @@ import type {
 } from "../groups/GroupMemberHandoffModal.tsx";
 import type { GroupStopMemberTurnInput } from "../groups/GroupChatPage.tsx";
 import { GroupStore } from "../groups/store.ts";
+import { setGroupAvatarUploadEnabled } from "../groups/avatar-api.ts";
 import { setRoleAvatarUploadEnabled } from "../roles/api.ts";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import type { PendingQuestionLike } from "../shared/PendingInteractionBody.tsx";
@@ -324,6 +325,7 @@ export function createDesktopStores(
   setGroupRpcTransport((method, args) => adapter.rpc(method, args));
   setGroupAttachmentsEnabled(true);
   setRoleAvatarUploadEnabled(false);
+  setGroupAvatarUploadEnabled(false);
 
   const rawCodexIcon: unknown = __DESKTOP_CODEX_ICON_DATA_URL__;
   const codexDefaultIcon =
@@ -400,6 +402,8 @@ export function createDesktopStores(
   let groupPanelActive = options.isGroupPanelActive?.() ?? false;
   const groupStore = new GroupStore({
     selectGroupPanel: () => {
+      // The mounted panel shares this store. Opening it again re-enters openRoom.
+      if (groupPanelActive) return;
       const activeId = groupStore.store.getSnapshot().activeRoomId;
       if (activeId) adapter.onOpenGroup?.(activeId);
     },
@@ -1150,6 +1154,7 @@ export function createDesktopStores(
       setGroupRpcTransport(undefined);
       setGroupAttachmentsEnabled(true);
       setRoleAvatarUploadEnabled(true);
+      setGroupAvatarUploadEnabled(true);
       setRoleAvatarUrlResolver(undefined);
       setGroupAvatarUrlResolver(undefined);
       setHarnessIconSourceResolver(undefined);

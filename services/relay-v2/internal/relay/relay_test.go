@@ -102,6 +102,11 @@ func dialWS(t *testing.T, rawURL string) *websocket.Conn {
 
 func registerHost(t *testing.T, env *testRelayEnv, id testHostIdentity, accessKey string) (*websocket.Conn, RegisteredMessage) {
 	t.Helper()
+	return registerHostOptions(t, env, id, accessKey, false)
+}
+
+func registerHostOptions(t *testing.T, env *testRelayEnv, id testHostIdentity, accessKey string, requestClientIP bool) (*websocket.Conn, RegisteredMessage) {
+	t.Helper()
 	conn := dialWS(t, env.baseWS+"/v2/host")
 
 	var challenge ChallengeMessage
@@ -116,12 +121,13 @@ func registerHost(t *testing.T, env *testRelayEnv, id testHostIdentity, accessKe
 
 	sig := ed25519.Sign(id.priv, RegistrationSigningPayload(id.hostID, challenge.Nonce))
 	reg := RegisterMessage{
-		Type:       "register",
-		HostID:     id.hostID,
-		PublicKey:  base64.RawURLEncoding.EncodeToString(id.pub),
-		Signature:  base64.RawURLEncoding.EncodeToString(sig),
-		AccessKey:  accessKey,
-		AppVersion: "1.2.3",
+		Type:             "register",
+		HostID:           id.hostID,
+		PublicKey:        base64.RawURLEncoding.EncodeToString(id.pub),
+		Signature:        base64.RawURLEncoding.EncodeToString(sig),
+		AccessKey:        accessKey,
+		AppVersion:       "1.2.3",
+		SupportsIPLookup: requestClientIP,
 	}
 	if err := conn.WriteJSON(reg); err != nil {
 		_ = conn.Close()
@@ -516,6 +522,138 @@ func TestEmbeddedWebShellPrecompressedGzipAndETag304(t *testing.T) {
 	}
 	if !bytes.Equal(mustGunzip(t, appBody), swJS) {
 		t.Fatalf("GET /app.js: decompressed body mismatch")
+	}
+}
+
+func TestShellAssetsEnforceNoCacheWithETagAcrossEmbeddedAndWebDir(t *testing.T) {
+	shellFiles := map[string][]byte{
+		"index.html":          []byte("<!doctype html><html><body>shell</body></html>"),
+		"boot.js":             []byte("console.log('boot');"),
+		"mux.js":              []byte("console.log('mux');"),
+		"native-transport.js": []byte("console.log('native');"),
+		"sw.js":               []byte("self.addEventListener('fetch', () => {});"),
+	}
+
+	// 1. EmbeddedWebFS mode: all shell assets serve Cache-Control: no-cache + ETag and 304 on If-None-Match.
+	fsMap := fstest.MapFS{}
+	for name, data := range shellFiles {
+		fsMap[name] = &fstest.MapFile{Data: data}
+	}
+	embeddedEnv := startTestRelay(t, Config{Open: true, EmbeddedWebFS: fsMap})
+
+	for _, reqPath := range []string{"/", "/index.html", "/boot.js", "/mux.js", "/native-transport.js", "/sw.js"} {
+		resp, err := http.Get(embeddedEnv.baseHTTP + reqPath)
+		if err != nil {
+			t.Fatalf("embedded GET %s: %v", reqPath, err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("embedded GET %s: status=%d", reqPath, resp.StatusCode)
+		}
+		if got := resp.Header.Get("Cache-Control"); got != "no-cache" {
+			t.Fatalf("embedded GET %s: expected Cache-Control=no-cache, got %q", reqPath, got)
+		}
+		etag := resp.Header.Get("ETag")
+		if etag == "" {
+			t.Fatalf("embedded GET %s: missing ETag", reqPath)
+		}
+
+		condReq, err := http.NewRequest(http.MethodGet, embeddedEnv.baseHTTP+reqPath, nil)
+		if err != nil {
+			t.Fatalf("embedded NewRequest %s: %v", reqPath, err)
+		}
+		condReq.Header.Set("If-None-Match", etag)
+		condResp, err := http.DefaultClient.Do(condReq)
+		if err != nil {
+			t.Fatalf("embedded conditional GET %s: %v", reqPath, err)
+		}
+		_ = condResp.Body.Close()
+		if condResp.StatusCode != http.StatusNotModified {
+			t.Fatalf("embedded conditional GET %s: expected 304, got %d", reqPath, condResp.StatusCode)
+		}
+		if got := condResp.Header.Get("Cache-Control"); got != "no-cache" {
+			t.Fatalf("embedded conditional GET %s: expected Cache-Control=no-cache, got %q", reqPath, got)
+		}
+	}
+
+	// 2. WebDir mode (including precompressed .gz variant): /, /boot.js, /mux.js, /native-transport.js, /sw.js
+	//    all serve Cache-Control: no-cache + ETag and 304 on If-None-Match.
+	webDir := t.TempDir()
+	for name, data := range shellFiles {
+		if err := os.WriteFile(filepath.Join(webDir, name), data, 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	var gzBuf bytes.Buffer
+	gzw := gzip.NewWriter(&gzBuf)
+	_, _ = gzw.Write(shellFiles["boot.js"])
+	_ = gzw.Close()
+	if err := os.WriteFile(filepath.Join(webDir, "boot.js.gz"), gzBuf.Bytes(), 0o644); err != nil {
+		t.Fatalf("write boot.js.gz: %v", err)
+	}
+
+	webDirEnv := startTestRelay(t, Config{Open: true, WebDir: webDir})
+	rawClient := &http.Client{
+		Transport: &http.Transport{DisableCompression: true},
+	}
+	t.Cleanup(rawClient.CloseIdleConnections)
+
+	for _, tc := range []struct {
+		path           string
+		acceptEncoding string
+	}{
+		{path: "/"},
+		{path: "/index.html"},
+		{path: "/boot.js"},
+		{path: "/boot.js", acceptEncoding: "gzip"},
+		{path: "/mux.js"},
+		{path: "/native-transport.js"},
+		{path: "/sw.js"},
+	} {
+		req, err := http.NewRequest(http.MethodGet, webDirEnv.baseHTTP+tc.path, nil)
+		if err != nil {
+			t.Fatalf("webDir NewRequest %s: %v", tc.path, err)
+		}
+		if tc.acceptEncoding != "" {
+			req.Header.Set("Accept-Encoding", tc.acceptEncoding)
+		}
+		resp, err := rawClient.Do(req)
+		if err != nil {
+			t.Fatalf("webDir GET %s: %v", tc.path, err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("webDir GET %s: status=%d", tc.path, resp.StatusCode)
+		}
+		if got := resp.Header.Get("Cache-Control"); got != "no-cache" {
+			t.Fatalf("webDir GET %s (ae=%q): expected Cache-Control=no-cache, got %q", tc.path, tc.acceptEncoding, got)
+		}
+		etag := resp.Header.Get("ETag")
+		if etag == "" {
+			t.Fatalf("webDir GET %s (ae=%q): missing ETag", tc.path, tc.acceptEncoding)
+		}
+
+		condReq, err := http.NewRequest(http.MethodGet, webDirEnv.baseHTTP+tc.path, nil)
+		if err != nil {
+			t.Fatalf("webDir conditional NewRequest %s: %v", tc.path, err)
+		}
+		if tc.acceptEncoding != "" {
+			condReq.Header.Set("Accept-Encoding", tc.acceptEncoding)
+		}
+		condReq.Header.Set("If-None-Match", etag)
+		condResp, err := rawClient.Do(condReq)
+		if err != nil {
+			t.Fatalf("webDir conditional GET %s: %v", tc.path, err)
+		}
+		_ = condResp.Body.Close()
+		if condResp.StatusCode != http.StatusNotModified {
+			t.Fatalf("webDir conditional GET %s: expected 304, got %d", tc.path, condResp.StatusCode)
+		}
+		if got := condResp.Header.Get("Cache-Control"); got != "no-cache" {
+			t.Fatalf("webDir conditional GET %s: expected Cache-Control=no-cache, got %q", tc.path, got)
+		}
 	}
 }
 
@@ -1156,9 +1294,61 @@ func openStandbySocket(t *testing.T, env *testRelayEnv, id testHostIdentity) *we
 	return conn
 }
 
+func TestIncomingClientIP(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		key     string
+		request bool
+		want    string
+	}{
+		{"private", "test-key", true, "127.0.0.1"},
+		{"legacy host", "test-key", false, ""},
+		{"open relay", "", true, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := startTestRelay(t, Config{Open: tt.key == "", AccessKey: tt.key})
+			id := newTestHostIdentity(t)
+			ctrl, _ := registerHostOptions(t, env, id, tt.key, tt.request)
+			defer ctrl.Close()
+			headers := http.Header{"X-Forwarded-For": {"203.0.113.1"}, "X-Real-Ip": {"203.0.113.2"}}
+			client, _, err := websocket.DefaultDialer.Dial(env.baseWS+"/v2/connect/"+id.hostID, headers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			var incoming IncomingMessage
+			if err := ctrl.ReadJSON(&incoming); err != nil {
+				t.Fatal(err)
+			}
+			if (incoming.ClientIPRef != "") != (tt.want != "") {
+				t.Fatal("unexpected address lookup availability")
+			}
+			if tt.want != "" {
+				checkIPLookup(t, ctrl, incoming.ClientIPRef, tt.want)
+			}
+		})
+	}
+}
+
+func checkIPLookup(t *testing.T, ctrl *websocket.Conn, ref, want string) {
+	t.Helper()
+	_ = ctrl.SetReadDeadline(time.Now().Add(2 * time.Second))
+	defer ctrl.SetReadDeadline(time.Time{})
+	if err := ctrl.WriteJSON(ClientIPMessage{Type: "get_client_ip", Ref: ref}); err != nil {
+		t.Fatal(err)
+	}
+	var reply ClientIPMessage
+	if err := ctrl.ReadJSON(&reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.Type != "client_ip" || reply.Ref != ref || reply.ClientIP != want {
+		t.Fatal("authenticated address lookup did not match the connection")
+	}
+}
+
 func TestStandbyPoolInstantPairingReplenishAndFallback(t *testing.T) {
 	env := startTestRelay(t, Config{
-		Open:              true,
+		AccessKey:         "test-key",
 		CDNBaseURL:        "https://cdn.example.com",
 		MaxStandbyPerHost: 2,
 	})
@@ -1198,7 +1388,7 @@ func TestStandbyPoolInstantPairingReplenishAndFallback(t *testing.T) {
 	defer offlineStandby.Close()
 	expectCloseCode(t, offlineStandby, CloseNotFound)
 
-	hostCtrl, reg := registerHost(t, env, id, "")
+	hostCtrl, reg := registerHostOptions(t, env, id, "test-key", true)
 	defer hostCtrl.Close()
 	if reg.StandbyPoolSize != 2 {
 		t.Fatalf("expected standbyPoolSize=2 in registered message, got %d", reg.StandbyPoolSize)
@@ -1241,7 +1431,7 @@ func TestStandbyPoolInstantPairingReplenishAndFallback(t *testing.T) {
 	}
 	pairLatency := time.Since(pairStart)
 	_ = c1.SetReadDeadline(time.Time{})
-	if clientPaired.Type != "paired" || clientPaired.CDNBaseURL != "https://cdn.example.com" {
+	if clientPaired.Type != "paired" || clientPaired.CDNBaseURL != "https://cdn.example.com" || clientPaired.ClientIPRef != "" {
 		t.Fatalf("unexpected client paired: %+v", clientPaired)
 	}
 
@@ -1251,7 +1441,7 @@ func TestStandbyPoolInstantPairingReplenishAndFallback(t *testing.T) {
 		t.Fatalf("read paired on standby host: %v", err)
 	}
 	_ = sb1.SetReadDeadline(time.Time{})
-	if hostPaired.Type != "paired" {
+	if hostPaired.Type != "paired" || hostPaired.ClientIPRef == "" {
 		t.Fatalf("unexpected standby host paired: %+v", hostPaired)
 	}
 	t.Logf("standby in-memory pair latency: %v", pairLatency)
@@ -1267,6 +1457,7 @@ func TestStandbyPoolInstantPairingReplenishAndFallback(t *testing.T) {
 		t.Fatalf("unexpected replenish_standby: %+v", replenish)
 	}
 
+	checkIPLookup(t, hostCtrl, hostPaired.ClientIPRef, "127.0.0.1")
 	// Bidirectional encrypted binary frames flow seamlessly across standby pair.
 	msgC2H := []byte{0x04, 0xaa, 0xbb, 0xcc}
 	if err := c1.WriteMessage(websocket.BinaryMessage, msgC2H); err != nil {

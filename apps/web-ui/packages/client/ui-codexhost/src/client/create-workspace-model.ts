@@ -5,10 +5,29 @@
  */
 import type { DirectoryListing } from "@deepseek-ai/dsh-api-remotes/client";
 import type { WorkspaceId, WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/client";
-import type { RemotePeerListDirsResult } from "@codexhost/shared-contracts";
+import {
+  workspaceRootPathKey,
+  type ProjectHarnessSelection,
+  type RemotePeerListDirsResult,
+} from "@codexhost/shared-contracts";
 import type { RemotePeerSummaryWithSsh } from "./ssh-peer-contracts.ts";
 
 export const LOCAL_HOST_TARGET = "local" as const;
+
+/** Harnesses that natively receive multi-folder additional directory permissions. */
+export const MULTI_ROOT_NATIVE_HARNESSES = [
+  { id: "codex", label: "Codex" },
+  { id: "claude-code", label: "Claude Code" },
+  { id: "antigravity", label: "Antigravity" },
+] as const;
+
+export interface WorkspaceSettingsResponse {
+  readonly workspaceId: string;
+  readonly title: string;
+  readonly rootPaths: string[];
+  readonly selection: ProjectHarnessSelection;
+  readonly harnesses: { readonly id: string; readonly name: string }[];
+}
 
 export type CreateWorkspaceHostTarget = typeof LOCAL_HOST_TARGET | string;
 
@@ -30,6 +49,8 @@ export interface UnifiedDirectoryListing {
   readonly homeDir?: string;
   readonly entries: readonly UnifiedDirectoryEntry[];
   readonly truncated?: boolean;
+  /** Drive roots of a Windows Host; absent elsewhere and from Hosts that do not report them. */
+  readonly drives?: readonly string[];
 }
 
 export interface DirectoryPathSegment {
@@ -112,7 +133,11 @@ export function splitDirectoryPathSegments(rawPath: string): DirectoryPathSegmen
 }
 
 export interface LocalWorkspaceCreator {
-  create(input: { path: string }): Promise<WorkspaceView>;
+  create(input: {
+    path: string;
+    rootPaths?: readonly string[];
+    title?: string;
+  }): Promise<WorkspaceView>;
   rename(workspaceId: WorkspaceId, title: string): Promise<WorkspaceView>;
   moveWorkspaceToSection?(workspaceId: WorkspaceId, sectionId: string | null): Promise<void>;
 }
@@ -163,6 +188,14 @@ export function resolveInitialHostTarget(
   return LOCAL_HOST_TARGET;
 }
 
+/** Return the parent directory of `rawPath`, or `undefined` when at root/empty. */
+export function parentDirectoryOf(rawPath: string | undefined): string | undefined {
+  if (!rawPath) return undefined;
+  const { segments } = splitDirectoryPathSegments(rawPath);
+  if (segments.length < 2) return undefined;
+  return segments[segments.length - 2]?.path;
+}
+
 /** Extract the final folder name from a POSIX or Windows path. */
 export function folderBasename(path: string): string {
   const trimmed = path.trim();
@@ -181,7 +214,9 @@ export function folderBasename(path: string): string {
 }
 
 /** Normalize a local `directoryPicker/list` response into the shared browser model. */
-export function normalizeLocalDirectoryListing(listing: DirectoryListing): UnifiedDirectoryListing {
+export function normalizeLocalDirectoryListing(
+  listing: DirectoryListing & { readonly drives?: readonly string[] },
+): UnifiedDirectoryListing {
   const parentCrumb =
     listing.crumbs.length >= 2 ? listing.crumbs[listing.crumbs.length - 2] : undefined;
   return {
@@ -194,6 +229,7 @@ export function normalizeLocalDirectoryListing(listing: DirectoryListing): Unifi
       hidden: entry.hidden,
     })),
     ...(listing.truncated !== undefined ? { truncated: listing.truncated } : {}),
+    ...(listing.drives !== undefined ? { drives: listing.drives } : {}),
   };
 }
 
@@ -209,6 +245,7 @@ export function normalizeRemoteDirectoryListing(
       name: entry.name,
       path: entry.path,
     })),
+    ...(result.drives !== undefined ? { drives: result.drives } : {}),
   };
 }
 
@@ -228,14 +265,23 @@ export function extractErrorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+/** Compare two ordered root folder lists using host-aware path identity. */
+export function sameRootPaths(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false;
+  return left.every(
+    (path, index) => workspaceRootPathKey(path) === workspaceRootPathKey(right[index]!),
+  );
+}
+
 /**
  * Check whether another local workspace already uses `title` (ignoring a workspace
- * that already owns `targetPath`, since adopting an existing path updates it idempotently).
+ * that already owns `targetPath` on create, or `excludeWorkspaceId` on edit).
  */
 export function hasLocalWorkspaceNameConflict(
   workspaces: readonly WorkspaceView[],
   title: string,
   targetPath?: string,
+  excludeWorkspaceId?: WorkspaceId,
 ): boolean {
   const trimmed = title.trim();
   if (!trimmed) return false;
@@ -244,10 +290,78 @@ export function hasLocalWorkspaceNameConflict(
     (workspace) =>
       workspace.remote === undefined &&
       workspace.title === trimmed &&
+      (excludeWorkspaceId === undefined || workspace.workspaceId !== excludeWorkspaceId) &&
       (normalizedTarget === undefined ||
         normalizedTarget === "" ||
         workspace.path !== normalizedTarget),
   );
+}
+
+/** Read or update unified local workspace settings via `workspace/settings`. */
+export async function callWorkspaceSettings(
+  request: {
+    workspaceId: WorkspaceId;
+    title?: string;
+    rootPaths?: readonly string[];
+    expectedRootPaths?: readonly string[];
+    selection?: ProjectHarnessSelection;
+  },
+  signal?: AbortSignal,
+): Promise<WorkspaceSettingsResponse> {
+  const method = "workspace/settings";
+  const response = await fetch(`api/${method}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      type: "client-request",
+      rpcId: globalThis.crypto?.randomUUID?.() ?? `workspace-settings-${Date.now()}`,
+      method,
+      payload: { args: { request } },
+    }),
+    ...(signal === undefined ? {} : { signal }),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const { result } = (await response.json()) as {
+    result:
+      { ok: true; value: WorkspaceSettingsResponse } | { ok: false; error: { message: string } };
+  };
+  if (!result.ok) throw new Error(result.error.message);
+  return result.value;
+}
+
+/** Atomically create a local multi-root workspace with optional custom name. */
+export async function createLocalMultiRootWorkspace(
+  creator: LocalWorkspaceCreator,
+  rootPaths: readonly string[],
+  customTitle?: string,
+  sectionId?: string,
+): Promise<LocalWorkspaceCreateOutcome> {
+  if (rootPaths.length <= 1) {
+    return createLocalWorkspaceWithTitle(creator, rootPaths[0] ?? "", customTitle, sectionId);
+  }
+  const trimmedTitle = customTitle?.trim() ?? "";
+  const workspace = await creator.create({
+    path: rootPaths[0]!,
+    rootPaths,
+    ...(trimmedTitle === "" ? {} : { title: trimmedTitle }),
+  });
+  let sectionMoveError: string | undefined;
+  if (
+    sectionId !== undefined &&
+    sectionId !== "" &&
+    typeof creator.moveWorkspaceToSection === "function"
+  ) {
+    try {
+      await creator.moveWorkspaceToSection(workspace.workspaceId, sectionId);
+    } catch (cause: unknown) {
+      sectionMoveError = extractErrorMessage(cause);
+    }
+  }
+  return {
+    workspace,
+    ...(sectionMoveError === undefined ? {} : { sectionMoveError }),
+  };
 }
 
 /**

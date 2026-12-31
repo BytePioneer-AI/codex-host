@@ -5,6 +5,7 @@ import {
   type IdleReleaseSettings,
   type LoadedSession,
 } from "@codexhost/shared-contracts";
+import type { HarnessOutput } from "@codexhost/harness-adapter";
 import type { ExternalThread } from "./external-thread-runtime.js";
 import type { DesktopRequestQueue } from "./desktop-request-queue.js";
 
@@ -38,6 +39,22 @@ export interface ReleaseIdleResult {
     readonly harnessId: string;
     readonly reason: LoadedSession["reason"];
   }>;
+}
+
+/** Output that reports on a finished Turn and must not postpone idle release. */
+export function isPassiveTelemetryOutput(output: HarnessOutput): boolean {
+  if (output.kind !== "event") return false;
+  switch (output.event.type) {
+    case "session.usage.changed":
+    case "session.accountCredits.changed":
+    case "usage.request":
+    case "usage.request.timing":
+    case "usage.history":
+    case "turn.suggestion":
+      return true;
+    default:
+      return false;
+  }
 }
 
 /** Host-only coordination. Native background work is judged by `canRelease` (via `HarnessSession.hasBackgroundWork`). */

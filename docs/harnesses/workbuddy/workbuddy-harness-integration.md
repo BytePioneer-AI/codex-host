@@ -67,6 +67,8 @@ WorkBuddy AI 5.8.4 的 macOS 安装包仅包含 `dist/codebuddy-lite-wb.mjs`，�
 
 ## 认证与数据隔离
 
+WorkBuddy 与 WorkBuddy CN 内置 CLI 在未登录时仍能完成 ACP `initialize` 握手，仅在 `session/new` 阶段返回 `authenticationRequired`。因此 `WorkBuddyAdapter.inspect({ purpose: "availability" })` 与完整检查共用同一次临时 `--no-session-persistence` ACP 会话探测（不发送 Prompt、不持久化会话），由原生 CLI 直接校验登录态并按 cwd 共享缓存，避免未登录时误报可用。
+
 直接运行内置 CLI 时，其内部默认值可能回退到 `~/.codebuddy`。插件不会沿用这一跨产品默认值：它只把所选发行的数据根覆盖（`WORKBUDDY_CONFIG_DIR` / `WORKBUDDYCN_CONFIG_DIR`）视为用户选择；没有该值时，各平台都使用所选发行的根（国际版 `~/.workbuddy-ai`，国内版 `~/.workbuddy`），随后强制传给子进程的 `WORKBUDDY_CONFIG_DIR` 与 `CODEBUDDY_CONFIG_DIR` 指向同一 WorkBuddy 根。这样即使普通 CodeBuddy 配置了自己的 `CODEBUDDY_CONFIG_DIR`，WorkBuddy 的历史、认证和设置也不会泄漏到该目录。WorkBuddy CLI 负责认证、原生设置、工具和 MCP 配置；codexhost 不保存、复制或推断其凭据。
 
 WorkBuddy CN 5.13.1 将登录文件迁移到国内版数据根下的 `auth/workbuddy-desktop.info`。启动国内版内置 CLI 时，若调用方没有指定 `CODEBUDDY_AUTH_FILE_PATH`，插件按产品快照相同的目录、文件类型和权限规则检查登录文件，仅向子进程传入路径。登录文件缺失但同名的 `.migrated` 或 `.logged-out` 标记通过检查时，仍传入新路径，避免退出登录后重新读取旧目录。没有迁移迹象时保留 CLI 默认行为。国际版和独立 CLI 不自动设置此变量。
@@ -101,6 +103,8 @@ ELECTRON_RUN_AS_NODE=1 \
 Session 的执行工作目录始终来自 Codex Desktop 传入的 `cwd`，包括 Desktop 选择的 worktree；配置根（国际版 `~/.workbuddy-ai`，国内版 `~/.workbuddy`）只是原生状态目录，不替代执行目录。历史文件使用 WorkBuddy 内置 CLI 的 `PathUtils.canonicalizeStorePath` / `compressPath` 规则：先解析工作目录的真实路径，再将 `/`、`\`、`:` 转为连字符、去除首尾连字符并合并连续连字符，保留大小写、点号、空格、下划线及 Unicode 字符。
 
 WorkBuddy Profile 声明该目录编码；历史读取、跨目录 Fork 的临时桥接和派生 locator 校验均使用同一规则。普通会话仍拒绝只存在于其他项目目录的文件，并逐条验证历史中的 cwd 和 Session 身份；不以全局搜索结果或跳过归属校验来容错。此规则来自原生文件存储实现，不是 ACP 承诺的存储协议，升级时应以原生目录样本回归验证。测试使用独立目录样本覆盖首条 Turn、恢复、路径别名、跨目录 Fork 和错误归属，避免用被测路径函数生成全部输入。
+
+Adapter 级 `readSnapshot(input)` 复用同一无状态 JSONL 投影直接冷读本地历史（按发行 profile 解析数据根、校验产品根与 `harnessId`），不启动 ACP 会话，供 Host 冷读与侧边会话只读历史使用。
 
 ## 动态产品快照与模型目录
 
@@ -143,11 +147,12 @@ WorkBuddy 插件复用经过验证的 CodeBuddy ACP Session 语义，但保持�
 | --- | --- |
 | Inspect、Create、多个 Turn、可写 Resume | 已实现。创建和恢复使用 WorkBuddy ACP Session；恢复校验 Harness 身份、cwd 与原生 Session 身份。 |
 | 流式文本、Reasoning 与工具 | 按 ACP 事件投影为公共 Item；工具调用、结果和原生权限请求保持同一调用身份。 |
+| 原生自动标题 | 共享 Session 把原生 `session_info_update` 标题发布为 `session.title.changed`，适配器声明 `nativeAutoTitle`。内置 CLI 只在 TTY 或 `CODEBUDDY_INCLUDE_TOPIC_MESSAGE` 下生成标题，插件为应用内置 CLI 传入该变量，见下节。 |
 | Cancel | 使用原生取消；取消后的连接恢复沿用 ACP Session 的进程重建与状态恢复约束，不能把仅收到取消回执当作新 Turn 已可用。 |
 | Model、Thinking、Permission Mode | 三个平台均保留 ACP 原生目录和自定义项。国际版仅有四档时按上文条件补入安装包候选，Windows 另合并产品配置明列的 CLI 模型。若 ACP 回显省略 `custom-local:` 前缀，切换时按所选 ID 区分同名自定义项和安装包模型。Thinking 和 Permission Mode 仍只使用 ACP 原生选项。 |
 | Question | 使用原生 interruption/question 流程映射到 Host Question；只调用公开会话支持的扩展。 |
-| Usage | 读取原生模型请求用量，上下文窗口沿用 ACP 当前会话预算，不替换为模型最大支持值。确认模型改变时旧上下文失效，累计用量保留；重复确认同一模型不清除其新用量。未实现账号总额度，也不把 credits 推断为美元。 |
-| Native history | 从隔离的 WorkBuddy 原生历史读取当前父链，保留持久化用户消息 ID；缺失、歧义、损坏或不完整状态不会伪装成成功。 |
+| Usage | 读取原生模型请求用量，上下文窗口沿用 ACP 当前会话预算，不替换为模型最大支持值。确认模型改变时旧上下文失效，累计用量保留；重复确认同一模型不清除其新用量。会话累计 `totalCredits` 对齐原生 CLI 的积分归属规则：原生模型请求与一跳挂在活动链上的 `model-usage` 镜像按 `conversationRequestId`（缺失时回退 `requestId`/`messageId`）和 `messageId` 去重，`credit-usage` 团队/工具行按请求 ID 与 `stageId` 去重并分别累加后保留两位小数；缺少 `credit` 的 BYOK 行不会清空已记录的积分，全链没有任何积分记录时不伪造 `0`。携带积分元数据（`codebuddy.ai/requestCredits` 或非美元 `cost.amount > 0`）的 `size: 0` `usage_update` 也会触发后台历史重读，且不覆盖已知上下文窗口。账号剩余 Credits 余额通过只读查询原生 `.info` 与 Billing 接口提供：个人版按原生 `getPersonalUsage` 拉取资源摘要、付费包与免费包三源（任一源请求失败或缺少 `data` 即整体失败；摘要缺少 `Packages` 时与原生一致按空包列表处理），余额取资源摘要 `Packages` 中正数 `CycleRemainCapacity` 之和，国内版纯免费账号跳过付费包查询（显式刷新仍核对），企业版查询 `/v2` 用量并支持 `limitNum: -1` 无限额度；余额以 `currency: "credits"` 表示原生积分数（不新增协议字段），不把 credits 推断为美元。不刷新 Token、不改写本地凭据，只向固定官方 origin 发送且不跟随重定向。 |
+| Native history | 从隔离的 WorkBuddy 原生历史读取当前父链，保留持久化用户消息 ID；缺失、歧义、损坏或不完整状态不会伪装成成功。只读展示与用量读取在同一段内跳过悬空父链接与自父/环重复记录（保证旧压缩或重试写入的自父行不会导致会话无法打开或被截成末尾几行）；Fork/修订派生、来源校验与回退校验仍对悬空父链接和父链环严格失败关闭。 |
 | Native subagents | 投影原生 Agent 子任务状态，并从同一 WorkBuddy 数据根读取受约束的只读子 Thread；派生 Session 会固定并复制已保留 Agent 结果引用的子 Transcript 前缀。这不等于获得 Desktop 私有任务或连接器。 |
 | Autonomous Turn | 国内 CLI 2.176.0 静态包含无需外部 Prompt 的后台 drain 与自主 Turn 开始/结束通知；共用 Session 已声明 `autonomousTurns.observe`，按受限实时观测接入：同一连接的公告至 `session_end` 为一轮，不分配 `nativeTurnRef`，不从历史推断终态或分组，重开后的历史可能与实时分组不同。仅静态核对内置 CLI，未真实触发后台任务。详见[能力清单](../../../packages/adapters/workbuddy-cn/CAPABILITIES.md#b12-原生依据与接入核对)。 |
 | Slash commands | 暴露固定且可安全映射的 `/compact` 与 `/init`。命令目录在 Adapter 与 Session 之间保持一致；会切换 Session、脱离当前 Thread 或依赖原生 UI 的命令不通过 Host 暴露。 |
@@ -159,19 +164,27 @@ WorkBuddy 插件复用经过验证的 CodeBuddy ACP Session 语义，但保持�
 
 上述“已实现”表示 Adapter 的协议和公共契约路径已接线，不表示本轮完成了认证后的付费在线验收。尤其是 Model 目录、权限名称、历史格式和子 Agent 事件仍须在已登录的目标账号与实际 WorkBuddy 版本上复核；运行时以原生响应为准，不把 2.137.1 的观察结果硬编码为永久产品能力。
 
+### 原生自动标题
+
+共享 CodeBuddy Session 收到带 `title` 的 `session_info_update` 时发布 `session.title.changed`，WorkBuddy 适配器随之声明 `nativeAutoTitle`，Web 等调用方据此跳过额外的 Codex 标题请求。内置 CLI 的 `SessionTitleService` 只在 `process.stdout.isTTY` 为真或设置了 `CODEBUDDY_INCLUDE_TOPIC_MESSAGE` 时才生成 `ai-title`；ACP 运行在管道上，所以插件为应用内置 CLI 传入 WorkBuddy Desktop 启动同一 CLI 时使用的 `CODEBUDDY_INCLUDE_TOPIC_MESSAGE=1`。显式覆盖的独立 CLI 不自动追加该变量。缺少该变量时 CLI 仍通过 `session_info_update` 上报标题，但内容只是首条用户 Prompt 原文，原生 jsonl 也没有 `ai-title` 记录。
+
+该变量在本版本同时启用 `TerminalTitleUpdater`；它在非 TTY 下不写入终端转义序列，精简包中也没有 `topic` 分析的调用点。旧版内置 CLI 未逐一复核；WorkBuddy 升级后若改变变量语义，需按“验证状态”中的方法复测。
+
 ### 原生自主 Turn
 
 WorkBuddy 内置 CLI 支持 unsolicited drain：原生空闲时因后台任务、cron 或协调者结果开始执行，先发 `session_info_update`，其 `_meta["codebuddy.ai/unsolicitedTurn"]` 带 `requestId` 与 `reason: "background_drain"`，最后以 `session_end` 结束。共享 Session 声明 `autonomousTurns.observe`，但 B12 仅受限支持实时观测：同一连接上的公告至终态区间归入一个 `input: []` 的公共自主 Turn。requestId 可复用或在 admission 中改变，不作为区间身份。原生区间已经结束、公共 Turn 仍在收尾时，后续区间独立暂存；真正未结束的区间再次收到公告才 fault。自主 Turn 占用 Session 时，新的 Host Turn 以 `sessionBusy` 拒绝；前台取消后的连接重建期间同样区分普通历史回放与显式公告的实时区间，开放区间在继续准入前登记并阻止新 prompt 下发，重建失败时清理候选连接的缓冲与交互等待。Host Runtime 区分前台准入中与已接纳的活动 Turn：自动出队因自主 Turn 占位收到明确 `sessionBusy` 拒绝时，保留队首不暂停并在自主 Turn 成功结束后自动推进一次，其余真实启动失败仍暂停队列。
 
 `session_end` 发出唯一实时终态：已请求取消则为 cancelled，否则以 succeeded 表示区间完成，不证明原生业务成功。自主 Turn 不读取历史来推断成功、身份或分组，也不分配 `nativeTurnRef`。这些终态带 `ephemeral: true`，由 Host 临时投影完成实时收尾和队列推进，不写入 Host Turn 身份映射；原生 Session 记录仍由原生存储保留。发送仅带 Session ID 的原生 `session/cancel` 前先验证目标 Turn 仍拥有原生执行权；已结算或已让位给自主区间的前台 Turn 返回 `invalidState`，不误取消下一自主轮。取消等待 `session_end` 以及取消后的连接重建均受 30 秒上限约束，超时或失败时按故障释放 Session，不长期停留在 `sessionBusy`。close/fault 沿用共享生命周期。已公告未结束的区间拥有 permission/question，等待自身公共 turnId 后发出交互；旧 Host prompt 的 finally 是否执行不改变归属。取消后到达的请求，以及等待公共身份时被取消的请求，都返回原生 cancelled，不重新发布交互。全部未释放区间、帧和等待交互元数据共享 2048 帧 / 4 MiB UTF-8 总额度，空区间也占额度。
 
-只读历史保持原生行投影规则，不保存或恢复实时区间；重开会话后，自主输出按原生落盘展示，分组和终态可能与实时不同。前台 Turn 在观察到 drain 交叠时禁用无 `userMessageId` 的单轮回退，压缩确认也只消费可归属该前台 Turn 自身（含其前置压缩边、排除 drain 压缩）的落盘证据。
+只读历史按原生记录展示自主输出，不恢复实时区间，分组和终态可能与实时不同。只有含输入的新增 Turn 才能匹配前台请求。观察到 drain 交叠时，前台 Turn 禁用无 `userMessageId` 的单轮回退，压缩确认也只使用可归属该前台 Turn 自身的落盘证据（含其前置压缩边、排除 drain 压缩）。
 
 静态证据覆盖 WorkBuddy AI App 5.7.6（完整 bundle SHA-256 `76b75e8513c70f696148278cf5621cd0a9bc9a8105318a451fbed7e63bae38c5`）和 WorkBuddy App 5.11.3（`c4f1e9d05a51e1bc2e7db20cdcfb4b42875676dd5f8f9a701b4c40e8d458f5cf`）：均有公告/drain/终态路径，但隐藏通知复用 conversationRequestId、输入帧被省略，不足以可靠恢复每轮身份。没有启动 WorkBuddy 或真实触发后台任务、cron、取消；在线表现尚未验证。
 
 ### 原生历史续行
 
-共享历史投影在普通消息路径中将 `startsNewUserRequest: false` 视为当前 Turn 的续行，而非新的用户请求。`isMeta: true` 的内部行，以及正文完全由 `<system-reminder data-role="user-context">…</system-reminder>` 包装块和空白组成的行不进入用户输入；包装内引用 `<user_query>` 不改变这一判断。其他续行文本（包括原生 steer 的真实用户追加）保留在当前 Turn 的 input 中，不改变原生 Turn ID、checkpoint 或待完成工具的关联。`startsNewUserRequest: true` 仍创建新 Turn，即使同时带有 `isMeta: true`；正文中的 `<user_query>` 不覆盖续行元数据。未显式标记续行的 `isMeta` 用户行沿用普通历史用户行的开轮与文本展示规则，不推断它是否对应某个实时 drain 区间。本地命令与压缩记录继续使用各自的专用投影。这一历史读取行为不表示 Host 已支持发送 `turn.steer`。
+共享历史投影以 `providerData.__codebuddyInteractionType: "notification"` 识别原生通知。独立通知以 `input: []` 开轮，保留原生 Turn ID、checkpoint、工具和后续回复。用户粘贴相同的 `<task-notification>` 文本仍按普通输入展示。仅有 `isMeta: true` 的独立用户行也保留原文。
+
+普通消息中，`startsNewUserRequest: false` 表示当前 Turn 的续行。通知、`isMeta: true` 的内部续行，以及仅含 `<system-reminder data-role="user-context">…</system-reminder>` 包装块和空白的续行不进入用户输入。其他续行文本（包括原生 steer 追加）保留在当前 Turn 的 input 中，不改变原生 Turn ID、checkpoint 或待完成工具的关联。`startsNewUserRequest: true` 仍创建新 Turn，正文中的 `<user_query>` 不覆盖续行元数据。本地命令与压缩记录继续使用各自的专用投影。这一历史读取行为不表示 Host 已支持发送 `turn.steer`。
 
 取消生成可能留下参数尚未闭合的 `function_call`。同时标记 `status: incomplete`、`providerData.isPartialAborted: true` 和 `providerData.discard: true` 的调用仅作为原生父链节点保留，不解析参数，也不投影为已启动的工具；后续 Turn 仍可读取。缺少上述丢弃证据的无效参数仍按协议错误处理，不将损坏历史伪装为成功。
 
@@ -263,3 +276,5 @@ codexhost broker status --harness workbuddy
 2026-11-16，在 `0a673d3e8` 上通过真实插件工厂复现两版导入列表/解析、统计枚举/直接读取的外版根泄漏，以及持久化统计 source ID 越出所选根，共 10 条失败；FIFO 快照在有界子进程中超时。回归位于国内版 `test/data-consumers.test.ts` 与共用 WorkBuddy `test/nonregular-snapshot.test.ts`。修订将这些能力接到同一根校验，并在快照读取前确认普通文件；启动矩阵扩展到两版共 54 种，含 ephemeral、原生管理参数、独立 CLI 链接和同版不转发对照。上述均为受控文件验证，没有启动真实 CLI。
 
 2026-11-16，在 `3acf888f7` 上预热同一 observer 的父/子缓存，保持父历史不变，把根快照改为外版并追加子消息，两版的 `read` / `locate` 共 4 条拒绝断言失败。回归位于 `packages/adapters/codebuddy/test/workbuddy-root-cache.test.ts`；修订让缓存命中继续调用现有公共根解析，不增加身份规则、监听或缓存失效机制。该验证没有启动 CLI 或 Host。
+
+2026-12-25 在 Windows WorkBuddy AI 5.13.4（内置 CLI 2.185.0，lite-wb 单包，国际版）上通过真实 Adapter 启动路径验证原生自动标题：以 `hy4.1-flash` 创建 ACP Session 并发送只要求两字回复的 Prompt，CLI 日志依次出现 `[SessionTitleService] generating title`、`addHistory ... types=[ai-title]` 和 `AcpBroadcastService.broadcastSessionTitle`（connections=1），适配器收到 `session.title.changed`（`Request two-character acknowledgment`），原生 jsonl 新增对应 `ai-title` 记录，Turn 正常成功。同版本经 CodexHost 启动、未带该变量的会话没有 `ai-title` 记录，`session_info_update` 在 Turn 完成时上报的是首条 Prompt 原文。本次测试只使用免费模型、未使用工具或修改项目文件；旧版内置 CLI 与其他平台未复核。

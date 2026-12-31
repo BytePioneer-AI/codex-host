@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   createInstallationManager,
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
   fetchInstallationText,
   installationVersion,
   newerInstallationVersion,
@@ -70,7 +71,10 @@ export function createKimiInstallation(environment: NodeJS.ProcessEnv) {
       else {
         if (!(await nativeUpdaterAvailable()))
           throw new Error("Kimi native updater is unavailable");
-        await run(["__update_download", state.latestVersion, "--manual"], 300_000);
+        await run(
+          ["__update_download", state.latestVersion, "--manual"],
+          DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+        );
         await run(["--version"]);
       }
     },

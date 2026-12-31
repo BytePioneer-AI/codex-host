@@ -24,7 +24,10 @@ export function ToolGlyph({ tool }: { readonly tool: AnnotationTool }): ReactNod
           strokeLinejoin="round"
           aria-hidden="true"
         >
-          <path d="M5 4l6.5 16 2.6-5.9L20 11.5z" />
+          <path d="M18 11V6a2 2 0 0 0-4 0" />
+          <path d="M14 10V4a2 2 0 0 0-4 0v6" />
+          <path d="M10 10.5V6a2 2 0 0 0-4 0v8" />
+          <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.9-2.4L3.3 16a2 2 0 0 1 2.9-2.7L8 15" />
         </svg>
       );
     case "rect":
@@ -159,7 +162,8 @@ export function ToolGlyph({ tool }: { readonly tool: AnnotationTool }): ReactNod
 export function ActionGlyph({
   kind,
 }: {
-  readonly kind: "undo" | "redo" | "clear" | "copy" | "save" | "check" | "plus";
+  readonly kind:
+    "undo" | "redo" | "clear" | "copy" | "save" | "check" | "plus" | "zoomIn" | "zoomOut";
 }): ReactNode {
   switch (kind) {
     case "undo":
@@ -206,5 +210,36 @@ export function ActionGlyph({
       return <IconCheckOutlineRegular size={14} aria-hidden="true" />;
     case "plus":
       return <IconPlusOutlineRegular size={15} aria-hidden="true" />;
+    case "zoomIn":
+      return (
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          aria-hidden="true"
+        >
+          <path d="M5 12h14" />
+          <path d="M12 5v14" />
+        </svg>
+      );
+    case "zoomOut":
+      return (
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          aria-hidden="true"
+        >
+          <path d="M5 12h14" />
+        </svg>
+      );
   }
 }

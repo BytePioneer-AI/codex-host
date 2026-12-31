@@ -45,6 +45,7 @@ description: 审查 codexhost 的 Pull Request 或本地 diff 的正确性与边
 - **持久化与兼容**：触及 `mapping-store`、插件清单、配置格式、共享 RPC 或远端目录字段时，核对旧数据如何读取，并对照上个已发布 tag（`git show <tag>:...`）验证老版本客户端的前向/后向兼容性；涉及硬编码下载链接与 SHA-256 时实测验真。
 - **测试强度**：断言是否会在目标回归出现时失败，是否验证外部状态、事件或释放，而不是复述实现；是否走了真实入口（真实 Loader、插件加载、worker、子进程），而不是手工拼装。
 - **UI 底线与演示图**：涉及可见 UI 改动（Web / Desktop / Android / Renderer / Console）的 PR，对照 [DESIGN.md](../../../DESIGN.md) 检查底线（不使用原生 `<select>`、复用 `ui-primitives`、使用语义 token、亮暗色与 390px 移动端可用、无堆叠边框与 Unicode 字符图标），并确认 PR 描述中已附带脱敏演示图（截图或录屏）；无视觉变化的纯逻辑改动应注明 `No visual changes: <原因>`。
+- **交互流畅度与本地响应**：新增或改动设置页、侧栏列表、拖拽/滚动热路径或并发 RPC 时，对照 [performance-and-responsiveness.md](../../../docs/development/performance-and-responsiveness.md) 核对无 6 连接池队头阻塞、无切页失忆或凭据误落 `localStorage`、无阻塞首屏的公网/扫盘等待，以及无热路径强制回流。
 - **平台**：文件系统、路径、进程、环境变量相关改动，是否考虑 macOS / Windows / Linux（CI 的二级平台只跑平台敏感测试）。
 
 ## 报告

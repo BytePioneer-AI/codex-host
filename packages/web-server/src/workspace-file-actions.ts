@@ -6,20 +6,26 @@ import { open, realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, isAbsolute, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { RpcError } from "./transport.ts";
+import { workspaceRootPathKey } from "@codexhost/shared-contracts";
+import { requestOf } from "./store.ts";
+import { RpcError, type RpcContext, type RpcRegistry } from "./transport.ts";
+import type { ProjectAccess } from "./project-access.ts";
+import type { AccessTokenStore } from "./access-tokens.ts";
+import type { CredentialConnections } from "./auth.ts";
+import type { ChSessions } from "./ch-sessions.ts";
 
 const DOWNLOAD_TICKET_TTL_MS = 60_000;
-const MAX_DOWNLOAD_TICKETS = 256;
+const MAX_DOWNLOAD_TICKETS_PER_OWNER = 256;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
 const UNC_OR_DEVICE_PATH_PATTERN = /^[\\/]{2}/u;
 
 export interface WorkspaceDownloadGrant {
   readonly sessionId: string;
   readonly path: string;
+  readonly owner?: string;
 }
 
 interface StoredDownloadTicket extends WorkspaceDownloadGrant {
-  readonly owner: string | undefined;
   readonly expiresAt: number;
 }
 
@@ -32,19 +38,12 @@ export class WorkspaceDownloadTickets {
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  issue(input: { sessionId: string; path: string; owner?: string }): string {
+  issue(input: WorkspaceDownloadGrant): string {
     const current = this.now();
-    this.prune(current);
-    while (this.tickets.size >= MAX_DOWNLOAD_TICKETS) {
-      const oldest = this.tickets.keys().next().value;
-      if (oldest === undefined) break;
-      this.tickets.delete(oldest);
-    }
+    this.prune(current, input.owner);
     const token = randomBytes(32).toString("base64url");
     this.tickets.set(token, {
-      sessionId: input.sessionId,
-      path: input.path,
-      owner: input.owner,
+      ...input,
       expiresAt: current + DOWNLOAD_TICKET_TTL_MS,
     });
     return token;
@@ -57,7 +56,29 @@ export class WorkspaceDownloadTickets {
       this.tickets.delete(token);
       return undefined;
     }
-    return { sessionId: entry.sessionId, path: entry.path };
+    return {
+      sessionId: entry.sessionId,
+      path: entry.path,
+      ...(entry.owner !== undefined ? { owner: entry.owner } : {}),
+    };
+  }
+
+  /** Ticket-only requests bypass the normal auth gate, including its revocation tracking. */
+  redeem(
+    token: string,
+    response: ServerResponse,
+    tokens: AccessTokenStore | undefined,
+    connections: CredentialConnections,
+  ): WorkspaceDownloadGrant | undefined {
+    // Sync before lookup. A different Web process may even have reissued the same project.
+    if (this.tickets.has(token)) tokens?.sync();
+    const grant = this.resolve(token);
+    if (grant === undefined) {
+      response
+        .writeHead(401, { "content-type": "text/plain", "cache-control": "no-store" })
+        .end("download link expired");
+    } else if (grant.owner) connections.track(grant.owner, response);
+    return grant;
   }
 
   revokeOwner(owner: string): void {
@@ -66,10 +87,17 @@ export class WorkspaceDownloadTickets {
     }
   }
 
-  private prune(current: number): void {
+  private prune(current: number, owner?: string): void {
+    let oldest: string | undefined;
+    let count = 0;
     for (const [token, entry] of this.tickets) {
       if (entry.expiresAt <= current) this.tickets.delete(token);
+      else if (entry.owner === owner) {
+        oldest ??= token;
+        count++;
+      }
     }
+    if (oldest && count >= MAX_DOWNLOAD_TICKETS_PER_OWNER) this.tickets.delete(oldest);
   }
 }
 
@@ -157,6 +185,124 @@ function runLauncher(
   }).finally(() => clearTimeout(timeout));
 }
 
+export type WorkspaceFileOpener = (
+  path: unknown,
+  action?: "reveal",
+  application?: unknown,
+) => Promise<{ opened: true }>;
+
+export function isRemoteHostCaller(
+  context: Pick<RpcContext, "relay" | "auth" | "loopback">,
+): boolean {
+  return (
+    context.relay || (context.auth !== undefined ? !context.auth.local : context.loopback === false)
+  );
+}
+
+export interface LocalWorkspaceRootLookup {
+  get(workspaceId: string): { readonly remote?: unknown } | undefined;
+  rootPathsOf(workspaceId: string): readonly string[];
+}
+
+/**
+ * Open a registered local workspace root directory in the Host OS file manager.
+ * Rejects remote/relayed callers, remote or unknown workspaces, and any path
+ * that does not exactly match one of the workspace's registered root folders.
+ */
+export async function openRegisteredWorkspaceDirectory(
+  workspaces: LocalWorkspaceRootLookup,
+  args: Record<string, unknown>,
+  context: Pick<RpcContext, "relay" | "auth" | "loopback">,
+  openFile?: WorkspaceFileOpener,
+): Promise<{ opened: true }> {
+  if (isRemoteHostCaller(context)) {
+    throw new RpcError(
+      "workspace/open-unavailable",
+      "Remote connections cannot open Host folders.",
+    );
+  }
+  const request = requestOf<{ workspaceId?: unknown; path?: unknown }>(args);
+  if (typeof request.workspaceId !== "string" || request.workspaceId.trim().length === 0) {
+    throw new RpcError("gateway/bad-request", "A workspaceId is required.");
+  }
+  const workspaceId = request.workspaceId;
+  if (workspaceId.startsWith("remote-workspace:")) {
+    throw new RpcError(
+      "workspace/open-unavailable",
+      "Remote workspaces cannot be opened on the local Host.",
+    );
+  }
+  const workspace = workspaces.get(workspaceId);
+  if (!workspace) {
+    throw new RpcError("workspace/not-found", `Unknown local workspace ${workspaceId}`, {
+      workspaceId,
+    });
+  }
+  if (workspace.remote) {
+    throw new RpcError(
+      "workspace/open-unavailable",
+      "Remote workspaces cannot be opened on the local Host.",
+    );
+  }
+  const roots = workspaces.rootPathsOf(workspaceId);
+  if (roots.length === 0) {
+    throw new RpcError("workspace/open-unavailable", "Workspace has no registered local folder.");
+  }
+  let targetRoot: string;
+  if (request.path === undefined) {
+    targetRoot = roots[0]!;
+  } else {
+    if (typeof request.path !== "string") {
+      throw new RpcError("gateway/bad-request", "Invalid workspace folder path.");
+    }
+    const trimmed = request.path.trim();
+    if (
+      trimmed.length === 0 ||
+      CONTROL_CHAR_PATTERN.test(trimmed) ||
+      UNC_OR_DEVICE_PATH_PATTERN.test(trimmed)
+    ) {
+      throw new RpcError("gateway/bad-request", "Invalid workspace folder path.");
+    }
+    const normalizedInput =
+      process.platform === "win32" ? trimmed.replace(/^\/(?=[a-z]:[/\\])/iu, "") : trimmed;
+    if (UNC_OR_DEVICE_PATH_PATTERN.test(normalizedInput) || !isAbsolute(normalizedInput)) {
+      throw new RpcError("gateway/bad-request", "Invalid workspace folder path.");
+    }
+    const requestedKey = workspaceRootPathKey(resolve(normalizedInput));
+    const matched = roots.find((root) => workspaceRootPathKey(resolve(root)) === requestedKey);
+    if (matched === undefined) {
+      throw new RpcError(
+        "workspace/open-unavailable",
+        "Path is not a registered folder of this workspace.",
+      );
+    }
+    targetRoot = matched;
+  }
+  if (!openFile) {
+    throw new RpcError("workspace/open-unavailable", "The native launcher is unavailable.");
+  }
+  const resolvedRoot = resolve(targetRoot);
+  const info = await stat(resolvedRoot).catch(() => undefined);
+  if (!info?.isDirectory()) {
+    throw new RpcError(
+      "workspace/invalid-path",
+      "The workspace folder does not exist or is not a directory.",
+      { path: resolvedRoot },
+    );
+  }
+  return openFile(resolvedRoot, undefined, undefined);
+}
+
+export function registerWorkspaceDirectoryOpen(
+  rpc: Pick<RpcRegistry, "register">,
+  workspaces: LocalWorkspaceRootLookup,
+  openFile?: WorkspaceFileOpener,
+): void {
+  rpc.register("workspace/openDirectory", (args, context) =>
+    openRegisteredWorkspaceDirectory(workspaces, args, context, openFile),
+  );
+}
+
 export async function openWorkspaceFile(
   launcher: string,
   path: unknown,
@@ -171,15 +317,20 @@ export async function openWorkspaceFile(
       CONTROL_CHAR_PATTERN.test(application))
   )
     throw new RpcError("gateway/bad-request", "Invalid application identifier.");
-  if (action === "reveal") {
-    const info = await stat(target);
+  const info = await stat(target);
+  if (action === "reveal" || application === undefined) {
     if (!info.isFile() && !info.isDirectory())
       throw new RpcError(
         "gateway/bad-request",
-        "Only regular files and directories can be revealed.",
+        action === "reveal"
+          ? "Only regular files and directories can be revealed."
+          : "Only regular files and directories can be opened.",
       );
-  } else {
-    await requireRegularFile(target);
+  } else if (!info.isFile()) {
+    throw new RpcError(
+      "gateway/bad-request",
+      "Only regular files can be opened with a selected application.",
+    );
   }
   const args =
     action === "reveal"
@@ -190,7 +341,9 @@ export async function openWorkspaceFile(
   // DETACHED_PROCESS skips the console without passing SW_HIDE to Explorer.
   const opened =
     (await runLauncher(launcher, args, {
-      detached: process.platform === "win32" && action === "reveal",
+      detached:
+        process.platform === "win32" &&
+        (action === "reveal" || (application === undefined && info.isDirectory())),
     })) !== undefined;
   if (!opened)
     throw new RpcError(
@@ -246,6 +399,27 @@ export function parseFileApplications(value: unknown): WorkspaceFileApplication[
   });
 }
 
+export async function resolveLocalWorkspaceRoot(
+  sessions: Pick<ChSessions, "fileWorkspaceRoot" | "ensureLocalWorkspaceRoot">,
+  response: ServerResponse,
+  sessionId: string,
+): Promise<string | undefined> {
+  if (!sessionId) return undefined;
+  const cached = sessions.fileWorkspaceRoot(sessionId);
+  if (cached !== undefined) return cached;
+  const abort = new AbortController();
+  const abortOnClose = () => {
+    if (!response.writableEnded) abort.abort();
+  };
+  response.once("close", abortOnClose);
+  try {
+    await sessions.ensureLocalWorkspaceRoot(sessionId, abort.signal).catch(() => {});
+  } finally {
+    response.off("close", abortOnClose);
+  }
+  return sessions.fileWorkspaceRoot(sessionId);
+}
+
 export interface RemoteWorkspaceDownloadDelegate {
   issueDownloadTicket(
     response: ServerResponse,
@@ -263,6 +437,46 @@ export interface RemoteWorkspaceDownloadDelegate {
   ): Promise<boolean>;
 }
 
+function resolveLocalDownloadPath(
+  root: string | undefined,
+  path: string | null,
+): string | undefined {
+  if (
+    root === undefined ||
+    !path ||
+    CONTROL_CHAR_PATTERN.test(path) ||
+    UNC_OR_DEVICE_PATH_PATTERN.test(path)
+  ) {
+    return undefined;
+  }
+  const nativePath = process.platform === "win32" ? path.replace(/^\/(?=[a-z]:[/\\])/iu, "") : path;
+  if (UNC_OR_DEVICE_PATH_PATTERN.test(nativePath)) return undefined;
+  if (isAbsolute(nativePath)) return resolve(nativePath);
+  if (!root) return undefined;
+  return resolve(root, nativePath);
+}
+
+/** Verify the current target at issuance and redemption, even if a link changed in between. */
+async function localDownloadTarget(
+  response: ServerResponse,
+  workspace: (sessionId: string) => string | undefined | Promise<string | undefined>,
+  sessionId: string,
+  path: string | null,
+  project?: ProjectAccess,
+): Promise<string | undefined> {
+  const root = await workspace(sessionId);
+  if (response.destroyed || response.writableEnded) return;
+  const target = resolveLocalDownloadPath(root, path);
+  if (!target) {
+    response.writeHead(404).end();
+    return;
+  }
+  if (!project) return target;
+  const scoped = await project.resolveFile(sessionId, root, target);
+  if (!scoped) response.writeHead(403).end();
+  return scoped;
+}
+
 /** Issue a short-lived ticket scoped to one verified workspace file. */
 export async function issueWorkspaceDownloadTicket(
   response: ServerResponse,
@@ -272,6 +486,7 @@ export async function issueWorkspaceDownloadTicket(
   owner?: string,
   remote?: RemoteWorkspaceDownloadDelegate,
   request?: IncomingMessage,
+  project?: ProjectAccess,
 ): Promise<void> {
   response.setHeader("Cache-Control", "private, no-store");
   let sessionId = "";
@@ -284,23 +499,24 @@ export async function issueWorkspaceDownloadTicket(
     response.writeHead(400, { "content-type": "text/plain" }).end("invalid json");
     return;
   }
+  if (project && !project.includes(sessionId)) {
+    response.writeHead(403).end();
+    return;
+  }
   if (
     remote &&
     (await remote.issueDownloadTicket(response, sessionId, path, tickets, owner, request))
   ) {
     return;
   }
-  const root = await workspace(sessionId);
-  if (response.destroyed || response.writableEnded) return;
-  if (!root || !path || CONTROL_CHAR_PATTERN.test(path) || UNC_OR_DEVICE_PATH_PATTERN.test(path)) {
-    response.writeHead(404).end();
-    return;
-  }
+  const target = await localDownloadTarget(response, workspace, sessionId, path, project);
+  if (!target) return;
   let file;
   try {
-    file = await open(resolve(root, path), constants.O_RDONLY | constants.O_NONBLOCK);
+    file = await open(target, constants.O_RDONLY | constants.O_NONBLOCK);
     const meta = await file.stat();
     if (!meta.isFile()) throw new Error("not a regular file");
+    if (response.destroyed || response.writableEnded) return;
     const ticket = tickets.issue({
       sessionId,
       path,
@@ -355,26 +571,27 @@ export async function downloadWorkspaceFile(
   workspace: (sessionId: string) => string | undefined | Promise<string | undefined>,
   grant?: WorkspaceDownloadGrant,
   remote?: RemoteWorkspaceDownloadDelegate,
+  project?: ProjectAccess,
 ): Promise<void> {
   response.setHeader("Cache-Control", "private, no-store");
+  const sessionId = grant ? grant.sessionId : (url.searchParams.get("sessionId") ?? "");
+  if (project && !project.includes(sessionId)) {
+    response.writeHead(403).end();
+    return;
+  }
   if (remote && (await remote.downloadFile(request, response, url, grant))) {
     return;
   }
-  const sessionId = grant ? grant.sessionId : (url.searchParams.get("sessionId") ?? "");
   const path = grant ? grant.path : url.searchParams.get("path");
-  const root = await workspace(sessionId);
-  if (response.destroyed || response.writableEnded) return;
-  if (!root || !path || CONTROL_CHAR_PATTERN.test(path) || UNC_OR_DEVICE_PATH_PATTERN.test(path)) {
-    response.writeHead(404).end();
-    return;
-  }
+  const target = await localDownloadTarget(response, workspace, sessionId, path, project);
+  if (!target) return;
   let file;
   try {
-    // Match workspace preview: absolute paths may name files outside the cwd.
-    file = await open(resolve(root, path), constants.O_RDONLY | constants.O_NONBLOCK);
+    // Unscoped workspace previews also support absolute paths outside the cwd.
+    file = await open(target, constants.O_RDONLY | constants.O_NONBLOCK);
     const meta = await file.stat();
     if (!meta.isFile()) throw new Error("not a regular file");
-    const name = basename(path);
+    const name = basename(target);
     response.writeHead(200, {
       "Content-Type": "application/octet-stream",
       "Content-Disposition": formatAttachmentContentDisposition(name),

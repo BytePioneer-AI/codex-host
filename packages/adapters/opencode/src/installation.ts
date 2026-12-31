@@ -3,7 +3,9 @@ import { homedir } from "node:os";
 import path from "node:path";
 import {
   createInstallationManager,
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
   fetchInstallationText,
+  formatManualUpdateCommand,
   installationVersion,
   newerInstallationVersion,
   npmInstallation,
@@ -17,6 +19,7 @@ const NATIVE_MAJOR_UPGRADE_MESSAGE =
 
 export function createOpenCodeInstallation(environment: NodeJS.ProcessEnv, command?: string) {
   let update: ((version: string) => Promise<void>) | undefined;
+  let manualUpdateCommand: string | undefined;
   return createInstallationManager({
     async check() {
       const executable = resolveOpenCodeExecutable({
@@ -33,10 +36,12 @@ export function createOpenCodeInstallation(environment: NodeJS.ProcessEnv, comma
       let latestVersion: string;
       let canUpdate: boolean;
       update = undefined;
+      manualUpdateCommand = undefined;
       if (npm) {
         latestVersion = await npm.latest();
         canUpdate = npm.canUpdate;
         update = npm.canUpdate ? npm.update : undefined;
+        manualUpdateCommand = npm.manualUpdateCommand;
       } else {
         const latest = JSON.parse(
           await fetchInstallationText(
@@ -61,13 +66,14 @@ export function createOpenCodeInstallation(environment: NodeJS.ProcessEnv, comma
       const nativeMajorUpgrade = !npm && canUpdate && updateAvailable && majorV1ToV2;
       if (nativeMajorUpgrade) canUpdate = false;
       if (!npm && canUpdate) {
+        manualUpdateCommand = formatManualUpdateCommand(executable, ["upgrade"]);
         // Unknown/package-managed installs must not enter upgrade's interactive fallback.
         update = async (version) => {
           await runInstallationCommand(
             executable,
             ["upgrade", version, "--method", "curl"],
             environment,
-            300_000,
+            DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
           );
         };
       }
@@ -103,6 +109,7 @@ export function createOpenCodeInstallation(environment: NodeJS.ProcessEnv, comma
           : {}),
       };
     },
+    manualUpdateCommand: () => manualUpdateCommand,
     async update(state) {
       if (!state.canUpdate || !update) {
         throw new Error(

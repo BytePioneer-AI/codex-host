@@ -337,6 +337,24 @@ describe("Codex UI projector detached command Items", () => {
     ).toThrow("Host output follows the Turn terminal event");
   });
 
+  it("separates command ownership from blocking, including mixed detached commands", () => {
+    const projector = startedProjector();
+    const other = { ...command, itemId: hostItemIdSchema.parse("blocking") };
+    projector.project({ type: "item.detached", turnId, itemId: command.itemId, nonBlocking: true });
+    projector.project({ type: "item.started", turnId, item: other });
+    projector.project({ type: "item.detached", turnId, itemId: other.itemId });
+    projector.project({ type: "turn.completed", turnId, outcome: { status: "succeeded" } });
+    expect(projector.hasBlockingDetachedCommands).toBe(true);
+    projector.project({
+      type: "item.completed",
+      turnId,
+      snapshot: { item: other, outcome: { status: "succeeded" } },
+    });
+    expect(projector.hasBlockingDetachedCommands).toBe(false);
+    expect(projector.hasOpenDetachedCommands).toBe(true);
+    expect(projector.hasOpenDetachedItem(command.itemId)).toBe(true);
+  });
+
   it("expires hasOpenDetachedCommands after idle TTL and refreshes on incremental updates", () => {
     vi.useFakeTimers();
     try {

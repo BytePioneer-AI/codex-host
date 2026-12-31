@@ -1,7 +1,7 @@
 /** Optional Electron status presentation; the native shell owns actions and Web owns visible copy. */
 import {
   IconDownloadOutlineRegular,
-  IconLoadingOutlineRegular,
+  StateDot,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
@@ -33,10 +33,17 @@ function updateCopy(
     downloading: t("desktop.update.progress", { percent: state.percent ?? 0 }),
     verifying: t("desktop.update.verifying"),
     installing: t("desktop.update.installing"),
+    "waiting-for-idle": t("desktop.update.waitingForIdle", { count: state.waitingCount ?? 0 }),
     ready: t("desktop.update.ready"),
     error: t("desktop.update.retry"),
   };
   const label = labels[state.phase];
+  if (state.phase === "waiting-for-idle") {
+    return {
+      label,
+      detail: t("desktop.update.waitingForIdleDetail", { count: state.waitingCount ?? 0 }),
+    };
+  }
   if (state.phase === "checking" || state.phase === "verifying" || state.phase === "installing") {
     return { label, detail: state.version ?? label };
   }
@@ -98,6 +105,7 @@ export function DesktopUpdateIndicator({
   const label = failed ? retryLabel : copy.label;
   const error = failed || state?.phase === "error";
   const busy = opening || (state !== undefined && BUSY_PHASES.has(state.phase));
+  const spinning = busy || state?.phase === "waiting-for-idle";
   return (
     <Tooltip label={failed ? retryLabel : copy.detail} side="top">
       <button
@@ -112,8 +120,8 @@ export function DesktopUpdateIndicator({
         <span className={css.icon} aria-hidden="true">
           {error ? (
             <span className={css.errorDot} />
-          ) : busy ? (
-            <IconLoadingOutlineRegular className={css.spinner} size={14} />
+          ) : spinning ? (
+            <StateDot state="ongoing" size={14} inheritColor />
           ) : (
             <IconDownloadOutlineRegular size={14} />
           )}

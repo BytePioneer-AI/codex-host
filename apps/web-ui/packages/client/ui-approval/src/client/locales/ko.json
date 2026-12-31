@@ -1,0 +1,13 @@
+{
+  "allowOnce": "한 번만 허용",
+  "categoryFiles": "파일 편집",
+  "categoryPermission": "권한 요청",
+  "categoryTerminal": "터미널",
+  "collapse": "접기",
+  "detail.aria": "승인 상세 정보",
+  "escalation": "{toolName} 실행을 허용할까요?",
+  "expand": "펼치기",
+  "moreOptions": "승인 옵션",
+  "reject": "거부",
+  "waiting": "승인 대기 중"
+}

@@ -21,6 +21,7 @@
     "@codexhost/extension-backend": "0.0.0",
     "@codexhost/harness-adapter": "0.0.0",
     "@codexhost/harness-broker": "0.0.0",
+    "@codexhost/harness-discovery": "0.0.0",
     "@codexhost/harness-plugin-files": "0.0.0",
     "@codexhost/mapping-store": "0.0.0",
     "@codexhost/protocol-core": "0.0.0",
@@ -31,6 +32,7 @@
     "@deepseek-ai/cordis": "4.0.4",
     "@modelcontextprotocol/sdk": "1.30.0",
     "proper-lockfile": "^4.1.2",
+    "undici": "^8.10.0",
     "ws": "8.21.3",
     "yaml": "2.9.1"
   },

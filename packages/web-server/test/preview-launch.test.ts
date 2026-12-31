@@ -12,13 +12,14 @@ import { fakeTailscale } from "./support/tailscale.ts";
 
 const exec = promisify(execFile);
 
-it("removes inherited Host routing and Node injection but keeps the external client port, without changing the parent environment", () => {
+it("removes inherited Host routing and Node injection but keeps external client settings, without changing the parent environment", () => {
   const parent = {
     PATH: "/usr/bin",
     HOME: "/home/test",
     CODEX_HOME: "/home/test/.codex",
     ANTHROPIC_API_KEY: "test-credential",
     CODEXHOST_EXTERNAL_CLIENT_PORT: "4402",
+    CODEXHOST_CLIENT_EVENT_RETENTION_DAYS: "30",
     CODEXHOST_RUNTIME_TOKEN: "host-token",
     CODEXHOST_CODEX_COMMAND: "/unsafe/codex",
     CODEX_CLI_PATH: "/unsafe/shim",
@@ -38,6 +39,7 @@ it("removes inherited Host routing and Node injection but keeps the external cli
     CODEX_HOME: "/home/test/.codex",
     ANTHROPIC_API_KEY: "test-credential",
     CODEXHOST_EXTERNAL_CLIENT_PORT: "4402",
+    CODEXHOST_CLIENT_EVENT_RETENTION_DAYS: "30",
   });
   assert.deepEqual(parent, original);
   assert.equal(args[args.indexOf("--harness") + 1], "all");
@@ -63,6 +65,19 @@ it("keeps Web data under the selected Host unless explicitly overridden", () => 
     assert.equal(launch.args[launch.args.indexOf("--data") + 1], resolve("custom-host", "web"));
     const explicit = previewLaunch("/packed", { ...options, data: resolve("separate-web") }, {});
     assert.equal(explicit.args[explicit.args.indexOf("--data") + 1], resolve("separate-web"));
+  }
+});
+
+it("resolves relative preview data directories against the preview working directory", () => {
+  for (const options of [
+    { "ch-data": "custom-host" },
+    { "ch-control-directory": "custom-host/client-hosts" },
+  ]) {
+    const { args } = previewLaunch("/packed", options, {});
+    assert.equal(args[args.indexOf("--data") + 1], resolve("custom-host", "web"));
+    for (const key of ["ch-data", "ch-control-directory"] as const) {
+      if (options[key]) assert.equal(args[args.indexOf(`--${key}`) + 1], resolve(options[key]));
+    }
   }
 });
 

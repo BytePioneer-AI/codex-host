@@ -1,13 +1,56 @@
 import { WORKSPACE_CONTRACT_VERSION } from "@codexhost/shared-contracts";
 
 export { hasDisplacedAntigravityTurn } from "./antigravity-turn-repair.js";
+export { canOverwriteTitleSource, effectiveTitleSource } from "./title-source.js";
+export type { TitleSourceCarrier } from "./title-source.js";
 export { MappingStore, MappingStoreError } from "./mapping-store.js";
 export type {
   MappingStoreErrorCode,
   MappingStoreOptions,
   UpsertTurnMappingsMetadataBatch,
 } from "./mapping-store.js";
+export type { TurnMappingsCacheOptions, TurnMappingsCacheStats } from "./turn-mappings-cache.js";
 export type { ReadGroupMessagesOptions } from "./group-rooms.js";
+export { SchedulesStore } from "./schedules.js";
+export type { ListScheduleRunsOptions } from "./schedules.js";
+export { UiCardsStore } from "./ui-cards.js";
+export type {
+  MarkUiCardReceiptResult,
+  ReadUiCardAssetResult,
+  SaveUiCardAssetInput,
+  UiCardListFilter,
+  UiCardsStoreOptions,
+} from "./ui-cards.js";
+export {
+  ArtifactCasStore,
+  ArtifactsStore,
+  ArtifactsStoreError,
+  buildArtifactDiffFile,
+  computeLineDiffStats,
+  computeWorkspaceSyncState,
+  extractArtifactExcerpt,
+  inferArtifactMediaType,
+  isTextMediaType,
+  looksBinaryBuffer,
+  openArtifactsDatabase,
+  validateWorkspaceSyncRelPath,
+} from "./artifacts/index.js";
+export type {
+  ArtifactFileWriteInput,
+  ArtifactPatchInput,
+  ArtifactSharesListResult,
+  ArtifactSharesRemoveResult,
+  ArtifactStreamEventScopeInput,
+  ArtifactsStoreOptions,
+  CasPutResult,
+  CasReadSliceResult,
+  CreateArtifactInput,
+  DeleteArtifactCommentDraftResult,
+  ListArtifactCommentsInput,
+  RestoreArtifactVersionInput,
+  SweepArtifactsTrashResult,
+  UpdateArtifactInput,
+} from "./artifacts/index.js";
 export {
   delegationStatusSchema,
   storedDelegationRecordV1Schema,
@@ -26,6 +69,7 @@ export type {
   FindRecentDelegationInput,
   InjectedTurnPrefix,
   RebindSubagentSessionInput,
+  RemoveFailedTurnsInput,
   ReplaceReadySessionAfterLastTurnInput,
   ReplaceReadySessionInput,
   ReplaceReadySessionPrefixInput,

@@ -11,23 +11,19 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { Users } from "lucide-react";
+import { UsersGroupRoundedIcon } from "@solar-icons/react/linear";
 import { DEFAULT_GROUP_MAX_AGENT_HOPS } from "@codexhost/shared-contracts/group-chat";
 import { localizeHarnessPresentation } from "@codexhost/shared-contracts/constants";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import {
   harnessThinkingOptionIdSchema,
-  isKnownHarnessDefaultModel,
-  roleModelToSelectionKey,
   selectionKeyToRoleModel,
   type AgentRole,
   type GroupCreateMemberInput,
+  type GroupsCreateParams,
   type GroupMember,
   type GroupRoom,
-  type GroupUnmentionedPolicy,
   type HarnessPermissionModeId,
-  type RoleAccentColor,
-  type RoleAvatar as RoleAvatarRef,
 } from "@codexhost/shared-contracts";
 import type { ModelCatalog, ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
@@ -43,6 +39,7 @@ import {
   IconRefreshOutlineRegular,
   IconSearchOutlineRegular,
   IconWarningOutlineRegular,
+  Input,
   Modal,
   PermissionIconFullAccessRegular,
   RoleBadgeGlyph,
@@ -50,11 +47,11 @@ import {
   Switch,
   Tooltip,
   type SlidingTabOption,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
-import { roleModelDisplayLabel } from "../roles/role-model-speed.ts";
 import { groupsApi } from "./api.ts";
 import {
   isRemoteGroupPeerOffline,
@@ -70,7 +67,18 @@ import {
   reconcileDefaultHighestPermissionModes,
 } from "./group-editor-permissions.ts";
 import { PLAIN_HARNESS_ACCENT, resolveAccentHex, RoleBezelAvatar } from "./GroupAvatarStack.tsx";
+import { resolveCopiedDefaultMemberIndex, type GroupCreateSeed } from "./group-create-seed.ts";
+import {
+  harnessDisplayName,
+  roleModelDisplayName,
+  resolveThinkingEfforts,
+  resolveHarnessDefaultModelLabel,
+  type DraftMember,
+} from "./group-editor-draft.ts";
+export { resolveThinkingEfforts, resolveHarnessDefaultModelLabel } from "./group-editor-draft.ts";
 import { GroupMemberManagement } from "./GroupMemberManagement.tsx";
+import type { MemberOrder } from "./group-members.ts";
+import { GroupEditorLeaderBar } from "./GroupEditorLeaderBar.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import type { GroupStore } from "./store.ts";
 import {
@@ -91,30 +99,6 @@ import css from "./GroupEditorModal.module.css";
 
 type PickerTab = "roles" | "harnesses" | "existing";
 type HostScope = "local" | "all" | string;
-
-interface DraftMember {
-  readonly key: string;
-  readonly kind: "role" | "harness" | "existing";
-  readonly hostId?: string | undefined;
-  readonly hostDisplayName?: string | undefined;
-  readonly hostColor?: string | undefined;
-  readonly cwd?: string | undefined;
-  readonly roleSlug?: string | undefined;
-  readonly roleAvatar?: RoleAvatarRef | undefined;
-  readonly roleAccent?: RoleAccentColor | undefined;
-  readonly roleModelLabel?: string | undefined;
-  readonly harnessId?: string | undefined;
-  readonly harnessLabel?: string | undefined;
-  readonly threadId?: string | undefined;
-  readonly workspaceLabel?: string | undefined;
-  readonly defaultName: string;
-  readonly displayName: string;
-  readonly model?: string | undefined;
-  readonly thinkingOptionId?: string | undefined;
-  readonly permissionModeId?: HarnessPermissionModeId | undefined;
-  readonly permissionTouched?: boolean | undefined;
-  readonly worktree: boolean;
-}
 
 interface RemoteCatalogCacheEntry {
   readonly status: "idle" | "loading" | "ready" | "error";
@@ -154,6 +138,7 @@ function hostStateLabelKey(
 }
 
 export interface GroupEditorMemberManagementProps {
+  readonly memberOrder: MemberOrder;
   readonly groupStore: GroupStore;
   readonly sessionStatuses: SessionStatusSnapshot;
   readonly harnessLabelOf: (harnessId: string) => string;
@@ -170,6 +155,7 @@ export interface GroupEditorModalProps {
   readonly open: boolean;
   readonly mode: "create" | "add-member";
   readonly existingRoom?: GroupRoom | undefined;
+  readonly createSeed?: GroupCreateSeed | null;
   readonly memberManagement?: GroupEditorMemberManagementProps | undefined;
   readonly rolesStore: HostObservable<RolesPageStoreState>;
   readonly loadRoles: () => Promise<readonly AgentRole[]>;
@@ -185,17 +171,7 @@ export interface GroupEditorModalProps {
     | undefined;
   readonly loadSessionSummary?: ((sessionId: SessionId) => Promise<void>) | undefined;
   readonly loadMoreSessions?: (() => Promise<void>) | undefined;
-  readonly onCreateRoom?:
-    | ((input: {
-        title?: string;
-        defaultCwd?: string;
-        unmentionedPolicy: GroupUnmentionedPolicy;
-        allowAgentMentions: boolean;
-        maxAgentHops: number;
-        leaderMemberIndex?: number;
-        members: GroupCreateMemberInput[];
-      }) => Promise<unknown>)
-    | undefined;
+  readonly onCreateRoom?: ((input: GroupsCreateParams) => Promise<unknown>) | undefined;
   readonly onAddMembers?:
     | ((
         entries: ReadonlyArray<{ readonly key: string; readonly input: GroupCreateMemberInput }>,
@@ -218,46 +194,6 @@ function defaultLocalCwd(workspaces: WorkspaceSnapshot, sessions: SessionListSta
       ? undefined
       : localWorkspaces.find((item) => item.sessionIds.includes(activeSessionId));
   return activeWorkspace?.path ?? localWorkspaces[0]?.path ?? "";
-}
-
-function harnessDisplayName(catalog: ModelCatalog | null, harnessId: string): string {
-  return (
-    catalog?.groups.find((g) => g.id === harnessId)?.name ??
-    catalog?.failures?.find((f) => f.id === harnessId)?.name ??
-    catalog?.notInstalled?.find((n) => n.id === harnessId)?.name ??
-    harnessId
-  );
-}
-
-function roleModelDisplayName(
-  catalog: ModelCatalog | null,
-  harnessId: string,
-  model: string | undefined,
-): string | undefined {
-  const trimmed = model?.trim();
-  if (!trimmed) return undefined;
-  const group = catalog?.groups.find((g) => g.id === harnessId);
-  let key = trimmed;
-  try {
-    key = roleModelToSelectionKey(trimmed);
-  } catch {
-    /* display the raw Role model when unparseable */
-  }
-  return roleModelDisplayLabel(group?.models ?? [], key) ?? trimmed;
-}
-
-export function resolveThinkingEfforts(group: ModelProviderGroup, chosenModel: string) {
-  const target =
-    chosenModel.length > 0 ? group.models.find((m) => m.id === chosenModel) : group.models[0];
-  return target?.reasoning?.efforts ?? [];
-}
-
-export function resolveHarnessDefaultModelLabel(group: ModelProviderGroup): string | undefined {
-  if (!isKnownHarnessDefaultModel(group.id, group.defaultModelId)) return undefined;
-  const explicitLabel = group.defaultModelLabel?.trim();
-  if (explicitLabel) return explicitLabel;
-  const matched = group.models.find((m) => m.id === group.defaultModelId);
-  return matched?.name.trim() || group.defaultModelId?.trim() || undefined;
 }
 
 function nextUniqueDisplayName(
@@ -290,6 +226,7 @@ function GroupEditorModalContent({
   open,
   mode,
   existingRoom,
+  createSeed,
   memberManagement,
   rolesStore,
   loadRoles,
@@ -479,6 +416,7 @@ function GroupEditorModalContent({
   }, [permissionModes, draftCwdFor, draftHostIdFor]);
   const [leaderModeEnabled, setLeaderModeEnabled] = useState(false);
   const [leaderDraftKey, setLeaderDraftKey] = useState<string | null>(null);
+  const [lightweightModeEnabled, setLightweightModeEnabled] = useState(false);
   const leaderRadioGroupName = useId();
   const [submitting, setSubmitting] = useState(false);
   const [reviewedRemoteTargets, setReviewedRemoteTargets] = useState<string | null>(null);
@@ -520,17 +458,34 @@ function GroupEditorModalContent({
     if (!isRemoteRoom) {
       void loadRoles().catch(() => undefined);
     }
-    setTitle("");
+    setTitle(createSeed?.title ?? "");
     setDefaultCwd(
       mode === "add-member" && existingRoom
         ? existingRoom.defaultCwd
-        : defaultLocalCwd(workspacesSnapshot, sessionsSnapshot),
+        : (createSeed?.defaultCwd ?? defaultLocalCwd(workspacesSnapshot, sessionsSnapshot)),
     );
     setTab(isRemoteRoom ? "roles" : roleState.roles.length > 0 ? "roles" : "harnesses");
     setSearch("");
-    setSelected([]);
-    setLeaderModeEnabled(false);
-    setLeaderDraftKey(null);
+    const members: DraftMember[] =
+      createSeed?.members.map(({ roleSlug, roleSnapshot, displayName, harnessId }, copyIndex) => ({
+        key: `draft-${String(++draftSeq)}`,
+        copyIndex,
+        kind: roleSlug ? "role" : "harness",
+        roleSlug,
+        roleAvatar: roleSnapshot?.avatar,
+        roleAccent: roleSnapshot?.accentColor,
+        harnessId,
+        defaultName: displayName,
+        displayName,
+        // A copy must not inherit a prior Session's permissions or worktree.
+        permissionTouched: true,
+        worktree: false,
+      })) ?? [];
+    const leaderKey = createSeed ? members[createSeed.leaderIndex]?.key : undefined;
+    setSelected(members);
+    setLeaderModeEnabled(leaderKey !== undefined);
+    setLeaderDraftKey(leaderKey ?? null);
+    setLightweightModeEnabled(leaderKey !== undefined && createSeed?.lightweightMode === true);
     setSubmitting(false);
     setReviewedRemoteTargets(null);
     setError(null);
@@ -538,9 +493,29 @@ function GroupEditorModalContent({
     setLoadingMoreExisting(false);
     setRemoteHits({ query: "", loading: false, items: [] });
     requestedSummaryIdsRef.current.clear();
-    userTouchedWorkspaceRef.current = false;
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally reset only on open/target transition
-  }, [open, modalResetKey]);
+    userTouchedWorkspaceRef.current = createSeed !== null && createSeed !== undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally reset only on open/target/seed transition
+  }, [open, modalResetKey, createSeed]);
+
+  useEffect(() => {
+    if (createSeed == null || roleState.status !== "ready") return;
+    setSelected((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        if (item.copyIndex === undefined || item.kind !== "role") return item;
+        const role = roleState.roles.find((candidate) => candidate.slug === item.roleSlug);
+        if (!role || role.harnessId === item.harnessId) return item;
+        changed = true;
+        return {
+          ...item,
+          harnessId: role.harnessId,
+          permissionModeId: undefined,
+          permissionTouched: true,
+        };
+      });
+      return changed ? next : prev;
+    });
+  }, [createSeed, roleState.status, roleState.roles]);
 
   const activeRemoteReloadSeq =
     activeRemoteHostId !== undefined ? (remoteCatalogReloadByHost[activeRemoteHostId] ?? 0) : 0;
@@ -1353,12 +1328,12 @@ function GroupEditorModalContent({
           ...(!isRemoteRoom && item.hostId !== undefined ? { hostId: item.hostId } : {}),
         };
       }
-      const trimmedModel = (item.model ?? "").trim();
+      const model = item.model ?? "";
       const group = harnessGroupFor(itemHostId, item.harnessId);
-      const validEfforts = group ? resolveThinkingEfforts(group, trimmedModel) : [];
-      const rawThinking = (item.thinkingOptionId ?? "").trim();
-      const trimmedThinking =
-        rawThinking.length > 0 && validEfforts.some((effort) => effort.id === rawThinking)
+      const validEfforts = group ? resolveThinkingEfforts(group, model) : [];
+      const rawThinking = item.thinkingOptionId ?? "";
+      const thinkingOptionId =
+        rawThinking.trim().length > 0 && validEfforts.some((effort) => effort.id === rawThinking)
           ? rawThinking
           : "";
       return {
@@ -1367,9 +1342,9 @@ function GroupEditorModalContent({
         displayName,
         ...mixedRemoteFields,
         ...(item.permissionModeId ? { permissionModeId: item.permissionModeId } : {}),
-        ...(trimmedModel.length > 0 ? { model: selectionKeyToRoleModel(trimmedModel) } : {}),
-        ...(trimmedThinking.length > 0
-          ? { thinkingOptionId: harnessThinkingOptionIdSchema.parse(trimmedThinking) }
+        ...(model.trim().length > 0 ? { model: selectionKeyToRoleModel(model) } : {}),
+        ...(thinkingOptionId.length > 0
+          ? { thinkingOptionId: harnessThinkingOptionIdSchema.parse(thinkingOptionId) }
           : {}),
         ...(itemWorktreeAllowed && item.worktree ? { worktree: true } : {}),
       };
@@ -1410,8 +1385,15 @@ function GroupEditorModalContent({
   const confirmingRemoteTargets =
     remoteTargetReview !== null && reviewedRemoteTargets === remoteTargetReview;
 
+  const copiedRoleMissing = (item: DraftMember): boolean =>
+    item.copyIndex !== undefined &&
+    item.kind === "role" &&
+    roleState.status === "ready" &&
+    !roleState.roles.some((role) => role.slug === item.roleSlug);
+  const hasMissingRole = selected.some(copiedRoleMissing);
+
   const handleSubmit = async (): Promise<void> => {
-    if (submitting || remotePeerOffline) return;
+    if (submitting || remotePeerOffline || hasMissingRole) return;
     if (selected.length === 0) {
       setError(t("editor.membersRequired"));
       return;
@@ -1482,13 +1464,18 @@ function GroupEditorModalContent({
           effectiveLeaderKey !== null
             ? selected.findIndex((item) => item.key === effectiveLeaderKey)
             : -1;
+        const defaultIndex = resolveCopiedDefaultMemberIndex(createSeed, selected);
         await onCreateRoom({
           ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
           ...(trimmedCwd.length > 0 ? { defaultCwd: trimmedCwd } : {}),
-          unmentionedPolicy: "none",
-          allowAgentMentions: true,
-          maxAgentHops: DEFAULT_GROUP_MAX_AGENT_HOPS,
+          unmentionedPolicy: createSeed?.unmentionedPolicy ?? "none",
+          ...(defaultIndex === undefined || (defaultIndex === null && leaderIndex < 0)
+            ? {}
+            : { unmentionedMemberIndex: defaultIndex }),
+          allowAgentMentions: createSeed?.allowAgentMentions ?? true,
+          maxAgentHops: createSeed?.maxAgentHops ?? DEFAULT_GROUP_MAX_AGENT_HOPS,
           ...(leaderIndex >= 0 ? { leaderMemberIndex: leaderIndex } : {}),
+          ...(leaderIndex >= 0 && lightweightModeEnabled ? { lightweightMode: true } : {}),
           members: memberInputs,
         });
       } else if (mode === "add-member" && onAddMembers) {
@@ -1520,7 +1507,7 @@ function GroupEditorModalContent({
     : mode === "create"
       ? t("editor.createTitle")
       : t("editor.addTitle");
-  const canSubmit = !submitting && selected.length > 0 && !remotePeerOffline;
+  const canSubmit = !submitting && selected.length > 0 && !remotePeerOffline && !hasMissingRole;
   const worktreeNotice = useMemo(() => {
     switch (worktreeState.noticeKind) {
       case "projectless":
@@ -1611,7 +1598,7 @@ function GroupEditorModalContent({
               {t("editor.name")}
               <span className={css.optionalTag}>{t("editor.nameOptional")}</span>
             </span>
-            <input
+            <Input
               type="text"
               className={css.textInput}
               data-modal-autofocus
@@ -1658,48 +1645,25 @@ function GroupEditorModalContent({
             />
           </div>
 
-          <div
-            className={clsx(css.leaderModeBar, leaderModeEnabled && css.leaderModeBarActive)}
-            data-group-leader-bar=""
-          >
-            <div className={css.leaderModeCopy}>
-              <div className={css.leaderModeTitleRow}>
-                <span className={css.leaderModeTitle}>{t("editor.leaderMode")}</span>
-                <span className={css.optionalTag}>{t("editor.nameOptional")}</span>
-              </div>
-              <span className={css.leaderModeDesc}>{t("editor.leaderModeDesc")}</span>
-            </div>
-            <div className={css.leaderModeControls}>
-              {leaderModeEnabled && (
-                <span
-                  className={clsx(
-                    css.leaderModeStatus,
-                    effectiveLeaderDraft === undefined && css.leaderModeStatusMuted,
-                  )}
-                  data-group-leader-current=""
-                >
-                  {effectiveLeaderDraft !== undefined
-                    ? t("editor.leaderCurrent", {
-                        name:
-                          effectiveLeaderDraft.displayName.trim() ||
-                          effectiveLeaderDraft.defaultName,
-                      })
-                    : t("editor.leaderPickHint")}
-                </span>
-              )}
-              <span data-group-leader-toggle="">
-                <Switch
-                  checked={leaderModeEnabled}
-                  label={t("editor.leaderMode")}
-                  disabled={submitting}
-                  onChange={(checked) => {
-                    setLeaderModeEnabled(checked);
-                    if (!checked) setLeaderDraftKey(null);
-                  }}
-                />
-              </span>
-            </div>
-          </div>
+          <GroupEditorLeaderBar
+            leaderModeEnabled={leaderModeEnabled}
+            lightweightModeEnabled={lightweightModeEnabled}
+            leaderDisplayName={
+              effectiveLeaderDraft !== undefined
+                ? effectiveLeaderDraft.displayName.trim() || effectiveLeaderDraft.defaultName
+                : undefined
+            }
+            submitting={submitting}
+            onLeaderModeChange={(checked) => {
+              setLeaderModeEnabled(checked);
+              if (!checked) {
+                setLeaderDraftKey(null);
+                setLightweightModeEnabled(false);
+              }
+            }}
+            onLightweightModeChange={setLightweightModeEnabled}
+            t={t}
+          />
         </div>
       )}
 
@@ -1918,7 +1882,7 @@ function GroupEditorModalContent({
               <SlidingTabs
                 className={css.tabs}
                 variant="tray"
-                size="sm"
+                size="lg"
                 kind="tabs"
                 fullWidth
                 aria-label={t("editor.tab.roles")}
@@ -1930,19 +1894,17 @@ function GroupEditorModalContent({
                 }}
               />
             </div>
-            <div className={css.searchBox}>
-              <IconSearchOutlineRegular size={13} className={css.searchIcon} />
-              <input
-                type="search"
-                className={css.searchInput}
-                placeholder={t("editor.searchPlaceholder")}
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                onCompositionStart={ime.onCompositionStart}
-                onCompositionEnd={ime.onCompositionEnd}
-                onBlur={ime.onBlur}
-              />
-            </div>
+            <Input
+              type="search"
+              icon={<IconSearchOutlineRegular size={13} />}
+              className={css.searchInput}
+              placeholder={t("editor.searchPlaceholder")}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onCompositionStart={ime.onCompositionStart}
+              onCompositionEnd={ime.onCompositionEnd}
+              onBlur={ime.onBlur}
+            />
           </div>
 
           <div className={css.pickerList}>
@@ -2510,6 +2472,20 @@ function GroupEditorModalContent({
                   Boolean(item.workspaceLabel) &&
                   (!showDraftHostPill ||
                     item.workspaceLabel!.trim().toLowerCase() !== normalizedHostName);
+                const currentCopiedRole =
+                  item.copyIndex !== undefined && item.kind === "role"
+                    ? roleState.roles.find((role) => role.slug === item.roleSlug)
+                    : undefined;
+                const harnessLabel =
+                  item.harnessLabel ??
+                  harnessDisplayName(catalogForHost(itemHostId), item.harnessId ?? "codex");
+                const modelLabel = currentCopiedRole
+                  ? roleModelDisplayName(
+                      catalogForHost(itemHostId),
+                      currentCopiedRole.harnessId,
+                      currentCopiedRole.model,
+                    )
+                  : item.roleModelLabel;
                 const showDraftMetaRow =
                   showDraftHostPill || item.kind !== "harness" || showDraftWorkspaceTag;
                 const hasSecondaryRow = paramEntries.length > 0;
@@ -2648,19 +2624,19 @@ function GroupEditorModalContent({
                           </span>
                         )}
                         {item.kind !== "harness" && (
-                          <span className={css.headMetaHarness} title={item.harnessLabel}>
+                          <span className={css.headMetaHarness} title={harnessLabel}>
                             <RoleHarnessIcon
                               harnessId={item.harnessId ?? "codex"}
                               hostId={itemHostId}
                               size={11}
                               className={css.metaHarnessIcon}
                             />
-                            <span className={css.metaText}>{item.harnessLabel}</span>
+                            <span className={css.metaText}>{harnessLabel}</span>
                           </span>
                         )}
-                        {item.kind === "role" && item.roleModelLabel && (
-                          <span className={css.metaSubtleTag} title={item.roleModelLabel}>
-                            {item.roleModelLabel}
+                        {item.kind === "role" && modelLabel && (
+                          <span className={css.metaSubtleTag} title={modelLabel}>
+                            {modelLabel}
                           </span>
                         )}
                         {showDraftWorkspaceTag && item.workspaceLabel && (
@@ -2668,6 +2644,12 @@ function GroupEditorModalContent({
                             {item.workspaceLabel}
                           </span>
                         )}
+                      </div>
+                    )}
+
+                    {copiedRoleMissing(item) && (
+                      <div className={css.draftDirectory}>
+                        {t("editor.copiedRoleMissing", { role: item.roleSlug ?? "" })}
                       </div>
                     )}
 
@@ -2732,16 +2714,16 @@ function GroupEditorModalContent({
                   </div>
                   {existingMembers.length === 0 && selected.length === 0 ? (
                     <div className={css.rosterEmpty}>
-                      <Users
+                      <UiIcon
+                        icon={UsersGroupRoundedIcon}
                         size={28}
-                        strokeWidth={1.7}
                         className={css.rosterEmptyIcon}
-                        aria-hidden="true"
                       />
                       <p className={css.rosterEmptyText}>{t("editor.selectedEmpty")}</p>
                     </div>
                   ) : existingMembers.length > 0 ? (
                     <GroupMemberManagement
+                      memberOrder={memberManagement.memberOrder}
                       room={existingRoom}
                       members={existingMembers}
                       effectiveLeaderMemberId={memberManagement.effectiveLeaderMemberId}
@@ -2783,34 +2765,19 @@ function GroupEditorModalContent({
         </span>
         <div className={css.footerActions}>
           {isManageMode && selected.length === 0 ? (
-            <button
-              type="button"
-              className={css.submitButton}
-              disabled={submitting}
-              onClick={onClose}
-            >
+            <Button variant="primary" disabled={submitting} onClick={onClose}>
               {t("editor.doneButton")}
-            </button>
+            </Button>
           ) : (
             <>
-              <button
-                type="button"
-                className={css.cancelButton}
-                disabled={submitting}
-                onClick={onClose}
-              >
+              <Button variant="outline" disabled={submitting} onClick={onClose}>
                 {t("cancel")}
-              </button>
-              <button
-                type="button"
-                className={css.submitButton}
-                disabled={!canSubmit}
-                onClick={() => void handleSubmit()}
-              >
+              </Button>
+              <Button variant="primary" disabled={!canSubmit} onClick={() => void handleSubmit()}>
                 {remoteTargetReview !== null && !confirmingRemoteTargets && !submitting
                   ? t("editor.remoteWorkspaceReviewButton")
                   : primaryCtaLabel}
-              </button>
+              </Button>
             </>
           )}
         </div>

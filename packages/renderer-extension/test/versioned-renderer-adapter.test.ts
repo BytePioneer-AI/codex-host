@@ -641,6 +641,100 @@ describe("current Codex Renderer Agent adapter", () => {
     },
   );
 
+  it("forwards update preferences read and write through modelControl and rejects cleanly when disconnected", async () => {
+    const sendRequest = vi.fn(async (method: string, params: unknown) => {
+      if (method === "codexhost/update/preferences/get") {
+        return { backgroundStagingEnabled: true };
+      }
+      if (method === "codexhost/update/preferences/set") {
+        return params;
+      }
+      return {};
+    });
+    const requestTarget = {
+      hostId: "local",
+      sendRequest,
+      prewarmThreadStart: vi.fn(),
+      enqueueRequest: vi.fn(),
+    };
+    const policy = {
+      state: "ready" as const,
+      hostId: "local",
+      requestTarget: () => requestTarget,
+      select: vi.fn(() => true),
+      clear: vi.fn(async () => {}),
+    };
+    const route = { hostId: "local", manager: requestTarget, policy };
+    const fakeDocument = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      querySelector: vi.fn(),
+      documentElement: {},
+    };
+    const fakeWindow = {
+      get document() {
+        return fakeDocument;
+      },
+      __codexhostHostRoutingV1: {
+        hostIdForComposer: () => "local",
+        forComposer: () => route,
+        forHost: (id: string) => (id === "local" ? route : null),
+      },
+      dispatchEvent: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      setInterval: vi.fn(() => 1),
+      clearInterval: vi.fn(),
+    };
+    const priorWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const priorDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const priorCustomEvent = Object.getOwnPropertyDescriptor(globalThis, "CustomEvent");
+    Object.defineProperties(globalThis, {
+      window: { configurable: true, value: fakeWindow },
+      document: { configurable: true, value: fakeDocument },
+      CustomEvent: {
+        configurable: true,
+        value: class CustomEvent {
+          constructor(readonly type: string) {}
+        },
+      },
+    });
+
+    const adapter = installCurrentRendererAdapter();
+    try {
+      expect(adapter.modelControl?.readUpdatePreferences).toBeTypeOf("function");
+      expect(adapter.modelControl?.setUpdatePreferences).toBeTypeOf("function");
+      await expect(adapter.modelControl?.readUpdatePreferences?.()).resolves.toEqual({
+        backgroundStagingEnabled: true,
+      });
+      expect(sendRequest).toHaveBeenCalledWith("codexhost/update/preferences/get", {});
+      await expect(
+        adapter.modelControl?.setUpdatePreferences?.({ backgroundStagingEnabled: false }),
+      ).resolves.toEqual({ backgroundStagingEnabled: false });
+      expect(sendRequest).toHaveBeenCalledWith("codexhost/update/preferences/set", {
+        backgroundStagingEnabled: false,
+      });
+
+      adapter.dispose();
+      await expect(adapter.modelControl?.readUpdatePreferences?.()).rejects.toThrow(
+        "Renderer Model request manager is unavailable",
+      );
+      await expect(
+        adapter.modelControl?.setUpdatePreferences?.({ backgroundStagingEnabled: true }),
+      ).rejects.toThrow("Renderer Model request manager is unavailable");
+    } finally {
+      adapter.dispose();
+      for (const [name, descriptor] of [
+        ["window", priorWindow],
+        ["document", priorDocument],
+        ["CustomEvent", priorCustomEvent],
+      ] as const) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    }
+  });
+
   it("recognizes current-version policy readiness markers independently", () => {
     expect(isMainProcessTitlePolicyReady({ state: "ready" })).toBe(true);
     expect(isMainProcessTitlePolicyReady({ state: "installing" })).toBe(false);

@@ -4,11 +4,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { JsonObject, JsonValue } from "@codexhost/protocol-core";
 import {
   clientThreadSnapshotSchema,
+  isArchivedOfficialThread,
   jsonValueSchema,
   NATIVE_CODEX_GOAL_METHOD,
+  type ClientChannelCursor,
   type ClientInteraction,
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
+  type ComposerSuggestionParams,
   type GroupInteractionQuestionAnswer,
   type ThreadHandoffMetadata,
   type ThreadRoleSnapshot,
@@ -19,8 +22,12 @@ import { ItemDeltaOffsetTracker, type ClientChannelEvents } from "./client-chann
 import { ClientChannelRequestError } from "./client-channel-error.js";
 import { compactClientSnapshot } from "./client-snapshot-compaction.js";
 import {
+  canUseCodexApprovalPolicy,
   CODEX_APPROVE_FOR_ME_MODE,
+  CODEX_DANGER_FULL_ACCESS_PROFILE,
   codexApproveForMeSettings,
+  codexDangerFullAccessSettings,
+  isApprovalPolicyRejectionError,
   nativePermissionSettingsMatch,
 } from "./codex-runtime/native-permission-presets.js";
 import {
@@ -31,20 +38,26 @@ import {
   updateNativeThreadSettings,
 } from "./codex-runtime/native-thread-controls.js";
 import { requestNativeGoal } from "./codex-runtime/native-goal.js";
+import { ComposerSuggestions } from "./codex-runtime/composer-suggestions.js";
 import { sendNativeQueuedMessage } from "./native-queued-steering.js";
 import { submitNativeQueuedInput } from "./native-queued-input.js";
 import {
+  EPHEMERAL_TURNS_UNSUPPORTED_ERROR,
   FIRST_HISTORY_NOT_READY_MESSAGE,
   NativeFirstHistoryRead,
   firstHistoryPending,
+  isUnmaterializedTurnsError,
 } from "./native-first-history.js";
 import { NativeClientItems } from "./native-client-items.js";
+import { CHANGED_METHODS, RESUME_BEFORE } from "./native-client-request-policy.js";
+import {
+  NativeRealtimeVoice,
+  NativeRealtimeVoiceGate,
+} from "./codex-runtime/native-realtime-voice.js";
 import { NativeThreadProgress } from "./native-thread-progress.js";
 import { NATIVE_ASYNC_QUESTION_WINDOW, NativeAsyncQuestions } from "./native-async-questions.js";
-import {
-  nativeElicitationApproval,
-  nativeElicitationApprovalResponse,
-} from "./native-elicitation.js";
+import { browserOriginApproval, isPersistentBrowserOrigin } from "./native-elicitation.js";
+import { nativeInteraction, nativeResponse } from "./native-interactions.js";
 import { isNativeThreadActivityMethod } from "./native-thread-idle-release.js";
 
 export type NativeClientReply =
@@ -73,7 +86,14 @@ export interface NativeClientChannelDependencies {
   readonly events: ClientChannelEvents;
   readonly asyncQuestions?: NativeAsyncQuestions;
   refreshBeforeRequest?(): Promise<void> | undefined;
-  request(method: string, params: JsonObject): Promise<NativeClientReply>;
+  hasActiveOrPendingTurn?(threadId: string): boolean;
+  request(method: string, params: JsonObject, beforeSend?: () => void): Promise<NativeClientReply>;
+  /** Also reports the JSON-RPC id this connection sends, so `thread/sample` can be cancelled. */
+  requestWithId?(
+    method: string,
+    params: JsonObject,
+    onRequestId: (id: string | number) => void,
+  ): Promise<NativeClientReply>;
   respond(
     requestId: string | number,
     result: JsonValue,
@@ -101,6 +121,7 @@ export interface NativeClientChannelDependencies {
 }
 
 interface PendingNativeInteraction {
+  readonly checkingBrowserPolicy?: boolean;
   readonly requestId: string;
   readonly nativeRequestId: string | number;
   readonly threadId: string;
@@ -117,6 +138,7 @@ const isJsonObject = (value: unknown): value is JsonObject => isRecord(value);
 
 const requestKey = (id: string | number): string => JSON.stringify([typeof id, id]);
 const NATIVE_REQUEST_PREFIX = "codexhost:native-interaction:";
+const BROWSER_POLICY_TIMEOUT_MS = 2_000;
 
 function stringValue(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
@@ -140,11 +162,6 @@ function resultObject(reply: NativeClientReply): JsonObject | undefined {
 function resultThread(reply: NativeClientReply): JsonObject | undefined {
   const result = resultObject(reply);
   return result && isJsonObject(result.thread) ? result.thread : undefined;
-}
-
-function availableDecisions(params: Record<string, unknown>): string[] {
-  if (!Array.isArray(params.availableDecisions)) return ["accept", "decline"];
-  return params.availableDecisions.filter((value): value is string => typeof value === "string");
 }
 
 function relatedRelationFromNativeThread(
@@ -177,308 +194,11 @@ function relatedRelationFromNativeThread(
   return undefined;
 }
 
-function decisionLabel(decision: string): string {
-  switch (decision) {
-    case "accept":
-      return "Allow once";
-    case "acceptForSession":
-      return "Allow for session";
-    case "acceptWithExecpolicyAmendment":
-      return "Allow and remember";
-    case "decline":
-      return "Decline";
-    case "cancel":
-      return "Cancel";
-    default:
-      return decision;
-  }
-}
-
-function decisionEffect(decision: string): string {
-  switch (decision) {
-    case "accept":
-      return "allowOnce";
-    case "acceptForSession":
-      return "allowForSession";
-    case "acceptWithExecpolicyAmendment":
-      return "allowAlways";
-    case "decline":
-    case "cancel":
-      return "deny";
-    default:
-      return "unknown";
-  }
-}
-
-function approvalInteraction(
-  method: string,
-  params: JsonObject,
-): Pick<PendingNativeInteraction, "kind" | "interaction"> | undefined {
-  if (
-    method !== "item/commandExecution/requestApproval" &&
-    method !== "item/fileChange/requestApproval"
-  )
-    return undefined;
-  const decisions = availableDecisions(params);
-  const actions = decisions.map((id) => ({
-    id,
-    label: decisionLabel(id),
-    effect: decisionEffect(id),
-  }));
-  const command = stringValue(params.command);
-  const cwd = stringValue(params.cwd);
-  const description = [command, cwd ? `Working directory: ${cwd}` : undefined]
-    .filter(Boolean)
-    .join("\n\n");
-  const reason = stringValue(params.reason);
-  return {
-    kind: "approval",
-    interaction: {
-      type: "approval",
-      title:
-        reason ??
-        (method === "item/commandExecution/requestApproval"
-          ? "Allow command execution?"
-          : "Allow file changes?"),
-      ...(description ? { description } : {}),
-      subject: params,
-      actions,
-    },
-  };
-}
-
-function optionValue(value: unknown): string | undefined {
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean")
-    return String(value);
-  return undefined;
-}
-
-type ClientQuestion = Extract<ClientInteraction["interaction"], { type: "question" }>;
-type ClientQuestionItem = ClientQuestion["questions"][number];
-
-function nativeQuestions(params: JsonObject): ClientQuestion | undefined {
-  if (!Array.isArray(params.questions)) return undefined;
-  const questions: ClientQuestion["questions"] = [];
-  params.questions.forEach((value, index) => {
-    if (!isRecord(value)) return;
-    const id = stringValue(value.id) ?? `question-${index + 1}`;
-    const prompt = stringValue(value.question) ?? stringValue(value.header) ?? id;
-    const options = Array.isArray(value.options)
-      ? value.options.flatMap((option) => {
-          if (!isRecord(option)) return [];
-          const optionValueText =
-            optionValue(option.value) ?? optionValue(option.label) ?? optionValue(option.name);
-          if (!optionValueText) return [];
-          return [
-            {
-              value: optionValueText,
-              label: stringValue(option.label) ?? optionValueText,
-              ...(stringValue(option.description)
-                ? { description: stringValue(option.description) }
-                : {}),
-            },
-          ];
-        })
-      : [];
-    const question: ClientQuestionItem = options.length
-      ? {
-          type: "choice",
-          id,
-          prompt,
-          multiple: value.multiSelect === true,
-          allowOther: value.isOther === true,
-          options,
-        }
-      : {
-          type: "text",
-          id,
-          prompt,
-          ...(value.isSecret === true ? { secret: true } : {}),
-          ...(value.optional === true ? { optional: true } : {}),
-        };
-    questions.push(question);
-  });
-  return { type: "question", questions };
-}
-
-function schemaQuestions(params: JsonObject): ClientQuestion | undefined {
-  const schema = isRecord(params.requestedSchema) ? params.requestedSchema : undefined;
-  if (!schema || !isRecord(schema.properties)) return undefined;
-  const properties = schema.properties;
-  for (const value of Object.values(properties)) {
-    if (!isRecord(value)) return undefined;
-    if (value.type !== undefined && value.type !== "string") return undefined;
-    if (Array.isArray(value.enum) && value.enum.some((entry) => typeof entry !== "string"))
-      return undefined;
-  }
-  const required = new Set(
-    Array.isArray(schema.required)
-      ? schema.required.filter((value): value is string => typeof value === "string")
-      : [],
-  );
-  const questions: ClientQuestion["questions"] = [];
-  for (const [id, value] of Object.entries(properties)) {
-    if (!isRecord(value)) continue;
-    const prompt = stringValue(value.title) ?? stringValue(value.description) ?? id;
-    const enumValues = Array.isArray(value.enum)
-      ? value.enum.filter((entry): entry is string => typeof entry === "string")
-      : [];
-    const question: ClientQuestionItem = enumValues.length
-      ? {
-          type: "choice",
-          id,
-          prompt,
-          multiple: false,
-          allowOther: false,
-          ...(required.has(id) ? {} : { optional: true }),
-          options: enumValues.map((option) => ({ value: option, label: option })),
-        }
-      : {
-          type: "text",
-          id,
-          prompt,
-          ...(required.has(id) ? {} : { optional: true }),
-        };
-    questions.push(question);
-  }
-  return questions.length > 0 ? { type: "question", questions } : undefined;
-}
-
-function nativeInteraction(
-  method: string,
-  params: JsonObject,
-): Pick<PendingNativeInteraction, "kind" | "interaction"> | undefined {
-  const approval = approvalInteraction(method, params);
-  if (approval) return approval;
-  if (method === "item/tool/requestUserInput") {
-    // The browser question card has no masked-input contract.
-    if (
-      Array.isArray(params.questions) &&
-      params.questions.some((question) => isRecord(question) && question.isSecret === true)
-    )
-      return undefined;
-    const interaction = nativeQuestions(params);
-    return interaction ? { kind: "question", interaction } : undefined;
-  }
-  if (method === "mcpServer/elicitation/request") {
-    if (params.mode !== undefined && params.mode !== "form") return undefined;
-    const approval = nativeElicitationApproval(params);
-    if (approval) return { kind: "approval", interaction: approval };
-    const meta = isRecord(params._meta) ? params._meta : {};
-    if (meta.codex_approval_kind === "mcp_tool_call") return undefined;
-    const interaction = schemaQuestions(params);
-    return interaction ? { kind: "question", interaction } : undefined;
-  }
-  if (method === "item/permissions/requestApproval") return undefined;
-  return undefined;
-}
-
-function answersContent(value: unknown): JsonObject {
-  if (!isRecord(value)) return {};
-  const answers = isRecord(value.answers) ? value.answers : value;
-  return Object.fromEntries(
-    Object.entries(answers).flatMap(([id, answer]) => {
-      if (isRecord(answer) && Array.isArray(answer.answers)) {
-        return [[id, answer.answers.length === 1 ? answer.answers[0] : answer.answers]];
-      }
-      return [[id, answer]];
-    }),
-  ) as JsonObject;
-}
-
-function validMcpContent(params: JsonObject, content: JsonObject): boolean {
-  const schema = isRecord(params.requestedSchema) ? params.requestedSchema : undefined;
-  if (!schema || !isRecord(schema.properties)) return false;
-  const properties = schema.properties;
-  const required = Array.isArray(schema.required)
-    ? schema.required.filter((entry): entry is string => typeof entry === "string")
-    : [];
-  if (required.some((key) => !Object.hasOwn(content, key))) return false;
-  for (const [key, value] of Object.entries(content)) {
-    const definition = properties[key];
-    if (!isRecord(definition)) return false;
-    if (definition.type === "string" && typeof value !== "string") return false;
-    if (definition.type === "number" && typeof value !== "number") return false;
-    if (definition.type === "integer" && (!Number.isInteger(value) || typeof value !== "number"))
-      return false;
-    if (definition.type === "boolean" && typeof value !== "boolean") return false;
-    if (Array.isArray(definition.enum) && !definition.enum.some((entry) => Object.is(entry, value)))
-      return false;
-  }
-  return true;
-}
-
-function validatedDecision(pending: PendingNativeInteraction, value: JsonValue): JsonObject {
-  const allowed = availableDecisions(pending.params);
-  if (!isRecord(value)) throw new Error("Native approval response must be an object");
-  if (typeof value.decision === "string") {
-    if (!allowed.includes(value.decision))
-      throw new Error(`Native approval decision '${value.decision}' is not available`);
-    return value as JsonObject;
-  }
-  const action = typeof value.action === "string" ? value.action : undefined;
-  const content = isRecord(value.content) ? value.content : undefined;
-  const actionId = content && stringValue(content.actionId);
-  const decision = actionId ?? action;
-  if (!decision || !allowed.includes(decision))
-    throw new Error("Native approval response does not select an available decision");
-  return { decision };
-}
-
-function nativeResponse(pending: PendingNativeInteraction, value: JsonValue): JsonValue {
-  if (pending.method === "item/commandExecution/requestApproval") {
-    return validatedDecision(pending, value);
-  }
-  if (pending.method === "item/fileChange/requestApproval") {
-    return validatedDecision(pending, value);
-  }
-  if (pending.method === "mcpServer/elicitation/request" && pending.kind === "approval")
-    return nativeElicitationApprovalResponse(pending.params, value);
-  if (pending.method === "mcpServer/elicitation/request" && isRecord(value)) {
-    if (typeof value.action === "string") return value as JsonObject;
-    if (isRecord(value.answers)) {
-      const content = answersContent(value);
-      if (!validMcpContent(pending.params, content))
-        throw new Error("Native elicitation response does not match its schema");
-      return { action: "accept", content };
-    }
-  }
-  return value;
-}
-
 function turnIdFromPage(turn: unknown): string | undefined {
   if (!isRecord(turn) || typeof turn.id !== "string") return undefined;
   return turn.status === "inProgress" ? turn.id : undefined;
 }
 
-const RESUME_BEFORE = new Set([
-  "codexhost/thread/queue/send-now",
-  "turn/start",
-  "turn/steer",
-  "turn/interrupt",
-  "thread/revert",
-  "codexhost/thread/rewind",
-  "thread/queue/add",
-  "thread/queue/update",
-  "thread/queue/delete",
-  "thread/queue/reorder",
-  "thread/queue/start",
-]);
-const CHANGED_METHODS = new Set([
-  "thread/resume",
-  "thread/start",
-  "thread/name/set",
-  "thread/archive",
-  "thread/unarchive",
-  "thread/queue/add",
-  "thread/queue/update",
-  "thread/queue/delete",
-  "thread/queue/reorder",
-  "thread/queue/start",
-  "turn/start",
-  "turn/steer",
-  "turn/interrupt",
-]);
 interface NativeReadOptions {
   onRetry?: () => void;
   /** First-turn scope of one foreground snapshot; set only by `#snapshot`. */
@@ -487,6 +207,8 @@ interface NativeReadOptions {
 const EMPTY_ROLLOUT_ERROR =
   /^failed to (?:read thread|load thread history for thread ([^\s:]+)): thread-store internal error: failed to read session metadata ([\s\S]+): rollout at \2 is empty$/u;
 const LIST_TURNS_UNSUPPORTED_ERROR = "list_turns is not supported yet";
+const EPHEMERAL_QUEUE_UNSUPPORTED_ERROR = (threadId: string) =>
+  `ephemeral thread does not support queued submissions: ${threadId}`;
 const HISTORY_MATERIALIZATION_UNSUPPORTED_ERRORS = new Set([
   LIST_TURNS_UNSUPPORTED_ERROR,
   "paginated_threads is not supported yet",
@@ -497,6 +219,7 @@ const HISTORY_MATERIALIZATION_UNSUPPORTED_ERRORS = new Set([
 export class NativeClientChannel {
   readonly #host: NativeClientChannelDependencies;
   readonly #knownThreads = new Set<string>();
+  readonly #ephemeralThreads = new Set<string>();
   readonly #resumedThreads = new Set<string>();
   readonly #startedThreads = new Set<string>();
   readonly #configuration = new Map<string, ReturnType<typeof nativeThreadConfiguration>>();
@@ -516,6 +239,8 @@ export class NativeClientChannel {
   readonly #knownQueueEmpty = new Set<string>();
   readonly #items = new NativeClientItems();
   readonly #progress = new NativeThreadProgress();
+  readonly #voice = new NativeRealtimeVoice();
+  readonly #voiceGate: NativeRealtimeVoiceGate;
   readonly #deltaTracker = new ItemDeltaOffsetTracker();
   readonly #asyncQuestions: NativeAsyncQuestions;
   readonly #ownsAsyncQuestions: boolean;
@@ -531,25 +256,80 @@ export class NativeClientChannel {
   >();
   #generationToken = 0;
 
+  #suggestions: ComposerSuggestions;
+
   constructor(host: NativeClientChannelDependencies) {
     this.#host = host;
+    this.#voiceGate = new NativeRealtimeVoiceGate(
+      this.#voice,
+      this.#unconfirmedModes,
+      this.#startedThreads,
+      this.#changingMode,
+      this.#reverts,
+      this.#sending,
+      (method, params) => this.#dispatchRequest(method, params),
+    );
     this.#ownsAsyncQuestions = host.asyncQuestions === undefined;
     this.#asyncQuestions = host.asyncQuestions ?? new NativeAsyncQuestions();
+    this.#suggestions = new ComposerSuggestions({
+      publish: (suggestion) => this.#host.events.composerSuggestion(suggestion),
+      request: (method, params, onRequestId) =>
+        this.#sendSuggestionRequest(method, params, onRequestId),
+      isBusy: (threadId) =>
+        this.#sending.has(threadId) ||
+        this.#reverts.has(threadId) ||
+        [...this.#pending.values()].some((item) => item.threadId === threadId),
+    });
   }
 
   noteThread(threadId: string): void {
     this.#knownThreads.add(threadId);
   }
 
+  #noteEphemeral(threadId: string, ephemeral: unknown): void {
+    if (ephemeral === true) {
+      this.#ephemeralThreads.add(threadId);
+      this.#knownThreads.delete(threadId);
+    } else if (ephemeral === false) {
+      this.#ephemeralThreads.delete(threadId);
+    }
+  }
+
   observeMessage(value: JsonValue): void {
     if (!isRecord(value) || typeof value.method !== "string") return;
     const params = isRecord(value.params) ? (value.params as JsonObject) : {};
+    const threadId = threadIdFromParams(params);
+    if (threadId && value.method === "thread/started" && isRecord(params.thread)) {
+      this.#noteEphemeral(threadId, params.thread.ephemeral);
+    }
+    const statusUnloaded =
+      value.method === "thread/status/changed" &&
+      isRecord(params.status) &&
+      params.status.type === "notLoaded";
+    if (threadId && this.#ephemeralThreads.has(threadId)) {
+      if (value.method === "thread/deleted") {
+        this.#forgetThread(threadId);
+      } else if (value.method === "thread/closed" || statusUnloaded) {
+        this.#clearLoadedThreadState(threadId);
+        this.#lastConfirmedConfiguration.delete(threadId);
+        this.#ephemeralThreads.delete(threadId);
+      }
+      return;
+    }
+    if (
+      value.method === "thread/prediction/updated" ||
+      value.method === "thread/sample/textDelta"
+    ) {
+      this.#suggestions.observeMessage(value.method, params);
+      return;
+    }
+    this.#suggestions.observeMessage(value.method, params);
     this.#progress.observe(value);
     this.#items.observe(value.method, params);
     for (const listener of this.#settingsListeners) listener(value);
-    const threadId = threadIdFromParams(params);
     const asyncQuestionsChanged = this.#asyncQuestions.observe(value.method, params);
     if (threadId) {
+      this.#voice.observe(threadId, value.method, params);
       if (value.method === "thread/deleted") {
         const related = this.#relatedChildren.get(threadId);
         this.#forgetThread(threadId);
@@ -591,19 +371,8 @@ export class NativeClientChannel {
           this.#knownQueueEmpty.delete(threadId);
         }
       }
-      const statusUnloaded =
-        value.method === "thread/status/changed" &&
-        isRecord(params.status) &&
-        params.status.type === "notLoaded";
       if (value.method === "thread/closed" || statusUnloaded) {
-        this.#collaborationModes.delete(threadId);
-        this.#unconfirmedModes.delete(threadId);
-        this.#resumedThreads.delete(threadId);
-        this.#startedThreads.delete(threadId);
-        this.#configuration.delete(threadId);
-        this.#knownRuntimeStatus.delete(threadId);
-        this.#knownQueueEmpty.delete(threadId);
-        this.#deltaTracker.clearThread(threadId);
+        this.#clearLoadedThreadState(threadId);
       }
       const completedTurn =
         value.method === "turn/completed" && isRecord(params.turn) ? params.turn : undefined;
@@ -702,7 +471,12 @@ export class NativeClientChannel {
     if (!threadId) return;
     if (this.#pendingNativeIds.has(requestKey(value.id))) return;
     const publicId = `${NATIVE_REQUEST_PREFIX}${this.#generationToken}:${randomUUID()}`;
+    const checkingBrowserPolicy =
+      value.method === "mcpServer/elicitation/request" &&
+      interaction.kind === "approval" &&
+      isPersistentBrowserOrigin(params);
     this.#pending.set(publicId, {
+      checkingBrowserPolicy,
       requestId: publicId,
       nativeRequestId: value.id,
       threadId,
@@ -711,6 +485,27 @@ export class NativeClientChannel {
       ...interaction,
     });
     this.#pendingNativeIds.set(requestKey(value.id), publicId);
+    if (checkingBrowserPolicy) void this.#checkBrowserPolicy(publicId);
+  }
+
+  // Clients bind the menu on the first snapshot. Keep the request tracked while
+  // checking policy so resolution or a backend restart can still retire it.
+  async #checkBrowserPolicy(publicId: string): Promise<void> {
+    const requirements = await Promise.race([
+      this.#host
+        .request("configRequirements/read", {})
+        .then((reply) => resultObject(reply)?.requirements)
+        .catch(() => undefined),
+      delay(BROWSER_POLICY_TIMEOUT_MS, undefined, { ref: false }),
+    ]);
+    const pending = this.#pending.get(publicId);
+    if (!pending || pending.interaction.type !== "approval") return;
+    this.#pending.set(publicId, {
+      ...pending,
+      checkingBrowserPolicy: false,
+      interaction: browserOriginApproval(pending.interaction, requirements),
+    });
+    this.#host.events.changed(pending.threadId, pending.method);
   }
 
   #updateConfiguration(threadId: string, settings: JsonObject): void {
@@ -745,19 +540,25 @@ export class NativeClientChannel {
     }
   }
 
-  #forgetThread(threadId: string): void {
-    this.#knownThreads.delete(threadId);
-    this.#relatedChildren.delete(threadId);
+  #clearLoadedThreadState(threadId: string): void {
+    this.#collaborationModes.delete(threadId);
+    this.#unconfirmedModes.delete(threadId);
     this.#resumedThreads.delete(threadId);
     this.#startedThreads.delete(threadId);
     this.#configuration.delete(threadId);
-    this.#lastConfirmedConfiguration.delete(threadId);
-    this.#collaborationModes.delete(threadId);
-    this.#unconfirmedModes.delete(threadId);
-    this.#interactionErrors.delete(threadId);
     this.#knownRuntimeStatus.delete(threadId);
     this.#knownQueueEmpty.delete(threadId);
     this.#deltaTracker.clearThread(threadId);
+  }
+
+  #forgetThread(threadId: string): void {
+    this.#suggestions.forget(threadId);
+    this.#knownThreads.delete(threadId);
+    this.#ephemeralThreads.delete(threadId);
+    this.#relatedChildren.delete(threadId);
+    this.#lastConfirmedConfiguration.delete(threadId);
+    this.#interactionErrors.delete(threadId);
+    this.#clearLoadedThreadState(threadId);
     for (const pending of this.#pending.values()) {
       if (pending.threadId === threadId) this.#deletePending(pending.requestId);
     }
@@ -783,7 +584,8 @@ export class NativeClientChannel {
     const result = resultObject(reply) ?? {};
     const mode = nativeCollaborationMode(result);
     if (thread && typeof thread.id === "string") {
-      this.noteThread(thread.id);
+      this.#noteEphemeral(thread.id, thread.ephemeral);
+      if (!this.#ephemeralThreads.has(thread.id)) this.noteThread(thread.id);
       if (opensThread) this.#resumedThreads.add(thread.id);
       if (method === "thread/start") this.#startedThreads.add(thread.id);
       if (isRecord(thread.status) && typeof thread.status.type === "string") {
@@ -798,7 +600,7 @@ export class NativeClientChannel {
       }
     }
     if (threadId) {
-      this.noteThread(threadId);
+      if (!this.#ephemeralThreads.has(threadId)) this.noteThread(threadId);
       if (method === "thread/resume") this.#resumedThreads.add(threadId);
       if (method === "thread/queue/list") {
         if (Array.isArray(result.data) && result.data.length === 0) {
@@ -818,8 +620,12 @@ export class NativeClientChannel {
       }
       if (method === "turn/start" || method === "thread/queue/start") {
         this.#knownRuntimeStatus.set(threadId, "active");
+        this.#suggestions.invalidateThread(threadId);
       }
       if (method === "thread/archive" || method === "thread/unsubscribe") {
+        if (this.#ephemeralThreads.delete(threadId)) {
+          this.#lastConfirmedConfiguration.delete(threadId);
+        }
         this.#resumedThreads.delete(threadId);
         this.#startedThreads.delete(threadId);
         this.#knownRuntimeStatus.delete(threadId);
@@ -846,19 +652,52 @@ export class NativeClientChannel {
           ? "default"
           : undefined);
       if (resolvedMode) this.#collaborationModes.set(configuredThreadId, resolvedMode);
-      if (method === "thread/fork") this.#host.events.changed(configuredThreadId, method);
+      if (method === "thread/fork" && !this.#ephemeralThreads.has(configuredThreadId))
+        this.#host.events.changed(configuredThreadId, method);
     }
     if (method === "thread/list") {
       const data = resultObject(reply)?.data;
       if (Array.isArray(data)) {
         for (const item of data) {
           if (!isRecord(item) || typeof item.id !== "string") continue;
-          this.noteThread(item.id);
+          this.#noteEphemeral(item.id, item.ephemeral);
+          if (!this.#ephemeralThreads.has(item.id)) this.noteThread(item.id);
           const related = relatedRelationFromNativeThread(item);
           if (related) this.#relatedChildren.set(item.id, related);
         }
       }
     }
+  }
+
+  async composerSuggestion(input: ComposerSuggestionParams): Promise<NativeClientReply> {
+    if (input.action === "release") this.#suggestions.releaseConsumer(input.consumerId);
+    else if (input.action === "subscribe")
+      this.#suggestions.subscribe(input.threadId, input.consumerId);
+    else this.#suggestions.unsubscribe(input.threadId, input.consumerId);
+    return { result: {} };
+  }
+
+  async #sendSuggestionRequest(
+    method: string,
+    params: JsonObject,
+    onRequestId?: (id: string | number) => void,
+  ): Promise<NativeClientReply> {
+    const generation = this.#generationToken;
+    const refreshing = this.#host.refreshBeforeRequest?.();
+    if (refreshing) {
+      try {
+        await refreshing;
+      } catch {
+        return { error: { code: -32090, message: "Native Codex is unavailable" } };
+      }
+    }
+    if (generation !== this.#generationToken) throw new Error("Native generation changed");
+    const reply =
+      onRequestId !== undefined && this.#host.requestWithId !== undefined
+        ? await this.#host.requestWithId(method, params, onRequestId)
+        : await this.#host.request(method, params);
+    if (generation !== this.#generationToken) throw new Error("Native generation changed");
+    return reply;
   }
 
   async request(method: string, params: JsonObject): Promise<NativeClientReply> {
@@ -885,6 +724,8 @@ export class NativeClientChannel {
     options?: NativeReadOptions,
   ): Promise<NativeClientReply> {
     const threadId = threadIdFromParams(params);
+    const voiceGateReply = this.#voiceGate.request(method, params);
+    if (voiceGateReply) return voiceGateReply;
     if (method === "codexhost/thread/collaboration-mode/select") {
       if (!threadId || (params.mode !== "plan" && params.mode !== "default"))
         return { error: { code: -32602, message: "A Thread and a valid Codex mode are required" } };
@@ -941,6 +782,9 @@ export class NativeClientChannel {
     }
     if (method === "codexhost/thread/rewind") {
       const beforeTurnId = stringValue(params.beforeTurnId);
+      const expectedLastTurnId = stringValue(params.expectedLastTurnId);
+      if (params.expectedLastTurnId !== undefined && !expectedLastTurnId)
+        return { error: { code: -32602, message: "Invalid expectedLastTurnId" } };
       if (!threadId || !beforeTurnId) {
         return { error: { code: -32602, message: "threadId and beforeTurnId are required" } };
       }
@@ -959,7 +803,12 @@ export class NativeClientChannel {
       }
       this.#reverts.add(threadId);
       try {
-        return await this.#rewindThread(threadId, beforeTurnId, this.#generationToken);
+        return await this.#rewindThread(
+          threadId,
+          beforeTurnId,
+          expectedLastTurnId,
+          this.#generationToken,
+        );
       } finally {
         this.#reverts.delete(threadId);
       }
@@ -1065,6 +914,11 @@ export class NativeClientChannel {
       // A native Fork can still read history if it cannot restore the source subscription.
       if ("error" in resumed && !inheritForkModel) return resumed;
     }
+    if (threadId && (method === "thread/realtime/start" || method === "thread/realtime/stop")) {
+      return this.#voice.request(threadId, method, params, (method, input) =>
+        this.#host.request(method, input),
+      );
+    }
     if (method === "codexhost/thread/queue/send-now" && threadId && queueItemId) {
       return sendNativeQueuedMessage(
         (method, params) =>
@@ -1100,13 +954,36 @@ export class NativeClientChannel {
     }
     const approveForMe =
       method === "thread/start" && params.permissions === CODEX_APPROVE_FOR_ME_MODE;
+    let dangerFullAccess =
+      method === "thread/start" &&
+      params.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE &&
+      params.approvalPolicy === undefined;
+    if (dangerFullAccess) {
+      const requirements = await this.#host
+        .request("configRequirements/read", {})
+        .catch(() => undefined);
+      if (generation !== this.#generationToken) return stale();
+      if (
+        requirements &&
+        "result" in requirements &&
+        !canUseCodexApprovalPolicy(requirements.result, "never")
+      ) {
+        dangerFullAccess = false;
+      }
+    }
     const nativeParams = approveForMe
       ? { ...params, ...codexApproveForMeSettings }
-      : method === "thread/resume"
-        ? { ...params, excludeTurns: true }
-        : params;
+      : dangerFullAccess
+        ? { ...params, ...codexDangerFullAccessSettings }
+        : method === "thread/resume"
+          ? { ...params, excludeTurns: true }
+          : params;
     let reply = await this.#host.request(method, nativeParams);
     if (generation !== this.#generationToken) return stale();
+    if (dangerFullAccess && "error" in reply && isApprovalPolicyRejectionError(reply.error)) {
+      reply = await this.#host.request(method, params);
+      if (generation !== this.#generationToken) return stale();
+    }
     if (
       method === "thread/archive" &&
       threadId &&
@@ -1197,13 +1074,15 @@ export class NativeClientChannel {
       this.#startedThreads.delete(threadId);
     // A native Thread exists before its first user message materializes history.
     // Only that explicit initial-page response means empty history, not a failed read.
+    // Before the first send (`new`), an ephemeral refusal is also an empty history;
+    // other snapshots keep it as an error unless `thread/read` confirmed the Thread is ephemeral.
     if (
       initialTurnsPage &&
       threadId &&
       "error" in reply &&
-      reply.error.code === -32600 &&
-      reply.error.message ===
-        `thread ${threadId} is not materialized yet; thread/turns/list is unavailable before first user message`
+      isUnmaterializedTurnsError(threadId, reply.error, {
+        allowEphemeral: first?.mode === "new",
+      })
     )
       reply = { result: { data: [], nextCursor: null } };
     if (
@@ -1220,7 +1099,8 @@ export class NativeClientChannel {
         if (pending) pending.firstTurn = "started";
       }
       if (method === "thread/delete") this.#host.events.changed(threadId, "thread/deleted");
-      else if (CHANGED_METHODS.has(method)) this.#host.events.changed(threadId, method);
+      else if (CHANGED_METHODS.has(method) && !this.#ephemeralThreads.has(threadId))
+        this.#host.events.changed(threadId, method);
     }
     return reply;
   }
@@ -1317,6 +1197,7 @@ export class NativeClientChannel {
   async #rewindThread(
     threadId: string,
     beforeTurnId: string,
+    expectedLastTurnId: string | undefined,
     generation: number,
   ): Promise<NativeClientReply> {
     const stale = (): NativeClientReply => ({
@@ -1331,16 +1212,26 @@ export class NativeClientChannel {
       this.observeResponse("thread/resume", { threadId }, resumed);
       if ("error" in resumed) return resumed;
     }
+    const cursorBeforeRead = this.#host.events.cursor;
     const read = await this.#host.request("thread/read", { threadId, includeTurns: false });
     if (generation !== this.#generationToken) return stale();
     if ("error" in read) return read;
     const thread = resultThread(read);
+    const status = isRecord(thread?.status) ? thread.status.type : undefined;
+    // Codex can retain systemError even after a revert. Only a persisted failed tail
+    // can authorize explicit rewind, never an edit/resend or a count-based rollback.
+    const requiresFailedTail = status === "systemError";
     if (
       thread?.id !== threadId ||
       thread.parentThreadId ||
+      isArchivedOfficialThread(thread) ||
       thread.canAcceptDirectInput === false ||
-      !isRecord(thread.status) ||
-      thread.status.type !== "idle"
+      (status !== "idle" && !requiresFailedTail) ||
+      (requiresFailedTail &&
+        (thread.historyMode !== "paginated" ||
+          thread.canAcceptDirectInput !== true ||
+          thread.ephemeral !== false ||
+          relatedRelationFromNativeThread(thread)))
     ) {
       return {
         error: { code: -32081, message: "Cannot rewind a non-idle or read-only Codex Thread" },
@@ -1349,8 +1240,8 @@ export class NativeClientChannel {
     const queue = await this.#host.request("thread/queue/list", { threadId, limit: 1 });
     if (generation !== this.#generationToken) return stale();
     if ("error" in queue) return queue;
-    const queued = resultObject(queue)?.data;
-    if (!Array.isArray(queued) || queued.length > 0) {
+    const queued = resultObject(queue);
+    if (!Array.isArray(queued?.data) || queued.data.length > 0 || queued.nextCursor) {
       return {
         error: { code: -32081, message: "Clear pending queued messages before rewinding history" },
       };
@@ -1370,7 +1261,11 @@ export class NativeClientChannel {
       });
       if (generation !== this.#generationToken) return stale();
       if ("error" in listed) {
-        if (listed.error.code === -32601 && listed.error.message === LIST_TURNS_UNSUPPORTED_ERROR) {
+        if (
+          !requiresFailedTail &&
+          listed.error.code === -32601 &&
+          listed.error.message === LIST_TURNS_UNSUPPORTED_ERROR
+        ) {
           const full = await this.#host.request("thread/read", { threadId, includeTurns: true });
           if (generation !== this.#generationToken) return stale();
           if ("error" in full) return full;
@@ -1394,7 +1289,27 @@ export class NativeClientChannel {
       }
       const listedObj = resultObject(listed);
       const data = Array.isArray(listedObj?.data) ? listedObj.data : [];
+      if (requiresFailedTail && !cursor) {
+        const latest = data[0];
+        if (
+          !isRecord(latest) ||
+          latest.status !== "failed" ||
+          latest.id !== (expectedLastTurnId ?? beforeTurnId)
+        )
+          return {
+            error: { code: -32081, message: "Cannot confirm the latest failed Codex Turn" },
+          };
+      }
       for (const turn of data) {
+        if (
+          requiresFailedTail &&
+          (!isRecord(turn) ||
+            !stringValue(turn.id) ||
+            (turn.status !== "completed" &&
+              turn.status !== "interrupted" &&
+              turn.status !== "failed"))
+        )
+          return { error: { code: -32081, message: "Cannot confirm a finished Codex Turn" } };
         if (!isRecord(turn) || typeof turn.id !== "string") continue;
         if (turn.status === "inProgress") {
           return { error: { code: -32081, message: "Cannot rewind an in-progress Turn" } };
@@ -1412,20 +1327,27 @@ export class NativeClientChannel {
       cursor = nextCursor;
     }
 
-    if (!found || removedTurnIds.length === 0) {
+    if (!found || (expectedLastTurnId && removedTurnIds[0] !== expectedLastTurnId)) {
       return {
         error: {
           code: -32081,
-          message: "Rewind boundary changed; target Turn was not found",
+          message: "Rewind boundary changed; refresh conversation history",
         },
       };
     }
 
-    const numTurns = removedTurnIds.length;
-    let reply = await this.#host.request("thread/revert", { threadId, beforeTurnId });
-    if ("error" in reply && reply.error.code === -32601 && generation === this.#generationToken) {
-      // Fall back to thread/rollback only for legacy Codex runtimes lacking thread/revert.
-      reply = await this.#host.request("thread/rollback", { threadId, numTurns });
+    let reply: NativeClientReply;
+    if (requiresFailedTail) {
+      reply = await this.#revertFailedTail(threadId, beforeTurnId, generation, cursorBeforeRead);
+    } else {
+      reply = await this.#host.request("thread/revert", { threadId, beforeTurnId });
+      if ("error" in reply && reply.error.code === -32601 && generation === this.#generationToken) {
+        // Only idle legacy Codex runtimes can fall back to a count-based rollback.
+        reply = await this.#host.request("thread/rollback", {
+          threadId,
+          numTurns: removedTurnIds.length,
+        });
+      }
     }
     if (generation !== this.#generationToken) return stale();
     if ("error" in reply) return reply;
@@ -1451,6 +1373,46 @@ export class NativeClientChannel {
     }
     this.#host.events.changed(threadId, "thread/reverted");
     return reply;
+  }
+
+  async #revertFailedTail(
+    threadId: string,
+    beforeTurnId: string,
+    generation: number,
+    cursor: ClientChannelCursor,
+  ): Promise<NativeClientReply> {
+    // Replay changes since thread/read, then watch through the runtime's final send gate.
+    let changed = false;
+    const unsubscribe = this.#host.events.subscribe((event) => {
+      if (
+        event.type === "hello"
+          ? event.reset
+          : event.type === "changed" && event.threadId === threadId
+      )
+        changed = true;
+    }, cursor);
+    const check = () => {
+      if (
+        changed ||
+        generation !== this.#generationToken ||
+        !this.#resumedThreads.has(threadId) ||
+        this.#host.hasActiveOrPendingTurn?.(threadId)
+      )
+        throw new ClientChannelRequestError(
+          -32081,
+          "Codex Thread changed while checking the failed Turn",
+        );
+    };
+    try {
+      check();
+      return await this.#host.request("thread/revert", { threadId, beforeTurnId }, check);
+    } catch (error) {
+      if (error instanceof ClientChannelRequestError)
+        return { error: { code: error.code, message: error.message } };
+      throw error;
+    } finally {
+      unsubscribe();
+    }
   }
 
   async #selectCollaborationMode(
@@ -1578,7 +1540,7 @@ export class NativeClientChannel {
   interactions(threadId: string): ClientInteraction[] {
     const prefix = `${NATIVE_REQUEST_PREFIX}${this.#generationToken}:`;
     return [...this.#pending.values()]
-      .filter((pending) => pending.threadId === threadId)
+      .filter((pending) => pending.threadId === threadId && !pending.checkingBrowserPolicy)
       .map<ClientInteraction>((pending) => ({
         requestId: pending.requestId,
         threadId,
@@ -1695,20 +1657,23 @@ export class NativeClientChannel {
         if ("error" in read)
           throw new ClientChannelRequestError(read.error.code, read.error.message);
       }
-      const [read, turnsReply, queueReply, handoff, roleSnapshot] = await Promise.all([
+      const knownEphemeral = this.#ephemeralThreads.has(threadId);
+      const [read, rawTurnsReply, rawQueueReply, handoff, roleSnapshot] = await Promise.all([
         readPromise,
-        this.#request(
-          "thread/turns/list",
-          {
-            threadId,
-            limit: NATIVE_ASYNC_QUESTION_WINDOW,
-            sortDirection: "desc",
-            itemsView: "full",
-          },
-          firstHistory ? { firstHistory } : undefined,
-        ),
+        knownEphemeral
+          ? Promise.resolve<NativeClientReply>({ result: { data: [], nextCursor: null } })
+          : this.#request(
+              "thread/turns/list",
+              {
+                threadId,
+                limit: NATIVE_ASYNC_QUESTION_WINDOW,
+                sortDirection: "desc",
+                itemsView: "full",
+              },
+              firstHistory ? { firstHistory } : undefined,
+            ),
         !readOnly && extras?.includeQueue
-          ? nativeSendError
+          ? nativeSendError || knownEphemeral
             ? Promise.resolve<NativeClientReply>({ result: { data: [] } })
             : this.#request("thread/queue/list", { threadId })
           : Promise.resolve<NativeClientReply | undefined>(undefined),
@@ -1722,12 +1687,29 @@ export class NativeClientChannel {
         throw new Error("Native Codex did not return the requested Thread");
       if (typeof thread.modelProvider !== "string" || thread.modelProvider.length === 0)
         throw new Error("Native Codex Thread has no modelProvider");
+      const ephemeral = thread.ephemeral === true;
       const threadStatusType =
         isRecord(thread.status) && typeof thread.status.type === "string"
           ? thread.status.type
           : undefined;
-      if (threadStatusType !== undefined)
+      if (!ephemeral && threadStatusType !== undefined)
         this.#progress.observeSnapshotStatus(threadId, threadStatusType, progressRevision);
+      // Ephemeral native Threads never persist history or queues; ignore only those exact refusals.
+      const turnsReply: NativeClientReply =
+        ephemeral &&
+        "error" in rawTurnsReply &&
+        rawTurnsReply.error.code === -32600 &&
+        rawTurnsReply.error.message === EPHEMERAL_TURNS_UNSUPPORTED_ERROR
+          ? { result: { data: [], nextCursor: null } }
+          : rawTurnsReply;
+      const queueReply: NativeClientReply | undefined =
+        ephemeral &&
+        rawQueueReply &&
+        "error" in rawQueueReply &&
+        rawQueueReply.error.code === -32600 &&
+        rawQueueReply.error.message === EPHEMERAL_QUEUE_UNSUPPORTED_ERROR(threadId)
+          ? { result: { data: [] } }
+          : rawQueueReply;
       if ("error" in turnsReply)
         throw new ClientChannelRequestError(turnsReply.error.code, turnsReply.error.message);
       if (queueReply && "error" in queueReply)
@@ -1910,21 +1892,22 @@ export class NativeClientChannel {
   }
 
   observeThreadUnsubscribed(threadId: string): void {
+    this.#suggestions.forget(threadId);
     this.#progress.resetTransient(threadId);
-    this.#collaborationModes.delete(threadId);
-    this.#unconfirmedModes.delete(threadId);
-    this.#resumedThreads.delete(threadId);
-    this.#startedThreads.delete(threadId);
-    this.#configuration.delete(threadId);
-    this.#knownRuntimeStatus.delete(threadId);
-    this.#knownQueueEmpty.delete(threadId);
-    this.#deltaTracker.clearThread(threadId);
+    if (this.#ephemeralThreads.delete(threadId)) {
+      this.#lastConfirmedConfiguration.delete(threadId);
+    }
+    this.#clearLoadedThreadState(threadId);
   }
 
   resetGeneration(): void {
     const threads = [...this.#knownThreads];
     this.#generationToken += 1;
+    this.#suggestions.reset();
+    this.#voice.reset();
+    this.#voiceGate.reset();
     this.#knownThreads.clear();
+    this.#ephemeralThreads.clear();
     this.#resumedThreads.clear();
     this.#startedThreads.clear();
     this.#pending.clear();

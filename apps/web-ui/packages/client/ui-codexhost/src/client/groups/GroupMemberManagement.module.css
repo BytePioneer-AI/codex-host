@@ -105,6 +105,16 @@
   position: relative;
   flex: none;
   margin-top: 1px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: grab;
+}
+
+.avatarWrap:focus-visible {
+  outline: var(--dsw-hairline-width) solid var(--dsw-focus-ring-color);
+  outline-offset: 2px;
+  border-radius: var(--dsw-radius-pill);
 }
 
 .avatarStatusDot {
@@ -114,6 +124,7 @@
   width: 8px;
   height: 8px;
   border-radius: 999px;
+  corner-shape: round;
   border: 1.5px solid var(--dsw-alias-bg-layer-1);
   box-sizing: border-box;
 }
@@ -327,6 +338,7 @@
   width: 5.5px;
   height: 5.5px;
   border-radius: 50%;
+  corner-shape: round;
   flex: none;
   background: var(--ch-peer-dot-color);
 }
@@ -413,6 +425,7 @@
 }
 
 .statusPillNeedsYou {
+  font-variant-numeric: tabular-nums;
   background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 15%, transparent);
   color: var(--dsw-alias-state-warn-primary);
 }
@@ -560,6 +573,7 @@
   width: 2.5px;
   height: 2.5px;
   border-radius: 999px;
+  corner-shape: round;
   transform: translateY(-50%);
   background: color-mix(in srgb, var(--dsw-alias-label-tertiary) 38%, transparent);
   pointer-events: none;
@@ -599,18 +613,23 @@
   height: 24px;
   gap: 3px;
   padding: 0 5px;
-  border-radius: 6px;
-  border-color: transparent;
+  border-radius: var(--dsw-radius-xs);
+  border: 0;
   background: transparent;
+  box-shadow: none;
   color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   font-weight: 450;
-  line-height: 16px;
+  line-height: var(--dsw-font-xxs-12-line-height);
 }
 
-.section .inlineSelect button[aria-haspopup="listbox"]:hover:not(:disabled) {
-  border-color: transparent;
+.section
+  .inlineSelect
+  button[aria-haspopup="listbox"]:hover:not(:disabled):not(:focus-visible):not(
+    [aria-expanded="true"]
+  ) {
   background: var(--dsw-alias-interactive-bg-hover);
+  box-shadow: none;
   color: var(--dsw-alias-label-primary);
 }
 
@@ -766,6 +785,12 @@
 @media (pointer: coarse) {
   .avatarWrap {
     margin-top: 7px;
+  }
+
+  .avatarWrap::after {
+    content: "";
+    position: absolute;
+    inset: -7px;
   }
 
   .actionsGroup {

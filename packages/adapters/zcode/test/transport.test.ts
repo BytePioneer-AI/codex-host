@@ -376,6 +376,50 @@ if(method==='session/create')return reply(${JSON.stringify({
     },
   );
 
+  it("returns the catalog when ZCode tears down a deferred draft without acknowledging session/close", async () => {
+    const { root, options, appDir, log } = await fixture(`
+if(method==='session/create')return reply(${JSON.stringify({
+      protocol: { name: "ZCode Protocol", version: 1 },
+      session: {
+        sessionId: "draft",
+        workspace: { workspaceKey: "fixture", workspacePath: "fixture" },
+        title: "",
+        status: "idle",
+        mode: "build",
+        createdAt: 0,
+        updatedAt: 0,
+        sessionKind: "main",
+      },
+      settings: {
+        model: {
+          available: [{ ref: { providerId: "personal", modelId: "fixture" }, label: "Fixture" }],
+        },
+        thoughtLevel: { enabled: false, available: [] },
+        mode: { current: "build" },
+      },
+      projection: { status: "idle", contextUsed: 0, contextWindow: 0 },
+      messages: [],
+      runtime: {},
+    })});
+if(method==='session/close'){log({phase:'close-teardown'});return}reply(null);`);
+    const adapter = new ZcodeAdapter({
+      environment: options().environment,
+      app: appDir,
+      timeoutMs: 10_000,
+    });
+    try {
+      expect(await adapter.inspect({ cwd: root })).toMatchObject({
+        status: "ready",
+        catalog: { models: [{ label: "Fixture" }] },
+      });
+      await vi.waitFor(async () =>
+        expect((await log()).some((entry) => entry.phase === "close-teardown")).toBe(true),
+      );
+    } finally {
+      await adapter.close();
+    }
+  });
+
   it.skipIf(process.platform === "win32").each(["denied", "timeout", "key mismatch"])(
     "retries a Keychain %s only on a targeted re-detect, sharing concurrent probes",
     async (failure) => {
@@ -583,6 +627,57 @@ return reply(snapshot);}reply(null);`);
       ]);
     } finally {
       await transport.close();
+    }
+  });
+
+  it.each([
+    { code: -32603, message: "project.session-lineage-invalid", kind: "sessionNotFound" },
+    { code: -32603, message: "project.session-lineage-changed", kind: "nativeFailure" },
+    { code: -32004, message: "Session not found", kind: "sessionNotFound" },
+  ])(
+    "classifies JSON-RPC error $code ($message) as $kind without exposing the native message",
+    async ({ code, message, kind }) => {
+      const { options } = await fixture(`send({id,error:${JSON.stringify({ code, message })}})`);
+      const transport = await started(options());
+      try {
+        await expect(transport.request("resumeSession", { sessionId: "s" })).rejects.toMatchObject({
+          code: kind,
+          message: `ZCode rejected the operation (${code})`,
+        });
+      } finally {
+        await transport.close();
+      }
+    },
+  );
+
+  it("reports a resume rejected for an unpersisted deferred draft as sessionNotFound", async () => {
+    const { root, options, appDir } = await fixture(
+      `if(method==='session/resume')send({id,error:{code:-32603,message:'project.session-lineage-invalid'}});else reply(null)`,
+    );
+    const adapter = new ZcodeAdapter({ environment: options().environment, app: appDir });
+    try {
+      expect(
+        await adapter.open({
+          kind: "resume",
+          cwd: root,
+          environment: options().environment,
+          nativeRef: {
+            harnessId: "zcode",
+            formatVersion: 1,
+            nativeSessionId: "sess_unpersisted",
+            locator: { backend: "local-service", cwd: root },
+          },
+        }),
+      ).toEqual({
+        ok: false,
+        error: {
+          code: "sessionNotFound",
+          message: "ZCode rejected the operation (-32603)",
+          retryable: false,
+        },
+      });
+    } finally {
+      await adapter.close();
     }
   });
 
@@ -813,6 +908,21 @@ return reply(snapshot);}reply(null);`);
       });
     } finally {
       vi.useRealTimers();
+      await transport.close();
+    }
+  });
+
+  it("abandons a best-effort request without faulting the transport", async () => {
+    const { options } = await fixture("if(method==='session/close')return;reply({ok:true})");
+    const transport = await started(options({ timeoutMs: 1000 }));
+    try {
+      await expect(
+        transport.request("closeSession", { sessionId: "s" }, { timeoutMs: 25, softTimeout: true }),
+      ).rejects.toMatchObject({ code: "unavailable" });
+      await expect(transport.request("readSession", { sessionId: "s" })).resolves.toEqual({
+        ok: true,
+      });
+    } finally {
       await transport.close();
     }
   });

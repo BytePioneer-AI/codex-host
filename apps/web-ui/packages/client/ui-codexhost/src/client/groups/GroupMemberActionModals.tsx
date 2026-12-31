@@ -123,7 +123,6 @@ export function GroupMemberActionModals({
           <>
             <Button
               variant="outline"
-              size="sm"
               disabled={removingBusy}
               onClick={() => {
                 setRemoveError(null);
@@ -133,9 +132,8 @@ export function GroupMemberActionModals({
               {t("cancel")}
             </Button>
             <Button
-              variant="outline"
-              size="sm"
-              className={css.dangerTextBtn}
+              variant="primary"
+              className={css.dangerConfirmBtn}
               disabled={removingBusy}
               onClick={() => void confirmRemoveMember()}
             >
@@ -171,7 +169,6 @@ export function GroupMemberActionModals({
           resetAllResult !== null ? (
             <Button
               variant="primary"
-              size="sm"
               onClick={() => {
                 setResetAllResult(null);
                 onCloseResetAll();
@@ -183,7 +180,6 @@ export function GroupMemberActionModals({
             <>
               <Button
                 variant="outline"
-                size="sm"
                 disabled={resetAllBusy}
                 onClick={() => {
                   setResetAllError(null);
@@ -194,7 +190,6 @@ export function GroupMemberActionModals({
               </Button>
               <Button
                 variant="primary"
-                size="sm"
                 disabled={resetAllBusy}
                 onClick={() => void confirmResetAllMembers()}
               >

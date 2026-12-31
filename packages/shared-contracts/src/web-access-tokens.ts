@@ -19,6 +19,19 @@ export const webNetworkAccessUrlSchema = z
   })
   .strict();
 
+/** The two relay cards share one network URL kind but track separate connections. */
+export const webAccessRouteKindSchema = webNetworkAccessUrlSchema.shape.kind.or(
+  z.literal("self-hosted-relay"),
+);
+export type WebAccessRouteKind = z.infer<typeof webAccessRouteKindSchema>;
+export function webAccessRouteKind(
+  kind: WebNetworkAccessUrl["kind"],
+  relayKind: NonNullable<WebAccessState["relay"]>["kind"] | undefined,
+): WebAccessRouteKind {
+  return kind === "relay" && relayKind === "self-hosted" ? "self-hosted-relay" : kind;
+}
+export const webActiveRoutesSchema = z.array(webAccessRouteKindSchema);
+
 export const webTailscaleStateSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("not-installed") }),
   z.object({ status: z.literal("not-running") }),
@@ -82,6 +95,25 @@ export const webRelayConnectionErrorCodeSchema = z.enum([
 ]);
 export type WebRelayConnectionErrorCode = z.infer<typeof webRelayConnectionErrorCodeSchema>;
 
+export const webRelayV2NodeTierSchema = z.enum(["official"]);
+export type WebRelayV2NodeTier = z.infer<typeof webRelayV2NodeTierSchema>;
+
+export const webRelayV2NodeStatusSchema = z.enum(["healthy", "busy", "unavailable"]);
+export type WebRelayV2NodeStatus = z.infer<typeof webRelayV2NodeStatusSchema>;
+
+export const webRelayV2NodeSchema = z.object({
+  id: z.string().min(1).max(64),
+  url: z.string().min(1).max(1024),
+  region: z.string().max(64).optional(),
+  label: z.string().max(128).optional(),
+  tier: webRelayV2NodeTierSchema.optional(),
+  healthy: z.boolean().optional(),
+  accepting: z.boolean().optional(),
+  status: webRelayV2NodeStatusSchema.optional(),
+  rttMs: z.number().nonnegative().optional(),
+});
+export type WebRelayV2Node = z.infer<typeof webRelayV2NodeSchema>;
+
 export const webRelayStateSchema = z
   .discriminatedUnion("status", [
     z.object({
@@ -92,7 +124,7 @@ export const webRelayStateSchema = z
     z.object({
       status: z.literal("connecting"),
       protocol: webRelayProtocolSchema.optional(),
-      reason: z.enum(["full", "unreachable", "draining"]).optional(),
+      reason: z.enum(["full", "unreachable", "draining", "quota-draining"]).optional(),
       errorCode: webRelayConnectionErrorCodeSchema.optional(),
       httpStatus: z.number().int().min(100).max(599).optional(),
     }),
@@ -102,6 +134,8 @@ export const webRelayStateSchema = z
       url: z.string(),
       hostId: z.string().optional(),
       relayUrl: z.string().optional(),
+      nodeId: z.string().optional(),
+      nodeLabel: z.string().optional(),
       certificate: webRelayCertificateSchema.optional(),
     }),
     z.object({
@@ -166,12 +200,27 @@ export const webRelayNameSchema = z.string().regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,6
 export const webRelayKindSchema = z.enum(["official", "self-hosted"]);
 export type WebRelayKind = z.infer<typeof webRelayKindSchema>;
 
+/** Owner-visible metadata. A settings refresh must never return a project credential. */
+const webProjectLinkSchema = z.object({
+  id: z.string().min(1),
+  workspaceId: z.string().min(1),
+  title: z.string(),
+  lastConnectedAt: z.number().nullable(),
+  lastIp: z.string().nullable(),
+});
+export type WebProjectLink = z.infer<typeof webProjectLinkSchema>;
+
 /** What the connection page shows. */
 export const webAccessStateSchema = z
   .object({
     /** The access token other devices sign in with. */
     secret: z.string().min(1),
     lastUsedAt: z.number().nullable(),
+    /** Only the local owner can manage single-project links. */
+    projectSharing: z.boolean().optional(),
+    /** Requested by clients that support channel selection; null preserves automatic priority. */
+    projectLinkRoute: webAccessRouteKindSchema.nullable().optional(),
+    projectLinks: z.array(webProjectLinkSchema).optional(),
     /** Addresses for other devices; empty when Web listens only on this computer. */
     networkUrls: z.array(webNetworkAccessUrlSchema),
     /** Preview addresses for managed direct access; not usable until present in networkUrls. */
@@ -192,7 +241,11 @@ export const webAccessStateSchema = z
         v2OfficialWebEntryUrl: z.string().optional(),
         v2CustomUrl: z.string().optional(),
         v2CustomPin: z.string().optional(),
+        v2CustomServerVersion: z.string().optional(),
+        v2CustomRemoteSelfUpdateSupported: z.boolean().optional(),
+        v2LatestVersion: z.string().optional(),
         v2AccessKeyConfigured: z.boolean().optional(),
+        v2Nodes: z.array(webRelayV2NodeSchema).optional(),
         quotaUntil: z.string().optional(),
       })
       .strict()
@@ -202,3 +255,13 @@ export const webAccessStateSchema = z
 
 export type WebNetworkAccessUrl = z.infer<typeof webNetworkAccessUrlSchema>;
 export type WebAccessState = z.infer<typeof webAccessStateSchema>;
+
+export const webRelaySelfUpdateResultSchema = z
+  .object({
+    status: z.enum(["updating", "up-to-date"]),
+    currentVersion: z.string().optional(),
+    targetVersion: z.string().optional(),
+  })
+  .strict();
+
+export type WebRelaySelfUpdateResult = z.infer<typeof webRelaySelfUpdateResultSchema>;

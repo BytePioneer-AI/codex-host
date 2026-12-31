@@ -1,0 +1,895 @@
+/* Offline Office artifact preview (.docx editorial reader & .pptx 16:9 presentation stage) with pure --dsw-* tokens. */
+
+.stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  background: var(--dsw-alias-bg-base);
+  overflow: hidden;
+}
+
+/* ==================== Shared Top Strip ==================== */
+
+.topBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex: none;
+  min-height: 44px;
+  padding: 6px 14px;
+  box-sizing: border-box;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
+}
+
+.topBarLeft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.topBarRight {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+}
+
+.formatBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-button-tinted-fill);
+  color: var(--dsw-alias-button-tinted-label);
+  font: var(--dsw-font-xxxs-11);
+  font-weight: 600;
+  white-space: nowrap;
+  flex: none;
+}
+
+.sizeLabel {
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
+}
+
+.searchWrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  width: min(260px, 100%);
+  height: 30px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-sm);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-tertiary);
+  transition: border-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.searchWrap:focus-within {
+  border-color: var(--dsw-alias-brand-primary);
+}
+
+.searchInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xxs-12);
+}
+
+.searchInput::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.searchCount {
+  flex: none;
+  font: var(--dsw-font-xxxs-11);
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.searchClearBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  flex: none;
+}
+
+.searchClearBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+/* ==================== Word (.docx) Editorial Reading Layout ==================== */
+
+.docxShell {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.docxOutlineRail {
+  display: flex;
+  flex-direction: column;
+  width: 228px;
+  flex: none;
+  min-height: 0;
+  border-right: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: var(--dsw-specific-sidebar-fill);
+}
+
+.docxOutlineHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  font: var(--dsw-font-xxs-strong-12);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.docxOutlineList {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.docxOutlineItem {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  padding-left: calc(8px + var(--outline-depth, 0) * 12px);
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.docxOutlineItem:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.docxOutlineItemActive {
+  background: var(--dsw-alias-button-tinted-fill);
+  color: var(--dsw-alias-button-tinted-label);
+  font-weight: 500;
+}
+
+.docxScrollport {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 32px 28px 92px;
+  box-sizing: border-box;
+  background: var(--dsw-alias-bg-base);
+}
+
+.docxPaper {
+  --office-doc-zoom: 1;
+  --office-prose-ink: color-mix(
+    in oklab,
+    var(--dsw-alias-label-primary) 86%,
+    var(--dsw-alias-bg-base)
+  );
+  max-width: 760px;
+  margin: 0 auto;
+  min-width: 0;
+  color: var(--office-prose-ink);
+  line-height: 1.78;
+}
+
+.docxH1 {
+  margin: 0 0 18px;
+  font-size: calc((var(--dsw-font-xl-24-font-size) + 2px) * var(--office-doc-zoom, 1));
+  line-height: 1.3;
+  font-weight: 650;
+  letter-spacing: var(--dsw-tracking-heading);
+  color: var(--dsw-alias-label-primary);
+}
+
+.docxH2 {
+  margin: 30px 0 12px;
+  font-size: calc(var(--dsw-font-l-20-font-size) * var(--office-doc-zoom, 1));
+  line-height: 1.38;
+  font-weight: 600;
+  letter-spacing: var(--dsw-tracking-heading);
+  color: var(--dsw-alias-label-primary);
+}
+
+.docxH3 {
+  margin: 24px 0 10px;
+  font-size: calc(var(--dsw-font-base-16-font-size) * var(--office-doc-zoom, 1));
+  line-height: 1.44;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.docxH4 {
+  margin: 18px 0 8px;
+  font-size: calc(var(--dsw-font-s-14-font-size) * var(--office-doc-zoom, 1));
+  line-height: 1.48;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.docxParagraph {
+  margin: 12px 0;
+  font-size: calc(var(--dsw-font-s-14-font-size) * var(--office-doc-zoom, 1));
+  line-height: 1.8;
+  color: var(--office-prose-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.docxList {
+  margin: 10px 0 14px;
+  padding-left: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.docxListItem {
+  font-size: calc(var(--dsw-font-s-14-font-size) * var(--office-doc-zoom, 1));
+  line-height: 1.75;
+  color: var(--office-prose-ink);
+  margin-left: calc(var(--list-level, 0) * 18px);
+  overflow-wrap: anywhere;
+}
+
+.docxListItem::marker {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.docxPageBreak {
+  margin: 28px 0;
+  border: none;
+  border-top: var(--dsw-hairline-width) dashed var(--dsw-alias-border-l3);
+}
+
+.docxFigure {
+  margin: 20px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.docxImage {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--dsw-radius-md);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.docxInlineImage {
+  display: inline-block;
+  max-width: 100%;
+  max-height: 360px;
+  vertical-align: middle;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.docxCaption {
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.inlineCode {
+  padding: 1px 5px;
+  border-radius: var(--dsw-radius-xs);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-2);
+  font-family: var(--dsw-font-mono);
+  font-size: calc(var(--dsw-font-xs-13-font-size) * var(--office-doc-zoom, 1));
+  color: var(--dsw-alias-label-primary);
+}
+
+.inlineLink {
+  color: var(--dsw-alias-link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.inlineLink:hover {
+  opacity: 0.85;
+}
+
+.inlineUnderline {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.inlineStrike {
+  text-decoration: line-through;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.searchMark {
+  padding: 0 2px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-state-warn-tertiary);
+  color: var(--dsw-alias-label-primary);
+}
+
+.tableScroll {
+  margin: 18px 0;
+  width: 100%;
+  overflow-x: auto;
+  border-radius: var(--dsw-radius-md);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+}
+
+.officeTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: calc(var(--dsw-font-xs-13-font-size) * var(--office-doc-zoom, 1));
+  line-height: 1.55;
+}
+
+.officeTable th,
+.officeTable td {
+  padding: 8px 12px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  border-right: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+}
+
+.officeTable th:last-child,
+.officeTable td:last-child {
+  border-right: none;
+}
+
+.officeTable tr:last-child td {
+  border-bottom: none;
+}
+
+.officeTable th {
+  background: var(--dsw-specific-sidebar-fill);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}
+
+.officeTable td {
+  color: var(--dsw-alias-label-primary);
+}
+
+.cellParagraph {
+  margin: 0;
+}
+
+.cellParagraph + .cellParagraph {
+  margin-top: 4px;
+}
+
+/* ==================== PowerPoint (.pptx) 16:9 Presentation Stage ==================== */
+
+.pptxShell {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--dsw-alias-bg-document-preview);
+}
+
+.filmstrip {
+  display: flex;
+  flex-direction: column;
+  width: 212px;
+  flex: none;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 10px 84px;
+  gap: 8px;
+  box-sizing: border-box;
+  border-right: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: var(--dsw-specific-sidebar-fill);
+}
+
+.thumbBtn {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 6px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-md);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-base);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.thumbBtn:hover {
+  border-color: var(--dsw-alias-border-l4);
+}
+
+.thumbBtnActive {
+  border: 2px solid var(--dsw-alias-brand-primary);
+  background: var(--dsw-alias-bg-base);
+}
+
+.thumbBtn:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+
+.thumbPreview {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  padding: 8px 9px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-2);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  overflow: hidden;
+}
+
+.thumbTitle {
+  font: var(--dsw-font-xxxs-11);
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.35;
+}
+
+.thumbSnippet {
+  font: var(--dsw-font-xxxs-11);
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.thumbFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.thumbIndex {
+  font: var(--dsw-font-xxxs-11);
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.thumbNotesDot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+  background: var(--dsw-alias-brand-primary);
+  flex: none;
+}
+
+.pptxMain {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.slideViewport {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 28px 92px;
+  box-sizing: border-box;
+}
+
+.slideStageCard {
+  --office-doc-zoom: 1;
+  width: min(100%, calc(920px * var(--slide-zoom, 1)));
+  aspect-ratio: var(--slide-aspect, 16 / 9);
+  min-height: 320px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 32px 40px;
+  border-radius: var(--dsw-radius-lg);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-base);
+  box-shadow: var(--dsw-elevation-prominent);
+  overflow-y: auto;
+}
+
+.slideHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 12px;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+}
+
+.slideTitle {
+  margin: 0;
+  font-size: calc((var(--dsw-font-xl-24-font-size) + 2px) * var(--office-doc-zoom, 1));
+  line-height: 1.25;
+  font-weight: 650;
+  letter-spacing: var(--dsw-tracking-heading);
+  color: var(--dsw-alias-label-primary);
+}
+
+.slideSubtitle {
+  margin: 0;
+  font-size: calc(var(--dsw-font-base-16-font-size) * var(--office-doc-zoom, 1));
+  line-height: 1.45;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.slideBodyGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.slideBodySplit {
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+}
+
+.slideTextColumn,
+.slideMediaColumn {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.slideTextBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.slideParagraph {
+  margin: 0;
+  font-size: calc(var(--dsw-font-s-14-font-size) * var(--office-doc-zoom, 1));
+  line-height: 1.65;
+  color: var(--dsw-alias-label-primary);
+  padding-left: calc(var(--slide-level, 0) * 16px);
+  overflow-wrap: anywhere;
+}
+
+.slideBulletRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding-left: calc(var(--slide-level, 0) * 16px);
+  font-size: calc(var(--dsw-font-s-14-font-size) * var(--office-doc-zoom, 1));
+  line-height: 1.62;
+  color: var(--dsw-alias-label-primary);
+}
+
+.slideBulletDot {
+  width: 6px;
+  height: 6px;
+  margin-top: 9px;
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+  background: var(--dsw-alias-brand-primary);
+  flex: none;
+}
+
+.slideBulletNum {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--dsw-alias-brand-primary);
+}
+
+.slideCaption {
+  margin: 0;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.slideImageCard {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--dsw-radius-md);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.slideImage {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  object-fit: contain;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.slideEmpty {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font: var(--dsw-font-xs-13);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.notesDrawer {
+  flex: none;
+  max-height: 170px;
+  overflow-y: auto;
+  padding: 12px 20px 68px;
+  box-sizing: border-box;
+  border-top: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-base);
+}
+
+.notesHeader {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font: var(--dsw-font-xxs-strong-12);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.notesText {
+  margin: 0;
+  font: var(--dsw-font-xs-13);
+  line-height: 1.65;
+  color: var(--dsw-alias-label-primary);
+  white-space: pre-wrap;
+}
+
+/* ==================== Floating Glass Capsule ==================== */
+
+.floatingPill {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 24px);
+  padding: 4px 8px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-pill);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-menu-surface-fill);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  box-shadow: var(--dsw-elevation-prominent-shadow);
+  overflow-x: auto;
+}
+
+:global(body[data-ds-dark-theme]) .floatingPill {
+  box-shadow: var(--dsw-shadow-lv3);
+}
+
+.pillBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 9px;
+  border: none;
+  border-radius: var(--dsw-radius-pill);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: none;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.pillBtn:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.pillBtn:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
+.pillBtn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.pillBtnActive {
+  background: var(--dsw-alias-button-tinted-fill);
+  color: var(--dsw-alias-button-tinted-label);
+  font-weight: 500;
+}
+
+.pillAskIcon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--dsw-alias-brand-primary);
+}
+
+.pillDivider {
+  width: var(--dsw-hairline-width);
+  height: 16px;
+  background: var(--dsw-alias-border-l2);
+  flex: none;
+  margin: 0 2px;
+}
+
+.pillCounter {
+  padding: 0 6px;
+  font: var(--dsw-font-xxs-12);
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  flex: none;
+}
+
+/* ==================== Loading & Error States ==================== */
+
+.loadingWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 720px;
+  width: 100%;
+  margin: 32px auto;
+  padding: 0 20px;
+  box-sizing: border-box;
+}
+
+.stateBox {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  gap: 12px;
+  padding: 36px 24px;
+  text-align: center;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+}
+
+.stateTitle {
+  margin: 0;
+  max-width: 440px;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-s-14);
+  font-weight: 500;
+}
+
+.stateActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+/* ==================== Responsive & Coarse Pointer ==================== */
+
+@media (max-width: 760px) {
+  .docxOutlineRail,
+  .filmstrip {
+    display: none;
+  }
+
+  .slideBodySplit {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .slideStageCard {
+    padding: 20px 18px;
+    aspect-ratio: auto;
+  }
+
+  .docxScrollport {
+    padding: 20px 16px 88px;
+  }
+
+  .topBar {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+  }
+
+  .searchInput {
+    font-size: var(--dsw-font-base-16-font-size);
+  }
+}
+
+@media (pointer: coarse) {
+  .pillBtn {
+    min-height: 44px;
+    min-width: 40px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .searchWrap,
+  .docxOutlineItem,
+  .thumbBtn,
+  .pillBtn {
+    transition: none;
+  }
+}

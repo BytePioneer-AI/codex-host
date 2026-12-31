@@ -72,11 +72,29 @@
    right margin to form an exact 8px floating gutter centered on the drag handle.
    Padding does not create a containing block for fixed floating panes. */
 .panel[data-sidebar-right-panel="push"] {
-  padding: 8px 8px 8px 4px;
+  padding: max(8px, env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-right, 0px))
+    max(8px, env(safe-area-inset-bottom, 0px)) 4px;
 }
 
 .panel[data-sidebar-right-panel="push"][data-sidebar-right-overlay="true"] {
-  padding: 8px;
+  padding: max(8px, env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-right, 0px))
+    max(8px, env(safe-area-inset-bottom, 0px)) 8px;
+}
+
+/* Keep an already-open push panel's width moving in lockstep with the frame's
+   animated grid tracks during focus-ratio transitions, while leaving drag,
+   fullscreen, instant exit, and initial slide-in untouched. */
+@media (prefers-reduced-motion: no-preference) {
+  :global(
+      [data-animating]:not([data-dragging]):not([data-rightbar-fullscreen]):not(
+          [data-rightbar-instant]
+        )
+    )
+    .panel[data-sidebar-right-panel="push"][data-sidebar-right-open]:not(
+      [data-sidebar-right-opening]
+    ) {
+    transition: width var(--dsh-rightbar-duration) var(--dsh-rightbar-ease);
+  }
 }
 
 :global([data-windows-titlebar]) .panel[data-sidebar-right-panel="push"] {
@@ -300,6 +318,7 @@
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-pane-header]),
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-empty]) {
   pointer-events: auto;
+  touch-action: pan-y pinch-zoom;
 }
 
 .panel[data-sidebar-right-panel="fullscreen"] {
@@ -373,23 +392,160 @@
   padding: 0;
 }
 
+/* Edge-to-edge docked surfaces (fullscreen, flush push, and phone) own
+   safe-area clearance inside the opaque cells so controls stay clear of
+   notches and home indicators without exposing a gap around the panel. */
+.panel[data-sidebar-right-panel="fullscreen"] :global([data-dockkit-pane-header]),
 :global([data-phone]) .panel :global([data-dockkit-pane-header]) {
-  padding-top: env(safe-area-inset-top);
-  padding-left: env(safe-area-inset-left);
-  padding-right: env(safe-area-inset-right);
+  padding-top: env(safe-area-inset-top, 0px);
 }
 
+.panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-host="dock"])
+  > :global([data-dockkit-pane]),
 :global([data-phone]) .panel :global([data-dockkit-host="dock"]) > :global([data-dockkit-pane]) {
-  padding-bottom: env(safe-area-inset-bottom);
-  padding-left: env(safe-area-inset-left);
-  padding-right: env(safe-area-inset-right);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+.panel[data-sidebar-right-panel="fullscreen"] :global([data-dockkit-empty]),
 :global([data-phone]) .panel :global([data-dockkit-empty]) {
-  padding-top: env(safe-area-inset-top);
-  padding-bottom: env(safe-area-inset-bottom);
-  padding-left: env(safe-area-inset-left);
-  padding-right: env(safe-area-inset-right);
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Horizontal safe areas apply only to columns touching a viewport edge:
+   column 0 owns the left edge; right belongs to column 1 in a split or
+   column 0 in a single-pane layout. */
+.panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-pane-header][data-dockkit-column="0"]),
+.panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-host="dock"][data-dockkit-column="0"])
+  > :global([data-dockkit-pane]),
+.panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-empty][data-dockkit-column="0"]),
+:global([data-phone]) .panel :global([data-dockkit-pane-header][data-dockkit-column="0"]),
+:global([data-phone])
+  .panel
+  :global([data-dockkit-host="dock"][data-dockkit-column="0"])
+  > :global([data-dockkit-pane]),
+:global([data-phone]) .panel :global([data-dockkit-empty][data-dockkit-column="0"]) {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+
+.panel[data-sidebar-right-panel="fullscreen"]
+  :global(:not([data-dockkit-split]))
+  > :global([data-dockkit-pane-header][data-dockkit-column="0"]),
+.panel[data-sidebar-right-panel="fullscreen"]
+  :global(:not([data-dockkit-split]))
+  > :global([data-dockkit-host="dock"][data-dockkit-column="0"])
+  > :global([data-dockkit-pane]),
+.panel[data-sidebar-right-panel="fullscreen"]
+  :global(:not([data-dockkit-split]))
+  > :global([data-dockkit-empty][data-dockkit-column="0"]),
+.panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-pane-header][data-dockkit-column="1"]),
+.panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-host="dock"][data-dockkit-column="1"])
+  > :global([data-dockkit-pane]),
+.panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-empty][data-dockkit-column="1"]),
+:global([data-phone])
+  .panel
+  :global(:not([data-dockkit-split]))
+  > :global([data-dockkit-pane-header][data-dockkit-column="0"]),
+:global([data-phone])
+  .panel
+  :global(:not([data-dockkit-split]))
+  > :global([data-dockkit-host="dock"][data-dockkit-column="0"])
+  > :global([data-dockkit-pane]),
+:global([data-phone])
+  .panel
+  :global(:not([data-dockkit-split]))
+  > :global([data-dockkit-empty][data-dockkit-column="0"]),
+:global([data-phone]) .panel :global([data-dockkit-pane-header][data-dockkit-column="1"]),
+:global([data-phone])
+  .panel
+  :global([data-dockkit-host="dock"][data-dockkit-column="1"])
+  > :global([data-dockkit-pane]),
+:global([data-phone]) .panel :global([data-dockkit-empty][data-dockkit-column="1"]) {
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-header]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-header]) {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-host="dock"])
+  > :global([data-dockkit-pane]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-host="dock"])
+  > :global([data-dockkit-pane]) {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+:global([data-sidebar-zero]) .panel[data-sidebar-right-panel="push"] :global([data-dockkit-empty]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-empty]) {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global(:not([data-dockkit-split]))
+  > :global([data-dockkit-pane-header][data-dockkit-column="0"]),
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global(:not([data-dockkit-split]))
+  > :global([data-dockkit-host="dock"][data-dockkit-column="0"])
+  > :global([data-dockkit-pane]),
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global(:not([data-dockkit-split]))
+  > :global([data-dockkit-empty][data-dockkit-column="0"]),
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-header][data-dockkit-column="1"]),
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-host="dock"][data-dockkit-column="1"])
+  > :global([data-dockkit-pane]),
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-empty][data-dockkit-column="1"]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global(:not([data-dockkit-split]))
+  > :global([data-dockkit-pane-header][data-dockkit-column="0"]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global(:not([data-dockkit-split]))
+  > :global([data-dockkit-host="dock"][data-dockkit-column="0"])
+  > :global([data-dockkit-pane]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global(:not([data-dockkit-split]))
+  > :global([data-dockkit-empty][data-dockkit-column="0"]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-header][data-dockkit-column="1"]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-host="dock"][data-dockkit-column="1"])
+  > :global([data-dockkit-pane]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-empty][data-dockkit-column="1"]) {
+  padding-right: env(safe-area-inset-right, 0px);
 }
 
 :global([data-phone]) .panel :global([data-dockkit-pane-header]),
@@ -412,17 +568,13 @@
 :global([data-phone]) .panel :global([data-dockkit-pane-frame]),
 :global([data-phone]) .panel :global([data-dockkit-empty]) {
   /* ui-style-allow: directional left-edge push shadow; no horizontal --dsw-elevation-* token exists */
-  box-shadow:
-    -8px 0 24px rgb(15 17 21 / 0.14),
-    -1px 0 0 rgb(15 17 21 / 0.06);
+  box-shadow: -6px 0 18px rgb(15 17 21 / 0.12);
 }
 
 :global(body[data-ds-dark-theme]) :global([data-phone]) .panel :global([data-dockkit-pane-frame]),
 :global(body[data-ds-dark-theme]) :global([data-phone]) .panel :global([data-dockkit-empty]) {
   /* ui-style-allow: directional left-edge push shadow; no horizontal --dsw-elevation-* token exists */
-  box-shadow:
-    -12px 0 32px rgb(0 0 0 / 0.45),
-    -1px 0 0 rgb(255 255 255 / 0.08);
+  box-shadow: -8px 0 24px rgb(0 0 0 / 0.36);
 }
 
 :global([data-phone]) .panel :global([data-dockkit-pane-frame])::after,
@@ -442,6 +594,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .panel,
   .panel :global([data-dockkit-host="dock"]),
   .panel :global([data-dockkit-pane-header]),
   .panel :global([data-dockkit-pane-frame]),
@@ -511,7 +664,7 @@
 }
 
 /* The geometry of a message's action row button (ui-chat MessageIconActions),
-   shared with the kit's split control beside it: a 28px circle around a 15px glyph. */
+   shared with the kit's split control beside it: a 28px circular button. */
 .iconButton {
   display: inline-flex;
   flex: 0 0 auto;
@@ -519,7 +672,7 @@
   justify-content: center;
   width: 28px;
   height: 28px;
-  padding: 6px;
+  padding: 0;
   color: var(--dsw-alias-label-secondary);
   line-height: 1;
   background: transparent;
@@ -553,6 +706,11 @@
 /* The expand button's glyph, so collapse and expand share one affordance. */
 .collapseGlyph {
   transform: scaleX(-1);
+}
+
+.iconButton .collapseGlyph {
+  width: 18px;
+  height: 18px;
 }
 
 .panelBody {

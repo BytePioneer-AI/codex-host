@@ -1,0 +1,17 @@
+{
+  "failed": "Não foi possível exibir o PDF: {message}",
+  "loading": "Renderizando documento...",
+  "pageImage": "Página {page} do PDF",
+  "password": "Este PDF requer senha; visualizações protegidas por senha não são suportadas.",
+  "rendering": "Renderizando página…",
+  "retry": "Tentar novamente",
+  "title": "PDF",
+  "unsupported": "A visualização de PDF requer o conteúdo completo do arquivo.",
+  "workerFailed": "Não foi possível continuar o processo de renderização do PDF. Tente novamente.",
+  "zoomControls": "Controles de zoom",
+  "zoomFitWidth": "Ajustar à largura",
+  "zoomIn": "Ampliar",
+  "zoomMenu": "Escolher zoom",
+  "zoomOut": "Reduzir",
+  "zoomValue": "{percent}%"
+}

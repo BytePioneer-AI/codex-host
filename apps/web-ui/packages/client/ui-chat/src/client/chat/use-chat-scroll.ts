@@ -3,8 +3,8 @@
  *
  * Ownership boundaries:
  * - Following mode: `follow-policy` (`canWriteFollow`) is the sole bottom writer via `useLayoutEffect`.
- * - Released mode: TanStack Virtual is the sole row-resize/prepend geometry compensator
- *   (`anchorTo: "end"`, `scrollEndThreshold: -1`, custom `shouldAdjustScrollPositionOnItemSizeChange`).
+ * - Released mode: TanStack anchors rows across resizes and prepends. On width changes
+ *   the live reading anchor corrects residual drift inside the rewrapped row.
  * - Native `overflow-anchor: none; scroll-behavior: auto` is enforced unconditionally.
  * - All programmatic writes pass through `markedElementScroll` / `writeScrollTop` using
  *   bounded target matching (`ProgrammaticScrollMarks`, never time-window suppression).
@@ -31,6 +31,15 @@ import {
   useConversationScrollHost,
   type DraftResponseAnnotation,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
+import {
+  installTopOverscanMeasureSync,
+  isIOSWebKitBrowser,
+  layoutMotionFor,
+  measureVirtualRowHeight,
+  createVerticalViewportObserver,
+  readResizeObserverBoxSize,
+  useRetainedKeySequence,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { SessionSeq } from "@deepseek-ai/dsh-session/types";
 import type { ChatScrollPosition, ChatViewSlotProps } from "../contract/slots.ts";
 import type { ChatSnapshot } from "../contract/snapshot.ts";
@@ -38,11 +47,13 @@ import {
   canWriteFollow,
   computePreSubmitDistanceFromBottom,
   createFollowPolicyState,
-  hasUnseenScrollWrite,
+  didVirtualizerAnchorOffsetChange,
   OWN_INPUT_FOLLOW_THRESHOLD_PX,
   ProgrammaticScrollMarks,
+  recordPassiveClampReflow,
   reduceFollowPolicy,
-  shouldAdjustForRowResize,
+  shouldAdjustVirtualizerItemSizeChange,
+  shouldSuppressVirtualizerAnchorWrite,
   type FollowMetrics,
   type FollowPolicyAction,
   type FollowPolicyState,
@@ -51,18 +62,37 @@ import {
 } from "./follow-policy.ts";
 import { locateResponseAnnotation } from "./response-selection.ts";
 import {
-  normalizedScrollMetrics,
-  registerReflowScrollWriter,
-  scrollMetrics,
-} from "./scroll-metrics.ts";
+  captureReadingAnchor,
+  createWidthResizeSettler,
+  pruneOffscreenVirtualSizes,
+  readColumnBlockHeight,
+  readingAnchorDelta,
+  readViewportAndColumnResize,
+  type ReadingAnchor,
+} from "./reading-anchor.ts";
+import { registerReflowScrollWriter, scrollMetrics } from "./scroll-metrics.ts";
+import {
+  innerScrollerCanConsumeVertical,
+  isEditableTarget,
+  listenForCommandOpen,
+} from "./scroll-input.ts";
 import { sessionRowSizeCache } from "./session-row-sizes.ts";
 import type { TurnRailItem } from "./turn-rail-items.ts";
-import { estimateChatRowSize, type ChatRowLayout, type ChatVirtualRow } from "./virtual-rows.ts";
+import {
+  estimateChatRowSize,
+  findRowIndexForTurn,
+  resolveDisappearedAnchorFallbackIndex,
+  resolveTurnAtReadingLine,
+  type ChatRowLayout,
+  type ChatVirtualRow,
+} from "./virtual-rows.ts";
 import { WideTableRegistry } from "./wide-table-registry.ts";
 
 export { computePreSubmitDistanceFromBottom, OWN_INPUT_FOLLOW_THRESHOLD_PX };
 
 const READING_PERSIST_IDLE_MS = 500;
+/** Breathing room between the last transcript row and the floating composer top edge. */
+const CHAT_BOTTOM_CLEARANCE_PX = 40;
 /** IntersectionObserver rootMargin above top for prefetching older history. */
 const OLDER_HISTORY_PREFETCH_PX = 600;
 /** Keep virtual overscan tight to avoid burst measurements. */
@@ -80,54 +110,6 @@ function readRowLayout(width?: number): ChatRowLayout {
     fontSize: Number.parseFloat(size) || 14,
     coarsePointer: window.matchMedia?.("(pointer: coarse)").matches ?? false,
   };
-}
-
-function innerScrollerCanConsumeVertical(
-  target: EventTarget | null,
-  stopAt: HTMLElement,
-  direction: "up" | "down",
-): boolean {
-  if (!(target instanceof Element)) return false;
-  let node: Element | null = target;
-  while (node !== null && node !== stopAt) {
-    if (node instanceof HTMLElement && typeof getComputedStyle === "function") {
-      const overflowY = getComputedStyle(node).overflowY;
-      if (overflowY === "auto" || overflowY === "scroll") {
-        const metrics = normalizedScrollMetrics(node);
-        if (metrics.floor > 0.5) {
-          if (
-            direction === "up" ? metrics.distanceFromTop > 0.5 : metrics.distanceFromBottom > 0.5
-          ) {
-            return true;
-          }
-        }
-      }
-    }
-    node = node.parentElement;
-  }
-  return false;
-}
-
-function isSameKeySequence(a: readonly string[], b: readonly string[]): boolean {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
-/**
- * TanStack Virtual rebuilds all row geometry whenever
- * `getItemKey` changes identity. Keep the exact same key array reference whenever
- * the ordered key sequence has not changed.
- */
-function useRetainedKeySequence(itemKeys: readonly string[]): readonly string[] {
-  const retainedRef = useRef<readonly string[]>(itemKeys);
-  if (!isSameKeySequence(retainedRef.current, itemKeys)) {
-    retainedRef.current = itemKeys;
-  }
-  return retainedRef.current;
 }
 
 const EMPTY_HOST_GEOMETRY = {
@@ -186,87 +168,6 @@ export interface ChatScrollController {
   readonly returnToBottom: () => void;
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false;
-  return (
-    target.closest(
-      'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="textbox"]',
-    ) !== null
-  );
-}
-
-function isIOSWebKit(): boolean {
-  if (typeof navigator === "undefined") return false;
-  if (/iP(hone|od|ad)/u.test(navigator.userAgent)) return true;
-  return navigator.platform === "MacIntel" && navigator.maxTouchPoints > 0;
-}
-
-/**
- * Keeps exact fractional CSS pixel heights
- * for both ResizeObserver (`borderBoxSize`) and ref-mount reads, avoiding subpixel
- * rounding drift on high-DPI / mobile displays.
- */
-function measureExactRowElementHeight(
-  element: HTMLDivElement,
-  entry: ResizeObserverEntry | undefined,
-  instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
-): number {
-  if (instance.options.useCachedMeasurements) {
-    return defaultMeasureElement(element, entry, instance);
-  }
-  const box = entry?.borderBoxSize?.[0];
-  if (box) {
-    return box.blockSize;
-  }
-  if (!entry) {
-    const index = instance.indexFromElement(element);
-    const key = instance.options.getItemKey(index);
-    const cachedSize = instance.itemSizeCache.get(key);
-    if (cachedSize !== undefined) {
-      return cachedSize;
-    }
-    const rectHeight = element.getBoundingClientRect().height;
-    if (rectHeight > 0) {
-      return rectHeight;
-    }
-  }
-  return defaultMeasureElement(element, entry, instance);
-}
-
-function findRowIndexForTurn(
-  rows: readonly ChatVirtualRow[],
-  turn: number,
-  atOrAfter = false,
-): number {
-  for (let i = 0; i < rows.length; i += 1) {
-    const rowTurn = rows[i]!.turn;
-    if (rowTurn === null) continue;
-    if (atOrAfter ? rowTurn >= turn : rowTurn === turn) return i;
-  }
-  return -1;
-}
-
-function resolveTurnAtReadingLine(
-  virtualizer: Virtualizer<HTMLDivElement, HTMLDivElement>,
-  rows: readonly ChatVirtualRow[],
-  scrollTop: number,
-  viewportHeight: number,
-): number | null {
-  if (rows.length === 0) return null;
-  const readingY = scrollTop + Math.min(96, viewportHeight * 0.2);
-  const hit = virtualizer.getVirtualItemForOffset(readingY);
-  const startIndex = hit?.index ?? 0;
-  for (let i = startIndex; i >= 0; i -= 1) {
-    const turn = rows[i]?.turn;
-    if (turn !== null && turn !== undefined) return turn;
-  }
-  for (let i = startIndex + 1; i < rows.length; i += 1) {
-    const turn = rows[i]?.turn;
-    if (turn !== null && turn !== undefined) return turn;
-  }
-  return null;
-}
-
 export function useChatScroll(input: ChatScrollInput): ChatScrollController {
   const {
     sessionId,
@@ -296,7 +197,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
   const composerHeight = hostGeometry.composerHeight;
   const headerInset = hostGeometry.headerInset;
   const paddingStart = 16 + headerInset;
-  const paddingEnd = 16 + composerHeight;
+  const paddingEnd = CHAT_BOTTOM_CLEARANCE_PX + composerHeight;
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const columnRef = useRef<HTMLDivElement | null>(null);
@@ -358,16 +259,22 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     readonly position: ChatScrollPosition | null;
   } | null>(null);
   const activeTurnRafRef = useRef<number | null>(null);
-  const widthResizeAnchorRef = useRef<ChatScrollPosition | null>(null);
-  const widthResizeRafRef = useRef<number | null>(null);
+  const layoutMetricsRafRef = useRef<number | null>(null);
+  const justInitializedInCommitRef = useRef(false);
+  const deferredMeasureKeysRef = useRef<Set<string | number | bigint>>(new Set());
+  const widthResizeAnchorRef = useRef<ReadingAnchor | null>(null);
+  const [settledWidth, setSettledWidth] = useState<number | null>(null);
   const widthResizeSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastColumnWidthRef = useRef<number | null>(null);
+  const lastColumnHeightRef = useRef<number | null>(null);
   const rowLayoutRef = useRef<ChatRowLayout | null>(null);
-  const prevPaddingStartRef = useRef(paddingStart);
   const virtualizerRef = useRef<Virtualizer<HTMLDivElement, HTMLDivElement> | null>(null);
+  const baseMeasureElementRef = useRef<((node: HTMLDivElement | null) => void) | null>(null);
+  const syncMeasuringTopOverscanRef = useRef(false);
+  const pendingAnchorCommitRef = useRef(false);
+  const pendingAnchorFallbackIndexRef = useRef<number | null>(null);
 
-  // Detect in-place session swap BEFORE overwriting refs so the outgoing session's
-  // reading position and measured row heights are persisted before incoming state takes over.
+  // Save the outgoing session's reading position and row heights before replacing its refs.
   const prevSessionIdRef = useRef(sessionId);
   const swappingSession = prevSessionIdRef.current !== sessionId;
   if (swappingSession) {
@@ -381,7 +288,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
         const v = virtualizerRef.current;
         const prevRows = rowsRef.current;
         if (el !== null && v !== null && prevRows.length > 0) {
-          const offset = v.getScrollOffset();
+          const offset = v.scrollOffset ?? el.scrollTop;
           const item = v.getVirtualItemForOffset(offset);
           const row = item === undefined ? undefined : prevRows[item.index];
           if (item !== undefined && row !== undefined) {
@@ -402,10 +309,34 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
         lastColumnWidthRef.current ??
         Math.round((columnRef.current ?? listRef.current)?.getBoundingClientRect().width ?? 0);
       if (v !== null && colWidth > 0) {
-        sessionRowSizeCache.capture(outgoingSessionId, colWidth, v.itemSizeCache);
+        sessionRowSizeCache.capture(
+          outgoingSessionId,
+          colWidth,
+          v.itemSizeCache,
+          deferredMeasureKeysRef.current,
+        );
       }
-      v?.itemSizeCache.clear();
+      deferredMeasureKeysRef.current.clear();
+      if (v !== null) {
+        const seedWidth = lastColumnWidthRef.current;
+        if (
+          seedWidth === null ||
+          !sessionRowSizeCache.seed(sessionId, seedWidth, v.itemSizeCache, `${sessionId}:`)
+        ) {
+          v.itemSizeCache.clear();
+        }
+      }
     }
+    if (layoutMetricsRafRef.current !== null) {
+      cancelAnimationFrame(layoutMetricsRafRef.current);
+      layoutMetricsRafRef.current = null;
+    }
+    if (widthResizeSettleTimerRef.current !== null) {
+      clearTimeout(widthResizeSettleTimerRef.current);
+      widthResizeSettleTimerRef.current = null;
+    }
+    widthResizeAnchorRef.current = null;
+    justInitializedInCommitRef.current = false;
     rowLayoutRef.current = readRowLayout(lastColumnWidthRef.current || undefined);
     prevSessionIdRef.current = sessionId;
     initializedRef.current = false;
@@ -415,8 +346,11 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     requestedOlderHeadRef.current = undefined;
     suppressedSubmissionIdRef.current = null;
     lastObservedTopRef.current = null;
+    lastColumnHeightRef.current = null;
     baselineMetricsRef.current = null;
     cachedReadingRef.current = null;
+    pendingAnchorCommitRef.current = false;
+    pendingAnchorFallbackIndexRef.current = null;
     marksRef.current.clear();
     const saved = chatScroll.read();
     policyRef.current = createFollowPolicyState({
@@ -424,6 +358,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     });
   }
 
+  const prevRows = rowsRef.current;
   rowsRef.current = rows;
   inputRef.current = input;
   latestTurnRef.current = loadedTurns.at(-1)?.turn ?? null;
@@ -474,7 +409,10 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       }
       const el = listRef.current;
       if (el !== null && prev.mode !== next.mode) {
-        el.toggleAttribute("data-chat-following-tail", next.mode === "following");
+        const wantFollowing = next.mode === "following";
+        if (el.hasAttribute("data-chat-following-tail") !== wantFollowing) {
+          el.toggleAttribute("data-chat-following-tail", wantFollowing);
+        }
       }
       publishUiState(overrides);
       return next;
@@ -489,6 +427,23 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     }
     return map;
   }, [rows]);
+
+  if (
+    !swappingSession &&
+    initializedRef.current &&
+    policyRef.current.mode === "released" &&
+    !policyRef.current.navigationOwnsPosition
+  ) {
+    const fallbackIdx = resolveDisappearedAnchorFallbackIndex(
+      virtualizerRef.current,
+      listRef.current,
+      headerInset,
+      prevRows,
+      rows,
+      rowKeyToIndex,
+    );
+    if (fallbackIdx >= 0) pendingAnchorFallbackIndexRef.current = fallbackIdx;
+  }
 
   const pinnedIndexes = useMemo(() => {
     if (pinnedRowKeys.length === 0) return [];
@@ -511,7 +466,9 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       const key = stableRowKeys[index];
       return key === undefined ? `${sessionId}:${index}` : `${sessionId}:${key}`;
     },
-    [sessionId, stableRowKeys],
+    // A new key getter makes TanStack rebuild offscreen estimates while
+    // anchoring the current row. The keys themselves must stay unchanged.
+    [sessionId, stableRowKeys, settledWidth],
   );
   const estimateSize = useCallback((index: number) => {
     const row = rowsRef.current[index];
@@ -559,6 +516,15 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       ) {
         return;
       }
+      if (
+        shouldSuppressVirtualizerAnchorWrite(
+          policyRef.current,
+          activeWriteCauseRef.current,
+          options,
+        )
+      ) {
+        return;
+      }
       const target = Math.max(0, offset + (options.adjustments ?? 0));
       const cause: Exclude<ScrollCause, "reader"> =
         options.adjustments !== undefined || options.behavior === undefined
@@ -575,12 +541,31 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     [],
   );
 
+  const measureRowElement = useCallback(
+    (
+      element: HTMLDivElement,
+      entry: ResizeObserverEntry | undefined,
+      instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
+    ): number =>
+      measureVirtualRowHeight(
+        element,
+        entry,
+        instance,
+        deferredMeasureKeysRef.current,
+        () => defaultMeasureElement(element, entry, instance),
+        { syncTopOverscan: policyRef.current.mode === "released" },
+      ),
+    [],
+  );
+
+  const prevOffset = swappingSession ? null : (virtualizerRef.current?.scrollOffset ?? null);
+
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: rows.length,
     getScrollElement,
     getItemKey,
     estimateSize,
-    measureElement: measureExactRowElementHeight,
+    measureElement: measureRowElement,
     lanes: 1,
     gap: 0,
     overscan: VIRTUAL_WINDOW_OVERSCAN,
@@ -588,13 +573,13 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     paddingEnd,
     scrollMargin: topChromeHeight,
     scrollPaddingStart: restorePaddingStart ?? 24 + headerInset,
-    scrollPaddingEnd: 16 + composerHeight,
-    // Switch `anchorTo` to "start" during swaps so an in-place session swap
-    // never tries to end-anchor an outgoing session's row inside the incoming session.
+    scrollPaddingEnd: CHAT_BOTTOM_CLEARANCE_PX + composerHeight,
+    // Start anchoring prevents an outgoing row from anchoring the new session to the end.
     anchorTo: swappingSession ? "start" : "end",
     followOnAppend: false,
     scrollEndThreshold: -1,
     scrollToFn: markedElementScroll,
+    observeElementRect: createVerticalViewportObserver,
     useCachedMeasurements: false,
     useAnimationFrameWithResizeObserver: false,
     useScrollendEvent: false,
@@ -602,34 +587,62 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     rangeExtractor,
   });
 
-  // Instance property (not an option) on TanStack Virtualizer.
-  // 1. When `virtual-core >= 3.22.2` is holding corrections in `_holdOffset` during active
-  //    iOS touch/scroll, `applyScrollAdjustment` never writes `el.scrollTop` (it only folds
-  //    `delta` into `_holdOffset`), so an unseen touch move must NOT block compensation.
-  // 2. Otherwise (desktop or idle), subtract any active `holdOffset` before running the
-  //    `hasUnseenScrollWrite` guard so stale `scrollOffset + delta` never overwrites live scroll.
-  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
-    const el = listRef.current;
-    const offset = instance.scrollOffset ?? 0;
-    const iosHoldingGesture =
-      isIOSWebKit() && (instance.isScrolling || policyRef.current.inputHeld);
-    if (!iosHoldingGesture) {
-      const elementMax = el === null ? 0 : Math.max(0, el.scrollHeight - el.clientHeight);
-      const holdOffset = el === null ? 0 : instance.getMaxScrollOffset() - elementMax;
-      if (hasUnseenScrollWrite(offset - holdOffset, el)) {
-        return false;
-      }
-    }
-    return shouldAdjustForRowResize(policyRef.current, item, offset, {
-      isFirstMeasure: !instance.itemSizeCache.has(item.key),
-      scrollDirection: instance.scrollDirection,
+  if (!swappingSession && didVirtualizerAnchorOffsetChange(prevOffset, virtualizer.scrollOffset)) {
+    pendingAnchorCommitRef.current = true;
+  }
+
+  useLayoutEffect(() => {
+    pendingAnchorCommitRef.current = false;
+  });
+
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) =>
+    shouldAdjustVirtualizerItemSizeChange({
+      policy: policyRef.current,
+      item,
+      instance,
+      element: listRef.current,
+      isIOSWebKit: isIOSWebKitBrowser(),
+      syncMeasuringTopOverscan: syncMeasuringTopOverscanRef.current,
+      pendingAnchorCommit: pendingAnchorCommitRef.current,
+      lastObservedTop: lastObservedTopRef.current,
     });
-  };
+
+  installTopOverscanMeasureSync(
+    virtualizer,
+    baseMeasureElementRef,
+    syncMeasuringTopOverscanRef,
+    () => policyRef.current.mode === "released",
+  );
 
   virtualizerRef.current = virtualizer;
 
+  const cancelLayoutMetricsSync = useCallback((): void => {
+    if (layoutMetricsRafRef.current !== null) {
+      cancelAnimationFrame(layoutMetricsRafRef.current);
+      layoutMetricsRafRef.current = null;
+    }
+  }, []);
+
+  const scheduleLayoutMetricsSync = useCallback((): void => {
+    const sync = (): void => {
+      layoutMetricsRafRef.current = null;
+      const el = listRef.current;
+      if (el === null || !initializedRef.current || canWriteFollow(policyRef.current)) return;
+      const metrics = scrollMetrics(el);
+      baselineMetricsRef.current = metrics;
+      dispatchPolicy({ type: "layout-metrics", metrics });
+    };
+    if (typeof requestAnimationFrame !== "function") {
+      sync();
+      return;
+    }
+    if (layoutMetricsRafRef.current !== null) return;
+    layoutMetricsRafRef.current = requestAnimationFrame(sync);
+  }, [dispatchPolicy]);
+
   const writeScrollTop = useCallback(
     (target: number, cause: Exclude<ScrollCause, "reader">): FollowMetrics | null => {
+      cancelLayoutMetricsSync();
       const el = listRef.current;
       if (el === null) return null;
       const metrics = scrollMetrics(el);
@@ -643,39 +656,78 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       baselineMetricsRef.current = landed;
       return landed;
     },
-    [],
+    [cancelLayoutMetricsSync],
   );
 
   /**
-   * Bottom landing/follow via `virtualizer.scrollToEnd({ behavior: "auto" })`
-   * so TanStack Virtual's internal `scrollOffset` and `_holdOffset` stay 100% synced with
-   * the DOM floor (preventing stale `scrollOffset` from later pulling initial mount upward).
+   * Bottom landing/follow: explicit landings (`direct = false`) use `virtualizer.scrollToEnd`
+   * to sync unmeasured tail rows; incremental streaming growth (`direct = true`) writes the
+   * floor directly after `cancelScroll()` so no reconciled command or momentum-stop lock lingers.
    */
-  const scrollToEndFollow = useCallback((): FollowMetrics | null => {
-    const el = listRef.current;
-    if (el === null) return null;
-    const v = virtualizerRef.current;
-    if (v !== null && v.scrollElement !== null && rowsRef.current.length > 0) {
-      virtualizerNavActiveRef.current = true;
-      navigationSupersededRef.current = false;
-      activeWriteCauseRef.current = "follow";
-      v.scrollToEnd({ behavior: "auto" });
-      activeWriteCauseRef.current = null;
-      const landed = scrollMetrics(el);
-      lastObservedTopRef.current = landed.top;
-      baselineMetricsRef.current = landed;
-      return landed;
-    }
-    const floor = Math.max(0, el.scrollHeight - el.clientHeight);
-    return writeScrollTop(floor, "follow");
-  }, [writeScrollTop]);
+  const scrollToEndFollow = useCallback(
+    (direct = false): FollowMetrics | null => {
+      cancelLayoutMetricsSync();
+      const el = listRef.current;
+      if (el === null) return null;
+      const v = virtualizerRef.current;
+      const floor = Math.max(0, el.scrollHeight - el.clientHeight);
+      const needsCommand =
+        !direct ||
+        Math.abs(floor - (v?.scrollOffset ?? el.scrollTop)) > Math.max(el.clientHeight * 0.5, 400);
+      if (needsCommand && v !== null && v.scrollElement !== null && rowsRef.current.length > 0) {
+        virtualizerNavActiveRef.current = true;
+        navigationSupersededRef.current = false;
+        activeWriteCauseRef.current = "follow";
+        v.scrollToEnd({ behavior: "auto" });
+        activeWriteCauseRef.current = null;
+        const latestFloor = Math.max(0, el.scrollHeight - el.clientHeight);
+        if (Math.abs(el.scrollTop - latestFloor) > 0.5) {
+          if (direct) v.cancelScroll();
+          return writeScrollTop(latestFloor, "follow");
+        }
+        const landed = scrollMetrics(el);
+        lastObservedTopRef.current = landed.top;
+        baselineMetricsRef.current = landed;
+        return landed;
+      }
+      v?.cancelScroll();
+      return writeScrollTop(floor, "follow");
+    },
+    [cancelLayoutMetricsSync, writeScrollTop],
+  );
+
+  const syncTailToFloor = useCallback(
+    (activeTurn?: number | null): void => {
+      const el = listRef.current;
+      if (el === null) return;
+      const floor = Math.max(0, el.scrollHeight - el.clientHeight);
+      const overrides = activeTurn === undefined ? undefined : { activeTurn };
+      if (Math.abs(floor - el.scrollTop) > 0.5) {
+        const landed = scrollToEndFollow(true);
+        if (landed !== null) dispatchPolicy({ type: "layout-metrics", metrics: landed }, overrides);
+        return;
+      }
+      const currentTop = el.scrollTop;
+      recordPassiveClampReflow(
+        marksRef.current,
+        lastObservedTopRef.current,
+        currentTop,
+        policyRef.current.generation,
+      );
+      lastObservedTopRef.current = currentTop;
+      const metrics = scrollMetrics(el);
+      baselineMetricsRef.current = metrics;
+      dispatchPolicy({ type: "layout-metrics", metrics }, overrides);
+    },
+    [dispatchPolicy, scrollToEndFollow],
+  );
 
   const captureReadingPosition = useCallback((): ChatScrollPosition | null => {
     const el = listRef.current;
     const v = virtualizerRef.current;
     const currentRows = rowsRef.current;
     if (el === null || v === null || currentRows.length === 0) return null;
-    const offset = v.getScrollOffset();
+    const offset = v.scrollOffset ?? el.scrollTop;
     const item = v.getVirtualItemForOffset(offset);
     if (item === undefined) return null;
     const row = currentRows[item.index];
@@ -737,14 +789,6 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
 
   const cancelWidthResizeRecovery = useCallback((): void => {
     widthResizeAnchorRef.current = null;
-    if (widthResizeRafRef.current !== null) {
-      cancelAnimationFrame(widthResizeRafRef.current);
-      widthResizeRafRef.current = null;
-    }
-    if (widthResizeSettleTimerRef.current !== null) {
-      clearTimeout(widthResizeSettleTimerRef.current);
-      widthResizeSettleTimerRef.current = null;
-    }
   }, []);
 
   const cancelPendingNavigation = useCallback((): void => {
@@ -752,6 +796,8 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       navigationSupersededRef.current = true;
       virtualizerNavActiveRef.current = false;
     }
+    virtualizerRef.current?.cancelScroll();
+    pendingAnchorFallbackIndexRef.current = null;
     setRestorePaddingStart((prev) => (prev === null ? prev : null));
     if (pendingJumpRef.current !== null) {
       pendingJumpRef.current = null;
@@ -884,107 +930,174 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       setTopChromeHeight(0);
       return;
     }
-    const measure = (): void => {
-      const next = Math.round(chrome.getBoundingClientRect().height);
+    if (typeof ResizeObserver === "undefined") {
+      const next =
+        chrome.childElementCount === 0 ? 0 : Math.round(chrome.getBoundingClientRect().height);
       setTopChromeHeight((prev) => (prev === next ? prev : next));
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
+      return;
+    }
+    if (chrome.childElementCount === 0) {
+      setTopChromeHeight((prev) => (prev === 0 ? prev : 0));
+    }
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      const box = entry !== undefined ? readResizeObserverBoxSize(entry, "border-box") : null;
+      const next = Math.round(
+        box !== null
+          ? box.blockSize
+          : chrome.childElementCount === 0
+            ? 0
+            : chrome.getBoundingClientRect().height,
+      );
+      setTopChromeHeight((prev) => (prev === next ? prev : next));
+    });
     observer.observe(chrome);
     return () => {
       observer.disconnect();
     };
   }, [hasMore, displayReady, olderFailed]);
 
-  // Observe scrollport + effective column width for wide tables and width-change reflow anchor.
+  // ResizeObserver runs after wrapping has changed. Sample the old line while
+  // idle, or just before an immediate sidebar toggle after a scroll.
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el || !uiState.initialized || uiState.followingTail || uiState.inputHeld) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const motion = layoutMotionFor(el);
+    const capture = (): void => {
+      clearTimeout(timer);
+      const v = virtualizerRef.current;
+      if (!v || policyRef.current.mode !== "released" || policyRef.current.inputHeld) return;
+      if (
+        (widthResizeSettleTimerRef.current !== null || motion.active) &&
+        widthResizeAnchorRef.current
+      )
+        return;
+      const item = v.getVirtualItemForOffset((v.scrollOffset ?? el.scrollTop) + headerInset);
+      const row = item && v.elementsCache.get(item.key);
+      if (!row?.isConnected) return;
+      const top = el.getBoundingClientRect().top + headerInset;
+      const previous = widthResizeAnchorRef.current;
+      // Keep the same character through repeated toggles. Re-sampling the
+      // beginning of each newly wrapped line would creep backwards.
+      if (previous?.row === row && !previous.glyph?.collapsed) {
+        const delta = readingAnchorDelta(previous, top);
+        if (delta !== null && Math.abs(delta) <= 0.5) return;
+      }
+      widthResizeAnchorRef.current = captureReadingAnchor(row, top);
+    };
+    const schedule = (): void => {
+      clearTimeout(timer);
+      timer = setTimeout(capture, 60);
+    };
+    const beforeInteraction = (event: Event): void => {
+      if (
+        !widthResizeAnchorRef.current &&
+        event.target instanceof Node &&
+        !el.contains(event.target)
+      ) {
+        capture();
+      }
+    };
+    schedule();
+    el.addEventListener("scroll", schedule, { passive: true });
+    document.addEventListener("pointerdown", beforeInteraction, true);
+    document.addEventListener("keydown", beforeInteraction, true);
+    return () => {
+      clearTimeout(timer);
+      el.removeEventListener("scroll", schedule);
+      document.removeEventListener("pointerdown", beforeInteraction, true);
+      document.removeEventListener("keydown", beforeInteraction, true);
+      widthResizeAnchorRef.current = null;
+    };
+  }, [headerInset, sessionId, uiState.initialized, uiState.followingTail, uiState.inputHeld]);
+
+  // Mounted rows are already observed by TanStack. Preserve their measurements
+  // throughout a drag and re-estimate only the offscreen rows once it stops.
   useLayoutEffect(() => {
     const el = listRef.current;
     const col = columnRef.current;
     if (el === null || typeof ResizeObserver === "undefined") return;
 
-    const handleResize = (): void => {
-      const nextViewportHeight = Math.round(el.clientHeight);
-      setViewportHeight((prev) => (prev === nextViewportHeight ? prev : nextViewportHeight));
-      wideTables.setViewportWidth(el.clientWidth);
+    const colTarget = col ?? el;
+    const settler = createWidthResizeSettler(el, 140, widthResizeSettleTimerRef, (settled) => {
+      pruneOffscreenVirtualSizes(virtualizerRef.current, deferredMeasureKeysRef.current);
+      setSettledWidth(settled);
+      if (policyRef.current.mode === "released") schedulePersistReadingPosition();
+    });
 
-      const nextColWidth = Math.round((col ?? el).getBoundingClientRect().width);
-      const prevColWidth = lastColumnWidthRef.current;
-      lastColumnWidthRef.current = nextColWidth;
-      if (nextColWidth > 0 && prevColWidth !== nextColWidth) {
+    const observer = new ResizeObserver((entries) => {
+      const {
+        viewportHeight: nextViewportHeight,
+        viewportWidth: nextViewportWidth,
+        colWidth: nextColWidth,
+      } = readViewportAndColumnResize(entries, el, colTarget);
+
+      if (nextViewportHeight !== null) {
+        setViewportHeight((prev) => (prev === nextViewportHeight ? prev : nextViewportHeight));
+      }
+      if (nextViewportWidth !== null) {
+        wideTables.setViewportWidth(nextViewportWidth);
+      }
+
+      const nextColHeight = readColumnBlockHeight(entries, colTarget);
+      const prevColHeight = lastColumnHeightRef.current;
+      const colHeightChanged = nextColHeight !== null && nextColHeight !== prevColHeight;
+      if (nextColHeight !== null) lastColumnHeightRef.current = nextColHeight;
+
+      if (
+        nextColWidth !== null &&
+        nextColWidth > 0 &&
+        lastColumnWidthRef.current !== nextColWidth
+      ) {
+        const prevColWidth = lastColumnWidthRef.current;
+        lastColumnWidthRef.current = nextColWidth;
         rowLayoutRef.current = readRowLayout(nextColWidth);
-      }
-
-      if (prevColWidth === null || Math.abs(nextColWidth - prevColWidth) < 1) {
-        return;
-      }
-      if (!initializedRef.current) return;
-
-      if (policyRef.current.mode === "following") {
-        if (widthResizeRafRef.current !== null) cancelAnimationFrame(widthResizeRafRef.current);
-        widthResizeRafRef.current = requestAnimationFrame(() => {
-          widthResizeRafRef.current = null;
-          virtualizerRef.current?.measure();
+        if (prevColWidth !== null && initializedRef.current) {
+          const anchor = widthResizeAnchorRef.current;
           if (canWriteFollow(policyRef.current)) {
-            const scroller = listRef.current;
-            if (scroller !== null) {
-              const floor = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-              writeScrollTop(floor, "follow");
+            scrollToEndFollow(true);
+          } else if (
+            anchor &&
+            policyRef.current.mode === "released" &&
+            !policyRef.current.inputHeld &&
+            !policyRef.current.navigationOwnsPosition
+          ) {
+            const delta = readingAnchorDelta(anchor, el.getBoundingClientRect().top + headerInset);
+            if (delta !== null && Math.abs(delta) > 0.5) {
+              writeScrollTop(el.scrollTop + delta, "reflow");
             }
           }
-        });
-        return;
-      }
-
-      // Released mode: preserve semantic row-level anchor across column width changes.
-      if (widthResizeAnchorRef.current === null) {
-        widthResizeAnchorRef.current = captureReadingPosition();
-      }
-      const restoreAnchor = (): void => {
-        const anchor = widthResizeAnchorRef.current;
-        const v = virtualizerRef.current;
-        if (anchor === null || v === null || policyRef.current.mode === "following") return;
-        v.measure();
-        const idx = rowsRef.current.findIndex((row) => row.key === anchor.anchorKey);
-        if (idx >= 0) {
-          const measurement = v.measurementsCache[idx];
-          if (measurement !== undefined) {
-            writeScrollTop(measurement.start + anchor.offsetInRow, "reflow");
-          }
+          settler.schedule(nextColWidth);
+          return;
         }
-      };
-      if (widthResizeRafRef.current !== null) cancelAnimationFrame(widthResizeRafRef.current);
-      widthResizeRafRef.current = requestAnimationFrame(() => {
-        widthResizeRafRef.current = null;
-        restoreAnchor();
-      });
-      if (widthResizeSettleTimerRef.current !== null) {
-        clearTimeout(widthResizeSettleTimerRef.current);
       }
-      widthResizeSettleTimerRef.current = setTimeout(() => {
-        widthResizeSettleTimerRef.current = null;
-        restoreAnchor();
-        widthResizeAnchorRef.current = null;
-        persistReadingPosition();
-      }, 140);
-    };
 
-    const observer = new ResizeObserver(handleResize);
+      if (
+        colHeightChanged &&
+        prevColHeight !== null &&
+        initializedRef.current &&
+        canWriteFollow(policyRef.current)
+      ) {
+        syncTailToFloor();
+      }
+    });
     observer.observe(el);
     if (col !== null) observer.observe(col);
-    handleResize();
     return () => {
+      settler.dispose();
       observer.disconnect();
-      cancelWidthResizeRecovery();
-      wideTables.clear();
     };
   }, [
-    cancelWidthResizeRecovery,
-    captureReadingPosition,
-    persistReadingPosition,
+    headerInset,
+    schedulePersistReadingPosition,
+    scrollToEndFollow,
+    syncTailToFloor,
     wideTables,
     writeScrollTop,
   ]);
+
+  useLayoutEffect(() => () => wideTables.clear(), [wideTables]);
 
   // Native input and scroll attribution listeners on the real `.scroll` element.
   useEffect(() => {
@@ -1004,6 +1117,13 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       window.removeEventListener("pointercancel", releaseScrollbarHold, true);
     };
 
+    const stopCommandListener = listenForCommandOpen(el, () => {
+      if (policyRef.current.mode !== "following") return;
+      cancelPendingNavigation();
+      cancelWidthResizeRecovery();
+      dispatchPolicy({ type: "pause", metrics: scrollMetrics(el) });
+      schedulePersistReadingPosition();
+    });
     const onWheel = (event: WheelEvent): void => {
       if (event.ctrlKey || event.deltaY === 0) return;
       if (innerScrollerCanConsumeVertical(event.target, el, event.deltaY < 0 ? "up" : "down")) {
@@ -1058,7 +1178,6 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     const onPointerDown = (event: PointerEvent): void => {
       if (event.pointerType === "touch") return;
       cancelPendingNavigation();
-      cancelWidthResizeRecovery();
       if (event.button !== 0) return;
       // Click on vertical scrollbar track.
       if (el.clientWidth > 0 && event.clientX >= el.getBoundingClientRect().left + el.clientWidth) {
@@ -1083,13 +1202,14 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     };
 
     const onScroll = (): void => {
+      cancelLayoutMetricsSync();
       const metrics = scrollMetrics(el);
       const prevTop = lastObservedTopRef.current;
       lastObservedTopRef.current = metrics.top;
       baselineMetricsRef.current = metrics;
-
-      const matched = marksRef.current.consume(metrics.top, metrics.floor);
-      const cause: ScrollCause = matched ?? "reader";
+      const cause: ScrollCause =
+        marksRef.current.consume(metrics.top, metrics.floor, policyRef.current.generation) ??
+        "reader";
       let direction: ScrollDirection = "none";
       if (prevTop !== null) {
         if (metrics.top < prevTop - 0.5) direction = "up";
@@ -1098,6 +1218,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
 
       const nextPolicy = dispatchPolicy({ type: "scroll", cause, metrics, direction });
       if (cause === "reader") {
+        if (direction !== "none") cancelWidthResizeRecovery();
         if (nextPolicy.mode === "following") {
           if (persistTimerRef.current !== null) {
             clearTimeout(persistTimerRef.current);
@@ -1134,6 +1255,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
 
     return () => {
       releaseScrollbarHold();
+      stopCommandListener();
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("touchstart", onTouchStart);
       el.removeEventListener("touchmove", onTouchMove);
@@ -1144,6 +1266,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       el.removeEventListener("scroll", onScroll);
     };
   }, [
+    cancelLayoutMetricsSync,
     cancelPendingNavigation,
     cancelWidthResizeRecovery,
     dispatchPolicy,
@@ -1173,6 +1296,10 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
         cancelAnimationFrame(activeTurnRafRef.current);
         activeTurnRafRef.current = null;
       }
+      if (layoutMetricsRafRef.current !== null) {
+        cancelAnimationFrame(layoutMetricsRafRef.current);
+        layoutMetricsRafRef.current = null;
+      }
       if (prevSessionIdRef.current === outgoingSessionId && initializedRef.current) {
         if (policyRef.current.mode === "following") {
           outgoingSave(null);
@@ -1191,8 +1318,14 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
           lastColumnWidthRef.current ??
           Math.round((columnRef.current ?? listRef.current)?.getBoundingClientRect().width ?? 0);
         if (v !== null && colWidth > 0) {
-          sessionRowSizeCache.capture(outgoingSessionId, colWidth, v.itemSizeCache);
+          sessionRowSizeCache.capture(
+            outgoingSessionId,
+            colWidth,
+            v.itemSizeCache,
+            deferredMeasureKeysRef.current,
+          );
         }
+        deferredMeasureKeysRef.current.clear();
       }
       cancelWidthResizeRecovery();
       pendingJumpRef.current = null;
@@ -1263,7 +1396,11 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
 
     if (displayReady && !initializedRef.current) {
       initializedRef.current = true;
-      el.toggleAttribute("data-chat-following-tail", policyRef.current.mode === "following");
+      justInitializedInCommitRef.current = true;
+      const wantFollowing = policyRef.current.mode === "following";
+      if (el.hasAttribute("data-chat-following-tail") !== wantFollowing) {
+        el.toggleAttribute("data-chat-following-tail", wantFollowing);
+      }
       // Materialize measurements (already backed by `sessionRowSizeCache.getSize` during render)
       // before computing the restore landing offset.
       virtualizer.getTotalSize();
@@ -1368,68 +1505,73 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     virtualizer,
   ]);
 
-  // Streaming & layout bottom-follow reconciliation (sole bottom writer) +
-  // `paddingStart` delta compensation (e.g. mobile liquid-glass `headerInset`
-  // settling 0 -> 88px right after mount, or mobile tab bar collapsing 88 <-> 46px).
+  // Streaming & layout bottom-follow reconciliation (sole bottom writer).
+  // `paddingStart` delta anchoring is handled natively by TanStack Virtual (`anchorTo: "end"`).
   const totalSize = virtualizer.getTotalSize();
   useLayoutEffect(() => {
-    const prevPadStart = prevPaddingStartRef.current;
-    prevPaddingStartRef.current = paddingStart;
+    if (justInitializedInCommitRef.current) {
+      justInitializedInCommitRef.current = false;
+      pendingAnchorFallbackIndexRef.current = null;
+      return;
+    }
     const el = listRef.current;
     if (el === null || !initializedRef.current) return;
     if (!canWriteFollow(policyRef.current)) {
-      const padDelta = paddingStart - prevPadStart;
+      const fallbackIdx = pendingAnchorFallbackIndexRef.current;
+      pendingAnchorFallbackIndexRef.current = null;
       if (
-        padDelta !== 0 &&
-        restorePaddingStart === null &&
-        el.scrollTop > 0 &&
-        policyRef.current.mode === "released"
+        fallbackIdx !== null &&
+        fallbackIdx >= 0 &&
+        fallbackIdx < rows.length &&
+        policyRef.current.mode === "released" &&
+        !policyRef.current.navigationOwnsPosition
       ) {
-        const nextTop = Math.max(0, el.scrollTop + padDelta);
-        const v = virtualizerRef.current;
-        if (v !== null && v.scrollElement !== null) {
-          activeWriteCauseRef.current = "reflow";
-          navigationSupersededRef.current = false;
-          v.scrollToOffset(nextTop, { align: "start", behavior: "auto" });
-          activeWriteCauseRef.current = null;
-          navigationSupersededRef.current = true;
-        } else {
-          writeScrollTop(nextTop, "reflow");
-        }
+        virtualizerNavActiveRef.current = true;
+        navigationSupersededRef.current = false;
+        activeWriteCauseRef.current = "reflow";
+        virtualizer.scrollToIndex(fallbackIdx, { align: "start", behavior: "auto" });
+        activeWriteCauseRef.current = null;
+        cancelLayoutMetricsSync();
+        const metrics = scrollMetrics(el);
+        baselineMetricsRef.current = metrics;
+        dispatchPolicy(
+          { type: "layout-metrics", metrics },
+          { activeTurn: rows[fallbackIdx]?.turn ?? null },
+        );
+        schedulePersistReadingPosition();
+        return;
       }
-      const metrics = scrollMetrics(el);
-      baselineMetricsRef.current = metrics;
-      dispatchPolicy({ type: "layout-metrics", metrics });
+      // Coalesce released-mode baseline metrics sync into the next frame to avoid
+      // per-commit forced reflows; idle own-input sends (!running) accept this
+      // single-frame baseline window rather than forcing synchronous layout reads.
+      scheduleLayoutMetricsSync();
       return;
     }
-    const floor = Math.max(0, el.scrollHeight - el.clientHeight);
-    if (Math.abs(floor - el.scrollTop) > 0.5) {
-      const landed = scrollToEndFollow();
-      if (landed !== null) {
-        dispatchPolicy(
-          { type: "layout-metrics", metrics: landed },
-          { activeTurn: latestTurnRef.current },
-        );
-      }
-    } else {
-      publishUiState({ activeTurn: latestTurnRef.current });
-    }
+    pendingAnchorFallbackIndexRef.current = null;
+    syncTailToFloor(latestTurnRef.current);
   }, [
     totalSize,
     viewportHeight,
     paddingStart,
     paddingEnd,
-    restorePaddingStart,
     composerHeight,
-    rows.length,
+    rows,
     uiState.followGeneration,
     uiState.inputHeld,
     displayReady,
+    cancelLayoutMetricsSync,
     dispatchPolicy,
-    publishUiState,
-    scrollToEndFollow,
-    writeScrollTop,
+    scheduleLayoutMetricsSync,
+    schedulePersistReadingPosition,
+    syncTailToFloor,
+    virtualizer,
   ]);
+
+  // Clear the init-commit marker after every commit so it cannot stick across
+  // an empty-session swap whose reconcile deps stayed equal and skip the next follow.
+  useLayoutEffect(() => {
+    justInitializedInCommitRef.current = false;
+  });
 
   // Reconcile pending unloaded turn jump as older history pages arrive.
   useLayoutEffect(() => {

@@ -1,5 +1,6 @@
 import {
   RELEASE_ANNOUNCEMENT_MAX_THEMES,
+  RELEASE_ANNOUNCEMENT_MAX_VISUAL_SVG_LENGTH,
   type ReleaseAnnouncement,
   type ReleaseAnnouncementContent,
   type ReleaseAnnouncementTheme,
@@ -56,13 +57,28 @@ function parseTheme(block: string): ReleaseAnnouncementTheme | null {
   return { ...(emoji && emoji.length <= 16 ? { icon: emoji } : {}), title, body, contributors };
 }
 
-function parseLanguage(markdown: string): ReleaseAnnouncementContent | null {
+function validVisualSvg(candidate: unknown): string | undefined {
+  if (
+    typeof candidate !== "string" ||
+    candidate.length === 0 ||
+    candidate.length > RELEASE_ANNOUNCEMENT_MAX_VISUAL_SVG_LENGTH ||
+    candidate.trim().length === 0
+  ) {
+    return undefined;
+  }
+  return candidate;
+}
+
+function parseLanguage(markdown: string, rawVisuals?: unknown): ReleaseAnnouncementContent | null {
   const preamble = markdown.split(/^##[ \t]+/mu, 1)[0] ?? "";
   const [intro = "", ...blocks] = preamble.split(/^###[ \t]+/mu);
+  const visuals = Array.isArray(rawVisuals) ? rawVisuals : null;
   const themes: ReleaseAnnouncementTheme[] = [];
-  for (const block of blocks) {
-    const theme = parseTheme(block);
-    if (theme) themes.push(theme);
+  for (let blockIndex = 0; blockIndex < blocks.length; blockIndex += 1) {
+    const theme = parseTheme(blocks[blockIndex]!);
+    if (!theme) continue;
+    const visualSvg = visuals ? validVisualSvg(visuals[blockIndex]) : undefined;
+    themes.push(visualSvg ? { ...theme, visualSvg } : theme);
     if (themes.length === RELEASE_ANNOUNCEMENT_MAX_THEMES) break;
   }
   if (!themes.length) return null;
@@ -73,13 +89,14 @@ function parseLanguage(markdown: string): ReleaseAnnouncementContent | null {
 /** Parse the two announcement preambles, without the detailed release notes below them. */
 export function parseReleaseAnnouncementMarkdown(
   markdown: string,
+  visuals?: { zh?: unknown; en?: unknown } | null,
 ): Pick<ReleaseAnnouncement, "zh" | "en"> {
   const text = stripGitHubReleaseSections(markdown).replaceAll("\r\n", "\n");
   const separator = /^---[ \t]*$/mu.exec(text);
   return separator
     ? {
-        zh: parseLanguage(text.slice(0, separator.index)),
-        en: parseLanguage(text.slice(separator.index + separator[0].length)),
+        zh: parseLanguage(text.slice(0, separator.index), visuals?.zh),
+        en: parseLanguage(text.slice(separator.index + separator[0].length), visuals?.en),
       }
-    : { zh: parseLanguage(text), en: null };
+    : { zh: parseLanguage(text, visuals?.zh), en: null };
 }

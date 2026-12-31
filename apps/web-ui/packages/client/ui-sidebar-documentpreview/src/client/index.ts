@@ -11,6 +11,7 @@
  * client plugin is a type.
  */
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
+import { allowNativeForegroundHandoff } from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
@@ -33,7 +34,7 @@ import { TEXTPREVIEW_ID, textDefinition } from "./definition.ts";
 import { textFace } from "./face.ts";
 import { createReadPage, createWriteWorkspaceFile, type SessionFile } from "./rpc.ts";
 import { createTextStore } from "./store.ts";
-import { en, zh, type SidebarDocumentPreviewKey } from "./locales.ts";
+import { type SidebarDocumentPreviewKey, loaders as localeLoaders } from "./locales.ts";
 import { DocumentPreviewRegistry } from "./document/registry.ts";
 import { documentTabInfoFactory } from "./document/contract.ts";
 import { apply as registerText } from "./text/index.ts";
@@ -109,7 +110,6 @@ export const inject = [
   "remote",
   "remote.workspaceFiles",
   "remote.session",
-  "configForms",
   "resources",
 ];
 
@@ -129,13 +129,17 @@ export function apply(ctx: ClientContext): void {
     () => ctx.sidebarRightTabs.register(textDefinition()),
     "ui-sidebar-documentpreview: text type",
   );
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-sidebar-documentpreview: dictionaries");
+  ctx.effect(
+    () => ctx.locale.registerLazy(NS, localeLoaders),
+    "ui-sidebar-documentpreview: dictionaries",
+  );
 
   const openExternal = async (
     sessionId: SessionId,
     path: string,
     signal?: AbortSignal,
   ): Promise<void> => {
+    await allowNativeForegroundHandoff();
     const result = await ctx.remote.session.openWorkspacePath({ sessionId, path }, signal);
     if (!result.ok) throw new Error(result.error.message);
   };

@@ -19,6 +19,8 @@ const memberSchema = z
     hostId: remotePeerHostIdSchema.optional(),
     label: z.string().min(1),
     state: z.enum([...THREAD_WATCH_NOTICE_OUTCOMES, "pending", "running", "cancelled"]),
+    // First observation of running work, not the native Turn start. Older records lack this.
+    startedAt: z.number().finite().optional(),
     lastObservedAt: z.iso.datetime().nullable(),
     turnId: z.string().min(1).optional(),
     requestedTurnId: z.string().min(1).optional(),

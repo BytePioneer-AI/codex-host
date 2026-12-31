@@ -6,7 +6,7 @@ import type {
   NotificationsRow,
   OpsPreferencesRow,
   ProjectlessWorkspaceRow,
-  PwaInstallRow,
+  ShellMenuBarRow,
   ShellZoomRow,
   VoiceSettingsRow,
   WallpaperRow,
@@ -22,14 +22,14 @@ const LoadedNotificationsRow = lazy(async () => ({
 const LoadedVoiceSettingsRow = lazy(async () => ({
   default: (await loadGeneralSettingsRows()).VoiceSettingsRow,
 }));
-const LoadedPwaInstallRow = lazy(async () => ({
-  default: (await loadGeneralSettingsRows()).PwaInstallRow,
-}));
 const LoadedWallpaperRow = lazy(async () => ({
   default: (await loadGeneralSettingsRows()).WallpaperRow,
 }));
 const LoadedShellZoomRow = lazy(async () => ({
   default: (await loadGeneralSettingsRows()).ShellZoomRow,
+}));
+const LoadedShellMenuBarRow = lazy(async () => ({
+  default: (await loadGeneralSettingsRows()).ShellMenuBarRow,
 }));
 const LoadedOpsPreferencesRow = lazy(async () => ({
   default: (await loadGeneralSettingsRows()).OpsPreferencesRow,
@@ -56,14 +56,6 @@ export function LazyVoiceSettingsRow(props: ComponentProps<typeof VoiceSettingsR
   return (
     <Suspense fallback={null}>
       <LoadedVoiceSettingsRow {...props} />
-    </Suspense>
-  );
-}
-
-export function LazyPwaInstallRow(props: ComponentProps<typeof PwaInstallRow>): ReactNode {
-  return (
-    <Suspense fallback={null}>
-      <LoadedPwaInstallRow {...props} />
     </Suspense>
   );
 }
@@ -113,6 +105,14 @@ export function LazyShellZoomRow(props: ComponentProps<typeof ShellZoomRow>): Re
   return (
     <Suspense fallback={null}>
       <LoadedShellZoomRow {...props} />
+    </Suspense>
+  );
+}
+
+export function LazyShellMenuBarRow(props: ComponentProps<typeof ShellMenuBarRow>): ReactNode {
+  return (
+    <Suspense fallback={null}>
+      <LoadedShellMenuBarRow {...props} />
     </Suspense>
   );
 }

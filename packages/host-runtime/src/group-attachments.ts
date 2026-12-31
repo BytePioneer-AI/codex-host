@@ -19,6 +19,7 @@ import {
   GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES,
   GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
   GROUP_ATTACHMENT_RPC_MAX_BYTES,
+  GROUP_MESSAGE_MAX_ATTACHMENTS,
   buildGroupFileAttachmentId,
   sanitizeGroupAttachmentFilename,
   type GroupAttachment,
@@ -107,8 +108,9 @@ export function normalizeLocalFilePath(
 
 /**
  * Pure lexical path gate run BEFORE any filesystem syscall (`realpath`, `lstat`, `open`).
- * Rejects control characters, URL schemes, relative paths, `..` traversal, UNC / mixed-separator
- * network paths (`\\`, `//`, `\/`, `/\`), Win32 / NT device paths (`\\?\`, `\\.\`, `\??\`), and ADS.
+ * Rejects control characters, URL schemes, relative paths, UNC / mixed-separator network paths
+ * (`\\`, `//`, `\/`, `/\`), Win32 / NT device paths (`\\?\`, `\\.\`, `\??\`), and ADS, while
+ * permitting `..` segments inside absolute paths so `realpath` resolves them.
  */
 export function isSafeAbsoluteLocalPath(
   rawPath: string,
@@ -120,70 +122,10 @@ export function isSafeAbsoluteLocalPath(
     const normalized = normalizeLocalFilePath(rawPath, platform);
     if (/^[\\/]{2}/u.test(normalized) || /^\\[?]{2}[\\/]/u.test(normalized)) return false;
     if (!/^[A-Za-z]:[\\/]/u.test(normalized)) return false;
-    if (normalized.slice(2).includes(":")) return false;
-    return !normalized.split(/[\\/]/u).includes("..");
+    return !normalized.slice(2).includes(":");
   }
   if (URL_SCHEME_PATTERN.test(rawPath)) return false;
-  if (!path.posix.isAbsolute(rawPath)) return false;
-  return !rawPath.split("/").includes("..");
-}
-
-/**
- * Resolve canonical (`realpath`) root directories that a Group Room is allowed to access for local
- * image previews and controlled file open/reveal operations.
- */
-export async function resolveGroupRoomAllowedRoots(
-  room: GroupRoom,
-  dataDir: string,
-): Promise<string[]> {
-  const candidates = new Set<string>();
-  const addCandidate = (candidate: string | undefined) => {
-    const trimmed = candidate?.trim();
-    if (!trimmed) return;
-    candidates.add(path.resolve(trimmed));
-  };
-  addCandidate(room.defaultCwd);
-  addCandidate(room.projectlessWorkspace?.workspaceRoot);
-  addCandidate(room.projectlessWorkspace?.outputDirectory);
-  for (const member of room.members) {
-    if (member.status === "removed" || member.hostId !== undefined) continue;
-    addCandidate(member.cwd);
-  }
-  addCandidate(groupAttachmentsRoot(dataDir));
-
-  const resolved: string[] = [];
-  const seen = new Set<string>();
-  for (const candidate of candidates) {
-    try {
-      const canonical = await realpath(candidate);
-      if (!seen.has(canonical)) {
-        seen.add(canonical);
-        resolved.push(canonical);
-      }
-    } catch {
-      // Missing or inaccessible roots cannot contain readable files.
-    }
-  }
-  return resolved;
-}
-
-export function isPathWithinAllowedRoots(
-  realTarget: string,
-  allowedRoots: readonly string[],
-  options: { readonly allowEqualRoot?: boolean } = {},
-): boolean {
-  const allowEqualRoot = options.allowEqualRoot === true;
-  for (const root of allowedRoots) {
-    const rel = path.relative(root, realTarget);
-    if (rel === "") {
-      if (allowEqualRoot) return true;
-      continue;
-    }
-    if (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
-      return true;
-    }
-  }
-  return false;
+  return path.posix.isAbsolute(rawPath);
 }
 
 function parsePngDimensions(bytes: Buffer): { width: number; height: number } | null {
@@ -523,6 +465,49 @@ async function storeOpaqueFile(
   }
 }
 
+export function validateGeneratedGroupImage(data: string): void {
+  inspectRasterImage(decodeCanonicalBase64(data));
+}
+
+/** Validate on receipt too: peers may send unfiltered or duplicate candidates. */
+export function parseGeneratedGroupImages(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const images = new Set<string>();
+  for (const value of raw) {
+    if (typeof value !== "string" || images.has(value)) continue;
+    try {
+      validateGeneratedGroupImage(value);
+    } catch {
+      continue;
+    }
+    images.add(value);
+    if (images.size === GROUP_MESSAGE_MAX_ATTACHMENTS) break;
+  }
+  return [...images];
+}
+
+/** Persist only validated raster outputs, never a generator's local path or opaque files. */
+export async function storeGroupGeneratedImages(
+  dataDir: string,
+  results: readonly string[],
+): Promise<GroupAttachment[]> {
+  const attachments: GroupAttachment[] = [];
+  const stored = new Set<string>();
+  for (const result of results) {
+    if (stored.has(result)) continue;
+    try {
+      const bytes = decodeCanonicalBase64(result);
+      const image = inspectRasterImage(bytes);
+      attachments.push(await storeRasterImage(dataDir, bytes, image));
+      stored.add(result);
+      if (attachments.length === GROUP_MESSAGE_MAX_ATTACHMENTS) break;
+    } catch {
+      // An unreadable image must not discard the public answer or other successful outputs.
+    }
+  }
+  return attachments;
+}
+
 export interface UploadGroupAttachmentInput {
   readonly dataDir: string;
   readonly name?: string | undefined;
@@ -580,13 +565,14 @@ export interface ReadGroupAttachmentImageInput {
 }
 
 /**
- * Read a raster image for a Group Room either by validated `web-image:` attachment ID or by a
- * room-scoped local file path (resolved via `realpath` against the room's allowed roots).
+ * Read a raster image for a Group Room either by validated `web-image:` attachment ID or by an
+ * absolute local file path (resolved via `realpath` and verified by magic bytes, dimensions, and
+ * byte/pixel limits).
  */
 export async function readGroupAttachmentImage(
   input: ReadGroupAttachmentImageInput,
 ): Promise<GroupsReadAttachmentImageResult> {
-  const { room, dataDir } = input;
+  const { dataDir } = input;
   if (input.attachmentId !== undefined) {
     if (!input.attachmentId.startsWith(WEB_IMAGE_ATTACHMENT_PREFIX)) {
       invalid("Invalid image attachment reference.", { reason: "INVALID_IMAGE" });
@@ -639,24 +625,12 @@ export async function readGroupAttachmentImage(
     invalid("An absolute local image path is required.");
   }
   const normalizedPath = normalizeLocalFilePath(rawPath, platform);
-  if (!RASTER_EXTENSION_PATTERN.test(normalizedPath)) {
-    invalid("Only PNG, JPEG, WebP and GIF local image files are supported.");
-  }
 
   let realTarget: string;
   try {
     realTarget = await realpath(normalizedPath);
   } catch {
     invalid("The referenced local image is unavailable.");
-  }
-
-  const allowedRoots = await resolveGroupRoomAllowedRoots(room, dataDir);
-  if (!isPathWithinAllowedRoots(realTarget, allowedRoots, { allowEqualRoot: false })) {
-    forbidden("Image path is outside the allowed Group Room directories.");
-  }
-
-  if (!RASTER_EXTENSION_PATTERN.test(realTarget)) {
-    invalid("Only PNG, JPEG, WebP and GIF local image files are supported.");
   }
 
   let bytes: Buffer;

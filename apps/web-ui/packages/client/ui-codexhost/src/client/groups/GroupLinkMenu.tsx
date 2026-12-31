@@ -1,10 +1,10 @@
 /** Context menu for Markdown/file links and full-screen image lightbox in Group Chat timeline. */
 import { useCallback, type ReactNode } from "react";
 import type { GroupRoom } from "@codexhost/shared-contracts";
-import { isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   classifyLinkPath,
+  IconBrowseOutlineMedium,
   IconDownloadOutlineMedium,
   IconFolderOpenOutlineMedium,
   IconLinkOutlineMedium,
@@ -17,9 +17,12 @@ import {
   type ImageLightboxAnnotateProps,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
-import { downloadViaBlobFetch } from "../relay-v2-download.ts";
+import { startUnifiedUrlDownload } from "../download-dispatch.ts";
 import { hasCustomGroupRpcTransport } from "./api.ts";
-import { useGroupAttachmentImage, type GroupAttachmentImageSource } from "./attachment-images.ts";
+import {
+  useGroupAttachmentOriginalImage,
+  type GroupAttachmentImageSource,
+} from "./attachment-images.ts";
 import {
   fileNameOfPath,
   isInlinePreviewableImagePath,
@@ -35,6 +38,8 @@ export interface GroupPreviewImageState {
   readonly url?: string | undefined;
   readonly rpcSource?: GroupAttachmentImageSource | undefined;
   readonly name: string;
+  readonly galleryKey?: string | undefined;
+  readonly filePath?: string | undefined;
   readonly returnFocusTarget?: HTMLElement | null;
 }
 
@@ -55,7 +60,7 @@ export function GroupImageLightbox({
   readonly annotate?: ImageLightboxAnnotateProps | undefined;
   readonly annotatorLabels?: Partial<ImageAnnotatorLabels> | undefined;
 }): ReactNode {
-  const rpcImage = useGroupAttachmentImage(image?.rpcSource ?? null);
+  const rpcImage = useGroupAttachmentOriginalImage(image?.rpcSource ?? null);
   const resolvedUrl = rpcImage.url ?? image?.url;
 
   if (typeof document === "undefined") return null;
@@ -99,6 +104,7 @@ export function GroupLinkMenu({
   onPreviewImage,
   onOpenFileBypassLightbox,
   onOpenExternalLink,
+  onOpenLinkInSidebar,
   onCopyText,
   t,
 }: {
@@ -112,6 +118,7 @@ export function GroupLinkMenu({
   readonly onPreviewImage: (image: GroupPreviewImageState) => void;
   readonly onOpenFileBypassLightbox: (path: string, options?: GroupOpenFileOptions) => void;
   readonly onOpenExternalLink: (href: string) => void;
+  readonly onOpenLinkInSidebar?: ((href: string) => void) | undefined;
   readonly onCopyText: (value: string, successText?: string) => void;
   readonly t: TranslateNS<"codexhostGroups">;
 }): ReactNode {
@@ -160,18 +167,11 @@ export function GroupLinkMenu({
   const allowLocalFileActions = !hideLocalFileActions && allowOpenFileInApp;
 
   const triggerDownload = (url: string, fileName?: string): void => {
-    if (typeof document === "undefined") return;
-    if (isRelayV2NoSw()) {
-      void downloadViaBlobFetch(url, fileName).catch(() => undefined);
-      return;
-    }
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    if (fileName) anchor.download = fileName;
-    anchor.rel = "noopener";
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
+    void startUnifiedUrlDownload({
+      url,
+      ...(fileName !== undefined ? { fileName } : {}),
+      isRemote: room.remote !== undefined,
+    }).catch(() => undefined);
   };
 
   return (
@@ -202,6 +202,7 @@ export function GroupLinkMenu({
                       : {}),
                     ...(menuImageRpcSource !== undefined ? { rpcSource: menuImageRpcSource } : {}),
                     name: fileNameOfPath(targetPath),
+                    ...(targetPath ? { filePath: targetPath } : {}),
                     ...(returnFocusTarget === undefined ? {} : { returnFocusTarget }),
                   });
                 }}
@@ -239,6 +240,18 @@ export function GroupLinkMenu({
               }}
             >
               {t("markdown.linkMenu.download")}
+            </MenuItemButton>
+          )}
+          {linkMenu.target.kind === "web" && onOpenLinkInSidebar !== undefined && (
+            <MenuItemButton
+              icon={<IconBrowseOutlineMedium />}
+              onSelect={() => {
+                const target = linkMenu.target;
+                onClose();
+                if (target.kind === "web") onOpenLinkInSidebar(target.href);
+              }}
+            >
+              {t("markdown.linkMenu.openInCodexhost")}
             </MenuItemButton>
           )}
           <MenuItemButton

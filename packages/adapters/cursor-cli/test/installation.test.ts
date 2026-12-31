@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ run: vi.fn(), invocation: vi.fn() }));
+const mocks = vi.hoisted(() => ({ run: vi.fn(), invocation: vi.fn(), resolve: vi.fn() }));
 vi.mock("@codexhost/harness-discovery", async (original) => ({
   ...(await original<object>()),
   runInstallationCommand: mocks.run,
 }));
-vi.mock("../src/command.js", () => ({ cursorInvocation: mocks.invocation }));
+vi.mock("../src/command.js", () => ({
+  cursorInvocation: mocks.invocation,
+  resolveCursorExecutable: mocks.resolve,
+}));
 import { createCursorInstallation } from "../src/installation.js";
 
 describe("Cursor native version maintenance", () => {
@@ -37,8 +40,8 @@ describe("Cursor native version maintenance", () => {
     expect(mocks.run).toHaveBeenCalledWith(
       "/cursor/node.exe",
       ["/cursor/index.js", "update"],
-      environment,
-      300_000,
+      { ...environment, NO_OPEN_BROWSER: "1" },
+      1_800_000,
     );
   });
 });

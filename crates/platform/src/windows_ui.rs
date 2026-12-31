@@ -1,3 +1,5 @@
+mod explorer;
+
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -7,7 +9,7 @@ use std::ptr::null_mut;
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
-use windows::Win32::UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteW};
+use windows::Win32::UI::Shell::{SHParseDisplayName, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::PCWSTR;
 
@@ -22,8 +24,21 @@ unsafe extern "system" {
 
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn AllowSetForegroundWindow(process_id: u32) -> i32;
     fn ShowWindow(window: *mut c_void, command: i32) -> i32;
     fn MessageBoxW(owner: *mut c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+}
+
+const ASFW_ANY: u32 = u32::MAX;
+
+/// Grant foreground activation permission to the next external process launched
+/// or notified by a user interaction in the focused desktop shell window.
+/// Windows only permits this call to succeed when the calling process currently
+/// owns the foreground window.
+pub(super) fn allow_set_foreground_any() -> bool {
+    // SAFETY: `AllowSetForegroundWindow` accepts only a scalar process ID (`ASFW_ANY`)
+    // and dereferences no pointers.
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) != 0 }
 }
 
 pub(super) fn wide_null(value: &str) -> Vec<u16> {
@@ -41,6 +56,7 @@ fn shell_execute_result(code: usize) -> io::Result<()> {
 }
 
 pub fn open_external_url(url: &str) -> io::Result<()> {
+    let _ = allow_set_foreground_any();
     let operation = wide_null("open");
     let url = wide_null(url);
     let result = unsafe {
@@ -57,15 +73,15 @@ pub fn open_external_url(url: &str) -> io::Result<()> {
 }
 
 pub(super) fn reveal_file(path: &Path) -> io::Result<()> {
+    let _ = allow_set_foreground_any();
     let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED)
             .ok()
             .map_err(io::Error::other)?;
         let mut item = null_mut();
-        // With no child array, Explorer opens the item's parent and selects the item itself.
         let result = SHParseDisplayName(PCWSTR(path.as_ptr()), None, &mut item, 0, None)
-            .and_then(|()| SHOpenFolderAndSelectItems(item, None, 0));
+            .and_then(|()| explorer::reveal(item));
         CoTaskMemFree(Some(item.cast()));
         CoUninitialize();
         result.map_err(io::Error::other)

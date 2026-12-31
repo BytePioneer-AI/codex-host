@@ -442,9 +442,13 @@ describe("External Thread sections", () => {
       query,
       placements: harness.placements,
       externalRows,
+      attachOfficialRows: (rows) =>
+        rows.map((row) => (row.id === "off-1" ? { ...row, showInSidebar: false } : row)),
       requestOfficial: harness.official.request,
     });
     expect(first?.data.map((row) => row.id)).toEqual(["ext-a", "off-1", "off-2"]);
+    expect(first?.data.find((row) => row.id === "off-1")?.showInSidebar).toBe(false);
+    expect(first?.data.find((row) => row.id === "off-2")?.showInSidebar).toBeUndefined();
     expect(first?.nextCursor).toEqual(expect.stringContaining("codexhost:thread-section-list"));
 
     const next = decodeThreadListRequest({

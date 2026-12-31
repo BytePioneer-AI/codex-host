@@ -1,0 +1,14 @@
+{
+  "command": "Comandos",
+  "crumbs.aria": "Navegación de carpetas",
+  "drill.aria": "Explorar carpeta",
+  "drill.hint": "Explorar carpeta",
+  "drill.key": "Tab",
+  "loading": "Cargando…",
+  "search.aria": "Buscar en el menú",
+  "search.empty": "Sin coincidencias",
+  "search.placeholder": "Buscar comandos, habilidades, sesiones o agentes…",
+  "skill": "Habilidades",
+  "subagent": "Subagentes",
+  "suggestions.aria": "Sugerencias de activación"
+}

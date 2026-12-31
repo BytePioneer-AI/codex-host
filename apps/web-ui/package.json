@@ -19,6 +19,6 @@
     "zustand": "^4.4.7"
   },
   "dependencies": {
-    "lucide-react": "^1.94.0"
+    "@solar-icons/react": "^2.8.0"
   }
 }

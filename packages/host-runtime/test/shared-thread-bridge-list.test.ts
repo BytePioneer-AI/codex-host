@@ -321,6 +321,22 @@ it("walks again after a Thread notification, a different query, or the reuse win
   expect(shared.listCalls).toHaveLength(6);
 });
 
+it("does not revive expired searches after another walk and a clock correction", async () => {
+  let now = 0;
+  const shared = fakePeer(10);
+  const bridge = bridgeFor(shared.peer, () => now);
+  const first = await bridge.list({ ...query, searchTerm: "a" });
+  now = 4_000;
+  const recent = await bridge.list({ ...query, searchTerm: "ab" });
+  now = 5_000;
+  await bridge.list({ ...query, searchTerm: "abc" });
+
+  now = 4_999;
+  expect(await bridge.list({ ...query, searchTerm: "ab" })).toBe(recent);
+  expect(await bridge.list({ ...query, searchTerm: "a" })).not.toBe(first);
+  bridge.close();
+});
+
 it("does not keep a failed walk", async () => {
   const shared = fakePeer(10);
   const bridge = bridgeFor(shared.peer);

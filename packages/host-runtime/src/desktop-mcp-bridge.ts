@@ -13,6 +13,7 @@ import {
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { JSONRPCMessage, RequestId } from "@modelcontextprotocol/sdk/types.js";
 import type { JsonObject } from "@codexhost/protocol-core";
+import { terminateWindowsProcessTree } from "@codexhost/harness-discovery";
 import {
   DesktopMcpConfigTransform,
   desktopNativeMcpOverrides,
@@ -36,6 +37,54 @@ const DETACHED_SESSION_TIMEOUT_MS = 30_000;
 const UNTOUCHED_TOOL_IDLE_TIMEOUT_MS = 2 * 60_000;
 const TOOL_REINIT_TIMEOUT_MS = 10_000;
 const SSE_KEEP_ALIVE_MS = 15_000;
+export const MAX_MCP_STDIO_BUFFER_BYTES = 32 * 1024 * 1024;
+export const MAX_QUEUED_SERVER_MESSAGES = 256;
+export const MAX_QUEUED_SERVER_BYTES = 4 * 1024 * 1024;
+
+// Proxy, CA, and base runtime variables forwarded from the Host environment to bridged Desktop MCP children.
+const DESKTOP_MCP_RUNTIME_ENV: readonly string[] = [
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+  "no_proxy",
+  "NODE_USE_ENV_PROXY",
+  "TMPDIR",
+  "LANG",
+  "LC_ALL",
+  "TZ",
+  "__CF_USER_TEXT_ENCODING",
+  "CODEX_CA_CERTIFICATE",
+  "SSL_CERT_FILE",
+  "REQUESTS_CA_BUNDLE",
+  "CURL_CA_BUNDLE",
+  "NODE_EXTRA_CA_CERTS",
+];
+const DESKTOP_MCP_RUNTIME_ENV_UPPER = new Set(
+  DESKTOP_MCP_RUNTIME_ENV.map((name) => name.toUpperCase()),
+);
+
+function copyDesktopMcpRuntimeEnvironment(
+  source: NodeJS.ProcessEnv,
+  target: Record<string, string>,
+  platform: NodeJS.Platform,
+): void {
+  if (platform === "win32") {
+    for (const [key, value] of Object.entries(source)) {
+      if (value !== undefined && DESKTOP_MCP_RUNTIME_ENV_UPPER.has(key.toUpperCase())) {
+        target[key] = value;
+      }
+    }
+    return;
+  }
+  for (const name of DESKTOP_MCP_RUNTIME_ENV) {
+    const value = source[name];
+    if (value !== undefined) target[name] = value;
+  }
+}
 
 /**
  * Resolves the dedicated lightweight client helper bundle sitting beside `runtimePath`
@@ -73,7 +122,8 @@ const STATELESS_MCP_METHODS = new Set([
  * EOF -> SIGTERM -> SIGKILL shutdown draining.
  */
 const DESKTOP_MCP_SERVER_WRAPPER_SCRIPT = `
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import path from "node:path";
 const [command, ...args] = JSON.parse(Buffer.from(process.argv[1], "base64").toString("utf8"));
 const child = spawn(command, args, { stdio: "pipe", windowsHide: true });
 let settled = false;
@@ -99,8 +149,28 @@ const stop = () => {
   stopping ??= (async () => {
     try { child.stdin.end(); } catch {}
     if (await waitExit(500)) return;
-    try { child.kill("SIGTERM"); } catch {}
-    if (await waitExit(500)) return;
+    if (process.platform === "win32" && child.pid) {
+      const root = process.env.SystemRoot ?? process.env.SYSTEMROOT;
+      const taskkill = root && path.win32.isAbsolute(root)
+        ? path.win32.join(root, "System32", "taskkill.exe")
+        : "taskkill.exe";
+      await new Promise((resolve) => {
+        try {
+          execFile(
+            taskkill,
+            ["/PID", String(child.pid), "/T", "/F"],
+            { windowsHide: true, timeout: 5000 },
+            () => resolve(),
+          );
+        } catch {
+          resolve();
+        }
+      });
+      if (await waitExit(500)) return;
+    } else {
+      try { child.kill("SIGTERM"); } catch {}
+      if (await waitExit(500)) return;
+    }
     try { child.kill("SIGKILL"); } catch {}
     await waitExit(500);
   })();
@@ -152,7 +222,8 @@ class DesktopMcpSession {
   readonly #profile: Profile;
   readonly #remove: () => void;
   readonly #pending = new Set<RequestId>();
-  readonly #queued: JSONRPCMessage[] = [];
+  readonly #queued: Array<{ message: JSONRPCMessage; bytes: number }> = [];
+  #queuedBytes = 0;
   #stdio: ActiveStdioHandle | undefined;
   #pendingStartHandle: ActiveStdioHandle | undefined;
   #startingStdio: Promise<StdioClientTransport> | undefined;
@@ -296,7 +367,7 @@ class DesktopMcpSession {
     waiter?.reject(reason);
     if (abort || waiter) {
       handle.hibernating = true;
-      void handle.transport.close().catch(() => undefined);
+      void this.#closeTransportWithWindowsTree(handle);
     }
   }
 
@@ -331,7 +402,7 @@ class DesktopMcpSession {
       env: this.#profile.env,
       ...(target.cwd === undefined ? {} : { cwd: target.cwd }),
       stderr: "pipe",
-      maxBufferSize: Number.MAX_SAFE_INTEGER,
+      maxBufferSize: MAX_MCP_STDIO_BUFFER_BYTES,
     });
     const handle: ActiveStdioHandle = {
       transport,
@@ -388,7 +459,28 @@ class DesktopMcpSession {
     return handle;
   }
 
+  async #terminateWindowsWrapperTree(handle: ActiveStdioHandle): Promise<void> {
+    const wrapperPid = handle.transport.pid ?? undefined;
+    if (!wrapperPid) return;
+    await terminateWindowsProcessTree(wrapperPid, {
+      exited: handle.closed.promise.then(() => undefined),
+      timeoutMs: 5_000,
+    });
+  }
+
+  #closeTransportWithWindowsTree(handle: ActiveStdioHandle): Promise<void> {
+    if (process.platform === "win32") {
+      return this.#terminateWindowsWrapperTree(handle).finally(() =>
+        handle.transport.close().catch(() => undefined),
+      );
+    }
+    return handle.transport.close().catch(() => undefined);
+  }
+
   async #closeStdioHandle(handle: ActiveStdioHandle): Promise<void> {
+    if (process.platform === "win32") {
+      await this.#terminateWindowsWrapperTree(handle);
+    }
     await handle.transport.close();
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(
@@ -557,7 +649,15 @@ class DesktopMcpSession {
     clearTimeout(this.#idleToolTimer);
     this.#idleToolTimer = undefined;
     if (!this.#standaloneReady && this.#pending.size !== 1) {
-      this.#queued.push(message);
+      const bytes = Buffer.byteLength(JSON.stringify(message), "utf8");
+      if (
+        this.#queued.length >= MAX_QUEUED_SERVER_MESSAGES ||
+        this.#queuedBytes + bytes > MAX_QUEUED_SERVER_BYTES
+      ) {
+        throw new Error("Desktop MCP session outbound queue limit exceeded");
+      }
+      this.#queued.push({ message, bytes });
+      this.#queuedBytes += bytes;
       return;
     }
     const relatedRequestId =
@@ -572,8 +672,11 @@ class DesktopMcpSession {
 
   async #flush(): Promise<void> {
     while (this.#queued.length && (this.#standaloneReady || this.#pending.size === 1)) {
-      const message = this.#queued.shift();
-      if (message) await this.#forward(message);
+      const entry = this.#queued.shift();
+      if (entry) {
+        this.#queuedBytes = Math.max(0, this.#queuedBytes - entry.bytes);
+        await this.#forward(entry.message);
+      }
     }
   }
 
@@ -581,13 +684,15 @@ class DesktopMcpSession {
     clearTimeout(this.#detached);
     clearTimeout(this.#idleToolTimer);
     this.#idleToolTimer = undefined;
+    this.#queued.length = 0;
+    this.#queuedBytes = 0;
     this.#closing ??= Promise.resolve().then(async () => {
       try {
         const startingHandle = this.#pendingStartHandle;
         if (startingHandle) {
           startingHandle.hibernating = true;
           this.#failReinit(startingHandle, new Error("Desktop MCP session closed"));
-          void startingHandle.transport.close().catch(() => undefined);
+          void this.#closeTransportWithWindowsTree(startingHandle);
         }
         await this.#starting?.catch(() => undefined);
         await this.#startingStdio?.catch(() => undefined);
@@ -656,6 +761,7 @@ export async function createDesktopMcpBridge(options: {
       const value = options.environment[key];
       if (value !== undefined) env[key] = value;
     }
+    copyDesktopMcpRuntimeEnvironment(options.environment, env, platform);
     const bridgeContextEnv = browser ? DESKTOP_BROWSER_ACCESS_ENV : [DESKTOP_APP_TOOLS_PIPE_ENV];
     for (const name of [...bridgeContextEnv, ...inherited]) {
       const value = options.environment[name];
@@ -664,6 +770,16 @@ export async function createDesktopMcpBridge(options: {
     const sanitizedOverrides = Object.fromEntries(
       Object.entries(overrides).filter(([key]) => key.toLowerCase() !== "node_options"),
     );
+    if (platform === "win32") {
+      const overrideUpper = new Set(
+        Object.keys(sanitizedOverrides).map((key) => key.toUpperCase()),
+      );
+      for (const key of Object.keys(env)) {
+        if (overrideUpper.has(key.toUpperCase()) && !Object.hasOwn(sanitizedOverrides, key)) {
+          delete env[key];
+        }
+      }
+    }
     const childEnv = { ...env, ...sanitizedOverrides };
     if (appTools) {
       childEnv.CODEX_MCP_NODE_PATH =

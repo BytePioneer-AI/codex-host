@@ -1,9 +1,6 @@
 /** Local Markdown image destinations served by the authenticated file route. */
-import {
-  fileMediaUrl,
-  isAbsoluteWorkspacePath,
-  pathPartsOf,
-} from "@deepseek-ai/dsh-util-workspace-path";
+import { fileMediaUrl, isAbsoluteWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
+import { imagePath } from "../document/image-path.ts";
 
 /**
  * Build a file URL, resolving relative destinations beside the previewed file.
@@ -29,10 +26,10 @@ export function markdownImageUrl(
   if (path.length === 0) return undefined;
   const windowsDrive = /^[a-z]:[/\\]/iu.test(path);
   if (!windowsDrive && /^[a-z][a-z\d+.-]*:/iu.test(path)) return undefined;
-  if (!isAbsoluteWorkspacePath(path)) {
-    if (documentPath === undefined) return undefined;
-    path = pathPartsOf(documentPath).directory + path;
+  if (!isAbsoluteWorkspacePath(path) && documentPath === undefined) {
+    return undefined;
   }
+  path = imagePath(documentPath ?? "", path);
   if (sessionId?.startsWith("web-remote:")) {
     const url = new URL("/api/remote-peer/file", base);
     url.searchParams.set("sessionId", sessionId);

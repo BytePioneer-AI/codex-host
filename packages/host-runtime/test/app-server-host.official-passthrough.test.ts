@@ -48,74 +48,115 @@ async function expectForwardedUnchanged(fixture: Fixture, request: JsonObject): 
 }
 
 describe("official Codex passthrough", () => {
-  it("flattens the Desktop title MCP disable table before forwarding to the native runtime", async () => {
-    const fixture = createFixture();
-    try {
-      await initialize(fixture);
-      const request = {
-        jsonrpc: "2.0",
-        id: 2,
-        method: "thread/start",
-        extraEnvelopeField: true,
-        params: {
-          threadSource: "thread_title",
-          ephemeral: true,
-          cwd: "/synthetic",
-          config: {
-            mcp_servers: {
-              codex_app: { enabled: false },
-              cua_repl: { enabled: false },
-              "user-http": { enabled: false },
-              "user-stdio": { enabled: false },
-            },
-            "mcp_servers.codex_app": { enabled: false, command: "" },
-            "features.plugins": false,
+  it.each<{
+    label: string;
+    params: JsonObject;
+    configRead: JsonObject;
+    expectedConfig: JsonObject;
+  }>([
+    {
+      label: "Desktop title MCP disable table",
+      params: {
+        threadSource: "thread_title",
+        ephemeral: true,
+        cwd: "/synthetic",
+        config: {
+          mcp_servers: {
+            codex_app: { enabled: false },
+            cua_repl: { enabled: false },
+            "user-http": { enabled: false },
+            "user-stdio": { enabled: false },
           },
+          "mcp_servers.codex_app": { enabled: false, command: "" },
+          "features.plugins": false,
         },
-      } satisfies JsonObject;
-      writeRequest(fixture.desktopInput, request);
-      const configRead = await readJsonLine(fixture.official.stdin);
-      expect(configRead).toMatchObject({
-        method: "config/read",
-        params: { includeLayers: false, cwd: "/synthetic" },
-      });
-      writeRequest(fixture.official.stdout, {
-        id: requiredMessageId(configRead),
-        result: {
-          config: {
-            mcp_servers: {
-              "user-http": { url: "https://example.com/mcp", enabled: true },
-              "user-stdio": { command: "echo", enabled: true },
-            },
+      },
+      configRead: {
+        mcp_servers: {
+          "user-http": { url: "https://example.com/mcp", enabled: true },
+          "user-stdio": { command: "echo", enabled: true },
+        },
+      },
+      expectedConfig: {
+        "mcp_servers.codex_app": { enabled: false, command: "" },
+        "mcp_servers.cua_repl": { enabled: false, command: "" },
+        "mcp_servers.user-http.enabled": false,
+        "mcp_servers.user-stdio.enabled": false,
+        "features.plugins": false,
+      },
+    },
+    {
+      label: "provider connection test MCP disable table",
+      params: {
+        ephemeral: true,
+        cwd: "/synthetic",
+        sandbox: "read-only",
+        baseInstructions:
+          "This is a connection test. Reply with exactly gateway-ok. Do not use tools or read files.",
+        developerInstructions: "Reply with exactly gateway-ok. Do not use tools.",
+        config: {
+          mcp_servers: {
+            codex_app: { enabled: false },
+            cua_repl: { enabled: false },
+            "user-http": { enabled: false },
           },
+          "features.plugins": false,
         },
-      });
-      const forwarded = await readJsonLine(fixture.official.stdin);
-      expect({ ...forwarded, id: 2 }).toEqual({
-        ...request,
-        params: {
-          ...request.params,
-          config: {
-            "mcp_servers.codex_app": { enabled: false, command: "" },
-            "mcp_servers.cua_repl": { enabled: false, command: "" },
-            "mcp_servers.user-http.enabled": false,
-            "mcp_servers.user-stdio.enabled": false,
-            "features.plugins": false,
-          },
+      },
+      configRead: {
+        mcp_servers: {
+          codex_app: { command: "launch_codex_app_tools_mcp", args: ["--stdio"], enabled: true },
+          "user-http": { url: "https://example.com/mcp", enabled: true },
         },
-      });
-      writeRequest(fixture.official.stdout, {
-        id: requiredMessageId(forwarded),
-        result: { thread: { id: "native-title" } },
-      });
-      expect(await fixture.collector.waitFor((message) => requestId(message, 2))).toEqual({
-        id: 2,
-        result: { thread: { id: "native-title" } },
-      });
-    } finally {
-      await stopFixture(fixture);
-    }
-  });
+      },
+      expectedConfig: {
+        "mcp_servers.codex_app.enabled": false,
+        "mcp_servers.cua_repl": { enabled: false, command: "" },
+        "mcp_servers.user-http.enabled": false,
+        "features.plugins": false,
+      },
+    },
+  ])(
+    "flattens the $label before forwarding to the native runtime",
+    async ({ params, configRead, expectedConfig }) => {
+      const fixture = createFixture();
+      try {
+        await initialize(fixture);
+        const request = {
+          jsonrpc: "2.0",
+          id: 2,
+          method: "thread/start",
+          extraEnvelopeField: true,
+          params,
+        } satisfies JsonObject;
+        writeRequest(fixture.desktopInput, request);
+        const configReadRequest = await readJsonLine(fixture.official.stdin);
+        expect(configReadRequest).toMatchObject({
+          method: "config/read",
+          params: { includeLayers: false, cwd: "/synthetic" },
+        });
+        writeRequest(fixture.official.stdout, {
+          id: requiredMessageId(configReadRequest),
+          result: { config: configRead },
+        });
+        const forwarded = await readJsonLine(fixture.official.stdin);
+        expect({ ...forwarded, id: 2 }).toEqual({
+          ...request,
+          params: { ...params, config: expectedConfig },
+        });
+        writeRequest(fixture.official.stdout, {
+          id: requiredMessageId(forwarded),
+          result: { thread: { id: "native-title" } },
+        });
+        expect(await fixture.collector.waitFor((message) => requestId(message, 2))).toEqual({
+          id: 2,
+          result: { thread: { id: "native-title" } },
+        });
+      } finally {
+        await stopFixture(fixture);
+      }
+    },
+  );
 
   it("falls back to dotted MCP disables when config/read fails on a Desktop title request", async () => {
     const fixture = createFixture();
@@ -229,6 +270,15 @@ describe("official Codex passthrough", () => {
   );
   it.each<JsonObject>([
     { method: "thread/start", params: { ephemeral: true, threadSource: "mcp_extension_host" } },
+    {
+      method: "thread/start",
+      params: {
+        ephemeral: true,
+        sandbox: "read-only",
+        baseInstructions: "Do not use tools.",
+        config: { mcp_servers: { codex_app: { enabled: false } }, "features.plugins": false },
+      },
+    },
     { method: "thread/start", params: { model: null } },
     { method: "thread/start", params: { model: { id: "future-official-model" } } },
     { method: "thread/start" },

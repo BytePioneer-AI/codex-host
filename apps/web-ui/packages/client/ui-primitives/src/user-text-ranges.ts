@@ -1,12 +1,16 @@
-import { harnessCommandReferences } from "@codexhost/shared-contracts/mentions";
+import {
+  harnessCommandReferences,
+  isValidDelegationModel,
+  isValidDelegationThinking,
+} from "@codexhost/shared-contracts/mentions";
 import { skillReferences } from "@codexhost/shared-contracts/skill-reference";
+import { unquotedFilePath } from "@deepseek-ai/dsh-file-reference/grammar";
 import type { Root, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
-
-/** Sentence punctuation a bare `@name` token may carry without being part of the reference. */
-const TRAILING_PUNCTUATION_RE = /[.,;:!?，。；：！？]+$/u;
+import { isKnownCodeFileName } from "./code-file-types.ts";
+import type { MarkdownLinkResolver } from "./markdown/MarkdownDelegate.tsx";
 
 const HARNESS_URI_PREFIX = "subagent://codexhost.";
 const REMOTE_URI_PREFIX = "subagent://codexhost-remote/";
@@ -32,12 +36,13 @@ interface RankedRange extends UserTextRange {
 }
 
 /** Reuse GFM URL boundaries while leaving code, images, and source formatting literal. */
-function webLinkRanges(text: string, applicationLinks?: RegExp): RankedRange[] {
+function webLinkRanges(text: string, resolveLink?: MarkdownLinkResolver): RankedRange[] {
+  const applicationLinks = resolveLink?.autoLinkPattern;
   // Ordinary messages rarely contain links; skip the full Markdown parse.
   // `[` keeps explicit/reference links whose scheme is written as a character
   // reference (for example `[x](http&#58;//example.com)`).
   if (
-    !/https?:\/\/|www\.|\[/iu.test(text) &&
+    !/https?:\/\/|www\.|\[|</iu.test(text) &&
     (applicationLinks === undefined || text.matchAll(applicationLinks).next().done)
   )
     return [];
@@ -60,9 +65,7 @@ function webLinkRanges(text: string, applicationLinks?: RegExp): RankedRange[] {
         start !== undefined &&
         end !== undefined &&
         target !== undefined &&
-        (/^https?:\/\//iu.test(target) ||
-          (applicationLinks !== undefined &&
-            [...target.matchAll(applicationLinks)].some((match) => match[0] === target)))
+        (/^https?:\/\//iu.test(target) || resolveLink?.(target) !== undefined)
       ) {
         ranges.push({
           start,
@@ -80,12 +83,15 @@ function webLinkRanges(text: string, applicationLinks?: RegExp): RankedRange[] {
       const end = node.position?.end.offset;
       if (start !== undefined && end !== undefined) {
         for (const match of text.slice(start, end).matchAll(applicationLinks)) {
+          const href = match[1] ?? match[0];
+          if (!href) continue;
+          const matchStart = start + match.index + (match[0].length - href.length);
           ranges.push({
-            start: start + match.index,
-            end: start + match.index + match[0].length,
-            label: match[0],
+            start: matchStart,
+            end: matchStart + href.length,
+            label: href,
             kind: "web",
-            href: match[0],
+            href,
             priority: 2,
           });
         }
@@ -106,9 +112,40 @@ function isEscaped(text: string, index: number, floor: number): boolean {
   return backslashes % 2 === 1;
 }
 
+function scanDelegationConfigSuffix(text: string, start: number): number {
+  let cursor = start;
+  if (text.startsWith("/m/", cursor)) {
+    const modelStart = cursor + 3;
+    let end = modelStart;
+    while (end < text.length && /^[A-Za-z0-9._~%-]$/u.test(text[end]!)) end++;
+    if (end === modelStart) return -1;
+    try {
+      const decoded = decodeURIComponent(text.slice(modelStart, end));
+      if (!isValidDelegationModel(decoded)) return -1;
+    } catch {
+      return -1;
+    }
+    cursor = end;
+  }
+  if (text.startsWith("/t/", cursor)) {
+    const thinkingStart = cursor + 3;
+    let end = thinkingStart;
+    while (end < text.length && /^[A-Za-z0-9._~%-]$/u.test(text[end]!)) end++;
+    if (end === thinkingStart) return -1;
+    try {
+      const decoded = decodeURIComponent(text.slice(thinkingStart, end));
+      if (!isValidDelegationThinking(decoded)) return -1;
+    } catch {
+      return -1;
+    }
+    cursor = end;
+  }
+  return cursor;
+}
+
 /**
  * Anchor-based linear scanner for explicit Harness delegation links
- * `[@Label](subagent://codexhost.<id>)` (or angle-bracketed URI).
+ * `[@Label](subagent://codexhost.<id>[/m/<enc>][/t/<enc>])` (or angle-bracketed URI).
  */
 function scanHarnessMentions(text: string): RankedRange[] {
   if (!text.includes(HARNESS_URI_PREFIX)) return [];
@@ -141,14 +178,15 @@ function scanHarnessMentions(text: string): RankedRange[] {
       cursor++;
       while (cursor < text.length && /^[a-z0-9-]$/u.test(text[cursor]!)) cursor++;
     }
+    const afterSuffix = cursor > idStart ? scanDelegationConfigSuffix(text, cursor) : -1;
     const end =
-      cursor > idStart
+      afterSuffix !== -1
         ? angleWrapped
-          ? text[cursor] === ">" && text[cursor + 1] === ")"
-            ? cursor + 2
+          ? text[afterSuffix] === ">" && text[afterSuffix + 1] === ")"
+            ? afterSuffix + 2
             : -1
-          : text[cursor] === ")"
-            ? cursor + 1
+          : text[afterSuffix] === ")"
+            ? afterSuffix + 1
             : -1
         : -1;
     if (end === -1) {
@@ -190,7 +228,7 @@ function scanHarnessMentions(text: string): RankedRange[] {
  * `[@Label](thread://<id>?hostId=<hostId>)`. Scanning backward from `](thread://`
  * to the previous `]` keeps worst-case time O(n) even on repeated `\[@` prefixes.
  */
-function scanThreadMentions(text: string): RankedRange[] {
+function scanThreadMentions(text: string, includeHref: boolean): RankedRange[] {
   if (!text.includes(THREAD_ANCHOR)) return [];
   const results: RankedRange[] = [];
   let searchFrom = 0;
@@ -239,11 +277,13 @@ function scanThreadMentions(text: string): RankedRange[] {
     if (start !== -1 && start + 2 < closeBracket) {
       const label = text.slice(start, end);
       const rawDisplay = text.slice(start + 2, closeBracket);
+      const href = text.slice(closeBracket + 2, cursor);
       results.push({
         start,
         end,
         label,
         kind: "session",
+        ...(includeHref ? { href } : {}),
         display: rawDisplay.replace(/\\([\\`*{}[\]()#+.!_<>|~-])/gu, "$1"),
         priority: 0,
       });
@@ -373,6 +413,11 @@ function scanRemoteMentions(text: string): RankedRange[] {
       cursor = harnessStart;
       while (cursor < text.length && /^[a-z0-9-]$/u.test(text[cursor]!)) cursor++;
       validTarget = HARNESS_ID_RE.test(text.slice(harnessStart, cursor));
+      if (validTarget) {
+        const afterSuffix = scanDelegationConfigSuffix(text, cursor);
+        if (afterSuffix === -1) validTarget = false;
+        else cursor = afterSuffix;
+      }
     }
     const end = validTarget
       ? angleWrapped
@@ -446,7 +491,7 @@ export function planUserTextRanges(
   sessionLabels: readonly string[],
   slashNames: readonly string[] = [],
   webLinks = false,
-  applicationLinks?: RegExp,
+  resolveLink?: MarkdownLinkResolver,
 ): UserTextRange[] {
   const explicit: RankedRange[] = skillReferences(text).map((ref) => ({
     start: ref.start,
@@ -470,9 +515,9 @@ export function planUserTextRanges(
     ...scanHarnessMentions(text),
     ...scanRemoteMentions(text),
     ...scanRoleMentions(text),
-    ...scanThreadMentions(text),
+    ...scanThreadMentions(text, webLinks),
     ...scanDshSessionMentions(text),
-    ...(webLinks ? webLinkRanges(text, applicationLinks) : []),
+    ...(webLinks ? webLinkRanges(text, resolveLink) : []),
   );
   for (const rawLabel of [...new Set(sessionLabels)].sort((a, b) => b.length - a.length)) {
     const label = `@${rawLabel}`;
@@ -503,7 +548,7 @@ export function planUserTextRanges(
   // Scan plain `/` and `@` tokens only within slices not owned by explicit
   // references; `/` tokens stay whitespace-bounded against the full text.
   const plainRanges: UserTextRange[] = [];
-  const plainTokenRe = /(^|\s)(\/[\w-]+(?=\s|$)|@"[^"\n]+"|@[^\s]+)/gu;
+  const plainTokenRe = /(^|\s)(\/[\w-]+(?=\s|$)|@"[^"\n]+"|@[^\s"]+)/gu;
   for (const gap of gaps) {
     const slice = text.slice(gap.start, gap.end);
     plainTokenRe.lastIndex = 0;
@@ -514,11 +559,14 @@ export function planUserTextRanges(
       // When the token sits at the start of a slice immediately after an
       // explicit reference, require whitespace in the full text before it.
       if (prefix === "" && tokenStart > 0 && !/\s/u.test(text[tokenStart - 1] ?? "")) continue;
-      const rawLabel = m[2] as string;
-      const label = rawLabel.startsWith('@"')
-        ? rawLabel
-        : rawLabel.replace(TRAILING_PUNCTUATION_RE, "");
-      if (label.length <= 1) continue;
+      let label = m[2] as string;
+      if (label.startsWith("@") && !label.startsWith('@"')) {
+        const path = unquotedFilePath(label.slice(1), isKnownCodeFileName);
+        if (path === undefined) {
+          continue;
+        }
+        label = `@${path}`;
+      }
       const tokenEnd = tokenStart + label.length;
       if (label.startsWith("/")) {
         if (!slashNames.includes(label.slice(1))) continue;

@@ -1,8 +1,11 @@
 import { z } from "zod";
 import { roleSlugSchema } from "./agent-role.js";
 import { harnessModelServiceTierSchema } from "./harness-models.js";
+import { peerIdFromRemoteHostId } from "./remote-peers-pure.js";
 
 export const REMOTE_CONTROLLER_REQUEST_MAX_BYTES = 16 * 1024;
+/** Only the leading words name the Host-allocated directory; keep the hint well under the request cap. */
+export const REMOTE_PROJECTLESS_PROMPT_HINT_MAX_LENGTH = 1024;
 /** REMOTE + nonce + separators/newline, including JSON escaping and UTF-8 encoding. */
 export function remoteSessionRequestBytes(operation: RemoteSessionOperation): number {
   let bytes = 41;
@@ -14,9 +17,14 @@ export function remoteSessionRequestBytes(operation: RemoteSessionOperation): nu
 }
 
 export const REMOTE_IDENTITY_MAX_LENGTH = 1024;
+/** Desktop-owned connections only. Web Peers never route through a Desktop manager. */
+export const DESKTOP_REMOTE_SESSION_HOST_ID =
+  /^remote-(?:ssh(?:-|:)|control:|wsl:[^\x00-\x20\x7f]+$)/u;
 const identity = z.string().min(1).max(REMOTE_IDENTITY_MAX_LENGTH);
 const target = {
-  hostId: identity.regex(/^(?:remote-(?:ssh(?:-|:)|control:)|remote-peer:[a-zA-Z0-9_-]{1,64}$)/u),
+  hostId: identity.refine(
+    (id) => DESKTOP_REMOTE_SESSION_HOST_ID.test(id) || peerIdFromRemoteHostId(id) !== undefined,
+  ),
 };
 const thread = { ...target, threadId: identity };
 const text = z.string().min(1).max(8000);
@@ -72,22 +80,31 @@ export const remoteSessionOperationSchema = z.discriminatedUnion("kind", [
     kind: z.literal("inspectHarness"),
     ...target,
     epoch: identity,
-    cwd: z.string().min(1).max(8192),
+    /** Omitted for a draft without a project. */
+    cwd: z.string().min(1).max(8192).optional(),
     harnessId: identity,
   }),
-  z.strictObject({
-    kind: z.literal("startSelected"),
-    ...target,
-    epoch: identity,
-    cwd: z.string().min(1).max(8192),
-    harnessId: identity,
-    model: z.string().min(1).max(4096),
-    serviceTier: z.enum(["priority", "ultrafast"]).optional(),
-    reasoningEffort: identity.optional(),
-    permissionModeId: identity.optional(),
-    roleSlug: roleSlugSchema.optional(),
-    thinkingOptionId: z.null().optional(),
-  }),
+  z
+    .strictObject({
+      kind: z.literal("startSelected"),
+      ...target,
+      epoch: identity,
+      /** Exactly one of `cwd` (a registered project) or `projectlessWorkspace` (the Host allocates). */
+      cwd: z.string().min(1).max(8192).optional(),
+      projectlessWorkspace: z
+        .strictObject({ prompt: z.string().max(REMOTE_PROJECTLESS_PROMPT_HINT_MAX_LENGTH) })
+        .optional(),
+      harnessId: identity,
+      model: z.string().min(1).max(4096),
+      serviceTier: z.enum(["priority", "ultrafast"]).optional(),
+      reasoningEffort: identity.optional(),
+      permissionModeId: identity.optional(),
+      roleSlug: roleSlugSchema.optional(),
+      thinkingOptionId: z.null().optional(),
+    })
+    .refine((op) => (op.cwd === undefined) !== (op.projectlessWorkspace === undefined), {
+      message: "Provide exactly one of cwd or projectlessWorkspace",
+    }),
   z.strictObject({ kind: z.literal("status"), ...thread }),
   z.strictObject({
     kind: z.literal("list"),

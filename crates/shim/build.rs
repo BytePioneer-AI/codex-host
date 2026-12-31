@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const ENGLISH_US_LANG_ID: u16 = 0x0409;
-const COMPANY_NAME: &str = "codexhost";
-const PRODUCT_NAME: &str = "codexhost";
-const LEGAL_COPYRIGHT: &str = "Copyright (c) codexhost contributors";
+const COMPANY_NAME: &str = "CodexHost";
+const PRODUCT_NAME: &str = "CodexHost";
+const LEGAL_COPYRIGHT: &str = "Copyright (c) CodexHost contributors";
 
 fn main() {
     println!("cargo:rerun-if-changed=windows.manifest");
@@ -26,7 +26,7 @@ fn main() {
         &out_dir,
         "codexhost-shim",
         "codexhost-shim.exe",
-        "codexhost CLI Proxy Shim",
+        "CodexHost CLI Proxy Shim",
         &manifest,
     );
     compile_bin_resource(
@@ -34,7 +34,7 @@ fn main() {
         &out_dir,
         "codexhost-node-repl",
         "codexhost-node-repl.exe",
-        "codexhost Desktop Tool Proxy",
+        "CodexHost Desktop Tool Proxy",
         &manifest,
     );
 }

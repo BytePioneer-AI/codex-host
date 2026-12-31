@@ -730,9 +730,13 @@ if (process.argv.includes("--version")) {
         }
         if (input === "idle resumed") {
           journal("idle-resumed", "idle-resumed-output", input);
-          later(1_000, () => {
+          const waitFor = (marker, next) => {
+            if (existsSync(marker)) next();
+            else later(10, () => waitFor(marker, next));
+          };
+          waitFor("idle-resume", () => {
             text("idle-resumed-output", "resumed");
-            later(1_000, () => {
+            waitFor("idle-finish", () => {
               text("idle-resumed-output", "done");
               result(id, { stopReason: "end_turn" });
             });

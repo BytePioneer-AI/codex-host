@@ -70,12 +70,14 @@ it("broadcasts group-member://all only for humans and excludes self, muted, and 
   ].join(" ");
   expect(parseGroupMentions({ content, senderType: "user", members })).toMatchObject({
     memberIds: [pi.memberId, other.memberId],
+    inactiveMemberIds: [muted.memberId],
     mentionAll: true,
   });
   expect(
     parseGroupMentions({ content, senderType: "agent", senderMemberId: pi.memberId, members }),
   ).toMatchObject({
     memberIds: [],
+    inactiveMemberIds: [muted.memberId],
     mentionAll: false,
   });
 });
@@ -149,6 +151,23 @@ it("canonicalizes plain @displayName/@handle in Agent prose into group-member://
     mentionAll: false,
     addressed: true,
   });
+});
+
+it("mentions the shorter name when a longer one only matches part of the next word", () => {
+  const codex = groupMember("codex", { displayName: "Codex" });
+  const codex2 = groupMember("codex-2", { displayName: "Codex 2" });
+  const review = groupMember("review", { displayName: "审查" });
+  const reviewer = groupMember("reviewer", { displayName: "审查员" });
+  const link = formatGroupMemberMentionLink("Codex", codex.memberId);
+  const link2 = formatGroupMemberMentionLink("Codex 2", codex2.memberId);
+  expect(
+    canonicalizeAgentGroupMentions(
+      "@Codex 24 tests fail, @Codex 2 please review. Mail @Codex.com, @Codex 2.com, @审查员.公司 or @Codexhost",
+      [codex, codex2, review, reviewer],
+    ),
+  ).toBe(
+    `${link} 24 tests fail, ${link2} please review. Mail @Codex.com, @Codex 2.com, @审查员.公司 or @Codexhost`,
+  );
 });
 
 it("ignores mentions inside indented code blocks while keeping paragraph continuation mentions active", () => {

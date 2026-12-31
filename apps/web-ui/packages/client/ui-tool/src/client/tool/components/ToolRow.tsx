@@ -14,10 +14,12 @@ import {
   IconInspectOutlineRegular,
   ReadBlock,
   SearchBlock,
+  StateDot,
   TerminalBlock,
   TextShimmer,
   WebBlock,
   diffTotals,
+  useRowRunningFocus,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsRenderSlots, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import type { OpenFileOptions, UseDisclosure } from "@deepseek-ai/dsh-client-ui-chat/client";
@@ -220,6 +222,10 @@ export const ToolRow = memo(function ToolRow({
   );
   const status = stateStatus(state, t);
   const running = state === "running" || state === "preparing";
+  const focus = useRowRunningFocus();
+  const shimmer = running && (focus === null ? true : focus.shimmer);
+  const trailingMeta = shimmer ? focus?.trailingMeta : undefined;
+  const effectiveIcon = running && !shimmer ? <StateDot state="ongoing" size={12} /> : icon;
   const normalSummary =
     terminalBody?.description ?? (open ? (detailsBody?.expandedSummary ?? summary) : summary);
   // A failure keeps its first result line when available and otherwise turns
@@ -494,9 +500,11 @@ export const ToolRow = memo(function ToolRow({
         rowClassName={css.row}
         leadingClassName={css.leading}
         titleClassName={css.title}
-        icon={icon}
+        icon={effectiveIcon}
         title={title}
         running={running}
+        shimmer={shimmer}
+        trailingMeta={trailingMeta}
         open={open}
         expandable={expandable}
         expandOnRowClick

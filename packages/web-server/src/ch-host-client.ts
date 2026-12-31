@@ -17,6 +17,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   CLIENT_THREAD_SECTION_MUTATIONS,
+  HARNESS_NORMALIZE_SELECTION_METHOD,
   THREAD_TREE_ATTACH_METHOD,
   THREAD_TREE_DETACH_METHOD,
   CODEX_INSTALLATION_METHOD,
@@ -49,6 +50,7 @@ import {
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
+  EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   PROJECTLESS_WORKSPACE_GET_METHOD,
   PROJECTLESS_WORKSPACE_SET_METHOD,
@@ -56,10 +58,18 @@ import {
   ROLES_GET_METHOD,
   ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
+  SCHEDULES_RPC_METHODS,
+  UI_CARDS_RPC_METHODS,
+  ARTIFACTS_RPC_METHODS,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
+  WORKTREE_CREATE_METHOD,
+  WORKTREE_INSPECT_METHOD,
+  WORKTREE_STORAGE_CLEAN_METHOD,
+  WORKTREE_STORAGE_LIST_METHOD,
+  WORKTREE_STORAGE_SETTINGS_GET_METHOD,
   clientThreadPinsSchema,
   type ClientThreadSnapshot,
   type ClientWorkspaceSnapshot,
@@ -86,7 +96,7 @@ export interface ChHostClient {
     subscribe(
       listener: (event: HostClientUpdate) => void,
       after?: ClientChannelCursor,
-      options?: { liveDelta?: boolean },
+      options?: { liveDelta?: boolean; composerSuggestion?: boolean },
     ): () => void;
     request<T = unknown>(
       method: string,
@@ -136,6 +146,7 @@ const METHODS = new Set([
   "codexhost/harness/display-settings/get",
   "codexhost/harness/display-settings/set",
   "codexhost/harness/display-settings/capabilities",
+  HARNESS_NORMALIZE_SELECTION_METHOD,
   "codexhost/harness/preferences/get",
   "codexhost/harness/preferences/patch",
   PROJECTLESS_WORKSPACE_GET_METHOD,
@@ -154,6 +165,7 @@ const METHODS = new Set([
   "thread/archive",
   "thread/unarchive",
   "thread/delete",
+  EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   "turn/start",
   "turn/interrupt",
   "turn/steer",
@@ -219,6 +231,14 @@ const METHODS = new Set([
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
+  ...SCHEDULES_RPC_METHODS,
+  ...UI_CARDS_RPC_METHODS,
+  ...ARTIFACTS_RPC_METHODS,
+  WORKTREE_INSPECT_METHOD,
+  WORKTREE_CREATE_METHOD,
+  WORKTREE_STORAGE_SETTINGS_GET_METHOD,
+  WORKTREE_STORAGE_LIST_METHOD,
+  WORKTREE_STORAGE_CLEAN_METHOD,
 ]);
 
 async function requestPins(
@@ -305,7 +325,7 @@ export class DesktopChHostClient implements ChHostClient {
       throw new RpcError("host/method-unavailable", `Unsupported CH method: ${method}`);
     const client = await this.connect();
     // JSON literals only, never interpolate a path, model ID or user message as executable code.
-    const expression = `(async () => { const route = window.__codexhostHostRoutingV1?.forHost('local'); if (!route) return {ok:false,error:'Local Host unavailable'}; try { return {ok:true,value:await route.manager.sendRequest(${JSON.stringify(method)},${JSON.stringify(params)})}; } catch(error) { return {ok:false,error:String(error?.message ?? error),code:error?.code}; } })()`;
+    const expression = `(async () => { const route = window.__codexhostHostRoutingV1?.forHost('local'); if (!route) return {ok:false,error:'Local Host unavailable'}; try { return {ok:true,value:await route.manager.sendRequest(${JSON.stringify(method)},${JSON.stringify(params)})}; } catch(error) { return {ok:false,error:String(error?.message ?? error),code:error?.jsonRpcCode ?? error?.code}; } })()`;
     try {
       const reply = await client.evaluate<{
         ok: boolean;
@@ -418,14 +438,14 @@ export async function createChHostClient(
       return await operation;
     } catch (error) {
       const code = error instanceof Error && "code" in error ? error.code : undefined;
+      const data = error instanceof Error && "data" in error ? error.data : undefined;
       const message = error instanceof Error ? error.message : "Host request failed";
       if (code === HostClientChannel.disconnectedCode)
         throw new RpcError(code, message, { requestNotSent: true });
-      throw new RpcError(
-        code === -32094 ? "host/resync" : "host/rejected",
-        message,
-        code === undefined ? {} : { hostCode: code },
-      );
+      throw new RpcError(code === -32094 ? "host/resync" : "host/rejected", message, {
+        ...(code === undefined ? {} : { hostCode: code }),
+        ...(data === undefined ? {} : { hostData: data }),
+      });
     }
   }
   const request: ChHostClient["request"] = (method, params, timeoutMs) =>

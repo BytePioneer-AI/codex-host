@@ -11,6 +11,7 @@ import type {
   CodexAccountSummary,
   HarnessPluginDescriptor,
   ThreadUsageSnapshot,
+  ThreadUsageSubagentRollup,
 } from "@codexhost/shared-contracts";
 import type { SidebarThreadRole } from "./renderer-sidebar-role-badge.js";
 import {
@@ -83,8 +84,9 @@ export const EDITOR_SELECTOR = 'textarea, [contenteditable="true"], [role="textb
 
 interface NativeControlState {
   element: HTMLElement;
-  hidden: HTMLElement["hidden"];
-  ariaHidden: string | null;
+  // Only record attributes actually changed by the extension while substituting a picker.
+  hidden?: HTMLElement["hidden"];
+  ariaHidden?: string | null;
   fitWrapper?: NativeFitControlWrapper | null;
   fitGroup?: NativeFitControlGroup | null;
 }
@@ -241,7 +243,7 @@ export function isComposerInputIntent(event: KeyboardEvent): boolean {
 }
 
 export function isComposerSubmissionKey(event: KeyboardEvent): boolean {
-  return event.key === "Enter" && !event.shiftKey && !event.isComposing;
+  return event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229;
 }
 
 export function composerForEditor(editor: Element): Element | null {
@@ -483,8 +485,6 @@ function captureNativeControl(
   const fitWrapper = composer ? findNativeFitControlWrapper(element, composer) : null;
   const state: NativeControlState = {
     element,
-    hidden: element.hidden,
-    ariaHidden: element.getAttribute("aria-hidden"),
     fitWrapper,
     fitGroup: null,
   };
@@ -497,10 +497,16 @@ function captureNativeControl(
 function restoreNativeControl(state: NativeControlState | null | undefined): void {
   if (!state) return;
   restoreNativeFitWrapper(state.fitWrapper);
-  if (state.element.hidden !== state.hidden) state.element.hidden = state.hidden;
-  if (state.element.getAttribute("aria-hidden") !== state.ariaHidden) {
-    if (state.ariaHidden === null) state.element.removeAttribute("aria-hidden");
-    else state.element.setAttribute("aria-hidden", state.ariaHidden);
+  if (state.hidden !== undefined) {
+    if (state.element.hidden === true) state.element.hidden = state.hidden;
+    delete state.hidden;
+  }
+  if (state.ariaHidden !== undefined) {
+    if (state.element.getAttribute("aria-hidden") === "true") {
+      if (state.ariaHidden === null) state.element.removeAttribute("aria-hidden");
+      else state.element.setAttribute("aria-hidden", state.ariaHidden);
+    }
+    delete state.ariaHidden;
   }
 }
 
@@ -796,8 +802,15 @@ function setNativeControlHidden(
       (active as HTMLElement).blur();
     }
     if (state.element.getAttribute("aria-expanded") === "true") state.element.click();
-    state.element.hidden = true;
-    state.element.setAttribute("aria-hidden", "true");
+    if (!state.element.hidden) {
+      state.hidden = state.element.hidden;
+      state.element.hidden = true;
+    }
+    const ariaHidden = state.element.getAttribute("aria-hidden");
+    if (ariaHidden !== "true") {
+      state.ariaHidden = ariaHidden;
+      state.element.setAttribute("aria-hidden", "true");
+    }
   }
   setNativeFitWrapperMode(state.fitWrapper, wrapperMode);
 }
@@ -994,6 +1007,7 @@ export function renderComposerAgentControl(
   accountBalance: AccountBalanceSnapshot | null = null,
   handoffAvailable = false,
   role?: SidebarThreadRole,
+  subagentRollup: ThreadUsageSubagentRollup | null = null,
 ): boolean {
   if (control.usage === null) {
     control.usage = mountRendererUsageControl(control.composerId, locale);
@@ -1044,6 +1058,7 @@ export function renderComposerAgentControl(
     ownershipError,
     handoffAvailable,
     role,
+    locale,
   );
   reconcileComposerNativeControls(
     control,
@@ -1074,7 +1089,7 @@ export function renderComposerAgentControl(
     locale,
   );
   if (control.usage) {
-    renderRendererUsageControl(control.usage, usage, locale);
+    renderRendererUsageControl(control.usage, usage, locale, subagentRollup);
   }
   control.harnessCommands.setLocale(locale);
   control.harnessCommands.root.hidden = state.agent === "codex";

@@ -205,6 +205,43 @@ it("keeps child and connection hints but excludes unrelated loaded projections f
   );
 });
 
+it("projects delegated child running state and Host active flags into list summaries", async (t) => {
+  const f = fixture(t);
+  const request = f.host.request.bind(f.host);
+  f.host.request = (async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/tree/read")
+      return { parents: { child: "source" } } as unknown as T;
+    return request<T>(method, params);
+  }) as typeof f.host.request;
+  const child = f.host.add("child", f.root);
+  child.status = { type: "active", activeFlags: ["waitingOnApproval"] };
+
+  let items = await f.list();
+  let childRow = items.find((item) => item.sessionId === "child");
+  assert.ok(childRow);
+  assert.equal(childRow.running, true);
+  assert.equal(childRow.projections.values.threadTreeParent, "source");
+  assert.deepEqual(childRow.projections.values.activeFlags, ["waitingOnApproval"]);
+
+  // A pending-kind change re-emits the row through the same list summary.
+  f.upserts.length = 0;
+  child.status = { type: "active", activeFlags: ["waitingOnUserInput"] };
+  await f.list();
+  assert.deepEqual(
+    f.upserts.find((item) => item.sessionId === "child")?.projections.values.activeFlags,
+    ["waitingOnUserInput"],
+  );
+
+  // Completion clears both running and the active flags.
+  f.upserts.length = 0;
+  child.status = { type: "idle" };
+  items = await f.list();
+  childRow = items.find((item) => item.sessionId === "child");
+  assert.ok(childRow);
+  assert.equal(childRow.running, false);
+  assert.deepEqual(childRow.projections.values.activeFlags, []);
+});
+
 it("keeps draft list/upsert hints light while detail, control and follow retain controls", async (t) => {
   const f = fixture(t);
   const inspect = t.mock.method(f.sessions.catalog, "inspect", async () => {
@@ -239,4 +276,48 @@ it("keeps draft list/upsert hints light while detail, control and follow retain 
   await f.call("session/selectModel", { sessionId: "draft", ...selection });
   assert.deepEqual(f.upserts.at(-1)?.projections, draft.projections);
   assert.ok(control.some((frame) => frame.key === "nativePermissions"));
+});
+
+it("tracks group sidebar visibility transitions in list metadata and catalog keys", async (t) => {
+  const f = fixture(t);
+  let visibility = {
+    hiddenIds: new Set<string>(["source"]),
+    visibleIds: new Set<string>(),
+  };
+  f.sessions.setHiddenGroupVisibilityProvider(() => visibility);
+
+  const initial = await f.list();
+  const initialMeta = initial.find((item) => item.sessionId === "source")?.projections.values
+    .sessionListMetadata as Record<string, unknown> | undefined;
+  assert.equal(initialMeta?.showInSidebar, false);
+
+  // Flipping the group member back to visible must invalidate catalogKey and emit an upsert.
+  f.upserts.length = 0;
+  visibility = {
+    hiddenIds: new Set<string>(),
+    visibleIds: new Set<string>(["source"]),
+  };
+  const revealed = await f.list();
+  const revealedMeta = revealed.find((item) => item.sessionId === "source")?.projections.values
+    .sessionListMetadata as Record<string, unknown> | undefined;
+  assert.equal(revealedMeta?.showInSidebar, undefined);
+  assert.equal(f.upserts.length, 1);
+  assert.equal(
+    (f.upserts[0]?.projections.values.sessionListMetadata as Record<string, unknown> | undefined)
+      ?.showInSidebar,
+    undefined,
+  );
+
+  // Schedule-owned hidden threads stay hidden even if listed as a visible group member.
+  const scheduled = f.host.add("sched-thread", f.root, "Scheduled run");
+  scheduled.showInSidebar = false;
+  scheduled.scheduleRef = { scheduleId: "sched-1", runId: "run-1", runNumber: 1 };
+  visibility = {
+    hiddenIds: new Set<string>(),
+    visibleIds: new Set<string>(["sched-thread"]),
+  };
+  const withSchedule = await f.list();
+  const schedMeta = withSchedule.find((item) => item.sessionId === "sched-thread")?.projections
+    .values.sessionListMetadata as Record<string, unknown> | undefined;
+  assert.equal(schedMeta?.showInSidebar, false);
 });

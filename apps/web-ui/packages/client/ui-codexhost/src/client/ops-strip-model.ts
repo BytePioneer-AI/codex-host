@@ -1,4 +1,7 @@
-import { groupAccountCreditsWindows } from "@codexhost/shared-contracts/constants";
+import {
+  formatAccountBalance,
+  groupAccountCreditsWindows,
+} from "@codexhost/shared-contracts/constants";
 import type {
   AccountBalanceSnapshot,
   AccountCreditBalance,
@@ -33,6 +36,20 @@ export interface OpsAccountQuota {
    * account id, Harness accounts on their reported identity, so preferences can reference one.
    */
   readonly accountKey: string;
+  /** True for a temporary placeholder synthesized from a live session event without stable identity. */
+  readonly isLivePlaceholder?: boolean;
+  /** Original local identity, retained with its readings when a refresh fails. */
+  readonly codexAccount?: CodexAccountSummary;
+  /** Non-Codex local identity metadata for host-side cross-device matching (in-memory only). */
+  readonly harnessIdentity?: {
+    readonly email: string;
+    readonly label?: string;
+    readonly plan?: string;
+    readonly balanceLabel?: string;
+  };
+  readonly deviceSources?: string;
+  readonly remote?: boolean;
+  readonly unstableKey?: boolean;
   readonly harnessId: string;
   readonly harnessName: string;
   readonly shortName: string;
@@ -134,6 +151,7 @@ export function formatCompactPercent(value: number): string {
 }
 
 export function formatCompactBalance(balance: AccountBalanceSnapshot, locale: string): string {
+  if (balance.currency === "credits") return formatAccountBalance(balance, locale);
   try {
     return new Intl.NumberFormat(locale === "zh-CN" ? "zh-CN" : "en-US", {
       style: "currency",
@@ -160,7 +178,7 @@ export function shortHarnessName(harnessId: string, harnessName: string): string
   return firstWord.length <= 14 ? firstWord : `${firstWord.slice(0, 13)}…`;
 }
 
-function codexPlanLabel(planType: CodexAccountSummary["planType"]): string | undefined {
+export function codexPlanLabel(planType: string | undefined): string | undefined {
   if (!planType || planType === "unknown") return undefined;
   switch (planType) {
     case "free":
@@ -478,6 +496,7 @@ export function summarizeAccountQuotas(input: {
     results.push({
       id: uniqueId(`codex:${account.accountId}`),
       accountKey: codexAccountKey(account.accountId),
+      codexAccount: account,
       harnessId: "codex",
       harnessName: "Codex",
       shortName: "Codex",
@@ -517,6 +536,16 @@ export function summarizeAccountQuotas(input: {
         harnessName: inspection.harnessName,
         shortName: shortHarnessName(inspection.harnessId, inspection.harnessName),
         ...(accountLabel && accountLabel !== inspection.harnessName ? { accountLabel } : {}),
+        ...(account.email
+          ? {
+              harnessIdentity: {
+                email: account.email,
+                ...(account.label ? { label: account.label } : {}),
+                ...(account.plan ? { plan: account.plan } : {}),
+                ...(account.balance?.label ? { balanceLabel: account.balance.label } : {}),
+              },
+            }
+          : {}),
         ...(account.plan ? { plan: account.plan } : {}),
         ...(tightest ? { tightest } : {}),
         // Omit empty-cap-only placeholder windows when falling back to a balance.
@@ -623,6 +652,7 @@ export function mergeLiveQuotaCredits(
     readonly harnessId: string;
     readonly harnessName?: string;
     readonly accountCredits?: AccountCreditsSnapshot;
+    readonly accountBalance?: AccountBalanceSnapshot;
     readonly fallbackUsage?: {
       readonly planFiveHourUsedPercent?: number;
       readonly planFiveHourResetsAtUnix?: number;
@@ -640,7 +670,8 @@ export function mergeLiveQuotaCredits(
       : [];
   const tightest = pickTightestWindow(windows);
   const creditBalance = update.accountCredits?.creditBalance;
-  if (!tightest && !creditBalance) return previous;
+  const balance = update.accountBalance;
+  if (!tightest && !creditBalance && !balance) return previous;
 
   const matchingIndexes: number[] = [];
   previous.forEach((account, index) => {
@@ -652,13 +683,19 @@ export function mergeLiveQuotaCredits(
     const matchIndex = matchingIndexes[0];
     const current = matchIndex === undefined ? undefined : previous[matchIndex];
     if (current === undefined) return previous;
-    const { tightest: _prevTightest, creditBalance: _prevCreditBalance, ...rest } = current;
+    const {
+      tightest: _prevTightest,
+      creditBalance: _prevCreditBalance,
+      balance: _prevBalance,
+      ...rest
+    } = current;
     const next = [...previous];
     next[matchIndex] = {
       ...rest,
       ...(tightest ? { tightest } : {}),
       windows: tightest ? windows : [],
       ...(creditBalance ? { creditBalance } : {}),
+      ...(balance ? { balance } : {}),
     };
     return sortAccountQuotas(next);
   }
@@ -672,6 +709,7 @@ export function mergeLiveQuotaCredits(
       update.harnessId === "codex"
         ? codexAccountKey(update.harnessId)
         : harnessAccountKey(update.harnessId, ""),
+    isLivePlaceholder: true,
     harnessId: update.harnessId,
     harnessName,
     shortName:
@@ -679,6 +717,7 @@ export function mergeLiveQuotaCredits(
     ...(tightest ? { tightest } : {}),
     windows: tightest ? windows : [],
     ...(creditBalance ? { creditBalance } : {}),
+    ...(balance ? { balance } : {}),
   };
   return sortAccountQuotas([...previous, created]);
 }
@@ -689,6 +728,7 @@ export const ORB_SIZE_PX = 34;
 export const ORB_EDGE_SNAP_PX = 28;
 const ORB_FLOAT_MARGIN_PX = 12;
 const ORB_CORNER_MARGIN_PX = 46;
+const ORB_VIEWPORT_MIN_EDGE_PX = 10;
 
 export interface ResolvedOrbAnchor {
   /** Orb center X in viewport pixels. */
@@ -714,12 +754,36 @@ export function clampDraggedOrbCenter(
   cy: number,
   viewportWidth: number,
   viewportHeight: number,
+  minTopPx = 0,
 ): { readonly cx: number; readonly cy: number } {
   const half = ORB_SIZE_PX / 2;
+  const maxY = Math.max(half, viewportHeight - half);
+  const minY = Math.min(Math.max(half, minTopPx + half), maxY);
   return {
     cx: clampPx(cx, half, Math.max(half, viewportWidth - half)),
-    cy: clampPx(cy, half, Math.max(half, viewportHeight - half)),
+    cy: clampPx(cy, minY, maxY),
   };
+}
+
+/**
+ * Clamps a vertical orb rail's `top` pixel so it clears top chrome and safe areas without
+ * overflowing the bottom of short viewports.
+ */
+export function clampOrbRailTopPx(
+  anchorCy: number,
+  railHeight: number,
+  viewportHeight: number,
+  minTopPx = ORB_VIEWPORT_MIN_EDGE_PX,
+): number {
+  const maxRailTop = Math.max(
+    ORB_VIEWPORT_MIN_EDGE_PX,
+    viewportHeight - railHeight - ORB_VIEWPORT_MIN_EDGE_PX,
+  );
+  const effectiveMinTop = Math.min(
+    Math.max(ORB_VIEWPORT_MIN_EDGE_PX, Math.round(minTopPx)),
+    maxRailTop,
+  );
+  return Math.min(Math.max(effectiveMinTop, Math.round(anchorCy - railHeight / 2)), maxRailTop);
 }
 
 /**
@@ -731,11 +795,13 @@ export function detectOrbSnapEdge(
   cy: number,
   viewportWidth: number,
   viewportHeight: number,
+  minTopPx = 0,
 ): QuotaOrbEdge | null {
   const half = ORB_SIZE_PX / 2;
+  const effectiveTop = Math.max(0, Math.min(minTopPx, Math.max(0, viewportHeight - ORB_SIZE_PX)));
   const distLeft = Math.max(0, cx - half);
   const distRight = Math.max(0, viewportWidth - cx - half);
-  const distTop = Math.max(0, cy - half);
+  const distTop = Math.max(0, cy - (effectiveTop + half));
   const distBottom = Math.max(0, viewportHeight - cy - half);
 
   const candidates: readonly { readonly edge: QuotaOrbEdge; readonly dist: number }[] = [
@@ -758,7 +824,8 @@ export function detectOrbSnapEdge(
 
 /**
  * Resolves a persisted orb position into clamped viewport coordinates and smart expansion alignment.
- * Guarantees an edge-docked orb stays away from extreme corners and a floating orb stays inside margins.
+ * Guarantees an edge-docked orb stays away from extreme corners and mobile top chrome, and a
+ * floating orb stays inside margins.
  */
 export function resolveOrbAnchor(
   position: QuotaOrbPosition,
@@ -766,17 +833,24 @@ export function resolveOrbAnchor(
   viewportHeight: number,
   mobile: boolean,
   hasCustomPosition: boolean,
+  topInsetPx = 0,
 ): ResolvedOrbAnchor {
   const safeWidth = Math.max(ORB_SIZE_PX + 24, viewportWidth);
   const safeHeight = Math.max(ORB_SIZE_PX + 24, viewportHeight);
   const half = ORB_SIZE_PX / 2;
+  const effectiveTopInset = Math.max(
+    0,
+    Math.min(topInsetPx, Math.max(0, safeHeight - ORB_SIZE_PX - 12)),
+  );
   const effectiveEdge = hasCustomPosition ? position.edge : "right";
-  const effectiveYRatio = mobile && !hasCustomPosition ? 0.24 : position.yRatio;
+  const effectiveYRatio = mobile && !hasCustomPosition ? 0.32 : position.yRatio;
   const effectiveXRatio = hasCustomPosition ? position.xRatio : 1;
 
   if (effectiveEdge === "right" || effectiveEdge === "left") {
     const cornerY = Math.min(ORB_CORNER_MARGIN_PX, safeHeight / 3);
-    const cy = clampPx(safeHeight * effectiveYRatio, cornerY, safeHeight - cornerY);
+    const maxCy = Math.max(half, safeHeight - cornerY);
+    const minCy = Math.min(Math.max(cornerY, effectiveTopInset + half), maxCy);
+    const cy = clampPx(safeHeight * effectiveYRatio, minCy, maxCy);
     const cx = effectiveEdge === "right" ? safeWidth - half : half;
     return {
       cx,
@@ -790,7 +864,7 @@ export function resolveOrbAnchor(
   if (effectiveEdge === "top" || effectiveEdge === "bottom") {
     const cornerX = Math.min(ORB_CORNER_MARGIN_PX, safeWidth / 3);
     const cx = clampPx(safeWidth * effectiveXRatio, cornerX, safeWidth - cornerX);
-    const cy = effectiveEdge === "top" ? half : safeHeight - half;
+    const cy = effectiveEdge === "top" ? effectiveTopInset + half : safeHeight - half;
     return {
       cx,
       cy,
@@ -803,8 +877,8 @@ export function resolveOrbAnchor(
   // Free-floating in viewport interior.
   const minX = ORB_FLOAT_MARGIN_PX + half;
   const maxX = safeWidth - ORB_FLOAT_MARGIN_PX - half;
-  const minY = ORB_FLOAT_MARGIN_PX + half;
   const maxY = safeHeight - ORB_FLOAT_MARGIN_PX - half;
+  const minY = Math.min(Math.max(ORB_FLOAT_MARGIN_PX + half, effectiveTopInset + half), maxY);
   const cx = clampPx(safeWidth * effectiveXRatio, minX, maxX);
   const cy = clampPx(safeHeight * effectiveYRatio, minY, maxY);
   return {
@@ -822,11 +896,13 @@ export function buildDroppedOrbPosition(
   cy: number,
   viewportWidth: number,
   viewportHeight: number,
+  topInsetPx = 0,
+  mobile = false,
 ): QuotaOrbPosition {
   const safeWidth = Math.max(ORB_SIZE_PX + 24, viewportWidth);
   const safeHeight = Math.max(ORB_SIZE_PX + 24, viewportHeight);
-  const clamped = clampDraggedOrbCenter(cx, cy, safeWidth, safeHeight);
-  const edge = detectOrbSnapEdge(clamped.cx, clamped.cy, safeWidth, safeHeight);
+  const clamped = clampDraggedOrbCenter(cx, cy, safeWidth, safeHeight, topInsetPx);
+  const edge = detectOrbSnapEdge(clamped.cx, clamped.cy, safeWidth, safeHeight, topInsetPx);
   const resolved = resolveOrbAnchor(
     {
       xRatio: clamped.cx / safeWidth,
@@ -835,8 +911,9 @@ export function buildDroppedOrbPosition(
     },
     safeWidth,
     safeHeight,
-    false,
+    mobile,
     true,
+    topInsetPx,
   );
   return {
     xRatio: resolved.cx / safeWidth,
@@ -854,12 +931,15 @@ export function computeQuotaPopoverLayout(
   viewportWidth: number,
   viewportHeight: number,
   mobile: boolean,
+  topInsetPx = 0,
 ): { readonly left: number; readonly top: number; readonly maxHeight: number } {
   const safeWidth = Math.max(240, viewportWidth);
   const safeHeight = Math.max(200, viewportHeight);
   const marginX = mobile ? 12 : 16;
-  const topMargin = mobile ? 68 : 16;
   const bottomMargin = 16;
+  const topMargin = mobile
+    ? Math.min(Math.max(68, Math.round(topInsetPx)), Math.max(16, safeHeight - bottomMargin - 160))
+    : 16;
   const popoverWidth = Math.min(QUOTA_POPOVER_WIDTH, safeWidth - marginX * 2);
   const viewportBudget = Math.max(160, safeHeight - topMargin - bottomMargin);
   const targetHeight = Math.min(QUOTA_POPOVER_MAX_HEIGHT, viewportBudget);

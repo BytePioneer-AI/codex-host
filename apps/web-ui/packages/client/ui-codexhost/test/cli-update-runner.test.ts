@@ -446,4 +446,91 @@ describe("cli-update-runner", () => {
     expect(updatedCodex).toEqual(codexResult);
     expect(rpc.updateCodexInstallationDirect).toHaveBeenCalledTimes(1);
   });
+
+  it("propagates structured timeout, command_failed, and manualUpdateCommand details from failed tasks", async () => {
+    const cache = createCliInstallationCache();
+    cache.setHarness("omp", makeHarnessState("1.0.0", "1.1.0"), { pluginName: "Oh My Pi" });
+    cache.setHarness("opencode", makeHarnessState("2.0.0", "2.1.0"), { pluginName: "OpenCode" });
+    cache.setCodex(makeCodexState("0.165.0", "0.170.0"));
+
+    const rpc: CliUpdateRpcClient = {
+      startHarnessUpdate: vi.fn(async (harnessId: string): Promise<HarnessInstallationTask> => ({
+        taskId:
+          harnessId === "omp"
+            ? "22222222-2222-4222-8222-222222222222"
+            : "33333333-3333-4333-8333-333333333333",
+        status: "running",
+      })),
+      getHarnessUpdateStatus: vi.fn(async (taskId: string): Promise<HarnessInstallationTask> => {
+        if (taskId === "22222222-2222-4222-8222-222222222222") {
+          return {
+            taskId,
+            status: "failed",
+            error: {
+              code: -32077,
+              message: "Harness update timed out after 30 minutes and was terminated.",
+              reason: "timeout",
+              detail: "Timed out after 30m (SIGTERM): Downloading release archive",
+              manualUpdateCommand: "omp update",
+            },
+          };
+        }
+        return {
+          taskId,
+          status: "failed",
+          error: {
+            code: -32077,
+            message: "Harness update failed",
+            reason: "command_failed",
+            detail: "Exit code 1: npm ERR! EACCES permission denied",
+            manualUpdateCommand: "npm install -g @opencode/cli@latest",
+          },
+        };
+      }),
+      updateHarnessInstallationDirect: vi.fn(),
+      startCodexUpdate: vi.fn(async (): Promise<CodexInstallationTask> => ({
+        taskId: "44444444-4444-4444-8444-444444444444",
+        status: "succeeded",
+        result: makeCodexState("0.165.0", "0.170.0", {
+          reasonCode: "failed",
+          errorReason: "command_failed",
+          errorDetail: "Exit code 243: npm ERR! EACCES",
+          manualUpdateCommand: "npm install -g @openai/codex@latest",
+        }),
+      })),
+      getCodexUpdateStatus: vi.fn(),
+      updateCodexInstallationDirect: vi.fn(),
+    };
+
+    const transport = createCliUpdateTransport({
+      rpc,
+      pollIntervalMs: 1,
+      sleep: async () => undefined,
+    });
+    const runner = createCliUpdateRunner({ cache, transport });
+    runner.setPopoverOpen(true);
+
+    await runner.updateAll();
+
+    const byId = new Map(runner.getSnapshot().rows.map((row) => [row.harnessId, row]));
+    expect(byId.get("omp")).toMatchObject({
+      status: "failed",
+      errorKind: "timeout",
+      errorDetail: "Timed out after 30m (SIGTERM): Downloading release archive",
+      manualUpdateCommand: "omp update",
+    });
+    expect(byId.get("opencode")).toMatchObject({
+      status: "failed",
+      errorKind: "command_failed",
+      errorDetail: "Exit code 1: npm ERR! EACCES permission denied",
+      manualUpdateCommand: "npm install -g @opencode/cli@latest",
+    });
+    expect(byId.get("codex")).toMatchObject({
+      status: "failed",
+      errorKind: "command_failed",
+      errorDetail: "Exit code 243: npm ERR! EACCES",
+      manualUpdateCommand: "npm install -g @openai/codex@latest",
+    });
+    runner.dispose();
+  });
 });

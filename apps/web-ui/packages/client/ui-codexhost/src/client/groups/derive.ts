@@ -7,6 +7,7 @@ import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controlle
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SidebarGroupRoomItem } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import {
   GROUP_MEMORY_BYTES_PER_KB,
   GROUP_MEMORY_MAX_KB,
@@ -14,14 +15,18 @@ import {
   MAX_GROUP_AGENT_HOPS,
 } from "@codexhost/shared-contracts/group-chat";
 import { REMOTE_PEER_HOST_ID_PREFIX } from "@codexhost/shared-contracts/remote-peers";
-import type { GroupMember, GroupRoom } from "@codexhost/shared-contracts";
+import type { GroupMember, GroupMessage, GroupRoom } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   collectHiddenGroupThreadIds,
   collectHiddenGroupThreadIdsByRoom,
+  collectHiddenSidebarThreads,
   deriveRoomDelegatedThreads,
   deriveRoomFormerSeatThreadActivity,
   findRoomForThreadOrDescendant,
+  groupThreadTarget,
+  remoteSessionHostIdOf,
+  resolveSidebarRoom,
   resolveThreadGroupOrigin,
   type GroupDelegatedThreadItem,
   type GroupDelegatedThreadStatus,
@@ -36,6 +41,7 @@ export {
   collectHiddenGroupThreadIdsByRoom,
   deriveRoomDelegatedThreads,
   findRoomForThreadOrDescendant,
+  remoteSessionHostIdOf,
   resolveThreadGroupOrigin,
   type GroupDelegatedThreadItem,
   type GroupDelegatedThreadStatus,
@@ -83,9 +89,46 @@ function visiblePendingKind(kind: string | undefined): GroupPendingInteractionKi
   return undefined;
 }
 
-/** Non-removed members of a room in roster order. */
-export function visibleRoomMembers(room: GroupRoom): GroupMember[] {
-  return room.members.filter((member) => member.status !== "removed");
+/** Only display surfaces opt into a saved order. New seats follow in roster order. */
+export function visibleRoomMembers(room: GroupRoom, order?: readonly string[]): GroupMember[] {
+  const members = room.members.filter((member) => member.status !== "removed");
+  if (!order?.length) return members;
+  const remaining = new Map(members.map((member) => [member.memberId, member]));
+  const ordered: GroupMember[] = [];
+  for (const id of order) {
+    const member = remaining.get(id);
+    if (!member) continue;
+    ordered.push(member);
+    remaining.delete(id);
+  }
+  return [...ordered, ...remaining.values()];
+}
+
+/** Include past senders for older messages and keep the map stable across unrelated session updates. */
+export function deriveMemberCwdMap(
+  room: GroupRoom | undefined,
+  messages: readonly GroupMessage[],
+  sessionList: SessionListState,
+  previous: ReadonlyMap<string, string>,
+): ReadonlyMap<string, string> {
+  const next = new Map<string, string>();
+  if (room !== undefined) {
+    for (const member of room.members) {
+      const cwd = sessionList.byId[member.threadId as SessionId]?.cwd;
+      if (cwd !== undefined) next.set(member.threadId, cwd);
+    }
+    for (const msg of messages) {
+      const tid = msg.senderThreadId;
+      if (tid === undefined || next.has(tid)) continue;
+      const cwd = sessionList.byId[tid as SessionId]?.cwd;
+      if (cwd !== undefined) next.set(tid, cwd);
+    }
+  }
+  if (previous.size !== next.size) return next;
+  for (const [key, value] of next) {
+    if (previous.get(key) !== value) return next;
+  }
+  return previous;
 }
 
 /** Derive a single member's live status directly from session list + sessionStatus snapshot. */
@@ -136,6 +179,7 @@ export function deriveRoomActivity(
   room: GroupRoom,
   sessionList: SessionListState,
   sessionStatuses: SessionStatusSnapshot,
+  archivedSessionIds?: readonly SessionId[] | ReadonlySet<string>,
 ): GroupRoomActivitySummary {
   let activeCount = 0;
   let memberRunningCount = 0;
@@ -152,8 +196,18 @@ export function deriveRoomActivity(
       runningMembers.push(member);
     }
   }
-  const delegated = deriveRoomDelegatedThreads(room, sessionList, sessionStatuses);
-  const formerSeats = deriveRoomFormerSeatThreadActivity(room, sessionList, sessionStatuses);
+  const delegated = deriveRoomDelegatedThreads(
+    room,
+    sessionList,
+    sessionStatuses,
+    archivedSessionIds,
+  );
+  const formerSeats = deriveRoomFormerSeatThreadActivity(
+    room,
+    sessionList,
+    sessionStatuses,
+    archivedSessionIds,
+  );
   return {
     activeCount,
     runningCount: memberRunningCount + delegated.runningCount + formerSeats.runningCount,
@@ -197,6 +251,11 @@ export function canAccessGroupSharedMemory(room: Pick<GroupRoom, "remote">): boo
 /** Whether configuring optional leader mode (`leaderMemberId`) is supported for this room. */
 export function canConfigureGroupLeaderMode(room: Pick<GroupRoom, "remote">): boolean {
   return room.remote === undefined || room.remote.leaderMode === true;
+}
+
+/** Whether configuring opt-in lightweight mode (`lightweightMode`) is supported for this room. */
+export function canConfigureGroupLightweightMode(room: Pick<GroupRoom, "remote">): boolean {
+  return room.remote === undefined || room.remote.lightweightMode === true;
 }
 
 /** Whether per-room shared memory max size configuration is supported for this room. */
@@ -261,6 +320,11 @@ export function isMixedHostRoom(room: Pick<GroupRoom, "remote" | "members">): bo
   );
 }
 
+/** Copy only when the source room and its active members are on this host. */
+export function canCopyGroupConfiguration(room: Pick<GroupRoom, "remote" | "members">): boolean {
+  return room.remote === undefined && !isMixedHostRoom(room);
+}
+
 /** Resolve a member's owning host metadata and live connectivity across room, peer list, and workspaces. */
 export function resolveMemberHost(
   member: Pick<GroupMember, "hostId" | "remote" | "threadId">,
@@ -277,7 +341,7 @@ export function resolveMemberHost(
     };
   }
   const peerInfo = peersByHostId?.get(hostId);
-  const memberRemote = member.remote;
+  const memberRemote = member.remote?.hostId === hostId ? member.remote : undefined;
   const roomRemote = room?.remote?.hostId === hostId ? room.remote : undefined;
   const peerWorkspaces =
     workspaces === undefined
@@ -347,6 +411,41 @@ export function isMemberHostOffline(
   return resolved.isRemote && !resolved.online;
 }
 
+/** True when a member's resolved preview target cannot be loaded because its target Host is offline. */
+export function isGroupThreadTargetOffline(
+  member: Pick<GroupMember, "hostId" | "remote" | "threadId">,
+  room: Pick<GroupRoom, "remote">,
+  target: string | undefined,
+  workspaces?: Pick<WorkspaceSnapshot, "items"> | undefined,
+  peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined,
+): boolean {
+  if (target === undefined || target === member.threadId) {
+    return isMemberHostOffline(member, room, workspaces, peersByHostId);
+  }
+  // A remapped Session belongs to the viewer's namespace, not the room owner's.
+  const direct = { threadId: target as GroupMember["threadId"] };
+  return isMemberHostOffline(direct, undefined, workspaces, peersByHostId);
+}
+
+/** True when jumping to a member would open a remote Codex Thread that is not yet indexed locally. */
+export function isUnindexedRemoteGroupThread(
+  member: Pick<GroupMember, "harnessId" | "lastDeliveredSeq" | "threadId" | "hostId" | "remote">,
+  room: GroupRoom | undefined,
+  sessionList: Pick<SessionListState, "byId">,
+  sessionStatuses: SessionStatusSnapshot,
+): boolean {
+  if (member.harnessId !== "codex" || member.lastDeliveredSeq > 0) {
+    return false;
+  }
+  const target = groupThreadTarget(room, member.threadId);
+  if (!target) return false;
+  const hostId =
+    target === member.threadId ? memberRemoteHostIdOf(member, room) : remoteSessionHostIdOf(target);
+  if (hostId === undefined) return false;
+  const sid = target as SessionId;
+  return sessionList.byId[sid] === undefined && sessionStatuses.get(sid) === undefined;
+}
+
 /** Unique remote hosts represented by active/muted members of a local mixed Group Chat. */
 export function roomRemoteHostSummaries(
   room: Pick<GroupRoom, "remote" | "members">,
@@ -383,36 +482,6 @@ export function isRemoteGroupPeerOffline(
     }
   }
   return false;
-}
-
-/** Decode the owning `hostId` from a projected `web-remote:` session ID (excluding remote drafts). */
-export function remoteSessionHostIdOf(sessionId: string): string | undefined {
-  if (!sessionId.startsWith("web-remote:") || sessionId.startsWith("web-remote:draft-")) {
-    return undefined;
-  }
-  const encoded = sessionId.slice("web-remote:".length);
-  try {
-    const base64 = encoded.replace(/-/gu, "+").replace(/_/gu, "/");
-    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
-    const binary = atob(padded);
-    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
-    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
-    if (
-      Array.isArray(parsed) &&
-      parsed.length === 2 &&
-      typeof parsed[0] === "string" &&
-      parsed[0].length > 0 &&
-      parsed[0] !== "local" &&
-      parsed[0] !== "durable" &&
-      typeof parsed[1] === "string" &&
-      parsed[1].length > 0
-    ) {
-      return parsed[0];
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
 }
 
 interface FormerGroupSeat {
@@ -472,10 +541,10 @@ export function deriveSidebarGroupRooms(
   sessionList?: SessionListState,
   readCursor?: GroupSidebarReadCursor,
 ): SidebarGroupRoomItem[] {
+  const projected = rooms.map(resolveSidebarRoom);
   const hiddenByRoom =
-    sessionList !== undefined ? collectHiddenGroupThreadIdsByRoom(rooms, sessionList) : undefined;
-  return rooms.map((room) => {
-    const activeMembers = room.members.filter((member) => member.status !== "removed");
+    sessionList !== undefined ? collectHiddenSidebarThreads(projected, sessionList) : undefined;
+  return projected.map(({ room, seats }) => {
     const lastReadSeq = readCursor?.lastReadSeqByRoom[room.roomId];
     // Same rule as the sidebar row: unselected rooms with a recorded cursor behind the latest message.
     const hasUnreadMessages =
@@ -483,39 +552,49 @@ export function deriveSidebarGroupRooms(
       readCursor.selectedRoomId !== room.roomId &&
       lastReadSeq !== undefined &&
       room.lastSeq > lastReadSeq;
-    const directHidden = activeMembers
-      .filter((member) => !isGroupMemberVisibleInSidebar(member))
-      .map((member) => member.threadId as SessionId);
     const hiddenMemberThreadIds =
-      hiddenByRoom !== undefined ? (hiddenByRoom.get(room.roomId) ?? directHidden) : directHidden;
+      hiddenByRoom?.get(room.roomId) ??
+      seats
+        .filter(({ member }) => !isGroupMemberVisibleInSidebar(member))
+        .map(({ threadId }) => threadId);
     return {
       roomId: room.roomId,
       title: room.title,
       pinned: room.pinned,
       updatedAt: roomTimestampMs(room.updatedAt),
-      memberThreadIds: activeMembers.map((member) => member.threadId as SessionId),
+      memberThreadIds: seats.map(({ threadId }) => threadId),
       hiddenMemberThreadIds,
-      members: activeMembers.map((member) => {
-        const formerThreadIds = [...new Set(member.formerThreadIds ?? [])]
-          .filter((threadId) => threadId !== member.threadId)
-          .map((threadId) => threadId as SessionId);
+      members: seats.map(({ member, threadId, formerThreadIds, directHostId, remote }) => {
+        const seat = {
+          memberId: member.memberId,
+          threadId,
+          ...(formerThreadIds.length > 0 ? { formerThreadIds } : {}),
+          displayName: member.displayName,
+        };
         const remoteHostId = memberRemoteHostIdOf(member, room);
         if (remoteHostId === undefined) {
+          return { ...seat, openable: true };
+        }
+        if (directHostId !== undefined && member.hostId) {
           return {
-            memberId: member.memberId,
-            threadId: member.threadId as SessionId,
-            ...(formerThreadIds.length > 0 ? { formerThreadIds } : {}),
-            displayName: member.displayName,
-            openable: true,
+            ...seat,
+            directHostId,
+            openable: directHostId !== null,
+            ...(directHostId === "local"
+              ? {}
+              : {
+                  remote: remote ?? {
+                    hostId: member.hostId,
+                    displayName: remotePeerIdFromHostId(member.hostId) ?? member.hostId,
+                    online: false,
+                  },
+                }),
           };
         }
         const resolvedHost = resolveMemberHost(member, room);
         return {
-          memberId: member.memberId,
-          threadId: member.threadId as SessionId,
-          ...(formerThreadIds.length > 0 ? { formerThreadIds } : {}),
-          displayName: member.displayName,
-          openable: false,
+          ...seat,
+          openable: resolvedHost.online,
           remote: {
             hostId: remoteHostId,
             displayName: resolvedHost.displayName,
@@ -886,4 +965,43 @@ export function resolveGroupEditorWorktreeState(input: {
     return { canUseWorktree, noticeKind: "no-commits" };
   }
   return { canUseWorktree, noticeKind: "head-unresolved" };
+}
+
+function normalizeWorkspacePathKey(path: string): string {
+  const replaced = path.trim().replaceAll("\\", "/");
+  if (replaced === "") return "";
+  const stripped = replaced.replace(/\/+$/u, "");
+  const normalized = stripped === "" ? "/" : stripped;
+  return /^[A-Za-z]:/u.test(normalized) ? normalized.toLowerCase() : normalized;
+}
+
+/**
+ * Resolve a Group Chat room's workspace display label from registered workspaces
+ * (preserving custom display aliases on the matching host), falling back to the
+ * directory basename when no registered workspace matches `defaultCwd`.
+ */
+export function resolveGroupWorkspaceLabel(
+  defaultCwd: string,
+  workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined,
+  remoteHostId?: string | undefined,
+): string {
+  const normalizedCwd = normalizeWorkspacePathKey(defaultCwd);
+  if (normalizedCwd !== "" && workspacesSnapshot !== undefined) {
+    const targetHostId = remoteHostId ?? "";
+    for (const workspace of workspacesSnapshot.items) {
+      if ((workspace.remote?.hostId ?? "") !== targetHostId) continue;
+      if (workspace.path && normalizeWorkspacePathKey(workspace.path) === normalizedCwd) {
+        const title = workspace.title.trim();
+        if (title !== "") return title;
+      }
+    }
+  }
+  return workspaceTitleOf(defaultCwd) || defaultCwd;
+}
+
+export function resolveRoomWorkspaceLabel(
+  room: Pick<GroupRoom, "defaultCwd" | "remote">,
+  workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined,
+): string {
+  return resolveGroupWorkspaceLabel(room.defaultCwd, workspacesSnapshot, room.remote?.hostId);
 }

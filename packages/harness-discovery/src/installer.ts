@@ -1,14 +1,18 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fetchInstallationText, runInstallationCommand } from "./installation.js";
+import {
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+  fetchInstallationText,
+  runInstallationCommand,
+} from "./installation.js";
 import { resolveHarnessExecutable, VERSION_MANAGER_ROOTS } from "./resolve.js";
 import { withNodeRuntimeOnPath } from "./node-runtime.js";
 
 /** Trusted Adapter-owned sources only; never accept these options from an RPC caller. */
 export type HarnessInstallerSource =
   | { npm: string; allowScripts?: string }
-  | { posix: string; windows: string; shell?: "sh" | "bash" };
+  | { posix: string; windows: string; shell?: "sh" | "bash"; windowsPreamble?: string };
 
 export function createHarnessInstaller(
   environment: NodeJS.ProcessEnv,
@@ -50,7 +54,9 @@ export function createHarnessInstaller(
           ...env,
           ...(source.allowScripts ? { npm_config_allow_scripts: source.allowScripts } : {}),
         },
-        600_000,
+        DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+        undefined,
+        { displayCommand: `npm install -g ${source.npm}` },
       );
       return;
     }
@@ -61,14 +67,17 @@ export function createHarnessInstaller(
     const directory = await mkdtemp(join(tmpdir(), "codexhost-installer-"));
     try {
       const file = join(directory, windows ? "install.ps1" : "install.sh");
-      await writeFile(file, script, { mode: 0o600 });
+      const preamble = windows && source.windowsPreamble ? source.windowsPreamble + "\n" : "";
+      await writeFile(file, preamble + script, { mode: 0o600 });
       await runInstallationCommand(
         windows ? "powershell.exe" : (source.shell ?? "bash"),
         windows
           ? ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file]
           : [file],
         env,
-        600_000,
+        DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+        undefined,
+        { displayCommand: null },
       );
     } finally {
       await rm(directory, { recursive: true, force: true });

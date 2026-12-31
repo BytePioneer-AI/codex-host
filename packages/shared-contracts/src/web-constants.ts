@@ -1,10 +1,17 @@
+export const WEB_DELETE_SESSION_SIDE_CHATS_METHOD = "codexhost/deleteSessionSideChats";
 export const WEB_ACTIVE_TURN_PROJECTION = "codexhostActiveTurnId";
 export const WEB_THREAD_PROGRESS_PROJECTION = "codexhostThreadProgress";
+export const WEB_REALTIME_TRANSCRIPT_PROJECTION = "codexhostRealtimeTranscript";
+
+export interface WebRealtimeTranscriptProjection {
+  messages: Array<{ id: string; role: "user" | "assistant"; text: string; afterSeq: number }>;
+}
 
 /** Chat-only whole-value projections owned by the addressed session/follow stream. */
 export const WEB_FOLLOW_PROJECTION_KEYS: ReadonlySet<string> = new Set([
   WEB_ACTIVE_TURN_PROJECTION,
   WEB_THREAD_PROGRESS_PROJECTION,
+  WEB_REALTIME_TRANSCRIPT_PROJECTION,
   "codexhostResumableTurnId",
   "codexhostTurnChanges",
   "codexhostToolOutput",
@@ -27,12 +34,19 @@ export const WEB_CONNECT_DEVICES_METHOD = "codexhost/web/connect-devices/request
 
 export const WEB_CONNECT_DEVICES_ALLOWED_METHODS = [
   "codexhost/accessTokenGet",
+  "codexhost/accessRoutesGet",
   "codexhost/accessTokenRegenerate",
+  "codexhost/projectSharingSet",
+  "codexhost/projectLink",
+  "codexhost/projectLinkRevoke",
   "codexhost/lanSet",
   "codexhost/autostartSet",
   "codexhost/tailscaleServeSet",
   "codexhost/relaySet",
+  "codexhost/relayProbeV2Nodes",
+  "codexhost/relayUpdateSelfHosted",
   "codexhost/remote-peers/list",
+  "codexhost/remote-peers/getEditable",
   "codexhost/remote-peers/setLocalName",
   "codexhost/remote-peers/add",
   "codexhost/remote-peers/update",
@@ -65,18 +79,23 @@ export const RELATED_THREADS_SIDE_CHAT_CREATE_METHOD =
   "codexhost/relatedThreads/sideChat/create" as const;
 export const RELATED_THREADS_SIDE_CHAT_SEND_METHOD =
   "codexhost/relatedThreads/sideChat/send" as const;
+export const RELATED_THREADS_SIDE_CHAT_DELETE_METHOD =
+  "codexhost/relatedThreads/sideChat/delete" as const;
 export const RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD =
   "codexhost/relatedThreads/sideChat/interrupt" as const;
 export const RELATED_THREADS_CHANGED_EVENT = "codexhost/related-threads-changed" as const;
+export const COMPOSER_SUGGESTION_EVENT = "codexhost/composer-suggestion" as const;
 export const WATCH_SETS_LIST_METHOD = "codexhost/watchSets/list" as const;
 export const WATCH_SETS_HOST_LIST_METHOD = "codexhost/watchSets/hostList" as const;
 export const WATCH_SETS_CHANGED_EVENT = "codexhost/watch-sets-changed" as const;
+export const WEB_RELAY_STATE_CHANGED_EVENT = "codexhost/relay/stateChanged" as const;
 export const RELATED_THREAD_HIDDEN_ERROR_CODE = "session/related-thread-hidden" as const;
 export const RELATED_THREAD_IMAGE_PATH = "/api/codexhost/related-threads/image" as const;
 export const NATIVE_CODEX_GOAL_MAX_OBJECTIVE_CHARS = 4_000;
 
 export const THREAD_SECTION_CAPABILITY = "threadSectionsV1";
 export const GROUP_ROOMS_CAPABILITY = "groupRoomsV1";
+export const SCHEDULES_CAPABILITY = "schedulesV1";
 export const AGENT_ROLES_CAPABILITY = "agentRolesV1";
 export const LIVE_DELTA_CAPABILITY = "liveDeltaV1";
 
@@ -99,8 +118,12 @@ export const GITHUB_STAR_PROMPT_GET_METHOD = "codexhost/githubStar/prompt/get";
 export const GITHUB_STAR_PROMPT_ACTION_METHOD = "codexhost/githubStar/prompt/action";
 export const RELEASE_ANNOUNCEMENT_GET_METHOD = "codexhost/announcement/get";
 export const RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD = "codexhost/announcement/acknowledge";
+export const ANNUAL_REPORT_PROMPT_GET_METHOD = "codexhost/usage/annual-report/prompt/get";
+export const ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD =
+  "codexhost/usage/annual-report/prompt/acknowledge";
 export const VOICE_CONFIG_GET_METHOD = "codexhost/voice/config/get";
 export const VOICE_CONFIG_SET_METHOD = "codexhost/voice/config/set";
+export const VOICE_PREPARE_METHOD = "codexhost/voice/prepare";
 
 export const PROJECTLESS_WORKSPACE_GET_METHOD = "codexhost/projectless-workspace/get";
 export const PROJECTLESS_WORKSPACE_SET_METHOD = "codexhost/projectless-workspace/set";

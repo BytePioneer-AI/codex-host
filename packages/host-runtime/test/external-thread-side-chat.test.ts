@@ -332,6 +332,250 @@ describe("External Side Chats", () => {
     }
   });
 
+  it.each(["cancellation", "session fault"])(
+    "keeps Side Chat follow-ups after %s until explicitly removed, even without resume",
+    async (outcome) => {
+      const fixture = createFixture();
+      try {
+        const parentId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+          historyMode: "paginated",
+        });
+        await completePiTurn(fixture, parentId, 2);
+        const threadId = await openSideChat(fixture, parentId, 3);
+        const turnId = await startPiTurn(fixture, threadId, 5);
+        await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+        const added = await call(fixture, 6, "thread/queue/add", {
+          threadId,
+          input: [{ type: "text", text: "after stop" }],
+        });
+        const { queuedSubmission } = added.result as { queuedSubmission: { id: string } };
+        const session = fixture.adapter.sessions[1]!;
+        const open = vi.spyOn(fixture.adapter, "open").mockResolvedValue({
+          ok: false,
+          error: { code: "unavailable", message: "Cannot resume", retryable: false },
+        });
+        if (outcome === "session fault") {
+          const close = vi.spyOn(session, "close");
+          session.fault({ code: "nativeFailure", message: "Session lost", retryable: false });
+          await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+        } else {
+          const execute = vi.spyOn(session, "execute");
+          writeRequest(fixture.desktopInput, {
+            id: 7,
+            method: "turn/interrupt",
+            params: { threadId, turnId },
+          });
+          await vi.waitFor(() =>
+            expect(execute).toHaveBeenCalledWith({ type: "turn.cancel", turnId }),
+          );
+          session.completeCancellation();
+        }
+        await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+        const guarded = (mode: string, parent = parentId) =>
+          fixture.host.handleClientRequest("codexhost/thread/sideChat/delete", {
+            threadId,
+            parentId: parent,
+            archived: false,
+            mode,
+          });
+        const remove = (queuedSubmissionId: string) =>
+          fixture.host.handleClientRequest("thread/queue/delete", { threadId, queuedSubmissionId });
+        expect(await call(fixture, 8, "thread/delete", { threadId })).toMatchObject({
+          error: { code: -32072 },
+        });
+        expect(await guarded("check")).toMatchObject({ error: { code: -32072 } });
+        expect(await call(fixture, 9, "thread/queue/list", { threadId })).toMatchObject({
+          result: { data: [{ id: queuedSubmission.id }] },
+        });
+        expect(await remove("wrong")).toMatchObject({ result: { deleted: false } });
+        expect(await guarded("delete")).toMatchObject({ error: { code: -32072 } });
+        expect(await remove(queuedSubmission.id)).toMatchObject({ result: { deleted: true } });
+        expect(
+          await fixture.host.handleClientRequest("thread/queue/list", { threadId }),
+        ).toMatchObject({
+          result: { data: [] },
+        });
+        expect(await guarded("delete", "wrong")).toMatchObject({ error: { code: -32602 } });
+        expect(await guarded("check")).toMatchObject({ result: { ready: true } });
+        expect(await guarded("delete")).toMatchObject({ result: { deleted: true } });
+        expect(open).not.toHaveBeenCalled();
+      } finally {
+        await stopFixture(fixture);
+      }
+    },
+  );
+
+  it("deletes a loaded Side Chat before the first Turn assigns a native ID", async () => {
+    const fixture = createFixture();
+    try {
+      const parentId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+        historyMode: "paginated",
+      });
+      deferIdentity(fixture);
+      const threadId = await startExternalThread(fixture, "codexhost/pi-native", 2, {
+        historyMode: "paginated",
+        ephemeral: false,
+        attachedToThreadId: parentId,
+      });
+      const id = hostThreadIdSchema.parse(threadId);
+      expect(await fixture.mappingStore.getThread(id)).toMatchObject({ state: "creating" });
+      const target = { parentId, threadId, archived: false };
+      const method = "codexhost/thread/sideChat/delete";
+      expect(
+        await fixture.host.handleClientRequest("thread/inject_items", {
+          threadId,
+          items: [{ type: "message", role: "user", content: [{ type: "input_text", text: "c" }] }],
+        }),
+      ).toMatchObject({ result: {} });
+      expect(
+        await fixture.host.handleClientRequest(method, { threadId: parentId, mode: "checkParent" }),
+      ).toMatchObject({ error: { code: -32602 } });
+      expect(
+        await fixture.host.handleClientRequest(method, { ...target, mode: "check" }),
+      ).toMatchObject({ result: { ready: true } });
+      expect(
+        await fixture.host.handleClientRequest(method, { ...target, mode: "delete" }),
+      ).toMatchObject({ result: { deleted: true } });
+      expect(
+        await fixture.host.handleClientRequest(method, { threadId: parentId, mode: "checkParent" }),
+      ).toMatchObject({ result: { ready: true } });
+      expect(await fixture.mappingStore.getThread(id)).toBeNull();
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("rejects an injection submitted behind deletion of the same Side Chat", async () => {
+    const fixture = createFixture();
+    try {
+      const parentId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+        historyMode: "paginated",
+      });
+      await completePiTurn(fixture, parentId, 2);
+      const threadId = await openSideChat(fixture, parentId, 3);
+      const [removed, injected] = await Promise.all([
+        fixture.host.handleClientRequest("codexhost/thread/sideChat/delete", {
+          threadId,
+          parentId,
+          archived: false,
+          mode: "delete",
+        }),
+        fixture.host.handleClientRequest("thread/inject_items", {
+          threadId,
+          items: [
+            { type: "message", role: "user", content: [{ type: "input_text", text: "late" }] },
+          ],
+        }),
+      ]);
+      expect(removed).toMatchObject({ result: { deleted: true } });
+      expect(injected).toHaveProperty("error");
+      expect(fixture.official.stdin.readableLength).toBe(0);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("revalidates the confirmed archive state for each Side Chat write", async () => {
+    const fixture = createFixture();
+    try {
+      const parentId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+        historyMode: "paginated",
+      });
+      await completePiTurn(fixture, parentId, 2);
+      const threadId = await openSideChat(fixture, parentId, 3);
+      const guarded = (mode: string, archived?: boolean) =>
+        fixture.host.handleClientRequest("codexhost/thread/sideChat/delete", {
+          threadId,
+          parentId,
+          mode,
+          archived,
+        });
+      expect(await guarded("check", false)).toMatchObject({ result: { ready: true } });
+      expect(await call(fixture, 5, "thread/archive", { threadId })).toMatchObject({ result: {} });
+      expect(await guarded("delete", false)).toMatchObject({ error: { code: -32602 } });
+      expect(await guarded("check")).toMatchObject({ error: { code: -32602 } });
+      expect(await guarded("check", true)).toMatchObject({ result: { ready: true } });
+      expect(await call(fixture, 6, "thread/unarchive", { threadId })).toHaveProperty("result");
+      expect(await guarded("delete", true)).toMatchObject({ error: { code: -32602 } });
+      expect(await guarded("delete", false)).toMatchObject({ result: { deleted: true } });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it.each(["local", "broker"])(
+    "checks %s background work before preflight and deletion",
+    async (kind) => {
+      const fixture = createFixture();
+      try {
+        const parentId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+          historyMode: "paginated",
+        });
+        await completePiTurn(fixture, parentId, 2);
+        const threadId = await openSideChat(fixture, parentId, 3);
+        await completePiTurn(fixture, threadId, 5, 1);
+        const session = fixture.adapter.sessions[1]!;
+        const realClose = session.close.bind(session);
+        const close = vi.spyOn(session, "close");
+        const hasBackgroundWork = vi.fn(() => true);
+        Object.assign(
+          session,
+          kind === "broker"
+            ? { readBackgroundWork: async () => hasBackgroundWork() }
+            : { hasBackgroundWork },
+        );
+        const guarded = (mode: string) =>
+          fixture.host.handleClientRequest("codexhost/thread/sideChat/delete", {
+            threadId,
+            parentId,
+            archived: false,
+            mode,
+          });
+        expect(
+          await call(fixture, 6, "thread/read", { threadId, includeTurns: false }),
+        ).toMatchObject({
+          result: { thread: { status: { type: "idle" } } },
+        });
+        expect(await guarded("check")).toMatchObject({ error: { code: -32072 } });
+        hasBackgroundWork.mockReturnValue(false);
+        expect(await guarded("check")).toMatchObject({ result: { ready: true } });
+        hasBackgroundWork.mockReturnValue(true);
+        expect(await guarded("delete")).toMatchObject({ error: { code: -32072 } });
+        if (kind === "broker") {
+          hasBackgroundWork.mockImplementationOnce(() => {
+            throw new Error("Broker disconnected");
+          });
+          expect(await guarded("delete")).toMatchObject({ error: { code: -32072 } });
+        }
+        expect(close).not.toHaveBeenCalled();
+        hasBackgroundWork.mockReturnValue(false);
+        if (kind === "broker") {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          const releaseGate = Promise.withResolvers<void>();
+          close.mockImplementationOnce(async () => {
+            hasBackgroundWork.mockImplementation(() => {
+              throw new Error("Broker session is closed");
+            });
+            await releaseGate.promise;
+            await realClose();
+          });
+          const firstDelete = guarded("delete");
+          await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+          await vi.advanceTimersByTimeAsync(60_000);
+          expect(await firstDelete).toMatchObject({ error: { code: -32075 } });
+          releaseGate.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+        }
+        expect(await guarded("delete")).toMatchObject({ result: { deleted: true } });
+        expect(close).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+        await stopFixture(fixture);
+      }
+    },
+  );
+
   it("attaches only to persistent paginated sources and deletes a source after its Side Chats", async () => {
     const fixture = createFixture();
     try {
@@ -356,10 +600,31 @@ describe("External Side Chats", () => {
         historyMode: "paginated",
       });
       await completePiTurn(fixture, sourceId, 5, 2);
+      const checkParent = (threadId: string) =>
+        fixture.host.handleClientRequest("codexhost/thread/sideChat/delete", {
+          threadId,
+          mode: "checkParent",
+        });
+      expect(await checkParent(sourceId)).toMatchObject({ result: { ready: true } });
       const sideChatId = await openSideChat(fixture, sourceId, 6);
+      expect(await checkParent(sourceId)).toMatchObject({ error: { code: -32602 } });
+      expect(await checkParent(sideChatId)).toMatchObject({ error: { code: -32602 } });
+      expect(
+        await fixture.host.handleClientRequest("codexhost/thread/sideChat/delete", {
+          threadId: sourceId,
+          mode: "delete",
+        }),
+      ).toMatchObject({ error: { code: -32602 } });
       expect((await call(fixture, 8, "thread/delete", { threadId: sourceId })).error).toMatchObject(
         { code: -32602 },
       );
+      const turnId = await startPiTurn(fixture, sideChatId, 13);
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      expect(
+        await fixture.host.handleClientRequest("thread/delete", { threadId: sideChatId }),
+      ).toMatchObject({ error: { code: -32072 } });
+      fixture.adapter.sessions[3]!.succeedTurn();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
       expect(await call(fixture, 9, "thread/delete", { threadId: sideChatId })).toMatchObject({
         result: {},
       });

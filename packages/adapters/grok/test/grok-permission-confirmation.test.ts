@@ -11,6 +11,7 @@ describe("Grok native permission confirmation", () => {
   it("preserves the caller's logging filters and enables the native effective-state signal", () => {
     expect(grokPermissionLogFilter("warn,other=debug")).toBe(
       "warn,other=debug,xai_grok_workspace::permission::manager=info," +
+        "xai_grok_permission::manager=info," +
         "xai_grok_pager::acp::agent_host::worker::permissions_push=debug",
     );
   });

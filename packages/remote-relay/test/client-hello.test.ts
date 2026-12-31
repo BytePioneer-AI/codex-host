@@ -28,6 +28,15 @@ async function capture(servername?: string, alpn = ["h2", "http/1.1"]): Promise<
   return data;
 }
 
+const testSni = [0, 0, 0, 9, 0, 7, 0, 0, 4, 116, 101, 115, 116];
+
+/** A ClientHello record that ends after the compression methods when `extensions` is omitted. */
+function clientHello(extensions?: number[]): Buffer {
+  const body = [3, 3, ...new Array<number>(32).fill(0), 0, 0, 2, 0x13, 1, 1, 0];
+  if (extensions) body.push(extensions.length >> 8, extensions.length & 255, ...extensions);
+  return Buffer.from([22, 3, 1, 0, body.length + 4, 1, 0, 0, body.length, ...body]);
+}
+
 describe("ClientHello", () => {
   it("reads a real TLS ClientHello one byte at a time without consuming it", async () => {
     const bytes = await capture("Phone.Example");
@@ -65,6 +74,14 @@ describe("ClientHello", () => {
     const invalid = await capture("phone.example");
     invalid[5] = 2;
     expect(() => parseClientHello(invalid)).toThrow("Expected ClientHello");
+  });
+
+  it.each([
+    ["no extensions", undefined, "Missing SNI or invalid ClientHello"],
+    ["an SNI entry without its size", [0, 0, 0, 3, 0, 1, 0], "Invalid SNI"],
+    ["an empty ALPN name", [...testSni, 0, 16, 0, 3, 0, 1, 0], "Invalid ALPN"],
+  ])("rejects a hello with %s", (_name, extensions, message) => {
+    expect(() => parseClientHello(clientHello(extensions))).toThrow(message);
   });
 
   it("rejects a socket that has not completed its hello in ten seconds", async () => {

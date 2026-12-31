@@ -19,7 +19,11 @@ export class HarnessInstallationTasks {
     }
   }
 
-  start(params: unknown, adapters: ReadonlyMap<string, HarnessAdapter>): HarnessInstallationTask {
+  start(
+    params: unknown,
+    adapters: ReadonlyMap<string, HarnessAdapter>,
+    onSettled?: (harnessId: string, action: "check" | "install" | "update") => void,
+  ): HarnessInstallationTask {
     const parsed = harnessInstallationParamsSchema.safeParse(params);
     if (!parsed.success)
       throw new HarnessInstallationError(-32602, "Invalid Harness installation request");
@@ -45,7 +49,15 @@ export class HarnessInstallationTasks {
             status: "failed",
             error:
               error instanceof HarnessInstallationError
-                ? { code: error.code, message: error.message }
+                ? {
+                    code: error.code,
+                    message: error.message,
+                    ...(error.details?.reason ? { reason: error.details.reason } : {}),
+                    ...(error.details?.detail ? { detail: error.details.detail } : {}),
+                    ...(error.details?.manualUpdateCommand
+                      ? { manualUpdateCommand: error.details.manualUpdateCommand }
+                      : {}),
+                  }
                 : { code: -32077, message: "Harness version management failed" },
           };
         },
@@ -53,6 +65,7 @@ export class HarnessInstallationTasks {
       .finally(() => {
         task.finishedAt = Date.now();
         this.#active.delete(key);
+        onSettled?.(parsed.data.harnessId, parsed.data.action);
       });
     return task.state;
   }

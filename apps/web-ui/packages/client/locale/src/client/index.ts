@@ -21,23 +21,32 @@ import { parseLocaleBootstrap, type LocaleBootstrap, type LocaleBridge } from ".
 // Type-only: pulls the SlotRegistry service merge (ctx.slots).
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import {
+  BUILT_IN_LOCALE_ENTRIES,
+  resolveBcp47Tag,
+  type BuiltInLocaleEntry,
+} from "../locale-registry.ts";
+import {
   LOCALE_ID_PATTERN,
-  LOCALE_IDS,
   LOCALE_PREFERENCE_FIELD,
   LOCALE_SETTINGS_NAMESPACE,
   type BuiltInLocaleId,
   type LocaleId,
   type LocaleSettings,
 } from "../locale-settings.ts";
-import type { CommonKey } from "../locales/zh.ts";
-import { en as settingsEn, zh as settingsZh, type SettingsLocaleKey } from "../locales/settings.ts";
+import {
+  commonLoaders,
+  settingsLoaders,
+  type CommonKey,
+  type SettingsLocaleKey,
+} from "../locales/index.ts";
 import type { LanguageRowInjected } from "./LanguageRow.tsx";
 import { LanguageRow } from "./LanguageRow.tsx";
 import { createLanguageRowStore } from "./settings-store.ts";
 
 export type { LanguageRowComponentProps, LanguageRowInjected } from "./LanguageRow.tsx";
 export type { LanguageOptionRow, LanguageRowState } from "./settings-store.ts";
-export type { CommonKey } from "../locales/zh.ts";
+export type { CommonKey } from "../locales/index.ts";
+export { BUILT_IN_LOCALE_ENTRIES, resolveBcp47Tag, type BuiltInLocaleEntry };
 export type { BuiltInLocaleId, LocaleId, LocaleSettings } from "../locale-settings.ts";
 
 // The translate currency lives in ui-slots (the render machinery synthesizes
@@ -59,6 +68,25 @@ export type LocaleDict = Record<string, string>;
 
 /** Asynchronous loader returning one locale's dictionary on demand. */
 export type LocaleDictLoader = () => Promise<LocaleDict>;
+
+/** Map of locale ids to asynchronous dictionary loaders. */
+export type LocaleDictLoaders = Readonly<Record<string, LocaleDictLoader>>;
+
+/** Options controlling when lazy dictionary registration begins. */
+export interface RegisterLazyOptions {
+  /**
+   * When `"post-paint"`, registration is deferred until after the browser's
+   * first paint so `awaitReady()` never blocks initial render on secondary
+   * pages (e.g. GroupChat, Roles, Git).
+   */
+  readonly defer?: "post-paint";
+}
+
+/** Tiered lazy dictionary loaders: `core` loads in Tier-0, `deferred` hydrates after first paint. */
+export interface TieredLocaleLoaders {
+  readonly core: LocaleDictLoaders;
+  readonly deferred: LocaleDictLoaders;
+}
 
 /** Input accepted when a language-pack plugin adds a selectable language. */
 export interface LanguageRegistration {
@@ -124,14 +152,42 @@ export const COMMON_NS = "common";
 /** Namespace owning this feature's settings-row copy. */
 export const SETTINGS_NS = "settings.locale";
 
-/** The two locales and dictionaries shipped by this package. */
-const BUILT_IN_LOCALE_METADATA = {
-  zh: { label: "中文", fallback: "en" },
-  en: { label: "English" },
-} as const satisfies Record<BuiltInLocaleId, Omit<LocaleDefinition, "id">>;
+/** Built-in locales shipped by this package (sourced from `locale-registry.ts`). */
 const BUILT_IN_LOCALES: readonly LocaleDefinition[] = Object.freeze(
-  LOCALE_IDS.map((id) => Object.freeze({ id, ...BUILT_IN_LOCALE_METADATA[id] })),
+  BUILT_IN_LOCALE_ENTRIES.map((entry) =>
+    Object.freeze(
+      "fallback" in entry
+        ? { id: entry.id, label: entry.label, fallback: entry.fallback }
+        : { id: entry.id, label: entry.label },
+    ),
+  ),
 );
+
+/** Schedule work past the browser's first paint (or next macrotask in Node). */
+function schedulePostPaint(fn: () => void): () => void {
+  let cancelled = false;
+  let rafId: number | undefined;
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  const run = (): void => {
+    if (cancelled) return;
+    fn();
+  };
+  if (typeof requestAnimationFrame === "function") {
+    rafId = requestAnimationFrame(() => {
+      rafId = undefined;
+      if (!cancelled) timerId = setTimeout(run, 0);
+    });
+  } else {
+    timerId = setTimeout(run, 0);
+  }
+  return () => {
+    cancelled = true;
+    if (rafId !== undefined && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+    }
+    if (timerId !== undefined) clearTimeout(timerId);
+  };
+}
 
 /** Case-insensitive key for BCP 47-style ids. */
 function localeKey(value: string): string {
@@ -158,7 +214,7 @@ function normalizeLanguage(input: LanguageRegistration): Readonly<LanguageRegist
 function syncDocumentLanguage(snapshot: LocaleSnapshot): void {
   // Non-browser runs (node boots of the client tree) have no document.
   if (typeof document === "undefined") return;
-  const language = snapshot.active === "zh" ? "zh-CN" : snapshot.active;
+  const language = resolveBcp47Tag(snapshot.active);
   if (document.documentElement.lang !== language) document.documentElement.lang = language;
 }
 
@@ -476,18 +532,34 @@ export class LocaleRuntime {
 
   /**
    * Register lazy per-locale dictionary loaders for a namespace. Only the currently
-   * active locale is fetched immediately; alternate locales are fetched on demand
-   * when {@link setLocale} or Host preference adoption selects them.
+   * active locale (or its nearest declared fallback) is fetched immediately; alternate
+   * locales are fetched on demand when {@link setLocale} or Host preference adoption
+   * selects them. Passing `{ defer: "post-paint" }` postpones registration past first
+   * paint so secondary-page dictionaries never block {@link awaitReady}.
    * @param ns - dictionary namespace.
    * @param loaders - async dictionary factories keyed by locale id.
+   * @param options - optional loading-tier scheduling.
    * @returns idempotent disposer removing the registered loaders and loaded dicts.
    */
-  registerLazy(ns: string, loaders: Readonly<Record<string, LocaleDictLoader>>): () => void {
+  registerLazy(ns: string, loaders: LocaleDictLoaders, options?: RegisterLazyOptions): () => void {
     const entries = Object.entries(loaders);
     for (const [locale] of entries) {
       if (!LOCALE_ID_PATTERN.test(locale)) {
         throw new Error(`locale id "${locale}" is not a BCP 47-style tag`);
       }
+    }
+    if (options?.defer === "post-paint") {
+      let innerDispose: (() => void) | undefined;
+      const cancelSchedule = schedulePostPaint(() => {
+        innerDispose = this.registerLazy(ns, loaders);
+      });
+      let disposed = false;
+      return () => {
+        if (disposed) return;
+        disposed = true;
+        cancelSchedule();
+        innerDispose?.();
+      };
     }
     let nsLoaders = this.lazyLoaders.get(ns);
     if (!nsLoaders) {
@@ -503,10 +575,7 @@ export class LocaleRuntime {
     }
     for (const [locale, loader] of entries) nsLoaders.set(localeKey(locale), loader);
     let disposed = false;
-    const activeKey = localeKey(this.snapshot.active);
-    if (nsLoaders.has(activeKey)) {
-      void this.loadNamespaceLocale(ns, activeKey);
-    }
+    void this.ensureNamespaceLocale(ns, this.fallbackChain(this.snapshot.active));
     return () => {
       if (disposed) return;
       disposed = true;
@@ -527,18 +596,132 @@ export class LocaleRuntime {
   }
 
   /**
+   * Register a tiered namespace whose `core` keys load eagerly in Tier-0 (blocking
+   * {@link awaitReady}) while its `deferred` keys hydrate into the same namespace
+   * after first paint without dropping already-loaded core keys or duplicating
+   * core network fetches.
+   */
+  registerTieredLazy(ns: string, tiers: TieredLocaleLoaders): () => void {
+    const coreByKey = new Map<string, LocaleDictLoader>();
+    const deferredByKey = new Map<string, LocaleDictLoader>();
+    const canonicalIds = new Map<string, string>();
+    for (const [locale, loader] of Object.entries(tiers.core)) {
+      if (!LOCALE_ID_PATTERN.test(locale)) {
+        throw new Error(`locale id "${locale}" is not a BCP 47-style tag`);
+      }
+      const key = localeKey(locale);
+      coreByKey.set(key, loader);
+      canonicalIds.set(key, locale);
+    }
+    for (const [locale, loader] of Object.entries(tiers.deferred)) {
+      if (!LOCALE_ID_PATTERN.test(locale)) {
+        throw new Error(`locale id "${locale}" is not a BCP 47-style tag`);
+      }
+      const key = localeKey(locale);
+      deferredByKey.set(key, loader);
+      if (!canonicalIds.has(key)) canonicalIds.set(key, locale);
+    }
+
+    let disposed = false;
+    let hydrated = false;
+    const coreCache = new Map<string, Promise<LocaleDict>>();
+    const fullCache = new Map<string, Promise<LocaleDict>>();
+
+    const loadCore = (key: string): Promise<LocaleDict> => {
+      let pending = coreCache.get(key);
+      if (pending === undefined) {
+        const loader = coreByKey.get(key);
+        pending = loader !== undefined ? loader() : Promise.resolve({});
+        coreCache.set(key, pending);
+      }
+      return pending;
+    };
+
+    const loadFull = (key: string): Promise<LocaleDict> => {
+      let pending = fullCache.get(key);
+      if (pending === undefined) {
+        const extraLoader = deferredByKey.get(key);
+        pending =
+          extraLoader !== undefined
+            ? Promise.all([loadCore(key), extraLoader()]).then(([coreDict, extraDict]) => ({
+                ...coreDict,
+                ...extraDict,
+              }))
+            : loadCore(key);
+        fullCache.set(key, pending);
+      }
+      return pending;
+    };
+
+    const loaders: Record<string, LocaleDictLoader> = {};
+    for (const [key, id] of canonicalIds) {
+      loaders[id] = () => (hydrated ? loadFull(key) : loadCore(key));
+    }
+
+    const disposeLazy = this.registerLazy(ns, loaders);
+
+    const hydrateLoadedLocales = (): void => {
+      if (disposed) return;
+      hydrated = true;
+      const loadedKeys = new Set<string>(this.dicts.get(ns)?.keys() ?? []);
+      const activeKey = localeKey(this.snapshot.active);
+      if (canonicalIds.has(activeKey)) loadedKeys.add(activeKey);
+      for (const key of loadedKeys) {
+        if (!deferredByKey.has(key)) continue;
+        void loadFull(key)
+          .then((fullDict) => {
+            if (disposed) return;
+            let locales = this.dicts.get(ns);
+            if (!locales) {
+              locales = new Map();
+              this.dicts.set(ns, locales);
+            }
+            locales.set(key, fullDict);
+            this.publish(this.snapshot.active, false);
+          })
+          .catch((error: unknown) => {
+            console.error(`locale: failed to hydrate deferred "${ns}" (${key}) dictionary:`, error);
+          });
+      }
+    };
+
+    const cancelSchedule = schedulePostPaint(hydrateLoadedLocales);
+
+    return () => {
+      if (disposed) return;
+      disposed = true;
+      cancelSchedule();
+      disposeLazy();
+    };
+  }
+
+  /**
    * Ensure all lazy dictionaries registered for `localeId` are loaded into memory.
+   * When a namespace has no dictionary for the target locale — no loader registered,
+   * or its load failed — the declared fallback chain is loaded instead (e.g. `zh`
+   * then `en` for `zh-TW`), so lookup resolves to the nearest available language.
    * @param localeId - target locale (defaults to the currently active locale).
    */
   async ensureLocale(localeId: LocaleId = this.snapshot.active): Promise<void> {
-    const targetKey = localeKey(localeId);
+    const chain = this.fallbackChain(localeId);
     const tasks: Promise<void>[] = [];
-    for (const [ns, nsLoaders] of this.lazyLoaders) {
-      if (nsLoaders.has(targetKey) && !this.dicts.get(ns)?.has(targetKey)) {
-        tasks.push(this.loadNamespaceLocale(ns, targetKey));
+    for (const ns of this.lazyLoaders.keys()) {
+      if (!this.dicts.get(ns)?.has(localeKey(localeId))) {
+        tasks.push(this.ensureNamespaceLocale(ns, chain));
       }
     }
     if (tasks.length > 0) await Promise.all(tasks);
+  }
+
+  /** Load the first dictionary along the fallback chain that a namespace offers. */
+  private async ensureNamespaceLocale(ns: string, chain: readonly LocaleId[]): Promise<void> {
+    for (const locale of chain) {
+      const key = localeKey(locale);
+      if (this.dicts.get(ns)?.has(key)) return;
+      if (!this.lazyLoaders.get(ns)?.has(key)) continue;
+      await this.loadNamespaceLocale(ns, key);
+      if (this.dicts.get(ns)?.has(key)) return;
+    }
   }
 
   /**
@@ -608,14 +791,35 @@ export class LocaleRuntime {
 
   private translate(ns: string, key: string, params?: Record<string, unknown>): string {
     const chain = this.fallbackChain(this.snapshot.active);
-    const template =
+    const resolved =
       this.lookup(ns, key, chain) ??
-      (ns !== COMMON_NS ? this.lookup(COMMON_NS, key, chain) : undefined) ??
-      key;
+      (ns !== COMMON_NS ? this.lookup(COMMON_NS, key, chain) : undefined);
+    if (resolved === undefined) {
+      // Sparse-dictionary self-healing: if the active dict missed `key`, load
+      // the next unloaded fallback dictionary along the chain so subscribers
+      // re-render with the fallback wording instead of exposing raw keys.
+      this.triggerFallbackLoad(ns, chain);
+      if (ns !== COMMON_NS) this.triggerFallbackLoad(COMMON_NS, chain);
+    }
+    const template = resolved ?? key;
     if (!params) return template;
     return template.replace(/\{(\w+)\}/g, (match, name: string) =>
       name in params ? String(params[name]) : match,
     );
+  }
+
+  private triggerFallbackLoad(ns: string, chain: readonly LocaleId[]): void {
+    const nsLoaders = this.lazyLoaders.get(ns);
+    if (nsLoaders === undefined) return;
+    const loaded = this.dicts.get(ns);
+    for (const locale of chain) {
+      const key = localeKey(locale);
+      if (loaded?.has(key)) continue;
+      if (!nsLoaders.has(key)) continue;
+      if (this.pendingLoads.has(`${ns}\0${key}`)) return;
+      void this.loadNamespaceLocale(ns, key);
+      return;
+    }
   }
 
   private lookup(ns: string, key: string, chain: readonly LocaleId[]): string | undefined {
@@ -694,6 +898,12 @@ function detectBrowserLocale(
     const requested = localeKey(tag);
     const exact = locales.find((locale) => localeKey(locale.id) === requested);
     if (exact !== undefined) return exact.id;
+    // Traditional Chinese regions/scripts (zh-HK, zh-MO, zh-Hant*) map to zh-TW
+    // instead of the Simplified zh a primary-subtag match would pick.
+    if (/^zh-(?:hant|hk|mo)(?:-|$)/u.test(requested)) {
+      const traditional = locales.find((locale) => localeKey(locale.id) === "zh-tw");
+      if (traditional !== undefined) return traditional.id;
+    }
     const primary = requested.split("-")[0];
     const match = locales.find((locale) => localeKey(locale.id).split("-")[0] === primary);
     if (match !== undefined) return match.id;
@@ -727,15 +937,11 @@ export async function apply(ctx: ClientContext): Promise<void> {
   }
   const host = ctx.configForms.get<LocaleSettings>(LOCALE_SETTINGS_NAMESPACE);
   const locale = new LocaleRuntime(ctx, host, bootstrap);
+  ctx.effect(() => locale.registerLazy(COMMON_NS, commonLoaders), "locale: common dictionaries");
   ctx.effect(
-    () =>
-      locale.registerLazy(COMMON_NS, {
-        zh: () => import("../locales/zh.ts").then((module) => module.zh),
-        en: () => import("../locales/en.ts").then((module) => module.en),
-      }),
-    "locale: common dictionaries",
+    () => locale.registerLazy(SETTINGS_NS, settingsLoaders),
+    "locale: settings dictionaries",
   );
-  locale.register(SETTINGS_NS, { zh: settingsZh, en: settingsEn });
   await locale.awaitReady();
   ctx.provide("locale", locale);
   if (bridge !== undefined) {

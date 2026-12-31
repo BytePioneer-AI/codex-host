@@ -2,17 +2,32 @@
 import {
   memo,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
+  useState,
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { ListChecks } from "lucide-react";
+import {
+  ClipboardCheckIcon,
+  ClockCircleIcon,
+  GlobalIcon,
+  SelectionIcon,
+} from "@solar-icons/react/linear";
+import {
+  browserAnnotationHost,
+  browserAnnotationLabel,
+  splitBrowserAnnotationsPrompt,
+  type BrowserElementAnnotation,
+} from "@codexhost/shared-contracts/browser-annotation";
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
   splitGroupMentionSegments,
+  stripGroupMentionLinks,
 } from "@codexhost/shared-contracts/group-chat";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type {
@@ -21,20 +36,30 @@ import type {
   GroupMessage,
   ResponseAnnotation,
 } from "@codexhost/shared-contracts";
-import { isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   clampMultiClickSelection,
+  hasCoarsePrimaryPointer,
+  IconCheckOutlineRegular,
+  IconCopyOutlineRegular,
+  isControlledSameOriginImageUrl,
   isInsideAnnotationMark,
+  observeControlledImageViewport,
   ResponseAnnotationChip,
   selectionAnswerClassName,
   Tooltip,
+  useControlledImagePreview,
+  useDismissOnOutsidePointer,
   type MarkdownLabels,
   type MarkdownResponseAnnotations,
   type ResponseAnnotationLabels,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { downloadViaBlobFetch } from "../relay-v2-download.ts";
+import { startUnifiedUrlDownload } from "../download-dispatch.ts";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
+import { UiCardView } from "../ui-cards/UiCardView.tsx";
+import type { ArtifactStreamEvent } from "@codexhost/shared-contracts/artifacts";
+import { GroupArtifactEventCards } from "../artifacts/entry/GroupArtifactEvents.tsx";
 import {
   formatAttachmentBytes,
   groupAttachmentDownloadUrl,
@@ -46,7 +71,10 @@ import {
 import { useGroupAttachmentImage, type GroupAttachmentImageSource } from "./attachment-images.ts";
 import type { GroupComposerDraftStore } from "./composer-drafts.ts";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
-import type { FormattedGroupSystemNotice } from "./group-system-notice.ts";
+import type {
+  FormattedGroupSystemNotice,
+  InlineSteerReceiptSummary,
+} from "./group-system-notice.ts";
 import { formatMessageClock } from "./derive.ts";
 import type { GroupPreviewImageState } from "./GroupLinkMenu.tsx";
 import {
@@ -57,6 +85,7 @@ import {
   type GroupMarkdownImageLabels,
   type GroupOpenFileOptions,
 } from "./GroupMessageMarkdown.tsx";
+import type { SessionCatalogLookup } from "../chat-links.ts";
 import { formatWorkDuration } from "./live-activity.ts";
 import {
   EMPTY_GROUP_ANNOTATIONS,
@@ -65,6 +94,253 @@ import {
   parseGroupAnnotatedContent,
 } from "./response-annotations.tsx";
 import css from "./GroupChatPage.module.css";
+import browserChipCss from "./GroupBrowserAnnotationChips.module.css";
+
+const EMPTY_GROUP_BROWSER_ANNOTATIONS: readonly BrowserElementAnnotation[] = [];
+
+function GroupBrowserAnnotationChips({
+  annotations,
+  t,
+}: {
+  readonly annotations: readonly BrowserElementAnnotation[];
+  readonly t: TranslateNS<"codexhostGroups">;
+}): ReactNode {
+  const [openState, setOpenState] = useState<{
+    readonly index: number;
+    readonly mode: "hover" | "click";
+  } | null>(null);
+  const chipRefs = useRef(new Map<number, HTMLButtonElement>());
+  const cardRef = useRef<HTMLDivElement>(null);
+  const anchorRef = useRef<HTMLElement | null>(null);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [position, setPosition] = useState<{
+    readonly left: number;
+    readonly top?: number;
+    readonly bottom?: number;
+    readonly width: number;
+    readonly maxHeight: number;
+  } | null>(null);
+
+  const clearHoverTimer = useCallback((): void => {
+    if (hoverTimerRef.current !== undefined) {
+      clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = undefined;
+    }
+  }, []);
+  useEffect(() => clearHoverTimer, [clearHoverTimer]);
+
+  const showHost = useMemo(() => {
+    const hosts = new Set(
+      annotations.map((item) => browserAnnotationHost(item.url)).filter((host) => host !== ""),
+    );
+    return hosts.size > 1;
+  }, [annotations]);
+
+  const closePopover = useCallback(() => {
+    clearHoverTimer();
+    setOpenState(null);
+  }, [clearHoverTimer]);
+
+  const activeItem = openState === null ? undefined : annotations[openState.index];
+  anchorRef.current = openState === null ? null : (chipRefs.current.get(openState.index) ?? null);
+  useDismissOnOutsidePointer(anchorRef, openState?.mode === "click", closePopover, cardRef);
+
+  useEffect(() => {
+    if (openState === null || anchorRef.current === null) {
+      setPosition(null);
+      return;
+    }
+    const place = (): void => {
+      const anchor = anchorRef.current;
+      if (anchor === null || !anchor.isConnected) return;
+      const rect = anchor.getBoundingClientRect();
+      const width = Math.min(296, window.innerWidth - 16);
+      const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+      const above = Math.max(0, rect.top - 14);
+      const below = Math.max(0, window.innerHeight - rect.bottom - 14);
+      const preferAbove = above >= 180 || above >= below;
+      setPosition({
+        left,
+        width,
+        maxHeight: Math.max(120, preferAbove ? above : below),
+        ...(preferAbove
+          ? { bottom: Math.max(8, window.innerHeight - rect.top + 6) }
+          : { top: Math.max(8, rect.bottom + 6) }),
+      });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    const onEscape = (event: KeyboardEvent): void => {
+      if (openState.mode === "click" && event.key === "Escape" && !event.isComposing) {
+        event.preventDefault();
+        closePopover();
+      }
+    };
+    window.addEventListener("keydown", onEscape);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("keydown", onEscape);
+    };
+  }, [openState, closePopover]);
+
+  if (annotations.length === 0) return null;
+
+  const scheduleHoverOpen = (index: number): void => {
+    if (hasCoarsePrimaryPointer()) return;
+    clearHoverTimer();
+    hoverTimerRef.current = setTimeout(() => {
+      setOpenState((cur) => (cur?.mode === "click" ? cur : { index, mode: "hover" }));
+    }, 180);
+  };
+  const scheduleHoverClose = (): void => {
+    clearHoverTimer();
+    hoverTimerRef.current = setTimeout(() => {
+      setOpenState((cur) => (cur?.mode === "hover" ? null : cur));
+    }, 140);
+  };
+
+  return (
+    <div
+      className={browserChipCss.row}
+      role="list"
+      aria-label={t("browserAnnotation.rail")}
+      data-message-browser-annotations=""
+    >
+      {annotations.map((item, index) => {
+        const label = browserAnnotationLabel(item);
+        const host = showHost ? browserAnnotationHost(item.url) : "";
+        const hasNote = Boolean(item.note?.trim());
+        const isOpen = openState?.index === index && openState.mode === "click";
+        return (
+          <button
+            key={`${String(index)}:${item.url}:${item.selector}`}
+            ref={(el) => {
+              if (el === null) chipRefs.current.delete(index);
+              else chipRefs.current.set(index, el);
+            }}
+            type="button"
+            role="listitem"
+            className={clsx(
+              browserChipCss.chip,
+              hasNote && browserChipCss.chipWithNote,
+              isOpen && browserChipCss.chipActive,
+            )}
+            aria-expanded={isOpen}
+            aria-label={t("browserAnnotation.inspectHint", { label })}
+            data-sent-browser-annotation-chip=""
+            onMouseEnter={() => scheduleHoverOpen(index)}
+            onMouseLeave={scheduleHoverClose}
+            onClick={() => {
+              clearHoverTimer();
+              setOpenState((cur) =>
+                cur?.index === index && cur.mode === "click" ? null : { index, mode: "click" },
+              );
+            }}
+          >
+            <UiIcon
+              icon={SelectionIcon}
+              size={12}
+              strokeWidth={1.65}
+              className={browserChipCss.chipIcon}
+              aria-hidden="true"
+            />
+            <span className={browserChipCss.chipLabel}>{label}</span>
+            {host !== "" && <span className={browserChipCss.chipHost}>{host}</span>}
+            {hasNote && (
+              <span
+                className={browserChipCss.noteDot}
+                title={item.note}
+                aria-label={t("browserAnnotation.hasNote")}
+              />
+            )}
+          </button>
+        );
+      })}
+      {openState !== null &&
+        activeItem !== undefined &&
+        position !== null &&
+        createPortal(
+          <div
+            ref={cardRef}
+            className={browserChipCss.popover}
+            role={openState.mode === "click" ? "dialog" : "tooltip"}
+            aria-label={browserAnnotationLabel(activeItem)}
+            data-hover-card=""
+            onMouseEnter={clearHoverTimer}
+            onMouseLeave={() => {
+              if (openState.mode === "hover") scheduleHoverClose();
+            }}
+            style={{
+              left: position.left,
+              width: position.width,
+              maxHeight: position.maxHeight,
+              ...(position.top === undefined ? {} : { top: position.top }),
+              ...(position.bottom === undefined ? {} : { bottom: position.bottom }),
+            }}
+          >
+            <div className={browserChipCss.previewPage}>
+              <UiIcon
+                icon={GlobalIcon}
+                size={12}
+                strokeWidth={1.65}
+                className={browserChipCss.previewGlobe}
+                aria-hidden="true"
+              />
+              <div className={browserChipCss.previewPageMeta}>
+                {activeItem.pageTitle && (
+                  <div className={browserChipCss.previewPageTitle}>{activeItem.pageTitle}</div>
+                )}
+                <div className={browserChipCss.previewUrl}>{activeItem.url}</div>
+              </div>
+            </div>
+            <div className={browserChipCss.locatorBlock}>
+              <div className={browserChipCss.locatorMeta}>
+                <span>{t("browserAnnotation.selector")}</span>
+                <span className={browserChipCss.metaLine}>
+                  {[
+                    `<${activeItem.tag}>`,
+                    activeItem.role && activeItem.role !== activeItem.tag ? activeItem.role : null,
+                    activeItem.rect.width > 0 || activeItem.rect.height > 0
+                      ? `${String(Math.round(activeItem.rect.width))} × ${String(Math.round(activeItem.rect.height))}`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              </div>
+              <code className={browserChipCss.selectorWell}>{activeItem.selector}</code>
+            </div>
+            {activeItem.text &&
+              activeItem.text.trim() !== browserAnnotationLabel(activeItem).trim() && (
+                <blockquote className={browserChipCss.excerpt}>{activeItem.text}</blockquote>
+              )}
+            {Object.entries(activeItem.attributes).some(
+              (entry) => typeof entry[1] === "string" && entry[1] !== "",
+            ) && (
+              <div className={browserChipCss.attrRow}>
+                {Object.entries(activeItem.attributes).map(([key, value]) =>
+                  typeof value === "string" && value !== "" ? (
+                    <span key={key} className={browserChipCss.attrPair}>
+                      <span className={browserChipCss.attrKey}>{`${key}=`}</span>
+                      <span className={browserChipCss.attrVal}>{JSON.stringify(value)}</span>
+                    </span>
+                  ) : null,
+                )}
+              </div>
+            )}
+            {activeItem.note && (
+              <div className={browserChipCss.noteFoot}>
+                <div className={browserChipCss.noteText}>{activeItem.note}</div>
+              </div>
+            )}
+          </div>,
+          document.body,
+        )}
+    </div>
+  );
+}
 
 export interface GroupTimelineMemberVisual {
   readonly displayName: string;
@@ -167,19 +443,121 @@ const DesktopGroupAttachmentImage = memo(function DesktopGroupAttachmentImage({
   readonly fallback: ReactNode;
 }): ReactNode {
   const source = useMemo(() => resolveRpcImageSource(roomId, item), [roomId, item]);
-  const { url } = useGroupAttachmentImage(source);
+  const [observedEl, setObservedEl] = useState<Element | null>(null);
+  const [inViewport, setInViewport] = useState<boolean>(
+    () => typeof IntersectionObserver === "undefined",
+  );
+  useEffect(() => {
+    if (typeof IntersectionObserver === "undefined") {
+      setInViewport(true);
+      return;
+    }
+    if (observedEl === null) return;
+    return observeControlledImageViewport(observedEl, (visible) => {
+      setInViewport(visible);
+    });
+  }, [observedEl]);
+  const { url } = useGroupAttachmentImage(source, { enabled: inViewport });
   if (url === undefined || source === null) {
-    return fallback;
+    return <div ref={setObservedEl}>{fallback}</div>;
   }
   return (
     <button
+      ref={setObservedEl}
       type="button"
       className={css.msgImageBtn}
       title={item.name}
-      onClick={() => onPreviewImage({ url, rpcSource: source, name: item.name })}
+      onClick={(event) =>
+        onPreviewImage({
+          url,
+          rpcSource: source,
+          name: item.name,
+          galleryKey: `group-att:${item.attachmentId}`,
+          ...(isSafeGroupFilePath(item.path) ? { filePath: item.path } : {}),
+          returnFocusTarget: event.currentTarget,
+        })
+      }
       onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
     >
-      <img src={url} alt={item.name} className={css.msgImage} loading="lazy" onLoad={onImageLoad} />
+      <img
+        src={url}
+        alt={item.name}
+        className={css.msgImage}
+        loading="lazy"
+        decoding="async"
+        onLoad={onImageLoad}
+      />
+    </button>
+  );
+});
+
+const HttpGroupAttachmentImage = memo(function HttpGroupAttachmentImage({
+  roomId,
+  item,
+  originalUrl,
+  onPreviewImage,
+  onOpenAttachmentContextMenu,
+  onImageLoad,
+}: {
+  readonly roomId: string;
+  readonly item: GroupAttachment;
+  readonly originalUrl: string;
+  readonly onPreviewImage: (image: GroupPreviewImageState) => void;
+  readonly onOpenAttachmentContextMenu: (
+    event: ReactMouseEvent<HTMLElement>,
+    item: GroupAttachment,
+  ) => void;
+  readonly onImageLoad: () => void;
+}): ReactNode {
+  const [thumbnailFailedSrc, setThumbnailFailedSrc] = useState<string | null>(null);
+  const controlledEligible = isControlledSameOriginImageUrl(originalUrl);
+  const preview = useControlledImagePreview({
+    originalUrl,
+    enabled: controlledEligible,
+    scopeKey: roomId,
+    displayWidthPx: 220,
+    maxLongEdgePx: 480,
+  });
+  const useThumbnail =
+    controlledEligible && preview.url !== undefined && thumbnailFailedSrc !== preview.url;
+  const displaySrc = !controlledEligible
+    ? originalUrl
+    : useThumbnail
+      ? preview.url
+      : preview.fallbackToDirect || thumbnailFailedSrc !== null
+        ? originalUrl
+        : undefined;
+
+  return (
+    <button
+      ref={preview.observeRef}
+      type="button"
+      className={css.msgImageBtn}
+      title={item.name}
+      onClick={(event) =>
+        onPreviewImage({
+          url: originalUrl,
+          name: item.name,
+          galleryKey: `group-att:${item.attachmentId}`,
+          ...(isSafeGroupFilePath(item.path) ? { filePath: item.path } : {}),
+          returnFocusTarget: event.currentTarget,
+        })
+      }
+      onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
+    >
+      <img
+        src={displaySrc}
+        alt={item.name}
+        className={css.msgImage}
+        loading="lazy"
+        decoding="async"
+        onLoad={onImageLoad}
+        onError={() => {
+          if (useThumbnail && preview.url !== undefined) {
+            setThumbnailFailedSrc(preview.url);
+          }
+        }}
+      />
     </button>
   );
 });
@@ -203,6 +581,8 @@ export function formatGroupPrivateVisibilityLabel(
 
 export interface GroupTimelineRowProps {
   readonly msg: GroupMessage;
+  readonly artifactEvents?: readonly ArtifactStreamEvent[] | undefined;
+  readonly deliveryReceipt?: InlineSteerReceiptSummary | undefined;
   readonly privateVisibilityLabel?: string | undefined;
   readonly interactionAnswerMemberName?: string | undefined;
   readonly systemNotice?: FormattedGroupSystemNotice | undefined;
@@ -215,6 +595,7 @@ export interface GroupTimelineRowProps {
   readonly replyToExcerpt: string | undefined;
   readonly defaultCwd: string;
   readonly isRemoteRoom: boolean;
+  readonly roomHostId?: string | undefined;
   readonly isRemoteSender?: boolean | undefined;
   readonly remoteAttachments?: boolean | undefined;
   readonly remoteFilePreview: boolean;
@@ -229,8 +610,10 @@ export interface GroupTimelineRowProps {
   readonly onInsertAnnotatedImage?: ((file: File) => boolean | void) | undefined;
   readonly expandCodeLabel: (count: number) => string;
   readonly collapseCodeLabel: string;
-  readonly onJumpThread: (threadId: string) => void;
+  readonly onJumpThread: (threadId: string, fallbackThreadId?: string) => void;
+  readonly sessionCatalog?: SessionCatalogLookup | undefined;
   readonly onReply: (message: GroupMessage) => void;
+  readonly onCopyMessage?: ((text: string) => boolean | Promise<boolean> | void) | undefined;
   readonly onOpenExternalLink: (href: string) => void;
   readonly onOpenFileLink: (path: string, options?: GroupOpenFileOptions) => void;
   readonly onOpenAttachmentContextMenu: (
@@ -240,11 +623,14 @@ export interface GroupTimelineRowProps {
   readonly onOpenContextMenu: (state: GroupLinkMenuState) => void;
   readonly onPreviewImage: (image: GroupPreviewImageState) => void;
   readonly onImageLoad: () => void;
+  readonly onAdjustRelayLimit?: ((message: GroupMessage) => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
 export const GroupTimelineRow = memo(function GroupTimelineRow({
   msg,
+  artifactEvents,
+  deliveryReceipt,
   privateVisibilityLabel,
   interactionAnswerMemberName,
   systemNotice,
@@ -257,6 +643,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   replyToExcerpt,
   defaultCwd,
   isRemoteRoom,
+  roomHostId,
   isRemoteSender,
   remoteAttachments = false,
   remoteFilePreview,
@@ -272,20 +659,28 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   expandCodeLabel,
   collapseCodeLabel,
   onJumpThread,
+  sessionCatalog,
   onReply,
+  onCopyMessage,
   onOpenExternalLink,
   onOpenFileLink,
   onOpenAttachmentContextMenu,
   onOpenContextMenu,
   onPreviewImage,
   onImageLoad,
+  onAdjustRelayLimit,
   t,
 }: GroupTimelineRowProps): ReactNode {
   const answerRef = useRef<HTMLDivElement>(null);
-  const userParsed = useMemo(
-    () => (msg.senderType === "user" ? parseGroupAnnotatedContent(msg.content) : null),
-    [msg.senderType, msg.content],
-  );
+  const userParsed = useMemo(() => {
+    if (msg.senderType !== "user") return null;
+    const browserSplit = splitBrowserAnnotationsPrompt(msg.content);
+    const parsed = parseGroupAnnotatedContent(browserSplit ? browserSplit.text : msg.content);
+    return {
+      ...parsed,
+      browserAnnotations: browserSplit?.annotations ?? EMPTY_GROUP_BROWSER_ANNOTATIONS,
+    };
+  }, [msg.senderType, msg.content]);
   const userSegments = useMemo(
     () => (userParsed !== null ? splitGroupMentionSegments(userParsed.body) : null),
     [userParsed],
@@ -305,6 +700,48 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
       clampMultiClickSelection(answerRef.current, isInsideAnnotationMark);
     }
   }, []);
+  const [copiedSeq, setCopiedSeq] = useState<number | null>(null);
+  const copied = copiedSeq === msg.seq;
+  const mountedRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+  const triggerCopy = useCallback(
+    (text: string) => {
+      if (!text) return;
+      const targetSeq = msg.seq;
+      const run = async (): Promise<boolean> => {
+        if (onCopyMessage) {
+          const outcome = await onCopyMessage(text);
+          return outcome !== false;
+        }
+        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(text);
+            return true;
+          } catch {
+            return false;
+          }
+        }
+        return false;
+      };
+      void run().then((ok) => {
+        if (!ok || !mountedRef.current) return;
+        setCopiedSeq(targetSeq);
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => {
+          if (mountedRef.current) setCopiedSeq((cur) => (cur === targetSeq ? null : cur));
+          copyTimerRef.current = null;
+        }, 1600);
+      });
+    },
+    [msg.seq, onCopyMessage],
+  );
   const avatarMember = useMemo(
     () =>
       memberVisual ?? {
@@ -317,27 +754,15 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   const isPrivate = privateVisibilityLabel !== undefined;
 
   if (msg.senderType === "system") {
-    const hopLimitMatch =
-      systemNotice === undefined
-        ? /^Automatic relay reached the (\d+)-hop limit\. Waiting for human input\.$/u.exec(
-            msg.content.trim(),
-          )
-        : null;
-    const systemText =
-      systemNotice?.text ??
-      (hopLimitMatch
-        ? t("timeline.hopLimitReached", { hops: hopLimitMatch[1] ?? "" })
-        : msg.content);
-    const isErrorSystem =
-      systemNotice?.isError ??
-      /^(?:Could not deliver|Delivery failed|Failed to deliver|Remote host )|failed to reply\b/iu.test(
-        msg.content.trim(),
-      );
+    const systemText = systemNotice?.text ?? msg.content;
+    const isErrorSystem = systemNotice?.isError === true;
+    const isRelayLimit = systemNotice?.kind === "relay_limit";
     return (
       <div
         className={css.systemRow}
         data-group-msg-seq={msg.seq}
         data-group-msg-private={isPrivate ? "true" : undefined}
+        data-group-system-kind={systemNotice?.kind}
       >
         {isPrivate && (
           <span
@@ -349,14 +774,50 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             <span className={css.privateBadgeText}>{privateVisibilityLabel}</span>
           </span>
         )}
-        <span className={clsx(css.systemPill, isErrorSystem && css.systemPillError)}>
-          {systemText}
+        <span
+          className={clsx(
+            css.systemPill,
+            isErrorSystem && css.systemPillError,
+            isRelayLimit && css.systemPillWarn,
+          )}
+        >
+          <span className={isRelayLimit ? css.systemPillWarnText : undefined}>{systemText}</span>
+          {isRelayLimit && onAdjustRelayLimit !== undefined && (
+            <button
+              type="button"
+              className={css.systemPillAction}
+              data-group-relay-limit-adjust=""
+              onClick={() => onAdjustRelayLimit(msg)}
+            >
+              {t("timeline.adjustRelayLimit")}
+            </button>
+          )}
         </span>
+        {artifactEvents !== undefined && artifactEvents.length > 0 && (
+          <GroupArtifactEventCards
+            events={artifactEvents}
+            hostId={roomHostId}
+            className={css.groupUiCard}
+          />
+        )}
       </div>
     );
   }
 
   const clock = formatMessageClock(msg.createdAt);
+  const receiptNodes =
+    deliveryReceipt && deliveryReceipt.parts.length > 0
+      ? deliveryReceipt.parts.map((part, idx) => (
+          <span
+            key={idx}
+            className={part.isError ? css.deliveryReceiptError : undefined}
+            data-group-steer-receipt={part.isError ? "error" : "ok"}
+          >
+            {clock || idx > 0 ? " · " : ""}
+            {part.text}
+          </span>
+        ))
+      : null;
   const replyQuoteNode =
     msg.replyToSeq !== undefined && replyToSender !== undefined ? (
       <div className={css.replyQuote}>
@@ -367,22 +828,11 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
       </div>
     ) : null;
 
-  if (msg.senderType === "user") {
-    const segments = userSegments ?? [];
-    const userAnnotations = userParsed?.annotations ?? EMPTY_GROUP_ANNOTATIONS;
-    const msgAttachments = msg.attachments ?? [];
-    const imageAttachments = msgAttachments.filter(
-      (item): item is GroupAttachment => item.kind === "image",
-    );
-    const fileAttachments = msgAttachments.filter(
-      (item): item is GroupAttachment => item.kind === "file",
-    );
-    const interactionAnswer = msg.interactionAnswer;
-    const receiptMemberName =
-      interactionAnswer !== undefined
-        ? interactionAnswerMemberName?.trim() || interactionAnswer.memberName
-        : undefined;
-    const hasText = (userParsed?.body.trim().length ?? 0) > 0;
+  const renderAttachments = (): ReactNode => {
+    if (msg.attachments === undefined || msg.attachments.length === 0) return null;
+    const imageAttachments = msg.attachments.filter((item) => item.kind === "image");
+    const fileAttachments =
+      msg.senderType === "user" ? msg.attachments.filter((item) => item.kind === "file") : [];
     const useCustomRpc = hasCustomGroupRpcTransport();
     const attachmentDownloadUrl = (item: GroupAttachment): string | undefined =>
       !useCustomRpc &&
@@ -440,9 +890,22 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             className={clsx(css.msgFileCard, css.msgFileCardBtn)}
             title={item.path}
             onClick={(event) => {
-              if (!isRelayV2NoSw()) return;
+              if (
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey ||
+                event.button !== 0
+              ) {
+                return;
+              }
               event.preventDefault();
-              void downloadViaBlobFetch(downloadUrl, item.name).catch(() => undefined);
+              void startUnifiedUrlDownload({
+                url: downloadUrl,
+                fileName: item.name,
+                sizeBytes: item.bytes,
+                isRemote: isRemoteRoom,
+              }).catch(() => undefined);
             }}
             onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
           >
@@ -457,33 +920,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
       );
     };
     return (
-      <div
-        className={css.userRow}
-        data-group-msg-seq={msg.seq}
-        data-group-msg-private={isPrivate ? "true" : undefined}
-      >
-        {isPrivate && (
-          <div
-            className={clsx(css.privateBadge, css.privateBadgeUser)}
-            title={privateVisibilityLabel}
-            data-group-msg-private-badge=""
-          >
-            <PrivateLockIcon size={11} />
-            <span className={css.privateBadgeText}>{privateVisibilityLabel}</span>
-          </div>
-        )}
-        {userAnnotations.length > 0 && (
-          <div className={css.annotationRow} data-message-annotations="">
-            {userAnnotations.map((annotation, index) => (
-              <ResponseAnnotationChip
-                key={`${String(index)}:${annotation.text}`}
-                index={index + 1}
-                annotation={annotation}
-                labels={annotationLabels}
-              />
-            ))}
-          </div>
-        )}
+      <>
         {imageAttachments.length > 0 && (
           <div className={css.msgImageGrid}>
             {imageAttachments.map((item) => {
@@ -518,22 +955,15 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
                 return renderAttachmentCard(item);
               }
               return (
-                <button
+                <HttpGroupAttachmentImage
                   key={item.attachmentId}
-                  type="button"
-                  className={css.msgImageBtn}
-                  title={item.name}
-                  onClick={() => onPreviewImage({ url, name: item.name })}
-                  onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
-                >
-                  <img
-                    src={url}
-                    alt={item.name}
-                    className={css.msgImage}
-                    loading="lazy"
-                    onLoad={onImageLoad}
-                  />
-                </button>
+                  roomId={msg.roomId}
+                  item={item}
+                  originalUrl={url}
+                  onPreviewImage={onPreviewImage}
+                  onOpenAttachmentContextMenu={onOpenAttachmentContextMenu}
+                  onImageLoad={onImageLoad}
+                />
               );
             })}
           </div>
@@ -541,6 +971,65 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
         {fileAttachments.length > 0 && (
           <div className={css.msgFileList}>{fileAttachments.map(renderAttachmentCard)}</div>
         )}
+      </>
+    );
+  };
+
+  if (msg.senderType === "user") {
+    const segments = userSegments ?? [];
+    const userAnnotations = userParsed?.annotations ?? EMPTY_GROUP_ANNOTATIONS;
+    const userBrowserAnnotations =
+      userParsed?.browserAnnotations ?? EMPTY_GROUP_BROWSER_ANNOTATIONS;
+    const interactionAnswer = msg.interactionAnswer;
+    const receiptMemberName =
+      interactionAnswer !== undefined
+        ? interactionAnswerMemberName?.trim() || interactionAnswer.memberName
+        : undefined;
+    const hasText = (userParsed?.body.trim().length ?? 0) > 0;
+    return (
+      <div
+        className={css.userRow}
+        data-group-msg-seq={msg.seq}
+        data-group-msg-private={isPrivate ? "true" : undefined}
+      >
+        {msg.schedule !== undefined && (
+          <div
+            className={clsx(css.scheduleBadge, css.scheduleBadgeUser)}
+            title={t("timeline.scheduleBadge", { name: msg.schedule.name })}
+            data-group-msg-schedule={msg.schedule.id}
+          >
+            <UiIcon icon={ClockCircleIcon} size={11} />
+            <span className={css.scheduleBadgeText}>
+              {t("timeline.scheduleBadge", { name: msg.schedule.name })}
+            </span>
+          </div>
+        )}
+        {isPrivate && (
+          <div
+            className={clsx(css.privateBadge, css.privateBadgeUser)}
+            title={privateVisibilityLabel}
+            data-group-msg-private-badge=""
+          >
+            <PrivateLockIcon size={11} />
+            <span className={css.privateBadgeText}>{privateVisibilityLabel}</span>
+          </div>
+        )}
+        {userAnnotations.length > 0 && (
+          <div className={css.annotationRow} data-message-annotations="">
+            {userAnnotations.map((annotation, index) => (
+              <ResponseAnnotationChip
+                key={`${String(index)}:${annotation.text}`}
+                index={index + 1}
+                annotation={annotation}
+                labels={annotationLabels}
+              />
+            ))}
+          </div>
+        )}
+        {userBrowserAnnotations.length > 0 && (
+          <GroupBrowserAnnotationChips annotations={userBrowserAnnotations} t={t} />
+        )}
+        {renderAttachments()}
         {interactionAnswer !== undefined && receiptMemberName !== undefined ? (
           <div
             className={clsx(css.interactionAnswerBubble, isPrivate && css.userBubblePrivate)}
@@ -548,7 +1037,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           >
             {replyQuoteNode}
             <div className={css.interactionAnswerHeader}>
-              <ListChecks size={12} className={css.interactionAnswerIcon} aria-hidden="true" />
+              <UiIcon icon={ClipboardCheckIcon} size={12} className={css.interactionAnswerIcon} />
               <span className={css.interactionAnswerTitle}>
                 {t("timeline.interactionAnswerTitle", { name: receiptMemberName })}
               </span>
@@ -587,7 +1076,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             <div className={clsx(css.userBubble, isPrivate && css.userBubblePrivate)}>
               {replyQuoteNode}
               {hasText && (
-                <div>
+                <div data-group-msg-body="">
                   {segments.map((segment, index) =>
                     segment.kind === "mention" ? (
                       <span
@@ -610,7 +1099,50 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             </div>
           )
         )}
-        {clock && <div className={css.userMeta}>{clock}</div>}
+        {msg.uiCardId !== undefined && msg.uiCardId.length > 0 && (
+          <UiCardView
+            cardId={msg.uiCardId}
+            roomId={msg.roomId}
+            hostId={roomHostId}
+            className={hasText ? css.groupUiCardSpaced : css.groupUiCard}
+          />
+        )}
+        {artifactEvents !== undefined && artifactEvents.length > 0 && (
+          <GroupArtifactEventCards
+            events={artifactEvents}
+            hostId={roomHostId}
+            className={hasText ? css.groupUiCardSpaced : css.groupUiCard}
+          />
+        )}
+        {(clock || receiptNodes || (interactionAnswer === undefined && hasText)) && (
+          <div className={css.userMeta}>
+            {clock && <span>{clock}</span>}
+            {receiptNodes}
+            {interactionAnswer === undefined && hasText && (
+              <Tooltip
+                label={copied ? t("timeline.copied") : t("timeline.copy")}
+                side="bottom"
+                portal
+              >
+                <button
+                  type="button"
+                  className={css.msgActionBtn}
+                  aria-label={copied ? t("timeline.copied") : t("timeline.copy")}
+                  data-group-msg-copy=""
+                  onClick={() =>
+                    triggerCopy(stripGroupMentionLinks(userParsed?.body ?? msg.content))
+                  }
+                >
+                  {copied ? (
+                    <IconCheckOutlineRegular size={13} />
+                  ) : (
+                    <IconCopyOutlineRegular size={13} />
+                  )}
+                </button>
+              </Tooltip>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -623,6 +1155,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
     !isRemoteRoom && senderHostId !== undefined && memberVisual?.hostDisplayName !== undefined;
   const effectiveRemoteSender = isRemoteSender ?? (isRemoteRoom || senderHostId !== undefined);
   const answerKey = groupAnswerKey(msg.seq);
+  const hasText = msg.content.trim().length > 0;
 
   return (
     <article
@@ -652,6 +1185,18 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
               <span className={css.remoteHostPillName}>{memberVisual?.hostDisplayName}</span>
             </span>
           )}
+          {msg.schedule !== undefined && (
+            <span
+              className={css.scheduleBadge}
+              title={t("timeline.scheduleBadge", { name: msg.schedule.name })}
+              data-group-msg-schedule={msg.schedule.id}
+            >
+              <UiIcon icon={ClockCircleIcon} size={11} />
+              <span className={css.scheduleBadgeText}>
+                {t("timeline.scheduleBadge", { name: msg.schedule.name })}
+              </span>
+            </span>
+          )}
           {isPrivate && (
             <span
               className={css.privateBadge}
@@ -662,7 +1207,12 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
               <span className={css.privateBadgeText}>{privateVisibilityLabel}</span>
             </span>
           )}
-          {clock && <span className={css.msgTime}>· {clock}</span>}
+          {(clock || receiptNodes) && (
+            <span className={css.msgTime}>
+              · {clock}
+              {receiptNodes}
+            </span>
+          )}
           {(msg.durationMs !== undefined || resolvedThreadId !== undefined) && (
             <span className={css.msgWorkMeta}>
               {msg.durationMs !== undefined && (
@@ -694,36 +1244,59 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
         <div
           ref={answerRef}
           className={clsx(css.agentBody, selectionAnswerClassName)}
+          data-group-msg-body=""
           data-selection-answer={answerKey}
           data-selection-from={displayName}
           data-selection-seq={String(msg.seq)}
           onClick={onAnswerClick}
         >
-          <AgentMessageMarkdown
-            content={msg.content}
-            roomId={msg.roomId}
-            defaultCwd={defaultCwd}
-            isRemoteRoom={effectiveRemoteSender}
-            remoteFilePreview={remoteFilePreview}
-            remoteProxySessionId={
-              effectiveRemoteSender
-                ? (resolvedThreadId ?? remoteProxySessionId)
-                : remoteProxySessionId
-            }
-            threadId={resolvedThreadId}
-            cwd={messageCwd}
-            canOpenFiles={canOpenFiles}
-            hideLocalFileActions={effectiveHideLocalFileActions}
-            mdLabels={mdLabels}
-            imageLabels={imageLabels}
-            onInsertAnnotatedImage={onInsertAnnotatedImage}
-            responseAnnotations={replyCitations}
-            expandCodeLabel={expandCodeLabel}
-            collapseCodeLabel={collapseCodeLabel}
-            onOpenExternalLink={onOpenExternalLink}
-            onOpenFileLink={onOpenFileLink}
-            onOpenContextMenu={onOpenContextMenu}
-          />
+          {renderAttachments()}
+          {(!msg.uiCardId || msg.uiCardId.length === 0) && hasText && (
+            <AgentMessageMarkdown
+              content={msg.content}
+              localImagePreviews
+              roomId={msg.roomId}
+              defaultCwd={defaultCwd}
+              isRemoteRoom={effectiveRemoteSender}
+              remoteFilePreview={remoteFilePreview}
+              remoteProxySessionId={
+                effectiveRemoteSender
+                  ? (resolvedThreadId ?? remoteProxySessionId)
+                  : remoteProxySessionId
+              }
+              threadId={resolvedThreadId}
+              cwd={messageCwd}
+              canOpenFiles={canOpenFiles}
+              hideLocalFileActions={effectiveHideLocalFileActions}
+              mdLabels={mdLabels}
+              imageLabels={imageLabels}
+              onInsertAnnotatedImage={onInsertAnnotatedImage}
+              responseAnnotations={replyCitations}
+              expandCodeLabel={expandCodeLabel}
+              collapseCodeLabel={collapseCodeLabel}
+              onOpenExternalLink={onOpenExternalLink}
+              onOpenFileLink={onOpenFileLink}
+              onOpenContextMenu={onOpenContextMenu}
+              onJumpThread={onJumpThread}
+              sessionCatalog={sessionCatalog}
+            />
+          )}
+          {msg.uiCardId !== undefined && msg.uiCardId.length > 0 && (
+            <UiCardView
+              cardId={msg.uiCardId}
+              roomId={msg.roomId}
+              hostId={senderHostId ?? roomHostId}
+              recipientName={displayName}
+              className={css.groupUiCard}
+            />
+          )}
+          {artifactEvents !== undefined && artifactEvents.length > 0 && (
+            <GroupArtifactEventCards
+              events={artifactEvents}
+              hostId={senderHostId ?? roomHostId}
+              className={css.groupUiCard}
+            />
+          )}
           {draftStore !== undefined && (
             <GroupResponseAnnotationMarks
               answer={answerRef}
@@ -735,6 +1308,27 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           )}
         </div>
         <div className={css.agentFooter}>
+          {hasText && (
+            <Tooltip
+              label={copied ? t("timeline.copied") : t("timeline.copy")}
+              side="bottom"
+              portal
+            >
+              <button
+                type="button"
+                className={css.msgActionBtn}
+                aria-label={copied ? t("timeline.copied") : t("timeline.copy")}
+                data-group-msg-copy=""
+                onClick={() => triggerCopy(stripGroupMentionLinks(msg.content))}
+              >
+                {copied ? (
+                  <IconCheckOutlineRegular size={13} />
+                ) : (
+                  <IconCopyOutlineRegular size={13} />
+                )}
+              </button>
+            </Tooltip>
+          )}
           <Tooltip label={t("timeline.reply").replace(/^↩\s*/u, "")} side="bottom" portal>
             <button
               type="button"

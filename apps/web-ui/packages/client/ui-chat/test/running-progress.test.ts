@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import type { NativeThreadProgress, NativeThreadProgressStage } from "@codexhost/shared-contracts";
-import { en, zh } from "../src/client/locale.ts";
+import en from "../src/client/locales/en.json";
+import zh from "../src/client/locales/zh.json";
 import { formatMessageClock } from "../src/client/chat/message-chrome.ts";
 import {
   runningProgressView,

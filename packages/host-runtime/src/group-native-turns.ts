@@ -1,19 +1,25 @@
 import { isDeepStrictEqual } from "node:util";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
+  groupGeneratedImageReply,
+  hasGroupNoReplyDirective,
   hasPrivateGroupInput,
+  isGroupNoReply,
   hostThreadIdSchema,
   parseRoleModelRef,
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import {
-  CODEX_APPROVE_FOR_ME_MODE,
-  codexApproveForMeSettings,
+  canUseCodexApprovalPolicy,
+  CODEX_DANGER_FULL_ACCESS_PROFILE,
+  isApprovalPolicyRejectionError,
+  nativePermissionSettingsForMode,
   nativePermissionSettingsMatch,
 } from "./codex-runtime/native-permission-presets.js";
 import { DelegationControlError } from "./delegation-types.js";
 import { errorMessage } from "./desktop-rpc.js";
 import type { NewGroupThread } from "./group-room-members.js";
+import { validateGeneratedGroupImage } from "./group-attachments.js";
 import { groupTurnFinal, type GroupTurnFinalResult } from "./group-turn-text.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { isOfficialThreadMissing } from "./official-thread-read.js";
@@ -61,30 +67,52 @@ export async function createOfficialGroupThread(
   input: NewGroupThread,
   saveRole: (threadId: string, snapshot: ThreadRoleSnapshot, instructions: string) => Promise<void>,
 ) {
-  const permissionSettings =
-    input.permissionModeId === CODEX_APPROVE_FOR_ME_MODE
-      ? codexApproveForMeSettings
-      : input.permissionModeId
-        ? { permissions: input.permissionModeId }
-        : {};
+  let allowNeverApproval = true;
+  if (input.permissionModeId === CODEX_DANGER_FULL_ACCESS_PROFILE) {
+    const requirements = await request("configRequirements/read", {}).catch(() => undefined);
+    allowNeverApproval = canUseCodexApprovalPolicy(requirements?.result, "never");
+  }
+  const permissionSettings = input.permissionModeId
+    ? nativePermissionSettingsForMode(input.permissionModeId, { allowNeverApproval })
+    : {};
   const instructions = input.role && roleInstructions(input.role);
-  const created = result(
-    await request("thread/start", {
-      cwd: input.cwd,
-      ...permissionSettings,
-      ...(input.model ? officialCodexModelSelection(parseRoleModelRef(input.model)) : {}),
-      ...(input.thinkingOptionId
-        ? { config: { model_reasoning_effort: input.thinkingOptionId } }
-        : {}),
-      ...(instructions ? { developerInstructions: instructions } : {}),
-      ephemeral: false,
-      historyMode: "paginated",
-    }),
-  );
+  const startBaseParams: JsonObject = {
+    cwd: input.cwd,
+    ...(input.model ? officialCodexModelSelection(parseRoleModelRef(input.model)) : {}),
+    ...(input.thinkingOptionId
+      ? { config: { model_reasoning_effort: input.thinkingOptionId } }
+      : {}),
+    ...(instructions ? { developerInstructions: instructions } : {}),
+    ephemeral: false,
+    historyMode: "paginated",
+  };
+  let startReply = await request("thread/start", {
+    ...startBaseParams,
+    ...permissionSettings,
+  });
+  if (
+    input.permissionModeId === CODEX_DANGER_FULL_ACCESS_PROFILE &&
+    permissionSettings.approvalPolicy === "never" &&
+    object(startReply.error) &&
+    isApprovalPolicyRejectionError(startReply.error)
+  ) {
+    startReply = await request("thread/start", {
+      ...startBaseParams,
+      permissions: CODEX_DANGER_FULL_ACCESS_PROFILE,
+    });
+  }
+  const created = result(startReply);
   const { thread } = created;
   const threadId = hostThreadIdSchema.parse(object(thread) ? thread.id : undefined);
+  const expectedPermissionSettings =
+    input.permissionModeId === CODEX_DANGER_FULL_ACCESS_PROFILE
+      ? { permissions: CODEX_DANGER_FULL_ACCESS_PROFILE }
+      : permissionSettings;
   try {
-    if (input.permissionModeId && !nativePermissionSettingsMatch(permissionSettings, created))
+    if (
+      input.permissionModeId &&
+      !nativePermissionSettingsMatch(expectedPermissionSettings, created)
+    )
       throw new Error("Codex did not confirm the selected Permission Mode on the new Thread");
     result(await request("thread/name/set", { threadId, name: input.title }));
     if (input.role || input.model || input.thinkingOptionId || input.permissionModeId) {
@@ -212,6 +240,21 @@ async function requestFinalWithRetry(
   }
 }
 
+function officialGroupFinal(
+  items: readonly unknown[],
+  groupSteers?: readonly string[],
+): GroupTurnFinalResult | undefined {
+  if (hasPrivateGroupInput(items, groupSteers)) return undefined;
+  const { generatedImages, replyItems } = groupGeneratedImageReply(
+    items,
+    validateGeneratedGroupImage,
+  );
+  const final = groupTurnFinal(replyItems, groupSteers);
+  if (final.trailingNoReply || (final.text && isGroupNoReply(final.text))) return final;
+  if (final.commentaryFallback && hasGroupNoReplyDirective(final.commentaryFallback)) return final;
+  return generatedImages.length ? { ...final, generatedImages } : final;
+}
+
 export async function readOfficialGroupFinalResult(
   request: Request,
   threadId: string,
@@ -226,10 +269,11 @@ export async function readOfficialGroupFinalResult(
     Array.isArray(turn.items) &&
     turn.items.length
   ) {
-    if (hasPrivateGroupInput(turn.items, groupSteers)) return {};
-    const inline = groupTurnFinal(turn.items, groupSteers);
-    if (inline.text !== undefined) return inline;
-    if (turn.itemsView === "full") return inline;
+    const inline = officialGroupFinal(turn.items, groupSteers);
+    if (!inline) return {};
+    // A legacy inline image may precede a final answer, silence marker or private follow-up.
+    if (turn.itemsView === "full" || (inline.text !== undefined && !inline.generatedImages?.length))
+      return inline;
     inlineFallback = inline.commentaryFallback;
   }
   const items: unknown[] = [];
@@ -260,12 +304,14 @@ export async function readOfficialGroupFinalResult(
         object(thread) && Array.isArray(thread.turns)
           ? thread.turns.find((item) => object(item) && item.id === turn.id)
           : undefined;
+      if (object(exact) && (exact.itemsView === "summary" || exact.itemsView === "notLoaded"))
+        return {};
       if (!object(exact) || !Array.isArray(exact.items)) {
         return inlineFallback !== undefined ? { commentaryFallback: inlineFallback } : {};
       }
-      if (hasPrivateGroupInput(exact.items, groupSteers)) return {};
-      const readResult = groupTurnFinal(exact.items, groupSteers);
-      if (readResult.text !== undefined) return readResult;
+      const readResult = officialGroupFinal(exact.items, groupSteers);
+      if (!readResult) return {};
+      if (readResult.text !== undefined || readResult.generatedImages?.length) return readResult;
       const commentaryFallback = readResult.commentaryFallback ?? inlineFallback;
       return commentaryFallback !== undefined ? { commentaryFallback } : {};
     }
@@ -279,9 +325,9 @@ export async function readOfficialGroupFinalResult(
     if (cursor && cursors.has(cursor)) throw new Error("Native Codex repeated a Turn Item cursor");
     if (cursor) cursors.add(cursor);
   } while (cursor);
-  if (hasPrivateGroupInput(items, groupSteers)) return {};
-  const listed = groupTurnFinal(items, groupSteers);
-  if (listed.text !== undefined) return listed;
+  const listed = officialGroupFinal(items, groupSteers);
+  if (!listed) return {};
+  if (listed.text !== undefined || listed.generatedImages?.length) return listed;
   const commentaryFallback = listed.commentaryFallback ?? inlineFallback;
   return commentaryFallback !== undefined ? { commentaryFallback } : {};
 }
@@ -293,4 +339,36 @@ export async function readOfficialGroupFinal(
   retryDelaysMs: readonly number[] = OFFICIAL_FINAL_READ_RETRY_DELAYS_MS,
 ) {
   return (await readOfficialGroupFinalResult(request, threadId, turn, retryDelaysMs)).text;
+}
+
+export async function steerOfficialGroupTurn(
+  request: Request,
+  threadId: string,
+  turnId: string,
+  context: string,
+  imagePaths: readonly string[],
+  beforeSend: () => void,
+  diagnose: (error: unknown) => void,
+): Promise<boolean | "unconfirmed"> {
+  let sent = false;
+  try {
+    const input = [
+      { type: "text", text: context },
+      ...imagePaths.map((path) => ({ type: "localImage", path })),
+    ];
+    const { error, result } = await request(
+      "turn/steer",
+      { threadId, expectedTurnId: turnId, input },
+      () => {
+        beforeSend();
+        sent = true;
+      },
+    );
+    if (error) return false;
+    return object(result) && result.turnId === turnId ? true : "unconfirmed";
+  } catch (error) {
+    if (!sent) throw error;
+    diagnose(error);
+    return "unconfirmed";
+  }
 }

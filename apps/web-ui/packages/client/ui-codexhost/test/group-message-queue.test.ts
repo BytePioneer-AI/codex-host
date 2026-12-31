@@ -10,7 +10,7 @@ import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/c
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { groupsApi } from "../src/client/groups/api.ts";
-import { zh } from "../src/client/groups/locales.ts";
+import zh from "../src/client/groups/locales/zh.json";
 import {
   canSaveQueuedItemEdit,
   formatWaitingMembersSummary,
@@ -407,6 +407,19 @@ describe("buildEditedQueuedMessage and GroupMessageQueueStore", () => {
     expect(rebuilt.draft.spans).toEqual([span]);
     expect(rebuilt.content).toContain("group-member://b");
     expect(rebuilt.content).toContain("性能和内存占用");
+
+    const withArtifactBlock = buildEditedQueuedMessage(
+      {
+        draft: { text: initialText, spans: [span] },
+        annotations: [],
+        artifactAnnotationBlock: "<artifact-annotations>\n[c1] Fix chart\n</artifact-annotations>",
+      },
+      "@架构师 看看更新后的说明",
+      [memberA, memberB],
+    );
+    expect(withArtifactBlock.content).toContain("更新后的说明");
+    expect(withArtifactBlock.content).toContain("<artifact-annotations>");
+    expect(withArtifactBlock.content).toContain("[c1] Fix chart");
   });
 
   it("supports enqueue, move, reorder, edit, delete, concurrency lock, error retention, and awakened barrier", async () => {

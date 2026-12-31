@@ -138,7 +138,9 @@ describe("streaming Codex rollout reading", () => {
 
   it("skips filtered oversized multi-chunk lines while preserving split UTF-8 and kept lines", async () => {
     const skipped = `{"type":"response_item","payload":"${"x".repeat(300 * 1024)}"}`;
-    const kept = `{"type":"event_msg","note":"${"中".repeat(90 * 1024)}","tail":"token_count"}`;
+    const kept =
+      `{"type":"event_msg","note":"${"中".repeat(90 * 1024)}","tail":"token_count"}` +
+      "\t".repeat(150 * 1024);
     const file = path.join(root, "mixed.jsonl.zst");
     await writeFile(file, zstdCompressSync(Buffer.from(`${skipped}\n${kept}\n{"small":1}`)));
     const lines: string[] = [];
@@ -147,6 +149,7 @@ describe("streaming Codex rollout reading", () => {
     )) {
       lines.push(line);
     }
+    expect(lines).toHaveLength(2);
     expect(lines).toEqual([kept, '{"small":1}']);
   });
 });

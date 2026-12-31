@@ -4,10 +4,12 @@ import {
 } from "./agent-group-preference.js";
 import {
   isPickerAgentSelectable,
+  isPickerGuidanceAvailability,
   type ComposerAgentPhase,
   type ExternalRendererAgent,
-  type RendererAgent,
   type PickerAgentAvailability,
+  type PickerGuidanceAvailability,
+  type RendererAgent,
 } from "./agent-selection-state.js";
 import type { CodexAccountSummary, HarnessPluginDescriptor } from "@codexhost/shared-contracts";
 import { createRendererAgentIcon, rendererAgentLabel } from "./renderer-agent-icon.js";
@@ -18,10 +20,11 @@ import {
   type RendererModelSelectionNotice,
 } from "./renderer-model-selection-notice.js";
 import { requestConnectionsPageFocus } from "./settings/connections-page.js";
-import { createRendererSettingsBrandGlyph } from "./settings/icons.js";
+import { createRendererSettingsBrandGlyph, createRendererSettingsIcon } from "./settings/icons.js";
 import {
   rendererSettingsMessages,
   resolveRendererSettingsLocale,
+  type RendererSettingsLocale,
 } from "./settings/localization.js";
 import type { RendererAdapterStatus } from "./versioned-renderer-adapter.js";
 
@@ -29,9 +32,14 @@ import type { RendererAdapterStatus } from "./versioned-renderer-adapter.js";
 // English by longstanding convention in this file — only the newer
 // Main/More grouping copy below is localized, since it mirrors text the
 // user already sees (translated) on the Connections settings page.
-function pickerGroupMessages(): Pick<
+function pickerGroupMessages(locale?: RendererSettingsLocale): Pick<
   ReturnType<typeof rendererSettingsMessages>,
-  "locale" | "pickerMoreAgentsLabel" | "pickerManageLink" | "pickerHideUnusedAgentsCta"
+  | "locale"
+  | "pickerMoreAgentsLabel"
+  | "pickerManageLink"
+  | "connectionGoSignIn"
+  | "connectionGoConfigure"
+  | "connectionGoAuthorize"
 > & {
   readonly ownershipErrorLabel: string;
   readonly handoffSectionLabel: string;
@@ -40,7 +48,7 @@ function pickerGroupMessages(): Pick<
   readonly handoffTooltipSuffix: string;
 } {
   const languages = typeof navigator !== "undefined" ? navigator.languages : [];
-  const messages = rendererSettingsMessages(resolveRendererSettingsLocale(languages));
+  const messages = rendererSettingsMessages(locale ?? resolveRendererSettingsLocale(languages));
   const isZh = messages.locale === "zh-CN";
   return {
     ...messages,
@@ -80,21 +88,16 @@ type AgentAvailability = Partial<Record<ExternalRendererAgent, PickerAgentAvaila
 
 export const CONTROL_ATTRIBUTE = "data-codexhost-agent-control";
 const AGENT_MENU_WIDTH = 224;
-// Below this many enabled Agents, the picker stays a flat list — grouping
-// only earns its keep once there are enough Harnesses to make scanning slow.
-const AGENT_GROUP_CTA_THRESHOLD = 5;
 
 interface AgentOptionControl {
   row: HTMLElement;
   button: HTMLButtonElement;
+  actionSlot: HTMLElement;
   check: HTMLElement;
   swap: HTMLElement;
-  // Shared 24x24 slot: renders as an Install ("+") action when the Agent is
-  // not installed, or a red error ("!") action once it has failed — the two
-  // are mutually exclusive since `RendererAgentAvailability` is a single
-  // enum value. The error mode has no error *details* to show inline (the
-  // picker only ever receives the coarse availability enum, not the full
-  // `CodexhostError`), so it links out to Settings → Connections instead.
+  // Shared action slot: renders as an Install ("+") action when the Agent is
+  // not installed, a borderless soft-blue text action when setup/sign-in is
+  // required, or a red error ("!") action once it has failed.
   action: HTMLButtonElement | null;
 }
 
@@ -144,6 +147,8 @@ export interface RendererAgentPickerView {
   downloadVisible: Partial<Record<ExternalRendererAgent, boolean>>;
   /** True while availability is `error`. In-flight retries must keep that status, not flash back to `checking`. */
   errorVisible: Partial<Record<ExternalRendererAgent, boolean>>;
+  /** True when the Harness needs sign-in, configuration, or credential authorization rather than reporting an error. */
+  setupVisible: Partial<Record<ExternalRendererAgent, boolean>>;
 }
 
 export function rendererAgentMenuPlacement(
@@ -220,6 +225,11 @@ export function rendererAgentPickerView(
       .filter((agent): agent is ExternalRendererAgent => agent !== "codex")
       .map((agent) => [agent, availability[agent] === "error"]),
   ) as Partial<Record<ExternalRendererAgent, boolean>>;
+  const setupVisible = Object.fromEntries(
+    agents
+      .filter((agent): agent is ExternalRendererAgent => agent !== "codex")
+      .map((agent) => [agent, isPickerGuidanceAvailability(availability[agent])]),
+  ) as Partial<Record<ExternalRendererAgent, boolean>>;
   return {
     label: rendererAgentLabel(state.agent, plugin),
     triggerDisabled:
@@ -230,6 +240,7 @@ export function rendererAgentPickerView(
     optionDisabled,
     downloadVisible,
     errorVisible,
+    setupVisible,
   };
 }
 
@@ -503,19 +514,25 @@ export function mountRendererAgentPicker(
             control.style.background = "transparent";
             control.style.cursor = "pointer";
             control.addEventListener("pointerenter", () => {
-              if (!control.disabled) control.style.background = "rgba(127, 127, 127, 0.16)";
+              if (!control.disabled) {
+                if (control.dataset.mode === "setup") {
+                  control.style.opacity = "1";
+                  control.style.background =
+                    "light-dark(rgba(37, 99, 235, 0.12), rgba(96, 165, 250, 0.16))";
+                } else {
+                  control.style.background = "rgba(127, 127, 127, 0.16)";
+                }
+              }
             });
             control.addEventListener("pointerleave", () => {
+              if (control.dataset.mode === "setup") {
+                control.style.opacity = "0.88";
+              }
               control.style.background = "transparent";
             });
             control.addEventListener("click", (event) => {
               event.stopPropagation();
-              // "error" mode has nothing more to show inline — the picker
-              // only knows the coarse availability enum, not the full
-              // `CodexhostError` — so it hands off to Settings, which does.
-              // `requestConnectionsPageFocus` makes sure Settings opens
-              // straight to *this* Agent's row, not just the page.
-              if (control.dataset.mode === "error") {
+              if (control.dataset.mode === "error" || control.dataset.mode === "setup") {
                 requestConnectionsPageFocus(agent);
                 openConnectionsSettings(trigger);
               } else {
@@ -540,7 +557,7 @@ export function mountRendererAgentPicker(
     actionSlot.append(check, swap);
     if (action) actionSlot.append(action);
     row.append(button, actionSlot);
-    options[agent] = { row, button, check, swap, action };
+    options[agent] = { row, button, actionSlot, check, swap, action };
     rowsByAgent.set(agent, row);
   }
 
@@ -556,13 +573,66 @@ export function mountRendererAgentPicker(
   handoffSeparator.style.margin = "4px 2px";
   handoffSeparator.style.background = "rgba(127, 127, 127, 0.16)";
 
+  const createHeaderManageButton = (): HTMLButtonElement => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.setAttribute("data-codexhost-picker-manage", "");
+    btn.style.display = "inline-flex";
+    btn.style.alignItems = "center";
+    btn.style.gap = "4px";
+    btn.style.padding = "2px 6px";
+    btn.style.marginRight = "-4px";
+    btn.style.border = "0";
+    btn.style.borderRadius = "4px";
+    btn.style.background = "transparent";
+    btn.style.color = "inherit";
+    btn.style.opacity = "0.72";
+    btn.style.font = "500 11px/1.2 system-ui, sans-serif";
+    btn.style.whiteSpace = "nowrap";
+    btn.style.cursor = "pointer";
+    btn.append(createRendererSettingsIcon("settings", 12), groupMessages.pickerManageLink);
+    btn.addEventListener("pointerenter", () => {
+      btn.style.opacity = "1";
+      btn.style.background = "rgba(127, 127, 127, 0.12)";
+    });
+    btn.addEventListener("pointerleave", () => {
+      btn.style.opacity = "0.72";
+      btn.style.background = "transparent";
+    });
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      close();
+      openConnectionsSettings(trigger);
+    });
+    return btn;
+  };
+
+  const harnessHeader = document.createElement("div");
+  harnessHeader.setAttribute("role", "presentation");
+  harnessHeader.setAttribute("data-codexhost-picker-harness-header", "");
+  harnessHeader.style.display = "flex";
+  harnessHeader.style.alignItems = "center";
+  harnessHeader.style.justifyContent = "space-between";
+  harnessHeader.style.gap = "8px";
+  harnessHeader.style.padding = "2px 8px 3px";
+  harnessHeader.style.font = "600 11px/1.2 system-ui, sans-serif";
+  const harnessTitle = document.createElement("span");
+  harnessTitle.textContent = "Harness";
+  harnessTitle.style.opacity = "0.65";
+  harnessHeader.append(harnessTitle, createHeaderManageButton());
+
   const handoffHeading = document.createElement("div");
   handoffHeading.setAttribute("role", "presentation");
-  handoffHeading.textContent = groupMessages.handoffSectionLabel;
   handoffHeading.style.display = "none";
+  handoffHeading.style.alignItems = "center";
+  handoffHeading.style.justifyContent = "space-between";
+  handoffHeading.style.gap = "8px";
   handoffHeading.style.padding = "4px 8px";
   handoffHeading.style.font = "400 11px/15px system-ui, sans-serif";
-  handoffHeading.style.opacity = "0.62";
+  const handoffHeadingLabel = document.createElement("span");
+  handoffHeadingLabel.textContent = groupMessages.handoffSectionLabel;
+  handoffHeadingLabel.style.opacity = "0.62";
+  handoffHeading.append(handoffHeadingLabel, createHeaderManageButton());
 
   const sameHandoffRow = document.createElement("div");
   sameHandoffRow.style.position = "relative";
@@ -689,48 +759,7 @@ export function mountRendererAgentPicker(
   moreRows.style.display = "flex";
   moreRows.style.flexDirection = "column";
   moreRows.style.gap = "2px";
-  const manageLink = document.createElement("button");
-  manageLink.type = "button";
-  manageLink.textContent = `${groupMessages.pickerManageLink} →`;
-  manageLink.style.display = "flex";
-  manageLink.style.width = "100%";
-  manageLink.style.height = "28px";
-  manageLink.style.marginTop = "2px";
-  manageLink.style.padding = "0 12px";
-  manageLink.style.border = "0";
-  manageLink.style.borderRadius = "4px";
-  manageLink.style.background = "transparent";
-  manageLink.style.color = "#6d9fff";
-  manageLink.style.font = "500 11px/1 system-ui, sans-serif";
-  manageLink.style.cursor = "pointer";
-  manageLink.addEventListener("click", () => openConnectionsSettings(trigger));
-  morePanel.append(moreRows, manageLink);
-
-  const cta = document.createElement("button");
-  cta.type = "button";
-  cta.style.display = "none";
-  cta.style.alignItems = "center";
-  cta.style.gap = "6px";
-  cta.style.width = "100%";
-  cta.style.height = "32px";
-  cta.style.marginTop = "2px";
-  cta.style.padding = "0 8px";
-  cta.style.borderWidth = "1px 0 0 0";
-  cta.style.borderStyle = "solid";
-  cta.style.borderColor = "rgba(127, 127, 127, 0.16)";
-  cta.style.background = "transparent";
-  cta.style.color = "inherit";
-  cta.style.font = "500 12px/1 system-ui, sans-serif";
-  cta.style.opacity = "0.72";
-  cta.style.cursor = "pointer";
-  cta.textContent = `⚙ ${groupMessages.pickerHideUnusedAgentsCta} →`;
-  cta.addEventListener("pointerenter", () => {
-    cta.style.background = "rgba(127, 127, 127, 0.1)";
-  });
-  cta.addEventListener("pointerleave", () => {
-    cta.style.background = "transparent";
-  });
-  cta.addEventListener("click", () => openConnectionsSettings(trigger));
+  morePanel.append(moreRows);
 
   let notInstalled = new Set<RendererAgent>();
   let mainAgents: RendererAgent[] = [...enabledAgents];
@@ -795,8 +824,9 @@ export function mountRendererAgentPicker(
         .filter((el): el is HTMLDivElement => !!el),
     );
     const hasSecondaryRows = mainAgents.length > 0 || moreAgents.length > 0 || showSameHandoff;
+    harnessHeader.style.display = boundHandoffAgent === null ? "flex" : "none";
     handoffSeparator.style.display = boundRow && hasSecondaryRows ? "block" : "none";
-    handoffHeading.style.display = boundHandoffAgent && hasSecondaryRows ? "block" : "none";
+    handoffHeading.style.display = boundHandoffAgent && hasSecondaryRows ? "flex" : "none";
     if (boundHandoffAgent && showSameHandoff) {
       const plugin = plugins.find(({ id }) => id === boundHandoffAgent);
       sameHandoffIconSlot.replaceChildren(
@@ -811,10 +841,8 @@ export function mountRendererAgentPicker(
     }
     handoffFooter.style.display = boundHandoffAgent ? "block" : "none";
     const showMoreGroup = moreAgents.length > 0;
-    const showCta = !showMoreGroup && enabledAgents.length > AGENT_GROUP_CTA_THRESHOLD;
     moreToggle.style.display = showMoreGroup ? "flex" : "none";
     morePanel.style.display = showMoreGroup && moreOpen ? "flex" : "none";
-    cta.style.display = showCta ? "flex" : "none";
     moreLabel.textContent = `${groupMessages.pickerMoreAgentsLabel} (${moreAgents.length})`;
     moreArrow.textContent = moreOpen ? "▾" : "▸";
   };
@@ -1083,10 +1111,10 @@ export function mountRendererAgentPicker(
     handoffSeparator,
     handoffHeading,
     sameHandoffRow,
+    harnessHeader,
     mainGroup,
     moreToggle,
     morePanel,
-    cta,
     handoffFooter,
     settingsSection,
   );
@@ -1211,6 +1239,14 @@ export function mountRendererAgentPicker(
   return control;
 }
 
+function setAttributeIfChanged(element: HTMLElement, name: string, value: string): void {
+  if (element.getAttribute(name) !== value) element.setAttribute(name, value);
+}
+
+function setDisabled(button: HTMLButtonElement, disabled: boolean): void {
+  if (button.disabled !== disabled) button.disabled = disabled;
+}
+
 export function renderRendererAgentPicker(
   control: RendererAgentPickerControl,
   state: { agent: RendererAgent; phase: ComposerAgentPhase },
@@ -1221,7 +1257,9 @@ export function renderRendererAgentPicker(
   ownershipError = false,
   handoffAvailable = false,
   role?: SidebarThreadRole,
+  locale?: RendererSettingsLocale,
 ): RendererAgentPickerView {
+  const groupMessages = pickerGroupMessages(locale);
   const effectiveHandoff = handoffAvailable && !ownershipError;
   const plugin = control.plugins.find(({ id }) => id === state.agent);
   const view = rendererAgentPickerView(
@@ -1259,20 +1297,21 @@ export function renderRendererAgentPicker(
     );
     control.iconSlot.dataset.agent = iconKey;
   }
-  control.trigger.disabled = view.triggerDisabled || ownershipError;
-  control.trigger.setAttribute("aria-busy", String(switching));
+  setDisabled(control.trigger, view.triggerDisabled || ownershipError);
+  setAttributeIfChanged(control.trigger, "aria-busy", String(switching));
   const roleName = role?.name.trim();
   const ariaLabelTarget = roleName ? `${roleName} (${view.label})` : view.label;
-  control.trigger.setAttribute(
+  setAttributeIfChanged(
+    control.trigger,
     "aria-label",
     ownershipError
-      ? pickerGroupMessages().ownershipErrorLabel
+      ? groupMessages.ownershipErrorLabel
       : state.phase === "locked" && !effectiveHandoff
         ? `Agent: ${ariaLabelTarget}`
         : `Select Agent, current ${ariaLabelTarget}`,
   );
-  control.trigger.title = ownershipError
-    ? pickerGroupMessages().ownershipErrorLabel
+  const title = ownershipError
+    ? groupMessages.ownershipErrorLabel
     : rendererAgentPickerTooltip(
         state,
         currentCodexAccount ?? undefined,
@@ -1280,6 +1319,7 @@ export function renderRendererAgentPicker(
         effectiveHandoff,
         role,
       );
+  if (control.trigger.title !== title) control.trigger.title = title;
   control.trigger.style.cursor = control.trigger.disabled ? "not-allowed" : "pointer";
   control.trigger.style.opacity = control.trigger.disabled && !switching ? "0.72" : "1";
   control.iconSlot.style.display = switching || ownershipError ? "none" : "inline-flex";
@@ -1294,50 +1334,126 @@ export function renderRendererAgentPicker(
     const selected = agent === state.agent && draftRole === undefined;
     const externalAgent = agent !== "codex" ? (agent as ExternalRendererAgent) : null;
     const showInstall = externalAgent !== null && view.downloadVisible[externalAgent] === true;
+    const showSetup = externalAgent !== null && view.setupVisible[externalAgent] === true;
     const showError = externalAgent !== null && view.errorVisible[externalAgent] === true;
-    const actionVisible = showInstall || showError;
-    option.button.disabled = view.optionDisabled[agent] ?? true;
-    option.button.setAttribute("aria-checked", String(selected));
-    option.button.setAttribute("aria-pressed", String(selected));
+    const actionVisible = showInstall || showSetup || showError;
+    setDisabled(option.button, view.optionDisabled[agent] ?? true);
+    setAttributeIfChanged(option.button, "aria-checked", String(selected));
+    setAttributeIfChanged(option.button, "aria-pressed", String(selected));
     option.button.style.background = selected ? "rgba(127, 127, 127, 0.16)" : "transparent";
     option.button.style.cursor = option.button.disabled ? "not-allowed" : "pointer";
     option.button.style.opacity = option.button.disabled && !selected ? "0.5" : "1";
-    option.check.style.visibility = selected ? "visible" : "hidden";
+    const nextButtonPadding = showSetup ? "0 6px 0 8px" : "0 34px 0 8px";
+    if (option.button.style.padding !== nextButtonPadding) {
+      option.button.style.padding = nextButtonPadding;
+    }
+    if (showSetup) {
+      if (option.actionSlot.style.position !== "static") {
+        option.actionSlot.style.position = "static";
+        option.actionSlot.style.top = "";
+        option.actionSlot.style.right = "";
+        option.actionSlot.style.width = "auto";
+        option.actionSlot.style.height = "auto";
+        option.actionSlot.style.flex = "none";
+        option.actionSlot.style.marginRight = "4px";
+        option.actionSlot.style.pointerEvents = "auto";
+      }
+    } else if (option.actionSlot.style.position !== "absolute") {
+      option.actionSlot.style.position = "absolute";
+      option.actionSlot.style.top = "6px";
+      option.actionSlot.style.right = "4px";
+      option.actionSlot.style.width = "24px";
+      option.actionSlot.style.height = "24px";
+      option.actionSlot.style.flex = "";
+      option.actionSlot.style.marginRight = "";
+      option.actionSlot.style.pointerEvents = "none";
+    }
+    option.check.style.visibility = selected && !showSetup ? "visible" : "hidden";
     option.swap.style.visibility =
       boundHandoff && !selected && !option.button.disabled && !actionVisible ? "visible" : "hidden";
-    if (option.action) {
-      const visible = actionVisible;
-      option.action.hidden = false;
-      option.action.disabled = !visible;
-      option.action.style.display = "inline-flex";
-      option.action.style.visibility = visible ? "visible" : "hidden";
-      option.action.style.pointerEvents = visible ? "auto" : "none";
-      if (showError) {
-        option.action.dataset.mode = "error";
-        option.action.textContent = "!";
-        option.action.style.color = "#f87171";
-        option.action.style.font = "800 13px/1 system-ui, sans-serif";
-        option.action.style.opacity = "1";
-        const label = `${rendererAgentLabel(
-          agent,
-          control.plugins.find(({ id }) => id === agent),
-        )} connection error — open Settings for details`;
-        option.action.setAttribute("aria-label", label);
-        option.action.title = label;
-      } else {
-        option.action.dataset.mode = "install";
-        option.action.textContent = "+";
-        option.action.style.color = "inherit";
-        option.action.style.font = "600 18px/1 system-ui, sans-serif";
-        option.action.style.opacity = "0.72";
-        const label = `Install ${rendererAgentLabel(
-          agent,
-          control.plugins.find(({ id }) => id === agent),
-        )}`;
-        option.action.setAttribute("aria-label", label);
-        option.action.title = label;
+    const action = option.action;
+    if (action) {
+      if (action.hidden) action.hidden = false;
+      setDisabled(action, !actionVisible);
+      action.style.display = "inline-flex";
+      action.style.visibility = actionVisible ? "visible" : "hidden";
+      action.style.pointerEvents = actionVisible ? "auto" : "none";
+      const setupKind: PickerGuidanceAvailability | "" =
+        showSetup &&
+        externalAgent !== null &&
+        isPickerGuidanceAvailability(availability[externalAgent])
+          ? availability[externalAgent]
+          : "";
+      const mode = showError ? "error" : showSetup ? "setup" : "install";
+      const isZh = groupMessages.locale === "zh-CN";
+      const setupActionText =
+        setupKind === "authenticationRequired"
+          ? groupMessages.connectionGoSignIn
+          : setupKind === "configurationRequired"
+            ? groupMessages.connectionGoConfigure
+            : groupMessages.connectionGoAuthorize;
+      const nextText = mode === "setup" ? setupActionText : showError ? "!" : "+";
+      if (action.dataset.mode !== mode) action.dataset.mode = mode;
+      if ((action.dataset.setupKind ?? "") !== setupKind) {
+        if (setupKind) action.dataset.setupKind = setupKind;
+        else delete action.dataset.setupKind;
       }
-      option.action.setAttribute("aria-hidden", String(!visible));
+      if (action.textContent !== nextText) {
+        action.textContent = nextText;
+      }
+      if (showSetup) {
+        if (action.style.position !== "static") {
+          action.style.position = "static";
+          action.style.inset = "";
+          action.style.width = "auto";
+          action.style.height = "auto";
+          action.style.padding = "2px 6px";
+          action.style.borderRadius = "5px";
+          action.style.whiteSpace = "nowrap";
+        }
+      } else if (action.style.position !== "absolute") {
+        action.style.position = "absolute";
+        action.style.inset = "0";
+        action.style.width = "24px";
+        action.style.height = "24px";
+        action.style.padding = "0";
+        action.style.borderRadius = "4px";
+        action.style.whiteSpace = "";
+      }
+      action.style.color = showError
+        ? "#f87171"
+        : showSetup
+          ? "light-dark(#2563eb, #8ec0fa)"
+          : "inherit";
+      action.style.background = "transparent";
+      action.style.font = showError
+        ? "800 13px/1 system-ui, sans-serif"
+        : showSetup
+          ? "500 11px/1.2 system-ui, sans-serif"
+          : "600 18px/1 system-ui, sans-serif";
+      action.style.opacity = showError ? "1" : showSetup ? "0.88" : "0.72";
+      const name = rendererAgentLabel(
+        agent,
+        control.plugins.find(({ id }) => id === agent),
+      );
+      const label = showError
+        ? `${name} connection error — open Settings for details`
+        : showSetup
+          ? setupKind === "authenticationRequired"
+            ? isZh
+              ? `${name} 未登录，点击前往设置登录`
+              : `${name} not signed in — open Settings to sign in`
+            : setupKind === "configurationRequired"
+              ? isZh
+                ? `${name} 待配置，点击前往设置配置`
+                : `${name} setup required — open Settings to configure`
+              : isZh
+                ? `${name} 待授权，点击前往设置授权`
+                : `${name} access needed — open Settings to authorize`
+          : `Install ${name}`;
+      setAttributeIfChanged(action, "aria-label", label);
+      if (action.title !== label) action.title = label;
+      setAttributeIfChanged(action, "aria-hidden", String(!actionVisible));
     }
   }
   return view;

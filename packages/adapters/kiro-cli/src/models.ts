@@ -9,7 +9,9 @@ import {
   harnessModelCatalogSchema,
   harnessModelRefSchema,
   harnessThinkingOptionSchema,
+  type HarnessPermissionModeId,
 } from "@codexhost/shared-contracts";
+import { encodeKiroPermissionMode } from "./permission-modes.js";
 
 export interface KiroModelState {
   catalog: HarnessModelCatalog;
@@ -152,6 +154,107 @@ export function kiroConfigValue(configOptions: unknown, id: string): string | un
   if (!Array.isArray(configOptions)) return undefined;
   const option = configOptions.find((value) => isRecord(value) && value.id === id);
   return isRecord(option) && nonBlank(option.currentValue) ? option.currentValue : undefined;
+}
+
+/**
+ * Kiro CLI 3.14+ synthesizes a bare single-entry `model` option (`[{ value, name }]`, without
+ * `_meta` or `description`) before its asynchronous `listAvailableModels` fetch finishes.
+ */
+export function hasPlaceholderKiroModelOption(configOptions: unknown): boolean {
+  if (!Array.isArray(configOptions)) return false;
+  const modelConfig = configOptions.find((entry) => isRecord(entry) && entry.id === "model");
+  if (!isRecord(modelConfig) || !Array.isArray(modelConfig.options)) return false;
+  if (modelConfig.options.length !== 1) return false;
+  const [only] = modelConfig.options;
+  if (!isRecord(only)) return false;
+  const value = only.value ?? only.id;
+  if (!nonBlank(value) || value !== modelConfig.currentValue) return false;
+  return !isRecord(only._meta) && !nonBlank(only.description);
+}
+
+/**
+ * Whether `configOptions` still lacks Kiro's resolved model catalog (either omitting `model`
+ * altogether as in 3.13 / pre-catalog `session/new`, or carrying only a synthetic 3.14+
+ * single-entry placeholder).
+ */
+export function hasIncompleteKiroModelCatalog(configOptions: unknown): boolean {
+  if (!Array.isArray(configOptions)) return true;
+  const modelConfig = configOptions.find((entry) => isRecord(entry) && entry.id === "model");
+  if (
+    !isRecord(modelConfig) ||
+    !Array.isArray(modelConfig.options) ||
+    modelConfig.options.length === 0
+  ) {
+    return true;
+  }
+  return hasPlaceholderKiroModelOption(configOptions);
+}
+
+export interface KiroSessionConfigSnapshot {
+  model: HarnessModelRef | undefined;
+  permissionModeId: HarnessPermissionModeId | undefined;
+  modelCatalog: HarnessModelCatalog;
+  thinking: Pick<HarnessSessionState, "effectiveThinkingOptionId" | "availableThinkingOptions">;
+}
+
+export function readKiroConfigOptions(configOptions: unknown): KiroSessionConfigSnapshot {
+  const modelId = kiroConfigValue(configOptions, "model");
+  const autopilot = kiroConfigValue(configOptions, "autopilot");
+  return {
+    model: modelId ? harnessModelRefSchema.parse({ id: modelId }) : undefined,
+    permissionModeId:
+      autopilot === "on" || autopilot === "off" ? encodeKiroPermissionMode(autopilot) : undefined,
+    modelCatalog: parseKiroModelCatalog(configOptions),
+    thinking: kiroThinkingState(configOptions),
+  };
+}
+
+/**
+ * Prefers a resolved model catalog over an incomplete/placeholder snapshot so transient
+ * pre-catalog updates never downgrade an already-populated configuration.
+ */
+export function preferKiroConfigOptions(
+  current: unknown[] | undefined,
+  next: unknown[],
+): unknown[] {
+  return !hasIncompleteKiroModelCatalog(next) || hasIncompleteKiroModelCatalog(current)
+    ? next
+    : current!;
+}
+
+/**
+ * Applies an incoming ACP `config_option_update` onto the current Kiro Session config state
+ * without letting a synthetic single-entry placeholder wipe out the loaded model catalog or
+ * available effort options.
+ */
+export function mergeKiroConfigOptions(
+  current: KiroSessionConfigSnapshot,
+  options: unknown[],
+): KiroSessionConfigSnapshot {
+  const modelId = kiroConfigValue(options, "model");
+  const autopilot = kiroConfigValue(options, "autopilot");
+  const hasModelOption = options.some((entry) => isRecord(entry) && entry.id === "model");
+  const hasEffortOption = options.some((entry) => isRecord(entry) && entry.id === "effortLevel");
+  const incompleteCatalog = hasIncompleteKiroModelCatalog(options);
+  let model = current.model;
+  let modelCatalog = current.modelCatalog;
+  if (hasModelOption) {
+    model = modelId ? harnessModelRefSchema.parse({ id: modelId }) : undefined;
+    if (!incompleteCatalog) {
+      const parsedCatalog = parseKiroModelCatalog(options);
+      if (parsedCatalog.models.length > 0) modelCatalog = parsedCatalog;
+    }
+  }
+  const modelChanged = hasModelOption && model?.id !== current.model?.id;
+  const permissionModeId =
+    autopilot === "on" || autopilot === "off"
+      ? encodeKiroPermissionMode(autopilot)
+      : current.permissionModeId;
+  const thinking =
+    hasEffortOption || (hasModelOption && (!incompleteCatalog || modelChanged))
+      ? kiroThinkingState(options)
+      : current.thinking;
+  return { model, permissionModeId, modelCatalog, thinking };
 }
 
 export function confirmedKiroConfig(result: unknown, id: string, value: string): unknown[] {

@@ -64,6 +64,35 @@ export function ComposerAttachments({
       })),
     [attachments],
   );
+  const imageAttachments = useMemo(
+    () =>
+      attachments.filter(
+        (attachment): attachment is ComposerImageAttachment => attachment.kind === "image",
+      ),
+    [attachments],
+  );
+  const previewIndex =
+    preview === null ? -1 : imageAttachments.findIndex((item) => item.id === preview.id);
+  const handlePreviousPreview = useCallback(() => {
+    if (imageAttachments.length <= 1) return;
+    setPreview((current) => {
+      if (current === null) return null;
+      const idx = imageAttachments.findIndex((item) => item.id === current.id);
+      if (idx === -1) return current;
+      return (
+        imageAttachments[(idx - 1 + imageAttachments.length) % imageAttachments.length] ?? null
+      );
+    });
+  }, [imageAttachments]);
+  const handleNextPreview = useCallback(() => {
+    if (imageAttachments.length <= 1) return;
+    setPreview((current) => {
+      if (current === null) return null;
+      const idx = imageAttachments.findIndex((item) => item.id === current.id);
+      if (idx === -1) return current;
+      return imageAttachments[(idx + 1) % imageAttachments.length] ?? null;
+    });
+  }, [imageAttachments]);
 
   return (
     <>
@@ -175,6 +204,18 @@ export function ComposerAttachments({
         alt={preview?.file.name || t("image.original")}
         labels={lightboxLabels(t)}
         onClose={closePreview}
+        navigation={
+          previewIndex !== -1 && imageAttachments.length > 1
+            ? {
+                itemKey: preview?.id,
+                previousLabel: t("image.previous"),
+                nextLabel: t("image.next"),
+                counter: `${previewIndex + 1} / ${imageAttachments.length}`,
+                onPrevious: handlePreviousPreview,
+                onNext: handleNextPreview,
+              }
+            : undefined
+        }
         annotate={
           preview === null
             ? undefined

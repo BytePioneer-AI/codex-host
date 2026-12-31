@@ -138,7 +138,7 @@ export function nativeError(error: unknown, stage?: string): HarnessError {
   }
   if (
     status === 401 ||
-    /unauthenticated|unauthorized|authentication.*(?:failed|rejected|required)|\bHTTP\s*401\b/iu.test(
+    /unauthenticated|\bnot authenticated\b|unauthorized|authentication.*(?:failed|rejected|required)|\bHTTP\s*401\b/iu.test(
       message,
     )
   )

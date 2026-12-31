@@ -1,3 +1,8 @@
+import {
+  ContributorsAvatarLoader,
+  reconcilePoolBodiesByLogin,
+  type ContributorAvatarEntry,
+} from "./contributors-avatar-loader.js";
 import type {
   ContributorEntry,
   ContributorReleaseTag,
@@ -167,14 +172,7 @@ const MORANDI_PALETTE = [
   "#7d806a",
 ] as const;
 
-export interface AvatarCacheEntry {
-  img: HTMLImageElement | null;
-  loaded: boolean;
-  failed: boolean;
-  loading: boolean;
-  color: string;
-  initials: string;
-}
+export type AvatarCacheEntry = ContributorAvatarEntry;
 
 export interface PhysicsBody {
   id: number;
@@ -410,7 +408,7 @@ export class ContributorsPoolEngine {
 
   readonly bodies: PhysicsBody[] = [];
   readonly bodyById = new Map<number, PhysicsBody>();
-  readonly avatarCache = new Map<number, AvatarCacheEntry>();
+  readonly avatarCache: Map<string, AvatarCacheEntry>;
   readonly sparks: SparkParticle[] = [];
   readonly shockwaves: ShockwaveRing[] = [];
   readonly coreRipples: CoreRipple[] = [];
@@ -474,14 +472,12 @@ export class ContributorsPoolEngine {
   private tagTriggerTime: number[] = [];
   private contributorWeightMap = new Map<number, number>();
   private sumWeightSq = 1;
-  private avatarQueue: ContributorEntry[] = [];
-  private activeAvatarLoads = 0;
+  private readonly avatarLoader: ContributorsAvatarLoader;
   private spawnSequenceCounter = 0;
   private contactFlashCursor = 0;
   private spatialCells = new Map<number, PhysicsBody[]>();
   private maxRadius = 32;
   private readonly callbacks: EngineCallbacks;
-  private readonly imageCtor: typeof Image | null;
 
   constructor(
     dataset: ContributorsDataset,
@@ -490,7 +486,12 @@ export class ContributorsPoolEngine {
   ) {
     this.dataset = dataset;
     this.callbacks = callbacks;
-    this.imageCtor = imageCtor;
+    this.avatarLoader = new ContributorsAvatarLoader({
+      imageCtor,
+      getColor: getMorandiColor,
+      getInitials,
+    });
+    this.avatarCache = this.avatarLoader.cache;
 
     for (let i = 0; i < MAX_CONTACT_FLASHES; i++) {
       this.contactFlashes.push({
@@ -571,58 +572,53 @@ export class ContributorsPoolEngine {
       acc += rawDur[i]!;
     }
 
-    // Queue avatars prioritized by commits
-    const ordered = [...contributors].sort((a, b) => b.contributions - a.contributions);
-    for (const c of ordered) {
-      if (!this.avatarCache.has(c.id)) {
-        this.avatarCache.set(c.id, {
-          img: null,
-          loaded: false,
-          failed: false,
-          loading: false,
-          color: getMorandiColor(c.login),
-          initials: getInitials(c.login),
-        });
-        this.avatarQueue.push(c);
-      }
-    }
-    this.pumpAvatarQueue();
+    this.avatarLoader.prepare(contributors);
   }
 
-  private pumpAvatarQueue(): void {
-    if (!this.imageCtor) return;
-    while (this.activeAvatarLoads < 12 && this.avatarQueue.length > 0) {
-      const c = this.avatarQueue.shift()!;
-      const entry = this.avatarCache.get(c.id);
-      if (!entry || entry.loaded || entry.failed || entry.loading) continue;
-      entry.loading = true;
-      this.activeAvatarLoads++;
-      const img = new this.imageCtor();
-      img.decoding = "async";
-      img.referrerPolicy = "no-referrer";
-      img.onload = () => {
-        entry.img = img;
-        entry.loaded = img.naturalWidth > 0;
-        entry.loading = false;
-        this.activeAvatarLoads = Math.max(0, this.activeAvatarLoads - 1);
-        this.pumpAvatarQueue();
-      };
-      img.onerror = () => {
-        entry.failed = true;
-        entry.loading = false;
-        this.activeAvatarLoads = Math.max(0, this.activeAvatarLoads - 1);
-        this.pumpAvatarQueue();
-      };
-      img.src = c.avatar;
-    }
+  getAvatar(contributor: Pick<ContributorEntry, "login">): AvatarCacheEntry | undefined {
+    return this.avatarLoader.get(contributor);
+  }
+
+  prioritizeAvatar(contributor: ContributorEntry): void {
+    this.avatarLoader.prioritize(contributor);
+  }
+
+  setAvatarLoadingVisible(visible: boolean): void {
+    this.avatarLoader.setVisible(visible);
+  }
+
+  dispose(): void {
+    this.avatarLoader.dispose();
   }
 
   updateDataset(nextDataset: ContributorsDataset): void {
     const wasAtEnd = this.currentTagIndex >= Math.max(0, this.dataset.tags.length - 1);
     this.prepareDataset(nextDataset);
+    const reconciledMaxR = reconcilePoolBodiesByLogin(
+      this.bodies,
+      this.bodyById,
+      nextDataset.contributors,
+      (c) => this.computeRadius(c, this.width, this.height),
+      (stale) => {
+        if (this.pointer.dragBody === stale) this.pointer.dragBody = null;
+        if (this.pointer.hoverBody === stale) this.pointer.hoverBody = null;
+        if (this.selectedBody === stale) this.selectedBody = null;
+      },
+    );
+    if (reconciledMaxR > this.maxRadius) this.maxRadius = reconciledMaxR;
     const maxIdx = Math.max(0, nextDataset.tags.length - 1);
     const nextIdx = wasAtEnd ? maxIdx : Math.min(this.currentTagIndex, maxIdx);
     this.syncPoolToTag(nextIdx, false);
+    const activeFocus = this.pointer.hoverBody ?? this.selectedBody;
+    if (activeFocus && activeFocus.state === "active") {
+      this.activeCohortTargetId = null;
+      this.updateCohortPeers(activeFocus);
+      this.callbacks.onCardSync(
+        activeFocus,
+        this.activeCohortPeers.length,
+        this.selectedBody === activeFocus && this.pointer.hoverBody !== activeFocus,
+      );
+    }
   }
 
   computeRadius(c: ContributorEntry, w: number, h: number): number {
@@ -1356,7 +1352,7 @@ export class ContributorsPoolEngine {
         b.y += b.vy * dt;
         b.vy -= 180 * dt;
         if (b.alpha <= 0.02) {
-          this.bodyById.delete(b.id);
+          if (this.bodyById.get(b.id) === b) this.bodyById.delete(b.id);
           this.bodies.splice(i, 1);
         }
         continue;
@@ -2051,7 +2047,7 @@ export class ContributorsPoolEngine {
     if (!this.prefersReducedMotion) {
       for (const b of this.bodies) {
         if (b.state !== "active" || b.trailCount < 2 || b.alpha <= 0.1) continue;
-        const av = this.avatarCache.get(b.data.id);
+        const av = this.getAvatar(b.data);
         const trailColor =
           b.data.tier === "core"
             ? theme.rimCoreLight
@@ -2332,7 +2328,7 @@ export class ContributorsPoolEngine {
     if (r < 2 || b.alpha <= 0.01) return;
 
     const c = b.data;
-    const av = this.avatarCache.get(c.id);
+    const av = this.getAvatar(c);
     const isHero = c.id === 1;
     const isCore = c.tier === "core";
     const isActive = c.tier === "active";

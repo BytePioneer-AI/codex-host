@@ -8,9 +8,12 @@ import { WebSocket, type RawData } from "ws";
 import {
   createResumeOk,
   createResumeReject,
+  decodeAccountPairPacket,
   decodePingAckPayload,
   decodePongAckPayload,
+  encodeAccountPairPacket,
   encodePongAckPayload,
+  isValidHttpToken,
   MUX_ACK,
   MUX_HTTP_REQ_BODY,
   MUX_HTTP_REQ_END,
@@ -32,16 +35,22 @@ import {
   MUX_WS_TEXT_GZIP,
   MUX_WS_TEXT_GZIP_PART,
   MUX_WS_TEXT_PART,
+  PACKET_ACCOUNT_PAIR_ERROR,
+  PACKET_ACCOUNT_PAIR_HELLO,
+  PACKET_ACCOUNT_PAIR_OK,
   RELAY_V2_REPLAY_RING_BYTES,
   RELAY_V2_RESUME_GRACE_MS,
   type RelayV2Cipher,
   RelayV2CryptoError,
   RelayV2ReplayRing,
+  sanitizeHttpHeaderValue,
+  truncateWsCloseReason,
   verifyResumeHelloProof,
   type MuxFrame,
   type MuxHeaders,
   type ResumeRejectReason,
 } from "./crypto.ts";
+import type { AccountConnectPairHandler } from "../account-connect-pair.ts";
 import {
   acceptsGzipEncoding,
   encodeWsMuxFrames,
@@ -96,7 +105,7 @@ function rawDataToBuffer(data: RawData): Buffer {
 export function isSafeRelativeBridgePath(path: string): boolean {
   if (typeof path !== "string" || path.length === 0 || path.length > 8192) return false;
   if (!path.startsWith("/") || path.startsWith("//")) return false;
-  if (/[\r\n\0\\]/u.test(path)) return false;
+  if (/[^\x21-\x7e]|[\\#]/u.test(path)) return false;
   try {
     const parsed = new URL(path, "http://127.0.0.1");
     return parsed.origin === "http://127.0.0.1" && parsed.pathname.startsWith("/");
@@ -129,7 +138,7 @@ function sanitizeRequestHeaders(
   const out: Record<string, string | string[]> = {};
   for (const [rawKey, value] of Object.entries(incoming)) {
     const key = rawKey.toLowerCase();
-    if (!key || /[\r\n\0]/u.test(key)) continue;
+    if (!isValidHttpToken(key)) continue;
     if (
       STRIPPED_REQUEST_HEADERS.has(key) ||
       extraHopByHop.has(key) ||
@@ -144,7 +153,9 @@ function sanitizeRequestHeaders(
       out[key] = rawLength.trim();
       continue;
     }
-    out[key] = value;
+    const sanitized = sanitizeHttpHeaderValue(value);
+    if (sanitized === undefined) continue;
+    out[key] = sanitized;
   }
   out.authorization = `Bearer ${authToken}`;
   out["x-forwarded-proto"] = "https";
@@ -533,14 +544,20 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
     }
 
     const headers = sanitizeRequestHeaders(head.headers, authToken, head.hasBody);
-    const req = httpRequest({
-      host: "127.0.0.1",
-      port,
-      method,
-      path: head.path,
-      headers,
-      agent: loopbackHttpAgent,
-    });
+    let req: ClientRequest;
+    try {
+      req = httpRequest({
+        host: "127.0.0.1",
+        port,
+        method,
+        path: head.path,
+        headers,
+        agent: loopbackHttpAgent,
+      });
+    } catch (error) {
+      sendStreamRst(streamId, error instanceof Error ? error.message : "invalid local request");
+      return;
+    }
     const entry: ActiveHttpStream = {
       req,
       ended: !head.hasBody,
@@ -656,16 +673,35 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
       return;
     }
 
-    const protocols = (open.protocols ?? []).filter((p) => p.length > 0 && !/[\r\n\0]/u.test(p));
-    const localWs = new WebSocket(`ws://127.0.0.1:${String(port)}${open.path}`, protocols, {
-      headers: {
-        authorization: `Bearer ${authToken}`,
-        "x-forwarded-proto": "https",
-        [RELAY_V2_BRIDGE_HEADER]: relayV2BridgeHeaderValue(),
-      },
-      followRedirects: false,
-      perMessageDeflate: false,
-    });
+    const protocols: string[] = [];
+    const seenProtocols = new Set<string>();
+    for (const protocol of open.protocols ?? []) {
+      if (!isValidHttpToken(protocol) || seenProtocols.has(protocol)) continue;
+      seenProtocols.add(protocol);
+      protocols.push(protocol);
+    }
+    let localWs: WebSocket;
+    try {
+      localWs = new WebSocket(`ws://127.0.0.1:${String(port)}${open.path}`, protocols, {
+        headers: {
+          authorization: `Bearer ${authToken}`,
+          "x-forwarded-proto": "https",
+          [RELAY_V2_BRIDGE_HEADER]: relayV2BridgeHeaderValue(),
+        },
+        followRedirects: false,
+        perMessageDeflate: false,
+      });
+    } catch (error) {
+      sendMux({
+        type: MUX_WS_CLOSE,
+        streamId,
+        code: 1008,
+        reason: truncateWsCloseReason(
+          error instanceof Error ? error.message : "invalid websocket request",
+        ),
+      });
+      return;
+    }
     const entry: ActiveWsStream = {
       ws: localWs,
       opened: false,
@@ -713,7 +749,7 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
         type: MUX_WS_CLOSE,
         streamId,
         code: isSendableWsCloseCode(code) ? code : 1000,
-        reason: reason.toString("utf8").slice(0, 123),
+        reason: truncateWsCloseReason(reason.toString("utf8")),
       });
     });
 
@@ -725,7 +761,7 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
         type: MUX_WS_CLOSE,
         streamId,
         code: 1011,
-        reason: (err.message || "local websocket error").slice(0, 123),
+        reason: truncateWsCloseReason(err.message || "local websocket error"),
       });
     });
   };
@@ -785,15 +821,16 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
         const assembled = entry.rxAssembler.push(frame);
         if (assembled.status === "incomplete") return;
         if (assembled.status === "error") {
+          const reason = truncateWsCloseReason(assembled.reason);
           if (entry.opened && entry.ws.readyState === WebSocket.OPEN) {
-            entry.ws.close(assembled.closeCode, assembled.reason.slice(0, 123));
+            entry.ws.close(assembled.closeCode, reason);
           } else {
             cleanupWsStream(frame.streamId);
             sendMux({
               type: MUX_WS_CLOSE,
               streamId: frame.streamId,
               code: isSendableWsCloseCode(assembled.closeCode) ? assembled.closeCode : 1002,
-              reason: assembled.reason.slice(0, 123),
+              reason,
             });
           }
           return;
@@ -820,7 +857,7 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
         wsStreams.delete(frame.streamId);
         if (entry.ws.readyState === WebSocket.OPEN) {
           if (isSendableWsCloseCode(frame.code)) {
-            entry.ws.close(frame.code, frame.reason.slice(0, 123));
+            entry.ws.close(frame.code, truncateWsCloseReason(frame.reason));
           } else {
             entry.ws.close();
           }
@@ -908,10 +945,21 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
         frame = cipher.decryptMuxFrame(rawBuf);
       } catch (error) {
         const code = error instanceof RelayV2CryptoError && error.code === "auth" ? 4401 : 4400;
-        teardown(code, error instanceof Error ? error.message.slice(0, 120) : "decrypt error");
+        teardown(
+          code,
+          truncateWsCloseReason(error instanceof Error ? error.message : "decrypt error"),
+        );
         return;
       }
-      handleMuxFrame(frame);
+      try {
+        handleMuxFrame(frame);
+      } catch (error) {
+        teardown(
+          4400,
+          truncateWsCloseReason(error instanceof Error ? error.message : "frame handler error"),
+        );
+        return;
+      }
       if (frame.type !== MUX_ACK && frame.type !== MUX_PING && frame.type !== MUX_PONG) {
         scheduleAck(rawBuf.length);
       }
@@ -1019,4 +1067,85 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
     },
     close: (code?: number, reason?: string) => teardown(code, reason),
   };
+}
+
+/**
+ * Handle a one-shot `0x07 PACKET_ACCOUNT_PAIR_HELLO` knock on a paired Relay v2 socket,
+ * replying with `0x08` (OK) or `0x09` (Error) and closing gracefully.
+ */
+export async function handleRelayV2AccountPairHandshake(options: {
+  ws: WebSocket;
+  frame: Buffer;
+  handleAccountPairHello?: AccountConnectPairHandler | undefined;
+}): Promise<void> {
+  const { ws, frame, handleAccountPairHello } = options;
+
+  const sendReplyAndClose = (
+    packetType: typeof PACKET_ACCOUNT_PAIR_OK | typeof PACKET_ACCOUNT_PAIR_ERROR,
+    body: unknown,
+  ): void => {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    let encoded: Buffer;
+    try {
+      encoded = encodeAccountPairPacket(packetType, body);
+    } catch {
+      ws.close(1011, "account-pair-encode-error");
+      return;
+    }
+    const closeTimer = setTimeout(() => {
+      if (ws.readyState === WebSocket.OPEN) ws.close(1000, "account-pair-done");
+    }, 1_000);
+    closeTimer.unref();
+    ws.send(encoded, { binary: true }, () => {
+      clearTimeout(closeTimer);
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.close(1000, "account-pair-done");
+      }
+    });
+  };
+
+  if (!handleAccountPairHello) {
+    sendReplyAndClose(PACKET_ACCOUNT_PAIR_ERROR, {
+      v: 1,
+      ok: false,
+      requestId: "",
+      code: "unsupported",
+      error: "Same-account direct connect is not available on this host",
+    });
+    return;
+  }
+
+  let parsedPayload: unknown;
+  try {
+    const decoded = decodeAccountPairPacket(frame);
+    if (decoded.type !== PACKET_ACCOUNT_PAIR_HELLO) {
+      throw new RelayV2CryptoError("format", "Expected PACKET_ACCOUNT_PAIR_HELLO");
+    }
+    parsedPayload = decoded.payload;
+  } catch {
+    sendReplyAndClose(PACKET_ACCOUNT_PAIR_ERROR, {
+      v: 1,
+      ok: false,
+      requestId: "",
+      code: "invalid_request",
+      error: "Invalid account pair frame",
+    });
+    return;
+  }
+
+  try {
+    const outcome = await handleAccountPairHello(parsedPayload);
+    sendReplyAndClose(
+      outcome.response.ok ? PACKET_ACCOUNT_PAIR_OK : PACKET_ACCOUNT_PAIR_ERROR,
+      outcome.response,
+    );
+  } catch (error) {
+    sendReplyAndClose(PACKET_ACCOUNT_PAIR_ERROR, {
+      v: 1,
+      ok: false,
+      requestId: "",
+      code: "internal_error",
+      error: error instanceof Error ? error.message : "Account pair handler failed",
+    });
+  }
 }

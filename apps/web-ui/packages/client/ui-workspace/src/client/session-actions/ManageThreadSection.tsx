@@ -1,6 +1,6 @@
 /** Dialogs and menu for creating, renaming, and deleting custom Thread sections. */
 import { useRef, useState } from "react";
-import { Ellipsis, SquarePen } from "lucide-react";
+import { MenuDotsIcon, PenNewSquareIcon } from "@solar-icons/react/linear";
 import {
   Button,
   IconEditOutlineRegular,
@@ -9,6 +9,7 @@ import {
   Menu,
   Modal,
   Tooltip,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { HostObservable, InjectFace, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type {
@@ -93,7 +94,7 @@ export function ThreadSectionActions({
           aria-expanded={open}
           onClick={() => setOpen(!open)}
         >
-          <Ellipsis size={14} strokeWidth={1.7} aria-hidden="true" />
+          <UiIcon icon={MenuDotsIcon} size={14} />
         </button>
       }
     />
@@ -122,7 +123,7 @@ export function ThreadSectionNewSessionButton({
         aria-label={ariaLabel}
         onClick={() => onStart(section.id)}
       >
-        <SquarePen size={14} strokeWidth={1.7} aria-hidden="true" />
+        <UiIcon icon={PenNewSquareIcon} size={14} />
       </button>
     </Tooltip>
   );
@@ -318,7 +319,7 @@ function DeleteSectionConfirm({
             {t("cancel")}
           </Button>
           <Button
-            variant="outline"
+            variant="primary"
             className={css.deleteAction}
             disabled={deleting}
             onClick={() => void confirm()}

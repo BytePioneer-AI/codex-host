@@ -1,16 +1,4 @@
-import {
-  harnessIdSchema,
-  type CodexInstallationState,
-  type CodexStatusResult,
-  type CodexhostError,
-  type HarnessAuthParams,
-  type HarnessAuthStatus,
-  type HarnessEnablementGetResult,
-  type HarnessEnablementSetResult,
-  type HarnessInstallationState,
-  type HarnessLaunchSettings,
-  type HarnessPluginDescriptor,
-} from "@codexhost/shared-contracts";
+import { harnessIdSchema, type HarnessPluginDescriptor } from "@codexhost/shared-contracts";
 
 import {
   getAgentGroupPreferenceStore,
@@ -25,9 +13,16 @@ import type {
 } from "../agent-selection-state.js";
 import { rendererAgentLabel } from "../renderer-agent-icon.js";
 import type { RemoteConnectionsControl } from "../remote-connections-control.js";
-import type { RendererAdapterStatus } from "../versioned-renderer-adapter.js";
 import { createConnectionEnablementSwitch } from "./connection-enablement.js";
 import {
+  connectionGuidanceCode,
+  connectionGuidanceStatusLabel,
+  createConnectionGuidanceCard,
+  isConnectionGuidanceError,
+} from "./connection-guidance.js";
+import {
+  connectionDiagnosticText,
+  connectionItemGuidanceCode,
   connectionStatusLabel,
   connectionStatusTone,
   createConnectionIdentityIcon,
@@ -45,13 +40,21 @@ import {
 } from "./codex-engine-panel.js";
 import { createConnectionUpdates } from "./connection-updates.js";
 import { createConnectionVersions } from "./connection-versions.js";
-import type { CliInstallationCache } from "./cli-installation-cache.js";
+import { clearAccountsPageSnapshot } from "./accounts-cache.js";
+import * as connectionsCache from "./connections-cache.js";
+import type {
+  RendererConnectionDiagnostics,
+  RendererConnectionHostSnapshot,
+  RendererConnectionSnapshot,
+} from "./connection-diagnostics-types.js";
+import { refreshHarnessConnection } from "./connection-refresh.js";
 import type { RendererSettingsPageDefinition, RendererSettingsPageMountContext } from "./core.js";
+import { invalidateDelegationCatalogCache } from "./delegation-page.js";
 import { harnessInstallStore } from "./harness-install-store.js";
 import { harnessHasInstallCommands } from "./harness-installation-guides.js";
 import { createHarnessInstallationPanel } from "./harness-installation-panel.js";
 import {
-  createHarnessLaunchControls,
+  appendHarnessLaunchControls,
   type HarnessLaunchControls,
   type LaunchPathDraft,
 } from "./harness-launch-controls.js";
@@ -62,92 +65,13 @@ import type { RendererSettingsMessages } from "./localization.js";
 export const CODEXHOST_GITHUB_ISSUES_NEW_URL =
   "https://github.com/BytePioneer-AI/codex-host/issues/new";
 
-export interface RendererConnectionAgentSnapshot {
-  readonly agent: ExternalRendererAgent;
-  readonly plugin?: HarnessPluginDescriptor;
-  readonly availability: RendererAgentAvailability;
-  readonly error: CodexhostError | null;
-  readonly webUiAvailable?: true;
-}
-
-export interface RendererConnectionCodexSnapshot {
-  readonly availability: RendererAgentAvailability;
-  readonly status: CodexStatusResult | null;
-  readonly error: CodexhostError | null;
-  readonly legacyFallback?: boolean;
-}
-
-export interface RendererConnectionHostSnapshot {
-  readonly hostId: string;
-  readonly active: boolean;
-  readonly codex?: RendererConnectionCodexSnapshot;
-  readonly agents: readonly RendererConnectionAgentSnapshot[];
-  readonly directoryError?: string;
-  readonly directoryUnsupported?: boolean;
-  readonly enablement?: HarnessEnablementGetResult;
-}
-
-export interface RendererConnectionSnapshot {
-  readonly adapter: RendererAdapterStatus;
-  readonly hosts: readonly RendererConnectionHostSnapshot[];
-}
-
-export interface RendererConnectionDiagnostics {
-  snapshot(): RendererConnectionSnapshot;
-  /** With a Host, wait for existing diagnostics and start a fresh post-mutation inspection. */
-  refresh(hostId?: string, credentialAccess?: "retry"): Promise<void>;
-  setHarnessEnabled?(
-    hostId: string,
-    agent: ExternalRendererAgent,
-    enabled: boolean,
-  ): Promise<HarnessEnablementSetResult | undefined>;
-  openWebUi?(hostId: string, agent: ExternalRendererAgent): Promise<void>;
-  installation?(
-    hostId: string,
-    agent: ExternalRendererAgent,
-    action: "check" | "update" | "install",
-    confirmedVersion?: string,
-  ): Promise<HarnessInstallationState>;
-  refreshCodex?(hostId: string): Promise<void>;
-  codexInstallation?(
-    hostId: string,
-    action: "check" | "install" | "update",
-    confirmedVersion?: string,
-  ): Promise<CodexInstallationState>;
-  readonly installationCache?: CliInstallationCache | undefined;
-  harnessAuth?(hostId: string, params: HarnessAuthParams): Promise<HarnessAuthStatus>;
-  getLaunchSettings?(hostId: string, agent: ExternalRendererAgent): Promise<HarnessLaunchSettings>;
-  setLaunchSettings?(
-    hostId: string,
-    agent: ExternalRendererAgent,
-    path: string | null,
-  ): Promise<HarnessLaunchSettings>;
-  subscribe(listener: () => void): () => void;
-}
-
-function diagnosticText(
-  hostId: string,
-  item: Pick<ConnectionListItem, "name" | "availability" | "error">,
-): string {
-  const error = item.error;
-  return [
-    "codexhost connection diagnostics",
-    `host: ${hostId}`,
-    `agent: ${item.name}`,
-    `status: ${item.availability}`,
-    ...(error
-      ? [
-          `error.code: ${error.code}`,
-          `error.message: ${error.message}`,
-          `retryable: ${error.retryable}`,
-          ...(error.stage ? [`stage: ${error.stage}`] : []),
-          ...(error.durationMs !== undefined ? [`durationMs: ${error.durationMs}`] : []),
-          ...(error.diagnostic ? [`diagnostic: ${error.diagnostic}`] : []),
-          ...(error.stderrTail ? [`stderr:\n${error.stderrTail}`] : []),
-        ]
-      : []),
-  ].join("\n");
-}
+export type {
+  RendererConnectionAgentSnapshot,
+  RendererConnectionCodexSnapshot,
+  RendererConnectionDiagnostics,
+  RendererConnectionHostSnapshot,
+  RendererConnectionSnapshot,
+} from "./connection-diagnostics-types.js";
 
 function setCopyButtonLabel(button: HTMLButtonElement, label: string): void {
   button.replaceChildren(createRendererSettingsIcon("copy", 16), label);
@@ -299,24 +223,23 @@ function createInspectorHeader(
   }
   const status = document.createElement("span");
   status.className = "settings-connection-row__status";
-  status.dataset.connectionTone = connectionStatusTone(item.availability, item.error !== null);
+  const guidanceCode = connectionItemGuidanceCode(item);
+  status.dataset.connectionTone = guidanceCode
+    ? "guidance"
+    : connectionStatusTone(item.availability, item.error);
   status.textContent =
     item.codexSnapshot?.status?.status === "outdated"
       ? messages.codexEngine.statusOutdated.replace(
           "{minimum}",
           item.codexSnapshot.status.minimumVersion,
         )
-      : item.error?.code === "authenticationRequired"
-        ? messages.connectionLoginRequired
-        : item.error?.code === "configurationRequired"
-          ? messages.connectionConfigurationRequired
-          : (item.agentSnapshot || item.codexSnapshot) &&
-              item.availability === "ready" &&
-              !item.error
-            ? item.codexSnapshot
-              ? messages.codexEngine.statusReady
-              : messages.connectionStatusConnected
-            : connectionStatusLabel(item.availability, messages, item.error !== null);
+      : guidanceCode
+        ? connectionGuidanceStatusLabel(guidanceCode, messages)
+        : (item.agentSnapshot || item.codexSnapshot) && item.availability === "ready" && !item.error
+          ? item.codexSnapshot
+            ? messages.codexEngine.statusReady
+            : messages.connectionStatusConnected
+          : connectionStatusLabel(item.availability, messages, item.error !== null);
   header.append(identity, status);
   return header;
 }
@@ -327,6 +250,7 @@ function inspectorRenderSignature(
   messages: RendererSettingsMessages,
   diagnostics: RendererConnectionDiagnostics | null,
   codexVersionPanel?: CodexEngineVersionPanel,
+  authPanelUnavailable = false,
 ): string {
   if (item.codexSnapshot) {
     return JSON.stringify([
@@ -368,7 +292,8 @@ function inspectorRenderSignature(
     Boolean(item.openWebUi),
     hasLaunchControls,
     hasAuthPanel,
-    item.error ? diagnosticText(hostId, item) : "",
+    authPanelUnavailable,
+    item.error ? connectionDiagnosticText(hostId, item) : "",
     Boolean(item.enablement),
     item.restartToRelease,
     item.enablementReadOnly,
@@ -386,11 +311,7 @@ function shouldMountHarnessAuthPanel(
   if (item.availability === "disabled") return false;
   if (item.agentSnapshot.availability === "notInstalled") return false;
   if (item.error) {
-    return (
-      item.error.code === "authenticationRequired" ||
-      item.error.code === "configurationRequired" ||
-      item.error.code === "credentialAccessRequired"
-    );
+    return isConnectionGuidanceError(item.error);
   }
   return item.agentSnapshot.availability === "ready";
 }
@@ -455,8 +376,8 @@ function renderConnectionInspector(
     body.append(error);
   }
   const notice = item.agentSnapshot?.plugin?.notice;
-  if (notice) {
-    const compatibility = document.createElement("p");
+  const compatibility = notice && document.createElement("p");
+  if (notice && compatibility) {
     compatibility.className = "settings-connection-compatibility";
     compatibility.textContent = notice[messages.locale] ?? notice.en;
     body.append(compatibility);
@@ -500,61 +421,72 @@ function renderConnectionInspector(
     });
     body.append(check);
   } else if (item.error) {
-    const summary = document.createElement("div");
-    summary.className = "settings-connection-error-summary";
-    const title = document.createElement("strong");
-    const needsLogin = item.error.code === "authenticationRequired";
-    const needsConfiguration = item.error.code === "configurationRequired";
-    title.textContent = needsLogin
-      ? messages.connectionLoginRequired
-      : needsConfiguration
-        ? messages.connectionConfigurationRequired
-        : messages.connectionErrorTitle;
-    const description = document.createElement("p");
-    description.textContent = needsLogin
-      ? messages.connectionLoginDescription
-      : needsConfiguration
-        ? messages.connectionConfigurationDescription
-        : item.error.message;
-    summary.append(title, description);
+    const guidanceCode = connectionGuidanceCode(item.error);
+    if (guidanceCode) {
+      if (authPanelElement && !authPanelElement.hidden) {
+        if (guidanceCode === "configurationRequired" && item.error.message.trim()) {
+          const note = document.createElement("p");
+          note.className = "settings-connection-guidance-note";
+          note.setAttribute("role", "note");
+          note.textContent = item.error.message;
+          body.append(note);
+        }
+        body.append(authPanelElement);
+      } else {
+        body.append(
+          createConnectionGuidanceCard(document, messages, {
+            code: guidanceCode,
+            onRecheck: refresh,
+            diagnosticText: connectionDiagnosticText(hostId, item),
+          }),
+        );
+      }
+    } else {
+      const summary = document.createElement("div");
+      summary.className = "settings-connection-error-summary";
+      const title = document.createElement("strong");
+      title.textContent = messages.connectionErrorTitle;
+      const description = document.createElement("p");
+      description.textContent = item.error.message;
+      summary.append(title, description);
 
-    const logHeader = document.createElement("div");
-    logHeader.className = "settings-connection-error-log-header";
-    const logTitle = document.createElement("strong");
-    logTitle.textContent = messages.connectionErrorLog;
-    const copy = document.createElement("button");
-    copy.type = "button";
-    copy.className = "settings-command-button settings-command-button--secondary";
-    setCopyButtonLabel(copy, messages.connectionCopyDetails);
-    const report = diagnosticText(hostId, item);
-    copy.addEventListener("click", () => {
-      copyDiagnosticsToClipboard(document, copy, report, messages, messages.connectionCopyDetails);
-    });
-    logHeader.append(logTitle, copy);
-    const log = document.createElement("pre");
-    log.className = "settings-connection-stderr";
-    log.textContent = report;
+      const logHeader = document.createElement("div");
+      logHeader.className = "settings-connection-error-log-header";
+      const logTitle = document.createElement("strong");
+      logTitle.textContent = messages.connectionErrorLog;
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.className = "settings-command-button settings-command-button--secondary";
+      setCopyButtonLabel(copy, messages.connectionCopyDetails);
+      const report = connectionDiagnosticText(hostId, item);
+      copy.addEventListener("click", () => {
+        copyDiagnosticsToClipboard(
+          document,
+          copy,
+          report,
+          messages,
+          messages.connectionCopyDetails,
+        );
+      });
+      logHeader.append(logTitle, copy);
+      const log = document.createElement("pre");
+      log.className = "settings-connection-stderr";
+      log.textContent = report;
 
-    const actions = document.createElement("div");
-    actions.className = "settings-connection-error-actions";
-    const issue = document.createElement("a");
-    issue.className = "settings-command-button settings-command-button--secondary";
-    issue.href = CODEXHOST_GITHUB_ISSUES_NEW_URL;
-    issue.target = "_blank";
-    issue.rel = "noopener noreferrer";
-    issue.append(messages.connectionOpenIssue, createRendererSettingsIcon("external-link", 14));
-    actions.append(issue);
-    const issueNote = document.createElement("p");
-    issueNote.className = "settings-connection-issue-note";
-    issueNote.textContent = messages.connectionIssueDescription;
-    body.append(summary);
-    if (
-      authPanelElement &&
-      (needsLogin || needsConfiguration || item.error.code === "credentialAccessRequired")
-    ) {
-      body.append(authPanelElement);
+      const actions = document.createElement("div");
+      actions.className = "settings-connection-error-actions";
+      const issue = document.createElement("a");
+      issue.className = "settings-command-button settings-command-button--secondary";
+      issue.href = CODEXHOST_GITHUB_ISSUES_NEW_URL;
+      issue.target = "_blank";
+      issue.rel = "noopener noreferrer";
+      issue.append(messages.connectionOpenIssue, createRendererSettingsIcon("external-link", 14));
+      actions.append(issue);
+      const issueNote = document.createElement("p");
+      issueNote.className = "settings-connection-issue-note";
+      issueNote.textContent = messages.connectionIssueDescription;
+      body.append(summary, logHeader, log, actions, issueNote);
     }
-    body.append(logHeader, log, actions, issueNote);
   } else {
     const status = document.createElement("div");
     status.className = "settings-connection-state-summary";
@@ -592,28 +524,24 @@ function renderConnectionInspector(
           });
       });
       body.append(open);
+      if (item.agentSnapshot?.agent === "deepseek-harness") {
+        const hint = document.createElement("p");
+        hint.className = "settings-connection-compatibility";
+        hint.textContent = messages.dshWebProviderHint;
+        body.append(hint);
+      }
     }
   }
 
-  let launchControls: HarnessLaunchControls | null = null;
-  const agent = item.agentSnapshot?.agent;
-  const getLaunchSettings = diagnostics?.getLaunchSettings?.bind(diagnostics);
-  const setLaunchSettings = diagnostics?.setLaunchSettings?.bind(diagnostics);
-  if (
-    hostId === "local" &&
-    agent &&
-    item.agentSnapshot?.plugin?.launchCommand &&
-    getLaunchSettings &&
-    setLaunchSettings
-  ) {
-    launchControls =
-      existingLaunchControls ??
-      createHarnessLaunchControls(document, messages, agent, {
-        get: (id = agent) => getLaunchSettings(hostId, id),
-        set: (path) => setLaunchSettings(hostId, agent, path),
-      });
-    body.append(launchControls.element);
-  }
+  const launchControls = appendHarnessLaunchControls(
+    body,
+    messages,
+    item,
+    hostId,
+    diagnostics,
+    existingLaunchControls,
+    compatibility ?? null,
+  );
   inspector.append(body);
   return launchControls;
 }
@@ -701,12 +629,7 @@ function connectionItems(
   ];
 }
 
-// Lets another surface (currently: the Agent picker's error indicator, see
-// renderer-agent-picker.ts) ask the Connections page to focus a specific
-// Agent's row the next time it mounts, instead of falling back to "the
-// first Agent that needs attention". Consumed once, then cleared — if the
-// requested Agent isn't present under whichever Host tab is selected by
-// default, this silently falls through to the existing fallback below.
+// Lets another surface ask Connections to focus an Agent row on next mount.
 let pendingFocusAgent: string | null = null;
 const pendingFocusListeners = new Set<() => void>();
 
@@ -884,7 +807,7 @@ export function createConnectionsSettingsPage(
         context.content,
         messages,
         context.signal,
-        diagnostics,
+        connectionsCache.boundConnectionsProbeDiagnostics(diagnostics),
         scheduleRender,
       );
       const codexVersions = createCodexEngineVersions(
@@ -1049,56 +972,68 @@ export function createConnectionsSettingsPage(
       bindMoreDropTarget(groupDisclosure.element);
       bindMoreDropTarget(moreZone);
 
-      const runRefresh = (): void => {
+      const runRefresh = (targetHostId?: string, targetAgent?: ExternalRendererAgent): void => {
         if (pending || !diagnostics) return;
         pending = true;
         refresh.disabled = true;
+        invalidateDelegationCatalogCache(document);
         refresh.replaceChildren(
           createRendererSettingsIcon("diagnose", 16),
           messages.connectionRefreshing,
         );
-        void context.runLatest(() => diagnostics.refresh(undefined, "retry"), {
-          success() {
-            installs?.clearErrors();
-            pending = false;
-            renderedInspector = null;
-            refresh.disabled = false;
-            refresh.replaceChildren(
-              createRendererSettingsIcon("diagnose", 16),
-              messages.connectionRefresh,
-            );
-            diagnostics.installationCache?.invalidateAll();
-            versions.invalidateAll();
-            codexVersions.invalidateAll();
-            render(diagnostics.snapshot());
-          },
-          failure(error) {
-            pending = false;
-            renderedInspector = null;
-            refresh.disabled = false;
-            refresh.replaceChildren(
-              createRendererSettingsIcon("diagnose", 16),
-              messages.connectionRefresh,
-            );
-            const snapshot = diagnostics.snapshot();
-            render({
-              ...snapshot,
-              hosts: snapshot.hosts.map((host) => ({
-                ...host,
-                agents: host.agents.map((agent) => ({
-                  ...agent,
-                  availability: "error",
-                  error: {
-                    code: "internalError",
-                    message: error instanceof Error ? error.message : String(error),
-                    retryable: true,
-                    stage: "request",
-                  },
+        const target =
+          targetHostId !== undefined && targetAgent !== undefined
+            ? { hostId: targetHostId, agent: targetAgent }
+            : null;
+        void context.runLatest(
+          () =>
+            target
+              ? refreshHarnessConnection(diagnostics, target.hostId, target.agent, "retry")
+              : diagnostics.refresh(undefined, "retry"),
+          {
+            success() {
+              installs?.clearErrors();
+              pending = false;
+              renderedInspector = null;
+              refresh.disabled = false;
+              refresh.replaceChildren(
+                createRendererSettingsIcon("diagnose", 16),
+                messages.connectionRefresh,
+              );
+              diagnostics.installationCache?.invalidateAll();
+              invalidateDelegationCatalogCache(document);
+              versions.invalidateAll();
+              codexVersions.invalidateAll();
+              render(diagnostics.snapshot());
+            },
+            failure(error) {
+              pending = false;
+              renderedInspector = null;
+              refresh.disabled = false;
+              refresh.replaceChildren(
+                createRendererSettingsIcon("diagnose", 16),
+                messages.connectionRefresh,
+              );
+              const snapshot = diagnostics.snapshot();
+              render({
+                ...snapshot,
+                hosts: snapshot.hosts.map((host) => ({
+                  ...host,
+                  agents: host.agents.map((agent) => ({
+                    ...agent,
+                    availability: "error",
+                    error: {
+                      code: "internalError",
+                      message: error instanceof Error ? error.message : String(error),
+                      retryable: true,
+                      stage: "request",
+                    },
+                  })),
                 })),
-              })),
-            });
+              });
+            },
           },
-        });
+        );
       };
 
       const syncSelectedInspector = (hostId: string, item: ConnectionListItem): void => {
@@ -1107,12 +1042,18 @@ export function createConnectionsSettingsPage(
           item.codexSnapshot && item.version
             ? (item.version as CodexEngineVersionPanel)
             : undefined;
+        const currentAuthUnavailable = Boolean(
+          authPanel?.hostId === hostId &&
+          authPanel.itemKey === item.key &&
+          authPanel.handle.element.hidden,
+        );
         const signature = inspectorRenderSignature(
           hostId,
           item,
           messages,
           currentDiagnostics,
           codexVersionPanel,
+          currentAuthUnavailable,
         );
         const versionElement = item.version?.element ?? null;
         if (
@@ -1139,9 +1080,7 @@ export function createConnectionsSettingsPage(
         if (shouldMountHarnessAuthPanel(item, currentDiagnostics) && item.agentSnapshot) {
           const parsedHarnessId = harnessIdSchema.safeParse(item.agentSnapshot.agent);
           if (parsedHarnessId.success) {
-            if (authPanel?.hostId === hostId && authPanel.itemKey === item.key) {
-              authPanelElement = authPanel.handle.element;
-            } else {
+            if (authPanel?.hostId !== hostId || authPanel.itemKey !== item.key) {
               disposeAuthPanel();
               const panelController = new AbortController();
               const authFn = currentDiagnostics?.harnessAuth?.bind(currentDiagnostics);
@@ -1161,8 +1100,16 @@ export function createConnectionsSettingsPage(
                   harnessName: item.name,
                   ...(item.agentSnapshot.plugin ? { plugin: item.agentSnapshot.plugin } : {}),
                   compact: true,
+                  onUnavailable: scheduleRender,
                   onAuthChanged: () => {
-                    void currentDiagnostics?.refresh(hostId, "retry").catch(() => undefined);
+                    clearAccountsPageSnapshot(document);
+                    invalidateDelegationCatalogCache(document, parsedHarnessId.data);
+                    void refreshHarnessConnection(
+                      currentDiagnostics,
+                      hostId,
+                      parsedHarnessId.data,
+                      "retry",
+                    ).catch(() => undefined);
                   },
                 },
               );
@@ -1172,9 +1119,18 @@ export function createConnectionsSettingsPage(
                 handle,
                 controller: panelController,
               };
-              authPanelElement = handle.element;
               void handle.refresh();
             }
+            if (parsedHarnessId.data === "muse-app") {
+              authPanel.handle.setSignInRecovery(
+                item.error?.code === "authenticationRequired"
+                  ? item.error.retryable
+                    ? "recheck"
+                    : "relogin"
+                  : null,
+              );
+            }
+            authPanelElement = authPanel.handle.element;
           } else {
             disposeAuthPanel();
           }
@@ -1196,11 +1152,16 @@ export function createConnectionsSettingsPage(
           currentDiagnostics,
           existing,
           authPanelElement,
-          runRefresh,
+          () => {
+            const agent = item.agentSnapshot?.agent;
+            if (agent) runRefresh(hostId, agent);
+            else runRefresh();
+          },
           codexVersionPanel,
           () => {
             if (currentDiagnostics?.refreshCodex) {
               codexVersionPanel?.invalidate();
+              invalidateDelegationCatalogCache(document, "codex");
               void currentDiagnostics
                 .refreshCodex(hostId)
                 .then(() => codexVersionPanel?.check({ force: true }))
@@ -1218,10 +1179,25 @@ export function createConnectionsSettingsPage(
         }
         if (restoreSwitchFocus) inspectorSwitch?.input.focus();
         if (versionElement) inspector.append(versionElement);
-        renderedInspector = { signature, versionElement };
+        const finalAuthUnavailable = Boolean(authPanelElement?.hidden);
+        renderedInspector = {
+          signature:
+            finalAuthUnavailable === currentAuthUnavailable
+              ? signature
+              : inspectorRenderSignature(
+                  hostId,
+                  item,
+                  messages,
+                  currentDiagnostics,
+                  codexVersionPanel,
+                  finalAuthUnavailable,
+                ),
+          versionElement,
+        };
       };
 
-      const render = (snapshot: RendererConnectionSnapshot | null): void => {
+      const render = (input: RendererConnectionSnapshot | null): void => {
+        const snapshot = connectionsCache.resolveConnectionsSnapshot(document, input);
         latestSnapshot = snapshot;
         if (!snapshot) {
           renderedHostId = null;
@@ -1463,8 +1439,10 @@ export function createConnectionsSettingsPage(
           }
         }
 
+        const isRealFailureItem = (item: ConnectionListItem): boolean =>
+          item.error !== null && !isConnectionGuidanceError(item.error);
         const isMoreRealError = (item: ConnectionListItem): boolean =>
-          rawItemAvailability(item) !== "notInstalled" && item.error !== null;
+          rawItemAvailability(item) !== "notInstalled" && isRealFailureItem(item);
         const hostPrefix = `${selectedHost.hostId}:`;
         const activeHostMoreErrorKeys = new Set<string>();
         for (const item of moreItems) {
@@ -1485,9 +1463,7 @@ export function createConnectionsSettingsPage(
         }
 
         if (!items.some((item) => item.key === selectedItemKey)) {
-          const visibleErrorItem = [...pinnedItems, ...mainItems].find(
-            (item) => item.error !== null,
-          );
+          const visibleErrorItem = [...pinnedItems, ...mainItems].find(isRealFailureItem);
           const moreErrorItem = visibleErrorItem ? undefined : moreItems.find(isMoreRealError);
           if (moreErrorItem) {
             moreOpen = true;
@@ -1763,7 +1739,7 @@ export function createConnectionsSettingsPage(
           unsubscribeGroup();
         };
       }
-      refresh.addEventListener("click", runRefresh);
+      refresh.addEventListener("click", () => runRefresh());
       const unsubscribe = diagnostics.subscribe(scheduleRender);
       const unsubscribeInstalls = installs?.subscribe(scheduleRender);
       return () => {

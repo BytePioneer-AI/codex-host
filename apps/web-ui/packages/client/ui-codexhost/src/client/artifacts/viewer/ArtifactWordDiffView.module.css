@@ -1,0 +1,376 @@
+/* Editorial rich-text word-level diff view with semantic typography, GFM tables, and subtle gutter bars. */
+
+.paper {
+  --artifact-diff-ink: color-mix(
+    in oklab,
+    var(--dsw-alias-label-primary) 84%,
+    var(--dsw-alias-bg-base)
+  );
+  width: 100%;
+  max-width: 744px;
+  margin: 0 auto;
+  padding: 20px 12px 64px 20px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: var(--artifact-diff-ink);
+}
+
+.block {
+  position: relative;
+  margin: 0;
+  font-size: calc(var(--dsh-content-font-size, var(--dsw-font-s-14-font-size)) + 1px);
+  line-height: 1.82;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--artifact-diff-ink);
+}
+
+.block strong {
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* Soft 2.5px left change indicator bar aligned in the outer gutter for modified/added/removed blocks. */
+.blockModified::before,
+.blockAdded::before,
+.blockRemoved::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: -13px;
+  width: 2.5px;
+  border-radius: var(--dsw-radius-pill);
+  pointer-events: none;
+}
+
+.blockModified::before {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 68%, transparent);
+}
+
+.blockAdded::before {
+  background: var(--dsw-alias-file-diff-added-marker);
+}
+
+.blockRemoved::before {
+  background: var(--dsw-alias-file-diff-deleted-marker);
+}
+
+.blockAdded {
+  padding: 6px 12px;
+  border-radius: var(--dsw-radius-sm);
+  background: color-mix(in srgb, var(--dsw-alias-file-diff-added-bg) 52%, transparent);
+}
+
+.blockRemoved {
+  padding: 6px 12px;
+  border-radius: var(--dsw-radius-sm);
+  background: color-mix(in srgb, var(--dsw-alias-file-diff-deleted-bg) 52%, transparent);
+}
+
+/* Avoid double-stacked diff tint inside whole-block added/removed paragraphs. */
+.blockAdded .added,
+.blockRemoved .removed {
+  background: transparent;
+  padding: 0;
+}
+
+.heading1 {
+  margin-top: 12px;
+  font-size: calc(var(--dsw-font-xl-24-font-size) + 2px);
+  line-height: 1.3;
+  font-weight: 650;
+  letter-spacing: var(--dsw-tracking-heading);
+  color: var(--dsw-alias-label-primary);
+}
+
+.heading2 {
+  margin-top: 18px;
+  font-size: var(--dsw-font-l-20-font-size);
+  line-height: 1.38;
+  font-weight: 600;
+  letter-spacing: var(--dsw-tracking-heading);
+  color: var(--dsw-alias-label-primary);
+}
+
+.heading3 {
+  margin-top: 12px;
+  font-size: var(--dsw-font-base-16-font-size);
+  line-height: 1.45;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.heading4 {
+  margin-top: 8px;
+  font-size: calc(var(--dsh-content-font-size, var(--dsw-font-s-14-font-size)) + 1px);
+  line-height: 1.5;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.blockquote {
+  padding: 4px 0 4px 16px;
+  border-left: 2px solid var(--dsw-alias-border-l3);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.blockquote.blockAdded,
+.blockquote.blockRemoved {
+  padding: 6px 12px 6px 16px;
+}
+
+.codeBlock {
+  padding: 12px 14px;
+  border-radius: var(--dsw-radius-md);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-markdown-code-block);
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: 1.6;
+  font-variant-ligatures: none;
+  overflow-x: auto;
+}
+
+.inlineCode {
+  padding: 1px 5px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-markdown-inline-code);
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xs-13-font-size);
+  font-variant-ligatures: none;
+}
+
+.inlineLink {
+  color: var(--dsw-alias-link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.thematicBreak {
+  width: 100%;
+  border: none;
+  height: var(--dsw-hairline-width);
+  background: var(--dsw-alias-border-l1);
+  margin: 12px 0;
+}
+
+/* Lists */
+.listBlock {
+  padding-left: 22px;
+  white-space: normal;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.listBlock.blockAdded,
+.listBlock.blockRemoved {
+  padding: 8px 12px 8px 30px;
+  cursor: pointer;
+}
+
+.listBlockActive {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
+}
+
+.listItem {
+  margin-left: calc(var(--list-depth, 0) * 18px);
+  line-height: 1.78;
+}
+
+.listItem::marker {
+  color: var(--dsw-alias-label-tertiary);
+  font-weight: 500;
+}
+
+.listItemAdded {
+  padding: 2px 6px;
+  border-radius: var(--dsw-radius-xs);
+  background: color-mix(in srgb, var(--dsw-alias-file-diff-added-bg) 48%, transparent);
+}
+
+.listItemRemoved {
+  padding: 2px 6px;
+  border-radius: var(--dsw-radius-xs);
+  background: color-mix(in srgb, var(--dsw-alias-file-diff-deleted-bg) 48%, transparent);
+}
+
+.listItemAdded .added,
+.listItemRemoved .removed {
+  background: transparent;
+  padding: 0;
+}
+
+/* GFM Tables */
+.tableBlock {
+  white-space: normal;
+  padding: 0;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.tableBlock.blockAdded,
+.tableBlock.blockRemoved {
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.tableBlockActive {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
+}
+
+.tableScroll {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: var(--dsw-radius-sm);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-base);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: 1.55;
+  text-align: left;
+}
+
+.tableHeadRow {
+  background: var(--dsw-specific-sidebar-fill);
+}
+
+.tableHeaderCell,
+.tableCell {
+  padding: 8px 12px;
+  vertical-align: top;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  border-right: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  color: var(--artifact-diff-ink);
+}
+
+.tableHeaderCell {
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  border-bottom-color: var(--dsw-alias-border-l2);
+}
+
+.tableHeaderCell:last-child,
+.tableCell:last-child {
+  border-right: none;
+}
+
+.tableRow:last-child .tableCell {
+  border-bottom: none;
+}
+
+.tableCellAdded {
+  background: color-mix(in srgb, var(--dsw-alias-file-diff-added-bg) 72%, transparent);
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.tableCellRemoved {
+  background: color-mix(in srgb, var(--dsw-alias-file-diff-deleted-bg) 72%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.tableCellModified {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 5%, transparent);
+}
+
+.tableCellEmpty {
+  background: color-mix(in srgb, var(--dsw-alias-border-l1) 45%, transparent);
+}
+
+.tableInteractiveCell,
+.tableInteractiveRow {
+  cursor: pointer;
+}
+
+.tableCellActive {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: -2px;
+}
+
+.tableRowActive {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: -2px;
+}
+
+.cellInsText {
+  text-decoration: none;
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.cellDelText {
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* Inline word-level diff highlights */
+.changeGroup {
+  border-radius: var(--dsw-radius-xs);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition:
+    outline-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
+  cursor: pointer;
+}
+
+.changeGroupActive {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
+}
+
+.added {
+  background: var(--dsw-alias-file-diff-added-bg);
+  color: var(--dsw-alias-state-success-primary);
+  text-decoration: none;
+  padding: 1px 3px;
+  border-radius: var(--dsw-radius-xs);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.removed {
+  background: var(--dsw-alias-file-diff-deleted-bg);
+  color: var(--dsw-alias-state-error-primary);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+  padding: 1px 3px;
+  border-radius: var(--dsw-radius-xs);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+@media (max-width: 600px) {
+  .paper {
+    padding: 12px 4px 48px 14px;
+  }
+
+  .blockModified::before,
+  .blockAdded::before,
+  .blockRemoved::before {
+    left: -10px;
+  }
+
+  .tableHeaderCell,
+  .tableCell {
+    padding: 6px 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .changeGroup {
+    transition: none;
+  }
+}

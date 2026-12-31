@@ -5,6 +5,7 @@
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { isPreOptimizedImageFile } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   GROUP_ATTACHMENT_RPC_MAX_BYTES,
   GROUPS_ADD_MEMBER_METHOD,
@@ -275,8 +276,11 @@ const IMAGE_EXT_TO_MIME: Readonly<Record<string, string>> = {
   ".webp": "image/webp",
   ".gif": "image/gif",
 };
-const MOBILE_PHOTO_MAX_EDGE = 2048;
-const MOBILE_PHOTO_COMPRESS_BYTES = 1.5 * 1024 * 1024;
+const GROUP_PHOTO_MAX_LONG_EDGE = 8192;
+const GROUP_PHOTO_PIXEL_BUDGET = 6_600_000;
+const GROUP_PHOTO_COMPRESS_BYTES = 4 * 1024 * 1024;
+const GROUP_JPEG_QUALITY = 0.92;
+const GROUP_WEBP_QUALITY = 0.94;
 
 function resolveDeclaredImageMime(file: File): string | undefined {
   const raw = file.type.trim().toLowerCase();
@@ -293,19 +297,15 @@ function resolveImageMime(file: File): string | undefined {
   return undefined;
 }
 
-// Multiple of 3 so every non-final chunk encodes without intermediate `=` padding.
-const BASE64_CHUNK_BYTES = 30_720;
+// Multiple of 3 and safely below V8's Function.prototype.apply argument cap.
+const BASE64_CHUNK_BYTES = 15_360;
 
 export function bytesToBase64(bytes: Uint8Array): string {
   if (bytes.byteLength === 0) return "";
   const parts: string[] = [];
   for (let offset = 0; offset < bytes.byteLength; offset += BASE64_CHUNK_BYTES) {
-    const end = Math.min(offset + BASE64_CHUNK_BYTES, bytes.byteLength);
-    let binary = "";
-    for (let index = offset; index < end; index += 1) {
-      binary += String.fromCharCode(bytes[index]!);
-    }
-    parts.push(btoa(binary));
+    const chunk = bytes.subarray(offset, Math.min(offset + BASE64_CHUNK_BYTES, bytes.byteLength));
+    parts.push(btoa(String.fromCharCode.apply(null, chunk as unknown as number[])));
   }
   return parts.join("");
 }
@@ -344,43 +344,114 @@ async function readBlobBytes(blob: Blob, signal?: AbortSignal): Promise<Uint8Arr
   });
 }
 
+async function encodeGroupCanvasBlob(
+  canvas: OffscreenCanvas | HTMLCanvasElement,
+  mime: string,
+  quality?: number,
+): Promise<Blob | null> {
+  try {
+    if ("convertToBlob" in canvas && typeof canvas.convertToBlob === "function") {
+      return await canvas.convertToBlob(
+        quality === undefined ? { type: mime } : { type: mime, quality },
+      );
+    }
+    const htmlCanvas = canvas as HTMLCanvasElement;
+    return await new Promise<Blob | null>((resolve) => htmlCanvas.toBlob(resolve, mime, quality));
+  } catch {
+    return null;
+  }
+}
+
 async function prepareImageForUpload(
   file: File,
 ): Promise<{ readonly file: File; readonly mime?: string }> {
   const rawType = file.type.trim().toLowerCase();
   const knownMime = resolveImageMime(file);
-  const isConvertible =
-    rawType === "image/heic" ||
-    rawType === "image/heif" ||
-    /\.(?:heic|heif)$/iu.test(file.name) ||
-    ((knownMime === "image/jpeg" || knownMime === "image/png" || knownMime === "image/webp") &&
-      file.size > MOBILE_PHOTO_COMPRESS_BYTES);
+  if (isPreOptimizedImageFile(file) && file.size <= GROUP_ATTACHMENT_RPC_MAX_BYTES) {
+    return knownMime ? { file, mime: knownMime } : { file };
+  }
+  const isHeic =
+    rawType === "image/heic" || rawType === "image/heif" || /\.(?:heic|heif)$/iu.test(file.name);
+  const isPhotoMime =
+    knownMime === "image/jpeg" || knownMime === "image/png" || knownMime === "image/webp";
+  const isConvertible = isHeic || isPhotoMime;
 
   if (!isConvertible || typeof createImageBitmap !== "function") {
     return knownMime ? { file, mime: knownMime } : { file };
   }
   let bitmap: ImageBitmap | null = null;
+  let canvas: OffscreenCanvas | HTMLCanvasElement | null = null;
   try {
-    bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, MOBILE_PHOTO_MAX_EDGE / Math.max(bitmap.width, bitmap.height, 1));
-    const width = Math.max(1, Math.round(bitmap.width * scale));
-    const height = Math.max(1, Math.round(bitmap.height * scale));
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return knownMime ? { file, mime: knownMime } : { file };
-    ctx.drawImage(bitmap, 0, 0, width, height);
-    const targetMime = knownMime === "image/png" ? "image/png" : "image/jpeg";
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, targetMime, targetMime === "image/jpeg" ? 0.85 : undefined),
-    );
-    canvas.width = 0;
-    canvas.height = 0;
-    if (!blob || blob.size === 0 || (knownMime !== undefined && blob.size >= file.size)) {
+    bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+    const longest = Math.max(bitmap.width, bitmap.height, 1);
+    const pixels = Math.max(1, bitmap.width * bitmap.height);
+    let scale = 1;
+    if (longest > GROUP_PHOTO_MAX_LONG_EDGE) {
+      scale = Math.min(scale, GROUP_PHOTO_MAX_LONG_EDGE / longest);
+    }
+    if (pixels > GROUP_PHOTO_PIXEL_BUDGET) {
+      scale = Math.min(scale, Math.sqrt(GROUP_PHOTO_PIXEL_BUDGET / pixels));
+    }
+    if (!isHeic && scale >= 1 && file.size <= GROUP_PHOTO_COMPRESS_BYTES) {
       return knownMime ? { file, mime: knownMime } : { file };
     }
-    const nextExt = targetMime === "image/png" ? ".png" : ".jpg";
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    if (
+      typeof OffscreenCanvas === "function" &&
+      typeof OffscreenCanvas.prototype.convertToBlob === "function"
+    ) {
+      canvas = new OffscreenCanvas(width, height);
+    } else if (typeof document !== "undefined" && typeof document.createElement === "function") {
+      const htmlCanvas = document.createElement("canvas");
+      htmlCanvas.width = width;
+      htmlCanvas.height = height;
+      canvas = htmlCanvas;
+    } else {
+      return knownMime ? { file, mime: knownMime } : { file };
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return knownMime ? { file, mime: knownMime } : { file };
+    ctx.imageSmoothingEnabled = true;
+    if ("imageSmoothingQuality" in ctx) {
+      ctx.imageSmoothingQuality = "high";
+    }
+    ctx.drawImage(bitmap, 0, 0, width, height);
+
+    let blob: Blob | null = null;
+    let targetMime: string = "image/jpeg";
+    if (knownMime === "image/png" || knownMime === "image/webp") {
+      const webp = await encodeGroupCanvasBlob(canvas, "image/webp", GROUP_WEBP_QUALITY);
+      if (webp !== null && webp.type === "image/webp" && webp.size > 0 && webp.size < file.size) {
+        blob = webp;
+        targetMime = "image/webp";
+      } else if (scale < 1) {
+        const png =
+          webp !== null && webp.type === "image/png"
+            ? webp
+            : await encodeGroupCanvasBlob(canvas, "image/png");
+        if (png !== null && png.type === "image/png" && png.size > 0 && png.size < file.size) {
+          blob = png;
+          targetMime = "image/png";
+        }
+      }
+    } else {
+      const jpeg = await encodeGroupCanvasBlob(canvas, "image/jpeg", GROUP_JPEG_QUALITY);
+      if (
+        jpeg !== null &&
+        jpeg.type === "image/jpeg" &&
+        jpeg.size > 0 &&
+        (isHeic || jpeg.size < file.size)
+      ) {
+        blob = jpeg;
+        targetMime = "image/jpeg";
+      }
+    }
+    if (!blob) {
+      return knownMime ? { file, mime: knownMime } : { file };
+    }
+    const nextExt =
+      targetMime === "image/webp" ? ".webp" : targetMime === "image/png" ? ".png" : ".jpg";
     const nextName = file.name
       ? `${file.name.replace(/\.[^.]*$/u, "")}${nextExt}`
       : `photo${nextExt}`;
@@ -391,6 +462,10 @@ async function prepareImageForUpload(
   } catch {
     return knownMime ? { file, mime: knownMime } : { file };
   } finally {
+    if (canvas !== null) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
     bitmap?.close();
   }
 }
@@ -517,6 +592,43 @@ export async function uploadGroupAttachment(
   return body.value;
 }
 
+const GROUP_MODEL_CATALOG_CACHE_TTL_MS = 30_000;
+const groupModelCatalogCache = new Map<
+  string,
+  { readonly value: ModelCatalog; readonly expiresAt: number }
+>();
+const groupModelCatalogInFlight = new Map<string, Promise<ModelCatalog>>();
+let groupModelCatalogGeneration = 0;
+const groupModelCatalogHostGenerations = new Map<string, number>();
+
+function groupModelCatalogKey(hostId: string, harnessId?: string): string {
+  return `${hostId}\0${harnessId ?? ""}`;
+}
+
+export function clearGroupModelCatalogCache(hostId?: string): void {
+  if (hostId === undefined) {
+    groupModelCatalogGeneration += 1;
+    groupModelCatalogHostGenerations.clear();
+    groupModelCatalogCache.clear();
+    groupModelCatalogInFlight.clear();
+    return;
+  }
+  groupModelCatalogHostGenerations.set(
+    hostId,
+    (groupModelCatalogHostGenerations.get(hostId) ?? 0) + 1,
+  );
+  const prefix = `${hostId}\0`;
+  const refreshPrefix = `refresh\0${prefix}`;
+  for (const key of groupModelCatalogCache.keys()) {
+    if (key.startsWith(prefix)) groupModelCatalogCache.delete(key);
+  }
+  for (const key of groupModelCatalogInFlight.keys()) {
+    if (key.startsWith(prefix) || key.startsWith(refreshPrefix)) {
+      groupModelCatalogInFlight.delete(key);
+    }
+  }
+}
+
 export const groupsApi = {
   list(
     params: GroupsListParams = {},
@@ -604,27 +716,64 @@ export const groupsApi = {
     hostId: string,
     options?: { readonly refresh?: boolean; readonly harnessId?: string },
   ): Promise<ModelCatalog> {
-    try {
-      return await groupCall<ModelCatalog>(
-        "session/modelCatalog",
-        {
-          hostId,
-          ...(options?.refresh === true ? { refresh: true } : {}),
-          ...(options?.harnessId ? { harnessId: options.harnessId } : {}),
-        },
-        READ_CALL_OPTIONS,
-      );
-    } catch (error) {
-      if (error instanceof GroupRequestError && error.code === "host/no-harness") {
-        return {
-          groups: [],
-          routableProviders: [],
-          failures: [],
-          notInstalled: [],
-        };
+    const refresh = options?.refresh === true;
+    const key = groupModelCatalogKey(hostId, options?.harnessId);
+    if (!refresh) {
+      const cached = groupModelCatalogCache.get(key);
+      if (cached !== undefined && Date.now() < cached.expiresAt) {
+        return cached.value;
       }
-      throw error;
+      const pending = groupModelCatalogInFlight.get(key);
+      if (pending !== undefined) return pending;
+    } else {
+      groupModelCatalogCache.delete(key);
     }
+    const flightKey = refresh ? `refresh\0${key}` : key;
+    const existingRefresh = refresh ? groupModelCatalogInFlight.get(flightKey) : undefined;
+    if (existingRefresh !== undefined) return existingRefresh;
+
+    const generation = groupModelCatalogGeneration;
+    const hostGeneration = groupModelCatalogHostGenerations.get(hostId) ?? 0;
+    const flight = (async (): Promise<ModelCatalog> => {
+      try {
+        const value = await groupCall<ModelCatalog>(
+          "session/modelCatalog",
+          {
+            hostId,
+            ...(refresh ? { refresh: true } : {}),
+            ...(options?.harnessId ? { harnessId: options.harnessId } : {}),
+          },
+          READ_CALL_OPTIONS,
+        );
+        if (
+          generation === groupModelCatalogGeneration &&
+          (groupModelCatalogHostGenerations.get(hostId) ?? 0) === hostGeneration &&
+          groupModelCatalogInFlight.get(flightKey) === flight
+        ) {
+          groupModelCatalogCache.set(key, {
+            value,
+            expiresAt: Date.now() + GROUP_MODEL_CATALOG_CACHE_TTL_MS,
+          });
+        }
+        return value;
+      } catch (error) {
+        if (error instanceof GroupRequestError && error.code === "host/no-harness") {
+          return {
+            groups: [],
+            routableProviders: [],
+            failures: [],
+            notInstalled: [],
+          };
+        }
+        throw error;
+      }
+    })().finally(() => {
+      if (groupModelCatalogInFlight.get(flightKey) === flight) {
+        groupModelCatalogInFlight.delete(flightKey);
+      }
+    });
+    groupModelCatalogInFlight.set(flightKey, flight);
+    return flight;
   },
   async listRoles(hostId: string, locale?: string): Promise<readonly AgentRole[]> {
     const result = await groupCall<RolesListResult>(

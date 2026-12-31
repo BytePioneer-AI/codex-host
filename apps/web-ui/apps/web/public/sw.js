@@ -163,6 +163,12 @@ function isImmutableBundle(url, scope) {
   );
 }
 
+function isScriptOrStyleAsset(url, scope) {
+  if (url.origin !== scope.origin) return false;
+  const assetsPrefix = new URL("assets/", scope).pathname;
+  return url.pathname.startsWith(assetsPrefix) && /\.(?:[cm]?js|css)$/iu.test(url.pathname);
+}
+
 function isCacheableShellNavigation(request, url, scope) {
   if ((request.method ?? "GET") !== "GET") return false;
   if (url.searchParams.has("token") || url.searchParams.has("extensions")) return false;
@@ -170,11 +176,15 @@ function isCacheableShellNavigation(request, url, scope) {
   return url.pathname === scope.pathname || url.pathname === indexPathname;
 }
 
+function isHtmlContentType(response) {
+  const contentType = response?.headers?.get?.("content-type") ?? "";
+  return contentType.toLowerCase().includes("text/html");
+}
+
 function isHtmlShellResponse(response) {
   if (!response || response.status !== 200 || response.redirected) return false;
   if (typeof response.clone !== "function") return false;
-  const contentType = response.headers?.get?.("content-type") ?? "";
-  return contentType.includes("text/html");
+  return isHtmlContentType(response);
 }
 
 function unescapeHtmlAttr(value) {
@@ -261,7 +271,7 @@ async function areAssetsCached(store, assetUrls) {
         assetCache.match(assetUrl, { ignoreVary: true }).catch(() => undefined),
       ),
     );
-    return hits.every(Boolean);
+    return hits.every((hit) => Boolean(hit) && !isHtmlContentType(hit));
   } catch {
     return false;
   }
@@ -314,8 +324,17 @@ async function writeAssetToCache(store, assetUrl, responseCopy) {
 
 function clearShellCacheIfAssetRequired(store, assetUrl, scope) {
   return enqueueShellCache(async () => {
-    const activeUrls = await getActiveShellAssetUrls(store, scope);
-    if (!activeUrls.has(assetUrl)) return;
+    let evict = false;
+    try {
+      evict = isScriptOrStyleAsset(new URL(assetUrl, scope), scope);
+    } catch {
+      evict = false;
+    }
+    if (!evict) {
+      const activeUrls = await getActiveShellAssetUrls(store, scope);
+      if (!activeUrls.has(assetUrl)) return;
+    }
+    if (await areAssetsCached(store, [assetUrl])) return;
     invalidateShellInFlight();
     await store.delete(SHELL_CACHE).catch(() => false);
   });
@@ -392,7 +411,13 @@ async function precacheSingleAsset(store, assetUrl) {
     .open(ASSET_CACHE)
     .then((cache) => cache.match(assetUrl, { ignoreVary: true }))
     .catch(() => undefined);
-  if (cached) return "ok";
+  if (cached && !isHtmlContentType(cached)) return "ok";
+  if (cached) {
+    await store
+      .open(ASSET_CACHE)
+      .then((cache) => cache.delete(assetUrl, { ignoreVary: true }))
+      .catch(() => undefined);
+  }
 
   const existingWrite = inFlightAssetWrites.get(assetUrl);
   if (existingWrite) {
@@ -403,7 +428,7 @@ async function precacheSingleAsset(store, assetUrl) {
         .open(ASSET_CACHE)
         .then((cache) => cache.match(assetUrl, { ignoreVary: true }))
         .catch(() => undefined);
-      if (afterWrite) return "ok";
+      if (afterWrite && !isHtmlContentType(afterWrite)) return "ok";
     }
   }
 
@@ -425,7 +450,9 @@ async function precacheSingleAsset(store, assetUrl) {
       );
       if (!response) return "failed";
       if (response.status === 401) return "unauthorized";
-      if (response.status !== 200 || response.redirected) return "failed";
+      if (response.status !== 200 || response.redirected || isHtmlContentType(response)) {
+        return "failed";
+      }
       const buffered = await bufferResponseWithIdleTimeout(response, controller);
       if (!buffered) return "failed";
       const written = await writeAssetToCache(store, assetUrl, buffered);
@@ -580,7 +607,13 @@ async function serveImmutableAsset(event) {
     .open(ASSET_CACHE)
     .then((cache) => cache.match(request, { ignoreVary: true }))
     .catch(() => undefined);
-  if (cached) return cached;
+  if (cached && !isHtmlContentType(cached)) return cached;
+  if (cached) {
+    await store
+      .open(ASSET_CACHE)
+      .then((cache) => cache.delete(request, { ignoreVary: true }))
+      .catch(() => undefined);
+  }
 
   let resolveWrite;
   let writeSettled = false;
@@ -619,7 +652,7 @@ async function serveImmutableAsset(event) {
     return response;
   }
 
-  if (response && response.status === 404) {
+  if (response && (response.status === 404 || isHtmlContentType(response))) {
     finishWriteGate("failed");
     event.waitUntil?.(clearShellCacheIfAssetRequired(store, assetUrl, scope));
     return response;
@@ -803,6 +836,7 @@ self.addEventListener("pushsubscriptionchange", (event) => {
       });
       await pushRequest("codexhost/pushSubscribe", {
         subscription: subscription.toJSON(),
+        previousEndpoint: event.oldSubscription?.endpoint,
         userAgent: navigator.userAgent,
       });
     })(),
@@ -816,6 +850,8 @@ self.addEventListener("push", (event) => {
   } catch {
     message = { title: "CodexHost", body: event.data ? event.data.text() : "" };
   }
+  const hostId = typeof message.hostId === "string" ? message.hostId.trim() : "";
+  const hostName = typeof message.hostName === "string" ? message.hostName.trim() : "";
   event.waitUntil(
     (async () => {
       // Web Push requires a visible notification even while the app is in the foreground.
@@ -825,7 +861,13 @@ self.addEventListener("push", (event) => {
         renotify: Boolean(message.tag),
         icon: "icon-192.png",
         badge: "icon-192.png",
-        data: { url: message.url || "./", sessionId: message.sessionId, roomId: message.roomId },
+        data: {
+          url: message.url || "./",
+          sessionId: message.sessionId,
+          roomId: message.roomId,
+          ...(hostId ? { hostId } : {}),
+          ...(hostName ? { hostName } : {}),
+        },
         requireInteraction: message.kind === "approval" || message.kind === "question",
       });
     })(),
@@ -842,10 +884,14 @@ self.addEventListener("notificationclick", (event) => {
         if (client.url.startsWith(self.registration.scope)) {
           await client.focus();
           const roomId = event.notification.data?.roomId;
+          const hostId = event.notification.data?.hostId;
+          const hostName = event.notification.data?.hostName;
           client.postMessage({
             type: "codexhost/open-session",
             sessionId: event.notification.data?.sessionId,
             ...(typeof roomId === "string" && roomId.length > 0 ? { roomId } : {}),
+            ...(typeof hostId === "string" && hostId.length > 0 ? { hostId } : {}),
+            ...(typeof hostName === "string" && hostName.length > 0 ? { hostName } : {}),
           });
           return;
         }

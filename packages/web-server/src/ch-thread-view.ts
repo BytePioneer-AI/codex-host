@@ -381,10 +381,12 @@ function outcome(turn: ChTurn): TurnOutcomeShape {
       : { status: "succeeded" };
 }
 
+const ELIGIBLE_HANDOFF_END_RE = /^(?:completed|unknown|max-tokens|aborted|interrupted|error)$/;
+
 function isEligibleHandoffTurnEnd(event: WireEvent): boolean {
   if (event.type !== "turn/end") return false;
   const kind = (event.data as { reason?: { kind?: unknown } } | undefined)?.reason?.kind;
-  return kind === "completed" || kind === "unknown";
+  return typeof kind === "string" && ELIGIBLE_HANDOFF_END_RE.test(kind);
 }
 
 export type ChHandoffTurnBoundary =
@@ -786,7 +788,8 @@ export class ChThreadView {
   handoffTurnBoundary(atSeq?: number): ChHandoffTurnBoundary {
     this.ensureCurrent();
     if (atSeq !== undefined) {
-      const lastTurnId = this.forkTurnId(atSeq);
+      const end = this.log.events.find((e) => e.seq === atSeq && isEligibleHandoffTurnEnd(e));
+      const lastTurnId = end && this.turnIdForRenderTurn((end.data as { turn: number }).turn);
       return lastTurnId ? { kind: "turn", lastTurnId } : { kind: "unavailable" };
     }
     for (let index = this.log.events.length - 1; index >= 0; index -= 1) {

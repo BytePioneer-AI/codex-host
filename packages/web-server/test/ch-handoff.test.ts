@@ -621,13 +621,16 @@ it("rejects drafts, invalid params, empty histories, and retired views without c
   );
 });
 
-it("falls back to the last completed or unknown Turn when trailing loaded Turns failed or were interrupted", async (t) => {
-  for (const outcome of [undefined, { status: "unknown" as const }]) {
+it("hands off at the latest settled failed, interrupted, or unknown Turn and skips trailing in-progress Turns", async (t) => {
+  for (const [trailingStatus, trailingError] of [
+    ["interrupted", undefined],
+    ["failed", { message: "429 rate limit exceeded" }],
+  ] as const) {
     const { host, source, makeSessions } = fixture(t, 4);
-    if (outcome) defined(source.turns[1]).codexhostTurnOutcome = outcome;
-    defined(source.turns[2]).status = "failed";
-    defined(source.turns[2]).error = { message: "execution failed" };
-    defined(source.turns[3]).status = "interrupted";
+    defined(source.turns[1]).codexhostTurnOutcome = { status: "unknown" };
+    defined(source.turns[2]).status = trailingStatus;
+    if (trailingError) defined(source.turns[2]).error = trailingError;
+    defined(source.turns[3]).status = "inProgress";
     const { call } = makeSessions();
 
     const created = await call<{ sessionId: string }>("session/handoff", {
@@ -637,17 +640,17 @@ it("falls back to the last completed or unknown Turn when trailing loaded Turns 
     assert.equal(created.sessionId, "handoff-1");
     assert.deepEqual(host.requests.find((r) => r.method === THREAD_HANDOFF_METHOD)?.params, {
       sourceThreadId: source.id,
-      lastTurnId: "native-1",
+      lastTurnId: "native-2",
       targetHarnessId: "codex",
     });
   }
 });
 
-it("omits lastTurnId when all loaded Turns failed or were interrupted but earlier history exists", async (t) => {
-  // PAGE_TURNS is 5, so 6 Turns leaves the only completed Turn in an unloaded earlier page.
+it("omits lastTurnId when all loaded Turns are inProgress but earlier history exists", async (t) => {
+  // PAGE_TURNS is 5, so 6 Turns leaves the settled Turn in an unloaded earlier page.
   const { host, source, makeSessions } = fixture(t, 6);
   for (let i = 1; i < source.turns.length; i += 1) {
-    defined(source.turns[i]).status = i === source.turns.length - 1 ? "interrupted" : "failed";
+    defined(source.turns[i]).status = "inProgress";
   }
   const { call } = makeSessions();
 
@@ -664,19 +667,34 @@ it("omits lastTurnId when all loaded Turns failed or were interrupted but earlie
   assert.equal("lastTurnId" in params, false);
 });
 
-it("returns session/handoff-unavailable when all Turns failed or were interrupted and no earlier history exists", async (t) => {
+it("allows session/handoff when all Turns failed or were interrupted, and blocks when only inProgress Turns exist", async (t) => {
   const { host, source, makeSessions } = fixture(t, 2);
   defined(source.turns[0]).status = "failed";
+  defined(source.turns[0]).error = { message: "rate limited" };
   defined(source.turns[1]).status = "interrupted";
-  const { rpc } = makeSessions();
+  const { call } = makeSessions();
 
-  const result = await rpc.dispatch("session/handoff", {
-    args: { request: { sessionId: source.id, targetHarnessId: "codex" } },
+  const created = await call<{ sessionId: string }>("session/handoff", {
+    sessionId: source.id,
+    targetHarnessId: "codex",
+  });
+  assert.equal(created.sessionId, "handoff-1");
+  assert.deepEqual(host.requests.find((r) => r.method === THREAD_HANDOFF_METHOD)?.params, {
+    sourceThreadId: source.id,
+    lastTurnId: "native-1",
+    targetHarnessId: "codex",
+  });
+
+  const activeOnly = fixture(t, 1);
+  defined(activeOnly.source.turns[0]).status = "inProgress";
+  const activeRpc = activeOnly.makeSessions().rpc;
+  const result = await activeRpc.dispatch("session/handoff", {
+    args: { request: { sessionId: activeOnly.source.id, targetHarnessId: "codex" } },
   });
   assert.equal(result.ok, false);
   assert.equal(result.error.code, "session/handoff-unavailable");
   assert.equal(
-    host.requests.some((r) => r.method === THREAD_HANDOFF_METHOD),
+    activeOnly.host.requests.some((r) => r.method === THREAD_HANDOFF_METHOD),
     false,
   );
 });

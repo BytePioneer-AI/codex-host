@@ -97,7 +97,7 @@ export interface TurnTailChatData {
   readonly time: number;
   /** Last finalized content-bearing Assistant in this Turn. */
   readonly closing: FinalAssistantChatData | null;
-  /** Whether this Turn's end reason disallows branching/handoff at the turn boundary. */
+  /** Whether this Turn's end reason disallows branching at the turn boundary. */
   readonly branchUnavailable: boolean;
   /** Exact per-Turn accounting; absent when the loaded evidence is incomplete. */
   readonly tokenUsage?: TurnTokenUsage;

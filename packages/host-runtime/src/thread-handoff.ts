@@ -639,6 +639,10 @@ function formatMiddleToc(omittedTurns: readonly ExtractedTurn[], maxBytes: numbe
   return `${heading}${prefix}${selected.join("\n")}`;
 }
 
+export function isSettledHandoffTurnStatus(status: unknown): boolean {
+  return status === "completed" || status === "failed" || status === "interrupted";
+}
+
 export function buildThreadHandoffPackage(
   input: BuildThreadHandoffInput,
 ): BuildThreadHandoffResult {
@@ -650,18 +654,18 @@ export function buildThreadHandoffPackage(
     if (!boundaryTurn) {
       return { ok: false, code: -32080, message: "Handoff boundary Turn was not found" };
     }
-    if (boundaryTurn.status !== "completed") {
-      return { ok: false, code: -32602, message: "Handoff boundary Turn is not completed" };
+    if (!isSettledHandoffTurnStatus(boundaryTurn.status)) {
+      return { ok: false, code: -32602, message: "Handoff boundary Turn is not settled" };
     }
   } else {
     for (let index = extracted.length - 1; index >= 0; index -= 1) {
-      if (extracted[index]?.status === "completed") {
+      if (isSettledHandoffTurnStatus(extracted[index]?.status)) {
         boundaryIndex = index;
         break;
       }
     }
     if (boundaryIndex < 0) {
-      return { ok: false, code: -32080, message: "No completed Turn exists to hand off" };
+      return { ok: false, code: -32080, message: "No settled Turn exists to hand off" };
     }
   }
 
@@ -669,7 +673,7 @@ export function buildThreadHandoffPackage(
   const turn1 = upToBoundary[0];
   const turnK = upToBoundary[boundaryIndex];
   if (!turn1 || !turnK) {
-    return { ok: false, code: -32080, message: "No completed Turn exists to hand off" };
+    return { ok: false, code: -32080, message: "No settled Turn exists to hand off" };
   }
   const boundaryTurnNumber = boundaryIndex + 1;
   const totalTurns = extracted.length;

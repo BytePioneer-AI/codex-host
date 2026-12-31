@@ -49,7 +49,11 @@ import {
 } from "./codex-runtime/native-permission-presets.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { roleInstructions, roleSnapshot as buildRoleSnapshot } from "./role-threads.js";
-import { buildThreadHandoffPackage, type BuildThreadHandoffInput } from "./thread-handoff.js";
+import {
+  buildThreadHandoffPackage,
+  isSettledHandoffTurnStatus,
+  type BuildThreadHandoffInput,
+} from "./thread-handoff.js";
 
 const MAX_EXTERNAL_THREAD_TITLE_LENGTH = 4_096;
 const MAX_PERSIST_ERROR_DETAIL_LENGTH = 512;
@@ -152,10 +156,12 @@ function resolveExternalPlan(
   let boundaryIndex = -1;
   if (lastTurnId !== undefined) {
     boundaryIndex = turns.findIndex((turn) => turn.id === lastTurnId);
-    if (boundaryIndex >= 0 && turns[boundaryIndex]?.status !== "completed") return null;
+    if (boundaryIndex >= 0 && !isSettledHandoffTurnStatus(turns[boundaryIndex]?.status)) {
+      return null;
+    }
   } else {
     for (let index = turns.length - 1; index >= 0; index -= 1) {
-      if (turns[index]?.status === "completed") {
+      if (isSettledHandoffTurnStatus(turns[index]?.status)) {
         boundaryIndex = index;
         break;
       }
@@ -449,8 +455,8 @@ export async function executeThreadHandoff(
   const latest = turns.at(-1);
   if (
     input.beginWatchRebind &&
-    latest?.status === "completed" &&
-    (params.lastTurnId === undefined || params.lastTurnId === latest.id)
+    isSettledHandoffTurnStatus(latest?.status) &&
+    (params.lastTurnId === undefined || params.lastTurnId === latest?.id)
   ) {
     try {
       watchSnapshot = await input.beginWatchRebind();

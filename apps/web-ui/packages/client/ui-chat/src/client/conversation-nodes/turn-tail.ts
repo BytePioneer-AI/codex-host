@@ -75,6 +75,32 @@ function isForkableTurnEndReason(kind: string): boolean {
   return kind === "completed" || kind === "unknown" || kind === "max-tokens";
 }
 
+export interface TurnTailActionState {
+  readonly showActions: boolean;
+  readonly alwaysReveal: boolean;
+  readonly handoffUnavailable: boolean;
+}
+
+/** Derive visibility, reveal mode, and handoff availability for a settled Turn tail. */
+export function resolveTurnTailActions(input: {
+  readonly closingPresent: boolean;
+  readonly branchUnavailable: boolean;
+  readonly canFork: boolean;
+  readonly canHandoff: boolean;
+  readonly isLatestTurnTail: boolean;
+  readonly hasAlwaysVisibleCompletedReply: boolean;
+  readonly hasLaterChatNode: boolean;
+  readonly historyReady: boolean;
+}): TurnTailActionState {
+  const showActions =
+    input.closingPresent || (!input.branchUnavailable && input.canFork) || input.canHandoff;
+  const alwaysReveal =
+    input.isLatestTurnTail &&
+    (input.hasAlwaysVisibleCompletedReply || (input.canHandoff && !input.hasLaterChatNode));
+  const handoffUnavailable = !input.historyReady || input.hasLaterChatNode;
+  return { showActions, alwaysReveal, handoffUnavailable };
+}
+
 function tailData(context: ConversationNodeContext<TurnTailState>): TurnTailChatData | null {
   const end =
     context.state === undefined

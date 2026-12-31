@@ -15,6 +15,7 @@ import {
   rolesListParamsSchema,
   rolesSaveParamsSchema,
   type CatalogRoleAvatar,
+  type RolesCatalogResult,
 } from "@codexhost/shared-contracts";
 import type { JsonRpcRequest } from "@codexhost/protocol-core";
 import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
@@ -40,6 +41,7 @@ export async function handleRoleRequest(
   store: RoleStore,
   catalog?: RoleCatalogService,
   onChanged?: () => void,
+  onSummaryRefresh?: (result?: RolesCatalogResult) => Promise<void> | void,
 ) {
   const invalid = () => rpcError(request, -32602, "Invalid Role request");
   const reply = (result: unknown) =>
@@ -68,13 +70,17 @@ export async function handleRoleRequest(
       }
       const saved = await store.save(input);
       onChanged?.();
+      await onSummaryRefresh?.();
       return reply({ role: saved });
     }
     case ROLES_DELETE_METHOD: {
       const params = rolesDeleteParamsSchema.safeParse(request.params);
       if (!params.success) return invalid();
       const deleted = await store.delete(params.data.slug);
-      if (deleted) onChanged?.();
+      if (deleted) {
+        onChanged?.();
+        await onSummaryRefresh?.();
+      }
       return reply({ deleted });
     }
     case ROLES_CATALOG_METHOD: {
@@ -82,7 +88,10 @@ export async function handleRoleRequest(
         return rpcError(request, -32603, "Role catalog is not configured");
       }
       const params = rolesCatalogParamsSchema.safeParse(request.params ?? {});
-      return params.success ? reply(await catalog.getCatalog(params.data)) : invalid();
+      if (!params.success) return invalid();
+      const result = await catalog.getCatalog(params.data);
+      if (params.data.refresh) await onSummaryRefresh?.(result);
+      return reply(result);
     }
     case ROLES_LIKE_METHOD: {
       if (!catalog) {

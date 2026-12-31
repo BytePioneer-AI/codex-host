@@ -102,6 +102,7 @@ export interface RoleCatalogServiceOptions {
   readonly preferPrimaryGraceMs?: number;
   readonly now?: () => number;
   readonly diagnose?: (message: string) => void;
+  readonly onCatalogRefreshed?: ((result: RolesCatalogResult) => void) | undefined;
 }
 
 function catalogGeneratedAtMs(document: RoleCatalogDocument): number {
@@ -203,6 +204,7 @@ export class RoleCatalogService {
   readonly #preferPrimaryGraceMs: number;
   readonly #now: () => number;
   readonly #diagnose: (message: string) => void;
+  readonly #onCatalogRefreshed: ((result: RolesCatalogResult) => void) | undefined;
   #memoryCache: CachedCatalog | undefined;
   #inflight:
     { readonly refresh: boolean; readonly promise: Promise<RolesCatalogResult> } | undefined;
@@ -244,6 +246,7 @@ export class RoleCatalogService {
     this.#preferPrimaryGraceMs = options.preferPrimaryGraceMs ?? PRIMARY_GRACE_MS;
     this.#now = options.now ?? Date.now;
     this.#diagnose = options.diagnose ?? (() => undefined);
+    this.#onCatalogRefreshed = options.onCatalogRefreshed;
   }
 
   async getCatalog(options?: {
@@ -561,16 +564,15 @@ export class RoleCatalogService {
       });
       const committed = await commitCache(document);
       const active = committed ?? this.#memoryCache;
-      if (active) {
-        return {
-          roles: active.document.roles,
-          fetchedAt: active.fetchedAt,
-        };
+      const result: RolesCatalogResult = active
+        ? { roles: active.document.roles, fetchedAt: active.fetchedAt }
+        : { roles: document.roles, fetchedAt: new Date(this.#now()).toISOString() };
+      try {
+        this.#onCatalogRefreshed?.(result);
+      } catch {
+        // Summary refresh is best-effort and never blocks the catalog request.
       }
-      return {
-        roles: document.roles,
-        fetchedAt: new Date(this.#now()).toISOString(),
-      };
+      return result;
     } catch (error) {
       const summary = errorMessage(error) || "No catalog URLs configured";
       this.#diagnose(`Role catalog fetch failed: ${summary}`);

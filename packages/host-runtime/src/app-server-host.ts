@@ -180,6 +180,7 @@ import {
   type ThreadReferenceTarget,
 } from "./delegation-mention-rewrite.js";
 import { RoleCatalogService } from "./role-catalog.js";
+import { writeRolesSummary, type SummaryRole } from "./roles-summary.js";
 import { RoleStore } from "./role-store.js";
 import { isPeerOrigin, isSyntheticOrigin } from "./external-client-origin.js";
 import { reparentDelegationsAfterHandoff } from "./handoff-delegation-reparent.js";
@@ -1880,6 +1881,9 @@ export class AppServerHost {
     this.#roleCatalog = new RoleCatalogService({
       codexhostHome,
       diagnose: (message) => this.#diagnose(message),
+      onCatalogRefreshed: (result) => {
+        void this.#refreshRolesSummary(result.roles);
+      },
     });
     this.#roles = new RoleStore({
       codexhostHome,
@@ -2546,6 +2550,7 @@ export class AppServerHost {
       roles: this.#roles,
       roleCatalog: this.#roleCatalog,
       notifyRolesChanged: () => this.#notifyRolesChanged(),
+      onRolesSummaryRefresh: (result) => this.#refreshRolesSummary(result?.roles),
       ...uiCardsBridge.createHostControlDispatchers({
         proxy: groupProxy,
         requestParams: requestObject,
@@ -3005,11 +3010,21 @@ export class AppServerHost {
     this.#appliedPreferenceRevision = snapshot.revision;
   }
 
+  async #refreshRolesSummary(catalogRoles?: readonly SummaryRole[]): Promise<void> {
+    if (this.#closeRequested) return;
+    await writeRolesSummary({
+      codexhostHome: codexhostDataDirectory(this.#options.environment ?? process.env),
+      ...(catalogRoles ? { catalogRoles } : {}),
+      onError: (error: unknown) => this.#diagnose(`Roles summary: ${errorMessage(error)}`),
+    });
+  }
+
   #notifyRolesChanged(): void {
     this.clientEvents.rolesChanged();
     void this.#writer
       .json({ method: ROLES_CHANGED_EVENT, params: {} })
       .catch((error: unknown) => this.#diagnose(error));
+    void this.#refreshRolesSummary();
   }
 
   async #prepareHarnessAuthMutation(
@@ -3141,6 +3156,7 @@ export class AppServerHost {
     this.#skills?.start();
     this.#unwatchRoles?.();
     this.#unwatchRoles = this.#roles.watch(() => this.#notifyRolesChanged());
+    await this.#refreshRolesSummary();
     try {
       // The cache may be shared by several connections; each forwards changes to its clients.
       this.#unsubscribeAvailability = this.#options.availabilityCache?.subscribe((harnessId) => {

@@ -3566,7 +3566,7 @@ function WorkspaceBrowserContent({
               t={t}
             />
           )}
-          {(!wide || activityViewOpen) && (directoryFlowAvailable || hasRemotePeers) && (
+          {!wide && (directoryFlowAvailable || hasRemotePeers) && (
             <Tooltip
               label={t("workspace.add")}
               shortcutKeys={addShortcut?.keys}
@@ -3581,7 +3581,7 @@ function WorkspaceBrowserContent({
                 aria-keyshortcuts={addShortcut?.aria}
                 onClick={openCreateWorkspace}
               >
-                <UiIcon icon={FolderPlusIcon} size={wide ? 14 : 17} />
+                <UiIcon icon={FolderPlusIcon} size={17} />
               </button>
             </Tooltip>
           )}

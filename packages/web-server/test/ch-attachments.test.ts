@@ -81,9 +81,11 @@ it("keeps generated images in the reply and authorizes only the projected native
   row.turns[0]!.items = [
     { id: "u", type: "userMessage", content: [{ type: "text", text: "Draw" }] },
     { ...output, id: "one" },
+    { id: "progress", type: "agentMessage", phase: "final", text: "Checking colors" },
     { id: "tool", type: "webSearch", query: "palette" },
-    { id: "a", type: "agentMessage", phase: "final_answer", text: "Done" },
+    { id: "waiting", type: "agentMessage", phase: "final_answer", text: "Almost done" },
     { ...output, id: "two", result: `data:image/png;base64,${PNG}` },
+    { id: "a", type: "agentMessage", phase: "final_answer", text: "Done" },
     { ...output, id: "failed", failure: "failed" },
     { ...output, id: "bad", result: `data:image/jpeg;base64,${PNG}` },
     { ...output, id: "path", result: undefined, savedPath: "/private/file.png" },
@@ -111,7 +113,18 @@ it("keeps generated images in the reply and authorizes only the projected native
   const events = history.log.events;
   assert.doesNotMatch(JSON.stringify(events), /codexhostImageView|iVBORw0KGgo|private\/file/u);
   const end = events.find((event) => event.type === "turn/end")!;
-  assert.equal((end.data as { finalAssistantSteps: number[] }).finalAssistantSteps.length, 2);
+  const { finalAssistantSteps } = end.data as { finalAssistantSteps: number[] };
+  const visible = events.flatMap((event) => {
+    if (event.type !== "assistant/message") return [];
+    const { step, message } = event.data as {
+      step: number;
+      message: { content: Array<{ type: string; text?: string }> };
+    };
+    return finalAssistantSteps.includes(step)
+      ? message.content.flatMap((part) => (part.type === "image" ? ["image"] : (part.text ?? [])))
+      : [];
+  });
+  assert.deepEqual(visible, ["image", "image", "Done"]);
   const revised = structuredClone(history.thread);
   const items = revised.turns[0]!.items;
   items[1]!.status = "failed";

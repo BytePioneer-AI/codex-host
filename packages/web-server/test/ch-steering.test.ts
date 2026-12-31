@@ -115,7 +115,7 @@ it("appends multiple steers without rebuilding and keeps an in-flight tool's res
   assert.equal(typeof (end?.data as { finalAssistantStep?: number }).finalAssistantStep, "number");
 });
 
-it("publishes every final reply in order on turn/end and keeps the single-step field", () => {
+it("keeps all messages but exposes only the last final per input on turn/end", () => {
   const row = thread(
     [
       user("opening"),
@@ -128,8 +128,18 @@ it("publishes every final reply in order on turn/end and keeps the single-step f
     ],
     "completed",
   );
+  row.turns.push({
+    id: "wake",
+    status: "completed",
+    items: [agent("report", "Background report", "final_answer")],
+  });
   const value = view(row);
-  const end = defined(value.log.events.find((event) => event.type === "turn/end"));
+  const ends = value.log.events.filter((event) => event.type === "turn/end");
+  const end = defined(ends[0]);
+  assert.deepEqual(
+    (defined(ends[1]).data as { finalAssistantSteps: number[] }).finalAssistantSteps,
+    [1],
+  );
   const data = end.data as {
     finalAssistantStep: number;
     finalAssistantSteps?: number[];
@@ -144,7 +154,7 @@ it("publishes every final reply in order on turn/end and keeps the single-step f
     )
     .map(({ step }) => step);
   assert.deepEqual(finalSteps, [1, 2, 3]);
-  assert.deepEqual(data.finalAssistantSteps, finalSteps);
+  assert.deepEqual(data.finalAssistantSteps, [1, 3]);
   assert.equal(new Set(data.finalAssistantSteps).size, data.finalAssistantSteps?.length);
   assert.equal(data.finalAssistantStep, finalSteps.at(-1));
 

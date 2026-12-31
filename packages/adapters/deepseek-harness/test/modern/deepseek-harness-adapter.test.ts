@@ -779,7 +779,7 @@ describe("DSH V4 session operations", () => {
         if (failure === "process") {
           expect(reopened).toMatchObject({
             ok: false,
-            error: { stage: "cleanup", retryable: false },
+            error: { stage: "cleanup", retryable: true },
           });
           expect(connections).toHaveLength(1);
         } else {
@@ -795,6 +795,128 @@ describe("DSH V4 session operations", () => {
       }
     },
   );
+
+  it("retries a failed fault stop when the original Session closes before reopening", async () => {
+    const connections: FakeConnection[] = [];
+    const delegates: ModernDeepSeekHarnessAdapter[] = [];
+    const cwd = path.resolve("fixture-session-close-retry");
+    const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("offline"));
+    const adapter = new DeepSeekHarnessAdapter(
+      {},
+      {
+        probeExecutable: async () => ({
+          generation: "modern",
+          version: "0.2.2-rc.5",
+          command: { command: "dsh", arguments: [], kind: "dsh" },
+        }),
+        createModernAdapter: (options) => {
+          const connection = new FakeConnection();
+          connection.journalSnapshots.set(
+            "session-retry",
+            exactJournalSnapshot({ sessionId: "session-retry", cwd, events: [] }),
+          );
+          connections.push(connection);
+          const delegate = new ModernDeepSeekHarnessAdapter(options, {
+            createConnection: () => connection,
+            randomUUID: () => "retry",
+          });
+          delegates.push(delegate);
+          return delegate;
+        },
+      },
+    );
+    try {
+      const opened = await adapter.open({ kind: "create", cwd });
+      if (!opened.ok) throw new Error(opened.error.message);
+      await expect(
+        opened.value.execute({
+          type: "turn.start",
+          turnId: "host-turn-close-retry" as never,
+          input: [{ type: "text", text: "pending" }],
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      const first = connections[0]!;
+      first.closeError = new Error("Managed process stop unconfirmed");
+      first.fault(new ModernRemoteConnectionError("processExited", "DSH exited"));
+
+      await expect(opened.value.close()).rejects.toThrow("Managed process stop unconfirmed");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      const blocked = await adapter.open({ kind: "create", cwd });
+      expect(blocked).toMatchObject({
+        ok: false,
+        error: { stage: "cleanup", retryable: true },
+      });
+      expect(connections).toHaveLength(1);
+      const attemptsWhileFailing = first.closeCalls;
+      expect(attemptsWhileFailing).toBeGreaterThanOrEqual(2);
+
+      first.closeError = undefined;
+      await expect(opened.value.close()).resolves.toBeUndefined();
+      expect(delegates[0]?.processStopped).toBe(true);
+      expect(connections).toHaveLength(1);
+      expect(first.closeCalls).toBeGreaterThan(attemptsWhileFailing);
+
+      const recovered = await adapter.open({ kind: "create", cwd });
+      expect(recovered.ok).toBe(true);
+      expect(connections).toHaveLength(2);
+    } finally {
+      await adapter.close().catch(() => undefined);
+      fetch.mockRestore();
+    }
+  });
+
+  it("recovers replacement after a process cleanup retry confirms the old tree exited", async () => {
+    const connections: FakeConnection[] = [];
+    const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("offline"));
+    const adapter = new DeepSeekHarnessAdapter(
+      {},
+      {
+        probeExecutable: async () => ({
+          generation: "modern",
+          version: "0.2.2-rc.5",
+          command: { command: "dsh", arguments: [], kind: "dsh" },
+        }),
+        createModernAdapter: (options) => {
+          const connection = new FakeConnection();
+          connections.push(connection);
+          return new ModernDeepSeekHarnessAdapter(options, {
+            createConnection: () => connection,
+            randomUUID: () => "replacement",
+          });
+        },
+      },
+    );
+    try {
+      await expect(adapter.inspect()).resolves.toMatchObject({ status: "ready" });
+      const first = connections[0]!;
+      first.closeError = new Error("process tree survived");
+      first.processStopped = false;
+      first.fault(new ModernRemoteConnectionError("processExited", "DSH exited"));
+
+      const blocked = await adapter.inspect({ refresh: true });
+      expect(blocked).toMatchObject({
+        status: "unavailable",
+        error: {
+          code: "internalError",
+          stage: "cleanup",
+          retryable: true,
+          diagnostic: expect.stringContaining("process tree survived"),
+        },
+      });
+      expect(connections).toHaveLength(1);
+
+      first.closeError = undefined;
+      await expect(adapter.inspect({ refresh: true })).resolves.toMatchObject({
+        status: "ready",
+      });
+      expect(connections).toHaveLength(2);
+      expect(first.closeCalls).toBeGreaterThanOrEqual(2);
+    } finally {
+      await adapter.close().catch(() => undefined);
+      fetch.mockRestore();
+    }
+  });
 
   it.each([
     ["normal", false],
@@ -3862,6 +3984,78 @@ describe("Modern DeepSeek Harness Adapter", () => {
     expect(events).toBeGreaterThan(follow);
     expect(control).toBeGreaterThan(events);
     expect(connectionClose).toBeGreaterThan(control);
+  });
+
+  it("retries a failed managed process stop on retryClose and recovers once confirmed", async () => {
+    const { adapter, connection } = setup();
+    connection.closeError = new Error("process tree survived");
+    await expect(adapter.close()).rejects.toThrow("process tree survived");
+    expect(connection.closeCalls).toBe(1);
+    expect(adapter.processStopped).toBe(false);
+    await expect(adapter.close()).rejects.toThrow("process tree survived");
+    expect(connection.closeCalls).toBe(1);
+
+    connection.closeError = undefined;
+    await expect(adapter.retryClose()).resolves.toBeUndefined();
+    expect(connection.closeCalls).toBe(2);
+    expect(adapter.processStopped).toBe(true);
+    await expect(adapter.close()).resolves.toBeUndefined();
+  });
+
+  it("keeps retryClose single-flight while close is still pending", async () => {
+    const { adapter, connection } = setup();
+    const closeGate = Promise.withResolvers<void>();
+    connection.closeResult = closeGate.promise;
+    const closing = adapter.close();
+    const retrying = adapter.retryClose();
+    expect(retrying).toBe(closing);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(connection.closeCalls).toBe(1);
+    closeGate.resolve();
+    await Promise.all([closing, retrying]);
+    expect(connection.closeCalls).toBe(1);
+    await expect(adapter.retryClose()).resolves.toBeUndefined();
+    expect(connection.closeCalls).toBe(1);
+  });
+
+  it("retries a failed fault close through fault cleanup without normally closing the session", async () => {
+    const cwd = path.resolve("fixture-fault-retry");
+    const { adapter, connection } = setup(["retry"], { version: "0.2.2-rc.5" });
+    connection.journalSnapshots.set(
+      "session-retry",
+      exactJournalSnapshot({ sessionId: "session-retry", cwd, events: [] }),
+    );
+    const opened = await adapter.open({ kind: "create", cwd });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const sessionClose = vi.spyOn(opened.value, "close");
+    const closeGate = Promise.withResolvers<void>();
+    connection.closeResult = closeGate.promise;
+    connection.fault(new ModernRemoteConnectionError("processExited", "DSH exited"));
+    const closing = adapter.close();
+    const retryWhilePending = adapter.retryClose();
+    expect(retryWhilePending).toBe(closing);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(connection.closeCalls).toBe(1);
+    closeGate.reject(new Error("process tree survived"));
+    await expect(closing).rejects.toThrow("process tree survived");
+    expect(adapter.processStopped).toBe(false);
+
+    connection.closeResult = undefined;
+    await expect(adapter.retryClose()).resolves.toBeUndefined();
+    expect(connection.closeCalls).toBe(2);
+    expect(adapter.processStopped).toBe(true);
+    expect(sessionClose).not.toHaveBeenCalled();
+  });
+
+  it("does not retry a close that failed after the Windows root already exited", async () => {
+    const { adapter, connection } = setup();
+    connection.closeError = new Error(
+      "DeepSeek Harness process tree could not be stopped: Windows root already exited",
+    );
+    await expect(adapter.close()).rejects.toThrow("Windows root already exited");
+    expect(connection.closeCalls).toBe(1);
+    await expect(adapter.retryClose()).rejects.toThrow("Windows root already exited");
+    expect(connection.closeCalls).toBe(1);
   });
 
   it("propagates an owned connection cleanup failure", async () => {

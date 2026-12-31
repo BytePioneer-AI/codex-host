@@ -709,6 +709,11 @@ describe("DeepSeek executable generation probe", () => {
       message:
         'Windows taskkill exited with status 128 (reason=rootNotFound, code=128, killed=false, stderr=ERROR: The process "1234" not found.)',
     },
+    {
+      label: "Windows taskkill exit 255 rootNotFound",
+      message:
+        'Windows taskkill exited with status 255 (reason=rootNotFound, code=255, killed=false, stderr=ERROR: The process "1234" not found.)',
+    },
   ])(
     "treats $label cleanup errors as resolved for read-only version probes once closed",
     async ({ message }) => {

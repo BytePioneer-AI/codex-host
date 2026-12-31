@@ -84,6 +84,8 @@ import {
   type ModernRemoteFailure,
   type ModernRemoteResult,
 } from "./wire.js";
+import { isRootExitedCloseFailure, sanitizedHarnessError } from "./harness-error.js";
+import { hasExactOptionalKeys, isRecord } from "./value-guards.js";
 
 const DEEPSEEK_HARNESS_ID = harnessIdSchema.parse("deepseek-harness");
 const DELEGATION_PERMISSION_PRESET = "danger-full-access";
@@ -220,6 +222,8 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
   #permissionModesPromise:
     Promise<Awaited<ReturnType<typeof loadModernPermissionModeCatalog>>> | undefined;
   #closePromise: Promise<void> | undefined;
+  #closeFailed = false;
+  #closeNonRetryable = false;
   #faultStopPromise: Promise<void> | undefined;
   #fault: HarnessError | undefined;
   #declaredEventFailure: HarnessError | undefined;
@@ -381,16 +385,38 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
   }
 
   close(): Promise<void> {
-    if (!this.#closePromise) {
-      this.#accepting = false;
-      const failure = this.#declaredEventFailure;
-      if (failure) {
-        return this.#startFaultClose(failure, true);
-      }
-      this.#normalClose = true;
-      this.#closePromise = this.#performNormalClose();
+    if (this.#closePromise) return this.#closePromise;
+    this.#accepting = false;
+    const failure = this.#declaredEventFailure ?? this.#fault;
+    if (failure) {
+      return this.#startFaultClose(failure, this.#declaredEventFailure !== undefined);
     }
-    return this.#closePromise;
+    this.#normalClose = true;
+    return this.#trackClose(this.#performNormalClose());
+  }
+
+  get processStopped(): boolean {
+    return this.#processStopped;
+  }
+
+  retryClose(): Promise<void> {
+    if (this.#closePromise && !this.#closeFailed) return this.#closePromise;
+    if (this.#processStopped || this.#closeNonRetryable) return this.close();
+    this.#closePromise = undefined;
+    return this.close();
+  }
+
+  #trackClose(attempt: Promise<void>): Promise<void> {
+    this.#closePromise = attempt;
+    this.#closeFailed = false;
+    this.#closeNonRetryable = false;
+    void attempt.catch((error: unknown) => {
+      if (this.#closePromise === attempt) {
+        this.#closeFailed = true;
+        this.#closeNonRetryable = isRootExitedCloseFailure(error);
+      }
+    });
+    return attempt;
   }
 
   async #inspect(refresh: boolean): Promise<HarnessInspection> {
@@ -653,7 +679,12 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
         permissionModes,
         sessionId,
         flushSession: () => this.#connection.flushSession(sessionId),
-        managedProcessStop: () => this.#faultStopPromise,
+        managedProcessStop: () =>
+          !this.#faultStopPromise
+            ? undefined
+            : !this.#closeFailed || this.#processStopped || this.#closeNonRetryable
+              ? (this.#closePromise ?? this.#faultStopPromise)
+              : this.retryClose(),
         randomUUID: this.#dependencies.randomUUID,
         now: this.#dependencies.now,
         ...(this.#options.toolOutputLimit === undefined
@@ -1139,17 +1170,15 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
   }
 
   #startFaultClose(failure: HarnessError, failEventsFirst = false): Promise<void> {
-    if (!this.#closePromise) {
-      const processStop = (async () => {
-        if (failEventsFirst) await this.#events.fail(failure).catch(() => undefined);
-        await this.#stopAfterFault(this.#fault ?? failure);
-      })();
-      this.#faultStopPromise = processStop;
-      this.#closePromise = processStop.finally(() =>
-        Promise.allSettled([...this.#inflight, this.#eventRecovery]),
-      );
-    }
-    return this.#closePromise;
+    if (this.#closePromise) return this.#closePromise;
+    const processStop = (async () => {
+      if (failEventsFirst) await this.#events.fail(failure).catch(() => undefined);
+      await this.#stopAfterFault(this.#fault ?? failure);
+    })();
+    this.#faultStopPromise = processStop;
+    return this.#trackClose(
+      processStop.finally(() => Promise.allSettled([...this.#inflight, this.#eventRecovery])),
+    );
   }
 
   async #retire(): Promise<void> {
@@ -1656,33 +1685,4 @@ function toHarnessError(error: unknown, fallback: HarnessError["code"]): Harness
     message: error instanceof AggregateError ? error.message : "DeepSeek Harness operation failed",
     retryable: fallback === "unavailable" || fallback === "nativeFailure",
   });
-}
-
-function sanitizedHarnessError(error: HarnessError): HarnessError {
-  return {
-    ...error,
-    message: redactModernCredential(error.message),
-    ...(error.diagnostic
-      ? { diagnostic: sanitizeDiagnosticTail(redactModernCredential(error.diagnostic)) }
-      : {}),
-    ...(error.stderrTail
-      ? { stderrTail: sanitizeDiagnosticTail(redactModernCredential(error.stderrTail)) }
-      : {}),
-  };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function hasExactOptionalKeys(
-  value: Record<string, unknown>,
-  required: readonly string[],
-  optional: readonly string[],
-): boolean {
-  const allowed = new Set([...required, ...optional]);
-  return (
-    required.every((key) => Object.hasOwn(value, key)) &&
-    Reflect.ownKeys(value).every((key) => typeof key === "string" && allowed.has(key))
-  );
 }

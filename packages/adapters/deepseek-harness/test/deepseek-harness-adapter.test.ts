@@ -18,6 +18,7 @@ import { harnessIdSchema, type DeepSeekModernSessionCandidate } from "@codexhost
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DeepSeekHarnessAdapter } from "../src/deepseek-harness-adapter.js";
+import { killDeepSeekProcessTree } from "../src/executable.js";
 import {
   classifyDeepSeekVersionOutput,
   DeepSeekGenerationProbeError,
@@ -755,10 +756,122 @@ describe("DeepSeek public generation selector", () => {
     await adapter.close();
   });
 
-  it("does not retry after failed candidate cleanup cannot be confirmed", async () => {
+  it("retries failed candidate cleanup and recovers once the old owner confirms exit", async () => {
+    let closeAttempts = 0;
+    const cleanupError = new Error("process tree survived; Authorization: Bearer fixture-secret");
+    const first = new FakeAdapter(
+      () => Promise.resolve(unavailableInspection),
+      () => {
+        closeAttempts += 1;
+        return closeAttempts === 1 ? Promise.reject(cleanupError) : Promise.resolve();
+      },
+    );
+    const second = new FakeAdapter();
+    const createModernAdapter = vi.fn(() =>
+      createModernAdapter.mock.calls.length === 1 ? first : second,
+    );
+    const adapter = new DeepSeekHarnessAdapter(
+      {},
+      {
+        probeExecutable: () => Promise.resolve(modernExecutable),
+        createModernAdapter,
+      },
+    );
+
+    const failed = await adapter.inspect();
+    expect(failed).toMatchObject({
+      status: "unavailable",
+      error: {
+        code: "internalError",
+        retryable: true,
+        stage: "cleanup",
+        diagnostic: expect.stringContaining("process tree survived"),
+        durationMs: expect.any(Number),
+      },
+    });
+    if (failed.status !== "unavailable") throw new Error("expected cleanup failure");
+    expect(failed.error.message).toContain("process tree survived");
+    expect(failed.error.diagnostic).not.toContain("fixture-secret");
+    expect(first.closeCalls).toBe(1);
+    expect(createModernAdapter).toHaveBeenCalledOnce();
+
+    await expect(adapter.inspect({ refresh: true })).resolves.toBe(readyInspection);
+    expect(first.closeCalls).toBe(2);
+    expect(createModernAdapter).toHaveBeenCalledTimes(2);
+    await expect(adapter.inspect({ refresh: true })).resolves.toBe(readyInspection);
+    expect(createModernAdapter).toHaveBeenCalledTimes(2);
+    await expect(adapter.close()).resolves.toBeUndefined();
+  });
+
+  it("preserves the unresolved non-process cleanup diagnostic across later stop retries", async () => {
+    const nonProcessError = new Error("delegate1 unresolved socket cleanup failed");
+    const solvedStopError = new Error("delegate2 transient process tree timeout");
+    const delegate1 = new FakeAdapter(
+      () => Promise.resolve(unavailableInspection),
+      () => Promise.reject(nonProcessError),
+    );
+    Object.defineProperty(delegate1, "processStopped", { get: () => true });
+    let delegate2CloseAttempts = 0;
+    const delegate2 = new FakeAdapter(undefined, () => {
+      delegate2CloseAttempts += 1;
+      return delegate2CloseAttempts === 1 ? Promise.reject(solvedStopError) : Promise.resolve();
+    });
+    Object.defineProperty(delegate2, "processStopped", { get: () => false });
+    let faultDelegate2: ((error: HarnessError) => void) | undefined;
+    const createModernAdapter = vi.fn((options) => {
+      const index = createModernAdapter.mock.calls.length;
+      if (index === 1) return delegate1;
+      if (index === 2) {
+        faultDelegate2 = (error) => options.onFault?.(error, undefined);
+        return delegate2;
+      }
+      return new FakeAdapter();
+    });
+    const adapter = new DeepSeekHarnessAdapter(
+      {},
+      {
+        probeExecutable: () => Promise.resolve(modernExecutable),
+        createModernAdapter,
+      },
+    );
+
+    await expect(adapter.inspect()).resolves.toMatchObject({ status: "unavailable" });
+    await expect(adapter.inspect({ refresh: true })).resolves.toBe(readyInspection);
+    expect(createModernAdapter).toHaveBeenCalledTimes(2);
+
+    faultDelegate2?.({
+      code: "unavailable",
+      message: "DSH exited",
+      retryable: true,
+    });
+    await waitImmediate();
+    expect(delegate2CloseAttempts).toBe(1);
+    expect(createModernAdapter).toHaveBeenCalledTimes(2);
+
+    await expect(adapter.inspect({ refresh: true })).resolves.toBe(readyInspection);
+    expect(delegate2CloseAttempts).toBe(2);
+    expect(createModernAdapter).toHaveBeenCalledTimes(3);
+
+    const closing = await adapter.close().catch((error: unknown) => error as Error);
+    expect(closing).toBeInstanceOf(Error);
+    expect(closing.message).toContain("DeepSeek Harness Adapter cleanup did not complete");
+    expect(closing.message).toContain("delegate1 unresolved socket cleanup failed");
+    expect(closing.message).not.toContain("delegate2 transient process tree timeout");
+  });
+
+  it("locks managed cleanup terminally when the Windows root already exited", async () => {
+    const exitedChild = {
+      pid: 1234,
+      exitCode: 1,
+      signalCode: null,
+    } as unknown as ChildProcess;
+    const rootExitedError = await killDeepSeekProcessTree(exitedChild, "win32", 50).catch(
+      (error: unknown) => error as Error,
+    );
+    expect(rootExitedError.message).toContain("Windows root already exited");
     const failedDelegate = new FakeAdapter(
       () => Promise.resolve(unavailableInspection),
-      () => Promise.reject(new Error("cleanup failed")),
+      () => Promise.reject(rootExitedError),
     );
     const createModernAdapter = vi.fn(() => failedDelegate);
     const adapter = new DeepSeekHarnessAdapter(
@@ -769,26 +882,196 @@ describe("DeepSeek public generation selector", () => {
       },
     );
 
+    const first = await adapter.inspect();
+    expect(first).toMatchObject({
+      status: "unavailable",
+      error: {
+        code: "internalError",
+        retryable: false,
+        stage: "cleanup",
+        diagnostic: expect.stringContaining("Windows root already exited"),
+      },
+    });
+    if (first.status !== "unavailable") throw new Error("expected terminal cleanup failure");
+    expect(first.error.message).toMatch(/restart.*Host/iu);
+    expect(first.error.message).toContain("重启 Host");
+    expect(failedDelegate.closeCalls).toBe(1);
+
+    const second = await adapter.inspect({ refresh: true });
+    expect(second).toMatchObject({
+      status: "unavailable",
+      error: {
+        code: "internalError",
+        retryable: false,
+        stage: "cleanup",
+        diagnostic: first.error.diagnostic,
+      },
+    });
+    if (second.status !== "unavailable") throw new Error("expected reused terminal failure");
+    expect(second.error.message).toMatch(/restart.*Host/iu);
+    expect(failedDelegate.closeCalls).toBe(1);
+    expect(createModernAdapter).toHaveBeenCalledOnce();
+
+    await expect(
+      adapter.inspect({ purpose: "availability", refresh: true }),
+    ).resolves.toMatchObject({
+      status: "unavailable",
+      error: { code: "internalError", retryable: false, stage: "cleanup" },
+    });
+    expect(failedDelegate.closeCalls).toBe(1);
+
+    await expect(adapter.close()).rejects.toThrow(
+      "DeepSeek Harness Adapter cleanup did not complete",
+    );
+    expect(failedDelegate.closeCalls).toBe(2);
+  });
+
+  it("retries residual pending owners through retryClose during adapter close", async () => {
+    const first = new FakeAdapter(
+      () => Promise.resolve(unavailableInspection),
+      () => Promise.reject(new Error("process tree survived")),
+    );
+    const retryClose = vi.fn(() => Promise.resolve());
+    Object.assign(first, { retryClose });
+    const adapter = new DeepSeekHarnessAdapter(
+      {},
+      {
+        probeExecutable: () => Promise.resolve(modernExecutable),
+        createModernAdapter: () => first,
+      },
+    );
     await expect(adapter.inspect()).resolves.toMatchObject({
       status: "unavailable",
-      error: {
-        code: "internalError",
-        retryable: false,
-        stage: "cleanup",
-        durationMs: expect.any(Number),
-      },
+      error: { code: "internalError", retryable: true, stage: "cleanup" },
     });
-    await expect(adapter.inspect({ refresh: true })).resolves.toMatchObject({
+    expect(first.closeCalls).toBe(1);
+    await expect(adapter.close()).resolves.toBeUndefined();
+    expect(retryClose).toHaveBeenCalledOnce();
+    expect(first.closeCalls).toBe(1);
+  });
+
+  it("waits for an in-flight cleanup retry before adapter close finishes", async () => {
+    const retryGate = deferred<undefined>();
+    let closeAttempts = 0;
+    const first = new FakeAdapter(
+      () => Promise.resolve(unavailableInspection),
+      () => {
+        closeAttempts += 1;
+        return closeAttempts === 1
+          ? Promise.reject(new Error("process tree survived"))
+          : retryGate.promise;
+      },
+    );
+    const adapter = new DeepSeekHarnessAdapter(
+      {},
+      {
+        probeExecutable: () => Promise.resolve(modernExecutable),
+        createModernAdapter: () => first,
+      },
+    );
+    await expect(adapter.inspect()).resolves.toMatchObject({ status: "unavailable" });
+    expect(first.closeCalls).toBe(1);
+
+    const retrying = adapter.inspect({ refresh: true });
+    await waitImmediate();
+    expect(first.closeCalls).toBe(2);
+    let closed = false;
+    const closing = adapter.close().then(() => {
+      closed = true;
+    });
+    await waitImmediate();
+    expect(closed).toBe(false);
+    retryGate.resolve(undefined);
+    await expect(closing).resolves.toBeUndefined();
+    await expect(retrying).resolves.toMatchObject({
+      status: "unavailable",
+      error: { code: "invalidState" },
+    });
+    expect(first.closeCalls).toBe(2);
+  });
+
+  it("keeps non-process cleanup failure after process stop retry recovers", async () => {
+    let stopped = false;
+    let closeAttempts = 0;
+    const first = new FakeAdapter(
+      () => Promise.resolve(unavailableInspection),
+      () => {
+        closeAttempts += 1;
+        return Promise.reject(
+          new Error(
+            stopped
+              ? "socket cleanup failed; https://127.0.0.1:4567/?token=secret-token&x=1"
+              : "process tree survived",
+          ),
+        );
+      },
+    );
+    Object.defineProperty(first, "processStopped", {
+      get: () => stopped,
+    });
+    const second = new FakeAdapter();
+    const createModernAdapter = vi.fn(() =>
+      createModernAdapter.mock.calls.length === 1 ? first : second,
+    );
+    const adapter = new DeepSeekHarnessAdapter(
+      {},
+      {
+        probeExecutable: () => Promise.resolve(modernExecutable),
+        createModernAdapter,
+      },
+    );
+    const failed = await adapter.inspect();
+    expect(failed).toMatchObject({
+      status: "unavailable",
+      error: { retryable: true, stage: "cleanup" },
+    });
+    expect(first.closeCalls).toBe(1);
+
+    stopped = true;
+    await expect(adapter.inspect({ refresh: true })).resolves.toBe(readyInspection);
+    expect(first.closeCalls).toBe(2);
+    expect(createModernAdapter).toHaveBeenCalledTimes(2);
+    const closing = await adapter.close().catch((error: unknown) => error);
+    expect(closing).toBeInstanceOf(Error);
+    expect((closing as Error).message).toContain(
+      "DeepSeek Harness Adapter cleanup did not complete",
+    );
+    expect((closing as Error).message).toContain("socket cleanup failed");
+    expect((closing as Error).message).not.toContain("secret-token");
+    expect((closing as Error).message).toContain("?token=<redacted>");
+  });
+
+  it("redacts Modern DSH tokens and auth cookies from cleanup diagnostics", async () => {
+    const credentialError = new Error(
+      "process tree survived; open https://127.0.0.1:4567/?token=secret-token&x=1 dsh-auth-sample=v1.aaa.bbb",
+    );
+    const failedDelegate = new FakeAdapter(
+      () => Promise.resolve(unavailableInspection),
+      () => Promise.reject(credentialError),
+    );
+    const adapter = new DeepSeekHarnessAdapter(
+      {},
+      {
+        probeExecutable: () => Promise.resolve(modernExecutable),
+        createModernAdapter: () => failedDelegate,
+      },
+    );
+    const failed = await adapter.inspect();
+    expect(failed).toMatchObject({
       status: "unavailable",
       error: {
         code: "internalError",
-        retryable: false,
+        retryable: true,
         stage: "cleanup",
-        durationMs: expect.any(Number),
       },
     });
-    expect(createModernAdapter).toHaveBeenCalledOnce();
-    expect(failedDelegate.closeCalls).toBe(1);
+    if (failed.status !== "unavailable") throw new Error("expected cleanup failure");
+    for (const value of [failed.error.diagnostic ?? "", failed.error.message]) {
+      expect(value).not.toContain("secret-token");
+      expect(value).not.toContain("v1.aaa.bbb");
+      expect(value).toContain("?token=<redacted>");
+      expect(value).toContain("dsh-auth-sample=<redacted>");
+    }
     await expect(adapter.close()).rejects.toThrow(
       "DeepSeek Harness Adapter cleanup did not complete",
     );
@@ -824,7 +1107,7 @@ describe("DeepSeek public generation selector", () => {
         error: { code: "invalidState" },
       });
       await waitImmediate();
-      expect(modernDelegate.closeCalls).toBe(1);
+      expect(modernDelegate.closeCalls).toBe(2);
       expect(unhandled).toEqual([]);
     } finally {
       process.off("unhandledRejection", onUnhandled);
@@ -1096,7 +1379,7 @@ describe("DeepSeek public generation selector", () => {
       const refreshed = await adapter.inspect({ refresh: true });
       expect(refreshed).toMatchObject({
         status: "unavailable",
-        error: { code: "internalError", stage: "cleanup", retryable: false },
+        error: { code: "internalError", stage: "cleanup", retryable: true },
       });
       if (refreshed.status !== "unavailable") throw new Error("expected cleanup failure");
       expect(refreshed.error.diagnostic).toContain("process tree survived");
@@ -1189,20 +1472,23 @@ describe("DeepSeek public generation selector", () => {
       const openFailure = await adapter.open({ kind: "create", cwd: "fixture" });
       expect(openFailure).toMatchObject({
         ok: false,
-        error: { code: "internalError", retryable: false, stage: "cleanup" },
+        error: { code: "internalError", retryable: true, stage: "cleanup" },
       });
       if (openFailure.ok) throw new Error("expected cleanup failure");
+      expect(openFailure.error.message).toContain("process tree survived");
       expect(openFailure.error.diagnostic).toContain("process tree survived");
       expect(openFailure.error.diagnostic).not.toContain("fixture-secret");
+      expect(first.closeCalls).toBe(1);
       await expect(adapter.inspect({ refresh: true })).resolves.toMatchObject({
         status: "unavailable",
-        error: { code: "internalError", retryable: false, stage: "cleanup" },
+        error: { code: "internalError", retryable: true, stage: "cleanup" },
       });
       expect(createModernAdapter).toHaveBeenCalledOnce();
-      expect(first.closeCalls).toBe(1);
+      expect(first.closeCalls).toBe(2);
       await expect(adapter.close()).rejects.toThrow(
         "DeepSeek Harness Adapter cleanup did not complete",
       );
+      expect(first.closeCalls).toBe(3);
       await waitImmediate();
       expect(unhandled).toEqual([]);
     } finally {

@@ -1223,6 +1223,36 @@ describe("DeepSeek Harness Modern Web Remote connection", () => {
     expect(killProcessTree).toHaveBeenCalledOnce();
   });
 
+  it("retries managed process stop after a failed close once the tree exits", async () => {
+    const child = fakeChild({ exitOnTerm: false });
+    let failStop = true;
+    const killProcessTree = vi.fn(() => {
+      if (failStop) throw new Error("Tree termination failed");
+      queueMicrotask(() => {
+        Object.assign(child, { signalCode: "SIGKILL" });
+        child.emit("exit", null, "SIGKILL");
+      });
+    });
+    const setup = harness(
+      vi.fn(() => Promise.resolve(authResponse())),
+      { child, closeTimeoutMs: 20, killProcessTree },
+    );
+    await setup.connection.connect();
+    await expect(setup.connection.close()).rejects.toMatchObject({
+      code: "unavailable",
+      message: expect.stringContaining("Tree termination failed"),
+    });
+    expect(setup.connection.processStopped).toBe(false);
+    expect(killProcessTree).toHaveBeenCalledOnce();
+
+    failStop = false;
+    await expect(setup.connection.close()).resolves.toBeUndefined();
+    expect(setup.connection.processStopped).toBe(true);
+    expect(killProcessTree).toHaveBeenCalledTimes(2);
+    await expect(setup.connection.close()).resolves.toBeUndefined();
+    expect(killProcessTree).toHaveBeenCalledTimes(2);
+  });
+
   it("confirms process stop even when delegation file cleanup fails", async () => {
     const { connection, spawn } = harness(
       vi.fn(() => Promise.resolve(authResponse())),
@@ -1403,6 +1433,53 @@ describe("DeepSeek Harness Modern Web Remote connection", () => {
     await explicitSetup.connection.connect();
     await explicitSetup.connection.close();
     expect(explicitKill).toHaveBeenCalledWith(explicitChild, "win32", 1);
+  });
+
+  it("retains independent cleanup failures across a successful process-stop retry", async () => {
+    const child = fakeChild({ exitOnTerm: false });
+    let attempts = 0;
+    const stopError = new Error("Tree termination failed");
+    const cleanupError = new Error("Temporary directory removal failed");
+    const killProcessTree = vi.fn(() => {
+      attempts += 1;
+      if (attempts === 1) throw stopError;
+      queueMicrotask(() => {
+        Object.assign(child, { signalCode: "SIGKILL" });
+        child.emit("exit", null, "SIGKILL");
+      });
+    });
+    const setup = harness(
+      vi.fn(() => Promise.resolve(authResponse())),
+      {
+        child,
+        closeTimeoutMs: 20,
+        killProcessTree,
+        connectionOptions: {
+          delegationBridge: true,
+          environment: {
+            CODEXHOST_RUNTIME_ENDPOINT: "http://127.0.0.1:1234",
+            CODEXHOST_RUNTIME_TOKEN: "test-runtime",
+          },
+        },
+      },
+    );
+    await setup.connection.connect();
+    const args = setup.spawn.mock.calls[0]![1];
+    const patchPath = args[args.indexOf("--patch") + 1]!;
+    vi.mocked(rm).mockRejectedValueOnce(cleanupError);
+    try {
+      await expect(setup.connection.close()).rejects.toMatchObject({
+        code: "unavailable",
+        message: expect.stringContaining("DeepSeek Harness process tree could not be stopped"),
+      });
+      expect(setup.connection.processStopped).toBe(false);
+
+      await expect(setup.connection.close()).rejects.toBe(cleanupError);
+      expect(setup.connection.processStopped).toBe(true);
+      expect(killProcessTree).toHaveBeenCalledTimes(2);
+    } finally {
+      await rm(path.dirname(patchPath), { recursive: true, force: true });
+    }
   });
 
   it("prefers the process stop failure when delegation bridge cleanup also fails", async () => {

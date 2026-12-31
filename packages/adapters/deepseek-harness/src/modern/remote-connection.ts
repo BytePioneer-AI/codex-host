@@ -267,6 +267,7 @@ export class ModernRemoteConnection {
   #stoppingChild = false;
   #stopPromise: Promise<void> | undefined;
   #processStopped = false;
+  #deferredCloseFailure: unknown;
 
   constructor(
     options: ModernRemoteConnectionOptions,
@@ -624,8 +625,15 @@ export class ModernRemoteConnection {
   }
 
   close(): Promise<void> {
-    this.#closePromise ??= this.#performClose();
-    return this.#closePromise;
+    if (this.#closePromise) return this.#closePromise;
+    const attempt = this.#performClose();
+    this.#closePromise = attempt;
+    void attempt.catch(() => {
+      if (this.#closePromise === attempt && !this.#processStopped) {
+        this.#closePromise = undefined;
+      }
+    });
+    return attempt;
   }
 
   async *#stream<T>(
@@ -1193,15 +1201,24 @@ export class ModernRemoteConnection {
     } finally {
       this.#delegationBridge = undefined;
     }
-    if (stopped?.status === "rejected") throw stopped.reason;
     const socketFailure = socketResults.find((result) => result.status === "rejected");
-    if (socketFailure?.status === "rejected") throw socketFailure.reason;
-    if (delegationCleanupFailure !== undefined) throw delegationCleanupFailure;
+    if (this.#deferredCloseFailure === undefined) {
+      if (socketFailure?.status === "rejected") {
+        this.#deferredCloseFailure = socketFailure.reason;
+      } else if (delegationCleanupFailure !== undefined) {
+        this.#deferredCloseFailure = delegationCleanupFailure;
+      }
+    }
+    if (stopped?.status === "rejected") throw stopped.reason;
+    if (this.#deferredCloseFailure !== undefined) throw this.#deferredCloseFailure;
   }
 
-  async #stopManagedProcess(child: ChildProcess): Promise<void> {
+  #stopManagedProcess(child: ChildProcess): Promise<void> {
     if (this.#stopPromise) return this.#stopPromise;
-    const stop = this.#doStopManagedProcess(child);
+    const stop = this.#doStopManagedProcess(child).catch((error: unknown) => {
+      if (this.#stopPromise === stop) this.#stopPromise = undefined;
+      throw error;
+    });
     this.#stopPromise = stop;
     return stop;
   }

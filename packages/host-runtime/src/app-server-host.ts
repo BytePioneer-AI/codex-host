@@ -13714,6 +13714,7 @@ export class AppServerHost {
         }
         if (!preserveGroupSticky) this.#groups.clearStickyReply(thread.id);
       },
+      signal: this.#pluginLoadAbort.signal,
       project: async (turnId, item, clientUserMessageId) => {
         // A later accepted 1:1 steer makes even a previously group-steered Turn private.
         if (!preserveGroupSticky)

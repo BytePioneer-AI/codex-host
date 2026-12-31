@@ -4,6 +4,7 @@ import type {
   HarnessSession,
   TurnCancelAccepted,
   TurnCancelCommand,
+  TurnSteerAccepted,
 } from "@codexhost/harness-adapter";
 
 import { FakeHarnessSession } from "@codexhost/harness-adapter/testing";
@@ -14,6 +15,7 @@ import {
   hostTurnIdSchema,
 } from "@codexhost/shared-contracts";
 
+import { DesktopRequestQueue } from "../src/desktop-request-queue.js";
 import {
   ExternalSteerError,
   ExternalSteerNotTakenError,
@@ -486,6 +488,55 @@ describe("Host native steering", () => {
     expect(thread.pendingSteerProjections.size).toBe(0);
     expect(thread.steeredTurnIds.size).toBe(0);
     expect(host.project).not.toHaveBeenCalled();
+  });
+
+  it("unblocks in-flight steer confirmation on Host shutdown so DesktopRequestQueue.drain() cannot deadlock", async () => {
+    const queue = new DesktopRequestQueue();
+    const shutdown = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const neverSettled = Promise.withResolvers<HarnessResult<TurnSteerAccepted>>();
+    const thread = {
+      pendingSteerProjections: new Set<Promise<void>>(),
+      steeredTurnIds: new Set<ReturnType<typeof hostTurnIdSchema.parse>>(),
+      session: {
+        execute: vi.fn(() => {
+          started.resolve();
+          return neverSettled.promise;
+        }),
+      },
+    };
+    const host = { project: vi.fn(), diagnose: vi.fn(), signal: shutdown.signal };
+    const steered = queue.groupSteer("thread-1", "turn-1", () =>
+      insertNativeSteer(
+        thread,
+        { turnId: hostTurnIdSchema.parse("turn-1"), text: "group steer", group: {} },
+        host,
+      ),
+    );
+    await started.promise;
+    const drained = queue.drain();
+    shutdown.abort();
+    await expect(steered).rejects.toBeInstanceOf(ExternalSteerOutcomeUnknownError);
+    await expect(drained).resolves.toBeUndefined();
+    expect(thread.pendingSteerProjections.size).toBe(0);
+    expect(host.project).not.toHaveBeenCalled();
+    // Late adapter rejection after session.close() settleAll must stay harmless.
+    neverSettled.reject(new Error("session closed"));
+
+    // Pre-handoff abort rejects as not-taken without invoking native execute.
+    const executeAfterClose = vi.fn();
+    await expect(
+      insertNativeSteer(
+        {
+          pendingSteerProjections: new Set(),
+          steeredTurnIds: new Set(),
+          session: { execute: executeAfterClose },
+        },
+        { turnId: hostTurnIdSchema.parse("turn-2"), text: "after close", group: {} },
+        host,
+      ),
+    ).rejects.toBeInstanceOf(ExternalSteerNotTakenError);
+    expect(executeAfterClose).not.toHaveBeenCalled();
   });
 
   it.each([true, false])(

@@ -710,6 +710,224 @@ describe("DeepSeek executable helpers", () => {
     await expect(stop()).rejects.toThrow("status 128");
   });
 
+  it("accepts empty stdout on Windows taskkill 128 only when root and descendants all exited with no running instance", async () => {
+    vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
+    const root = 101;
+    const childPid = 102;
+    const child = { pid: root, exitCode: null, signalCode: null } as ChildProcess;
+    const cp936NoInstanceReason = cp936(
+      "d4add2f23a20c3bbd3d0b4cbc8cecef1b5c4cab5c0fdd4dad4cbd0d0a1a3",
+    ); // "原因: 没有此任务的实例在运行。"
+    const cp936AccessDeniedReason = cp936("d4add2f23a20bedcbef8b7c3cecaa1a3"); // "原因: 拒绝访问。"
+    const cp936Error = (pid: number, parent: number, withWei = false): Buffer => {
+      const pidLabel = withWei
+        ? Buffer.concat([Buffer.from("PID "), cp936("ceaa"), Buffer.from(` ${pid} `)])
+        : Buffer.from(`PID ${pid} `);
+      const parentLabel = withWei
+        ? Buffer.concat([Buffer.from("PID "), cp936("ceaa"), Buffer.from(` ${parent}`)])
+        : Buffer.from(`PID ${parent}`);
+      return Buffer.concat([
+        cp936("b4edcef33a20cedeb7a8d6d5d6b920"), // "错误: 无法终止 "
+        pidLabel,
+        cp936("28caf4d3da20"), // "(属于 "
+        parentLabel,
+        cp936("20d7d3bdf8b3cc29b5c4bdf8b3cca1a3"), // " 子进程)的进程。"
+      ]);
+    };
+    const cp936Stderr = (
+      pairs: Array<[number, number]>,
+      reason = cp936NoInstanceReason,
+      withWei = false,
+    ): Buffer =>
+      Buffer.concat(
+        pairs.flatMap(([pid, parent], index) => [
+          ...(index > 0 ? [Buffer.from("\r\n")] : []),
+          cp936Error(pid, parent, withWei),
+          Buffer.from("\r\n"),
+          reason,
+        ]),
+      );
+    const utf8Stderr = (
+      pairs: Array<[number, number]>,
+      reason = "原因: 没有此任务的实例在运行。",
+      withWei = false,
+    ): Buffer => {
+      const label = (pid: number) => (withWei ? `PID 为 ${pid}` : `PID ${pid}`);
+      return Buffer.from(
+        pairs
+          .flatMap(([pid, parent]) => [
+            `错误: 无法终止 ${label(pid)} (属于 ${label(parent)} 子进程)的进程。`,
+            reason,
+          ])
+          .join("\r\n"),
+        "utf8",
+      );
+    };
+    const enStderr = (
+      pairs: Array<[number, number]>,
+      reason = "Reason: There is no running instance of the task.",
+    ): Buffer =>
+      Buffer.from(
+        pairs
+          .flatMap(([pid, parent]) => [
+            `ERROR: The process with PID ${pid} (child process of PID ${parent}) could not be terminated.`,
+            reason,
+          ])
+          .join("\r\n"),
+      );
+    const stopWithEmptyStdout = (stderr: Buffer): Promise<void> => {
+      queueExecFileResult({
+        error: Object.assign(new Error("taskkill failed"), { code: 128, killed: false }),
+        stdout: Buffer.alloc(0),
+        stderr,
+      });
+      return killDeepSeekProcessTree(child, "win32", 50);
+    };
+    const gone = () => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    };
+    const probe = vi.spyOn(process, "kill").mockImplementation(gone);
+
+    // CP936 ZH (PID and PID 为)
+    await expect(
+      stopWithEmptyStdout(
+        cp936Stderr([
+          [childPid, root],
+          [root, process.pid],
+        ]),
+      ),
+    ).resolves.toBeUndefined();
+    expect(probe).toHaveBeenCalledWith(root, 0);
+    expect(probe).toHaveBeenCalledWith(childPid, 0);
+    await expect(
+      stopWithEmptyStdout(
+        cp936Stderr(
+          [
+            [childPid, root],
+            [root, process.pid],
+          ],
+          cp936NoInstanceReason,
+          true,
+        ),
+      ),
+    ).resolves.toBeUndefined();
+
+    // UTF-8 ZH (PID and PID 为)
+    await expect(
+      stopWithEmptyStdout(
+        utf8Stderr([
+          [childPid, root],
+          [root, process.pid],
+        ]),
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      stopWithEmptyStdout(
+        utf8Stderr(
+          [
+            [childPid, root],
+            [root, process.pid],
+          ],
+          undefined,
+          true,
+        ),
+      ),
+    ).resolves.toBeUndefined();
+
+    // English
+    await expect(
+      stopWithEmptyStdout(
+        enStderr([
+          [childPid, root],
+          [root, process.pid],
+        ]),
+      ),
+    ).resolves.toBeUndefined();
+
+    // Negative guards: empty stdout+stderr, Access Denied / 拒绝访问, wrong root parent PID,
+    // missing root, duplicate PID, truncated stderr
+    await expect(stopWithEmptyStdout(Buffer.alloc(0))).rejects.toThrow("status 128");
+    await expect(
+      stopWithEmptyStdout(
+        enStderr(
+          [
+            [childPid, root],
+            [root, process.pid],
+          ],
+          "Reason: Access is denied.",
+        ),
+      ),
+    ).rejects.toThrow("status 128");
+    await expect(
+      stopWithEmptyStdout(
+        cp936Stderr(
+          [
+            [childPid, root],
+            [root, process.pid],
+          ],
+          cp936AccessDeniedReason,
+        ),
+      ),
+    ).rejects.toThrow("status 128");
+    await expect(
+      stopWithEmptyStdout(
+        utf8Stderr(
+          [
+            [childPid, root],
+            [root, process.pid],
+          ],
+          "原因: 拒绝访问。",
+        ),
+      ),
+    ).rejects.toThrow("status 128");
+    await expect(
+      stopWithEmptyStdout(
+        utf8Stderr([
+          [childPid, root],
+          [root, process.pid + 1],
+        ]),
+      ),
+    ).rejects.toThrow("status 128");
+    await expect(stopWithEmptyStdout(utf8Stderr([[childPid, root]]))).rejects.toThrow("status 128");
+    await expect(
+      stopWithEmptyStdout(
+        utf8Stderr([
+          [childPid, root],
+          [childPid, root],
+          [root, process.pid],
+        ]),
+      ),
+    ).rejects.toThrow("status 128");
+    await expect(
+      stopWithEmptyStdout(
+        utf8Stderr([
+          [childPid, root],
+          [root, process.pid],
+        ]).subarray(0, -3),
+      ),
+    ).rejects.toThrow("status 128");
+
+    // Negative guards: alive root or child
+    probe.mockImplementation((pid) => (pid === root ? true : gone()));
+    await expect(
+      stopWithEmptyStdout(
+        utf8Stderr([
+          [childPid, root],
+          [root, process.pid],
+        ]),
+      ),
+    ).rejects.toThrow("status 128");
+    probe.mockImplementation((pid) => (pid === childPid ? true : gone()));
+    await expect(
+      stopWithEmptyStdout(
+        enStderr([
+          [childPid, root],
+          [root, process.pid],
+        ]),
+      ),
+    ).rejects.toThrow("status 128");
+  });
+
   it("classifies Windows taskkill exit 128 root-not-found output without reporting unconfirmed tree exit as stopped", async () => {
     vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
     const child = { pid: 1234, exitCode: null, signalCode: null } as ChildProcess;

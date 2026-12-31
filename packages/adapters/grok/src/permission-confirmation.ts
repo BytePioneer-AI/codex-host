@@ -5,6 +5,8 @@ import { grokPermissionModeSessionMeta, type GrokPermissionMode } from "./permis
 export const GROK_PERMISSION_MODE_METHOD = "_x.ai/yolo_mode_changed";
 const permissionManagerLog =
   "xai_grok_workspace::permission::manager=info," +
+  // Grok 1.0.122 has the same manager in its own crate.
+  "xai_grok_permission::manager=info," +
   "xai_grok_pager::acp::agent_host::worker::permissions_push=debug";
 
 export function grokPermissionLogFilter(existing: string | undefined): string {

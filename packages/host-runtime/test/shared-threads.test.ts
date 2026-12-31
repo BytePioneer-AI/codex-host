@@ -461,6 +461,9 @@ describe("shared external Threads", () => {
     const { front, adapter, open } = setup();
     const ssh = front(true);
     const desktop = front(false);
+    // Wait for Desktop to subscribe before SSH emits thread/started, which is not replayed.
+    await desktop.ready;
+    expect(await rpc(desktop, 19, "thread/list", {})).toMatchObject({ result: { data: [] } });
     const threadId = await startPiThread(ssh);
     await desktop.collector.waitFor(
       (m) => m.method === "thread/started" && (m.params as JsonObject).thread !== undefined,

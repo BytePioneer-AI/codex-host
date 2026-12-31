@@ -771,9 +771,14 @@ async function usableCodexLogin(environment: NodeJS.ProcessEnv) {
   return { ok: true as const, access: login.access, accountId: login.accountId };
 }
 
-/** Open the Codex voice connection while the user speaks; other providers keep their own path. */
+/** Warm the active voice provider while the user speaks. */
 export async function prepareVoice(environment: NodeJS.ProcessEnv): Promise<void> {
   const config = await readStoredVoiceConfigSafe(environment);
+  if (config?.mode === "local") {
+    const manager = getVoiceLocalModelManager(environment);
+    if (manager.isReady) await manager.prewarm();
+    return;
+  }
   if (config?.mode !== "codex" || !(await usableCodexLogin(environment)).ok) return;
   await openVoiceConnection(CODEX_VOICE_URL, CODEX_VOICE_CLIENT, environment);
 }

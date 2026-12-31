@@ -20,6 +20,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { readCodexCredentialFile } from "./account/codex-credential-export.js";
 import { openVoiceConnection, postVoiceAudio } from "./voice-connection.js";
+import { VoiceLocalModelError, getVoiceLocalModelManager } from "./voice-local-model.js";
 
 const VOICE_CONFIG_FILENAME = "voice-config.json";
 const DEFAULT_OPENAI_VOICE_MODEL = "whisper-1";
@@ -34,7 +35,7 @@ const CODEX_VOICE_CLIENT = {
   "User-Agent": "Codex Desktop/26.1013.40934 (Mac OS; arm64)",
 } as const;
 
-type CustomVoiceProviderMode = Exclude<VoiceProviderMode, "codex">;
+type CustomVoiceProviderMode = Exclude<VoiceProviderMode, "codex" | "local">;
 
 interface StoredVoiceProviderSlot {
   readonly baseUrl: string;
@@ -46,6 +47,7 @@ interface StoredVoiceProviderSlot {
 interface StoredVoiceConfig {
   readonly mode: VoiceProviderMode;
   readonly providers: Readonly<Record<CustomVoiceProviderMode, StoredVoiceProviderSlot>>;
+  readonly hideInputButton?: boolean;
 }
 
 const EMPTY_PROVIDER_SLOT: StoredVoiceProviderSlot = {
@@ -56,6 +58,7 @@ const EMPTY_PROVIDER_SLOT: StoredVoiceProviderSlot = {
 
 const DEFAULT_STORED_VOICE_CONFIG: StoredVoiceConfig = {
   mode: "codex",
+  hideInputButton: false,
   providers: {
     "openai-compatible": EMPTY_PROVIDER_SLOT,
     "deepseek-asr": EMPTY_PROVIDER_SLOT,
@@ -192,6 +195,7 @@ function parseStoredVoiceConfigJson(rawText: string): StoredVoiceConfig {
   if (rawProviders) {
     return {
       mode,
+      hideInputButton: raw.hideInputButton === true,
       providers: {
         "openai-compatible": parseStoredSlot(rawProviders["openai-compatible"]),
         "deepseek-asr": parseStoredSlot(rawProviders["deepseek-asr"]),
@@ -202,9 +206,11 @@ function parseStoredVoiceConfigJson(rawText: string): StoredVoiceConfig {
 
   // Legacy v1 flat format ({ mode, baseUrl, model, apiKey }): migrate into the active slot.
   const legacySlot = parseStoredSlot(raw);
-  const legacyTarget: CustomVoiceProviderMode = mode === "codex" ? "openai-compatible" : mode;
+  const legacyTarget: CustomVoiceProviderMode =
+    mode === "codex" || mode === "local" ? "openai-compatible" : mode;
   return {
     mode,
+    hideInputButton: raw.hideInputButton === true,
     providers: {
       "openai-compatible": legacyTarget === "openai-compatible" ? legacySlot : EMPTY_PROVIDER_SLOT,
       "deepseek-asr": legacyTarget === "deepseek-asr" ? legacySlot : EMPTY_PROVIDER_SLOT,
@@ -261,11 +267,15 @@ async function writeStoredVoiceConfig(
   const file = voiceConfigFilePath(environment);
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${randomUUID()}.tmp`;
-  const activeSlot = config.mode === "codex" ? EMPTY_PROVIDER_SLOT : config.providers[config.mode];
+  const activeSlot =
+    config.mode === "codex" || config.mode === "local"
+      ? EMPTY_PROVIDER_SLOT
+      : config.providers[config.mode];
   const serializedActive = serializeStoredSlot(activeSlot);
   const serialized = `${JSON.stringify(
     {
       mode: config.mode,
+      hideInputButton: config.hideInputButton === true,
       baseUrl: serializedActive.baseUrl,
       model: serializedActive.model,
       apiKey: serializedActive.apiKey,
@@ -298,7 +308,9 @@ async function readLogin(environment: NodeJS.ProcessEnv) {
 }
 
 function audioFormatForMode(mode: VoiceProviderMode): VoiceAudioFormat {
-  return mode === "deepseek-asr" || mode === "openai-chat-audio" ? "wav" : "native";
+  return mode === "deepseek-asr" || mode === "openai-chat-audio" || mode === "local"
+    ? "wav"
+    : "native";
 }
 
 function isCustomConfigAvailable(
@@ -333,13 +345,18 @@ async function buildVoiceConfigSnapshot(
   const available =
     config.mode === "codex"
       ? codexAvailable
-      : isCustomConfigAvailable(config.mode, config.providers[config.mode]);
+      : config.mode === "local"
+        ? getVoiceLocalModelManager(environment).isReady
+        : isCustomConfigAvailable(config.mode, config.providers[config.mode]);
   const providers = {
     "openai-compatible": buildProviderSnapshot(config.providers["openai-compatible"]),
     "deepseek-asr": buildProviderSnapshot(config.providers["deepseek-asr"]),
     "openai-chat-audio": buildProviderSnapshot(config.providers["openai-chat-audio"]),
   };
-  const active = config.mode === "codex" ? providers["openai-compatible"] : providers[config.mode];
+  const active =
+    config.mode === "codex" || config.mode === "local"
+      ? providers["openai-compatible"]
+      : providers[config.mode];
   return voiceConfigSnapshotSchema.parse({
     mode: config.mode,
     baseUrl: active.baseUrl,
@@ -350,6 +367,7 @@ async function buildVoiceConfigSnapshot(
     providers,
     codexAvailable,
     available,
+    ...(config.hideInputButton === true ? { hideInputButton: true } : {}),
   });
 }
 
@@ -372,7 +390,7 @@ export async function setVoiceConfig(
       "openai-chat-audio": existing.providers["openai-chat-audio"],
     };
 
-    if (parsed.mode !== "codex") {
+    if (parsed.mode !== "codex" && parsed.mode !== "local") {
       const previous = providers[parsed.mode];
       const nextBaseUrl = parsed.baseUrl !== undefined ? parsed.baseUrl.trim() : previous.baseUrl;
       const nextRawInvalidBaseUrl =
@@ -411,7 +429,22 @@ export async function setVoiceConfig(
     const next: StoredVoiceConfig = {
       mode: parsed.mode,
       providers,
+      hideInputButton: existing.hideInputButton === true,
     };
+    const snapshot = await buildVoiceConfigSnapshot(next, environment);
+    await writeStoredVoiceConfig(environment, next);
+    return snapshot;
+  });
+}
+
+export async function setVoiceInputButtonHidden(
+  hidden: boolean,
+  environment: NodeJS.ProcessEnv,
+): Promise<VoiceConfigSnapshot> {
+  const file = voiceConfigFilePath(environment);
+  return withVoiceConfigWriteLock(file, async () => {
+    const existing = await readStoredVoiceConfigStrict(environment);
+    const next: StoredVoiceConfig = { ...existing, hideInputButton: hidden };
     const snapshot = await buildVoiceConfigSnapshot(next, environment);
     await writeStoredVoiceConfig(environment, next);
     return snapshot;
@@ -432,12 +465,15 @@ export async function voiceStatus(
   const available =
     config.mode === "codex"
       ? (await readLogin(environment)) !== undefined
-      : isCustomConfigAvailable(config.mode, config.providers[config.mode]);
+      : config.mode === "local"
+        ? getVoiceLocalModelManager(environment).isReady
+        : isCustomConfigAvailable(config.mode, config.providers[config.mode]);
+  const hidden = config.hideInputButton === true ? { hideInputButton: true } : {};
   if (options.includeAudioFormat) {
-    return { available, audioFormat };
+    return { available, audioFormat, ...hidden };
   }
   // Legacy clients (v0.34.0) do not request audioFormat and cannot export 16kHz WAV.
-  return { available: audioFormat === "wav" ? false : available };
+  return { available: audioFormat === "wav" ? false : available, ...hidden };
 }
 
 function audioExtensionForMimeType(mimeType: string): string {
@@ -760,6 +796,18 @@ export async function transcribeVoice(
   if (audio.length > VOICE_AUDIO_MAX_BYTES) return voiceFailure("audio-too-large");
   const config = await readStoredVoiceConfigSafe(environment);
   if (!config) return voiceFailure("credentials-unavailable");
+  if (config.mode === "local") {
+    try {
+      const text = await getVoiceLocalModelManager(environment).transcribe(audioPath, mimeType);
+      return text ? { ok: true, text } : voiceFailure("audio-empty");
+    } catch (error) {
+      if (error instanceof VoiceLocalModelError) {
+        if (error.code === "local-model-not-ready") return voiceFailure("local-model-not-ready");
+        if (error.code === "audio-format") return voiceFailure("audio-format");
+      }
+      return voiceFailure("local-model-failed");
+    }
+  }
   if (config.mode === "openai-compatible") {
     return transcribeWithOpenAiCompatible(audio, mimeType, config.providers["openai-compatible"]);
   }

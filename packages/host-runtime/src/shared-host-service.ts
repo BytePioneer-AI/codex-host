@@ -28,6 +28,7 @@ import { watchRemoteListenerSupervisor } from "./remote-listener-supervisor.js";
 import { ModelPriceCatalog, defaultModelPriceDirectory } from "./model-prices.js";
 import { AnnualReportService } from "./annual-report.js";
 import { UsageStatistics } from "./usage-statistics.js";
+import { disposeVoiceLocalModelManagers } from "./voice-local-model.js";
 import {
   createRemoteControlAppServerPlan,
   publishRemoteControlAppServerDescriptor,
@@ -282,10 +283,12 @@ export async function runSharedHostService(
           host.beginShutdown();
           for (const desktop of desktops) desktop.beginShutdown();
         };
-        const closeAll = () => {
+        const closeAll = async (): Promise<void> => {
+          // Close listeners first so shutdown does not wait on child teardown.
           for (const desktop of desktops) desktop.close();
           host.close();
           owner.close();
+          await disposeVoiceLocalModelManagers();
         };
         const stop = async (stopOptions?: { reason?: string }) => {
           if (stopping) return;
@@ -321,7 +324,7 @@ export async function runSharedHostService(
                 );
               });
           }
-          closeAll();
+          await closeAll();
         };
         const onSignal = () => {
           void stop();
@@ -424,7 +427,7 @@ export async function runSharedHostService(
           process.removeListener("SIGTERM", onSignal);
           process.removeListener("SIGINT", onSignal);
           stopping = true;
-          closeAll();
+          await closeAll();
           await Promise.allSettled([channel?.close(), console?.close(), remoteListener?.close()]);
           try {
             await running;

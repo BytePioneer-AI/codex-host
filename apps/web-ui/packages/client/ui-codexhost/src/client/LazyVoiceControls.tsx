@@ -11,6 +11,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
   type MouseEvent,
   type ReactNode,
@@ -27,13 +28,15 @@ import type { VoiceActivityFace, VoiceFace, VoiceInputFace } from "./VoiceInput.
 import {
   getCachedVoiceStatusSnapshot,
   isVoiceLive,
+  refreshCachedVoiceStatus,
   resolveVoicePrimaryAction,
-  subscribeCachedVoiceStatus,
+  useCachedVoiceStatus,
   useVoiceState,
   useVoiceTray,
   VOICE_SHORTCUT_KEYS,
 } from "./voice-status-store.ts";
 import css from "./VoiceInput.module.css";
+import { isVoiceButtonVisible, runVoiceTriggerClick } from "./voice-button-behavior.ts";
 import {
   RealtimeVoiceControls,
   useRealtimeVoice,
@@ -274,19 +277,26 @@ export function LazyVoiceInputButton({
   inputActions,
   useInput,
   useSession,
+  openSettings,
   t,
 }: PropsRuntime<"conversation.input.right"> & Locale & VoiceButtonFace): ReactNode {
   const state = useVoiceState(voice, sessionId);
-  const voiceStatus = useSyncExternalStore(
-    subscribeCachedVoiceStatus,
-    getCachedVoiceStatusSnapshot,
-  );
+  const voiceStatus = useCachedVoiceStatus();
   const available = voiceStatus.available;
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [statusError, setStatusError] = useState(false);
+  const [statusChecking, setStatusChecking] = useState(false);
   const stacked = useVoiceTray(tray, sessionId);
   const entryRef = useRef<HTMLSpanElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const live = isVoiceLive(state);
   const inCall = isRealtimeVoiceActive(useRealtimeVoice(realtimeVoice, sessionId));
-  const visible = live || (available && state.phase === "idle" && !inCall);
+  const visible = isVoiceButtonVisible({
+    live,
+    hidden: voiceStatus.hideInputButton === true,
+    phase: state.phase,
+    inCall,
+  });
   const block = useMemo(() => blocks.storeFor(sessionId), [blocks, sessionId]);
   const blocked = useSyncExternalStore(block.subscribe, block.getSnapshot) !== undefined;
   const busy = useInput((s) => s.phase !== "plain");
@@ -296,6 +306,10 @@ export function LazyVoiceInputButton({
       (s.subagent?.address.mode === "continuable" && s.subagent.parentAvailable !== true),
   );
   const locked = blocked || busy || sessionLocked;
+  const lockedRef = useRef(locked);
+  useLayoutEffect(() => {
+    lockedRef.current = locked;
+  }, [locked]);
   useLayoutEffect(() => {
     voice.setAudioFormat(voiceStatus.audioFormat);
   }, [voice, voiceStatus.audioFormat]);
@@ -350,6 +364,51 @@ export function LazyVoiceInputButton({
   }, [tray, sessionId, visible, live]);
 
   useEffect(() => () => tray.delete(sessionId), [tray, sessionId]);
+  useEffect(() => {
+    if (voiceStatus.loaded) setStatusError(false);
+  }, [voiceStatus.loaded]);
+  useEffect(() => {
+    if (available || live || inCall || voiceStatus.hideInputButton) {
+      setSetupOpen(false);
+      setStatusError(false);
+    }
+  }, [available, live, inCall, voiceStatus.hideInputButton]);
+  useEffect(() => {
+    if (!setupOpen) return;
+    const closeOutside = (event: PointerEvent): void => {
+      if (!entryRef.current?.contains(event.target as Node)) setSetupOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        setSetupOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", closeOutside, true);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside, true);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [setupOpen]);
+
+  const handleTriggerClick = (): void => {
+    runVoiceTriggerClick({
+      available,
+      loaded: voiceStatus.loaded,
+      isLocked: () => lockedRef.current,
+      getCachedAvailable: () => getCachedVoiceStatusSnapshot().available,
+      start: () => {
+        void voice.start(sessionId);
+      },
+      refreshStatus: () => {
+        setStatusChecking(true);
+        return refreshCachedVoiceStatus({ force: true }).finally(() => setStatusChecking(false));
+      },
+      setSetupOpen,
+      setStatusError,
+    });
+  };
 
   if (!visible) return null;
   return (
@@ -359,6 +418,7 @@ export function LazyVoiceInputButton({
       data-toolbar-fixed={!live ? "voice" : undefined}
       data-composer-tray={stacked ? "stacked" : "inline"}
       data-live={live && !stacked ? "" : undefined}
+      data-setup-open={setupOpen ? "" : undefined}
     >
       {live && !stacked ? (
         <VoiceLazyBoundary
@@ -384,20 +444,96 @@ export function LazyVoiceInputButton({
           }}
         </VoiceLazyBoundary>
       ) : (
-        <Tooltip portal side="top" label={t("voice.label")} shortcutKeys={VOICE_SHORTCUT_KEYS}>
+        <Tooltip
+          portal
+          side="top"
+          label={t("voice.label")}
+          shortcutKeys={VOICE_SHORTCUT_KEYS}
+          disabled={!available || locked}
+        >
           <button
+            ref={triggerRef}
             type="button"
             className={css.icon}
             aria-label={t("voice.label")}
-            disabled={locked}
+            aria-expanded={available ? undefined : setupOpen}
+            disabled={locked && available}
             onMouseDown={keepDesktopFocus}
             onPointerEnter={() => voice.preload?.()}
             onFocus={() => voice.preload?.()}
-            onClick={() => void voice.start(sessionId)}
+            onClick={handleTriggerClick}
           >
             <IconMicrophoneOutlineMedium size={16} />
           </button>
         </Tooltip>
+      )}
+      {setupOpen && !available && voiceStatus.loaded && state.phase === "idle" && (
+        <div
+          className={css.setupPopover}
+          role="dialog"
+          aria-label={t("voice.setup.title")}
+          data-voice-setup-popover
+        >
+          <div className={css.setupTitle}>{t("voice.setup.title")}</div>
+          <p className={css.setupBody}>{t("voice.setup.body")}</p>
+          <div className={css.setupActions}>
+            <button
+              type="button"
+              className={css.primary}
+              onClick={() => {
+                setSetupOpen(false);
+                openSettings();
+              }}
+            >
+              {t("voice.setup.configure")}
+            </button>
+            <button
+              type="button"
+              className={css.quietButton}
+              onClick={() => {
+                setSetupOpen(false);
+                triggerRef.current?.focus();
+              }}
+            >
+              {t("voice.setup.dismiss")}
+            </button>
+          </div>
+        </div>
+      )}
+      {setupOpen && !available && !voiceStatus.loaded && statusError && state.phase === "idle" && (
+        <div
+          className={css.setupPopover}
+          role="alertdialog"
+          aria-label={t("voice.status.errorTitle")}
+          data-voice-status-error
+        >
+          <div className={css.setupTitle}>{t("voice.status.errorTitle")}</div>
+          <p className={css.setupBody} role="alert">
+            {t("voice.status.errorBody")}
+          </p>
+          <div className={css.setupActions}>
+            <button
+              type="button"
+              className={css.primary}
+              aria-busy={statusChecking}
+              autoFocus
+              onClick={handleTriggerClick}
+            >
+              {t("voice.tryAgain")}
+            </button>
+            <button
+              type="button"
+              className={css.quietButton}
+              onClick={() => {
+                setSetupOpen(false);
+                setStatusError(false);
+                triggerRef.current?.focus();
+              }}
+            >
+              {t("voice.setup.dismiss")}
+            </button>
+          </div>
+        </div>
       )}
     </span>
   );

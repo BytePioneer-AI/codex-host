@@ -79,17 +79,21 @@ const SHELL_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-change";
 export interface CachedVoiceStatus {
   readonly available: boolean;
   readonly audioFormat: "native" | "wav";
+  readonly hideInputButton?: boolean;
+  /** False until the Host has answered a status request at least once. */
+  readonly loaded: boolean;
 }
 
 const INITIAL_VOICE_STATUS: CachedVoiceStatus = {
   available: false,
   audioFormat: "native",
+  loaded: false,
 };
 
 let cachedVoiceStatus: CachedVoiceStatus = INITIAL_VOICE_STATUS;
 let voiceStatusFetchedAt = 0;
 let voiceStatusRevision = 0;
-let voiceStatusInFlight: Promise<void> | null = null;
+let voiceStatusInFlight: Promise<boolean> | null = null;
 let voiceStatusNeedsRetry = false;
 let voiceStatusRetryAttempt = 0;
 let voiceStatusRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -140,15 +144,22 @@ function scheduleVoiceStatusRetry(): void {
   }, delay);
 }
 
-function publishCachedVoiceStatus(next: CachedVoiceStatus, fetchedAt: number): void {
+function publishCachedVoiceStatus(
+  next: Omit<CachedVoiceStatus, "loaded">,
+  fetchedAt: number,
+): void {
   voiceStatusFetchedAt = fetchedAt;
   if (
+    cachedVoiceStatus.loaded &&
     next.available === cachedVoiceStatus.available &&
-    next.audioFormat === cachedVoiceStatus.audioFormat
+    next.audioFormat === cachedVoiceStatus.audioFormat &&
+    (next.hideInputButton === true) === (cachedVoiceStatus.hideInputButton === true)
   ) {
     return;
   }
-  cachedVoiceStatus = next;
+  // The first successful publish always replaces the object so subscribers
+  // re-render with `loaded: true`, even when the values match the initial state.
+  cachedVoiceStatus = { ...next, loaded: true };
   for (const listener of [...voiceStatusSubscribers]) listener();
 }
 
@@ -159,7 +170,7 @@ export function hasPendingVoiceStatusRetry(): boolean {
 export function refreshCachedVoiceStatus(options?: {
   readonly force?: boolean;
   readonly resetRetry?: boolean;
-}): Promise<void> {
+}): Promise<boolean> {
   if (options?.resetRetry && !options?.force) {
     voiceStatusRetryAttempt = 0;
   }
@@ -174,20 +185,23 @@ export function refreshCachedVoiceStatus(options?: {
     .status()
     .then(
       (status) => {
-        if (request !== voiceStatusRevision) return;
+        if (request !== voiceStatusRevision) return false;
         resetVoiceStatusRetryState();
         publishCachedVoiceStatus(
           {
             available: status.available,
             audioFormat: status.audioFormat ?? "native",
+            ...(status.hideInputButton === true ? { hideInputButton: true } : {}),
           },
           Date.now(),
         );
+        return true;
       },
       () => {
-        if (request !== voiceStatusRevision) return;
+        if (request !== voiceStatusRevision) return false;
         voiceStatusNeedsRetry = true;
         scheduleVoiceStatusRetry();
+        return false;
       },
     )
     .finally(() => {

@@ -295,6 +295,7 @@ import {
   LazyProjectlessWorkspaceRow,
   LazyShellZoomRow,
   LazyVoiceSettingsRow,
+  LazyVoiceInputButtonRow,
   LazyWallpaperRow,
 } from "./LazyGeneralSettingsRows.tsx";
 import type { ProjectlessWorkspaceRowFace } from "./ProjectlessWorkspaceRow.tsx";
@@ -976,6 +977,9 @@ export function apply(ctx: ClientContext): void {
             blocks: scope.conversation.blocks,
             tray,
             registerSource,
+            openSettings: () => {
+              scope.get("settingsNavigation")?.openSection("general");
+            },
           }),
         },
         LazyVoiceInputButton,
@@ -2077,6 +2081,17 @@ export function apply(ctx: ClientContext): void {
         locale: NS,
       },
       LazyNotificationsRow,
+    ),
+  );
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "codexhost.voice-input-button",
+        order: 20,
+        locale: NS,
+      },
+      LazyVoiceInputButtonRow,
     ),
   );
   ctx.slots.inject("settings.general.item", () =>

@@ -5,13 +5,20 @@ export const VOICE_CONFIG_GET_METHOD = "codexhost/voice/config/get";
 export const VOICE_CONFIG_SET_METHOD = "codexhost/voice/config/set";
 /** Sent when recording starts, so the transcription connection is ready when it ends. */
 export const VOICE_PREPARE_METHOD = "codexhost/voice/prepare";
+export const VOICE_INPUT_BUTTON_SET_METHOD = "codexhost/voice/input-button/set";
+export const VOICE_LOCAL_MODEL_STATUS_METHOD = "codexhost/voice/local-model/status";
+export const VOICE_LOCAL_MODEL_DOWNLOAD_METHOD = "codexhost/voice/local-model/download";
+export const VOICE_LOCAL_MODEL_CANCEL_METHOD = "codexhost/voice/local-model/cancel";
+export const VOICE_LOCAL_MODEL_REMOVE_METHOD = "codexhost/voice/local-model/remove";
 
 export const voiceProviderModeSchema = z.enum([
   "codex",
   "openai-compatible",
   "deepseek-asr",
   "openai-chat-audio",
+  "local",
 ]);
+export const VOICE_LOCAL_MODEL_ID = "sense-voice-int8";
 export type VoiceProviderMode = z.infer<typeof voiceProviderModeSchema>;
 
 export const voiceAudioFormatSchema = z.enum(["native", "wav"]);
@@ -88,6 +95,7 @@ export const voiceConfigSnapshotSchema = z.object({
     .optional(),
   codexAvailable: z.boolean(),
   available: z.boolean(),
+  hideInputButton: z.boolean().optional(),
 });
 
 export const voiceConfigUpdateParamsSchema = z
@@ -144,7 +152,31 @@ export const voiceAudioMimeTypeSchema = z.string().regex(/^audio\/[a-z0-9.+-]+(?
 export const voiceStatusResultSchema = z.object({
   available: z.boolean(),
   audioFormat: voiceAudioFormatSchema.optional(),
+  hideInputButton: z.boolean().optional(),
 });
+export const voiceInputButtonSetParamsSchema = z.object({ hidden: z.boolean() }).strict();
+export const voiceLocalModelStateSchema = z.enum([
+  "not-downloaded",
+  "downloading",
+  "cancelling",
+  "cancelled",
+  "ready",
+  "error",
+  "removing",
+]);
+export const voiceLocalModelStatusSchema = z.object({
+  modelId: z.literal(VOICE_LOCAL_MODEL_ID),
+  name: z.string(),
+  approxSizeBytes: z.number().int().positive(),
+  downloadedBytes: z.number().int().nonnegative(),
+  totalBytes: z.number().int().positive(),
+  state: voiceLocalModelStateSchema,
+  ready: z.boolean(),
+  errorCode: z.string().max(128).optional(),
+});
+export type VoiceLocalModelState = z.infer<typeof voiceLocalModelStateSchema>;
+export type VoiceLocalModelStatus = z.infer<typeof voiceLocalModelStatusSchema>;
+export type VoiceInputButtonSetParams = z.infer<typeof voiceInputButtonSetParamsSchema>;
 export const voiceTranscribeParamsSchema = z
   .object({ path: z.string().min(1), mimeType: voiceAudioMimeTypeSchema })
   .strict();
@@ -160,6 +192,8 @@ export const voiceErrorCodeSchema = z.enum([
   "audio-too-large",
   "audio-format",
   "audio-invalid",
+  "local-model-not-ready",
+  "local-model-failed",
 ]);
 /** Codes only: user-facing copy belongs to the client's locale dictionaries. */
 export const voiceTranscribeResultSchema = z.discriminatedUnion("ok", [

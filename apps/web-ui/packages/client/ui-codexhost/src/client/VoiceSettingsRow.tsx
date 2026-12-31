@@ -31,11 +31,12 @@ import {
   setCachedVoiceConfig,
 } from "./voice-config-cache.ts";
 import css from "./VoiceSettingsRow.module.css";
+import { VoiceLocalModelPanel } from "./VoiceLocalModelPanel.tsx";
 
 export type VoiceSettingsRowProps = PropsRuntime<"settings.general.item"> &
   PropsLocale<"codexhostImport">;
 
-type CustomVoiceProviderMode = Exclude<VoiceProviderMode, "codex">;
+type CustomVoiceProviderMode = Exclude<VoiceProviderMode, "codex" | "local">;
 
 const DEFAULT_DEEPSEEK_HOST = "api.deepseek.com";
 
@@ -44,6 +45,7 @@ const MODE_OPTIONS = [
   { id: "openai-compatible", labelKey: "voiceSettings.mode.openaiCompatible" },
   { id: "deepseek-asr", labelKey: "voiceSettings.mode.deepseekAsr" },
   { id: "openai-chat-audio", labelKey: "voiceSettings.mode.openaiChatAudio" },
+  { id: "local", labelKey: "voiceSettings.mode.local" },
 ] as const satisfies readonly { id: VoiceProviderMode; labelKey: string }[];
 
 function hostFromUrl(value: string): string | null {
@@ -76,7 +78,10 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
   const selectorRef = useRef<HTMLButtonElement>(null);
   const initialSnapshot = getCachedVoiceConfig();
   const initialMode: VoiceProviderMode = initialSnapshot?.mode ?? "codex";
-  const initialSlot = initialMode === "codex" ? null : slotForMode(initialSnapshot, initialMode);
+  const initialSlot =
+    initialMode === "codex" || initialMode === "local"
+      ? null
+      : slotForMode(initialSnapshot, initialMode);
   const [menuOpen, setMenuOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<VoiceConfigSnapshot | null>(initialSnapshot);
   const [loading, setLoading] = useState(initialSnapshot === null);
@@ -99,7 +104,7 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
     setMode(targetMode);
     setApiKeyInput("");
     setClearApiKey(false);
-    if (targetMode === "codex") {
+    if (targetMode === "codex" || targetMode === "local") {
       setBaseUrl("");
       setModel("");
       return;
@@ -145,16 +150,34 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
     loadDraftForMode(next, next.mode);
   };
 
+  const refreshSnapshot = (): void => {
+    const run = (attempt: number): void => {
+      void voiceApi.getConfig().then(
+        (next) => {
+          setCachedVoiceConfig(next);
+          setSnapshot(next);
+          // Model readiness can change while "Saved" is still showing; drop the
+          // stale success feedback so the row reflects the refreshed status.
+          setFeedback((current) => (current?.kind === "saved" ? null : current));
+        },
+        () => {
+          if (attempt === 0) window.setTimeout(() => run(1), 1000);
+        },
+      );
+    };
+    run(0);
+  };
+
   const handleModeSelect = (nextMode: VoiceProviderMode): void => {
     selectorRef.current?.focus({ preventScroll: true });
     setMenuOpen(false);
     if (saving || nextMode === mode) return;
     userEditedRef.current = true;
     setFeedback(null);
-    if (nextMode === "codex") {
+    if (nextMode === "codex" || nextMode === "local") {
       setSaving(true);
       void voiceApi
-        .setConfig({ mode: "codex" })
+        .setConfig({ mode: nextMode })
         .then(
           (saved) => {
             applySavedSnapshot(saved);
@@ -178,12 +201,12 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
     loadDraftForMode(snapshot, nextMode);
   };
 
-  const currentSlot = mode === "codex" ? null : slotForMode(snapshot, mode);
+  const currentSlot = mode === "codex" || mode === "local" ? null : slotForMode(snapshot, mode);
   const hasSavedKey = currentSlot?.hasApiKey ?? false;
 
   const handleSave = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
-    if (saving || mode === "codex") return;
+    if (saving || mode === "codex" || mode === "local") return;
     const trimmedUrl = baseUrl.trim();
     const trimmedModel = model.trim();
     const trimmedKey = apiKeyInput.trim();
@@ -249,7 +272,7 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
   };
 
   const selectedOption = MODE_OPTIONS.find((option) => option.id === mode) ?? MODE_OPTIONS[0];
-  const savedSlot = mode === "codex" ? null : slotForMode(snapshot, mode);
+  const savedSlot = mode === "codex" || mode === "local" ? null : slotForMode(snapshot, mode);
   const savedHost = savedSlot ? hostFromUrl(savedSlot.baseUrl) : null;
 
   let subtitle: string;
@@ -261,6 +284,11 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
     subtitle = snapshot?.codexAvailable
       ? t("voiceSettings.status.codexAvailable")
       : t("voiceSettings.status.codexUnavailable");
+  } else if (mode === "local") {
+    subtitle =
+      snapshot?.mode === "local" && snapshot.available
+        ? t("voiceSettings.status.localActive")
+        : t("voiceSettings.status.localPending");
   } else if (mode === "openai-compatible") {
     subtitle =
       snapshot?.mode === "openai-compatible" && savedHost !== null
@@ -291,7 +319,7 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
   const panelOpen = mode !== "codex" && loadError === null;
   const panelWrapRef = useRef<HTMLDivElement>(null);
   const lastCustomModeRef = useRef<CustomVoiceProviderMode>("openai-compatible");
-  if (mode !== "codex") {
+  if (mode !== "codex" && mode !== "local") {
     lastCustomModeRef.current = mode;
   }
   const [panelPhase, setPanelPhase] = useState<"closed" | "entering" | "open" | "closing">(() =>
@@ -349,8 +377,12 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
     }
   };
 
-  const renderedPanelMode: CustomVoiceProviderMode =
-    mode !== "codex" ? mode : lastCustomModeRef.current;
+  const renderedPanelMode: CustomVoiceProviderMode | "local" =
+    mode === "local" ? "local" : mode !== "codex" ? mode : lastCustomModeRef.current;
+
+  const panelShowsFeedback = panelPhase !== "closed" && renderedPanelMode !== "local";
+  const rowFeedback = feedback !== null && !panelShowsFeedback ? feedback : null;
+  const rowDescriptionError = rowFeedback?.kind === "error" || loadError !== null;
 
   const expanded =
     panelPhase !== "closed" ? (
@@ -362,178 +394,182 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
         onTransitionEnd={handlePanelTransitionEnd}
       >
         <div className={css.panelInner}>
-          <form
-            className={css.panel}
-            onSubmit={handleSave}
-            data-voice-custom-panel={renderedPanelMode}
-          >
-            {renderedPanelMode === "deepseek-asr" && (
-              <p className={css.modeNote}>{t("voiceSettings.note.deepseekAsr")}</p>
-            )}
-            {renderedPanelMode === "openai-chat-audio" && (
-              <p className={css.modeNote}>{t("voiceSettings.note.openaiChatAudio")}</p>
-            )}
-
-            <div className={css.fields}>
-              {renderedPanelMode !== "deepseek-asr" && (
-                <div className={css.field}>
-                  <label htmlFor={`${id}-base-url`} className={css.label}>
-                    {t("voiceSettings.baseUrlLabel")}
-                  </label>
-                  <input
-                    id={`${id}-base-url`}
-                    type="url"
-                    className={settingsControlStyles.input}
-                    value={baseUrl}
-                    placeholder={
-                      renderedPanelMode === "openai-chat-audio"
-                        ? "https://ark.cn-beijing.volces.com/api/v3"
-                        : "https://api.openai.com/v1"
-                    }
-                    autoComplete="off"
-                    spellCheck={false}
-                    disabled={saving || panelPhase === "closing"}
-                    data-voice-base-url
-                    onChange={(event) => {
-                      userEditedRef.current = true;
-                      setBaseUrl(event.currentTarget.value);
-                      setFeedback(null);
-                    }}
-                  />
-                </div>
+          {renderedPanelMode === "local" ? (
+            <VoiceLocalModelPanel t={t} onReadyChange={refreshSnapshot} />
+          ) : (
+            <form
+              className={css.panel}
+              onSubmit={handleSave}
+              data-voice-custom-panel={renderedPanelMode}
+            >
+              {renderedPanelMode === "deepseek-asr" && (
+                <p className={css.modeNote}>{t("voiceSettings.note.deepseekAsr")}</p>
+              )}
+              {renderedPanelMode === "openai-chat-audio" && (
+                <p className={css.modeNote}>{t("voiceSettings.note.openaiChatAudio")}</p>
               )}
 
-              {renderedPanelMode !== "deepseek-asr" && (
-                <div className={css.field}>
-                  <label htmlFor={`${id}-model`} className={css.label}>
-                    {t(
-                      renderedPanelMode === "openai-chat-audio"
-                        ? "voiceSettings.modelRequiredLabel"
-                        : "voiceSettings.modelLabel",
-                    )}
-                  </label>
-                  <input
-                    id={`${id}-model`}
-                    type="text"
-                    className={settingsControlStyles.input}
-                    value={model}
-                    placeholder={
-                      renderedPanelMode === "openai-chat-audio"
-                        ? "doubao-seed-2-0-lite-260215 / qwen3-asr-flash"
-                        : "whisper-1"
-                    }
-                    autoComplete="off"
-                    spellCheck={false}
-                    disabled={saving || panelPhase === "closing"}
-                    data-voice-model
-                    onChange={(event) => {
-                      userEditedRef.current = true;
-                      setModel(event.currentTarget.value);
-                      setFeedback(null);
-                    }}
-                  />
-                </div>
-              )}
-
-              <div className={css.field}>
-                <label htmlFor={`${id}-api-key`} className={css.label}>
-                  {t(
-                    renderedPanelMode === "deepseek-asr"
-                      ? "voiceSettings.apiKeyRequiredLabel"
-                      : "voiceSettings.apiKeyLabel",
-                  )}
-                </label>
-                <div className={css.keyRow}>
-                  <input
-                    id={`${id}-api-key`}
-                    type="password"
-                    className={settingsControlStyles.input}
-                    value={apiKeyInput}
-                    placeholder={apiKeyPlaceholder}
-                    autoComplete="new-password"
-                    spellCheck={false}
-                    disabled={saving || panelPhase === "closing"}
-                    data-voice-api-key
-                    onChange={(event) => {
-                      userEditedRef.current = true;
-                      setApiKeyInput(event.currentTarget.value);
-                      if (clearApiKey) setClearApiKey(false);
-                      setFeedback(null);
-                    }}
-                  />
-                  {hasSavedKey && apiKeyInput.length === 0 && (
-                    <button
-                      type="button"
-                      className={settingsControlStyles.button}
+              <div className={css.fields}>
+                {renderedPanelMode !== "deepseek-asr" && (
+                  <div className={css.field}>
+                    <label htmlFor={`${id}-base-url`} className={css.label}>
+                      {t("voiceSettings.baseUrlLabel")}
+                    </label>
+                    <input
+                      id={`${id}-base-url`}
+                      type="url"
+                      className={settingsControlStyles.input}
+                      value={baseUrl}
+                      placeholder={
+                        renderedPanelMode === "openai-chat-audio"
+                          ? "https://ark.cn-beijing.volces.com/api/v3"
+                          : "https://api.openai.com/v1"
+                      }
+                      autoComplete="off"
+                      spellCheck={false}
                       disabled={saving || panelPhase === "closing"}
-                      data-voice-clear-key
-                      onClick={() => {
-                        setClearApiKey((current) => !current);
+                      data-voice-base-url
+                      onChange={(event) => {
+                        userEditedRef.current = true;
+                        setBaseUrl(event.currentTarget.value);
                         setFeedback(null);
                       }}
-                    >
-                      {t(clearApiKey ? "voiceSettings.undoClearKey" : "voiceSettings.clearKey")}
-                    </button>
-                  )}
-                </div>
-              </div>
+                    />
+                  </div>
+                )}
 
-              {renderedPanelMode === "deepseek-asr" && (
+                {renderedPanelMode !== "deepseek-asr" && (
+                  <div className={css.field}>
+                    <label htmlFor={`${id}-model`} className={css.label}>
+                      {t(
+                        renderedPanelMode === "openai-chat-audio"
+                          ? "voiceSettings.modelRequiredLabel"
+                          : "voiceSettings.modelLabel",
+                      )}
+                    </label>
+                    <input
+                      id={`${id}-model`}
+                      type="text"
+                      className={settingsControlStyles.input}
+                      value={model}
+                      placeholder={
+                        renderedPanelMode === "openai-chat-audio"
+                          ? "doubao-seed-2-0-lite-260215 / qwen3-asr-flash"
+                          : "whisper-1"
+                      }
+                      autoComplete="off"
+                      spellCheck={false}
+                      disabled={saving || panelPhase === "closing"}
+                      data-voice-model
+                      onChange={(event) => {
+                        userEditedRef.current = true;
+                        setModel(event.currentTarget.value);
+                        setFeedback(null);
+                      }}
+                    />
+                  </div>
+                )}
+
                 <div className={css.field}>
-                  <label htmlFor={`${id}-base-url`} className={css.label}>
-                    {t("voiceSettings.customBaseUrlOptionalLabel")}
+                  <label htmlFor={`${id}-api-key`} className={css.label}>
+                    {t(
+                      renderedPanelMode === "deepseek-asr"
+                        ? "voiceSettings.apiKeyRequiredLabel"
+                        : "voiceSettings.apiKeyLabel",
+                    )}
                   </label>
-                  <input
-                    id={`${id}-base-url`}
-                    type="url"
-                    className={settingsControlStyles.input}
-                    value={baseUrl}
-                    placeholder="https://api.deepseek.com/v1/tools/asr"
-                    autoComplete="off"
-                    spellCheck={false}
-                    disabled={saving || panelPhase === "closing"}
-                    data-voice-base-url
-                    onChange={(event) => {
-                      userEditedRef.current = true;
-                      setBaseUrl(event.currentTarget.value);
-                      setFeedback(null);
-                    }}
-                  />
+                  <div className={css.keyRow}>
+                    <input
+                      id={`${id}-api-key`}
+                      type="password"
+                      className={settingsControlStyles.input}
+                      value={apiKeyInput}
+                      placeholder={apiKeyPlaceholder}
+                      autoComplete="new-password"
+                      spellCheck={false}
+                      disabled={saving || panelPhase === "closing"}
+                      data-voice-api-key
+                      onChange={(event) => {
+                        userEditedRef.current = true;
+                        setApiKeyInput(event.currentTarget.value);
+                        if (clearApiKey) setClearApiKey(false);
+                        setFeedback(null);
+                      }}
+                    />
+                    {hasSavedKey && apiKeyInput.length === 0 && (
+                      <button
+                        type="button"
+                        className={settingsControlStyles.button}
+                        disabled={saving || panelPhase === "closing"}
+                        data-voice-clear-key
+                        onClick={() => {
+                          setClearApiKey((current) => !current);
+                          setFeedback(null);
+                        }}
+                      >
+                        {t(clearApiKey ? "voiceSettings.undoClearKey" : "voiceSettings.clearKey")}
+                      </button>
+                    )}
+                  </div>
                 </div>
-              )}
-            </div>
 
-            <div className={css.footer}>
-              <div
-                className={
-                  feedback?.kind === "error"
-                    ? `${css.feedback} ${css.feedbackError}`
-                    : feedback?.kind === "saved"
-                      ? `${css.feedback} ${css.feedbackSaved}`
-                      : css.feedback
-                }
-                role={
-                  feedback?.kind === "error"
-                    ? "alert"
-                    : feedback?.kind === "saved"
-                      ? "status"
-                      : undefined
-                }
-                data-voice-feedback={feedback?.kind}
-              >
-                {feedback?.text ?? ""}
+                {renderedPanelMode === "deepseek-asr" && (
+                  <div className={css.field}>
+                    <label htmlFor={`${id}-base-url`} className={css.label}>
+                      {t("voiceSettings.customBaseUrlOptionalLabel")}
+                    </label>
+                    <input
+                      id={`${id}-base-url`}
+                      type="url"
+                      className={settingsControlStyles.input}
+                      value={baseUrl}
+                      placeholder="https://api.deepseek.com/v1/tools/asr"
+                      autoComplete="off"
+                      spellCheck={false}
+                      disabled={saving || panelPhase === "closing"}
+                      data-voice-base-url
+                      onChange={(event) => {
+                        userEditedRef.current = true;
+                        setBaseUrl(event.currentTarget.value);
+                        setFeedback(null);
+                      }}
+                    />
+                  </div>
+                )}
               </div>
-              <Button
-                type="submit"
-                variant="tinted"
-                className={settingsControlStyles.tintedAction}
-                disabled={saving || panelPhase === "closing"}
-                data-voice-save
-              >
-                {t(saving ? "voiceSettings.saving" : "voiceSettings.save")}
-              </Button>
-            </div>
-          </form>
+
+              <div className={css.footer}>
+                <div
+                  className={
+                    feedback?.kind === "error"
+                      ? `${css.feedback} ${css.feedbackError}`
+                      : feedback?.kind === "saved"
+                        ? `${css.feedback} ${css.feedbackSaved}`
+                        : css.feedback
+                  }
+                  role={
+                    feedback?.kind === "error"
+                      ? "alert"
+                      : feedback?.kind === "saved"
+                        ? "status"
+                        : undefined
+                  }
+                  data-voice-feedback={feedback?.kind}
+                >
+                  {feedback?.text ?? ""}
+                </div>
+                <Button
+                  type="submit"
+                  variant="tinted"
+                  className={settingsControlStyles.tintedAction}
+                  disabled={saving || panelPhase === "closing"}
+                  data-voice-save
+                >
+                  {t(saving ? "voiceSettings.saving" : "voiceSettings.save")}
+                </Button>
+              </div>
+            </form>
+          )}
         </div>
       </div>
     ) : undefined;
@@ -542,9 +578,9 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
     <SettingsRow
       title={t("voiceSettings.title")}
       titleId={`${id}-title`}
-      description={subtitle}
-      descriptionTone={loadError !== null ? "error" : "default"}
-      descriptionRole={loadError !== null ? "alert" : undefined}
+      description={rowFeedback?.text ?? subtitle}
+      descriptionTone={rowDescriptionError ? "error" : "default"}
+      descriptionRole={rowDescriptionError ? "alert" : undefined}
       data-voice-settings
       controlClassName={css.controlSlot}
       control={

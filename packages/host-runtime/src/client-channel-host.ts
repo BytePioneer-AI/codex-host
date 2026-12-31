@@ -24,6 +24,12 @@ import {
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
   VOICE_PREPARE_METHOD,
+  VOICE_INPUT_BUTTON_SET_METHOD,
+  VOICE_LOCAL_MODEL_STATUS_METHOD,
+  VOICE_LOCAL_MODEL_DOWNLOAD_METHOD,
+  VOICE_LOCAL_MODEL_CANCEL_METHOD,
+  VOICE_LOCAL_MODEL_REMOVE_METHOD,
+  voiceInputButtonSetParamsSchema,
   WORKTREE_CREATE_METHOD,
   WORKTREE_INSPECT_METHOD,
   voiceConfigUpdateParamsSchema,
@@ -56,10 +62,12 @@ import {
   VoiceConfigValidationError,
   getVoiceConfig,
   setVoiceConfig,
+  setVoiceInputButtonHidden,
   prepareVoice,
   transcribeVoice,
   voiceStatus,
 } from "./voice-transcription.js";
+import { getVoiceLocalModelManager } from "./voice-local-model.js";
 import { DelegationControlError } from "./delegation-types.js";
 import { createManagedWorktree, inspectWorktreeDirectory } from "./delegation-worktree.js";
 import { ItemDeltaOffsetTracker, type ClientChannelEvents } from "./client-channel-events.js";
@@ -512,6 +520,44 @@ export class ClientChannelHost {
       // The recording never waits for this.
       void prepareVoice(this.#host.environment()).catch(() => undefined);
       return { result: {} };
+    }
+    if (method === VOICE_INPUT_BUTTON_SET_METHOD) {
+      const parsed = voiceInputButtonSetParamsSchema.safeParse(params);
+      if (!parsed.success)
+        return { error: { code: -32602, message: "Invalid voice input button settings" } };
+      return {
+        result: jsonValueSchema.parse(
+          await setVoiceInputButtonHidden(parsed.data.hidden, this.#host.environment()),
+        ),
+      };
+    }
+    if (method === VOICE_LOCAL_MODEL_STATUS_METHOD) {
+      return {
+        result: jsonValueSchema.parse(
+          getVoiceLocalModelManager(this.#host.environment()).getStatus(),
+        ),
+      };
+    }
+    if (method === VOICE_LOCAL_MODEL_DOWNLOAD_METHOD) {
+      return {
+        result: jsonValueSchema.parse(
+          await getVoiceLocalModelManager(this.#host.environment()).download(),
+        ),
+      };
+    }
+    if (method === VOICE_LOCAL_MODEL_CANCEL_METHOD) {
+      return {
+        result: jsonValueSchema.parse(
+          await getVoiceLocalModelManager(this.#host.environment()).cancel(),
+        ),
+      };
+    }
+    if (method === VOICE_LOCAL_MODEL_REMOVE_METHOD) {
+      return {
+        result: jsonValueSchema.parse(
+          await getVoiceLocalModelManager(this.#host.environment()).remove(),
+        ),
+      };
     }
     if (method === "codexhost/voice/transcribe")
       return {

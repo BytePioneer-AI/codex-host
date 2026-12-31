@@ -20,6 +20,7 @@ import {
   isIndependentProcessToolNode,
   messageIdOfNode,
 } from "./chat-row-visibility.ts";
+import { hasUnseenScrollWrite } from "./follow-policy.ts";
 import { chatRenderKey } from "./render-entry.ts";
 
 export type PendingInput = PendingSubmission | InboxState["next-step"][number];
@@ -189,9 +190,11 @@ export function findSurvivingAnchorFallbackIndex(
 export function resolveDisappearedAnchorFallbackIndex(
   virtualizer: {
     readonly scrollOffset: number | null;
+    readonly measurementsCache: readonly { readonly start: number }[];
+    getVirtualItems(): readonly { readonly index: number; readonly start: number }[];
     getVirtualItemForOffset(offset: number): { readonly index: number } | undefined;
   } | null,
-  scrollElement: { readonly scrollTop: number } | null,
+  scrollElement: Pick<HTMLElement, "scrollTop" | "scrollHeight" | "clientHeight"> | null,
   headerInset: number,
   prevRows: readonly ChatVirtualRow[],
   nextRows: readonly ChatVirtualRow[],
@@ -199,13 +202,29 @@ export function resolveDisappearedAnchorFallbackIndex(
 ): number {
   if (virtualizer === null || scrollElement === null || prevRows === nextRows) return -1;
   if (prevRows.length === 0 || nextRows.length === 0) return -1;
+  const fallbackAt = (offset: number): number => {
+    const anchorItem =
+      (headerInset > 0 ? virtualizer.getVirtualItemForOffset(offset + headerInset) : undefined) ??
+      virtualizer.getVirtualItemForOffset(offset);
+    return anchorItem === undefined
+      ? -1
+      : findSurvivingAnchorFallbackIndex(prevRows, anchorItem.index, nextRows, nextRowKeyToIndex);
+  };
   const offset = virtualizer.scrollOffset ?? scrollElement.scrollTop;
-  const anchorItem =
-    (headerInset > 0 ? virtualizer.getVirtualItemForOffset(offset + headerInset) : undefined) ??
-    virtualizer.getVirtualItemForOffset(offset);
-  return anchorItem === undefined
-    ? -1
-    : findSurvivingAnchorFallbackIndex(prevRows, anchorItem.index, nextRows, nextRowKeyToIndex);
+  const fallback = fallbackAt(offset);
+  // A process fold can race the browser's scroll event. Only read live geometry
+  // for a disappearing anchor, and keep passive floor clamps on the old anchor.
+  if (fallback < 0 || virtualizer.scrollOffset === null) return fallback;
+  // iOS momentum can defer a signed layout adjustment. Compare in DOM coordinates
+  // and translate the live position back to layout coordinates for the row lookup.
+  const first = virtualizer.getVirtualItems()[0];
+  const holdOffset =
+    first === undefined
+      ? 0
+      : (virtualizer.measurementsCache[first.index]?.start ?? first.start) - first.start;
+  return hasUnseenScrollWrite(offset - holdOffset, scrollElement)
+    ? fallbackAt(scrollElement.scrollTop + holdOffset)
+    : fallback;
 }
 
 // Bound the work even for a single unbroken code or log line.

@@ -306,7 +306,6 @@ import {
   type StoredThreadSummaryV1,
 } from "@codexhost/mapping-store";
 import {
-  type HarnessAccountInspectResult,
   CODEX_RESET_CREDITS_CONSUME_METHOD,
   CODEX_RESET_CREDITS_ERROR_CODES,
   codexAccountUsageParamsSchema,
@@ -2661,8 +2660,7 @@ export class AppServerHost {
       },
       applyHarnessPreferences: (snapshot) => this.#applyHarnessPreferences(snapshot),
       attachUsageStatistics: () => this.#attachUsageStatistics(),
-      inspectHarnessAccount: (adapter, refresh, allowCredentialRefresh) =>
-        this.#inspectHarnessAccount(adapter, refresh, allowCredentialRefresh),
+      inspectHarnessAccount: (...args) => this.#inspectHarnessAccount(...args),
       notifyHarnessAuthChanged: (harnessId, options) =>
         this.notifyHarnessAuthChanged(harnessId, options),
       notifyCodexAuthChanged: (options) => this.#notifyCodexAuthChanged(options, true),
@@ -5484,9 +5482,11 @@ export class AppServerHost {
     adapter: HarnessAdapter,
     refresh = false,
     allowCredentialRefresh = true,
-  ): Promise<HarnessAccountInspectResult> {
+    billingSourceId?: string,
+  ) {
     return this.#accountInspections.inspect(adapter, this.#pluginDescriptors, refresh, {
       allowCredentialRefresh,
+      ...(billingSourceId ? { billingSourceId } : {}),
     });
   }
 

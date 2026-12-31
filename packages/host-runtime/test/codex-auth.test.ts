@@ -2101,7 +2101,7 @@ describe("CodexAuthController", () => {
     expect(first.liveChanged).toBe(false);
     expect(mockFetch).toHaveBeenCalledTimes(1);
 
-    // 2. Cache hit within 60s -> authChanged: false and index.json is not rewritten.
+    // 2. A batch refresh within 60s reuses the result without rewriting index.json.
     const indexPath = path.join(authSlotsDir, "codex", "index.json");
     const staleStamp = new Date(nowMs - 30_000);
     await utimes(indexPath, staleStamp, staleStamp);
@@ -2112,15 +2112,13 @@ describe("CodexAuthController", () => {
       harnessId: CODEX_ID,
       action: "status",
       refresh: true,
-      accountId: standbyId,
     });
     expect(cached.authChanged).toBe(false);
     expect(cached.liveChanged).toBe(false);
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect((await stat(indexPath)).mtimeMs).toBe(mtimeBeforeCacheHit);
 
-    // 3. After 60s TTL, transition to 401 updates cachedQuotaSummary -> authChanged: true.
-    nowMs += 60_000;
+    // 3. A manual single-slot read must reach the provider even inside the success TTL.
     mode = "401";
     const expired = await controller.handleWithOutcome({
       harnessId: CODEX_ID,

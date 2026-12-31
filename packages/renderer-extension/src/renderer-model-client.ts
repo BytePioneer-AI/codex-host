@@ -1,3 +1,4 @@
+import { createAccountInspector } from "./renderer-account-inspection.js";
 import { sendRendererThreadUsageInspect } from "./renderer-usage-control.js";
 import {
   EXTENSION_AUTO_STAR_GET_METHOD,
@@ -163,8 +164,6 @@ import {
   type LoadedSession,
   idleReleaseSettingsSchema,
   type IdleReleaseSettings,
-  harnessAccountInspectParamsSchema,
-  harnessAccountInspectResultSchema,
   harnessAccountSourceListResultSchema,
   type HarnessAccountInspectParams,
   type HarnessAccountInspectResult,
@@ -1444,16 +1443,10 @@ export function createRendererModelClient(
         await manager.sendRequest(HARNESS_ACCOUNT_SOURCES_METHOD, {}),
       );
     },
-    async inspectHarnessAccount(
-      input: HarnessAccountInspectParams,
-    ): Promise<HarnessAccountInspectResult> {
-      return harnessAccountInspectResultSchema.parse(
-        await manager.sendRequest(
-          HARNESS_ACCOUNT_INSPECT_METHOD,
-          harnessAccountInspectParamsSchema.parse(input),
-        ),
-      );
-    },
+    inspectHarnessAccount: createAccountInspector(
+      (params) => manager.sendRequest(HARNESS_ACCOUNT_INSPECT_METHOD, params),
+      isInvalidParams,
+    ),
     async credentialImports(
       request: CredentialImportsRequest,
       targetHarnessId?: string,

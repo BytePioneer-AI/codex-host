@@ -447,6 +447,25 @@ describe("Renderer fixed Model request client", () => {
     expect(otherPage).toHaveBeenLastCalledWith({ harnessId: "sample-agent" });
   });
 
+  it("negotiates Pi source IDs on list reads but never widens an unsupported targeted request", async () => {
+    const oldHost = Object.assign(new Error("Invalid params"), { code: -32602 });
+    const harnessId = harnessIdSchema.parse("pi");
+    const sendRequest = vi
+      .fn()
+      .mockRejectedValueOnce(oldHost)
+      .mockResolvedValueOnce({ harnessId, harnessName: "Pi", account: null })
+      .mockRejectedValueOnce(oldHost);
+    const client = createRendererModelClient([{ sendRequest }])!;
+    await client.inspectHarnessAccount!({ harnessId });
+    const target = { harnessId, refresh: true, billingSourceId: "provider:A" };
+    await expect(client.inspectHarnessAccount!(target)).rejects.toBe(oldHost);
+    expect(sendRequest.mock.calls.map(([, params]) => params)).toEqual([
+      { harnessId, includeSnapshotMetadata: true },
+      { harnessId },
+      target,
+    ]);
+  });
+
   it("reads and validates progressive read-only accounts from the bound Host", async () => {
     const account = {
       harnessId: "sample-agent",
@@ -483,7 +502,10 @@ describe("Renderer fixed Model request client", () => {
     });
     expect(sendRequest.mock.calls).toEqual([
       [HARNESS_ACCOUNT_SOURCES_METHOD, {}],
-      [HARNESS_ACCOUNT_INSPECT_METHOD, { harnessId: "sample-agent", refresh: true }],
+      [
+        HARNESS_ACCOUNT_INSPECT_METHOD,
+        { harnessId: "sample-agent", refresh: true, includeSnapshotMetadata: true },
+      ],
       ["codexhost/harness/accounts/list", { refresh: true }],
     ]);
     sendRequest.mockResolvedValueOnce({

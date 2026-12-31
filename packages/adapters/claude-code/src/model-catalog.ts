@@ -103,6 +103,21 @@ function compareFableCandidate(left: FableCatalogCandidate, right: FableCatalogC
   return 0;
 }
 
+/**
+ * The catalog alias that runs the concrete Model `id`, for a saved Model whose own entry is gone
+ * (a removed `modelPicker` option). `default` only when no other alias does.
+ */
+function aliasResolvingTo(id: string, catalog: HarnessModelCatalog): HarnessModelRef | undefined {
+  const longContext = (value: string) => /\[1m\]$/iu.test(value);
+  const aliases = catalog.models
+    .filter(
+      ({ ref, resolvedModelLabel }) =>
+        resolvedModelLabel === id && (longContext(id) || !longContext(ref.id)),
+    )
+    .map(({ ref }) => ref);
+  return aliases.find((ref) => ref.id !== CLAUDE_DEFAULT_MODEL_REF.id) ?? aliases[0];
+}
+
 export function normalizeStoredClaudeModelRef(
   ref: HarnessModelRef,
   catalog: HarnessModelCatalog,
@@ -119,7 +134,7 @@ export function normalizeStoredClaudeModelRef(
     if (Buffer.from(id).toString("base64url") !== encoded) return undefined;
   }
   const alias = /^(?:claude-)?fable(?: *(\[1m\]))?$/iu.exec(id);
-  if (!alias) return undefined;
+  if (!alias) return aliasResolvingTo(id, catalog);
 
   // A missing floating alias resolves to the latest versioned catalog entry of the same variant.
   let best: FableCatalogCandidate | undefined;

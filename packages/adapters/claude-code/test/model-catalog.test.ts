@@ -79,6 +79,26 @@ describe("Claude Code runtime Model catalog", () => {
     );
   });
 
+  it.each([
+    ["claude-opus-5-6", ["default", "opus[1m]", "opus"], "opus"],
+    ["claude-opus-5-6", ["default", "sonnet"], "default"],
+    ["claude-opus-5-6", ["opus[1m]"], undefined],
+    ["claude-opus-5-5", ["default", "opus"], undefined],
+  ] as const)("maps saved %s without its own entry to an alias in %j", (id, values, expected) => {
+    const { catalog } = normalizeClaudeModelCatalog(
+      snapshot(
+        values.map((value) => ({
+          value,
+          displayName: value,
+          resolvedModel: value === "sonnet" ? "claude-sonnet-5-6" : "claude-opus-5-6",
+        })),
+      ),
+    );
+    expect(normalizeStoredClaudeModelRef(harnessModelRefSchema.parse({ id }), catalog)).toEqual(
+      expected === undefined ? undefined : { id: expected },
+    );
+  });
+
   it.each([undefined, "", " \t ", "ignored"])(
     "preserves default, aliases, and custom rows with description %j",
     (description) => {

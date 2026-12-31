@@ -40,6 +40,7 @@
     { "path": "./packages/adapters/kimi-code/tsconfig.json" },
     { "path": "./packages/adapters/zcode/tsconfig.json" },
     { "path": "./packages/adapters/copilot/tsconfig.json" },
+    { "path": "./packages/adapters/muse/tsconfig.json" },
     { "path": "./packages/adapters/muse-app/tsconfig.json" },
     { "path": "./packages/adapters/codex-usage/tsconfig.json" },
     { "path": "./packages/host-runtime/tsconfig.json" },

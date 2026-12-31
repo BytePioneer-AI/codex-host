@@ -99,6 +99,8 @@
 | `CODEXHOST_KIMI_COMMAND` | Kimi Code | 覆写 `kimi` 可执行文件路径 | 否 |
 | `CODEXHOST_KIRO_COMMAND` | Kiro CLI | 覆写 `kiro-cli` 可执行文件路径 | 否 |
 | `CODEXHOST_MINIMAX_CODE_COMMAND` | MiniMax Code | 覆写 MiniMax Code 可执行文件路径 | 支持 UI 配置（推荐） |
+| `CODEXHOST_MUSE_COMMAND` | Muse Code | 覆写 `muse` 可执行文件路径 | 否 |
+| `CODEXHOST_MUSE_PROVIDER` | Muse Code | 覆写 `muse serve --provider`（如 `meta` / `echo` / `local`） | 否 |
 | `CODEXHOST_OMP_COMMAND` | OMP | 覆写 `omp` 可执行文件路径 | 否 |
 | `CODEXHOST_OPENCODE_COMMAND` | OpenCode | 覆写 `opencode` 可执行文件路径 | 否 |
 | `CODEXHOST_PI_COMMAND` | Pi | 覆写 `pi` 可执行文件路径 | 否 |

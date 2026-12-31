@@ -24,6 +24,7 @@
     "packages/adapters/minimax-code",
     "packages/adapters/zcode",
     "packages/adapters/copilot",
+    "packages/adapters/muse",
     "packages/adapters/muse-app",
     "packages/adapters/codex-usage"
   ],

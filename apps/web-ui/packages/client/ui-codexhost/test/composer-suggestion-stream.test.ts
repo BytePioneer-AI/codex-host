@@ -347,6 +347,27 @@ it("caches suggestions only for subscribed Threads and clears them on unsubscrib
   setComposerSuggestion({ threadId: "thread-b", sourceTurnId: "turn-2", text: "next b" });
   expect(composerSuggestionFor("thread-b")).toBeUndefined();
 
+  // Editing stops new samples but keeps the last suggestion for an empty draft.
+  await updateComposerSuggestionSubscription("thread-a", "pause");
+  expect(mock.calls.at(-1)?.body?.params).toMatchObject({
+    threadId: "thread-a",
+    action: "unsubscribe",
+  });
+  setComposerSuggestion({ ...suggestion, text: "late result" });
+  expect(composerSuggestionFor("thread-a")).toEqual(suggestion);
+  await updateComposerSuggestionSubscription("thread-a", "subscribe");
+  await flush();
+  expect(mock.calls.at(-1)?.body?.params?.action).toBe("subscribe");
+  expect(composerSuggestionFor("thread-a")).toEqual(suggestion);
+
+  await updateComposerSuggestionSubscription("thread-a", "unsubscribe");
+  expect(composerSuggestionFor("thread-a")).toBeUndefined();
+
+  // Leaving the thread while editing must also discard its paused suggestion.
+  await updateComposerSuggestionSubscription("thread-a", "subscribe");
+  await flush();
+  setComposerSuggestion(suggestion);
+  await updateComposerSuggestionSubscription("thread-a", "pause");
   await updateComposerSuggestionSubscription("thread-a", "unsubscribe");
   expect(composerSuggestionFor("thread-a")).toBeUndefined();
 });

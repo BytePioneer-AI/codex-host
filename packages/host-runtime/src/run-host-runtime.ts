@@ -15,6 +15,7 @@ import {
   defaultDelegationWatchSetDirectory,
 } from "./delegation-watch-set-store.js";
 import { AppServerHost, officialEnvironment } from "./app-server-host.js";
+import { DesktopProjectSync } from "./desktop-project-sync.js";
 import { prepareLocalCodex } from "./native-account-host.js";
 import { SingleNativeCodexAccount } from "./account/codex-account-control.js";
 import { OfficialRuntimeScope } from "./codex-runtime/official-runtime-scope.js";
@@ -510,8 +511,16 @@ export async function runFullHostRuntime(
                 "harness-availability-v1.json",
               ),
             );
+            const projectSync =
+              delegationEnvironment.CODEXHOST_REMOTE_SSH_MANAGED !== "1"
+                ? new DesktopProjectSync(
+                    delegationEnvironment,
+                    codexhostDataDirectory(delegationEnvironment),
+                  )
+                : undefined;
             try {
               const host = new AppServerHost({
+                projectSync,
                 harnessEnablementWritable: process.platform === "win32",
                 ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
                 modelPrices,
@@ -593,7 +602,15 @@ export async function runFullHostRuntime(
               ...(desktopShellOpener ? { desktopShellOpener } : {}),
             };
             const roomLocks = new Map<string, Promise<unknown>>();
+            const projectSync =
+              delegationEnvironment.CODEXHOST_REMOTE_SSH_MANAGED !== "1"
+                ? new DesktopProjectSync(
+                    delegationEnvironment,
+                    codexhostDataDirectory(delegationEnvironment),
+                  )
+                : undefined;
             const host = new AppServerHost({
+              projectSync,
               ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
               modelPrices,
               usageStatistics,

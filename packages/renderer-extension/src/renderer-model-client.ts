@@ -99,8 +99,6 @@ import {
   worktreeStorageSettingsSetParamsSchema,
   type WorktreeStorageSettings,
   type WorktreeStorageSettingsSetParams,
-} from "@codexhost/shared-contracts";
-import {
   CODEX_RESET_CREDITS_CONSUME_METHOD,
   CODEX_STATUS_METHOD,
   codexResetCreditsConsumeParamsSchema,
@@ -241,6 +239,33 @@ import {
   type ThreadOwnershipListResult,
   type ThreadUsageInspection,
   type ThreadUsageInspectionParams,
+  HARNESS_PREFERENCES_GET_METHOD,
+  HARNESS_PREFERENCES_PATCH_METHOD,
+  HARNESS_PREFERENCES_CHANGED_METHOD,
+  harnessPreferenceSnapshotSchema,
+  harnessPreferencePatchSchema,
+  harnessPreferenceGetSchema,
+  type HarnessPreferenceSnapshot,
+  type HarnessPreferencePatch,
+  CREDENTIAL_IMPORTS_METHOD,
+  credentialImportsParamsSchema,
+  credentialImportsResultSchema,
+  HARNESS_ACCOUNTS_CHANGED_METHOD,
+  HARNESS_AUTH_METHOD,
+  HARNESS_AUTH_MUTATION_TIMEOUT_MS,
+  harnessAccountsChangedSchema,
+  harnessAuthParamsSchema,
+  harnessAuthStatusSchema,
+  type CredentialImportsRequest,
+  type CredentialImportsResult,
+  type HarnessAccountsChanged,
+  type HarnessAuthParams,
+  type HarnessAuthStatus,
+  THREAD_TREE_SNAPSHOT_METHOD,
+  THREAD_TREE_UNWATCH_METHOD,
+  THREAD_TREE_WATCH_METHOD,
+  threadTreeWatchResultSchema,
+  type ThreadTreeSnapshot,
 } from "@codexhost/shared-contracts";
 import {
   runRendererCodexInstallation,
@@ -259,15 +284,9 @@ import {
   verifyNativeCodexThread,
 } from "./renderer-native-thread.js";
 import {
-  HARNESS_PREFERENCES_GET_METHOD,
-  HARNESS_PREFERENCES_PATCH_METHOD,
-  HARNESS_PREFERENCES_CHANGED_METHOD,
-  harnessPreferenceSnapshotSchema,
-  harnessPreferencePatchSchema,
-  harnessPreferenceGetSchema,
-  type HarnessPreferenceSnapshot,
-  type HarnessPreferencePatch,
-} from "@codexhost/shared-contracts";
+  createRendererDesktopProjectSyncMethods,
+  type RendererDesktopProjectSyncMethods,
+} from "./desktop-project-sync.js";
 import {
   createRendererSessionImportClient,
   type RendererSessionImportClient,
@@ -276,23 +295,6 @@ import { subscribeUsageRefresh } from "./renderer-usage-refresh.js";
 
 export const HARNESS_INSPECT_METHOD = "codexhost/harness/inspect";
 export const HARNESS_PLUGIN_LIST_METHOD = "codexhost/harness/plugins/list";
-import {
-  CREDENTIAL_IMPORTS_METHOD,
-  credentialImportsParamsSchema,
-  credentialImportsResultSchema,
-  HARNESS_ACCOUNTS_CHANGED_METHOD,
-  HARNESS_AUTH_METHOD,
-  HARNESS_AUTH_MUTATION_TIMEOUT_MS,
-  harnessAccountsChangedSchema,
-  harnessAuthParamsSchema,
-  harnessAuthStatusSchema,
-  type CredentialImportsRequest,
-  type CredentialImportsResult,
-  type HarnessAccountsChanged,
-  type HarnessAuthParams,
-  type HarnessAuthStatus,
-} from "@codexhost/shared-contracts";
-
 export { HARNESS_ACCOUNTS_CHANGED_METHOD };
 export const HARNESS_ACCOUNT_SOURCES_METHOD = "codexhost/harness/accounts/sources";
 export const HARNESS_ACCOUNT_INSPECT_METHOD = "codexhost/harness/accounts/inspect";
@@ -339,14 +341,6 @@ export const CODEX_ACCOUNT_LIST_METHOD = "codexhost/account/list";
 export const CODEX_ACCOUNT_REFRESH_METHOD = "codexhost/account/refresh";
 export const CODEX_ACCOUNT_CHANGED_METHOD = "codexhost/account/changed";
 
-import {
-  THREAD_TREE_SNAPSHOT_METHOD,
-  THREAD_TREE_UNWATCH_METHOD,
-  THREAD_TREE_WATCH_METHOD,
-  threadTreeWatchResultSchema,
-  type ThreadTreeSnapshot,
-} from "@codexhost/shared-contracts";
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -383,7 +377,10 @@ function notificationTarget(manager: RequestManagerCandidate): RequestManagerCan
 export type NativeInferenceTarget = ThreadInspectionParams | { cwd: string };
 
 export interface RendererModelClient
-  extends Partial<RendererSessionImportClient>, RendererModelUpdateMethods {
+  extends
+    Partial<RendererSessionImportClient>,
+    Partial<RendererDesktopProjectSyncMethods>,
+    RendererModelUpdateMethods {
   watchThreadTree?(receive: (snapshot: ThreadTreeSnapshot) => void): () => void;
   hasDesktopThread?(id: string): Promise<boolean>;
   readDesktopThreadRoute?(
@@ -778,6 +775,7 @@ export function createRendererModelClient(
   };
 
   return Object.freeze({
+    ...createRendererDesktopProjectSyncMethods(manager.sendRequest, notificationTarget(source)),
     async usesIndependentNativeInference(input?: NativeInferenceTarget): Promise<boolean> {
       if (!input) return false;
       if ("threadId" in input) {

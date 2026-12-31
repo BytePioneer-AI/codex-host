@@ -14,6 +14,7 @@ import {
 } from "@codexhost/desktop-control/renderer-bindings";
 import { createRendererHostClients } from "./renderer-host-clients.js";
 import { installIdleReleasePreferenceSync } from "./renderer-idle-release-preference.js";
+import { installDesktopProjectSync } from "./desktop-project-sync.js";
 import { installRendererHarnessPreferenceSync } from "./renderer-harness-preferences.js";
 import {
   encodeHarnessPluginRoute,
@@ -755,6 +756,7 @@ export function installCurrentRendererAdapter(): {
   const usageSubscription = createThreadUsageSubscriptionRelay();
   const harnessAccountsSubscription = createHarnessAccountsSubscriptionRelay();
   const idleReleaseSync = installIdleReleasePreferenceSync(window);
+  const desktopProjectSync = installDesktopProjectSync(window);
   const preferencesSync = installRendererHarnessPreferenceSync(window);
   const clients = createRendererHostClients(() => window.__codexhostHostRoutingV1, window);
   // Each Host owns its Harness order and Main/More layout. Settings → Connections edits the
@@ -797,6 +799,7 @@ export function installCurrentRendererAdapter(): {
     // client keeps updating a page that stays open.
     harnessAccountsSubscription.connect(client ?? localClient);
     idleReleaseSync.connect(localClient);
+    desktopProjectSync.connect(localClient);
     if (!disposed) {
       // Existing syncs reconnect too, so a Host that left discovery drops its stale client and
       // its store stops reporting "ready".
@@ -1234,6 +1237,7 @@ export function installCurrentRendererAdapter(): {
         () => usageSubscription.dispose(),
         () => harnessAccountsSubscription.dispose(),
         () => idleReleaseSync.dispose(),
+        () => desktopProjectSync.dispose(),
         () => preferencesSync.dispose(),
       ];
       selectedPolicies.clear();

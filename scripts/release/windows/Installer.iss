@@ -145,6 +145,23 @@ begin
   end;
 end;
 
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ShellDir: String;
+  ResultCode: Integer;
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+  ShellDir := ExpandConstant('{app}\libexec\codexhost-shell');
+  if not ExecAndLogOutput(
+    ExpandConstant('{sys}\icacls.exe'),
+    AddQuotes(ShellDir) + ' /grant *S-1-15-2-1:(OI)(CI)(RX)',
+    ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, ResultCode, nil) then
+    Log('Could not start icacls for the Electron shell: ' + SysErrorMessage(ResultCode))
+  else if ResultCode <> 0 then
+    Log(Format('Could not grant Electron shell access to All Application Packages (exit code %d)', [ResultCode]));
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   AumidSubKey: String;

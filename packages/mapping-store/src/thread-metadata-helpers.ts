@@ -1,3 +1,4 @@
+import type { HostThreadId, HostTurnId } from "@codexhost/shared-contracts";
 import path from "node:path";
 
 import {
@@ -6,6 +7,7 @@ import {
   type CreateProvisionalThreadInput,
   type StoredThreadRecordV1,
   type StoredThreadSummaryV1,
+  type StoredTurnMappingV1,
   type StoredUsageSnapshotV1,
   type ThreadMetadataPatch,
 } from "./records.js";
@@ -152,4 +154,142 @@ export function provisionalWorkspaceMetadata(input: CreateProvisionalThreadInput
       : {}),
     ...(input.projectlessWorkspace ? { projectlessWorkspace: input.projectlessWorkspace } : {}),
   };
+}
+
+/** Build the initial provisional Thread record payload prior to schema validation. */
+export function buildProvisionalThreadPayload(input: CreateProvisionalThreadInput, now: Date) {
+  const timestamp = now.toISOString();
+  return {
+    formatVersion: 1,
+    revision: 1,
+    hostThreadId: input.hostThreadId,
+    createRequestId: input.createRequestId,
+    harnessId: input.harnessId,
+    ...(input.importSourceRef ? { importSourceRef: input.importSourceRef } : {}),
+    state: "creating",
+    cwd: input.cwd,
+    title: input.title ?? "",
+    archived: false,
+    transportModelId: input.transportModelId,
+    ephemeral: input.ephemeral,
+    historyMode: input.historyMode,
+    ...provisionalWorkspaceMetadata(input),
+    ...(input.forkSource ? { forkSource: input.forkSource } : {}),
+    ...(input.attachedToThreadId ? { attachedToThreadId: input.attachedToThreadId } : {}),
+    ...(input.inheritedTurnCount !== undefined
+      ? { inheritedTurnCount: input.inheritedTurnCount }
+      : {}),
+    ...(input.subagent ? { subagent: input.subagent } : {}),
+    ...(input.roleSnapshot ? { roleSnapshot: input.roleSnapshot } : {}),
+    ...(input.scheduleRef ? { scheduleRef: input.scheduleRef } : {}),
+    ...(input.showInSidebar !== undefined ? { showInSidebar: input.showInSidebar } : {}),
+    ...(input.pendingInjectedText ? { pendingInjectedText: input.pendingInjectedText } : {}),
+    turnMappings: [],
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+}
+
+/** Find a Subagent Thread summary by native IDs within a parent Thread's indexed children. */
+export function findSubagentSummaryByNativeId(
+  records: ReadonlyMap<string, StoredThreadSummaryV1>,
+  childIds: ReadonlySet<string> | undefined,
+  nativeSubagentId: string,
+  nativeSessionId?: string | null,
+): StoredThreadSummaryV1 | null {
+  if (!childIds) return null;
+  for (const childId of childIds) {
+    const candidate = records.get(childId);
+    if (!candidate?.subagent || candidate.subagent.nativeSubagentId !== nativeSubagentId) continue;
+    if (
+      nativeSessionId !== undefined &&
+      (candidate.nativeSessionRef?.nativeSessionId ?? null) !== nativeSessionId
+    ) {
+      continue;
+    }
+    return candidate;
+  }
+  return null;
+}
+
+/** Collect Subagent Thread summaries from one or all parent index buckets. */
+export function collectSubagentSummaries(
+  records: ReadonlyMap<string, StoredThreadSummaryV1>,
+  groups: Iterable<ReadonlySet<string> | undefined>,
+): StoredThreadSummaryV1[] {
+  const results: StoredThreadSummaryV1[] = [];
+  for (const childIds of groups) {
+    if (!childIds) continue;
+    for (const childId of childIds) {
+      const candidate = records.get(childId);
+      if (candidate?.subagent) results.push(candidate);
+    }
+  }
+  return results;
+}
+
+export function nativeSessionKey(ref: { harnessId: string; nativeSessionId: string }): string {
+  return `${ref.harnessId}\u0000${ref.nativeSessionId}`;
+}
+
+export function nativeTurnKey(mapping: StoredTurnMappingV1): string {
+  const ref = mapping.nativeTurnRef;
+  return `${ref.harnessId}\u0000${ref.nativeSessionId}\u0000${ref.nativeTurnKey}`;
+}
+
+export interface ThreadRecordIndexes {
+  readonly createRequests: Map<string, HostThreadId>;
+  readonly nativeSessions: Map<string, HostThreadId>;
+  readonly subagentsByParent: Map<HostThreadId, Set<HostThreadId>>;
+  readonly hostTurns: Map<HostTurnId, HostThreadId>;
+  readonly nativeTurns: Map<string, HostTurnId>;
+}
+
+export function indexThreadRecord(indexes: ThreadRecordIndexes, record: StoredThreadRecordV1) {
+  indexes.createRequests.set(record.createRequestId, record.hostThreadId);
+  if (record.nativeSessionRef && !record.subagent) {
+    indexes.nativeSessions.set(nativeSessionKey(record.nativeSessionRef), record.hostThreadId);
+  }
+  if (record.subagent) {
+    let children = indexes.subagentsByParent.get(record.subagent.parentHostThreadId);
+    if (!children) {
+      children = new Set();
+      indexes.subagentsByParent.set(record.subagent.parentHostThreadId, children);
+    }
+    children.add(record.hostThreadId);
+  }
+  for (const mapping of record.turnMappings) {
+    indexes.hostTurns.set(mapping.hostTurnId, record.hostThreadId);
+    indexes.nativeTurns.set(nativeTurnKey(mapping), mapping.hostTurnId);
+  }
+}
+
+export function unindexThreadRecord(indexes: ThreadRecordIndexes, record: StoredThreadRecordV1) {
+  if (indexes.createRequests.get(record.createRequestId) === record.hostThreadId) {
+    indexes.createRequests.delete(record.createRequestId);
+  }
+  if (record.nativeSessionRef && !record.subagent) {
+    const key = nativeSessionKey(record.nativeSessionRef);
+    if (indexes.nativeSessions.get(key) === record.hostThreadId) {
+      indexes.nativeSessions.delete(key);
+    }
+  }
+  if (record.subagent) {
+    const children = indexes.subagentsByParent.get(record.subagent.parentHostThreadId);
+    if (children) {
+      children.delete(record.hostThreadId);
+      if (children.size === 0) {
+        indexes.subagentsByParent.delete(record.subagent.parentHostThreadId);
+      }
+    }
+  }
+  for (const mapping of record.turnMappings) {
+    if (indexes.hostTurns.get(mapping.hostTurnId) === record.hostThreadId) {
+      indexes.hostTurns.delete(mapping.hostTurnId);
+    }
+    const key = nativeTurnKey(mapping);
+    if (indexes.nativeTurns.get(key) === mapping.hostTurnId) {
+      indexes.nativeTurns.delete(key);
+    }
+  }
 }

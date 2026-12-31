@@ -33,6 +33,12 @@ import type { RowToast, SidebarGroupListStatus, SidebarGroupRoomItem } from "./c
 import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
 import { pinOrderAccounts, pinOrderSource } from "./pin-order.ts";
 import type { WorkspaceViewStoreActions } from "./stores.ts";
+import {
+  recentWorkspace,
+  type ThreadParentAttachCapability,
+  type ThreadParentAttachHandler,
+  type ThreadParentAttachOutcome,
+} from "./thread-parent-attach.ts";
 import { SessionKeepalive } from "./session-keepalive.ts";
 import { RecentVisits } from "./recent-visits.ts";
 import { NavigationHistoryController, type PanelSubView } from "./navigation-history-controller.ts";
@@ -142,7 +148,7 @@ export interface OpenSessionOptions {
 }
 
 /** Workspace archive and directory operations consumed by Client UI domains. */
-export interface UiWorkspace {
+export interface UiWorkspace extends ThreadParentAttachCapability {
   /**
    * Select a Session and show its Conversation as one UI navigation action.
    * Unknown IDs resolve through their own summary read; failures surface in `opening`.
@@ -353,6 +359,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private disposeGroupRoomsSource: (() => void) | undefined;
   private groupMemberOpener: ((roomId: string, threadId: SessionId) => void) | undefined;
   private groupRoomsReadMarker: ((roomIds: readonly string[]) => void) | undefined;
+  private threadParentAttachHandler: ThreadParentAttachHandler | undefined;
   /** Blanks this client pointed at a section, keyed to their target sectionId for draft handoffs. */
   private readonly sectionTargetedDrafts = new Map<SessionId, string>();
   /** Pending sectionId for an in-flight or failed creation before mainReference is established. */
@@ -742,6 +749,17 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     return () => {
       if (this.globalSearchHandler === handler) this.globalSearchHandler = undefined;
     };
+  }
+
+  setThreadParentAttachHandler(handler: ThreadParentAttachHandler): () => void {
+    this.threadParentAttachHandler = handler;
+    return () => {
+      if (this.threadParentAttachHandler === handler) this.threadParentAttachHandler = undefined;
+    };
+  }
+
+  attachThreadParent(a: SessionId, b: SessionId): Promise<ThreadParentAttachOutcome> {
+    return this.threadParentAttachHandler?.(a, b) ?? Promise.resolve("unsupported");
   }
 
   get navigationHistory(): ObservableSnapshot<NavigationHistoryState> {
@@ -1772,28 +1790,6 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     // Pass the open's own signal: revealing its result must not abort it as if superseded.
     if (panel === "reveal") this.ctx.layout.selectPanel(null, signal);
   }
-}
-
-/** Stable tie-breaking follows Host Workspace order. */
-function recentWorkspace(
-  workspaces: readonly WorkspaceView[],
-  sessions: SessionListState["byId"],
-): WorkspaceId | undefined {
-  let selected: WorkspaceId | undefined;
-  let selectedTime = Number.NEGATIVE_INFINITY;
-  for (const workspace of workspaces) {
-    let latest = Number.NEGATIVE_INFINITY;
-    for (const sessionId of workspace.sessionIds) {
-      const session = sessions[sessionId];
-      if (session !== undefined) latest = Math.max(latest, session.updatedAt);
-    }
-    if (latest === Number.NEGATIVE_INFINITY) latest = Date.parse(workspace.createdAt);
-    if (selected === undefined || latest > selectedTime) {
-      selected = workspace.workspaceId;
-      selectedTime = latest;
-    }
-  }
-  return selected;
 }
 
 export { UiWorkspaceService };

@@ -102,6 +102,7 @@ import type {
   WebRelayV2Node,
   WebTailscaleState,
   WebThreadMarkdownResult,
+  WebThreadTreeAttachResult,
   WebThreadTreeDetachResult,
 } from "@codexhost/shared-contracts";
 
@@ -1025,8 +1026,12 @@ export const threadMarkdownApi = {
     }),
 };
 
-/** Detach a delegated child Thread from its parent so it stands as a top-level root. */
+/** Attach or detach a Thread's parent in the sidebar tree. */
 export const threadTreeApi = {
+  attachParent: (sessionId: string, parentSessionId: string): Promise<WebThreadTreeAttachResult> =>
+    call<WebThreadTreeAttachResult>("codexhost/attachThreadParent", {
+      request: { sessionId, parentSessionId },
+    }),
   detachParent: (sessionId: string): Promise<WebThreadTreeDetachResult> =>
     call<WebThreadTreeDetachResult>("codexhost/detachThreadParent", {
       request: { sessionId },

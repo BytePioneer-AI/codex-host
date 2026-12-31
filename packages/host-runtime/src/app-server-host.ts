@@ -90,8 +90,8 @@ import {
   isArchivedOfficialThread,
   relatedThreadHostReadParamsSchema,
   relatedThreadHostReadResultSchema,
+  THREAD_TREE_ATTACH_METHOD,
   THREAD_TREE_DETACH_METHOD,
-  clientThreadTreeDetachParamsSchema,
   groupMemberThreadKey,
   peerWatchNudgeParamsSchema,
   sessionsRecycleParamsSchema,
@@ -183,7 +183,7 @@ import {
 } from "./delegation-mention-rewrite.js";
 import { RoleCatalogService } from "./role-catalog.js";
 import { RoleStore } from "./role-store.js";
-import { isPeerOrigin, isSyntheticOrigin } from "./external-client-origin.js";
+import { isPeerOrigin } from "./external-client-origin.js";
 import { reparentDelegationsAfterHandoff } from "./handoff-delegation-reparent.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
 import {
@@ -708,6 +708,11 @@ import {
   listAllOfficialRows,
 } from "./external-thread-sections.js";
 import { externalPinIds, PINNED_THREAD_SECTION_ID, ThreadPins } from "./external-thread-pins.js";
+import {
+  handleThreadTreeAttach,
+  handleThreadTreeDetach,
+  type ThreadTreeAttachDeps,
+} from "./thread-tree-attach.js";
 import { ThreadTree } from "./thread-tree.js";
 import { ThreadTreeWatch } from "./thread-tree-watch.js";
 import {
@@ -3532,11 +3537,19 @@ export class AppServerHost {
     this.#roleCompactions.delete(threadId);
     await this.#officialRuntimeScope.owner.roleReplay?.forget(threadId);
     this.#groups.forgetThread(threadId);
-    await uiCardsBridge.cleanupDeletedThreadPersistence({
-      threadId,
-      repository: this.#repository,
-      uiCards: this.#uiCardsHost.service,
-      diagnose: (error) => this.#diagnose(error),
+    await this.#runSectionOperation(async () => {
+      const id = hostThreadIdSchema.parse(threadId);
+      await uiCardsBridge.cleanupDeletedThreadPersistence({
+        threadId,
+        repository: this.#repository,
+        uiCards: this.#uiCardsHost.service,
+        diagnose: (error) => this.#diagnose(error),
+      });
+      try {
+        await this.#repository.removeThreadTreePlacementsForThread?.(id);
+      } catch (error) {
+        this.#diagnose(error);
+      }
     });
     this.#treeWatch.forget(threadId);
     this.#clearDelegatedActivity(threadId);
@@ -4485,6 +4498,14 @@ export class AppServerHost {
       });
       return;
     }
+    if (request.method === THREAD_TREE_ATTACH_METHOD) {
+      this.#dispatchDesktopReply(request, async () => {
+        await this.#waitForPlugins();
+        await this.#writer.json(await this.#handleThreadTreeAttach(request));
+      });
+      return;
+    }
+
     if (request.method === THREAD_TREE_DETACH_METHOD) {
       this.#dispatchDesktopReply(request, async () => {
         await this.#waitForPlugins();
@@ -9623,54 +9644,28 @@ export class AppServerHost {
     return current === undefined ? "local" : "unverified";
   }
 
-  async #handleThreadTreeDetach(request: JsonRpcRequest): Promise<JsonObject> {
-    const parsed = clientThreadTreeDetachParamsSchema.safeParse(request.params ?? {});
-    if (!parsed.success || isSyntheticOrigin(parsed.data.threadId)) {
-      return rpcError(request, -32602, "Invalid Thread detach parameters.");
-    }
-    const { threadId } = parsed.data;
-    try {
-      const record = await this.#repository.find(threadId);
-      if (record?.subagent) {
-        return rpcError(request, -32078, "Native subagent Threads cannot be detached.");
-      }
-      const delegation = await this.#repository.getDelegationByChild(threadId);
-      if (!delegation) {
-        return rpcEnvelope(request, {
-          result: { detached: false, previousParentThreadId: null },
-        });
-      }
-      const lineage = await this.#delegationLineage(delegation.parentHostThreadId);
-      if (lineage === "unverified") {
-        return rpcError(request, -32078, "Cannot verify delegation lineage.");
-      }
-      if (lineage === "peer") {
-        return rpcError(request, -32078, "Remote peer-originated Threads cannot be detached.");
-      }
-      if (isSyntheticOrigin(delegation.parentHostThreadId)) {
-        return rpcEnvelope(request, {
-          result: { detached: false, previousParentThreadId: null },
-        });
-      }
-      if (delegation.status === "creating") {
-        return rpcError(request, -32078, "Delegated Thread is still starting; retry once ready.");
-      }
-      if (!(await this.#repository.detachDelegation(delegation.delegationId))) {
-        return rpcEnvelope(request, {
-          result: { detached: false, previousParentThreadId: null },
-        });
-      }
-      this.clientEvents.changed(threadId, "codexhost/thread/tree/changed");
-      return rpcEnvelope(request, {
-        result: {
-          detached: true,
-          previousParentThreadId: delegation.parentHostThreadId,
-        },
-      });
-    } catch (error) {
-      this.#diagnose(error);
-      return rpcError(request, -32603, errorMessage(error));
-    }
+  #threadTreeAttachDeps(): ThreadTreeAttachDeps {
+    return {
+      repository: this.#repository,
+      threadPins: this.#threadPins,
+      officialGatePhase: () => this.#officialRuntimeScope.gate.phase,
+      requestOfficial: (method, params) => this.#requestOfficial(method, params),
+      runSectionOperation: (operation) => this.#runSectionOperation(operation),
+      delegationLineage: (parentId) => this.#delegationLineage(parentId),
+      isOfficialRuntimeUnavailableError,
+      deletePendingSectionMove: (threadId) => this.#pendingSectionMoves.delete(threadId),
+      publishSectionsChanged: () => this.#publishSectionsChanged(),
+      emitChanged: (threadId, event) => this.clientEvents.changed(threadId, event),
+      diagnose: (error) => this.#diagnose(error),
+    };
+  }
+
+  #handleThreadTreeAttach(request: JsonRpcRequest): Promise<JsonObject> {
+    return handleThreadTreeAttach(request, this.#threadTreeAttachDeps());
+  }
+
+  #handleThreadTreeDetach(request: JsonRpcRequest): Promise<JsonObject> {
+    return handleThreadTreeDetach(request, this.#threadTreeAttachDeps());
   }
 
   async #readSharedThreadHandoff(threadId: HostThreadId): Promise<ThreadHandoffMetadata | null> {

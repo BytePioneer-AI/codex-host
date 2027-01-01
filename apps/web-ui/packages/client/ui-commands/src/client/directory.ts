@@ -22,6 +22,8 @@ export type DirectoryStatus = "cold" | "pending" | "ready" | "failed";
 /** Injected pull (the service binds command.list off the root connection). */
 export type FetchCommands = (sessionId: SessionId) => Promise<readonly CommandDescriptor[]>;
 
+const DEFAULT_FAILED_WARM_COOLDOWN_MS = 10_000;
+
 export interface CommandDirectoryOptions {
   /** Optional persistent cache key for a session (e.g. hostId + agentId). */
   readonly cacheKeyOf?: ((sessionId: SessionId) => string | undefined) | undefined;
@@ -31,6 +33,9 @@ export interface CommandDirectoryOptions {
     ((cacheKey: string, commands: readonly CommandDescriptor[]) => void) | undefined;
   /** Fired when a session's observable catalog or pending state changes. */
   readonly onChange?: ((sessionId: SessionId) => void) | undefined;
+  /** Cooldown before `warm()` retries a failed cold pull (defaults to 10s). */
+  readonly failedWarmCooldownMs?: number | undefined;
+  readonly now?: (() => number) | undefined;
 }
 
 export interface DirectorySnapshot {
@@ -49,6 +54,8 @@ class Entry {
   inFlight = false;
   /** Bumped at each pull start; only the latest pull may publish its outcome. */
   epoch = 0;
+  /** Timestamp when the latest cold pull failed, used to prevent warm() spin loops. */
+  failedAt = 0;
   lastError: unknown;
   waiters: Array<() => void> = [];
 }
@@ -121,7 +128,7 @@ export class CommandDirectory {
 
   /**
    * Drop one Session's obsolete composition-specific snapshot (e.g. agent preset switch)
-   * and hydrate/prewarm its replacement.
+   * and refresh its replacement without re-hydrating the obsolete persisted cache.
    * @param sessionId - Session whose effective command composition changed.
    */
   resetSession(sessionId: SessionId): void {
@@ -129,10 +136,12 @@ export class CommandDirectory {
     entry.state = "cold";
     entry.commands = [];
     entry.stale = false;
+    entry.failedAt = 0;
     entry.lastError = undefined;
-    this.hydrateIfCold(sessionId, entry);
-    this.options.onChange?.(sessionId);
+    // Start refresh synchronously so state becomes "pending" before listeners read snapshot()
+    // and cannot re-hydrate the pre-reset persisted cache.
     void this.refresh(sessionId);
+    this.options.onChange?.(sessionId);
   }
 
   /**
@@ -160,8 +169,16 @@ export class CommandDirectory {
     const entry = this.entry(sessionId);
     this.hydrateIfCold(sessionId, entry);
     if (entry.inFlight) return;
-    if (entry.state === "cold" || entry.state === "failed" || entry.stale) {
+    if (entry.state === "cold" || entry.stale) {
       void this.refresh(sessionId);
+      return;
+    }
+    if (entry.state === "failed") {
+      const now = this.options.now ?? Date.now;
+      const cooldown = this.options.failedWarmCooldownMs ?? DEFAULT_FAILED_WARM_COOLDOWN_MS;
+      if (now() - entry.failedAt >= cooldown) {
+        void this.refresh(sessionId);
+      }
     }
   }
 
@@ -186,6 +203,7 @@ export class CommandDirectory {
       entry.commands = commands;
       entry.state = "ready";
       entry.stale = false;
+      entry.failedAt = 0;
       entry.lastError = undefined;
       entry.inFlight = false;
       this.writePersistedFor(sessionId, commands);
@@ -198,9 +216,11 @@ export class CommandDirectory {
         // Keep serving the cached snapshot across transient failures or reconnects.
         entry.stale = true;
       } else {
+        const now = this.options.now ?? Date.now;
         entry.commands = [];
         entry.state = "failed";
-        this.options.onChange?.(sessionId);
+        entry.failedAt = now();
+        if (prevState !== "failed") this.options.onChange?.(sessionId);
       }
     } finally {
       if (epoch === entry.epoch) notifyWaiters(entry);

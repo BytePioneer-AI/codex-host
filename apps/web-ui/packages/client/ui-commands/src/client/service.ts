@@ -169,14 +169,21 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
     });
   }
 
+  /** Synchronous fixed local contribution names owned by interface commands. */
+  localReservedNames(session: ClientSessionContext): ReadonlySet<string> {
+    return new Set(
+      [...this.live.contributions.values()]
+        .filter((item) => item.available(session))
+        .map((item) => `/${item.name}`),
+    );
+  }
+
   /** Invocation names owned by interface commands; discovery must not override them. */
   async reservedNames(session: ClientSessionContext): Promise<ReadonlySet<string>> {
     const host = await this.directory.ensureReady(session.sessionId, new AbortController().signal);
     return new Set([
       ...host.map((command) => `/${command.name}`),
-      ...[...this.live.contributions.values()]
-        .filter((item) => item.available(session))
-        .map((item) => `/${item.name}`),
+      ...this.localReservedNames(session),
     ]);
   }
 
@@ -291,7 +298,7 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
     req: CandidateRequest,
   ): Promise<readonly InputTriggerCandidate[]> {
     const snap = this.directory.snapshot(session.sessionId);
-    if (snap.commands === undefined || snap.stale) {
+    if (snap.status === "cold" || snap.stale) {
       this.directory.warm(session.sessionId);
     }
 
@@ -336,6 +343,7 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
         }
         return formattedContributions;
       }
+      if (snap.status === "failed") return [];
       list = await this.directory.ensureReady(session.sessionId, req.signal);
     }
 

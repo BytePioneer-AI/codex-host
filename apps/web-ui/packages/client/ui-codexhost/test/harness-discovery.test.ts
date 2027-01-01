@@ -7,6 +7,10 @@ import type {
 import { afterEach, expect, it, vi } from "vitest";
 import { SKILL_REFERENCE_SOURCE } from "@codexhost/shared-contracts/skill-reference";
 import { HARNESS_COMMAND_SOURCE } from "../src/client/harness-command-reference.ts";
+import {
+  readPersistedHarnessCommandSnapshot,
+  writePersistedHarnessCommandSnapshot,
+} from "../src/client/harness-command-cache-storage.ts";
 import { registerHarnessDiscovery } from "../src/client/harness-discovery.tsx";
 import { registerSkillLibrary } from "../src/client/skill-library.tsx";
 
@@ -1717,4 +1721,144 @@ it("persists remote Harness command catalogs across reload, sibling sessions, an
   expect(duringReconnect.map((item) => item.name)).toEqual(["/compact", "/review"]);
   expect(fetchCount).toBe(2);
   unsub?.();
+});
+
+it("keeps local reserved command names and does not corrupt localStorage when reservedNames fails", async () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    get length() {
+      return store.size;
+    },
+    clear: () => store.clear(),
+    getItem: (k: string) => store.get(k) ?? null,
+    key: (i: number) => [...store.keys()][i] ?? null,
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  });
+
+  const sessionId = "thread-reserved-fallback" as SessionId;
+  const cachedKey = { hostId: "local", harnessId: "claude-code", cwd: "/repo/fallback" };
+  writePersistedHarnessCommandSnapshot(cachedKey, {
+    catalog: {
+      source: "live",
+      commands: [
+        {
+          id: "claude.file",
+          invocation: "/file",
+          label: "File",
+          argumentMode: "none",
+        },
+      ],
+    },
+    reserved: new Set(["/permission", "/file"]),
+  });
+
+  let inspectCalls = 0;
+  vi.stubGlobal("fetch", async () => {
+    inspectCalls += 1;
+    return Response.json({
+      result: {
+        ok: true,
+        value: {
+          source: "live",
+          commands: [
+            {
+              id: "claude.file",
+              invocation: "/file",
+              label: "File",
+              argumentMode: "none",
+            },
+            {
+              id: "claude.review",
+              invocation: "/review",
+              label: "Review",
+              argumentMode: "none",
+            },
+          ],
+        },
+      },
+    });
+  });
+
+  const noopSubscribe = () => () => {};
+  const sources = new Map<string, InputTriggerSource>();
+  registerHarnessDiscovery({
+    get: () => ({
+      generation: { getSnapshot: () => ({}), subscribe: noopSubscribe },
+    }),
+    locale: { bind: () => (key: string) => key },
+    sessions: {
+      list: {
+        getSnapshot: () => ({
+          byId: {
+            [sessionId]: {
+              cwd: "/repo/fallback",
+              blank: false,
+              running: false,
+              projectionValues: {
+                nativeDiscovery: true,
+                harnessIdentity: { id: "claude-code", name: "Claude Code" },
+                threadReference: { hostId: "local" },
+                nativeConnection: { state: "connected" },
+              },
+            },
+          },
+        }),
+        subscribe: noopSubscribe,
+      },
+      subagentAddress: () => undefined,
+      scope: () => undefined,
+    },
+    modelDirectories: {
+      harnessCatalog: { getSnapshot: () => ({ value: { groups: [] } }), subscribe: noopSubscribe },
+    },
+    commandUi: {
+      reservedNames: async () => {
+        throw new Error("remote command list failed");
+      },
+      localReservedNames: () => new Set(["/file", "/model"]),
+    },
+    effect: (start: () => void) => start(),
+    remote: { $on: noopSubscribe },
+    inputTriggers: {
+      registerSource: (source: InputTriggerSource) => sources.set(source.name, source),
+    },
+  } as unknown as Context);
+
+  const slashSource = sources.get(HARNESS_COMMAND_SOURCE)!;
+  await slashSource.candidates(
+    { sessionId },
+    {
+      menuEpoch: {},
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  await vi.waitFor(() => expect(inspectCalls).toBe(1));
+  await new Promise((resolve) => setTimeout(resolve, 15));
+
+  const rows = await slashSource.candidates(
+    { sessionId },
+    {
+      menuEpoch: {},
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  // /file keeps its collision guard (does NOT shadow local /file as an unguarded command).
+  expect(rows.find((r) => r.name === "/file")?.disabledReason).toBe("discovery.conflict");
+  expect(rows.some((r) => r.name === "/review")).toBe(true);
+
+  // Persisted localStorage snapshot was NOT overwritten with an incomplete reserved set.
+  const persisted = readPersistedHarnessCommandSnapshot(cachedKey);
+  expect(persisted?.reserved.has("/permission")).toBe(true);
+  expect(persisted?.reserved.has("/file")).toBe(true);
 });

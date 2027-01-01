@@ -72,6 +72,7 @@ type AgentDrillState =
 type CommandSnapshot = {
   catalog: HarnessCommandCatalog;
   reserved: ReadonlySet<string>;
+  reservedComplete?: boolean;
 };
 
 function commandSnapshotsEqual(left: CommandSnapshot, right: CommandSnapshot): boolean {
@@ -194,25 +195,43 @@ export function registerHarnessDiscovery(ctx: Context): void {
     const session = ctx.sessions.list.getSnapshot().byId[id];
     return `${hostIdOf(id)}\0${harnessIdOf(id) ?? ""}\0${session?.blank ? `draft:${session.cwd ?? ""}` : `thread:${session?.cwd ?? ""}`}`;
   };
+  const hydrateSnapshot = (id: SessionId): CommandSnapshot | undefined => {
+    const harnessId = harnessIdOf(id);
+    if (!harnessId) return undefined;
+    return readPersistedHarnessCommandSnapshot({
+      hostId: hostIdOf(id),
+      harnessId,
+      cwd: sessionCwdOf(id),
+    });
+  };
   const cache = new SessionCatalogCache<CommandSnapshot>({
     keyOf,
     allowSwr: () => true,
-    fetch: (id) =>
-      Promise.all([
+    fetch: async (id) => {
+      let reservedComplete = true;
+      const [catalog, reserved] = await Promise.all([
         harnessCommandApi.inspect(id),
-        ctx.commandUi.reservedNames({ sessionId: id }).catch(() => new Set<string>()),
-      ]).then(([catalog, reserved]) => ({ catalog, reserved })),
-    equals: commandSnapshotsEqual,
-    hydrate: (id) => {
-      const harnessId = harnessIdOf(id);
-      if (!harnessId) return undefined;
-      return readPersistedHarnessCommandSnapshot({
-        hostId: hostIdOf(id),
-        harnessId,
-        cwd: sessionCwdOf(id),
-      });
+        ctx.commandUi.reservedNames({ sessionId: id }).catch(() => {
+          reservedComplete = false;
+          const localNames =
+            typeof (ctx.commandUi as { localReservedNames?: unknown }).localReservedNames ===
+            "function"
+              ? (
+                  ctx.commandUi as {
+                    localReservedNames(session: { sessionId: SessionId }): ReadonlySet<string>;
+                  }
+                ).localReservedNames({ sessionId: id })
+              : undefined;
+          const prior = cache.get(id)?.resolved?.reserved ?? hydrateSnapshot(id)?.reserved;
+          return new Set<string>([...(prior ?? []), ...(localNames ?? [])]);
+        }),
+      ]);
+      return { catalog, reserved, reservedComplete };
     },
+    equals: commandSnapshotsEqual,
+    hydrate: hydrateSnapshot,
     persist: (id, snapshot) => {
+      if (snapshot.reservedComplete === false) return;
       const harnessId = harnessIdOf(id);
       if (!harnessId) return;
       writePersistedHarnessCommandSnapshot(

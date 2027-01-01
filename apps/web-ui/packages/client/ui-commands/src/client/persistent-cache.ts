@@ -17,6 +17,7 @@ function isCommandDescriptor(value: unknown): value is CommandDescriptor {
   const record = value as Record<string, unknown>;
   if (typeof record.name !== "string" || record.name.length === 0) return false;
   if (typeof record.description !== "string") return false;
+  if (record.definitionId !== undefined && typeof record.definitionId !== "string") return false;
   if (record.input !== undefined) {
     if (typeof record.input !== "object" || record.input === null) return false;
     const input = record.input as Record<string, unknown>;
@@ -61,6 +62,7 @@ function loadEnvelope(storage: Storage): PersistedEnvelope {
         commands: rec.commands.map((c) => ({
           name: c.name,
           description: c.description,
+          ...(c.definitionId !== undefined ? { definitionId: c.definitionId } : {}),
           ...(c.input !== undefined
             ? {
                 input: {
@@ -115,6 +117,7 @@ export function commandCatalogsEqual(
     if (
       a?.name !== b?.name ||
       a?.description !== b?.description ||
+      a?.definitionId !== b?.definitionId ||
       a?.input?.hint !== b?.input?.hint ||
       a?.input?.attachments !== b?.input?.attachments
     ) {

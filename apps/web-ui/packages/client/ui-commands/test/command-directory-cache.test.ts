@@ -3,6 +3,11 @@ import type { CommandDescriptor } from "@deepseek-ai/dsh-commands/types";
 import type { InputTriggerSource } from "@deepseek-ai/dsh-client-ui-input-trigger/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  commandCatalogsEqual,
+  readPersistedCommandCatalog,
+  writePersistedCommandCatalog,
+} from "../src/client/persistent-cache.ts";
 import { CommandUiRuntime } from "../src/client/service.ts";
 
 function createMemoryStorage(): Storage {
@@ -317,5 +322,133 @@ describe("CommandUiRuntime instant local actions & persistent SWR cache (#3694)"
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(onChange).toHaveBeenCalledTimes(1);
     unsub?.();
+  });
+
+  it("preserves and compares definitionId across localStorage persistence", () => {
+    vi.stubGlobal("localStorage", createMemoryStorage());
+    const cacheKey = "local\0codex";
+    const withDef: readonly CommandDescriptor[] = [
+      { name: "plan", description: "Plan mode", definitionId: "builtin:plan" },
+    ];
+    const withoutDef: readonly CommandDescriptor[] = [{ name: "plan", description: "Plan mode" }];
+
+    writePersistedCommandCatalog(cacheKey, withDef);
+    expect(readPersistedCommandCatalog(cacheKey)).toEqual(withDef);
+    expect(commandCatalogsEqual(withDef, withoutDef)).toBe(false);
+    expect(commandCatalogsEqual(withDef, [{ ...withDef[0]! }])).toBe(true);
+  });
+
+  it("does not spin-retry after a cold failure and does not re-hydrate stale cache on resetSession", async () => {
+    vi.stubGlobal("localStorage", createMemoryStorage());
+    const s1 = "session-cold-fail" as SessionId;
+    let calls = 0;
+    const h = createHarness({
+      sessionsById: {
+        [s1]: {
+          openState: "open",
+          ready: Promise.resolve(),
+          row: {
+            blank: false,
+            projectionValues: {
+              threadReference: { hostId: "local" },
+              harnessIdentity: { id: "codex" },
+            },
+          },
+        },
+      },
+      listCommands: async () => {
+        calls += 1;
+        throw new Error("offline");
+      },
+    });
+    h.runtime.register({
+      name: "file",
+      label: () => "Upload file",
+      available: () => true,
+      ui: { kind: "action", run: () => {} },
+    });
+
+    // Simulate ui-input-trigger re-querying candidates whenever subscribeCandidates fires.
+    let notifications = 0;
+    const unsub = h.source().subscribeCandidates?.({ sessionId: s1 }, () => {
+      notifications += 1;
+      void h
+        .source()
+        .candidates(
+          { sessionId: s1 },
+          { query: "", position: "leading", drilled: false, signal: new AbortController().signal },
+        );
+    });
+
+    const initial = await h
+      .source()
+      .candidates(
+        { sessionId: s1 },
+        { query: "", position: "leading", drilled: false, signal: new AbortController().signal },
+      );
+    expect(initial.map((r) => r.name)).toEqual(["file", "__commands_loading__"]);
+    await vi.waitFor(() => expect(notifications).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    // Must stop after the single failed attempt — zero retry loop!
+    expect(calls).toBe(1);
+    expect(notifications).toBe(1);
+    const afterFail = await h
+      .source()
+      .candidates(
+        { sessionId: s1 },
+        { query: "", position: "leading", drilled: false, signal: new AbortController().signal },
+      );
+    expect(afterFail.map((r) => r.name)).toEqual(["file"]);
+    unsub?.();
+
+    // Preset switch hard reset must NOT re-hydrate the pre-reset persisted cache.
+    const s2 = "session-preset-reset" as SessionId;
+    writePersistedCommandCatalog("local\0claude-code", [
+      { name: "old-cmd", description: "Old preset command" },
+    ]);
+    let resolveNext!: (value: { ok: true; value: readonly CommandDescriptor[] }) => void;
+    const h2 = createHarness({
+      sessionsById: {
+        [s2]: {
+          openState: "open",
+          ready: Promise.resolve(),
+          row: {
+            blank: false,
+            projectionValues: {
+              threadReference: { hostId: "local" },
+              harnessIdentity: { id: "claude-code" },
+            },
+          },
+        },
+      },
+      listCommands: () =>
+        new Promise((resolve) => {
+          resolveNext = resolve;
+        }),
+    });
+    h2.runtime.register({
+      name: "file",
+      label: () => "Upload file",
+      available: () => true,
+      ui: { kind: "action", run: () => {} },
+    });
+    h2.emitRemote("agent-preset/selected", s2);
+    const duringPresetSwitch = await h2
+      .source()
+      .candidates(
+        { sessionId: s2 },
+        { query: "", position: "leading", drilled: false, signal: new AbortController().signal },
+      );
+    expect(duringPresetSwitch.map((r) => r.name)).toEqual(["file", "__commands_loading__"]);
+    resolveNext({ ok: true, value: [{ name: "new-cmd", description: "New preset command" }] });
+    await vi.waitFor(async () => {
+      const rows = await h2
+        .source()
+        .candidates(
+          { sessionId: s2 },
+          { query: "", position: "leading", drilled: false, signal: new AbortController().signal },
+        );
+      expect(rows.map((r) => r.name)).toEqual(["file", "new-cmd"]);
+    });
   });
 });

@@ -255,6 +255,46 @@ export const groupRoomRemoteHostSchema = z.object({
   roomAvatar: z.boolean().optional(),
 });
 
+const decisionText = z.string().trim().min(1).max(1024);
+export const groupAssignmentSchema = z.object({
+  sourceSeq: positiveInteger,
+  ownerId: groupMemberIdSchema,
+  ownerThreadId: hostThreadIdSchema,
+  attempt: positiveInteger,
+  version: positiveInteger,
+  afterSeq: nonnegativeInteger,
+  status: z.enum(["assigned", "submitted", "accepted"]),
+  evidenceSeq: positiveInteger.optional(),
+  turnId: nonblankString.optional(),
+  decision: z
+    .object({
+      question: decisionText,
+      answer: decisionText.optional(),
+      askedAtVersion: positiveInteger,
+    })
+    .optional(),
+});
+export type GroupAssignment = z.infer<typeof groupAssignmentSchema>;
+
+const decisionTarget = {
+  roomId: groupRoomIdSchema,
+  sourceSeq: positiveInteger,
+  expectedVersion: nonnegativeInteger,
+};
+export const groupDecisionCommandSchema = z.union([
+  z.strictObject({
+    ...decisionTarget,
+    action: z.literal("route"),
+    member: z.union([
+      z.strictObject({ memberId: groupMemberIdSchema }),
+      z.strictObject({ memberHandle: groupMemberHandleSchema }),
+      z.strictObject({ memberName: nonblankString }),
+    ]),
+  }),
+  z.strictObject({ ...decisionTarget, action: z.enum(["ask", "answer"]), message: decisionText }),
+]);
+export type GroupDecisionCommand = z.infer<typeof groupDecisionCommandSchema>;
+
 const groupRoomObjectSchema = z
   .object({
     roomId: groupRoomIdSchema,
@@ -292,6 +332,7 @@ const groupRoomObjectSchema = z
     createdAt: timestamp,
     updatedAt: timestamp,
     members: z.array(groupMemberSchema),
+    assignments: z.array(groupAssignmentSchema).max(100).optional(),
     pendingWakes: z.array(groupPendingWakeSchema).optional(),
     /** Active member Turns available for steering or interruption. Never persisted. */
     steerTargets: z

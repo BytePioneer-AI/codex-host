@@ -27,6 +27,7 @@ import {
   hostThreadIdSchema,
 } from "@codexhost/shared-contracts";
 import { expect, it, vi } from "vitest";
+import { groupMessage } from "./group-chat-fixture.js";
 import { boundDelegationToken } from "../src/bearer-token.js";
 import { cliCredentialsPath } from "../src/cli-credentials.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
@@ -124,6 +125,126 @@ it("keeps thread send and watch private when the leader posts through the manage
     expect(groupsReadMessagesResultSchema.parse(read.result).messages).toMatchObject([
       { content: "review" },
     ]);
+  } finally {
+    await internal.close();
+    registry.close();
+    await stopFixture(fixture);
+  }
+});
+
+it("routes routine decisions once per assignment attempt across restart and handoff", async () => {
+  const registry = new DelegationControlRegistry();
+  const onDelegationApi = (api: Parameters<typeof registry.register>[0]) =>
+    registry.register(api, { harnessCatalog: true });
+  let fixture = createFixture({ onDelegationApi });
+  const token = "test-control-token";
+  const internal = await startDelegationControlServer({ api: registry, token });
+  try {
+    await fixture.ready;
+    const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      defaultCwd: process.cwd(),
+      leaderMemberIndex: 0,
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "lead" },
+        { kind: "harness", harnessId: "pi", handle: "lab", displayName: "测试工程师" },
+      ],
+    });
+    if ("error" in created) throw new Error(created.error.message);
+    const { roomId, members } = groupsCreateResultSchema.parse(created.result).room;
+    const post = await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+      roomId,
+      content: "verify layout",
+      targetMemberIds: [],
+    });
+    if ("error" in post) throw new Error(post.error.message);
+    const run = (seat: number, ...args: string[]) =>
+      cli(
+        {
+          CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+          CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, members[seat]!.threadId),
+        },
+        ["group", "decision", roomId, ...args, "--format", "compact"],
+      );
+    const update = (seat: number, action: string, version: number, value: string) =>
+      run(
+        seat,
+        action,
+        "--from",
+        "1",
+        "--expected-version",
+        String(version),
+        action === "route" ? "--member" : "--message",
+        value,
+      );
+    const routed = await update(0, "route", 0, "@测试工程师");
+    expect(routed.code, routed.error).toBe(0);
+    expect(JSON.parse((await update(0, "ask", 1, "reuse?")).error).error.code).toBe("FORBIDDEN");
+    const ask = () => update(1, "ask", 1, "reuse?");
+    const setLeader = async (leaderMemberId: string | null) => {
+      const changed = await fixture.host.handleClientRequest(GROUPS_UPDATE_METHOD, {
+        roomId,
+        leaderMemberId,
+      });
+      if ("error" in changed) throw new Error(changed.error.message);
+    };
+    await setLeader(null);
+    const blocked = await ask();
+    expect(blocked.code).toBe(1);
+    expect(JSON.parse(blocked.error).error.code).toBe("CONFLICT");
+    expect(JSON.parse((await run(1)).output).summary.leaderRequired).toBe(true);
+    await setLeader(members[0]!.memberId);
+    expect(JSON.parse((await ask()).output).summary.pending).toBe(1);
+    expect(JSON.parse((await ask()).output).tasks[0].version).toBe(2);
+    expect(JSON.parse((await update(1, "answer", 2, "yes")).error).error.code).toBe("FORBIDDEN");
+    await closeFixture(fixture);
+    fixture = createFixture({
+      mappingStoreDirectory: fixture.mappingStoreDirectory,
+      onDelegationApi,
+    });
+    await fixture.ready;
+    expect(JSON.parse((await run(0)).output).tasks[0].decision.question).toBe("reuse?");
+    const results = await Promise.all([
+      update(0, "answer", 2, "yes"),
+      update(0, "answer", 2, "no"),
+    ]);
+    expect(results.map((r) => r.code).sort()).toEqual([0, 1]);
+    const answer = results[0]!.code === 0 ? "yes" : "no";
+    await closeFixture(fixture);
+    fixture = createFixture({
+      mappingStoreDirectory: fixture.mappingStoreDirectory,
+      onDelegationApi,
+    });
+    await fixture.ready;
+    expect(JSON.parse((await ask()).output).tasks[0]).toMatchObject({
+      version: 3,
+      decision: { answer },
+    });
+    expect(JSON.parse((await update(0, "route", 3, "@lead")).output).tasks[0]).toMatchObject({
+      attempt: 2,
+      version: 4,
+    });
+    expect(JSON.parse((await ask()).error).error.code).toBe("FORBIDDEN");
+    expect(
+      JSON.parse((await update(0, "ask", 4, "reuse?")).output).tasks[0].decision,
+    ).not.toHaveProperty("answer");
+    const read = await fixture.host.handleClientRequest(GROUPS_READ_MESSAGES_METHOD, { roomId });
+    if ("error" in read) throw new Error(read.error.message);
+    expect(groupsReadMessagesResultSchema.parse(read.result).messages).toHaveLength(1);
+    await fixture.mappingStore.appendGroupMessage(
+      groupMessage(roomId, 2, "private", { visibleToMemberIds: [members[0]!.memberId] }),
+    );
+    const denied = await run(
+      0,
+      "route",
+      "--from",
+      "2",
+      "--expected-version",
+      "0",
+      "--member",
+      "@lab",
+    );
+    expect(JSON.parse(denied.error).error.code).toBe("CONFLICT");
+    expect(JSON.parse((await run(0)).output).tasks).toHaveLength(1);
   } finally {
     await internal.close();
     registry.close();

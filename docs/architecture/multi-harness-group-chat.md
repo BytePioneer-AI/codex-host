@@ -94,6 +94,20 @@ Multi-Harness Group Chat lets users bring multiple independent native Threads—
   - `codexhost group memory read <roomId> [--format text|json|compact]` — read-only (`/v1/group/memory/read`); managed sessions (`agent`) may read rooms they belong to (including muted members) or created (`createdByThreadId`).
   - `codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>] [--format text|json|compact]` — writes or clears `<roomId>.memory.md` (`/v1/group/memory/update`) with optimistic `expectedVersion` conflict detection and per-room UTF-8 size limit (`room.memoryMaxBytes`, default `4 KiB`, range `1–256 KiB`); managed sessions (`agent`) must be `active` members of the room or its non-member creator (`createdByThreadId`; muted/removed/other non-members are rejected).
 
+## 公开协作问题
+
+本机受管成员和群创建线程运行 `codexhost group decision <roomId>` 查看当前记录和汇总。下例由领队把公开普通消息 12 的问题交给 `@lab`，也可使用 `@显示名` 或成员 UUID。负责人提问后由领队答复。实际操作使用刚读取的版本。`leaderRequired` 为真时需先恢复活跃本机领队才能提交新问题，已有问答保留。
+
+```text
+codexhost group decision <roomId> route --from 12 --expected-version 0 --member @lab
+codexhost group decision <roomId> ask --from 12 --expected-version 1 --message "能否复用已有测试环境？"
+codexhost group decision <roomId> answer --from 12 --expected-version 2 --message "复用，先核对版本。"
+```
+
+每群最多 100 条来源记录，房间锁内按版本写入。只保存本次尝试最近一组公开问答，每段最多 1024 个 UTF-16 代码单元。重复提问复用待答记录或原答复，其他过期修改被拒绝。领队再次 `route` 会开始新尝试并清除旧问答。负责人必须是当前绑定的活跃本机成员。汇总区分待答 `pending`、已提交待验收 `review` 和需交接 `handoff`，此入口本身不提交或验收任务。
+
+重启后可重新读取。操作不会发群消息、启动或重放任务。预算允许时，正常唤醒仅向本地领队和对应负责人提示最多 8 条未完成记录的引用。问答对群公开，禁止填入私聊或审批内容。不能以私聊、系统消息或交互答复为来源。原生权限和审批流程保持不变。
+
 ## Member display order
 
 Drag a member in the Group Chat header or drag their avatar in the composer's quick mention strip or **Manage members**. In the quick mention strip, drag a name, `@all` or the space between members to scroll horizontally. On touch screens, swipe to scroll or hold a member before dragging to reorder. With keyboard focus on the member or avatar, press Space, move with the arrow keys, then press Space to drop or Escape to cancel.

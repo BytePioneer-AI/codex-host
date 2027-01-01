@@ -33,6 +33,8 @@ Bind an existing non-removed member seat to another native Thread while preservi
 Replace a member's session with a new empty Thread that keeps the seat (memberId, handle, displayName, Role), the Harness, Model, reasoning effort, Permission Mode and the unread cursor and shared room memory. Local seats without an explicit cwd/worktree use the room's current defaultCwd; seats created with an explicit cwd or worktree and legacy linked worktrees of the room repository keep their checkout, and remote seats keep their remote workspace and cwd. No handoff summary is written; group rules and shared memory are injected again on the next wake. --member accepts @handle, @name (the display name shown in <roster>, case-insensitive; handles win when both match), or memberId. Returns THREAD_BUSY while the member is running a Turn. Requires dispatch scope or a managed session; read-scope external clients remain forbidden. The previous Thread is not deleted or archived.`,
   "group reset": `usage: codexhost group reset <roomId> [--format text|json|compact]
 Reset the session of every non-removed member in the room, one at a time, as group member reset does. Members running a Turn are skipped; other failures are reported per member. Requires dispatch scope or a managed session.`,
+  "group decision": `usage: codexhost group decision <roomId> [route|ask|answer] [--from <seq> --expected-version <n>] [--member @handle] [--message <text> | --message-file <path|->] [--format text|json|compact]
+成员和群创建线程可省略动作查看汇总。活跃本机领队用 route 指定负责人或交接，支持 @显示名、@handle 或成员 UUID，初始版本为 0。负责人 ask，领队 answer。仅限公开普通问题，正文最多 1024 个 UTF-16 代码单元，不代签审批。`,
   "group memory read": `usage: codexhost group memory read <roomId> [--format text|json|compact]
 Read the shared room memory document (Markdown/plain text, per-room UTF-8 byte limit: default 4096 bytes / 4 KiB, configurable 1024–262144 bytes / 1–256 KiB) and its current memoryVersion. Readable by room members, local CLI, and read-scope external clients.`,
   "group memory update": `usage: codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>] [--format text|json|compact]
@@ -237,6 +239,7 @@ export const DELEGATION_HELP = `usage:
   codexhost group member reset <roomId> --member <@handle|memberId>
   codexhost group reset <roomId>
   codexhost group memory read <roomId>
+  codexhost group decision <roomId> [route|ask|answer]
   codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>]
   codexhost schedule list|get|runs|create|update|pause|resume|delete|run|reset-binding ...
   codexhost browser tabs|open|snapshot|run|dialog|console|network|screenshot|run-code|close|status ...

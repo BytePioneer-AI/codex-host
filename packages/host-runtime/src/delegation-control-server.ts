@@ -36,6 +36,7 @@ import {
   GROUP_CLI_MEMBER_REMOVE,
   GROUP_CLI_MEMBER_RESET,
   GROUP_CLI_MEMORY_READ,
+  GROUP_CLI_DECISION,
   GROUP_CLI_MEMORY_UPDATE,
   GROUP_CLI_POST,
   GROUP_CLI_READ,
@@ -330,6 +331,7 @@ export async function routeDelegationRequest(
     case GROUP_CLI_MEMBER_RESET:
     case GROUP_CLI_RESET:
     case GROUP_CLI_MEMORY_READ:
+    case GROUP_CLI_DECISION:
     case GROUP_CLI_MEMORY_UPDATE:
       return routeGroupCliRequest(handlers.api.groups, route, body, callerAuth);
     case SCHEDULE_CLI_LIST:

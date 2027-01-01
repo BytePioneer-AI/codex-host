@@ -33,6 +33,7 @@ import {
   type GroupPendingWake,
   type GroupResetEntry,
   type GroupRoom,
+  type GroupDecisionCommand,
   type GroupSteerStatus,
   type GroupsAddMemberParams,
   type GroupsCancelWakeParams,
@@ -204,10 +205,12 @@ import {
 } from "./group-mid-turn-finals.js";
 import {
   planGroupMember,
+  seatMember,
   validateGroupRoster,
   type GroupMemberThreads,
   type NewGroupThread,
 } from "./group-room-members.js";
+import { changeDecision, decisionSummary } from "./group-decisions.js";
 import {
   allocateProjectlessWorkspace,
   type ProjectlessWorkspace,
@@ -1508,6 +1511,16 @@ export class GroupRoomHost {
     );
   }
 
+  decisionsFromCli(roomId: string, caller: string, command?: GroupDecisionCommand) {
+    return this.#lock(roomId, async () => {
+      const room = await this.#room(roomId);
+      assertGroupCliMemoryReadAccess(room, caller);
+      if (command && (await changeDecision(room, caller, command, this.options.store, seatMember)))
+        await this.#save(room);
+      return decisionSummary(room);
+    });
+  }
+
   readMemoryFromCli(
     input: GroupsReadMemoryParams,
     callerThreadId?: string,
@@ -2309,7 +2322,7 @@ export class GroupRoomHost {
     return removeGroupMemberFromCli(input, {
       lockRoom: (roomId, work) => this.#lock(roomId, work),
       getRoom: (roomId) => this.#room(roomId),
-      selectSeatMember: (room, target, options) => this.#seatMember(room, target, options),
+      selectSeatMember: seatMember,
       removeMemberLocked: (room, memberId) =>
         this.#updateMemberLocked(room, memberId, { status: "removed" }),
     });
@@ -2987,60 +3000,6 @@ export class GroupRoomHost {
     }
   }
 
-  #seatMember(
-    room: GroupRoom,
-    target: {
-      memberId?: string | undefined;
-      memberHandle?: string | undefined;
-      memberName?: string | undefined;
-    },
-    options?: {
-      allowDisplayName?: boolean | undefined;
-      removedMessage?: string | undefined;
-    },
-  ): GroupMember {
-    const allowDisplayName = options?.allowDisplayName === true;
-    if (target.memberId !== undefined) {
-      const member = room.members.find((m) => m.memberId === target.memberId);
-      if (!member) throw invalid("Group member not found");
-      if (member.status === "removed") {
-        throw invalid(options?.removedMessage ?? "Cannot rebind a removed group member");
-      }
-      return member;
-    }
-    if (target.memberHandle !== undefined) {
-      const byHandle = room.members.find(
-        (m) => m.handle === target.memberHandle && m.status !== "removed",
-      );
-      if (byHandle) return byHandle;
-      if (allowDisplayName) {
-        const byName = this.#seatMemberByName(room, target.memberHandle);
-        if (byName) return byName;
-      }
-      throw invalid(`Unknown group handle @${target.memberHandle}`);
-    }
-    if (target.memberName !== undefined) {
-      if (!allowDisplayName) {
-        throw invalid(`Unknown group member name @${target.memberName}`);
-      }
-      const member = this.#seatMemberByName(room, target.memberName);
-      if (!member) throw invalid(`Unknown group member name @${target.memberName}`);
-      return member;
-    }
-    throw invalid("Provide memberId, memberHandle or memberName");
-  }
-
-  /** Roster display names are unique among active seats, so a case-insensitive match is stable. */
-  #seatMemberByName(room: GroupRoom, name: string): GroupMember | undefined {
-    const normalized = name.trim().toLowerCase();
-    if (!normalized) return undefined;
-    const matches = room.members.filter(
-      (m) => m.status !== "removed" && m.displayName.trim().toLowerCase() === normalized,
-    );
-    if (matches.length > 1) throw invalid(`Ambiguous group member name @${name}`);
-    return matches[0];
-  }
-
   /** Reads the room and the seat a rebind names, rejecting a request the room cannot accept. */
   async #rebindSeat(input: {
     roomId: string;
@@ -3051,7 +3010,7 @@ export class GroupRoomHost {
     redeliverFrom?: number | undefined;
   }): Promise<{ room: GroupRoom; member: GroupMember }> {
     const room = await this.#room(input.roomId);
-    const member = this.#seatMember(room, input);
+    const member = seatMember(room, input);
     if (input.redeliverFrom !== undefined && input.redeliverFrom > room.lastSeq) {
       throw invalid(
         `redeliverFrom (${input.redeliverFrom}) must not exceed room lastSeq (${room.lastSeq})`,
@@ -3231,7 +3190,7 @@ export class GroupRoomHost {
     room: GroupRoom,
     input: GroupsResetMemberParams | GroupCliResetMemberParams,
   ): Promise<GroupsResetMemberResult> {
-    const member = this.#seatMember(room, input, { allowDisplayName: true });
+    const member = seatMember(room, input, { allowDisplayName: true });
     const previousThreadId = member.threadId;
     const previousKey = memberThreadKey(member);
     if (this.#seatBusy(member)) throw this.#seatBusyError();

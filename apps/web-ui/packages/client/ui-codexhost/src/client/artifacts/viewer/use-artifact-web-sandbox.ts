@@ -5,6 +5,7 @@ import { getArtifactManifest, readArtifactFile } from "../artifacts-api.ts";
 import type { ArtifactViewerMode } from "../artifacts-store.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { subscribeIsDarkTheme } from "./diagram-utils.ts";
+import { formatArtifactLoadError } from "./viewer-error.ts";
 import {
   ARTIFACT_WEB_HOST_CHANNEL,
   buildArtifactWebSrcDoc,
@@ -102,6 +103,7 @@ export function useArtifactWebSandbox({
   const [mountGeneration, setMountGeneration] = useState(1);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadErrorDetail, setLoadErrorDetail] = useState<string | null>(null);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [manifestFiles, setManifestFiles] = useState<readonly ArtifactFileEntry[]>([]);
   const [selectedSourcePath, setSelectedSourcePath] = useState(entryPath);
@@ -127,6 +129,7 @@ export function useArtifactWebSandbox({
     mountGenRef.current = nextGen;
     setLoading(true);
     setLoadError(null);
+    setLoadErrorDetail(null);
     setRuntimeError(null);
     setSrcDoc(null);
     setCompareFromSrcDoc(null);
@@ -177,12 +180,14 @@ export function useArtifactWebSandbox({
           setCompareFromSrcDoc(null);
           setCompareToSrcDoc(null);
         }
-      } catch {
+      } catch (error: unknown) {
         if (!controller.signal.aborted) {
           setSrcDoc(null);
           setCompareFromSrcDoc(null);
           setCompareToSrcDoc(null);
-          setLoadError(t("web.loadFailed"));
+          const formatted = formatArtifactLoadError(error, t, "web.loadFailed");
+          setLoadError(formatted.title);
+          setLoadErrorDetail(formatted.detail ?? null);
         }
       } finally {
         if (!controller.signal.aborted) setLoading(false);
@@ -326,6 +331,7 @@ export function useArtifactWebSandbox({
     mountGeneration,
     loading,
     loadError,
+    loadErrorDetail,
     runtimeError,
     manifestFiles,
     selectedSourcePath,

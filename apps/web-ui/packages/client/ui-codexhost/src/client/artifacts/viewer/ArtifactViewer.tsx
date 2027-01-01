@@ -1,6 +1,7 @@
 /** Unified full-bleed ArtifactViewer shell for document, diagram, and web artifacts. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { UndoLeftIcon } from "@solar-icons/react/linear";
+import clsx from "clsx";
+import { AltArrowLeftIcon, UndoLeftIcon } from "@solar-icons/react/linear";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import {
   formatArtifactAnnotationsBlock,
@@ -42,6 +43,7 @@ import { classifyDocumentEntry } from "./artifact-binary-reader.ts";
 import { classifyDataEntry, isSpreadsheetFormat } from "./structured-data-parser.ts";
 import { useArtifactViewerChrome } from "./use-artifact-viewer-chrome.ts";
 import { shouldLoadTextContent, useArtifactViewer } from "./use-artifact-viewer.ts";
+import barCss from "./ArtifactViewerBar.module.css";
 import css from "./ArtifactViewer.module.css";
 
 export interface ArtifactViewerProps {
@@ -586,6 +588,16 @@ export function ArtifactViewer({
   ]);
 
   const isDrawerDocked = chrome.containerWidth >= 720;
+  const fallbackBackLabel =
+    surface === "sheet"
+      ? t("action.close")
+      : surface === "sidebar"
+        ? t("session.backToList")
+        : t("library.backToGallery");
+  const guardedBack = onBack !== undefined ? () => guardUnsaved(onBack) : undefined;
+  const showFallbackBar =
+    state.detail === null &&
+    (guardedBack !== undefined || leadingSlot !== undefined || surface === "sheet");
 
   return (
     <div
@@ -596,6 +608,50 @@ export function ArtifactViewer({
       data-artifact-drawer-docked={isDrawerDocked ? "true" : "false"}
       tabIndex={-1}
     >
+      {showFallbackBar && (
+        <header
+          className={clsx(
+            barCss.bar,
+            surface === "sidebar" && chrome.layoutTier !== "narrow" && barCss.barCompact,
+            chrome.layoutTier === "narrow" && barCss.barNarrow,
+            surface === "main" && barCss.barMain,
+          )}
+          data-artifact-viewer-fallback-bar=""
+          data-window-drag={(surface === "main" && !disableWindowDrag) || undefined}
+        >
+          <div className={barCss.left}>
+            {leadingSlot}
+            {guardedBack !== undefined && surface !== "sheet" && (
+              <Tooltip label={fallbackBackLabel} side="bottom">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className={clsx(barCss.barButton, barCss.iconButton, css.fallbackBackBtn)}
+                  aria-label={fallbackBackLabel}
+                  data-artifact-fallback-close=""
+                  icon={<UiIcon icon={AltArrowLeftIcon} size={15} />}
+                  onClick={guardedBack}
+                />
+              </Tooltip>
+            )}
+            <span className={css.fallbackTitle}>{t("tab.title")}</span>
+          </div>
+          {guardedBack !== undefined && surface === "sheet" && (
+            <div className={barCss.right}>
+              <Button
+                variant="ghost"
+                size="sm"
+                className={clsx(barCss.barButton, css.fallbackCloseBtn)}
+                aria-label={fallbackBackLabel}
+                data-artifact-fallback-close=""
+                onClick={guardedBack}
+              >
+                {fallbackBackLabel}
+              </Button>
+            </div>
+          )}
+        </header>
+      )}
       {state.detail !== null && (
         <ArtifactViewerBar
           artifactId={artifactId}
@@ -747,6 +803,9 @@ export function ArtifactViewer({
         detail={state.detail}
         loading={state.loading}
         loadError={state.loadError}
+        loadErrorDetail={state.loadErrorDetail}
+        onBack={guardedBack}
+        backLabel={fallbackBackLabel}
         mode={state.mode}
         layoutTier={chrome.layoutTier}
         containerWidth={chrome.containerWidth}

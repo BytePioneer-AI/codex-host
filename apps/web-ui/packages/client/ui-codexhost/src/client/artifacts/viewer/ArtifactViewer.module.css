@@ -307,9 +307,35 @@
 
 .stateHint {
   margin: 0;
-  max-width: 320px;
+  max-width: 360px;
   font: var(--dsw-font-xs-13);
   color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.stateActions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.fallbackTitle {
+  font: var(--dsw-font-xs-strong-13);
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fallbackCloseBtn {
+  flex: none;
+}
+
+.fallbackBackBtn {
+  flex: none;
 }
 
 .loadingWrap {
@@ -345,7 +371,14 @@
 
 @media (pointer: coarse) {
   .historicalActions :global(button),
-  .pendingDraftsActions :global(button) {
+  .pendingDraftsActions :global(button),
+  .stateActions :global(button),
+  .fallbackCloseBtn {
+    min-height: 44px;
+  }
+
+  .fallbackBackBtn {
+    min-width: 44px;
     min-height: 44px;
   }
 }

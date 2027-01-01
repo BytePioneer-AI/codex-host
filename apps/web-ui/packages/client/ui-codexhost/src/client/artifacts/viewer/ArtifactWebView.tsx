@@ -241,7 +241,12 @@ export function ArtifactWebView({
     ) {
       return (
         <div className={css.stage} data-artifact-web-view="">
-          <div className={css.stateBox}>{sandbox.loadError ?? t("web.loadFailed")}</div>
+          <div className={css.stateBox} role="alert" data-artifact-load-error="">
+            <span>{sandbox.loadError ?? t("web.loadFailed")}</span>
+            {sandbox.loadErrorDetail !== null && (
+              <span data-artifact-load-error-detail="">{sandbox.loadErrorDetail}</span>
+            )}
+          </div>
         </div>
       );
     }
@@ -346,7 +351,12 @@ export function ArtifactWebView({
           <Skeleton height={260} width="80%" />
         </div>
       ) : sandbox.loadError !== null || sandbox.srcDoc === null ? (
-        <div className={css.stateBox}>{sandbox.loadError ?? t("web.loadFailed")}</div>
+        <div className={css.stateBox} role="alert" data-artifact-load-error="">
+          <span>{sandbox.loadError ?? t("web.loadFailed")}</span>
+          {sandbox.loadErrorDetail !== null && (
+            <span data-artifact-load-error-detail="">{sandbox.loadErrorDetail}</span>
+          )}
+        </div>
       ) : (
         <div
           ref={viewportRef}

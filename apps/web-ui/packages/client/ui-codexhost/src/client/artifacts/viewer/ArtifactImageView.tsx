@@ -60,6 +60,7 @@ import {
 } from "../annotations/ArtifactAnnotationPins.tsx";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { ArtifactAskAgentPill } from "./ArtifactAskAgentPill.tsx";
+import { formatArtifactLoadError } from "./viewer-error.ts";
 import { decodeArtifactFileBytes } from "./web-sandbox.ts";
 import css from "./ArtifactImageView.module.css";
 
@@ -378,6 +379,7 @@ export function ArtifactImageView({
   const [asset, setAsset] = useState<LoadedImageAsset | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState(false);
+  const [loadErrorDetail, setLoadErrorDetail] = useState<string | null>(null);
   const [annotateMode, setAnnotateMode] = useState(false);
   const [pendingPin, setPendingPin] = useState<PendingPinComposer | null>(null);
   const [submittingPin, setSubmittingPin] = useState(false);
@@ -390,6 +392,9 @@ export function ArtifactImageView({
   const [compareToSize, setCompareToSize] = useState<NaturalSize | null>(null);
   const [compareLoading, setCompareLoading] = useState(false);
   const [compareError, setCompareError] = useState(false);
+  const [compareErrorDetail, setCompareErrorDetail] = useState<string | null>(null);
+  const tRef = useRef(t);
+  tRef.current = t;
   const [splitPct, setSplitPct] = useState(50);
   const [overlayOpacity, setOverlayOpacity] = useState(50);
   const [draggingSplit, setDraggingSplit] = useState(false);
@@ -447,6 +452,7 @@ export function ArtifactImageView({
     const controller = new AbortController();
     setLoading(true);
     setLoadError(false);
+    setLoadErrorDetail(null);
     setAsset(null);
 
     void fetchFullArtifactImageBytes({
@@ -463,10 +469,11 @@ export function ArtifactImageView({
         activeUrl = next.url;
         setAsset(next);
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!controller.signal.aborted) {
           setAsset(null);
           setLoadError(true);
+          setLoadErrorDetail(formatArtifactLoadError(error, tRef.current).detail ?? null);
         }
       })
       .finally(() => {
@@ -488,6 +495,7 @@ export function ArtifactImageView({
       setCompareToSize(null);
       setCompareLoading(false);
       setCompareError(false);
+      setCompareErrorDetail(null);
       return;
     }
 
@@ -496,6 +504,7 @@ export function ArtifactImageView({
     let toUrl: string | null = null;
     setCompareLoading(true);
     setCompareError(false);
+    setCompareErrorDetail(null);
     setCompareFromAsset(null);
     setCompareToAsset(null);
     setCompareFromSize(null);
@@ -528,11 +537,12 @@ export function ArtifactImageView({
         setCompareFromAsset(fromAsset);
         setCompareToAsset(toAsset);
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!controller.signal.aborted) {
           setCompareFromAsset(null);
           setCompareToAsset(null);
           setCompareError(true);
+          setCompareErrorDetail(formatArtifactLoadError(error, tRef.current).detail ?? null);
         }
       })
       .finally(() => {
@@ -859,7 +869,12 @@ export function ArtifactImageView({
     if (compareError || compareFromAsset === null || compareToAsset === null) {
       return (
         <div className={css.stage} data-artifact-image-view="">
-          <div className={css.stateBox}>{copy.loadFailed}</div>
+          <div className={css.stateBox} role="alert" data-artifact-load-error="">
+            <span>{copy.loadFailed}</span>
+            {compareErrorDetail !== null && (
+              <span data-artifact-load-error-detail="">{compareErrorDetail}</span>
+            )}
+          </div>
         </div>
       );
     }
@@ -1094,7 +1109,12 @@ export function ArtifactImageView({
           <Skeleton height={260} width="70%" />
         </div>
       ) : loadError || asset === null ? (
-        <div className={css.stateBox}>{copy.loadFailed}</div>
+        <div className={css.stateBox} role="alert" data-artifact-load-error="">
+          <span>{copy.loadFailed}</span>
+          {loadErrorDetail !== null && (
+            <span data-artifact-load-error-detail="">{loadErrorDetail}</span>
+          )}
+        </div>
       ) : (
         <div className={clsx(css.canvasHost, backdropClass(backdrop))}>
           <ZoomViewport

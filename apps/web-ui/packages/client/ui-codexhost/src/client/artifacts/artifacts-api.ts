@@ -93,20 +93,65 @@ export async function callArtifactsRpc<T>(
 
   if (!response.ok) {
     const status = response.status;
+    let serverCode: string | undefined;
+    let serverMessage: string | undefined;
+    try {
+      const body = (await response.json()) as {
+        result?: { ok?: boolean; error?: { code?: unknown; message?: unknown } };
+        error?: { code?: unknown; message?: unknown } | string;
+        message?: unknown;
+      };
+      const rpcErr = body.result?.ok === false ? body.result.error : undefined;
+      if (typeof rpcErr?.code === "string" && rpcErr.code.trim().length > 0) {
+        serverCode = rpcErr.code.trim();
+      }
+      if (typeof rpcErr?.message === "string" && rpcErr.message.trim().length > 0) {
+        serverMessage = rpcErr.message.trim();
+      } else if (typeof body.error === "string" && body.error.trim().length > 0) {
+        serverMessage = body.error.trim();
+      } else if (
+        typeof body.error === "object" &&
+        body.error !== null &&
+        typeof body.error.message === "string" &&
+        body.error.message.trim().length > 0
+      ) {
+        serverMessage = body.error.message.trim();
+      } else if (typeof body.message === "string" && body.message.trim().length > 0) {
+        serverMessage = body.message.trim();
+      }
+    } catch {
+      /* ignore non-JSON HTTP error bodies */
+    }
     const code =
-      status === 401 || status === 403
+      serverCode ??
+      (status === 401 || status === 403
         ? "gateway/access-denied"
         : status === 408 || status === 429 || status >= 500
           ? "gateway/http"
-          : "gateway/http-error";
-    throw new ArtifactsApiError(`HTTP ${String(status)}`, code);
+          : "gateway/http-error");
+    const statusLabel = `HTTP ${String(status)}`;
+    throw new ArtifactsApiError(
+      serverMessage !== undefined ? `${statusLabel}: ${serverMessage}` : statusLabel,
+      code,
+    );
   }
 
-  const envelope = (await response.json()) as {
+  let envelope: {
     result?:
       | { ok: true; value: unknown }
       | { ok: false; error: { message: string; code: string; details?: unknown } };
   };
+  try {
+    envelope = (await response.json()) as typeof envelope;
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new ArtifactsApiError(
+        "Invalid artifacts RPC JSON response.",
+        "gateway/invalid-response",
+      );
+    }
+    throw error;
+  }
 
   if (!envelope.result) {
     throw new ArtifactsApiError("Invalid artifacts RPC envelope.", "gateway/invalid-response");

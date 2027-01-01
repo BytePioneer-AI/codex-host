@@ -250,6 +250,7 @@ import {
   roleThreadParams,
   roleThreadStartup,
   saveOfficialGroupRole,
+  createHostThreadRoleSetter,
   startOfficialRoleThreadResult,
   threadRoleFields,
 } from "./role-threads.js";
@@ -2541,6 +2542,13 @@ export class AppServerHost {
       roleCatalog: this.#roleCatalog,
       notifyRolesChanged: () => this.#notifyRolesChanged(),
       onRolesSummaryRefresh: () => this.#refreshRolesSummary(),
+      onSetThreadRole: createHostThreadRoleSetter({
+        roles: this.#roles,
+        repository: this.#repository,
+        liveExternal: this.#externalRuntime,
+        compactions: this.#roleCompactions,
+        onUpdated: (id) => this.clientEvents.changed(id, "thread/metadata/updated"),
+      }),
       ...uiCardsBridge.createHostControlDispatchers({
         proxy: groupProxy,
         requestParams: requestObject,

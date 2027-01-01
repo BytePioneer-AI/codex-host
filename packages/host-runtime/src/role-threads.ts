@@ -1,10 +1,12 @@
 import {
   harnessModelRefSchema,
   harnessThinkingOptionIdSchema,
+  hostThreadIdSchema,
   parseRoleModelRef,
   roleSlugSchema,
   threadRoleSnapshotSchema,
   type AgentRole,
+  type HostThreadId,
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import {
@@ -18,6 +20,7 @@ import { roleInsertion, type RoleInsertion } from "./codex-runtime/official-role
 
 export class RoleCompactionTracker {
   readonly #tokens = new Map<string, number>();
+  readonly #overrides = new Map<string, { readonly envelope: string; readonly fresh: boolean }>();
   readonly #maxEntries: number;
   #nextToken = 0;
 
@@ -25,14 +28,20 @@ export class RoleCompactionTracker {
     this.#maxEntries = maxEntries;
   }
 
-  mark(threadId: string): void {
+  mark(threadId: string, override?: { readonly envelope: string; readonly fresh: boolean }): void {
     if (!threadId) return;
     this.#tokens.delete(threadId);
     this.#tokens.set(threadId, ++this.#nextToken);
+    if (override !== undefined) {
+      this.#overrides.set(threadId, override);
+    } else {
+      this.#overrides.delete(threadId);
+    }
     while (this.#tokens.size > this.#maxEntries) {
       const oldest = this.#tokens.keys().next().value;
       if (oldest === undefined) break;
       this.#tokens.delete(oldest);
+      this.#overrides.delete(oldest);
     }
   }
 
@@ -40,14 +49,20 @@ export class RoleCompactionTracker {
     return this.#tokens.get(threadId) ?? 0;
   }
 
+  override(threadId: string): { readonly envelope: string; readonly fresh: boolean } | undefined {
+    return this.#overrides.get(threadId);
+  }
+
   clear(threadId: string, expectedToken?: number): void {
     if (expectedToken === undefined || this.#tokens.get(threadId) === expectedToken) {
       this.#tokens.delete(threadId);
+      this.#overrides.delete(threadId);
     }
   }
 
   delete(threadId: string): void {
     this.#tokens.delete(threadId);
+    this.#overrides.delete(threadId);
   }
 }
 
@@ -183,12 +198,18 @@ export async function prepareOfficialRoleTurnStart(input: {
   const { threadId } = input.params;
   const token = input.compactions.token(threadId);
   if (token === 0) return undefined;
-  const snapshot = await input.getSnapshot(threadId);
-  if (!snapshot) {
-    input.compactions.delete(threadId);
-    return undefined;
+  const override = input.compactions.override(threadId);
+  let envelope: string | undefined;
+  if (override !== undefined) {
+    envelope = override.envelope;
+  } else {
+    const snapshot = await input.getSnapshot(threadId);
+    if (!snapshot) {
+      input.compactions.delete(threadId);
+      return undefined;
+    }
+    envelope = await resolveCompactedRoleEnvelope(snapshot, input.getRole);
   }
-  const envelope = await resolveCompactedRoleEnvelope(snapshot, input.getRole);
   if (!envelope) {
     input.compactions.clear(threadId, token);
     return undefined;
@@ -225,6 +246,10 @@ export async function resolveCompactedExternalRole(input: {
 }): Promise<{ readonly token: number; readonly envelope?: string | undefined }> {
   const token = input.compactions.token(input.threadId);
   if (token === 0) return { token: 0 };
+  const override = input.compactions.override(input.threadId);
+  if (override !== undefined) {
+    return { token, envelope: override.envelope };
+  }
   if (!input.snapshot) {
     input.compactions.delete(input.threadId);
     return { token: 0 };
@@ -394,6 +419,155 @@ export function roleInstructions(role: AgentRole): string {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;");
   return `<codexhost_role slug="${role.slug}" name="${name}">\n${role.instructions}\n</codexhost_role>`;
+}
+
+export function roleSwitchInstructions(role: AgentRole): string {
+  const name = role.name
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+  return `<codexhost_role slug="${role.slug}" name="${name}" mode="switch">\nSwitch to this role for this and subsequent turns, replacing any previous role assignment.\n\n${role.instructions}\n</codexhost_role>`;
+}
+
+export function roleClearInstructions(): string {
+  return `<codexhost_role slug="none" name="Default" mode="clear">\nThe user cleared the previous role assignment. For this and subsequent turns, stop adopting any previous role persona and respond as the default assistant.\n</codexhost_role>`;
+}
+
+function isPriorRoleOverrideEntry(text: string): boolean {
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith("<codexhost_role ")) return false;
+  const openTagEnd = trimmed.indexOf(">");
+  if (openTagEnd === -1) return false;
+  const openTag = trimmed.slice(0, openTagEnd);
+  return openTag.includes('mode="switch"') || openTag.includes('mode="clear"');
+}
+
+function resolvePendingRoleEnvelope(
+  role: AgentRole | null,
+  hadDeliveredRole: boolean,
+): string | null {
+  if (role !== null && role.instructions.trim().length > 0) {
+    return hadDeliveredRole ? roleSwitchInstructions(role) : roleInstructions(role);
+  }
+  return hadDeliveredRole ? roleClearInstructions() : null;
+}
+
+export async function setThreadRoleInPlace(input: {
+  readonly threadId: string;
+  readonly roleSlug: string | null;
+  readonly getRole: (slug: string) => Promise<AgentRole | null>;
+  readonly findExternal: (threadId: string) => Promise<{
+    readonly hostThreadId: string;
+    readonly roleSnapshot?: ThreadRoleSnapshot | undefined;
+    readonly pendingInjectedText?: readonly string[] | undefined;
+  } | null>;
+  readonly setExternalRole: (
+    threadId: string,
+    snapshot: ThreadRoleSnapshot | null,
+    pendingRoleText: string | null,
+  ) => Promise<unknown>;
+  readonly getOfficialSnapshot: (threadId: string) => Promise<ThreadRoleSnapshot | null>;
+  readonly replaceOfficialSnapshot: (
+    threadId: string,
+    snapshot: ThreadRoleSnapshot | null,
+  ) => Promise<void>;
+  readonly compactions: RoleCompactionTracker;
+  readonly onUpdated: (threadId: string) => void;
+}): Promise<
+  | { readonly ok: true; readonly roleSnapshot: ThreadRoleSnapshot | null }
+  | { readonly ok: false; readonly message: string }
+> {
+  const role = input.roleSlug === null ? null : await input.getRole(input.roleSlug);
+  if (input.roleSlug !== null && role === null) {
+    return { ok: false, message: `Role not found: ${input.roleSlug}` };
+  }
+  const nextSnapshot = role ? roleSnapshot(role) : null;
+  const external = await input.findExternal(input.threadId);
+  if (external !== null) {
+    const previous = external.roleSnapshot ?? null;
+    if (previous?.slug === nextSnapshot?.slug) {
+      return { ok: true, roleSnapshot: previous };
+    }
+    const unsentRole = (external.pendingInjectedText ?? []).find(hasRoleInstructionsEntry);
+    const hadDeliveredRole =
+      unsentRole !== undefined ? isPriorRoleOverrideEntry(unsentRole) : previous !== null;
+    const pendingRoleText = resolvePendingRoleEnvelope(role, hadDeliveredRole);
+    await input.setExternalRole(external.hostThreadId, nextSnapshot, pendingRoleText);
+    input.compactions.delete(input.threadId);
+    input.onUpdated(input.threadId);
+    return { ok: true, roleSnapshot: nextSnapshot };
+  }
+  const previous = await input.getOfficialSnapshot(input.threadId);
+  if (previous?.slug === nextSnapshot?.slug) {
+    return { ok: true, roleSnapshot: previous };
+  }
+  const existingOverride = input.compactions.override(input.threadId);
+  const hadDeliveredRole =
+    existingOverride !== undefined ? !existingOverride.fresh : previous !== null;
+  const envelope = resolvePendingRoleEnvelope(role, hadDeliveredRole);
+  await input.replaceOfficialSnapshot(input.threadId, nextSnapshot);
+  if (envelope !== null) {
+    input.compactions.mark(input.threadId, { envelope, fresh: !hadDeliveredRole });
+  } else {
+    input.compactions.delete(input.threadId);
+  }
+  input.onUpdated(input.threadId);
+  return { ok: true, roleSnapshot: nextSnapshot };
+}
+
+export function createHostThreadRoleSetter<
+  TRecord extends {
+    readonly hostThreadId: string;
+    readonly roleSnapshot?: ThreadRoleSnapshot | undefined;
+    readonly pendingInjectedText?: readonly string[] | undefined;
+  },
+>(deps: {
+  readonly roles: { get(slug: string): Promise<AgentRole | null> };
+  readonly repository: {
+    find(threadId: string): Promise<TRecord | null>;
+    setExternalThreadRole(
+      threadId: HostThreadId,
+      snapshot: ThreadRoleSnapshot | null,
+      pendingRoleText: string | null,
+    ): Promise<TRecord>;
+    getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null>;
+    replaceOfficialRoleSnapshot(
+      threadId: string,
+      snapshot: ThreadRoleSnapshot | null,
+    ): Promise<void>;
+  };
+  readonly liveExternal: { get(id: string): { record: TRecord } | undefined };
+  readonly compactions: RoleCompactionTracker;
+  readonly onUpdated: (threadId: string) => void;
+}) {
+  return ({
+    threadId,
+    roleSlug,
+  }: {
+    readonly threadId: string;
+    readonly roleSlug: string | null;
+  }) =>
+    setThreadRoleInPlace({
+      threadId,
+      roleSlug,
+      getRole: (slug) => deps.roles.get(slug),
+      findExternal: (id) => deps.repository.find(id),
+      setExternalRole: async (id, snapshot, pendingRoleText) => {
+        const updated = await deps.repository.setExternalThreadRole(
+          hostThreadIdSchema.parse(id),
+          snapshot,
+          pendingRoleText,
+        );
+        const live = deps.liveExternal.get(id);
+        if (live) live.record = updated;
+      },
+      getOfficialSnapshot: (id) => deps.repository.getOfficialRoleSnapshot(id),
+      replaceOfficialSnapshot: (id, snapshot) =>
+        deps.repository.replaceOfficialRoleSnapshot(id, snapshot),
+      compactions: deps.compactions,
+      onUpdated: deps.onUpdated,
+    });
 }
 
 export function roleThreadStartup(role: AgentRole) {

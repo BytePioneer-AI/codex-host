@@ -16,6 +16,7 @@ import type {
   RolesCatalogResult,
   RolesLikeResult,
   SaveAgentRoleInput,
+  ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 
 export type {
@@ -62,6 +63,18 @@ async function roleCall<T>(method: string, args: Record<string, unknown>): Promi
   if (!envelope.result.ok)
     throw new RoleRequestError(envelope.result.error.message, envelope.result.error.code);
   return envelope.result.value;
+}
+
+/** Switch or clear the Role of an active session without recreating its underlying Thread. */
+export async function setThreadRole(
+  sessionId: string,
+  roleSlug: string | null,
+): Promise<ThreadRoleSnapshot | null> {
+  const { roleSnapshot } = await roleCall<{ roleSnapshot: ThreadRoleSnapshot | null }>(
+    "setThread",
+    { sessionId, roleSlug },
+  );
+  return roleSnapshot;
 }
 
 function sortRoles(roles: readonly AgentRole[]): AgentRole[] {

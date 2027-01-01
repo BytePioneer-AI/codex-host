@@ -21,6 +21,8 @@ export interface RoleSelectionControl {
   readonly subscribe: (listener: () => void) => () => void;
   /** Role a blank draft is bound to, or null. */
   readonly getDraftRoleSlug: () => string | null;
+  /** Switch or clear the Role on an already-bound Session for subsequent turns. */
+  readonly setThreadRole?: (roleSlug: string | null) => Promise<ThreadRoleSnapshot | null>;
 }
 
 /** Reactive session handoff trigger injected when Chat context handoff is available. */

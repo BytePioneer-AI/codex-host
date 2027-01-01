@@ -1,10 +1,29 @@
 import {
-  persistedThreadUsageValuesSchema,
-  usageMeasurementsSchema,
+  hostTurnIdSchema,
   mergeUsageOutputTimings,
+  persistedThreadUsageValuesSchema,
   threadRoleSnapshotSchema,
+  usageMeasurementsSchema,
+  type GroupMessage,
+  type GroupRoom,
+  type GroupRoomId,
+  type HarnessId,
+  type HostThreadId,
+  type HostTurnId,
+  type NativeSessionRef,
   type PersistedThreadUsageValues,
+  type ScheduleRecord,
+  type ScheduleRunRecord,
+  type ThreadHandoffMetadata,
   type ThreadRoleSnapshot,
+  type ThreadTitleSource,
+  type UiCardAssetId,
+  type UiCardAssetMeta,
+  type UiCardExpiredReason,
+  type UiCardId,
+  type UiCardRecord,
+  type UiCardScope,
+  type UiCardSubmission,
   type UsageMeasurementsSnapshot,
 } from "@codexhost/shared-contracts";
 import { randomUUID } from "node:crypto";
@@ -21,28 +40,6 @@ import {
   type FileHandle,
 } from "node:fs/promises";
 import path from "node:path";
-
-import {
-  hostTurnIdSchema,
-  type GroupMessage,
-  type GroupRoom,
-  type GroupRoomId,
-  type HarnessId,
-  type HostThreadId,
-  type HostTurnId,
-  type NativeSessionRef,
-  type ScheduleRecord,
-  type ScheduleRunRecord,
-  type ThreadHandoffMetadata,
-  type ThreadTitleSource,
-  type UiCardAssetId,
-  type UiCardAssetMeta,
-  type UiCardExpiredReason,
-  type UiCardId,
-  type UiCardRecord,
-  type UiCardScope,
-  type UiCardSubmission,
-} from "@codexhost/shared-contracts";
 
 import {
   hasDisplacedAntigravityTurn,
@@ -67,6 +64,7 @@ import {
   type UiCardListFilter,
 } from "./ui-cards.js";
 import {
+  applyExternalThreadRoleUpdate,
   applyThreadMetadataPatch,
   buildProvisionalThreadPayload,
   collectSubagentSummaries,
@@ -75,11 +73,13 @@ import {
   isUsageSnapshotConsistent,
   nativeSessionKey,
   nativeTurnKey,
+  readOfficialRoleSnapshotEntry,
   sameUsageSnapshotPayload,
   threadMetadataOf,
   unindexThreadRecord,
   withThreadMetadata,
   withoutThreadMetadata,
+  writeOfficialRoleSnapshotFile,
 } from "./thread-metadata-helpers.js";
 import { canOverwriteTitleSource } from "./title-source.js";
 import {
@@ -1624,6 +1624,19 @@ export class MappingStore {
     );
   }
 
+  async setExternalThreadRole(
+    hostThreadId: HostThreadId,
+    snapshot: ThreadRoleSnapshot | null,
+    pendingRoleText: string | null,
+  ): Promise<StoredThreadRecordV1> {
+    const parsed = snapshot === null ? null : deepFreeze(threadRoleSnapshotSchema.parse(snapshot));
+    return this.#update(
+      hostThreadId,
+      (cur) => applyExternalThreadRoleUpdate(cur, parsed, pendingRoleText),
+      true,
+    );
+  }
+
   /**
    * Patch Desktop metadata. With `ifProjectId`, the patch applies only while the
    * stored assignment still equals it; otherwise the current record is returned.
@@ -1933,21 +1946,8 @@ export class MappingStore {
     });
     const jsonEntries = entries.filter((entry) => entry.endsWith(".json"));
     const reads = readStartupBatches(jsonEntries, async (entry) => {
-      let threadId: string;
-      try {
-        threadId = decodeURIComponent(entry.slice(0, -".json".length));
-      } catch {
-        return null;
-      }
-      const file = path.join(directory, entry);
-      const text = await readFile(file, "utf8").catch(() => null);
-      if (text === null) return null;
-      try {
-        return { threadId, snapshot: deepFreeze(threadRoleSnapshotSchema.parse(JSON.parse(text))) };
-      } catch (error) {
-        this.#diagnose?.(`${file}: ${String(error)}`);
-        return null;
-      }
+      const loaded = await readOfficialRoleSnapshotEntry(directory, entry, this.#diagnose);
+      return loaded ? { threadId: loaded.threadId, snapshot: deepFreeze(loaded.snapshot) } : null;
     });
     for await (const entry of reads) {
       if (entry) this.#officialRoleSnapshots.set(entry.threadId, entry.snapshot);
@@ -1967,6 +1967,17 @@ export class MappingStore {
     await mkdir(path.dirname(file), { recursive: true });
     // Publish exclusively, with no replace path for an existing snapshot.
     await createLockFile(file, `${JSON.stringify(parsed)}\n`);
+    this.#officialRoleSnapshots.set(threadId, parsed);
+  }
+
+  async replaceOfficialRoleSnapshot(
+    threadId: string,
+    snapshot: ThreadRoleSnapshot | null,
+  ): Promise<void> {
+    if (snapshot === null) return this.removeOfficialRoleSnapshot(threadId);
+    this.#requireInitialized();
+    const parsed = deepFreeze(threadRoleSnapshotSchema.parse(snapshot));
+    await writeOfficialRoleSnapshotFile(this.#officialRoleSnapshotPath(threadId), parsed);
     this.#officialRoleSnapshots.set(threadId, parsed);
   }
 

@@ -6,6 +6,7 @@ import {
   ROLES_LIKE_METHOD,
   ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
+  ROLES_SET_THREAD_METHOD,
   jsonValueSchema,
   rolesAvatarParamsSchema,
   rolesCatalogParamsSchema,
@@ -14,7 +15,9 @@ import {
   rolesLikeParamsSchema,
   rolesListParamsSchema,
   rolesSaveParamsSchema,
+  rolesSetThreadParamsSchema,
   type CatalogRoleAvatar,
+  type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import type { HarnessAdapter } from "@codexhost/harness-adapter";
 import type { ExternalHarnessId, JsonRpcRequest } from "@codexhost/protocol-core";
@@ -31,6 +34,7 @@ const roleMethods: ReadonlySet<string> = new Set([
   ROLES_CATALOG_METHOD,
   ROLES_LIKE_METHOD,
   ROLES_AVATAR_METHOD,
+  ROLES_SET_THREAD_METHOD,
 ]);
 
 export function createRoleHost(options: {
@@ -99,6 +103,13 @@ export async function handleRoleRequest(
   catalog?: RoleCatalogService,
   onChanged?: () => void,
   onSummaryRefresh?: () => Promise<void> | void,
+  onSetThreadRole?: (input: {
+    readonly threadId: string;
+    readonly roleSlug: string | null;
+  }) => Promise<
+    | { readonly ok: true; readonly roleSnapshot: ThreadRoleSnapshot | null }
+    | { readonly ok: false; readonly message: string }
+  >,
 ) {
   const invalid = () => rpcError(request, -32602, "Invalid Role request");
   const reply = (result: unknown) =>
@@ -162,6 +173,17 @@ export async function handleRoleRequest(
       return params.success
         ? reply({ dataUrl: await store.readCustomAvatarDataUrl(params.data.avatar) })
         : invalid();
+    }
+    case ROLES_SET_THREAD_METHOD: {
+      if (!onSetThreadRole) {
+        return rpcError(request, -32601, "Thread role switching is unavailable");
+      }
+      const params = rolesSetThreadParamsSchema.safeParse(request.params);
+      if (!params.success) return invalid();
+      const updated = await onSetThreadRole(params.data);
+      return updated.ok
+        ? reply({ roleSnapshot: updated.roleSnapshot })
+        : rpcError(request, -32602, updated.message);
     }
     default:
       return rpcError(request, -32601, "Unknown Role method");

@@ -12,6 +12,7 @@ import {
   ROLES_LIKE_METHOD,
   ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
+  ROLES_SET_THREAD_METHOD,
   decodeHarnessPluginRoute,
   harnessModelRefKey,
   type AgentRole,
@@ -20,6 +21,11 @@ import {
 import { ChSessions } from "../src/ch-sessions.ts";
 import { WebHarnessPreferences } from "../src/harness-preferences.ts";
 import { WebRoles } from "../src/roles.ts";
+import {
+  applyRemoteThreadRoleSnapshot,
+  peerThreadRow,
+  remoteSessionId,
+} from "../src/remote-session-helpers.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { Workspaces } from "../src/workspaces.ts";
@@ -646,4 +652,163 @@ it("relays remote peer roles-changed events with hostId without triggering local
   ]);
   roles.close();
   assert.equal(unsubscribed, true);
+});
+
+it("switches and clears a local thread's Role in place via codexhost/roles/setThread", async (t) => {
+  const f = fixture(t);
+  const thread = f.host.add("thr-switch-1", f.root);
+  await f.sessions.refresh();
+  const added: Array<{ sessionId: string; projections: { values: Record<string, unknown> } }> = [];
+  const origEmit = f.events.emit.bind(f.events);
+  f.events.emit = (event: string, ...args: unknown[]) => {
+    if (event === "api-session/added") {
+      added.push(
+        args[0] as { sessionId: string; projections: { values: Record<string, unknown> } },
+      );
+    }
+    return origEmit(event, ...args);
+  };
+  const baseRequest = f.host.request.bind(f.host);
+  f.host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === ROLES_SET_THREAD_METHOD) {
+      f.host.requests.push({ method, params });
+      const snap = params.roleSlug === ROLE.slug ? SNAPSHOT : null;
+      if (snap) Object.assign(thread, { roleSnapshot: snap });
+      else delete (thread as { roleSnapshot?: unknown }).roleSnapshot;
+      return { roleSnapshot: snap } as T;
+    }
+    return baseRequest<T>(method, params);
+  };
+  const webRoles = new WebRoles(f.host, f.events, undefined, undefined, {
+    resolveLocalSessionId: (id) => f.sessions.resolveSessionId(id),
+    onThreadRoleUpdated: (sessionId, roleSnapshot) =>
+      f.sessions.applyThreadRoleSnapshot(sessionId, roleSnapshot),
+  });
+  webRoles.register(f.rpc);
+  t.after(() => webRoles.close());
+
+  // Assign Role on active local session.
+  const assigned = await f.call<{ roleSnapshot: ThreadRoleSnapshot | null }>(
+    ROLES_SET_THREAD_METHOD,
+    { sessionId: thread.id, roleSlug: ROLE.slug },
+  );
+  assert.deepEqual(assigned, { roleSnapshot: SNAPSHOT });
+  assert.deepEqual((await f.projections(thread.id)).roleSnapshot, SNAPSHOT);
+  assert.deepEqual(added.at(-1)?.projections.values.roleSnapshot, SNAPSHOT);
+
+  // Clear Role on active local session.
+  const cleared = await f.call<{ roleSnapshot: ThreadRoleSnapshot | null }>(
+    ROLES_SET_THREAD_METHOD,
+    { sessionId: thread.id, roleSlug: null },
+  );
+  assert.deepEqual(cleared, { roleSnapshot: null });
+  assert.equal((await f.projections(thread.id)).roleSnapshot, null);
+  assert.equal(added.at(-1)?.projections.values.roleSnapshot, null);
+
+  // Unbound draft sessions reject in-place setThread.
+  const { sessionId: draftId } = await f.call<{ sessionId: string }>("session/create", {
+    cwd: f.root,
+  });
+  const draftRes = await f.rpc.dispatch(ROLES_SET_THREAD_METHOD, {
+    args: { sessionId: draftId, roleSlug: ROLE.slug },
+  });
+  assert.equal(draftRes.ok, false);
+  if (!draftRes.ok) assert.equal(draftRes.error.code, "roles/invalid");
+});
+
+it("forwards codexhost/roles/setThread to remote peers and keeps cleared remote roles cleared", async () => {
+  const HOST_ID = "remote-peer:peer-role-switch";
+  const LEGACY_HOST_ID = "remote-peer:legacy-role-switch";
+  const sessionId = remoteSessionId(HOST_ID, "peer-thr-1");
+  const legacySessionId = remoteSessionId(LEGACY_HOST_ID, "peer-thr-old");
+  const forwarded: Array<{ hostId: string; method: string; params: Record<string, unknown> }> = [];
+  const synced: Array<{ sessionId: string; roleSnapshot: ThreadRoleSnapshot | null }> = [];
+  const rpc = new RpcRegistry();
+  const webRoles = new WebRoles(
+    { request: async () => ({ roleSnapshot: null }) as never },
+    { emit: () => undefined },
+    {
+      peer(hostId) {
+        if (hostId === HOST_ID) {
+          return {
+            hostId,
+            online: true,
+            host: {
+              async request<T>(method: string, params: Record<string, unknown>): Promise<T> {
+                forwarded.push({ hostId, method, params });
+                return {
+                  roleSnapshot: params.roleSlug === ROLE.slug ? SNAPSHOT : null,
+                } as T;
+              },
+            },
+          };
+        }
+        if (hostId === LEGACY_HOST_ID) {
+          return {
+            hostId,
+            online: true,
+            host: {
+              async request(): Promise<never> {
+                throw Object.assign(new Error("Unknown Role method"), { code: -32601 });
+              },
+            },
+          };
+        }
+        return undefined;
+      },
+    },
+    undefined,
+    {
+      onThreadRoleUpdated: (id, snap) => {
+        synced.push({ sessionId: id, roleSnapshot: snap });
+      },
+    },
+  );
+  webRoles.register(rpc);
+
+  const okRes = await rpc.dispatch(ROLES_SET_THREAD_METHOD, {
+    args: { sessionId, roleSlug: ROLE.slug },
+  });
+  assert.equal(okRes.ok, true, okRes.ok ? undefined : okRes.error.message);
+  assert.deepEqual(forwarded[0], {
+    hostId: HOST_ID,
+    method: ROLES_SET_THREAD_METHOD,
+    params: { threadId: "peer-thr-1", roleSlug: ROLE.slug },
+  });
+  assert.deepEqual(synced[0], { sessionId, roleSnapshot: SNAPSHOT });
+
+  // Unsupported remote peer surfaces a clear roles/unsupported error.
+  const legacyRes = await rpc.dispatch(ROLES_SET_THREAD_METHOD, {
+    args: { sessionId: legacySessionId, roleSlug: ROLE.slug },
+  });
+  assert.equal(legacyRes.ok, false);
+  if (!legacyRes.ok) assert.equal(legacyRes.error.code, "roles/unsupported");
+
+  // Remote role helper clears roleSnapshot and prevents stale catalog refreshes from resurrecting it.
+  let detailRev = 1;
+  const entry = {
+    row: { id: "peer-thr-1", status: { type: "idle" as const }, turns: [], roleSnapshot: SNAPSHOT },
+    peerRoleRevision: 1,
+    peerInspectRevision: 0,
+  };
+  const entries = new Map([[sessionId, entry]]);
+  const emitted: unknown[] = [];
+  applyRemoteThreadRoleSnapshot(sessionId, null, {
+    entries: entries as never,
+    nextDetailRevision: () => ++detailRev,
+    summary: (_id, cur) => ({ roleSnapshot: cur.row.roleSnapshot ?? null }),
+    syncProjections: () => undefined,
+    emitAdded: (s) => emitted.push(s),
+  });
+  assert.equal(entry.row.roleSnapshot, undefined);
+  assert.equal((entry as { roleCleared?: boolean }).roleCleared, true);
+  assert.deepEqual(emitted, [{ roleSnapshot: null }]);
+  const staleRow = peerThreadRow(
+    { id: "peer-thr-1", status: { type: "idle" }, turns: [], roleSnapshot: SNAPSHOT } as never,
+    entry as never,
+    1,
+  );
+  assert.equal(staleRow.roleSnapshot, undefined);
+
+  webRoles.close();
 });

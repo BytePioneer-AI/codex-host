@@ -1,5 +1,15 @@
-import type { HostThreadId, HostTurnId } from "@codexhost/shared-contracts";
+import {
+  threadRoleSnapshotSchema,
+  type HostThreadId,
+  type HostTurnId,
+  type ThreadRoleSnapshot,
+} from "@codexhost/shared-contracts";
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { mkdir, open, readFile, rename, rm, type FileHandle } from "node:fs/promises";
 import path from "node:path";
+
+import { MappingStoreError } from "./errors.js";
 
 import {
   THREAD_METADATA_FIELDS,
@@ -235,6 +245,72 @@ export function nativeSessionKey(ref: { harnessId: string; nativeSessionId: stri
 export function nativeTurnKey(mapping: StoredTurnMappingV1): string {
   const ref = mapping.nativeTurnRef;
   return `${ref.harnessId}\u0000${ref.nativeSessionId}\u0000${ref.nativeTurnKey}`;
+}
+
+/** Update an external Thread's Role snapshot and replace any unsent `<codexhost_role>` envelope. */
+export function applyExternalThreadRoleUpdate(
+  current: StoredThreadRecordV1,
+  snapshot: StoredThreadRecordV1["roleSnapshot"] | null,
+  pendingRoleText: string | null,
+): StoredThreadRecordV1 {
+  const preservedPending = (current.pendingInjectedText ?? []).filter(
+    (entry) => !entry.trimStart().startsWith("<codexhost_role "),
+  );
+  const nextPending =
+    pendingRoleText !== null ? [...preservedPending, pendingRoleText] : preservedPending;
+  const next: StoredThreadRecordV1 = { ...current };
+  if (snapshot !== null && snapshot !== undefined) next.roleSnapshot = snapshot;
+  else delete next.roleSnapshot;
+  if (nextPending.length > 0) next.pendingInjectedText = nextPending;
+  else delete next.pendingInjectedText;
+  return next;
+}
+
+/** Read and validate one official Role snapshot JSON file from disk. */
+export async function readOfficialRoleSnapshotEntry(
+  directory: string,
+  entry: string,
+  diagnose?: (message: string) => void,
+): Promise<{ threadId: string; snapshot: ThreadRoleSnapshot } | null> {
+  let threadId: string;
+  try {
+    threadId = decodeURIComponent(entry.slice(0, -".json".length));
+  } catch {
+    return null;
+  }
+  const file = path.join(directory, entry);
+  const text = await readFile(file, "utf8").catch(() => null);
+  if (text === null) return null;
+  try {
+    return { threadId, snapshot: threadRoleSnapshotSchema.parse(JSON.parse(text)) };
+  } catch (error) {
+    diagnose?.(`${file}: ${String(error)}`);
+    return null;
+  }
+}
+
+/** Atomically create or overwrite an official Thread's Role snapshot file. */
+export async function writeOfficialRoleSnapshotFile(
+  file: string,
+  snapshot: ThreadRoleSnapshot,
+): Promise<void> {
+  await mkdir(path.dirname(file), { recursive: true });
+  const temp = `${file}.tmp-${randomUUID()}`;
+  let handle: FileHandle | null = null;
+  try {
+    handle = await open(temp, "wx", constants.S_IRUSR | constants.S_IWUSR);
+    await handle.writeFile(`${JSON.stringify(snapshot)}\n`, "utf8");
+    await handle.sync();
+    await handle.close();
+    handle = null;
+    await rename(temp, file);
+  } catch (error) {
+    await handle?.close().catch(() => undefined);
+    await rm(temp, { force: true }).catch(() => undefined);
+    throw new MappingStoreError("IO_ERROR", "Official role snapshot replacement failed", {
+      cause: error,
+    });
+  }
 }
 
 export interface ThreadRecordIndexes {

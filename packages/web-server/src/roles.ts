@@ -6,6 +6,7 @@ import {
   ROLES_LIKE_METHOD,
   ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
+  ROLES_SET_THREAD_METHOD,
   rolesCatalogParamsSchema,
   rolesCatalogResultSchema,
   rolesDeleteParamsSchema,
@@ -18,9 +19,13 @@ import {
   rolesListResultSchema,
   rolesSaveParamsSchema,
   rolesSaveResultSchema,
+  rolesSetThreadParamsSchema,
+  rolesSetThreadResultSchema,
+  type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import type { z } from "zod";
 import type { ChHostClient } from "./ch-host-client.ts";
+import { remoteSessionIdentity } from "./remote-session-helpers.ts";
 import { RpcError, type EventHub, type RpcRegistry } from "./transport.ts";
 
 export { ROLES_CHANGED_EVENT };
@@ -80,6 +85,13 @@ export class WebRoles {
     private readonly events: Pick<EventHub, "emit">,
     private readonly remotePeers?: RemoteRolePeerSource,
     private readonly onLocalRolesChanged?: () => void,
+    private readonly threadRoles?: {
+      readonly resolveLocalSessionId?: (sessionId: string) => string;
+      readonly onThreadRoleUpdated?: (
+        sessionId: string,
+        roleSnapshot: ThreadRoleSnapshot | null,
+      ) => Promise<void> | void;
+    },
   ) {
     this.unsubscribe = host.realtime?.subscribe((event) => {
       if (this.closed) return;
@@ -187,6 +199,61 @@ export class WebRoles {
     proxy(ROLES_DELETE_METHOD, rolesDeleteParamsSchema, rolesDeleteResultSchema, true);
     proxy(ROLES_CATALOG_METHOD, rolesCatalogParamsSchema, rolesCatalogResultSchema);
     proxy(ROLES_LIKE_METHOD, rolesLikeParamsSchema, rolesLikeResultSchema);
+    rpc.register(ROLES_SET_THREAD_METHOD, async (args) => {
+      const rawTarget =
+        typeof args.sessionId === "string"
+          ? args.sessionId
+          : typeof args.threadId === "string"
+            ? args.threadId
+            : "";
+      if (!rawTarget.trim()) {
+        throw new RpcError("roles/invalid", "Invalid Role request.");
+      }
+      const remote = remoteSessionIdentity(rawTarget);
+      if (remote) {
+        const parsed = rolesSetThreadParamsSchema.safeParse({
+          threadId: remote.threadId,
+          roleSlug: args.roleSlug,
+        });
+        if (!parsed.success) throw new RpcError("roles/invalid", "Invalid Role request.");
+        const peer = this.remotePeers?.peer(remote.hostId);
+        if (!peer || !peer.online) {
+          throw new RpcError("remote/offline", "Remote peer is offline.");
+        }
+        try {
+          const updated = rolesSetThreadResultSchema.parse(
+            await peer.host.request(
+              ROLES_SET_THREAD_METHOD,
+              parsed.data as Record<string, unknown>,
+            ),
+          );
+          await this.threadRoles?.onThreadRoleUpdated?.(rawTarget, updated.roleSnapshot);
+          return updated;
+        } catch (error) {
+          if (isUnsupportedRolesMethodError(error)) {
+            throw new RpcError(
+              "roles/unsupported",
+              "The remote peer does not support switching Roles in place yet.",
+            );
+          }
+          throw error;
+        }
+      }
+      const resolvedId = this.threadRoles?.resolveLocalSessionId?.(rawTarget) ?? rawTarget;
+      if (resolvedId.startsWith("draft-")) {
+        throw new RpcError("roles/invalid", "Draft Sessions select Roles before their first turn.");
+      }
+      const parsed = rolesSetThreadParamsSchema.safeParse({
+        threadId: resolvedId,
+        roleSlug: args.roleSlug,
+      });
+      if (!parsed.success) throw new RpcError("roles/invalid", "Invalid Role request.");
+      const updated = rolesSetThreadResultSchema.parse(
+        await this.host.request(ROLES_SET_THREAD_METHOD, parsed.data as Record<string, unknown>),
+      );
+      await this.threadRoles?.onThreadRoleUpdated?.(resolvedId, updated.roleSnapshot);
+      return updated;
+    });
   }
 
   close(): void {

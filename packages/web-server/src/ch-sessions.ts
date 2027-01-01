@@ -1,3 +1,4 @@
+import * as threadRole from "./ch-thread-role.ts";
 import { registerRealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
 import {
   registerAttachThreadParentRpc,
@@ -67,7 +68,6 @@ import {
   threadOwnershipSchema,
   threadArchiveConfirmResultSchema,
   threadUsageInspectionSchema,
-  threadRoleSnapshotSchema,
   type HarnessDisplayEntries,
   type HarnessInspection,
   type ThreadHandoffMetadata,
@@ -1410,15 +1410,10 @@ export class ChSessions {
       row.canAcceptDirectInput !== false,
       row.codexhostImportSource ?? null,
       this.threads.harnessId(row.id),
-      this.roleSnapshotOf(row),
+      threadRole.of(row, this.roleSnapshots),
       threadSidebar.effective(row, this.hiddenGroupVisibilityProvider?.()) ?? null,
     ]);
   }
-  private roleSnapshotOf(row: ChThread): ThreadRoleSnapshot | null {
-    const parsed = threadRoleSnapshotSchema.safeParse(row.roleSnapshot);
-    return parsed.success ? parsed.data : (this.roleSnapshots.get(row.id) ?? null);
-  }
-
   private catalogProjections(row: ChThread, descendantCounts?: ReadonlyMap<string, number>) {
     return {
       title: threadListTitle(row),
@@ -1428,20 +1423,18 @@ export class ChSessions {
         (descendantCounts ?? this.computeDescendantCounts()).get(row.id) ?? 0,
       archiveForkParent: this.archiveForkParent(row),
       codexhostImportSource: row.codexhostImportSource ?? null,
-      roleSnapshot: this.roleSnapshotOf(row),
+      roleSnapshot: threadRole.of(row, this.roleSnapshots),
       activeFlags: activeFlagsOf(row.status),
     };
   }
-  private publishDroppedCatalog(
-    row: ChThread,
-    descendantCounts?: ReadonlyMap<string, number>,
-  ): number | undefined {
+  private publishDroppedCatalog(row: ChThread, counts?: ReadonlyMap<string, number>) {
     const seq = this.threads.reserveDroppedProjectionSeq(row.id);
-    if (seq === undefined) return;
-    for (const [key, value] of Object.entries(this.catalogProjections(row, descendantCounts)))
-      for (const sink of this.controls)
-        sink.push({ type: "projection", sessionId: row.id, key, value, seq });
-    return seq;
+    return threadRole.publishDropped(
+      row.id,
+      seq,
+      this.catalogProjections(row, counts),
+      this.controls,
+    );
   }
   private async publishCatalogChanges(
     timing: SessionListTiming,
@@ -1549,12 +1542,7 @@ export class ChSessions {
     this.handoffs.set(resolved, inspection.handoff ?? null);
     const ownerConfig = extractOwnerConfiguration(inspection);
     if (ownerConfig) this.ownerConfigurations.set(resolved, ownerConfig);
-    if (inspection.roleSnapshot) {
-      this.roleSnapshots.set(resolved, inspection.roleSnapshot);
-      const view = this.threads.view(resolved);
-      if (view && !threadRoleSnapshotSchema.safeParse(view.thread.roleSnapshot).success)
-        view.log.setProjection("roleSnapshot", inspection.roleSnapshot);
-    }
+    threadRole.syncInspected(resolved, inspection, this.roleSnapshots, this.threads);
     return {
       ...inspection,
       harnessId: inspection.owner === "codex" ? "codex" : inspection.harnessId,
@@ -1761,7 +1749,7 @@ export class ChSessions {
       !view.thread.parentThreadId && view.thread.canAcceptDirectInput !== false,
     );
     await this.updateRecovery.projectResumableTurn(view);
-    view.log.setProjection("roleSnapshot", this.roleSnapshotOf(view.thread));
+    view.log.setProjection("roleSnapshot", threadRole.of(view.thread, this.roleSnapshots));
     if (view.ownerSnapshot) {
       this.handoffs.set(id, view.ownerSnapshot.handoff ?? null);
       view.log.setProjection(WEB_HANDOFF_PROJECTION, view.ownerSnapshot.handoff ?? null);
@@ -2034,7 +2022,7 @@ export class ChSessions {
       title: threadListTitle(row),
       codexhostHandoffTarget: this.tree.continuation(row.id),
       codexhostImportSource: row.codexhostImportSource ?? null,
-      roleSnapshot: this.roleSnapshotOf(row),
+      roleSnapshot: threadRole.of(row, this.roleSnapshots),
       activeFlags: activeFlagsOf(row.status),
       harnessIdentity: { id: harnessId, name: await this.catalog.name(harnessId) },
       worktreeInfo: await readSessionWorktreeInfo(row.cwd),
@@ -5206,6 +5194,17 @@ export class ChSessions {
       await this.refresh().catch(() => undefined);
       return result;
     });
+  }
+  resolveSessionId = (id: string): string => this.id(id);
+  async applyThreadRoleSnapshot(id: string, snapshot: ThreadRoleSnapshot | null): Promise<void> {
+    const r = threadRole.apply(this.id(id), snapshot, this.roleSnapshots, this.rows, this.threads);
+    if (r.updated) {
+      this.setRow(r.id, r.updated);
+      if (this.publishedCatalog?.has(r.id))
+        this.publishedCatalog.set(r.id, this.catalogKey(r.updated));
+      if (r.dropped) this.publishDroppedCatalog(r.updated);
+    }
+    if (r.target) this.events.emit("api-session/added", await this.summary(r.target));
   }
   async importRecent(limit: number): Promise<number> {
     void limit;

@@ -47,6 +47,7 @@ import {
   type RemotePeerPromptParams,
   type RemoteSessionOperation,
   type SkillsListResult,
+  type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import { permissionCommand } from "./ch-harness-commands.ts";
 import { ChInteractions, type ChInteractionsQuestionAnsweredEvent } from "./ch-interactions.ts";
@@ -152,6 +153,8 @@ import {
   PROXY_NOT_FOUND_HEADERS,
   REMOTE_SESSION_PREFIX as PREFIX,
   assertLocalRelatedRoute,
+  REMOTE_READ_PROJECTION_KEYS,
+  applyRemoteThreadRoleSnapshot,
   hasContentPartType,
   hasNonTextContentPart,
   hostsSchema,
@@ -160,6 +163,7 @@ import {
   remoteSessionId,
   remoteSessionIdentity,
   shouldFetchRemoteUsage,
+  type RemoteUsageRequestState,
 } from "./remote-session-helpers.ts";
 
 export { remoteSessionId, remoteSessionIdentity };
@@ -224,16 +228,10 @@ interface Entry {
   peerInspectRevision?: number;
   peerDetailRevision?: number;
   peerRoleRevision?: number;
+  roleCleared?: boolean;
   peerInteractionsBootstrapped?: boolean;
   historyError?: { code: string; message: string };
-  usageRequest?: {
-    view: ChThreadView;
-    updatedAt: number;
-    lastTurnId: string | undefined;
-    retryAt: number;
-    pending: boolean;
-    dirty?: boolean;
-  };
+  usageRequest?: RemoteUsageRequestState<ChThreadView>;
 }
 
 /** Separate remote ownership facade. Local ChSessions and native shared-backend discovery
@@ -2980,7 +2978,11 @@ export class RemoteSessions {
             officePreview: officePreviewSupported,
           },
           ...(harnessIdentity ? { harnessIdentity } : {}),
-          ...(role.success ? { roleSnapshot: role.data } : {}),
+          ...(role.success
+            ? { roleSnapshot: role.data }
+            : entry.roleCleared
+              ? { roleSnapshot: null }
+              : {}),
           ...(entry.peerOwnershipAvailable && entry.peerTreeParent !== undefined
             ? { threadTreeParent: entry.peerTreeParent }
             : entry.hadPeerTreeParent
@@ -3578,24 +3580,7 @@ export class RemoteSessions {
 
           const summary = this.summary(id, current);
           for (const [key, value] of Object.entries(summary.projections.values)) {
-            if (
-              [
-                "threadReference",
-                "threadTreeParent",
-                "threadTreeDescendantCount",
-                "title",
-                "nativeConnection",
-                "nativeDiscovery",
-                "attachmentInput",
-                "imageLimits",
-                "remoteHost",
-                "harnessIdentity",
-                "roleSnapshot",
-                "remoteHistoryError",
-              ].includes(key)
-            ) {
-              history.log.setProjection(key, value);
-            }
+            if (REMOTE_READ_PROJECTION_KEYS.has(key)) history.log.setProjection(key, value);
           }
           history.log.setProjection("harnessIdentity", remoteHarnessIdentity(current) ?? null);
           if (originAdvancedDuringRead && this.controls.size > 0) {
@@ -5248,6 +5233,15 @@ export class RemoteSessions {
     return method === "session/rename"
       ? { title: request.title, seq: view.log.lastSeq }
       : { accepted: true };
+  }
+  applyThreadRoleSnapshot(sessionId: string, snapshot: ThreadRoleSnapshot | null): void {
+    applyRemoteThreadRoleSnapshot(sessionId, snapshot, {
+      entries: this.entries,
+      nextDetailRevision: () => ++this.peerDetailRevision,
+      summary: (id, entry) => this.summary(id, entry),
+      syncProjections: (id, entry, next) => this.syncPeerCatalogProjections(id, entry, next),
+      emitAdded: (next) => this.events.emit("api-session/added", next),
+    });
   }
   close(): void {
     this.closed = true;

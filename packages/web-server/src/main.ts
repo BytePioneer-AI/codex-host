@@ -142,7 +142,7 @@ import { RelatedThreadsService } from "./related-threads.ts";
 import { WebHarnessDisplaySettings } from "./harness-display-settings.ts";
 import { WebHarnessPreferences } from "./harness-preferences.ts";
 import { createChHostClient } from "./ch-host-client.ts";
-import { RemoteSessions } from "./remote-sessions.ts";
+import { RemoteSessions, remoteSessionIdentity } from "./remote-sessions.ts";
 import { DesktopSshFiles } from "./desktop-ssh-files.ts";
 import { mayUseSuggestions, tryServeChGatewayOrUiCardAsset } from "./ch-client-gateway.ts";
 import { DshWebServices, type WebPluginRuntime } from "./dsh-web-services.ts";
@@ -947,6 +947,16 @@ const roles = new WebRoles(
     subscribe: (listener) => peerManager.onRolesChange(listener),
   },
   () => accountServices.syncEngine.scheduleAutoSync(),
+  {
+    resolveLocalSessionId: (id) => sessions.resolveSessionId(id),
+    onThreadRoleUpdated: async (sessionId, roleSnapshot) => {
+      if (remoteSessionIdentity(sessionId)) {
+        remoteSessions.applyThreadRoleSnapshot(sessionId, roleSnapshot);
+        return;
+      }
+      await sessions.applyThreadRoleSnapshot(sessionId, roleSnapshot);
+    },
+  },
 );
 roles.register(rpc);
 const webGit = new WebGit(

@@ -49,6 +49,7 @@ class FakeQuery implements AsyncIterable<SDKMessage> {
 describe("QwenCodeSdkTransport", () => {
   it("lets the CLI finish extension cleanup before returning a model inspection", async () => {
     let storeLocked = true;
+    let killedWhileLocked = false;
     const query = Object.assign(new FakeQuery(), {
       endInput() {
         setImmediate(() => {
@@ -58,7 +59,9 @@ describe("QwenCodeSdkTransport", () => {
       },
     });
     query.close.mockImplementation(async () => {
-      if (storeLocked) throw new Error("CLI killed while holding the extension store");
+      if (!storeLocked) return;
+      killedWhileLocked = true;
+      throw new Error("CLI killed while holding the extension store");
     });
     const transport = new QwenCodeSdkTransport({
       cwd: process.cwd(),
@@ -68,6 +71,7 @@ describe("QwenCodeSdkTransport", () => {
 
     await transport.inspect();
     expect(storeLocked).toBe(false);
+    expect(killedWhileLocked).toBe(false);
   });
 
   it("opens the official SDK query with session-scoped configuration", async () => {

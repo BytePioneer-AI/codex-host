@@ -577,6 +577,8 @@ export {
   threadSteeringContextSchema,
   threadSteerDeliverySchema,
   threadOwnershipSchema,
+  wireHarnessInspection,
+  wireHistoryCapabilities,
 } from "./harness-models.js";
 export type {
   HarnessConfigurationState,

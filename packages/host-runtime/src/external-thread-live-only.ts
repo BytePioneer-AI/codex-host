@@ -1,7 +1,11 @@
 import type { HarnessSession, HarnessSessionCapabilities } from "@codexhost/harness-adapter";
 import type { StoredThreadRecordV1 } from "@codexhost/mapping-store";
 import type { ExternalThreadRpcError } from "@codexhost/protocol-core";
-import type { HostThreadId, NativeSessionRef } from "@codexhost/shared-contracts";
+import {
+  wireHistoryCapabilities,
+  type HostThreadId,
+  type NativeSessionRef,
+} from "@codexhost/shared-contracts";
 
 import type { ExternalThreadRepository } from "./external-thread-repository.js";
 import type { ExternalThread, ExternalThreadLocation } from "./external-thread-runtime.js";
@@ -96,6 +100,19 @@ export function staticColdHistoryCapabilities(
   if (record.subagent) return coldHistory;
   if (record.historyLiveOnly) return { ...coldHistory, liveOnly: true };
   return undefined;
+}
+
+export function wireThreadHistoryFields(
+  history: HarnessSessionCapabilities["history"],
+  forceLiveOnly = false,
+): {
+  history: HarnessSessionCapabilities["history"];
+  historyLiveOnly?: true;
+} {
+  return {
+    history: wireHistoryCapabilities(history),
+    ...(history.liveOnly === true || forceLiveOnly ? { historyLiveOnly: true as const } : {}),
+  };
 }
 
 export function unavailableSessionError(

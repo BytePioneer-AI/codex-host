@@ -112,7 +112,7 @@ const NPX_PACKAGE_SPEC_PATTERN =
   /^(?:@[a-z0-9][a-z0-9._-]{0,213}\/)?[a-z0-9][a-z0-9._-]{0,213}(?:@[A-Za-z0-9^~][A-Za-z0-9._+^~-]{0,127})?$/u;
 
 const UVX_PACKAGE_SPEC_PATTERN =
-  /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?(?:\[[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?(?:,[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)*\])?(?:(?:===|==|!=|<=|>=|~=|<|>)[A-Za-z0-9._*+-]+(?:,(?:===|==|!=|<=|>=|~=|<|>)[A-Za-z0-9._*+-]+)*)?$/u;
+  /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?(?:\[[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?(?:,[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)*\])?(?:@[A-Za-z0-9][A-Za-z0-9._+-]*|(?:===|==|!=|<=|>=|~=|<|>)[A-Za-z0-9._*+-]+(?:,(?:===|==|!=|<=|>=|~=|<|>)[A-Za-z0-9._*+-]+)*)?$/u;
 
 function hasSafePackageSpecBasics(value: string): boolean {
   if (
@@ -145,7 +145,7 @@ export const acpRegistryUvxPackageSpecSchema = z
     (value) =>
       hasSafePackageSpecBasics(value) &&
       !value.includes("/") &&
-      !value.includes("@") &&
+      !value.toLowerCase().includes("@git+") &&
       UVX_PACKAGE_SPEC_PATTERN.test(value),
     "uvx package spec must be a PyPI distribution name with optional extras and version specifiers (no direct URLs or paths)",
   );

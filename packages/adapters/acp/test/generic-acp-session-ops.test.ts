@@ -760,10 +760,17 @@ describe("createGenericAcpAuth", () => {
       },
     ];
 
+    const authChanges: Array<{ activeMethodId?: string; loggedOut: boolean }> = [];
     const auth = createGenericAcpAuth({
       harnessId,
       command: "my-acp",
       displayName: "My ACP",
+      onAuthChanged: (state) => {
+        authChanges.push({
+          ...(state.activeMethodId ? { activeMethodId: state.activeMethodId } : {}),
+          loggedOut: state.loggedOut,
+        });
+      },
       createConnection: (envOverrides) => {
         envOverridesSeen.push(envOverrides);
         const created = createInMemoryConnection({
@@ -825,6 +832,26 @@ describe("createGenericAcpAuth", () => {
       loginId: terminalStart.activeLogin!.loginId,
     });
     expect(terminalCancelled.activeLogin).toBeUndefined();
+
+    // 2b. When terminal login converges because the method disappeared from authMethods,
+    // auth succeeds without retaining the disappeared methodId as activeMethodId.
+    const terminalStart2 = await auth.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: "cli-login",
+    });
+    const savedMethods = authMethods;
+    authMethods = savedMethods.filter((method) => method.id !== "cli-login");
+    const terminalConverged = await auth.handle({
+      harnessId,
+      action: "loginStatus",
+      loginId: terminalStart2.activeLogin!.loginId,
+    });
+    expect(terminalConverged.authenticated).toBe(true);
+    expect(terminalConverged.activeLogin?.state).toBe("succeeded");
+    expect(authChanges.at(-1)).toEqual({ loggedOut: false });
+    expect(authChanges.at(-1)?.activeMethodId).toBeUndefined();
+    authMethods = savedMethods;
 
     // 3. Standard non-terminal authenticate method succeeds and reports removable=true (logout supported).
     const agentLogin = await auth.handle({

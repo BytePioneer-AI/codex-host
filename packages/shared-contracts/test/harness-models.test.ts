@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 
 import {
   catalogModelForRef,
@@ -24,6 +25,8 @@ import {
   threadThinkingSelectParamsSchema,
   threadOwnershipListParamsSchema,
   threadOwnershipListResultSchema,
+  wireHarnessInspection,
+  wireHistoryCapabilities,
 } from "@codexhost/shared-contracts";
 
 const firstRef = { id: "pi-model-v1.cHJvdmlkZXI6bW9kZWw" };
@@ -549,6 +552,39 @@ describe("Harness Model runtime contracts", () => {
         }).success,
       ).toBe(false);
     }
+
+    // Wire projection strips internal `liveOnly` so v0.71.0 strict clients can parse responses.
+    const v071StrictHistorySchema = z
+      .object({
+        fork: z.boolean(),
+        forkAcrossCwd: z.boolean(),
+        rollbackLastTurn: z.boolean(),
+      })
+      .strict();
+    const wireInspection = wireHarnessInspection(harnessInspectionSchema.parse(liveOnlyInspection));
+    expect(wireInspection.status).toBe("ready");
+    if (wireInspection.status === "ready") {
+      expect(v071StrictHistorySchema.parse(wireInspection.capabilities.history)).toEqual({
+        fork: false,
+        forkAcrossCwd: false,
+        rollbackLastTurn: false,
+      });
+      expect("liveOnly" in wireInspection.capabilities.history).toBe(false);
+    }
+    expect(
+      v071StrictHistorySchema.parse(
+        wireHistoryCapabilities({
+          fork: false,
+          forkAcrossCwd: false,
+          rollbackLastTurn: false,
+          liveOnly: true,
+        }),
+      ),
+    ).toEqual({
+      fork: false,
+      forkAcrossCwd: false,
+      rollbackLastTurn: false,
+    });
   });
 
   it("identifies concrete pre-session default models and excludes black-box or placeholder defaults", () => {

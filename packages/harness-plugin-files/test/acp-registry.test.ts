@@ -942,6 +942,40 @@ describe("AcpRegistryInstaller end-to-end", () => {
     expect(scriptText).toContain(
       path.join("versions", "0.4.2", "uv-tools", "kimi-cli", "bin", "python"),
     );
+
+    // Official registry `pkg@version` uvx syntax (e.g. minion-code@0.1.44) is normalized to
+    // PEP 508 `pkg==version` for `uv tool install` while preserving the registry targetSpec.
+    const minionAgent: AcpRegistryAgent = {
+      id: "minion-code",
+      name: "Minion Code",
+      version: "0.1.44",
+      distribution: {
+        uvx: {
+          package: "minion-code@0.1.44",
+          args: ["acp"],
+        },
+      },
+    };
+    const minionPlan = resolvePlatformTarget(minionAgent, { platform: "darwin", arch: "arm64" });
+    if (!minionPlan.supported) throw new Error("Expected supported minion-code plan");
+    const minionInvocations: AcpRegistryCommandInvocation[] = [];
+    const minionInstaller = new AcpRegistryInstaller({
+      dataDir,
+      platform: "darwin",
+      arch: "arm64",
+      environment: { PATH: "/usr/bin:/bin" },
+      commandRunner: async (invocation) => {
+        minionInvocations.push(invocation);
+        const uvBinDir = invocation.env.UV_TOOL_BIN_DIR!;
+        await writeFile(path.join(uvBinDir, "minion-code"), "#!/bin/sh\necho ok\n", {
+          mode: 0o755,
+        });
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    const minionResult = await minionInstaller.install(minionAgent, minionPlan.confirmation);
+    expect(minionInvocations[0]?.args).toEqual(["tool", "install", "--", "minion-code==0.1.44"]);
+    expect(minionResult.record.targetSpec).toBe("minion-code@0.1.44");
   });
 
   it("installs uv-bin symlinks directly in the final version directory without staging paths", async () => {

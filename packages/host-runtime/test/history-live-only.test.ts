@@ -506,15 +506,17 @@ describe("history.liveOnly runtime lifecycle", () => {
         code: LIVE_ONLY_SESSION_UNRECOVERABLE_ERROR.code,
       });
 
-      // Cold inspection still advertises liveOnly=true without waking any session.
+      // Cold inspection keeps `history` strictly v0.71.0-compatible (no `liveOnly` inside `history`)
+      // while still advertising `historyLiveOnly: true` at the top level without waking any session.
       writeRequest(restartedFixture.desktopInput, {
         id: 4,
         method: "codexhost/thread/inspect",
         params: { threadId },
       });
-      await expect(
-        restartedFixture.collector.waitFor((message) => requestId(message, 4)),
-      ).resolves.toMatchObject({
+      const coldInspectMessage = (await restartedFixture.collector.waitFor((message) =>
+        requestId(message, 4),
+      )) as { result: { history: Record<string, unknown>; historyLiveOnly?: boolean } };
+      expect(coldInspectMessage).toMatchObject({
         result: {
           owner: "external",
           harnessId: LIVE_ONLY_HARNESS_ID,
@@ -522,10 +524,29 @@ describe("history.liveOnly runtime lifecycle", () => {
             fork: false,
             forkAcrossCwd: false,
             rollbackLastTurn: false,
-            liveOnly: true,
           },
+          historyLiveOnly: true,
         },
       });
+      expect("liveOnly" in coldInspectMessage.result.history).toBe(false);
+
+      // `codexhost/harness/inspect` also strips `liveOnly` from `capabilities.history` on the wire
+      // so v0.71.0 strict clients can parse it without ZodError.
+      writeRequest(restartedFixture.desktopInput, {
+        id: 41,
+        method: "codexhost/harness/inspect",
+        params: { harnessId: LIVE_ONLY_HARNESS_ID },
+      });
+      const harnessInspectMessage = (await restartedFixture.collector.waitFor((message) =>
+        requestId(message, 41),
+      )) as { result: { status: string; capabilities: { history: Record<string, unknown> } } };
+      expect(harnessInspectMessage.result.status).toBe("ready");
+      expect(harnessInspectMessage.result.capabilities.history).toEqual({
+        fork: false,
+        forkAcrossCwd: false,
+        rollbackLastTurn: false,
+      });
+      expect("liveOnly" in harnessInspectMessage.result.capabilities.history).toBe(false);
 
       expect(restartedAdapter.openCalls).toHaveLength(0);
       expect(restartedAdapter.readSnapshotSpy).not.toHaveBeenCalled();

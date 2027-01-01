@@ -653,6 +653,27 @@ describe("Generic ACP full native capabilities end-to-end", () => {
 
     const disableRes = await adapter.disableProvider({ providerId: "anthropic" }, workspace);
     expect(disableRes.ok).toBe(true);
+
+    // 6. Configured or stale authMethodId no longer advertised by the agent is NOT sent to authenticate().
+    const vanishedAuthLog = path.join(workspace, "vanished-auth.jsonl");
+    const vanishedAuthAdapter = new GenericAcpAdapter({
+      config: {
+        id: "acp.vanished-auth",
+        command: process.execPath,
+        args: [FIXTURE_PATH, "--mode", "minimal", "--log", vanishedAuthLog],
+        authMethodId: "removed-terminal-method",
+      },
+      environment: process.env,
+    });
+    adapters.push(vanishedAuthAdapter);
+    const openedVanished = await vanishedAuthAdapter.open({ kind: "create", cwd: workspace });
+    expect(openedVanished.ok).toBe(true);
+    if (openedVanished.ok) {
+      await openedVanished.value.close();
+    }
+    const vanishedLogContent = readFileSync(vanishedAuthLog, "utf8");
+    expect(vanishedLogContent).toContain('"session/new"');
+    expect(vanishedLogContent).not.toContain('"authenticate"');
     const p3 = await adapter.listProviders(workspace);
     expect(p3.ok).toBe(true);
     if (p3.ok) {

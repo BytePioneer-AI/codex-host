@@ -235,7 +235,10 @@ export class GenericAcpAdapter implements HarnessAdapter {
     const preferredMethodId = this.#authState.loggedOut
       ? undefined
       : (this.#authState.activeMethodId ?? this.#config.authMethodId);
-    if (preferredMethodId) {
+    if (
+      preferredMethodId &&
+      connection.authMethods.some((method) => method.id === preferredMethodId)
+    ) {
       await connection.authenticate(preferredMethodId);
       this.auth.recordAuthenticated?.(preferredMethodId);
       this.#checkOpen();

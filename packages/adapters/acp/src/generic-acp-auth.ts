@@ -279,18 +279,20 @@ export function createGenericAcpAuth(options: GenericAcpAuthOptions): GenericAcp
     let activeAccountId: string | undefined;
     const accounts: HarnessAuthAccount[] = [];
 
-    if (!loggedOut && confirmedAuthenticated && activeMethodId) {
+    if (!loggedOut && confirmedAuthenticated) {
       authenticated = true;
-      activeAccountId = activeMethodId.slice(0, 256);
-      accounts.push({
-        id: activeAccountId,
-        label: (matchedActive?.name.trim() || provider || activeAccountId).slice(0, 320),
-        ...(provider ? { provider } : {}),
-        authKind: authKindFor(matchedActive),
-        active: true,
-        removable: probe.supportsLogout,
-        switchable: false,
-      });
+      if (activeMethodId || probe.supportsLogout) {
+        activeAccountId = (activeMethodId ?? "native").slice(0, 256);
+        accounts.push({
+          id: activeAccountId,
+          label: (matchedActive?.name.trim() || provider || activeAccountId).slice(0, 320),
+          ...(provider ? { provider } : {}),
+          authKind: authKindFor(matchedActive),
+          active: true,
+          removable: probe.supportsLogout,
+          switchable: false,
+        });
+      }
     } else if (!loggedOut && probe.authMethods.length === 0 && !errorMessage) {
       authenticated = true;
       if (probe.supportsLogout) {
@@ -336,7 +338,11 @@ export function createGenericAcpAuth(options: GenericAcpAuthOptions): GenericAcp
         );
         if (probe.authMethods.length === 0 || !stillNeedsMethod) {
           confirmedAuthenticated = true;
-          activeMethodId = effectiveLogin.methodId;
+          // The terminal auth method vanished because external login completed; do not retain
+          // a disappeared methodId as activeMethodId for future authenticate() calls.
+          if (activeMethodId === effectiveLogin.methodId) {
+            activeMethodId = undefined;
+          }
           loggedOut = false;
           effectiveLogin = {
             ...effectiveLogin,

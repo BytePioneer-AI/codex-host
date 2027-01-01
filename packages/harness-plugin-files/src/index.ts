@@ -125,6 +125,7 @@ export {
   AcpRegistryInstallError,
   AcpRegistryInstaller,
   buildSanitizedToolEnv,
+  normalizeUvxToolInstallSpec,
   type AcpRegistryCommandInvocation,
   type AcpRegistryCommandResult,
   type AcpRegistryCommandRunner,

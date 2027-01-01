@@ -349,6 +349,7 @@ import {
   jsonValueSchema,
   threadInspectionParamsSchema,
   threadInspectionSchema,
+  wireHarnessInspection,
   threadHandoffParamsSchema,
   type ThreadHandoffMetadata,
   type ThreadHandoffParams,
@@ -2894,9 +2895,7 @@ export class AppServerHost {
 
   async #applyHarnessEnablement(id: HarnessId, enabled: boolean): Promise<void> {
     if (enabled) {
-      if (this.#acpRegistry.isPendingRestart(id)) {
-        return;
-      }
+      if (this.#acpRegistry.isPendingRestart(id)) return;
       if (!this.#plugins?.adapters.has(id)) await this.#loadInstalledPlugins(() => undefined, id);
       const adapter = this.#plugins?.adapters.get(id);
       if (adapter) this.#externalAdapters.set(id, adapter);
@@ -9563,9 +9562,8 @@ export class AppServerHost {
         validated.data.capabilities.history,
       );
     }
-    await this.#writer.json(
-      rpcEnvelope(request, { result: jsonValueSchema.parse(validated.data) }),
-    );
+    const wire = wireHarnessInspection(validated.data);
+    await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(wire) }));
   }
 
   async #openHarnessWebUi(request: JsonRpcRequest): Promise<void> {
@@ -9754,7 +9752,10 @@ export class AppServerHost {
           : {}),
         ...(effectivePermissionModeId ? { effectivePermissionModeId } : {}),
         ...(sessionCatalog ? { catalog: sessionCatalog } : {}),
-        history: thread.session.capabilities.history,
+        ...liveOnly.wireThreadHistoryFields(
+          thread.session.capabilities.history,
+          liveOnly.isLiveOnlyThread(thread),
+        ),
         ...(thread.session.capabilities.nativeAutoTitle === true ? { nativeAutoTitle: true } : {}),
         ...roleFields,
         ...(threadUsage ? { usage: threadUsage } : {}),
@@ -9788,7 +9789,7 @@ export class AppServerHost {
       ...(effectiveModel ? { effectiveModel } : {}),
       ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),
       ...(effectivePermissionModeId ? { effectivePermissionModeId } : {}),
-      history,
+      ...liveOnly.wireThreadHistoryFields(history, location.record.historyLiveOnly),
       ...roleFields,
       ...(threadUsage ? { usage: threadUsage } : {}),
       ...(handoff ? { handoff } : {}),

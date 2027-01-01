@@ -240,6 +240,8 @@ describe("ACP Registry shared contracts", () => {
     expect(acpRegistryNpxPackageSpecSchema.safeParse("kimi-cli[acp]==0.4.2").success).toBe(false);
 
     expect(acpRegistryUvxPackageSpecSchema.safeParse("kimi-cli[acp]==0.4.2").success).toBe(true);
+    expect(acpRegistryUvxPackageSpecSchema.safeParse("minion-code@0.1.44").success).toBe(true);
+    expect(acpRegistryUvxPackageSpecSchema.safeParse("minion-code[acp]@0.1.44").success).toBe(true);
     expect(acpRegistryUvxPackageSpecSchema.safeParse("agent_pkg>=1.0,<2.0").success).toBe(true);
     expect(acpRegistryUvxPackageSpecSchema.safeParse("@google/gemini-cli@0.9.0").success).toBe(
       false,
@@ -247,12 +249,20 @@ describe("ACP Registry shared contracts", () => {
     expect(
       acpRegistryUvxPackageSpecSchema.safeParse("agent@https://evil.example/pkg.whl").success,
     ).toBe(false);
+    expect(
+      acpRegistryUvxPackageSpecSchema.safeParse("agent@git+https://evil.example/repo.git").success,
+    ).toBe(false);
+    expect(acpRegistryUvxPackageSpecSchema.safeParse("agent@file:///tmp/evil.whl").success).toBe(
+      false,
+    );
+    expect(acpRegistryUvxPackageSpecSchema.safeParse("agent@git+local").success).toBe(false);
   });
 
   it.each([
     "@google/gemini-cli@0.9.0",
     "my-agent@^1.2.3",
     "kimi-cli[acp]==0.4.2",
+    "minion-code@0.1.44",
     "agent_pkg>=1.0,<2.0",
   ])("accepts valid package spec %j", (pkg) => {
     expect(acpRegistryPackageTargetSchema.safeParse({ package: pkg }).success).toBe(true);

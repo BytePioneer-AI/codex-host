@@ -221,6 +221,21 @@ function defaultCommandRunner(
     };
 
     const escalateTermination = (error: AcpRegistryInstallError) => {
+      if (platform === "win32") {
+        // On Windows, sending SIGTERM first exits outer cmd.exe immediately and triggers `close`
+        // before the escalation timer fires, stranding child npm/uv processes. Terminate the
+        // entire process tree immediately while the root PID is still alive.
+        killCommandTree(child, "SIGKILL", detached, platform);
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        settleTimer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(error);
+        }, COMMAND_SETTLE_GRACE_MS);
+        return;
+      }
       killCommandTree(child, "SIGTERM", detached, platform);
       killTimer = setTimeout(() => {
         killCommandTree(child, "SIGKILL", detached, platform);
@@ -236,18 +251,17 @@ function defaultCommandRunner(
     };
 
     const onAbort = () => {
-      const abortError = new AcpRegistryInstallError("Installation command aborted", {
-        cause: signal?.reason,
-      });
-      escalateTermination(abortError);
-      if (!settled) {
-        settled = true;
-        cleanup();
-        killCommandTree(child, "SIGKILL", detached, platform);
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        reject(abortError);
-      }
+      if (settled) return;
+      settled = true;
+      cleanup();
+      killCommandTree(child, "SIGKILL", detached, platform);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      reject(
+        new AcpRegistryInstallError("Installation command aborted", {
+          cause: signal?.reason,
+        }),
+      );
     };
 
     const timer = setTimeout(() => {
@@ -492,6 +506,16 @@ async function writeJsonAtomic(filePath: string, payload: unknown): Promise<void
   } finally {
     await rm(temporary, { force: true });
   }
+}
+
+export function normalizeUvxToolInstallSpec(packageSpec: string): string {
+  const validated = acpRegistryUvxPackageSpecSchema.parse(packageSpec);
+  const atIndex = validated.indexOf("@");
+  if (atIndex === -1) return validated;
+  const namePart = validated.slice(0, atIndex);
+  const versionPart = validated.slice(atIndex + 1);
+  if (versionPart.toLowerCase() === "latest") return namePart;
+  return `${namePart}==${versionPart}`;
 }
 
 export class AcpRegistryInstaller {
@@ -869,7 +893,7 @@ export class AcpRegistryInstaller {
     installDir: string,
     options: AcpRegistryInstallOptions,
   ): Promise<string> {
-    const packageSpec = acpRegistryUvxPackageSpecSchema.parse(plan.targetSpec);
+    const packageSpec = normalizeUvxToolInstallSpec(plan.targetSpec);
     const uvToolDir = path.join(installDir, "uv-tools");
     const uvBinDir = path.join(installDir, "uv-bin");
     await mkdir(uvToolDir, { recursive: true, mode: 0o700 });

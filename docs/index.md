@@ -132,6 +132,12 @@
 | --- | --- |
 | [`harnesses/muse-app/muse-app-harness-integration.md`](harnesses/muse-app/muse-app-harness-integration.md) | Meta Muse（`muse.ai`）纯 Node 预装云端插件：HTTPS 控制面、`Noise_XX` 加密网关、多账号 Cookie/临时浏览器登录、Sentinel 出网审批、会话导入与无本地 `cwd` 边界；维护 `muse-app` Adapter 时阅读。 |
 
+### OpenAI Dots (`openai-dots`)
+
+| 文档 | 内容与阅读时机 |
+| --- | --- |
+| [`harnesses/openai-dots/openai-dots-harness-integration.md`](harnesses/openai-dots/openai-dots-harness-integration.md) | OpenAI Dots（`chatgpt.com/dots`）纯 Node 预装云端插件：只读复用本机 `$CODEX_HOME/auth.json`、固定云端模型、Calpico 房间与 Celsius 实时推送/自适应轮询、主 Dot 置顶导入及 WHAM 只读额度查询；维护 `openai-dots` Adapter 时阅读。 |
+
 ### OpenCode 与 Pi
 
 | 文档 | 内容与阅读时机 |

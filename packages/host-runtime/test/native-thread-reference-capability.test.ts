@@ -137,7 +137,12 @@ it("exposes only proven support through native Thread inspection", async () => {
     );
     await expect(host.collector.waitFor((message) => requestId(message, 900))).resolves.toEqual({
       id: 900,
-      result: { owner: "codex", locked: true, supportsThreadReferences: true },
+      result: {
+        owner: "codex",
+        locked: true,
+        supportsThreadReferences: true,
+        roleSnapshot: null,
+      },
     });
   } finally {
     await stopFixture(host);
@@ -164,7 +169,7 @@ it("releases queued ownership inspections after the optional read deadline", asy
     for (const id of [901, 902]) {
       await expect(host.collector.waitFor((message) => requestId(message, id))).resolves.toEqual({
         id,
-        result: { owner: "codex", locked: true },
+        result: { owner: "codex", locked: true, roleSnapshot: null },
       });
     }
   } finally {

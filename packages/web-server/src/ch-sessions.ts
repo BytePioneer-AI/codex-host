@@ -1748,7 +1748,7 @@ export class ChSessions {
       !view.thread.parentThreadId && view.thread.canAcceptDirectInput !== false,
     );
     await this.updateRecovery.projectResumableTurn(view);
-    view.log.setProjection("roleSnapshot", threadRole.of(view.thread, this.roleSnapshots));
+    threadRole.syncViewRole(id, view, this.roleSnapshots, this.rows, this.threads);
     if (view.ownerSnapshot) {
       this.handoffs.set(id, view.ownerSnapshot.handoff ?? null);
       view.log.setProjection(WEB_HANDOFF_PROJECTION, view.ownerSnapshot.handoff ?? null);

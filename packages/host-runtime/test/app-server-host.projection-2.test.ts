@@ -2920,7 +2920,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
     });
     await expect(fixture.collector.waitFor((message) => requestId(message, 41))).resolves.toEqual({
       id: 41,
-      result: { owner: "codex", locked: true },
+      result: { owner: "codex", locked: true, roleSnapshot: null },
     });
     writeRequest(fixture.desktopInput, {
       id: 42,
@@ -2960,7 +2960,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
       await expect(fixture.collector.waitFor((message) => requestId(message, 40))).resolves.toEqual(
         {
           id: 40,
-          result: { owner: "codex", locked: true },
+          result: { owner: "codex", locked: true, roleSnapshot: null },
         },
       );
       writeRequest(fixture.desktopInput, {
@@ -2971,7 +2971,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
       await expect(fixture.collector.waitFor((message) => requestId(message, 41))).resolves.toEqual(
         {
           id: 41,
-          result: { owner: "codex", locked: true },
+          result: { owner: "codex", locked: true, roleSnapshot: null },
         },
       );
       expect(officialWrite).not.toHaveBeenCalled();

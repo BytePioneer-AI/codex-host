@@ -381,7 +381,7 @@ export class DesktopControlRequests {
       return true;
     }
     if (isRoleMethod(request.method)) {
-      dispatchRoleRequest(this.#host, request);
+      await dispatchRoleRequest(this.#host, request);
       return true;
     }
     const method = request.method;

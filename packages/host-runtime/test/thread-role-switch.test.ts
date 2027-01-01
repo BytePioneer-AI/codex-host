@@ -20,15 +20,17 @@ import {
 import {
   RoleCompactionTracker,
   createHostThreadRoleSetter,
+  executeOfficialRoleRequest,
   prepareOfficialRoleTurnStart,
   roleClearInstructions,
   roleInstructions,
   roleSnapshot,
   roleSwitchInstructions,
   setThreadRoleInPlace,
+  syncQueuedOfficialTurnRole,
 } from "../src/role-threads.js";
-import { serializedThreadMethods } from "../src/desktop-request-queue.js";
-import { handleRoleRequest, roleRequestThreadId } from "../src/roles-host.js";
+import { DesktopRequestQueue, serializedThreadMethods } from "../src/desktop-request-queue.js";
+import { dispatchRoleRequest, handleRoleRequest, roleRequestThreadId } from "../src/roles-host.js";
 import { RoleStore } from "../src/role-store.js";
 
 const REVIEWER: AgentRole = {
@@ -441,5 +443,211 @@ describe("in-place thread role switching (#3445)", () => {
     await store.initialize();
     expect(store.getOfficialRoleOverride(threadId)).toBeUndefined();
     await store.close();
+  });
+
+  it("serializes setThread in DesktopRequestQueue so a subsequent turn/start waits for completion", async () => {
+    const queue = new DesktopRequestQueue();
+    const order: string[] = [];
+    let releaseRole!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseRole = resolve;
+    });
+    const setReq = {
+      jsonrpc: "2.0" as const,
+      id: 1,
+      method: "codexhost/roles/setThread",
+      params: { threadId: "thr-serial", roleSlug: REVIEWER.slug },
+    };
+    const p1 = queue.run("thr-serial", async () => {
+      await dispatchRoleRequest(
+        {
+          dispatchReply: () => {
+            throw new Error("setThread must await inline, not detach via dispatchReply");
+          },
+          writeJson: async () => {
+            order.push("setThread:done");
+          },
+          roles: {} as RoleStore,
+          onSetThreadRole: async () => {
+            order.push("setThread:start");
+            await gate;
+            return { ok: true, roleSnapshot: roleSnapshot(REVIEWER) };
+          },
+        },
+        setReq,
+      );
+    });
+    const p2 = queue.run("thr-serial", async () => {
+      order.push("turn/start");
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(order).toEqual(["setThread:start"]);
+    releaseRole();
+    await Promise.all([p1, p2]);
+    expect(order).toEqual(["setThread:start", "setThread:done", "turn/start"]);
+  });
+
+  it("applies official role overrides to thread/queue/add, pre-queued thread/queue/start, and strips queued replay", async () => {
+    const dir = await makeTempDir();
+    const store = new MappingStore({ directory: dir });
+    await store.initialize();
+    const repository = new ExternalThreadRepository(store);
+    const replay = new OfficialRoleReplay(dir, () => undefined);
+    const threadId = "thr_official_queue";
+    const roleMap = new Map<string, AgentRole>([
+      [REVIEWER.slug, REVIEWER],
+      [ARCHITECT.slug, ARCHITECT],
+    ]);
+    const compactions = new RoleCompactionTracker();
+    const setter = createHostThreadRoleSetter({
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      repository,
+      liveExternal: new Map(),
+      compactions,
+      onUpdated: () => undefined,
+    });
+
+    // 1. Switch role BEFORE queueing -> thread/queue/add injects Reviewer envelope and OfficialRoleReplay strips UI/history.
+    await setter({ threadId, roleSlug: REVIEWER.slug });
+    const sent: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const addResp = await executeOfficialRoleRequest({
+      method: "thread/queue/add",
+      params: { threadId, input: [{ type: "text", text: "Queued msg 1" }] },
+      options: null,
+      compactions,
+      repository,
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      request: async (method, params, _b, _id, receipt) => {
+        sent.push({ method, params: structuredClone(params) });
+        const resp = {
+          result: { queuedSubmission: { id: "q-1", input: structuredClone(params.input) } },
+        } as Record<string, unknown>;
+        await replay.response(method, params, resp as never, receipt);
+        return resp as never;
+      },
+    });
+    const sentAddText = (sent[0]?.params.input as Array<{ text: string }>)[0]?.text ?? "";
+    expect(sentAddText).toContain(roleInstructions(REVIEWER));
+    expect(sentAddText).toContain("Queued msg 1");
+    expect(
+      (addResp.result as { queuedSubmission: { input: Array<{ text: string }> } }).queuedSubmission
+        .input[0]?.text ?? "",
+    ).toBe("Queued msg 1");
+    expect(compactions.token(threadId)).toBe(0);
+
+    // Later auto-advanced turn/started strips the queued envelope and persists turn receipt.
+    const liveTurnParams = {
+      threadId,
+      turn: {
+        id: "turn-auto-1",
+        items: [{ type: "userMessage", content: [{ type: "text", text: sentAddText }] }],
+      },
+    };
+    expect(
+      await replay.notification("turn/started", liveTurnParams as never, () => undefined),
+    ).toBe(true);
+    expect(liveTurnParams.turn.items[0]?.content[0]?.text).toBe("Queued msg 1");
+
+    // 2. Pre-queued message (queued BEFORE role switch) gets updated via thread/queue/update before thread/queue/start!
+    await setter({ threadId, roleSlug: ARCHITECT.slug });
+    const queuedUpdates: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const synced = await syncQueuedOfficialTurnRole({
+      threadId,
+      queuedSubmissionId: "q-pre",
+      compactions,
+      repository,
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      requestOfficial: async (method, params, receipt) => {
+        queuedUpdates.push({ method, params: structuredClone(params) });
+        if (method === "thread/queue/list") {
+          return {
+            result: { data: [{ id: "q-pre", input: [{ type: "text", text: "Pre-queued text" }] }] },
+          } as never;
+        }
+        const resp = {
+          result: { queuedSubmission: { id: "q-pre", input: structuredClone(params.input) } },
+        } as never;
+        await replay.response(method, params, resp, receipt);
+        return resp;
+      },
+    });
+    expect(synced).toBe(true);
+    expect(queuedUpdates.map((u) => u.method)).toEqual([
+      "thread/queue/list",
+      "thread/queue/update",
+    ]);
+    const updatedText = (queuedUpdates[1]?.params.input as Array<{ text: string }>)[0]?.text ?? "";
+    expect(updatedText).toContain(roleSwitchInstructions(ARCHITECT));
+    expect(updatedText).toContain("Pre-queued text");
+    expect(compactions.token(threadId)).toBe(0);
+    await store.close();
+  });
+
+  it("handles post-delivery remove failure without losing clear semantics and allows retry after saveOfficialOverride failure", async () => {
+    const threadId = "thr_official_io_edges";
+    const roleMap = new Map<string, AgentRole>([[REVIEWER.slug, REVIEWER]]);
+    let snapshot: ReturnType<typeof roleSnapshot> | null = null;
+    let persistedOverride: { envelope: string; fresh: boolean } | undefined;
+    let failNextSave = true;
+    let failRemove = true;
+    const compactions = new RoleCompactionTracker();
+
+    const runSet = (roleSlug: string | null) =>
+      setThreadRoleInPlace({
+        threadId,
+        roleSlug,
+        getRole: async (slug) => roleMap.get(slug) ?? null,
+        findExternal: async () => null,
+        setExternalRole: async () => undefined,
+        getOfficialSnapshot: async () => snapshot,
+        replaceOfficialSnapshot: async (_id, next) => {
+          snapshot = next;
+        },
+        getOfficialOverride: () => persistedOverride,
+        saveOfficialOverride: async (_id, entry) => {
+          if (failNextSave) {
+            failNextSave = false;
+            throw new Error("ENOSPC");
+          }
+          persistedOverride = entry;
+        },
+        removeOfficialOverride: async () => {
+          if (failRemove) throw new Error("EIO");
+          persistedOverride = undefined;
+        },
+        compactions,
+        onUpdated: () => undefined,
+      });
+
+    // 1. If saveOfficialOverride fails, snapshot must NOT advance so retrying same slug succeeds.
+    await expect(runSet(REVIEWER.slug)).rejects.toThrow("ENOSPC");
+    expect(snapshot).toBeNull();
+    expect(await runSet(REVIEWER.slug)).toEqual({ ok: true, roleSnapshot: roleSnapshot(REVIEWER) });
+    expect(persistedOverride?.fresh).toBe(true);
+
+    // 2. Confirmed send clears compactions, but disk remove fails -> persistedOverride still has fresh:true on disk.
+    const prepared = await prepareOfficialRoleTurnStart({
+      method: "turn/start",
+      params: { threadId, input: [{ type: "text", text: "Hello" }] },
+      compactions,
+      getSnapshot: async () => snapshot,
+      getRole: async (slug) => roleMap.get(slug) ?? null,
+      getOfficialOverride: () => persistedOverride,
+      removeOfficialOverride: async () => {
+        if (failRemove) throw new Error("EIO");
+        persistedOverride = undefined;
+      },
+    });
+    expect(prepared?.params).toBeDefined();
+    compactions.clear(threadId, prepared?.token);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(persistedOverride?.fresh).toBe(true);
+    expect(compactions.wasOverrideDelivered(threadId)).toBe(true);
+
+    // Clearing the role now MUST treat Reviewer as already delivered and emit a clear envelope!
+    failRemove = false;
+    expect(await runSet(null)).toEqual({ ok: true, roleSnapshot: null });
+    expect(persistedOverride?.envelope).toBe(roleClearInstructions());
+    expect(persistedOverride?.fresh).toBe(false);
   });
 });

@@ -940,4 +940,53 @@ it("bypasses RemoteSessions generic route so codexhost/roles/setThread reaches W
   );
   assert.equal(peerEntry.row.roleSnapshot, undefined, "explicit null clears confirmed role");
   assert.equal(peerEntry.roleCleared, true);
+
+  // Stale in-flight snapshot read (started before role clear at rev 5) MUST NOT resurrect Role A.
+  const stalePeerEntry: {
+    row: { id: string; status: { type: "idle" }; turns: []; roleSnapshot?: ThreadRoleSnapshot };
+    roleCleared?: boolean;
+    peerRoleRevision?: number;
+    peerDetailRevision?: number;
+  } = {
+    row: { id: "peer-thr-9", status: { type: "idle" }, turns: [] },
+    roleCleared: true,
+    peerRoleRevision: 6,
+    peerDetailRevision: 6,
+  };
+  const viewProj: Array<{ key: string; value: unknown }> = [];
+  const staleView = {
+    thread: { id: "peer-thr-9", status: { type: "idle" }, turns: [], roleSnapshot: SNAPSHOT },
+    log: { setProjection: (key: string, value: unknown) => viewProj.push({ key, value }) },
+  };
+  applyPeerSnapshotRow(
+    stalePeerEntry as never,
+    { id: "peer-thr-9", status: { type: "idle" }, turns: [], roleSnapshot: SNAPSHOT } as never,
+    7,
+    5,
+    staleView as never,
+  );
+  assert.equal(stalePeerEntry.row.roleSnapshot, undefined);
+  assert.equal(stalePeerEntry.roleCleared, true);
+  assert.equal(stalePeerEntry.peerRoleRevision, 6);
+  assert.equal(staleView.thread.roleSnapshot, undefined);
+  assert.deepEqual(viewProj, [{ key: "roleSnapshot", value: null }]);
+
+  // threadRole.syncViewRole clears cached roleSnapshots when ownerSnapshot confirms roleSnapshot: null.
+  const viewRoleSnapshots = new Map<string, ThreadRoleSnapshot>([["thr-local", SNAPSHOT]]);
+  const viewRows = new Map<string, { id: string; roleSnapshot?: ThreadRoleSnapshot }>([
+    ["thr-local", { id: "thr-local", roleSnapshot: SNAPSHOT }],
+  ]);
+  const viewProjected: Array<{ key: string; value: unknown }> = [];
+  const syncedView = {
+    thread: { id: "thr-local" } as { id: string; roleSnapshot?: ThreadRoleSnapshot },
+    ownerSnapshot: { thread: { roleSnapshot: null } },
+    log: { setProjection: (key: string, value: unknown) => viewProjected.push({ key, value }) },
+  };
+  threadRole.syncViewRole("thr-local", syncedView as never, viewRoleSnapshots, viewRows as never, {
+    view: (id) => (id === "thr-local" ? (syncedView as never) : undefined),
+  });
+  assert.equal(viewRoleSnapshots.has("thr-local"), false);
+  assert.equal(viewRows.get("thr-local")?.roleSnapshot, undefined);
+  assert.equal(threadRole.of(syncedView.thread as never, viewRoleSnapshots), null);
+  assert.equal(viewProjected.at(-1)?.value, null);
 });

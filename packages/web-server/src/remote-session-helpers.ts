@@ -202,6 +202,13 @@ export function applyPeerInspectedRole<
   }
 }
 
+export function remoteRoleProjection(
+  role: ThreadRoleSnapshot | undefined,
+  roleCleared: boolean | undefined,
+): { readonly roleSnapshot?: ThreadRoleSnapshot | null } {
+  return role ? { roleSnapshot: role } : roleCleared ? { roleSnapshot: null } : {};
+}
+
 export function applyPeerSnapshotRow<
   TEntry extends {
     row: ChThread;
@@ -209,11 +216,29 @@ export function applyPeerSnapshotRow<
     peerRoleRevision?: number;
     peerDetailRevision?: number;
   },
->(entry: TEntry, snapshotRow: ChThreadWire, detailRevision: number): void {
+>(
+  entry: TEntry,
+  snapshotRow: ChThreadWire,
+  detailRevision: number,
+  readStartRevision = Infinity,
+  view?: {
+    readonly thread: ChThread;
+    readonly log: { setProjection(key: string, value: unknown): void };
+  },
+): void {
+  const priorRoleNewer = (entry.peerRoleRevision ?? 0) > readStartRevision;
   const explicitClear = snapshotRow.roleSnapshot === null;
   const hadRole = entry.row.roleSnapshot !== undefined;
-  entry.row = peerThreadRow(snapshotRow, entry);
+  entry.row = peerThreadRow(snapshotRow, entry, readStartRevision);
   entry.peerDetailRevision = detailRevision;
+  if (priorRoleNewer) {
+    if (view) {
+      if (entry.row.roleSnapshot) view.thread.roleSnapshot = entry.row.roleSnapshot;
+      else delete view.thread.roleSnapshot;
+      view.log.setProjection("roleSnapshot", entry.row.roleSnapshot ?? null);
+    }
+    return;
+  }
   if (entry.row.roleSnapshot) {
     delete entry.roleCleared;
     entry.peerRoleRevision = detailRevision;

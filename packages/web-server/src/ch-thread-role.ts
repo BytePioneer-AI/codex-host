@@ -106,6 +106,23 @@ export async function emitSummary(
   }
 }
 
+export function syncViewRole(
+  id: string,
+  view: RoleProjectionView & {
+    readonly ownerSnapshot?:
+      | { readonly thread: { readonly roleSnapshot?: ThreadRoleSnapshot | null | undefined } }
+      | undefined;
+  },
+  roleSnapshots: Map<string, ThreadRoleSnapshot>,
+  rows: Map<string, ChThread>,
+  threads: RoleViewLookup,
+): void {
+  if (view.ownerSnapshot !== undefined) {
+    syncInspected(id, view.ownerSnapshot.thread, roleSnapshots, rows, threads);
+  }
+  view.log.setProjection("roleSnapshot", of(view.thread, roleSnapshots));
+}
+
 export function syncAssignedThreadRole(
   target: ChThread,
   source: ChThread,

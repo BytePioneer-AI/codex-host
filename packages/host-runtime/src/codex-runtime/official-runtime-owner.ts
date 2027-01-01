@@ -64,6 +64,7 @@ interface Pending {
   method: string;
   params: JsonObject;
   turnStart?: PendingTurnStart;
+  receipt?: RoleInsertion;
   snapshotOrdinal?: number;
   finish(): void;
 }
@@ -592,6 +593,13 @@ export class OfficialRuntimeOwner {
       const snapshotOrdinal = this.#snapshotOrdinal(method, params);
       beforeSend?.();
       if (turnStart) client.pendingTurnStarts.add(turnStart);
+      if (
+        receipt &&
+        typeof params.threadId === "string" &&
+        (method === "thread/queue/add" || method === "thread/queue/update")
+      ) {
+        this.roleReplay?.stageQueued(params.threadId, receipt);
+      }
       response = await runtime.request(method, forwarded, waitForReply, onRequestId);
       if (
         !this.#clients.has(client) ||
@@ -649,11 +657,19 @@ export class OfficialRuntimeOwner {
           method,
           params,
           ...(turnStart ? { turnStart } : {}),
+          ...(receipt ? { receipt } : {}),
           ...(snapshotOrdinal !== undefined ? { snapshotOrdinal } : {}),
           finish,
         });
       }
       for (const listener of this.#clientRequestSentListeners) listener(method, params);
+      if (
+        receipt &&
+        typeof params.threadId === "string" &&
+        (method === "thread/queue/add" || method === "thread/queue/update")
+      ) {
+        this.roleReplay?.stageQueued(params.threadId, receipt);
+      }
       await runtime.send(value);
       if (!pendingKey) finish();
     } catch (error) {
@@ -845,7 +861,7 @@ export class OfficialRuntimeOwner {
             pending.method,
             pending.params,
             value,
-            pending.turnStart?.receipt,
+            pending.receipt ?? pending.turnStart?.receipt,
           );
         if (pending.turnStart) client.pendingTurnStarts.delete(pending.turnStart);
         const cleanup = this.#remember(

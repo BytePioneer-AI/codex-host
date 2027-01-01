@@ -1210,6 +1210,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       owner: "codex",
       locked: true,
       handoff: codexResult.handoff,
+      roleSnapshot: null,
     });
     expect(officialWriteSpy).not.toHaveBeenCalled();
 
@@ -1410,6 +1411,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       owner: "codex",
       locked: true,
       handoff: handoffResult.handoff,
+      roleSnapshot: null,
     });
     expect(guiWriteSpy).not.toHaveBeenCalled();
 
@@ -1489,6 +1491,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     expect(threadInspectionSchema.parse(offlineInspected.result)).toEqual({
       owner: "codex",
       locked: true,
+      roleSnapshot: null,
     });
   });
 
@@ -1905,6 +1908,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       owner: "codex",
       locked: true,
       handoff: extToCodex.handoff,
+      roleSnapshot: null,
     });
     const liveExtHistory = threadHandoffHistoryPageSchema.parse(
       (
@@ -2122,6 +2126,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     expect(threadInspectionSchema.parse(disconnectedInspectB.result)).toEqual({
       owner: "codex",
       locked: true,
+      roleSnapshot: null,
     });
   });
 
@@ -2304,6 +2309,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       expect(threadInspectionSchema.parse(degradedInspect.result)).toEqual({
         owner: "codex",
         locked: true,
+        roleSnapshot: null,
       });
     }
 

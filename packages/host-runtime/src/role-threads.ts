@@ -21,6 +21,12 @@ import { roleInsertion, type RoleInsertion } from "./codex-runtime/official-role
 export class RoleCompactionTracker {
   readonly #tokens = new Map<string, number>();
   readonly #overrides = new Map<string, { readonly envelope: string; readonly fresh: boolean }>();
+  /** Threads whose persisted override was confirmed sent even if disk cleanup is still pending. */
+  readonly #deliveredOverrides = new Set<string>();
+  readonly #pendingDesktopRoleOps = new Map<
+    unknown,
+    { readonly threadId: string; readonly token: number }
+  >();
   readonly #maxEntries: number;
   #nextToken = 0;
   #onOverrideCleared: ((threadId: string) => void) | undefined;
@@ -39,12 +45,14 @@ export class RoleCompactionTracker {
     this.#tokens.set(threadId, ++this.#nextToken);
     if (override !== undefined) {
       this.#overrides.set(threadId, override);
+      this.#deliveredOverrides.delete(threadId);
     }
     while (this.#tokens.size > this.#maxEntries) {
       const oldest = this.#tokens.keys().next().value;
       if (oldest === undefined) break;
       this.#tokens.delete(oldest);
       this.#overrides.delete(oldest);
+      this.#deliveredOverrides.delete(oldest);
     }
   }
 
@@ -56,18 +64,56 @@ export class RoleCompactionTracker {
     return this.#overrides.get(threadId);
   }
 
+  wasOverrideDelivered(threadId: string): boolean {
+    return this.#deliveredOverrides.has(threadId);
+  }
+
+  confirmOverrideRemoved(threadId: string): void {
+    this.#deliveredOverrides.delete(threadId);
+  }
+
   clear(threadId: string, expectedToken?: number): void {
     if (expectedToken === undefined || this.#tokens.get(threadId) === expectedToken) {
       const hadOverride = this.#overrides.delete(threadId);
       this.#tokens.delete(threadId);
-      if (hadOverride) this.#onOverrideCleared?.(threadId);
+      if (hadOverride) {
+        this.#deliveredOverrides.add(threadId);
+        this.#onOverrideCleared?.(threadId);
+      }
     }
   }
 
   delete(threadId: string): void {
     const hadOverride = this.#overrides.delete(threadId);
     this.#tokens.delete(threadId);
+    this.#deliveredOverrides.delete(threadId);
     if (hadOverride) this.#onOverrideCleared?.(threadId);
+  }
+
+  trackDesktopRoleOp(requestId: unknown, threadId: string, token: number): void {
+    if (requestId === undefined) return;
+    this.#pendingDesktopRoleOps.set(requestId, { threadId, token });
+  }
+
+  dropDesktopRoleOp(requestId: unknown): void {
+    this.#pendingDesktopRoleOps.delete(requestId);
+  }
+
+  clearPendingDesktopRoleOps(): void {
+    this.#pendingDesktopRoleOps.clear();
+  }
+
+  observeDesktopRoleReply(value: unknown): void {
+    if (typeof value !== "object" || value === null || Array.isArray(value) || !("id" in value))
+      return;
+    const id = (value as { id?: unknown }).id;
+    const pending = this.#pendingDesktopRoleOps.get(id);
+    if (!pending) return;
+    this.#pendingDesktopRoleOps.delete(id);
+    const error = (value as { error?: unknown }).error;
+    if (typeof error !== "object" || error === null) {
+      this.clear(pending.threadId, pending.token);
+    }
   }
 }
 
@@ -192,50 +238,65 @@ export interface PreparedOfficialRoleTurnStart {
   readonly params?: JsonObject | undefined;
 }
 
-export async function prepareOfficialRoleTurnStart(input: {
-  readonly method: string;
-  readonly params: JsonObject;
-  readonly compactions: RoleCompactionTracker;
-  readonly getSnapshot?: (threadId: string) => Promise<ThreadRoleSnapshot | null>;
-  readonly getRole?: (slug: string) => Promise<AgentRole | null>;
-  readonly getOfficialOverride?: (
+export interface OfficialRoleRepositoryAccess {
+  getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null>;
+  getOfficialRoleOverride?(
     threadId: string,
-  ) => { readonly envelope: string; readonly fresh: boolean } | undefined;
-  readonly removeOfficialOverride?: (threadId: string) => Promise<void>;
-  readonly repository?: {
-    getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null>;
-    getOfficialRoleOverride?(
-      threadId: string,
-    ): { readonly envelope: string; readonly fresh: boolean } | undefined;
-    removeOfficialRoleOverride?(threadId: string): Promise<void>;
-  };
-  readonly roles?: { get(slug: string): Promise<AgentRole | null> };
-}): Promise<PreparedOfficialRoleTurnStart | undefined> {
-  if (input.method !== "turn/start" || typeof input.params.threadId !== "string") return undefined;
-  const { threadId } = input.params;
+  ): { readonly envelope: string; readonly fresh: boolean } | undefined;
+  removeOfficialRoleOverride?(threadId: string): Promise<void>;
+}
+
+function bindSafeOverrideRemoval(
+  compactions: RoleCompactionTracker,
+  removeOverride: ((threadId: string) => Promise<void>) | undefined,
+): void {
+  if (!removeOverride) return;
+  compactions.bindOverrideClearHandler((id) => {
+    void removeOverride(id)
+      .then(() => compactions.confirmOverrideRemoved(id))
+      .catch(() => undefined);
+  });
+}
+
+async function resolvePendingOfficialRoleEnvelope(input: {
+  readonly threadId: string;
+  readonly compactions: RoleCompactionTracker;
+  readonly getSnapshot?: ((threadId: string) => Promise<ThreadRoleSnapshot | null>) | undefined;
+  readonly getRole?: ((slug: string) => Promise<AgentRole | null>) | undefined;
+  readonly getOfficialOverride?:
+    | ((threadId: string) => { readonly envelope: string; readonly fresh: boolean } | undefined)
+    | undefined;
+  readonly removeOfficialOverride?: ((threadId: string) => Promise<void>) | undefined;
+  readonly repository?: OfficialRoleRepositoryAccess | undefined;
+  readonly roles?: { get(slug: string): Promise<AgentRole | null> } | undefined;
+}): Promise<{ readonly token: number; readonly envelope: string } | undefined> {
+  const { threadId, compactions } = input;
   const removeOverride =
     input.removeOfficialOverride ??
     (input.repository?.removeOfficialRoleOverride
       ? (id: string) => input.repository!.removeOfficialRoleOverride!(id)
       : undefined);
-  if (removeOverride) {
-    input.compactions.bindOverrideClearHandler((id) => {
-      void removeOverride(id).catch(() => undefined);
-    });
-  }
+  bindSafeOverrideRemoval(compactions, removeOverride);
   const getOverride =
     input.getOfficialOverride ??
     (input.repository?.getOfficialRoleOverride
       ? (id: string) => input.repository!.getOfficialRoleOverride!(id)
       : undefined);
-  let token = input.compactions.token(threadId);
-  let override = input.compactions.override(threadId);
+  let token = compactions.token(threadId);
+  let override = compactions.override(threadId);
   if (override === undefined && getOverride) {
     const persisted = getOverride(threadId);
     if (persisted !== undefined) {
-      input.compactions.mark(threadId, persisted);
-      token = input.compactions.token(threadId);
-      override = persisted;
+      if (compactions.wasOverrideDelivered(threadId)) {
+        // Previous post-delivery disk removal failed; retry cleanup without re-delivering.
+        void removeOverride?.(threadId)
+          .then(() => compactions.confirmOverrideRemoved(threadId))
+          .catch(() => undefined);
+      } else {
+        compactions.mark(threadId, persisted);
+        token = compactions.token(threadId);
+        override = persisted;
+      }
     }
   }
   if (token === 0) return undefined;
@@ -248,18 +309,291 @@ export async function prepareOfficialRoleTurnStart(input: {
   } else {
     const snapshot = await getSnapshot(threadId);
     if (!snapshot) {
-      input.compactions.delete(threadId);
+      compactions.delete(threadId);
       return undefined;
     }
     envelope = await resolveCompactedRoleEnvelope(snapshot, getRole);
   }
   if (!envelope) {
-    input.compactions.clear(threadId, token);
+    compactions.clear(threadId, token);
     return undefined;
   }
+  return { token, envelope };
+}
+
+export async function prepareOfficialRoleTurnStart(input: {
+  readonly method: string;
+  readonly params: JsonObject;
+  readonly compactions: RoleCompactionTracker;
+  readonly getSnapshot?: (threadId: string) => Promise<ThreadRoleSnapshot | null>;
+  readonly getRole?: (slug: string) => Promise<AgentRole | null>;
+  readonly getOfficialOverride?: (
+    threadId: string,
+  ) => { readonly envelope: string; readonly fresh: boolean } | undefined;
+  readonly removeOfficialOverride?: (threadId: string) => Promise<void>;
+  readonly repository?: OfficialRoleRepositoryAccess;
+  readonly roles?: { get(slug: string): Promise<AgentRole | null> };
+}): Promise<PreparedOfficialRoleTurnStart | undefined> {
+  if (
+    (input.method !== "turn/start" && input.method !== "thread/queue/add") ||
+    typeof input.params.threadId !== "string"
+  ) {
+    return undefined;
+  }
+  const { threadId } = input.params;
+  const resolved = await resolvePendingOfficialRoleEnvelope({ ...input, threadId });
+  if (!resolved) return undefined;
   if (!Array.isArray(input.params.input)) return undefined;
-  const injection = prependRoleToTurnStartParams(input.params, envelope);
-  return { threadId, token, ...injection };
+  const injection = prependRoleToTurnStartParams(input.params, resolved.envelope);
+  return { threadId, token: resolved.token, ...injection };
+}
+
+/**
+ * Applies any pending official Role override/compaction envelope to an already-queued
+ * native Codex submission (either the target `queuedSubmissionId` or queue head) via
+ * `thread/queue/update`, clearing the pending override only once accepted.
+ */
+export async function syncQueuedOfficialTurnRole(input: {
+  readonly threadId: string;
+  readonly queuedSubmissionId?: string | undefined;
+  readonly compactions: RoleCompactionTracker;
+  readonly repository: OfficialRoleRepositoryAccess;
+  readonly roles: { get(slug: string): Promise<AgentRole | null> };
+  readonly requestOfficial: (
+    method: string,
+    params: JsonObject,
+    receipt?: RoleInsertion,
+  ) => Promise<JsonObject>;
+}): Promise<boolean> {
+  const resolved = await resolvePendingOfficialRoleEnvelope(input);
+  if (!resolved) return false;
+  const listReply = await input.requestOfficial("thread/queue/list", {
+    threadId: input.threadId,
+    limit: input.queuedSubmissionId ? 100 : 1,
+  });
+  const result =
+    typeof listReply.result === "object" &&
+    listReply.result !== null &&
+    !Array.isArray(listReply.result)
+      ? (listReply.result as JsonObject)
+      : undefined;
+  const entries = Array.isArray(result?.data) ? result.data : [];
+  const target = input.queuedSubmissionId
+    ? entries.find(
+        (entry): entry is JsonObject =>
+          typeof entry === "object" &&
+          entry !== null &&
+          !Array.isArray(entry) &&
+          entry.id === input.queuedSubmissionId,
+      )
+    : entries.find(
+        (entry): entry is JsonObject =>
+          typeof entry === "object" && entry !== null && !Array.isArray(entry),
+      );
+  if (!target || typeof target.id !== "string" || !Array.isArray(target.input)) return false;
+  const injection = prependRoleToTurnStartParams(
+    { threadId: input.threadId, input: target.input },
+    resolved.envelope,
+  );
+  if (!injection) return false;
+  const updated = await input.requestOfficial(
+    "thread/queue/update",
+    {
+      threadId: input.threadId,
+      queuedSubmissionId: target.id,
+      input: injection.params.input as JsonObject["input"],
+    },
+    injection.receipt,
+  );
+  if (typeof updated.error === "object" && updated.error !== null) return false;
+  input.compactions.clear(input.threadId, resolved.token);
+  return true;
+}
+
+/** Runs an official runtime RPC with Role override handling for `turn/start`, `thread/queue/add`, and `thread/queue/start`. */
+export async function executeOfficialRoleRequest(input: {
+  readonly method: string;
+  readonly params: JsonObject;
+  readonly options: JsonObject | null;
+  readonly compactions: RoleCompactionTracker;
+  readonly repository: OfficialRoleRepositoryAccess;
+  readonly roles: { get(slug: string): Promise<AgentRole | null> };
+  readonly request: (
+    method: string,
+    params: JsonObject,
+    beforeSend?: () => void,
+    onRequestId?: (id: string) => void,
+    receipt?: RoleInsertion,
+  ) => Promise<JsonObject>;
+  readonly beforeSend?: (() => void) | undefined;
+  readonly onRequestId?: ((id: string) => void) | undefined;
+}): Promise<JsonObject> {
+  const { method, params, options } = input;
+  if (method === "thread/queue/start" && typeof params.threadId === "string") {
+    await syncQueuedOfficialTurnRole({
+      threadId: params.threadId,
+      queuedSubmissionId:
+        typeof params.queuedSubmissionId === "string" ? params.queuedSubmissionId : undefined,
+      compactions: input.compactions,
+      repository: input.repository,
+      roles: input.roles,
+      requestOfficial: (m, p, receipt) => input.request(m, p, undefined, undefined, receipt),
+    }).catch(() => undefined);
+  }
+  const preparedRole = await prepareOfficialRoleTurnStart({
+    method,
+    params,
+    compactions: input.compactions,
+    repository: input.repository,
+    roles: input.roles,
+  });
+  const sentParams = preparedRole?.params ?? params;
+  const response = await input.request(
+    method,
+    options ? { ...sentParams, ...options } : sentParams,
+    input.beforeSend,
+    input.onRequestId,
+    preparedRole?.receipt,
+  );
+  if (preparedRole && !(typeof response.error === "object" && response.error !== null)) {
+    input.compactions.clear(preparedRole.threadId, preparedRole.token);
+  }
+  return response;
+}
+
+/** Applies official Role override injection/sync for Desktop-forwarded `turn/start` and queue RPCs. */
+export async function prepareDesktopOfficialRoleFrame(input: {
+  readonly request: JsonRpcRequest;
+  readonly frame: Buffer;
+  readonly parseFrame: (frame: Buffer) => unknown;
+  readonly encodeFrame: (value: JsonObject) => Buffer;
+  readonly compactions: RoleCompactionTracker;
+  readonly repository: OfficialRoleRepositoryAccess;
+  readonly roles: { get(slug: string): Promise<AgentRole | null> };
+  readonly pendingTurnStarts: ReadonlyMap<
+    unknown,
+    { roleCompaction?: { threadId: string; token: number } }
+  >;
+  readonly syncQueuedRole: (threadId: string, queuedSubmissionId?: string) => Promise<void>;
+}): Promise<{ readonly frame: Buffer; readonly receipt?: RoleInsertion }> {
+  const { request, frame } = input;
+  const rawParams =
+    typeof request.params === "object" && request.params !== null && !Array.isArray(request.params)
+      ? (request.params as JsonObject)
+      : undefined;
+  if (!rawParams || typeof rawParams.threadId !== "string") return { frame };
+  if (request.method === "thread/queue/start") {
+    await input.syncQueuedRole(
+      rawParams.threadId,
+      typeof rawParams.queuedSubmissionId === "string" ? rawParams.queuedSubmissionId : undefined,
+    );
+    return { frame };
+  }
+  if (request.method !== "turn/start" && request.method !== "thread/queue/add") return { frame };
+  const currentFrame = input.parseFrame(frame);
+  const currentObj =
+    typeof currentFrame === "object" && currentFrame !== null && !Array.isArray(currentFrame)
+      ? (currentFrame as JsonObject)
+      : undefined;
+  const currentParams =
+    currentObj &&
+    typeof currentObj.params === "object" &&
+    currentObj.params !== null &&
+    !Array.isArray(currentObj.params)
+      ? (currentObj.params as JsonObject)
+      : rawParams;
+  const preparedRole = await prepareOfficialRoleTurnStart({
+    method: request.method,
+    params: currentParams,
+    compactions: input.compactions,
+    repository: input.repository,
+    roles: input.roles,
+  });
+  let nextFrame = frame;
+  let receipt: RoleInsertion | undefined;
+  if (preparedRole?.params && currentObj) {
+    receipt = preparedRole.receipt;
+    nextFrame = input.encodeFrame({ ...currentObj, params: preparedRole.params });
+  }
+  if (preparedRole) {
+    const pending = input.pendingTurnStarts.get(request.id);
+    if (pending)
+      pending.roleCompaction = { threadId: preparedRole.threadId, token: preparedRole.token };
+    else
+      input.compactions.trackDesktopRoleOp(request.id, preparedRole.threadId, preparedRole.token);
+  }
+  return receipt ? { frame: nextFrame, receipt } : { frame: nextFrame };
+}
+
+/** Bundles official Role turn/queue helpers for `AppServerHost`. */
+export function createOfficialRoleBridge(deps: {
+  readonly externalOnly: boolean;
+  readonly compactions: RoleCompactionTracker;
+  readonly repository: OfficialRoleRepositoryAccess;
+  readonly roles: { get(slug: string): Promise<AgentRole | null> };
+  readonly isThreadLive: (threadId: string) => boolean;
+  readonly requestOfficial: (
+    method: string,
+    params: JsonObject,
+    beforeSend?: () => void,
+    onRequestId?: (id: string) => void,
+    receipt?: RoleInsertion,
+  ) => Promise<JsonObject>;
+  readonly parseFrame: (frame: Buffer) => unknown;
+  readonly encodeFrame: (value: JsonObject) => Buffer;
+  readonly pendingTurnStarts: ReadonlyMap<
+    unknown,
+    { roleCompaction?: { threadId: string; token: number } }
+  >;
+}) {
+  const syncQueued = async (
+    threadId: string,
+    queuedSubmissionId?: string,
+    onlyWhenLive = false,
+  ): Promise<void> => {
+    if (deps.externalOnly || (onlyWhenLive && !deps.isThreadLive(threadId))) return;
+    await syncQueuedOfficialTurnRole({
+      threadId,
+      queuedSubmissionId,
+      compactions: deps.compactions,
+      repository: deps.repository,
+      roles: deps.roles,
+      requestOfficial: (m, p, r) => deps.requestOfficial(m, p, undefined, undefined, r),
+    }).catch(() => undefined);
+  };
+  return {
+    syncQueued,
+    prepareDesktopFrame: (request: JsonRpcRequest, frame: Buffer) =>
+      prepareDesktopOfficialRoleFrame({
+        request,
+        frame,
+        parseFrame: deps.parseFrame,
+        encodeFrame: deps.encodeFrame,
+        compactions: deps.compactions,
+        repository: deps.repository,
+        roles: deps.roles,
+        pendingTurnStarts: deps.pendingTurnStarts,
+        syncQueuedRole: (id, qId) => syncQueued(id, qId, false),
+      }),
+    executeRequest: (
+      method: string,
+      params: JsonObject,
+      options: JsonObject | null,
+      beforeSend?: () => void,
+      onRequestId?: (id: string) => void,
+    ) =>
+      executeOfficialRoleRequest({
+        method,
+        params,
+        options,
+        compactions: deps.compactions,
+        repository: deps.repository,
+        roles: deps.roles,
+        request: deps.requestOfficial,
+        beforeSend,
+        onRequestId,
+      }),
+  };
 }
 
 export async function saveOfficialGroupRole(
@@ -523,6 +857,7 @@ export async function setThreadRoleInPlace(input: {
     entry: { readonly envelope: string; readonly fresh: boolean },
   ) => Promise<void>;
   readonly removeOfficialOverride?: (threadId: string) => Promise<void>;
+  readonly syncOfficialQueue?: (threadId: string) => Promise<void>;
   readonly compactions: RoleCompactionTracker;
   readonly onUpdated: (threadId: string) => void;
 }): Promise<
@@ -553,24 +888,41 @@ export async function setThreadRoleInPlace(input: {
   if (previous?.slug === nextSnapshot?.slug) {
     return { ok: true, roleSnapshot: previous };
   }
-  const existingOverride =
-    input.compactions.override(input.threadId) ?? input.getOfficialOverride?.(input.threadId);
+  const deliveredStaleOverride = input.compactions.wasOverrideDelivered(input.threadId);
+  const persistedOverride = deliveredStaleOverride
+    ? undefined
+    : input.getOfficialOverride?.(input.threadId);
+  const existingOverride = input.compactions.override(input.threadId) ?? persistedOverride;
   const hadDeliveredRole =
     existingOverride !== undefined ? !existingOverride.fresh : previous !== null;
   const envelope = resolvePendingRoleEnvelope(role, hadDeliveredRole);
-  await input.replaceOfficialSnapshot(input.threadId, nextSnapshot);
-  if (envelope !== null) {
-    const nextOverride = { envelope, fresh: !hadDeliveredRole };
+  const nextOverride = envelope !== null ? { envelope, fresh: !hadDeliveredRole } : null;
+  // Persist/remove the override BEFORE committing the snapshot so a failed override write
+  // never leaves the snapshot advanced and blocks a same-slug retry.
+  if (nextOverride !== null) {
     await input.saveOfficialOverride?.(input.threadId, nextOverride);
-    if (input.removeOfficialOverride) {
-      input.compactions.bindOverrideClearHandler((id) => {
-        void input.removeOfficialOverride!(id).catch(() => undefined);
-      });
-    }
-    input.compactions.mark(input.threadId, nextOverride);
   } else {
     await input.removeOfficialOverride?.(input.threadId);
+    input.compactions.confirmOverrideRemoved(input.threadId);
+  }
+  try {
+    await input.replaceOfficialSnapshot(input.threadId, nextSnapshot);
+  } catch (error) {
+    if (existingOverride) {
+      await input.saveOfficialOverride?.(input.threadId, existingOverride).catch(() => undefined);
+    } else if (nextOverride !== null) {
+      await input.removeOfficialOverride?.(input.threadId).catch(() => undefined);
+    }
+    throw error;
+  }
+  if (nextOverride !== null) {
+    bindSafeOverrideRemoval(input.compactions, input.removeOfficialOverride);
+    input.compactions.mark(input.threadId, nextOverride);
+  } else {
     input.compactions.delete(input.threadId);
+  }
+  if (input.syncOfficialQueue) {
+    await input.syncOfficialQueue(input.threadId).catch(() => undefined);
   }
   input.onUpdated(input.threadId);
   return { ok: true, roleSnapshot: nextSnapshot };
@@ -609,6 +961,7 @@ export function createHostThreadRoleSetter<
     get(id: string): { record: TRecord; thread: JsonObject } | undefined;
   };
   readonly compactions: RoleCompactionTracker;
+  readonly syncOfficialQueue?: (threadId: string) => Promise<void>;
   readonly onUpdated: (threadId: string) => void;
 }) {
   return ({
@@ -656,6 +1009,7 @@ export function createHostThreadRoleSetter<
             removeOfficialOverride: (id: string) => deps.repository.removeOfficialRoleOverride!(id),
           }
         : {}),
+      ...(deps.syncOfficialQueue ? { syncOfficialQueue: deps.syncOfficialQueue } : {}),
       compactions: deps.compactions,
       onUpdated: deps.onUpdated,
     });

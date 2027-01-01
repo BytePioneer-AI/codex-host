@@ -158,6 +158,7 @@ import {
   applyPeerInspectedRole,
   applyPeerSnapshotRow,
   applyRemoteThreadRoleSnapshot,
+  remoteRoleProjection,
   hasContentPartType,
   hasNonTextContentPart,
   hostsSchema,
@@ -2981,11 +2982,7 @@ export class RemoteSessions {
             officePreview: officePreviewSupported,
           },
           ...(harnessIdentity ? { harnessIdentity } : {}),
-          ...(role.success
-            ? { roleSnapshot: role.data }
-            : entry.roleCleared
-              ? { roleSnapshot: null }
-              : {}),
+          ...remoteRoleProjection(role.success ? role.data : undefined, entry.roleCleared),
           ...(entry.peerOwnershipAvailable && entry.peerTreeParent !== undefined
             ? { threadTreeParent: entry.peerTreeParent }
             : entry.hadPeerTreeParent
@@ -3341,6 +3338,7 @@ export class RemoteSessions {
       try {
         for (;;) {
           const passConfigurationRevision = current.configurationRevision;
+          const startRoleRevision = this.peerDetailRevision;
           let before = JSON.stringify(this.summary(id, current));
           const MAX_VIEW_REBUILDS = 4;
           let history: ChThreadHistory;
@@ -3455,6 +3453,8 @@ export class RemoteSessions {
               current,
               { ...snapshot.thread, turns: [] },
               ++this.peerDetailRevision,
+              startRoleRevision,
+              history,
             );
             if (current.row.status.type !== "active") delete current.peerInteractionsBootstrapped;
           }
@@ -3539,7 +3539,8 @@ export class RemoteSessions {
             }
             if (
               parsedConfig.success &&
-              (current.peerInspectRevision ?? 0) === startInspectRevision
+              (current.peerInspectRevision ?? 0) === startInspectRevision &&
+              (current.peerRoleRevision ?? 0) <= startRoleRevision
             ) {
               applyPeerInspectedRole(
                 current,

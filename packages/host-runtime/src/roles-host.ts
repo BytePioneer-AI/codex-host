@@ -73,23 +73,23 @@ export function dispatchRoleRequest(
       | undefined;
   },
   request: JsonRpcRequest,
-): void {
-  host.dispatchReply(
-    request,
-    async () => {
-      await host.writeJson(
-        await handleRoleRequest(
-          request,
-          host.roles,
-          host.roleCatalog,
-          host.notifyRolesChanged,
-          host.onRolesSummaryRefresh,
-          host.onSetThreadRole,
-        ),
-      );
-    },
-    roleRequestThreadId(request),
-  );
+): Promise<void> | void {
+  const run = async (): Promise<void> => {
+    await host.writeJson(
+      await handleRoleRequest(
+        request,
+        host.roles,
+        host.roleCatalog,
+        host.notifyRolesChanged,
+        host.onRolesSummaryRefresh,
+        host.onSetThreadRole,
+      ),
+    );
+  };
+  // `setThread` is already running inside the outer per-thread queue + reply guard;
+  // returning its promise keeps subsequent same-thread requests (e.g. `turn/start`) waiting.
+  if (request.method === ROLES_SET_THREAD_METHOD) return run();
+  host.dispatchReply(request, run);
 }
 
 export function createRoleHost(options: {

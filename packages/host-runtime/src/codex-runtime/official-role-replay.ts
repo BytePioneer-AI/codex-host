@@ -30,6 +30,8 @@ export function roleInsertion(sent: string, original?: string): RoleInsertion {
 
 /** Native history remains untouched. Keep only small, per-Turn receipts outside the rollout. */
 export class OfficialRoleReplay {
+  readonly #queuedReceipts = new Map<string, RoleInsertion>();
+
   constructor(
     private readonly home: string,
     private readonly diagnose: (error: unknown) => void,
@@ -39,7 +41,15 @@ export class OfficialRoleReplay {
     return path.join(this.home, "official-role-replay", digest(threadId));
   }
 
+  #queuedKey(threadId: string, hash: string) {
+    return `${threadId}\0${hash}`;
+  }
+
   async forget(threadId: string) {
+    const prefix = `${threadId}\0`;
+    for (const key of this.#queuedReceipts.keys()) {
+      if (key.startsWith(prefix)) this.#queuedReceipts.delete(key);
+    }
     await rm(this.#directory(threadId), { recursive: true, force: true }).catch(this.diagnose);
   }
 
@@ -56,16 +66,36 @@ export class OfficialRoleReplay {
     }
   }
 
-  async #read(threadId: string, turnId: string): Promise<RoleInsertion | undefined> {
+  stageQueued(threadId: string, receipt: RoleInsertion): void {
+    this.#queuedReceipts.set(this.#queuedKey(threadId, receipt.sha256), receipt);
+    if (this.#queuedReceipts.size > 256) {
+      const oldest = this.#queuedReceipts.keys().next().value;
+      if (oldest !== undefined) this.#queuedReceipts.delete(oldest);
+    }
+  }
+
+  async saveQueued(threadId: string, receipt: RoleInsertion) {
+    this.stageQueued(threadId, receipt);
+    const directory = this.#directory(threadId);
     try {
-      const data = JSON.parse(
-        await readFile(path.join(this.#directory(threadId), digest(turnId)), "utf8"),
-      );
+      await mkdir(directory, { recursive: true });
+      await writeFile(path.join(directory, `q-${receipt.sha256}`), JSON.stringify(receipt), {
+        mode: 0o600,
+      });
+    } catch (error) {
+      this.diagnose(error);
+    }
+  }
+
+  async #readFile(filePath: string): Promise<RoleInsertion | undefined> {
+    try {
+      const data = JSON.parse(await readFile(filePath, "utf8"));
       if (
         Number.isSafeInteger(data.offset) &&
         data.offset >= 0 &&
         Number.isSafeInteger(data.length) &&
         data.length > 0 &&
+        typeof data.sha256 === "string" &&
         typeof data.standalone === "boolean"
       )
         return data;
@@ -73,6 +103,45 @@ export class OfficialRoleReplay {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.diagnose(error);
     }
     return undefined;
+  }
+
+  async #read(threadId: string, turnId: string): Promise<RoleInsertion | undefined> {
+    return this.#readFile(path.join(this.#directory(threadId), digest(turnId)));
+  }
+
+  async #readQueued(threadId: string, hash: string): Promise<RoleInsertion | undefined> {
+    const key = this.#queuedKey(threadId, hash);
+    const cached = this.#queuedReceipts.get(key);
+    if (cached) return cached;
+    const loaded = await this.#readFile(path.join(this.#directory(threadId), `q-${hash}`));
+    if (loaded) this.#queuedReceipts.set(key, loaded);
+    return loaded;
+  }
+
+  #applyReceipt(content: unknown[], index: number, part: JsonObject, receipt: RoleInsertion): void {
+    if (receipt.standalone) content.splice(index, 1);
+    else
+      part.text =
+        (part.text as string).slice(0, receipt.offset) +
+        (part.text as string).slice(receipt.offset + receipt.length);
+  }
+
+  async #stripSubmission(
+    threadId: string,
+    submission: unknown,
+    receipt?: RoleInsertion,
+  ): Promise<boolean> {
+    if (!object(submission) || !Array.isArray(submission.input)) return false;
+    const index = submission.input.findIndex((part) => object(part) && part.type === "text");
+    const part = submission.input[index];
+    if (!object(part) || typeof part.text !== "string" || !part.text.includes("<codexhost_role "))
+      return false;
+    const hash = digest(part.text);
+    const matched = receipt?.sha256 === hash ? receipt : await this.#readQueued(threadId, hash);
+    if (!matched || hash !== matched.sha256 || matched.offset + matched.length > part.text.length)
+      return false;
+    this.#applyReceipt(submission.input, index, part, matched);
+    return true;
   }
 
   // Work on decoded native output only, before the client receives it. A live item
@@ -95,13 +164,17 @@ export class OfficialRoleReplay {
     if (!object(part) || typeof part.text !== "string" || !part.text.includes("<codexhost_role "))
       return false;
     const hash = digest(part.text);
-    const receipt = pending?.(hash) ?? (await this.#read(threadId, turnId));
+    let receipt = pending?.(hash) ?? (await this.#read(threadId, turnId));
+    if (!receipt) {
+      const queued = await this.#readQueued(threadId, hash);
+      if (queued) {
+        receipt = queued;
+        await this.save(threadId, turnId, queued);
+      }
+    }
     if (!receipt || hash !== receipt.sha256 || receipt.offset + receipt.length > part.text.length)
       return false;
-    if (receipt.standalone) item.content.splice(index, 1);
-    else
-      part.text =
-        part.text.slice(0, receipt.offset) + part.text.slice(receipt.offset + receipt.length);
+    this.#applyReceipt(item.content, index, part, receipt);
     return true;
   }
 
@@ -145,6 +218,20 @@ export class OfficialRoleReplay {
     ) {
       await this.save(threadId, result.turn.id, receipt);
       return this.#turn(threadId, result.turn, () => receipt);
+    }
+    if (method === "thread/queue/add" || method === "thread/queue/update") {
+      if (receipt) await this.saveQueued(threadId, receipt);
+      return this.#stripSubmission(threadId, result.queuedSubmission, receipt);
+    }
+    if (method === "thread/queue/start" && object(result.turn)) {
+      return this.#turn(threadId, result.turn);
+    }
+    if (method === "thread/queue/list" && Array.isArray(result.data)) {
+      let changed = false;
+      for (const entry of result.data) {
+        if (await this.#stripSubmission(threadId, entry)) changed = true;
+      }
+      return changed;
     }
     let changed = false;
     if (method === "thread/items/list" && Array.isArray(result.data)) {

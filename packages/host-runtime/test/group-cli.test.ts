@@ -206,6 +206,18 @@ it("recovers versioned public assignments without waking or approving", async ()
     expect(JSON.parse(restored.output).tasks).toMatchObject([
       { status: "submitted", version: 3, evidenceSeq: 2 },
     ]);
+    const text = await cli(
+      {
+        CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+        CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, members[0]!.threadId),
+      },
+      ["group", "task", roomId, "--format", "text"],
+    );
+    expect(text.code, text.error).toBe(0);
+    expect(text.output).toContain(`roomId: ${roomId}\n`);
+    expect(text.output).toContain("tasks.0.status: submitted\n");
+    expect(text.output).toContain("tasks.0.evidenceSeq: 2\n");
+    expect(text.output).toContain("summary.leader: 1\n");
     expect((await task(0, "accept", 3)).code).toBe(0);
     expect(JSON.parse((await run(1, "task", roomId)).output).summary.accepted).toBe(1);
   } finally {

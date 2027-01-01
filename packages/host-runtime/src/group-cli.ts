@@ -60,6 +60,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { parseDelegationArguments, parseDelegationTurnRange } from "./delegation-cli-options.js";
 import { resolveCliTextInput } from "./delegation-cli-text-input.js";
+import { fields as textFields } from "./delegation-cli-text.js";
 import { DelegationControlError, type DelegationCallerAuthContext } from "./delegation-types.js";
 import { LOCAL_CLI_CLIENT_NAME } from "./external-clients.js";
 import type { GroupRoomHost } from "./group-room-host.js";
@@ -700,7 +701,7 @@ export async function runGroupCli(input: {
       action !== undefined ? GROUP_CLI_TASK_UPDATE : GROUP_CLI_TASKS,
       params,
     );
-    return renderOutput(format, result, JSON.stringify(result, null, 2));
+    return renderOutput(format, result, format === "text" ? textFields(result).join("\n") : "");
   }
 
   if (input.command === "list") {

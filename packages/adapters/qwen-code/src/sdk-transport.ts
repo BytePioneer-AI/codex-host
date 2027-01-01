@@ -257,11 +257,14 @@ export class QwenCodeSdkTransport {
   }
 
   async inspect(): Promise<{ models: unknown }> {
-    await this.#start({ kind: "create", permissionMode: "default" as HarnessPermissionModeId });
+    const { consumed } = await this.#start({
+      kind: "create",
+      permissionMode: "default" as HarnessPermissionModeId,
+    });
     try {
       return { models: await this.#models() };
     } finally {
-      await this.close();
+      await this.#close(consumed);
     }
   }
 
@@ -333,7 +336,11 @@ export class QwenCodeSdkTransport {
     await this.#query.interrupt();
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    return this.#close();
+  }
+
+  async #close(inspection?: Promise<void>): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
     const query = this.#query;
@@ -345,12 +352,31 @@ export class QwenCodeSdkTransport {
     const active = this.#active;
     this.#active = null;
     active?.resolve({ status: "cancelled" });
+    // The CLI can still be initializing extensions after it reports the Model catalog.
+    // On Windows, killing that process can leave the next Session waiting on its lock.
+    if (query && inspection) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        query.endInput();
+        await Promise.race([
+          inspection,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, 1_500);
+            timer.unref?.();
+          }),
+        ]);
+      } catch {
+        // A failed Query may already have closed its input.
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    }
     await query?.close().catch(() => undefined);
     abortController?.abort();
     input?.fail(new Error("Qwen Code SDK input closed"));
   }
 
-  async #start(input: QwenCodeOpenInput): Promise<void> {
+  async #start(input: QwenCodeOpenInput): Promise<{ consumed: Promise<void> }> {
     if (this.#query || this.#closed)
       throw new Error("Qwen Code SDK Transport cannot be opened twice");
     const resumeSessionId = input.kind === "resume" ? input.sessionId : undefined;
@@ -411,6 +437,7 @@ export class QwenCodeSdkTransport {
         );
       }
       this.#sessionId = initializedSessionId;
+      return { consumed: consume };
     } catch (error) {
       await this.close();
       throw classifyError(error);

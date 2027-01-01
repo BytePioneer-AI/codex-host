@@ -1,5 +1,8 @@
-blank_issues_enabled: true
+blank_issues_enabled: false
 contact_links:
-  - name: Telegram Community
+  - name: 微信交流群与社区 · Community & WeChat Group
+    url: https://chost.dev/community
+    about: 加入微信交流群、获取最新群二维码或联系作者拉群。/ Join our WeChat group and community hub.
+  - name: Telegram 交流群 · Telegram Community
     url: https://t.me/codexhost_ai
-    about: Join our Telegram group (@codexhost_ai) for live discussion, setup help, and updates.
+    about: 加入 Telegram 交流群（@codexhost_ai）实时讨论与获取更新。/ Join our Telegram group (@codexhost_ai) for live discussion and updates.

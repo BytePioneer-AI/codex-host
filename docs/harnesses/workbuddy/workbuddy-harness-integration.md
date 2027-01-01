@@ -71,7 +71,7 @@ WorkBuddy 与 WorkBuddy CN 内置 CLI 在未登录时仍能完成 ACP `initializ
 
 直接运行内置 CLI 时，其内部默认值可能回退到 `~/.codebuddy`。插件不会沿用这一跨产品默认值：它只把所选发行的数据根覆盖（`WORKBUDDY_CONFIG_DIR` / `WORKBUDDYCN_CONFIG_DIR`）视为用户选择；没有该值时，各平台都使用所选发行的根（国际版 `~/.workbuddy-ai`，国内版 `~/.workbuddy`），随后强制传给子进程的 `WORKBUDDY_CONFIG_DIR` 与 `CODEBUDDY_CONFIG_DIR` 指向同一 WorkBuddy 根。这样即使普通 CodeBuddy 配置了自己的 `CODEBUDDY_CONFIG_DIR`，WorkBuddy 的历史、认证和设置也不会泄漏到该目录。WorkBuddy CLI 负责认证、原生设置、工具和 MCP 配置；codexhost 不保存、复制或推断其凭据。
 
-WorkBuddy CN 5.13.1 将登录文件迁移到国内版数据根下的 `auth/workbuddy-desktop.info`。启动国内版内置 CLI 时，若调用方没有指定 `CODEBUDDY_AUTH_FILE_PATH`，插件按产品快照相同的目录、文件类型和权限规则检查登录文件，仅向子进程传入路径。登录文件缺失但同名的 `.migrated` 或 `.logged-out` 标记通过检查时，仍传入新路径，避免退出登录后重新读取旧目录。没有迁移迹象时保留 CLI 默认行为。国际版和独立 CLI 不自动设置此变量。
+WorkBuddy CN 5.13.1 将登录文件迁移到国内版数据根下的 `auth/workbuddy-desktop.info`，WorkBuddy AI 5.13.4 同样迁移到国际版数据根下的 `auth/workbuddy-desktop-ai.info`。启动任一版本的内置 CLI 时，若调用方没有指定 `CODEBUDDY_AUTH_FILE_PATH`，插件按产品快照相同的目录、文件类型和权限规则检查登录文件，仅向子进程传入路径。登录文件缺失但同名的 `.migrated` 或 `.logged-out` 标记通过检查时，仍传入新路径，避免退出登录后重新读取旧目录。没有迁移迹象时保留 CLI 默认行为。独立 CLI 不自动设置此变量。
 
 新版内置 CLI 的独立 ACP 启动不会自行初始化加密凭据读取能力。对于应用内置入口，插件先在同一个 WorkBuddy Electron 进程中调用其 `electron_browser_workbuddy_storage` 原生绑定，再通过内置 CLI 的 credential bootstrap 接收器初始化字段加密。密钥按原生 `normalizeAtRestKeyPayload` 规则规范化，只在该进程内存与本次随机管道中传递；不写入参数、环境变量或文件，也不由 Host 解密、复制登录 Token。CLI 随后按自己的认证逻辑读取已有登录文件。完整的受管 bootstrap 环境保持原样；已有 socket、Token 或 Session ID 配置时，要求加密策略与四项通信配置均非空，否则在加载 CLI 前明确报错。`disabled` 策略交给原生 CLI；`fields`、`required` 或空策略执行字段加密引导；旧应用没有该原生绑定时继续原有启动流程。
 

@@ -56,9 +56,14 @@ export function revealDraftSelection(scrollRef: RefObject<HTMLDivElement | null>
  * Focus the borrowed editor and reveal its restored selection.
  * @param editor - the Session-owned editor.
  * @param revealSelection - reveal the selection after the editor restores it.
+ * @param placement - optional caret placement (`"end"` moves the caret to the end of the draft).
  */
-export function focusDraftEditor(editor: DraftEditorHandle, revealSelection: () => void): void {
-  editor.focus();
+export function focusDraftEditor(
+  editor: DraftEditorHandle,
+  revealSelection: () => void,
+  placement?: "end",
+): void {
+  editor.focus(placement);
   revealSelection();
 }
 

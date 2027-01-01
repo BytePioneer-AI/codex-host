@@ -549,8 +549,15 @@ describe("GroupComposer focus preservation", () => {
       dropDisabledButtonFocusToBody(sendBtn);
     });
     await renderComposer({ room: roomB, draftStore, onSend, useRoomKey: false });
-    expect(document.activeElement).toBe(document.body);
+    expect(document.activeElement).toBe(textarea);
+    expect(textarea.selectionStart).toBe("Line 1\nLine 2\nLine 3".length);
+    expect(textarea.selectionEnd).toBe("Line 1\nLine 2\nLine 3".length);
     expect(textarea.style.height).toBe("96px");
+
+    await act(async () => {
+      textarea.blur();
+    });
+    expect(document.activeElement).toBe(document.body);
 
     await act(async () => {
       requireItem(flights[3], "room switch flight").resolve();
@@ -788,5 +795,44 @@ describe("GroupComposer focus preservation", () => {
       });
       draftStore.dispose();
     }
+  });
+
+  it("auto-focuses to the end of the draft on desktop mount and room switch, but skips mobile/coarse pointers", async () => {
+    const draftStore = new GroupComposerDraftStore();
+    const roomA = makeRoom("room-auto-a");
+    const roomB = makeRoom("room-auto-b");
+    draftStore.updateDraft(roomA.roomId, { text: "Draft in A", spans: [] });
+    draftStore.updateDraft(roomB.roomId, { text: "Longer draft in B", spans: [] });
+
+    await renderComposer({ room: roomA, draftStore, onSend: async () => {}, useRoomKey: false });
+    const textarea = requireItem(
+      container.querySelector<HTMLTextAreaElement>("textarea"),
+      "textarea",
+    );
+    expect(document.activeElement).toBe(textarea);
+    expect(textarea.selectionStart).toBe("Draft in A".length);
+    expect(textarea.selectionEnd).toBe("Draft in A".length);
+
+    // Move caret to middle of room A and blur before switching to room B.
+    await act(async () => {
+      textarea.setSelectionRange(2, 2);
+      textarea.blur();
+    });
+    expect(document.activeElement).toBe(document.body);
+
+    await renderComposer({ room: roomB, draftStore, onSend: async () => {}, useRoomKey: false });
+    expect(document.activeElement).toBe(textarea);
+    expect(textarea.selectionStart).toBe("Longer draft in B".length);
+    expect(textarea.selectionEnd).toBe("Longer draft in B".length);
+
+    // On coarse-pointer/mobile surfaces, switching rooms must not auto-focus (avoids raising IME).
+    await act(async () => {
+      textarea.blur();
+    });
+    mockMatchMedia((query) => query === "(pointer: coarse)");
+    await renderComposer({ room: roomA, draftStore, onSend: async () => {}, useRoomKey: false });
+    expect(document.activeElement).toBe(document.body);
+
+    draftStore.dispose();
   });
 });

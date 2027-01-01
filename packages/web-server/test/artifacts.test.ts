@@ -256,22 +256,27 @@ describe("ch-artifacts 1:1 and Group stream projection", () => {
 describe("serveArtifactExport HTTP security headers and rendering", () => {
   it("exports md and sanitized offline html with mandatory non-executing attachment headers", async () => {
     const artifactId = "art_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const csv = "城市,数量\n北京,42\n</script><script>alert(9)</script>,1";
     const localHost = {
-      request: (async (method: string) => {
+      request: (async (method: string, params: { version?: number }) => {
+        const data = params.version === 2;
+        const version = data ? 2 : 1;
+        const path = data ? "sales.csv" : "document.md";
+        const mediaType = data ? "text/csv" : "text/markdown";
         if (method === ARTIFACTS_GET_METHOD) {
           return {
             artifact: {
               id: artifactId,
-              kind: "document",
+              kind: data ? "data" : "document",
               title: "Architecture / Notes <v1>",
               excerpt: "Summary",
-              entryPath: "document.md",
+              entryPath: path,
               projectPath: null,
               originThreadId: null,
               originRoomId: null,
               sourceUiCardId: null,
               workspaceSyncPath: null,
-              headVersion: 1,
+              headVersion: version,
               fileCount: 1,
               totalBytes: 42,
               createdAt: "2026-06-01T10:00:00.000Z",
@@ -279,7 +284,7 @@ describe("serveArtifactExport HTTP security headers and rendering", () => {
               deletedAt: null,
             },
             version: {
-              version: 1,
+              version,
               authorKind: "agent",
               authorId: null,
               note: null,
@@ -290,9 +295,9 @@ describe("serveArtifactExport HTTP security headers and rendering", () => {
             },
             files: [
               {
-                path: "document.md",
+                path,
                 sha256: "a".repeat(64),
-                mediaType: "text/markdown",
+                mediaType,
                 byteLength: 42,
               },
             ],
@@ -301,14 +306,15 @@ describe("serveArtifactExport HTTP security headers and rendering", () => {
         if (method === ARTIFACTS_READ_FILE_METHOD) {
           return {
             artifactId,
-            version: 1,
-            path: "document.md",
+            version,
+            path,
             sha256: "a".repeat(64),
-            mediaType: "text/markdown",
+            mediaType,
             byteLength: 42,
-            encoding: "utf8",
-            content:
-              "# Hello\n\n<script>alert(1)</script> [click](javascript:alert(2)) [safe](https://example.com)\n",
+            encoding: data ? "base64" : "utf8",
+            content: data
+              ? Buffer.from(csv).toString("base64")
+              : "# Hello\n\n<script>alert(1)</script> [click](javascript:alert(2)) [safe](https://example.com)\n",
             truncated: false,
           };
         }
@@ -355,6 +361,21 @@ describe("serveArtifactExport HTTP security headers and rendering", () => {
       assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/u);
       assert.doesNotMatch(html, /javascript:/u);
       assert.match(html, /href="https:\/\/example\.com"/u);
+
+      const dataResp = await fetch(
+        `http://127.0.0.1:${port}/api/artifacts/${artifactId}/export?version=2&format=html`,
+      );
+      assert.equal(dataResp.status, 200);
+      assert.equal(dataResp.headers.get("content-security-policy"), "sandbox; default-src 'none'");
+      const table = await dataResp.text();
+      assert.match(table, /id="btn-dl"/u);
+      assert.ok(
+        table.includes(
+          `href="data:application/octet-stream;base64,${Buffer.from(csv).toString("base64")}"`,
+        ),
+      );
+      assert.match(table, /download="sales.csv"/u);
+      assert.doesNotMatch(table, /<script>alert\(9\)<\/script>/u);
 
       const offlinePeerResp = await fetch(
         `http://127.0.0.1:${port}/api/artifacts/${artifactId}/export?format=md&hostId=remote-peer:missing`,

@@ -115,6 +115,21 @@ export function buildExportMenuItems(
       }
     : null;
 
+  const html: MenuEntry = {
+    id: "export-html",
+    label: t("action.exportHtml"),
+    value: ".html",
+    icon: createElement(UiIcon, { icon: BrowserWindowIcon, size: 14 }),
+    disabled: exporting,
+  };
+  const png: MenuEntry = {
+    id: "export-png",
+    label: t("action.exportPng"),
+    value: ".png",
+    icon: createElement(UiIcon, { icon: GalleryMinimalisticIcon, size: 14 }),
+    disabled: exporting,
+  };
+
   if (kind === "diagram") {
     const items: MenuEntry[] = [...localOpenPrefix, heading];
     if (isExcalidrawPath(entryPath)) {
@@ -142,13 +157,8 @@ export function buildExportMenuItems(
         icon: createElement(UiIcon, { icon: GalleryIcon, size: 14 }),
         disabled: exporting,
       },
-      {
-        id: "export-png",
-        label: t("action.exportPng"),
-        value: ".png",
-        icon: createElement(UiIcon, { icon: GalleryMinimalisticIcon, size: 14 }),
-        disabled: exporting,
-      },
+      png,
+      html,
     );
     if (bindWorkspaceEntry !== null) {
       items.push({ type: "separator", id: "sep-export-actions" }, bindWorkspaceEntry);
@@ -160,6 +170,7 @@ export function buildExportMenuItems(
     const items: MenuEntry[] = [
       ...localOpenPrefix,
       heading,
+      html,
       {
         id: "export-zip",
         label: t("action.exportZip"),
@@ -188,6 +199,19 @@ export function buildExportMenuItems(
         disabled: exporting,
       },
     ];
+    if (kind === "data" && ext !== ".xls") items.push(html);
+    if (kind === "image") {
+      if (ext === ".jpg" || ext === ".jpeg" || ext === ".webp") items.push(png);
+      if (ext === ".png" || ext === ".webp") {
+        items.push({
+          id: "export-jpg",
+          label: t("action.exportJpg"),
+          value: ".jpg",
+          icon: createElement(UiIcon, { icon: GalleryIcon, size: 14 }),
+          disabled: exporting,
+        });
+      }
+    }
     if (bindWorkspaceEntry !== null) {
       items.push({ type: "separator", id: "sep-export-actions" }, bindWorkspaceEntry);
     }
@@ -218,13 +242,7 @@ export function buildExportMenuItems(
       icon: createElement(UiIcon, { icon: FileIcon, size: 14 }),
       disabled: exporting,
     },
-    {
-      id: "export-html",
-      label: t("action.exportHtml"),
-      value: ".html",
-      icon: createElement(UiIcon, { icon: BrowserWindowIcon, size: 14 }),
-      disabled: exporting,
-    },
+    html,
     { type: "separator", id: "sep-export-actions" },
     ...(bindWorkspaceEntry !== null ? [bindWorkspaceEntry] : []),
     {

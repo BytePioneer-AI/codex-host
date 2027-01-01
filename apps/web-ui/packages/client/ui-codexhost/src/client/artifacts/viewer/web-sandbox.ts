@@ -115,21 +115,7 @@ function serializeThemeVars(vars: Readonly<Record<string, string>>): string {
     .join("");
 }
 
-function buildArtifactBridgeScript(
-  mountGeneration: number,
-  initialTheme: ArtifactWebThemeSnapshot,
-): string {
-  const cfg = escapeInlineJson({
-    hostChannel: ARTIFACT_WEB_HOST_CHANNEL,
-    frameChannel: ARTIFACT_WEB_FRAME_CHANNEL,
-    mountGeneration,
-    initialTheme,
-  });
-  return `<script>(function(){
-var cfg=${cfg};
-var pickMode=false;
-var hoverBox=null;
-(function installOpaqueSandboxShims(){
+const OPAQUE_SANDBOX_SHIMS = `(function installOpaqueSandboxShims(){
   try{
     var hp=window.History&&window.History.prototype;
     ["pushState","replaceState"].forEach(function(m){
@@ -182,6 +168,26 @@ var hoverBox=null;
     }catch(__){}
   }
 })();
+`;
+
+function buildArtifactBridgeScript(
+  mountGeneration: number | null,
+  initialTheme: ArtifactWebThemeSnapshot,
+): string {
+  if (mountGeneration === null) {
+    return `<script>${OPAQUE_SANDBOX_SHIMS}document.documentElement.setAttribute("data-theme",${escapeInlineJson(initialTheme.colorScheme)});</script>`;
+  }
+  const cfg = escapeInlineJson({
+    hostChannel: ARTIFACT_WEB_HOST_CHANNEL,
+    frameChannel: ARTIFACT_WEB_FRAME_CHANNEL,
+    mountGeneration,
+    initialTheme,
+  });
+  return `<script>(function(){
+var cfg=${cfg};
+var pickMode=false;
+var hoverBox=null;
+${OPAQUE_SANDBOX_SHIMS}
 function post(type,extra){
   try{
     var msg={channel:cfg.frameChannel,mountGeneration:cfg.mountGeneration,type:type};
@@ -357,7 +363,7 @@ function findRealOpenTagEndIndex(html: string, targetTag: "head" | "html"): numb
 /** Inject strict CSP, host theme vars, and artifact bridge into an HTML string before bundling. */
 export function injectArtifactWebHead(
   rawHtml: string,
-  mountGeneration: number,
+  mountGeneration: number | null,
   initialTheme: ArtifactWebThemeSnapshot,
 ): string {
   const varsCss = serializeThemeVars(initialTheme.vars);
@@ -531,7 +537,8 @@ async function inlineHtmlRelativeMedia(
 export async function buildArtifactWebSrcDoc(options: {
   readonly entryHtmlBytes: Uint8Array<ArrayBuffer>;
   readonly entryPath: string;
-  readonly mountGeneration: number;
+  /** Standalone downloads have no parent Host to communicate with. */
+  readonly mountGeneration: number | null;
   readonly initialTheme: ArtifactWebThemeSnapshot;
   readonly readRelativeFile: (
     resolvedPath: string,
@@ -592,7 +599,7 @@ export async function buildArtifactWebSrcDoc(options: {
     }
     return {
       absolutePath: resolved,
-      version: String(options.mountGeneration),
+      version: String(options.mountGeneration ?? "offline"),
       bytes: data.byteLength,
       offset: 0,
       data,

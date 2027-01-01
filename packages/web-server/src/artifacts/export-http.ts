@@ -21,6 +21,7 @@ import {
 } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "../ch-host-client.ts";
 import { RpcError } from "../transport.ts";
+import { renderDataArtifactHtml } from "./share-data-html.ts";
 
 export const ARTIFACT_EXPORT_PREFIX = "/api/artifacts/";
 
@@ -427,32 +428,40 @@ export async function serveArtifactExport(
     return;
   }
 
-  if (format === "zip") {
-    let rawDetail: unknown;
-    try {
-      rawDetail = await targetHost.request(ARTIFACTS_GET_METHOD, {
-        artifactId,
-        ...(version !== undefined ? { version } : {}),
-      });
-    } catch (error) {
-      if (isNotFoundError(error)) {
-        response.writeHead(404, EXPORT_SECURITY_HEADERS).end();
-        return;
-      }
-      if (isHostUnavailableError(error)) {
-        response.writeHead(503, EXPORT_SECURITY_HEADERS).end();
-        return;
-      }
-      response.writeHead(502, EXPORT_SECURITY_HEADERS).end();
+  let rawDetail: unknown;
+  try {
+    rawDetail = await targetHost.request(ARTIFACTS_GET_METHOD, {
+      artifactId,
+      ...(version !== undefined ? { version } : {}),
+    });
+  } catch (error) {
+    if (isNotFoundError(error)) {
+      response.writeHead(404, EXPORT_SECURITY_HEADERS).end();
       return;
     }
+    if (isHostUnavailableError(error)) {
+      response.writeHead(503, EXPORT_SECURITY_HEADERS).end();
+      return;
+    }
+    response.writeHead(502, EXPORT_SECURITY_HEADERS).end();
+    return;
+  }
 
-    const parsedDetail = artifactDetailSchema.safeParse(rawDetail);
-    if (!parsedDetail.success) {
-      response.writeHead(502, EXPORT_SECURITY_HEADERS).end();
-      return;
-    }
-    const detail = parsedDetail.data;
+  const parsedDetail = artifactDetailSchema.safeParse(rawDetail);
+  if (!parsedDetail.success) {
+    response.writeHead(502, EXPORT_SECURITY_HEADERS).end();
+    return;
+  }
+  const detail = parsedDetail.data;
+  if (
+    detail.artifact.id !== artifactId ||
+    (version !== undefined && version !== detail.version.version)
+  ) {
+    response.writeHead(502, EXPORT_SECURITY_HEADERS).end();
+    return;
+  }
+
+  if (format === "zip") {
     if (
       detail.files.length === 0 ||
       detail.files.length > ARTIFACT_VERSION_MAX_FILES ||
@@ -521,21 +530,15 @@ export async function serveArtifactExport(
     return;
   }
 
-  let rawDetail: unknown;
+  const dataHtml = format === "html" && detail.artifact.kind === "data";
   let rawFile: unknown;
   try {
-    [rawDetail, rawFile] = await Promise.all([
-      targetHost.request(ARTIFACTS_GET_METHOD, {
-        artifactId,
-        ...(version !== undefined ? { version } : {}),
-      }),
-      targetHost.request(ARTIFACTS_READ_FILE_METHOD, {
-        artifactId,
-        ...(version !== undefined ? { version } : {}),
-        encoding: "utf8",
-        limit: ARTIFACT_DISK_FILE_MAX_BYTES,
-      }),
-    ]);
+    rawFile = await targetHost.request(ARTIFACTS_READ_FILE_METHOD, {
+      artifactId,
+      version: detail.version.version,
+      encoding: dataHtml ? "base64" : "utf8",
+      limit: ARTIFACT_DISK_FILE_MAX_BYTES,
+    });
   } catch (error) {
     if (isNotFoundError(error)) {
       response.writeHead(404, EXPORT_SECURITY_HEADERS).end();
@@ -549,19 +552,32 @@ export async function serveArtifactExport(
     return;
   }
 
-  const parsedDetail = artifactDetailSchema.safeParse(rawDetail);
   const parsedFile = artifactReadFileResultSchema.safeParse(rawFile);
-  if (!parsedDetail.success || !parsedFile.success || parsedFile.data.encoding !== "utf8") {
+  if (
+    !parsedFile.success ||
+    parsedFile.data.truncated ||
+    parsedFile.data.artifactId !== artifactId ||
+    parsedFile.data.version !== detail.version.version ||
+    (!dataHtml && parsedFile.data.encoding !== "utf8")
+  ) {
     response.writeHead(502, EXPORT_SECURITY_HEADERS).end();
     return;
   }
 
-  const payload =
-    format === "md"
-      ? parsedFile.data.content
-      : renderMarkdownToOfflineHtml(parsedDetail.data.artifact.title, parsedFile.data.content);
+  const file = parsedFile.data;
+  const { title } = detail.artifact;
+  const payload = dataHtml
+    ? renderDataArtifactHtml({
+        title,
+        entryPath: file.path,
+        mediaType: file.mediaType,
+        bytes: Buffer.from(file.content, file.encoding),
+      })
+    : format === "md"
+      ? file.content
+      : renderMarkdownToOfflineHtml(title, file.content);
   const buffer = Buffer.from(payload, "utf8");
-  const filename = sanitizeExportFilename(parsedDetail.data.artifact.title, artifactId, format);
+  const filename = sanitizeExportFilename(title, artifactId, format);
 
   response
     .writeHead(200, {

@@ -7,12 +7,7 @@ import type {
   ArtifactDiffResult,
   ArtifactVersionSummary,
 } from "@codexhost/shared-contracts/artifacts";
-import {
-  Button,
-  Skeleton,
-  usePresenceExit,
-  type MermaidImage,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, Skeleton, usePresenceExit } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { MarkdownHeading } from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/markdown-toc";
 import {
   artifactsStore,
@@ -96,7 +91,6 @@ export interface ArtifactViewerStageProps {
   readonly activeRightRail: "history" | "comments" | null;
   readonly onCloseHistory: () => void;
   readonly onCloseComments: () => void;
-  readonly onRenderedImageChange: (image: MermaidImage | null) => void;
   readonly onNotify: (text: string, tone?: "success") => void;
   readonly t: ArtifactsTranslate;
 }
@@ -154,7 +148,6 @@ export function ArtifactViewerStage({
   activeRightRail,
   onCloseHistory,
   onCloseComments,
-  onRenderedImageChange,
   onNotify,
   t,
 }: ArtifactViewerStageProps): ReactNode {
@@ -326,7 +319,6 @@ export function ArtifactViewerStage({
                     onSelectComment={onSelectComment}
                     onCreateComment={onCreateComment}
                     onCreateAndSendComment={onCreateAndSendComment}
-                    onRenderedImageChange={onRenderedImageChange}
                     onNotify={onNotify}
                     t={t}
                   />

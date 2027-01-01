@@ -16,6 +16,7 @@
   "action.exportDocx": "Word document",
   "action.exportExcalidraw": "Excalidraw whiteboard",
   "action.exportHtml": "Offline HTML",
+  "action.exportJpg": "JPEG image (white background)",
   "action.exportMd": "Markdown",
   "action.exportMmd": "Mermaid source",
   "action.exportPdf": "PDF (Print)",

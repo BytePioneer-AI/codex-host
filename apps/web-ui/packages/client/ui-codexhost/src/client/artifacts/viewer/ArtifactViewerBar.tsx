@@ -96,7 +96,7 @@ export interface ArtifactViewerBarProps {
   readonly onExportZip: () => void;
   readonly onExportDiagramMmd: () => void;
   readonly onExportDiagramSvg: () => void;
-  readonly onExportDiagramPng: () => void;
+  readonly onExportRaster: (format: "png" | "jpg") => void;
   readonly onDownloadOriginal?: (() => void) | undefined;
   readonly onDelete: () => void;
   readonly t: ArtifactsTranslate;
@@ -156,7 +156,7 @@ export function ArtifactViewerBar({
   onExportZip,
   onExportDiagramMmd,
   onExportDiagramSvg,
-  onExportDiagramPng,
+  onExportRaster,
   onDownloadOriginal,
   onDelete,
   t,
@@ -294,7 +294,8 @@ export function ArtifactViewerBar({
     else if (id === "export-zip") onExportZip();
     else if (id === "export-mmd") onExportDiagramMmd();
     else if (id === "export-svg") onExportDiagramSvg();
-    else if (id === "export-png") onExportDiagramPng();
+    else if (id === "export-png") onExportRaster("png");
+    else if (id === "export-jpg") onExportRaster("jpg");
     else if (id === "download-original") onDownloadOriginal?.();
     else if (id === "bind-workspace") onBindWorkspace?.();
   };

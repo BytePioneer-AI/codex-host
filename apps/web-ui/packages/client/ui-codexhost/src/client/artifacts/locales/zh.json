@@ -16,6 +16,7 @@
   "action.exportDocx": "Word 文档",
   "action.exportExcalidraw": "Excalidraw 白板",
   "action.exportHtml": "离线网页",
+  "action.exportJpg": "JPEG 图片（白底）",
   "action.exportMd": "Markdown",
   "action.exportMmd": "Mermaid 源码",
   "action.exportPdf": "PDF 文档",

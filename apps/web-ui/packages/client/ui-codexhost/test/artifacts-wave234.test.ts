@@ -149,6 +149,12 @@ describe("Wave 1 polish & Wave 2 sandbox / diagram / promote", () => {
     expect(injected).toContain("replaceState");
     expect(injected).toContain("localStorage");
     expect(injected).toContain('document,"cookie"');
+
+    const standalone = injectArtifactWebHead(html, null, { colorScheme: "light", vars: {} });
+    expect(standalone).toContain("connect-src 'none'");
+    expect(standalone).toContain("localStorage");
+    expect(standalone).not.toContain("parent.postMessage");
+    expect(standalone).not.toContain("codexhost-artifact-host");
   });
 
   it("resolves safe relative paths and rejects traversal or external URLs", () => {
@@ -464,6 +470,7 @@ describe("Wave 3 annotations batching & workspace sync", () => {
       "export-mmd",
       "export-svg",
       "export-png",
+      "export-html",
       "sep-export-actions",
       "bind-workspace",
     ]);
@@ -472,6 +479,7 @@ describe("Wave 3 annotations batching & workspace sync", () => {
       ".mmd",
       ".svg",
       ".png",
+      ".html",
       undefined,
       "codex-host",
     ]);
@@ -484,6 +492,7 @@ describe("Wave 3 annotations batching & workspace sync", () => {
     const webExport = buildExportMenuItems("web", "index.html", false, t);
     expect(webExport.map((item) => ("value" in item ? item.value : undefined))).toEqual([
       undefined,
+      ".html",
       ".zip",
     ]);
 
@@ -493,6 +502,7 @@ describe("Wave 3 annotations batching & workspace sync", () => {
     });
     expect(webExportBindable.map((item) => item.id)).toEqual([
       "export-heading",
+      "export-html",
       "export-zip",
       "sep-export-actions",
       "bind-workspace",
@@ -528,15 +538,31 @@ describe("Wave 3 annotations batching & workspace sync", () => {
     const pdfExport = buildExportMenuItems("document", "report.pdf", false, t);
     expect(pdfExport.map((item) => item.id)).toEqual(["export-heading", "download-original"]);
     const csvExport = buildExportMenuItems("data", "metrics.csv", false, t);
-    expect(csvExport.map((item) => item.id)).toEqual(["export-heading", "download-original"]);
+    expect(csvExport.map((item) => item.id)).toEqual([
+      "export-heading",
+      "download-original",
+      "export-html",
+    ]);
     const imgExport = buildExportMenuItems("image", "shot.png", false, t);
-    expect(imgExport.map((item) => item.id)).toEqual(["export-heading", "download-original"]);
+    expect(imgExport.map((item) => item.id)).toEqual([
+      "export-heading",
+      "download-original",
+      "export-jpg",
+    ]);
+    expect(
+      buildExportMenuItems("image", "photo.jpeg", true, t).find((item) => item.id === "export-png"),
+    ).toMatchObject({ value: ".png", disabled: true });
+    expect(buildExportMenuItems("image", "motion.gif", false, t).map((item) => item.id)).toEqual([
+      "export-heading",
+      "download-original",
+    ]);
     const excalidrawExport = buildExportMenuItems("diagram", "board.excalidraw", false, t);
     expect(excalidrawExport.map((item) => item.id)).toEqual([
       "export-heading",
       "download-original",
       "export-svg",
       "export-png",
+      "export-html",
     ]);
 
     const mergePrompt = buildWorkspaceMergePrompt({

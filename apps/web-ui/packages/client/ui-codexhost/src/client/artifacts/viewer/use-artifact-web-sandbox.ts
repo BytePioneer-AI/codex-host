@@ -38,11 +38,11 @@ interface PackedWebVersion {
   readonly resolvedEntry: string;
 }
 
-async function packArtifactWebVersion(options: {
+export async function packArtifactWebVersion(options: {
   readonly artifactId: string;
   readonly version: number;
   readonly entryPath: string;
-  readonly mountGeneration: number;
+  readonly mountGeneration: number | null;
   readonly hostId?: string | undefined;
   readonly signal: AbortSignal;
 }): Promise<PackedWebVersion> {
@@ -55,6 +55,7 @@ async function packArtifactWebVersion(options: {
     hostId,
     signal,
   });
+  if (entryFile.truncated) throw new Error("Incomplete web artifact entry");
   const entryBytes = decodeArtifactFileBytes(entryFile);
   const srcDoc = await buildArtifactWebSrcDoc({
     entryHtmlBytes: entryBytes,
@@ -69,6 +70,7 @@ async function packArtifactWebVersion(options: {
         hostId,
         signal: sig,
       });
+      if (fileRes.truncated) throw new Error("Incomplete web artifact asset");
       return decodeArtifactFileBytes(fileRes);
     },
   });

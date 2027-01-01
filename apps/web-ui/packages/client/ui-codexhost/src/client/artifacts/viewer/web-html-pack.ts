@@ -32,7 +32,10 @@ export function decodeText(data: Uint8Array<ArrayBuffer>): string {
 
 /** Encode Unicode text as base64 UTF-8 for embedding into the iframe bootstrap script. */
 export function encodeText(text: string): string {
-  const bytes = new TextEncoder().encode(text);
+  return encodeBytes(new TextEncoder().encode(text));
+}
+
+export function encodeBytes(bytes: Uint8Array): string {
   const chunks: string[] = [];
   for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_BYTES) {
     chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + BASE64_CHUNK_BYTES)));

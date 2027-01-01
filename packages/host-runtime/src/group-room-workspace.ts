@@ -1,5 +1,11 @@
-import type { GroupMember, GroupRoom } from "@codexhost/shared-contracts";
-import { isLinkedGitWorktreeOf } from "./delegation-worktree.js";
+import { stat } from "node:fs/promises";
+import path from "node:path";
+import type { GroupMember, GroupRoom, GroupsInspectCwdResult } from "@codexhost/shared-contracts";
+import {
+  canAutoInitGitDirectory,
+  inspectGitWorkingTree,
+  isLinkedGitWorktreeOf,
+} from "./delegation-worktree.js";
 
 /**
  * Pre-`cwdPinned` room-created local seats stored their initial explicit cwd on the member.
@@ -46,4 +52,52 @@ export async function resolveGroupMemberWorkspaceCwd(
     return member.cwd ?? currentCwd ?? room.defaultCwd;
   }
   return room.defaultCwd;
+}
+
+/** Check whether `cwd` exists as an accessible directory and inspect its Git/worktree capabilities. */
+export async function inspectGroupWorkspaceCwd(
+  cwd: string,
+  options?: {
+    readonly ceilingDirectory?: string | undefined;
+    readonly environment?: NodeJS.ProcessEnv | undefined;
+  },
+): Promise<GroupsInspectCwdResult> {
+  if (!path.isAbsolute(cwd)) {
+    return {
+      exists: false,
+      isGitRepo: false,
+      hasCommits: false,
+      hasHeadCommit: false,
+      autoInitGitSupported: false,
+    };
+  }
+  let exists = false;
+  try {
+    exists = (await stat(cwd)).isDirectory();
+  } catch {
+    exists = false;
+  }
+  if (!exists) {
+    return {
+      exists: false,
+      isGitRepo: false,
+      hasCommits: false,
+      hasHeadCommit: false,
+      autoInitGitSupported: false,
+    };
+  }
+  const [inspection, autoInitGitSupported] = await Promise.all([
+    inspectGitWorkingTree(cwd, { ceilingDirectory: options?.ceilingDirectory }),
+    canAutoInitGitDirectory(cwd, {
+      ceilingDirectory: options?.ceilingDirectory,
+      environment: options?.environment,
+    }),
+  ]);
+  return {
+    exists: true,
+    isGitRepo: inspection.isGitRepo,
+    hasCommits: inspection.hasCommits,
+    hasHeadCommit: inspection.hasHeadCommit,
+    autoInitGitSupported,
+  };
 }

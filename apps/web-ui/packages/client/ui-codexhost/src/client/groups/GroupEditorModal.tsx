@@ -16,8 +16,6 @@ import { DEFAULT_GROUP_MAX_AGENT_HOPS } from "@codexhost/shared-contracts/group-
 import { localizeHarnessPresentation } from "@codexhost/shared-contracts/constants";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import {
-  harnessThinkingOptionIdSchema,
-  selectionKeyToRoleModel,
   type AgentRole,
   type GroupCreateMemberInput,
   type GroupsCreateParams,
@@ -69,13 +67,24 @@ import {
 import { PLAIN_HARNESS_ACCENT, resolveAccentHex, RoleBezelAvatar } from "./GroupAvatarStack.tsx";
 import { resolveCopiedDefaultMemberIndex, type GroupCreateSeed } from "./group-create-seed.ts";
 import {
+  applyDraftHostChange,
+  buildDraftMembersFromSeed,
+  buildGroupCreateMemberInputs,
+  cwdInspectionKey,
+  defaultLocalCwd,
   harnessDisplayName,
+  hostStateLabelKey,
+  nextUniqueDisplayName,
+  reconcileCopiedRoleHarnesses,
+  resolveDraftMemberTargetIssue,
   roleModelDisplayName,
   resolveThinkingEfforts,
   resolveHarnessDefaultModelLabel,
   type DraftMember,
+  type DraftMemberTargetIssue,
 } from "./group-editor-draft.ts";
 export { resolveThinkingEfforts, resolveHarnessDefaultModelLabel } from "./group-editor-draft.ts";
+import { DraftMemberTargetControls, formatDraftMemberIssue } from "./DraftMemberTargetControls.tsx";
 import { GroupMemberManagement } from "./GroupMemberManagement.tsx";
 import type { MemberOrder } from "./group-members.ts";
 import { GroupEditorLeaderBar } from "./GroupEditorLeaderBar.tsx";
@@ -109,32 +118,6 @@ interface RemoteCatalogCacheEntry {
 interface RemoteRolesCacheEntry {
   readonly status: "idle" | "loading" | "ready";
   readonly roles: readonly AgentRole[];
-}
-
-function cwdInspectionKey(hostId: string | undefined, cwd: string): string {
-  return `${hostId ?? "local"}\0${cwd}`;
-}
-
-function hostStateLabelKey(
-  state: string,
-):
-  | "host.state.connected"
-  | "host.state.connecting"
-  | "host.state.auth-error"
-  | "host.state.disabled"
-  | "host.state.offline" {
-  switch (state) {
-    case "connected":
-      return "host.state.connected";
-    case "connecting":
-      return "host.state.connecting";
-    case "auth-error":
-      return "host.state.auth-error";
-    case "disabled":
-      return "host.state.disabled";
-    default:
-      return "host.state.offline";
-  }
 }
 
 export interface GroupEditorMemberManagementProps {
@@ -180,39 +163,6 @@ export interface GroupEditorModalProps {
     | undefined;
   readonly onClose: () => void;
   readonly t: TranslateNS<"codexhostGroups">;
-}
-
-function defaultLocalCwd(workspaces: WorkspaceSnapshot, sessions: SessionListState): string {
-  const localWorkspaces = workspaces.items.filter(
-    (item) => !item.remote && !String(item.workspaceId).startsWith("web-remote:") && item.path,
-  );
-  const activeSessionId = Object.values(sessions.byId).find(
-    (item) => (item.retainedBy.mainView ?? 0) > 0,
-  )?.id;
-  const activeWorkspace =
-    activeSessionId === undefined
-      ? undefined
-      : localWorkspaces.find((item) => item.sessionIds.includes(activeSessionId));
-  return activeWorkspace?.path ?? localWorkspaces[0]?.path ?? "";
-}
-
-function nextUniqueDisplayName(
-  baseName: string,
-  existingDrafts: readonly DraftMember[],
-  roomMemberNames: ReadonlySet<string>,
-): string {
-  const used = new Set<string>(roomMemberNames);
-  for (const item of existingDrafts) {
-    const normalized = (item.displayName.trim() || item.defaultName).toLowerCase();
-    if (normalized.length > 0) used.add(normalized);
-  }
-  const trimmedBase = baseName.trim() || baseName;
-  if (!used.has(trimmedBase.toLowerCase())) return trimmedBase;
-  let seq = 2;
-  while (used.has(`${trimmedBase} ${String(seq)}`.toLowerCase())) {
-    seq += 1;
-  }
-  return `${trimmedBase} ${String(seq)}`;
 }
 
 let draftSeq = 0;
@@ -286,6 +236,7 @@ function GroupEditorModalContent({
     loaded: remotePeersLoaded,
     reconnectingPeerIds,
     reconnectPeer,
+    refreshPeers,
   } = useRemotePeers(workspacesSnapshot, { enabled: open && !isRemoteRoom });
   const supportsCrossHost = !isRemoteRoom && remotePeers.length > 0;
   const remotePeerOffline =
@@ -320,6 +271,7 @@ function GroupEditorModalContent({
   const [remoteCatalogReloadByHost, setRemoteCatalogReloadByHost] = useState<
     Readonly<Record<string, number>>
   >({});
+  const [cwdRetrySeq, setCwdRetrySeq] = useState(0);
   const fetchedCatalogKeysRef = useRef<Set<string>>(new Set());
   const fetchedRolesKeysRef = useRef<Set<string>>(new Set());
   const fetchedCwdKeysRef = useRef<Set<string>>(new Set());
@@ -383,7 +335,9 @@ function GroupEditorModalContent({
     (item: Pick<DraftMember, "hostId" | "cwd">): string => {
       if (isRemoteRoom) return effectiveLocalCwd;
       if (item.hostId !== undefined) return (item.cwd ?? "").trim();
-      return effectiveLocalCwd;
+      return item.cwd !== undefined && item.cwd.trim().length > 0
+        ? item.cwd.trim()
+        : effectiveLocalCwd;
     },
     [isRemoteRoom, effectiveLocalCwd],
   );
@@ -466,21 +420,7 @@ function GroupEditorModalContent({
     );
     setTab(isRemoteRoom ? "roles" : roleState.roles.length > 0 ? "roles" : "harnesses");
     setSearch("");
-    const members: DraftMember[] =
-      createSeed?.members.map(({ roleSlug, roleSnapshot, displayName, harnessId }, copyIndex) => ({
-        key: `draft-${String(++draftSeq)}`,
-        copyIndex,
-        kind: roleSlug ? "role" : "harness",
-        roleSlug,
-        roleAvatar: roleSnapshot?.avatar,
-        roleAccent: roleSnapshot?.accentColor,
-        harnessId,
-        defaultName: displayName,
-        displayName,
-        // A copy must not inherit a prior Session's permissions or worktree.
-        permissionTouched: true,
-        worktree: false,
-      })) ?? [];
+    const members = buildDraftMembersFromSeed(createSeed, () => `draft-${String(++draftSeq)}`);
     const leaderKey = createSeed ? members[createSeed.leaderIndex]?.key : undefined;
     setSelected(members);
     setLeaderModeEnabled(leaderKey !== undefined);
@@ -498,132 +438,139 @@ function GroupEditorModalContent({
   }, [open, modalResetKey, createSeed]);
 
   useEffect(() => {
-    if (createSeed == null || roleState.status !== "ready") return;
-    setSelected((prev) => {
-      let changed = false;
-      const next = prev.map((item) => {
-        if (item.copyIndex === undefined || item.kind !== "role") return item;
-        const role = roleState.roles.find((candidate) => candidate.slug === item.roleSlug);
-        if (!role || role.harnessId === item.harnessId) return item;
-        changed = true;
-        return {
-          ...item,
-          harnessId: role.harnessId,
-          permissionModeId: undefined,
-          permissionTouched: true,
-        };
-      });
-      return changed ? next : prev;
-    });
-  }, [createSeed, roleState.status, roleState.roles]);
-
-  const activeRemoteReloadSeq =
-    activeRemoteHostId !== undefined ? (remoteCatalogReloadByHost[activeRemoteHostId] ?? 0) : 0;
-
-  // Load active remote Peer's Harness & Model catalog and cache per hostId so switching hosts
-  // never discards catalogs needed by already-picked members from other hosts.
-  useEffect(() => {
-    if (!open || !activeRemoteHostId || activeHostOffline) return;
-    const fetchKey = `${modalResetKey}:${activeRemoteHostId}:${String(activeRemoteReloadSeq)}`;
-    if (fetchedCatalogKeysRef.current.has(fetchKey)) return;
-    fetchedCatalogKeysRef.current.add(fetchKey);
-    let cancelled = false;
-    let settled = false;
-    const targetHostId = activeRemoteHostId;
-    setRemoteCatalogByHost((prev) =>
-      prev[targetHostId]?.status === "ready" && activeRemoteReloadSeq === 0
-        ? prev
-        : {
-            ...prev,
-            [targetHostId]: {
-              status: "loading",
-              value: prev[targetHostId]?.value ?? null,
-              error: null,
-            },
-          },
+    if (createSeed == null) return;
+    setSelected((prev) =>
+      reconcileCopiedRoleHarnesses(
+        prev,
+        roleState.status === "ready" ? roleState.roles : undefined,
+        (hostId) =>
+          remoteRolesByHost[hostId]?.status === "ready"
+            ? remoteRolesByHost[hostId]!.roles
+            : undefined,
+      ),
     );
-    void groupsApi
-      .loadModelCatalog(targetHostId, activeRemoteReloadSeq > 0 ? { refresh: true } : undefined)
-      .then((catalog) => {
-        settled = true;
-        if (!cancelled) {
-          setRemoteCatalogByHost((prev) => ({
-            ...prev,
-            [targetHostId]: { status: "ready", value: catalog, error: null },
-          }));
-        }
-      })
-      .catch((err: unknown) => {
-        settled = true;
-        if (!cancelled) {
-          setRemoteCatalogByHost((prev) => ({
-            ...prev,
-            [targetHostId]: {
-              status: "error",
-              value: null,
-              error: err instanceof Error ? err.message : String(err),
+  }, [createSeed, roleState.status, roleState.roles, remoteRolesByHost]);
+
+  const onlineRemoteHostIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (activeRemoteHostId && !activeHostOffline) ids.add(activeRemoteHostId);
+    if (!isRemoteRoom) {
+      for (const item of selected) {
+        if (item.hostId === undefined || item.hostUnpaired === true) continue;
+        if (remotePeersByHostId.get(item.hostId)?.online === true) ids.add(item.hostId);
+      }
+    }
+    return [...ids];
+  }, [activeRemoteHostId, activeHostOffline, isRemoteRoom, selected, remotePeersByHostId]);
+
+  // Load remote Peers' Harness & Model catalogs (active host + copied/picked remote members).
+  useEffect(() => {
+    if (!open || onlineRemoteHostIds.length === 0) return;
+    let cancelled = false;
+    const inFlight = new Set<string>();
+    for (const targetHostId of onlineRemoteHostIds) {
+      const reloadSeq = remoteCatalogReloadByHost[targetHostId] ?? 0;
+      const fetchKey = `${modalResetKey}:${targetHostId}:${String(reloadSeq)}`;
+      if (fetchedCatalogKeysRef.current.has(fetchKey)) continue;
+      fetchedCatalogKeysRef.current.add(fetchKey);
+      inFlight.add(fetchKey);
+      setRemoteCatalogByHost((prev) =>
+        prev[targetHostId]?.status === "ready" && reloadSeq === 0
+          ? prev
+          : {
+              ...prev,
+              [targetHostId]: {
+                status: "loading",
+                value: prev[targetHostId]?.value ?? null,
+                error: null,
+              },
             },
-          }));
-        }
-      });
+      );
+      void groupsApi
+        .loadModelCatalog(targetHostId, reloadSeq > 0 ? { refresh: true } : undefined)
+        .then((catalog) => {
+          inFlight.delete(fetchKey);
+          if (!cancelled) {
+            setRemoteCatalogByHost((prev) => ({
+              ...prev,
+              [targetHostId]: { status: "ready", value: catalog, error: null },
+            }));
+          }
+        })
+        .catch((err: unknown) => {
+          inFlight.delete(fetchKey);
+          if (!cancelled) {
+            setRemoteCatalogByHost((prev) => ({
+              ...prev,
+              [targetHostId]: {
+                status: "error",
+                value: null,
+                error: err instanceof Error ? err.message : String(err),
+              },
+            }));
+          }
+        });
+    }
     return () => {
       cancelled = true;
-      if (!settled) {
-        fetchedCatalogKeysRef.current.delete(fetchKey);
-      }
+      for (const fetchKey of inFlight) fetchedCatalogKeysRef.current.delete(fetchKey);
     };
-  }, [open, modalResetKey, activeRemoteHostId, activeHostOffline, activeRemoteReloadSeq]);
+  }, [open, modalResetKey, onlineRemoteHostIds, remoteCatalogReloadByHost]);
 
-  // Load active remote Peer's Roles list and cache per hostId; degrade gracefully when unsupported.
+  // Load remote Peers' Roles lists and cache per hostId; degrade gracefully when unsupported.
   useEffect(() => {
-    if (!open || !activeRemoteHostId || activeHostOffline) return;
-    const fetchKey = `${modalResetKey}:${activeRemoteHostId}`;
-    if (fetchedRolesKeysRef.current.has(fetchKey)) return;
-    fetchedRolesKeysRef.current.add(fetchKey);
+    if (!open || onlineRemoteHostIds.length === 0) return;
     let cancelled = false;
-    let settled = false;
-    const targetHostId = activeRemoteHostId;
-    setRemoteRolesByHost((prev) =>
-      prev[targetHostId]?.status === "ready"
-        ? prev
-        : {
-            ...prev,
-            [targetHostId]: { status: "loading", roles: prev[targetHostId]?.roles ?? [] },
-          },
-    );
+    const inFlight = new Set<string>();
     const locale =
       typeof document !== "undefined" ? document.documentElement.lang || undefined : undefined;
-    void groupsApi
-      .listRoles(targetHostId, locale)
-      .then((roles) => {
-        settled = true;
-        if (cancelled) return;
-        setRemoteRolesByHost((prev) => ({
-          ...prev,
-          [targetHostId]: { status: "ready", roles },
-        }));
-        if (roles.length === 0 && !userTouchedTabRef.current) {
-          setTab("harnesses");
-        }
-      })
-      .catch(() => {
-        settled = true;
-        if (cancelled) return;
-        setRemoteRolesByHost((prev) => ({
-          ...prev,
-          [targetHostId]: { status: "ready", roles: [] },
-        }));
-        if (!userTouchedTabRef.current) {
-          setTab("harnesses");
-        }
-      });
+    for (const targetHostId of onlineRemoteHostIds) {
+      const fetchKey = `${modalResetKey}:${targetHostId}`;
+      if (fetchedRolesKeysRef.current.has(fetchKey)) continue;
+      fetchedRolesKeysRef.current.add(fetchKey);
+      inFlight.add(fetchKey);
+      setRemoteRolesByHost((prev) =>
+        prev[targetHostId]?.status === "ready"
+          ? prev
+          : {
+              ...prev,
+              [targetHostId]: { status: "loading", roles: prev[targetHostId]?.roles ?? [] },
+            },
+      );
+      void groupsApi
+        .listRoles(targetHostId, locale)
+        .then((roles) => {
+          inFlight.delete(fetchKey);
+          if (cancelled) return;
+          setRemoteRolesByHost((prev) => ({
+            ...prev,
+            [targetHostId]: { status: "ready", roles },
+          }));
+          if (
+            targetHostId === activeRemoteHostId &&
+            roles.length === 0 &&
+            !userTouchedTabRef.current
+          ) {
+            setTab("harnesses");
+          }
+        })
+        .catch(() => {
+          inFlight.delete(fetchKey);
+          if (cancelled) return;
+          setRemoteRolesByHost((prev) => ({
+            ...prev,
+            [targetHostId]: { status: "ready", roles: [] },
+          }));
+          if (targetHostId === activeRemoteHostId && !userTouchedTabRef.current) {
+            setTab("harnesses");
+          }
+        });
+    }
     return () => {
       cancelled = true;
-      if (!settled) {
-        fetchedRolesKeysRef.current.delete(fetchKey);
-      }
+      for (const fetchKey of inFlight) fetchedRolesKeysRef.current.delete(fetchKey);
     };
-  }, [open, modalResetKey, activeRemoteHostId, activeHostOffline]);
+  }, [open, modalResetKey, onlineRemoteHostIds, activeRemoteHostId]);
 
   // Fill default workspace if workspaces load slightly after open (unless the user already chose one).
   useEffect(() => {
@@ -650,7 +597,10 @@ function GroupEditorModalContent({
       const itemHostId = draftHostIdFor(item);
       const itemCwd = draftCwdFor(item);
       if (itemCwd === "") continue;
-      if (itemHostId !== undefined && remotePeersByHostId.get(itemHostId)?.online === false) {
+      if (
+        itemHostId !== undefined &&
+        (item.hostUnpaired === true || remotePeersByHostId.get(itemHostId)?.online !== true)
+      ) {
         continue;
       }
       targets.set(cwdInspectionKey(itemHostId, itemCwd), {
@@ -700,6 +650,7 @@ function GroupEditorModalContent({
             ...prev,
             [key]: {
               status: "ready",
+              ...(result.exists !== undefined ? { exists: result.exists } : {}),
               isGitRepo: result.isGitRepo,
               hasCommits,
               hasHeadCommit: result.hasHeadCommit ?? hasCommits,
@@ -742,7 +693,24 @@ function GroupEditorModalContent({
     remotePeersByHostId,
     draftHostIdFor,
     draftCwdFor,
+    cwdRetrySeq,
   ]);
+
+  const retryCwdInspection = useCallback(
+    (hostId: string | undefined, cwd: string) => {
+      if (!cwd.trim()) return;
+      const key = cwdInspectionKey(hostId, cwd.trim());
+      fetchedCwdKeysRef.current.delete(`${modalResetKey}:${key}`);
+      setCwdInspectionByKey((prev) => {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      setCwdRetrySeq((n) => n + 1);
+    },
+    [modalResetKey],
+  );
 
   const inspectionFor = useCallback(
     (hostId: string | undefined, cwd: string): GroupEditorCwdInspection => {
@@ -1301,53 +1269,14 @@ function GroupEditorModalContent({
     setSelected((prev) => prev.filter((item) => item.key !== key));
   };
 
-  // Omit `handle` so the backend auto-generates a unique internal handle automatically.
   const buildInputs = (): GroupCreateMemberInput[] =>
-    selected.map((item): GroupCreateMemberInput => {
-      const displayName = item.displayName.trim() || item.defaultName;
-      const itemHostId = draftHostIdFor(item);
-      const itemCwd = draftCwdFor(item);
-      const itemWorktreeAllowed = canUseWorktreeFor(itemHostId, itemCwd);
-      const mixedRemoteFields = remoteDraftTarget(item);
-
-      if (item.kind === "role" && item.roleSlug !== undefined) {
-        return {
-          kind: "role",
-          roleSlug: item.roleSlug,
-          displayName,
-          ...mixedRemoteFields,
-          ...(item.permissionModeId ? { permissionModeId: item.permissionModeId } : {}),
-          ...(itemWorktreeAllowed && item.worktree ? { worktree: true } : {}),
-        };
-      }
-      if (item.kind === "existing" && item.threadId !== undefined) {
-        return {
-          kind: "existing",
-          threadId: item.threadId,
-          displayName,
-          ...(!isRemoteRoom && item.hostId !== undefined ? { hostId: item.hostId } : {}),
-        };
-      }
-      const model = item.model ?? "";
-      const group = harnessGroupFor(itemHostId, item.harnessId);
-      const validEfforts = group ? resolveThinkingEfforts(group, model) : [];
-      const rawThinking = item.thinkingOptionId ?? "";
-      const thinkingOptionId =
-        rawThinking.trim().length > 0 && validEfforts.some((effort) => effort.id === rawThinking)
-          ? rawThinking
-          : "";
-      return {
-        kind: "harness",
-        harnessId: item.harnessId ?? "codex",
-        displayName,
-        ...mixedRemoteFields,
-        ...(item.permissionModeId ? { permissionModeId: item.permissionModeId } : {}),
-        ...(model.trim().length > 0 ? { model: selectionKeyToRoleModel(model) } : {}),
-        ...(thinkingOptionId.length > 0
-          ? { thinkingOptionId: harnessThinkingOptionIdSchema.parse(thinkingOptionId) }
-          : {}),
-        ...(itemWorktreeAllowed && item.worktree ? { worktree: true } : {}),
-      };
+    buildGroupCreateMemberInputs({
+      selected,
+      isRemoteRoom,
+      draftHostIdFor,
+      draftCwdFor,
+      canUseWorktreeFor,
+      harnessGroupFor,
     });
 
   const effectiveLeaderKey = useMemo(() => {
@@ -1366,15 +1295,36 @@ function GroupEditorModalContent({
     [effectiveLeaderKey, selected],
   );
 
-  const offlineDraft = useMemo(() => {
-    if (isRemoteRoom) return undefined;
-    return selected.find((item) => {
-      if (item.hostId === undefined) return false;
-      const peer = remotePeersByHostId.get(item.hostId);
-      if (peer === undefined) return remotePeersLoaded;
-      return !peer.online;
-    });
-  }, [isRemoteRoom, selected, remotePeersByHostId, remotePeersLoaded]);
+  const draftIssuesByKey = useMemo(() => {
+    const map = new Map<string, DraftMemberTargetIssue>();
+    const localHostLabel = t("host.local");
+    for (const item of selected) {
+      const itemHostId = draftHostIdFor(item);
+      const itemCwd = draftCwdFor(item);
+      const peer = itemHostId ? remotePeersByHostId.get(itemHostId) : undefined;
+      const issue = resolveDraftMemberTargetIssue({
+        draft: item,
+        itemHostId,
+        itemCwd,
+        localHostLabel,
+        isRemoteRoom,
+        remotePeersLoaded,
+        peer,
+        inspection: inspectionFor(itemHostId, itemCwd),
+      });
+      if (issue !== null) map.set(item.key, issue);
+    }
+    return map;
+  }, [
+    selected,
+    t,
+    draftHostIdFor,
+    draftCwdFor,
+    remotePeersByHostId,
+    isRemoteRoom,
+    remotePeersLoaded,
+    inspectionFor,
+  ]);
 
   const remoteTargets = selected.flatMap((item) => {
     const target = remoteDraftTarget(item);
@@ -1385,11 +1335,19 @@ function GroupEditorModalContent({
   const confirmingRemoteTargets =
     remoteTargetReview !== null && reviewedRemoteTargets === remoteTargetReview;
 
-  const copiedRoleMissing = (item: DraftMember): boolean =>
-    item.copyIndex !== undefined &&
-    item.kind === "role" &&
-    roleState.status === "ready" &&
-    !roleState.roles.some((role) => role.slug === item.roleSlug);
+  const copiedRoleMissing = (item: DraftMember): boolean => {
+    if (item.copyIndex === undefined || item.kind !== "role") return false;
+    if (item.hostId === undefined) {
+      return (
+        roleState.status === "ready" && !roleState.roles.some((role) => role.slug === item.roleSlug)
+      );
+    }
+    if (item.hostUnpaired === true || remotePeersByHostId.get(item.hostId)?.online !== true) {
+      return false;
+    }
+    const entry = remoteRolesByHost[item.hostId];
+    return entry?.status === "ready" && !entry.roles.some((role) => role.slug === item.roleSlug);
+  };
   const hasMissingRole = selected.some(copiedRoleMissing);
 
   const handleSubmit = async (): Promise<void> => {
@@ -1398,13 +1356,15 @@ function GroupEditorModalContent({
       setError(t("editor.membersRequired"));
       return;
     }
-    if (offlineDraft !== undefined) {
-      const peer = offlineDraft.hostId ? remotePeersByHostId.get(offlineDraft.hostId) : undefined;
+    const blockedDraft = selected.find((item) => draftIssuesByKey.has(item.key));
+    if (blockedDraft !== undefined) {
+      const issue = draftIssuesByKey.get(blockedDraft.key)!;
       setError(
-        t("editor.draftHostOffline", {
-          name: offlineDraft.displayName.trim() || offlineDraft.defaultName,
-          host: peer?.displayName ?? offlineDraft.hostDisplayName ?? offlineDraft.hostId ?? "",
-        }),
+        formatDraftMemberIssue(
+          issue,
+          blockedDraft.displayName.trim() || blockedDraft.defaultName,
+          t,
+        ),
       );
       return;
     }
@@ -2289,7 +2249,17 @@ function GroupEditorModalContent({
                 const itemHostId = draftHostIdFor(item);
                 const itemCwd = draftCwdFor(item);
                 const itemPeer = itemHostId ? remotePeersByHostId.get(itemHostId) : undefined;
-                const itemHostOffline = itemPeer !== undefined && !itemPeer.online;
+                const itemIssue = draftIssuesByKey.get(item.key) ?? null;
+                const itemHostOffline =
+                  itemIssue?.kind === "host-offline" || itemIssue?.kind === "host-unpaired";
+                const showPerMemberTargets =
+                  mode === "create" &&
+                  !isRemoteRoom &&
+                  item.kind !== "existing" &&
+                  (createSeed != null ||
+                    item.hostId !== undefined ||
+                    item.cwd !== undefined ||
+                    supportsCrossHost);
                 const itemHostName =
                   itemPeer?.displayName ??
                   item.hostDisplayName ??
@@ -2474,7 +2444,10 @@ function GroupEditorModalContent({
                     item.workspaceLabel!.trim().toLowerCase() !== normalizedHostName);
                 const currentCopiedRole =
                   item.copyIndex !== undefined && item.kind === "role"
-                    ? roleState.roles.find((role) => role.slug === item.roleSlug)
+                    ? (item.hostId === undefined
+                        ? roleState.roles
+                        : (remoteRolesByHost[item.hostId]?.roles ?? [])
+                      ).find((role) => role.slug === item.roleSlug)
                     : undefined;
                 const harnessLabel =
                   item.harnessLabel ??
@@ -2489,7 +2462,12 @@ function GroupEditorModalContent({
                 const showDraftMetaRow =
                   showDraftHostPill || item.kind !== "harness" || showDraftWorkspaceTag;
                 const hasSecondaryRow = paramEntries.length > 0;
-                const isCompactCard = !hasSecondaryRow && !showDraftMetaRow && !remoteDirectory;
+                const isCompactCard =
+                  !hasSecondaryRow &&
+                  !showDraftMetaRow &&
+                  !remoteDirectory &&
+                  !showPerMemberTargets &&
+                  itemIssue === null;
                 const showHeadControls = showWorktree || (mode === "create" && leaderModeEnabled);
 
                 return (
@@ -2653,12 +2631,43 @@ function GroupEditorModalContent({
                       </div>
                     )}
 
-                    {remoteDirectory && (
-                      <div className={css.draftDirectory} dir="auto">
-                        {showWorktree && item.worktree
-                          ? t("editor.remoteDraftWorktreeDirectory", { path: remoteDirectory })
-                          : remoteDirectory}
-                      </div>
+                    {showPerMemberTargets ? (
+                      <DraftMemberTargetControls
+                        item={item}
+                        effectiveLocalCwd={effectiveLocalCwd}
+                        localWorkspaces={localWorkspaces}
+                        remotePeers={remotePeers}
+                        remoteWorkspacesForHost={remoteWorkspacesForHost}
+                        issue={itemIssue}
+                        reconnectingPeerIds={reconnectingPeerIds}
+                        submitting={submitting}
+                        onChangeHost={(nextHost) => {
+                          setError(null);
+                          updateDraft(
+                            item.key,
+                            applyDraftHostChange(item, nextHost, remotePeersByHostId.get(nextHost)),
+                          );
+                        }}
+                        onChangeCwd={(nextCwd) => {
+                          setError(null);
+                          updateDraft(item.key, {
+                            cwd: nextCwd,
+                            ...(nextCwd === "" ? { worktree: false } : {}),
+                          });
+                        }}
+                        onReconnectPeer={reconnectPeer}
+                        onRefreshPeers={refreshPeers}
+                        onRetryCwd={() => retryCwdInspection(itemHostId, itemCwd)}
+                        t={t}
+                      />
+                    ) : (
+                      remoteDirectory && (
+                        <div className={css.draftDirectory} dir="auto">
+                          {showWorktree && item.worktree
+                            ? t("editor.remoteDraftWorktreeDirectory", { path: remoteDirectory })
+                            : remoteDirectory}
+                        </div>
+                      )
                     )}
 
                     {hasSecondaryRow && (

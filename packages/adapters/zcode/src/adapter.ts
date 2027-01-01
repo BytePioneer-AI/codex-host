@@ -81,6 +81,7 @@ function assertOpenSnapshot(snapshot: NativeSnapshot, cwd: string) {
 
 export class ZcodeAdapter implements HarnessAdapter {
   readonly harnessId = ZCODE_ID;
+  readonly liveCommandCatalog = true;
   readonly commandCatalog = COMMAND_CATALOG;
   readonly #inspectedModels = new Map<string, ReturnType<typeof modelCatalog>>();
   readonly normalizeStoredModelRef: NonNullable<HarnessAdapter["normalizeStoredModelRef"]> = (

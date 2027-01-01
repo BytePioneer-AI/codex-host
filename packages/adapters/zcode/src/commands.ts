@@ -1,4 +1,7 @@
 import { harnessCommandCatalogSchema } from "@codexhost/shared-contracts";
+
+export const ZCODE_LIVE_COMMAND_ID_PREFIX = "zcode:live:";
+
 export const COMMAND_CATALOG = harnessCommandCatalogSchema.parse({
   commands: [
     {
@@ -17,6 +20,7 @@ export const COMMAND_CATALOG = harnessCommandCatalogSchema.parse({
       argumentMode: "text",
     },
   ],
+  source: "static",
 });
 export function goalArguments(value: string) {
   const [verb, ...words] = value.trim().split(/\s+/u);

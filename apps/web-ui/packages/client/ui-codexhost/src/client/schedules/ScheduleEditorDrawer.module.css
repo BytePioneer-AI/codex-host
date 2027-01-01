@@ -408,9 +408,34 @@
     min-height: 44px;
   }
 
+  .section [role="tab"] {
+    min-width: 44px;
+    padding-inline: 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .weekdayRow {
+    gap: 3px;
+  }
+
+  .chipBtn {
+    min-width: 44px;
+    justify-content: center;
+  }
+
   .chipBtn,
   .weekdayBtn {
-    min-height: 44px;
+    position: relative;
+    min-height: 32px;
+    margin-block: 6px;
+  }
+
+  .chipBtn::after,
+  .weekdayBtn::after {
+    content: "";
+    position: absolute;
+    inset: calc(-6px - var(--dsw-hairline-width)) calc(-1 * var(--dsw-hairline-width));
   }
 
   .closeBtn {

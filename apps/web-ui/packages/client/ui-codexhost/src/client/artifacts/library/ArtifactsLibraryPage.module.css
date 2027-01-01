@@ -761,7 +761,6 @@
 }
 
 @media (pointer: coarse) {
-  .iconButton,
   .headerActions .searchField,
   .groupOpenSessionBtn,
   .groupOpenBookBtn,
@@ -770,13 +769,30 @@
     height: 44px;
   }
 
+  /* Reserve a 44px hit area around the 32px controls, including on wrapped lines. */
+  .iconButton,
+  .filterPill {
+    position: relative;
+    margin-block: 6px;
+  }
+
   .iconButton {
-    width: 44px;
+    margin-inline: 6px;
   }
 
   .filterPill {
-    min-height: 44px;
-    height: 44px;
+    min-width: 44px;
+  }
+
+  .iconButton::after,
+  .filterPill::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+  }
+
+  .filterPill::after {
+    inset-inline: 0;
   }
 
   .batchDeleteButton,

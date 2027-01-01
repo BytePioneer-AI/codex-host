@@ -365,12 +365,6 @@
   --dsh-st-card: var(--ge-card-bg);
 }
 
-@media (pointer: coarse) {
-  .pickerToolbar .tabs[data-variant="tray"][data-size] {
-    --dsh-st-h: 50px;
-  }
-}
-
 .searchInput {
   width: 100%;
 }
@@ -1606,6 +1600,22 @@
   .rosterResetBtn {
     min-height: 44px;
     padding: 0 12px;
+  }
+}
+
+@media (pointer: coarse) {
+  .hostChip {
+    position: relative;
+    min-width: 44px;
+    min-height: 30px;
+    margin-block: 7px;
+  }
+
+  /* The hit area includes the 1px border and the surrounding margin. */
+  .hostChip::after {
+    content: "";
+    position: absolute;
+    inset: -8px -1px;
   }
 }
 

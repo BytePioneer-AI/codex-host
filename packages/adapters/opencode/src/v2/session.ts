@@ -30,15 +30,24 @@ import {
   type HostItem,
   type HostTurnSnapshot,
   type HostItemSnapshot,
+  type HostItemOutcome,
   type HarnessExecutionPolicy,
+  type HarnessCommandAccepted,
   type HarnessCommandCapability,
+  type HarnessCommandInvocation,
   type HarnessError,
   type HarnessSessionCapabilities,
 } from "@codexhost/harness-adapter";
 import { sessionImportTitle } from "@codexhost/harness-adapter/session-import";
 import type { HarnessModelCatalog, HostTurnId } from "@codexhost/shared-contracts";
 import { decodeOpenCodeModelRef, resolveOpenCodeVariantSelection } from "../model-catalog.js";
-import { openCodeCommandCatalog } from "../opencode-adapter.js";
+import {
+  OPENCODE_COMMAND_DISCOVERY_TIMEOUT_MS,
+  OPENCODE_COMPACT_COMMAND_ID,
+  OPENCODE_STATIC_COMMAND_CATALOG,
+  OpenCodeLiveCommandCatalog,
+  parseLiveCommandArguments,
+} from "../slash-commands.js";
 import type { V2Connection } from "./connection.js";
 import {
   contentId,
@@ -68,8 +77,8 @@ import {
 interface ActiveTurn {
   turnId: HostTurnId;
   admitted: boolean;
-  executionEnded?: boolean;
-  compact: boolean;
+  executionOutcome?: HostItemOutcome;
+  kind: "prompt" | "compact" | "command";
   baseline: Set<string>;
   live: Map<string, HostItem>;
   completedItems: Set<string>;
@@ -119,6 +128,7 @@ export class V2Session implements HarnessSession {
   readonly initialState;
   readonly initialUsage;
   readonly commands: HarnessCommandCapability;
+  readonly #commandCatalog = new OpenCodeLiveCommandCatalog();
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
   readonly outputs = this.#channel.outputs;
   readonly #abort = new AbortController();
@@ -149,12 +159,16 @@ export class V2Session implements HarnessSession {
     this.initialUsage = v2Usage(info);
     this.capabilities = { ...v2Capabilities(models.catalog), nativeAutoTitle: true };
     this.commands = {
-      list: async () => ({ ok: true, value: openCodeCommandCatalog }),
-      execute: async (command) => {
-        if (command.commandId !== "opencode.compact" || Object.keys(command.arguments ?? {}).length)
-          return { ok: false, error: failure("Unsupported OpenCode command", "unsupported") };
-        return this.#start({ type: "turn.start", turnId: command.turnId, input: [] }, true);
+      staticCatalog: OPENCODE_STATIC_COMMAND_CATALOG,
+      list: async () => {
+        if (this.#closed)
+          return { ok: false, error: failure("OpenCode Session is closed", "invalidState") };
+        const catalog = await this.#refreshCommands();
+        return this.#closed
+          ? { ok: false, error: failure("OpenCode Session is closed", "invalidState") }
+          : { ok: true, value: catalog };
       },
+      execute: (command) => this.#executeHarnessCommand(command),
     };
   }
 
@@ -241,7 +255,7 @@ export class V2Session implements HarnessSession {
       return { ok: false, error: failure("OpenCode Session is closed", "invalidState") };
     // Same as v1: this Session does not declare native steer.
     if (command.type === "turn.steer") return unsupportedSteer("OpenCode");
-    if (command.type === "turn.start") return this.#start(command, false);
+    if (command.type === "turn.start") return this.#start(command, { kind: "prompt" });
     if (command.type === "turn.cancel") {
       const active = this.#active;
       if (!active?.admitted || active.turnId !== command.turnId)
@@ -354,9 +368,62 @@ export class V2Session implements HarnessSession {
     }
   }
 
+  #refreshCommands() {
+    const location = { directory: this.info.location.directory };
+    const commandApi = this.client.command;
+    if (!commandApi?.list) {
+      return Promise.resolve(this.#commandCatalog.update(null));
+    }
+    const skillApi = this.client.skill;
+    return this.#commandCatalog.refresh(
+      {
+        listCommands: async () => (await commandApi.list({ location })).data,
+        ...(skillApi?.list
+          ? { listSkills: async () => (await skillApi.list({ location })).data }
+          : {}),
+      },
+      this.connection.options.commandTimeoutMs ?? OPENCODE_COMMAND_DISCOVERY_TIMEOUT_MS,
+    );
+  }
+
+  async #executeHarnessCommand(
+    command: HarnessCommandInvocation,
+  ): Promise<HarnessResult<HarnessCommandAccepted>> {
+    if (this.#closed)
+      return { ok: false, error: failure("OpenCode Session is closed", "invalidState") };
+    if (this.#active || this.#configuring)
+      return { ok: false, error: failure("OpenCode Session is busy", "sessionBusy") };
+    if (command.commandId === OPENCODE_COMPACT_COMMAND_ID) {
+      if (Object.keys(command.arguments ?? {}).length)
+        return {
+          ok: false,
+          error: failure("OpenCode compact command does not accept arguments", "invalidRequest"),
+        };
+      return this.#start(
+        { type: "turn.start", turnId: command.turnId, input: [] },
+        { kind: "compact" },
+      );
+    }
+    if (!this.#commandCatalog.isLive) await this.#refreshCommands();
+    if (this.#closed)
+      return { ok: false, error: failure("OpenCode Session is closed", "invalidState") };
+    if (this.#active || this.#configuring)
+      return { ok: false, error: failure("OpenCode Session is busy", "sessionBusy") };
+    const resolved = this.#commandCatalog.resolveCommand(command.commandId);
+    if (!resolved)
+      return { ok: false, error: failure("Unsupported OpenCode command", "unsupported") };
+    const parsedArgs = parseLiveCommandArguments(command.arguments);
+    if (!parsedArgs.ok) return parsedArgs;
+    return this.#start(
+      { type: "turn.start", turnId: command.turnId, input: [] },
+      { kind: "command", name: resolved.name, text: parsedArgs.value },
+    );
+  }
+
   async #start(
     command: TurnStartCommand,
-    compact: boolean,
+    mode:
+      { kind: "prompt" } | { kind: "compact" } | { kind: "command"; name: string; text: string },
   ): Promise<HarnessResult<TurnStartAccepted>> {
     if (this.#closed || this.#active || this.#configuring)
       return {
@@ -366,7 +433,7 @@ export class V2Session implements HarnessSession {
           this.#closed ? "invalidState" : "sessionBusy",
         ),
       };
-    if (!compact && !command.input.some((p) => p.text.trim()))
+    if (mode.kind === "prompt" && !command.input.some((p) => p.text.trim()))
       return { ok: false, error: failure("OpenCode requires text input", "invalidRequest") };
     let resolve!: () => void;
     const done = new Promise<void>((r) => {
@@ -374,7 +441,7 @@ export class V2Session implements HarnessSession {
     });
     const active: ActiveTurn = {
       turnId: command.turnId,
-      compact,
+      kind: mode.kind,
       admitted: false,
       baseline: new Set(),
       live: new Map(),
@@ -400,9 +467,21 @@ export class V2Session implements HarnessSession {
         this.limit,
         this.models.index,
       );
+      if (mode.kind === "command" && before.turns.some((t) => t.outcome.status === "unknown"))
+        throw new V2RequestError(
+          "Cannot run OpenCode command while an earlier native Turn has no durable terminal",
+          "invalidState",
+        );
       active.baseline = new Set(before.turns.map((t) => t.nativeTurnRef.nativeTurnKey));
       attempted = true;
-      if (compact) await this.client.session.compact({ sessionID: this.info.id });
+      if (mode.kind === "compact") await this.client.session.compact({ sessionID: this.info.id });
+      else if (mode.kind === "command")
+        await this.client.session.command({
+          sessionID: this.info.id,
+          name: mode.name,
+          text: mode.text,
+          delivery: "queue",
+        });
       else
         await this.client.session.prompt({
           sessionID: this.info.id,
@@ -439,7 +518,7 @@ export class V2Session implements HarnessSession {
     const active = this.#active;
     // A wake can start streaming before reconciliation reads the previous durable idle.
     if (event.type === "session.execution.started") {
-      this.#backgroundRunning = !active || active.executionEnded === true;
+      this.#backgroundRunning = !active || active.executionOutcome !== undefined;
     } else if (
       event.type === "session.execution.succeeded" ||
       event.type === "session.execution.failed" ||
@@ -447,11 +526,29 @@ export class V2Session implements HarnessSession {
     ) {
       this.#backgroundRunning = false;
       if (active) {
-        active.executionEnded = true;
+        if (!active.executionOutcome) {
+          active.executionOutcome =
+            event.type === "session.execution.succeeded"
+              ? { status: "succeeded" }
+              : event.type === "session.execution.failed"
+                ? {
+                    status: "failed",
+                    error: failure(
+                      typeof event.data.error?.message === "string" &&
+                        event.data.error.message.trim()
+                        ? event.data.error.message
+                        : "OpenCode v2 execution failed",
+                    ),
+                  }
+                : {
+                    status: "cancelled",
+                    ...(event.data.reason ? { reason: event.data.reason } : {}),
+                  };
+        }
         void this.#refresh();
       }
     }
-    if (!active || active.executionEnded) {
+    if (!active || active.executionOutcome) {
       return;
     }
     if (
@@ -595,13 +692,19 @@ export class V2Session implements HarnessSession {
     const candidate = candidates[0];
     if (candidate) {
       const { turn, prompt } = candidate;
-      if (
-        active.compact
-          ? turn.input.length !== 0
-          : prompt?.type !== "user" ||
-            prompt.metadata?.["codexhost.turnId"] !== active.turnId ||
-            turn.input.length !== 1
-      )
+      const validCandidate =
+        active.kind === "compact"
+          ? turn.input.length === 0
+          : active.kind === "command"
+            ? (prompt?.type === "user" &&
+                (prompt.metadata?.["codexhost.turnId"] === undefined ||
+                  prompt.metadata?.["codexhost.turnId"] === active.turnId) &&
+                turn.input.length === 1) ||
+              (prompt?.type === "compaction" && turn.input.length === 0)
+            : prompt?.type === "user" &&
+              prompt.metadata?.["codexhost.turnId"] === active.turnId &&
+              turn.input.length === 1;
+      if (!validCandidate)
         throw new Error("Concurrent native input cannot be assigned to this Host Turn");
       const terminal = turn.outcome.status !== "unknown";
       for (const item of turn.items) this.#projectItem(active, item, terminal, true);
@@ -613,6 +716,13 @@ export class V2Session implements HarnessSession {
         if (this.#active === active) this.#finish(active, turn);
         return;
       }
+    } else if (
+      active.kind === "command" &&
+      active.executionOutcome &&
+      !(await this.client.session.active())[info.id]
+    ) {
+      if (this.#active === active) this.#finishEphemeralCommand(active, active.executionOutcome);
+      return;
     }
     const [permissions, forms] = await Promise.all([
       this.client.permission.list({ sessionID: info.id }),
@@ -716,6 +826,25 @@ export class V2Session implements HarnessSession {
       turnId: active.turnId,
       nativeTurnRef: turn.nativeTurnRef,
       outcome: { ...turn.outcome, ...(turn.checkpoint ? { checkpoint: turn.checkpoint } : {}) },
+    });
+    active.resolve();
+  }
+
+  #finishEphemeralCommand(active: ActiveTurn, outcome: HostItemOutcome) {
+    if (this.#active !== active) return;
+    for (const id of active.interactions.keys()) this.#closeInteraction(active, id, "cancelled");
+    for (const item of active.live.values())
+      this.#emit({
+        type: "item.completed",
+        turnId: active.turnId,
+        snapshot: { item, outcome },
+      });
+    this.#active = undefined;
+    this.#emit({
+      type: "turn.completed",
+      turnId: active.turnId,
+      ephemeral: true,
+      outcome,
     });
     active.resolve();
   }

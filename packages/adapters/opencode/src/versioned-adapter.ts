@@ -36,6 +36,7 @@ import { harnessId, failure } from "./v2/state.js";
 /** Version routing belongs to the plugin. Native session data never crosses protocols. */
 export class OpenCodeAdapter implements HarnessAdapter {
   readonly harnessId = harnessId;
+  readonly liveCommandCatalog = true;
   readonly commandCatalog = openCodeCommandCatalog;
   readonly #inspectedModels = new Map<string, OpenCodeModelCatalogSnapshot>();
   readonly #inspectionCache = new Map<string, HarnessInspection>();

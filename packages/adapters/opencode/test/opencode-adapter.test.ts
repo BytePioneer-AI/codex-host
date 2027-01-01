@@ -35,20 +35,13 @@ import {
 import { OpenCodeAdapter, type OpenCodeAdapterDependencies } from "../src/opencode-adapter.js";
 import { OpenCodeAdapter as VersionedOpenCodeAdapter } from "../src/versioned-adapter.js";
 import type {
+  OpenCodeCommandInput,
   OpenCodePromptInput,
+  OpenCodeSkillInfo,
   OpenCodeTransport,
   OpenCodeTransportListener,
 } from "../src/protocol.js";
 import type { OpenCodeServerOptions } from "../src/sdk-transport.js";
-
-// The fake retains the removed native command API so regression tests can detect calls to it.
-interface OpenCodeCommandInput {
-  sessionID: string;
-  command: string;
-  arguments: string;
-  model?: OpenCodeNativeModelRef;
-  variant?: string;
-}
 
 const cwd = "/synthetic";
 
@@ -160,6 +153,7 @@ class FakeOpenCodeTransport implements OpenCodeTransport {
   readonly questionRejects: string[] = [];
   readonly permissionReplies: Array<{ requestID: string; reply: "once" | "reject" }> = [];
   commandsValue: Command[] = [];
+  skillsValue: OpenCodeSkillInfo[] = [];
   questions: QuestionRequest[] = [];
   permissions: PermissionRequest[] = [];
   status: SessionStatus = { type: "idle" };
@@ -179,6 +173,10 @@ class FakeOpenCodeTransport implements OpenCodeTransport {
 
   async commands() {
     return this.commandsValue;
+  }
+
+  async skills() {
+    return this.skillsValue;
   }
 
   async createSession(
@@ -1046,7 +1044,7 @@ describe("OpenCode HarnessAdapter", () => {
     await adapter.close();
   });
 
-  it("lists only static compaction without native discovery and rejects dynamic commands", async () => {
+  it("discovers live commands, filters excluded/skill entries, executes native commands, and preserves /compact", async () => {
     const transport = new FakeOpenCodeTransport();
     transport.commandsValue = [
       {
@@ -1055,36 +1053,103 @@ describe("OpenCode HarnessAdapter", () => {
         template: "Review $ARGUMENTS",
         hints: ["focus"],
       },
+      {
+        name: "clear",
+        description: "Excluded lifecycle command",
+        template: "",
+        hints: [],
+      },
+      {
+        name: "v1-skill",
+        description: "Skill marked by source",
+        source: "skill",
+        template: "",
+        hints: [],
+      },
+      {
+        name: "listed-skill",
+        description: "Skill listed by app.skills",
+        template: "",
+        hints: [],
+      },
     ];
-    const discover = vi
-      .spyOn(transport, "commands")
-      .mockRejectedValue(new Error("must not discover commands"));
+    transport.skillsValue = [{ name: "listed-skill", description: "Skill listed by app.skills" }];
     const { adapter, session } = await openFixture(transport);
-    const commands = session.commands;
-    if (!commands) throw new Error("OpenCode Session did not expose commands");
-    const catalog = await commands.list();
-    expect(catalog).toEqual({ ok: true, value: adapter.commandCatalog });
+    expect(adapter.liveCommandCatalog).toBe(true);
+    expect(adapter.commandCatalog.source).toBe("static");
     expect(adapter.commandCatalog.commands).toEqual([
       expect.objectContaining({ id: "opencode.compact", invocation: "/compact" }),
     ]);
+
+    const commands = session.commands;
+    if (!commands) throw new Error("OpenCode Session did not expose commands");
+    expect(commands.staticCatalog).toEqual(adapter.commandCatalog);
+
+    const catalog = await commands.list();
+    expect(catalog.ok).toBe(true);
+    if (!catalog.ok) throw new Error("Expected live command catalog");
+    expect(catalog.value.source).toBe("live");
+    expect(catalog.value.commands.map(({ id, invocation }) => [id, invocation])).toEqual([
+      ["opencode.compact", "/compact"],
+      ["opencode.slash.review", "/review"],
+    ]);
+    // Adapter static catalog remains immutable.
+    expect(adapter.commandCatalog.commands).toHaveLength(1);
+
+    // Excluded and skill entries are rejected.
+    await expect(
+      commands.execute({
+        turnId: hostTurnIdSchema.parse("excluded-cmd"),
+        commandId: "opencode.slash.clear",
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "unsupported" } });
+    await expect(
+      commands.execute({
+        turnId: hostTurnIdSchema.parse("skill-cmd"),
+        commandId: "opencode.slash.listed-skill",
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "unsupported" } });
+
+    const iterator = session.outputs[Symbol.asyncIterator]();
     await expect(
       commands.execute({
         turnId: hostTurnIdSchema.parse("native-command"),
-        commandId: "opencode.command.cmV2aWV3",
-        arguments: { text: "security" },
+        commandId: "opencode.slash.review",
+        arguments: { text: "  security  " },
       }),
-    ).resolves.toMatchObject({ ok: false, error: { code: "unsupported" } });
-    expect(discover).not.toHaveBeenCalled();
-    expect(transport.commandCalls).toEqual([]);
-    const iterator = session.outputs[Symbol.asyncIterator]();
+    ).resolves.toEqual({ ok: true, value: { turnId: "native-command" } });
+    expect(transport.commandCalls).toEqual([
+      expect.objectContaining({
+        sessionID: "session-1",
+        command: "review",
+        arguments: "security",
+      }),
+    ]);
+    expect(await nextEvent(iterator)).toMatchObject({
+      type: "turn.started",
+      turnId: "native-command",
+    });
+    expect(await nextEvent(iterator)).toMatchObject({
+      type: "turn.completed",
+      turnId: "native-command",
+      outcome: { status: "succeeded" },
+    });
 
+    // Built-in /compact still uses native summarize.
     await expect(
       commands.execute({
         turnId: hostTurnIdSchema.parse("compact"),
         commandId: "opencode.compact",
       }),
     ).resolves.toEqual({ ok: true, value: { turnId: "compact" } });
-    expect(await nextEvent(iterator)).toMatchObject({ type: "turn.started" });
+    let compactStart = await nextEvent(iterator);
+    while (
+      compactStart.type === "session.state.changed" ||
+      compactStart.type === "session.usage.changed"
+    ) {
+      compactStart = await nextEvent(iterator);
+    }
+    expect(compactStart).toMatchObject({ type: "turn.started", turnId: "compact" });
     expect(await nextEvent(iterator)).toMatchObject({
       type: "item.started",
       item: { type: "contextCompaction" },
@@ -1093,6 +1158,66 @@ describe("OpenCode HarnessAdapter", () => {
     expect(await nextEvent(iterator)).toMatchObject({ type: "turn.completed" });
     expect(transport.summarizeCalls).toEqual(["session-1"]);
     await session.close();
+    await adapter.close();
+  });
+
+  it("degrades smoothly to the static catalog on command discovery failure or timeout and isolates sessions", async () => {
+    const transportA = new FakeOpenCodeTransport();
+    transportA.commandsValue = [
+      { name: "alpha", description: "Workspace A", template: "", hints: [] },
+    ];
+    const transportB = new FakeOpenCodeTransport();
+    transportB.commandsValue = [
+      { name: "beta", description: "Workspace B", template: "", hints: [] },
+    ];
+    const transports = [transportA, transportB];
+    const adapter = new OpenCodeAdapter(
+      { commandTimeoutMs: 30 },
+      {
+        createConnection: () => ({
+          stderrTail: "",
+          client: async () => {
+            throw new Error("unused");
+          },
+          close: async () => undefined,
+        }),
+        createTransport: () => transports.shift()!,
+        randomUUID: () => "uuid-1",
+      },
+    );
+
+    const openA = await adapter.open({ kind: "create", cwd });
+    const openB = await adapter.open({ kind: "create", cwd });
+    if (!openA.ok || !openB.ok) throw new Error("Expected both sessions to open");
+
+    const [listA, listB] = await Promise.all([
+      openA.value.commands!.list(),
+      openB.value.commands!.list(),
+    ]);
+    expect(listA.ok && listA.value.commands.map(({ invocation }) => invocation)).toEqual([
+      "/compact",
+      "/alpha",
+    ]);
+    expect(listB.ok && listB.value.commands.map(({ invocation }) => invocation)).toEqual([
+      "/compact",
+      "/beta",
+    ]);
+    expect(adapter.commandCatalog.commands.map(({ invocation }) => invocation)).toEqual([
+      "/compact",
+    ]);
+
+    // Failure degrades to static catalog.
+    vi.spyOn(transportA, "commands").mockRejectedValueOnce(new Error("server unavailable"));
+    const degradedError = await openA.value.commands!.list();
+    expect(degradedError).toEqual({ ok: true, value: adapter.commandCatalog });
+
+    // Timeout degrades to static catalog without hanging.
+    vi.spyOn(transportA, "commands").mockImplementationOnce(() => new Promise(() => undefined));
+    const degradedTimeout = await openA.value.commands!.list();
+    expect(degradedTimeout).toEqual({ ok: true, value: adapter.commandCatalog });
+
+    await openA.value.close();
+    await openB.value.close();
     await adapter.close();
   });
 

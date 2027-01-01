@@ -45,6 +45,17 @@ function isAllowedCodexRolloutPath(filePath: string): string | undefined {
   return normalized;
 }
 
+// 只检查官方本地历史文件的长度。预留 JSON 编码、拷贝和同步期间文件增长的空间。
+export async function largeCodexRollout(thread: unknown): Promise<boolean> {
+  const path = threadRolloutPath(thread);
+  if (!path) return false;
+  const local = process.platform === "win32" ? path.replace(/^\\\\\?\\(?=[A-Za-z]:\\)/u, "") : path;
+  const safe = isAllowedCodexRolloutPath(local);
+  if (!safe) return false;
+  const info = await lstat(safe).catch(() => undefined);
+  return !!info?.isFile() && info.size >= 256 * 1024 * 1024;
+}
+
 function decodeInputImageDataUrl(url: string): DecodedRolloutImageMatch | undefined {
   if (url.length > MAX_DATA_URL_LENGTH) return undefined;
   const match = DATA_IMAGE_URL.exec(url);

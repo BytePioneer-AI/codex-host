@@ -7,6 +7,7 @@ import {
   targetPath,
   type HarnessDiscoverySpec,
 } from "@codexhost/harness-discovery";
+import { resolveAntigravityProcessCwd } from "./antigravity-process-cwd.js";
 
 export const antigravityDiscoverySpec: HarnessDiscoverySpec = {
   id: "antigravity",
@@ -53,7 +54,7 @@ export function runCli(
       invocation.command,
       invocation.arguments,
       {
-        cwd,
+        cwd: resolveAntigravityProcessCwd(cwd, environment),
         env: environment,
         timeout,
         signal,

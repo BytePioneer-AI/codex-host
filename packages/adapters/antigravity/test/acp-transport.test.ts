@@ -81,7 +81,7 @@ readline.createInterface({input:process.stdin}).on('line', (line) => {
       return setTimeout(() => result(req.id,{configOptions:[],modes:{currentModeId:'plan',availableModes:[]}}), 180);
     }
     if (scenario === 'initial-usage') update({sessionUpdate:'usage_update',used:40,size:1000},req.params.sessionId);
-    return result(req.id,{configOptions:[],modes:{currentModeId:'plan',availableModes:[]}});
+    return result(req.id,{models:{currentModelId:'gemini-4-carbon',availableModels:[{modelId:'gemini-4-carbon',name:JSON.stringify(req.params)}]},configOptions:[],modes:{currentModeId:'plan',availableModes:[]}});
   }
   if (req.method === 'session/set_mode') return result(req.id,{});
   if (req.method === 'session/set_config_option') {
@@ -483,6 +483,50 @@ describe("native ACP stdio transport", () => {
       { type: "commands.update", commands: [{ name: "quota", description: "Quota" }] },
     ]);
     await value.setMode("plan");
+  });
+  it("spawns agy from a local directory on Windows while keeping WSL UNC cwd for ACP create and resume", async () => {
+    const localHome = process.cwd();
+    const wslWorkspace = "\\\\wsl.localhost\\Ubuntu\\home\\user\\project";
+    const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    try {
+      const createdTransport = transport("normal", {
+        cwd: wslWorkspace,
+        environment: { AGY_TEST_SCENARIO: "normal", USERPROFILE: localHome },
+      });
+      const { opened: created } = await createdTransport.openSession({
+        kind: "create",
+        cwd: wslWorkspace,
+      });
+      expect(vi.mocked(rawSpawn).mock.calls.at(-1)?.[2]).toMatchObject({ cwd: localHome });
+      expect(created.models?.availableModels.map(({ name }) => JSON.parse(name))).toEqual([
+        {
+          cwd: wslWorkspace,
+          mcpServers: [],
+        },
+      ]);
+      await createdTransport.close();
+
+      const resumedTransport = transport("normal", {
+        cwd: wslWorkspace,
+        environment: { AGY_TEST_SCENARIO: "normal", USERPROFILE: localHome },
+      });
+      const { opened: resumed } = await resumedTransport.openSession({
+        kind: "resume",
+        sessionId: "saved",
+        cwd: wslWorkspace,
+      });
+      expect(vi.mocked(rawSpawn).mock.calls.at(-1)?.[2]).toMatchObject({ cwd: localHome });
+      expect(resumed.models?.availableModels.map(({ name }) => JSON.parse(name))).toEqual([
+        {
+          sessionId: "saved",
+          cwd: wslWorkspace,
+          mcpServers: [],
+        },
+      ]);
+      await resumedTransport.close();
+    } finally {
+      platformSpy.mockRestore();
+    }
   });
   it("omits empty optional session parameters", async () => {
     const value = transport();

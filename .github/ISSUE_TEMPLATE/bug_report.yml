@@ -1,49 +1,49 @@
-name: 报告问题 · Bug report
-description: 反馈桌面端、网页端、手机端或远程连接中遇到的问题。
+name: Bug report · 报告问题
+description: Report an issue in Desktop, Web, Mobile, or Remote connections. · 反馈桌面端、网页端、手机端或远程连接中的问题。
 title: "[Bug] "
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        感谢反馈！请勿粘贴账号密码、Token、Cookie 等私密信息。
         Thanks for reporting! Please do not include passwords, tokens, cookies, or private credentials.
+        感谢反馈！请勿粘贴账号密码、Token、Cookie 等私密信息。
   - type: textarea
     id: summary
     attributes:
-      label: 发生了什么、怎么复现 · What happened & how to reproduce
-      description: 做了什么、看到什么异常、如何复现（可直接拖入截图）。/ What you did, what went wrong, and how to reproduce it (screenshots welcome).
+      label: What happened & how to reproduce · 发生了什么、怎么复现
+      description: What you did, what went wrong, and how to reproduce it (screenshots welcome). / 做了什么、看到什么异常、如何复现（可直接拖入截图）。
     validations:
       required: true
   - type: dropdown
     id: surface
     attributes:
-      label: 在哪个端出的问题 · Where did it happen?
-      description: 可多选。/ Pick every surface where you saw it.
+      label: Where did it happen? · 在哪个端出的问题
+      description: Pick every surface where you saw it. / 可多选。
       multiple: true
       options:
-        - 桌面端 · Desktop
-        - 独立网页端 · Web
-        - 手机端 · Mobile (iOS / Android)
-        - 远程主机或 SSH · Remote / SSH
-        - 不确定 · Not sure
+        - Desktop · 桌面端
+        - Web · 独立网页端
+        - Mobile (iOS / Android) · 手机端
+        - Remote / SSH · 远程主机或 SSH
+        - Not sure · 不确定
     validations:
       required: true
   - type: input
     id: env
     attributes:
-      label: 版本与系统 · Version & System
-      description: 可在「设置 → 关于」查看版本号，不清楚可填未知。/ Check Settings → About for the version; write "unknown" if unsure.
-      placeholder: "例如 0.71.0, Windows 11 / macOS / Linux"
+      label: Version & System · 版本与系统
+      description: Check Settings → About for the version; write "unknown" if unsure. / 可在「设置 → 关于」查看版本号，不清楚可填未知。
+      placeholder: "e.g. 0.71.0, macOS / Windows 11 / Linux"
     validations:
       required: true
   - type: input
     id: agent
     attributes:
-      label: 用的是哪个 Agent（选填） · Agent / CLI (optional)
-      placeholder: "例如 Codex / Claude Code / Antigravity / 不涉及"
+      label: Agent / CLI (optional) · 用的是哪个 Agent（选填）
+      placeholder: "e.g. Codex / Claude Code / Antigravity / N/A"
   - type: textarea
     id: logs
     attributes:
-      label: 报错信息或脱敏日志（选填） · Error text or logs (optional)
+      label: Error text or logs (optional) · 报错信息或脱敏日志（选填）
       render: text

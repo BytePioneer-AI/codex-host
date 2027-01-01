@@ -1,16 +1,16 @@
-name: 功能建议 · Feature request
-description: 分享你希望增加的功能或体验改进。
+name: Feature request · 功能建议
+description: Share a feature idea or experience improvement. · 分享你希望增加的功能或体验改进。
 title: "[Feature] "
 labels: [enhancement]
 body:
   - type: textarea
     id: summary
     attributes:
-      label: 希望加什么功能、解决什么不方便 · What would you like to see & why?
-      description: 用大白话说清楚什么场景卡手、希望做成什么样即可。/ Describe the pain point or workflow and what you'd like CodexHost to do.
+      label: What would you like to see & why? · 希望加什么功能、解决什么不方便
+      description: Describe the pain point or workflow and what you'd like CodexHost to do. / 用大白话说清楚什么场景卡手、希望做成什么样即可。
     validations:
       required: true
   - type: textarea
     id: context
     attributes:
-      label: 截图、参考或相关链接（选填） · Screenshots, examples, or links (optional)
+      label: Screenshots, examples, or links (optional) · 截图、参考或相关链接（选填）

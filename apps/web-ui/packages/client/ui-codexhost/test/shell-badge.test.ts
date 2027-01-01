@@ -616,5 +616,17 @@ describe("ShellBadgeTracker", () => {
     expect(base.shell.lists.at(-1)).toEqual([
       { roomId: "team-room", title: "Team", waiting: false },
     ]);
+
+    // When a background member fails (both tracker and live error notification) and then retries
+    // & succeeds (clearing failedSessions), sync() automatically drops the stale error badge.
+    failedRooms.clear();
+    failedSessions.add("member-bg");
+    tracker.record({ sessionId: "member-bg", kind: "error" });
+    expect(base.shell.lists.at(-1)).toEqual([
+      { sessionId: "member-bg", title: "Session", waiting: false },
+    ]);
+    failedSessions.clear();
+    tracker.sync();
+    expect(base.shell.counts.at(-1)).toBe(0);
   });
 });

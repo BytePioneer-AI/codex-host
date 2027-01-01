@@ -213,12 +213,16 @@ export function watchFailedNotifications(deps: {
       const focused = isWindowFocused();
       if (typeof message.roomId === "string" && message.roomId.length > 0) {
         if (focused && deps.isViewingRoom(message.roomId)) return;
+        const room = deps.rooms.getSnapshot().find((entry) => entry.roomId === message.roomId);
+        prevRoomUnread.set(message.roomId, room?.unread === true);
         failedNotificationTracker.markRoom(message.roomId);
         return;
       }
       if (typeof message.sessionId === "string" && message.sessionId.length > 0) {
         const summary = deps.sessionsList.getSnapshot().byId[message.sessionId];
         if (focused && !deps.isMainViewCovered() && (summary?.retainedBy.mainView ?? 0) > 0) return;
+        const status = deps.uiSession.sessionStatus.getSnapshot().get(message.sessionId);
+        prevRunning.set(message.sessionId, (status?.running ?? summary?.running) === true);
         failedNotificationTracker.markSession(message.sessionId);
       }
     }),
@@ -239,13 +243,13 @@ export function watchFailedNotifications(deps: {
 /** True when a live notification banner should be skipped for a muted group member's routine turn. */
 export function shouldMuteShellGroupMemberNotification(
   message: { readonly kind: string; readonly roomId?: string; readonly sessionId?: string },
-  isGroupMember: (sessionId: string) => boolean,
+  isGroupMember: (sessionId: string, allowIdleLocalRemoteLeader?: boolean) => boolean,
 ): boolean {
   return (
     store.getSnapshot().muted &&
     message.kind === "turn" &&
     message.roomId === undefined &&
     message.sessionId !== undefined &&
-    isGroupMember(message.sessionId)
+    isGroupMember(message.sessionId, true)
   );
 }

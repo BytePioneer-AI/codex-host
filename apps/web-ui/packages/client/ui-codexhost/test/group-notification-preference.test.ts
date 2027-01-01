@@ -3,13 +3,17 @@ import type { GroupRoom } from "@codexhost/shared-contracts";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import {
   failedNotificationTracker,
   groupNotificationPreference,
   refreshGroupNotificationPreference,
   resetGroupNotificationPreferenceForTest,
   setGroupMemberNotificationsMuted,
+  shouldMuteShellGroupMemberNotification,
+  watchFailedNotifications,
 } from "../src/client/group-notification-preference.ts";
+import { isGroupMemberSession } from "../src/client/groups/delegated-unread.ts";
 import { isRoomRunning } from "../src/client/groups/notification-rooms.ts";
 import { groupThreadTarget } from "../src/client/groups/subsessions.ts";
 
@@ -118,5 +122,120 @@ describe("isRoomRunning remote scoped member resolution (#3441)", () => {
       ],
     ]);
     expect(isRoomRunning(room, emptyList, idleStatuses)).toBe(false);
+  });
+});
+
+describe("failed notification retry clearing & idle remote leader banner parity (#3441)", () => {
+  it("clears failedNotificationTracker immediately when a background failed member retries without being opened", () => {
+    const notifListeners = new Set<
+      (msg: { kind: string; roomId?: string; sessionId?: string }) => void
+    >();
+    const sessionStatus = createSnapshotStore<
+      ReadonlyMap<string, { readonly running: boolean | undefined }>
+    >(new Map([["member-bg", { running: false }]]));
+    const sessionsList = createSnapshotStore<{
+      readonly byId: Readonly<
+        Record<string, { readonly running?: boolean; readonly retainedBy: { mainView?: number } }>
+      >;
+    }>({
+      byId: { "member-bg": { running: false, retainedBy: {} } },
+    });
+    const workspacesList = createSnapshotStore<{ readonly archivedSessionIds: readonly string[] }>({
+      archivedSessionIds: [],
+    });
+    const rooms = createSnapshotStore<
+      readonly { readonly roomId: string; readonly unread: boolean }[]
+    >([]);
+
+    const stop = watchFailedNotifications({
+      onNotification: (listener) => {
+        notifListeners.add(listener);
+        return () => notifListeners.delete(listener);
+      },
+      uiSession: {
+        sessionStatus,
+        onCompletionsRead: () => () => {},
+        onMainSessionVisible: () => () => {},
+      },
+      sessionsList,
+      workspacesList,
+      rooms,
+      isViewingRoom: () => false,
+      isMainViewCovered: () => false,
+    });
+    try {
+      for (const listener of notifListeners) {
+        listener({ kind: "error", sessionId: "member-bg" });
+      }
+      expect(failedNotificationTracker.hasSession("member-bg")).toBe(true);
+
+      // Direct background retry transitions running false -> true: stale error state must clear!
+      sessionStatus.set(new Map([["member-bg", { running: true }]]));
+      expect(failedNotificationTracker.hasSession("member-bg")).toBe(false);
+    } finally {
+      stop();
+    }
+  });
+
+  it("allows an idle remote leader completion banner in a local mixed room while muting active rooms and non-leaders", async () => {
+    mockCallCodexHostPreference.mockResolvedValue({ ok: true });
+    await setGroupMemberNotificationsMuted(true);
+    const remoteLeaderId = encodeRemoteSessionId("remote-peer:p1", "thread-leader") as SessionId;
+    const remoteWorkerId = encodeRemoteSessionId("remote-peer:p1", "thread-worker") as SessionId;
+    const localWorkerId = "thread-local" as SessionId;
+    const idleRoom = {
+      roomId: "room-local-mixed",
+      title: "Mixed Team",
+      leaderMemberId: "m-leader",
+      pendingWakes: [],
+      steerTargets: [],
+      members: [
+        {
+          memberId: "m-leader",
+          hostId: "remote-peer:p1",
+          threadId: remoteLeaderId,
+          status: "active",
+        },
+        {
+          memberId: "m-worker",
+          hostId: "remote-peer:p1",
+          threadId: remoteWorkerId,
+          status: "active",
+        },
+        {
+          memberId: "m-local",
+          threadId: localWorkerId,
+          status: "active",
+        },
+      ],
+    } as unknown as GroupRoom;
+    const list = { byId: {} } as unknown as SessionListState;
+    const check = (id: string, allowIdle?: boolean) =>
+      isGroupMemberSession(id as SessionId, [idleRoom], list, allowIdle);
+
+    // Idle remote leader banner passes through (matching server group-sidebar-visibility).
+    expect(
+      shouldMuteShellGroupMemberNotification({ kind: "turn", sessionId: remoteLeaderId }, check),
+    ).toBe(false);
+    // Remote non-leader and local member banners remain muted.
+    expect(
+      shouldMuteShellGroupMemberNotification({ kind: "turn", sessionId: remoteWorkerId }, check),
+    ).toBe(true);
+    expect(
+      shouldMuteShellGroupMemberNotification({ kind: "turn", sessionId: localWorkerId }, check),
+    ).toBe(true);
+    // Badge mode (allowIdle=false) still treats remote leader as a group member to avoid duplicate room+session badges.
+    expect(isGroupMemberSession(remoteLeaderId, [idleRoom], list, false)).toBe(true);
+
+    // While the room is active (pending wakes remain), remote leader banner is muted too.
+    const activeRoom = {
+      ...idleRoom,
+      pendingWakes: [{ memberId: "m-worker" }],
+    } as unknown as GroupRoom;
+    expect(
+      shouldMuteShellGroupMemberNotification({ kind: "turn", sessionId: remoteLeaderId }, (id, a) =>
+        isGroupMemberSession(id as SessionId, [activeRoom], list, a),
+      ),
+    ).toBe(true);
   });
 });

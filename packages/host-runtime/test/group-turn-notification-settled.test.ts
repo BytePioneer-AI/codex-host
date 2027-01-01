@@ -10,7 +10,12 @@ import {
 } from "@codexhost/shared-contracts";
 import { describe, expect, it } from "vitest";
 import { GroupRoomHost } from "../src/group-room-host.js";
-import { isGroupRoomSettled } from "../src/group-wakes.js";
+import {
+  clearUnsettledPublicTurnIfSettled,
+  emitGroupTurnNotification,
+  isGroupRoomSettled,
+  type UnsettledGroupPublicTurn,
+} from "../src/group-wakes.js";
 
 describe("group room turn notification convergence (#3441)", () => {
   it("reports settled only when no other un-notified flights or pending wakes remain for the room", () => {
@@ -277,5 +282,123 @@ describe("group room turn notification convergence (#3441)", () => {
       store.close();
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it("emits a deferred local settled notification when an undeliverable remote non-leader finishes a mixed room, and clears stale state on cancelWake", () => {
+    const roomId = "room-mixed";
+    const localLeader = "thread-local-leader";
+    const remoteWorker = "remote-peer:p1\0thread-remote-worker";
+    const remoteLeader = "remote-peer:p1\0thread-remote-leader";
+    const events: Array<{
+      threadId: string;
+      turnId: string;
+      roomId?: string;
+      silent: boolean;
+      failed?: boolean;
+      roomSettled?: boolean;
+    }> = [];
+    const settled = new Map<string, { readonly roomId: string; readonly silent: boolean }>();
+    const unsettled = new Map<string, UnsettledGroupPublicTurn>();
+    const leaderThreads = new Map<string, string>([[roomId, localLeader]]);
+    const flights = new Map<string, { wake: { roomId: string }; notified?: boolean }>([
+      [localLeader, { wake: { roomId }, notified: false }],
+      [remoteWorker, { wake: { roomId }, notified: false }],
+    ]);
+    const pending = new Map<string, Map<string, { roomId: string }>>();
+
+    // 1. Local leader finishes publicly while remote non-leader is still running -> roomSettled=false.
+    flights.get(localLeader)!.notified = true;
+    emitGroupTurnNotification({
+      threadId: localLeader,
+      turnId: "turn-leader-1",
+      roomId,
+      silent: false,
+      failed: false,
+      roomLeaderThreads: leaderThreads,
+      flights,
+      pending,
+      unsettledPublicByRoom: unsettled,
+      settledTurnNotifications: settled,
+      maxSettledEntries: 100,
+      onTurnNotification: (e) => events.push(e),
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0]?.roomSettled).toBe(false);
+    expect(unsettled.get(roomId)).toEqual({ threadId: localLeader, turnId: "turn-leader-1" });
+
+    // 2. Remote non-leader finishes publicly and settles the room -> deferred local leader summary is emitted!
+    flights.get(remoteWorker)!.notified = true;
+    emitGroupTurnNotification({
+      threadId: remoteWorker,
+      turnId: "turn-remote-1",
+      roomId,
+      silent: false,
+      failed: false,
+      roomLeaderThreads: leaderThreads,
+      flights,
+      pending,
+      unsettledPublicByRoom: unsettled,
+      settledTurnNotifications: settled,
+      maxSettledEntries: 100,
+      onTurnNotification: (e) => events.push(e),
+    });
+    expect(events).toHaveLength(3);
+    expect(events[2]).toEqual({
+      threadId: localLeader,
+      turnId: "turn-leader-1",
+      roomId,
+      silent: false,
+      failed: false,
+      roomSettled: true,
+    });
+    expect(unsettled.has(roomId)).toBe(false);
+
+    // 3. When the finishing remote member IS the room leader (standalone deliverable), do NOT emit a duplicate deferred local notification.
+    events.length = 0;
+    leaderThreads.set(roomId, remoteLeader);
+    flights.clear();
+    flights.set(localLeader, { wake: { roomId }, notified: true });
+    flights.set(remoteLeader, { wake: { roomId }, notified: false });
+    emitGroupTurnNotification({
+      threadId: localLeader,
+      turnId: "turn-local-2",
+      roomId,
+      silent: false,
+      failed: false,
+      roomLeaderThreads: leaderThreads,
+      flights,
+      pending,
+      unsettledPublicByRoom: unsettled,
+      settledTurnNotifications: settled,
+      maxSettledEntries: 100,
+      onTurnNotification: (e) => events.push(e),
+    });
+    flights.get(remoteLeader)!.notified = true;
+    emitGroupTurnNotification({
+      threadId: remoteLeader,
+      turnId: "turn-remote-leader-2",
+      roomId,
+      silent: false,
+      failed: false,
+      roomLeaderThreads: leaderThreads,
+      flights,
+      pending,
+      unsettledPublicByRoom: unsettled,
+      settledTurnNotifications: settled,
+      maxSettledEntries: 100,
+      onTurnNotification: (e) => events.push(e),
+    });
+    expect(events).toHaveLength(2);
+    expect(events.some((e) => e.threadId === localLeader && e.roomSettled === true)).toBe(false);
+
+    // 4. Cancelling the last pending wake clears stale unsettledPublicTurns cleanly.
+    flights.clear();
+    unsettled.set(roomId, { threadId: localLeader, turnId: "turn-old" });
+    pending.set(remoteWorker, new Map([["k", { roomId }]]));
+    expect(clearUnsettledPublicTurnIfSettled(roomId, flights, pending, unsettled)).toBe(false);
+    expect(unsettled.has(roomId)).toBe(true);
+    pending.clear();
+    expect(clearUnsettledPublicTurnIfSettled(roomId, flights, pending, unsettled)).toBe(true);
+    expect(unsettled.has(roomId)).toBe(false);
   });
 });

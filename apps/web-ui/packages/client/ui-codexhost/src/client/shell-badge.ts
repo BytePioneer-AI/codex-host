@@ -144,9 +144,13 @@ export class ShellBadgeTracker {
   readonly #source: ShellBadgeSource;
   // uiSession marks the selected session read even when the window is in the background.
   // For every other session, rely on uiSession so explicit mark-as-read takes effect.
-  // Value is true when an interaction/non-completion alert must survive group-delegate filtering.
-  readonly #notified = new Map<string, boolean>();
-  readonly #notifiedRooms = new Set<string>();
+  // Entries record whether non-completion alerts must survive group-delegate filtering and
+  // whether an error-backed entry is linked to `source.isFailedSession` for retry recovery.
+  readonly #notified = new Map<
+    string,
+    { preserveForDelegate: boolean; errorOnly: boolean; errorTracked: boolean }
+  >();
+  readonly #notifiedRooms = new Map<string, { errorOnly: boolean; errorTracked: boolean }>();
   #lastPushed: string | undefined;
   #active: boolean | undefined;
   #settingsRequest = 0;
@@ -165,11 +169,13 @@ export class ShellBadgeTracker {
       typeof target === "string" ? { sessionId: target } : (target ?? {});
     if (roomId !== undefined) {
       const viewingRoom = this.#source.isFocused() && this.#source.isViewingRoom?.(roomId) === true;
-      if (
-        (!this.#source.isFocused() && this.#source.isViewingRoom?.(roomId)) ||
-        (!viewingRoom && kind === "error")
-      ) {
-        this.#notifiedRooms.add(roomId);
+      const backgroundViewed = !this.#source.isFocused() && this.#source.isViewingRoom?.(roomId);
+      if (backgroundViewed || (!viewingRoom && kind === "error")) {
+        const prev = this.#notifiedRooms.get(roomId);
+        const errorOnly = !backgroundViewed && (prev === undefined || prev.errorOnly);
+        const errorTracked =
+          (prev?.errorTracked ?? false) || this.#source.isFailedRoom?.(roomId) === true;
+        this.#notifiedRooms.set(roomId, { errorOnly, errorTracked });
       }
     } else if (sessionId !== undefined) {
       const muteGroupMembers = this.#source.muteGroupMemberNotifications?.() === true;
@@ -178,6 +184,17 @@ export class ShellBadgeTracker {
       const viewing = isViewingMainView(this.#source);
       const inMainView = isMainView(this.#source.session(sessionId));
       const visibleSplitPane = viewing && this.#source.visibleSplitPaneSessions?.().has(sessionId);
+      const recordSession = (preserve: boolean, errorOnly: boolean) => {
+        const prev = this.#notified.get(sessionId);
+        const tracked =
+          (prev?.errorTracked ?? false) ||
+          (errorOnly && this.#source.isFailedSession?.(sessionId) === true);
+        this.#notified.set(sessionId, {
+          preserveForDelegate: (prev?.preserveForDelegate ?? false) || preserve,
+          errorOnly: prev === undefined ? errorOnly : prev.errorOnly && errorOnly,
+          errorTracked: tracked,
+        });
+      };
       if (!viewing && inMainView) {
         if (isMutedGroupMember && isRoutineTurnNotification(kind)) {
           this.sync();
@@ -190,10 +207,7 @@ export class ShellBadgeTracker {
           !completion ||
           this.#source.isGroupDelegate?.(sessionId) !== true
         ) {
-          this.#notified.set(
-            sessionId,
-            (this.#notified.get(sessionId) ?? false) || !completion || preserveForGroupMember,
-          );
+          recordSession(!completion || preserveForGroupMember, kind === "error");
         }
       } else if (
         isMutedGroupMember &&
@@ -201,7 +215,7 @@ export class ShellBadgeTracker {
         !visibleSplitPane &&
         !(viewing && inMainView)
       ) {
-        this.#notified.set(sessionId, true);
+        recordSession(true, true);
       }
     }
     this.sync();
@@ -242,31 +256,54 @@ export class ShellBadgeTracker {
   readonly sync = (): void => {
     const viewing = isViewingMainView(this.#source);
     const muteGroupMembers = this.#source.muteGroupMemberNotifications?.() === true;
-    for (const [sessionId, preserveForDelegate] of this.#notified) {
+    for (const [sessionId, entry] of this.#notified) {
       const session = this.#source.session(sessionId);
+      if (entry.errorOnly && this.#source.isFailedSession !== undefined) {
+        const failedNow =
+          this.#source.isFailedSession(sessionId) ||
+          session?.projectionValues?.threadFailed === true;
+        if (failedNow) {
+          entry.errorTracked = true;
+        } else if (entry.errorTracked) {
+          this.#notified.delete(sessionId);
+          continue;
+        }
+      }
       if (
         !session ||
         (viewing && isMainView(session)) ||
         session.blank === true ||
         this.#source.isArchived(sessionId) ||
-        (!preserveForDelegate &&
+        (!entry.preserveForDelegate &&
           (this.#source.isGroupDelegate?.(sessionId) === true ||
             (muteGroupMembers && this.#source.isGroupMemberSession?.(sessionId) === true)))
       ) {
         this.#notified.delete(sessionId);
       }
     }
-    for (const roomId of this.#notifiedRooms) {
-      if (
-        !this.#source.rooms?.().some((room) => room.roomId === roomId) ||
-        (this.#source.isFocused() && this.#source.isViewingRoom?.(roomId))
-      ) {
+    const rooms = this.#source.rooms?.() ?? [];
+    for (const [roomId, entry] of this.#notifiedRooms) {
+      const room = rooms.find((item) => item.roomId === roomId);
+      if (entry.errorOnly && this.#source.isFailedRoom !== undefined) {
+        const failedNow = this.#source.isFailedRoom(roomId) || room?.hasError === true;
+        if (failedNow) {
+          entry.errorTracked = true;
+        } else if (entry.errorTracked) {
+          this.#notifiedRooms.delete(roomId);
+          continue;
+        }
+      }
+      if (!room || (this.#source.isFocused() && this.#source.isViewingRoom?.(roomId))) {
         this.#notifiedRooms.delete(roomId);
       }
     }
     if (this.#active === undefined) return;
     const sessions = this.#active
-      ? listBadgeSessions(this.#source, new Set(this.#notified.keys()), this.#notifiedRooms)
+      ? listBadgeSessions(
+          this.#source,
+          new Set(this.#notified.keys()),
+          new Set(this.#notifiedRooms.keys()),
+        )
       : [];
     const pushed = JSON.stringify(sessions);
     if (pushed === this.#lastPushed) return;

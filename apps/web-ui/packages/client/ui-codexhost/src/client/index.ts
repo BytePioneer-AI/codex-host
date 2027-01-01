@@ -2429,11 +2429,12 @@ export function apply(ctx: ClientContext): void {
     if (typeof roomId === "string" && roomId.length > 0) openGroupRoom(roomId);
     else if (typeof sessionId === "string" && sessionId.length > 0) navigateRelated(sessionId);
   };
-  const isActiveGroupMember = (sessionId: string): boolean =>
+  const isActiveGroupMember = (sessionId: string, allowIdleLocalRemoteLeader = false): boolean =>
     isGroupMemberSession(
       sessionId as SessionId,
       activeGroupStore?.store.getSnapshot().rooms ?? [],
       ctx.sessions.list.getSnapshot(),
+      allowIdleLocalRemoteLeader,
     );
   const isMainCovered = () =>
     isMainViewCoveredByPanel(ctx.layout.panelInfo.getSnapshot().activePanelId);

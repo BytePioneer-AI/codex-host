@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android persists these theme names across app updates. -->
+    <style name="Theme.Codexhost.SplashWhite">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_otter_white</item>
+    </style>
+    <style name="Theme.Codexhost.SplashWave">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_otter_wave</item>
+    </style>
+    <style name="Theme.Codexhost.SplashMidnight">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_otter_midnight</item>
+    </style>
+</resources>

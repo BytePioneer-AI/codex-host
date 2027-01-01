@@ -1079,3 +1079,149 @@ it("defaults ApnsPushNotifier hostId to persistent relayIdentity and wires hostI
   assert.equal(notified[0]?.hostName, "Home Mac Mini");
   assert.equal(notified[0]?.url, "./?hostId=host-stack-abc&session=thread-stack");
 });
+
+it("prefers explicit collapseId over tag and falls back to tag when omitted", async (t) => {
+  const { apns, rpc, calls } = makeFixture(t);
+  await rpc.dispatch("codexhost/apnsRegister", {
+    args: {
+      deviceId: "iphone",
+      alertToken: ALERT_TOKEN_A,
+      environment: "production",
+      preferences: {
+        enabled: true,
+        needsAttention: true,
+        taskFinished: true,
+        hideTitles: false,
+        liveActivityEnabled: false,
+      },
+    },
+  });
+
+  const explicit = "a1".repeat(32);
+  await apns.notify({
+    kind: "turn",
+    title: "Task",
+    body: "已回复",
+    tag: "web-remote:very-different-tag",
+    collapseId: explicit,
+  });
+  await apns.notify({
+    kind: "turn",
+    title: "Task",
+    body: "已回复",
+    tag: "fallback-tag",
+  });
+
+  assert.equal(calls[0]?.body.collapseId, explicit);
+  assert.equal(calls[1]?.body.collapseId, "fallback-tag");
+});
+
+it("emits identical APNs collapseId from source and watchPeer hosts for the same event", async (t) => {
+  const rootB = mkdtempSync(join(tmpdir(), "codexhost-apns-dedupe-b-"));
+  const rootA = mkdtempSync(join(tmpdir(), "codexhost-apns-dedupe-a-"));
+  const rootC = mkdtempSync(join(tmpdir(), "codexhost-apns-dedupe-c-"));
+  t.after(() => {
+    rmSync(rootB, { recursive: true, force: true });
+    rmSync(rootA, { recursive: true, force: true });
+    rmSync(rootC, { recursive: true, force: true });
+  });
+
+  const sharedHostB = new FakeChChannel();
+  const rowB = sharedHostB.add("thread-shared-1", "/workspace", "Build iOS");
+  rowB.turns = [{ id: "turn-1", status: "completed", items: [] }];
+
+  const capturedB: Array<Record<string, unknown>> = [];
+  const capturedA: Array<Record<string, unknown>> = [];
+  const capturedC: Array<Record<string, unknown>> = [];
+  const makeFetch =
+    (sink: Array<Record<string, unknown>>): typeof fetch =>
+    async (_url, init) => {
+      sink.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return new Response(JSON.stringify({ ok: true, apnsId: "ok" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+  const stackB = createWebNotificationStack({
+    data: new DataDir(rootB),
+    events: new EventHub(),
+    realtime: sharedHostB.realtime,
+    localCredential: "local",
+    hostId: () => "relay-host-b",
+    hostName: () => "Office Windows",
+    fetchImpl: makeFetch(capturedB),
+  });
+  const stackA = createWebNotificationStack({
+    data: new DataDir(rootA),
+    events: new EventHub(),
+    localCredential: "local",
+    hostId: () => "relay-host-a",
+    hostName: () => "Home Mac",
+    fetchImpl: makeFetch(capturedA),
+  });
+  const stackC = createWebNotificationStack({
+    data: new DataDir(rootC),
+    events: new EventHub(),
+    localCredential: "local",
+    hostId: () => "relay-host-c",
+    hostName: () => "Laptop",
+    fetchImpl: makeFetch(capturedC),
+  });
+  const peerIdFromA = "remote-peer:peer-b-from-a";
+  const peerIdFromC = "remote-peer:different-name-for-b";
+  const watcherA = stackA.watchPeer(peerIdFromA, sharedHostB.realtime);
+  const watcherC = stackC.watchPeer(peerIdFromC, sharedHostB.realtime);
+  t.after(() => {
+    watcherA.close();
+    watcherC.close();
+    stackA.close();
+    stackB.close();
+    stackC.close();
+  });
+
+  const registerPayload = {
+    args: {
+      deviceId: "iphone-dual",
+      alertToken: ALERT_TOKEN_A,
+      environment: "production",
+      gatewayUrl: DEFAULT_APNS_GATEWAY_URL,
+      preferences: {
+        enabled: true,
+        needsAttention: true,
+        taskFinished: true,
+        hideTitles: false,
+        liveActivityEnabled: false,
+      },
+    },
+  };
+  const rpcB = new RpcRegistry();
+  const rpcA = new RpcRegistry();
+  const rpcC = new RpcRegistry();
+  stackB.register(rpcB);
+  stackA.register(rpcA);
+  stackC.register(rpcC);
+  await rpcB.dispatch("codexhost/apnsRegister", registerPayload);
+  await rpcA.dispatch("codexhost/apnsRegister", registerPayload);
+  await rpcC.dispatch("codexhost/apnsRegister", registerPayload);
+
+  // Trigger turn/completed on B; B local + A watchPeer + C watchPeer all observe the same event.
+  sharedHostB.changed(rowB.id, "turn/completed");
+  await delay(10);
+
+  // Verify A (single-bind scenario) still points to A + mapped remoteSessionId, while B points to B + raw threadId.
+  const payloadB = capturedB[0]?.payload as { codexhost: { hostId: string; sessionId: string } };
+  const payloadA = capturedA[0]?.payload as { codexhost: { hostId: string; sessionId: string } };
+  assert.equal(payloadB?.codexhost.hostId, "relay-host-b");
+  assert.equal(payloadB?.codexhost.sessionId, rowB.id);
+  assert.equal(payloadA?.codexhost.hostId, "relay-host-a");
+  assert.equal(payloadA?.codexhost.sessionId, remoteSessionId(peerIdFromA, rowB.id));
+
+  // Dual-bind scenario: B, A, and C must emit identical APNs collapseIds <= 64 bytes.
+  const idB = String(capturedB[0]?.collapseId ?? "");
+  const idA = String(capturedA[0]?.collapseId ?? "");
+  const idC = String(capturedC[0]?.collapseId ?? "");
+  assert.ok(idB.length > 0 && Buffer.byteLength(idB) <= 64);
+  assert.equal(idA, idB);
+  assert.equal(idC, idB);
+});

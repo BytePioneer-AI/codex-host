@@ -16,6 +16,7 @@ const INTERACTION_METHODS = new Set([
 ]);
 
 const NOTIFICATION_EVENT_ID_DOMAIN = "codexhost-notification-event-v1\0";
+const APNS_COLLAPSE_ID_DOMAIN = "codexhost-apns-collapse-v1\0";
 
 export interface ChNotificationMeta {
   /** Stable, opaque identifier for one business notification across local and peer hosts. */
@@ -35,6 +36,20 @@ export function deriveNotificationEventId(
     .update(JSON.stringify([epoch, sessionId, roomId ?? null, category, itemId]))
     .digest("hex")
     .slice(0, 32);
+}
+
+/** Derives a 64-byte peer-invariant APNs collapse ID from source-host event coordinates. */
+export function deriveApnsCollapseId(
+  epoch: string,
+  threadId: string,
+  roomId: string | undefined,
+  category: "turn" | "interaction",
+  itemId: string | number,
+): string {
+  return createHash("sha256")
+    .update(APNS_COLLAPSE_ID_DOMAIN)
+    .update(JSON.stringify([epoch, threadId, roomId ?? null, category, itemId]))
+    .digest("hex");
 }
 
 export interface ChPushNotificationOptions {
@@ -180,6 +195,7 @@ export class ChPushNotifications {
     const messages: Array<{
       key: string;
       eventId: string;
+      collapseId: string;
       message: PushMessage;
       roomId?: string;
     }> = [];
@@ -209,6 +225,13 @@ export class ChPushNotifications {
         messages.push({
           key: JSON.stringify([event.cursor.epoch, event.threadId, "turn", turnId]),
           eventId: deriveNotificationEventId(event.cursor.epoch, sessionId, roomId, "turn", turnId),
+          collapseId: deriveApnsCollapseId(
+            event.cursor.epoch,
+            event.threadId,
+            rawRoomId,
+            "turn",
+            turnId,
+          ),
           ...(roomId !== undefined ? { roomId } : {}),
           message: {
             kind: status === "failed" ? "error" : "turn",
@@ -230,6 +253,13 @@ export class ChPushNotifications {
           eventId: deriveNotificationEventId(
             event.cursor.epoch,
             sessionId,
+            undefined,
+            "interaction",
+            pending.requestId,
+          ),
+          collapseId: deriveApnsCollapseId(
+            event.cursor.epoch,
+            event.threadId,
             undefined,
             "interaction",
             pending.requestId,
@@ -260,7 +290,7 @@ export class ChPushNotifications {
         console.error("[push] Could not read thread tree", error);
       }
     }
-    for (const { key, eventId, message, roomId: targetRoomId } of messages) {
+    for (const { key, eventId, collapseId, message, roomId: targetRoomId } of messages) {
       if (!this.current(generation)) return;
       if (this.delivered.has(key)) continue;
       this.delivered.add(key);
@@ -299,7 +329,7 @@ export class ChPushNotifications {
         });
       }
       if (this.apns?.hasActiveAlertDevices) {
-        await this.apns.notify(fullMessage);
+        await this.apns.notify({ ...fullMessage, collapseId });
       }
     }
   }

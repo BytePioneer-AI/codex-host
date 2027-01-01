@@ -607,7 +607,8 @@ export class ApnsPushNotifier {
       !device.preferences.hideTitles && rawHostName.length > 0 ? rawHostName : undefined;
     const interruptionLevel =
       message.kind === "approval" || message.kind === "question" ? "time-sensitive" : "active";
-    const collapseId = message.tag ? apnsCollapseId(message.tag) : undefined;
+    const collapseSource = message.collapseId || message.tag;
+    const collapseId = collapseSource ? apnsCollapseId(collapseSource) : undefined;
 
     const result = await this.postGateway(device.gatewayUrl, {
       deviceToken: token,

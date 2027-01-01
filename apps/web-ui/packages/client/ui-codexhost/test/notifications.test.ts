@@ -16,6 +16,7 @@ import {
 } from "../src/client/notifications.ts";
 import {
   buildShellNotificationPayload,
+  deliverShellNotificationMessage,
   getShellNotificationBridge,
   isNativeShell,
   reportShellMediaActivity,
@@ -25,6 +26,22 @@ import {
   type ShellNotificationPermission,
   type ShellNotificationState,
 } from "../src/client/shell-notifications.ts";
+
+it("forwards both group and speaker IDs to the badge tracker even without banner permission", async () => {
+  const { bridge } = fakeShellBridge({ enabled: true, permission: "denied" });
+  const recordBadgeNotification = vi.fn();
+  await deliverShellNotificationMessage({
+    bridge,
+    message: { kind: "turn", title: "Group", body: "Hello", roomId: "room", sessionId: "speaker" },
+    isViewingTarget: () => false,
+    recordBadgeNotification,
+  });
+  expect(recordBadgeNotification).toHaveBeenCalledWith({
+    roomId: "room",
+    sessionId: "speaker",
+    kind: "turn",
+  });
+});
 
 function fakeBrowserWindow(overrides: Record<string, unknown> = {}): Window {
   return {

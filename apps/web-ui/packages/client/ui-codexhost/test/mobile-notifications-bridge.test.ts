@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import {
+  computeMobileForegroundState,
+  createMobileForegroundSource,
   startMobileNotificationsBridge,
   type MobileConnectionState,
   type MobileForegroundSource,
@@ -285,6 +288,56 @@ describe("startMobileNotificationsBridge", () => {
     report("cancelled");
     expect(receipts).toEqual(["opened", "child:opened", "removed:cancelled"]);
     dispose();
+  });
+
+  it("includes unread rooms that mount after the mobile subscription, excluding only the visible room", () => {
+    let focused = true;
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal(
+      "document",
+      Object.assign(new EventTarget(), {
+        visibilityState: "visible",
+        hasFocus: () => focused,
+      }),
+    );
+    const rooms = createSnapshotStore<readonly { roomId: string; unread: boolean }[]>([]);
+    const group = {
+      store: createSnapshotStore({ activeRoomId: "selected", rooms: [{ roomId: "selected" }] }),
+      isViewingRoom: (id: string) => id === "selected",
+    };
+    let mounted = false;
+    const source = createMobileForegroundSource({
+      sessionStatus: createSnapshotStore(
+        new Map([
+          ["task", { running: false, pendingInteraction: undefined, completionUnread: true }],
+        ]),
+      ),
+      sessionsList: createSnapshotStore({ byId: { task: { id: "task", retainedBy: {} } } }),
+      workspacesList: createSnapshotStore({ archivedSessionIds: [] }),
+      panelInfo: createSnapshotStore({ activePanelId: "group" }),
+      isMainViewCoveredByPanel: () => true,
+      getGroupStore: () => (mounted ? group : undefined),
+      rooms,
+    });
+    const counts: number[] = [];
+    const stop = source.subscribe(() =>
+      counts.push(computeMobileForegroundState(source, false).state.unreadCount),
+    );
+    try {
+      mounted = true;
+      rooms.set([
+        { roomId: "selected", unread: true },
+        { roomId: "team", unread: true },
+        { roomId: "read", unread: false },
+      ]);
+      focused = false;
+      window.dispatchEvent(new Event("blur"));
+      rooms.set([]);
+      expect(counts).toEqual([2, 3, 1]);
+    } finally {
+      stop();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("streams throttled foreground state with phase arbitration and deduplication", () => {

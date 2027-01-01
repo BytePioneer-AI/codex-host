@@ -225,13 +225,13 @@ export interface NotificationClickPayload {
   roomId?: string;
 }
 
-/** A session behind the application icon badge number; the macOS Dock menu lists it. */
-export interface BadgeSession {
-  sessionId: string;
+/** A single destination on the application badge and macOS Dock menu. */
+export type BadgeSession = (
+  { sessionId: string; roomId?: never } | { roomId: string; sessionId?: never }
+) & {
   title: string;
-  /** Waits for an answer or approval; otherwise it finished unread. */
   waiting: boolean;
-}
+};
 
 export type NotificationPermissionState = "granted" | "denied" | "prompt" | "unsupported";
 export type NotificationMode = "banner" | "badge" | "both";

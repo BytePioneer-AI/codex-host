@@ -18,7 +18,10 @@ import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { WorkspaceId } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
-import type { NavigationHistoryState } from "@deepseek-ai/dsh-client-ui-workspace/client";
+import type {
+  NavigationHistoryState,
+  SidebarGroupRoomItem,
+} from "@deepseek-ai/dsh-client-ui-workspace/client";
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface SlotMap {
@@ -175,6 +178,7 @@ export type SidebarRootInjected = {
     hiddenEntries: ObservableSnapshot<ReadonlySet<string>>;
     shortcuts: ObservableSnapshot<readonly ShortcutCatalogEntry[]>;
     navigationHistory: ObservableSnapshot<NavigationHistoryState>;
+    groupRooms: ObservableSnapshot<readonly SidebarGroupRoomItem[]>;
   };
 };
 

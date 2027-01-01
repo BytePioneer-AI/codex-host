@@ -546,6 +546,11 @@ describe("notification controller", () => {
     expect(emitted).toHaveLength(2);
     expect(controller.takePendingClick()).toBeNull();
 
+    fake.click({ sessionId: "s-1" });
+    controller.openRoom("team /&?");
+    expect(activations.at(-1)).toEqual({ route: "/?room=team%20%2F%26%3F" });
+    expect(controller.takePendingClick()).toBeNull();
+
     await controller.openSettings();
     expect(opened).toEqual([
       "x-apple.systempreferences:com.apple.Notifications-Settings.extension",

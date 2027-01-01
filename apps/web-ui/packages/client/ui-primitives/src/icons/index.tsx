@@ -47,7 +47,6 @@ import {
   LoaderIcon,
   MagnifierIcon,
   MenuDotsIcon,
-  MicrophoneIcon,
   PanelLeftCloseIcon,
   PaperclipIcon,
   PauseCircleIcon,
@@ -61,15 +60,24 @@ import {
   SettingsIcon,
   ShareIcon,
   ShieldMinimalisticIcon,
+  SoundwaveIcon,
   SparklesIcon,
   TargetIcon,
   TransferHorizontalIcon,
   TrashBinTrashIcon,
   Tuning2Icon,
   UsersGroupRoundedIcon,
+  VolumeLoudIcon,
+  VolumeOffIcon,
   Widget2Icon,
 } from "@solar-icons/react/linear";
-import { CornerDownLeftIcon, SplitIcon, TextWrapIcon } from "./solar-extras.tsx";
+import {
+  CornerDownLeftIcon,
+  MinimalMicrophoneIcon,
+  MinimalMicrophoneOffIcon,
+  SplitIcon,
+  TextWrapIcon,
+} from "./solar-extras.tsx";
 import type { UiIconData } from "../UiIcon.tsx";
 import {
   createUiIcon,
@@ -162,8 +170,20 @@ export const IconPaperPlaneOutlineMedium = medium(Plane3Icon, { size: 14 });
 export const IconPaperclipOutlineRegular = regular(PaperclipIcon);
 export const IconPaperclipOutlineMedium = medium(PaperclipIcon);
 
-export const IconMicrophoneOutlineRegular = regular(MicrophoneIcon);
-export const IconMicrophoneOutlineMedium = medium(MicrophoneIcon);
+export const IconMicrophoneOutlineRegular = regular(MinimalMicrophoneIcon);
+export const IconMicrophoneOutlineMedium = medium(MinimalMicrophoneIcon);
+
+export const IconMicrophoneOffOutlineRegular = regular(MinimalMicrophoneOffIcon);
+export const IconMicrophoneOffOutlineMedium = medium(MinimalMicrophoneOffIcon);
+
+export const IconSoundwaveOutlineRegular = regular(SoundwaveIcon);
+export const IconSoundwaveOutlineMedium = medium(SoundwaveIcon);
+
+export const IconVolumeOnOutlineRegular = regular(VolumeLoudIcon);
+export const IconVolumeOnOutlineMedium = medium(VolumeLoudIcon);
+
+export const IconVolumeOffOutlineRegular = regular(VolumeOffIcon);
+export const IconVolumeOffOutlineMedium = medium(VolumeOffIcon);
 
 export const IconStopFillRegular = regular(StopBoldIcon);
 export const IconStopFillMedium = medium(StopBoldIcon);

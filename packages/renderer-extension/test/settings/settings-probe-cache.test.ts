@@ -313,6 +313,69 @@ describe("Settings cross-tab caching and bounded probe concurrency", () => {
     failScope.dispose();
   });
 
+  it("keeps the quota snapshot stale if the page closes while a new login is loading", async () => {
+    const doc = document.implementation.createHTMLDocument("accounts-switch");
+    const harnessId = harnessIdSchema.parse("qwen-code");
+    const source = { harnessId, harnessName: "Qwen Code" };
+    const status = (id: string): HarnessAuthStatus => ({
+      harnessId,
+      mode: "single-slot",
+      authenticated: true,
+      activeAccountId: id,
+      accounts: [{ id, label: id, active: true, authKind: "oauth" }],
+      methods: [],
+    });
+    writeAccountsPageSnapshot(doc, {
+      harnessAccounts: [
+        { ...source, label: "A", credits: { periodType: "weekly", usedPercent: 27 } },
+      ],
+      sourceHarnessIds: [harnessId],
+      authByHarness: [status("A")],
+      settled: { harnessAccounts: true },
+      settledAt: { harnessAccounts: Date.now() },
+    });
+    const account = { label: "B", credits: { periodType: "weekly" as const, usedPercent: 82 } };
+    const pending = Promise.withResolvers<{ account: typeof account } & typeof source>();
+    const page = createAccountsSettingsPage(
+      rendererSettingsMessages("zh-CN"),
+      () => ({
+        harnessAuth: async ({ harnessId: id }) => {
+          if (id !== harnessId) throw new Error("unavailable");
+          return status("B");
+        },
+        listHarnessAccountSources: async () => ({ sources: [source] }),
+        inspectHarnessAccount: () => pending.promise,
+      }),
+      () => null,
+    );
+    const open = () => {
+      const scope = new RendererSettingsPageScope();
+      const cleanup = page.mount({
+        content: doc.createElement("div"),
+        signal: scope.signal,
+        runLatest: (op, handlers) => scope.runLatest(op, handlers),
+      });
+      return () => {
+        cleanup?.();
+        scope.dispose();
+      };
+    };
+    const close = open();
+    await vi.waitFor(() =>
+      expect(readAccountsPageSnapshot(doc)?.authByHarness?.[0]?.activeAccountId).toBe("B"),
+    );
+    close();
+    const cached = readAccountsPageSnapshot(doc);
+    expect(cached?.harnessAccounts).toEqual([]);
+    expect(resolveFreshAccountsSnapshotFlags(cached).harnessAccounts).toBe(false);
+    pending.resolve({ ...source, account });
+    const closeAgain = open();
+    await vi.waitFor(() =>
+      expect(readAccountsPageSnapshot(doc)?.harnessAccounts?.[0]?.label).toBe("B"),
+    );
+    closeAgain();
+  });
+
   it("invalidates delegation catalog cache on Connections explicit refresh and clears accounts snapshot on Connections auth change", async () => {
     const doc = document.implementation.createHTMLDocument("connections-invalidate");
     const snapshot: RendererConnectionSnapshot = {

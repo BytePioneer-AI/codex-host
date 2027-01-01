@@ -348,6 +348,35 @@ describe("Harness Account auth change refresh", () => {
     },
   );
 
+  it.each(["refresh", "resync"] as const)(
+    "recovers the new account after %s falls back to a legacy aggregate Host",
+    async (mode) => {
+      const host = fakeHost(true);
+      const { accounts } = mount(host);
+      host.reply((request) => {
+        if (request.method === "sources") throw new Error("Legacy Host");
+        return answer(request, "B");
+      });
+      await accounts.refresh(mode === "refresh", { silent: mode === "resync" });
+      const sent = host.requests.length;
+      const status = {
+        harnessId: harnessIdSchema.parse("pi"),
+        mode: "single-slot" as const,
+        authenticated: true,
+        accounts: [],
+        methods: [],
+      };
+      await accounts.reconcileAuthProbe(
+        { ...status, activeAccountId: "A" },
+        { ...status, activeAccountId: "B" },
+        mode,
+      );
+      expect(rows(accounts)).toEqual(["pi:B", "sample-agent:B"]);
+      const read = mode === "refresh" ? forced : silent;
+      expect(host.requests.slice(sent)).toEqual(read(failedReads.progressive));
+    },
+  );
+
   it("clears the old live account without probing a paused or disabled target", async () => {
     const host = fakeHost(true);
     let paused = false;
@@ -565,10 +594,12 @@ describe("Harness Account silent re-read", () => {
 
     accounts.clearHarness("sample-agent" as never);
     expect(rows(accounts)).toEqual(["pi:cached"]);
+    expect(accounts.settledAt).toBeUndefined();
 
     host.release(pendingInspect, "stale");
     await refreshing;
     expect(rows(accounts)).toEqual(["pi:cached"]);
+    expect(accounts.settledAt).toBeUndefined();
   });
 
   it("caps concurrent progressive harness account probes to 2 across many harnesses", async () => {

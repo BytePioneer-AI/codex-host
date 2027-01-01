@@ -11,9 +11,12 @@ import {
 import {
   harnessAuthStatusSchema,
   harnessIdSchema,
+  type HarnessAccountSnapshot,
   type HarnessAuthAccount,
   type HarnessAuthMethod,
 } from "@codexhost/shared-contracts";
+
+import { createQwenSubscriptionReader } from "./qwen-account.js";
 
 const QWEN_HARNESS_ID = harnessIdSchema.parse("qwen-code");
 export const QWEN_API_KEY_METHOD_ID = "qwen-api-key";
@@ -217,6 +220,9 @@ export interface QwenCodeAuthOptions {
 }
 
 export interface QwenCodeAuthController extends HarnessAuthCapability {
+  inspectAccount(): Promise<HarnessAccountSnapshot | null>;
+  accountCacheVersion(): string;
+  dispose(): void;
   resolveEnvironment(
     baseEnvironment: NodeJS.ProcessEnv | undefined,
     sessionEnvironment?: Record<string, string | undefined>,
@@ -225,6 +231,11 @@ export interface QwenCodeAuthController extends HarnessAuthCapability {
 
 export function createQwenCodeAuth(options: QwenCodeAuthOptions): QwenCodeAuthController {
   const now = options.now ?? (() => new Date());
+  const subscriptionReader = createQwenSubscriptionReader(options.environment);
+  const authChanged = () => {
+    subscriptionReader.invalidate();
+    options.onAuthChanged?.();
+  };
   const store: AuthSlotStore | undefined = options.authSlotsDir
     ? createAuthSlotStore({
         harnessId: QWEN_HARNESS_ID,
@@ -258,7 +269,19 @@ export function createQwenCodeAuth(options: QwenCodeAuthOptions): QwenCodeAuthCo
         methods: [...QWEN_AUTH_METHODS],
       });
     }
-    const ambient = detectAmbientQwenAuth(options.environment);
+    const subscription = await subscriptionReader.read(false);
+    const ambient: HarnessAuthAccount | null = subscription
+      ? {
+          id: subscription.id,
+          ...subscription.identity,
+          label: subscription.identity.email ?? subscription.identity.label ?? "Qwen Subscription",
+          provider: "Qwen",
+          authKind: "oauth",
+          active: true,
+          removable: false,
+          switchable: false,
+        }
+      : detectAmbientQwenAuth(options.environment);
     if (ambient) {
       return harnessAuthStatusSchema.parse({
         harnessId: QWEN_HARNESS_ID,
@@ -375,13 +398,13 @@ export function createQwenCodeAuth(options: QwenCodeAuthOptions): QwenCodeAuthCo
           slots: nextSlots,
         });
       });
-      options.onAuthChanged?.();
+      authChanged();
       return buildStatus();
     }
     if (params.action === "switchAccount") {
       const activeStore = requireStore();
       await activeStore.setActiveSlot(params.accountId);
-      options.onAuthChanged?.();
+      authChanged();
       return buildStatus();
     }
     if (params.action === "logout") {
@@ -393,7 +416,7 @@ export function createQwenCodeAuth(options: QwenCodeAuthOptions): QwenCodeAuthCo
       } else if (!params.accountId && index.activeSlotId) {
         await activeStore.setActiveSlot(undefined);
       }
-      options.onAuthChanged?.();
+      authChanged();
       return buildStatus();
     }
     return buildStatus();
@@ -401,6 +424,15 @@ export function createQwenCodeAuth(options: QwenCodeAuthOptions): QwenCodeAuthCo
 
   return {
     handle,
+    accountCacheVersion: subscriptionReader.version,
+    dispose: subscriptionReader.dispose,
+    async inspectAccount() {
+      // A managed API key takes precedence over any native subscription on disk.
+      if ((await store?.readIndex())?.activeSlotId) return null;
+      const subscription = await subscriptionReader.read(true);
+      if (!subscription?.credits || (await store?.readIndex())?.activeSlotId) return null;
+      return { ...subscription.identity, credits: subscription.credits };
+    },
     resolveEnvironment,
   };
 }

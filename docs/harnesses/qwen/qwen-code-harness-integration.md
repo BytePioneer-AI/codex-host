@@ -16,6 +16,14 @@ SDK 需要 JavaScript 入口或原生可执行文件，不能直接使用 Window
 
 权限模式保留原生 `plan`、`default`、`auto-edit`、`auto`、`yolo`。实时切换通过 `setPermissionMode()`。无人值守执行必须使用 `yolo`：隐式 `unattended-full-access` 请求选择 `yolo`，显式较低权限模式被拒绝，而不是打开降级 Session。
 
+## 账号与额度
+
+账号查询遵循 Qwen Code CLI 的[订阅会话](https://github.com/QwenLM/qwen-code/blob/v0.35.0/packages/core/src/qwen/subscription-session.ts)和[用量展示](https://github.com/QwenLM/qwen-code/blob/v0.35.0/packages/cli/src/ui/hooks/use-subscription-usage.ts)。当用户在全局 `settings.json` 中选择 `qwen-subscription`，且没有启用 Host 管理的 API Key 时，Adapter 从 `QWEN_HOME`（默认 `~/.qwen`）只读检查当前订阅登录。单独设置 `QWEN_RUNTIME_DIR` 只影响运行数据。过期凭据由原生 CLI 处理，查询不会刷新凭据、写入登录文件或发起模型 Turn。
+
+身份查询读取官方 `userinfo` 的邮箱与套餐。只有用户 ID 时显示稳定的脱敏标识。账号状态与额度查询可在同一次登录下短暂复用身份信息。`inspectAccount` 从官方 `/api/v1/usage` 读取周剩余比例，换算成统一契约的已用比例。明确耗尽时剩余为零，待生效套餐的预估重置时间不作为确定时间展示。切换登录后，下一次查询会检查本地文件变化并丢弃原登录的迟到响应。
+
+未报告有效用量时，`inspectAccount` 返回 `null`，可用的登录信息仍由账号状态展示。百炼、DashScope 和自定义兼容 API Key 沿用已有认证来源，不查询订阅额度，也不推算 API 余额或千问客户端积分。
+
 ## Turn、交互与输出
 
 一次用户输入对应一个 SDK Prompt；流式 `content_block_delta` 投影为 Agent 文本与 Reasoning，`assistant` 的 `tool_use` 和 `user` 的 `tool_result` 投影为公共 Tool Item。Result 消息的 Usage 合并到会话累计用量。`canUseTool` 映射为公共 Approval；`ask_user_question` 映射为公共 Question，答案以 `answers` 写回原生输入。取消调用 `interrupt()`，并拒绝所有待处理交互；关闭有超时上限，不能无限等待原生进程。

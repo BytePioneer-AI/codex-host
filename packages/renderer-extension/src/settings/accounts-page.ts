@@ -1567,6 +1567,17 @@ export function createAccountsSettingsPage(
 
         const quotaRefreshFor = (item: UnifiedExternalAccountRow) => {
           const { harnessId, accountId, authStatus } = item;
+          // Qwen Code reports weekly quota for native subscriptions only. A connected
+          // API key still belongs on this page, but cannot satisfy a manual quota read.
+          if (
+            harnessId === "qwen-code" &&
+            !item.telemetry &&
+            authStatus?.accounts.some(
+              ({ id, authKind }) => id === accountId && authKind !== "oauth",
+            )
+          ) {
+            return;
+          }
           const busy = pendingActions.has(harnessId);
           if (accountId && isStandbyQuotaRow(item)) {
             if (

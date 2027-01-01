@@ -63,6 +63,7 @@ describe("QwenCodeAdapter auth", () => {
       {
         authSlotsDir: slotsDir,
         environment: {
+          QWEN_HOME: root,
           DASHSCOPE_API_KEY: "sk-ambient-stale",
           OPENAI_BASE_URL: "https://stale.example/v1",
         },
@@ -161,7 +162,7 @@ describe("QwenCodeAdapter auth", () => {
     const root = await makeTempDir("cx-qwen-plugin-");
     const slotsDir = path.join(root, "auth-slots");
     const adapter = createHarnessAdapter({
-      environment: {},
+      environment: { QWEN_HOME: root },
       platform: process.platform,
       managedRemoteHost: false,
       authSlotsDir: slotsDir,
@@ -198,7 +199,7 @@ describe("QwenCodeAdapter auth", () => {
     const root = await makeTempDir("cx-qwen-open-err-");
     const slotsDir = path.join(root, "auth-slots");
     const adapter = new QwenCodeAdapter(
-      { authSlotsDir: slotsDir, environment: {} },
+      { authSlotsDir: slotsDir, environment: { QWEN_HOME: root } },
       { createTransport: () => createFakeTransport() },
     );
 

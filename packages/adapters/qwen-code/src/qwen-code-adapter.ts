@@ -30,6 +30,7 @@ import {
   type HostThreadSnapshot,
   type HostTurnSnapshot,
   type HostUsage,
+  type InspectHarnessAccountInput,
   type InspectHarnessInput,
   type InteractionRespondAccepted,
   type InteractionRespondCommand,
@@ -1094,6 +1095,16 @@ export class QwenCodeAdapter implements HarnessAdapter {
     };
   }
 
+  accountCacheVersion(): string | null {
+    return this.#closePromise ? null : this.#auth.accountCacheVersion();
+  }
+
+  async inspectAccount(input?: InspectHarnessAccountInput) {
+    if (this.#closePromise || input?.billingSourceId) return null;
+    const account = await this.#auth.inspectAccount();
+    return this.#closePromise ? null : account;
+  }
+
   async inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
     if (this.#closePromise) {
       return { status: "unavailable", error: invalidState("Qwen Code Adapter is closed") };
@@ -1343,6 +1354,7 @@ export class QwenCodeAdapter implements HarnessAdapter {
   close(): Promise<void> {
     if (!this.#closePromise) {
       this.#inspectionCache.clear();
+      this.#auth.dispose();
       this.#closePromise = Promise.all([...this.#sessions].map((session) => session.close())).then(
         () => undefined,
       );

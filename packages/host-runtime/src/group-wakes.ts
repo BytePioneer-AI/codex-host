@@ -405,6 +405,11 @@ export function recordWakeDelivery(
   else delete member.steeredSeqs;
 }
 
+export interface UnsettledGroupPublicTurn {
+  readonly threadId: string;
+  readonly turnId: string;
+}
+
 /** True when no other active un-notified flight or queued wake remains for `roomId`. */
 export function isGroupRoomSettled(
   roomId: string,
@@ -425,6 +430,47 @@ export function isGroupRoomSettled(
     }
   }
   return true;
+}
+
+/**
+ * Resolves `roomSettled` for a room turn notification and returns a deferred settled
+ * notification for the latest local public turn when a later silent turn settles the room.
+ */
+export function resolveGroupTurnNotificationSettlement(input: {
+  readonly roomId: string | undefined;
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly silent: boolean;
+  readonly failed: boolean;
+  readonly flights: ReadonlyMap<
+    string,
+    { readonly wake: Pick<Wake, "roomId">; readonly notified?: boolean | undefined }
+  >;
+  readonly pending: ReadonlyMap<string, ReadonlyMap<string, Pick<Wake, "roomId">>>;
+  readonly unsettledPublicByRoom: Map<string, UnsettledGroupPublicTurn>;
+}): {
+  readonly roomSettled: boolean | undefined;
+  readonly deferredSettled: UnsettledGroupPublicTurn | undefined;
+} {
+  const { roomId, threadId, turnId, silent, failed, flights, pending, unsettledPublicByRoom } =
+    input;
+  if (roomId === undefined) return { roomSettled: undefined, deferredSettled: undefined };
+  const settled = isGroupRoomSettled(roomId, threadId, flights, pending);
+  if (!silent && !failed) {
+    if (settled) {
+      unsettledPublicByRoom.delete(roomId);
+    } else if (!threadId.includes("\0")) {
+      unsettledPublicByRoom.set(roomId, { threadId, turnId });
+    }
+    return { roomSettled: settled, deferredSettled: undefined };
+  }
+  if (!settled) return { roomSettled: undefined, deferredSettled: undefined };
+  const pendingPublic = unsettledPublicByRoom.get(roomId);
+  unsettledPublicByRoom.delete(roomId);
+  if (silent && pendingPublic !== undefined) {
+    return { roomSettled: undefined, deferredSettled: pendingPublic };
+  }
+  return { roomSettled: undefined, deferredSettled: undefined };
 }
 
 export function recordSettledTurnNotification(

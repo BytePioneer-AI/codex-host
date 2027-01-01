@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { MappingStore } from "@codexhost/mapping-store";
 import {
+  GROUP_NO_REPLY_MARKER,
   formatGroupMemberMentionLink,
   harnessIdSchema,
   hostThreadIdSchema,
@@ -83,7 +84,7 @@ describe("group room turn notification convergence (#3441)", () => {
     try {
       const { room } = await host.create({
         title: "Team",
-        cwd: root,
+        defaultCwd: root,
         allowAgentMentions: true,
         members: [
           {
@@ -151,6 +152,126 @@ describe("group room turn notification convergence (#3441)", () => {
       expect(notifications[2]?.roomId).toBe(room.roomId);
       expect(notifications[2]?.silent).toBe(false);
       expect(notifications[2]?.roomSettled).toBe(true);
+    } finally {
+      host.close();
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("emits a deferred roomSettled=true notification for the last public reply when a trailing member finishes silently", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "codexhost-group-settled-silent-"));
+    const store = new MappingStore({ directory: path.join(root, "store") });
+    await store.initialize();
+    const activeTurns = new Map<string, string>();
+    const knownThreads = new Map<
+      string,
+      {
+        threadId: ReturnType<typeof hostThreadIdSchema.parse>;
+        harnessId: ReturnType<typeof harnessIdSchema.parse>;
+      }
+    >();
+    const started: Array<{ threadId: string; turnId: string }> = [];
+    const notifications: Array<{
+      threadId: string;
+      turnId: string;
+      roomId?: string;
+      silent: boolean;
+      failed?: boolean;
+      roomSettled?: boolean;
+    }> = [];
+    let seq = 0;
+
+    const host = new GroupRoomHost({
+      store,
+      getRole: async () => null,
+      getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+      createThread: async ({ harnessId }) => {
+        const threadId = hostThreadIdSchema.parse(`thread-${++seq}`);
+        knownThreads.set(threadId, { threadId, harnessId });
+        return { threadId };
+      },
+      startTurn: async (threadId, _context, claimWake) => {
+        if (!claimWake()) return null;
+        const turnId = `turn-${++seq}`;
+        activeTurns.set(threadId, turnId);
+        started.push({ threadId, turnId });
+        return turnId;
+      },
+      activeTurn: (threadId) => activeTurns.get(threadId) ?? null,
+      changed: () => {},
+      onTurnNotification: (event) => {
+        notifications.push(event);
+      },
+      diagnose: () => {},
+    });
+
+    try {
+      const { room } = await host.create({
+        title: "Parallel Team",
+        defaultCwd: root,
+        allowAgentMentions: true,
+        members: [
+          {
+            harnessId: harnessIdSchema.parse("codex"),
+            displayName: "Alpha",
+            handle: "alpha",
+          },
+          {
+            harnessId: harnessIdSchema.parse("codex"),
+            displayName: "Beta",
+            handle: "beta",
+          },
+        ],
+      });
+      const alpha = room.members.find((m) => m.handle === "alpha")!;
+      const beta = room.members.find((m) => m.handle === "beta")!;
+
+      // User wakes both Alpha and Beta in parallel.
+      await host.post({
+        roomId: room.roomId,
+        content: `${formatGroupMemberMentionLink("alpha", alpha.memberId)} ${formatGroupMemberMentionLink("beta", beta.memberId)} check this`,
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(started).toHaveLength(2);
+      const alphaTurn = started.find((entry) => entry.threadId === alpha.threadId)!;
+      const betaTurn = started.find((entry) => entry.threadId === beta.threadId)!;
+
+      // Alpha replies publicly while Beta is still running -> roomSettled=false.
+      activeTurns.delete(alpha.threadId);
+      host.turnCompleted(alpha.threadId, alphaTurn.turnId, () => "Alpha finished with findings.");
+      await new Promise((r) => setTimeout(r, 50));
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0]).toEqual({
+        threadId: alpha.threadId,
+        turnId: alphaTurn.turnId,
+        roomId: room.roomId,
+        silent: false,
+        failed: false,
+        roomSettled: false,
+      });
+
+      // Beta finishes silently ([[NO_REPLY]]) -> room is now settled, so Host also emits a
+      // deferred roomSettled=true summary for Alpha's public turn.
+      activeTurns.delete(beta.threadId);
+      host.turnCompleted(beta.threadId, betaTurn.turnId, () => GROUP_NO_REPLY_MARKER);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(notifications).toHaveLength(3);
+      expect(notifications[1]).toEqual({
+        threadId: beta.threadId,
+        turnId: betaTurn.turnId,
+        roomId: room.roomId,
+        silent: true,
+        failed: false,
+      });
+      expect(notifications[2]).toEqual({
+        threadId: alpha.threadId,
+        turnId: alphaTurn.turnId,
+        roomId: room.roomId,
+        silent: false,
+        failed: false,
+        roomSettled: true,
+      });
     } finally {
       host.close();
       store.close();

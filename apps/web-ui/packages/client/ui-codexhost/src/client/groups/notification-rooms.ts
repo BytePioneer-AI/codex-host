@@ -5,6 +5,7 @@ import type { GroupRoom } from "@codexhost/shared-contracts";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { BadgeRoomStatus } from "../shell-badge.ts";
 import { hasUnreadGroupMessages, roomTimestampMs } from "./derive.ts";
+import { groupThreadTarget } from "./subsessions.ts";
 import type { GroupStoreCore, GroupStoreState } from "./store-core.ts";
 
 export function isWindowFocused(): boolean {
@@ -14,7 +15,7 @@ export function isWindowFocused(): boolean {
   );
 }
 
-function isRoomRunning(
+export function isRoomRunning(
   room: GroupRoom,
   sessionList?: SessionListState,
   statuses?: SessionStatusSnapshot,
@@ -23,7 +24,9 @@ function isRoomRunning(
   if (sessionList === undefined && statuses === undefined) return false;
   for (const member of room.members) {
     if (member.status === "removed") continue;
-    const sessionId = member.threadId as SessionId;
+    const target = groupThreadTarget(room, member.threadId);
+    if (target === undefined) continue;
+    const sessionId = target as SessionId;
     const status = statuses?.get(sessionId);
     const summary = sessionList?.byId[sessionId];
     if ((status?.running ?? summary?.running) === true) return true;

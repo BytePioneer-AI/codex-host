@@ -160,10 +160,11 @@ import {
   applyConfirmedSteerToFlight,
   deliveryWake,
   isCurrentFailureAlert,
-  isGroupRoomSettled,
   isRetryableStartTurnError,
   recordPublicReplyFailure,
   recordSettledTurnNotification,
+  resolveGroupTurnNotificationSettlement,
+  type UnsettledGroupPublicTurn,
   memberThreadKey,
   mergeWakes,
   nextWake,
@@ -465,6 +466,7 @@ export class GroupRoomHost {
     string,
     { readonly roomId: string; readonly silent: boolean }
   >();
+  readonly #unsettledPublicTurns = new Map<string, UnsettledGroupPublicTurn>();
   readonly #pendingNotifyRooms = new Set<string>();
   readonly #threadBindingLock = new ThreadBindingLock();
   #pendingNotifyScheduled = false;
@@ -536,6 +538,7 @@ export class GroupRoomHost {
     this.#roomSidebarVisibility.clear();
     this.#hiddenSidebarThreadIds.clear();
     this.#settledTurnNotifications.clear();
+    this.#unsettledPublicTurns.clear();
     this.#pendingNotifyRooms.clear();
     this.#pendingNotifyScheduled = false;
     this.#compactionIndexLoaded = false;
@@ -2100,6 +2103,7 @@ export class GroupRoomHost {
     this.#purgeRoomRelayBudgets(roomId);
     this.#purgeRoomBindingGenerations(roomId);
     this.#purgeRoomCompaction(roomId);
+    this.#unsettledPublicTurns.delete(roomId);
     this.#pendingNotifyRooms.delete(roomId);
     if (deleted) this.options.changed(roomId);
     return { deleted };
@@ -4636,10 +4640,16 @@ export class GroupRoomHost {
   ): void {
     const flight = this.#flights.get(threadId);
     if (flight && (flight.turnId === turnId || flight.turnId === undefined)) flight.notified = true;
-    const roomSettled =
-      roomId !== undefined && !silent && !failed
-        ? isGroupRoomSettled(roomId, threadId, this.#flights, this.#pending)
-        : undefined;
+    const { roomSettled, deferredSettled } = resolveGroupTurnNotificationSettlement({
+      roomId,
+      threadId,
+      turnId,
+      silent,
+      failed,
+      flights: this.#flights,
+      pending: this.#pending,
+      unsettledPublicByRoom: this.#unsettledPublicTurns,
+    });
     if (roomId !== undefined) {
       recordSettledTurnNotification(
         this.#settledTurnNotifications,
@@ -4657,6 +4667,16 @@ export class GroupRoomHost {
       failed,
       ...(roomSettled !== undefined ? { roomSettled } : {}),
     });
+    if (deferredSettled !== undefined && roomId !== undefined) {
+      this.options.onTurnNotification?.({
+        threadId: deferredSettled.threadId,
+        turnId: deferredSettled.turnId,
+        roomId,
+        silent: false,
+        failed: false,
+        roomSettled: true,
+      });
+    }
   }
 
   #drainEarlyTurnNotifications(

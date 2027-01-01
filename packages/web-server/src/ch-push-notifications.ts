@@ -107,6 +107,7 @@ export class ChPushNotifications {
     ((sessionId: string) => Promise<boolean> | boolean) | undefined;
   private readonly reads = new Map<string, Promise<void>>();
   private readonly delivered = new Set<string>();
+  private readonly suppressedUnsettledTurns = new Set<string>();
   private epoch: string | undefined;
   private sequence = 0;
   private generation = 0;
@@ -155,6 +156,7 @@ export class ChPushNotifications {
       if (this.epoch !== event.cursor.epoch) {
         this.epoch = event.cursor.epoch;
         this.delivered.clear();
+        this.suppressedUnsettledTurns.clear();
         this.sequence = 0;
         this.generation++;
       }
@@ -334,9 +336,14 @@ export class ChPushNotifications {
           },
         });
     }
-    const hasUndeliveredMessages = messages.some(({ key }) => !this.delivered.has(key));
+    const isSettledGroupNotification =
+      event.type === "group-turn-notification" && event.roomSettled === true;
+    const isPendingDelivery = (key: string): boolean =>
+      !this.delivered.has(key) ||
+      (isSettledGroupNotification && this.suppressedUnsettledTurns.has(key));
+    const hasUndeliveredMessages = messages.some(({ key }) => isPendingDelivery(key));
     const hasUndeliveredRoutineTurn = messages.some(
-      ({ key, message }) => !this.delivered.has(key) && message.kind === "turn",
+      ({ key, message }) => isPendingDelivery(key) && message.kind === "turn",
     );
     const muteGroupMembers =
       webDelivery && hasUndeliveredRoutineTurn
@@ -390,30 +397,39 @@ export class ChPushNotifications {
     if (!this.current(generation)) return;
     for (const { key, eventId, collapseId, message, roomId: targetRoomId } of messages) {
       if (!this.current(generation)) return;
-      if (this.delivered.has(key)) continue;
-      this.delivered.add(key);
-      if (this.delivered.size > 512) {
-        const oldest = this.delivered.values().next().value;
-        if (oldest !== undefined) this.delivered.delete(oldest);
-      }
-      const peer = this.peerExtensions;
-      if (grant && peer && peer.grant() === grant) {
-        const notification = peerExtensionNotificationSchema.safeParse({
-          sourceHostId: peer.sourceHostId,
-          threadId: sessionId,
-          ...(targetRoomId !== undefined ? { roomId: targetRoomId } : {}),
-          kind:
-            message.kind === "turn"
-              ? "completed"
-              : message.kind === "error"
-                ? "failed"
-                : message.kind,
-          key: eventId,
-          epoch: event.cursor.epoch,
-          revision: event.cursor.sequence,
-          timestamp: Date.now(),
-        });
-        if (notification.success) void peer.notify(notification.data);
+      const isDeferredSettlement =
+        isSettledGroupNotification && this.suppressedUnsettledTurns.has(key);
+      if (this.delivered.has(key) && !isDeferredSettlement) continue;
+      if (isDeferredSettlement) {
+        this.suppressedUnsettledTurns.delete(key);
+      } else {
+        this.delivered.add(key);
+        if (this.delivered.size > 512) {
+          const oldest = this.delivered.values().next().value;
+          if (oldest !== undefined) {
+            this.delivered.delete(oldest);
+            this.suppressedUnsettledTurns.delete(oldest);
+          }
+        }
+        const peer = this.peerExtensions;
+        if (grant && peer && peer.grant() === grant) {
+          const notification = peerExtensionNotificationSchema.safeParse({
+            sourceHostId: peer.sourceHostId,
+            threadId: sessionId,
+            ...(targetRoomId !== undefined ? { roomId: targetRoomId } : {}),
+            kind:
+              message.kind === "turn"
+                ? "completed"
+                : message.kind === "error"
+                  ? "failed"
+                  : message.kind,
+            key: eventId,
+            epoch: event.cursor.epoch,
+            revision: event.cursor.sequence,
+            timestamp: Date.now(),
+          });
+          if (notification.success) void peer.notify(notification.data);
+        }
       }
       if (!webDelivery) continue;
       if (muteGroupMembers && message.kind === "turn") {
@@ -422,6 +438,11 @@ export class ChPushNotifications {
           targetRoomId !== undefined &&
           event.roomSettled === false
         ) {
+          this.suppressedUnsettledTurns.add(key);
+          if (this.suppressedUnsettledTurns.size > 512) {
+            const oldest = this.suppressedUnsettledTurns.values().next().value;
+            if (oldest !== undefined) this.suppressedUnsettledTurns.delete(oldest);
+          }
           continue;
         }
         if (targetRoomId === undefined && suppressStandaloneGroupMemberTurn) {
@@ -469,5 +490,6 @@ export class ChPushNotifications {
     this.unsubscribe();
     this.reads.clear();
     this.delivered.clear();
+    this.suppressedUnsettledTurns.clear();
   }
 }

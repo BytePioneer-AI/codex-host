@@ -64,9 +64,11 @@ import {
   watchDelegatedUnread,
 } from "./groups/delegated-unread.ts";
 import {
+  failedNotificationTracker,
   groupNotificationPreference,
   refreshGroupNotificationPreference,
   shouldMuteShellGroupMemberNotification,
+  watchFailedNotifications,
 } from "./group-notification-preference.ts";
 import { createNotificationRooms, isWindowFocused } from "./groups/notification-rooms.ts";
 import { startGroupListRecovery } from "./groups/recovery.ts";
@@ -246,18 +248,16 @@ import {
 } from "./notifications.ts";
 import type {} from "@deepseek-ai/dsh-client-web";
 import {
-  acknowledgeShellBadge,
   acknowledgeShellBadgeRooms,
+  bindShellBadge,
   isMainViewCoveredByPanel,
   isViewingMainSession,
   recordShellBadgeNotification,
-  startShellBadge,
-  stopShellBadge,
   type ShellBadgeSource,
 } from "./shell-badge.ts";
 import {
+  bindShellNotificationDelivery,
   createAndroidNotificationBridge,
-  deliverShellNotificationMessage,
   getAndroidNotificationPort,
   getMobileNotificationsBridge,
   getShellNotificationBridge,
@@ -265,7 +265,6 @@ import {
   listenServiceWorkerSessionOpen,
   openMobileNotificationTarget,
   resolveShellHandoffViewingTarget,
-  watchShellNotificationHandoff,
   type MobileNotificationClickHandlers,
   type MobileNotificationReceipt,
   type ShellNotificationClickPayload,
@@ -1262,6 +1261,7 @@ export function apply(ctx: ClientContext): void {
           (roomIds) => {
             groupStore.markGroupRoomsRead(roomIds);
             acknowledgeShellBadgeRooms(roomIds);
+            failedNotificationTracker.clearRooms(roomIds);
           },
         ),
       "ui-codexhost: bind group sidebar source",
@@ -2435,20 +2435,37 @@ export function apply(ctx: ClientContext): void {
       activeGroupStore?.store.getSnapshot().rooms ?? [],
       ctx.sessions.list.getSnapshot(),
     );
+  const isMainCovered = () =>
+    isMainViewCoveredByPanel(ctx.layout.panelInfo.getSnapshot().activePanelId);
+  const isViewingRoom = (roomId: string) => activeGroupStore?.isViewingRoom(roomId) === true;
+  ctx.inject(["uiSession"], (scope) => {
+    scope.effect(
+      () =>
+        watchFailedNotifications({
+          onNotification: (listener) => ctx.remote.$on("codexhost/notification", listener),
+          uiSession: scope.uiSession,
+          sessionsList: ctx.sessions.list,
+          workspacesList: ctx.workspaces.list,
+          rooms: notificationRooms.rooms,
+          isViewingRoom,
+          isMainViewCovered: isMainCovered,
+        }),
+      "ui-codexhost: track unseen failure notifications",
+    );
+  });
   const shellNotifications = getShellNotificationBridge();
   if (shellNotifications !== undefined) {
     const mainViewSource = {
       session: (sessionId: string) => ctx.sessions.list.getSnapshot().byId[sessionId as SessionId],
       isFocused: isWindowFocused,
-      isMainViewCovered: () =>
-        isMainViewCoveredByPanel(ctx.layout.panelInfo.getSnapshot().activePanelId),
+      isMainViewCovered: isMainCovered,
     };
     ctx.inject(["uiSession", "conversation"], (scope) => {
       const splitWorkspace = scope.conversation.splitWorkspace;
       const badgeSource: ShellBadgeSource = {
         ...mainViewSource,
         rooms: () => notificationRooms.rooms.getSnapshot(),
-        isViewingRoom: (roomId) => activeGroupStore?.isViewingRoom(roomId) === true,
+        isViewingRoom,
         isGroupDelegate: (sessionId) =>
           isGroupDelegatedSession(
             sessionId as SessionId,
@@ -2457,6 +2474,8 @@ export function apply(ctx: ClientContext): void {
           ),
         isGroupMemberSession: isActiveGroupMember,
         muteGroupMemberNotifications: groupNotificationPreference.isMuted,
+        isFailedSession: failedNotificationTracker.hasSession,
+        isFailedRoom: failedNotificationTracker.hasRoom,
         statuses: () => scope.uiSession.sessionStatus.getSnapshot(),
         isArchived: (sessionId) =>
           ctx.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId as SessionId),
@@ -2467,65 +2486,51 @@ export function apply(ctx: ClientContext): void {
             ),
           ),
       };
-      const sync = startShellBadge(shellNotifications, badgeSource);
-      scope.effect(() => {
-        const offs = [
-          notificationRooms.rooms.subscribe(sync),
-          groupNotificationPreference.subscribe(sync),
-          splitWorkspace?.subscribe(sync) ?? (() => {}),
-          ctx.layout.panelInfo.subscribe(sync),
-          scope.uiSession.sessionStatus.subscribe(sync),
-          ctx.sessions.list.subscribe(sync),
-          ctx.workspaces.list.subscribe(sync),
-          scope.uiSession.onCompletionsRead(acknowledgeShellBadge),
-        ];
-        window.addEventListener("focus", sync);
-        window.addEventListener("blur", sync);
-        document.addEventListener("visibilitychange", sync);
-        return () => {
-          for (const off of offs) off();
-          window.removeEventListener("focus", sync);
-          window.removeEventListener("blur", sync);
-          document.removeEventListener("visibilitychange", sync);
-          stopShellBadge();
-        };
-      }, "ui-codexhost: application badge");
+      scope.effect(
+        () =>
+          bindShellBadge(shellNotifications, badgeSource, {
+            subscribables: [
+              notificationRooms.rooms,
+              groupNotificationPreference,
+              failedNotificationTracker,
+              splitWorkspace,
+              ctx.layout.panelInfo,
+              scope.uiSession.sessionStatus,
+              ctx.sessions.list,
+              ctx.workspaces.list,
+            ],
+            onCompletionsRead: (listener) => scope.uiSession.onCompletionsRead(listener),
+          }),
+        "ui-codexhost: application badge",
+      );
     });
-    ctx.effect(() => {
-      const offDelivery = ctx.remote.$on("codexhost/notification", (message) => {
-        if (shouldMuteShellGroupMemberNotification(message, isActiveGroupMember)) return;
-        void deliverShellNotificationMessage({
+    ctx.effect(
+      () =>
+        bindShellNotificationDelivery({
           bridge: shellNotifications,
-          message,
+          onNotification: (listener) => ctx.remote.$on("codexhost/notification", listener),
+          connection: (ctx.get("connection") as ConnectionHandle).state,
+          shouldMute: (msg) => shouldMuteShellGroupMemberNotification(msg, isActiveGroupMember),
           recordBadgeNotification: recordShellBadgeNotification,
-          isViewingTarget: () =>
+          isViewingTarget: (msg) =>
             isViewingNotificationTarget({
               visibilityState: document.visibilityState,
               hasFocus: document.hasFocus(),
-              ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
-              ...(message.roomId === undefined ? {} : { roomId: message.roomId }),
-              isSessionInMainView: (sessionId) => isViewingMainSession(mainViewSource, sessionId),
-              isRoomInMainView: (roomId) => activeGroupStore?.isViewingRoom(roomId) === true,
+              ...(msg.sessionId === undefined ? {} : { sessionId: msg.sessionId }),
+              ...(msg.roomId === undefined ? {} : { roomId: msg.roomId }),
+              isSessionInMainView: (id) => isViewingMainSession(mainViewSource, id),
+              isRoomInMainView: (id) => activeGroupStore?.isViewingRoom(id) === true,
             }),
-        });
-      });
-      const offHandoff = watchShellNotificationHandoff(
-        shellNotifications,
-        (ctx.get("connection") as ConnectionHandle).state,
-        () =>
-          resolveShellHandoffViewingTarget({
-            isMainViewCovered: mainViewSource.isMainViewCovered,
-            sessionsById: () => ctx.sessions.list.getSnapshot().byId,
-            groupStore: activeGroupStore,
-          }),
-      );
-      const offClick = shellNotifications.onClick(openNotification);
-      return () => {
-        offDelivery();
-        offHandoff();
-        offClick();
-      };
-    }, "ui-codexhost: shell notifications delivery and handoff");
+          getHandoffTarget: () =>
+            resolveShellHandoffViewingTarget({
+              isMainViewCovered: mainViewSource.isMainViewCovered,
+              sessionsById: () => ctx.sessions.list.getSnapshot().byId,
+              groupStore: activeGroupStore,
+            }),
+          onClick: openNotification,
+        }),
+      "ui-codexhost: shell notifications delivery and handoff",
+    );
   }
   ctx.effect(
     () => watchAuthentication((ctx.get("connection") as ConnectionHandle).state),
@@ -2575,6 +2580,7 @@ export function apply(ctx: ClientContext): void {
               isMainViewCoveredByPanel,
               isGroupMemberSession: isActiveGroupMember,
               muteGroupMemberNotifications: groupNotificationPreference,
+              failedNotifications: failedNotificationTracker,
               getGroupStore: () => activeGroupStore,
             }),
           }),

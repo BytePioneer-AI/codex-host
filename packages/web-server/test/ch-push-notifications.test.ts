@@ -1011,4 +1011,62 @@ it("mutes routine intermediate group member turns across online, Web Push, and A
   assert.equal(online.length, 6);
   assert.equal(webPushSent.length, 6);
   assert.equal(apnsSent.length, 6);
+
+  // 8. Deferred settlement for an already-delivered unmuted turn must NOT duplicate.
+  emit({
+    type: "group-turn-notification",
+    cursor: { epoch: host.epoch, sequence: ++host.sequence },
+    threadId: memberA.id,
+    turnId: "g-turn-unmuted",
+    roomId: "room-team",
+    silent: false,
+    roomSettled: true,
+  });
+  await delay(0);
+  assert.equal(online.length, 6);
+  assert.equal(webPushSent.length, 6);
+  assert.equal(apnsSent.length, 6);
+
+  // 9. When muted, if memberA finishes publicly (`roomSettled: false`) and trailing memberB
+  // finishes silently, the deferred `roomSettled: true` event releases memberA's summary once.
+  muted = true;
+  memberA.turns.push({ id: "g-turn-deferred", status: "completed", items: [] });
+  emit({
+    type: "group-turn-notification",
+    cursor: { epoch: host.epoch, sequence: ++host.sequence },
+    threadId: memberA.id,
+    turnId: "g-turn-deferred",
+    roomId: "room-team",
+    silent: false,
+    roomSettled: false,
+  });
+  await delay(0);
+  assert.equal(online.length, 6);
+  assert.equal(webPushSent.length, 6);
+  assert.equal(apnsSent.length, 6);
+
+  emit({
+    type: "group-turn-notification",
+    cursor: { epoch: host.epoch, sequence: ++host.sequence },
+    threadId: memberB.id,
+    turnId: "g-turn-silent-tail",
+    roomId: "room-team",
+    silent: true,
+  });
+  emit({
+    type: "group-turn-notification",
+    cursor: { epoch: host.epoch, sequence: ++host.sequence },
+    threadId: memberA.id,
+    turnId: "g-turn-deferred",
+    roomId: "room-team",
+    silent: false,
+    roomSettled: true,
+  });
+  await delay(0);
+  assert.equal(online.length, 7);
+  assert.equal(webPushSent.length, 7);
+  assert.equal(apnsSent.length, 7);
+  assert.equal(online[6]?.kind, "turn");
+  assert.equal(online[6]?.roomId, "room-team");
+  assert.equal(online[6]?.sessionId, memberA.id);
 });

@@ -542,3 +542,40 @@ export async function deliverShellNotificationMessage(options: {
   if (state.permission !== "granted") return;
   await options.bridge.send(buildShellNotificationPayload(options.message)).catch(() => undefined);
 }
+
+/** Wires live notification delivery, handoff readiness, and click routing for the native desktop shell. */
+export function bindShellNotificationDelivery(options: {
+  readonly bridge: ShellNotificationBridge;
+  readonly onNotification: (
+    listener: (message: Parameters<typeof buildShellNotificationPayload>[0]) => void,
+  ) => () => void;
+  readonly connection: Parameters<typeof watchShellNotificationHandoff>[1];
+  readonly shouldMute: (message: Parameters<typeof buildShellNotificationPayload>[0]) => boolean;
+  readonly isViewingTarget: (
+    message: Parameters<typeof buildShellNotificationPayload>[0],
+  ) => boolean;
+  readonly recordBadgeNotification: (target: ShellBadgeNotificationTarget) => void;
+  readonly getHandoffTarget: () => ShellNotificationHandoffPayload | undefined;
+  readonly onClick: (payload: ShellNotificationClickPayload) => void;
+}): () => void {
+  const offDelivery = options.onNotification((message) => {
+    if (options.shouldMute(message)) return;
+    void deliverShellNotificationMessage({
+      bridge: options.bridge,
+      message,
+      recordBadgeNotification: options.recordBadgeNotification,
+      isViewingTarget: () => options.isViewingTarget(message),
+    });
+  });
+  const offHandoff = watchShellNotificationHandoff(
+    options.bridge,
+    options.connection,
+    options.getHandoffTarget,
+  );
+  const offClick = options.bridge.onClick(options.onClick);
+  return () => {
+    offDelivery();
+    offHandoff();
+    offClick();
+  };
+}

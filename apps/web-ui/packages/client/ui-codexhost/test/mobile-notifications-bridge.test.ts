@@ -770,4 +770,44 @@ describe("computeMobileForegroundState group member muting (#3441)", () => {
     const unmuted = computeMobileForegroundState(source, true);
     expect(unmuted.state.unreadCount).toBe(3);
   });
+
+  it("preserves failed background group member unread and in-flight room failure alerts when muted (#3441)", () => {
+    const groupMembers = new Set(["member-a", "member-b"]);
+    const failedSessions = new Set<string>();
+    const failedRooms = new Set<string>();
+    const room = { roomId: "room-1", unread: true, running: true };
+    const statuses = new Map<string, MobileSessionStatusEntry>([
+      ["member-a", { running: false, pendingInteraction: undefined, completionUnread: true }],
+      ["member-b", { running: true, pendingInteraction: undefined, completionUnread: false }],
+    ]);
+    const sessions: Record<string, MobileSessionSummary> = {
+      "member-a": { id: "member-a", displayTitle: "Worker A", retainedBy: {} },
+      "member-b": { id: "member-b", displayTitle: "Worker B", running: true, retainedBy: {} },
+    };
+    const source: MobileForegroundSource = {
+      rooms: () => [room],
+      statuses: () => statuses,
+      sessions: () => sessions,
+      isArchived: () => false,
+      isGroupMemberSession: (id) => groupMembers.has(id),
+      muteGroupMemberNotifications: () => true,
+      isFailedSession: (id) => failedSessions.has(id),
+      isFailedRoom: (id) => failedRooms.has(id),
+      activeRoomId: () => null,
+      isMainViewCovered: () => false,
+      isVisible: () => true,
+      subscribe: () => () => {},
+    };
+
+    expect(computeMobileForegroundState(source, false).state.unreadCount).toBe(0);
+
+    // Failed background member counts in unreadCount even while muted.
+    failedSessions.add("member-a");
+    expect(computeMobileForegroundState(source, false).state.unreadCount).toBe(1);
+
+    // Failed in-flight room also counts in unreadCount even while room.running is true.
+    failedSessions.clear();
+    failedRooms.add("room-1");
+    expect(computeMobileForegroundState(source, false).state.unreadCount).toBe(1);
+  });
 });

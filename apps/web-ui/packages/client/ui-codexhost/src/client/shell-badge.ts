@@ -11,11 +11,13 @@ export interface BadgeRoomStatus {
   readonly unread: boolean;
   readonly updatedAt: number;
   readonly running?: boolean;
+  readonly hasError?: boolean;
 }
 
 export interface BadgeSessionStatus {
   readonly completionUnread: boolean;
   readonly pendingInteraction: unknown;
+  readonly failed?: boolean;
 }
 
 export interface ShellBadgeSource {
@@ -24,6 +26,8 @@ export interface ShellBadgeSource {
   readonly isGroupDelegate?: (sessionId: string) => boolean;
   readonly isGroupMemberSession?: (sessionId: string) => boolean;
   readonly muteGroupMemberNotifications?: () => boolean;
+  readonly isFailedSession?: (sessionId: string) => boolean;
+  readonly isFailedRoom?: (roomId: string) => boolean;
   /** Current Session UI status keyed by Session identity. */
   readonly statuses: () => Iterable<readonly [string, BadgeSessionStatus]>;
   readonly session: (sessionId: string) =>
@@ -31,6 +35,7 @@ export interface ShellBadgeSource {
         readonly displayTitle: string;
         readonly updatedAt: number;
         readonly blank?: boolean;
+        readonly projectionValues?: { readonly threadFailed?: boolean };
         readonly retainedBy: { readonly mainView?: number; readonly splitPane?: number };
       }
     | undefined;
@@ -94,9 +99,14 @@ export function listBadgeSessions(
   const visibleSplitPaneSessions = viewing ? source.visibleSplitPaneSessions?.() : undefined;
   for (const [sessionId, status] of source.statuses()) {
     const hasPending = status.pendingInteraction !== undefined;
+    const isFailed =
+      status.failed === true ||
+      source.isFailedSession?.(sessionId) === true ||
+      source.session(sessionId)?.projectionValues?.threadFailed === true;
     const suppressRoutineCompletion =
       muteGroupMembers &&
       !hasPending &&
+      !isFailed &&
       status.completionUnread &&
       source.isGroupMemberSession?.(sessionId) === true;
     if ((status.completionUnread && !suppressRoutineCompletion) || hasPending) {
@@ -116,10 +126,11 @@ export function listBadgeSessions(
       updatedAt: session.updatedAt,
     });
   }
-  for (const { roomId, title, unread, updatedAt, running } of source.rooms?.() ?? []) {
+  for (const { roomId, title, unread, updatedAt, running, hasError } of source.rooms?.() ?? []) {
     const roomNotified = notifiedRooms.has(roomId);
-    if (!unread && !roomNotified) continue;
-    if (muteGroupMembers && running === true && !roomNotified) continue;
+    const roomFailed = hasError === true || source.isFailedRoom?.(roomId) === true;
+    if (!unread && !roomNotified && !roomFailed) continue;
+    if (muteGroupMembers && running === true && !roomNotified && !roomFailed) continue;
     if (source.isFocused() && source.isViewingRoom?.(roomId)) continue;
     listed.push({ roomId, title, waiting: false, updatedAt });
   }
@@ -153,32 +164,44 @@ export class ShellBadgeTracker {
     const { sessionId, roomId, kind } =
       typeof target === "string" ? { sessionId: target } : (target ?? {});
     if (roomId !== undefined) {
-      if (!this.#source.isFocused() && this.#source.isViewingRoom?.(roomId)) {
+      const viewingRoom = this.#source.isFocused() && this.#source.isViewingRoom?.(roomId) === true;
+      if (
+        (!this.#source.isFocused() && this.#source.isViewingRoom?.(roomId)) ||
+        (!viewingRoom && kind === "error")
+      ) {
         this.#notifiedRooms.add(roomId);
       }
-    } else if (
-      sessionId !== undefined &&
-      !isViewingMainView(this.#source) &&
-      isMainView(this.#source.session(sessionId))
-    ) {
+    } else if (sessionId !== undefined) {
       const muteGroupMembers = this.#source.muteGroupMemberNotifications?.() === true;
       const isMutedGroupMember =
         muteGroupMembers && this.#source.isGroupMemberSession?.(sessionId) === true;
-      if (isMutedGroupMember && isRoutineTurnNotification(kind)) {
-        this.sync();
-        return;
-      }
-      const completion = isCompletionNotification(kind);
-      const preserveForGroupMember = isMutedGroupMember && !isRoutineTurnNotification(kind);
-      if (
-        preserveForGroupMember ||
-        !completion ||
-        this.#source.isGroupDelegate?.(sessionId) !== true
+      const viewing = isViewingMainView(this.#source);
+      const inMainView = isMainView(this.#source.session(sessionId));
+      const visibleSplitPane = viewing && this.#source.visibleSplitPaneSessions?.().has(sessionId);
+      if (!viewing && inMainView) {
+        if (isMutedGroupMember && isRoutineTurnNotification(kind)) {
+          this.sync();
+          return;
+        }
+        const completion = isCompletionNotification(kind);
+        const preserveForGroupMember = isMutedGroupMember && !isRoutineTurnNotification(kind);
+        if (
+          preserveForGroupMember ||
+          !completion ||
+          this.#source.isGroupDelegate?.(sessionId) !== true
+        ) {
+          this.#notified.set(
+            sessionId,
+            (this.#notified.get(sessionId) ?? false) || !completion || preserveForGroupMember,
+          );
+        }
+      } else if (
+        isMutedGroupMember &&
+        kind === "error" &&
+        !visibleSplitPane &&
+        !(viewing && inMainView)
       ) {
-        this.#notified.set(
-          sessionId,
-          (this.#notified.get(sessionId) ?? false) || !completion || preserveForGroupMember,
-        );
+        this.#notified.set(sessionId, true);
       }
     }
     this.sync();
@@ -262,6 +285,34 @@ export function startShellBadge(
   tracker = new ShellBadgeTracker(bridge, source);
   void tracker.refreshSettings();
   return tracker.sync;
+}
+
+/** Starts shell badge tracking and wires store/window listeners, returning a single cleanup function. */
+export function bindShellBadge(
+  bridge: ShellNotificationBridge,
+  source: ShellBadgeSource,
+  deps: {
+    readonly subscribables: readonly (
+      { readonly subscribe: (listener: () => void) => () => void } | undefined
+    )[];
+    readonly onCompletionsRead: (listener: (ids: readonly string[]) => void) => () => void;
+  },
+): () => void {
+  const sync = startShellBadge(bridge, source);
+  const offs = [
+    ...deps.subscribables.map((item) => item?.subscribe(sync) ?? (() => {})),
+    deps.onCompletionsRead(acknowledgeShellBadge),
+  ];
+  window.addEventListener("focus", sync);
+  window.addEventListener("blur", sync);
+  document.addEventListener("visibilitychange", sync);
+  return () => {
+    for (const off of offs) off();
+    window.removeEventListener("focus", sync);
+    window.removeEventListener("blur", sync);
+    document.removeEventListener("visibilitychange", sync);
+    stopShellBadge();
+  };
 }
 
 export function stopShellBadge(): void {

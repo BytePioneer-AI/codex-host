@@ -146,12 +146,8 @@ function GroupMemberNotificationsRow({ t }: Pick<NotificationsRowProps, "t">): R
               .then(() => {
                 refreshShellBadge();
               })
-              .catch((reason: unknown) => {
-                setSaveError(
-                  reason instanceof Error && reason.message
-                    ? reason.message
-                    : t("notifications.muteGroupMembersFailed"),
-                );
+              .catch(() => {
+                setSaveError(t("notifications.muteGroupMembersFailed"));
               })
               .finally(() => {
                 setSaving(false);

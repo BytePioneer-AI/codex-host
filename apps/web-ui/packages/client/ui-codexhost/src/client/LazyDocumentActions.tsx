@@ -30,11 +30,12 @@ export type LazyDocumentDownloadActionFace = Omit<DocumentDownloadActionFace, "d
   readonly downloads: WorkspaceDownloadHandle;
 };
 
+// Undefined while loading, null when the preview cannot offer downloads.
 function useResolvedDownloads(
   handle: WorkspaceDownloadHandle,
   prefetchComponent: () => Promise<unknown>,
-): WorkspaceDownloadManager | undefined {
-  const [resolved, setResolved] = useState<WorkspaceDownloadManager | undefined>(() =>
+): WorkspaceDownloadManager | null | undefined {
+  const [resolved, setResolved] = useState<WorkspaceDownloadManager | null | undefined>(() =>
     isLazyWorkspaceDownloadManager(handle) ? handle.peek() : handle,
   );
 
@@ -49,12 +50,13 @@ function useResolvedDownloads(
       return;
     }
     let alive = true;
-    void prefetchComponent();
-    void handle.load().then(
-      (loaded) => {
+    void Promise.all([handle.load(), prefetchComponent()]).then(
+      ([loaded]) => {
         if (alive && loaded !== null) setResolved(loaded);
       },
-      () => {},
+      () => {
+        if (alive) setResolved(null);
+      },
     );
     return () => {
       alive = false;
@@ -71,6 +73,7 @@ export function LazyDocumentOpenWith({
   PropsLocale<"codexhostImport"> &
   LazyDocumentOpenWithFace): ReactNode {
   const resolved = useResolvedDownloads(downloads, loadDocumentOpenWith);
+  if (resolved === null) return <span role="status">{rest.t("file.download.loadFailed")}</span>;
   if (resolved === undefined) return null;
   return (
     <Suspense fallback={null}>
@@ -86,7 +89,8 @@ export function LazyDocumentDownloadAction({
   PropsLocale<"codexhostImport"> &
   LazyDocumentDownloadActionFace): ReactNode {
   const resolved = useResolvedDownloads(downloads, loadDocumentDownload);
-  if (resolved === undefined) return null;
+  // The preview header reports load failures for both slots.
+  if (!resolved) return null;
   return (
     <Suspense fallback={null}>
       <LoadedDocumentDownloadAction {...rest} downloads={resolved} />

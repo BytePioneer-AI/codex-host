@@ -14,7 +14,8 @@ import {
   type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { DocumentDownload, useFileDownloadState } from "./DocumentDownload.tsx";
-import { isActiveDownloadPhase, type WorkspaceDownloadManager } from "./workspace-downloads.ts";
+import { isActiveDownloadPhase } from "./workspace-download-model.ts";
+import type { WorkspaceDownloadManager } from "./workspace-downloads.ts";
 import css from "./DocumentOpenWith.module.css";
 
 /** One registered Host application, as `session.workspacePathApplications` reports it. */

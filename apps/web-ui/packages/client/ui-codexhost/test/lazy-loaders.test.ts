@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { INITIAL_GIT_SESSION_STATE } from "../src/client/git/git-initial-state.ts";
 import { LazyGitWorkbenchStore } from "../src/client/git/git-store-loader.ts";
 import { setGroupRpcTransport } from "../src/client/groups/api.ts";
@@ -99,20 +99,45 @@ describe("ui-codexhost lazy loaders and locale fallback", () => {
     expect(await disposedStore.load()).toBeNull();
   });
 
-  it("forwards LazyWorkspaceDownloadManager subscribers across load and respects dispose", async () => {
+  it("exposes the tray on the first LazyWorkspaceDownloadManager item and hides it when empty", async () => {
     const lazyDownloads = new LazyWorkspaceDownloadManager();
     expect(lazyDownloads.peek()).toBeUndefined();
+    expect(lazyDownloads.getTraySnapshot()).toBeNull();
     expect(lazyDownloads.getSnapshot().items).toEqual([]);
 
-    const listener = vi.fn();
-    const unsub = lazyDownloads.subscribe(listener);
+    const observed: string[] = [];
+    const unsub = lazyDownloads.subscribe(() => {
+      const feature = lazyDownloads.getTraySnapshot();
+      observed.push(feature?.manager.getSnapshot().items[0]?.phase ?? "hidden");
+    });
     const loaded = await lazyDownloads.load();
-    expect(loaded).not.toBeNull();
+    assert(loaded);
     expect(lazyDownloads.peek()).toBe(loaded);
-    expect(listener).toHaveBeenCalledTimes(1);
+    expect(observed).toEqual(["hidden"]);
+
+    const downloadId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const id = loaded.handleSidebarBrowserDownloadEvent({
+      downloadId,
+      tabId: "session-1:tab-1",
+      fileName: "sample.mp4",
+      state: "started",
+      url: `/api/sidebar-browser/downloads/${downloadId}`,
+    });
+    assert(id);
+    expect(observed.at(-1)).toBe("connecting");
+    const feature = lazyDownloads.getTraySnapshot();
+    expect(feature?.manager).toBe(loaded);
+    expect(feature?.Tray).toBeTypeOf("function");
+    loaded.cancel(id);
+    expect(lazyDownloads.getTraySnapshot()).toBe(feature);
+    expect(observed.at(-1)).toBe("cancelled");
 
     unsub();
+    loaded.dismiss(id);
+    expect(observed.at(-1)).toBe("cancelled");
+    expect(lazyDownloads.getTraySnapshot()).toBeNull();
     lazyDownloads.dispose();
+    expect(lazyDownloads.peek()).toBeUndefined();
   });
 
   it("tracks LazyVoiceInput bindings while unloaded and replays them on load", async () => {

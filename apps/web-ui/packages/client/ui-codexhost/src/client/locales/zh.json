@@ -262,6 +262,7 @@
   "file.download.handedOff": "已交由浏览器开始下载",
   "file.download.handedOffAndroid": "已交由浏览器下载 · 可在系统「下载」查看",
   "file.download.handedOffIos": "已交由浏览器下载 · 可在「文件 → 下载项」查看",
+  "file.download.loadFailed": "下载暂不可用",
   "file.download.openAction": "打开下载",
   "file.download.openFileAction": "打开",
   "file.download.preparing": "正在连接…",

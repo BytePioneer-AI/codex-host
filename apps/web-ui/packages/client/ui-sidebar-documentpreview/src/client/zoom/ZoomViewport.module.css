@@ -1,5 +1,8 @@
+/* The width must not come from the content: in a flex row the inline-size
+   containment below would leave the frame 0 wide on touch devices. */
 .frame {
   position: relative;
+  width: 100%;
   height: 100%;
   min-height: 0;
   overflow: hidden;

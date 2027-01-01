@@ -43,13 +43,16 @@ function pointerAnchor(clientX: number, clientY: number): PointerAnchor | undefi
   return { surface, x: clientX - bounds.left, y: clientY - bounds.top, clientX, clientY };
 }
 
-/** @returns an actual-size scale that only shrinks content wider than the viewport. */
+/**
+ * @returns an actual-size scale that only shrinks content wider than the viewport,
+ * or 1 while the viewport has no width yet.
+ */
 export function fitWidthZoom(
   viewportWidth: number,
   intrinsicWidth: number | undefined,
   horizontalInset = 0,
 ): number {
-  if (intrinsicWidth === undefined || intrinsicWidth <= 0) return 1;
+  if (viewportWidth <= 0 || intrinsicWidth === undefined || intrinsicWidth <= 0) return 1;
   return Math.min(1, Math.max(1, viewportWidth - horizontalInset) / intrinsicWidth);
 }
 

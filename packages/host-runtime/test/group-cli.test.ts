@@ -30,6 +30,8 @@ import { expect, it, vi } from "vitest";
 import { boundDelegationToken } from "../src/bearer-token.js";
 import { cliCredentialsPath } from "../src/cli-credentials.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
+import { checkSeats } from "../src/group-preflight.js";
+import { groupMember, groupRoom } from "./group-chat-fixture.js";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
 import {
   GROUP_CLI_DELETE,
@@ -74,6 +76,77 @@ async function cli(environment: NodeJS.ProcessEnv, arguments_: string[], text?: 
     error: diagnosticOutput.read()?.toString() ?? "",
   };
 }
+
+it("leaves native identity and unattested member directories unverified", async () => {
+  const native = groupMember("native", { harnessId: "codex" });
+  const remote = groupMember("away", { hostId: "remote-peer:lab" });
+  const room = groupRoom([native, remote, groupMember("quiet", { status: "muted" })], {
+    defaultCwd: process.cwd(),
+  });
+  const result = await checkSeats(room, {
+    getThread: async () => native,
+    knownHarnesses: () => ["codex"],
+    activeTurn: () => null,
+    isPeerKnownOffline: () => true,
+  });
+  expect(result.members).toMatchObject([
+    { binding: "unknown", workspace: "unknown", state: "review" },
+    { state: "offline" },
+    { state: "muted" },
+  ]);
+});
+
+it("preflights seats without waking or approving", async () => {
+  const registry = new DelegationControlRegistry();
+  const onDelegationApi = (api: Parameters<typeof registry.register>[0]) =>
+    registry.register(api, { harnessCatalog: true });
+  const fixture = createFixture({ onDelegationApi });
+  const token = "test-control-token";
+  const internal = await startDelegationControlServer({ api: registry, token });
+  try {
+    await fixture.ready;
+    const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      defaultCwd: process.cwd(),
+      leaderMemberIndex: 0,
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "lead", cwd: process.cwd() },
+        { kind: "harness", harnessId: "pi", handle: "lab" },
+      ],
+    });
+    if ("error" in created) throw new Error(created.error.message);
+    const { roomId, members } = groupsCreateResultSchema.parse(created.result).room;
+    const run = (seat: number, ...args: string[]) =>
+      cli(
+        {
+          CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+          CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, members[seat]!.threadId),
+        },
+        ["group", ...args, "--format", "compact"],
+      );
+    const check = await run(0, "check", roomId);
+    expect(check.code, check.error).toBe(0);
+    expect(JSON.parse(check.output)).toMatchObject({
+      members: [
+        { handle: "lead", inference: "unverified", workspace: "directory", binding: "metadata" },
+        { handle: "lab", workspace: "unknown", state: "review" },
+      ],
+    });
+    expect(JSON.parse((await run(0, "read", roomId)).output).messages).toEqual([]);
+    const outsider = await startExternalThread(fixture, "codexhost/pi-native", 55);
+    const denied = await cli(
+      {
+        CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+        CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, outsider),
+      },
+      ["group", "check", roomId],
+    );
+    expect(JSON.parse(denied.error).error.code).toBe("FORBIDDEN");
+  } finally {
+    await internal.close();
+    registry.close();
+    await stopFixture(fixture);
+  }
+});
 
 it("keeps thread send and watch private when the leader posts through the managed CLI", async () => {
   const registry = new DelegationControlRegistry();
@@ -1001,6 +1074,7 @@ it("supports group list, member rebind, session reset, and system notices with r
 
     // Shared room memory CLI: read/dispatch/agent scoping, optimistic locking, stdin, and --clear.
     const initialMem = await cli(readEnv, ["group", "memory", "read", room1.roomId]);
+    expect((await cli(readEnv, ["group", "check", room1.roomId])).code).toBe(0);
     expect(initialMem.code, initialMem.error).toBe(0);
     expect(JSON.parse(initialMem.output)).toMatchObject({
       roomId: room1.roomId,

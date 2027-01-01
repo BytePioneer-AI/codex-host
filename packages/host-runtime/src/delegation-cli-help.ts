@@ -9,6 +9,8 @@ The response includes totalTurns (before message filtering), from, to and turns.
 Text messages output starts with totalTurns/from/to, then Thread metadata and ---; each Turn has a #<turnNumber> <status> section with verbatim user and final reply text. Compact result output keeps the latest nonempty progress while running, omitted once stopped.`;
 
 const COMMAND_HELP = {
+  "group check": `usage: codexhost group check <roomId> [--format text|json|compact]
+只读检查成员配置、目录、运行与失败状态，不调用模型。`,
   "group list": `usage: codexhost group list [--thread <threadId>] [--format text|json|compact]
 List Group Rooms without message bodies. With --thread, list only rooms where that Thread is a non-removed member and include its member metadata. Managed member sessions see only rooms they belong to or created.`,
   "group create": `usage: codexhost group create [--name <title>] [--cwd <path>] (--member <spec> | --member-json <json> | --thread <threadId>)... [--description <text>] [--memory <text> | --memory-file <path|->] [--leader <@handle|index>] [--unmentioned-policy none|last_speaker|all] [--allow-agent-mentions true|false] [--max-agent-hops <0..200>] [--memory-max-bytes <bytes>] [--format text|json|compact]
@@ -74,7 +76,7 @@ Read a file explicitly linked in the latest final report, inside the Thread work
 Register a named external client for HTTP/MCP or a separate CLI identity. Normal same-user CLI calls authenticate automatically and do not need registration. Prints the client token once; it is not stored in a readable form and cannot be shown again.
 The client sets CODEXHOST_CLIENT_TOKEN (or CODEXHOST_CLIENT_TOKEN_FILE) and then uses the same delegate, thread and harness commands, or the MCP endpoint, against the external client listener (127.0.0.1:4398 unless CODEXHOST_EXTERNAL_CLIENT_PORT says otherwise).
 Names use lowercase letters, digits and hyphens; local-cli is reserved.
---scope read allows host info, project list, harness list, inspect and account list, thread read, file, wait, list and watches, group list, read and memory read, and events only. dispatch (default) also allows delegate start, thread send, answer, export, cancel, rename and watch, harness recycle, and group create, delete, post, reset, member add, member remove, member rebind, member reset and memory update; a read client gets FORBIDDEN for those.`,
+--scope read allows host info, project list, harness list, inspect and account list, thread read, file, wait, list and watches, group list, check, read and memory read, and events only. dispatch (default) also allows delegate start, thread send, answer, export, cancel, rename and watch, harness recycle, and group create, delete, post, reset, member add, member remove, member rebind, member reset and memory update; a read client gets FORBIDDEN for those.`,
   "client set": `codexhost client set <name> --scope read|dispatch
 Change a client's scope. Takes effect on its next request; the token stays the same.`,
   events: `codexhost events [--after <id>] [--limit <n>] [--follow true|false]
@@ -227,6 +229,7 @@ export const DELEGATION_HELP = `usage:
   codexhost thread watches
   codexhost thread list
   codexhost group list [--thread <threadId>]
+  codexhost group check <roomId>
   codexhost group create [--name <title>] [--cwd <path>] (--member <spec> | --member-json <json> | --thread <threadId>)...
   codexhost group delete <roomId> [--archive-threads]
   codexhost group read <roomId>

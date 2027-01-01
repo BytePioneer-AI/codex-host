@@ -17,7 +17,12 @@ import type {
 } from "./external-client-server.js";
 import { LOCAL_CLI_CLIENT_NAME, type ExternalClientRegistry } from "./external-clients.js";
 import type { HostInventory } from "./host-inventory.js";
-import { GROUP_CLI_LIST, GROUP_CLI_MEMORY_READ, GROUP_CLI_READ } from "./group-cli.js";
+import {
+  GROUP_CLI_CHECK,
+  GROUP_CLI_LIST,
+  GROUP_CLI_MEMORY_READ,
+  GROUP_CLI_READ,
+} from "./group-cli.js";
 import { SCHEDULE_CLI_GET, SCHEDULE_CLI_LIST, SCHEDULE_CLI_RUNS } from "./schedule-cli.js";
 import { SIDEBAR_BROWSER_CONTROL_ROUTE } from "./sidebar-browser-bridge-client.js";
 
@@ -55,6 +60,7 @@ const READ_ROUTES = new Set([
   "/v1/harness/accounts",
   "/v1/thread/read",
   GROUP_CLI_LIST,
+  GROUP_CLI_CHECK,
   GROUP_CLI_READ,
   GROUP_CLI_MEMORY_READ,
   SCHEDULE_CLI_LIST,

@@ -6,6 +6,7 @@ import {
   splitGroupMentionSegments,
   type GroupMember,
   type GroupMessage,
+  type GroupPendingWake,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
@@ -32,6 +33,27 @@ export interface CliWakeSuppressionFlight {
 }
 
 export const CLI_WAKE_SUPPRESS_WINDOW_MS = 5_000;
+
+export function pendingWakesForRoom(
+  room: GroupRoom,
+  pending: ReadonlyMap<string, ReadonlyMap<string, Wake>>,
+  deferred: (key: string) => boolean,
+): GroupPendingWake[] {
+  const byMember = new Map<string, GroupPendingWake>();
+  for (const [threadId, threadWakes] of pending) {
+    if (!deferred(threadId)) continue;
+    for (const wake of threadWakes.values()) {
+      // Only ordinary queued messages can be steered by the user.
+      if (wake.roomId !== room.roomId || wake.failureAlert) continue;
+      byMember.set(wake.memberId, {
+        memberId: wake.memberId,
+        hop: wake.hop,
+        ...(wake.triggerSeq !== undefined ? { triggerSeq: wake.triggerSeq } : {}),
+      });
+    }
+  }
+  return room.members.flatMap(({ memberId }) => byMember.get(memberId) ?? []);
+}
 
 export const memberThreadKey = (member: Pick<GroupMember, "hostId" | "threadId">): string =>
   groupMemberThreadKey(member.hostId, member.threadId);

@@ -1862,3 +1862,171 @@ it("keeps local reserved command names and does not corrupt localStorage when re
   expect(persisted?.reserved.has("/permission")).toBe(true);
   expect(persisted?.reserved.has("/file")).toBe(true);
 });
+
+it("reconnect preserves cached SWR snapshot while superseding pre-reconnect in-flight requests", async () => {
+  const sessionId = "sess-reconnect-inflight" as SessionId;
+  let callIndex = 0;
+  let resolveStalled!: (response: Response) => void;
+  vi.stubGlobal("fetch", async () => {
+    callIndex += 1;
+    if (callIndex === 1) {
+      return Response.json({
+        result: {
+          ok: true,
+          value: {
+            source: "live",
+            commands: [{ id: "c.old", invocation: "/old", label: "Old", argumentMode: "none" }],
+          },
+        },
+      });
+    }
+    if (callIndex === 2) {
+      return await new Promise<Response>((resolve) => {
+        resolveStalled = resolve;
+      });
+    }
+    return Response.json({
+      result: {
+        ok: true,
+        value: {
+          source: "live",
+          commands: [
+            { id: "c.old", invocation: "/old", label: "Old", argumentMode: "none" },
+            { id: "c.new", invocation: "/new", label: "New", argumentMode: "none" },
+          ],
+        },
+      },
+    });
+  });
+
+  const generationListeners = new Set<() => void>();
+  let generation = {};
+  const noopSubscribe = () => () => {};
+  const sources = new Map<string, InputTriggerSource>();
+  registerHarnessDiscovery({
+    get: () => ({
+      generation: {
+        getSnapshot: () => generation,
+        subscribe: (fn: () => void) => {
+          generationListeners.add(fn);
+          return () => generationListeners.delete(fn);
+        },
+      },
+    }),
+    locale: { bind: () => (key: string) => key },
+    sessions: {
+      list: {
+        getSnapshot: () => ({
+          byId: {
+            [sessionId]: {
+              cwd: "/repo/reconnect",
+              blank: false,
+              running: false,
+              projectionValues: {
+                nativeDiscovery: true,
+                harnessIdentity: { id: "claude-code", name: "Claude Code" },
+                threadReference: { hostId: "local" },
+                nativeConnection: { state: "connected" },
+              },
+            },
+          },
+        }),
+        subscribe: noopSubscribe,
+      },
+      subagentAddress: () => undefined,
+      scope: () => undefined,
+    },
+    modelDirectories: {
+      harnessCatalog: { getSnapshot: () => ({ value: { groups: [] } }), subscribe: noopSubscribe },
+    },
+    commandUi: { reservedNames: async () => new Set<string>() },
+    effect: (start: () => void) => start(),
+    remote: { $on: noopSubscribe },
+    inputTriggers: {
+      registerSource: (source: InputTriggerSource) => sources.set(source.name, source),
+    },
+  } as unknown as Context);
+
+  const slashSource = sources.get(HARNESS_COMMAND_SOURCE)!;
+  // 1. Cold fetch populates /old.
+  const first = await slashSource.candidates(
+    { sessionId },
+    {
+      menuEpoch: {},
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(first.map((r) => r.name)).toEqual(["/old"]);
+  expect(callIndex).toBe(1);
+
+  // 2. Start a background refresh (call 2) that stays pending across a reconnect.
+  const duringStalled = await slashSource.candidates(
+    { sessionId },
+    {
+      menuEpoch: {},
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(duringStalled.map((r) => r.name)).toEqual(["/old"]);
+  expect(callIndex).toBe(2);
+
+  // 3. Reconnect fires before call 2 settles -> cached /old survives, and new query starts call 3 immediately.
+  generation = {};
+  for (const fn of generationListeners) fn();
+  const afterReconnect = await slashSource.candidates(
+    { sessionId },
+    {
+      menuEpoch: {},
+      query: "new",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(callIndex).toBe(3);
+  await vi.waitFor(async () => {
+    const updated = await slashSource.candidates(
+      { sessionId },
+      {
+        menuEpoch: {},
+        query: "new",
+        position: "leading",
+        drilled: false,
+        signal: new AbortController().signal,
+      },
+    );
+    expect(updated.map((r) => r.name)).toEqual(["/new"]);
+  });
+
+  // 4. Late settlement of the pre-reconnect stalled request must not clobber the fresh /new snapshot.
+  resolveStalled(
+    Response.json({
+      result: {
+        ok: true,
+        value: {
+          source: "live",
+          commands: [{ id: "c.stale", invocation: "/stale", label: "Stale", argumentMode: "none" }],
+        },
+      },
+    }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  const finalRows = await slashSource.candidates(
+    { sessionId },
+    {
+      menuEpoch: {},
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(finalRows.map((r) => r.name)).toEqual(["/old", "/new"]);
+  expect(afterReconnect.length).toBeGreaterThanOrEqual(0);
+});

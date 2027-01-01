@@ -70,7 +70,9 @@ export class SessionCatalogCache<T> {
 
   /**
    * Reconnect invalidation: keep SWR entries serving their cached snapshot while
-   * marking them stale for silent background refresh; drop non-SWR/cold entries.
+   * superseding any pre-reconnect in-flight request so post-reconnect refreshes
+   * start immediately and late old-connection replies are discarded; drop
+   * non-SWR/cold entries.
    */
   markAllStale(): void {
     let touched = false;
@@ -78,8 +80,12 @@ export class SessionCatalogCache<T> {
       if (!this.options.allowSwr(id) || entry.resolved === undefined) {
         this.entries.delete(id);
       } else {
-        entry.needsRevalidate = true;
-        entry.refreshedEpoch = undefined;
+        this.entries.set(id, {
+          key: entry.key,
+          resolved: entry.resolved,
+          ...(entry.snapshotToken !== undefined ? { snapshotToken: entry.snapshotToken } : {}),
+          needsRevalidate: true,
+        });
       }
       touched = true;
     }

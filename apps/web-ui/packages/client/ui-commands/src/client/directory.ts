@@ -220,7 +220,7 @@ export class CommandDirectory {
         entry.commands = [];
         entry.state = "failed";
         entry.failedAt = now();
-        if (prevState !== "failed") this.options.onChange?.(sessionId);
+        this.options.onChange?.(sessionId);
       }
     } finally {
       if (epoch === entry.epoch) notifyWaiters(entry);

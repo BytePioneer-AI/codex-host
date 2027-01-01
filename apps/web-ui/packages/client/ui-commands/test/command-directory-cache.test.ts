@@ -3,6 +3,7 @@ import type { CommandDescriptor } from "@deepseek-ai/dsh-commands/types";
 import type { InputTriggerSource } from "@deepseek-ai/dsh-client-ui-input-trigger/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CommandDirectory } from "../src/client/directory.ts";
 import {
   commandCatalogsEqual,
   readPersistedCommandCatalog,
@@ -450,5 +451,44 @@ describe("CommandUiRuntime instant local actions & persistent SWR cache (#3694)"
         );
       expect(rows.map((r) => r.name)).toEqual(["file", "new-cmd"]);
     });
+  });
+
+  it("notifies listeners on repeat cold-pull failure after failed-warm cooldown so loading row clears", async () => {
+    const s = "session-repeat-fail" as SessionId;
+    let clock = 1_000;
+    let changes = 0;
+    let rejectSecond!: (err: Error) => void;
+    let attempts = 0;
+    const dir = new CommandDirectory(
+      () => {
+        attempts += 1;
+        if (attempts === 1) return Promise.reject(new Error("first failure"));
+        return new Promise((_resolve, reject) => {
+          rejectSecond = reject;
+        });
+      },
+      {
+        now: () => clock,
+        failedWarmCooldownMs: 5_000,
+        onChange: () => {
+          changes += 1;
+        },
+      },
+    );
+
+    // First cold pull fails -> notifies once (pending -> failed).
+    dir.warm(s);
+    await vi.waitFor(() => expect(dir.status(s)).toBe("failed"));
+    expect(changes).toBe(1);
+
+    // After cooldown expires, warm() retries (status transitions to pending -> menu shows loading row).
+    clock += 6_000;
+    dir.warm(s);
+    expect(dir.status(s)).toBe("pending");
+
+    // When the retry also fails, onChange must fire again so the open menu clears __commands_loading__.
+    rejectSecond(new Error("second failure"));
+    await vi.waitFor(() => expect(dir.status(s)).toBe("failed"));
+    expect(changes).toBe(2);
   });
 });

@@ -1,6 +1,8 @@
 import { ArtifactsStoreError } from "@codexhost/mapping-store";
 import type { JsonRpcRequest } from "@codexhost/protocol-core";
 import {
+  ARTIFACTS_AGENT_POLICY_APPLY_METHOD,
+  ARTIFACTS_AGENT_POLICY_SCAN_METHOD,
   ARTIFACTS_COMMENTS_CREATE_DRAFT_METHOD,
   ARTIFACTS_COMMENTS_DELETE_DRAFT_METHOD,
   ARTIFACTS_COMMENTS_LIST_METHOD,
@@ -13,6 +15,7 @@ import {
   ARTIFACTS_DIFF_VERSIONS_METHOD,
   ARTIFACTS_GET_MANIFEST_METHOD,
   ARTIFACTS_GET_METHOD,
+  ARTIFACTS_IMPORT_WORKSPACE_BATCH_METHOD,
   ARTIFACTS_LIST_BY_SOURCE_UI_CARDS_METHOD,
   ARTIFACTS_LIST_EVENTS_FOR_SCOPE_METHOD,
   ARTIFACTS_LIST_METHOD,
@@ -24,12 +27,15 @@ import {
   ARTIFACTS_RENAME_METHOD,
   ARTIFACTS_RESTORE_DELETED_METHOD,
   ARTIFACTS_RESTORE_VERSION_METHOD,
+  ARTIFACTS_SCAN_SESSIONS_METHOD,
   ARTIFACTS_SHARES_LIST_METHOD,
   ARTIFACTS_SHARES_REMOVE_METHOD,
   ARTIFACTS_SHARES_UPSERT_METHOD,
   ARTIFACTS_UPDATE_USER_EDIT_METHOD,
   ARTIFACTS_WORKSPACE_SYNC_METHOD,
   ARTIFACT_ERROR_CODES,
+  artifactAgentPolicyApplyParamsSchema,
+  artifactAgentPolicyScanParamsSchema,
   artifactCommentsCreateDraftParamsSchema,
   artifactCommentsDeleteDraftParamsSchema,
   artifactCommentsListParamsSchema,
@@ -42,6 +48,7 @@ import {
   artifactDiffVersionsParamsSchema,
   artifactGetManifestParamsSchema,
   artifactGetParamsSchema,
+  artifactImportWorkspaceBatchParamsSchema,
   artifactListBySourceUiCardsParamsSchema,
   artifactListEventsForScopeParamsSchema,
   artifactListParamsSchema,
@@ -53,6 +60,7 @@ import {
   artifactRenameParamsSchema,
   artifactRestoreDeletedParamsSchema,
   artifactRestoreVersionParamsSchema,
+  artifactScanSessionsParamsSchema,
   artifactSharesListParamsSchema,
   artifactSharesRemoveParamsSchema,
   artifactSharesUpsertParamsSchema,
@@ -95,6 +103,10 @@ export type ArtifactsRpc = Pick<
   | "upsertShare"
   | "removeShare"
   | "openLocal"
+  | "scanAgentPolicies"
+  | "applyAgentPolicies"
+  | "scanSessionDeliverables"
+  | "importWorkspaceBatch"
 >;
 
 function endpoint<T>(
@@ -213,6 +225,22 @@ const handlers = {
   ),
   [ARTIFACTS_OPEN_LOCAL_METHOD]: endpoint(artifactOpenLocalParamsSchema, (artifacts, params) =>
     artifacts.openLocal(params),
+  ),
+  [ARTIFACTS_AGENT_POLICY_SCAN_METHOD]: endpoint(
+    artifactAgentPolicyScanParamsSchema,
+    async (artifacts) => artifacts.scanAgentPolicies(),
+  ),
+  [ARTIFACTS_AGENT_POLICY_APPLY_METHOD]: endpoint(
+    artifactAgentPolicyApplyParamsSchema,
+    async (artifacts, params) => artifacts.applyAgentPolicies(params),
+  ),
+  [ARTIFACTS_SCAN_SESSIONS_METHOD]: endpoint(
+    artifactScanSessionsParamsSchema,
+    (artifacts, params) => artifacts.scanSessionDeliverables(params),
+  ),
+  [ARTIFACTS_IMPORT_WORKSPACE_BATCH_METHOD]: endpoint(
+    artifactImportWorkspaceBatchParamsSchema,
+    (artifacts, params) => artifacts.importWorkspaceBatch(params),
   ),
 };
 

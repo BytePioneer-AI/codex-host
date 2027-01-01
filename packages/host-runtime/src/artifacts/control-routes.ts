@@ -2,12 +2,15 @@ import { ArtifactsStoreError, type ArtifactPatchInput } from "@codexhost/mapping
 import {
   ARTIFACT_COMMENT_MAX_CHARS,
   ARTIFACT_ERROR_CODES,
+  artifactAgentPolicyApplyParamsSchema,
   artifactCommentIdSchema,
   artifactIdSchema,
+  artifactImportWorkspaceBatchParamsSchema,
   artifactKindSchema,
   artifactListParamsSchema,
   artifactListVersionsParamsSchema,
   artifactReadFileParamsSchema,
+  artifactScanSessionsParamsSchema,
   hostThreadIdSchema,
   type HostThreadId,
 } from "@codexhost/shared-contracts";
@@ -29,6 +32,10 @@ export const ARTIFACTS_CLI_DELETE = "/v1/artifacts/delete";
 export const ARTIFACTS_CLI_COMMENTS_LIST = "/v1/artifacts/comments/list";
 export const ARTIFACTS_CLI_COMMENTS_REPLY = "/v1/artifacts/comments/reply";
 export const ARTIFACTS_CLI_COMMENTS_RESOLVE = "/v1/artifacts/comments/resolve";
+export const ARTIFACTS_CLI_POLICY_SCAN = "/v1/artifacts/policy/scan";
+export const ARTIFACTS_CLI_POLICY_APPLY = "/v1/artifacts/policy/apply";
+export const ARTIFACTS_CLI_SESSIONS_SCAN = "/v1/artifacts/sessions/scan";
+export const ARTIFACTS_CLI_SESSIONS_IMPORT = "/v1/artifacts/sessions/import";
 
 const ARTIFACTS_POST_ROUTES = new Set<string>([
   ARTIFACTS_CLI_CREATE,
@@ -41,6 +48,10 @@ const ARTIFACTS_POST_ROUTES = new Set<string>([
   ARTIFACTS_CLI_COMMENTS_LIST,
   ARTIFACTS_CLI_COMMENTS_REPLY,
   ARTIFACTS_CLI_COMMENTS_RESOLVE,
+  ARTIFACTS_CLI_POLICY_SCAN,
+  ARTIFACTS_CLI_POLICY_APPLY,
+  ARTIFACTS_CLI_SESSIONS_SCAN,
+  ARTIFACTS_CLI_SESSIONS_IMPORT,
 ]);
 
 export type ArtifactsCliApi = Pick<
@@ -56,6 +67,10 @@ export type ArtifactsCliApi = Pick<
   | "listCommentsFromCli"
   | "replyCommentFromCli"
   | "resolveCommentFromCli"
+  | "scanAgentPolicies"
+  | "applyAgentPolicies"
+  | "scanSessionDeliverables"
+  | "importWorkspaceBatch"
 >;
 
 function invalid(message: string, details?: Record<string, unknown>): DelegationControlError {
@@ -457,6 +472,28 @@ export async function routeArtifactsPostRequest(
         ...(body.resolved !== undefined ? { resolved: body.resolved } : {}),
         ...(body.roomId !== undefined ? { roomId: body.roomId } : {}),
       });
+    }
+
+    if (route === ARTIFACTS_CLI_POLICY_SCAN) {
+      return artifacts.scanAgentPolicies();
+    }
+
+    if (route === ARTIFACTS_CLI_POLICY_APPLY) {
+      const parsed = artifactAgentPolicyApplyParamsSchema.safeParse(body);
+      if (!parsed.success) throw invalid("Invalid agent policy apply parameters");
+      return artifacts.applyAgentPolicies(parsed.data);
+    }
+
+    if (route === ARTIFACTS_CLI_SESSIONS_SCAN) {
+      const parsed = artifactScanSessionsParamsSchema.safeParse(body);
+      if (!parsed.success) throw invalid("Invalid session scan parameters");
+      return await artifacts.scanSessionDeliverables(parsed.data);
+    }
+
+    if (route === ARTIFACTS_CLI_SESSIONS_IMPORT) {
+      const parsed = artifactImportWorkspaceBatchParamsSchema.safeParse(body);
+      if (!parsed.success) throw invalid("Invalid batch import parameters");
+      return await artifacts.importWorkspaceBatch(parsed.data);
     }
 
     throw invalid("Unknown Artifacts route");

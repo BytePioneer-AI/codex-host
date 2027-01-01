@@ -225,6 +225,12 @@ export const ARTIFACTS_SHARES_REMOVE_METHOD = "codexhost/artifacts/shares/remove
 // Local open / reveal in OS default application or file manager
 export const ARTIFACTS_OPEN_LOCAL_METHOD = "codexhost/artifacts/openLocal";
 
+// Agent auto-bind policy & historical session scanner
+export const ARTIFACTS_AGENT_POLICY_SCAN_METHOD = "codexhost/artifacts/agentPolicy/scan";
+export const ARTIFACTS_AGENT_POLICY_APPLY_METHOD = "codexhost/artifacts/agentPolicy/apply";
+export const ARTIFACTS_SCAN_SESSIONS_METHOD = "codexhost/artifacts/sessions/scan";
+export const ARTIFACTS_IMPORT_WORKSPACE_BATCH_METHOD = "codexhost/artifacts/sessions/importBatch";
+
 // Wave 4: Web-server exclusive sharing execution & provider credentials (never exposed to Agent CLI)
 export const ARTIFACTS_SHARE_STATUS_METHOD = "codexhost/artifacts/share/status";
 export const ARTIFACTS_SHARE_LIST_METHOD = "codexhost/artifacts/share/list";
@@ -271,6 +277,10 @@ export const ARTIFACTS_RPC_METHODS = [
   ARTIFACTS_SHARES_UPSERT_METHOD,
   ARTIFACTS_SHARES_REMOVE_METHOD,
   ARTIFACTS_OPEN_LOCAL_METHOD,
+  ARTIFACTS_AGENT_POLICY_SCAN_METHOD,
+  ARTIFACTS_AGENT_POLICY_APPLY_METHOD,
+  ARTIFACTS_SCAN_SESSIONS_METHOD,
+  ARTIFACTS_IMPORT_WORKSPACE_BATCH_METHOD,
 ] as const;
 
 export const ARTIFACTS_WEB_SHARE_RPC_METHODS = [

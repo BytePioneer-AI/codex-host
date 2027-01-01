@@ -140,6 +140,19 @@ export function createHostArtifactsService(
       ? {
           resolveFallbackTurnId: async (threadId) =>
             (await input.repository!.find(threadId))?.turnMappings.at(-1)?.hostTurnId,
+          listScannableSessions: async () => {
+            const records = await input.repository!.list();
+            return records
+              .filter((rec) => typeof rec.cwd === "string" && rec.cwd.trim().length > 0)
+              .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
+              .map((rec) => ({
+                threadId: rec.hostThreadId,
+                title: rec.title?.trim() || path.basename(rec.cwd),
+                harnessId: rec.harnessId ?? null,
+                projectPath: rec.cwd,
+                updatedAt: rec.updatedAt ?? null,
+              }));
+          },
         }
       : {}),
     resolveThreadCwd: async (threadId, purpose) => {

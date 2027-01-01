@@ -1,4 +1,10 @@
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
+import { applyAgentPolicies, scanAgentPolicies } from "./agent-policy.js";
+import {
+  importWorkspaceBatch as importWorkspaceBatchFiles,
+  scanHistoricalSessionDeliverables,
+  type ScannableThreadSource,
+} from "./session-scanner.js";
 import path from "node:path";
 
 import {
@@ -29,6 +35,9 @@ import {
   hostThreadIdSchema,
   isBinaryArtifactPath,
   normalizeArtifactRelPath,
+  type ArtifactAgentPolicyApplyParams,
+  type ArtifactAgentPolicyApplyResult,
+  type ArtifactAgentPolicyScanResult,
   type ArtifactCommentRecord,
   type ArtifactCommentsCreateDraftParams,
   type ArtifactCommentsDeleteDraftParams,
@@ -43,6 +52,10 @@ import {
   type ArtifactDiffResult,
   type ArtifactDiffVersionsParams,
   type ArtifactGetManifestParams,
+  type ArtifactImportWorkspaceBatchParams,
+  type ArtifactImportWorkspaceBatchResult,
+  type ArtifactScanSessionsParams,
+  type ArtifactScanSessionsResult,
   type ArtifactGetParams,
   type ArtifactKind,
   type ArtifactListBySourceUiCardsParams,
@@ -127,6 +140,7 @@ export interface ArtifactsServiceOptions {
         roomId?: GroupRoomId,
       ) => Promise<ResolvedArtifactGroupContext | null>)
     | undefined;
+  readonly listScannableSessions?: (() => Promise<readonly ScannableThreadSource[]>) | undefined;
   readonly sweepIntervalMs?: number | undefined;
   readonly now?: (() => Date) | undefined;
   readonly diagnose?: ((error: unknown) => void) | undefined;
@@ -1475,6 +1489,38 @@ export class ArtifactsService {
 
   sweepTrash(nowMs?: number): Promise<SweepArtifactsTrashResult> {
     return this.#store.sweepTrash(nowMs);
+  }
+
+  scanAgentPolicies(): ArtifactAgentPolicyScanResult {
+    return scanAgentPolicies();
+  }
+
+  applyAgentPolicies(input: ArtifactAgentPolicyApplyParams): ArtifactAgentPolicyApplyResult {
+    return applyAgentPolicies(input);
+  }
+
+  async scanSessionDeliverables(
+    input: ArtifactScanSessionsParams = {},
+  ): Promise<ArtifactScanSessionsResult> {
+    const sessions = this.#options.listScannableSessions
+      ? await this.#options.listScannableSessions()
+      : [];
+    return scanHistoricalSessionDeliverables({
+      sessions,
+      store: this.#store,
+      sinceDays: input.sinceDays,
+      ...(this.#options.now ? { now: this.#options.now } : {}),
+    });
+  }
+
+  async importWorkspaceBatch(
+    input: ArtifactImportWorkspaceBatchParams,
+  ): Promise<ArtifactImportWorkspaceBatchResult> {
+    return importWorkspaceBatchFiles({
+      items: input.items,
+      store: this.#store,
+      emitChanged: (event) => this.#emitChanged(event),
+    });
   }
 
   close(): void {

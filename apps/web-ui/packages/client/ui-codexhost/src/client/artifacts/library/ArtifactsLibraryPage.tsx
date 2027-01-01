@@ -47,11 +47,13 @@ import { ArtifactViewer } from "../viewer/ArtifactViewer.tsx";
 import { ActiveSharesPanel } from "./ActiveSharesPanel.tsx";
 import { ArtifactGroupSection } from "./ArtifactGroupSection.tsx";
 import { ArtifactLibraryCard } from "./ArtifactLibraryCard.tsx";
+import { ArtifactAgentPolicyModal } from "./ArtifactAgentPolicyModal.tsx";
 import {
   ArtifactLibraryHeader,
   type LibraryViewMode,
   type SpecificArtifactKind,
 } from "./ArtifactLibraryHeader.tsx";
+import { ArtifactSessionScanModal } from "./ArtifactSessionScanModal.tsx";
 import { ArtifactListRow } from "./ArtifactListRow.tsx";
 import { ArtifactProjectBookView } from "./ArtifactProjectBookView.tsx";
 import { ArtifactTemplateStrip } from "./ArtifactTemplateStrip.tsx";
@@ -193,6 +195,8 @@ export function ArtifactsLibraryPage({
     undefined,
   );
   const [creatingManual, setCreatingManual] = useState(false);
+  const [policyModalOpen, setPolicyModalOpen] = useState(false);
+  const [scanModalOpen, setScanModalOpen] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const sessionsState = useSyncExternalStore(
@@ -831,6 +835,8 @@ export function ArtifactsLibraryPage({
               onShowTemplates={handleShowTemplates}
               onCreateBlank={(kind, customTitle) => void handleCreateBlank(kind, customTitle)}
               onCreateDraft={handleQuickCreate}
+              onOpenPolicyModal={() => setPolicyModalOpen(true)}
+              onOpenScanModal={() => setScanModalOpen(true)}
               onClose={onClose}
               t={t}
             />
@@ -1157,6 +1163,21 @@ export function ArtifactsLibraryPage({
           setPurgeAck(false);
         }}
         onConfirm={() => void handleConfirmPurge()}
+      />
+
+      <ArtifactAgentPolicyModal
+        open={policyModalOpen}
+        onClose={() => setPolicyModalOpen(false)}
+        onNotify={notify}
+        t={t}
+      />
+
+      <ArtifactSessionScanModal
+        open={scanModalOpen}
+        onClose={() => setScanModalOpen(false)}
+        onImported={() => artifactsStore.notifyMutation()}
+        onNotify={notify}
+        t={t}
       />
 
       {toast !== null && (

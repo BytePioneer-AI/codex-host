@@ -12,7 +12,6 @@ import type {
 } from "@agentclientprotocol/sdk";
 import {
   HarnessOutputChannel,
-  sanitizeDiagnosticTail,
   validateHostApprovalResponse,
   validateHostQuestionResponse,
   type HarnessAdapter,

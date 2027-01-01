@@ -7,7 +7,9 @@ import { randomUUID } from "node:crypto";
 import {
   unsupportedSteer,
   HarnessOutputChannel,
+  LiveHarnessCommandCatalog,
   parseHostUsage,
+  type HarnessCommandCapability,
   type HarnessCommandInvocation,
   type HarnessOutput,
   type HarnessResult,
@@ -34,7 +36,12 @@ import {
   type ThinkingSelectCompleted,
   type PermissionModeSelectCompleted,
 } from "@codexhost/harness-adapter";
-import { hostTurnIdSchema, hostItemIdSchema, type HostTurnId } from "@codexhost/shared-contracts";
+import {
+  hostTurnIdSchema,
+  hostItemIdSchema,
+  type HarnessCommandCatalog,
+  type HostTurnId,
+} from "@codexhost/shared-contracts";
 import type { CliTransport } from "./transport.js";
 import {
   eventSchema,
@@ -56,7 +63,7 @@ import { failure, nativeError, ZcodeError } from "./errors.js";
 import { TurnProjection } from "./projection.js";
 import { nativeTurnRef, eventOutcome } from "./history.js";
 import { makeInteraction, type PendingInteraction } from "./interactions.js";
-import { COMMAND_CATALOG, goalArguments } from "./commands.js";
+import { COMMAND_CATALOG, ZCODE_LIVE_COMMAND_ID_PREFIX, goalArguments } from "./commands.js";
 import { readHistory } from "./read-history.js";
 import { ZCODE_CAPABILITIES } from "./capabilities.js";
 import { ZcodeUsage } from "./usage.js";
@@ -87,8 +94,17 @@ export class ZcodeSession implements HarnessSession {
   readonly initialUsage: HostUsage | null;
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
   readonly outputs = this.#channel.outputs;
-  readonly commands = {
-    list: async () => ({ ok: true as const, value: COMMAND_CATALOG }),
+  readonly #liveCommands = new LiveHarnessCommandCatalog({
+    idPrefix: ZCODE_LIVE_COMMAND_ID_PREFIX,
+    builtIns: COMMAND_CATALOG,
+  });
+  #commandCatalog: HarnessCommandCatalog = COMMAND_CATALOG;
+  readonly commands: HarnessCommandCapability = {
+    staticCatalog: COMMAND_CATALOG,
+    list: async () =>
+      this.#closed || this.#faulted
+        ? failure("invalidState", "ZCode session is closed")
+        : { ok: true, value: this.#commandCatalog },
     execute: (command: HarnessCommandInvocation) => this.#command(command),
   };
   #state: HarnessSessionState;
@@ -114,6 +130,7 @@ export class ZcodeSession implements HarnessSession {
     this.capabilities = ZCODE_CAPABILITIES;
     this.#models = modelCatalog(nativeCatalog);
     this.#snapshot = snapshot;
+    this.#syncCommands(snapshot);
     this.#usage = new ZcodeUsage(snapshot.session.sessionId, (event) => this.#emit(event));
     this.#goalActive =
       (snapshot.target === undefined ? snapshot.projection.target : snapshot.target)?.status ===
@@ -168,7 +185,8 @@ export class ZcodeSession implements HarnessSession {
         }
       },
     );
-    await this.#readNative();
+    const refreshed = await this.#readNative();
+    if (refreshed.session.sessionId === this.sessionId) this.#syncCommands(refreshed);
   }
   #nativeInteractions = new Map<string, { request: Record<string, unknown>; type: string }>();
   async #respond(requestId: string, result: unknown) {
@@ -217,10 +235,21 @@ export class ZcodeSession implements HarnessSession {
       await this.transport.request("readSession", { sessionId: this.sessionId }),
     );
   }
+  #syncCommands(snapshot: NativeSnapshot) {
+    if (snapshot.slashCommands === undefined) return;
+    const merged = this.#liveCommands.update(
+      snapshot.slashCommands.map(({ name, description }) => ({
+        name,
+        ...(description ? { description } : {}),
+      })),
+    );
+    this.#commandCatalog = { ...merged, source: "live" };
+  }
   #apply(snapshot: NativeSnapshot) {
     if (snapshot.session.sessionId !== this.sessionId)
       throw new ZcodeError("protocolError", "ZCode changed the native session identity");
     this.#snapshot = snapshot;
+    this.#syncCommands(snapshot);
     this.#goalActive =
       (snapshot.target === undefined ? snapshot.projection.target : snapshot.target)?.status ===
       "active";
@@ -231,6 +260,7 @@ export class ZcodeSession implements HarnessSession {
     if (this.#closed || this.#faulted) return;
     try {
       const snapshot = await this.#readNative();
+      if (snapshot.session.sessionId === this.sessionId) this.#syncCommands(snapshot);
       const usage = record(
         await this.transport.request("getTaskTokenUsage", { sessionId: this.sessionId }),
       );
@@ -396,10 +426,7 @@ export class ZcodeSession implements HarnessSession {
   }
   async #command(command: HarnessCommandInvocation): Promise<HarnessResult<TurnStartAccepted>> {
     if (this.#closed || this.#faulted) return failure("invalidState", "ZCode session is closed");
-    if (
-      !hostTurnIdSchema.safeParse(command.turnId).success ||
-      !COMMAND_CATALOG.commands.some((entry) => entry.id === command.commandId)
-    )
+    if (!hostTurnIdSchema.safeParse(command.turnId).success)
       return failure("invalidRequest", "Unknown ZCode command or invalid turn ID");
     if (
       command.arguments &&
@@ -408,14 +435,20 @@ export class ZcodeSession implements HarnessSession {
     )
       return failure("invalidRequest", "ZCode command arguments must contain only text");
     try {
-      const argument = text(command.arguments?.text);
-      return await this.#start(
-        command.turnId,
-        command.commandId === "compact" ? "compactSession" : "goalSession",
-        command.commandId === "compact"
-          ? { inputId: command.turnId, ...(argument ? { instructions: argument } : {}) }
-          : { inputId: command.turnId, ...goalArguments(argument) },
-      );
+      if (command.commandId === "compact" || command.commandId === "goal") {
+        const argument = text(command.arguments?.text);
+        return await this.#start(
+          command.turnId,
+          command.commandId === "compact" ? "compactSession" : "goalSession",
+          command.commandId === "compact"
+            ? { inputId: command.turnId, ...(argument ? { instructions: argument } : {}) }
+            : { inputId: command.turnId, ...goalArguments(argument) },
+        );
+      }
+      const prompt = this.#liveCommands.promptFor(command.commandId, command.arguments?.text);
+      if (prompt === null)
+        return failure("invalidRequest", "Unknown ZCode command or invalid turn ID");
+      return await this.#start(command.turnId, "sendText", { text: prompt });
     } catch (error) {
       return { ok: false, error: nativeError(error) };
     }

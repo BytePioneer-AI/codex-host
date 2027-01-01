@@ -601,6 +601,26 @@ function formatResetMembers(result: GroupsResetMembersResult): string {
   return lines.join("\n");
 }
 
+function formatGroupCheck(result: unknown): string {
+  if (
+    !result ||
+    typeof result !== "object" ||
+    !("roomId" in result) ||
+    typeof result.roomId !== "string" ||
+    !("members" in result) ||
+    !Array.isArray(result.members)
+  )
+    throw invalid("无法读取群预检结果，请检查 Host 版本");
+  const lines = [`roomId: ${result.roomId}`];
+  for (const member of result.members) {
+    if (!member || typeof member.handle !== "string") throw invalid("无法读取群预检成员信息");
+    const { handle, ...fields } = member;
+    const values = Object.entries(fields).map(([key, value]) => `${key}=${value}`);
+    lines.push(`@${handle} ${values.join(" ")}`);
+  }
+  return lines.join("\n");
+}
+
 function formatMemoryRead(result: GroupsReadMemoryResult): string {
   const header = `roomId: ${result.roomId}\nmemoryVersion: ${result.memoryVersion}\nupdatedAt: ${result.updatedAt}\n---`;
   return result.content.trim().length > 0 ? `${header}\n${result.content}` : `${header}\n(empty)`;
@@ -654,7 +674,7 @@ export async function runGroupCli(input: {
       roomId: positionals[0],
       ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
     });
-    return renderOutput(format, result, JSON.stringify(result, null, 2));
+    return renderOutput(format, result, format === "text" ? formatGroupCheck(result) : "");
   }
   if (input.command === "list") {
     const { positionals, options } = parseDelegationArguments(input.arguments);

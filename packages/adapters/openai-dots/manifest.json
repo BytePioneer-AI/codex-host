@@ -1,0 +1,27 @@
+{
+  "manifestVersion": 1,
+  "id": "openai-dots",
+  "name": "OpenAI Dots",
+  "version": "0.0.0",
+  "adapterApiVersion": 1,
+  "entry": "./dist/plugin.js",
+  "icon": "./assets/icon.png",
+  "notice": {
+    "en": "Connects to OpenAI Dots (chatgpt.com/dots) rooms via Calpico HTTPS and Celsius live updates by reusing your local Codex ChatGPT OAuth credentials ($CODEX_HOME/auth.json) in strictly read-only mode. Does not refresh or modify credentials, does not execute local files or shell commands, and requires a ChatGPT Pro, Business, or Enterprise account with Dots enabled.",
+    "zh-CN": "通过 Calpico HTTPS 与 Celsius 实时通道直连 OpenAI Dots（chatgpt.com/dots）房间，以严格只读方式复用本机 Codex 的 ChatGPT OAuth 凭证（$CODEX_HOME/auth.json）。不刷新或改写本地凭证，不访问本机文件或宿主机 Shell，需已开通 Dots 权限的 ChatGPT Pro / Business / Enterprise 账号。"
+  },
+  "installation": {
+    "commands": [],
+    "before": {
+      "en": "OpenAI Dots runs in the cloud and requires no local CLI installation. Sign in to Codex with your ChatGPT account (not an API key) so $CODEX_HOME/auth.json contains a ChatGPT OAuth session.",
+      "zh-CN": "OpenAI Dots 运行在云端，无需安装额外本地 CLI。请在 Codex 中使用 ChatGPT 账号登录（而非 API Key 模式），确保 $CODEX_HOME/auth.json 中存在有效 ChatGPT OAuth 凭证。"
+    },
+    "after": {
+      "en": "New threads connect to your Primary Dot room (preserving persistent memory and history); use Session Import to browse and connect to your Primary Dot and any other Dots on your account.",
+      "zh-CN": "「新建会话」直连你的主 Dot 房间（完整保留长期记忆与历史）；「导入会话」会置顶列出主 Dot 及账号下全部已有 Dots。"
+    }
+  },
+  "links": {
+    "website": "https://chatgpt.com/dots"
+  }
+}

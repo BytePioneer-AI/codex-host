@@ -41,6 +41,7 @@ const classes = {
   zcode: "ZcodeAdapter",
   muse: "MuseAdapter",
   "muse-app": "MuseAppAdapter",
+  "openai-dots": "OpenAiDotsAdapter",
 };
 
 const unavailable: HarnessInspection = {

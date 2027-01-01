@@ -26,6 +26,7 @@
     "packages/adapters/copilot",
     "packages/adapters/muse",
     "packages/adapters/muse-app",
+    "packages/adapters/openai-dots",
     "packages/adapters/codex-usage"
   ],
   "runtimePackages": [

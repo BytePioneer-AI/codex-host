@@ -189,6 +189,14 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 | `ctx.windows.close()` | 关闭当前扩展后端持有的原生浮窗。扩展禁用、更新、卸载、异常退出及共享 Host 退出时都会自动销毁窗口并回收进程树。 |
 | `ctx.windows.showHost(route?)` | 唤起并导航**独立 CodexHost Desktop Shell** 主窗口（不会控制独立的官方 Codex Desktop 进程）。仅允许根相对路径 `/`、`/?...` 或 `/#...`（≤ 2048 字符，禁止控制字符、空白、反斜杠及 `token` 查询参数），自动保留主壳已有 Web 登录态。主窗口显示主 Web 应用时，带非空 `session` 或 `room` 且 fragment 为空或仅含 `sidechat=...` 的路由（如 `/?session=...`、`/?room=...`、`/?session=...#sidechat=...`）在页内免刷新切换。应用启动或 Host 连接未就绪时只保留最后一次目标。其他 fragment（如 `#settings`）以及从登录页或 `/extensions` 恢复页发起的切换会触发完整导航。 |
 
+#### 订阅已配对设备的通知
+
+默认只接收本机通知。在本机 Web 管理界面编辑已验证身份的远程设备，打开「通知本机插件」并保存。设备暂停时停止投递，取消授权或移除设备后不再转发，换绑到其他设备须重新授权。
+
+有 `notifications:subscribe` 权限的后端调用 `ctx.notifications.subscribe(listener, { includeRemote: true })` 可同时接收本机及所选设备的实时通知。旧订阅保持不变。远端事件包含 `sourceHostId`、`threadId`、`kind`、`key`、`epoch`、`revision`、`timestamp` 和可选的 `roomId`。用 `key` 去重，不要跨设备比较进度序号。宿主已在目标标识中区分设备，打开会话时使用 `/?session=` 加上经 `encodeURIComponent` 转义的 `threadId`，群聊使用 `/?room=` 和转义后的 `roomId`。
+
+投递复用 Web 服务的 Peer 通知通道，无需打开该设备的会话页面。远端事件不带会话标题、正文、路径或凭据，不写入本机活动快照、运行数或未读状态。
+
 #### 活动摘要生命周期与状态语义
 
 - **按需订阅与释放**：SSH 远程托管禁用扩展时不创建活动跟踪器；常规模式下仅在启用后端首次调用 `ctx.activity.read()`、`ctx.activity.watchUnread()` 或 `ctx.notifications.subscribe()` 时订阅 `ClientChannelEvents`，并在最后一个消费活动摘要的扩展后端停止/失败或 Host 退出时自动退订并清空状态。首次读取会从宿主内存补种当前宿主可读取的运行中或等待交互会话（原生 Codex 会话仅在启用 `NativeClientChannel` 的共享宿主路径下参与补种），不扫描冷历史；最多等待首轮快照 250ms，后续读取可获取迟到或重试成功的状态，补种本身不产生完成/失败通知。

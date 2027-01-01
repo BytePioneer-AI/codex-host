@@ -725,6 +725,8 @@
   "remotePeers.field.color": "Tag color",
   "remotePeers.field.enabled": "Enabled",
   "remotePeers.field.enabledHint": "Keep this remote host connected and show its workspaces.",
+  "remotePeers.field.extensionNotifications": "Notify local plugins",
+  "remotePeers.field.extensionNotificationsHint": "Send this host’s status alerts only to local plugins with notification permission. Alerts exclude titles and message text.",
   "remotePeers.field.link": "Share link",
   "remotePeers.field.linkOptional": "New connection link (optional)",
   "remotePeers.field.name": "Display name",

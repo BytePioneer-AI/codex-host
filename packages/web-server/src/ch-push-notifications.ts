@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
-import { TURN_NOTIFICATION_METHOD } from "@codexhost/shared-contracts";
+import {
+  peerExtensionNotificationSchema,
+  TURN_NOTIFICATION_METHOD,
+  type PeerExtensionNotification,
+} from "@codexhost/shared-contracts";
 import type { ApnsPushNotifier, LiveActivityInteractionSync } from "./apns-push.ts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { PushMessage, PushNotifier } from "./push.ts";
@@ -38,6 +42,14 @@ export function deriveNotificationEventId(
 }
 
 export interface ChPushNotificationOptions {
+  /** Only the watcher for a paired Peer may forward notifications to local extensions. */
+  peerExtensions?:
+    | {
+        sourceHostId: string;
+        grant(): object | undefined;
+        notify(event: PeerExtensionNotification): Promise<void>;
+      }
+    | undefined;
   /** Optional iOS APNs notifier sharing the same deduplicated notifications. */
   apns?: Pick<ApnsPushNotifier, "hasActiveAlertDevices" | "notify">;
   /** Invoked when a snapshot reads a thread's current pending interaction count. */
@@ -60,6 +72,7 @@ export interface ChPushNotificationOptions {
  * and interaction invalidations read a bounded snapshot; token deltas do not. */
 export class ChPushNotifications {
   private readonly unsubscribe: () => void;
+  private readonly peerExtensions: ChPushNotificationOptions["peerExtensions"];
   private readonly apns: Pick<ApnsPushNotifier, "hasActiveAlertDevices" | "notify"> | undefined;
   private readonly onInteractions: ((update: LiveActivityInteractionSync) => void) | undefined;
   private readonly onNotification:
@@ -85,6 +98,7 @@ export class ChPushNotifications {
     >,
     options: ChPushNotificationOptions = {},
   ) {
+    this.peerExtensions = options.peerExtensions;
     this.apns = options.apns;
     this.onInteractions = options.onInteractions;
     this.onNotification = options.onNotification;
@@ -130,7 +144,6 @@ export class ChPushNotifications {
     )
       return;
     this.sequence = event.cursor.sequence;
-    if (!this.shouldNotify()) return;
     if (event.type === "changed") {
       if (event.method === "turn/completed") {
         if (event.groupNotificationPending === true || event.groupNotificationSuppressed === true) {
@@ -144,9 +157,12 @@ export class ChPushNotifications {
     } else if (event.silent) {
       return;
     }
+    // Capture before the per-thread queue. A later grant cannot authorize an older event.
+    const grant = this.peerExtensions?.grant();
+    if (!grant && !this.shouldNotify()) return;
     const generation = this.generation;
     const reading = (this.reads.get(event.threadId) ?? Promise.resolve())
-      .then(() => this.reconcile(event, generation))
+      .then(() => this.reconcile(event, generation, grant))
       .catch((error: unknown) => {
         console.error("[push] Host notification failed", event.threadId, error);
       })
@@ -163,11 +179,14 @@ export class ChPushNotifications {
   private async reconcile(
     event: Extract<HostClientUpdate, { type: "changed" | "group-turn-notification" }>,
     generation: number,
+    grant: object | undefined,
   ): Promise<void> {
-    if (!this.current(generation) || !this.shouldNotify()) return;
+    if (!this.current(generation)) return;
+    const webDelivery = this.shouldNotify();
+    if (!webDelivery && (!grant || this.peerExtensions?.grant() !== grant)) return;
     const snapshot = await this.host.snapshot(event.threadId, { truncateToolOutput: true });
     if (!this.current(generation) || snapshot.cursor.epoch !== event.cursor.epoch) return;
-    const title = threadListTitle({ ...snapshot.thread, id: event.threadId });
+    const title = webDelivery ? threadListTitle({ ...snapshot.thread, id: event.threadId }) : "";
     const sessionId = this.mapSessionId(event.threadId);
     const rawRoomId = event.type === "group-turn-notification" ? event.roomId : undefined;
     const roomId = rawRoomId === undefined ? undefined : this.mapRoomId(rawRoomId);
@@ -268,6 +287,26 @@ export class ChPushNotifications {
         const oldest = this.delivered.values().next().value;
         if (oldest !== undefined) this.delivered.delete(oldest);
       }
+      const peer = this.peerExtensions;
+      if (grant && peer && peer.grant() === grant) {
+        const notification = peerExtensionNotificationSchema.safeParse({
+          sourceHostId: peer.sourceHostId,
+          threadId: sessionId,
+          ...(targetRoomId !== undefined ? { roomId: targetRoomId } : {}),
+          kind:
+            message.kind === "turn"
+              ? "completed"
+              : message.kind === "error"
+                ? "failed"
+                : message.kind,
+          key: eventId,
+          epoch: event.cursor.epoch,
+          revision: event.cursor.sequence,
+          timestamp: Date.now(),
+        });
+        if (notification.success) void peer.notify(notification.data);
+      }
+      if (!webDelivery) continue;
       const hostId = this.hostIdProvider?.().trim() || undefined;
       const hostName = this.hostNameProvider?.().trim() || undefined;
       const queryParts: string[] = [];

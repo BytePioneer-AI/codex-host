@@ -807,7 +807,9 @@ const peerManager: PeerHostManager = new PeerHostManager(
     projector: (threadId) => peerAttachments.projector(threadId),
     onPeerRealtime: (hostId, realtime) => {
       const stopBrowser = browserLinks.watch(hostId, realtime);
-      const peerNotifications = notifications.watchPeer(hostId, realtime);
+      const peerNotifications = notifications.watchPeer(hostId, realtime, () =>
+        peerManager.extensionNotificationGrant(hostId),
+      );
       const peerWatchNudge = attachPeerWatchNudge({
         hostId,
         peerRealtime: realtime,

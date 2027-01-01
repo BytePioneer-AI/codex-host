@@ -547,6 +547,7 @@ export function parseRemotePeerSummaryWithSsh(value: unknown): RemotePeerSummary
   };
   copyOptional(result, raw, "nodeId", isRemotePeerId, fail);
   copyOptional(result, raw, "color", isRemotePeerColor, fail);
+  copyOptional(result, raw, "extensionNotifications", isBoolean, fail);
   if (raw.shareOrigins !== undefined) {
     if (!Array.isArray(raw.shareOrigins) || raw.shareOrigins.length > 16) fail();
     const shareOrigins: RemotePeerShareOrigin[] = [];
@@ -779,6 +780,7 @@ export function parseRemotePeerEditableResult(value: unknown): RemotePeerEditabl
     peerId: raw.peerId as string,
     transportKind: raw.transportKind as RemotePeerTransportKind,
   };
+  copyOptional(result, raw, "extensionNotifications", isBoolean, fail);
   if (raw.connectionUrl !== undefined) {
     if (!isStringWithLength(raw.connectionUrl, 1, 4096)) fail();
     result.connectionUrl = raw.connectionUrl;

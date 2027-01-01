@@ -37,6 +37,8 @@ export interface PeerRecord {
   origin: string;
   token: string;
   enabled: boolean;
+  /** Local permission for the verified node to notify subscribed Desktop extensions. */
+  extensionNotifications?: boolean | undefined;
   transportKind?: RemotePeerTransportKind | undefined;
   ssh?: RemotePeerSshConfig | undefined;
   sshKeyPath?: string | undefined;
@@ -55,6 +57,7 @@ const peerRecordSchema = z.object({
   origin: z.string().min(1).max(2048),
   token: z.string().min(1).max(2048),
   enabled: z.boolean(),
+  extensionNotifications: z.boolean().optional(),
   transportKind: remotePeerTransportKindSchema.optional(),
   ssh: remotePeerSshConfigSchema.optional(),
   sshKeyPath: z.string().min(1).max(1024).optional(),
@@ -234,6 +237,9 @@ function sanitizePeerRecordForPersistence(record: PeerRecord): PeerRecord {
     updatedAt: record.updatedAt,
   };
   if (record.nodeId !== undefined) persisted.nodeId = record.nodeId;
+  if (record.extensionNotifications !== undefined) {
+    persisted.extensionNotifications = record.extensionNotifications;
+  }
   if (typeof record.followsRemoteName === "boolean") {
     persisted.followsRemoteName = record.followsRemoteName;
   }

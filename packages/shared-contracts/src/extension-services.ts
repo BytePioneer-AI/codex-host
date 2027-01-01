@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { harnessPluginDescriptorSchema } from "./harness-plugins.js";
+import { remoteGroupRoomIdSchema, remotePeerHostIdSchema } from "./ids.js";
 
 export const extensionHarnessPresentationSchema = harnessPluginDescriptorSchema.pick({
   id: true,
@@ -51,10 +52,58 @@ export const extensionActivitySchema = z.strictObject({
 
 export type ExtensionActivitySnapshot = z.infer<typeof extensionActivitySchema>;
 
+/** Internal loopback Client Channel method from Web to its local Host. */
+export const PEER_EXTENSION_NOTIFICATION_METHOD = "codexhost/peer/extension-notification";
+
+/** Web encodes both destinations as base64url(JSON.stringify([hostId, id])). */
+function isPeerDestination(destination: string, hostId: string): boolean {
+  const encoded = destination.slice(destination.indexOf(":") + 1);
+  try {
+    const bytes = atob(encoded.replace(/-/gu, "+").replace(/_/gu, "/"));
+    const json = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+      Uint8Array.from(bytes, (char) => char.charCodeAt(0)),
+    );
+    const value: unknown = JSON.parse(json);
+    return (
+      Array.isArray(value) &&
+      typeof value[1] === "string" &&
+      value[1].trim().length > 0 &&
+      json === JSON.stringify([hostId, value[1]]) &&
+      btoa(bytes).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "") === encoded
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Keep this allowlist independent of local events, which can include raw request/turn IDs. */
+export const peerExtensionNotificationSchema = z
+  .strictObject({
+    sourceHostId: remotePeerHostIdSchema,
+    threadId: z
+      .string()
+      .max(1024)
+      .regex(/^web-remote:[A-Za-z0-9_-]+$/u),
+    roomId: remoteGroupRoomIdSchema.optional(),
+    kind: extensionNotificationKindSchema,
+    key: z.string().regex(/^[0-9a-f]{32}$/u),
+    epoch: z.uuid(),
+    revision: z.int().nonnegative(),
+    timestamp: z.int().nonnegative(),
+  })
+  .refine(
+    ({ sourceHostId, threadId, roomId }) =>
+      isPeerDestination(threadId, sourceHostId) &&
+      (roomId === undefined || isPeerDestination(roomId, sourceHostId)),
+  );
+export type PeerExtensionNotification = z.infer<typeof peerExtensionNotificationSchema>;
+
 /** Stable, redacted metadata for one host-generated notification. Never contains a session
  * title (it may be derived from the first prompt), prompt, reply, command, tool arguments,
  * filesystem paths, or credentials; consumers derive fixed display text from `kind`. */
 export const extensionNotificationEventSchema = z.strictObject({
+  /** Only present on explicitly requested notifications from an authorized Peer. */
+  sourceHostId: remotePeerHostIdSchema.optional(),
   /** Host event-stream epoch; changes when the host restarts. */
   epoch: z.string().max(128),
   threadId: z.string().max(1024),
@@ -92,8 +141,12 @@ export interface ExtensionBackendServices {
   notifications: {
     /** Subscribe to host-generated notification events after the host's existing
      * deduplication and filtering. Requires the `notifications:subscribe` manifest
-     * permission; older hosts omit `ctx.notifications`. */
-    subscribe(listener: (event: ExtensionNotificationEvent) => void): () => void;
+     * permission. Remote events require both per-Peer authorization and includeRemote: true.
+     * Older hosts omit `ctx.notifications`. */
+    subscribe(
+      listener: (event: ExtensionNotificationEvent) => void,
+      options?: { includeRemote?: boolean },
+    ): () => void;
   };
   harnesses: { describe(id: string): Promise<ExtensionHarnessPresentation | null> };
   windows: {

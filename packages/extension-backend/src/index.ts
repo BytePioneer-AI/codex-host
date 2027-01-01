@@ -13,6 +13,7 @@ import type {
 import {
   extensionHarnessPresentationSchema,
   extensionNotificationEventSchema,
+  peerExtensionNotificationSchema,
   type ExtensionActivitySnapshot,
   type ExtensionHarnessPresentation,
   type ExtensionNotificationEvent,
@@ -51,7 +52,7 @@ export interface ExtensionBackendOptions {
     receive: (snapshot: ExtensionThreadUnreadSnapshot) => void,
   ): () => void;
   /** Subscribe one extension backend to deduplicated Host notification events. */
-  watchNotifications?(receive: (event: ExtensionNotificationEvent) => void): () => void;
+  watchNotifications?: ExtensionBackendServices["notifications"]["subscribe"];
   describeHarness?(id: string): Promise<ExtensionHarnessPresentation | null>;
 }
 
@@ -70,7 +71,7 @@ type HostCall =
   | { op: "activity" }
   | { op: "watchUnread"; watchId: number; threadIds: string[] }
   | { op: "unwatchUnread"; watchId: number }
-  | { op: "watchNotifications"; watchId: number }
+  | { op: "watchNotifications"; watchId: number; includeRemote?: boolean }
   | { op: "unwatchNotifications"; watchId: number }
   | { op: "harness"; harnessId: string }
   | { op: "showHost"; route: string }
@@ -376,14 +377,21 @@ function backendChild(
           ? {}
           : {
               notifications: {
-                subscribe: (listener: (event: ExtensionNotificationEvent) => void) => {
+                subscribe: (
+                  listener: (event: ExtensionNotificationEvent) => void,
+                  options?: { includeRemote?: boolean },
+                ) => {
                   if (command.entry.notifications !== "allowed")
                     throw new Error("Extension permission notifications:subscribe is required");
                   if (typeof listener !== "function")
                     throw new TypeError("Invalid notification listener");
                   const watchId = ++notificationWatchId;
                   notificationWatchers.set(watchId, listener);
-                  void callHost({ op: "watchNotifications", watchId }).catch((error) => {
+                  void callHost({
+                    op: "watchNotifications",
+                    watchId,
+                    ...(options?.includeRemote === true ? { includeRemote: true } : {}),
+                  }).catch((error) => {
                     reportBackendError("Notification subscription", error);
                     notificationWatchers.delete(watchId);
                   });
@@ -725,6 +733,7 @@ export class ExtensionBackendProcess {
               throw new Error("Extension permission notifications:subscribe is required");
             if (this.#notificationWatches.has(watchId))
               throw new Error("Duplicate notification watch id");
+            const includeRemote = request.includeRemote === true;
             let unsubscribe: () => void = () => undefined;
             const release = () => {
               unsubscribe();
@@ -732,7 +741,7 @@ export class ExtensionBackendProcess {
             };
             this.#notificationWatches.set(watchId, release);
             try {
-              unsubscribe = options.watchNotifications((raw) => {
+              const receive = (raw: ExtensionNotificationEvent) => {
                 if (
                   this.#stopping ||
                   !this.#child.connected ||
@@ -741,7 +750,12 @@ export class ExtensionBackendProcess {
                   return;
                 let event: ExtensionNotificationEvent;
                 try {
-                  event = extensionNotificationEventSchema.parse(raw);
+                  if (raw?.sourceHostId !== undefined) {
+                    if (!includeRemote) return;
+                    event = peerExtensionNotificationSchema.parse(raw);
+                  } else {
+                    event = extensionNotificationEventSchema.parse(raw);
+                  }
                 } catch {
                   options.diagnoseRecoverable?.("Notification event rejected");
                   return;
@@ -751,7 +765,11 @@ export class ExtensionBackendProcess {
                 } catch {
                   // The child may disconnect between the connected check and send.
                 }
-              });
+              };
+              unsubscribe = options.watchNotifications(
+                receive,
+                includeRemote ? { includeRemote } : undefined,
+              );
             } catch (error) {
               this.#notificationWatches.delete(watchId);
               throw error;

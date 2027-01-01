@@ -725,6 +725,8 @@
   "remotePeers.field.color": "标签颜色",
   "remotePeers.field.enabled": "启用此主机",
   "remotePeers.field.enabledHint": "保持与该远程主机的连接并显示其工作区。",
+  "remotePeers.field.extensionNotifications": "通知本机插件",
+  "remotePeers.field.extensionNotificationsHint": "仅向本机有通知权限的插件发送此主机的状态提醒，不含标题和正文。",
   "remotePeers.field.link": "共享链接",
   "remotePeers.field.linkOptional": "新连接链接（可选）",
   "remotePeers.field.name": "显示名称",

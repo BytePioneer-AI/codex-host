@@ -18,6 +18,7 @@ import {
 
 import { projectAcpSessionUpdate } from "./acp-projection.js";
 import { resolveAntigravityExecutable } from "./command.js";
+import { resolveAntigravityProcessCwd } from "./antigravity-process-cwd.js";
 import {
   ANTIGRAVITY_DESKTOP_APP_DATA_DIR,
   assertAntigravityAppDataDir,
@@ -208,6 +209,7 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
       const appDataDir = this.options.appDataDir
         ? assertAntigravityAppDataDir(this.options.appDataDir)
         : undefined;
+      const environment = this.options.environment ?? process.env;
       const invocation = antigravityInvocation(
         executable,
         [
@@ -219,11 +221,11 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
           ...(this.options.logFile ? ["--log-file", this.options.logFile] : []),
           ...(this.skipPermissions ? ["--dangerously-skip-permissions"] : []),
         ],
-        this.options.environment ?? process.env,
+        environment,
       );
       const child = spawn(invocation.command, invocation.arguments, {
-        cwd: this.options.cwd,
-        env: this.options.environment ?? process.env,
+        cwd: resolveAntigravityProcessCwd(this.options.cwd, environment),
+        env: environment,
         detached: process.platform !== "win32",
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,

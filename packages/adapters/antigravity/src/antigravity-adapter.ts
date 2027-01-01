@@ -104,6 +104,7 @@ import { AntigravitySessionUsageTracker } from "./acp-usage.js";
 import { TranscriptLedger } from "./transcript-ledger.js";
 import { TurnSettlement } from "./turn-settlement.js";
 import { resolveAntigravityExecutable, runCli, waitWithAbort } from "./command.js";
+import { resolveAntigravityProcessCwd } from "./antigravity-process-cwd.js";
 import {
   findModelConfigOption,
   sampleAntigravityAdapter,
@@ -237,7 +238,7 @@ function runQuotaCli(
   const invocation = commandInvocation(executable, [...args], environment);
   return new Promise((resolve, reject) => {
     const child = spawn(invocation.command, invocation.arguments, {
-      cwd,
+      cwd: resolveAntigravityProcessCwd(cwd, environment),
       env: environment,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,

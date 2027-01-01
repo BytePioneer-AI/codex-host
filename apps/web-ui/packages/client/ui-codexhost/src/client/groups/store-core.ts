@@ -1421,7 +1421,7 @@ export class GroupStoreCore {
     if (source && !canCopyGroupConfiguration(source)) return;
     this.store.update((draft) => {
       draft.createModalOpen = true;
-      draft.createSeed = source ? copyGroupConfiguration(source) : null;
+      draft.createSeed = source ? copyGroupConfiguration(source, this.latestSessionList) : null;
     });
   }
 

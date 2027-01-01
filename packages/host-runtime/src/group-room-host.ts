@@ -100,11 +100,7 @@ import {
 } from "./group-room-settings.js";
 import { codexhostDataDirectory } from "./external-clients.js";
 import type { TurnNotificationClassification } from "./client-channel-events.js";
-import {
-  canAutoInitGitDirectory,
-  inspectGitWorkingTree,
-  startWithDelegationWorktree,
-} from "./delegation-worktree.js";
+import { startWithDelegationWorktree } from "./delegation-worktree.js";
 import { resolvePathComparison, resolvePathComparisonKey } from "./delegation-worktree-paths.js";
 import type { GroupMemberActivity } from "./group-context-packer.js";
 import { GroupRoomLocks } from "./group-room-locks.js";
@@ -362,6 +358,7 @@ import {
   type PostScheduledGroupMessageInput,
 } from "./group-room-schedules.js";
 import {
+  inspectGroupWorkspaceCwd,
   isLegacyPinnedGroupMember,
   resolveGroupMemberWorkspaceCwd,
 } from "./group-room-workspace.js";
@@ -1551,16 +1548,10 @@ export class GroupRoomHost {
         ceilingDirectory = path.dirname(room.defaultCwd);
       }
     }
-    const [inspection, autoInitGitSupported] = await Promise.all([
-      inspectGitWorkingTree(cwd, { ceilingDirectory }),
-      canAutoInitGitDirectory(cwd, { ceilingDirectory, environment: this.options.environment }),
-    ]);
-    return {
-      isGitRepo: inspection.isGitRepo,
-      hasCommits: inspection.hasCommits,
-      hasHeadCommit: inspection.hasHeadCommit,
-      autoInitGitSupported,
-    };
+    return inspectGroupWorkspaceCwd(cwd, {
+      ceilingDirectory,
+      environment: this.options.environment,
+    });
   }
 
   /**

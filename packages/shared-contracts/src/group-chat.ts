@@ -859,6 +859,7 @@ export const groupsInspectCwdParamsSchema = z.strictObject({
   hostId: z.union([z.literal("local"), remotePeerHostIdSchema]).optional(),
 });
 export const groupsInspectCwdResultSchema = z.object({
+  exists: z.boolean().optional(),
   isGitRepo: z.boolean(),
   hasCommits: z.boolean().optional(),
   hasHeadCommit: z.boolean().optional(),

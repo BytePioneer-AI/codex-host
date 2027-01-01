@@ -1,0 +1,65 @@
+.targetRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-left: 26px;
+  padding-top: 2px;
+  min-width: 0;
+}
+
+.hostSelect {
+  flex: 0 1 148px;
+  min-width: 112px;
+}
+
+.cwdSelect {
+  flex: 1 1 180px;
+  min-width: 140px;
+}
+
+.issueBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-left: 26px;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: var(--dsw-radius-sm);
+  border: 1px solid
+    color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d97706) 35%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d97706) 10%, transparent);
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: 1.4;
+}
+
+.issueTextWrap {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.issueIcon {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--dsw-alias-state-warning-primary, #d97706);
+}
+
+.issueText {
+  min-width: 0;
+  word-break: break-word;
+}
+
+.retryBtn {
+  flex-shrink: 0;
+}
+
+@media (pointer: coarse) {
+  .retryBtn {
+    min-height: 44px;
+  }
+}

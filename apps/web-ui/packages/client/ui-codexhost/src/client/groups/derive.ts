@@ -320,9 +320,9 @@ export function isMixedHostRoom(room: Pick<GroupRoom, "remote" | "members">): bo
   );
 }
 
-/** Copy only when the source room and its active members are on this host. */
-export function canCopyGroupConfiguration(room: Pick<GroupRoom, "remote" | "members">): boolean {
-  return room.remote === undefined && !isMixedHostRoom(room);
+/** Configuration copying is available for local, mixed cross-device, and remote group rooms. */
+export function canCopyGroupConfiguration(_room: Pick<GroupRoom, "remote" | "members">): boolean {
+  return true;
 }
 
 /** Resolve a member's owning host metadata and live connectivity across room, peer list, and workspaces. */
@@ -906,6 +906,7 @@ export function formatMessageClock(iso: string): string {
 
 export interface GroupEditorCwdInspection {
   readonly status: "idle" | "loading" | "ready" | "error";
+  readonly exists?: boolean | undefined;
   readonly isGitRepo: boolean;
   readonly hasCommits: boolean;
   readonly hasHeadCommit: boolean;

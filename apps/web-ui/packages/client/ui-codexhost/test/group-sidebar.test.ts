@@ -39,6 +39,12 @@ import {
   copyGroupConfiguration,
   resolveCopiedDefaultMemberIndex,
 } from "../src/client/groups/group-create-seed.ts";
+import {
+  applyDraftHostChange,
+  buildDraftMembersFromSeed,
+  buildGroupCreateMemberInputs,
+  resolveDraftMemberTargetIssue,
+} from "../src/client/groups/group-editor-draft.ts";
 import { GroupStore, GroupStoreCore, mergeRoomSnapshot } from "../src/client/groups/store.ts";
 
 function makeRoom(
@@ -50,6 +56,7 @@ function makeRoom(
     readonly formerThreadIds?: string[];
     readonly status?: "active" | "muted" | "removed";
     readonly hostId?: GroupRoom["members"][number]["hostId"];
+    readonly cwd?: string;
     readonly remote?: GroupRoom["members"][number]["remote"];
     readonly showInSidebar?: boolean;
   }>,
@@ -74,6 +81,7 @@ function makeRoom(
       memberId: member.memberId,
       threadId: member.threadId,
       ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
+      ...(member.cwd !== undefined ? { cwd: member.cwd } : {}),
       ...(member.remote !== undefined ? { remote: member.remote } : {}),
       ...(member.formerThreadIds !== undefined ? { formerThreadIds: member.formerThreadIds } : {}),
       handle: member.memberId,
@@ -183,7 +191,7 @@ describe("copy group configuration", () => {
     ).toBeUndefined();
   });
 
-  it("does not reuse a projectless room's generated workspace or copy remote participants locally", () => {
+  it("does not reuse a projectless room's generated workspace and copies remote/hybrid rooms with per-member host and cwd (#3515)", () => {
     const source = makeRoom("room-a", "Projectless", [{ memberId: "a", threadId: "old-a" }], {
       projectlessWorkspace: { workspaceRoot: "/generated", outputDirectory: "/generated/output" },
       defaultCwd: "/generated",
@@ -200,15 +208,239 @@ describe("copy group configuration", () => {
     store.openCreateModal(source);
     expect(store.store.getSnapshot().createSeed?.defaultCwd).toBe("");
     store.closeCreateModal();
-    const remoteRooms: GroupRoom[] = [
-      { ...source, remote: { hostId: "remote-a", displayName: "Remote" } },
-      { ...source, members: [{ ...source.members[0]!, hostId: "remote-a" }] },
-    ];
-    for (const room of remoteRooms) {
-      store.openCreateModal(room);
-      expect(store.store.getSnapshot().createModalOpen).toBe(false);
-      expect(store.store.getSnapshot().createSeed).toBeNull();
-    }
+
+    // Hybrid cross-device room with two members on the same local host (different dirs)
+    // and two members on the same remote peer (different dirs).
+    const hybrid = makeRoom(
+      "hybrid-room",
+      "Cross-Device Build",
+      [
+        { memberId: "local-1", threadId: "t-l1", cwd: "/projects/app" },
+        { memberId: "local-2", threadId: "t-l2", cwd: "/projects/docs" },
+        {
+          memberId: "remote-1",
+          threadId: "t-r1",
+          hostId: "remote-peer:pc-b",
+          cwd: "/srv/api",
+          remote: {
+            hostId: "remote-peer:pc-b",
+            displayName: "PC B",
+            state: "connected",
+            online: true,
+          },
+        },
+        {
+          memberId: "remote-2",
+          threadId: "t-r2",
+          hostId: "remote-peer:pc-b",
+          cwd: "/srv/worker",
+          remote: {
+            hostId: "remote-peer:pc-b",
+            displayName: "PC B",
+            state: "connected",
+            online: true,
+          },
+        },
+      ],
+      { defaultCwd: "/projects/app", leaderMemberId: "local-1" },
+    );
+    store.openCreateModal(hybrid);
+    const hybridSeed = store.store.getSnapshot().createSeed;
+    expect(store.store.getSnapshot().createModalOpen).toBe(true);
+    expect(hybridSeed?.defaultCwd).toBe("/projects/app");
+    expect(hybridSeed?.leaderIndex).toBe(0);
+    expect(hybridSeed?.members).toEqual([
+      { displayName: "local-1", harnessId: "claude-code", cwd: "/projects/app" },
+      { displayName: "local-2", harnessId: "claude-code", cwd: "/projects/docs" },
+      {
+        displayName: "remote-1",
+        harnessId: "claude-code",
+        hostId: "remote-peer:pc-b",
+        hostDisplayName: "PC B",
+        cwd: "/srv/api",
+      },
+      {
+        displayName: "remote-2",
+        harnessId: "claude-code",
+        hostId: "remote-peer:pc-b",
+        hostDisplayName: "PC B",
+        cwd: "/srv/worker",
+      },
+    ]);
+
+    // Build submit inputs and ensure all four members keep distinct hosts and directories.
+    let seq = 0;
+    const drafts = buildDraftMembersFromSeed(hybridSeed, () => `d-${String(++seq)}`);
+    const inputs = buildGroupCreateMemberInputs({
+      selected: drafts,
+      isRemoteRoom: false,
+      draftHostIdFor: (d) => d.hostId,
+      draftCwdFor: (d) => d.cwd ?? "/projects/app",
+      canUseWorktreeFor: () => false,
+      harnessGroupFor: () => undefined,
+    });
+    expect(
+      inputs.map((m) => (m.kind === "existing" ? null : { hostId: m.hostId, cwd: m.cwd })),
+    ).toEqual([
+      { hostId: undefined, cwd: "/projects/app" },
+      { hostId: undefined, cwd: "/projects/docs" },
+      { hostId: "remote-peer:pc-b", cwd: "/srv/api" },
+      { hostId: "remote-peer:pc-b", cwd: "/srv/worker" },
+    ]);
+    store.closeCreateModal();
+
+    // Remote-owned room keeps owner members on the remote host, resolves paired/local transitive members,
+    // and marks unpaired transitive peers without silently falling back to local.
+    const remoteOwned: GroupRoom = {
+      ...makeRoom(
+        "remote:remote-peer:pc-a:room-9",
+        "Remote Squad",
+        [
+          { memberId: "owner-agent", threadId: "t-a1", cwd: "/srv/app" },
+          {
+            memberId: "viewer-local",
+            threadId: "t-v1",
+            hostId: "remote-peer:from-a-to-me",
+            cwd: "/Users/me/repo",
+          },
+          {
+            memberId: "unpaired-peer",
+            threadId: "t-u1",
+            hostId: "remote-peer:pc-c",
+            cwd: "/opt/c",
+            remote: {
+              hostId: "remote-peer:pc-c",
+              displayName: "PC C",
+              state: "offline",
+              online: false,
+            },
+          },
+        ],
+        { defaultCwd: "/srv/app" },
+      ),
+      remote: {
+        hostId: "remote-peer:pc-a",
+        displayName: "PC A",
+        state: "connected",
+        online: true,
+        memberHostIds: {
+          "remote-peer:from-a-to-me": "local",
+        },
+      },
+    };
+    const remoteSeed = copyGroupConfiguration(remoteOwned);
+    expect(remoteSeed.defaultCwd).toBe("");
+    expect(remoteSeed.members).toEqual([
+      {
+        displayName: "owner-agent",
+        harnessId: "claude-code",
+        hostId: "remote-peer:pc-a",
+        hostDisplayName: "PC A",
+        cwd: "/srv/app",
+      },
+      {
+        displayName: "viewer-local",
+        harnessId: "claude-code",
+        cwd: "/Users/me/repo",
+      },
+      {
+        displayName: "unpaired-peer",
+        harnessId: "claude-code",
+        hostId: "remote-peer:pc-c",
+        hostDisplayName: "PC C",
+        hostUnpaired: true,
+        cwd: "/opt/c",
+      },
+    ]);
+  });
+
+  it("flags offline hosts, invalid pairings, and unavailable directories without falling back (#3515)", () => {
+    const baseDraft = {
+      key: "d-1",
+      copyIndex: 0,
+      kind: "harness" as const,
+      hostId: "remote-peer:pc-b",
+      hostDisplayName: "PC B",
+      cwd: "/srv/api",
+      defaultName: "API",
+      displayName: "API",
+      worktree: false,
+    };
+
+    expect(
+      resolveDraftMemberTargetIssue({
+        draft: baseDraft,
+        itemHostId: baseDraft.hostId,
+        itemCwd: baseDraft.cwd,
+        localHostLabel: "This computer",
+        isRemoteRoom: false,
+        remotePeersLoaded: true,
+        peer: { peerId: "pc-b", displayName: "PC B", state: "offline", online: false },
+        inspection: { status: "idle" },
+      }),
+    ).toEqual({ kind: "host-offline", hostLabel: "PC B", state: "offline", peerId: "pc-b" });
+
+    expect(
+      resolveDraftMemberTargetIssue({
+        draft: baseDraft,
+        itemHostId: baseDraft.hostId,
+        itemCwd: baseDraft.cwd,
+        localHostLabel: "This computer",
+        isRemoteRoom: false,
+        remotePeersLoaded: true,
+        peer: { peerId: "pc-b", displayName: "PC B", state: "auth-error", online: false },
+        inspection: { status: "idle" },
+      }),
+    ).toEqual({ kind: "host-unpaired", hostLabel: "PC B", peerId: "pc-b" });
+
+    expect(
+      resolveDraftMemberTargetIssue({
+        draft: { ...baseDraft, hostUnpaired: true },
+        itemHostId: baseDraft.hostId,
+        itemCwd: baseDraft.cwd,
+        localHostLabel: "This computer",
+        isRemoteRoom: false,
+        remotePeersLoaded: true,
+        peer: undefined,
+        inspection: { status: "idle" },
+      }),
+    ).toEqual({ kind: "host-unpaired", hostLabel: "PC B" });
+
+    expect(
+      resolveDraftMemberTargetIssue({
+        draft: baseDraft,
+        itemHostId: baseDraft.hostId,
+        itemCwd: baseDraft.cwd,
+        localHostLabel: "This computer",
+        isRemoteRoom: false,
+        remotePeersLoaded: true,
+        peer: { peerId: "pc-b", displayName: "PC B", state: "connected", online: true },
+        inspection: { status: "ready", exists: false },
+      }),
+    ).toEqual({ kind: "cwd-unavailable", cwd: "/srv/api", hostLabel: "PC B" });
+
+    expect(
+      resolveDraftMemberTargetIssue({
+        draft: baseDraft,
+        itemHostId: baseDraft.hostId,
+        itemCwd: baseDraft.cwd,
+        localHostLabel: "This computer",
+        isRemoteRoom: false,
+        remotePeersLoaded: true,
+        peer: { peerId: "pc-b", displayName: "PC B", state: "connected", online: true },
+        inspection: { status: "ready", exists: true },
+      }),
+    ).toBeNull();
+
+    // Explicitly re-selecting another host clears hostUnpaired and old host's directory.
+    const switched = applyDraftHostChange(
+      { ...baseDraft, hostUnpaired: true },
+      "remote-peer:pc-d",
+      { displayName: "PC D" },
+    );
+    expect(switched.hostId).toBe("remote-peer:pc-d");
+    expect(switched.hostUnpaired).toBeUndefined();
+    expect(switched.cwd).toBe("");
   });
 });
 

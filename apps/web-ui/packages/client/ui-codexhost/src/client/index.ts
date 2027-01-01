@@ -58,6 +58,8 @@ import { registerRoleMentionDiscovery } from "./roles/role-mention-discovery.tsx
 import { loaders as rolesLoaders, type RolesLocaleKey } from "./roles/locales.ts";
 import { groupsApi, hasCustomGroupRpcTransport } from "./groups/api.ts";
 import { GroupStoreCore } from "./groups/store-core.ts";
+import { isGroupDelegatedSession, watchDelegatedUnread } from "./groups/delegated-unread.ts";
+import { createNotificationRooms, isWindowFocused } from "./groups/notification-rooms.ts";
 import { startGroupListRecovery } from "./groups/recovery.ts";
 import type { GroupChatPageFace } from "./groups/GroupChatPage.tsx";
 import { LazyGroupChatPage } from "./groups/LazyGroupChatPage.tsx";
@@ -236,6 +238,7 @@ import {
 import type {} from "@deepseek-ai/dsh-client-web";
 import {
   acknowledgeShellBadge,
+  acknowledgeShellBadgeRooms,
   isMainViewCoveredByPanel,
   isViewingMainSession,
   recordShellBadgeNotification,
@@ -484,6 +487,7 @@ export function apply(ctx: ClientContext): void {
   ctx.provide("queueMessageEditing", queueMessageEditApi);
   ctx.provide("chatTurnDiffs", turnDiffsApi);
   let activeGroupStore: GroupStoreCore | undefined;
+  const notificationRooms = createNotificationRooms();
   const realtimeVoice = new RealtimeVoice();
   const voice = new LazyVoiceInput(voiceApi.transcribe, {
     onRecordingStart: voiceApi.prepare,
@@ -1110,6 +1114,17 @@ export function apply(ctx: ClientContext): void {
       },
     });
     activeGroupStore = groupStore;
+    scope.effect(() => notificationRooms.bind(groupStore), "ui-codexhost: notification rooms");
+    scope.effect(
+      () =>
+        watchDelegatedUnread(
+          groupStore.store,
+          scope.sessions.list,
+          scope.workspaces.list,
+          scope.uiSession,
+        ),
+      "ui-codexhost: acknowledge automatic group delegate completions",
+    );
     // Back/Forward revisit Group Chat rooms; the key is the room the page shows.
     const shownRoomId = (): string | null => {
       const snap = groupStore.store.getSnapshot();
@@ -1231,6 +1246,7 @@ export function apply(ctx: ClientContext): void {
           },
           (roomIds) => {
             groupStore.markGroupRoomsRead(roomIds);
+            acknowledgeShellBadgeRooms(roomIds);
           },
         ),
       "ui-codexhost: bind group sidebar source",
@@ -2402,7 +2418,7 @@ export function apply(ctx: ClientContext): void {
   if (shellNotifications !== undefined) {
     const mainViewSource = {
       session: (sessionId: string) => ctx.sessions.list.getSnapshot().byId[sessionId as SessionId],
-      isFocused: () => document.visibilityState === "visible" && document.hasFocus(),
+      isFocused: isWindowFocused,
       isMainViewCovered: () =>
         isMainViewCoveredByPanel(ctx.layout.panelInfo.getSnapshot().activePanelId),
     };
@@ -2410,6 +2426,14 @@ export function apply(ctx: ClientContext): void {
       const splitWorkspace = scope.conversation.splitWorkspace;
       const badgeSource: ShellBadgeSource = {
         ...mainViewSource,
+        rooms: () => notificationRooms.rooms.getSnapshot(),
+        isViewingRoom: (roomId) => activeGroupStore?.isViewingRoom(roomId) === true,
+        isGroupDelegate: (sessionId) =>
+          isGroupDelegatedSession(
+            sessionId as SessionId,
+            activeGroupStore?.store.getSnapshot().rooms ?? [],
+            ctx.sessions.list.getSnapshot(),
+          ),
         statuses: () => scope.uiSession.sessionStatus.getSnapshot(),
         isArchived: (sessionId) =>
           ctx.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId as SessionId),
@@ -2421,6 +2445,7 @@ export function apply(ctx: ClientContext): void {
           ),
       };
       const sync = startShellBadge(shellNotifications, badgeSource);
+      scope.effect(() => notificationRooms.rooms.subscribe(sync), "ui-codexhost: group badge");
       scope.effect(
         () => splitWorkspace?.subscribe(sync) ?? (() => {}),
         "ui-codexhost: application badge visible split panes",
@@ -2532,6 +2557,7 @@ export function apply(ctx: ClientContext): void {
             }),
             subscribeLocale: (listener) => ctx.locale.subscribe(listener),
             foregroundSource: createMobileForegroundSource({
+              rooms: notificationRooms.rooms,
               sessionStatus: scope.uiSession.sessionStatus,
               sessionsList: ctx.sessions.list,
               workspacesList: ctx.workspaces.list,

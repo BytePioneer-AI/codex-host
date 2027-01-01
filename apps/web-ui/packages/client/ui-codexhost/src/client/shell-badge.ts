@@ -1,5 +1,16 @@
-/** Application-icon badge for native shells: sessions needing acknowledgement, counted once per session. */
-import type { ShellBadgeSession, ShellNotificationBridge } from "./shell-notifications.ts";
+/** Application-icon badge for native shells, counted once per session or room. */
+import type {
+  ShellBadgeNotificationTarget,
+  ShellBadgeSession,
+  ShellNotificationBridge,
+} from "./shell-notifications.ts";
+
+export interface BadgeRoomStatus {
+  readonly roomId: string;
+  readonly title: string;
+  readonly unread: boolean;
+  readonly updatedAt: number;
+}
 
 export interface BadgeSessionStatus {
   readonly completionUnread: boolean;
@@ -7,6 +18,9 @@ export interface BadgeSessionStatus {
 }
 
 export interface ShellBadgeSource {
+  readonly rooms?: () => readonly BadgeRoomStatus[];
+  readonly isViewingRoom?: (roomId: string) => boolean;
+  readonly isGroupDelegate?: (sessionId: string) => boolean;
   /** Current Session UI status keyed by Session identity. */
   readonly statuses: () => Iterable<readonly [string, BadgeSessionStatus]>;
   readonly session: (sessionId: string) =>
@@ -52,6 +66,10 @@ function isMainView(session: ReturnType<ShellBadgeSource["session"]>): boolean {
   return (session?.retainedBy.mainView ?? 0) > 0;
 }
 
+function isCompletionNotification(kind: string | undefined): boolean {
+  return kind === "turn" || kind === "error";
+}
+
 /**
  * Lists sessions with an unread completion, a pending interaction, or a notification that
  * arrived while they were out of view. Archived, blank, and currently viewed sessions do not count.
@@ -60,6 +78,7 @@ function isMainView(session: ReturnType<ShellBadgeSource["session"]>): boolean {
 export function listBadgeSessions(
   source: ShellBadgeSource,
   notified: ReadonlySet<string>,
+  notifiedRooms: ReadonlySet<string> = new Set(),
 ): ShellBadgeSession[] {
   const ids = new Set(notified);
   const waiting = new Set<string>();
@@ -83,9 +102,14 @@ export function listBadgeSessions(
       updatedAt: session.updatedAt,
     });
   }
+  for (const { roomId, title, unread, updatedAt } of source.rooms?.() ?? []) {
+    if (!unread && !notifiedRooms.has(roomId)) continue;
+    if (source.isFocused() && source.isViewingRoom?.(roomId)) continue;
+    listed.push({ roomId, title, waiting: false, updatedAt });
+  }
   return listed
     .sort((a, b) => Number(b.waiting) - Number(a.waiting) || b.updatedAt - a.updatedAt)
-    .map(({ sessionId, title, waiting }) => ({ sessionId, title, waiting }));
+    .map(({ updatedAt: _, ...target }) => target);
 }
 
 export class ShellBadgeTracker {
@@ -93,7 +117,9 @@ export class ShellBadgeTracker {
   readonly #source: ShellBadgeSource;
   // uiSession marks the selected session read even when the window is in the background.
   // For every other session, rely on uiSession so explicit mark-as-read takes effect.
-  readonly #notified = new Set<string>();
+  // Value is true when an interaction/non-completion alert must survive group-delegate filtering.
+  readonly #notified = new Map<string, boolean>();
+  readonly #notifiedRooms = new Set<string>();
   #lastPushed: string | undefined;
   #active: boolean | undefined;
   #settingsRequest = 0;
@@ -106,14 +132,23 @@ export class ShellBadgeTracker {
     this.#source = source;
   }
 
-  /** Counts a notification that arrived while its session was not being seen. */
-  record(sessionId: string | undefined): void {
-    if (
+  /** Counts a notification that arrived while its target was not being seen. */
+  record(target: string | ShellBadgeNotificationTarget | undefined): void {
+    const { sessionId, roomId, kind } =
+      typeof target === "string" ? { sessionId: target } : (target ?? {});
+    if (roomId !== undefined) {
+      if (!this.#source.isFocused() && this.#source.isViewingRoom?.(roomId)) {
+        this.#notifiedRooms.add(roomId);
+      }
+    } else if (
       sessionId !== undefined &&
       !isViewingMainView(this.#source) &&
       isMainView(this.#source.session(sessionId))
     ) {
-      this.#notified.add(sessionId);
+      const completion = isCompletionNotification(kind);
+      if (!completion || this.#source.isGroupDelegate?.(sessionId) !== true) {
+        this.#notified.set(sessionId, (this.#notified.get(sessionId) ?? false) || !completion);
+      }
     }
     this.sync();
   }
@@ -144,22 +179,38 @@ export class ShellBadgeTracker {
     if (changed) this.sync();
   }
 
-  /** Drops sessions the user has viewed and pushes the recount when it changed. */
+  markRoomsRead(roomIds: Iterable<string>): void {
+    for (const id of roomIds) this.#notifiedRooms.delete(id);
+    this.sync();
+  }
+
+  /** Drops targets the user has viewed and pushes the recount when it changed. */
   readonly sync = (): void => {
     const viewing = isViewingMainView(this.#source);
-    for (const sessionId of this.#notified) {
+    for (const [sessionId, preserveForDelegate] of this.#notified) {
       const session = this.#source.session(sessionId);
       if (
         !session ||
         (viewing && isMainView(session)) ||
         session.blank === true ||
-        this.#source.isArchived(sessionId)
+        this.#source.isArchived(sessionId) ||
+        (!preserveForDelegate && this.#source.isGroupDelegate?.(sessionId) === true)
       ) {
         this.#notified.delete(sessionId);
       }
     }
+    for (const roomId of this.#notifiedRooms) {
+      if (
+        !this.#source.rooms?.().some((room) => room.roomId === roomId) ||
+        (this.#source.isFocused() && this.#source.isViewingRoom?.(roomId))
+      ) {
+        this.#notifiedRooms.delete(roomId);
+      }
+    }
     if (this.#active === undefined) return;
-    const sessions = this.#active ? listBadgeSessions(this.#source, this.#notified) : [];
+    const sessions = this.#active
+      ? listBadgeSessions(this.#source, new Set(this.#notified.keys()), this.#notifiedRooms)
+      : [];
     const pushed = JSON.stringify(sessions);
     if (pushed === this.#lastPushed) return;
     this.#lastPushed = pushed;
@@ -188,8 +239,14 @@ export function refreshShellBadgeSettings(): void {
 }
 
 /** Reports a `codexhost/notification` that was not already seen by the user. */
-export function recordShellBadgeNotification(sessionId: string | undefined): void {
-  tracker?.record(sessionId);
+export function recordShellBadgeNotification(
+  target: string | ShellBadgeNotificationTarget | undefined,
+): void {
+  tracker?.record(target);
+}
+
+export function acknowledgeShellBadgeRooms(roomIds: Iterable<string>): void {
+  tracker?.markRoomsRead(roomIds);
 }
 
 /** Clears explicitly marked-read sessions from the notification fallback tracker. */

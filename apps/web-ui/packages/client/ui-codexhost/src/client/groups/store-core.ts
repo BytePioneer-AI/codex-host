@@ -42,6 +42,7 @@ import { copyGroupConfiguration, type GroupCreateSeed } from "./group-create-see
 import { clearPersistedRoomComposerDraft } from "./group-store-storage.ts";
 import { GroupRequestError, groupsApi } from "./api.ts";
 import { groupThreadTarget } from "./subsessions.ts";
+import { isWindowFocused } from "./notification-rooms.ts";
 import type { GroupComposerDraftStore, GroupDraftAnnotationInput } from "./composer-drafts.ts";
 import { mergeSteerReceiptsForSeq, type GroupSteerReceiptRecord } from "./group-system-notice.ts";
 import {
@@ -575,7 +576,7 @@ export class GroupStoreCore {
       this.evictExcessInactiveRoomMessages(draft, roomId);
     });
     this.syncSidebarMeta();
-    if (existingRoom !== undefined) {
+    if (existingRoom !== undefined && isWindowFocused()) {
       this.markRoomRead(roomId, existingRoom.lastSeq);
     }
     void this.loadRoom(roomId).catch(() => undefined);
@@ -624,7 +625,7 @@ export class GroupStoreCore {
     const latest = this.store.getSnapshot();
     const room = latest.rooms.find((item) => item.roomId === activeRoomId);
     if (room !== undefined) {
-      this.markRoomRead(room.roomId, room.lastSeq);
+      if (isWindowFocused()) this.markRoomRead(room.roomId, room.lastSeq);
       const cached = latest.messagesByRoom[room.roomId];
       const cachedLastSeq =
         cached !== undefined && cached.length > 0 ? cached[cached.length - 1]!.seq : 0;
@@ -1653,9 +1654,10 @@ export class GroupStoreCore {
     const next = visible
       ? deriveSidebarGroupRooms(rooms, this.latestSessionList, {
           lastReadSeqByRoom: snap.lastReadSeqByRoom,
-          selectedRoomId: this.callbacks.isGroupPanelActive()
-            ? effectiveActiveRoomId(snap, rooms)
-            : null,
+          selectedRoomId:
+            this.callbacks.isGroupPanelActive() && isWindowFocused()
+              ? effectiveActiveRoomId(snap, rooms)
+              : null,
         })
       : [];
     const prev = this.sidebarRooms.getSnapshot();
@@ -1862,7 +1864,7 @@ export class GroupStoreCore {
       const recorded = prevLastRead[room.roomId];
       if (
         recorded === undefined ||
-        (this.isViewingRoom(room.roomId, sorted) && recorded < room.lastSeq)
+        (recorded < room.lastSeq && this.isViewingRoom(room.roomId, sorted) && isWindowFocused())
       ) {
         nextLastRead ??= { ...prevLastRead };
         nextLastRead[room.roomId] = room.lastSeq;
@@ -1934,7 +1936,8 @@ export class GroupStoreCore {
     const prevLastRead = snap.lastReadSeqByRoom;
     const recorded = prevLastRead[merged.roomId];
     const shouldAdvanceRead =
-      recorded === undefined || (this.isViewingRoom(merged.roomId) && recorded < merged.lastSeq);
+      recorded === undefined ||
+      (recorded < merged.lastSeq && this.isViewingRoom(merged.roomId) && isWindowFocused());
     const nextLastRead = shouldAdvanceRead
       ? { ...prevLastRead, [merged.roomId]: merged.lastSeq }
       : null;

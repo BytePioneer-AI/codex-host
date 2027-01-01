@@ -54,6 +54,7 @@ const NS = "sidebar";
 interface WorkspaceNavigation {
   startSession(workspaceId?: Parameters<SidebarRootInjected["startSession"]>[0]): void;
   readonly navigationHistory?: ObservableSnapshot<NavigationHistoryState>;
+  readonly groupRooms: SidebarRootInjected["hooks"]["groupRooms"];
   goBack?(): void;
   goForward?(): void;
 }
@@ -148,6 +149,7 @@ export function apply(ctx: ClientContext): void {
       entryOrder: visibility.order,
       shortcuts: ctx.shortcuts.catalog,
       navigationHistory,
+      groupRooms: workspaceNavigation.groupRooms,
     },
   });
   ctx.slots.inject("settings.general.item", () =>

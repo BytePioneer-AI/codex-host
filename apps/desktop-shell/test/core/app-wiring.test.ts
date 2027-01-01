@@ -675,6 +675,10 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     await setBadge([
       { sessionId: " s-1 ", title: "  Two\n lines ", waiting: true },
       { sessionId: "s-2", title: "Done", waiting: "yes" },
+      { roomId: " team ", sessionId: "speaker", title: "Team", waiting: true },
+      { roomId: "room", title: "Room" },
+      { roomId: "bad\nid", title: "Invalid" },
+      { roomId: "empty", title: " " },
       { sessionId: "", title: "No id" },
       { sessionId: "s-3", title: " " },
       null,
@@ -682,6 +686,8 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     expect(mockEnv.notificationSetBadgeCountSpy).toHaveBeenLastCalledWith(25, [
       { sessionId: "s-1", title: "Two lines", waiting: true },
       { sessionId: "s-2", title: "Done", waiting: false },
+      { roomId: "team", title: "Team", waiting: false },
+      { roomId: "room", title: "Room", waiting: false },
     ]);
 
     await setBadge(Array.from({ length: 25 }, (_, i) => ({ sessionId: `s-${i}`, title: "T" })));

@@ -7,6 +7,7 @@
  */
 
 import { apnsApi } from "./api.ts";
+import type { BadgeRoomStatus } from "./shell-badge.ts";
 import type {
   ApnsRegistrationSyncPayload,
   MobileForegroundState,
@@ -36,6 +37,7 @@ export interface MobileSessionSummary {
 }
 
 export interface MobileForegroundSource {
+  readonly rooms?: () => readonly Pick<BadgeRoomStatus, "roomId" | "unread">[];
   readonly statuses: () => Iterable<readonly [string, MobileSessionStatusEntry]>;
   readonly sessions: () => Readonly<Record<string, MobileSessionSummary | undefined>>;
   readonly isArchived: (sessionId: string) => boolean;
@@ -106,6 +108,9 @@ export function computeMobileForegroundState(
       : null;
 
   let unreadCount = 0;
+  for (const room of source.rooms?.() ?? []) {
+    if (room.unread && room.roomId !== activeRoomId) unreadCount += 1;
+  }
   let runningCount = 0;
   let pendingCount = 0;
   let primaryPending: MobileSessionSummary | undefined;
@@ -492,6 +497,7 @@ interface Subscribable<T> {
 
 /** Builds a `MobileForegroundSource` from the Web UI's runtime stores and window focus events. */
 export function createMobileForegroundSource(deps: {
+  readonly rooms: Subscribable<readonly Pick<BadgeRoomStatus, "roomId" | "unread">[]>;
   readonly sessionStatus: Subscribable<Iterable<readonly [string, MobileSessionStatusEntry]>>;
   readonly sessionsList: Subscribable<{
     readonly byId: Readonly<Record<string, MobileSessionSummary | undefined>>;
@@ -511,6 +517,7 @@ export function createMobileForegroundSource(deps: {
 }): MobileForegroundSource {
   return {
     statuses: () => deps.sessionStatus.getSnapshot(),
+    rooms: () => deps.rooms.getSnapshot(),
     sessions: () => deps.sessionsList.getSnapshot().byId,
     isArchived: (sessionId) =>
       deps.workspacesList.getSnapshot().archivedSessionIds.includes(sessionId),
@@ -529,13 +536,13 @@ export function createMobileForegroundSource(deps: {
         deps.sessionsList.subscribe(listener),
         deps.workspacesList.subscribe(listener),
         deps.panelInfo.subscribe(listener),
-        deps.getGroupStore()?.store.subscribe(listener),
+        deps.rooms.subscribe(listener),
       ];
       window.addEventListener("focus", listener);
       window.addEventListener("blur", listener);
       document.addEventListener("visibilitychange", listener);
       return () => {
-        for (const off of offs) off?.();
+        for (const off of offs) off();
         window.removeEventListener("focus", listener);
         window.removeEventListener("blur", listener);
         document.removeEventListener("visibilitychange", listener);

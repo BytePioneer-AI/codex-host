@@ -80,18 +80,23 @@ export interface ShellNotificationClickPayload {
   readonly roomId?: string;
 }
 
+export interface ShellBadgeNotificationTarget extends ShellNotificationClickPayload {
+  readonly kind?: string;
+}
+
 export interface ShellNotificationHandoffPayload {
   readonly viewingSessionId?: string | null;
   readonly viewingRoomId?: string | null;
 }
 
-/** A session behind the application icon badge number; the macOS Dock menu lists it. */
-export interface ShellBadgeSession {
-  readonly sessionId: string;
+/** A single destination on the application badge and macOS Dock menu. */
+export type ShellBadgeSession = (
+  | { readonly sessionId: string; readonly roomId?: never }
+  | { readonly roomId: string; readonly sessionId?: never }
+) & {
   readonly title: string;
-  /** Waits for an answer or approval; otherwise it finished unread. */
   readonly waiting: boolean;
-}
+};
 
 export interface ShellNotificationBridge {
   getState(includeSounds?: boolean): Promise<ShellNotificationState>;
@@ -528,11 +533,12 @@ export async function deliverShellNotificationMessage(options: {
   readonly bridge: Pick<ShellNotificationBridge, "getState" | "send">;
   readonly message: Parameters<typeof buildShellNotificationPayload>[0];
   readonly isViewingTarget: () => boolean;
-  readonly recordBadgeNotification: (sessionId?: string) => void;
+  readonly recordBadgeNotification: (target: ShellBadgeNotificationTarget) => void;
 }): Promise<void> {
   const state = await options.bridge.getState().catch(() => undefined);
   if (state === undefined || !state.enabled || options.isViewingTarget()) return;
-  options.recordBadgeNotification(options.message.sessionId);
+  const { sessionId, roomId, kind } = options.message;
+  options.recordBadgeNotification({ sessionId, roomId, kind });
   if (state.permission !== "granted") return;
   await options.bridge.send(buildShellNotificationPayload(options.message)).catch(() => undefined);
 }

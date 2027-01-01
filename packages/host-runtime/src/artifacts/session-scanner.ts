@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import {
-  ArtifactsStore,
+  type ArtifactsStore,
   inferArtifactMediaType,
   validateWorkspaceSyncRelPath,
 } from "@codexhost/mapping-store";
@@ -363,4 +363,42 @@ export async function importWorkspaceBatch(input: {
   }
 
   return { imported, skipped, failed };
+}
+
+/** Resolve the default entry file path from an artifact kind and list of file paths. */
+export function resolveDefaultEntryPathForKind(
+  kind: ArtifactKind,
+  filePaths: readonly string[],
+): string {
+  if (kind === "document") {
+    if (filePaths.includes("document.md")) return "document.md";
+    const matched = filePaths.find((filePath) =>
+      /\.(?:md|markdown|pdf|docx|pptx)$/iu.test(filePath),
+    );
+    return matched ?? filePaths[0] ?? "document.md";
+  }
+  if (kind === "diagram") {
+    for (const preferred of ["diagram.mmd", "diagram.svg", "diagram.excalidraw", "diagram.html"]) {
+      if (filePaths.includes(preferred)) return preferred;
+    }
+    const matched = filePaths.find((filePath) =>
+      /\.(?:mmd|mermaid|svg|excalidraw)$/iu.test(filePath),
+    );
+    return matched ?? filePaths[0] ?? "diagram.mmd";
+  }
+  if (kind === "web") {
+    for (const preferred of ["index.html", "App.tsx", "App.jsx"]) {
+      if (filePaths.includes(preferred)) return preferred;
+    }
+    const matched = filePaths.find((filePath) => /\.(?:html|htm|tsx|jsx)$/iu.test(filePath));
+    return matched ?? filePaths[0] ?? "index.html";
+  }
+  if (kind === "data") {
+    const matched = filePaths.find((filePath) =>
+      /\.(?:csv|tsv|xlsx|xls|json|yaml|yml|toml|xml)$/iu.test(filePath),
+    );
+    return matched ?? filePaths[0] ?? "data.json";
+  }
+  const matched = filePaths.find((filePath) => /\.(?:png|jpg|jpeg|webp|gif)$/iu.test(filePath));
+  return matched ?? filePaths[0] ?? "image.png";
 }

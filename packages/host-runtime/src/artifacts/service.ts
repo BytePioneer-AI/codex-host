@@ -1,10 +1,5 @@
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
-import { applyAgentPolicies, scanAgentPolicies } from "./agent-policy.js";
-import {
-  importWorkspaceBatch as importWorkspaceBatchFiles,
-  scanHistoricalSessionDeliverables,
-  type ScannableThreadSource,
-} from "./session-scanner.js";
+import { resolveDefaultEntryPathForKind, type ScannableThreadSource } from "./session-scanner.js";
 import path from "node:path";
 
 import {
@@ -35,9 +30,6 @@ import {
   hostThreadIdSchema,
   isBinaryArtifactPath,
   normalizeArtifactRelPath,
-  type ArtifactAgentPolicyApplyParams,
-  type ArtifactAgentPolicyApplyResult,
-  type ArtifactAgentPolicyScanResult,
   type ArtifactCommentRecord,
   type ArtifactCommentsCreateDraftParams,
   type ArtifactCommentsDeleteDraftParams,
@@ -52,10 +44,6 @@ import {
   type ArtifactDiffResult,
   type ArtifactDiffVersionsParams,
   type ArtifactGetManifestParams,
-  type ArtifactImportWorkspaceBatchParams,
-  type ArtifactImportWorkspaceBatchResult,
-  type ArtifactScanSessionsParams,
-  type ArtifactScanSessionsResult,
   type ArtifactGetParams,
   type ArtifactKind,
   type ArtifactListBySourceUiCardsParams,
@@ -245,40 +233,6 @@ function invalid(message: string, details?: Record<string, unknown>): Delegation
 
 function forbidden(message: string): DelegationControlError {
   return new DelegationControlError("FORBIDDEN", message);
-}
-
-function resolveDefaultEntryPathForKind(kind: ArtifactKind, filePaths: readonly string[]): string {
-  if (kind === "document") {
-    if (filePaths.includes("document.md")) return "document.md";
-    const matched = filePaths.find((filePath) =>
-      /\.(?:md|markdown|pdf|docx|pptx)$/iu.test(filePath),
-    );
-    return matched ?? filePaths[0] ?? "document.md";
-  }
-  if (kind === "diagram") {
-    for (const preferred of ["diagram.mmd", "diagram.svg", "diagram.excalidraw", "diagram.html"]) {
-      if (filePaths.includes(preferred)) return preferred;
-    }
-    const matched = filePaths.find((filePath) =>
-      /\.(?:mmd|mermaid|svg|excalidraw)$/iu.test(filePath),
-    );
-    return matched ?? filePaths[0] ?? "diagram.mmd";
-  }
-  if (kind === "web") {
-    for (const preferred of ["index.html", "App.tsx", "App.jsx"]) {
-      if (filePaths.includes(preferred)) return preferred;
-    }
-    const matched = filePaths.find((filePath) => /\.(?:html|htm|tsx|jsx)$/iu.test(filePath));
-    return matched ?? filePaths[0] ?? "index.html";
-  }
-  if (kind === "data") {
-    const matched = filePaths.find((filePath) =>
-      /\.(?:csv|tsv|xlsx|xls|json|yaml|yml|toml|xml)$/iu.test(filePath),
-    );
-    return matched ?? filePaths[0] ?? "data.json";
-  }
-  const matched = filePaths.find((filePath) => /\.(?:png|jpg|jpeg|webp|gif)$/iu.test(filePath));
-  return matched ?? filePaths[0] ?? "image.png";
 }
 
 /**
@@ -1491,36 +1445,13 @@ export class ArtifactsService {
     return this.#store.sweepTrash(nowMs);
   }
 
-  scanAgentPolicies(): ArtifactAgentPolicyScanResult {
-    return scanAgentPolicies();
-  }
-
-  applyAgentPolicies(input: ArtifactAgentPolicyApplyParams): ArtifactAgentPolicyApplyResult {
-    return applyAgentPolicies(input);
-  }
-
-  async scanSessionDeliverables(
-    input: ArtifactScanSessionsParams = {},
-  ): Promise<ArtifactScanSessionsResult> {
-    const sessions = this.#options.listScannableSessions
-      ? await this.#options.listScannableSessions()
-      : [];
-    return scanHistoricalSessionDeliverables({
-      sessions,
+  getScannerContext() {
+    return {
       store: this.#store,
-      sinceDays: input.sinceDays,
-      ...(this.#options.now ? { now: this.#options.now } : {}),
-    });
-  }
-
-  async importWorkspaceBatch(
-    input: ArtifactImportWorkspaceBatchParams,
-  ): Promise<ArtifactImportWorkspaceBatchResult> {
-    return importWorkspaceBatchFiles({
-      items: input.items,
-      store: this.#store,
-      emitChanged: (event) => this.#emitChanged(event),
-    });
+      listScannableSessions: this.#options.listScannableSessions,
+      emitChanged: (event: ArtifactsChangedPayload) => this.#emitChanged(event),
+      now: this.#options.now,
+    };
   }
 
   close(): void {

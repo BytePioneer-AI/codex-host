@@ -16,6 +16,8 @@ import {
 } from "@codexhost/shared-contracts";
 
 import { DelegationControlError, type DelegationCallerAuthContext } from "../delegation-types.js";
+import { applyAgentPolicies, scanAgentPolicies } from "./agent-policy.js";
+import { importWorkspaceBatch, scanHistoricalSessionDeliverables } from "./session-scanner.js";
 import type {
   ArtifactsService,
   CliArtifactDiskFileInput,
@@ -67,10 +69,7 @@ export type ArtifactsCliApi = Pick<
   | "listCommentsFromCli"
   | "replyCommentFromCli"
   | "resolveCommentFromCli"
-  | "scanAgentPolicies"
-  | "applyAgentPolicies"
-  | "scanSessionDeliverables"
-  | "importWorkspaceBatch"
+  | "getScannerContext"
 >;
 
 function invalid(message: string, details?: Record<string, unknown>): DelegationControlError {
@@ -475,25 +474,37 @@ export async function routeArtifactsPostRequest(
     }
 
     if (route === ARTIFACTS_CLI_POLICY_SCAN) {
-      return artifacts.scanAgentPolicies();
+      return scanAgentPolicies();
     }
 
     if (route === ARTIFACTS_CLI_POLICY_APPLY) {
       const parsed = artifactAgentPolicyApplyParamsSchema.safeParse(body);
       if (!parsed.success) throw invalid("Invalid agent policy apply parameters");
-      return artifacts.applyAgentPolicies(parsed.data);
+      return applyAgentPolicies(parsed.data);
     }
 
     if (route === ARTIFACTS_CLI_SESSIONS_SCAN) {
       const parsed = artifactScanSessionsParamsSchema.safeParse(body);
       if (!parsed.success) throw invalid("Invalid session scan parameters");
-      return await artifacts.scanSessionDeliverables(parsed.data);
+      const ctx = artifacts.getScannerContext();
+      const sessions = ctx.listScannableSessions ? await ctx.listScannableSessions() : [];
+      return scanHistoricalSessionDeliverables({
+        sessions,
+        store: ctx.store,
+        sinceDays: parsed.data.sinceDays,
+        ...(ctx.now ? { now: ctx.now } : {}),
+      });
     }
 
     if (route === ARTIFACTS_CLI_SESSIONS_IMPORT) {
       const parsed = artifactImportWorkspaceBatchParamsSchema.safeParse(body);
       if (!parsed.success) throw invalid("Invalid batch import parameters");
-      return await artifacts.importWorkspaceBatch(parsed.data);
+      const ctx = artifacts.getScannerContext();
+      return await importWorkspaceBatch({
+        items: parsed.data.items,
+        store: ctx.store,
+        emitChanged: ctx.emitChanged,
+      });
     }
 
     throw invalid("Unknown Artifacts route");

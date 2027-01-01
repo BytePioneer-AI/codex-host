@@ -71,6 +71,8 @@ import {
 
 import { DelegationControlError } from "../delegation-types.js";
 import { rpcEnvelope, rpcError } from "../desktop-rpc.js";
+import { applyAgentPolicies, scanAgentPolicies } from "./agent-policy.js";
+import { importWorkspaceBatch, scanHistoricalSessionDeliverables } from "./session-scanner.js";
 import type { ArtifactsService } from "./service.js";
 
 export type ArtifactsRpc = Pick<
@@ -103,10 +105,7 @@ export type ArtifactsRpc = Pick<
   | "upsertShare"
   | "removeShare"
   | "openLocal"
-  | "scanAgentPolicies"
-  | "applyAgentPolicies"
-  | "scanSessionDeliverables"
-  | "importWorkspaceBatch"
+  | "getScannerContext"
 >;
 
 function endpoint<T>(
@@ -226,21 +225,36 @@ const handlers = {
   [ARTIFACTS_OPEN_LOCAL_METHOD]: endpoint(artifactOpenLocalParamsSchema, (artifacts, params) =>
     artifacts.openLocal(params),
   ),
-  [ARTIFACTS_AGENT_POLICY_SCAN_METHOD]: endpoint(
-    artifactAgentPolicyScanParamsSchema,
-    async (artifacts) => artifacts.scanAgentPolicies(),
+  [ARTIFACTS_AGENT_POLICY_SCAN_METHOD]: endpoint(artifactAgentPolicyScanParamsSchema, async () =>
+    scanAgentPolicies(),
   ),
   [ARTIFACTS_AGENT_POLICY_APPLY_METHOD]: endpoint(
     artifactAgentPolicyApplyParamsSchema,
-    async (artifacts, params) => artifacts.applyAgentPolicies(params),
+    async (_artifacts, params) => applyAgentPolicies(params),
   ),
   [ARTIFACTS_SCAN_SESSIONS_METHOD]: endpoint(
     artifactScanSessionsParamsSchema,
-    (artifacts, params) => artifacts.scanSessionDeliverables(params),
+    async (artifacts, params) => {
+      const ctx = artifacts.getScannerContext();
+      const sessions = ctx.listScannableSessions ? await ctx.listScannableSessions() : [];
+      return scanHistoricalSessionDeliverables({
+        sessions,
+        store: ctx.store,
+        sinceDays: params.sinceDays,
+        ...(ctx.now ? { now: ctx.now } : {}),
+      });
+    },
   ),
   [ARTIFACTS_IMPORT_WORKSPACE_BATCH_METHOD]: endpoint(
     artifactImportWorkspaceBatchParamsSchema,
-    (artifacts, params) => artifacts.importWorkspaceBatch(params),
+    async (artifacts, params) => {
+      const ctx = artifacts.getScannerContext();
+      return importWorkspaceBatch({
+        items: params.items,
+        store: ctx.store,
+        emitChanged: ctx.emitChanged,
+      });
+    },
   ),
 };
 

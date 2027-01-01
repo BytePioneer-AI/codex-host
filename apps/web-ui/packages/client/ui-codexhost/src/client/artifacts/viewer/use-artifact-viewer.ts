@@ -15,7 +15,6 @@ import {
   type ArtifactVersionSummary,
 } from "@codexhost/shared-contracts/artifacts";
 import {
-  ArtifactsApiError,
   deleteArtifact,
   diffArtifactVersions,
   getArtifact,
@@ -29,6 +28,7 @@ import {
 import { artifactsStore, type ArtifactViewerMode } from "../artifacts-store.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import type { ConflictState } from "./ArtifactDocumentEditor.tsx";
+import { formatArtifactLoadError } from "./viewer-error.ts";
 
 export function shouldLoadTextContent(kind: ArtifactKind, entryPath: string): boolean {
   if (isBinaryArtifactPath(entryPath)) return false;
@@ -83,6 +83,7 @@ export function useArtifactViewer({
   const [loading, setLoading] = useState(true);
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadErrorDetail, setLoadErrorDetail] = useState<string | null>(null);
   const [selectedVersion, setSelectedVersionState] = useState<number | undefined>(initialVersion);
   const [selectionNonce, setSelectionNonce] = useState(0);
   const [mode, setMode] = useState<ArtifactViewerMode>(initialMode ?? "read");
@@ -152,6 +153,7 @@ export function useArtifactViewer({
       diffKeyRef.current = null;
       setVersions([]);
       setLoadError(null);
+      setLoadErrorDetail(null);
     }
 
     const wasFollowingLatest = followingLatestRef.current;
@@ -181,6 +183,7 @@ export function useArtifactViewer({
     setLoadGen(gen);
     setLoading(true);
     setLoadError(null);
+    setLoadErrorDetail(null);
     const requestVersion = resolveVersionFetchTarget(selectedVersion, followingLatestRef.current);
     void (async () => {
       try {
@@ -229,11 +232,9 @@ export function useArtifactViewer({
         );
       } catch (error: unknown) {
         if (controller.signal.aborted || loadGenRef.current !== gen) return;
-        setLoadError(
-          error instanceof ArtifactsApiError && error.code === "ARTIFACT_NOT_FOUND"
-            ? t("error.notFound")
-            : t("error.loadFailed"),
-        );
+        const formatted = formatArtifactLoadError(error, t);
+        setLoadError(formatted.title);
+        setLoadErrorDetail(formatted.detail ?? null);
       } finally {
         if (!controller.signal.aborted && loadGenRef.current === gen) setLoading(false);
       }
@@ -596,6 +597,7 @@ export function useArtifactViewer({
     loadGen,
     versionsLoading,
     loadError,
+    loadErrorDetail,
     selectedVersion,
     setSelectedVersion,
     mode,

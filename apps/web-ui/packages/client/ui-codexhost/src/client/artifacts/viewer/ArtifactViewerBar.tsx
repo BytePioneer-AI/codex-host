@@ -299,7 +299,12 @@ export function ArtifactViewerBar({
     else if (id === "bind-workspace") onBindWorkspace?.();
   };
 
-  const backLabel = surface === "sidebar" ? t("session.backToList") : t("library.backToGallery");
+  const backLabel =
+    surface === "sheet"
+      ? t("action.close")
+      : surface === "sidebar"
+        ? t("session.backToList")
+        : t("library.backToGallery");
   const originSessionTooltip =
     originSessionTitle && originSessionTitle.length > 0
       ? t("action.goToOriginSessionTooltip", { title: originSessionTitle })

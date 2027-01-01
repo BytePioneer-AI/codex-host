@@ -45,6 +45,9 @@ export interface ArtifactViewerStageProps {
   readonly detail: ArtifactDetail | null;
   readonly loading: boolean;
   readonly loadError: string | null;
+  readonly loadErrorDetail?: string | null | undefined;
+  readonly onBack?: (() => void) | undefined;
+  readonly backLabel?: string | undefined;
   readonly mode: ArtifactViewerMode;
   readonly layoutTier: ViewerLayoutTier;
   readonly containerWidth: number;
@@ -107,6 +110,9 @@ export function ArtifactViewerStage({
   detail,
   loading,
   loadError,
+  loadErrorDetail,
+  onBack,
+  backLabel,
   mode,
   layoutTier,
   containerWidth,
@@ -186,15 +192,27 @@ export function ArtifactViewerStage({
             <Skeleton height={140} />
           </div>
         ) : loadError !== null ? (
-          <div className={css.stateBox}>
+          <div className={css.stateBox} role="alert" data-artifact-load-error="">
             <p className={css.stateTitle}>{loadError}</p>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => artifactsStore.notifyMutation(artifactId, hostId)}
-            >
-              {t("action.refresh")}
-            </Button>
+            {loadErrorDetail !== null && loadErrorDetail !== undefined && (
+              <p className={css.stateHint} data-artifact-load-error-detail="">
+                {loadErrorDetail}
+              </p>
+            )}
+            <div className={css.stateActions}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => artifactsStore.notifyMutation(artifactId, hostId)}
+              >
+                {t("action.refresh")}
+              </Button>
+              {onBack !== undefined && (
+                <Button variant="ghost" size="sm" data-artifact-error-close="" onClick={onBack}>
+                  {backLabel ?? t("action.close")}
+                </Button>
+              )}
+            </div>
           </div>
         ) : (
           <div

@@ -15,6 +15,7 @@ import {
   type ArtifactWorkspaceSyncResult,
 } from "@codexhost/shared-contracts/artifacts";
 import { DOMParser as PMDOMParser } from "prosemirror-model";
+import { ArtifactsApiError, callArtifactsRpc } from "../src/client/artifacts/artifacts-api.ts";
 import {
   artifactsStore,
   type AskAgentDispatchRequest,
@@ -22,10 +23,12 @@ import {
 import type { ArtifactsLocaleKey, ArtifactsTranslate } from "../src/client/artifacts/locales.ts";
 import zhLocale from "../src/client/artifacts/locales/zh.json";
 import { ArtifactDocumentView } from "../src/client/artifacts/viewer/ArtifactDocumentView.tsx";
+import { ArtifactViewer } from "../src/client/artifacts/viewer/ArtifactViewer.tsx";
 import { LazyArtifactMobileSheet } from "../src/client/artifacts/viewer/LazyArtifactViewerSurfaces.tsx";
 import { WorkspaceSyncBar } from "../src/client/artifacts/viewer/WorkspaceSyncBar.tsx";
 import { richMarkdownSchema } from "../src/client/artifacts/viewer/editor/markdown-rich-codec.ts";
 import { useArtifactViewer } from "../src/client/artifacts/viewer/use-artifact-viewer.ts";
+import { formatArtifactLoadError } from "../src/client/artifacts/viewer/viewer-error.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -444,5 +447,140 @@ describe("LazyArtifactViewerSurfaces first-paint decoupling (P2)", () => {
 
     const { host } = mount(createElement(LazyArtifactMobileSheet, { t }));
     expect(host.innerHTML).toBe("");
+  });
+});
+
+describe("ArtifactViewer load failure reasons and close action (#3679)", () => {
+  it("formats readable failure causes without leaking raw HTML", () => {
+    expect(
+      formatArtifactLoadError(
+        new ArtifactsApiError("Remote Host peer-1 is unavailable", "remote/host-unavailable"),
+        t,
+      ),
+    ).toEqual({
+      title: t("error.loadFailed"),
+      detail: t("error.hostUnavailable"),
+    });
+
+    expect(formatArtifactLoadError(new ArtifactsApiError("HTTP 504", "gateway/http"), t)).toEqual({
+      title: t("error.loadFailed"),
+      detail: `${t("error.timeout")} (HTTP 504)`,
+    });
+
+    expect(formatArtifactLoadError(new TypeError("Failed to fetch"), t)).toEqual({
+      title: t("error.loadFailed"),
+      detail: t("error.networkFailed"),
+    });
+
+    expect(formatArtifactLoadError(new Error("<b>Gateway</b>   reset\nstream"), t)).toEqual({
+      title: t("error.loadFailed"),
+      detail: "Gateway reset stream",
+    });
+
+    expect(
+      formatArtifactLoadError(
+        new ArtifactsApiError(
+          `File "poster.html" not found in artifact ${ARTIFACT_A} v2`,
+          ARTIFACT_ERROR_CODES.NOT_FOUND,
+        ),
+        t,
+      ),
+    ).toEqual({
+      title: t("error.notFound"),
+      detail: `File "poster.html" not found in artifact ${ARTIFACT_A} v2`,
+    });
+  });
+
+  it("extracts server error details on HTTP errors and handles non-JSON proxy bodies cleanly", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            result: {
+              ok: false,
+              error: { code: "remote/host-unavailable", message: "Peer offline" },
+            },
+          }),
+          { status: 503, headers: { "content-type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response("<html><body>502 Bad Gateway</body></html>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        }),
+      );
+
+    await expect(
+      callArtifactsRpc(ARTIFACTS_GET_METHOD, { artifactId: ARTIFACT_A }),
+    ).rejects.toMatchObject({
+      code: "remote/host-unavailable",
+      message: "HTTP 503: Peer offline",
+    });
+
+    await expect(
+      callArtifactsRpc(ARTIFACTS_GET_METHOD, { artifactId: ARTIFACT_A }),
+    ).rejects.toMatchObject({
+      code: "gateway/invalid-response",
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps top close/back control visible while loading and shows readable failure detail on error", async () => {
+    let rejectGet: ((reason?: unknown) => void) | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith(`api/${ARTIFACTS_GET_METHOD}`)) {
+        return new Promise<Response>((_resolve, reject) => {
+          rejectGet = reject;
+        });
+      }
+      if (url.endsWith(`api/${ARTIFACTS_LIST_VERSIONS_METHOD}`)) {
+        return Promise.resolve(okRpcResponse({ artifactId: ARTIFACT_A, versions: [] }));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+
+    const onBack = vi.fn();
+    const { host } = mount(
+      createElement(ArtifactViewer, {
+        artifactId: ARTIFACT_A,
+        hostId: "remote-1",
+        surface: "sheet",
+        onBack,
+        t,
+      }),
+    );
+
+    // Loading state keeps fallback header bar with Close button visible.
+    const loadingClose = host.querySelector<HTMLButtonElement>("[data-artifact-fallback-close]");
+    expect(host.querySelector("[data-artifact-viewer-fallback-bar]")).not.toBeNull();
+    expect(loadingClose).not.toBeNull();
+    expect(loadingClose?.textContent).toBe(t("action.close"));
+
+    await act(async () => {
+      rejectGet?.(new TypeError("Failed to fetch"));
+      await Promise.resolve();
+    });
+
+    await vi.waitFor(() => {
+      expect(host.querySelector("[data-artifact-load-error]")).not.toBeNull();
+    });
+    expect(host.querySelector("[data-artifact-load-error-detail]")?.textContent).toBe(
+      t("error.networkFailed"),
+    );
+
+    const topClose = host.querySelector<HTMLButtonElement>("[data-artifact-fallback-close]");
+    const inlineClose = host.querySelector<HTMLButtonElement>("[data-artifact-error-close]");
+    expect(topClose).not.toBeNull();
+    expect(inlineClose).not.toBeNull();
+
+    act(() => {
+      topClose?.click();
+      inlineClose?.click();
+    });
+    expect(onBack).toHaveBeenCalledTimes(2);
   });
 });

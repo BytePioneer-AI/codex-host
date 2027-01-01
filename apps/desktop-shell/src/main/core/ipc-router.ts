@@ -72,6 +72,8 @@ export interface ShellIpcHandlers {
     caller: IpcCallerInfo,
     percent: number,
   ): Promise<{ percent: number; ladder: readonly number[]; revision: number }>;
+  keepAwakeGet(): boolean;
+  keepAwakeSet(enabled: boolean): boolean;
   menuBarIconGet(): MenuBarIconStatePayload;
   menuBarIconSet(visible: boolean): MenuBarIconStatePayload;
   shortcutRecordingSet(caller: IpcCallerInfo, active: boolean): void;
@@ -414,6 +416,10 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
         return handlers.windowZoomStep(caller, Number(args.delta));
       case "window_zoom_set":
         return handlers.windowZoomSet(caller, Number(args.percent));
+      case "keep_awake_get":
+        return handlers.keepAwakeGet();
+      case "keep_awake_set":
+        return handlers.keepAwakeSet(args.enabled === true);
       case "menu_bar_icon_get":
         return handlers.menuBarIconGet();
       case "menu_bar_icon_set":

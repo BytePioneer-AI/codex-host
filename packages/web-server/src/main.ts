@@ -132,6 +132,7 @@ import {
 } from "./peer-port-forward-server.ts";
 import { registerMisc } from "./misc.ts";
 import { createWebNotificationStack } from "./apns-push.ts";
+import { serveShellActiveWork, SHELL_ACTIVE_WORK_PATH } from "./shell-active-work.ts";
 import { SHELL_NOTIFICATION_STREAM_PATH } from "./shell-notification-stream.ts";
 import { relayIdentity } from "./remote-relay/identity.ts";
 import { CLIENT_GLOBALS, CLIENT_PLUGINS, HMR_CLIENT_PLUGIN } from "./plugins.ts";
@@ -1117,6 +1118,10 @@ const server = createWebServer((request, response) => {
     }
     if (pathname === SHELL_NOTIFICATION_STREAM_PATH) {
       notifications.shellStream.serve(request, response, trust, auth !== undefined, requestAuth);
+      return;
+    }
+    if (pathname === SHELL_ACTIVE_WORK_PATH) {
+      await serveShellActiveWork(chHost, trust, request, response, auth !== undefined, requestAuth);
       return;
     }
     if (isHostExtensionHttpPath(pathname)) {

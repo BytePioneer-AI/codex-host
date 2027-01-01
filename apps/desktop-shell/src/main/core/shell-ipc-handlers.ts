@@ -20,6 +20,7 @@ import {
   type ZoomStatePayload,
 } from "../../shared/contracts.js";
 import type { IpcCallerInfo, ShellIpcHandlers } from "./ipc-router.js";
+import type { KeepAwakeController } from "./keep-awake.js";
 import type { LauncherBridge } from "./launcher-bridge.js";
 import type { MenuBarIconController } from "./menu-bar.js";
 import type { MainWindowController } from "./main-window.js";
@@ -74,6 +75,7 @@ export interface ShellIpcBindingState {
   readonly notifications: NativeNotificationController;
   readonly trayAndMenu: NativeTrayAndMenuController;
   readonly menuBarIcon: Pick<MenuBarIconController, "getState" | "getVisible">;
+  readonly keepAwake: Pick<KeepAwakeController, "getEnabled" | "setEnabled">;
   readonly occlusion?: NativeOcclusionBridge;
   readonly platform?: NodeJS.Platform;
   readonly supportsNativeDownloads: boolean;
@@ -336,6 +338,10 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
 
     windowZoomSet: async (caller: IpcCallerInfo, percent: number) =>
       ctx.applyZoom(caller, ctx.zoom.resolveSet(percent)),
+
+    keepAwakeGet: () => ctx.keepAwake.getEnabled(),
+
+    keepAwakeSet: (enabled: boolean) => ctx.keepAwake.setEnabled(enabled),
 
     menuBarIconGet: () => ctx.menuBarIcon.getState(),
 

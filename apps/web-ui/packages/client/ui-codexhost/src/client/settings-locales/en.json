@@ -28,6 +28,8 @@
   "connectDevices.httpsSetup": "Tailscale is ready. Enable HTTPS access to show your QR code.",
   "connectDevices.httpsSummary": "Across networks · Needs Tailscale on phone",
   "connectDevices.keepAwake": "Keep this computer awake and Web running. For Same Wi-Fi, both devices need to be on the same network.",
+  "connectDevices.keepAwakeTasks": "Keep awake while tasks run",
+  "connectDevices.keepAwakeTasksHint": "Normal sleep resumes when all tasks finish. The screen can still turn off and lock.",
   "connectDevices.kindFunnel": "Tailscale Funnel · Public",
   "connectDevices.kindFunnelHint": "Anyone on the Internet can reach the sign-in page. An access token is still required.",
   "connectDevices.kindLan": "Same Wi-Fi",

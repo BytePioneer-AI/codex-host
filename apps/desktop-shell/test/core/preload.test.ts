@@ -494,10 +494,12 @@ describe("preload main-world bridge contract", () => {
     const sessionWin = makeWindow("http://127.0.0.1:4400/");
     mount(sessionWin, { isMainWindow: false });
     expect(sessionWin.__codexhostMenuBarIcon).toBeUndefined();
+    expect(sessionWin.__codexhostKeepAwake).toBeUndefined();
 
     const remoteWin = makeWindow("http://10.0.0.8:4400/");
     mount(remoteWin);
     expect(remoteWin.__codexhostMenuBarIcon).toBeUndefined();
+    expect(remoteWin.__codexhostKeepAwake).toBeUndefined();
 
     const win = makeWindow("http://127.0.0.1:4400/");
     const fake = mount(win);
@@ -508,8 +510,10 @@ describe("preload main-world bridge contract", () => {
     expect(await first.setVisible(false)).toEqual({ visible: false });
 
     // Leaving the home origin removes the bridge.
+    expect(win.__codexhostKeepAwake).toBeDefined();
     fake.emit({ type: "home-origin", origin: "http://10.0.0.8:4400" });
     expect(win.__codexhostMenuBarIcon).toBeUndefined();
+    expect(win.__codexhostKeepAwake).toBeUndefined();
 
     // Returning installs a fresh bridge: cached state, no inherited listeners or revisions.
     fake.emit({ type: "home-origin", origin: "http://127.0.0.1:4400" });

@@ -58,6 +58,7 @@ import {
   MemoryDiagnosticsSampler,
   type MemoryDiagnosticWindowState,
 } from "./memory-diagnostics.js";
+import { KeepAwakeController } from "./keep-awake.js";
 import { MenuBarIconController } from "./menu-bar.js";
 import { PreviewWindowManager } from "./preview-window.js";
 import { createProcessIdentityProvider } from "./process-identity.js";
@@ -171,6 +172,7 @@ export class ShellApplication {
   private instanceServer: InstanceServer | null = null;
   private readyFile: ShellReadyFile | null = null;
   private watcher: WebReadinessWatcher | null = null;
+  private keepAwake: KeepAwakeController | null = null;
   private disposeIpc: (() => void) | null = null;
 
   private page: ShellPage;
@@ -444,6 +446,7 @@ export class ShellApplication {
       },
     });
 
+    this.keepAwake = KeepAwakeController.start(this.canonicalDataDir, () => this.homeLogin);
     this.disposeIpc = registerShellIpcHandlers(
       createShellIpcHandlers({
         canonicalDataDir: this.canonicalDataDir,
@@ -463,6 +466,7 @@ export class ShellApplication {
         notifications: this.notifications,
         trayAndMenu: this.trayAndMenu,
         menuBarIcon: this.menuBarIcon,
+        keepAwake: this.keepAwake,
         occlusion: this.occlusion,
         platform: process.platform,
         supportsNativeDownloads: this.supportsNativeDownloads,
@@ -1414,6 +1418,7 @@ export class ShellApplication {
     this.sessionWindows?.saveStateOnceBeforeExit(this.canonicalDataDir, this.homeLogin);
     this.launcher.beginStop();
     this.memoryDiagnostics?.dispose();
+    this.keepAwake?.dispose();
     this.hibernateCoordinator.dispose();
     this.watcher?.stop();
     this.disposeIpc?.();

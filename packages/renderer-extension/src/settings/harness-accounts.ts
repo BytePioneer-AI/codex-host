@@ -375,6 +375,30 @@ export function createHarnessAccounts(
     return refresh(true);
   };
 
+  const reconcileAuthProbe = async (
+    previous: HarnessAuthStatus | undefined,
+    next: HarnessAuthStatus,
+    mode: "initial" | "resync" | "refresh" | "targeted",
+  ): Promise<void> => {
+    const { harnessId } = next;
+    if (
+      harnessId === "codex" ||
+      (!previous && mode !== "targeted") ||
+      !hasHarnessActiveIdentityChanged(previous, next)
+    ) {
+      return;
+    }
+    const hasSource = sourceHarnessIds.has(harnessId);
+    if (mode === "refresh" && (hasSource || !getClient()?.inspectHarnessAccount)) {
+      // The parallel quota read may already have skipped the old, paused identity.
+      await refreshAfterAuthChange(harnessId, true);
+      return;
+    }
+    clearHarness(harnessId);
+    // A targeted row resync already owns the follow-up read. Background probes stay silent.
+    if (mode !== "targeted" && hasSource) await refreshHarness(harnessId);
+  };
+
   return {
     get sourceHarnessIds(): ReadonlySet<HarnessId> {
       return sourceHarnessIds;
@@ -389,6 +413,7 @@ export function createHarnessAccounts(
       return refreshing;
     },
     clearHarness,
+    reconcileAuthProbe,
     refresh,
     refreshAfterAuthChange,
     refreshHarness,

@@ -309,6 +309,45 @@ describe("Harness Account auth change refresh", () => {
     expect(row.deferChange(id)).toBe(false);
   });
 
+  it.each(["refresh", "resync"] as const)(
+    "replaces a paused account when the %s auth reply arrives after the quota pass",
+    async (mode) => {
+      const host = fakeHost(true);
+      const harnessId = harnessIdSchema.parse("qwen-code");
+      const source = { harnessId, harnessName: "Qwen Code" };
+      const status = (id: string) => ({
+        harnessId,
+        mode: "single-slot" as const,
+        authenticated: true,
+        activeAccountId: id,
+        accounts: [{ id, label: id, authKind: "oauth", active: true }],
+        methods: [],
+      });
+      let active = status("A");
+      const { accounts } = mount(host, {
+        accounts: [{ ...source, label: "A", credits: { periodType: "weekly", usedPercent: 27 } }],
+        shouldSkipHarness: () => active.activeAccountId === "A",
+      });
+      host.reply((request) =>
+        request.method === "sources"
+          ? { sources: [source] }
+          : answer(request, active.activeAccountId),
+      );
+      await accounts.refresh(mode === "refresh", { silent: mode === "resync" });
+      expect(rows(accounts)).toEqual(["qwen-code:A"]);
+
+      const previous = active;
+      active = status("B");
+      await accounts.reconcileAuthProbe(previous, active, mode);
+      expect(rows(accounts)).toEqual(["qwen-code:B"]);
+      const flags = mode === "refresh" ? { refresh: true } : { allowCredentialRefresh: false };
+      expect(host.requests).toEqual([
+        { method: "sources", params: {} },
+        { method: "inspect", params: { harnessId, ...flags } },
+      ]);
+    },
+  );
+
   it("clears the old live account without probing a paused or disabled target", async () => {
     const host = fakeHost(true);
     let paused = false;

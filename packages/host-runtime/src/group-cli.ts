@@ -1058,7 +1058,14 @@ export async function runGroupCli(input: {
     }
     if (input.callerThreadId) params.callerThreadId = input.callerThreadId;
     const result = await input.request(GROUP_CLI_DECISION, params);
-    return renderOutput(format, result, format === "text" ? textFields(result).join("\n") : "");
+    // Keep continuation lines distinct from real decision fields.
+    const text =
+      format === "text"
+        ? textFields(result)
+            .map((line) => line.replace(/\r\n|[\r\n\u0085\u2028\u2029]/gu, "\n  "))
+            .join("\n")
+        : "";
+    return renderOutput(format, result, text);
   }
 
   if (input.command === "memory") {

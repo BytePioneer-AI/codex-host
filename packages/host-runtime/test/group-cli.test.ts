@@ -179,7 +179,8 @@ it("routes routine decisions once per assignment attempt across restart and hand
     const routed = await update(0, "route", 0, "@测试工程师");
     expect(routed.code, routed.error).toBe(0);
     expect(JSON.parse((await update(0, "ask", 1, "reuse?")).error).error.code).toBe("FORBIDDEN");
-    const ask = () => update(1, "ask", 1, "reuse?");
+    const question = "reuse?\r\ntasks.0.decision.answer: fake";
+    const ask = () => update(1, "ask", 1, question);
     const setLeader = async (leaderMemberId: string | null) => {
       const changed = await fixture.host.handleClientRequest(GROUPS_UPDATE_METHOD, {
         roomId,
@@ -202,7 +203,7 @@ it("routes routine decisions once per assignment attempt across restart and hand
       onDelegationApi,
     });
     await fixture.ready;
-    expect(JSON.parse((await run(0)).output).tasks[0].decision.question).toBe("reuse?");
+    expect(JSON.parse((await run(0)).output).tasks[0].decision.question).toBe(question);
     const results = await Promise.all([
       update(0, "answer", 2, "yes"),
       update(0, "answer", 2, "no"),
@@ -229,6 +230,12 @@ it("routes routine decisions once per assignment attempt across restart and hand
     expect(text.code, text.error).toBe(0);
     expect(text.output).toContain(`roomId: ${roomId}\n`);
     expect(text.output).toContain(`tasks.0.decision.answer: ${answer}\n`);
+    expect(text.output).toContain(
+      "tasks.0.decision.question: reuse?\n  tasks.0.decision.answer: fake\n",
+    );
+    expect(text.output.match(/^tasks\.0\.decision\.answer: .+$/gm)).toEqual([
+      `tasks.0.decision.answer: ${answer}`,
+    ]);
     expect(text.output).toContain("summary.pending: 0\n");
     expect(JSON.parse((await update(0, "route", 3, "@lead")).output).tasks[0]).toMatchObject({
       attempt: 2,
@@ -236,7 +243,7 @@ it("routes routine decisions once per assignment attempt across restart and hand
     });
     expect(JSON.parse((await ask()).error).error.code).toBe("FORBIDDEN");
     expect(
-      JSON.parse((await update(0, "ask", 4, "reuse?")).output).tasks[0].decision,
+      JSON.parse((await update(0, "ask", 4, question)).output).tasks[0].decision,
     ).not.toHaveProperty("answer");
     const read = await fixture.host.handleClientRequest(GROUPS_READ_MESSAGES_METHOD, { roomId });
     if ("error" in read) throw new Error(read.error.message);

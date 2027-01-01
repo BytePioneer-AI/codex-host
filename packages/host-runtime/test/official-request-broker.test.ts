@@ -60,6 +60,35 @@ describe("OfficialRequestBroker", () => {
     expect(closed.pendingCount).toBe(0);
   });
 
+  it("bounds large history resume without forwarding the local hint or changing other deadlines", async () => {
+    vi.useFakeTimers();
+    try {
+      const sent: JsonObject[] = [];
+      const broker = new OfficialRequestBroker({
+        send: async (rpc) => {
+          sent.push(rpc);
+        },
+      });
+      const params = { threadId: "large", excludeTurns: true };
+      const large = expect(
+        broker.request("thread/resume", {
+          ...params,
+          codexhostLargeHistory: true,
+        }),
+      ).rejects.toThrow("timed out");
+      const ordinary = expect(broker.request("thread/resume", params)).rejects.toThrow("timed out");
+      expect(sent[0]?.params).toEqual(params);
+      await vi.advanceTimersByTimeAsync(30_001);
+      await ordinary;
+      expect(broker.pendingCount).toBe(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await large;
+      expect(broker.pendingCount).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("retains idle unsubscribe responses past the normal deadline until reply or connection close", async () => {
     vi.useFakeTimers();
     try {

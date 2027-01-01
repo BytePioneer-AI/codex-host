@@ -25,6 +25,7 @@ export interface MobileSessionStatusEntry {
   readonly running: boolean | undefined;
   readonly pendingInteraction: unknown;
   readonly completionUnread: boolean;
+  readonly failed?: boolean;
 }
 
 export interface MobileSessionSummary {
@@ -33,14 +34,23 @@ export interface MobileSessionSummary {
   readonly running?: boolean;
   readonly blank?: boolean;
   readonly updatedAt?: number;
+  readonly failed?: boolean;
+  readonly projectionValues?: { readonly threadFailed?: boolean };
   readonly retainedBy: { readonly mainView?: number; readonly splitPane?: number };
 }
 
 export interface MobileForegroundSource {
-  readonly rooms?: () => readonly Pick<BadgeRoomStatus, "roomId" | "unread">[];
+  readonly rooms?: () => readonly Pick<
+    BadgeRoomStatus,
+    "roomId" | "unread" | "running" | "hasError"
+  >[];
   readonly statuses: () => Iterable<readonly [string, MobileSessionStatusEntry]>;
   readonly sessions: () => Readonly<Record<string, MobileSessionSummary | undefined>>;
   readonly isArchived: (sessionId: string) => boolean;
+  readonly isGroupMemberSession?: (sessionId: string) => boolean;
+  readonly muteGroupMemberNotifications?: () => boolean;
+  readonly isFailedSession?: (sessionId: string) => boolean;
+  readonly isFailedRoom?: (roomId: string) => boolean;
   readonly activeRoomId: () => string | null;
   readonly isMainViewCovered: () => boolean;
   readonly isVisible: () => boolean;
@@ -107,9 +117,12 @@ export function computeMobileForegroundState(
       ? (mainSession?.id ?? null)
       : null;
 
+  const muteGroupMembers = source.muteGroupMemberNotifications?.() === true;
   let unreadCount = 0;
   for (const room of source.rooms?.() ?? []) {
-    if (room.unread && room.roomId !== activeRoomId) unreadCount += 1;
+    const roomFailed = room.hasError === true || source.isFailedRoom?.(room.roomId) === true;
+    if (muteGroupMembers && room.running === true && !roomFailed) continue;
+    if ((room.unread || roomFailed) && room.roomId !== activeRoomId) unreadCount += 1;
   }
   let runningCount = 0;
   let pendingCount = 0;
@@ -132,7 +145,22 @@ export function computeMobileForegroundState(
     const status = statusMap.get(sessionId);
     const isRunning = (status?.running ?? summary.running) === true;
     const hasPending = status?.pendingInteraction !== undefined;
-    const isUnread = status?.completionUnread === true || hasPending;
+    const isFailed =
+      status?.failed === true ||
+      summary.failed === true ||
+      summary.projectionValues?.threadFailed === true ||
+      source.isFailedSession?.(sessionId) === true;
+    const isGroupMember = source.isGroupMemberSession?.(sessionId) === true;
+    const suppressMemberCompletion =
+      muteGroupMembers &&
+      !hasPending &&
+      !isFailed &&
+      status?.completionUnread === true &&
+      isGroupMember;
+    const isUnread =
+      (status?.completionUnread === true && !suppressMemberCompletion) ||
+      hasPending ||
+      (muteGroupMembers && isFailed && isGroupMember);
 
     if (isUnread && sessionId !== activeSessionId) {
       unreadCount += 1;
@@ -497,7 +525,9 @@ interface Subscribable<T> {
 
 /** Builds a `MobileForegroundSource` from the Web UI's runtime stores and window focus events. */
 export function createMobileForegroundSource(deps: {
-  readonly rooms: Subscribable<readonly Pick<BadgeRoomStatus, "roomId" | "unread">[]>;
+  readonly rooms: Subscribable<
+    readonly Pick<BadgeRoomStatus, "roomId" | "unread" | "running" | "hasError">[]
+  >;
   readonly sessionStatus: Subscribable<Iterable<readonly [string, MobileSessionStatusEntry]>>;
   readonly sessionsList: Subscribable<{
     readonly byId: Readonly<Record<string, MobileSessionSummary | undefined>>;
@@ -505,6 +535,12 @@ export function createMobileForegroundSource(deps: {
   readonly workspacesList: Subscribable<{ readonly archivedSessionIds: readonly string[] }>;
   readonly panelInfo: Subscribable<{ readonly activePanelId: string | null }>;
   readonly isMainViewCoveredByPanel: (activePanelId: string | null) => boolean;
+  readonly isGroupMemberSession?: (sessionId: string) => boolean;
+  readonly muteGroupMemberNotifications?: Subscribable<{ readonly muted: boolean }>;
+  readonly failedNotifications?: Subscribable<{
+    readonly sessions: ReadonlySet<string>;
+    readonly rooms: ReadonlySet<string>;
+  }>;
   readonly getGroupStore: () =>
     | {
         readonly store: Subscribable<{
@@ -521,6 +557,22 @@ export function createMobileForegroundSource(deps: {
     sessions: () => deps.sessionsList.getSnapshot().byId,
     isArchived: (sessionId) =>
       deps.workspacesList.getSnapshot().archivedSessionIds.includes(sessionId),
+    ...(deps.isGroupMemberSession !== undefined
+      ? { isGroupMemberSession: deps.isGroupMemberSession }
+      : {}),
+    ...(deps.muteGroupMemberNotifications !== undefined
+      ? {
+          muteGroupMemberNotifications: () =>
+            deps.muteGroupMemberNotifications!.getSnapshot().muted,
+        }
+      : {}),
+    ...(deps.failedNotifications !== undefined
+      ? {
+          isFailedSession: (sessionId) =>
+            deps.failedNotifications!.getSnapshot().sessions.has(sessionId),
+          isFailedRoom: (roomId) => deps.failedNotifications!.getSnapshot().rooms.has(roomId),
+        }
+      : {}),
     activeRoomId: () => {
       const groupStore = deps.getGroupStore();
       const snap = groupStore?.store.getSnapshot();
@@ -537,6 +589,10 @@ export function createMobileForegroundSource(deps: {
         deps.workspacesList.subscribe(listener),
         deps.panelInfo.subscribe(listener),
         deps.rooms.subscribe(listener),
+        ...(deps.muteGroupMemberNotifications
+          ? [deps.muteGroupMemberNotifications.subscribe(listener)]
+          : []),
+        ...(deps.failedNotifications ? [deps.failedNotifications.subscribe(listener)] : []),
       ];
       window.addEventListener("focus", listener);
       window.addEventListener("blur", listener);

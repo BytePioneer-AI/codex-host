@@ -583,6 +583,9 @@ for (const change of ["hidden", "deleted"] as const) {
         change === "deleted" ? [memberB.threadId] : [MEMBER.threadId, memberB.threadId],
       ),
       visibleIds: new Set(),
+      mutedMemberIds: new Set(
+        change === "deleted" ? [memberB.threadId] : [MEMBER.threadId, memberB.threadId],
+      ),
     });
 
     assert.ok((await rpc.dispatch(GROUPS_LIST_METHOD, {})).ok);
@@ -825,6 +828,7 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
   assert.deepEqual(groups.sidebarVisibility(), {
     hiddenIds: new Set([PROJECTED_THREAD_ID]),
     visibleIds: new Set([MEMBER.threadId]),
+    mutedMemberIds: new Set([PROJECTED_THREAD_ID, MEMBER.threadId]),
   });
   assert.deepEqual(listed[0]?.remote, {
     hostId: REMOTE_HOST_ID,
@@ -882,6 +886,7 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
   assert.deepEqual(groups.sidebarVisibility(), {
     hiddenIds: new Set(),
     visibleIds: new Set([MEMBER.threadId, PROJECTED_THREAD_ID]),
+    mutedMemberIds: new Set([MEMBER.threadId, PROJECTED_THREAD_ID]),
   });
 
   // Verify remoteRoomsCache also captured showInSidebar: true so a subsequent timeout fallback does not revert it.

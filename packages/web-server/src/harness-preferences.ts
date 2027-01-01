@@ -152,6 +152,13 @@ export class WebHarnessPreferences {
   async configuration(harnessId: string) {
     return (await this.get()).values.newThread?.byHarness[harnessId];
   }
+  async muteGroupMemberNotifications(): Promise<boolean> {
+    try {
+      return (await this.get()).values.muteGroupMemberNotifications === true;
+    } catch {
+      return false;
+    }
+  }
   /** The Host replaces the whole Harness entry. Preserve the saved permission unless
    * explicitly selected, retrying once from a fresh snapshot on a concurrent edit. */
   async rememberSelection(selection: ModelSelection, permissionModeId?: string): Promise<void> {
@@ -297,6 +304,7 @@ export class WebHarnessPreferences {
         idleRelease: external.values.idleRelease ?? DEFAULT_IDLE_RELEASE_SETTINGS,
         idleReleaseAvailable: true,
         showGroupChatsInSidebar: external.values.showGroupChatsInSidebar ?? true,
+        muteGroupMemberNotifications: external.values.muteGroupMemberNotifications ?? false,
         revision: external.revision,
       };
     });

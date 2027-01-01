@@ -342,4 +342,38 @@ describe("shared Harness preferences", () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it("persists muteGroupMemberNotifications outside scopes.external so older strict readers stay compatible", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "harness-pref-group-notif-"));
+    const store = new HarnessPreferencesStore(directory);
+    const patch = (input: unknown) => store.patch(harnessPreferencePatchSchema.parse(input));
+    try {
+      const muted = await patch({
+        operations: [{ kind: "groupMemberNotifications", muted: true }],
+      });
+      expect(muted.revision).toBe(1);
+      expect(muted.values.muteGroupMemberNotifications).toBe(true);
+
+      const saved = JSON.parse(await readFile(store.file, "utf8")) as {
+        scopes: Record<string, Record<string, unknown>>;
+      };
+      expect(saved.scopes.external).not.toHaveProperty("muteGroupMemberNotifications");
+      expect(saved.scopes["group-member-notifications-v1"]).toEqual({ muted: true });
+
+      const kept = await patch({
+        initializeOnly: true,
+        operations: [{ kind: "groupMemberNotifications", muted: false }],
+      });
+      expect(kept.revision).toBe(1);
+      expect(kept.values.muteGroupMemberNotifications).toBe(true);
+
+      await store.close();
+      const reopened = new HarnessPreferencesStore(directory);
+      expect((await reopened.get()).values.muteGroupMemberNotifications).toBe(true);
+      await reopened.close();
+    } finally {
+      await store.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 });

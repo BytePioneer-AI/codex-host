@@ -405,6 +405,309 @@ export function recordWakeDelivery(
   else delete member.steeredSeqs;
 }
 
+export interface UnsettledGroupPublicTurn {
+  readonly threadId: string;
+  readonly turnId: string;
+}
+
+export interface GroupTurnFlightState {
+  readonly wake: Pick<Wake, "roomId">;
+  readonly turnId?: string | undefined;
+  readonly notified?: boolean | undefined;
+}
+
+export interface MutableGroupTurnFlightState extends GroupTurnFlightState {
+  notified?: boolean | undefined;
+}
+
+export type GroupTurnNotificationHandler = (event: {
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly roomId?: string;
+  readonly silent: boolean;
+  readonly failed?: boolean;
+  readonly roomSettled?: boolean;
+}) => void;
+
+/**
+ * True when no other active un-notified flight or queued wake remains for `roomId`.
+ * Pass `completing = undefined` when checking settlement outside a turn completion
+ * (for example after `cancelWake` removes queued wakes), or pass `{ threadId, turnId, flight }`
+ * so a delayed sticky turn never skips a newly claimed flight on the same thread.
+ */
+export function isGroupRoomSettled(
+  roomId: string,
+  completing:
+    | string
+    | {
+        readonly threadId: string;
+        readonly turnId?: string | undefined;
+        readonly flight?: object | undefined;
+      }
+    | undefined,
+  flights: ReadonlyMap<string, GroupTurnFlightState>,
+  pending: ReadonlyMap<string, ReadonlyMap<string, Pick<Wake, "roomId">>>,
+): boolean {
+  const completingThreadId = typeof completing === "string" ? completing : completing?.threadId;
+  const completingFlight = typeof completing === "object" ? completing.flight : undefined;
+  const completingTurnId = typeof completing === "object" ? completing.turnId : undefined;
+  for (const [flightThreadId, flight] of flights) {
+    if (flight.notified) continue;
+    if (completingFlight !== undefined) {
+      if (flight === completingFlight) continue;
+    } else if (completingTurnId !== undefined) {
+      if (
+        flightThreadId === completingThreadId &&
+        flight.turnId !== undefined &&
+        flight.turnId === completingTurnId
+      ) {
+        continue;
+      }
+    } else if (completingThreadId !== undefined && flightThreadId === completingThreadId) {
+      continue;
+    }
+    if (flight.wake.roomId === roomId) return false;
+  }
+  for (const threadWakes of pending.values()) {
+    for (const wake of threadWakes.values()) {
+      if (wake.roomId === roomId) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Resolves `roomSettled` for a room turn notification and returns a deferred settled
+ * notification for the latest local public turn when either:
+ * - a later silent turn settles the room, or
+ * - an undeliverable remote non-leader public turn settles the room (whose local-host
+ *   event carries `\0` and is dropped while standalone remote push is muted).
+ */
+export function resolveGroupTurnNotificationSettlement(input: {
+  readonly roomId: string | undefined;
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly silent: boolean;
+  readonly failed: boolean;
+  readonly eventUndeliverable?: boolean | undefined;
+  readonly completingFlight?: object | undefined;
+  readonly flights: ReadonlyMap<string, GroupTurnFlightState>;
+  readonly pending: ReadonlyMap<string, ReadonlyMap<string, Pick<Wake, "roomId">>>;
+  readonly unsettledPublicByRoom: Map<string, UnsettledGroupPublicTurn>;
+}): {
+  readonly roomSettled: boolean | undefined;
+  readonly deferredSettled: UnsettledGroupPublicTurn | undefined;
+} {
+  const {
+    roomId,
+    threadId,
+    turnId,
+    silent,
+    failed,
+    eventUndeliverable = false,
+    completingFlight,
+    flights,
+    pending,
+    unsettledPublicByRoom,
+  } = input;
+  if (roomId === undefined) return { roomSettled: undefined, deferredSettled: undefined };
+  const settled = isGroupRoomSettled(
+    roomId,
+    { threadId, turnId, ...(completingFlight !== undefined ? { flight: completingFlight } : {}) },
+    flights,
+    pending,
+  );
+  if (!silent && !failed) {
+    if (settled) {
+      const pendingPublic = unsettledPublicByRoom.get(roomId);
+      unsettledPublicByRoom.delete(roomId);
+      if (eventUndeliverable && pendingPublic !== undefined) {
+        return { roomSettled: true, deferredSettled: pendingPublic };
+      }
+    } else if (!threadId.includes("\0")) {
+      unsettledPublicByRoom.set(roomId, { threadId, turnId });
+    }
+    return { roomSettled: settled, deferredSettled: undefined };
+  }
+  if (!settled) return { roomSettled: undefined, deferredSettled: undefined };
+  const pendingPublic = unsettledPublicByRoom.get(roomId);
+  unsettledPublicByRoom.delete(roomId);
+  if (silent && pendingPublic !== undefined) {
+    return { roomSettled: undefined, deferredSettled: pendingPublic };
+  }
+  return { roomSettled: undefined, deferredSettled: undefined };
+}
+
+/** Drops stale unsettled public-turn state when a room becomes idle outside turn completion (e.g. `cancelWake`). */
+export function clearUnsettledPublicTurnIfSettled(
+  roomId: string,
+  flights: ReadonlyMap<string, GroupTurnFlightState>,
+  pending: ReadonlyMap<string, ReadonlyMap<string, Pick<Wake, "roomId">>>,
+  unsettledPublicByRoom: Map<string, UnsettledGroupPublicTurn>,
+): boolean {
+  if (!unsettledPublicByRoom.has(roomId)) return false;
+  if (!isGroupRoomSettled(roomId, undefined, flights, pending)) return false;
+  return unsettledPublicByRoom.delete(roomId);
+}
+
+/** Records turn notification settlement state and dispatches the primary + optional deferred settled events. */
+export function emitGroupTurnNotification(input: {
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly roomId: string | undefined;
+  readonly silent: boolean;
+  readonly failed: boolean;
+  readonly completingFlight?: object | undefined;
+  readonly roomLeaderThreads: ReadonlyMap<string, string>;
+  readonly flights: ReadonlyMap<string, GroupTurnFlightState>;
+  readonly pending: ReadonlyMap<string, ReadonlyMap<string, Pick<Wake, "roomId">>>;
+  readonly unsettledPublicByRoom: Map<string, UnsettledGroupPublicTurn>;
+  readonly settledTurnNotifications: Map<
+    string,
+    { readonly roomId: string; readonly silent: boolean }
+  >;
+  readonly maxSettledEntries: number;
+  readonly onTurnNotification?: GroupTurnNotificationHandler | undefined;
+}): void {
+  const { roomId, threadId, turnId, silent, failed, completingFlight } = input;
+  const leaderThreadKey = roomId !== undefined ? input.roomLeaderThreads.get(roomId) : undefined;
+  const eventUndeliverable =
+    threadId.includes("\0") && leaderThreadKey !== undefined && leaderThreadKey !== threadId;
+  const { roomSettled, deferredSettled } = resolveGroupTurnNotificationSettlement({
+    roomId,
+    threadId,
+    turnId,
+    silent,
+    failed,
+    eventUndeliverable,
+    completingFlight,
+    flights: input.flights,
+    pending: input.pending,
+    unsettledPublicByRoom: input.unsettledPublicByRoom,
+  });
+  if (roomId !== undefined) {
+    recordSettledTurnNotification(
+      input.settledTurnNotifications,
+      roomThreadKey(threadId, turnId),
+      roomId,
+      silent,
+      input.maxSettledEntries,
+    );
+  }
+  input.onTurnNotification?.({
+    threadId,
+    turnId,
+    ...(roomId !== undefined ? { roomId } : {}),
+    silent,
+    failed,
+    ...(roomSettled !== undefined ? { roomSettled } : {}),
+  });
+  if (deferredSettled !== undefined && roomId !== undefined) {
+    input.onTurnNotification?.({
+      threadId: deferredSettled.threadId,
+      turnId: deferredSettled.turnId,
+      roomId,
+      silent: false,
+      failed: false,
+      roomSettled: true,
+    });
+  }
+}
+
+/** Tracks per-room turn notification settlement, leader thread keys, and deferred local fallback turns. */
+export class GroupTurnNotificationTracker {
+  readonly #settled = new Map<string, { readonly roomId: string; readonly silent: boolean }>();
+  readonly #leaders = new Map<string, string>();
+  readonly #unsettled = new Map<string, UnsettledGroupPublicTurn>();
+
+  constructor(
+    private readonly maxSettledEntries: number,
+    private readonly flights: ReadonlyMap<string, MutableGroupTurnFlightState>,
+    private readonly pending: ReadonlyMap<string, ReadonlyMap<string, Pick<Wake, "roomId">>>,
+    private readonly getOnTurnNotification: () => GroupTurnNotificationHandler | undefined,
+  ) {}
+
+  clear(): void {
+    this.#settled.clear();
+    this.#leaders.clear();
+    this.#unsettled.clear();
+  }
+
+  syncRoom(room: Pick<GroupRoom, "roomId" | "leaderMemberId" | "members">): void {
+    const leader =
+      room.leaderMemberId === undefined
+        ? undefined
+        : room.members.find((m) => m.status !== "removed" && m.memberId === room.leaderMemberId);
+    if (leader) this.#leaders.set(room.roomId, memberThreadKey(leader));
+    else this.#leaders.delete(room.roomId);
+  }
+
+  deleteRoom(roomId: string): void {
+    this.#leaders.delete(roomId);
+    this.#unsettled.delete(roomId);
+  }
+
+  getSettled(threadId: string, turnId: string) {
+    return this.#settled.get(roomThreadKey(threadId, turnId));
+  }
+
+  hasSettled(threadId: string, turnId: string): boolean {
+    return this.#settled.has(roomThreadKey(threadId, turnId));
+  }
+
+  clearUnsettledIfSettled(roomId: string): boolean {
+    return clearUnsettledPublicTurnIfSettled(roomId, this.flights, this.pending, this.#unsettled);
+  }
+
+  emit(
+    threadId: string,
+    turnId: string,
+    roomId: string | undefined,
+    silent: boolean,
+    failed: boolean,
+    completingFlight?: object,
+  ): void {
+    const flight = this.flights.get(threadId);
+    const matchesCompletingFlight =
+      flight !== undefined &&
+      (completingFlight !== undefined
+        ? flight === completingFlight
+        : flight.turnId !== undefined && flight.turnId === turnId);
+    if (matchesCompletingFlight) {
+      flight.notified = true;
+    }
+    emitGroupTurnNotification({
+      threadId,
+      turnId,
+      roomId,
+      silent,
+      failed,
+      completingFlight,
+      flights: this.flights,
+      pending: this.pending,
+      onTurnNotification: this.getOnTurnNotification(),
+      roomLeaderThreads: this.#leaders,
+      unsettledPublicByRoom: this.#unsettled,
+      settledTurnNotifications: this.#settled,
+      maxSettledEntries: this.maxSettledEntries,
+    });
+  }
+}
+
+export function recordSettledTurnNotification(
+  settled: Map<string, { readonly roomId: string; readonly silent: boolean }>,
+  key: string,
+  roomId: string,
+  silent: boolean,
+  maxEntries: number,
+): void {
+  settled.delete(key);
+  settled.set(key, { roomId, silent });
+  if (settled.size > maxEntries) {
+    const oldest = settled.keys().next().value;
+    if (oldest !== undefined) settled.delete(oldest);
+  }
+}
 const NON_RETRYABLE_START_ERROR_CODES = new Set([
   "THREAD_NOT_FOUND",
   "INVALID_ARGUMENT",

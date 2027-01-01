@@ -27,6 +27,67 @@ export function isGroupDelegatedSession(
   return delegatedSeatOwner(summary, list, seatRoots(rooms)) !== undefined;
 }
 
+function isMutedStandaloneSeat(
+  room: GroupRoom,
+  member: GroupMember,
+  allowIdleLocalRemoteLeader: boolean,
+): boolean {
+  if (!allowIdleLocalRemoteLeader) return true;
+  const isRemoteMemberInLocalRoom = room.remote === undefined && member.hostId !== undefined;
+  if (!isRemoteMemberInLocalRoom) return true;
+  const roomActive = (room.pendingWakes?.length ?? 0) > 0 || (room.steerTargets?.length ?? 0) > 0;
+  if (roomActive) return true;
+  return room.leaderMemberId !== undefined && room.leaderMemberId !== member.memberId;
+}
+
+/** True when `sessionId` is a non-removed group member seat (current or former) or a delegated descendant of one. */
+export function isGroupMemberSession(
+  sessionId: SessionId,
+  rooms: readonly GroupRoom[],
+  list: SessionListState,
+  allowIdleLocalRemoteLeader = false,
+): boolean {
+  if (rooms.length === 0) return false;
+  const roots = seatRoots(rooms);
+  const directMuted = new Map<string, boolean>();
+  for (const room of rooms) {
+    for (const seat of resolveSidebarRoom(room).seats) {
+      const key = `${seat.hostId}\0${seat.threadId}`;
+      const muted = isMutedStandaloneSeat(room, seat.member, allowIdleLocalRemoteLeader);
+      directMuted.set(key, (directMuted.get(key) ?? false) || muted);
+      for (const formerId of seat.formerThreadIds) {
+        directMuted.set(`${seat.hostId}\0${formerId}`, true);
+      }
+    }
+  }
+  const summary = list.byId[sessionId];
+  if (summary !== undefined) {
+    const hostId =
+      summary.projectionValues?.threadReference?.hostId ??
+      summary.projectionValues?.remoteHost?.hostId ??
+      "local";
+    if (directMuted.get(`${hostId}\0${sessionId}`) === true) return true;
+    if (
+      summary.projectionValues?.threadTreeParent &&
+      delegatedSeatOwner(summary, list, roots) !== undefined
+    ) {
+      return true;
+    }
+  }
+  for (const room of rooms) {
+    for (const seat of resolveSidebarRoom(room).seats) {
+      if (seat.formerThreadIds.includes(sessionId)) return true;
+      if (
+        seat.threadId === sessionId &&
+        isMutedStandaloneSeat(room, seat.member, allowIdleLocalRemoteLeader)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function delegatedUnreadIds(
   rooms: readonly GroupRoom[],
   list: SessionListState,

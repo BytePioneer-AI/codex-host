@@ -468,4 +468,165 @@ describe("ShellBadgeTracker", () => {
     await tracker.refreshSettings();
     expect(shell.counts).toEqual([1, 0, 1]);
   });
+
+  it("silences routine group member completions and in-flight room unread badges while preserving approvals, errors, and settled rooms (#3441)", async () => {
+    const base = fixture();
+    const groupMembers = new Set(["member-a", "member-b"]);
+    let muted = true;
+    const source: ShellBadgeSource = {
+      ...base.source,
+      isGroupMemberSession: (id) => groupMembers.has(id),
+      muteGroupMemberNotifications: () => muted,
+    };
+    const tracker = new ShellBadgeTracker(
+      {
+        getState: async () => base.shell.settings,
+        setBadgeCount: async (count, sessions) => {
+          base.shell.counts.push(count);
+          base.shell.lists.push(sessions);
+          return true;
+        },
+      },
+      source,
+    );
+    base.sessions.set("member-a", mainView);
+    base.sessions.set("member-b", background);
+    base.sessions.set("solo", background);
+    const room: {
+      roomId: string;
+      title: string;
+      unread: boolean;
+      updatedAt: number;
+      running: boolean;
+    } = {
+      roomId: "team-room",
+      title: "Team",
+      unread: true,
+      updatedAt: 5,
+      running: true,
+    };
+    base.rooms.push(room);
+    await tracker.refreshSettings();
+
+    // Routine member completion unread and in-flight room unread do not increment badge.
+    base.statuses.set("member-b", unread);
+    tracker.record({ sessionId: "member-a", kind: "turn" });
+    expect(base.shell.counts.at(-1)).toBe(0);
+
+    // Pending approval on a member thread DOES show on badge.
+    base.statuses.set("member-b", pending);
+    tracker.sync();
+    expect(base.shell.lists.at(-1)).toEqual([
+      { sessionId: "member-b", title: "Session", waiting: true },
+    ]);
+
+    // Clearing approval and recording an error on member-a keeps the error alert on badge.
+    base.statuses.set("member-b", unread);
+    tracker.record({ sessionId: "member-a", kind: "error" });
+    expect(base.shell.lists.at(-1)).toEqual([
+      { sessionId: "member-a", title: "Session", waiting: false },
+    ]);
+
+    // Once the room finishes running (`running: false`), the settled room counts as 1 unread badge item.
+    tracker.markRead(["member-a"]);
+    room.running = false;
+    tracker.sync();
+    expect(base.shell.lists.at(-1)).toEqual([
+      { roomId: "team-room", title: "Team", waiting: false },
+    ]);
+
+    // Unrelated solo session still counts normally.
+    base.statuses.set("solo", unread);
+    tracker.sync();
+    expect(base.shell.counts.at(-1)).toBe(2);
+
+    // Turning off mute restores member-b completion unread immediately.
+    muted = false;
+    tracker.sync();
+    expect(base.shell.counts.at(-1)).toBe(3);
+  });
+
+  it("preserves background failed group member unread and in-flight room failure alerts when muted (#3441)", async () => {
+    const base = fixture();
+    const groupMembers = new Set(["member-bg", "member-other"]);
+    const failedSessions = new Set<string>();
+    const failedRooms = new Set<string>();
+    const source: ShellBadgeSource = {
+      ...base.source,
+      isGroupMemberSession: (id) => groupMembers.has(id),
+      muteGroupMemberNotifications: () => true,
+      isFailedSession: (id) => failedSessions.has(id),
+      isFailedRoom: (id) => failedRooms.has(id),
+    };
+    const tracker = new ShellBadgeTracker(
+      {
+        getState: async () => base.shell.settings,
+        setBadgeCount: async (count, sessions) => {
+          base.shell.counts.push(count);
+          base.shell.lists.push(sessions);
+          return true;
+        },
+      },
+      source,
+    );
+    base.sessions.set("member-bg", background);
+    base.sessions.set("member-other", background);
+    base.rooms.push({
+      roomId: "team-room",
+      title: "Team",
+      unread: true,
+      updatedAt: 5,
+      running: true,
+    });
+    base.statuses.set("member-bg", unread);
+    base.statuses.set("member-other", unread);
+    await tracker.refreshSettings();
+
+    // Routine background member completions and running room stay muted.
+    expect(base.shell.counts.at(-1)).toBe(0);
+
+    // Background member failure recorded via notification or failed tracker MUST appear on badge.
+    failedSessions.add("member-bg");
+    tracker.sync();
+    expect(base.shell.lists.at(-1)).toEqual([
+      { sessionId: "member-bg", title: "Session", waiting: false },
+    ]);
+
+    // Clearing failed tracker and recording a live background error notification also keeps it.
+    failedSessions.clear();
+    tracker.record({ sessionId: "member-bg", kind: "error" });
+    expect(base.shell.lists.at(-1)).toEqual([
+      { sessionId: "member-bg", title: "Session", waiting: false },
+    ]);
+
+    // An in-flight group room error notification surfaces immediately even while room.running=true.
+    tracker.markRead(["member-bg"]);
+    tracker.record({ roomId: "team-room", kind: "error" });
+    expect(base.shell.lists.at(-1)).toEqual([
+      { roomId: "team-room", title: "Team", waiting: false },
+    ]);
+
+    // Reading the room clears the error alert while other members remain muted.
+    tracker.markRoomsRead(["team-room"]);
+    expect(base.shell.counts.at(-1)).toBe(0);
+
+    // Failed room via source.isFailedRoom also surfaces while running.
+    failedRooms.add("team-room");
+    tracker.sync();
+    expect(base.shell.lists.at(-1)).toEqual([
+      { roomId: "team-room", title: "Team", waiting: false },
+    ]);
+
+    // When a background member fails (both tracker and live error notification) and then retries
+    // & succeeds (clearing failedSessions), sync() automatically drops the stale error badge.
+    failedRooms.clear();
+    failedSessions.add("member-bg");
+    tracker.record({ sessionId: "member-bg", kind: "error" });
+    expect(base.shell.lists.at(-1)).toEqual([
+      { sessionId: "member-bg", title: "Session", waiting: false },
+    ]);
+    failedSessions.clear();
+    tracker.sync();
+    expect(base.shell.counts.at(-1)).toBe(0);
+  });
 });

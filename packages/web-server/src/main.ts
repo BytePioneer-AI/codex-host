@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import { requestRemoteSession } from "@codexhost/desktop-control";
 import { PeerHostManager, createCompositeRemoteCall } from "./peer-host-manager.ts";
 import { registerWebArtifactsAndSharing } from "./artifacts/index.ts";
+import { resolveGroupMemberSidebarMuteDecision } from "./group-sidebar-visibility.ts";
 import { createWebSchedules } from "./schedules.ts";
 import { createWebUiCards } from "./ui-cards-rpc.ts";
 import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
@@ -530,6 +531,7 @@ const notifications = createWebNotificationStack({
   localCredential: LOCAL_CREDENTIAL,
   hostId: () => (cachedRelayHostId ??= relayIdentity(data).id),
   hostName: () => localComputerNameStore.get().localHostname,
+  muteGroupMemberNotifications: () => preferences.muteGroupMemberNotifications(),
 });
 const downloadTickets = new WorkspaceDownloadTickets();
 if (accessTokens !== undefined) {
@@ -983,6 +985,7 @@ const groups = new WebGroups(
         sessions.reconcileSideChatInteractions(threadId);
       }
     },
+    onVisibilityInvalidated: () => notifications.notifyGroupVisibilityChanged(),
   },
 );
 remoteSessions.setPeerQuestionAnsweredHandler(({ hostId, threadId, requestId, turnId, items }) => {
@@ -1001,6 +1004,10 @@ sessions.setHiddenGroupVisibilityProvider(
   () => groups.ensureSidebarVisibility(),
 );
 remoteSessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility());
+notifications.setGroupMemberLookup(async (sessionId) => {
+  const visibility = await groups.ensureSidebarVisibility().catch(() => groups.sidebarVisibility());
+  return resolveGroupMemberSidebarMuteDecision(visibility, sessionId);
+});
 const schedules = createWebSchedules(chHost, events, peerManager);
 const uiCards = createWebUiCards(chHost, events, peerManager);
 for (const r of [groups, schedules, uiCards, displaySettings, settings, notifications])

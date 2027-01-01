@@ -9374,6 +9374,7 @@ it("treats a concurrent CLI group post finishing during finalText() as non-silen
         roomId: room.roomId,
         silent: false,
         failed: false,
+        roomSettled: true,
       });
     });
   } finally {
@@ -9667,6 +9668,7 @@ it("emits a silent notification when finalText() throws without a CLI post, and 
       roomId: room.roomId,
       silent: false,
       failed: false,
+      roomSettled: true,
     });
     expect(diagnosed).toHaveLength(2);
 
@@ -9706,6 +9708,7 @@ it("emits a silent notification when finalText() throws without a CLI post, and 
       roomId: room.roomId,
       silent: false,
       failed: false,
+      roomSettled: true,
     });
 
     // 4. CLI post's #save() rejects after #append() while finalText() throws -> still non-silent.
@@ -9743,6 +9746,7 @@ it("emits a silent notification when finalText() throws without a CLI post, and 
       roomId: room.roomId,
       silent: false,
       failed: false,
+      roomSettled: true,
     });
   } finally {
     await host.close();

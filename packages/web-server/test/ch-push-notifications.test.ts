@@ -12,6 +12,10 @@ import {
   ChPushNotifications,
   type ChPushNotificationOptions,
 } from "../src/ch-push-notifications.ts";
+import {
+  GroupSidebarVisibility,
+  resolveGroupMemberSidebarMuteDecision,
+} from "../src/group-sidebar-visibility.ts";
 import { PushNotifier, type PushMessage } from "../src/push.ts";
 import { DataDir } from "../src/store.ts";
 import { RpcRegistry } from "../src/transport.ts";
@@ -862,4 +866,568 @@ it("passes peer-invariant APNs collapseId for identical events without leaking i
 
   assert.equal(apnsOther.length, 1);
   assert.notEqual(apnsOther[0]?.collapseId, apnsLocal[2]?.collapseId);
+});
+
+it("mutes routine intermediate group member turns across online, Web Push, and APNs while keeping approvals, questions, failures, and settled group summaries (#3441)", async (t) => {
+  const online: PushMessage[] = [];
+  const apnsSent: PushMessage[] = [];
+  let muted = true;
+  const groupMemberIds = new Set(["member/a", "member/b"]);
+  const host = new FakeChChannel();
+  const memberA = host.add("member/a", "/workspace", "Worker A");
+  const memberB = host.add("member/b", "/workspace", "Worker B");
+  const standalone = host.add("solo/1", "/workspace", "Solo Task");
+  const webPushSent: PushMessage[] = [];
+  const push = {
+    subscriptionCount: 1,
+    hasMutedChildSessions: false,
+    async notify(message: PushMessage) {
+      webPushSent.push(message);
+      return 1;
+    },
+  };
+  const notifications = new ChPushNotifications(host.realtime, push, {
+    apns: {
+      hasActiveAlertDevices: true,
+      async notify(message: PushMessage) {
+        apnsSent.push(message);
+        return 1;
+      },
+    },
+    onNotification: (message) => online.push(message),
+    hasListeners: () => true,
+    muteGroupMemberNotifications: () => muted,
+    isGroupMemberSession: (sessionId) => groupMemberIds.has(sessionId),
+  });
+  t.after(() => notifications.close());
+
+  const emit = (event: HostClientUpdate) => {
+    for (const listener of host.listeners) listener(event);
+  };
+
+  // 1. Intermediate group member turn (`roomSettled: false`) is silenced everywhere.
+  memberA.turns = [{ id: "g-turn-1", status: "completed", items: [] }];
+  emit({
+    type: "group-turn-notification",
+    cursor: { epoch: host.epoch, sequence: ++host.sequence },
+    threadId: memberA.id,
+    turnId: "g-turn-1",
+    roomId: "room-team",
+    silent: false,
+    roomSettled: false,
+  });
+  // 2. Standalone routine completion on a group member thread is also silenced.
+  memberB.turns = [{ id: "direct-turn-1", status: "completed", items: [] }];
+  host.changed(memberB.id, "turn/completed");
+  await delay(0);
+
+  assert.equal(online.length, 0);
+  assert.equal(webPushSent.length, 0);
+  assert.equal(apnsSent.length, 0);
+
+  // 3. Approval & question on a group member thread STILL notify across all channels.
+  host.pending = [
+    {
+      threadId: memberA.id,
+      requestId: 501,
+      kind: "approval",
+      interaction: { type: "approval", title: "Approve?", actions: [] },
+      request: { method: "item/commandExecution/requestApproval" },
+    },
+  ];
+  host.changed(memberA.id, "item/commandExecution/requestApproval");
+  await delay(0);
+
+  host.pending = [
+    {
+      threadId: memberB.id,
+      requestId: 502,
+      kind: "question",
+      interaction: { type: "question", title: "Clarify?", questions: [] },
+      request: { method: "item/tool/requestUserInput" },
+    },
+  ];
+  host.changed(memberB.id, "item/tool/requestUserInput");
+  await delay(0);
+  host.pending = [];
+
+  // 4. Failure (`failed: true`) in an intermediate group member turn STILL notifies.
+  memberA.turns.push({ id: "g-turn-fail", status: "failed", items: [] });
+  emit({
+    type: "group-turn-notification",
+    cursor: { epoch: host.epoch, sequence: ++host.sequence },
+    threadId: memberA.id,
+    turnId: "g-turn-fail",
+    roomId: "room-team",
+    silent: false,
+    failed: true,
+    roomSettled: false,
+  });
+  await delay(0);
+
+  // 5. Final settled group summary (`roomSettled: true`) notifies ONCE with roomId.
+  memberB.turns.push({ id: "g-turn-final", status: "completed", items: [] });
+  emit({
+    type: "group-turn-notification",
+    cursor: { epoch: host.epoch, sequence: ++host.sequence },
+    threadId: memberB.id,
+    turnId: "g-turn-final",
+    roomId: "room-team",
+    silent: false,
+    roomSettled: true,
+  });
+  await delay(0);
+
+  // 6. Unrelated normal session still notifies normally.
+  standalone.turns = [{ id: "solo-1", status: "completed", items: [] }];
+  host.changed(standalone.id, "turn/completed");
+  await delay(0);
+
+  const expectedKinds = ["approval", "question", "error", "turn", "turn"];
+  assert.deepEqual(
+    online.map((m) => m.kind),
+    expectedKinds,
+  );
+  assert.deepEqual(
+    webPushSent.map((m) => m.kind),
+    expectedKinds,
+  );
+  assert.deepEqual(
+    apnsSent.map((m) => m.kind),
+    expectedKinds,
+  );
+  assert.equal(online[3]?.roomId, "room-team");
+  assert.equal(online[4]?.sessionId, standalone.id);
+
+  // 7. Turning the mute toggle off restores intermediate group member notifications.
+  muted = false;
+  memberA.turns.push({ id: "g-turn-unmuted", status: "completed", items: [] });
+  emit({
+    type: "group-turn-notification",
+    cursor: { epoch: host.epoch, sequence: ++host.sequence },
+    threadId: memberA.id,
+    turnId: "g-turn-unmuted",
+    roomId: "room-team",
+    silent: false,
+    roomSettled: false,
+  });
+  await delay(0);
+  assert.equal(online.length, 6);
+  assert.equal(webPushSent.length, 6);
+  assert.equal(apnsSent.length, 6);
+
+  // 8. Deferred settlement for an already-delivered unmuted turn must NOT duplicate.
+  emit({
+    type: "group-turn-notification",
+    cursor: { epoch: host.epoch, sequence: ++host.sequence },
+    threadId: memberA.id,
+    turnId: "g-turn-unmuted",
+    roomId: "room-team",
+    silent: false,
+    roomSettled: true,
+  });
+  await delay(0);
+  assert.equal(online.length, 6);
+  assert.equal(webPushSent.length, 6);
+  assert.equal(apnsSent.length, 6);
+
+  // 9. When muted, if memberA finishes publicly (`roomSettled: false`) and trailing memberB
+  // finishes silently, the deferred `roomSettled: true` event releases memberA's summary once.
+  muted = true;
+  memberA.turns.push({ id: "g-turn-deferred", status: "completed", items: [] });
+  emit({
+    type: "group-turn-notification",
+    cursor: { epoch: host.epoch, sequence: ++host.sequence },
+    threadId: memberA.id,
+    turnId: "g-turn-deferred",
+    roomId: "room-team",
+    silent: false,
+    roomSettled: false,
+  });
+  await delay(0);
+  assert.equal(online.length, 6);
+  assert.equal(webPushSent.length, 6);
+  assert.equal(apnsSent.length, 6);
+
+  emit({
+    type: "group-turn-notification",
+    cursor: { epoch: host.epoch, sequence: ++host.sequence },
+    threadId: memberB.id,
+    turnId: "g-turn-silent-tail",
+    roomId: "room-team",
+    silent: true,
+  });
+  emit({
+    type: "group-turn-notification",
+    cursor: { epoch: host.epoch, sequence: ++host.sequence },
+    threadId: memberA.id,
+    turnId: "g-turn-deferred",
+    roomId: "room-team",
+    silent: false,
+    roomSettled: true,
+  });
+  await delay(0);
+  assert.equal(online.length, 7);
+  assert.equal(webPushSent.length, 7);
+  assert.equal(apnsSent.length, 7);
+  assert.equal(online[6]?.kind, "turn");
+  assert.equal(online[6]?.roomId, "room-team");
+  assert.equal(online[6]?.sessionId, memberA.id);
+});
+
+it("delivers exactly one remote-leader settlement push in both push-before-monitor and monitor-before-push orders and drops deferred push when leader wakes another member (#3441)", async (t) => {
+  const peerHostId = "remote-peer:gpu-1";
+  const remoteLeaderRaw = "thr-remote-leader";
+  const remoteLeaderSessionId = remoteSessionId(peerHostId, remoteLeaderRaw);
+  const localWorkerId = "thr-local-worker";
+  const makeRoom = (
+    steerTargets: Array<{ memberId: string; threadId: string; turnId: string }>,
+    pendingWakes: Array<{ memberId: string; count: number }> = [],
+  ) =>
+    ({
+      roomId: "room-mixed-remote-lead",
+      title: "Mixed Remote Lead",
+      defaultCwd: "/workspace",
+      lastSeq: 2,
+      rosterVersion: 1,
+      memoryVersion: 0,
+      humanEpoch: 1,
+      relayPaused: false,
+      pinned: false,
+      allowAgentMentions: true,
+      unmentionedPolicy: "none",
+      leaderMemberId: "m-remote-lead",
+      createdAt: "2027-01-01T00:00:00.000Z",
+      updatedAt: "2027-01-01T00:00:00.000Z",
+      members: [
+        {
+          memberId: "m-local-worker",
+          displayName: "Local Worker",
+          handle: "worker",
+          harnessId: "codex",
+          threadId: localWorkerId,
+          status: "active",
+          cwd: "/workspace",
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          joinedAt: "2027-01-01T00:00:00.000Z",
+        },
+        {
+          memberId: "m-remote-lead",
+          displayName: "Remote Leader",
+          handle: "lead",
+          harnessId: "codex",
+          hostId: peerHostId,
+          threadId: remoteLeaderSessionId,
+          status: "active",
+          cwd: "/remote",
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          joinedAt: "2027-01-01T00:00:00.000Z",
+        },
+      ],
+      steerTargets,
+      pendingWakes,
+    }) as never;
+
+  let currentRoom = makeRoom([
+    { memberId: "m-remote-lead", threadId: remoteLeaderSessionId, turnId: "t-lead-1" },
+  ]);
+  const visibility = new GroupSidebarVisibility(
+    () => true,
+    async () => [currentRoom],
+  );
+  const peerHost = new FakeChChannel();
+  const leaderRow = peerHost.add(remoteLeaderRaw, "/remote", "Remote Leader");
+  const online: PushMessage[] = [];
+  const webPushSent: PushMessage[] = [];
+  const apnsSent: PushMessage[] = [];
+  const watcher = new ChPushNotifications(
+    peerHost.realtime,
+    {
+      subscriptionCount: 1,
+      hasMutedChildSessions: false,
+      async notify(message: PushMessage) {
+        webPushSent.push(message);
+        return 1;
+      },
+    },
+    {
+      apns: {
+        hasActiveAlertDevices: true,
+        async notify(message: PushMessage) {
+          apnsSent.push(message);
+          return 1;
+        },
+      },
+      sessionId: (threadId) => remoteSessionId(peerHostId, threadId),
+      roomId: (roomId) => remoteGroupRoomId(peerHostId, roomId),
+      onNotification: (message) => online.push(message),
+      hasListeners: () => true,
+      muteGroupMemberNotifications: () => true,
+      isGroupMemberSession: async (sessionId) => {
+        const snap = await visibility.ensure();
+        if (snap.deferrableMutedMemberIds?.has(sessionId) === true) return "defer";
+        return snap.mutedMemberIds?.has(sessionId) === true;
+      },
+    },
+  );
+  t.after(() => {
+    watcher.close();
+    visibility.close();
+  });
+
+  // Order 1 (push BEFORE coordinator monitor): room still shows remote leader as sole active steerTarget.
+  leaderRow.turns = [{ id: "t-lead-1", status: "completed", items: [] }];
+  peerHost.changed(remoteLeaderRaw, "turn/completed");
+  await delay(10);
+  assert.equal(online.length, 0, "must defer while remote leader is still active in room snapshot");
+  assert.equal(webPushSent.length, 0);
+  assert.equal(apnsSent.length, 0);
+
+  // Coordinator monitor confirms remote leader finished -> room settles -> deferred push replays ONCE.
+  currentRoom = makeRoom([]);
+  visibility.invalidateLocal();
+  watcher.notifyGroupVisibilityChanged();
+  await delay(10);
+  assert.equal(online.length, 1);
+  assert.equal(webPushSent.length, 1);
+  assert.equal(apnsSent.length, 1);
+  assert.equal(online[0]?.sessionId, remoteLeaderSessionId);
+
+  // Subsequent visibility change must NOT duplicate the already-replayed settlement push.
+  visibility.invalidateLocal();
+  watcher.notifyGroupVisibilityChanged();
+  await delay(10);
+  assert.equal(online.length, 1);
+
+  // Order 2 (coordinator monitor BEFORE push): room is already idle when standalone push arrives -> delivers immediately ONCE.
+  leaderRow.turns.push({ id: "t-lead-2", status: "completed", items: [] });
+  peerHost.changed(remoteLeaderRaw, "turn/completed");
+  await delay(10);
+  assert.equal(online.length, 2);
+  assert.equal(webPushSent.length, 2);
+  assert.equal(apnsSent.length, 2);
+  visibility.invalidateLocal();
+  watcher.notifyGroupVisibilityChanged();
+  await delay(10);
+  assert.equal(online.length, 2);
+
+  // Delegation case (push BEFORE monitor, then leader wakes local worker): deferred push must be DROPPED and never resurrect on later settle.
+  currentRoom = makeRoom([
+    { memberId: "m-remote-lead", threadId: remoteLeaderSessionId, turnId: "t-lead-3" },
+  ]);
+  visibility.invalidateLocal();
+  leaderRow.turns.push({ id: "t-lead-3", status: "completed", items: [] });
+  peerHost.changed(remoteLeaderRaw, "turn/completed");
+  await delay(10);
+  assert.equal(online.length, 2);
+
+  // Monitor reads @worker mention and activates local worker -> room is active with another member, so remote leader's deferred push is discarded.
+  currentRoom = makeRoom([
+    { memberId: "m-local-worker", threadId: localWorkerId, turnId: "t-worker-1" },
+  ]);
+  visibility.invalidateLocal();
+  watcher.notifyGroupVisibilityChanged();
+  await delay(10);
+  assert.equal(online.length, 2);
+
+  // When local worker finishes later and room becomes idle, discarded remote-leader turn t-lead-3 must NOT fire.
+  currentRoom = makeRoom([]);
+  visibility.invalidateLocal();
+  watcher.notifyGroupVisibilityChanged();
+  await delay(10);
+  assert.equal(online.length, 2);
+  assert.equal(webPushSent.length, 2);
+  assert.equal(apnsSent.length, 2);
+});
+
+it("does not let slow delivery block another room's deferred recheck and retries after transient visibility failure (#3441)", async (t) => {
+  const peerHostId = "remote-peer:gpu-2";
+  const leadARaw = "thr-lead-a";
+  const leadBRaw = "thr-lead-b";
+  const leadASession = remoteSessionId(peerHostId, leadARaw);
+  const leadBSession = remoteSessionId(peerHostId, leadBRaw);
+  let releaseRoomADelivery!: () => void;
+  const roomADeliveryBlocker = new Promise<void>((resolve) => {
+    releaseRoomADelivery = resolve;
+  });
+  let stateA: "defer" | "defer-stale" | boolean = "defer";
+  let stateB: "defer" | "defer-stale" | boolean = "defer";
+  const peerHost = new FakeChChannel();
+  const rowA = peerHost.add(leadARaw, "/remote", "Lead A");
+  const rowB = peerHost.add(leadBRaw, "/remote", "Lead B");
+  const delivered: string[] = [];
+  const watcher = new ChPushNotifications(
+    peerHost.realtime,
+    {
+      subscriptionCount: 1,
+      hasMutedChildSessions: false,
+      async notify(message: PushMessage) {
+        if (message.sessionId === leadASession) await roomADeliveryBlocker;
+        delivered.push(message.sessionId);
+        return 1;
+      },
+    },
+    {
+      sessionId: (threadId) => remoteSessionId(peerHostId, threadId),
+      roomId: (roomId) => remoteGroupRoomId(peerHostId, roomId),
+      hasListeners: () => false,
+      muteGroupMemberNotifications: () => true,
+      deferredRetryBaseMs: 15,
+      isGroupMemberSession: (sessionId) => (sessionId === leadASession ? stateA : stateB),
+    },
+  );
+  t.after(() => watcher.close());
+
+  // Both Room A and Room B defer their remote leader completions.
+  rowA.turns = [{ id: "t-a-1", status: "completed", items: [] }];
+  rowB.turns = [{ id: "t-b-1", status: "completed", items: [] }];
+  peerHost.changed(leadARaw, "turn/completed");
+  peerHost.changed(leadBRaw, "turn/completed");
+  await delay(10);
+  assert.deepEqual(delivered, []);
+
+  // Room A settles (starts slow Web Push delivery) while Room B wakes a worker (hard muted -> must drop B immediately!).
+  stateA = false;
+  stateB = true;
+  watcher.notifyGroupVisibilityChanged();
+  await delay(10);
+
+  // Room B then settles BEFORE Room A's slow delivery finishes -> B was already dropped, so B must NOT fire!
+  stateB = false;
+  watcher.notifyGroupVisibilityChanged();
+  await delay(10);
+  releaseRoomADelivery();
+  await delay(10);
+  assert.deepEqual(delivered, [leadASession]);
+
+  // Transient visibility read failure ("defer-stale") schedules bounded retry and delivers once read recovers.
+  stateA = "defer-stale";
+  rowA.turns.push({ id: "t-a-2", status: "completed", items: [] });
+  peerHost.changed(leadARaw, "turn/completed");
+  await delay(5);
+  assert.deepEqual(delivered, [leadASession]);
+  stateA = false;
+  await delay(40);
+  assert.deepEqual(delivered, [leadASession, leadASession]);
+});
+
+it("defers stale hard-muted snapshots on transient visibility failure so a settled remote leader replays while hard-muted workers stay dropped (#3441)", async (t) => {
+  const peerHostId = "remote-peer:gpu-3";
+  const leadRaw = "thr-remote-lead";
+  const workerRaw = "thr-remote-worker";
+  const leadSession = remoteSessionId(peerHostId, leadRaw);
+  const workerSession = remoteSessionId(peerHostId, workerRaw);
+
+  const makeRoom = (steerTargets: Array<{ memberId: string; threadId: string; turnId: string }>) =>
+    ({
+      roomId: "room-stale-mixed",
+      title: "Mixed Stale Room",
+      status: "active",
+      leaderMemberId: "m-lead",
+      createdAt: "2027-01-01T00:00:00.000Z",
+      updatedAt: "2027-01-01T00:00:00.000Z",
+      rosterVersion: 1,
+      lastSeq: 1,
+      members: [
+        {
+          memberId: "m-lead",
+          alias: "Lead",
+          threadId: leadSession,
+          hostId: peerHostId,
+          harnessId: "codex",
+          status: "active",
+          showInSidebar: false,
+          cwd: "/remote",
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          joinedAt: "2027-01-01T00:00:00.000Z",
+        },
+        {
+          memberId: "m-worker",
+          alias: "Worker",
+          threadId: workerSession,
+          hostId: peerHostId,
+          harnessId: "codex",
+          status: "active",
+          showInSidebar: false,
+          cwd: "/remote",
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          joinedAt: "2027-01-01T00:00:00.000Z",
+        },
+      ],
+      steerTargets,
+      pendingWakes: [],
+    }) as never;
+
+  let failReads = false;
+  // Initially BOTH leader and worker are active -> leader is hard-muted (NOT in deferrableMutedMemberIds).
+  let currentRoom = makeRoom([
+    { memberId: "m-lead", threadId: leadSession, turnId: "t-lead-1" },
+    { memberId: "m-worker", threadId: workerSession, turnId: "t-worker-1" },
+  ]);
+  let watcher: ChPushNotifications | undefined;
+  const visibility = new GroupSidebarVisibility(
+    () => true,
+    async () => {
+      if (failReads) throw new Error("transient groups/list failure");
+      return [currentRoom];
+    },
+    () => watcher?.notifyGroupVisibilityChanged(),
+  );
+  // Warm cache with mixed active room (both leader and worker hard-muted).
+  const initialSnap = await visibility.ensure();
+  assert.equal(initialSnap.mutedMemberIds?.has(leadSession), true);
+  assert.equal(initialSnap.deferrableMutedMemberIds?.has(leadSession) ?? false, false);
+  assert.equal(initialSnap.mutedMemberIds?.has(workerSession), true);
+
+  const peerHost = new FakeChChannel();
+  const leadRow = peerHost.add(leadRaw, "/remote", "Remote Lead");
+  const workerRow = peerHost.add(workerRaw, "/remote", "Remote Worker");
+  const delivered: string[] = [];
+  watcher = new ChPushNotifications(
+    peerHost.realtime,
+    {
+      subscriptionCount: 1,
+      hasMutedChildSessions: false,
+      async notify(message: PushMessage) {
+        delivered.push(message.sessionId);
+        return 1;
+      },
+    },
+    {
+      sessionId: (threadId) => remoteSessionId(peerHostId, threadId),
+      roomId: (roomId) => remoteGroupRoomId(peerHostId, roomId),
+      hasListeners: () => false,
+      muteGroupMemberNotifications: () => true,
+      deferredRetryBaseMs: 20,
+      isGroupMemberSession: async (sessionId) => {
+        const snap = await visibility.ensure().catch(() => visibility.snapshot());
+        return resolveGroupMemberSidebarMuteDecision(snap, sessionId);
+      },
+    },
+  );
+  t.after(() => {
+    watcher.close();
+    visibility.close();
+  });
+
+  // Room settles and invalidates cache, while the first groups/list read transiently fails.
+  currentRoom = makeRoom([]);
+  failReads = true;
+  visibility.invalidateLocal();
+
+  leadRow.turns = [{ id: "t-lead-1", status: "completed", items: [] }];
+  workerRow.turns = [{ id: "t-worker-1", status: "completed", items: [] }];
+  peerHost.changed(leadRaw, "turn/completed");
+  peerHost.changed(workerRaw, "turn/completed");
+  await delay(10);
+  assert.deepEqual(delivered, [], "must hold stale muted notifications until visibility recovers");
+
+  // Visibility read recovers -> settled remote leader replays ONCE while hard-muted worker stays dropped!
+  failReads = false;
+  await delay(50);
+  assert.deepEqual(delivered, [leadSession]);
 });

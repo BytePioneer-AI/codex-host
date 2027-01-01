@@ -15,6 +15,11 @@ import type { HarnessPermissionModeId } from "@codexhost/shared-contracts";
 import { decodeQwenCodePermissionModeId } from "./permission-modes.js";
 import { resolveQwenCodeExecutable } from "./command.js";
 import { qwenCodeToolKind } from "./qwen-tool-output.js";
+import {
+  parseQwenCodeInitCommands,
+  parseQwenCodeSupportedCommandsResponse,
+  type QwenCodeLiveCommandsSnapshot,
+} from "./slash-commands.js";
 
 type QwenSdk = typeof QwenSdkModule;
 let sdk: Promise<QwenSdk> | undefined;
@@ -59,7 +64,8 @@ export type QwenCodeTransportEvent =
       status?: "completed" | "failed";
     }
   | { type: "usage"; metadata: Record<string, unknown> }
-  | { type: "compaction.boundary"; preTokens?: number };
+  | { type: "compaction.boundary"; preTokens?: number }
+  | { type: "commands.update"; snapshot: QwenCodeLiveCommandsSnapshot };
 
 export interface QwenCodePermissionRequest {
   toolName: string;
@@ -77,6 +83,7 @@ export interface QwenCodeSdkTransportOptions {
   environment?: NodeJS.ProcessEnv;
   commandTimeoutMs?: number;
   onFault?: (error: QwenCodeTransportError) => void;
+  onCommandsUpdate?: (snapshot: QwenCodeLiveCommandsSnapshot) => void;
   queryFactory?: typeof query;
 }
 
@@ -91,6 +98,7 @@ export interface QwenCodeOpenResult {
   sessionId: string;
   models: unknown;
   resumed: boolean;
+  liveCommands?: QwenCodeLiveCommandsSnapshot;
 }
 
 interface ActiveTurn {
@@ -233,6 +241,7 @@ export class QwenCodeSdkTransport {
   #closed = false;
   #failure: QwenCodeTransportError | null = null;
   #input: PushableInput | null = null;
+  #liveCommands: QwenCodeLiveCommandsSnapshot | null = null;
   #modelId: string | undefined;
   #onStartupFault: (() => void) | null = null;
   #query: Query | null = null;
@@ -258,10 +267,18 @@ export class QwenCodeSdkTransport {
 
   async open(input: QwenCodeOpenInput): Promise<QwenCodeOpenResult> {
     await this.#start(input);
+    const models = await this.#models();
+    if (!this.#liveCommands) {
+      const supported = await this.#supportedCommands();
+      if (supported && !this.#liveCommands) {
+        this.#liveCommands = supported;
+      }
+    }
     return {
       sessionId: this.sessionId,
-      models: await this.#models(),
+      models,
       resumed: input.kind === "resume",
+      ...(this.#liveCommands ? { liveCommands: this.#liveCommands } : {}),
     };
   }
 
@@ -527,6 +544,15 @@ export class QwenCodeSdkTransport {
     return { currentModelId, availableModels };
   }
 
+  async #supportedCommands(): Promise<QwenCodeLiveCommandsSnapshot | null> {
+    if (this.#failure || this.#closed) return null;
+    const session = this.#query;
+    if (!session || typeof session.supportedCommands !== "function") return null;
+    const response = await session.supportedCommands().catch(() => null);
+    if (this.#failure) throw this.#failure;
+    return parseQwenCodeSupportedCommandsResponse(response);
+  }
+
   async #consume(session: Query, api: QwenSdk): Promise<void> {
     try {
       for await (const message of session) this.#message(message, api);
@@ -550,6 +576,13 @@ export class QwenCodeSdkTransport {
     } = api;
     if (isSDKSystemMessage(message)) {
       if (message.model) this.#modelId = message.model;
+      if (message.subtype === "init") {
+        const snapshot = parseQwenCodeInitCommands(message);
+        if (snapshot) {
+          this.#liveCommands = snapshot;
+          this.#options.onCommandsUpdate?.(snapshot);
+        }
+      }
       if (
         this.#active &&
         (message.subtype === "compact_boundary" || message.compact_metadata !== undefined)

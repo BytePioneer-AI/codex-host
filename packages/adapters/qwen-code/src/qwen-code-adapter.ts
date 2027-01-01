@@ -49,7 +49,6 @@ import {
   type TurnSteerCommand,
 } from "@codexhost/harness-adapter";
 import {
-  harnessCommandCatalogSchema,
   harnessIdSchema,
   harnessPermissionModeIdSchema,
   hostInteractionIdSchema,
@@ -96,6 +95,14 @@ import {
 } from "./qwen-tool-output.js";
 import { combineUsage, usageFromMetadata } from "./qwen-usage.js";
 import { createQwenCodeAuth, type QwenCodeAuthController } from "./qwen-auth.js";
+import {
+  QWEN_CODE_COMMAND_CATALOG,
+  QWEN_CODE_COMPRESS_COMMAND_ID,
+  QwenCodeSessionCommandCatalog,
+  type QwenCodeLiveCommandsSnapshot,
+} from "./slash-commands.js";
+
+export { QWEN_CODE_COMMAND_CATALOG, QWEN_CODE_COMPRESS_COMMAND_ID } from "./slash-commands.js";
 
 export interface QwenCodeAdapterOptions {
   command?: string;
@@ -159,20 +166,6 @@ interface ActiveTurn {
   completion: Promise<void>;
   resolveCompletion(): void;
 }
-
-export const QWEN_CODE_COMPRESS_COMMAND_ID = "qwen.compress";
-
-export const QWEN_CODE_COMMAND_CATALOG: HarnessCommandCatalog = harnessCommandCatalogSchema.parse({
-  commands: [
-    {
-      id: QWEN_CODE_COMPRESS_COMMAND_ID,
-      invocation: "/compress",
-      label: "Compress",
-      description: "Compress conversation context by replacing history with a summary.",
-      argumentMode: "text",
-    },
-  ],
-});
 
 type SessionPhase = "open" | "closing" | "closed" | "faulted";
 
@@ -289,6 +282,7 @@ class QwenCodeHarnessSession implements HarnessSession {
   readonly outputs: AsyncIterable<HarnessOutput>;
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
   readonly #closeTimeoutMs: number;
+  readonly #commandCatalog = new QwenCodeSessionCommandCatalog();
   readonly #cwd: string;
   #modelState: QwenCodeModelState;
   readonly #onClosed: () => void;
@@ -316,6 +310,7 @@ class QwenCodeHarnessSession implements HarnessSession {
       turnCount: number;
       initialUsage?: HostUsage | null;
       initialPermissionModeId: HarnessPermissionModeId;
+      initialLiveCommands?: QwenCodeLiveCommandsSnapshot | null;
       randomUUID: () => string;
       toolOutputLimit: number;
     },
@@ -340,16 +335,24 @@ class QwenCodeHarnessSession implements HarnessSession {
     this.initialState = this.#state;
     this.#snapshot = { turns: options.history, state: this.#state };
     this.outputs = this.#channel.outputs;
+    if (options.initialLiveCommands) {
+      this.#commandCatalog.update(options.initialLiveCommands);
+    }
     this.commands = {
       staticCatalog: QWEN_CODE_COMMAND_CATALOG,
       list: async () => {
         if (this.#phase !== "open") {
           return { ok: false, error: invalidState("Qwen Code Session is not open") };
         }
-        return { ok: true, value: QWEN_CODE_COMMAND_CATALOG };
+        return { ok: true, value: this.#commandCatalog.catalog };
       },
       execute: (command) => this.#executeCommand(command),
     };
+  }
+
+  updateLiveCommands(snapshot: QwenCodeLiveCommandsSnapshot): void {
+    if (this.#phase !== "open") return;
+    this.#commandCatalog.update(snapshot);
   }
 
   async readSnapshot(): Promise<HarnessResult<HostThreadSnapshot>> {
@@ -418,7 +421,37 @@ class QwenCodeHarnessSession implements HarnessSession {
     if (this.#phase !== "open") {
       return { ok: false, error: invalidState("Qwen Code Session is not open") };
     }
-    if (command.commandId !== QWEN_CODE_COMPRESS_COMMAND_ID) {
+    const args = command.arguments ?? {};
+    const hasValidTextArgs =
+      !Object.keys(args).some((key) => key !== "text") &&
+      (args.text === undefined || typeof args.text === "string");
+    if (command.commandId === QWEN_CODE_COMPRESS_COMMAND_ID) {
+      if (!hasValidTextArgs) {
+        return {
+          ok: false,
+          error: {
+            code: "invalidRequest",
+            message: "Invalid Qwen Code compress command arguments",
+            retryable: false,
+          },
+        };
+      }
+      const focus = typeof args.text === "string" ? args.text.trim() : "";
+      const text = focus ? `/compress ${focus}` : "/compress";
+      return this.#startTextTurn(
+        {
+          type: "turn.start",
+          turnId: command.turnId,
+          input: [{ type: "text", text }],
+        },
+        true,
+      );
+    }
+    const dynamicPrompt = this.#commandCatalog.promptFor(
+      command.commandId,
+      typeof args.text === "string" ? args.text : undefined,
+    );
+    if (dynamicPrompt === null) {
       return {
         ok: false,
         error: {
@@ -428,29 +461,23 @@ class QwenCodeHarnessSession implements HarnessSession {
         },
       };
     }
-    const args = command.arguments ?? {};
-    if (
-      Object.keys(args).some((key) => key !== "text") ||
-      (args.text !== undefined && typeof args.text !== "string")
-    ) {
+    if (!hasValidTextArgs) {
       return {
         ok: false,
         error: {
           code: "invalidRequest",
-          message: "Invalid Qwen Code compress command arguments",
+          message: `Invalid Qwen Code command '${command.commandId}' arguments`,
           retryable: false,
         },
       };
     }
-    const focus = typeof args.text === "string" ? args.text.trim() : "";
-    const text = focus ? `/compress ${focus}` : "/compress";
     return this.#startTextTurn(
       {
         type: "turn.start",
         turnId: command.turnId,
-        input: [{ type: "text", text }],
+        input: [{ type: "text", text: dynamicPrompt }],
       },
-      true,
+      false,
     );
   }
 
@@ -722,6 +749,10 @@ class QwenCodeHarnessSession implements HarnessSession {
 
   #handleEvent(active: ActiveTurn, event: QwenCodeTransportEvent): void {
     if (this.#active !== active || this.#phase !== "open") return;
+    if (event.type === "commands.update") {
+      this.updateLiveCommands(event.snapshot);
+      return;
+    }
     if (event.type === "usage") {
       const usage = usageFromMetadata(event.metadata);
       if (usage) this.#publishUsage(usage, active.command.turnId);
@@ -1032,7 +1063,8 @@ export class QwenCodeAdapter implements HarnessAdapter {
   readonly harnessId: HarnessId = qwenCodeHarnessId;
   readonly auth: HarnessAuthCapability;
   readonly #auth: QwenCodeAuthController;
-  readonly commandCatalog = QWEN_CODE_COMMAND_CATALOG;
+  readonly liveCommandCatalog = true;
+  readonly commandCatalog: HarnessCommandCatalog = QWEN_CODE_COMMAND_CATALOG;
   readonly #closeTimeoutMs: number;
   readonly #dependencies: QwenCodeAdapterDependencies;
   readonly #environment: NodeJS.ProcessEnv | undefined;
@@ -1212,11 +1244,16 @@ export class QwenCodeAdapter implements HarnessAdapter {
     }
     let session: QwenCodeHarnessSession | null = null;
     let pendingTransportFault: QwenCodeTransportError | null = null;
+    let pendingLiveCommands: QwenCodeLiveCommandsSnapshot | null = null;
     const transport = this.#dependencies.createTransport({
       cwd,
       onFault: (error) => {
         if (session) session.handleTransportFault(error);
         else pendingTransportFault ??= error;
+      },
+      onCommandsUpdate: (snapshot) => {
+        if (session) session.updateLiveCommands(snapshot);
+        else pendingLiveCommands = snapshot;
       },
       ...(sessionEnvironment ? { environment: sessionEnvironment } : {}),
     });
@@ -1289,6 +1326,7 @@ export class QwenCodeAdapter implements HarnessAdapter {
               : 0,
           initialUsage,
           initialPermissionModeId,
+          initialLiveCommands: pendingLiveCommands ?? opened.liveCommands ?? null,
           randomUUID: this.#dependencies.randomUUID,
           toolOutputLimit: this.#toolOutputLimit,
         },

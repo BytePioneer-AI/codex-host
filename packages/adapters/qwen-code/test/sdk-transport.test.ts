@@ -772,4 +772,45 @@ describe("QwenCodeSdkTransport", () => {
     expect((options?.abortController as AbortController | undefined)?.signal.aborted).toBe(true);
     await expect(pendingInput).rejects.toThrow("Qwen Code SDK input closed");
   });
+
+  it("loads live commands from supportedCommands() on open and updates from system.init", async () => {
+    const query = Object.assign(new FakeQuery(), {
+      supportedCommands: vi.fn(async () => ({
+        subtype: "supported_commands",
+        commands: ["compress", "help", "init"],
+      })),
+    });
+    const updates: unknown[] = [];
+    const transport = new QwenCodeSdkTransport({
+      cwd: process.cwd(),
+      command: process.execPath,
+      onCommandsUpdate: (snapshot) => updates.push(snapshot),
+      queryFactory: (() => query as unknown as Query) as unknown as typeof sdkQuery,
+    });
+
+    const opened = await transport.open({ kind: "create", permissionMode: "default" as never });
+    expect(opened.liveCommands?.commands).toEqual([
+      { name: "compress" },
+      { name: "help" },
+      { name: "init" },
+    ]);
+
+    query.emit({
+      type: "system",
+      subtype: "init",
+      uuid: "init-1",
+      session_id: opened.sessionId,
+      model: "qwen-max",
+      slash_commands: ["compress", "/review", "my-skill"],
+      skills: ["my-skill"],
+    } as SDKMessage);
+
+    await vi.waitFor(() => expect(updates).toHaveLength(1));
+    expect(updates[0]).toEqual({
+      commands: [{ name: "compress" }, { name: "review" }, { name: "my-skill" }],
+      skillNames: new Set(["my-skill"]),
+    });
+
+    await transport.close();
+  });
 });

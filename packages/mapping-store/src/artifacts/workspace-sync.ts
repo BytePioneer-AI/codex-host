@@ -805,10 +805,13 @@ export async function syncArtifactWorkspaceIfArtifactAhead(
     });
 
     if (state === "diverged") return "diverged";
-    if (state !== "artifact_ahead" && state !== "missing") return "skipped";
-
-    const artifactBuf = await ctx.cas.readAll(artifactSha256);
-    writeDiskFileAtomic(target, artifactBuf);
+    const shouldWrite = state === "artifact_ahead" || state === "missing";
+    if (shouldWrite) {
+      writeDiskFileAtomic(target, await ctx.cas.readAll(artifactSha256));
+    } else if (state !== "synced" || artifact.workspace_sync_sha256 === artifactSha256) {
+      return "skipped";
+    }
+    // Updating from the bound file itself also establishes a new common base.
     ctx.db
       .prepare(
         `UPDATE artifacts
@@ -818,7 +821,7 @@ export async function syncArtifactWorkspaceIfArtifactAhead(
       .run(artifactSha256, artifact.id);
 
     await ctx.cas.shareWorkspaceSnapshot(artifactSha256, target.absPath);
-    return "pushed";
+    return shouldWrite ? "pushed" : "skipped";
   } catch {
     return "skipped";
   }

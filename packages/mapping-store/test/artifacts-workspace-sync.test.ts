@@ -457,6 +457,17 @@ describe("Workspace sync allowlist, auto two-way sync, backup protection, and de
       });
       expect(await store.syncWorkspaceIfArtifactAhead(doc.artifact.id)).toBe("diverged");
       expect(await readFile(localPath, "utf8")).toBe("# external IDE edit\n");
+
+      // An agent can update from the bound file itself. The matching contents
+      // become the new sync base, so the next editor save can be pulled safely.
+      await writeFile(localPath, "# v3 from artifact\n");
+      expect(await store.syncWorkspaceIfArtifactAhead(doc.artifact.id)).toBe("skipped");
+      await writeFile(localPath, "# v4 from disk\n");
+      const pulled = await store.syncWorkspaceIfDiskAhead(doc.artifact.id);
+      expect(pulled?.version.version).toBe(4);
+      expect((await store.readFile({ artifactId: doc.artifact.id })).content).toBe(
+        "# v4 from disk\n",
+      );
     } finally {
       store.close();
     }

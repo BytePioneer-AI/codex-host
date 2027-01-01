@@ -119,18 +119,16 @@ export class ArtifactCasStore {
       const file = await open(temp, constants.O_RDONLY | constants.O_NOFOLLOW);
       try {
         const snapshot = await file.stat();
-        if (!snapshot.isFile() || snapshot.size !== blob.size) return;
-        if (
-          createHash("sha256")
-            .update(await file.readFile())
-            .digest("hex") !== sha256
-        )
-          return;
+        if (!snapshot.isFile() || snapshot.ino === info.ino || snapshot.size !== blob.size) return;
         await file.chmod(0o600);
         if (process.platform === "darwin") {
           // clonefile also copies extended attributes. Keep only file content in the CAS.
           await execFileAsync("/usr/bin/xattr", ["-c", temp]);
         }
+        const digest = createHash("sha256")
+          .update(await file.readFile())
+          .digest("hex");
+        if (digest !== sha256) return;
         await file.sync();
       } finally {
         await file.close();

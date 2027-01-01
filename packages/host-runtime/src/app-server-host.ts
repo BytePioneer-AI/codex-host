@@ -2294,6 +2294,8 @@ export class AppServerHost {
             unsubscribeClientRequests();
           };
         })();
+    const liveIds = () =>
+      [...this.#activeOfficialTurns.keys()].filter((id) => this.#hasLiveActiveOfficialTurn(id));
     this.#delegationApi = sharedDelegationRegistration(
       {
         listHarnesses: () =>
@@ -2348,6 +2350,7 @@ export class AppServerHost {
         read: (input) => this.#waitForPlugins().then(() => this.#delegationCoordinator.read(input)),
         exportThread: (input: ThreadExportInput) =>
           this.#waitForPlugins().then(() => this.#delegationCoordinator.exportThread(input)),
+        liveGroupNativeThreadIds: liveIds,
         ...(!groupProxy
           ? uiCardsBridge.createHostDelegationSubsystemApis({
               groups: this.#groups,
@@ -2357,10 +2360,7 @@ export class AppServerHost {
               artifacts: this.#artifactsHost.service,
               repository: this.#repository,
               delegationCoordinator: this.#delegationCoordinator,
-              activeNativeThreadIds: () =>
-                [...this.#activeOfficialTurns.keys()].filter((id) =>
-                  this.#hasLiveActiveOfficialTurn(id),
-                ),
+              activeNativeThreadIds: liveIds,
               isScheduleOriginatedTurn: (threadId) => this.isScheduleOriginatedTurn(threadId),
               diagnose: (error) => this.#diagnose(error),
             })

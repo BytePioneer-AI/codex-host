@@ -62,6 +62,7 @@ import { resolveCliTextInput } from "./delegation-cli-text-input.js";
 import { DelegationControlError, type DelegationCallerAuthContext } from "./delegation-types.js";
 import { LOCAL_CLI_CLIENT_NAME } from "./external-clients.js";
 import type { GroupRoomHost } from "./group-room-host.js";
+import type { DelegationControlRegistration } from "./delegation-types.js";
 
 export const GROUP_CLI_LIST = "/v1/group/list";
 export const GROUP_CLI_CREATE = "/v1/group/create";
@@ -94,6 +95,29 @@ export type GroupCliApi = Pick<
 };
 
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
+
+export function registeredGroupApi(
+  registrations: ReadonlySet<DelegationControlRegistration>,
+  preferred?: GroupCliApi,
+): GroupCliApi | undefined {
+  const groups =
+    preferred ?? [...registrations].find((registration) => registration.groups)?.groups;
+  if (!groups) return undefined;
+  // A single room backend may serve several Desktop connections. Pending turns
+  // are not an identity source, and the same live turn can be observed twice.
+  return {
+    ...groups,
+    activeNativeThreadIds: () => {
+      const ids = new Set<string>();
+      for (const entry of registrations) {
+        const live =
+          entry.liveGroupNativeThreadIds?.() ?? entry.groups?.activeNativeThreadIds() ?? [];
+        for (const id of live) ids.add(id);
+      }
+      return [...ids];
+    },
+  };
+}
 
 function normalizeGroupThreadId(raw: string): HostThreadId {
   const prefix = "codex://threads/";
@@ -142,6 +166,7 @@ function resolveAgentThreadId(
             : action === "read"
               ? "Multiple native Codex Threads are active; group read requires an unambiguous Thread identity"
               : "Multiple native Codex Threads are active; group memory requires an unambiguous Thread identity",
+        { reason: "ambiguous_thread" },
       );
     }
     if (activeNative.length === 1 && activeNative[0] === callerThreadId) {
@@ -158,6 +183,7 @@ function resolveAgentThreadId(
           : action === "read"
             ? "Group reading from a managed session requires an active Thread identity"
             : "Group memory access from a managed session requires an active Thread identity",
+      { reason: "unbound_thread" },
     );
   }
   return threadId;

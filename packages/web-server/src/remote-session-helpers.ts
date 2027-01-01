@@ -5,7 +5,7 @@ import {
   threadRoleSnapshotSchema,
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
-import type { ChThread } from "./ch-thread-view.ts";
+import type { ChThread, ChThreadWire } from "./ch-thread-types.ts";
 import { relatedThreadRequestOf } from "./related-threads-request.ts";
 import { remoteThreadRowSchema as rowSchema } from "./remote-session-history.ts";
 import { RpcError } from "./transport.ts";
@@ -146,7 +146,7 @@ export function shouldFetchRemoteUsage(
 }
 
 export function peerThreadRow(
-  row: ChThread,
+  row: ChThreadWire,
   previous?: {
     readonly row: ChThread;
     readonly peerRoleRevision?: number;
@@ -156,6 +156,7 @@ export function peerThreadRow(
   catalogRevision = Infinity,
 ): ChThread {
   const { roleSnapshot, ...thread } = row;
+  const explicitClear = roleSnapshot === null;
   const parsed = threadRoleSnapshotSchema.safeParse(roleSnapshot);
   const confirmedRole = previous?.row.roleSnapshot;
   const priorNewer = previous !== undefined && (previous.peerRoleRevision ?? 0) > catalogRevision;
@@ -165,7 +166,7 @@ export function peerThreadRow(
       : (confirmedRole ?? (parsed.success ? parsed.data : undefined))
     : parsed.success
       ? parsed.data
-      : previous?.roleCleared
+      : explicitClear || previous?.roleCleared
         ? undefined
         : confirmedRole;
   return {
@@ -177,6 +178,49 @@ export function peerThreadRow(
         : thread.status,
     ...(role === undefined ? {} : { roleSnapshot: role }),
   };
+}
+
+export function applyPeerInspectedRole<
+  TEntry extends {
+    row: ChThread;
+    roleCleared?: boolean;
+    peerRoleRevision?: number;
+  },
+>(
+  entry: TEntry,
+  roleSnapshot: ThreadRoleSnapshot | null | undefined,
+  nextDetailRevision: () => number,
+): void {
+  if (!entry.row.roleSnapshot && roleSnapshot) {
+    entry.row.roleSnapshot = roleSnapshot;
+    delete entry.roleCleared;
+    entry.peerRoleRevision = nextDetailRevision();
+  } else if (roleSnapshot === null && entry.row.roleSnapshot) {
+    delete entry.row.roleSnapshot;
+    entry.roleCleared = true;
+    entry.peerRoleRevision = nextDetailRevision();
+  }
+}
+
+export function applyPeerSnapshotRow<
+  TEntry extends {
+    row: ChThread;
+    roleCleared?: boolean;
+    peerRoleRevision?: number;
+    peerDetailRevision?: number;
+  },
+>(entry: TEntry, snapshotRow: ChThreadWire, detailRevision: number): void {
+  const explicitClear = snapshotRow.roleSnapshot === null;
+  const hadRole = entry.row.roleSnapshot !== undefined;
+  entry.row = peerThreadRow(snapshotRow, entry);
+  entry.peerDetailRevision = detailRevision;
+  if (entry.row.roleSnapshot) {
+    delete entry.roleCleared;
+    entry.peerRoleRevision = detailRevision;
+  } else if (explicitClear) {
+    entry.roleCleared = true;
+    if (hadRole) entry.peerRoleRevision = detailRevision;
+  }
 }
 
 export const REMOTE_READ_PROJECTION_KEYS: ReadonlySet<string> = new Set([

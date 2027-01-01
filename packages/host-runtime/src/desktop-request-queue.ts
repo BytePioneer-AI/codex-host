@@ -2,6 +2,7 @@ import type { JsonRpcRequest } from "@codexhost/protocol-core";
 import {
   DESKTOP_PROJECT_SYNC_METHOD,
   EXTERNAL_SIDE_CHAT_DELETE_METHOD,
+  ROLES_SET_THREAD_METHOD,
 } from "@codexhost/shared-contracts";
 
 /** Client requests sharing the Desktop Thread's write order. */
@@ -9,6 +10,7 @@ export const serializedThreadMethods = new Set([
   "thread/delete",
   "thread/inject_items",
   EXTERNAL_SIDE_CHAT_DELETE_METHOD,
+  ROLES_SET_THREAD_METHOD,
   "thread/archive",
   "thread/unarchive",
   "codexhost/thread/model/select",

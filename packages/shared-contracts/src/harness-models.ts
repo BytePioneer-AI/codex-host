@@ -468,7 +468,7 @@ const codexThreadInspectionSchema = z.object({
   history: harnessHistoryCapabilitiesSchema.optional(),
   supportsThreadReferences: z.literal(true).optional(),
   handoff: threadHandoffMetadataSchema.optional(),
-  roleSnapshot: threadRoleSnapshotSchema.optional(),
+  roleSnapshot: threadRoleSnapshotSchema.nullable().optional(),
   nativeSessionRef: z.never().optional(),
 });
 
@@ -487,7 +487,7 @@ const externalThreadInspectionSchema = z.object({
   nativeAutoTitle: z.literal(true).optional(),
   usage: threadUsageSnapshotSchema.optional(),
   handoff: threadHandoffMetadataSchema.optional(),
-  roleSnapshot: threadRoleSnapshotSchema.optional(),
+  roleSnapshot: threadRoleSnapshotSchema.nullable().optional(),
   nativeSessionRef: z.never().optional(),
   locked: z.literal(true),
 });

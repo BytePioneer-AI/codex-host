@@ -23,9 +23,14 @@ export class RoleCompactionTracker {
   readonly #overrides = new Map<string, { readonly envelope: string; readonly fresh: boolean }>();
   readonly #maxEntries: number;
   #nextToken = 0;
+  #onOverrideCleared: ((threadId: string) => void) | undefined;
 
   constructor(maxEntries = 1024) {
     this.#maxEntries = maxEntries;
+  }
+
+  bindOverrideClearHandler(handler: (threadId: string) => void): void {
+    this.#onOverrideCleared = handler;
   }
 
   mark(threadId: string, override?: { readonly envelope: string; readonly fresh: boolean }): void {
@@ -34,8 +39,6 @@ export class RoleCompactionTracker {
     this.#tokens.set(threadId, ++this.#nextToken);
     if (override !== undefined) {
       this.#overrides.set(threadId, override);
-    } else {
-      this.#overrides.delete(threadId);
     }
     while (this.#tokens.size > this.#maxEntries) {
       const oldest = this.#tokens.keys().next().value;
@@ -55,14 +58,16 @@ export class RoleCompactionTracker {
 
   clear(threadId: string, expectedToken?: number): void {
     if (expectedToken === undefined || this.#tokens.get(threadId) === expectedToken) {
+      const hadOverride = this.#overrides.delete(threadId);
       this.#tokens.delete(threadId);
-      this.#overrides.delete(threadId);
+      if (hadOverride) this.#onOverrideCleared?.(threadId);
     }
   }
 
   delete(threadId: string): void {
+    const hadOverride = this.#overrides.delete(threadId);
     this.#tokens.delete(threadId);
-    this.#overrides.delete(threadId);
+    if (hadOverride) this.#onOverrideCleared?.(threadId);
   }
 }
 
@@ -191,24 +196,62 @@ export async function prepareOfficialRoleTurnStart(input: {
   readonly method: string;
   readonly params: JsonObject;
   readonly compactions: RoleCompactionTracker;
-  readonly getSnapshot: (threadId: string) => Promise<ThreadRoleSnapshot | null>;
-  readonly getRole: (slug: string) => Promise<AgentRole | null>;
+  readonly getSnapshot?: (threadId: string) => Promise<ThreadRoleSnapshot | null>;
+  readonly getRole?: (slug: string) => Promise<AgentRole | null>;
+  readonly getOfficialOverride?: (
+    threadId: string,
+  ) => { readonly envelope: string; readonly fresh: boolean } | undefined;
+  readonly removeOfficialOverride?: (threadId: string) => Promise<void>;
+  readonly repository?: {
+    getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null>;
+    getOfficialRoleOverride?(
+      threadId: string,
+    ): { readonly envelope: string; readonly fresh: boolean } | undefined;
+    removeOfficialRoleOverride?(threadId: string): Promise<void>;
+  };
+  readonly roles?: { get(slug: string): Promise<AgentRole | null> };
 }): Promise<PreparedOfficialRoleTurnStart | undefined> {
   if (input.method !== "turn/start" || typeof input.params.threadId !== "string") return undefined;
   const { threadId } = input.params;
-  const token = input.compactions.token(threadId);
+  const removeOverride =
+    input.removeOfficialOverride ??
+    (input.repository?.removeOfficialRoleOverride
+      ? (id: string) => input.repository!.removeOfficialRoleOverride!(id)
+      : undefined);
+  if (removeOverride) {
+    input.compactions.bindOverrideClearHandler((id) => {
+      void removeOverride(id).catch(() => undefined);
+    });
+  }
+  const getOverride =
+    input.getOfficialOverride ??
+    (input.repository?.getOfficialRoleOverride
+      ? (id: string) => input.repository!.getOfficialRoleOverride!(id)
+      : undefined);
+  let token = input.compactions.token(threadId);
+  let override = input.compactions.override(threadId);
+  if (override === undefined && getOverride) {
+    const persisted = getOverride(threadId);
+    if (persisted !== undefined) {
+      input.compactions.mark(threadId, persisted);
+      token = input.compactions.token(threadId);
+      override = persisted;
+    }
+  }
   if (token === 0) return undefined;
-  const override = input.compactions.override(threadId);
+  const getSnapshot =
+    input.getSnapshot ?? ((id: string) => input.repository!.getOfficialRoleSnapshot(id));
+  const getRole = input.getRole ?? ((slug: string) => input.roles!.get(slug));
   let envelope: string | undefined;
   if (override !== undefined) {
     envelope = override.envelope;
   } else {
-    const snapshot = await input.getSnapshot(threadId);
+    const snapshot = await getSnapshot(threadId);
     if (!snapshot) {
       input.compactions.delete(threadId);
       return undefined;
     }
-    envelope = await resolveCompactedRoleEnvelope(snapshot, input.getRole);
+    envelope = await resolveCompactedRoleEnvelope(snapshot, getRole);
   }
   if (!envelope) {
     input.compactions.clear(threadId, token);
@@ -472,6 +515,14 @@ export async function setThreadRoleInPlace(input: {
     threadId: string,
     snapshot: ThreadRoleSnapshot | null,
   ) => Promise<void>;
+  readonly getOfficialOverride?: (
+    threadId: string,
+  ) => { readonly envelope: string; readonly fresh: boolean } | undefined;
+  readonly saveOfficialOverride?: (
+    threadId: string,
+    entry: { readonly envelope: string; readonly fresh: boolean },
+  ) => Promise<void>;
+  readonly removeOfficialOverride?: (threadId: string) => Promise<void>;
   readonly compactions: RoleCompactionTracker;
   readonly onUpdated: (threadId: string) => void;
 }): Promise<
@@ -502,14 +553,23 @@ export async function setThreadRoleInPlace(input: {
   if (previous?.slug === nextSnapshot?.slug) {
     return { ok: true, roleSnapshot: previous };
   }
-  const existingOverride = input.compactions.override(input.threadId);
+  const existingOverride =
+    input.compactions.override(input.threadId) ?? input.getOfficialOverride?.(input.threadId);
   const hadDeliveredRole =
     existingOverride !== undefined ? !existingOverride.fresh : previous !== null;
   const envelope = resolvePendingRoleEnvelope(role, hadDeliveredRole);
   await input.replaceOfficialSnapshot(input.threadId, nextSnapshot);
   if (envelope !== null) {
-    input.compactions.mark(input.threadId, { envelope, fresh: !hadDeliveredRole });
+    const nextOverride = { envelope, fresh: !hadDeliveredRole };
+    await input.saveOfficialOverride?.(input.threadId, nextOverride);
+    if (input.removeOfficialOverride) {
+      input.compactions.bindOverrideClearHandler((id) => {
+        void input.removeOfficialOverride!(id).catch(() => undefined);
+      });
+    }
+    input.compactions.mark(input.threadId, nextOverride);
   } else {
+    await input.removeOfficialOverride?.(input.threadId);
     input.compactions.delete(input.threadId);
   }
   input.onUpdated(input.threadId);
@@ -536,8 +596,18 @@ export function createHostThreadRoleSetter<
       threadId: string,
       snapshot: ThreadRoleSnapshot | null,
     ): Promise<void>;
+    getOfficialRoleOverride?(
+      threadId: string,
+    ): { readonly envelope: string; readonly fresh: boolean } | undefined;
+    saveOfficialRoleOverride?(
+      threadId: string,
+      entry: { readonly envelope: string; readonly fresh: boolean },
+    ): Promise<void>;
+    removeOfficialRoleOverride?(threadId: string): Promise<void>;
   };
-  readonly liveExternal: { get(id: string): { record: TRecord } | undefined };
+  readonly liveExternal: {
+    get(id: string): { record: TRecord; thread: JsonObject } | undefined;
+  };
   readonly compactions: RoleCompactionTracker;
   readonly onUpdated: (threadId: string) => void;
 }) {
@@ -560,11 +630,32 @@ export function createHostThreadRoleSetter<
           pendingRoleText,
         );
         const live = deps.liveExternal.get(id);
-        if (live) live.record = updated;
+        if (live) {
+          live.record = updated;
+          if (updated.roleSnapshot)
+            live.thread.roleSnapshot = updated.roleSnapshot as unknown as JsonObject;
+          else delete live.thread.roleSnapshot;
+        }
       },
       getOfficialSnapshot: (id) => deps.repository.getOfficialRoleSnapshot(id),
       replaceOfficialSnapshot: (id, snapshot) =>
         deps.repository.replaceOfficialRoleSnapshot(id, snapshot),
+      ...(deps.repository.getOfficialRoleOverride
+        ? { getOfficialOverride: (id: string) => deps.repository.getOfficialRoleOverride!(id) }
+        : {}),
+      ...(deps.repository.saveOfficialRoleOverride
+        ? {
+            saveOfficialOverride: (
+              id: string,
+              entry: { readonly envelope: string; readonly fresh: boolean },
+            ) => deps.repository.saveOfficialRoleOverride!(id, entry),
+          }
+        : {}),
+      ...(deps.repository.removeOfficialRoleOverride
+        ? {
+            removeOfficialOverride: (id: string) => deps.repository.removeOfficialRoleOverride!(id),
+          }
+        : {}),
       compactions: deps.compactions,
       onUpdated: deps.onUpdated,
     });

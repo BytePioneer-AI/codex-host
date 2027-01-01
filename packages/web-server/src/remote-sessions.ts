@@ -20,6 +20,7 @@ import { z } from "zod";
 import { nativePermissionView } from "@codexhost/session-runtime/session-presentation";
 import {
   DROPPED_FOLDER_RESOLVE_METHOD,
+  ROLES_SET_THREAD_METHOD,
   harnessConfigurationStateSchema,
   harnessInspectParamsSchema,
   hostThreadIdSchema,
@@ -154,6 +155,8 @@ import {
   REMOTE_SESSION_PREFIX as PREFIX,
   assertLocalRelatedRoute,
   REMOTE_READ_PROJECTION_KEYS,
+  applyPeerInspectedRole,
+  applyPeerSnapshotRow,
   applyRemoteThreadRoleSnapshot,
   hasContentPartType,
   hasNonTextContentPart,
@@ -611,11 +614,11 @@ export class RemoteSessions {
             if (snapshot.cursor.epoch && !latestEntry.epoch) {
               latestEntry.epoch = snapshot.cursor.epoch;
             }
-            latestEntry.row = peerThreadRow(this.snapshotThreadRow(snapshot), latestEntry);
-            latestEntry.peerDetailRevision = ++this.peerDetailRevision;
-            if (latestEntry.row.roleSnapshot) {
-              latestEntry.peerRoleRevision = latestEntry.peerDetailRevision;
-            }
+            applyPeerSnapshotRow(
+              latestEntry,
+              this.snapshotThreadRow(snapshot),
+              ++this.peerDetailRevision,
+            );
             if (latestEntry.row.status.type !== "active") {
               delete latestEntry.peerInteractionsBootstrapped;
             }
@@ -3448,9 +3451,11 @@ export class RemoteSessions {
           delete current.historyError;
           this.peerHistoryRecovery.cancel(id);
           if (snapshot) {
-            current.row = peerThreadRow({ ...snapshot.thread, turns: [] }, current);
-            current.peerDetailRevision = ++this.peerDetailRevision;
-            if (current.row.roleSnapshot) current.peerRoleRevision = current.peerDetailRevision;
+            applyPeerSnapshotRow(
+              current,
+              { ...snapshot.thread, turns: [] },
+              ++this.peerDetailRevision,
+            );
             if (current.row.status.type !== "active") delete current.peerInteractionsBootstrapped;
           }
           current.view = history;
@@ -3533,13 +3538,14 @@ export class RemoteSessions {
               return current.view ?? history;
             }
             if (
-              !current.row.roleSnapshot &&
               parsedConfig.success &&
-              parsedConfig.data.roleSnapshot &&
               (current.peerInspectRevision ?? 0) === startInspectRevision
             ) {
-              current.row.roleSnapshot = parsedConfig.data.roleSnapshot;
-              current.peerRoleRevision = ++this.peerDetailRevision;
+              applyPeerInspectedRole(
+                current,
+                parsedConfig.data.roleSnapshot,
+                () => ++this.peerDetailRevision,
+              );
             }
             const plugin = plugins?.find((p) => p.id === harnessId);
             const harness = plugin ? { id: plugin.id, name: plugin.name } : undefined;
@@ -4385,6 +4391,7 @@ export class RemoteSessions {
         method === "fileReferences/list" ||
         method === DROPPED_FOLDER_RESOLVE_METHOD ||
         method === WORKSPACE_FILE_WRITE_METHOD ||
+        method === ROLES_SET_THREAD_METHOD ||
         method.startsWith("codexhost/git/")
       )
         return next();

@@ -21,19 +21,40 @@ export function of(
 
 export function syncInspected(
   resolved: string,
-  inspection: { readonly roleSnapshot?: ThreadRoleSnapshot | undefined },
+  inspection: { readonly roleSnapshot?: ThreadRoleSnapshot | null | undefined },
   roleSnapshots: Map<string, ThreadRoleSnapshot>,
+  rows: Map<string, ChThread>,
   threads: RoleViewLookup,
 ): void {
   if (inspection.roleSnapshot) {
     roleSnapshots.set(resolved, inspection.roleSnapshot);
+    const existing = rows.get(resolved);
+    if (existing) {
+      rows.set(resolved, { ...existing, roleSnapshot: inspection.roleSnapshot });
+    }
     const view = threads.view(resolved);
     if (view && !threadRoleSnapshotSchema.safeParse(view.thread.roleSnapshot).success) {
+      view.thread.roleSnapshot = inspection.roleSnapshot;
       view.log.setProjection("roleSnapshot", inspection.roleSnapshot);
     }
     return;
   }
-  roleSnapshots.delete(resolved);
+  if (inspection.roleSnapshot === undefined) return;
+  let cleared = roleSnapshots.delete(resolved);
+  const existing = rows.get(resolved);
+  if (existing && existing.roleSnapshot !== undefined) {
+    const { roleSnapshot: _previous, ...rest } = existing;
+    rows.set(resolved, rest);
+    cleared = true;
+  }
+  const view = threads.view(resolved);
+  if (view) {
+    if (view.thread.roleSnapshot !== undefined) {
+      delete view.thread.roleSnapshot;
+      cleared = true;
+    }
+    if (cleared) view.log.setProjection("roleSnapshot", null);
+  }
 }
 
 export function apply(
@@ -69,6 +90,32 @@ export function apply(
     ...(target !== undefined ? { target } : {}),
     dropped: !liveView && updated !== undefined,
   };
+}
+
+export async function emitSummary(
+  target: ChThread | undefined,
+  summary: (target: ChThread) => Promise<unknown>,
+  events: { emit(event: "api-session/added", payload: unknown): void },
+  onError: () => void,
+): Promise<void> {
+  if (!target) return;
+  try {
+    events.emit("api-session/added", await summary(target));
+  } catch {
+    onError();
+  }
+}
+
+export function syncAssignedThreadRole(
+  target: ChThread,
+  source: ChThread,
+  log: { setProjection(key: string, value: unknown): void },
+): void {
+  Object.assign(target, source);
+  if ((source as { roleSnapshot?: unknown }).roleSnapshot === null) {
+    delete target.roleSnapshot;
+    log.setProjection("roleSnapshot", null);
+  }
 }
 
 export function publishDropped(

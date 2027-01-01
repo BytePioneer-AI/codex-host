@@ -393,8 +393,16 @@ export class ChThreadHistory extends ChThreadView {
             includeTurns: false,
           });
       if (isStale()) return;
-      const thread = this.viewThread(rawThread);
+      const roleCleared = rawThread.roleSnapshot === null;
+      const normalizedRaw: ChThread = roleCleared
+        ? (({ roleSnapshot: _cleared, ...rest }) => rest)(rawThread)
+        : (rawThread as ChThread);
+      const thread = this.viewThread(normalizedRaw);
       this.ensureCurrent();
+      if (roleCleared && this.thread.roleSnapshot !== undefined) {
+        delete this.thread.roleSnapshot;
+        this.log.setProjection("roleSnapshot", null);
+      }
       this.ownerSnapshot = snapshot;
       if (snapshot) {
         this.log.setProjection(WEB_HANDOFF_PROJECTION, snapshot.handoff ?? null);

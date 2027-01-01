@@ -71,9 +71,12 @@ import {
   findSubagentSummaryByNativeId,
   indexThreadRecord,
   isUsageSnapshotConsistent,
+  loadOfficialRoleSnapshotsDir,
+  loadPendingRoleInstructionsDir,
   nativeSessionKey,
   nativeTurnKey,
-  readOfficialRoleSnapshotEntry,
+  OfficialRoleOverridesStore,
+  type OfficialRoleOverrideEntry,
   sameUsageSnapshotPayload,
   threadMetadataOf,
   unindexThreadRecord,
@@ -310,6 +313,7 @@ export class MappingStore {
   readonly #turnMappingsCache: TurnMappingsCache;
   readonly #pendingRoleInstructions = new Map<string, string>();
   readonly #officialRoleSnapshots = new Map<string, ThreadRoleSnapshot>();
+  readonly #officialRoleOverrides: OfficialRoleOverridesStore;
   readonly #delegations = new Map<HostThreadId, StoredDelegationRecordV1>();
   #delegationsSnapshot: StoredDelegationRecordV1[] | null = null;
   readonly #delegationRequests = new Map<string, HostThreadId>();
@@ -353,6 +357,10 @@ export class MappingStore {
     this.#beforeReplace = options.beforeReplace;
     this.#diagnose = options.diagnose;
     this.#turnMappingsCache = new TurnMappingsCache(options.turnMappingsCache);
+    this.#officialRoleOverrides = new OfficialRoleOverridesStore(
+      path.join(this.#directory, "pending-official-role-overrides"),
+      options.diagnose,
+    );
   }
 
   get turnMappingsCacheStats(): TurnMappingsCacheStats {
@@ -530,8 +538,16 @@ export class MappingStore {
         readSupersededSessionsFile,
         () => [],
       );
-      await this.#loadOfficialRoleSnapshots();
-      await this.#loadPendingRoleInstructions();
+      await Promise.all([
+        loadOfficialRoleSnapshotsDir(
+          path.join(this.#directory, "official-role-snapshots"),
+          this.#officialRoleSnapshots,
+          deepFreeze,
+          this.#diagnose,
+        ),
+        loadPendingRoleInstructionsDir(this.#pendingRoleDirectory(), this.#pendingRoleInstructions),
+        this.#officialRoleOverrides.load(),
+      ]);
       this.#initialized = true;
     } catch (error) {
       // A retry on this instance must reload from disk, not reuse a partial load.
@@ -540,6 +556,7 @@ export class MappingStore {
       this.#hasTurnMappings.clear();
       this.#turnMappingsCache.clear();
       this.#officialRoleSnapshots.clear();
+      this.#officialRoleOverrides.clear();
       this.#pendingRoleInstructions.clear();
       this.#delegations.clear();
       this.#delegationsSnapshot = null;
@@ -1891,23 +1908,6 @@ export class MappingStore {
     return path.join(this.#directory, "pending-official-role-instructions");
   }
 
-  async #loadPendingRoleInstructions(): Promise<void> {
-    const directory = this.#pendingRoleDirectory();
-    const entries = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return [];
-      throw error;
-    });
-    const reads = readStartupBatches(
-      entries.filter((entry) => entry.endsWith(".txt")),
-      async (entry) => {
-        const instructions = await readFile(path.join(directory, entry), "utf8");
-        return { entry, instructions };
-      },
-    );
-    for await (const { entry, instructions } of reads)
-      this.#pendingRoleInstructions.set(entry, instructions);
-  }
-
   getPendingRoleInstructions(threadId: string): string | undefined {
     this.#requireInitialized();
     return this.#pendingRoleInstructions.get(`${encodeURIComponent(threadId)}.txt`);
@@ -1936,22 +1936,6 @@ export class MappingStore {
       "official-role-snapshots",
       `${encodeURIComponent(threadId)}.json`,
     );
-  }
-
-  async #loadOfficialRoleSnapshots(): Promise<void> {
-    const directory = path.join(this.#directory, "official-role-snapshots");
-    const entries = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return [] as string[];
-      throw error;
-    });
-    const jsonEntries = entries.filter((entry) => entry.endsWith(".json"));
-    const reads = readStartupBatches(jsonEntries, async (entry) => {
-      const loaded = await readOfficialRoleSnapshotEntry(directory, entry, this.#diagnose);
-      return loaded ? { threadId: loaded.threadId, snapshot: deepFreeze(loaded.snapshot) } : null;
-    });
-    for await (const entry of reads) {
-      if (entry) this.#officialRoleSnapshots.set(entry.threadId, entry.snapshot);
-    }
   }
 
   async getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null> {
@@ -1984,8 +1968,21 @@ export class MappingStore {
   async removeOfficialRoleSnapshot(threadId: string): Promise<void> {
     this.#requireInitialized();
     await this.removePendingRoleInstructions(threadId);
-    this.#officialRoleSnapshots.delete(threadId);
     await rm(this.#officialRoleSnapshotPath(threadId), { force: true });
+    this.#officialRoleSnapshots.delete(threadId);
+  }
+
+  getOfficialRoleOverride(threadId: string): OfficialRoleOverrideEntry | undefined {
+    this.#requireInitialized();
+    return this.#officialRoleOverrides.get(threadId);
+  }
+  saveOfficialRoleOverride(threadId: string, entry: OfficialRoleOverrideEntry): Promise<void> {
+    this.#requireInitialized();
+    return this.#officialRoleOverrides.save(threadId, entry);
+  }
+  removeOfficialRoleOverride(threadId: string): Promise<void> {
+    this.#requireInitialized();
+    return this.#officialRoleOverrides.remove(threadId);
   }
 
   async listOfficialRoleSnapshots(): Promise<Map<string, ThreadRoleSnapshot>> {

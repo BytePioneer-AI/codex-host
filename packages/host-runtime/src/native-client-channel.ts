@@ -899,7 +899,7 @@ export class NativeClientChannel {
           ...this.#configuration.get(threadId),
           history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
           ...(handoff ? { handoff } : {}),
-          ...(roleSnapshot ? { roleSnapshot } : {}),
+          ...(this.#host.readThreadRoleSnapshot ? { roleSnapshot: roleSnapshot ?? null } : {}),
         }),
       };
     }
@@ -1786,7 +1786,7 @@ export class NativeClientChannel {
         thread: {
           ...thread,
           turns: [],
-          ...(roleSnapshot ? { roleSnapshot } : {}),
+          ...(extras?.roleSnapshot ? { roleSnapshot: roleSnapshot ?? null } : {}),
           ...(nativeSendError ? { nativeSendError } : {}),
           ...(nativeInteractionError ? { nativeInteractionError } : {}),
         },

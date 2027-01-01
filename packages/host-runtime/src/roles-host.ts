@@ -20,7 +20,7 @@ import {
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import type { HarnessAdapter } from "@codexhost/harness-adapter";
-import type { ExternalHarnessId, JsonRpcRequest } from "@codexhost/protocol-core";
+import type { ExternalHarnessId, JsonRpcRequest, JsonValue } from "@codexhost/protocol-core";
 import { errorMessage, rpcEnvelope, rpcError } from "./desktop-rpc.js";
 import { RoleCatalogService } from "./role-catalog.js";
 import { createRolesSummaryRefresher } from "./roles-summary.js";
@@ -36,6 +36,61 @@ const roleMethods: ReadonlySet<string> = new Set([
   ROLES_AVATAR_METHOD,
   ROLES_SET_THREAD_METHOD,
 ]);
+
+export function roleRequestThreadId(request: JsonRpcRequest): string | undefined {
+  if (
+    request.method === ROLES_SET_THREAD_METHOD &&
+    request.params &&
+    typeof request.params === "object" &&
+    !Array.isArray(request.params) &&
+    typeof request.params.threadId === "string"
+  ) {
+    return request.params.threadId;
+  }
+  return undefined;
+}
+
+export function dispatchRoleRequest(
+  host: {
+    readonly dispatchReply: (
+      request: JsonRpcRequest,
+      run: () => Promise<void>,
+      threadId?: string,
+    ) => void;
+    readonly writeJson: (value: JsonValue) => Promise<void>;
+    readonly roles: RoleStore;
+    readonly roleCatalog?: RoleCatalogService | undefined;
+    readonly notifyRolesChanged?: (() => void) | undefined;
+    readonly onRolesSummaryRefresh?: (() => void) | undefined;
+    readonly onSetThreadRole?:
+      | ((input: {
+          readonly threadId: string;
+          readonly roleSlug: string | null;
+        }) => Promise<
+          | { readonly ok: true; readonly roleSnapshot: ThreadRoleSnapshot | null }
+          | { readonly ok: false; readonly message: string }
+        >)
+      | undefined;
+  },
+  request: JsonRpcRequest,
+): void {
+  host.dispatchReply(
+    request,
+    async () => {
+      await host.writeJson(
+        await handleRoleRequest(
+          request,
+          host.roles,
+          host.roleCatalog,
+          host.notifyRolesChanged,
+          host.onRolesSummaryRefresh,
+          host.onSetThreadRole,
+        ),
+      );
+    },
+    roleRequestThreadId(request),
+  );
+}
 
 export function createRoleHost(options: {
   readonly codexhostHome: string;

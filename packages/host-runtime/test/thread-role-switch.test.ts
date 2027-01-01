@@ -19,6 +19,7 @@ import {
 } from "../src/external-thread-repository.js";
 import {
   RoleCompactionTracker,
+  createHostThreadRoleSetter,
   prepareOfficialRoleTurnStart,
   roleClearInstructions,
   roleInstructions,
@@ -26,7 +27,8 @@ import {
   roleSwitchInstructions,
   setThreadRoleInPlace,
 } from "../src/role-threads.js";
-import { handleRoleRequest } from "../src/roles-host.js";
+import { serializedThreadMethods } from "../src/desktop-request-queue.js";
+import { handleRoleRequest, roleRequestThreadId } from "../src/roles-host.js";
 import { RoleStore } from "../src/role-store.js";
 
 const REVIEWER: AgentRole = {
@@ -135,7 +137,10 @@ describe("in-place thread role switching (#3445)", () => {
 
     // 4. Assign Reviewer and simulate Turn 1 delivering pendingInjectedText.
     await setRole(REVIEWER.slug);
-    await store.consumePendingInjectedText(threadId, 2, {
+    record = await repository.find(threadId);
+    const through =
+      (record?.releasedInjectedTexts ?? 0) + (record?.pendingInjectedText?.length ?? 0);
+    await store.consumePendingInjectedText(threadId, through, {
       hostTurnId: "turn-1" as never,
       length: 10,
       sha256: "abc",
@@ -311,5 +316,130 @@ describe("in-place thread role switching (#3445)", () => {
       id: 1,
       result: { roleSnapshot: expected },
     });
+    expect(serializedThreadMethods.has(ROLES_SET_THREAD_METHOD)).toBe(true);
+    expect(
+      roleRequestThreadId({
+        jsonrpc: "2.0",
+        id: 2,
+        method: ROLES_SET_THREAD_METHOD,
+        params: { threadId: "thr_123", roleSlug: REVIEWER.slug },
+      }),
+    ).toBe("thr_123");
+  });
+
+  it("protects newly switched external role instructions from an in-flight turn's consumePendingInjectedText and syncs live.thread.roleSnapshot", async () => {
+    const dir = await makeTempDir();
+    const store = new MappingStore({ directory: dir });
+    await store.initialize();
+    const repository = new ExternalThreadRepository(store);
+    const threadId = hostThreadIdSchema.parse("ch_thr_external_role_race");
+    const created = await store.createProvisional(
+      createExternalThreadRecordInput({
+        hostThreadId: threadId,
+        harnessId: harnessIdSchema.parse("claude-code"),
+        cwd: dir,
+        transportModelId: "codexhost-ext:claude-code",
+        ephemeral: false,
+        historyMode: "paginated",
+        roleSnapshot: roleSnapshot(REVIEWER),
+        pendingInjectedText: [roleInstructions(REVIEWER)],
+      }),
+    );
+    const live = {
+      record: created,
+      thread: { id: threadId, roleSnapshot: roleSnapshot(REVIEWER) } as Record<string, unknown>,
+    };
+    const setter = createHostThreadRoleSetter({
+      roles: {
+        get: async (slug) =>
+          slug === ARCHITECT.slug ? ARCHITECT : slug === REVIEWER.slug ? REVIEWER : null,
+      },
+      repository,
+      liveExternal: new Map([[threadId, live]]),
+      compactions: new RoleCompactionTracker(),
+      onUpdated: () => undefined,
+    });
+
+    // Turn 1 starts while pendingInjectedText=[Reviewer], capturing through=1.
+    const inFlightThrough =
+      (created.releasedInjectedTexts ?? 0) + (created.pendingInjectedText?.length ?? 0);
+    expect(inFlightThrough).toBe(1);
+
+    // Mid-turn, user switches role to Architect. live.thread.roleSnapshot updates immediately.
+    const switched = await setter({ threadId, roleSlug: ARCHITECT.slug });
+    expect(switched).toEqual({ ok: true, roleSnapshot: roleSnapshot(ARCHITECT) });
+    expect(live.thread.roleSnapshot).toEqual(roleSnapshot(ARCHITECT));
+
+    // Turn 1 finishes and consumes its captured through=1 -> Architect's pending entry MUST survive!
+    await store.consumePendingInjectedText(threadId, inFlightThrough, {
+      hostTurnId: "turn-inflight" as never,
+      length: 10,
+      sha256: "abc",
+      offset: 0,
+    });
+    const afterConsume = await repository.find(threadId);
+    expect(afterConsume?.pendingInjectedText).toEqual([roleInstructions(ARCHITECT)]);
+
+    // Clearing removes live.thread.roleSnapshot as well as live.record.roleSnapshot.
+    const cleared = await setter({ threadId, roleSlug: null });
+    expect(cleared).toEqual({ ok: true, roleSnapshot: null });
+    expect("roleSnapshot" in live.thread).toBe(false);
+    await store.close();
+  });
+
+  it("preserves unsent official role override across compaction marks and Host restart until confirmed accepted", async () => {
+    const dir = await makeTempDir();
+    let store = new MappingStore({ directory: dir });
+    await store.initialize();
+    let repository = new ExternalThreadRepository(store);
+    const threadId = "thr_official_restart";
+    const roleMap = new Map<string, AgentRole>([
+      [REVIEWER.slug, REVIEWER],
+      [ARCHITECT.slug, ARCHITECT],
+    ]);
+    const compactions = new RoleCompactionTracker();
+    const setter = createHostThreadRoleSetter({
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      repository,
+      liveExternal: new Map(),
+      compactions,
+      onUpdated: () => undefined,
+    });
+
+    // Establish delivered Reviewer, then clear to plain -> pending clear override persisted on disk.
+    await store.saveOfficialRoleSnapshot(threadId, roleSnapshot(REVIEWER));
+    expect(await setter({ threadId, roleSlug: null })).toEqual({ ok: true, roleSnapshot: null });
+
+    // Compaction mark without override MUST NOT wipe the pending clear override.
+    compactions.mark(threadId);
+    expect(compactions.override(threadId)?.envelope).toBe(roleClearInstructions());
+
+    // Simulate Host restart: reopen MappingStore and construct a brand-new empty RoleCompactionTracker.
+    await store.close();
+    store = new MappingStore({ directory: dir });
+    await store.initialize();
+    repository = new ExternalThreadRepository(store);
+    const restartedCompactions = new RoleCompactionTracker();
+
+    // First turn after restart still injects the persisted clear envelope.
+    const prepared = await prepareOfficialRoleTurnStart({
+      method: "turn/start",
+      params: { threadId, input: [{ type: "text", text: "After restart" }] },
+      compactions: restartedCompactions,
+      repository,
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+    });
+    const text = (prepared?.params?.input as Array<{ text: string }>)[0]?.text ?? "";
+    expect(text).toContain(roleClearInstructions());
+    expect(text).toContain("After restart");
+
+    // Once turn is confirmed accepted, clear removes the persisted override so future restarts don't re-inject.
+    restartedCompactions.clear(threadId, prepared?.token);
+    await new Promise((r) => setTimeout(r, 20));
+    await store.close();
+    store = new MappingStore({ directory: dir });
+    await store.initialize();
+    expect(store.getOfficialRoleOverride(threadId)).toBeUndefined();
+    await store.close();
   });
 });

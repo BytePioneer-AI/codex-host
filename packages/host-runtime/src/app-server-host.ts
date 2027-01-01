@@ -5229,8 +5229,8 @@ export class AppServerHost {
       method,
       params,
       compactions: this.#roleCompactions,
-      getSnapshot: (id) => this.#repository.getOfficialRoleSnapshot(id),
-      getRole: (slug) => this.#roles.get(slug),
+      repository: this.#repository,
+      roles: this.#roles,
     });
   }
 
@@ -9701,7 +9701,7 @@ export class AppServerHost {
       location.kind === "official"
         ? await this.#repository.getOfficialRoleSnapshot(params.data.threadId)
         : location.record.roleSnapshot;
-    const roleFields = snapshot ? { roleSnapshot: snapshot } : {};
+    const roleFields = { roleSnapshot: snapshot ?? null };
     if (location.kind === "official") {
       if (!handoff) {
         handoff = (await this.#readSharedThreadHandoff(params.data.threadId)) ?? undefined;

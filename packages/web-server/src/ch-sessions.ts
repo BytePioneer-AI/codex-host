@@ -1428,10 +1428,9 @@ export class ChSessions {
     };
   }
   private publishDroppedCatalog(row: ChThread, counts?: ReadonlyMap<string, number>) {
-    const seq = this.threads.reserveDroppedProjectionSeq(row.id);
     return threadRole.publishDropped(
       row.id,
-      seq,
+      this.threads.reserveDroppedProjectionSeq(row.id),
       this.catalogProjections(row, counts),
       this.controls,
     );
@@ -1542,7 +1541,7 @@ export class ChSessions {
     this.handoffs.set(resolved, inspection.handoff ?? null);
     const ownerConfig = extractOwnerConfiguration(inspection);
     if (ownerConfig) this.ownerConfigurations.set(resolved, ownerConfig);
-    threadRole.syncInspected(resolved, inspection, this.roleSnapshots, this.threads);
+    threadRole.syncInspected(resolved, inspection, this.roleSnapshots, this.rows, this.threads);
     return {
       ...inspection,
       harnessId: inspection.owner === "codex" ? "codex" : inspection.harnessId,
@@ -5196,7 +5195,7 @@ export class ChSessions {
     });
   }
   resolveSessionId = (id: string): string => this.id(id);
-  async applyThreadRoleSnapshot(id: string, snapshot: ThreadRoleSnapshot | null): Promise<void> {
+  applyThreadRoleSnapshot(id: string, snapshot: ThreadRoleSnapshot | null): Promise<void> {
     const r = threadRole.apply(this.id(id), snapshot, this.roleSnapshots, this.rows, this.threads);
     if (r.updated) {
       this.setRow(r.id, r.updated);
@@ -5204,10 +5203,10 @@ export class ChSessions {
         this.publishedCatalog.set(r.id, this.catalogKey(r.updated));
       if (r.dropped) this.publishDroppedCatalog(r.updated);
     }
-    if (r.target) this.events.emit("api-session/added", await this.summary(r.target));
+    const onError = () => void this.refresh().catch(() => undefined);
+    return threadRole.emitSummary(r.target, (t) => this.summary(t), this.events, onError);
   }
-  async importRecent(limit: number): Promise<number> {
-    void limit;
+  async importRecent(_limit: number): Promise<number> {
     throw new RpcError("host/import-explicit", "CH imports must be explicitly selected.");
   }
   private hasActiveClients(): boolean {

@@ -19,9 +19,12 @@ import {
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import { ChSessions } from "../src/ch-sessions.ts";
+import * as threadRole from "../src/ch-thread-role.ts";
 import { WebHarnessPreferences } from "../src/harness-preferences.ts";
+import { RemoteSessions } from "../src/remote-sessions.ts";
 import { WebRoles } from "../src/roles.ts";
 import {
+  applyPeerSnapshotRow,
   applyRemoteThreadRoleSnapshot,
   peerThreadRow,
   remoteSessionId,
@@ -811,4 +814,130 @@ it("forwards codexhost/roles/setThread to remote peers and keeps cleared remote 
   assert.equal(staleRow.roleSnapshot, undefined);
 
   webRoles.close();
+});
+
+it("bypasses RemoteSessions generic route so codexhost/roles/setThread reaches WebRoles, isolates summary errors, and clears stale inspected/peer roles", async (t) => {
+  const HOST_ID = "remote-peer:peer-routed";
+  const sessionId = remoteSessionId(HOST_ID, "peer-thr-9");
+  const events = new EventHub("/tmp/roles-route");
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  const remoteSessions = new RemoteSessions(events);
+  t.after(() => remoteSessions.close());
+  // Install RemoteSessions BEFORE WebRoles, matching production main.ts order.
+  remoteSessions.install(rpc, streams);
+
+  const forwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const webRoles = new WebRoles(
+    { request: async () => ({ roleSnapshot: null }) as never },
+    events,
+    {
+      peer(hostId) {
+        if (hostId !== HOST_ID) return undefined;
+        return {
+          hostId,
+          online: true,
+          host: {
+            async request<T>(method: string, params: Record<string, unknown>): Promise<T> {
+              forwarded.push({ method, params });
+              return { roleSnapshot: params.roleSlug === ROLE.slug ? SNAPSHOT : null } as T;
+            },
+          },
+        };
+      },
+    },
+    undefined,
+    {
+      onThreadRoleUpdated: (id, snap) => remoteSessions.applyThreadRoleSnapshot(id, snap),
+    },
+  );
+  webRoles.register(rpc);
+  t.after(() => webRoles.close());
+
+  const routed = await rpc.dispatch(ROLES_SET_THREAD_METHOD, {
+    args: { sessionId, roleSlug: ROLE.slug },
+  });
+  assert.equal(routed.ok, true, routed.ok ? undefined : routed.error.message);
+  assert.deepEqual(forwarded, [
+    { method: ROLES_SET_THREAD_METHOD, params: { threadId: "peer-thr-9", roleSlug: ROLE.slug } },
+  ]);
+
+  // threadRole.syncInspected preserves legacy omitted field, and clears live/catalog state on explicit null.
+  const roleSnapshots = new Map<string, ThreadRoleSnapshot>([["thr-local", SNAPSHOT]]);
+  const rows = new Map<string, { id: string; roleSnapshot?: ThreadRoleSnapshot }>([
+    ["thr-local", { id: "thr-local", roleSnapshot: SNAPSHOT }],
+  ]);
+  const projected: Array<{ key: string; value: unknown }> = [];
+  const liveThread: { id: string; roleSnapshot?: ThreadRoleSnapshot } = {
+    id: "thr-local",
+    roleSnapshot: SNAPSHOT,
+  };
+  const lookup = {
+    view: (id: string) =>
+      id === "thr-local"
+        ? {
+            thread: liveThread as never,
+            log: { setProjection: (key: string, value: unknown) => projected.push({ key, value }) },
+          }
+        : undefined,
+  };
+  threadRole.syncInspected("thr-local", {}, roleSnapshots, rows as never, lookup);
+  assert.deepEqual(roleSnapshots.get("thr-local"), SNAPSHOT);
+  assert.deepEqual(liveThread.roleSnapshot, SNAPSHOT);
+  assert.deepEqual(projected, []);
+
+  threadRole.syncInspected(
+    "thr-local",
+    { roleSnapshot: null },
+    roleSnapshots,
+    rows as never,
+    lookup,
+  );
+  assert.equal(roleSnapshots.has("thr-local"), false);
+  assert.equal(rows.get("thr-local")?.roleSnapshot, undefined);
+  assert.equal(liveThread.roleSnapshot, undefined);
+  assert.deepEqual(projected, [{ key: "roleSnapshot", value: null }]);
+
+  // threadRole.emitSummary isolates summary() failure and invokes fallback refresh.
+  let refreshCalled = 0;
+  const applied = threadRole.apply("thr-local", SNAPSHOT, roleSnapshots, rows as never, {
+    view: () => undefined,
+  });
+  await threadRole.emitSummary(
+    applied.target,
+    async () => {
+      throw new Error("catalog name failed");
+    },
+    { emit: () => undefined },
+    () => {
+      refreshCalled += 1;
+    },
+  );
+  assert.equal(refreshCalled, 1);
+  assert.deepEqual(roleSnapshots.get("thr-local"), SNAPSHOT);
+
+  // applyPeerSnapshotRow distinguishes explicit roleSnapshot: null from omitted legacy field.
+  const peerEntry: {
+    row: { id: string; status: { type: "idle" }; turns: []; roleSnapshot?: ThreadRoleSnapshot };
+    roleCleared?: boolean;
+    peerRoleRevision?: number;
+    peerDetailRevision?: number;
+  } = {
+    row: { id: "peer-thr-9", status: { type: "idle" }, turns: [], roleSnapshot: SNAPSHOT },
+    peerRoleRevision: 1,
+    peerDetailRevision: 1,
+  };
+  applyPeerSnapshotRow(
+    peerEntry as never,
+    { id: "peer-thr-9", status: { type: "idle" }, turns: [] } as never,
+    2,
+  );
+  assert.deepEqual(peerEntry.row.roleSnapshot, SNAPSHOT, "omitted field keeps confirmed role");
+  applyPeerSnapshotRow(
+    peerEntry as never,
+    { id: "peer-thr-9", status: { type: "idle" }, turns: [], roleSnapshot: null } as never,
+    3,
+  );
+  assert.equal(peerEntry.row.roleSnapshot, undefined, "explicit null clears confirmed role");
+  assert.equal(peerEntry.roleCleared, true);
 });

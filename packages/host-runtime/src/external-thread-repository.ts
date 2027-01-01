@@ -196,6 +196,9 @@ export interface ExternalThreadStore extends GroupRoomStore {
   saveOfficialRoleSnapshot?: MappingStore["saveOfficialRoleSnapshot"];
   replaceOfficialRoleSnapshot?: MappingStore["replaceOfficialRoleSnapshot"];
   removeOfficialRoleSnapshot?: MappingStore["removeOfficialRoleSnapshot"];
+  getOfficialRoleOverride?: MappingStore["getOfficialRoleOverride"];
+  saveOfficialRoleOverride?: MappingStore["saveOfficialRoleOverride"];
+  removeOfficialRoleOverride?: MappingStore["removeOfficialRoleOverride"];
   setExternalThreadRole?: MappingStore["setExternalThreadRole"];
   listOfficialRoleSnapshots?: MappingStore["listOfficialRoleSnapshots"];
   listThreadHandoffs?(): Promise<StoredThreadHandoffV1[]>;
@@ -518,6 +521,23 @@ export class ExternalThreadRepository {
 
   async removeOfficialRoleSnapshot(threadId: string): Promise<void> {
     await this.store.removeOfficialRoleSnapshot?.(threadId);
+  }
+
+  getOfficialRoleOverride(threadId: string) {
+    return this.store.getOfficialRoleOverride?.(threadId);
+  }
+
+  saveOfficialRoleOverride(
+    threadId: string,
+    entry: { readonly envelope: string; readonly fresh: boolean },
+  ): Promise<void> {
+    if (!this.store.saveOfficialRoleOverride)
+      throw new Error("Thread Store cannot persist an official Role override");
+    return this.store.saveOfficialRoleOverride(threadId, entry);
+  }
+
+  async removeOfficialRoleOverride(threadId: string): Promise<void> {
+    await this.store.removeOfficialRoleOverride?.(threadId);
   }
 
   async listOfficialRoleSnapshots(): Promise<Map<string, ThreadRoleSnapshot>> {

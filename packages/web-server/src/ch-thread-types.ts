@@ -65,6 +65,11 @@ export interface ChThread {
   scheduleRef?: ThreadScheduleRef | undefined;
 }
 
+/** Wire Thread shape where explicit `roleSnapshot: null` confirms the Thread has no Role. */
+export type ChThreadWire = Omit<ChThread, "roleSnapshot"> & {
+  roleSnapshot?: ThreadRoleSnapshot | null | undefined;
+};
+
 export function isFinishedTurnStatus(status: string): boolean {
   return status !== "inProgress" && status !== "running";
 }

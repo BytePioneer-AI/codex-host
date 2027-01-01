@@ -1017,7 +1017,7 @@ export const clientThreadSnapshotSchema = z.object({
       status: z.object({ type: z.string() }).passthrough(),
       name: z.string().nullable().optional(),
       preview: z.string().optional(),
-      roleSnapshot: threadRoleSnapshotSchema.optional(),
+      roleSnapshot: threadRoleSnapshotSchema.nullable().optional(),
       codexhostImportSource: clientThreadImportSourceSchema.optional(),
       turns: z.array(clientTurnSchema).length(0),
     })

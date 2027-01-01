@@ -850,4 +850,100 @@ describe("preload main-world bridge contract", () => {
     expect(queryAllSpy).not.toHaveBeenCalled();
     expect(getAnimationsSpy).not.toHaveBeenCalled();
   });
+
+  it("scopes Electron no-drag rules to titlebar drag containers and overlays instead of scrolling content", async () => {
+    const dom = new JSDOM(
+      `<!doctype html><html><body>
+        <header data-window-drag tabindex="-1">
+          <button id="header-btn" type="button">Header</button>
+        </header>
+        <div class="topbar">
+          <a id="topbar-link" href="#">Topbar</a>
+        </div>
+        <main>
+          <button id="content-btn" type="button">Scroll item</button>
+          <a id="content-link" href="#">Scroll link</a>
+          <div id="content-tabindex" tabindex="0">Card</div>
+          <dialog id="closed-dialog"></dialog>
+          <dialog id="open-dialog" open></dialog>
+          <div id="aria-dialog" role="dialog"></div>
+          <div id="aria-alertdialog" role="alertdialog"></div>
+          <div id="aria-menu" role="menu"></div>
+          <div id="aria-listbox" role="listbox"></div>
+          <div id="menu-surface" data-menu-material="solid"></div>
+          <div id="explicit-no-drag" data-no-window-drag=""></div>
+        </main>
+      </body></html>`,
+      { url: "http://127.0.0.1:4400/" },
+    );
+    const win = dom.window as unknown as MainWorldWindow;
+    const { transport } = createFakeTransport();
+
+    installMainWorldBridge(
+      win,
+      dom.window.document,
+      transport,
+      createConfig({ isWindows: true, isMacos: false }),
+    );
+    if (dom.window.document.readyState === "loading") {
+      await new Promise<void>((resolve) => {
+        dom.window.document.addEventListener("DOMContentLoaded", () => resolve(), { once: true });
+      });
+    }
+
+    const doc = dom.window.document;
+    expect(doc.getElementById("codexhost-win-caption")).not.toBeNull();
+
+    const css = doc.getElementById("codexhost-electron-drag-style")?.textContent ?? "";
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]+)\}/g)].map((m) => ({
+      selector: m[1]!,
+      body: m[2]!,
+    }));
+    const noDragSelectors = rules
+      .filter((rule) => rule.body.includes("-webkit-app-region:no-drag"))
+      .map((rule) => rule.selector);
+    const dragSelectors = rules
+      .filter((rule) => rule.body.includes("-webkit-app-region:drag"))
+      .map((rule) => rule.selector);
+
+    const matchesAny = (selectorList: string[], el: Element | null) => {
+      if (!el) return false;
+      return selectorList.some((sel) => el.matches(sel));
+    };
+
+    // Ordinary scrollable content controls must NOT receive global no-drag.
+    expect(matchesAny(noDragSelectors, doc.getElementById("content-btn"))).toBe(false);
+    expect(matchesAny(noDragSelectors, doc.getElementById("content-link"))).toBe(false);
+    expect(matchesAny(noDragSelectors, doc.getElementById("content-tabindex"))).toBe(false);
+    expect(matchesAny(noDragSelectors, doc.getElementById("closed-dialog"))).toBe(false);
+
+    // Interactive controls inside [data-window-drag] and .topbar stay no-drag.
+    expect(matchesAny(noDragSelectors, doc.getElementById("header-btn"))).toBe(true);
+    expect(matchesAny(noDragSelectors, doc.getElementById("topbar-link"))).toBe(true);
+
+    // Overlays and explicit no-drag opt-outs keep global no-drag.
+    for (const id of [
+      "open-dialog",
+      "aria-dialog",
+      "aria-alertdialog",
+      "aria-menu",
+      "aria-listbox",
+      "menu-surface",
+      "explicit-no-drag",
+      "codexhost-win-caption",
+    ]) {
+      expect(matchesAny(noDragSelectors, doc.getElementById(id)), id).toBe(true);
+    }
+
+    // header[data-window-drag][tabindex='-1'] retains drag (elevated specificity after no-drag rules).
+    expect(dragSelectors.at(-1)).toBe(
+      "html[data-codexhost-shell] header[data-window-drag][tabindex='-1']",
+    );
+    expect(
+      matchesAny(dragSelectors, doc.querySelector("header[data-window-drag][tabindex='-1']")),
+    ).toBe(true);
+    expect(
+      matchesAny(noDragSelectors, doc.querySelector("header[data-window-drag][tabindex='-1']")),
+    ).toBe(false);
+  });
 });

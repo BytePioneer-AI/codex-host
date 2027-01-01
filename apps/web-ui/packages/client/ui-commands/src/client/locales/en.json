@@ -20,6 +20,7 @@
   "status.applying": "Applying…",
   "status.empty": "No options",
   "status.loading": "Loading options…",
+  "status.loadingCommands": "Loading commands…",
   "token.compact": "compact",
   "token.export": "export",
   "token.feedback": "feedback",

@@ -23,6 +23,10 @@ import { clearGroupModelCatalogCache } from "./groups/api.ts";
 import { clearSideChatModelCatalogCache } from "./related-threads/related-threads-api.ts";
 import { HARNESS_COMMAND_SOURCE, harnessCommandReference } from "./harness-command-reference.ts";
 import {
+  readPersistedHarnessCommandSnapshot,
+  writePersistedHarnessCommandSnapshot,
+} from "./harness-command-cache-storage.ts";
+import {
   DEFAULT_MODEL_VALUE,
   DEFAULT_THINKING_VALUE,
   HarnessModelCatalogCache,
@@ -109,7 +113,6 @@ export function registerHarnessDiscovery(ctx: Context): void {
     { command: HarnessCommandDescriptor; token: object }
   >();
   const pending = new Set<SessionId>();
-  let generation = 0;
   const listeners = new Set<() => void>();
   const t = ctx.locale.bind("codexhostImport");
   const changed = () => {
@@ -189,17 +192,38 @@ export function registerHarnessDiscovery(ctx: Context): void {
   const notify = (id: SessionId, text: string) => input(id)?.notify("error", text);
   const keyOf = (id: SessionId) => {
     const session = ctx.sessions.list.getSnapshot().byId[id];
-    return `${generation}\0${connectionStateOf(id) ?? ""}\0${harnessIdOf(id) ?? ""}\0${session?.blank ? `draft:${session.cwd ?? ""}` : "thread"}`;
+    return `${hostIdOf(id)}\0${harnessIdOf(id) ?? ""}\0${session?.blank ? `draft:${session.cwd ?? ""}` : `thread:${session?.cwd ?? ""}`}`;
   };
   const cache = new SessionCatalogCache<CommandSnapshot>({
     keyOf,
-    allowSwr: isLocal,
+    allowSwr: () => true,
     fetch: (id) =>
       Promise.all([
         harnessCommandApi.inspect(id),
-        ctx.commandUi.reservedNames({ sessionId: id }),
+        ctx.commandUi.reservedNames({ sessionId: id }).catch(() => new Set<string>()),
       ]).then(([catalog, reserved]) => ({ catalog, reserved })),
     equals: commandSnapshotsEqual,
+    hydrate: (id) => {
+      const harnessId = harnessIdOf(id);
+      if (!harnessId) return undefined;
+      return readPersistedHarnessCommandSnapshot({
+        hostId: hostIdOf(id),
+        harnessId,
+        cwd: sessionCwdOf(id),
+      });
+    },
+    persist: (id, snapshot) => {
+      const harnessId = harnessIdOf(id);
+      if (!harnessId) return;
+      writePersistedHarnessCommandSnapshot(
+        {
+          hostId: hostIdOf(id),
+          harnessId,
+          cwd: sessionCwdOf(id),
+        },
+        snapshot,
+      );
+    },
     onChange: changed,
   });
   const subscribe = ({ sessionId }: { sessionId: SessionId }, listener: () => void) => {
@@ -234,8 +258,7 @@ export function registerHarnessDiscovery(ctx: Context): void {
   ctx.effect(
     () =>
       connection.generation.subscribe(() => {
-        generation++;
-        cache.clear();
+        cache.markAllStale();
         modelCatalogCache.clear();
         clearGroupModelCatalogCache();
         clearSideChatModelCatalogCache();
@@ -258,11 +281,26 @@ export function registerHarnessDiscovery(ctx: Context): void {
       }),
     "ui-codexhost: skills changed invalidation",
   );
+  const lastConnectionStates = new Map<SessionId, string | undefined>();
   // Native Host reconnects, draft Harness switches, and draft-to-Thread transitions are projected independently of the browser transport.
   ctx.effect(
     () =>
       ctx.sessions.list.subscribe(() => {
         cache.reconcileKeys();
+        let reconnected = false;
+        const byId = ctx.sessions.list.getSnapshot().byId;
+        for (const id of lastConnectionStates.keys()) {
+          if (!(id in byId)) lastConnectionStates.delete(id);
+        }
+        for (const id of Object.keys(byId) as SessionId[]) {
+          const nextState = connectionStateOf(id);
+          const prevState = lastConnectionStates.get(id);
+          if (prevState !== undefined && prevState !== nextState && nextState === "connected") {
+            reconnected = true;
+          }
+          lastConnectionStates.set(id, nextState);
+        }
+        if (reconnected) cache.markAllStale();
       }),
     "ui-codexhost: discovery connection generation",
   );
@@ -389,7 +427,12 @@ export function registerHarnessDiscovery(ctx: Context): void {
         subscribeCandidates: subscribe,
         candidates: async ({ sessionId }, req) => {
           if (!supported(sessionId)) return [];
-          if (!connection.generation.getSnapshot())
+          const query = req.query.toLocaleLowerCase();
+          const entry = cache.ensure(sessionId, req.menuEpoch);
+          if (!connection.generation.getSnapshot()) {
+            if (entry.resolved !== undefined && entry.snapshotToken !== undefined) {
+              return buildCommandRows(sessionId, entry.resolved, entry.snapshotToken, query).rows;
+            }
             return [
               {
                 name: t("discovery.retry"),
@@ -398,8 +441,7 @@ export function registerHarnessDiscovery(ctx: Context): void {
                 description: t("discovery.offline"),
               },
             ];
-          const query = req.query.toLocaleLowerCase();
-          const entry = cache.ensure(sessionId, req.menuEpoch);
+          }
           const shouldRevalidate = cache.needsRevalidation(entry, req.menuEpoch);
           if (entry.resolved !== undefined && entry.snapshotToken !== undefined) {
             const { rows, matchCount } = buildCommandRows(

@@ -17,6 +17,10 @@ export interface SessionCatalogCacheOptions<T> {
   fetch(id: SessionId): Promise<T>;
   equals(left: T, right: T): boolean;
   onChange(): void;
+  /** Optional persistent-cache hydration called when creating a cold SWR entry. */
+  hydrate?(id: SessionId): T | undefined;
+  /** Optional persistent-cache write called after a successful fetch. */
+  persist?(id: SessionId, value: T): void;
 }
 
 /**
@@ -37,7 +41,16 @@ export class SessionCatalogCache<T> {
       entry.key !== key ||
       (!swr && epoch !== undefined && entry.refreshedEpoch !== epoch)
     ) {
-      entry = { key, needsRevalidate: false };
+      const hydrated = swr ? this.options.hydrate?.(id) : undefined;
+      entry =
+        hydrated !== undefined
+          ? {
+              key,
+              resolved: hydrated,
+              snapshotToken: {},
+              needsRevalidate: true,
+            }
+          : { key, needsRevalidate: false };
       this.entries.set(id, entry);
     }
     return entry;
@@ -53,6 +66,24 @@ export class SessionCatalogCache<T> {
 
   clear(): void {
     this.entries.clear();
+  }
+
+  /**
+   * Reconnect invalidation: keep SWR entries serving their cached snapshot while
+   * marking them stale for silent background refresh; drop non-SWR/cold entries.
+   */
+  markAllStale(): void {
+    let touched = false;
+    for (const [id, entry] of this.entries) {
+      if (!this.options.allowSwr(id) || entry.resolved === undefined) {
+        this.entries.delete(id);
+      } else {
+        entry.needsRevalidate = true;
+        entry.refreshedEpoch = undefined;
+      }
+      touched = true;
+    }
+    if (touched) this.options.onChange();
   }
 
   /** Soft invalidation: keep local resolved snapshots visible; evict non-SWR remote entries. */
@@ -148,6 +179,7 @@ export class SessionCatalogCache<T> {
             entry.resolved = next;
             entry.snapshotToken = {};
           }
+          this.options.persist?.(id, next);
           if (shouldNotify && hadResolved && (differed || hadError || entry.needsRevalidate)) {
             this.options.onChange();
           }

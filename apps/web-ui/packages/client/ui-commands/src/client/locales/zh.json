@@ -20,6 +20,7 @@
   "status.applying": "正在应用…",
   "status.empty": "无选项",
   "status.loading": "正在加载选项…",
+  "status.loadingCommands": "正在加载指令…",
   "token.compact": "压缩",
   "token.export": "导出",
   "token.feedback": "反馈",

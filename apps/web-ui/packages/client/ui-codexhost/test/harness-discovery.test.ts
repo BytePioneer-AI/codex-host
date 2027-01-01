@@ -1536,3 +1536,185 @@ it("prevents an older failed Retry refresh from overwriting a newer ready model 
   expect(firstResult.status).toBe("error");
   expect(cache.peek(target)).toEqual(secondResult);
 });
+
+it("persists remote Harness command catalogs across reload, sibling sessions, and reconnects with SWR (#3694)", async () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    get length() {
+      return store.size;
+    },
+    clear: () => store.clear(),
+    getItem: (k: string) => store.get(k) ?? null,
+    key: (i: number) => [...store.keys()][i] ?? null,
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  });
+
+  const makeRow = (cwd: string) => ({
+    blank: false,
+    running: false,
+    cwd,
+    projectionValues: {
+      nativeDiscovery: true,
+      harnessIdentity: { id: "claude-code" },
+      remoteHost: { state: "connected" },
+      threadReference: { hostId: "remote-peer:peer-9" },
+    },
+  });
+
+  const s1 = "web-remote:s1" as SessionId;
+  const s2 = "web-remote:s2" as SessionId;
+  const noopSubscribe = () => () => {};
+
+  const mountDiscovery = (
+    byId: Record<string, unknown>,
+    onGenSubscribe?: (fn: () => void) => () => void,
+  ) => {
+    const sources = new Map<string, InputTriggerSource>();
+    registerHarnessDiscovery({
+      get: () => ({
+        generation: {
+          getSnapshot: () => ({}),
+          subscribe: onGenSubscribe ?? noopSubscribe,
+        },
+      }),
+      locale: { bind: () => (key: string) => key },
+      sessions: {
+        list: { getSnapshot: () => ({ byId }), subscribe: noopSubscribe },
+        subagentAddress: () => undefined,
+        scope: () => undefined,
+      },
+      modelDirectories: {
+        harnessCatalog: {
+          getSnapshot: () => ({ value: { groups: [] } }),
+          subscribe: noopSubscribe,
+        },
+      },
+      commandUi: { reservedNames: async () => new Set(["/permission"]) },
+      effect: (start: () => void) => start(),
+      remote: { $on: noopSubscribe },
+      inputTriggers: {
+        registerSource: (source: InputTriggerSource) => sources.set(source.name, source),
+      },
+    } as unknown as Context);
+    return sources.get(HARNESS_COMMAND_SOURCE)!;
+  };
+
+  // 1. First load populates persisted cache for remote-peer:peer-9 + claude-code.
+  vi.stubGlobal("fetch", async () =>
+    Response.json({
+      result: {
+        ok: true,
+        value: {
+          source: "live",
+          commands: [
+            {
+              id: "claude.compact",
+              invocation: "/compact",
+              label: "Compact",
+              argumentMode: "text",
+            },
+          ],
+        },
+      },
+    }),
+  );
+  const firstSource = mountDiscovery({ [s1]: makeRow("/repo/app") });
+  const initial = await firstSource.candidates(
+    { sessionId: s1 },
+    {
+      menuEpoch: {},
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(initial.map((item) => item.name)).toEqual(["/compact"]);
+
+  // 2. Fresh runtime (page reload) + sibling session s2 on same remote host & agent hydrates in 0ms.
+  let resolveRevalidate!: (res: Response) => void;
+  let fetchCount = 0;
+  vi.stubGlobal("fetch", async () => {
+    fetchCount += 1;
+    return await new Promise<Response>((resolve) => {
+      resolveRevalidate = resolve;
+    });
+  });
+
+  const genListeners = new Set<() => void>();
+  const secondSource = mountDiscovery({ [s2]: makeRow("/repo/other") }, (fn) => {
+    genListeners.add(fn);
+    return () => genListeners.delete(fn);
+  });
+  const onNotify = vi.fn();
+  const unsub = secondSource.subscribeCandidates?.({ sessionId: s2 }, onNotify);
+
+  const epochA = {};
+  const hydrated = await secondSource.candidates(
+    { sessionId: s2 },
+    {
+      menuEpoch: epochA,
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(hydrated.map((item) => item.name)).toEqual(["/compact"]);
+  expect(fetchCount).toBe(1);
+
+  // Background revalidation discovers a new /review command and notifies UI.
+  resolveRevalidate(
+    Response.json({
+      result: {
+        ok: true,
+        value: {
+          source: "live",
+          commands: [
+            {
+              id: "claude.compact",
+              invocation: "/compact",
+              label: "Compact",
+              argumentMode: "text",
+            },
+            { id: "claude.review", invocation: "/review", label: "Review", argumentMode: "text" },
+          ],
+        },
+      },
+    }),
+  );
+  await vi.waitFor(() => expect(onNotify).toHaveBeenCalledTimes(1));
+
+  const refreshed = await secondSource.candidates(
+    { sessionId: s2 },
+    {
+      menuEpoch: epochA,
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(refreshed.map((item) => item.name)).toEqual(["/compact", "/review"]);
+
+  // 3. Transport reconnect keeps cached commands visible instead of collapsing back to skeleton.
+  for (const fn of genListeners) fn();
+  const duringReconnect = await secondSource.candidates(
+    { sessionId: s2 },
+    {
+      menuEpoch: {},
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(duringReconnect.map((item) => item.name)).toEqual(["/compact", "/review"]);
+  expect(fetchCount).toBe(2);
+  unsub?.();
+});

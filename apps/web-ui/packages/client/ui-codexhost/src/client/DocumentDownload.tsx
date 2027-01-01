@@ -7,13 +7,9 @@ import {
   StateDot,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import {
-  formatSpeed,
-  isActiveDownloadPhase,
-  workspaceDownloadKey,
-  type DownloadItem,
-  type WorkspaceDownloadManager,
-} from "./workspace-downloads.ts";
+import { isActiveDownloadPhase, type DownloadItem } from "./workspace-download-model.ts";
+import { formatSpeed, workspaceDownloadKey } from "./workspace-download-stream.ts";
+import type { WorkspaceDownloadManager } from "./workspace-downloads.ts";
 import css from "./DocumentDownload.module.css";
 
 const DONE_FLASH_MS = 1800;

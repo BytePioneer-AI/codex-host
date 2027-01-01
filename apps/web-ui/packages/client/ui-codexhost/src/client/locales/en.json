@@ -262,6 +262,7 @@
   "file.download.handedOff": "Handed off to browser download",
   "file.download.handedOffAndroid": "Browser download started · Check system Downloads",
   "file.download.handedOffIos": "Browser download started · Check Files → Downloads",
+  "file.download.loadFailed": "Downloads unavailable",
   "file.download.openAction": "Open download",
   "file.download.openFileAction": "Open",
   "file.download.preparing": "Connecting…",

@@ -1,8 +1,9 @@
 /**
- * Lazy handle for `WorkspaceDownloadManager`. Keeps `workspace-downloads.ts`
+ * Lazy handle for workspace downloads. Keep the manager and its progress tray
  * out of the initial client bundle until a document preview action mounts or a
  * download is initiated.
  */
+import type { DownloadTray } from "./DownloadTray.tsx";
 import type { WorkspaceDownloadManager, WorkspaceDownloadState } from "./workspace-downloads.ts";
 
 const EMPTY_DOWNLOAD_STATE: WorkspaceDownloadState = Object.freeze({
@@ -15,33 +16,43 @@ const EMPTY_DOWNLOAD_STATE: WorkspaceDownloadState = Object.freeze({
   highlightSeq: 0,
 });
 
+interface DownloadFeature {
+  readonly manager: WorkspaceDownloadManager;
+  readonly Tray: typeof DownloadTray;
+}
+
 interface PendingDownloadSubscription {
   readonly listener: () => void;
   attach(manager: WorkspaceDownloadManager): void;
 }
 
 export class LazyWorkspaceDownloadManager {
-  private instance: WorkspaceDownloadManager | null = null;
+  private feature: DownloadFeature | null = null;
   private loading: Promise<WorkspaceDownloadManager | null> | null = null;
   private disposed = false;
   private readonly pendingSubs = new Set<PendingDownloadSubscription>();
 
   peek(): WorkspaceDownloadManager | undefined {
-    return this.instance ?? undefined;
+    return this.feature?.manager;
   }
+
+  // Unmount at the end of a batch so hover/focus can't pause the next batch.
+  // Progress updates are handled by the tray's own subscription.
+  readonly getTraySnapshot = (): DownloadFeature | null =>
+    this.feature?.manager.getSnapshot().items.length ? this.feature : null;
 
   load(): Promise<WorkspaceDownloadManager | null> {
     if (this.disposed) return Promise.resolve(null);
-    if (this.instance !== null) return Promise.resolve(this.instance);
+    if (this.feature !== null) return Promise.resolve(this.feature.manager);
     if (this.loading === null) {
-      this.loading = import("./workspace-downloads.ts").then(
-        ({ WorkspaceDownloadManager: ManagerCtor }) => {
+      this.loading = import("./workspace-download-feature.ts").then(
+        ({ WorkspaceDownloadManager: ManagerCtor, DownloadTray }) => {
           if (this.disposed) {
             this.loading = null;
             return null;
           }
           const created = new ManagerCtor();
-          this.instance = created;
+          this.feature = { manager: created, Tray: DownloadTray };
           this.loading = null;
           const queued = [...this.pendingSubs];
           this.pendingSubs.clear();
@@ -62,8 +73,8 @@ export class LazyWorkspaceDownloadManager {
 
   readonly subscribe = (listener: () => void): (() => void) => {
     if (this.disposed) return () => {};
-    if (this.instance !== null) {
-      return this.instance.subscribe(listener);
+    if (this.feature !== null) {
+      return this.feature.manager.subscribe(listener);
     }
     let unsubReal: (() => void) | null = null;
     const entry: PendingDownloadSubscription = {
@@ -81,14 +92,14 @@ export class LazyWorkspaceDownloadManager {
   };
 
   readonly getSnapshot = (): WorkspaceDownloadState =>
-    this.instance !== null ? this.instance.getSnapshot() : EMPTY_DOWNLOAD_STATE;
+    this.feature?.manager.getSnapshot() ?? EMPTY_DOWNLOAD_STATE;
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.pendingSubs.clear();
-    this.instance?.dispose();
-    this.instance = null;
+    this.feature?.manager.dispose();
+    this.feature = null;
   }
 }
 

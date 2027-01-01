@@ -167,7 +167,7 @@ export interface KiroRollbackOpenInput {
   effortLevel?: string | undefined;
 }
 
-export type KiroOpenInput =
+export type KiroOpenInput = { policyPreset?: "allow-all" } & (
   | {
       kind: "create";
       modelId?: string | undefined;
@@ -183,7 +183,8 @@ export type KiroOpenInput =
       effortLevel?: string | undefined;
     }
   | KiroForkOpenInput
-  | KiroRollbackOpenInput;
+  | KiroRollbackOpenInput
+);
 
 export interface KiroOpenResult {
   initialize: InitializeResponse;
@@ -352,6 +353,7 @@ export class KiroAcpTransport {
   #initialize: InitializeResponse | null = null;
   #replay: KiroTransportEvent[] | null = null;
   #sessionId: string | null = null;
+  #policyPreset: "allow-all" | undefined;
   #availableCommands: KiroAvailableCommand[] | null = null;
   #stderrTail = "";
   readonly #configUpdates = new Set<{
@@ -372,6 +374,32 @@ export class KiroAcpTransport {
 
   get stderrTail(): string {
     return this.#stderrTail;
+  }
+
+  get policyPreset(): "allow-all" | undefined {
+    return this.#policyPreset;
+  }
+
+  async #supportsAllowAll(initialize: InitializeResponse): Promise<boolean> {
+    const kiro = initialize.agentCapabilities?._meta?.kiro;
+    const method = "_kiro/permissions/presets/list";
+    if (
+      !this.#connection ||
+      !isRecord(kiro) ||
+      !Array.isArray(kiro.extensionMethods) ||
+      !kiro.extensionMethods.includes(method)
+    )
+      return false;
+    const result = await withTimeout(
+      this.#connection.request(method, {}),
+      this.#commandTimeoutMs,
+      "Kiro policy preset discovery",
+    );
+    return (
+      isRecord(result) &&
+      Array.isArray(result.presets) &&
+      result.presets.some((preset) => isRecord(preset) && preset.id === "allow-all")
+    );
   }
 
   async inspect(): Promise<unknown> {
@@ -415,7 +443,11 @@ export class KiroAcpTransport {
           const templateOptions = isRecord(template) ? template.configOptions : undefined;
           const catalog = parseKiroModelCatalog(templateOptions);
           if (!hasIncompleteKiroModelCatalog(templateOptions) && catalog.models.length > 0) {
-            return { ...initialize, catalog };
+            return {
+              ...initialize,
+              catalog,
+              supportsAllowAll: await this.#supportsAllowAll(initialize).catch(() => false),
+            };
           }
           await delay(Math.min(250, Math.max(0, deadline - Date.now())));
         }
@@ -441,7 +473,11 @@ export class KiroAcpTransport {
         maxBuffer: 1024 * 1024,
         encoding: "utf8",
       });
-      return { ...initialize, catalog: parseKiroCliModels(JSON.parse(stdout)) };
+      return {
+        ...initialize,
+        catalog: parseKiroCliModels(JSON.parse(stdout)),
+        supportsAllowAll: await this.#supportsAllowAll(initialize).catch(() => false),
+      };
     } catch (error) {
       await this.close().catch(() => undefined);
       throw classifyStartupError(error, this.#stderrTail);
@@ -486,6 +522,19 @@ export class KiroAcpTransport {
       const connection = this.#connection;
       if (!connection) throw new KiroTransportError("unavailable", "Kiro ACP is unavailable");
 
+      // The preset is accepted or rejected as part of the native open. Never write
+      // a preset store or treat an Autopilot acknowledgement as a policy grant.
+      if (input.policyPreset && !(await this.#supportsAllowAll(initialize))) {
+        throw new KiroTransportError(
+          "unsupported",
+          "This Kiro CLI does not offer the allow-all policy preset",
+        );
+      }
+      const sessionParams = {
+        cwd: this.#options.cwd,
+        mcpServers: [],
+        ...(input.policyPreset ? { _meta: { kiro: { policyPreset: [input.policyPreset] } } } : {}),
+      };
       this.#replay = [];
 
       let openSessionId: string | null = null;
@@ -548,10 +597,7 @@ export class KiroAcpTransport {
       try {
         if (input.kind === "create") {
           const created = await withTimeout(
-            connection.newSession({
-              cwd: this.#options.cwd,
-              mcpServers: [],
-            }),
+            connection.newSession(sessionParams),
             this.#commandTimeoutMs,
             "Kiro Session creation",
           );
@@ -578,11 +624,7 @@ export class KiroAcpTransport {
           sessionId = forked.sessionId;
 
           session = await withTimeout(
-            connection.loadSession({
-              cwd: this.#options.cwd,
-              mcpServers: [],
-              sessionId,
-            }),
+            connection.loadSession({ ...sessionParams, sessionId }),
             this.#commandTimeoutMs,
             "Kiro Fork Session load",
           );
@@ -592,11 +634,7 @@ export class KiroAcpTransport {
           );
         } else {
           session = await withTimeout(
-            connection.loadSession({
-              cwd: this.#options.cwd,
-              mcpServers: [],
-              sessionId: input.sessionId,
-            }),
+            connection.loadSession({ ...sessionParams, sessionId: input.sessionId }),
             this.#commandTimeoutMs,
             "Kiro Session load",
           );
@@ -670,6 +708,7 @@ export class KiroAcpTransport {
       }
 
       this.#sessionId = sessionId;
+      this.#policyPreset = input.policyPreset;
       const replay = this.#replay ?? [];
       this.#replay = null;
 

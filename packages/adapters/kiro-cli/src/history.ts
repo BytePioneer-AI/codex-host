@@ -498,6 +498,9 @@ export async function readKiroSnapshot(
     },
   });
 
+  // Autopilot on is shared by ordinary sessions and YOLO. Only the Host
+  // remembers the requested preset while no ACP process is running.
+  const permissionModeId = encodeKiroPermissionMode(location.sessionMeta.autopilot);
   return {
     turns,
     state: {
@@ -505,7 +508,7 @@ export async function readKiroSnapshot(
       ...(location.sessionMeta.modelId
         ? { effectiveModel: harnessModelRefSchema.parse({ id: location.sessionMeta.modelId }) }
         : {}),
-      effectivePermissionModeId: encodeKiroPermissionMode(location.sessionMeta.autopilot),
+      ...(permissionModeId === "supervised" ? { effectivePermissionModeId: permissionModeId } : {}),
       ...(location.sessionMeta.effortLevel && location.sessionMeta.modelId !== "auto"
         ? {
             effectiveThinkingOptionId: harnessThinkingOptionIdSchema.parse(

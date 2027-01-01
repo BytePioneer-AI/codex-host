@@ -18,8 +18,11 @@ Codexhost 主发行包预装 Kiro CLI Harness 插件（`packages/adapters/kiro-c
 ## Model、Thinking、权限模式与无人值守
 
 - **Model 与 Thinking（Effort）**：目录与当前生效值来自 ACP `configOptions`（`model` 与 `effortLevel`）。写入经 `session/set_config_option` 发送并等待原生回执或同 Session `config_option_update` 确认；运行中或空闲时到达的 `config_option_update` 持续同步生效配置、模型目录（`session.modelCatalog()`）与 `session.state.changed`。`auto` 模型及 `hasEffort: false` 模型不提供 Effort 选项。配置请求超时会导致 Session 故障并关闭，避免继续以过期配置发送指令。
-- **权限模式**：原生 ACP 的 `autopilot` 配置项映射为会话级实时权限模式 `autopilot`（自动执行，默认）与 `supervised`（人工监督）。Agent 工作模式（`vibe`、`plan`、`spec`）通过 `session/set_mode` 与 `/kiro-vibe`、`/kiro-plan`、`/kiro-spec` 独立切换，不与权限模式混淆。
-- **无人值守委派（`unattended-full-access`）**：`kiro-cli acp --agent-engine v3` 明确拒绝 `--trust-all-tools`，且 `_kiro/permissions/presets/*` 仅作用于全局落盘 `permissions.yaml` 而无逐 Session 生效隔离。因此 Adapter 对 `executionPolicy: "unattended-full-access"` 严格返回 `unsupported`，不伪造自动审批，也不修改用户全局权限配置。
+- **权限模式**：原生 ACP 的 `autopilot` 配置项对应 `autopilot`（自动执行，默认）与 `supervised`（人工监督），二者可实时切换。Agent 工作模式（`vibe`、`plan`、`spec`）通过 `session/set_mode` 与 `/kiro-vibe`、`/kiro-plan`、`/kiro-spec` 独立切换，不与权限模式混淆。
+- **YOLO** 在完整检查发现 `_kiro/permissions/presets/list` 提供 `allow-all` 后才可选（已验证 Kiro CLI 3.14.0）。用户确认风险后，Adapter 在 `session/new` 或 `session/load` 请求中传入 `_meta.kiro.policyPreset: ["allow-all"]` 并开启 Autopilot。该[会话预设](https://kiro.dev/docs/permissions/#how-client-requested-presets-are-applied)可允许工作区外的文件访问，仅建议在隔离环境使用。Adapter 不写入 `permissions.yaml`。
+- **切换与恢复** 依赖 Host 保存的选择。Kiro 历史中的 `autopilot: true` 无法区分普通自动执行和 YOLO。进入或退出 YOLO 时，Adapter 在空闲时用新的 ACP 进程加载同一 Session，重新应用模型和推理强度，原进程的临时授权可能丢失。加载失败时会话报错，需重新打开。
+- **新会话偏好** 由客户端管理。Web 会记住草稿中选择的权限模式，之后的 Kiro 草稿可能沿用 YOLO。若只需临时放宽权限，可在已有会话中切换，并在新草稿发送前核对权限菜单。
+- **无人值守委派** 仍返回 `unsupported`。V3 ACP 拒绝 `--trust-all-tools`，会话预设也保留强制询问、拒绝规则及 `sandbox_network` 限制。所有原生审批与问题仍交给用户处理。
 
 ## 输出投影、交互与命令
 
@@ -39,6 +42,6 @@ Codexhost 主发行包预装 Kiro CLI Harness 插件（`packages/adapters/kiro-c
 
 ## 不支持的能力与已知限制
 
-- 不支持 `unattended-full-access` 无人值守委派（Kiro CLI V3 ACP 缺乏可核验的逐会话全放行接口）。
+- 不支持 `unattended-full-access` 无人值守委派（YOLO 仍可能触发原生审批）。
 - 不支持原生同轮插话（`turn.steer`）、自主后台 Turn 观察（`autonomousTurns.observe`）、请求级 Token/费用计量（`usage.request`）与全局用量统计（`usageStatistics`）。
 - 原生 Subagent 仅暴露任务提示与最终摘要，不暴露子任务内部步骤流。

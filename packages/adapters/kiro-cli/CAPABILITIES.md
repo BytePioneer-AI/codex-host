@@ -27,8 +27,8 @@
 | A10 | 关闭 | 必做 | P0 | 支持 | `src/kiro-adapter.ts`、`src/acp-transport.ts`、`src/account.ts`、`src/auth.ts` | `test/kiro-adapter.test.ts`、`test/acp-session-lifecycle.test.ts` | 幂等关闭全部 Session、额度探针、导入器、认证与子进程 |
 | B1 | 切换 Model | 原生有则必做 | P1 | 支持 | `src/kiro-adapter.ts`、`src/acp-transport.ts`、`src/models.ts` | `test/kiro-adapter.test.ts`、`test/acp-effort.test.ts`、`test/acp-session-lifecycle.test.ts` | 经 `session/set_config_option` 确认；实时同步 `config_option_update` 并暴露 `session.modelCatalog()` |
 | B2 | 切换 Thinking | 原生有则必做 | P1 | 支持 | `src/kiro-adapter.ts`、`src/acp-transport.ts`、`src/models.ts` | `test/acp-effort.test.ts`、`test/models-and-commands.test.ts`、`test/kiro-adapter.test.ts` | 原生 `effortLevel` 随当前模型动态刷新；`auto` 与固定模型返回空列表 |
-| B3 | 权限模式 | 原生有则必做 | P1 | 支持 | `src/permission-modes.ts`、`src/kiro-adapter.ts` | `test/models-and-commands.test.ts`、`test/kiro-adapter.test.ts` | 实时切换 `autopilot` / `supervised`（对应原生 `autopilot: on\|off`） |
-| B4 | 无人值守执行 | 必做（支持或明确拒绝） | P1 | 受限 | `src/kiro-adapter.ts` | `test/kiro-adapter.test.ts`；真机 3.13.0 验证 `open({ executionPolicy: "unattended-full-access" })` 返回 `unsupported` | 原生 V3 ACP 拒绝 `--trust-all-tools` 且无逐 Session 全放行接口，明确拒绝并说明原因 |
+| B3 | 权限模式 | 原生有则必做 | P1 | 支持 | `src/permission-modes.ts`、`src/acp-transport.ts`、`src/kiro-adapter.ts` | `test/models-and-commands.test.ts`、`test/acp-session-lifecycle.test.ts`、`test/history.test.ts` | 实时切换 `autopilot` / `supervised`。支持 `allow-all` 时可确认启用会话级 `yolo`，进出该模式会重新加载原 Session |
+| B4 | 无人值守执行 | 必做（支持或明确拒绝） | P1 | 受限 | `src/kiro-adapter.ts` | `test/kiro-adapter.test.ts`；真机 3.13.0 验证 `open({ executionPolicy: "unattended-full-access" })` 返回 `unsupported` | V3 ACP 拒绝 `--trust-all-tools`，会话级预设仍可能要求用户确认 |
 | B5 | Fork | 原生有则必做 | P1 | 支持 | `src/kiro-adapter.ts`、`src/acp-transport.ts`、`src/history.ts` | `test/kiro-adapter.test.ts`、`test/history.test.ts`、`test/acp-effort.test.ts` | 原生 `session/fork` + `_meta.kiro.messageId`，派生后恢复模型/Effort/Autopilot |
 | B6 | 跨目录 Fork | 原生有则必做 | P2 | 支持 | `src/kiro-adapter.ts`、`src/acp-transport.ts` | `test/kiro-adapter.test.ts`（`history.forkAcrossCwd: true`） | 传入目标 `cwd` 至 `session/fork` 与 `session/load` |
 | B7 | 回滚最后一轮 | 原生有则必做 | P1 | 支持 | `src/kiro-adapter.ts`、`src/acp-transport.ts`、`src/history.ts` | `test/kiro-adapter.test.ts`、`test/history.test.ts`、`test/acp-effort.test.ts` | 基于前序检查点 Fork；单轮已压缩场景以同配置空 Session 回滚 |
@@ -57,7 +57,7 @@
 
 ## 受限与已知缺口
 
-- **B4 / B15（无人值守执行与接收委派）**：`kiro-cli acp --agent-engine v3` 明确拒绝 `--trust-all-tools`，`_kiro/permissions/presets/*` 仅修改全局 `permissions.yaml` 且拒绝 `sessionId`。Adapter 对 `executionPolicy: "unattended-full-access"` 明确返回 `unsupported`，不伪造自动审批，也不改动用户全局权限文件。待上游 V3 ACP 提供可核验的逐 Session 全放行能力后再评估放开。
+- **B3 / B4 / B15（权限模式与委派）** 用户选择 YOLO 后，Adapter 通过 `session/new` / `session/load` 请求原生 `_meta.kiro.policyPreset: ["allow-all"]`，不修改用户或工作区权限文件。Kiro 的强制询问、拒绝和沙箱网络规则继续生效，Adapter 保留审批交互，并对 `executionPolicy: "unattended-full-access"` 返回 `unsupported`。
 - **B11（原生 Subagent）**：Kiro ACP 的 `agent-subtask` 仅暴露任务提示、状态与最终结果摘要，不提供子任务内部工具调用流，因此子线程转写只包含摘要视图。
 - **B16（向下委派）**：当前未执行真机环境下从 Kiro 会话内调用 `codexhost` CLI 向下委派其他 Harness 的闭环验收。
 - **P1-6 可选扩展未纳入**：`_session/steer` 尚未公开稳定语义、全局 `usageStatistics` 缺乏逐请求 Token 明细，均保持不声明。

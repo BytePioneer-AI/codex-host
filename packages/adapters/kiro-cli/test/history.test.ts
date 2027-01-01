@@ -526,7 +526,14 @@ describe("kiro native history", () => {
         expect(fileChange).toBeDefined();
 
         expect(snapshot.state?.effectiveModel?.id).toBe("claude-sonnet-4.5");
-        expect(snapshot.state?.effectivePermissionModeId).toBe("autopilot");
+        // Native history cannot distinguish ordinary Autopilot from a session
+        // with an in-memory allow-all preset. Preserve the Host's saved choice.
+        expect(snapshot.state).not.toHaveProperty("effectivePermissionModeId");
+        const supervised = await readKiroSnapshot({
+          ...location,
+          sessionMeta: { ...location.sessionMeta, autopilot: false },
+        });
+        expect(supervised.state?.effectivePermissionModeId).toBe("supervised");
       }
 
       await fs.rm(tmpDir, { recursive: true, force: true });

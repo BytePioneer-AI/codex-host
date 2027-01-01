@@ -22,7 +22,7 @@ import { KiroAdapter } from "../src/kiro-adapter.js";
 interface RpcMessage {
   id: string | number;
   method?: string;
-  params?: { configId?: string; value?: string };
+  params?: { configId?: string; value?: string; _meta?: { kiro?: { policyPreset?: string[] } } };
   result?: unknown;
 }
 
@@ -47,6 +47,9 @@ class NativePeer {
   });
   readonly config = { model: "adjustable", effortLevel: "low", autopilot: "off" };
   readonly responses = new Map<string | number, unknown>();
+  openRequest?: RpcMessage;
+  presets = [{ id: "allow-all" }];
+  rejectPreset = false;
   configWrite: "confirm" | "delay" | "reject" = "confirm";
   replyToConfigWrite: (() => void) | undefined;
   promptCount = 0;
@@ -115,10 +118,27 @@ class NativePeer {
       this.responses.set(id, message.result);
       return;
     }
-    if (method === "initialize") this.send({ id, result: { protocolVersion: 1 } });
-    else if (method === "session/new")
+    if (method === "initialize") {
+      this.send({
+        id,
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: {
+            loadSession: true,
+            _meta: { kiro: { extensionMethods: ["_kiro/permissions/presets/list"] } },
+          },
+        },
+      });
+    } else if (method === "_kiro/permissions/presets/list") {
+      this.send({ id, result: { presets: this.presets } });
+    } else if (method === "session/new" || method === "session/load") {
+      this.openRequest = message;
+      if (this.rejectPreset && params?._meta?.kiro?.policyPreset) {
+        this.send({ id, error: { code: -32602, message: "Unknown policy preset" } });
+        return;
+      }
       this.send({ id, result: { sessionId: "native", configOptions: this.configOptions() } });
-    else if (method === "session/set_config_option") {
+    } else if (method === "session/set_config_option") {
       if (this.configWrite === "reject") {
         this.send({ id, error: { code: -32602, message: "Configuration rejected" } });
         return;
@@ -256,6 +276,115 @@ function selectConfig(command: (typeof configCommands)[number]) {
   if (command.type === "thinking.select") return session.execute(command);
   return session.execute(command);
 }
+
+describe("Kiro native YOLO policy", () => {
+  const yolo = harnessPermissionModeIdSchema.parse("yolo");
+  const preset = { kiro: { policyPreset: ["allow-all"] } };
+
+  it("seeds allow-all only when requested on create and cold resume", async () => {
+    expect(peer.openRequest?.params?._meta).toBeUndefined();
+    peer = new NativePeer();
+    const opened = await adapter.open({
+      kind: "create",
+      cwd: process.cwd(),
+      permissionModeId: yolo,
+    });
+    expect(peer.openRequest).toMatchObject({ method: "session/new", params: { _meta: preset } });
+    if (!opened.ok) throw new Error(opened.error.message);
+    expect(opened.value.initialState.effectivePermissionModeId).toBe("yolo");
+    const nativeRef = opened.value.initialState.nativeRef!;
+    await opened.value.close();
+    peer = new NativePeer();
+    const resumed = await adapter.open({
+      kind: "resume",
+      cwd: process.cwd(),
+      nativeRef,
+      permissionModeId: yolo,
+    });
+    expect(peer.openRequest).toMatchObject({
+      method: "session/load",
+      params: { sessionId: "native", _meta: preset },
+    });
+    expect(resumed).toMatchObject({
+      ok: true,
+      value: { initialState: { effectivePermissionModeId: "yolo" } },
+    });
+  });
+
+  it("reopens the same session across the preset boundary and keeps policy separate from autopilot", async () => {
+    const original = peer;
+    peer = new NativePeer();
+    await expect(
+      session.execute({ type: "permissionMode.select", permissionModeId: yolo }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(original.child.exitCode).toBe(0);
+    expect(peer.openRequest).toMatchObject({
+      method: "session/load",
+      params: { sessionId: "native", _meta: preset },
+    });
+    expect(peer.config.autopilot).toBe("on");
+    await selectConfig(configCommands[0]);
+    await vi.waitFor(() =>
+      expect(events("session.state.changed").at(-1)).toMatchObject({
+        event: { state: { effectivePermissionModeId: "yolo", effectiveModel: { id: "other" } } },
+      }),
+    );
+    await startTurn();
+    peer.requestInteractions();
+    await vi.waitFor(() =>
+      expect(interactions().map(({ type }) => type)).toEqual(["approval", "question", "question"]),
+    );
+    expect(peer.responses.has("approval")).toBe(false);
+    await session.execute({ type: "turn.cancel", turnId });
+    await vi.waitFor(() => expect(events("turn.completed")).toHaveLength(1));
+
+    const elevated = peer;
+    peer = new NativePeer();
+    await expect(selectConfig(configCommands[2])).resolves.toMatchObject({ ok: true });
+    expect(elevated.child.exitCode).toBe(0);
+    expect(peer.openRequest).toMatchObject({
+      method: "session/load",
+      params: { sessionId: "native" },
+    });
+    expect(peer.openRequest?.params?._meta).toBeUndefined();
+    await vi.waitFor(() =>
+      expect(events("session.state.changed").at(-1)).toMatchObject({
+        event: {
+          state: { effectivePermissionModeId: "autopilot", effectiveModel: { id: "other" } },
+        },
+      }),
+    );
+  });
+
+  it("refuses missing or rejected presets rather than reporting plain autopilot as YOLO", async () => {
+    peer = new NativePeer();
+    peer.presets = [{ id: "edit-workspace" }];
+    const input = { kind: "create", cwd: process.cwd(), permissionModeId: yolo } as const;
+    await expect(adapter.open(input)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "unsupported" },
+    });
+    expect(peer.openRequest).toBeUndefined();
+    peer = new NativePeer();
+    peer.rejectPreset = true;
+    await expect(adapter.open(input)).resolves.toMatchObject({ ok: false });
+    expect(peer.child.exitCode).toBe(0);
+  });
+
+  it("faults a rejected policy reload and never runs a turn on an unconfirmed session", async () => {
+    peer = new NativePeer();
+    peer.rejectPreset = true;
+    await expect(
+      session.execute({ type: "permissionMode.select", permissionModeId: yolo }),
+    ).resolves.toMatchObject({ ok: false });
+    await vi.waitFor(() => expect(events("session.faulted")).toHaveLength(1));
+    expect(events("session.state.changed")).toHaveLength(0);
+    await expect(
+      session.execute({ type: "turn.start", turnId, input: [{ type: "text", text: "test" }] }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "invalidState" } });
+    expect(peer.promptId).toBeUndefined();
+  });
+});
 
 describe("Kiro startup authentication diagnostics", () => {
   it.each([

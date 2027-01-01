@@ -427,18 +427,18 @@ export const InputBar = memo(function InputBar({
     if (!splitFocusedRef.current) return;
     if (pendingCreation) {
       if (editor !== null && shouldAutoFocusTextInput()) {
-        focusDraftEditor(editor, revealSelection);
+        focusDraftEditor(editor, revealSelection, "end");
       }
       return;
     }
     if (editor === null || !editable) return;
     if (preservePendingFocus.current) {
       preservePendingFocus.current = false;
-      focusDraftEditor(editor, revealSelection);
+      focusDraftEditor(editor, revealSelection, "end");
       return;
     }
     if (locked || !shouldAutoFocusTextInput()) return;
-    focusDraftEditor(editor, revealSelection);
+    focusDraftEditor(editor, revealSelection, "end");
   }, [pendingCreation, pendingCreationToken, locked, editable, sessionId, editor]);
 
   // A persisted draft arrives AFTER the unlock effect: DefaultConversationViews

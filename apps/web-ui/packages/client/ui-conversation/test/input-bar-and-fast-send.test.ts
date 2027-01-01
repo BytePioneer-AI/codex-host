@@ -5,6 +5,8 @@ import type { SessionFace } from "@deepseek-ai/dsh-api-session-controller/client
 import type { ComposerBlocks } from "../src/client/contract/composer-blocks.ts";
 import type { SessionInputResolver } from "../src/client/contract/input.ts";
 import { ConversationController } from "../src/client/service.ts";
+import { focusDraftEditor } from "../src/client/input/editor/view-binding.ts";
+import type { DraftEditorHandle } from "../src/client/contract/draft-editor.ts";
 
 function createSessionFaceStub() {
   const beginSubmission = vi.fn(() => ({
@@ -61,5 +63,21 @@ describe("non-blocking sendSession fast path", () => {
     } finally {
       await ctx.fiber.dispose();
     }
+  });
+});
+
+describe("focusDraftEditor", () => {
+  it("forwards end placement to editor.focus and reveals selection", () => {
+    const focus = vi.fn();
+    const revealSelection = vi.fn();
+    const editor = { focus } as unknown as DraftEditorHandle;
+
+    focusDraftEditor(editor, revealSelection, "end");
+    expect(focus).toHaveBeenCalledWith("end");
+    expect(revealSelection).toHaveBeenCalledTimes(1);
+
+    focusDraftEditor(editor, revealSelection);
+    expect(focus).toHaveBeenLastCalledWith(undefined);
+    expect(revealSelection).toHaveBeenCalledTimes(2);
   });
 });

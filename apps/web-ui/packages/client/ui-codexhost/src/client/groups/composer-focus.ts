@@ -91,6 +91,7 @@ function eventTargetsNode(event: Event, node: Node | null): boolean {
 /** Whether desktop-style automatic composer focus is allowed without raising a touch keyboard. */
 export function allowsDesktopComposerAutoFocus(): boolean {
   if (typeof window === "undefined" || typeof navigator === "undefined") return false;
+  if (typeof navigator.userAgent !== "string" || navigator.userAgent.trim() === "") return false;
   return shouldAutoFocusTextInput() && !hasCoarsePrimaryPointer();
 }
 
@@ -324,6 +325,22 @@ export function useGroupComposerFocus({
       syncTextareaHeight(el, textRef.current, !imeGuardRef.current.isActiveComposition());
     }
   }, [roomId, disposeSendFocus, syncTextareaHeight]);
+
+  // Auto-focus the composer and move the caret to the end on desktop mount or room switch,
+  // while skipping touch/mobile surfaces (to avoid raising the on-screen keyboard) and open modals.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el || el.disabled || el.readOnly) return;
+    if (imeGuardRef.current.isActiveComposition()) return;
+    if (!allowsDesktopComposerAutoFocus()) return;
+    if (isBlockedByForegroundModal(el.ownerDocument, el)) return;
+    el.focus({ preventScroll: true });
+    const end = el.value.length;
+    el.setSelectionRange(end, end);
+    if (el.scrollHeight > el.clientHeight) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [roomId]);
 
   // Focus the composer when user clicks Reply without mutating the draft text.
   // Reply wake is controlled explicitly via the quote bar toggle instead of auto-inserting `@member`.

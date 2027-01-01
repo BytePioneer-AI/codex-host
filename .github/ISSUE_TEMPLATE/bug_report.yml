@@ -1,5 +1,5 @@
 name: Bug report · 报告问题
-description: Report an issue in Desktop, Web, Mobile, or Remote connections. · 反馈桌面端、网页端、手机端或远程连接中的问题。
+description: Report an issue in CodexHost Desktop, Codex Desktop, Mobile, or Remote connections. · 反馈 CodexHost 桌面端、Codex 官方客户端、手机端或远程连接中的问题。
 title: "[Bug] "
 labels: [bug]
 body:
@@ -17,8 +17,8 @@ body:
       description: Pick every surface where you saw it. / 可多选。
       multiple: true
       options:
-        - Desktop · 桌面端
-        - Web · 独立网页端
+        - CodexHost Desktop · CodexHost 桌面客户端
+        - Codex Desktop · Codex 官方客户端
         - Mobile (iOS / Android) · 手机端
         - Remote / SSH · 远程主机或 SSH
         - Not sure · 不确定

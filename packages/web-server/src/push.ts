@@ -33,6 +33,8 @@ export interface PushMessage {
   hostName?: string;
   /** Groups and replaces notifications for one Session. */
   tag?: string;
+  /** Optional explicit APNs collapse identifier overriding `tag` when delivering alerts. */
+  collapseId?: string;
   /** Document-relative URL opened on click. */
   url?: string;
   sessionId?: string;

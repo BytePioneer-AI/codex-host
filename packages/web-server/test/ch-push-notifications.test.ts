@@ -719,3 +719,147 @@ it("attaches hostId, hostName, and host-scoped click URLs for session and room n
   assert.equal(f.messages[1]?.roomId, "room/42");
   assert.equal(f.messages[1]?.url, "./?hostId=host-alpha-123&room=room%2F42");
 });
+
+it("passes peer-invariant APNs collapseId for identical events without leaking it to Web Push", async (t) => {
+  const source = new FakeChChannel();
+  const row = source.add("thread-same-id", "/workspace", "Shared task");
+  const webMessagesLocal: PushMessage[] = [];
+  const webMessagesPeer: PushMessage[] = [];
+  const apnsLocal: PushMessage[] = [];
+  const apnsPeerA: PushMessage[] = [];
+  const apnsPeerB: PushMessage[] = [];
+  const eventLocal: PushMessage[] = [];
+  const eventPeerA: PushMessage[] = [];
+
+  const makeApns = (sink: PushMessage[]) => ({
+    hasActiveAlertDevices: true,
+    async notify(message: PushMessage) {
+      sink.push(message);
+      return 1;
+    },
+  });
+  const makeWebPush = (sink: PushMessage[]) => ({
+    subscriptionCount: 1,
+    hasMutedChildSessions: false,
+    async notify(message: PushMessage) {
+      sink.push(message);
+      return 1;
+    },
+  });
+
+  const localNotifier = new ChPushNotifications(source.realtime, makeWebPush(webMessagesLocal), {
+    apns: makeApns(apnsLocal),
+    onNotification: (msg) => eventLocal.push(msg),
+    hostId: () => "relay-b",
+  });
+  const peerANotifier = new ChPushNotifications(source.realtime, makeWebPush(webMessagesPeer), {
+    apns: makeApns(apnsPeerA),
+    onNotification: (msg) => eventPeerA.push(msg),
+    hostId: () => "relay-a",
+    sessionId: (id) => remoteSessionId("remote-peer:alpha", id),
+    roomId: (id) => remoteGroupRoomId("remote-peer:alpha", id),
+  });
+  const peerBNotifier = new ChPushNotifications(source.realtime, makeWebPush([]), {
+    apns: makeApns(apnsPeerB),
+    hostId: () => "relay-c",
+    sessionId: (id) => remoteSessionId("remote-peer:beta-different", id),
+    roomId: (id) => remoteGroupRoomId("remote-peer:beta-different", id),
+  });
+  t.after(() => {
+    localNotifier.close();
+    peerANotifier.close();
+    peerBNotifier.close();
+  });
+
+  // 1. Approval interaction
+  source.pending = [
+    {
+      threadId: row.id,
+      requestId: 101,
+      kind: "approval",
+      interaction: { type: "approval", title: "Approve?", actions: [] },
+      request: { method: "item/commandExecution/requestApproval" },
+    },
+  ];
+  source.changed(row.id, "item/commandExecution/requestApproval");
+  await delay(0);
+
+  // 2. Question interaction
+  source.pending = [
+    {
+      threadId: row.id,
+      requestId: 102,
+      kind: "question",
+      interaction: { type: "question", title: "Pick one", questions: [] },
+      request: { method: "item/tool/requestUserInput" },
+    },
+  ];
+  source.changed(row.id, "item/tool/requestUserInput");
+  await delay(0);
+
+  // 3. Turn completion
+  source.pending = [];
+  row.turns = [{ id: "turn-1", status: "completed", items: [] }];
+  source.changed(row.id, "turn/completed");
+  await delay(0);
+
+  // 4. Group turn notification
+  row.turns.push({ id: "turn-group-1", status: "completed", items: [] });
+  for (const listener of source.listeners) {
+    listener({
+      type: "group-turn-notification",
+      cursor: { epoch: source.epoch, sequence: ++source.sequence },
+      threadId: row.id,
+      turnId: "turn-group-1",
+      roomId: "room-42",
+      silent: false,
+    });
+  }
+  await delay(0);
+
+  assert.equal(apnsLocal.length, 4);
+  assert.equal(apnsPeerA.length, 4);
+  assert.equal(apnsPeerB.length, 4);
+
+  for (let i = 0; i < 4; i += 1) {
+    const idLocal = apnsLocal[i]?.collapseId;
+    const idA = apnsPeerA[i]?.collapseId;
+    const idB = apnsPeerB[i]?.collapseId;
+    assert.ok(typeof idLocal === "string" && idLocal.length > 0);
+    assert.ok(Buffer.byteLength(idLocal) <= 64);
+    assert.equal(idA, idLocal, `event ${String(i)}: peer A collapseId must match source host`);
+    assert.equal(idB, idLocal, `event ${String(i)}: peer B collapseId must match source host`);
+    // Single-bind A preserves hostId and mapped sessionId/roomId for deep-link navigation.
+    assert.equal(apnsPeerA[i]?.hostId, "relay-a");
+    assert.equal(apnsPeerA[i]?.sessionId, remoteSessionId("remote-peer:alpha", row.id));
+    assert.equal(apnsPeerA[i]?.tag, remoteSessionId("remote-peer:alpha", row.id));
+    // Web Push and EventHub messages keep their original shape without collapseId.
+    assert.equal("collapseId" in webMessagesLocal[i]!, false);
+    assert.equal("collapseId" in webMessagesPeer[i]!, false);
+    assert.equal("collapseId" in eventLocal[i]!, false);
+    assert.equal("collapseId" in eventPeerA[i]!, false);
+  }
+
+  // Distinct events on the same session must never collapse into each other.
+  assert.equal(
+    new Set(apnsLocal.map((msg) => msg.collapseId)).size,
+    4,
+    "approval, question, turn, and group-turn must produce distinct collapseIds",
+  );
+
+  // Same threadId/turnId on a different host (different epoch) must never collapse.
+  const otherHost = new FakeChChannel();
+  const otherRow = otherHost.add("thread-same-id", "/workspace", "Other host task");
+  otherRow.turns = [{ id: "turn-1", status: "completed", items: [] }];
+  const apnsOther: PushMessage[] = [];
+  const otherNotifier = new ChPushNotifications(otherHost.realtime, makeWebPush([]), {
+    apns: makeApns(apnsOther),
+    hostId: () => "relay-other",
+  });
+  t.after(() => otherNotifier.close());
+  otherHost.changed(otherRow.id, "turn/completed");
+  await delay(0);
+
+  assert.equal(apnsOther.length, 1);
+  assert.notEqual(apnsOther[0]?.collapseId, apnsLocal[2]?.collapseId);
+});

@@ -1192,32 +1192,16 @@ export function installMainWorldBridge(
     }
   };
 
-  const INTERACTIVE_SELECTOR = [
-    "button",
-    "a",
-    "input",
-    "select",
-    "textarea",
-    "summary",
-    "[contenteditable='true'],[tabindex]",
-    "[role='button']",
-    "[role='link']",
-    "[role='tab']",
-    "[role='menuitem']",
-    "[role='menuitemcheckbox']",
-    "[role='menuitemradio']",
-    "[role='option']",
-    "[role='checkbox']",
-    "[role='radio']",
-    "[role='switch']",
-    "[role='slider']",
-    "[role='combobox']",
-    "[role='textbox']",
-    "[role='dialog']",
-    "[role='alertdialog']",
-    "[role='menu'],[role='listbox']",
-    "[data-no-window-drag],#codexhost-win-caption",
+  const INTERACTIVE_CONTROL_SELECTOR = [
+    "button,a,input,select,textarea,summary,[contenteditable='true'],[tabindex]",
+    "[role='button'],[role='link'],[role='tab']",
+    "[role='menuitem'],[role='menuitemcheckbox'],[role='menuitemradio'],[role='option']",
+    "[role='checkbox'],[role='radio'],[role='switch'],[role='slider']",
+    "[role='combobox'],[role='textbox']",
   ].join(",");
+  const OVERLAY_NO_DRAG_SELECTOR =
+    "dialog[open],[role='dialog'],[role='alertdialog'],[role='menu'],[role='listbox'],[data-menu-material],[data-no-window-drag],#codexhost-win-caption";
+  const INTERACTIVE_SELECTOR = `${INTERACTIVE_CONTROL_SELECTOR},${OVERLAY_NO_DRAG_SELECTOR}`;
 
   const ensureShellStyles = () => {
     const container = doc.head || doc.documentElement;
@@ -1234,7 +1218,8 @@ export function installMainWorldBridge(
       style.id = "codexhost-electron-drag-style";
       style.textContent =
         `[data-window-drag],.topbar{-webkit-app-region:drag;}` +
-        `${INTERACTIVE_SELECTOR}{-webkit-app-region:no-drag;}` +
+        `:is([data-window-drag],.topbar) :is(${INTERACTIVE_CONTROL_SELECTOR}){-webkit-app-region:no-drag;}` +
+        `${OVERLAY_NO_DRAG_SELECTOR}{-webkit-app-region:no-drag;}` +
         `html[data-codexhost-shell] header[data-window-drag][tabindex='-1']{-webkit-app-region:drag;}`;
       container.appendChild(style);
     }

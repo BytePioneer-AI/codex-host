@@ -1,14 +1,16 @@
 import { useSyncExternalStore } from "react";
 import {
-  CloseIcon,
-  MicrophoneIcon,
-  MicrophoneOffIcon,
-  RotateClockwiseIcon,
-  SoundwaveIcon,
-  VolumeLoudIcon,
-  VolumeOffIcon,
-} from "@solar-icons/react/linear";
-import { Button, StateDot, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
+  Button,
+  IconCloseOutlineRegular,
+  IconMicrophoneOffOutlineRegular,
+  IconMicrophoneOutlineRegular,
+  IconRefreshOutlineRegular,
+  IconSoundwaveOutlineRegular,
+  IconVolumeOffOutlineRegular,
+  IconVolumeOnOutlineRegular,
+  StateDot,
+  Tooltip,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { LazyVoiceInput } from "../voice-input-loader.ts";
@@ -110,16 +112,20 @@ export function RealtimeVoiceControls({
           ? "realtimeVoice.connecting"
           : "realtimeVoice.start",
   );
-  const actionIcon =
-    phase === "stopFailed" ? RotateClockwiseIcon : connecting ? CloseIcon : SoundwaveIcon;
+  const ActionIcon =
+    phase === "stopFailed"
+      ? IconRefreshOutlineRegular
+      : connecting
+        ? IconCloseOutlineRegular
+        : IconSoundwaveOutlineRegular;
   const microphoneLabel = t(
     microphoneMuted ? "realtimeVoice.unmuteMicrophone" : "realtimeVoice.muteMicrophone",
   );
   const speakerLabel = t(
     speakerMuted ? "realtimeVoice.unmuteSpeaker" : "realtimeVoice.muteSpeaker",
   );
-  const micIcon = microphoneMuted ? MicrophoneOffIcon : MicrophoneIcon;
-  const speakerIcon = speakerMuted ? VolumeOffIcon : VolumeLoudIcon;
+  const MicIcon = microphoneMuted ? IconMicrophoneOffOutlineRegular : IconMicrophoneOutlineRegular;
+  const SpeakerIcon = speakerMuted ? IconVolumeOffOutlineRegular : IconVolumeOnOutlineRegular;
   return (
     <div
       className={css.controls}
@@ -154,7 +160,7 @@ export function RealtimeVoiceControls({
             {phase === "ending" ? (
               <StateDot state="ongoing" size={16} inheritColor />
             ) : (
-              <UiIcon icon={actionIcon} size={16} />
+              <ActionIcon size={16} />
             )}
           </Button>
         </Tooltip>
@@ -170,7 +176,7 @@ export function RealtimeVoiceControls({
               aria-pressed={speakerMuted}
               onClick={() => realtimeVoice.toggleSpeaker(sessionId)}
             >
-              <UiIcon icon={speakerIcon} size={16} />
+              <SpeakerIcon size={16} />
             </Button>
           </Tooltip>
           <Tooltip portal side="top" label={microphoneLabel}>
@@ -182,7 +188,7 @@ export function RealtimeVoiceControls({
               aria-pressed={microphoneMuted}
               onClick={() => realtimeVoice.toggleMicrophone(sessionId)}
             >
-              <UiIcon icon={micIcon} size={16} />
+              <MicIcon size={16} />
             </Button>
           </Tooltip>
         </>
@@ -215,7 +221,7 @@ export function RealtimeVoiceEndAction({
           aria-label={label}
           onClick={() => realtimeVoice.stopSession(sessionId)}
         >
-          <UiIcon icon={CloseIcon} size={16} />
+          <IconCloseOutlineRegular size={16} />
         </button>
       </Tooltip>
     </>

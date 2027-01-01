@@ -17,8 +17,8 @@ import {
   type ReactNode,
 } from "react";
 import {
-  IconCloseOutlineMedium,
-  IconMicrophoneOutlineMedium,
+  IconCloseOutlineRegular,
+  IconMicrophoneOutlineRegular,
   shouldAutoFocusTextInput,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -184,7 +184,7 @@ export function VoiceNoticeFallback({
           aria-label={t("voice.discard")}
           onClick={discard}
         >
-          <IconCloseOutlineMedium size={14} />
+          <IconCloseOutlineRegular size={14} />
         </button>
       </div>
     );
@@ -193,7 +193,7 @@ export function VoiceNoticeFallback({
     return (
       <div className={css.card} role="region" aria-label={t("voice.label")}>
         <div className={css.cardHead}>
-          <IconMicrophoneOutlineMedium size={14} />
+          <IconMicrophoneOutlineRegular size={14} />
           {t("voice.unplaced")}
         </div>
         <p className={css.cardText}>{state.text}</p>
@@ -251,7 +251,7 @@ export function VoiceNoticeFallback({
         </button>
       ) : null}
       <button type="button" className={css.round} aria-label={t("voice.discard")} onClick={discard}>
-        <IconCloseOutlineMedium size={14} />
+        <IconCloseOutlineRegular size={14} />
       </button>
     </div>
   );
@@ -463,7 +463,7 @@ export function LazyVoiceInputButton({
             onFocus={() => voice.preload?.()}
             onClick={handleTriggerClick}
           >
-            <IconMicrophoneOutlineMedium size={16} />
+            <IconMicrophoneOutlineRegular size={16} />
           </button>
         </Tooltip>
       )}

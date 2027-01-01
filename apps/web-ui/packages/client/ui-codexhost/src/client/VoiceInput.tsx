@@ -8,9 +8,10 @@ import {
   type MouseEvent,
 } from "react";
 import {
-  IconCloseOutlineMedium,
-  IconMicrophoneOutlineMedium,
-  IconStopFillMedium,
+  IconCloseOutlineRegular,
+  IconMicrophoneOutlineRegular,
+  IconSendOutlineRegular,
+  IconStopFillRegular,
   shouldAutoFocusTextInput,
   StateDot,
   Tooltip,
@@ -278,7 +279,7 @@ export function VoiceInputButton({
             onMouseDown={keepDesktopFocus}
             onClick={handleTriggerClick}
           >
-            <IconMicrophoneOutlineMedium size={16} />
+            <IconMicrophoneOutlineRegular size={16} />
           </button>
         </Tooltip>
       )}
@@ -424,7 +425,7 @@ export function VoiceRecorder({
           aria-label={t("voice.cancel")}
           onClick={() => voice.cancel(sessionId)}
         >
-          <IconCloseOutlineMedium size={14} />
+          <IconCloseOutlineRegular size={14} />
         </button>
       </Tooltip>
       <span className={css.meter}>
@@ -471,7 +472,7 @@ export function VoiceRecorder({
             }}
           >
             <span className={css.sendFace}>
-              <SendIcon />
+              <IconSendOutlineRegular size={14} />
             </span>
           </button>
         </Tooltip>
@@ -489,29 +490,11 @@ export function VoiceRecorder({
           }}
         >
           <span className={css.doneFace}>
-            <IconStopFillMedium size={9} />
+            <IconStopFillRegular size={9} />
           </span>
         </button>
       </Tooltip>
     </span>
-  );
-}
-
-function SendIcon() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.6"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M12 19V5M6 11l6-6 6 6" />
-    </svg>
   );
 }
 
@@ -577,7 +560,7 @@ export function VoiceComposerTrigger({
             onFocus={() => voice.preload?.()}
             onClick={() => void voice.start(targetId)}
           >
-            <IconMicrophoneOutlineMedium size={16} />
+            <IconMicrophoneOutlineRegular size={16} />
           </button>
         </Tooltip>
       )}
@@ -638,7 +621,7 @@ export function VoiceNoticePanel({
     return (
       <div className={css.card} role="region" aria-label={t("voice.label")}>
         <div className={css.cardHead}>
-          <IconMicrophoneOutlineMedium size={14} />
+          <IconMicrophoneOutlineRegular size={14} />
           {t("voice.unplaced")}
         </div>
         <p className={css.cardText}>{state.text}</p>
@@ -714,7 +697,7 @@ export function VoiceNotice({
 function CloseButton({ label, onClick }: { label: string; onClick: () => void }) {
   return (
     <button type="button" className={css.round} aria-label={label} onClick={onClick}>
-      <IconCloseOutlineMedium size={14} />
+      <IconCloseOutlineRegular size={14} />
     </button>
   );
 }

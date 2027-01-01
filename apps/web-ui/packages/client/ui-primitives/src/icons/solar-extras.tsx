@@ -32,3 +32,13 @@ export const FileDiffIcon = lineIcon(`${file}M7 10h4M9 8v4M8 16h8`);
 export const PdfFileIcon = lineIcon(
   `${file}M12 12c-1-3-2-1-1 1s3 4 5 3-1-2-5 0-4 4-2 2c1-1 2-3 3-6Z`,
 );
+
+/** Clean minimalist capsule microphone on Solar's 24 × 24 grid (no cluttered inner grill lines). */
+export const MinimalMicrophoneIcon = lineIcon(
+  "M12 2.75a3.25 3.25 0 0 0-3.25 3.25v5.5a3.25 3.25 0 0 0 6.5 0V6A3.25 3.25 0 0 0 12 2.75ZM5.75 11.25a6.25 6.25 0 0 0 12.5 0M12 17.5v3.5M9.25 21h5.5",
+);
+
+/** Muted counterpart of {@link MinimalMicrophoneIcon} with a crisp diagonal slash break. */
+export const MinimalMicrophoneOffIcon = lineIcon(
+  "M8.95 4.89A3.25 3.25 0 0 1 15.25 6v5.5M8.75 11.5a3.25 3.25 0 0 0 3.75 3.21M5.75 11.25a6.25 6.25 0 0 0 8.6 5.79M18.25 11.25c0 1.04-.25 2.02-.7 2.87M12 17.5v3.5M9.25 21h5.5M3.5 3.5l17 17",
+);

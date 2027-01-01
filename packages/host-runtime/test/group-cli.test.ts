@@ -219,6 +219,17 @@ it("routes routine decisions once per assignment attempt across restart and hand
       version: 3,
       decision: { answer },
     });
+    const text = await cli(
+      {
+        CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+        CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, members[0]!.threadId),
+      },
+      ["group", "decision", roomId, "--format", "text"],
+    );
+    expect(text.code, text.error).toBe(0);
+    expect(text.output).toContain(`roomId: ${roomId}\n`);
+    expect(text.output).toContain(`tasks.0.decision.answer: ${answer}\n`);
+    expect(text.output).toContain("summary.pending: 0\n");
     expect(JSON.parse((await update(0, "route", 3, "@lead")).output).tasks[0]).toMatchObject({
       attempt: 2,
       version: 4,

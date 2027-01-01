@@ -22,9 +22,22 @@ import {
 } from "./process-termination.js";
 
 export type AcpClientHandlers = Partial<
-  Pick<Client, "requestPermission" | "extMethod" | "extNotification">
+  Pick<
+    Client,
+    | "requestPermission"
+    | "readTextFile"
+    | "writeTextFile"
+    | "createTerminal"
+    | "terminalOutput"
+    | "waitForTerminalExit"
+    | "killTerminal"
+    | "releaseTerminal"
+    | "extMethod"
+    | "extNotification"
+  >
 > & {
   createElicitation?: NonNullable<Client["unstable_createElicitation"]>;
+  completeElicitation?: NonNullable<Client["unstable_completeElicitation"]>;
 };
 
 export interface AcpConnectionOptions {
@@ -209,8 +222,20 @@ export class AcpProcess {
         )
       : streams.readable;
     const stream = ndJsonStream(streams.writable, input);
-    const { requestPermission, createElicitation, extMethod, extNotification } =
-      options.clientHandlers ?? {};
+    const {
+      requestPermission,
+      readTextFile,
+      writeTextFile,
+      createTerminal,
+      terminalOutput,
+      waitForTerminalExit,
+      killTerminal,
+      releaseTerminal,
+      createElicitation,
+      completeElicitation,
+      extMethod,
+      extNotification,
+    } = options.clientHandlers ?? {};
     this.connection = new ClientSideConnection(
       () => ({
         sessionUpdate: async () => {},
@@ -218,10 +243,62 @@ export class AcpProcess {
           this.#callback(requestPermission && (() => requestPermission(request)), {
             outcome: { outcome: "cancelled" },
           }),
+        readTextFile: (request) =>
+          this.#callback(
+            () => {
+              if (!readTextFile) throw RequestError.methodNotFound("fs/read_text_file");
+              return readTextFile(request);
+            },
+            { content: "" },
+          ),
+        writeTextFile: (request) =>
+          this.#callback(() => {
+            if (!writeTextFile) throw RequestError.methodNotFound("fs/write_text_file");
+            return writeTextFile(request);
+          }, {}),
+        createTerminal: (request) =>
+          this.#callback(
+            () => {
+              if (!createTerminal) throw RequestError.methodNotFound("terminal/create");
+              return createTerminal(request);
+            },
+            { terminalId: "" },
+          ),
+        terminalOutput: (request) =>
+          this.#callback(
+            () => {
+              if (!terminalOutput) throw RequestError.methodNotFound("terminal/output");
+              return terminalOutput(request);
+            },
+            { output: "", truncated: false },
+          ),
+        waitForTerminalExit: (request) =>
+          this.#callback(
+            () => {
+              if (!waitForTerminalExit) throw RequestError.methodNotFound("terminal/wait_for_exit");
+              return waitForTerminalExit(request);
+            },
+            { exitCode: null, signal: null },
+          ),
+        killTerminal: (request) =>
+          this.#callback(() => {
+            if (!killTerminal) throw RequestError.methodNotFound("terminal/kill");
+            return killTerminal(request);
+          }, {}),
+        releaseTerminal: (request) =>
+          this.#callback(() => {
+            if (!releaseTerminal) throw RequestError.methodNotFound("terminal/release");
+            return releaseTerminal(request);
+          }, {}),
         unstable_createElicitation: (request) =>
           this.#callback(createElicitation && (() => createElicitation(request)), {
             action: "cancel",
           }),
+        unstable_completeElicitation: (notification) =>
+          this.#callback(
+            completeElicitation && (() => completeElicitation(notification)),
+            undefined,
+          ),
         extMethod: (method, params) =>
           this.#callback(
             () => {

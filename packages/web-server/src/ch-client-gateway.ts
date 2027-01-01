@@ -24,6 +24,14 @@ import {
   HARNESS_AUTH_METHOD,
   HARNESS_ENABLEMENT_GET_METHOD,
   HARNESS_ENABLEMENT_SET_METHOD,
+  ACP_REGISTRY_INSTALL_START_METHOD,
+  ACP_REGISTRY_LIST_METHOD,
+  ACP_REGISTRY_UNINSTALL_METHOD,
+  CUSTOM_ACP_AGENTS_LIST_METHOD,
+  CUSTOM_ACP_AGENTS_REMOVE_METHOD,
+  CUSTOM_ACP_AGENTS_UPSERT_METHOD,
+  acpRegistryListResultSchema,
+  customAcpAgentsListResultSchema,
   HARNESS_INSTALLATION_METHOD,
   HARNESS_PREFERENCES_PATCH_METHOD,
   CODEX_INSTALLATION_METHOD,
@@ -507,6 +515,23 @@ export async function serveChClientGateway(
         return;
       }
       if (
+        (input.method === ACP_REGISTRY_INSTALL_START_METHOD ||
+          input.method === ACP_REGISTRY_UNINSTALL_METHOD ||
+          input.method === CUSTOM_ACP_AGENTS_UPSERT_METHOD ||
+          input.method === CUSTOM_ACP_AGENTS_REMOVE_METHOD) &&
+        (!authenticated || safeMode)
+      ) {
+        await reply(403, {
+          error: {
+            code: -32000,
+            message: safeMode
+              ? "ACP agent management is read-only in safe mode."
+              : "Authentication must be enabled to manage ACP agents.",
+          },
+        });
+        return;
+      }
+      if (
         input.method === COMPOSER_SUGGESTION_METHOD &&
         !suggestionsAllowed({ authenticated, localOwner, safeMode })
       ) {
@@ -643,6 +668,23 @@ export async function serveChClientGateway(
         const inventory = harnessEnablementGetResultSchema.parse(result);
         await reply(200, {
           result: { ...inventory, writable: inventory.writable && authenticated && !safeMode },
+        });
+        return;
+      }
+      if (input.method === ACP_REGISTRY_LIST_METHOD) {
+        const catalog = acpRegistryListResultSchema.parse(result);
+        await reply(200, {
+          result: { ...catalog, writable: catalog.writable && authenticated && !safeMode },
+        });
+        return;
+      }
+      if (input.method === CUSTOM_ACP_AGENTS_LIST_METHOD) {
+        const customAgents = customAcpAgentsListResultSchema.parse(result);
+        await reply(200, {
+          result: {
+            ...customAgents,
+            writable: customAgents.writable && authenticated && !safeMode,
+          },
         });
         return;
       }

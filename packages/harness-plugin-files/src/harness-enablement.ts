@@ -16,8 +16,10 @@ const schema = z.looseObject({
 
 export class HarnessEnablementStore {
   readonly #file: string;
+  readonly environment: Readonly<Record<string, string | undefined>>;
 
   constructor(environment: NodeJS.ProcessEnv = process.env) {
+    this.environment = { ...environment };
     this.#file = path.join(
       environment.CODEXHOST_DATA_DIR
         ? path.resolve(environment.CODEXHOST_DATA_DIR)

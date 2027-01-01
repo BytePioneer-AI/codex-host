@@ -24,6 +24,7 @@ import {
 } from "./external-thread-repository.js";
 import { threadDelegationEnvironment } from "./bearer-token.js";
 import type { ExternalThread, ExternalThreadRuntime } from "./external-thread-runtime.js";
+import { isLiveOnlyThread } from "./external-thread-live-only.js";
 import { ownTurns } from "./external-thread-side-chat.js";
 
 export type ExternalThreadRollbackResult =
@@ -515,6 +516,12 @@ async function rollbackIdleThread(
     rewindBeforeTurnId,
     hasQueuedItems,
   } = input;
+  if (isLiveOnlyThread(derived)) {
+    return {
+      ok: false,
+      error: { code: -32076, message: "Live-only External Thread does not support rollback" },
+    };
+  }
   if (hasQueuedItems?.(derived.id)) {
     return {
       ok: false,

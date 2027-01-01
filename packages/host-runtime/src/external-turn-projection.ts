@@ -14,6 +14,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import type { ExternalThread, ExternalThreadRuntime } from "./external-thread-runtime.js";
+import { isLiveOnlyThread } from "./external-thread-live-only.js";
 import { firstUserMessagePreview } from "./external-thread-preview.js";
 import type { ExternalThreadQueue } from "./external-thread-queue.js";
 import {
@@ -558,7 +559,7 @@ export class ExternalTurnProjection {
         thread.turns.push(turn);
         thread.projectedTerminalTurnId = event.turnId;
       }
-      thread.historyHydrated = false;
+      if (!isLiveOnlyThread(thread)) thread.historyHydrated = false;
       thread.running = false;
       thread.activeTurnId = null;
       this.#host.steering.finishPendingAdmission(thread.id, event.turnId, event.outcome);
@@ -617,7 +618,7 @@ export class ExternalTurnProjection {
           (entry) => entry.hostTurnId === event.turnId,
         );
         if (pending) pending.turn = updated;
-        thread.historyHydrated = false;
+        if (!isLiveOnlyThread(thread)) thread.historyHydrated = false;
       }
       if (
         !projection.projector.hasOpenDetachedItems &&

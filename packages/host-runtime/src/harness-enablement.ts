@@ -4,6 +4,7 @@ import type {
   HarnessEnablementSetResult,
   HarnessId,
 } from "@codexhost/shared-contracts";
+import { featuredAcpIconDataUrl } from "./featured-acp-auto-detect.js";
 import { discoverLoadableHarnessPlugins } from "./harness-plugin-loader.js";
 
 export class HarnessEnablementError extends Error {
@@ -24,6 +25,7 @@ export class HarnessEnablement {
       writable: boolean;
       roots: readonly string[];
       sharedChunkRoots?: readonly string[];
+      environment?: Readonly<Record<string, string | undefined>>;
       reservedIds: ReadonlySet<string>;
       loaded(id: HarnessId): boolean;
       apply(id: HarnessId, enabled: boolean): Promise<void>;
@@ -31,11 +33,13 @@ export class HarnessEnablement {
   ) {}
 
   async #candidates(id?: string) {
+    const environment = this.options.environment ?? this.store.environment;
     const plugins = await discoverLoadableHarnessPlugins({
       roots: this.options.roots,
       ...(this.options.sharedChunkRoots !== undefined
         ? { sharedChunkRoots: this.options.sharedChunkRoots }
         : {}),
+      ...(environment !== undefined ? { environment } : {}),
       reservedIds: this.options.reservedIds,
       ...(id ? { onlyIds: new Set([id]) } : {}),
     });
@@ -56,9 +60,11 @@ export class HarnessEnablement {
       candidates.map(async (candidate) => {
         const { root, manifest } = candidate;
         const { id, name, version, iconStyle } = manifest;
-        const icon = manifest.icon
-          ? await readPluginIcon(root, manifest.icon).catch(() => undefined)
-          : undefined;
+        const icon =
+          featuredAcpIconDataUrl(id) ??
+          (manifest.icon
+            ? await readPluginIcon(root, manifest.icon).catch(() => undefined)
+            : undefined);
         const enabled = !error && !disabled.has(id);
         return {
           plugin: {

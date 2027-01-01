@@ -20,6 +20,17 @@ export { ClientChannelEvents } from "./client-channel-events.js";
 export { startClientChannelServer } from "./client-channel-server.js";
 export type { ClientChannelTarget } from "./client-channel-server.js";
 export {
+  AcpRegistryHostError,
+  AcpRegistryHostService,
+  createAcpRegistryHostService,
+  handleAcpRegistryRequest,
+} from "./acp-registry-host.js";
+export type {
+  AcpRegistryHostCallbacks,
+  AcpRegistryHostInjection,
+  AcpRegistryHostServiceOptions,
+} from "./acp-registry-host.js";
+export {
   AppServerHost,
   classifyCreateRequestRoute,
   officialEnvironment,

@@ -308,6 +308,7 @@ export class ChSessions {
     private readonly fileApplications?: (path: unknown) => Promise<WorkspaceFileApplication[]>,
     messageSearchPath?: string,
     viewBudget?: ViewMemoryBudgetOptions,
+    includeFeaturedAcp = false,
   ) {
     this.threads = new WebThreadStates(viewBudget);
     this.updateRecovery = new ChUpdateRecoveryCache(host);
@@ -318,7 +319,17 @@ export class ChSessions {
     );
     this.messageSearch = new SessionMessageSearchIndex(messageSearchPath ?? ":memory:");
     this.nativeGoals = new ChNativeGoals(host);
-    this.catalog = new ChHarnessCatalog(host, events, displayEntries, preferences, harnesses);
+    this.catalog = new ChHarnessCatalog(
+      host,
+      events,
+      displayEntries,
+      preferences,
+      harnesses,
+      undefined,
+      undefined,
+      undefined,
+      includeFeaturedAcp,
+    );
     this.attachments = images
       ? new ChAttachments(
           images,

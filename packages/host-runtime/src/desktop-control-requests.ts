@@ -3,7 +3,9 @@ import {
   HARNESS_ENABLEMENT_SET_METHOD,
   harnessEnablementGetParamsSchema,
   harnessEnablementSetParamsSchema,
+  isAcpRegistryRpcMethod,
 } from "@codexhost/shared-contracts";
+import { handleAcpRegistryRequest, type AcpRegistryHostService } from "./acp-registry-host.js";
 import { HarnessEnablementError, type HarnessEnablement } from "./harness-enablement.js";
 import type { HarnessAdapter } from "@codexhost/harness-adapter";
 import {
@@ -217,6 +219,7 @@ export interface DesktopControlRequestHost {
   readonly displaySettings: HarnessDisplaySettingsStore;
   readonly launchSettings: HarnessLaunchSettingsStore;
   readonly enablement: HarnessEnablement;
+  readonly acpRegistry: AcpRegistryHostService;
   readonly modelPrices: ModelPriceCatalog;
   readonly usageStatistics: UsageStatistics | undefined;
   readonly annualReport?: AnnualReportService | undefined;
@@ -506,14 +509,13 @@ export class DesktopControlRequests {
       });
       return true;
     }
-    if (isHostExtensionManagementMethod(method)) {
+    if (isHostExtensionManagementMethod(method) || isAcpRegistryRpcMethod(method)) {
       this.#host.dispatchReply(request, async () => {
-        const reply = await handleHostExtensionRequest(
-          this.#host.hostExtensions,
-          method,
-          request.params,
-          { allowGitHubStar: this.#host.environment.CODEXHOST_REMOTE_SSH_MANAGED !== "1" },
-        );
+        const reply = isHostExtensionManagementMethod(method)
+          ? await handleHostExtensionRequest(this.#host.hostExtensions, method, request.params, {
+              allowGitHubStar: this.#host.environment.CODEXHOST_REMOTE_SSH_MANAGED !== "1",
+            })
+          : await handleAcpRegistryRequest(this.#host.acpRegistry, method, request.params);
         await this.#host.writeJson(rpcEnvelope(request, reply));
       });
       return true;

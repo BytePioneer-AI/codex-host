@@ -83,6 +83,8 @@ const storedThreadCoreV1Shape = {
   transportModelId: nonBlankTextSchema.max(HARNESS_TRANSPORT_MODEL_ID_MAX_LENGTH),
   ephemeral: z.boolean(),
   historyMode: z.enum(["legacy", "paginated"]),
+  /** True when the Session has no cross-restart durable Turn history or replayable Turn IDs. */
+  historyLiveOnly: z.literal(true).optional().catch(undefined),
   forkSource: z
     .object({
       hostThreadId: hostThreadIdSchema,
@@ -434,6 +436,7 @@ export interface CommitReadyThreadInput {
   hostThreadId: HostThreadId;
   nativeSessionRef: NativeSessionRef;
   turnMappings?: StoredTurnMappingV1[];
+  historyLiveOnly?: true;
 }
 
 /** Preserve a retained native child's Host identity after its parent Session is replaced. */

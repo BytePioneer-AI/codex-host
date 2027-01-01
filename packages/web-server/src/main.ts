@@ -89,6 +89,8 @@ import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   PEER_WATCH_NUDGE_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
+  FEATURED_ACP_REGISTRY_AGENTS,
+  GENERIC_ACP_FACTORY_ID,
   RELATED_THREAD_IMAGE_PATH,
   REMOTE_PEERS_CHANGED_EVENT,
   REMOTE_PEER_FILE_PROXY_PATH,
@@ -492,6 +494,8 @@ const sessions = new ChSessions(
   sharedWorkspaceSearchCache,
   (path) => listWorkspaceFileApplications(launcher, path),
   data.path("cache", SEARCH_INDEX_FILENAME),
+  undefined,
+  enabledHarnesses === undefined || enabledHarnesses.has(GENERIC_ACP_FACTORY_ID),
 );
 const localTerminalWorkspace = createLocalTerminalWorkspaceResolver({
   listLocalWorkspaces: () => workspaces.list(),
@@ -1481,12 +1485,19 @@ const server = createWebServer((request, response) => {
     }
     if (pathname === "/harness-icons/presentation.json") {
       const plugins = await sessions.catalog.list();
+      const styles = harnessIconStyles([
+        ...FEATURED_ACP_REGISTRY_AGENTS.map((agent) => ({
+          id: agent.harnessId,
+          iconStyle: agent.iconStyle,
+        })),
+        ...plugins,
+      ]);
       await send(
         request,
         response,
         {
           contentType: "application/json",
-          body: Buffer.from(JSON.stringify(harnessIconStyles(plugins))),
+          body: Buffer.from(JSON.stringify(styles)),
         },
         HARNESS_ICON_CACHE,
         true,

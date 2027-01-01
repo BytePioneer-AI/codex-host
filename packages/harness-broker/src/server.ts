@@ -1248,21 +1248,19 @@ export async function startHarnessBrokerServer(input: {
           : { ok: false, error: harnessError("Commands unavailable", false) };
       }
       if (request.method === "session.reopen") {
+        const reopenError = (code: HarnessError["code"], message: string) => ({
+          ok: false as const,
+          error: { code, message, retryable: false, stage: "harnessBroker.reopen" },
+        });
         const record = requireSession(request.params);
-        if (!record.faulted) {
-          return { ok: true, value: sessionMetadata(record, input.adapter) };
-        }
-        if (!record.nativeRef) {
-          return {
-            ok: false,
-            error: {
-              code: "sessionBusy",
-              message: "Faulted Harness Session has no authoritative native identity",
-              retryable: false,
-              stage: "harnessBroker.reopen",
-            },
-          };
-        }
+        if (!record.faulted) return { ok: true, value: sessionMetadata(record, input.adapter) };
+        if (record.session.capabilities.history.liveOnly)
+          return reopenError("unsupported", "Live-only Harness Session cannot be reopened");
+        if (!record.nativeRef)
+          return reopenError(
+            "sessionBusy",
+            "Faulted Harness Session has no authoritative native identity",
+          );
         const nativeRef = record.nativeRef;
         const oldSession = record.session;
         const oldOutputTask = record.outputTask;
@@ -1287,15 +1285,10 @@ export async function startHarnessBrokerServer(input: {
           reopenedRef.formatVersion !== nativeRef.formatVersion
         ) {
           await reopened.value.close().catch(() => undefined);
-          return {
-            ok: false,
-            error: {
-              code: "protocolError",
-              message: "Aqua Harness broker reopen changed the native Session identity",
-              retryable: false,
-              stage: "harnessBroker.reopen",
-            },
-          };
+          return reopenError(
+            "protocolError",
+            "Aqua Harness broker reopen changed the native Session identity",
+          );
         }
         const restored = await restoreSelection(record, input.adapter, reopened.value);
         if (!restored.ok) return restored;

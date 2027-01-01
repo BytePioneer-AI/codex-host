@@ -133,9 +133,9 @@ export function previewLaunch(
         ? ["--ch-control-directory", resolve(options["ch-control-directory"])]
         : []),
       ...(options["ch-data"] ? ["--ch-data", resolve(options["ch-data"])] : []),
-      ...(
-        ["ch-launcher", "ch-host-runtime", "ch-codex-home", "ch-plugins"] as const
-      ).flatMap((key) => (options[key] ? [`--${key}`, options[key] as string] : [])),
+      ...(["ch-launcher", "ch-host-runtime", "ch-codex-home", "ch-plugins"] as const).flatMap(
+        (key) => (options[key] ? [`--${key}`, options[key] as string] : []),
+      ),
       "--host",
       options.host ?? "0.0.0.0",
       "--port",

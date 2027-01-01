@@ -2,10 +2,16 @@ import { lstat, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 
 import {
+  GENERIC_ACP_FACTORY_ID,
   HARNESS_PLUGIN_LIMIT,
   HARNESS_PLUGIN_MANIFEST_MAX_BYTES,
+  customAcpAgentConfigSchema,
+  customAcpInstanceConfigSchema,
+  featuredAcpRegistryAgentByHarnessId,
   harnessPluginManifestSchema,
+  type CustomAcpAgentConfig,
   type HarnessPluginManifest,
+  type JsonObject,
 } from "@codexhost/shared-contracts";
 
 import { pluginResourcePath, readPluginConfiguration, readPluginFile } from "./plugin-files.js";
@@ -21,12 +27,18 @@ export interface InstalledHarnessPlugin {
   /** Resolved parent plugin root that owns this installation. */
   sourceRoot?: string;
   manifest: HarnessPluginManifest;
-  /** Listed in its root's `enabled.json`. */
+  /** Listed in its root's `enabled.json`, or explicitly enabled in `acp-agents.json`. */
   enabled: boolean;
+  /** Validated instance configuration for factory-expanded plugins. */
+  instanceConfig?: JsonObject;
 }
 
 export type HarnessPluginDiscoveryDiagnosticCode =
-  "invalidRoot" | "invalidConfiguration" | "invalidManifest";
+  | "invalidRoot"
+  | "invalidConfiguration"
+  | "invalidManifest"
+  | "duplicateCustomAcpId"
+  | "customAcpLimitExceeded";
 
 export interface HarnessPluginDiscovery {
   plugins: InstalledHarnessPlugin[];
@@ -37,6 +49,10 @@ export interface HarnessPluginDiscovery {
 export interface DiscoverHarnessPluginsOptions {
   /** Roots allowed to hold a reserved `_shared/` chunk directory (e.g. preinstalled plugins). */
   sharedChunkRoots?: readonly string[];
+  /** Declarative custom ACP agents to expand via an authorized `generic-acp` factory plugin. */
+  customAcpAgents?: readonly CustomAcpAgentConfig[];
+  /** Reserved Harness IDs that custom ACP instances must not collide with. */
+  reservedIds?: ReadonlySet<string>;
 }
 
 export type SharedChunkDirectoryStatus = "absent" | "plugin" | "valid" | "symlink" | "invalid";
@@ -104,6 +120,46 @@ export async function inspectSharedChunkDirectory(
   return "valid";
 }
 
+function buildCustomAcpInstanceConfig(entry: CustomAcpAgentConfig): JsonObject {
+  const parsed = customAcpInstanceConfigSchema.parse({
+    id: entry.id,
+    name: entry.name,
+    command: entry.command,
+    args: entry.args,
+    ...(entry.env !== undefined ? { env: entry.env } : {}),
+    ...(entry.authMethodId !== undefined ? { authMethodId: entry.authMethodId } : {}),
+    ...(entry.mcpServers !== undefined ? { mcpServers: entry.mcpServers } : {}),
+  });
+  return {
+    id: parsed.id,
+    name: parsed.name,
+    command: parsed.command,
+    args: [...parsed.args],
+    ...(parsed.env !== undefined ? { env: { ...parsed.env } } : {}),
+    ...(parsed.authMethodId !== undefined ? { authMethodId: parsed.authMethodId } : {}),
+    ...(parsed.mcpServers !== undefined
+      ? {
+          mcpServers: parsed.mcpServers.map((server) =>
+            "url" in server
+              ? {
+                  type: server.type,
+                  name: server.name,
+                  url: server.url,
+                  ...(server.headers !== undefined ? { headers: { ...server.headers } } : {}),
+                }
+              : {
+                  ...(server.type !== undefined ? { type: server.type } : {}),
+                  name: server.name,
+                  command: server.command,
+                  ...(server.args !== undefined ? { args: [...server.args] } : {}),
+                  ...(server.env !== undefined ? { env: { ...server.env } } : {}),
+                },
+          ),
+        }
+      : {}),
+  };
+}
+
 /**
  * Reads installed plugin manifests without importing any plugin code. A root
  * without `enabled.json` contributes nothing unless the owning server supplies explicit enablement.
@@ -117,6 +173,9 @@ export async function discoverHarnessPlugins(
   const plugins: InstalledHarnessPlugin[] = [];
   const enabledIds = new Set<string>();
   const roots = new Set<string>();
+  const entityIds = new Set<string>();
+  const nonFactoryEntityIds = new Set<string>();
+  const genericAcpFactories: InstalledHarnessPlugin[] = [];
   let allowedSharedRoots: Set<string> | undefined;
   if (options?.sharedChunkRoots !== undefined) {
     allowedSharedRoots = new Set<string>();
@@ -188,12 +247,19 @@ export async function discoverHarnessPlugins(
               (await readPluginFile(file, HARNESS_PLUGIN_MANIFEST_MAX_BYTES)).toString("utf8"),
             ),
           );
-          plugins.push({
+          const candidate: InstalledHarnessPlugin = {
             root: pluginRoot,
             sourceRoot: root,
             manifest,
             enabled: enabled.has(manifest.id),
-          });
+          };
+          entityIds.add(manifest.id);
+          if (manifest.factory === GENERIC_ACP_FACTORY_ID) {
+            genericAcpFactories.push(candidate);
+          } else {
+            nonFactoryEntityIds.add(manifest.id);
+            plugins.push(candidate);
+          }
         } catch {
           diagnose("invalidManifest");
         }
@@ -202,5 +268,62 @@ export async function discoverHarnessPlugins(
       diagnose("invalidRoot");
     }
   }
+
+  for (const factory of genericAcpFactories) {
+    if (!nonFactoryEntityIds.has(factory.manifest.id)) {
+      enabledIds.delete(factory.manifest.id);
+    }
+  }
+
+  if (genericAcpFactories.length > 1) {
+    diagnose("duplicateCustomAcpId");
+  } else if (
+    genericAcpFactories.length === 1 &&
+    genericAcpFactories[0]?.enabled &&
+    options?.customAcpAgents &&
+    options.customAcpAgents.length > 0
+  ) {
+    const factory = genericAcpFactories[0];
+    const { factory: _factory, ...factoryManifestBase } = factory.manifest;
+    const expandedIds = new Set<string>();
+    for (const rawEntry of options.customAcpAgents) {
+      const parsedEntry = customAcpAgentConfigSchema.safeParse(rawEntry);
+      if (!parsedEntry.success) {
+        diagnose("invalidConfiguration");
+        continue;
+      }
+      const entry = parsedEntry.data;
+      if (
+        entityIds.has(entry.id) ||
+        options.reservedIds?.has(entry.id) ||
+        expandedIds.has(entry.id)
+      ) {
+        diagnose("duplicateCustomAcpId");
+        continue;
+      }
+      if (plugins.length >= HARNESS_PLUGIN_LIMIT) {
+        diagnose("customAcpLimitExceeded");
+        continue;
+      }
+      const instanceConfig = buildCustomAcpInstanceConfig(entry);
+      const featured = featuredAcpRegistryAgentByHarnessId(entry.id);
+      const manifest: HarnessPluginManifest = {
+        ...factoryManifestBase,
+        id: entry.id,
+        name: entry.name,
+        ...(featured ? { iconStyle: featured.iconStyle } : {}),
+      };
+      plugins.push({
+        root: factory.root,
+        ...(factory.sourceRoot !== undefined ? { sourceRoot: factory.sourceRoot } : {}),
+        manifest,
+        enabled: entry.enabled,
+        instanceConfig,
+      });
+      expandedIds.add(entry.id);
+      if (entry.enabled) enabledIds.add(entry.id);
+    }
+  }
+
   return { plugins, enabledIds };
 }

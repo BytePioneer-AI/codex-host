@@ -16,19 +16,26 @@ import {
   HARNESS_PLUGIN_LIMIT,
   isHarnessPluginInScope,
   harnessPluginDescriptorSchema,
+  type CustomAcpAgentConfig,
   type HarnessPluginDescriptor,
   type HarnessPluginScope,
 } from "@codexhost/shared-contracts";
 
 import {
+  CustomAcpAgentsStore,
   HarnessEnablementStore,
   discoverHarnessPlugins,
   inspectSharedChunkDirectory,
   pluginResourcePath,
   readPluginIcon,
+  type DiscoverHarnessPluginsOptions,
   type InstalledHarnessPlugin,
 } from "@codexhost/harness-plugin-files";
 
+import {
+  detectLocalFeaturedAcpAgents,
+  featuredAcpIconDataUrl,
+} from "./featured-acp-auto-detect.js";
 import { HarnessPluginRegistry } from "./harness-plugin-registry.js";
 import { markLoadTimeoutPlaceholder } from "./harness-plugin-placeholder.js";
 
@@ -38,6 +45,8 @@ export type HarnessPluginDiagnosticCode =
   | "invalidConfiguration"
   | "invalidManifest"
   | "duplicateId"
+  | "duplicateCustomAcpId"
+  | "customAcpLimitExceeded"
   | "notFound"
   | "incompatibleVersion"
   | "loadFailed"
@@ -241,6 +250,16 @@ export function createImportGate(): ImportGate {
   };
 }
 
+function deepFreeze<T>(value: T): T {
+  if (typeof value === "object" && value !== null) {
+    Object.freeze(value);
+    for (const child of Object.values(value as Record<string, unknown>)) {
+      deepFreeze(child);
+    }
+  }
+  return value;
+}
+
 /** An asynchronous timeout cannot sandbox synchronous or process-wide plugin failures. */
 async function loadAdapter(
   candidate: Candidate,
@@ -309,7 +328,16 @@ async function loadAdapter(
     ) {
       throw new Error("Plugin entry has no Adapter factory");
     }
-    const input = { ...context, environment: Object.freeze({ ...context.environment }) };
+    const input: HarnessPluginContext = {
+      ...context,
+      environment: Object.freeze({ ...context.environment }),
+      ...(candidate.instanceConfig !== undefined
+        ? {
+            harnessId: manifest.id,
+            instanceConfig: deepFreeze(structuredClone(candidate.instanceConfig)),
+          }
+        : {}),
+    };
     const value =
       manifest.kind === "usage"
         ? await (module as HarnessUsageStatisticsPluginModule).createUsageStatisticsAdapter(input)
@@ -382,18 +410,40 @@ export async function discoverLoadableHarnessPlugins(
     | "onlyIds"
     | "sessionPlugins"
     | "sharedChunkRoots"
-  >,
+  > & {
+    environment?: Readonly<Record<string, string | undefined>>;
+  },
   diagnose: (diagnostic: HarnessPluginDiagnostic) => void = () => undefined,
 ): Promise<InstalledHarnessPlugin[]> {
   if (options.roots.length > 8) throw new Error("Too many Harness plugin roots");
   const scope = options.scope ?? "external";
+  let customAcpAgents: readonly CustomAcpAgentConfig[] | undefined;
+  if (options.environment !== undefined) {
+    try {
+      customAcpAgents = (await new CustomAcpAgentsStore({ ...options.environment }).read()).agents;
+    } catch {
+      diagnose({ code: "invalidConfiguration" });
+      customAcpAgents = [];
+    }
+    const autoDetected = detectLocalFeaturedAcpAgents(options.environment, customAcpAgents, {
+      ...(options.onlyIds !== undefined ? { onlyIds: options.onlyIds } : {}),
+    });
+    if (autoDetected.length > 0) {
+      customAcpAgents = [...customAcpAgents, ...autoDetected];
+    }
+  }
+  const discoveryOptions: DiscoverHarnessPluginsOptions = {
+    ...(options.sharedChunkRoots !== undefined
+      ? { sharedChunkRoots: options.sharedChunkRoots }
+      : {}),
+    ...(customAcpAgents !== undefined ? { customAcpAgents } : {}),
+    ...(options.reservedIds !== undefined ? { reservedIds: options.reservedIds } : {}),
+  };
   const { plugins: candidates, enabledIds } = await discoverHarnessPlugins(
     options.roots,
     (code) => diagnose({ code }),
     options.enabledIds,
-    options.sharedChunkRoots !== undefined
-      ? { sharedChunkRoots: options.sharedChunkRoots }
-      : undefined,
+    discoveryOptions,
   );
   const counts = new Map<string, number>();
   for (const { manifest } of candidates)
@@ -456,7 +506,10 @@ export async function loadHarnessPlugins(
       }
     }
   }
-  const candidates = await discoverLoadableHarnessPlugins({ ...options, scope }, diagnose);
+  const candidates = await discoverLoadableHarnessPlugins(
+    { ...options, scope, environment: options.context.environment },
+    diagnose,
+  );
   const existing = new Set(registry.list().map(({ id }) => id));
   const store = new HarnessEnablementStore(options.context.environment);
   const preferences = await store.read().catch(() => null);
@@ -509,7 +562,10 @@ export async function loadHarnessPlugins(
         adapter = unavailableAdapter(descriptor, failure);
       } else {
         try {
-          if (manifest.icon) descriptor.icon = await readPluginIcon(candidate.root, manifest.icon);
+          const featuredIcon = featuredAcpIconDataUrl(manifest.id);
+          if (featuredIcon) descriptor.icon = featuredIcon;
+          else if (manifest.icon)
+            descriptor.icon = await readPluginIcon(candidate.root, manifest.icon);
           const launchCommand = descriptor.launchCommand
             ? await options.launchCommandForPlugin?.(manifest.id).catch((error: unknown) => {
                 // Do not fall back to discovery: the saved installation path was explicit.

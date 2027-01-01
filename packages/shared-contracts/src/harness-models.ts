@@ -264,12 +264,22 @@ const harnessHistoryCapabilitiesSchema = z
     fork: z.boolean(),
     forkAcrossCwd: z.boolean(),
     rollbackLastTurn: z.boolean(),
+    liveOnly: z.boolean().optional(),
   })
   .strict()
   .refine((history) => history.fork || !history.forkAcrossCwd, {
     path: ["forkAcrossCwd"],
     message: "Cross-cwd Fork requires exact history Fork support",
-  });
+  })
+  .refine(
+    (history) =>
+      history.liveOnly !== true ||
+      (!history.fork && !history.forkAcrossCwd && !history.rollbackLastTurn),
+    {
+      path: ["liveOnly"],
+      message: "Live-only history cannot support Fork or Rollback",
+    },
+  );
 
 export const harnessPermissionModeScopeSchema = z.enum(["live", "atCreate"]);
 

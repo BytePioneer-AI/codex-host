@@ -282,6 +282,9 @@ export function createFixture(
     sharedDelegation?: DelegationControlRegistration;
     delegatedThreadActivity?: AppServerHostOptions["delegatedThreadActivity"];
     externalOnly?: boolean;
+    harnessEnablementWritable?: boolean;
+    pluginContext?: AppServerHostOptions["pluginContext"];
+    acpRegistry?: AppServerHostOptions["acpRegistry"];
     sharedHarnessEnablement?: AppServerHostOptions["sharedHarnessEnablement"];
     availabilityCache?: AppServerHostOptions["availabilityCache"];
     desktopConnected?: AppServerHostOptions["desktopConnected"];
@@ -368,6 +371,11 @@ export function createFixture(
     stockCodexPath: "/synthetic/codex",
     arguments: ["app-server"],
     ...(options.externalOnly !== undefined ? { externalOnly: options.externalOnly } : {}),
+    ...(options.harnessEnablementWritable !== undefined
+      ? { harnessEnablementWritable: options.harnessEnablementWritable }
+      : {}),
+    ...(options.pluginContext ? { pluginContext: options.pluginContext } : {}),
+    ...(options.acpRegistry ? { acpRegistry: options.acpRegistry } : {}),
     ...(options.sharedHarnessEnablement
       ? { sharedHarnessEnablement: options.sharedHarnessEnablement }
       : {}),

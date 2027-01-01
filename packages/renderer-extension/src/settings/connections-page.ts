@@ -1,4 +1,8 @@
-import { harnessIdSchema, type HarnessPluginDescriptor } from "@codexhost/shared-contracts";
+import {
+  featuredAcpRegistryAgentByHarnessId,
+  harnessIdSchema,
+  type HarnessPluginDescriptor,
+} from "@codexhost/shared-contracts";
 
 import {
   getAgentGroupPreferenceStore,
@@ -25,9 +29,11 @@ import {
   connectionItemGuidanceCode,
   connectionStatusLabel,
   connectionStatusTone,
+  copyDiagnosticsToClipboard,
   createConnectionIdentityIcon,
   createConnectionRowView,
   reconcileElementChildren,
+  setCopyButtonLabel,
   type ConnectionListItem,
   type ConnectionRowGroupController,
   type ConnectionRowView,
@@ -59,8 +65,10 @@ import {
   type LaunchPathDraft,
 } from "./harness-launch-controls.js";
 import { mountHarnessAuthPanel, type HarnessAuthPanelHandle } from "./harness-auth.js";
+import { createAcpAgentsSection } from "./acp-agents-section.js";
 import { createRendererSettingsIcon } from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
+import type { RendererAcpAgentsClient } from "../acp-registry-client.js";
 
 export const CODEXHOST_GITHUB_ISSUES_NEW_URL =
   "https://github.com/BytePioneer-AI/codex-host/issues/new";
@@ -72,39 +80,6 @@ export type {
   RendererConnectionHostSnapshot,
   RendererConnectionSnapshot,
 } from "./connection-diagnostics-types.js";
-
-function setCopyButtonLabel(button: HTMLButtonElement, label: string): void {
-  button.replaceChildren(createRendererSettingsIcon("copy", 16), label);
-}
-
-function showCopyButtonFeedback(
-  button: HTMLButtonElement,
-  label: string,
-  restoreLabel: string,
-): void {
-  setCopyButtonLabel(button, label);
-  button.ownerDocument.defaultView?.setTimeout(() => {
-    setCopyButtonLabel(button, restoreLabel);
-  }, 2_000);
-}
-
-function copyDiagnosticsToClipboard(
-  document: Document,
-  button: HTMLButtonElement,
-  report: string,
-  messages: RendererSettingsMessages,
-  restoreLabel: string,
-): void {
-  const clipboard = document.defaultView?.navigator.clipboard;
-  if (!clipboard) {
-    showCopyButtonFeedback(button, messages.connectionCopyFailed, restoreLabel);
-    return;
-  }
-  void clipboard.writeText(report).then(
-    () => showCopyButtonFeedback(button, messages.connectionCopied, restoreLabel),
-    () => showCopyButtonFeedback(button, messages.connectionCopyFailed, restoreLabel),
-  );
-}
 
 export function connectionHostName(hostId: string, messages: RendererSettingsMessages): string {
   if (hostId === "local") return messages.connectionLocalHost;
@@ -714,6 +689,7 @@ export function createConnectionsSettingsPage(
   getDiagnostics: () => RendererConnectionDiagnostics | null,
   groupPreferenceFor: (hostId: string) => AgentGroupPreferenceStore = getAgentGroupPreferenceStore,
   getRemoteConnections: () => RemoteConnectionsControl | null = () => null,
+  getAcpAgentsClient: (hostId?: string) => RendererAcpAgentsClient | null = () => null,
 ): RendererSettingsPageDefinition {
   return Object.freeze({
     id: "connections",
@@ -736,7 +712,23 @@ export function createConnectionsSettingsPage(
       refresh.className = "settings-command-button settings-command-button--secondary";
       refresh.dataset.connectionAction = "refresh";
       refresh.append(createRendererSettingsIcon("diagnose", 16), messages.connectionRefresh);
-      header.append(headingCopy, refresh);
+      const acpSection = createAcpAgentsSection({
+        document,
+        container: context.content,
+        messages,
+        signal: context.signal,
+        getClient: (hostId) => getAcpAgentsClient(hostId),
+        onMutated: (hostId) => {
+          void getDiagnostics()
+            ?.refresh(hostId)
+            .catch(() => undefined);
+        },
+      });
+      context.registerOverlayDetector?.(() => acpSection.isOpen());
+      const headerActions = document.createElement("div");
+      headerActions.className = "flex shrink-0 flex-wrap items-center gap-2 max-sm:w-full";
+      headerActions.append(acpSection.headerButton, refresh);
+      header.append(headingCopy, headerActions);
       const content = document.createElement("div");
       content.className = "settings-connections-content";
       const syncMessage = document.createElement("p");
@@ -876,7 +868,7 @@ export function createConnectionsSettingsPage(
       rows.className = "settings-connection-rows";
       rows.id = panelId;
       rows.setAttribute("role", "rowgroup");
-      list.append(hostHeader, updateControls.result, tableHeader, rows);
+      list.append(hostHeader, updateControls.result, tableHeader, rows, acpSection.summaryElement);
 
       const inspector = document.createElement("aside");
       inspector.className = "settings-connection-inspector";
@@ -1202,6 +1194,7 @@ export function createConnectionsSettingsPage(
         if (!snapshot) {
           renderedHostId = null;
           renderedInspector = null;
+          acpSection.setHost(null);
           reconcileElementChildren(content, [empty]);
           return;
         }
@@ -1214,6 +1207,7 @@ export function createConnectionsSettingsPage(
           snapshot.hosts[0];
         if (!selectedHost) return;
         selectedHostId = selectedHost.hostId;
+        acpSection.setHost(selectedHost.hostId);
         // Follow the selected Host's order, also when another picker or Settings page changes it.
         if (groupHostId !== selectedHostId) {
           groupHostId = selectedHostId;
@@ -1362,6 +1356,7 @@ export function createConnectionsSettingsPage(
             };
           },
         );
+        acpSection.setLoadedHarnessIds(items.map((item) => item.key));
         const isGroupableItem = (item: ConnectionListItem): boolean =>
           item.agentSnapshot !== undefined || item.codexSnapshot !== undefined;
         const rawItemAvailability = (
@@ -1425,11 +1420,14 @@ export function createConnectionsSettingsPage(
           deferredFocusAgent = null;
         }
         if (requestedFocus !== null) {
+          const featuredAcp = featuredAcpRegistryAgentByHarnessId(requestedFocus);
           if (items.some((item) => item.key === requestedFocus)) {
             selectedItemKey = requestedFocus;
             if (moreKeys.has(requestedFocus)) {
               moreOpen = true;
             }
+          } else if (featuredAcp) {
+            acpSection.openRegistryInstall(featuredAcp.agentId);
           } else if (
             !hasExternalAgents &&
             !selectedHost.directoryError &&
@@ -1732,6 +1730,7 @@ export function createConnectionsSettingsPage(
       if (!diagnostics) {
         refresh.disabled = true;
         return () => {
+          acpSection.dispose();
           disposeAuthPanel();
           pendingFocusListeners.delete(scheduleRender);
           cancelRender();
@@ -1743,6 +1742,7 @@ export function createConnectionsSettingsPage(
       const unsubscribe = diagnostics.subscribe(scheduleRender);
       const unsubscribeInstalls = installs?.subscribe(scheduleRender);
       return () => {
+        acpSection.dispose();
         disposeAuthPanel();
         pendingFocusListeners.delete(scheduleRender);
         cancelRender();

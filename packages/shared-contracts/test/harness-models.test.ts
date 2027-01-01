@@ -489,6 +489,68 @@ describe("Harness Model runtime contracts", () => {
     ).toBe(false);
   });
 
+  it("validates history.liveOnly and forbids combining it with fork or rollback", () => {
+    const liveOnlyInspection = {
+      ...readyInspection(),
+      capabilities: {
+        ...readyInspection().capabilities,
+        history: {
+          fork: false,
+          forkAcrossCwd: false,
+          rollbackLastTurn: false,
+          liveOnly: true,
+        },
+      },
+    };
+    expect(harnessInspectionSchema.parse(liveOnlyInspection)).toEqual(liveOnlyInspection);
+    expect(
+      threadInspectionSchema.parse({
+        owner: "external",
+        harnessId: "generic-acp",
+        transportModelId: "codexhost/generic-acp-native",
+        history: {
+          fork: false,
+          forkAcrossCwd: false,
+          rollbackLastTurn: false,
+          liveOnly: true,
+        },
+        locked: true,
+      }),
+    ).toMatchObject({ history: { liveOnly: true } });
+
+    expect(
+      harnessInspectionSchema.parse({
+        ...readyInspection(),
+        capabilities: {
+          ...readyInspection().capabilities,
+          history: {
+            fork: true,
+            forkAcrossCwd: true,
+            rollbackLastTurn: true,
+            liveOnly: false,
+          },
+        },
+      }),
+    ).toMatchObject({ capabilities: { history: { liveOnly: false } } });
+
+    for (const invalidHistory of [
+      { fork: true, forkAcrossCwd: false, rollbackLastTurn: false, liveOnly: true },
+      { fork: true, forkAcrossCwd: true, rollbackLastTurn: false, liveOnly: true },
+      { fork: false, forkAcrossCwd: false, rollbackLastTurn: true, liveOnly: true },
+      { fork: false, forkAcrossCwd: true, rollbackLastTurn: false, liveOnly: true },
+    ]) {
+      expect(
+        harnessInspectionSchema.safeParse({
+          ...readyInspection(),
+          capabilities: {
+            ...readyInspection().capabilities,
+            history: invalidHistory,
+          },
+        }).success,
+      ).toBe(false);
+    }
+  });
+
   it("identifies concrete pre-session default models and excludes black-box or placeholder defaults", () => {
     expect(isKnownHarnessDefaultModel("codex", "gpt-5.4")).toBe(true);
     expect(isKnownHarnessDefaultModel("codex", "gpt-5.4\u001fpriority")).toBe(true);

@@ -24,6 +24,72 @@ export interface AcpTurnOutputOptions {
 
 const OUTPUT_LIMIT = 100_000;
 
+type NormalizedPlanStatus = "pending" | "in_progress" | "completed";
+type NormalizedPlanEntry = { content: string; status: NormalizedPlanStatus };
+
+function normalizePlanStatus(value: unknown): NormalizedPlanStatus {
+  if (value === "in_progress" || value === "completed" || value === "pending") return value;
+  if (typeof value !== "string") return "pending";
+  const compact = value.toLowerCase().replaceAll(/[_\s-]/gu, "");
+  if (["inprogress", "doing", "current", "active", "started", "working"].includes(compact)) {
+    return "in_progress";
+  }
+  if (["completed", "complete", "done", "finished", "x", "yes", "checked"].includes(compact)) {
+    return "completed";
+  }
+  return "pending";
+}
+
+function normalizePlanEntries(entries: readonly unknown[]): NormalizedPlanEntry[] | undefined {
+  if (entries.length === 0) return [];
+  const normalized: NormalizedPlanEntry[] = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const record = entry as Record<string, unknown>;
+    if (typeof record.content !== "string") continue;
+    const content = record.content.trim();
+    if (!content) continue;
+    normalized.push({ content, status: normalizePlanStatus(record.status) });
+  }
+  return normalized.length > 0 ? normalized : undefined;
+}
+
+function parsePlanMarkdown(markdown: string): NormalizedPlanEntry[] | undefined {
+  const entries: NormalizedPlanEntry[] = [];
+  for (const line of markdown.split(/\r?\n/u)) {
+    const match = /^\s*[-*]\s*\[([^\]]+)\]\s*(.+?)\s*$/u.exec(line);
+    if (!match?.[1] || !match[2]) continue;
+    const content = match[2].trim();
+    if (!content) continue;
+    entries.push({ content, status: normalizePlanStatus(match[1]) });
+  }
+  return entries.length > 0 ? entries : undefined;
+}
+
+function extractPlanEntries(
+  update: SessionNotification["update"],
+): NormalizedPlanEntry[] | undefined {
+  if (update.sessionUpdate === "plan_removed") return [];
+  if (update.sessionUpdate === "plan") {
+    return Array.isArray(update.entries) ? normalizePlanEntries(update.entries) : undefined;
+  }
+  if (update.sessionUpdate === "plan_update") {
+    const plan = update.plan as Record<string, unknown> | undefined;
+    if (plan && typeof plan === "object") {
+      if (plan.type === "items" && Array.isArray(plan.entries)) {
+        return normalizePlanEntries(plan.entries);
+      }
+      if (plan.type === "markdown" && typeof plan.content === "string") {
+        return parsePlanMarkdown(plan.content);
+      }
+      return undefined;
+    }
+    const flatEntries = (update as Record<string, unknown>).entries;
+    return Array.isArray(flatEntries) ? normalizePlanEntries(flatEntries) : undefined;
+  }
+  return undefined;
+}
+
 export function defaultClassifyAcpTool(state: AcpToolState): AcpToolProjection {
   if (state.kind === "execute")
     return { type: "commandExecution", command: state.title ?? "Command" };
@@ -114,6 +180,13 @@ export class AcpTurnOutput {
       case "tool_call_update":
         this.#updateTool(update);
         break;
+      case "plan":
+      case "plan_update":
+      case "plan_removed": {
+        const entries = extractPlanEntries(update);
+        if (entries !== undefined) this.#emitPlan(entries);
+        break;
+      }
     }
   }
 
@@ -152,6 +225,18 @@ export class AcpTurnOutput {
   #finishText(outcome: HostItemOutcome = { status: "succeeded" }): void {
     if (this.#text) this.#complete(this.#text, outcome);
     this.#text = undefined;
+  }
+
+  #emitPlan(todos: NormalizedPlanEntry[]): void {
+    this.#finishText();
+    const item: ToolItem = {
+      type: "toolExecution",
+      itemId: this.#nextId(),
+      toolName: "TodoWrite",
+      arguments: { todos },
+    };
+    this.#start(item);
+    this.#complete(item, { status: "succeeded" });
   }
 
   #appendText(type: TextItem["type"], text: string): void {

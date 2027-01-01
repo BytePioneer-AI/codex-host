@@ -740,8 +740,14 @@ export class ExternalThreadRepository {
     hostThreadId: HostThreadId,
     nativeSessionRef: NativeSessionRef,
     turnMappings: StoredTurnMappingV1[] = [],
+    options?: { historyLiveOnly?: true },
   ): Promise<StoredThreadRecordV1> {
-    return this.store.commitReady({ hostThreadId, nativeSessionRef, turnMappings });
+    return this.store.commitReady({
+      hostThreadId,
+      nativeSessionRef,
+      turnMappings,
+      ...(options?.historyLiveOnly ? { historyLiveOnly: true } : {}),
+    });
   }
 
   setTitle(

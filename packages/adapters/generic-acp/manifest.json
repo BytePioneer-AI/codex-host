@@ -1,0 +1,25 @@
+{
+  "manifestVersion": 1,
+  "id": "generic-acp",
+  "name": "Generic ACP",
+  "version": "0.0.0",
+  "adapterApiVersion": 1,
+  "entry": "./dist/plugin.js",
+  "icon": "./assets/icon.svg",
+  "iconStyle": {
+    "vector": {
+      "viewBox": "0 0 24 24",
+      "color": "currentColor",
+      "paths": [
+        {
+          "d": "M6.5 4.25a2.25 2.25 0 1 0 0 4.5 2.25 2.25 0 0 0 0-4.5Zm11 0a2.25 2.25 0 1 0 0 4.5 2.25 2.25 0 0 0 0-4.5ZM12 15.25a2.25 2.25 0 1 0 0 4.5 2.25 2.25 0 0 0 0-4.5Z"
+        },
+        {
+          "d": "M8.5 6.5h7v1.75h-7V6.5Zm-1.75 2.55 4.65 6.55-1.43 1.02-4.65-6.55 1.43-1.02Zm10.5 0 1.43 1.02-4.65 6.55-1.43-1.02 4.65-6.55Z",
+          "fillRule": "evenodd"
+        }
+      ]
+    }
+  },
+  "factory": "generic-acp"
+}

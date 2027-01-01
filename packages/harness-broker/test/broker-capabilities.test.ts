@@ -4,8 +4,15 @@ import os from "node:os";
 import path from "node:path";
 
 import { expect, it, vi } from "vitest";
+import {
+  HarnessOutputChannel,
+  type HarnessAdapter,
+  type HarnessOutput,
+  type HarnessSession,
+  type HarnessSessionCapabilities,
+} from "@codexhost/harness-adapter";
 import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
-import { harnessIdSchema } from "@codexhost/shared-contracts";
+import { harnessIdSchema, hostTurnIdSchema } from "@codexhost/shared-contracts";
 import { BrokeredHarnessAdapter, startHarnessBrokerServer } from "../src/index.js";
 import * as framing from "../src/framing.js";
 
@@ -189,3 +196,181 @@ it.each([false, true])(
     }
   },
 );
+
+it("round-trips history.liveOnly capabilities and turn.completed without nativeTurnRef, and refuses broker reopen/resume after fault", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cx-liveonly-"));
+  const descriptorPath = path.join(root, "broker.json");
+  const socketPath =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\cx-liveonly-${randomUUID()}`
+      : path.join(root, "b.sock");
+  const harnessId = harnessIdSchema.parse("generic-acp-broker");
+  const capabilities: HarnessSessionCapabilities = {
+    configuration: {
+      selectModel: false,
+      selectThinkingOption: false,
+      selectPermissionMode: false,
+      permissionModeScope: "live",
+    },
+    history: {
+      fork: false,
+      forkAcrossCwd: false,
+      rollbackLastTurn: false,
+      liveOnly: true,
+    },
+  };
+  const channel = new HarnessOutputChannel<HarnessOutput>();
+  const openSpy = vi.fn();
+  const nativeSession: HarnessSession = {
+    harnessId,
+    capabilities,
+    initialState: {
+      nativeRef: { harnessId, nativeSessionId: "acp-live-1", formatVersion: 1 },
+    },
+    initialUsage: null,
+    outputs: channel.outputs,
+    async readCapabilities() {
+      return capabilities;
+    },
+    async readSnapshot() {
+      return {
+        ok: false,
+        error: { code: "unsupported", message: "No snapshot", retryable: false },
+      };
+    },
+    async execute(command) {
+      if (command.type === "turn.start") {
+        queueMicrotask(() => {
+          channel.emit({ kind: "event", event: { type: "turn.started", turnId: command.turnId } });
+          channel.emit({
+            kind: "event",
+            event: {
+              type: "turn.completed",
+              turnId: command.turnId,
+              outcome: { status: "succeeded" },
+            },
+          });
+        });
+        return { ok: true, value: { accepted: true, turnId: command.turnId } as never };
+      }
+      return {
+        ok: false,
+        error: { code: "unsupported", message: "Unsupported", retryable: false },
+      };
+    },
+    async close() {
+      channel.end();
+    },
+  };
+  const nativeAdapter: HarnessAdapter = {
+    harnessId,
+    async inspect() {
+      return {
+        status: "ready",
+        catalog: {
+          models: [{ ref: { id: "default" }, label: "Default" }],
+          defaultModel: { id: "default" },
+          thinkingOptions: [],
+        },
+        capabilities,
+      };
+    },
+    async open(input) {
+      openSpy(input.kind);
+      if (input.kind !== "create") {
+        return {
+          ok: false,
+          error: { code: "sessionNotFound", message: "Cannot resume live-only", retryable: false },
+        };
+      }
+      return { ok: true, value: nativeSession };
+    },
+    async close() {
+      await nativeSession.close();
+    },
+  };
+
+  const server = await startHarnessBrokerServer({
+    descriptorPath,
+    socketPath,
+    adapter: nativeAdapter,
+  });
+  const broker = new BrokeredHarnessAdapter({ harnessId, descriptorPath });
+  try {
+    const inspected = await broker.inspect({ cwd: root });
+    expect(inspected).toMatchObject({
+      status: "ready",
+      capabilities: { history: { liveOnly: true, fork: false, rollbackLastTurn: false } },
+    });
+
+    const opened = await broker.open({ kind: "create", cwd: root });
+    if (!opened.ok) throw new Error(opened.error.message);
+    expect(opened.value.capabilities.history).toEqual(capabilities.history);
+    await expect(opened.value.readCapabilities?.()).resolves.toMatchObject({
+      history: capabilities.history,
+    });
+
+    const received: HarnessOutput[] = [];
+    const reader = (async () => {
+      for await (const output of opened.value.outputs) {
+        received.push(output);
+      }
+    })();
+
+    const turnId = hostTurnIdSchema.parse("turn-live-only-1");
+    await expect(
+      opened.value.execute({
+        type: "turn.start",
+        turnId,
+        input: [{ type: "text", text: "hello" }],
+      }),
+    ).resolves.toMatchObject({ ok: true });
+
+    await vi.waitFor(() => {
+      expect(received).toContainEqual({
+        kind: "event",
+        event: {
+          type: "turn.completed",
+          turnId,
+          outcome: { status: "succeeded" },
+        },
+      });
+    });
+
+    // After fault, turn.start must fail immediately without calling open("resume").
+    channel.emit({
+      kind: "event",
+      event: {
+        type: "session.faulted",
+        error: { code: "processExited", message: "ACP process exited", retryable: false },
+      },
+    });
+    await vi.waitFor(() => {
+      expect(received).toContainEqual(
+        expect.objectContaining({
+          kind: "event",
+          event: expect.objectContaining({ type: "session.faulted" }),
+        }),
+      );
+    });
+
+    const secondStart = await opened.value.execute({
+      type: "turn.start",
+      turnId: hostTurnIdSchema.parse("turn-live-only-2"),
+      input: [{ type: "text", text: "after fault" }],
+    });
+    expect(secondStart).toMatchObject({
+      ok: false,
+      error: { code: "unavailable", retryable: false },
+    });
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(openSpy).toHaveBeenCalledWith("create");
+
+    await opened.value.close();
+    await reader;
+  } finally {
+    await broker.close();
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

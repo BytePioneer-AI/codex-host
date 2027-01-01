@@ -10,7 +10,13 @@ import { it } from "node:test";
 import { gunzipSync } from "node:zlib";
 import {
   AGENT_ROLES_CAPABILITY,
+  ACP_REGISTRY_INSTALL_START_METHOD,
+  ACP_REGISTRY_LIST_METHOD,
+  ACP_REGISTRY_UNINSTALL_METHOD,
   ARTIFACTS_OPEN_LOCAL_METHOD,
+  CUSTOM_ACP_AGENTS_LIST_METHOD,
+  CUSTOM_ACP_AGENTS_REMOVE_METHOD,
+  CUSTOM_ACP_AGENTS_UPSERT_METHOD,
   EXTENSION_STAR_BACKFILL_GET_METHOD,
   EXTENSION_STAR_BACKFILL_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
@@ -984,6 +990,63 @@ it("allows enablement reads and guards mutations at the Web gateway", async (t) 
     if (!authenticated || safeMode) assert.equal((await send("set")).status, 403);
   }
   assert.deepEqual(await (await send("set")).json(), { result: { enabled: false } });
+});
+
+it("allows ACP registry/custom agent reads and guards mutations at the Web gateway", async (t) => {
+  const host = new FakeChChannel();
+  const flags = { authenticated: false, safeMode: false };
+  let hostWritable = true;
+  t.mock.method(host, "request", async (method: string) => {
+    if (method === ACP_REGISTRY_LIST_METHOD) {
+      return {
+        writable: hostWritable,
+        sourceUrl: "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
+        agents: [],
+      };
+    }
+    if (method === CUSTOM_ACP_AGENTS_LIST_METHOD) {
+      return { writable: hostWritable, agents: [] };
+    }
+    return { ok: true };
+  });
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response, flags);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+  const call = (method: string, params: Record<string, unknown> = {}) =>
+    fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ method, params }),
+    });
+  for (const [authenticated, safeMode, writable] of [
+    [false, false, true],
+    [true, true, true],
+    [true, false, false],
+    [true, false, true],
+  ]) {
+    Object.assign(flags, { authenticated, safeMode });
+    hostWritable = writable;
+    for (const readMethod of [ACP_REGISTRY_LIST_METHOD, CUSTOM_ACP_AGENTS_LIST_METHOD]) {
+      const { result } = await (await call(readMethod)).json();
+      assert.equal(result.writable, authenticated && !safeMode && writable);
+    }
+    for (const writeMethod of [
+      ACP_REGISTRY_INSTALL_START_METHOD,
+      ACP_REGISTRY_UNINSTALL_METHOD,
+      CUSTOM_ACP_AGENTS_UPSERT_METHOD,
+      CUSTOM_ACP_AGENTS_REMOVE_METHOD,
+    ]) {
+      const reply = await call(writeMethod);
+      assert.equal(reply.status, !authenticated || safeMode ? 403 : 200);
+    }
+  }
 });
 
 it("returns JSON-RPC errors with HTTP 200 for unavailable Harness installation checks", async (t) => {

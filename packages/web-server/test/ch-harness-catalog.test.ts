@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { harnessInspectionSchema, type HarnessInspection } from "@codexhost/shared-contracts";
+import {
+  GENERIC_ACP_FACTORY_ID,
+  harnessInspectionSchema,
+  type HarnessInspection,
+} from "@codexhost/shared-contracts";
 import { ChHarnessCatalog } from "../src/ch-harness-catalog.ts";
 import { groupOf, type Inspection } from "../src/harnesses.ts";
 import { remoteModelCatalog, type RemoteControlsEntry } from "../src/remote-session-controls.ts";
@@ -1699,4 +1703,82 @@ it("clears settled failed inspections on same-epoch resume hello while preservin
   assert.equal(countFor("codex"), 1);
   assert.equal(countFor("fake"), 2);
   assert.equal(countFor("missing"), 1);
+});
+
+it("includes expanded acp.* instances when restrictTo includes generic-acp", async (t) => {
+  const host = new FakeChChannel();
+  const events = new EventHub("/unused");
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/plugins/list") {
+      return {
+        plugins: [
+          { id: "fake", name: "Fake", version: "1.0.0" },
+          { id: "acp.showcase", name: "ACP Showcase", version: "0.0.0" },
+          { id: "acp.opencode-acp", name: "OpenCode ACP", version: "0.0.0" },
+        ],
+      } as T;
+    }
+    return request<T>(method, params);
+  };
+  const included = new ChHarnessCatalog(
+    host,
+    events,
+    async () => [],
+    undefined,
+    new Set(["fake", GENERIC_ACP_FACTORY_ID]),
+  );
+  const excluded = new ChHarnessCatalog(host, events, async () => [], undefined, new Set(["fake"]));
+  t.after(() => {
+    included.close();
+    excluded.close();
+  });
+  assert.deepEqual(
+    (await included.list()).map((plugin) => plugin.id),
+    ["fake", "acp.showcase", "acp.opencode-acp"],
+  );
+  assert.deepEqual(
+    (await excluded.list()).map((plugin) => plugin.id),
+    ["fake"],
+  );
+});
+
+it("includes uninstalled featured ACP agents in notInstalled with SVG fallback when enabled", async (t) => {
+  const host = new FakeChChannel();
+  const events = new EventHub("/unused");
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/plugins/list") {
+      return {
+        plugins: [
+          { id: "fake", name: "Fake", version: "1.0.0" },
+          { id: "acp.gemini", name: "Gemini CLI", version: "0.0.0" },
+        ],
+      } as T;
+    }
+    return request<T>(method, params);
+  };
+  const catalog = new ChHarnessCatalog(
+    host,
+    events,
+    async () => [],
+    undefined,
+    new Set(["fake", GENERIC_ACP_FACTORY_ID]),
+    undefined,
+    undefined,
+    undefined,
+    true,
+  );
+  t.after(() => catalog.close());
+  const models = await catalog.models();
+  const notInstalledIds = models.notInstalled.map((item) => item.id);
+  const clineEntry = models.notInstalled.find((item) => item.id === "acp.cline");
+  assert.equal(notInstalledIds.includes("acp.gemini"), false);
+  assert.equal(Boolean(clineEntry), true);
+  assert.equal(clineEntry?.installUrl, undefined);
+  assert.equal(notInstalledIds.includes("acp.goose"), true);
+  assert.equal(models.moreHarnesses?.includes("acp.cline"), true);
+  const clineIcon = await catalog.icon("acp.cline");
+  assert.equal(clineIcon?.contentType, "image/svg+xml");
+  assert.match(clineIcon?.body.toString("utf8") ?? "", /<svg /u);
 });

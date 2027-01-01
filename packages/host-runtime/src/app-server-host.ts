@@ -21,6 +21,10 @@ import { createHostUpdateRecoveryRunner } from "./update-recovery-runner.js";
 import type { ExternalThreadQueuePersistence } from "./external-thread-queue-store.js";
 import { HarnessEnablement } from "./harness-enablement.js";
 import {
+  createHarnessManagementServices,
+  type AcpRegistryHostInjection,
+} from "./acp-registry-host.js";
+import {
   SHARED_DELEGATION_METHOD,
   delegationMetadataLookupHooks,
   sharedDelegationRegistration,
@@ -428,6 +432,7 @@ import {
   type ExternalThreadStore,
 } from "./external-thread-repository.js";
 import { firstUserMessagePreview } from "./external-thread-preview.js";
+import * as liveOnly from "./external-thread-live-only.js";
 import {
   ExternalThreadRuntime,
   deriveExternalThreadUsage,
@@ -812,6 +817,7 @@ export interface AppServerHostOptions {
   /** Optional override for the per-plugin load budget; defaults to the loader's 10s. */
   pluginLoadTimeoutMs?: number;
   harnessEnablementWritable?: boolean;
+  acpRegistry?: AcpRegistryHostInjection;
   /** Read the independent Host's veto before admitting work on retained SSH Sessions. */
   sharedHarnessEnablement?: HarnessEnablementStore;
   mappingStore?: ExternalThreadStore;
@@ -2515,26 +2521,21 @@ export class AppServerHost {
               desktopShell: desktopEnvironment.CODEXHOST_DESKTOP_SHELL_PATH,
             },
           ));
-    const writable =
-      options.harnessEnablementWritable ??
-      (options.pluginRoots !== undefined &&
-        !options.sharedThreads &&
-        (options.externalOnly === true || options.closeMappingStoreOnExit !== false));
-    this.#enablement = new HarnessEnablement(
-      new HarnessEnablementStore(this.#pluginContext().environment),
+    const { enablement, acpRegistry } = createHarnessManagementServices(
+      options,
+      this.#pluginContext(),
       {
-        writable,
-        roots: options.pluginRoots ?? [],
-        ...(options.sharedPluginRoots !== undefined
-          ? { sharedChunkRoots: options.sharedPluginRoots }
-          : {}),
-        reservedIds: new Set(options.externalAdapters?.keys()),
-        loaded: (id) => this.#plugins?.adapters.has(id) ?? false,
+        waitForPlugins: () => this.#waitForPlugins(),
+        isPluginLoaded: (id) => this.#plugins?.adapters.has(id) ?? false,
+        isLoaded: (id) =>
+          (this.#plugins?.adapters.has(id) ?? false) || this.#externalAdapters.has(id),
         apply: (id, enabled) => this.#applyHarnessEnablement(id, enabled),
       },
     );
+    this.#enablement = enablement;
     this.#desktopControl = new DesktopControlRequests({
       enablement: this.#enablement,
+      acpRegistry,
       hostExtensions: this.hostExtensions,
       roles: this.#roles,
       roleCatalog: this.#roleCatalog,
@@ -9762,13 +9763,13 @@ export class AppServerHost {
     const effectivePermissionModeId =
       suspended?.requestedPermissionModeId ?? saved?.permissionModeId;
     const threadUsage = this.#persistedThreadUsage(location.record);
-    const history = location.record.subagent
-      ? COLD_HISTORY_CAPABILITIES
-      : await this.#resolveColdHistoryCapabilities(
-          harnessId,
-          location.record.cwd,
-          params.data.awaitHistoryCapabilities === true,
-        );
+    const history =
+      liveOnly.staticColdHistoryCapabilities(location.record, COLD_HISTORY_CAPABILITIES) ??
+      (await this.#resolveColdHistoryCapabilities(
+        harnessId,
+        location.record.cwd,
+        params.data.awaitHistoryCapabilities === true,
+      ));
     const inspection = threadInspectionSchema.parse({
       owner: "external",
       harnessId: location.record.harnessId,
@@ -10521,7 +10522,8 @@ export class AppServerHost {
       throw new ExternalCommandError(-32078, "External Harness does not expose commands");
     }
     if (!this.#externalSessionAvailable(thread)) {
-      throw new ExternalCommandError(-32073, "External Thread is no longer available");
+      const { code, message } = liveOnly.unavailableSessionError(thread);
+      throw new ExternalCommandError(code, message);
     }
     // Admission belongs to the caller. A steering replacement retains its
     // reservation until this command starts, after the old Turn has stopped.
@@ -11403,9 +11405,11 @@ export class AppServerHost {
     await this.#externalRuntime.idleRelease.runOperation(record.hostThreadId, async () => {
       try {
         if (session.initialState.nativeRef && !prewarm) {
-          record = await this.#repository.commitNative(
+          record = await liveOnly.commitNativeSession(
+            this.#repository,
             record.hostThreadId,
             session.initialState.nativeRef,
+            session,
           );
         } else {
           // Project membership may have changed while the Harness was opening.
@@ -12762,7 +12766,7 @@ export class AppServerHost {
           ? (await this.#repository.getThreadHandoff(thread.id))?.preview
           : undefined;
       if (!this.#externalSessionAvailable(thread)) {
-        throw new Error("External Harness Session is no longer available");
+        throw new Error(liveOnly.unavailableSessionError(thread).message);
       }
       if (thread.running || thread.activeTurnId) {
         throw new DelegationControlError(
@@ -13868,7 +13872,8 @@ export class AppServerHost {
     gate: TurnProjectionGate;
   }> {
     if (!this.#externalSessionAvailable(thread)) {
-      throw new ExternalSteerError(-32073, "External Thread is no longer available");
+      const { code, message } = liveOnly.unavailableSessionError(thread);
+      throw new ExternalSteerError(code, message);
     }
     if (externalTurnAdmissionBusy(thread) || this.#pendingExternalCommandRequests.has(thread.id)) {
       throw new ExternalSteerError(
@@ -14391,19 +14396,15 @@ export class AppServerHost {
     }
     if (event.type === "session.state.changed") {
       try {
-        if (event.state.nativeRef) {
-          const nativeRef = thread.record.nativeSessionRef ?? thread.stateObserver.state.nativeRef;
-          if (
-            nativeRef &&
-            (nativeRef.harnessId !== event.state.nativeRef.harnessId ||
-              nativeRef.nativeSessionId !== event.state.nativeRef.nativeSessionId)
-          ) {
-            throw new Error("External Session changed Native identity");
-          }
-          if (!thread.record.nativeSessionRef && !thread.unsubmittedPrewarm) {
-            thread.record = await this.#repository.commitNative(thread.id, event.state.nativeRef);
-            await this.#notifyExternalThreadStarted(thread.thread);
-          }
+        if (
+          event.state.nativeRef &&
+          (await liveOnly.reconcileObservedNativeRef(
+            this.#repository,
+            thread,
+            event.state.nativeRef,
+          ))
+        ) {
+          await this.#notifyExternalThreadStarted(thread.thread);
         }
         thread.stateObserver.update(event.state);
         if (!thread.unsubmittedPrewarm && !this.#activeConfigurationSelects.has(thread.id)) {

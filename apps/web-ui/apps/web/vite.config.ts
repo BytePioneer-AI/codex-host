@@ -9,6 +9,7 @@ import react from "@vitejs/plugin-react";
 import { pdfCollections } from "../../packages/client/ui-sidebar-documentpreview/pdf-collections.ts";
 import { bundleArtifactReactRuntimeIife } from "../../scripts/artifact-react-runtime.ts";
 import { clientBuildEnvironmentDefines } from "../../scripts/client-build-environment.ts";
+import { hoverGatePostcssPlugin } from "./hover-gate-postcss.ts";
 import { windowPowerGatePostcssPlugin } from "./power-gate-postcss.ts";
 import { productWebBundleIsolation } from "./product-isolation.ts";
 
@@ -383,7 +384,7 @@ export default defineConfig({
   base: "./",
   css: {
     postcss: {
-      plugins: [windowPowerGatePostcssPlugin()],
+      plugins: [windowPowerGatePostcssPlugin(), hoverGatePostcssPlugin()],
     },
   },
   plugins: [

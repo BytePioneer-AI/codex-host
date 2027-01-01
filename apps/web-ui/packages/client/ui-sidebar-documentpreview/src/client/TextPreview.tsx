@@ -75,6 +75,7 @@ import type { DocumentContent } from "./document/contract.ts";
 import { binaryDocumentPath, matchingDocumentPreviews } from "./document/registry.ts";
 import type { DocumentPreviewDefinition } from "./document/registry.ts";
 import { unviewableBinaryPath } from "./document/unviewable.ts";
+import { answeredNavigationRevision, markNavigationAnswered } from "./document/tab-lifetime.ts";
 import { FileChangeDiffView, FileChangeTabs, type FileViewMode } from "./document/change-view.tsx";
 import {
   DOCKED_TOC_MIN_WIDTH,
@@ -111,6 +112,8 @@ import {
 import type { SidebarDocumentPreviewKey } from "./locales.ts";
 import { PLAIN_BODY_ID } from "./text/index.ts";
 import { loadedPages, lastLineLoaded, scrollToLine } from "./text/lines.ts";
+import { useDocumentScrollRestore } from "./scroll-restore.ts";
+import { resolveStoredScroll } from "./view-persistence.ts";
 import css from "./TextPreview.module.css";
 
 export { linesOf, loadedPages, lastLineLoaded, scrollToLine } from "./text/lines.ts";
@@ -345,6 +348,8 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
   const remoteBlockKey = remoteWorkspacePreviewBlockKey(file.sessionId, remoteHost);
   const canRead = meta.status !== "none" && remoteBlockKey === undefined;
   const state = useStore((s) => s.byTab[tab.id]);
+  const savedScroll = useStore((s) => s.savedScroll[tab.id]);
+  const storedScrollTarget = resolveStoredScroll(savedScroll, tab.contentId);
   const [fileView, setFileView] = useState<{ revision: number; mode: FileViewMode }>(() => ({
     revision: navigation.revision,
     mode: "file",
@@ -381,7 +386,6 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
   const splitPreviewRef = useRef<HTMLDivElement | null>(null);
   const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const tocButtonRef = useRef<HTMLButtonElement | null>(null);
-  const storedScrollTopRef = useRef(0);
   const pendingPreviewScrollRatioRef = useRef<number | null>(null);
   const [editorInitialScrollRatio, setEditorInitialScrollRatio] = useState<number | undefined>(
     undefined,
@@ -587,18 +591,35 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
       setDirectoryRedirectFailed(true);
     }
   }, [directoryTarget, signal, tab.actions, tab.contentId, tab.id]);
-  storedScrollTopRef.current = state?.scrollTop ?? 0;
-  const bindBody = useCallback((body: HTMLDivElement | null): void => {
-    const previous = bodyRef.current;
-    bodyRef.current = body;
-    if (scrollportRef.current === null || scrollportRef.current === previous)
-      scrollportRef.current = body;
-  }, []);
-  const bindScrollport = useCallback((scrollport: HTMLElement | null): void => {
-    const next = scrollport ?? bodyRef.current;
-    scrollportRef.current = next;
-    if (next !== null) next.scrollTop = storedScrollTopRef.current;
-  }, []);
+  const loadNext = (): void => {
+    if (!canRead || current?.loading || current?.eof) return;
+    loadPage(tab.id, file, loadedThrough + 1, signal, meta.value?.version);
+  };
+  const answeredRevision = current?.revision ?? answeredNavigationRevision(signal);
+  const pendingLineNav =
+    mode === "text-pages" && line !== undefined && answeredRevision !== navigation.revision;
+  const { bindBody, bindScrollport, handleScroll, cancelRestore, recordScrollPosition } =
+    useDocumentScrollRestore({
+      docKey,
+      bodyRef,
+      scrollportRef,
+      storedTarget: storedScrollTarget,
+      pendingLineNav,
+      hasContent,
+      loading: Boolean(current?.loading),
+      contentProgressKey: `${loaded.length}:${current?.loading ? 1 : 0}:${current?.eof ? 1 : 0}`,
+      selectedId: selected?.id,
+      revision: answeredRevision,
+      activePreview: fileViewMode === "file" && !isEditing,
+      pendingPreviewScrollRatioRef,
+      onShortContent: () => {
+        if (mode === "text-pages" && current !== undefined && current.failure === undefined)
+          loadNext();
+      },
+      onRecordScroll: (position) => {
+        actions.scrolled(tab.id, position.top, position.left, tab.contentId);
+      },
+    });
 
   // First mount reads the first page; a body coming back to a tab with content reads nothing.
   const started = current !== undefined;
@@ -621,43 +642,13 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
     meta.value?.version,
   ]);
 
-  // Restore scroll position in preview mode (including smooth ratio restoration after leaving edit mode).
-  useEffect(() => {
-    if (fileViewMode !== "file" || isEditing) return;
-    const body = scrollportRef.current;
-    if (!hasContent || body === null || state === undefined) return;
-    if (pendingPreviewScrollRatioRef.current !== null) {
-      const ratio = pendingPreviewScrollRatioRef.current;
-      pendingPreviewScrollRatioRef.current = null;
-      const frame = requestAnimationFrame(() => {
-        const target = Math.round(Math.max(0, body.scrollHeight - body.clientHeight) * ratio);
-        body.scrollTop = target;
-        actions.scrolled(tab.id, target);
-      });
-      return () => cancelAnimationFrame(frame);
-    }
-    if (mode === "text-pages" && line !== undefined && current?.revision !== navigation.revision)
-      return;
-    body.scrollTop = Math.max(body.scrollTop, state.scrollTop);
-    if (
-      mode === "text-pages" &&
-      body.scrollTop + 1 < state.scrollTop &&
-      current !== undefined &&
-      !current.eof &&
-      !current.loading &&
-      current.failure === undefined &&
-      canRead
-    ) {
-      loadPage(tab.id, file, loadedThrough + 1, signal, meta.value?.version);
-    }
-  }, [hasContent, selected?.id, pages, current?.revision, fileViewMode, isEditing]);
-
-  // Answer a navigation once.
+  // Answer a navigation once (also tracked by surviving tab signal across scope eviction).
   useEffect(() => {
     if (isEditing) return;
     const body = scrollportRef.current;
-    if (current === undefined || body === null || current.revision === navigation.revision) return;
+    if (current === undefined || body === null || answeredRevision === navigation.revision) return;
     if (line === undefined || mode !== "text-pages" || selected?.sourceLines !== true) {
+      markNavigationAnswered(signal, navigation.revision);
       actions.navigated(tab.id, navigation.revision);
       return;
     }
@@ -667,12 +658,15 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
       }
       return;
     }
+    cancelRestore();
     const landed = scrollToLine(body, line);
     if (!landed && line <= loadedThrough) return;
+    markNavigationAnswered(signal, navigation.revision);
     actions.navigated(tab.id, navigation.revision);
-    actions.scrolled(tab.id, body.scrollTop);
+    recordScrollPosition(body);
   }, [
     isEditing,
+    answeredRevision,
     navigation.revision,
     line,
     loadedThrough,
@@ -683,8 +677,11 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
     selected?.id,
     mode,
     file,
+    signal,
     canRead,
     meta.value?.version,
+    cancelRestore,
+    recordScrollPosition,
   ]);
 
   const rendererReload = useCallback((): void => {
@@ -887,7 +884,12 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
     searchRootRef: findSearchRootRef,
     scrollportRef: findScrollportRef,
     editorTextareaRef,
+    onBeforeScroll: showingChanges ? undefined : cancelRestore,
+    onAfterScroll: showingChanges || isEditing ? undefined : recordScrollPosition,
   });
+  useEffect(() => {
+    if (docFind.open && !showingChanges) cancelRestore();
+  }, [docFind.open, showingChanges, cancelRestore]);
   const findToolButton = canFind ? (
     <Tooltip label={t("find.open")} shortcutKeys={findShortcutKeys} side="bottom" delayMs={400}>
       <button
@@ -967,10 +969,11 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
       const scrollerRect = scroller.getBoundingClientRect();
       const targetRect = targetEl.getBoundingClientRect();
       const top = Math.max(0, scroller.scrollTop + targetRect.top - scrollerRect.top - 16);
+      if (!splitActive) cancelRestore();
       scroller.scrollTo({ top, behavior: "smooth" });
       setActiveHeadingIndex(heading.index);
     },
-    [splitActive],
+    [cancelRestore, splitActive],
   );
 
   // Fetch complete UTF-8 bytes from disk to preserve trailing newlines, BOM, line endings, and exact SHA-256.
@@ -1530,12 +1533,7 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
     );
   }
 
-  const next = loadedThrough + 1;
   const { name } = pathPartsOf(displayPath);
-  const loadNext = (): void => {
-    if (!canRead || current?.loading || current?.eof) return;
-    loadPage(tab.id, file, next, signal, meta.value?.version);
-  };
 
   return (
     <div
@@ -1899,15 +1897,9 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
             onScrollCapture={(event) => {
               const body = scrollportRef.current;
               /* v8 ignore next -- callback refs bind the scrollport during commit, before user input. */
-              if (body === null) return;
-              if (event.target !== body) return;
-              if (isMarkdown && tocHeadings.length >= 2) {
-                scheduleScrollSpy(body);
-              }
-              const clamped =
-                body.scrollTop >= body.scrollHeight - body.clientHeight - 1 &&
-                body.scrollTop < state.scrollTop;
-              if (!clamped) actions.scrolled(tab.id, body.scrollTop);
+              if (body === null || event.target !== body) return;
+              if (isMarkdown && tocHeadings.length >= 2) scheduleScrollSpy(body);
+              handleScroll(body);
               if (
                 mode === "text-pages" &&
                 current?.failure === undefined &&

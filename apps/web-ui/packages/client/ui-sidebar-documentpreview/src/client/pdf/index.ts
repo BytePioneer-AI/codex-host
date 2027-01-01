@@ -57,11 +57,14 @@ export function apply(ctx: Context): void {
  * @param ctx - owning registration context.
  * @returns the store and injection shared by ordinary and Office PDF registrations.
  */
-export function pdfBodyRegistration(ctx: Context): {
+export function pdfBodyRegistration(
+  ctx: Context,
+  storageNamespace = "pdf",
+): {
   store: PdfStore;
   inject: (sessionId: SessionId, actions: BoundActions<PdfStore>) => PdfBodyInjected;
 } {
-  const store = createPdfStore();
+  const store = createPdfStore(storageNamespace);
   const retainTab = retainDocumentTabs(ctx);
   return {
     store,

@@ -25,14 +25,18 @@ export type ImageBodyProps = DocumentPreviewProps &
 export function ImageBody(props: ImageBodyProps): ReactNode {
   const { content, resourceAddress, t } = props;
   const { tab } = props.useTabInfo();
-  const preference = props.useStore((state) => state.byTab[tab.id] ?? DEFAULT_ZOOM);
+  const preference = props.useStore((state) => {
+    const savedContentId = state.contentIds[tab.id];
+    if (savedContentId !== undefined && savedContentId !== tab.contentId) return DEFAULT_ZOOM;
+    return state.byTab[tab.id] ?? DEFAULT_ZOOM;
+  });
   const path = useMemo(() => hostFileOf(resourceAddress).path, [resourceAddress]);
   const mediaType = imageMediaType(path);
   const setPreference = useCallback(
     (value: ZoomPreference): void => {
-      props.actions.zoom(tab.id, value);
+      props.actions.zoom(tab.id, value, tab.contentId);
     },
-    [props.actions, tab.id],
+    [props.actions, tab.contentId, tab.id],
   );
 
   useEffect(() => {

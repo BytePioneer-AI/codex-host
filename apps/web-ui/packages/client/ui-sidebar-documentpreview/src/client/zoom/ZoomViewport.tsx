@@ -205,7 +205,9 @@ export function ZoomViewport(props: ZoomViewportProps): ReactNode {
   useLayoutEffect(() => {
     const node = scrollport.current as HTMLDivElement;
     const measure = (): void => {
-      setViewportWidth(node.clientWidth);
+      // Ignore 0-width measurements while hidden (e.g. ancestor display: none) so
+      // fit-width zoom and PDF canvases do not thrash when switching Sessions.
+      if (node.clientWidth > 0) setViewportWidth(node.clientWidth);
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;

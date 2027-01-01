@@ -368,6 +368,7 @@ export function createNativeCapabilities(
     getMainWindow: deps.getMainWindow,
     getWindowById: deps.getWindowById,
     openSession: (sessionId) => notifications.openSession(sessionId),
+    openRoom: (roomId) => notifications.openRoom(roomId),
     getWarnBeforeQuit: () => quitConfirm.isEnabled,
     dismissQuitConfirm: () => quitConfirm.beginStopping(),
     onDispose: () => quitConfirm.dispose(),

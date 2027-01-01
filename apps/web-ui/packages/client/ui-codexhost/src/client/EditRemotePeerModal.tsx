@@ -105,12 +105,14 @@ function formatStandardLink(origin: string, token: string): string | null {
 
 export function EditPeerModal({
   peer,
+  localWeb,
   onClose,
   onSaved,
   eventSource,
   t,
 }: {
   peer: RemotePeerSummaryWithSsh;
+  localWeb: boolean;
   onClose: () => void;
   onSaved: (updated: RemotePeerSummaryWithSsh) => void;
   eventSource?: unknown;
@@ -127,6 +129,13 @@ export function EditPeerModal({
   );
   const [colorTouched, setColorTouched] = useState(false);
   const [enabled, setEnabled] = useState(peer.enabled);
+  const [savedExtensionNotifications, setSavedExtensionNotifications] = useState(
+    peer.extensionNotifications ?? false,
+  );
+  const [notificationOverride, setNotificationOverride] = useState<boolean>();
+  const extensionNotifications = notificationOverride ?? savedExtensionNotifications;
+  const canEditExtensionNotifications =
+    localWeb && (peer.nodeId !== undefined || savedExtensionNotifications);
   const [loadingEditable, setLoadingEditable] = useState(true);
   const [editableFallback, setEditableFallback] = useState(false);
 
@@ -210,6 +219,7 @@ export function EditPeerModal({
       .getEditable(peer.peerId)
       .then((editable) => {
         if (cancelled || !mountedRef.current) return;
+        setSavedExtensionNotifications(editable.extensionNotifications ?? false);
         if (sshPeer && editable.ssh) {
           const initialSsh: InitialSshSnapshot = {
             host: editable.ssh.host,
@@ -392,6 +402,16 @@ export function EditPeerModal({
     }
   };
 
+  const buildUpdatePayload = (trimmedName: string): RemotePeerUpdateParams => ({
+    peerId: peer.peerId,
+    name: trimmedName,
+    enabled,
+    ...(colorTouched ? { color } : {}),
+    ...(canEditExtensionNotifications && extensionNotifications !== savedExtensionNotifications
+      ? { extensionNotifications }
+      : {}),
+  });
+
   const buildSshSubmission = ():
     | {
         ok: true;
@@ -404,12 +424,7 @@ export function EditPeerModal({
     if (!trimmedName) {
       return { ok: false, message: t("remotePeers.error.nameRequired") };
     }
-    const basePayload: RemotePeerUpdateParams = {
-      peerId: peer.peerId,
-      name: trimmedName,
-      enabled,
-      ...(colorTouched ? { color } : {}),
-    };
+    const basePayload = buildUpdatePayload(trimmedName);
     const initial = initialSshRef.current;
     if (sshEditUnsupported) {
       return {
@@ -767,12 +782,7 @@ export function EditPeerModal({
       setError(t("remotePeers.error.nameRequired"));
       return;
     }
-    const payload: RemotePeerUpdateParams = {
-      peerId: peer.peerId,
-      name: trimmedName,
-      enabled,
-      ...(colorTouched ? { color } : {}),
-    };
+    const payload = buildUpdatePayload(trimmedName);
     const initial = initialStandardRef.current;
     if (mode === "link") {
       const trimmedUrl = connectionUrl.trim();
@@ -1007,6 +1017,24 @@ export function EditPeerModal({
               onChange={setEnabled}
             />
           </div>
+          {canEditExtensionNotifications && (
+            <div className={css.switchRow}>
+              <div className={css.switchText}>
+                <span className={css.switchTitle}>
+                  {t("remotePeers.field.extensionNotifications")}
+                </span>
+                <span className={css.hint}>
+                  {t("remotePeers.field.extensionNotificationsHint")}
+                </span>
+              </div>
+              <Switch
+                checked={extensionNotifications}
+                disabled={modalBusy || loadingEditable}
+                label={t("remotePeers.field.extensionNotifications")}
+                onChange={setNotificationOverride}
+              />
+            </div>
+          )}
 
           {sshPeer ? (
             <div className={css.credentialsBox}>

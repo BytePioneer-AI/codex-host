@@ -219,6 +219,94 @@ it("shows a Desktop Thread's confirmed legacy workspace sandbox and automatic re
   ).resolves.toHaveProperty("result.effectivePermissionModeId", CODEX_APPROVE_FOR_ME_MODE);
 });
 
+it("loads full native history through item pages when the client defers images", async () => {
+  const imageRef = { turnId: "turn", itemId: "img", index: 0 };
+  const image = { type: "imageGeneration", id: "img", status: "completed", imageRef };
+  const text = { type: "agentMessage", id: "answer", text: "done" };
+  let repeated = false;
+  const channel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    async request(method, params): Promise<NativeClientReply> {
+      if (method === "thread/resume" && params.codexhostLargeHistory !== true)
+        return { error: { code: -32093, message: "cold resume timed out" } };
+      if (method === "thread/resume" || method === "thread/read") return { result: { thread } };
+      if (method === "thread/timeline/list")
+        return {
+          result: {
+            data: [
+              {
+                type: "item",
+                turnId: "turn",
+                item: { type: image.type, id: image.id, result: "inline" },
+              },
+              { type: "realtime", item: { type: "transcriptSegment", text: "speech" } },
+            ],
+          },
+        };
+      if (method === "thread/turns/list" && params.itemsView === "notLoaded") {
+        return {
+          result: {
+            data: [{ id: "turn", status: "completed", items: [], itemsView: "notLoaded" }],
+            nextCursor: "older",
+          },
+        };
+      }
+      if (
+        method === "thread/items/list" &&
+        params.threadId === thread.id &&
+        params.turnId === "turn" &&
+        params.deferImages &&
+        params.sortDirection === "asc"
+      ) {
+        const next = params.cursor === "next";
+        return {
+          result: {
+            data: [{ turnId: "turn", item: next ? text : image, startedAtMs: next ? 2 : 1 }],
+            nextCursor: next && !repeated ? null : "next",
+          },
+        };
+      }
+      return { error: { code: -32093, message: "oversized full reply" } };
+    },
+    respond: async () => {},
+  });
+  const snapshot = await channel.snapshot("native-thread", { nativeDeferImages: true });
+  expect(snapshot.turnsPage).toMatchObject({
+    data: [
+      {
+        id: "turn",
+        itemsView: "full",
+        items: [
+          { ...image, startedAtMs: 1 },
+          { ...text, startedAtMs: 2 },
+        ],
+      },
+    ],
+    nextCursor: "older",
+  });
+  const timeline = await channel.request("thread/timeline/list", {
+    threadId: thread.id,
+    codexhostTranscriptOnly: true,
+  });
+  expect(timeline).toEqual({
+    result: {
+      data: [
+        { type: "item", turnId: "turn", item: { type: image.type, id: image.id } },
+        { type: "realtime", item: { type: "transcriptSegment", text: "speech" } },
+      ],
+    },
+  });
+  repeated = true;
+  await expect(
+    channel.request("thread/turns/list", {
+      threadId: thread.id,
+      cursor: "older",
+      itemsView: "full",
+      deferImages: true,
+    }),
+  ).resolves.toMatchObject({ error: { code: -32603 } });
+});
+
 function snapshotChannel() {
   const events = new ClientChannelEvents();
   const calls: string[] = [];

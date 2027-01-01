@@ -494,9 +494,10 @@ const sessions = new ChSessions(
   sharedWorkspaceSearchCache,
   (path) => listWorkspaceFileApplications(launcher, path),
   data.path("cache", SEARCH_INDEX_FILENAME),
-  undefined,
-  enabledHarnesses === undefined || enabledHarnesses.has(GENERIC_ACP_FACTORY_ID),
 );
+if (enabledHarnesses === undefined || enabledHarnesses.has(GENERIC_ACP_FACTORY_ID)) {
+  sessions.catalog.enableFeaturedAcp();
+}
 const localTerminalWorkspace = createLocalTerminalWorkspaceResolver({
   listLocalWorkspaces: () => workspaces.list(),
   terminalWorkspaceRoot: (scopeId) => sessions.terminalWorkspaceRoot(scopeId),
@@ -811,7 +812,9 @@ const peerManager: PeerHostManager = new PeerHostManager(
     projector: (threadId) => peerAttachments.projector(threadId),
     onPeerRealtime: (hostId, realtime) => {
       const stopBrowser = browserLinks.watch(hostId, realtime);
-      const peerNotifications = notifications.watchPeer(hostId, realtime);
+      const peerNotifications = notifications.watchPeer(hostId, realtime, () =>
+        peerManager.extensionNotificationGrant(hostId),
+      );
       const peerWatchNudge = attachPeerWatchNudge({
         hostId,
         peerRealtime: realtime,

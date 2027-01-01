@@ -322,13 +322,14 @@ const MAX_BADGE_SESSIONS = 20;
 function parseBadgeSessions(raw: unknown): BadgeSession[] {
   // An older page sends only the number. An earlier list would not match it, so none is shown.
   if (!Array.isArray(raw)) return [];
-  return raw.slice(0, MAX_BADGE_SESSIONS).flatMap((entry) => {
+  return raw.slice(0, MAX_BADGE_SESSIONS).flatMap<BadgeSession>((entry) => {
     const obj = asRecord(entry);
-    const sessionId = parseOptionalOpaqueId(obj.sessionId);
     const title = typeof obj.title === "string" ? obj.title.replace(/\s+/g, " ").trim() : "";
-    return sessionId === null || title.length === 0
-      ? []
-      : [{ sessionId, title, waiting: obj.waiting === true }];
+    if (!title) return [];
+    const roomId = parseOptionalOpaqueId(obj.roomId);
+    if (roomId !== null) return [{ roomId, title, waiting: false }];
+    const sessionId = parseOptionalOpaqueId(obj.sessionId);
+    return sessionId === null ? [] : [{ sessionId, title, waiting: obj.waiting === true }];
   });
 }
 

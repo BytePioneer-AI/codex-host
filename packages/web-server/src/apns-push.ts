@@ -11,6 +11,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { statSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
+import { PEER_EXTENSION_NOTIFICATION_METHOD } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { AccessTokenStore } from "./access-tokens.ts";
 import { ChPushNotifications, type ChNotificationMeta } from "./ch-push-notifications.ts";
@@ -607,7 +608,8 @@ export class ApnsPushNotifier {
       !device.preferences.hideTitles && rawHostName.length > 0 ? rawHostName : undefined;
     const interruptionLevel =
       message.kind === "approval" || message.kind === "question" ? "time-sensitive" : "active";
-    const collapseId = message.tag ? apnsCollapseId(message.tag) : undefined;
+    const collapseSource = message.collapseId || message.tag;
+    const collapseId = collapseSource ? apnsCollapseId(collapseSource) : undefined;
 
     const result = await this.postGateway(device.gatewayUrl, {
       deviceToken: token,
@@ -826,7 +828,11 @@ export interface WebNotificationStack {
   readonly apns: ApnsPushNotifier;
   readonly liveActivity: ApnsLiveActivityTracker | undefined;
   readonly shellStream: ShellNotificationStream;
-  watchPeer(hostId: string, realtime: NonNullable<ChHostClient["realtime"]>): { close(): void };
+  watchPeer(
+    hostId: string,
+    realtime: NonNullable<ChHostClient["realtime"]>,
+    extensionNotificationGrant?: () => object | undefined,
+  ): { close(): void };
   register(rpc: RpcRegistry): void;
   close(): void;
 }
@@ -924,7 +930,7 @@ export function createWebNotificationStack(options: {
     apns,
     liveActivity,
     shellStream,
-    watchPeer: (peerHostId, peerRealtime) =>
+    watchPeer: (peerHostId, peerRealtime, extensionNotificationGrant) =>
       new ChPushNotifications(peerRealtime, push, {
         apns,
         hostId,
@@ -933,6 +939,20 @@ export function createWebNotificationStack(options: {
         hasListeners,
         sessionId: (threadId) => remoteSessionId(peerHostId, threadId),
         roomId: (roomId) => remoteGroupRoomId(peerHostId, roomId),
+        peerExtensions:
+          realtime && extensionNotificationGrant
+            ? {
+                sourceHostId: peerHostId,
+                grant: extensionNotificationGrant,
+                async notify(event) {
+                  try {
+                    await realtime.request(PEER_EXTENSION_NOTIFICATION_METHOD, event);
+                  } catch {
+                    // A disconnected or older local Host must not block other deliveries.
+                  }
+                },
+              }
+            : undefined,
       }),
     register: (rpc) => {
       push.register(rpc);

@@ -9,6 +9,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-session/client";
 import type {} from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SidebarRootInjected } from "./contract/slots.ts";
 import { HistoryNavigation } from "./HistoryNavigation.tsx";
+import { headerIndicator } from "./header-indicator.ts";
 import css from "./HeaderLeadingControls.module.css";
 
 /** Full props of the shell.leading occupant. */
@@ -32,6 +33,7 @@ export function HeaderLeadingControls({
   goBack,
   goForward,
   useNavigationHistory,
+  useGroupRooms,
   useShortcuts,
   useSessions,
   useSessionStatus,
@@ -43,18 +45,8 @@ export function HeaderLeadingControls({
   const sessions = useSessions((state) => state.byId);
   const statuses = useSessionStatus((state) => state);
   const archived = useWorkspaces((state) => state.archivedSessionIds);
-  let indicator: "warning" | "done" | undefined;
-  for (const summary of Object.values(sessions)) {
-    if (summary.blank || (summary.retainedBy.mainView ?? 0) > 0 || archived.includes(summary.id))
-      continue;
-    const status = statuses.get(summary.id);
-    if (status === undefined) continue;
-    if (status.pendingInteraction !== undefined) {
-      indicator = "warning";
-      break;
-    }
-    if (status.completionUnread) indicator = "done";
-  }
+  const rooms = useGroupRooms((rooms) => rooms);
+  const indicator = headerIndicator(Object.values(sessions), statuses, archived, rooms);
   return (
     <div className={css.controls}>
       <Tooltip label={t("toggle.open")} shortcutKeys={shortcut?.keys} delayMs={500}>

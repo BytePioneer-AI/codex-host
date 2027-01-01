@@ -535,6 +535,10 @@ export interface GroupSidebarReadCursor {
   readonly selectedRoomId: string | null;
 }
 
+export function hasUnreadGroupMessages(room: GroupRoom, lastReadSeq: number | undefined): boolean {
+  return lastReadSeq !== undefined && room.lastSeq > lastReadSeq;
+}
+
 /** Project GroupRoom list into lightweight sidebar ordering metadata. */
 export function deriveSidebarGroupRooms(
   rooms: readonly GroupRoom[],
@@ -545,13 +549,11 @@ export function deriveSidebarGroupRooms(
   const hiddenByRoom =
     sessionList !== undefined ? collectHiddenSidebarThreads(projected, sessionList) : undefined;
   return projected.map(({ room, seats }) => {
-    const lastReadSeq = readCursor?.lastReadSeqByRoom[room.roomId];
     // Same rule as the sidebar row: unselected rooms with a recorded cursor behind the latest message.
     const hasUnreadMessages =
       readCursor !== undefined &&
       readCursor.selectedRoomId !== room.roomId &&
-      lastReadSeq !== undefined &&
-      room.lastSeq > lastReadSeq;
+      hasUnreadGroupMessages(room, readCursor.lastReadSeqByRoom[room.roomId]);
     const hiddenMemberThreadIds =
       hiddenByRoom?.get(room.roomId) ??
       seats

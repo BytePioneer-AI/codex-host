@@ -308,7 +308,6 @@ export class ChSessions {
     private readonly fileApplications?: (path: unknown) => Promise<WorkspaceFileApplication[]>,
     messageSearchPath?: string,
     viewBudget?: ViewMemoryBudgetOptions,
-    includeFeaturedAcp = false,
   ) {
     this.threads = new WebThreadStates(viewBudget);
     this.updateRecovery = new ChUpdateRecoveryCache(host);
@@ -320,15 +319,15 @@ export class ChSessions {
     this.messageSearch = new SessionMessageSearchIndex(messageSearchPath ?? ":memory:");
     this.nativeGoals = new ChNativeGoals(host);
     this.catalog = new ChHarnessCatalog(host, events, displayEntries, preferences, harnesses);
-    if (includeFeaturedAcp) this.catalog.enableFeaturedAcp();
-    const codexThread = (id: string) =>
+    const nativeThread = (id: string) =>
       this.threads.harnessId(id) === "codex" ? this.threads.view(id)?.thread : undefined;
     this.attachments = images
       ? new ChAttachments(
           images,
           files,
-          (id) => codexThread(id)?.cwd,
-          (id) => threadRolloutPath(codexThread(id)),
+          (id) => nativeThread(id)?.cwd,
+          (id) => threadRolloutPath(nativeThread(id)),
+          host,
         )
       : undefined;
     this.fileInputs =

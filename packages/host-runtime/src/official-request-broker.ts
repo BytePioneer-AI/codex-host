@@ -47,6 +47,13 @@ export class OfficialRequestBroker {
     if (!id.startsWith(INTERNAL_REQUEST_PREFIX) || this.#pending.has(id) || this.#retired.has(id)) {
       return Promise.reject(new Error("Official internal request ID is invalid or duplicated"));
     }
+    // 首次恢复大型会话可能需要重建索引。在快照的 120 秒期限内给分页读取留出时间。
+    let timeoutMs = this.#timeoutMs;
+    if (method === "thread/resume" && params.codexhostLargeHistory === true) {
+      const { codexhostLargeHistory: _local, ...native } = params;
+      params = native;
+      if (params.excludeTurns === true) timeoutMs = Math.max(timeoutMs, 90_000);
+    }
     onRequestId?.(id);
     return new Promise<JsonObject>((resolve, reject) => {
       const pending: PendingRequest = { resolve, reject };
@@ -55,7 +62,7 @@ export class OfficialRequestBroker {
           this.#pending.delete(id);
           this.#retire(id);
           reject(new Error("Official internal request timed out"));
-        }, this.#timeoutMs);
+        }, timeoutMs);
       }
       this.#pending.set(id, pending);
       void this.#send({ id, method, params }).catch((error: unknown) => {

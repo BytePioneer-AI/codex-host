@@ -311,6 +311,7 @@ export interface TrayMenuDeps {
   getWindowById(windowId: string): BrowserWindow | null;
   /** Opens a session chosen in the macOS Dock menu. */
   openSession(sessionId: string): void;
+  openRoom(roomId: string): void;
   getWarnBeforeQuit?(): boolean;
   dismissQuitConfirm?(): void;
   onDispose?(): void;
@@ -673,6 +674,7 @@ export function createTrayAndMenuController(
           count: badgeCount,
           sessions,
           openSession: deps.openSession,
+          openRoom: deps.openRoom,
           showMain: () => dispatchTray("show"),
         });
         electron.app.dock?.setMenu(electron.Menu.buildFromTemplate(template));

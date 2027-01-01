@@ -19,7 +19,7 @@ import {
   TextSelection,
   type Transaction,
 } from "prosemirror-state";
-import { EditorView } from "prosemirror-view";
+import { DecorationSet, EditorView } from "prosemirror-view";
 import type {
   DraftEditorHandle,
   DraftGestures,
@@ -101,6 +101,8 @@ export class DraftEditorRuntime implements DraftEditorHandle {
   private lexiconSource: ObservableSnapshot<Lexicon> | undefined;
   private domComposing = false;
   private composingUntil = 0;
+  private flushingCompositionEnd = false;
+  private markdownAttr = false;
   private plainPasteUntil = 0;
   private deferredScan = false;
   private closeNext = false;
@@ -142,7 +144,7 @@ export class DraftEditorRuntime implements DraftEditorHandle {
     return this.view?.dom ?? null;
   }
   isComposing(): boolean {
-    return this.view?.composing ?? false;
+    return this.domComposing || (this.view?.composing ?? false);
   }
   isEditable(): boolean {
     return this.editable;
@@ -173,6 +175,7 @@ export class DraftEditorRuntime implements DraftEditorHandle {
       this.detach?.();
       this.detach = undefined;
       this.view.dom.removeAttribute("data-composer-markdown");
+      this.markdownAttr = false;
       this.view.destroy();
       this.view = undefined;
       this.portals?.publish();
@@ -226,18 +229,27 @@ export class DraftEditorRuntime implements DraftEditorHandle {
           },
         },
       );
+      this.markdownAttr = false;
       this.syncSurfaceAttrs();
       this.portals.publish();
       const releaseCapsLock = registerCapsLockComposition(root);
       const start = () => {
+        if (this.domComposing) return;
         this.domComposing = true;
         root.setAttribute("data-composer-composing", "");
       };
       const end = () => {
-        this.domComposing = false;
+        if (this.domComposing) {
+          this.domComposing = false;
+          root.removeAttribute("data-composer-composing");
+        }
         this.composingUntil = Date.now() + 10;
-        root.removeAttribute("data-composer-composing");
-        this.flushDOM();
+        this.flushingCompositionEnd = true;
+        try {
+          this.flushDOM();
+        } finally {
+          this.flushingCompositionEnd = false;
+        }
         this.finishScan();
         this.deps.onCompositionEnd?.();
       };
@@ -257,7 +269,9 @@ export class DraftEditorRuntime implements DraftEditorHandle {
   private syncSurfaceAttrs(): void {
     const dom = this.view?.dom;
     if (!dom) return;
-    if (hasRichMarkdown(this.state.doc)) dom.setAttribute("data-composer-markdown", "");
+    if (this.projected.rich === this.markdownAttr) return;
+    this.markdownAttr = this.projected.rich;
+    if (this.markdownAttr) dom.setAttribute("data-composer-markdown", "");
     else dom.removeAttribute("data-composer-markdown");
   }
 
@@ -289,7 +303,7 @@ export class DraftEditorRuntime implements DraftEditorHandle {
     const composing =
       event.isComposing ||
       event.keyCode === 229 ||
-      this.domComposing ||
+      this.isComposing() ||
       Date.now() < this.composingUntil;
     if (
       !composing &&
@@ -394,8 +408,16 @@ export class DraftEditorRuntime implements DraftEditorHandle {
     if (tr.docChanged) {
       if (independent || this.closeNext) closeHistory(tr);
       this.closeNext = independent;
-      this.deferredScan = this.isComposing();
-      if (!this.deferredScan && !isHistoryTransaction(tr) && !tr.getMeta(decorations)) {
+      const defer = this.isComposing() && !this.flushingCompositionEnd;
+      this.deferredScan = defer;
+      if (this.flushingCompositionEnd && !tr.getMeta(decorations)) {
+        tr.setMeta(decorations, "force");
+      }
+      if (
+        !defer &&
+        !isHistoryTransaction(tr) &&
+        (!tr.getMeta(decorations) || this.flushingCompositionEnd)
+      ) {
         convertSkills(tr, this.chip);
       }
     }
@@ -420,7 +442,8 @@ export class DraftEditorRuntime implements DraftEditorHandle {
   }
 
   rescanTextRefs(): void {
-    if (!/[/@]/u.test(this.detectText) && !decorations.getState(this.state)?.find().length) return;
+    const decoState = decorations.getState(this.state);
+    if (!/[/@]/u.test(this.detectText) && (!decoState || decoState === DecorationSet.empty)) return;
     if (this.isComposing()) this.deferredScan = true;
     else this.apply(this.state.tr.setMeta(decorations, true));
   }
@@ -428,9 +451,12 @@ export class DraftEditorRuntime implements DraftEditorHandle {
   private finishScan(): void {
     if (!this.deferredScan) return;
     this.deferredScan = false;
-    if (!/[/@]/u.test(this.detectText) && !decorations.getState(this.state)?.find().length) return;
-    const tr = this.state.tr.setMeta(decorations, true);
-    convertSkills(tr, this.chip);
+    const hasSkillSyntax = this.detectText.includes("[$");
+    const decoState = decorations.getState(this.state);
+    const hasDecorations = decoState !== undefined && decoState !== DecorationSet.empty;
+    if (!hasSkillSyntax && !/[/@]/u.test(this.detectText) && !hasDecorations) return;
+    const tr = this.state.tr.setMeta(decorations, "force");
+    if (hasSkillSyntax) convertSkills(tr, this.chip);
     this.apply(tr.setMeta("addToHistory", false), true);
   }
 
@@ -438,7 +464,7 @@ export class DraftEditorRuntime implements DraftEditorHandle {
     return (
       this.projection.clipboardText === "" &&
       this.projection.occurrences.length === 0 &&
-      !hasRichMarkdown(this.state.doc)
+      !this.projection.rich
     );
   }
 
@@ -469,7 +495,7 @@ export class DraftEditorRuntime implements DraftEditorHandle {
     if (
       clean === this.projection.clipboardText &&
       !this.projection.occurrences.length &&
-      !hasRichMarkdown(this.state.doc)
+      !this.projection.rich
     ) {
       return;
     }
@@ -600,7 +626,7 @@ export class DraftEditorRuntime implements DraftEditorHandle {
       this.replaceDocument([schema.node("paragraph")], false);
       return;
     }
-    if (hasRichMarkdown(this.state.doc)) {
+    if (this.projection.rich) {
       this.setDraft(this.projection.clipboardText.slice(length), false);
       return;
     }

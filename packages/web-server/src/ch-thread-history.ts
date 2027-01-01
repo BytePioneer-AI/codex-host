@@ -15,7 +15,7 @@ import {
 } from "./artifacts/ch-artifacts.ts";
 import { ChThreadView, type ChThread, type ChTurn } from "./ch-thread-view.ts";
 import { fetchThreadUiCards, type FetchThreadUiCardsResult } from "./ch-ui-cards.ts";
-import { threadRolloutPath } from "./codex-rollout-images.ts";
+import { largeCodexRollout, threadRolloutPath } from "./codex-rollout-images.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { ChRealtimeTimeline } from "./codex-realtime-voice/ch-realtime-timeline.ts";
 import { ChCommandPresentation } from "./ch-command-presentation.ts";
@@ -73,6 +73,8 @@ function isInvalidCursorError(error: unknown): boolean {
 
 export class ChThreadHistory extends ChThreadView {
   private loaded = false;
+  private deferImages = false;
+  private readonly localCodex: boolean;
   private readonly commands: ChCommandPresentation;
   private readonly realtimeTimeline: ChRealtimeTimeline | undefined;
   private readonly queueProjection = new ChQueueProjectionCache();
@@ -141,6 +143,7 @@ export class ChThreadHistory extends ChThreadView {
         loadTurn: (turnId) => this.readTurn(turnId),
       },
     );
+    this.localCodex = harnessId === "codex" && !options?.hostThreadId && !options?.remoteHostId;
     this.pagination = pagination;
     this.hasProjectInput = projectInput !== undefined;
     this.canEditQueueItem = options?.canEditQueueItem;
@@ -220,6 +223,7 @@ export class ChThreadHistory extends ChThreadView {
       limit: PAGE_TURNS,
       sortDirection: "desc",
       itemsView: "full",
+      ...(this.deferImages ? { deferImages: true } : {}),
     });
     if (
       (result.nextCursor && result.nextCursor === cursor) ||
@@ -277,6 +281,8 @@ export class ChThreadHistory extends ChThreadView {
   private async snapshot(
     realtime: NonNullable<ChHostClient["realtime"]>,
   ): Promise<ClientThreadSnapshot> {
+    if (this.localCodex && !this.deferImages && this.thread.historyMode === "paginated")
+      this.deferImages = await largeCodexRollout(this.thread);
     let hint = this.firstHistory?.();
     if (!hint) return this.readSnapshot(realtime);
     let snapshot = await this.readFirstHistory(realtime, hint);
@@ -326,6 +332,7 @@ export class ChThreadHistory extends ChThreadView {
       knownTurns,
       truncateToolOutput: true,
       acknowledgeHistory: true,
+      ...(this.deferImages ? { nativeDeferImages: true } : {}),
       ...(nativeFirstHistory ? { nativeFirstHistory } : {}),
     });
     const unresolved = (value: ClientThreadSnapshot) =>
@@ -338,6 +345,7 @@ export class ChThreadHistory extends ChThreadView {
         knownTurns: [],
         truncateToolOutput: true,
         acknowledgeHistory: true,
+        ...(this.deferImages ? { nativeDeferImages: true } : {}),
         ...(nativeFirstHistory ? { nativeFirstHistory } : {}),
       });
       if (snapshot.turnsPage.data.some((turn) => turn.unchanged))
@@ -478,7 +486,7 @@ export class ChThreadHistory extends ChThreadView {
           "host/history-changed",
           "CH history was rewritten. Reload this page to reopen its current history.",
         );
-      await this.realtimeTimeline?.refresh(
+      await this.refreshTimeline(
         this.thread.turns[0]?.id ?? descending.at(-1)?.id,
         realtime ? realtime.reset || realtime.realtimeTranscriptChanged === true : force,
       );
@@ -556,6 +564,22 @@ export class ChThreadHistory extends ChThreadView {
     return run;
   }
 
+  override retire(): void {
+    this.invalidateRefresh();
+    super.retire();
+  }
+
+  private refreshTimeline(oldest: string | undefined, force = false) {
+    const timeline = this.realtimeTimeline;
+    if (!timeline || !this.deferImages) return timeline?.refresh(oldest, force);
+    // 大型会话的语音时间线仍含内联图片，分批补读，不阻塞聊天记录显示。
+    const generation = this.refreshGeneration;
+    const current = () => generation === this.refreshGeneration;
+    void timeline.refresh(oldest, force, current).then(() => {
+      if (current() && this.loaded) this.publishRealtimeTranscript();
+    });
+  }
+
   private publishRealtimeTranscript(): void {
     const projection = this.realtimeTimeline?.project(
       this.log.firstSeq,
@@ -595,7 +619,7 @@ export class ChThreadHistory extends ChThreadView {
         throw new RpcError("host/history-invalid", "CH history cursor did not advance.");
       const olderTurns = [...page.data].reverse();
       await this.prewarmImages?.(olderTurns, threadRolloutPath(this.thread));
-      if (olderTurns[0]) await this.realtimeTimeline?.refresh(olderTurns[0].id);
+      if (olderTurns[0]) await this.refreshTimeline(olderTurns[0].id);
       if (generation !== this.refreshGeneration) return;
       this.ensureCurrent();
       this.prepend(olderTurns);

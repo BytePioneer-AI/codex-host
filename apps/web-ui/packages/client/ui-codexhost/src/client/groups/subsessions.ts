@@ -180,6 +180,26 @@ export function delegatedParentIdOf(
   return parentId;
 }
 
+export function delegatedSeatOwner(
+  summary: SessionSummary,
+  sessionList: SessionListState,
+  seats: ReadonlyMap<string, GroupMember>,
+): { member: GroupMember; depth: number } | undefined {
+  const hostId = sessionHostId(summary);
+  if (seats.has(`${hostId}\0${summary.id}`)) return undefined;
+  const visited = new Set<string>([summary.id]);
+  let cursor: SessionSummary | undefined = summary;
+  while (cursor !== undefined) {
+    const parentId = delegatedParentIdOf(cursor, sessionList);
+    if (parentId === null || visited.has(parentId)) break;
+    const member = seats.get(`${hostId}\0${parentId}`);
+    if (member !== undefined) return { member, depth: visited.size };
+    visited.add(parentId);
+    cursor = sessionList.byId[parentId as SessionId];
+  }
+  return undefined;
+}
+
 function delegatedThreadTitleOf(summary: SessionSummary): string {
   const displayTitle = summary.displayTitle?.trim();
   if (displayTitle) return displayTitle;
@@ -251,7 +271,6 @@ export function deriveRoomDelegatedThreads(
   }
   // Current bindings keep priority; former seat threads join as seat-owned roots.
   const seatOwnerByKey = new Map(memberByKey);
-  const formerSeatKeys = new Set<string>();
   for (const member of room.members) {
     if (member.status === "removed") continue;
     const hostId = memberHostId(member, room);
@@ -259,7 +278,6 @@ export function deriveRoomDelegatedThreads(
       if (formerThreadId === member.threadId) continue;
       const key = `${hostId}\0${formerThreadId}`;
       if (memberByKey.has(key)) continue;
-      formerSeatKeys.add(key);
       if (!seatOwnerByKey.has(key)) {
         seatOwnerByKey.set(key, member);
       }
@@ -287,29 +305,9 @@ export function deriveRoomDelegatedThreads(
   for (const summary of Object.values(sessionList.byId)) {
     if (summary === undefined || summary.origin === "subagent") continue;
     if (archivedSet?.has(summary.id)) continue;
-    const hostId = sessionHostId(summary);
-    const selfKey = `${hostId}\0${summary.id}`;
-    if (memberByKey.has(selfKey)) continue;
-    // Earlier seat roots stay out of delegated lists; only their true descendants belong here.
-    if (formerSeatKeys.has(selfKey)) continue;
-
-    const visited = new Set<string>([summary.id]);
-    let cursor: SessionSummary | undefined = summary;
-    let ownerMember: GroupMember | undefined;
-    let depth = 0;
-    while (cursor !== undefined) {
-      const parentId = delegatedParentIdOf(cursor, sessionList);
-      if (parentId === null || visited.has(parentId)) break;
-      visited.add(parentId);
-      depth += 1;
-      const matched = seatOwnerByKey.get(`${hostId}\0${parentId}`);
-      if (matched !== undefined) {
-        ownerMember = matched;
-        break;
-      }
-      cursor = sessionList.byId[parentId as SessionId];
-    }
-    if (ownerMember === undefined) continue;
+    const owner = delegatedSeatOwner(summary, sessionList, seatOwnerByKey);
+    if (!owner) continue;
+    const { member: ownerMember, depth } = owner;
 
     const { status, pendingKind } = deriveDelegatedThreadStatus(summary, sessionStatuses);
     if (summary.blank && status !== "running" && status !== "needsYou") continue;

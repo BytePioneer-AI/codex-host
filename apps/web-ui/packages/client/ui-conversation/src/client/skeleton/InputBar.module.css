@@ -409,8 +409,8 @@
 }
 
 .grow:has([data-composer-suggestion]) > .placeholder,
-.grow:has(.input[data-composer-composing]) [data-composer-suggestion],
-.input[data-composer-composing] + .placeholder {
+.input[data-composer-composing] ~ [data-composer-suggestion],
+.input[data-composer-composing] ~ * [data-composer-suggestion] {
   visibility: hidden;
 }
 

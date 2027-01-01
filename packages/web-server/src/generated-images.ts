@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ChItem, ChThreadView } from "./ch-thread-view.ts";
+import { deferredAttachment } from "./deferred-images.ts";
 import { RpcError } from "./transport.ts";
 import { inspectImage, WEB_IMAGE_LIMITS, type WebImageRef } from "./web-images.ts";
 
@@ -48,6 +49,7 @@ function imageId(threadId: string, turnId: string, itemId: string, fingerprint: 
 }
 
 export function projectGeneratedImage(threadId: string, turnId: string, item: ChItem) {
+  if (item.imageRef && !item.result) return deferredAttachment(threadId, item, turnId);
   const result = inspectResult(item);
   if (!result) return;
   const { ref, fingerprint } = result;

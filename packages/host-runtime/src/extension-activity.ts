@@ -6,6 +6,7 @@ import {
   type ExtensionActivitySnapshot,
   type ExtensionNotificationEvent,
   type ExtensionThreadUnreadSnapshot,
+  type PeerExtensionNotification,
 } from "@codexhost/shared-contracts";
 import type { ClientChannelEvents } from "./client-channel-events.js";
 import { runInReadOnlyActivitySnapshot } from "./native-client-channel.js";
@@ -72,6 +73,7 @@ type PendingRequest = {
 
 type NotificationWatch = {
   readonly receive: (event: ExtensionNotificationEvent) => void;
+  readonly includeRemote: boolean;
   disposed: boolean;
 };
 
@@ -111,6 +113,7 @@ export class ExtensionActivity {
   readonly #seedPending = new Set<string>();
   readonly #unreadWatches = new Set<UnreadWatch>();
   readonly #notificationWatches = new Set<NotificationWatch>();
+  readonly #peerNotificationKeys = new Set<string>();
   #seeded: Promise<void> = Promise.resolve();
   #resolveSeeded: (() => void) | undefined;
   #seedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -339,6 +342,7 @@ export class ExtensionActivity {
     this.#unreadWatches.clear();
     for (const watch of this.#notificationWatches) watch.disposed = true;
     this.#notificationWatches.clear();
+    this.#peerNotificationKeys.clear();
     if (this.#entries.size > 0) {
       this.#entries.clear();
       this.#revision++;
@@ -373,9 +377,16 @@ export class ExtensionActivity {
 
   /** Subscribe to notifications created by the existing activity pipeline. Events are
    * delivered once per deduplication key; existing notifications are not replayed. */
-  watchNotifications(receive: (event: ExtensionNotificationEvent) => void): () => void {
+  watchNotifications(
+    receive: (event: ExtensionNotificationEvent) => void,
+    options?: { includeRemote?: boolean },
+  ): () => void {
     if (typeof receive !== "function") throw new TypeError("Invalid notification listener");
-    const watch: NotificationWatch = { receive, disposed: false };
+    const watch: NotificationWatch = {
+      receive,
+      includeRemote: options?.includeRemote === true,
+      disposed: false,
+    };
     this.#notificationWatches.add(watch);
     return () => {
       watch.disposed = true;
@@ -383,17 +394,31 @@ export class ExtensionActivity {
     };
   }
 
-  #publishNotification(event: ExtensionNotificationEvent): void {
+  /** Keep only opaque replay keys. Peer activity never enters local snapshots or unread state. */
+  publishPeerNotification(event: PeerExtensionNotification): boolean {
+    if (!this.active || this.#peerNotificationKeys.has(event.key)) return false;
+    this.#peerNotificationKeys.add(event.key);
+    if (this.#peerNotificationKeys.size > LIMIT) {
+      const oldest = this.#peerNotificationKeys.values().next().value;
+      if (oldest !== undefined) this.#peerNotificationKeys.delete(oldest);
+    }
+    return this.#publishNotification(event);
+  }
+
+  #publishNotification(event: ExtensionNotificationEvent): boolean {
+    let delivered = false;
     for (const watch of [...this.#notificationWatches]) {
-      if (watch.disposed) continue;
+      if (watch.disposed || (event.sourceHostId !== undefined && !watch.includeRemote)) continue;
       try {
         watch.receive(Object.freeze({ ...event }));
+        delivered = true;
       } catch (error) {
         watch.disposed = true;
         this.#notificationWatches.delete(watch);
         this.#diagnose(error);
       }
     }
+    return delivered;
   }
 
   /** Subscribe to authoritative native read state. The initial all-null callback is

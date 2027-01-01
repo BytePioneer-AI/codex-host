@@ -8,6 +8,7 @@ vi.mock("@deepseek-ai/dsh-client-ui-workspace/client", () => ({
 }));
 
 import { apply as applyUiCodexhost } from "../src/client/index.ts";
+import { createNotificationRooms } from "../src/client/groups/notification-rooms.ts";
 import {
   GROUP_REQUEST_TIMEOUT_MS,
   GroupRequestError,
@@ -1458,6 +1459,48 @@ describe("groups timeout, recovery, and remote capability gates", () => {
 });
 
 describe("GroupStore group message read cursor", () => {
+  it("keeps the selected room unread during a background refresh until focus returns", async () => {
+    const room = makeRoom("team", "Team", [], { lastSeq: 1 });
+    const store = makeGroupStore([room], true, { isGroupPanelActive: () => true });
+    store.store.update((draft) => {
+      draft.activeRoomId = room.roomId;
+      draft.lastReadSeqByRoom = { team: 1 };
+    });
+    const newer = { ...room, lastSeq: 3 };
+    setGroupRpcTransport(
+      async (method) =>
+        (method === "codexhost/groups/list"
+          ? { rooms: [newer] }
+          : { room: newer, messages: [] }) as never,
+    );
+    let focused = false;
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal(
+      "document",
+      Object.assign(new EventTarget(), {
+        visibilityState: "visible",
+        hasFocus: () => focused,
+      }),
+    );
+    const source = createNotificationRooms();
+    const unbind = source.bind(store);
+    try {
+      await store.refreshRooms();
+      expect(store.store.getSnapshot().lastReadSeqByRoom.team).toBe(1);
+      expect(store.sidebarRooms.getSnapshot()[0]?.hasUnreadMessages).toBe(true);
+      expect(source.rooms.getSnapshot()[0]?.unread).toBe(true);
+      focused = true;
+      window.dispatchEvent(new Event("focus"));
+      expect(store.store.getSnapshot().lastReadSeqByRoom.team).toBe(3);
+      expect(store.sidebarRooms.getSnapshot()[0]?.hasUnreadMessages).toBe(false);
+      expect(source.rooms.getSnapshot()[0]?.unread).toBe(false);
+    } finally {
+      unbind();
+      vi.unstubAllGlobals();
+      setGroupRpcTransport(undefined);
+    }
+  });
+
   it("projects unread group messages from the read cursor and selected room, and advances the cursor on batch mark read", () => {
     let panelActive = false;
     const room1 = makeRoom("room-1", "Room 1", [{ memberId: "m1", threadId: "t1" }], {

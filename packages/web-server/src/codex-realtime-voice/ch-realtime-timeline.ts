@@ -38,13 +38,21 @@ export class ChRealtimeTimeline {
     private readonly scheduleRetry?: () => void,
   ) {}
 
-  refresh(oldestTurnId: string | undefined, force = false): Promise<void> {
-    const next = this.pending.then(() => this.read(oldestTurnId, force));
+  refresh(
+    oldestTurnId: string | undefined,
+    force = false,
+    background?: () => boolean,
+  ): Promise<void> {
+    const next = this.pending.then(() => this.read(oldestTurnId, force, background));
     this.pending = next;
     return next;
   }
 
-  private async read(oldestTurnId: string | undefined, force: boolean): Promise<void> {
+  private async read(
+    oldestTurnId: string | undefined,
+    force: boolean,
+    background?: () => boolean,
+  ): Promise<void> {
     const window = this.window;
     if (
       window?.oldestTurnId &&
@@ -59,7 +67,8 @@ export class ChRealtimeTimeline {
     )
       return;
     try {
-      const pages = await this.readWindow(oldestTurnId);
+      const pages = await this.readWindow(oldestTurnId, background);
+      if (background && !background()) return;
       if (pages) {
         this.window = { oldestTurnId, pages };
         this.stale = false;
@@ -67,6 +76,7 @@ export class ChRealtimeTimeline {
         this.markStale();
       }
     } catch (error) {
+      if (background && !background()) return;
       // A new Thread can report "not supported yet" before its rollout
       // materializes. Retry on the next refresh, including voice-only Threads.
       if (
@@ -82,16 +92,20 @@ export class ChRealtimeTimeline {
     }
   }
 
-  private async readWindow(oldestTurnId: string | undefined): Promise<Page[] | undefined> {
+  private async readWindow(
+    oldestTurnId: string | undefined,
+    background?: () => boolean,
+  ): Promise<Page[] | undefined> {
     const pages: Page[] = [];
     const seenCursors = new Set<string>();
     let cursor: string | null = null;
     let foundWindow = oldestTurnId === undefined;
     do {
+      if (background && !background()) return;
       const page: Page = await this.host.request<Page>("thread/timeline/list", {
         threadId: this.threadId,
         cursor,
-        limit: 100,
+        ...(background ? { limit: 16, codexhostTranscriptOnly: true } : { limit: 100 }),
       });
       pages.unshift(page);
       // Include speech immediately before the oldest loaded ordinary Turn.

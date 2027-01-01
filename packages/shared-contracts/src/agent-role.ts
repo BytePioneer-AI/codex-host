@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { harnessIdSchema, harnessThinkingOptionIdSchema } from "./ids.js";
+import { harnessIdSchema, harnessThinkingOptionIdSchema, hostThreadIdSchema } from "./ids.js";
 import {
   BUILTIN_ROLE_AVATAR_IDS,
   ROLE_ACCENT_COLORS,
@@ -31,6 +31,7 @@ export {
   ROLES_LIKE_METHOD,
   ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
+  ROLES_SET_THREAD_METHOD,
   materializedCatalogAvatar,
   type BuiltinRoleAvatar,
   type CatalogRoleAvatar,
@@ -157,6 +158,13 @@ export const rolesAvatarParamsSchema = z.object({
 export const rolesAvatarResultSchema = z.object({
   dataUrl: z.string().nullable(),
 });
+export const rolesSetThreadParamsSchema = z.object({
+  threadId: hostThreadIdSchema,
+  roleSlug: roleSlugSchema.nullable(),
+});
+export const rolesSetThreadResultSchema = z.object({
+  roleSnapshot: threadRoleSnapshotSchema.nullable(),
+});
 
 export type LocalizedRoleText = z.infer<typeof localizedRoleTextSchema>;
 export type RoleCatalogEntry = z.infer<typeof roleCatalogEntrySchema>;
@@ -178,3 +186,5 @@ export type RolesLikeParams = z.infer<typeof rolesLikeParamsSchema>;
 export type RolesLikeResult = z.infer<typeof rolesLikeResultSchema>;
 export type RolesAvatarParams = z.infer<typeof rolesAvatarParamsSchema>;
 export type RolesAvatarResult = z.infer<typeof rolesAvatarResultSchema>;
+export type RolesSetThreadParams = z.infer<typeof rolesSetThreadParamsSchema>;
+export type RolesSetThreadResult = z.infer<typeof rolesSetThreadResultSchema>;

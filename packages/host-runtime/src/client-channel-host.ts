@@ -900,7 +900,7 @@ export class ClientChannelHost {
             cursor: this.clientEvents.cursor,
             activeTurnId: null,
             turnPlan: clientTurnPlan(threadId, turns, cold.historicalPlans, cold.persistentPlan),
-            thread: { ...cold.thread, turns: [] },
+            thread: { ...cold.thread, roleSnapshot: cold.thread.roleSnapshot ?? null, turns: [] },
             turnsPage: listExternalTurns(turns, {
               limit: 5,
               sortDirection: "desc",
@@ -1020,6 +1020,7 @@ export class ClientChannelHost {
           : undefined,
         thread: {
           ...thread.thread,
+          roleSnapshot: thread.thread.roleSnapshot ?? null,
           ...activePreviewFields(thread),
           section: sectionFields?.section,
           sectionEnteredAt: sectionFields?.sectionEnteredAt,

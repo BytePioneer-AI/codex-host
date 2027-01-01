@@ -130,6 +130,7 @@ export function HarnessSelect({
   const deferRemoteIcon = iconHost?.isRemoteSession === true && iconHostId === undefined;
   const [open, setOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [rolePending, setRolePending] = useState(false);
   const [toast, setToast] = useState<{ text: string; seq: number } | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const currentId = state.current?.provider;
@@ -142,9 +143,14 @@ export function HarnessSelect({
   const boundHarnessId = state.boundHarnessId;
   const boundHandoffEnabled = boundHarnessId !== null && handoffStatus !== "unsupported";
   const draftMode = state.isBlank && boundHarnessId === null && roleSnapshot === null;
+  const canSwitchSessionRole =
+    !draftMode &&
+    roles?.setThreadRole !== undefined &&
+    (iconHost?.isRemoteSession !== true ||
+      (iconHostId?.startsWith("remote-peer:") === true && iconHostOnline));
   const optimisticDraft = draftMode && state.optimistic === true;
-  const busy = state.pending !== null && !optimisticDraft;
-  const showSpinner = busy && state.pendingSource === "harness";
+  const busy = (state.pending !== null && !optimisticDraft) || rolePending;
+  const showSpinner = (busy && state.pendingSource === "harness") || rolePending;
   const draftRole: AgentRole | undefined =
     draftMode && draftRoleSlug !== null
       ? roleState.roles.find((role) => role.slug === draftRoleSlug)
@@ -155,11 +161,12 @@ export function HarnessSelect({
       : undefined;
   const shownRole: Pick<ThreadRoleSnapshot, "name" | "avatar" | "accentColor"> | undefined =
     draftMode ? draftRole : (liveSnapshotRole ?? roleSnapshot ?? undefined);
-  const roleRows = draftMode && roles !== undefined ? roleState.roles : [];
+  const roleRows =
+    (draftMode || canSwitchSessionRole) && roles !== undefined ? roleState.roles : [];
 
   useEffect(() => {
-    if (draftMode || roleSnapshot !== null) roles?.load(true);
-  }, [draftMode, roleSnapshot, roles, iconHostId, iconHostOnline]);
+    if (draftMode || roleSnapshot !== null || canSwitchSessionRole) roles?.load();
+  }, [draftMode, roleSnapshot, canSwitchSessionRole, roles, iconHostId, iconHostOnline]);
 
   const layout = useMemo(
     () =>
@@ -184,30 +191,40 @@ export function HarnessSelect({
     ],
   );
 
+  const showRoleGroup = roleRows.length > 0 || (canSwitchSessionRole && roleSnapshot !== null);
+  const hasSecondaryContent =
+    layout.showSameHarnessHandoff || layout.main.length > 0 || layout.more.length > 0;
+  const hasHarnessColumnContent =
+    layout.main.length > 0 ||
+    layout.more.length > 0 ||
+    (boundHandoffEnabled && (layout.boundEntry !== undefined || layout.showSameHarnessHandoff));
+  const twoColumn = showRoleGroup && hasHarnessColumnContent;
+
+  const boundHint: Extract<MenuEntry, { type: "label" }> | null =
+    boundHarnessId === null
+      ? null
+      : boundHandoffEnabled
+        ? {
+            type: "label",
+            id:
+              handoffStatus === "ready"
+                ? "bound-handoff"
+                : handoffStatus === "pending"
+                  ? "bound-pending"
+                  : "bound-unavailable",
+            text:
+              handoffStatus === "ready"
+                ? t("harness.handoffHint")
+                : handoffStatus === "pending"
+                  ? t("harness.handoffWaitTurn")
+                  : t("harness.handoffNoContext"),
+          }
+        : iconHost?.isRemoteSession === true
+          ? { type: "label", id: "bound-remote", text: t("harness.boundRemote") }
+          : { type: "label", id: "bound", text: t("harness.bound") };
+
   const footer: MenuEntry[] = [];
-  if (boundHarnessId !== null) {
-    if (boundHandoffEnabled) {
-      footer.push({
-        type: "label",
-        id:
-          handoffStatus === "ready"
-            ? "bound-handoff"
-            : handoffStatus === "pending"
-              ? "bound-pending"
-              : "bound-unavailable",
-        text:
-          handoffStatus === "ready"
-            ? t("harness.handoffHint")
-            : handoffStatus === "pending"
-              ? t("harness.handoffWaitTurn")
-              : t("harness.handoffNoContext"),
-      });
-    } else if (iconHost?.isRemoteSession === true) {
-      footer.push({ type: "label", id: "bound-remote", text: t("harness.boundRemote") });
-    } else {
-      footer.push({ type: "label", id: "bound", text: t("harness.bound") });
-    }
-  }
+  if (boundHint !== null && !twoColumn) footer.push(boundHint);
   if (state.status === "loading")
     footer.push({ type: "label", id: "loading", text: t("trigger.loading") });
   if (state.error !== null) footer.push({ type: "label", id: "error", text: state.error });
@@ -239,8 +256,33 @@ export function HarnessSelect({
     }
   };
 
+  const switchSessionRole = async (roleSlug: string | null): Promise<void> => {
+    if (locked || busy || !canSwitchSessionRole || roles?.setThreadRole === undefined) return;
+    if (roleSlug === (roleSnapshot?.slug ?? null)) {
+      close();
+      return;
+    }
+    close();
+    setRolePending(true);
+    try {
+      await roles.setThreadRole(roleSlug);
+    } catch (error) {
+      report(
+        t("roles.switchError", {
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    } finally {
+      setRolePending(false);
+    }
+  };
+
   const chooseRole = async (role: AgentRole): Promise<void> => {
-    if (locked || busy || !draftMode) return;
+    if (locked || busy) return;
+    if (!draftMode) {
+      await switchSessionRole(role.slug);
+      return;
+    }
     if (role.slug === draftRoleSlug) {
       close();
       return;
@@ -456,11 +498,6 @@ export function HarnessSelect({
     );
 
   const rowMode: "draft" | "handoff" = boundHandoffEnabled ? "handoff" : "draft";
-  const showRoleGroup = roleRows.length > 0;
-  const hasHarnessColumnContent = layout.main.length > 0 || layout.more.length > 0;
-  const twoColumn = draftMode && showRoleGroup && hasHarnessColumnContent;
-  const hasSecondaryContent =
-    layout.showSameHarnessHandoff || layout.main.length > 0 || layout.more.length > 0;
   const hasHandoffTarget =
     layout.showSameHarnessHandoff ||
     layout.main.some((entry) => entry.kind === "ready" && entry.hasModels) ||
@@ -505,11 +542,53 @@ export function HarnessSelect({
     </>
   );
 
+  const renderClearRoleRow = () => {
+    const isCurrent = roleSnapshot === null;
+    return (
+      <div key="role:__none__" className={css.row}>
+        <button
+          type="button"
+          role="menuitem"
+          className={`${css.rowButton} ${css.roleRowButton}`}
+          data-current={isCurrent ? "" : undefined}
+          data-role-clear=""
+          disabled={locked || busy}
+          title={t("roles.clearTitle")}
+          onClick={() => {
+            void switchSessionRole(null);
+          }}
+        >
+          <span className={css.roleIcon}>
+            {currentId === undefined ? (
+              <IconDataOutlineRegular size={16} />
+            ) : (
+              <HarnessIcon
+                id={currentId}
+                hostId={iconHostId}
+                hostOnline={iconHostOnline}
+                deferRemote={deferRemoteIcon}
+                size={16}
+              />
+            )}
+          </span>
+          <span className={css.roleName}>{t("roles.clear")}</span>
+        </button>
+        <span className={css.actionSlot}>
+          {isCurrent ? (
+            <span className={css.checkBadge} aria-hidden="true">
+              <IconCheckOutlineRegular className={css.checkIcon} />
+            </span>
+          ) : null}
+        </span>
+      </div>
+    );
+  };
+
   const renderRoleRow = (role: AgentRole) => {
-    const isCurrent = role.slug === draftRoleSlug;
+    const isCurrent = draftMode ? role.slug === draftRoleSlug : role.slug === roleSnapshot?.slug;
     const harness = harnessName(role.harnessId) ?? role.harnessId;
     const harnessGroup = state.harnesses.find((group) => group.id === role.harnessId);
-    const ready = harnessGroup !== undefined && harnessGroup.models.length > 0;
+    const ready = !draftMode || (harnessGroup !== undefined && harnessGroup.models.length > 0);
     return (
       <div key={`role:${role.slug}`} className={css.row}>
         <button
@@ -519,9 +598,11 @@ export function HarnessSelect({
           data-current={isCurrent ? "" : undefined}
           disabled={locked || busy || (!ready && !isCurrent)}
           title={
-            ready
-              ? t("roles.title", { name: role.name, harness })
-              : t("roles.harnessUnavailable", { harness })
+            !draftMode
+              ? t("roles.switchTitle", { name: role.name })
+              : ready
+                ? t("roles.title", { name: role.name, harness })
+                : t("roles.harnessUnavailable", { harness })
           }
           onClick={() => {
             void chooseRole(role);
@@ -546,7 +627,7 @@ export function HarnessSelect({
             />
           </span>
           <span className={css.roleName}>{role.name}</span>
-          {!isCurrent && <span className={css.roleHarness}>{harness}</span>}
+          {draftMode && !isCurrent && <span className={css.roleHarness}>{harness}</span>}
         </button>
         <span className={css.actionSlot}>
           {isCurrent ? (
@@ -558,6 +639,25 @@ export function HarnessSelect({
       </div>
     );
   };
+
+  const roleListContent = (
+    <div className={css.group}>
+      {canSwitchSessionRole && renderClearRoleRow()}
+      {roleRows.map(renderRoleRow)}
+    </div>
+  );
+
+  const boundHarnessBody = (
+    <>
+      {boundHandoffEnabled && layout.boundEntry !== undefined && (
+        <div className={css.group}>{renderEntryRow(layout.boundEntry, "current")}</div>
+      )}
+      {boundHandoffEnabled && hasSecondaryContent && layout.boundEntry !== undefined && (
+        <div className={css.separator} role="separator" />
+      )}
+      {harnessListContent}
+    </>
+  );
 
   const triggerTitle =
     shownRole === undefined
@@ -605,7 +705,7 @@ export function HarnessSelect({
               else {
                 setOpen(true);
                 load();
-                if (draftMode) roles?.load(true);
+                if (draftMode || canSwitchSessionRole) roles?.load(true);
               }
             }}
           >
@@ -661,16 +761,29 @@ export function HarnessSelect({
                   indicatorClassName={css.slideIndicator}
                   disabled={!open || locked || busy}
                 >
-                  <div className={css.group}>{roleRows.map(renderRoleRow)}</div>
+                  {roleListContent}
                 </SlidingListHighlight>
               </div>
+              {canSwitchSessionRole && (
+                <div
+                  className={`${css.sectionLabel} ${css.columnFooter}`}
+                  role="presentation"
+                  data-role-hint=""
+                >
+                  {t("roles.inSessionHint")}
+                </div>
+              )}
             </div>
             <div className={`${css.column} ${css.harnessColumn}`}>
               <div
                 className={`${css.sectionLabel} ${css.columnTitle} ${css.sectionHeader}`}
                 role="presentation"
               >
-                <span>{t("roles.harnessSection")}</span>
+                <span>
+                  {boundHandoffEnabled && hasHandoffTarget
+                    ? t("harness.handoffSection")
+                    : t("roles.harnessSection")}
+                </span>
                 {renderManageButton()}
               </div>
               <div className={css.columnScroll}>
@@ -680,9 +793,18 @@ export function HarnessSelect({
                   indicatorClassName={css.slideIndicator}
                   disabled={!open || locked || busy}
                 >
-                  {harnessListContent}
+                  {boundHandoffEnabled ? boundHarnessBody : harnessListContent}
                 </SlidingListHighlight>
               </div>
+              {boundHint !== null && (
+                <div
+                  className={`${css.sectionLabel} ${css.columnFooter}`}
+                  role="presentation"
+                  data-harness-hint={boundHint.id}
+                >
+                  {boundHint.text}
+                </div>
+              )}
             </div>
           </div>
         ) : (
@@ -692,7 +814,15 @@ export function HarnessSelect({
                 <div className={css.sectionLabel} role="presentation">
                   {t("roles.section")}
                 </div>
-                <div className={css.group}>{roleRows.map(renderRoleRow)}</div>
+                {roleListContent}
+                {canSwitchSessionRole && (
+                  <div className={css.sectionLabel} role="presentation">
+                    {t("roles.inSessionHint")}
+                  </div>
+                )}
+                {(hasHarnessColumnContent || openConnections !== undefined) && (
+                  <div className={css.separator} role="separator" />
+                )}
               </>
             )}
             {boundHandoffEnabled && layout.boundEntry !== undefined && (

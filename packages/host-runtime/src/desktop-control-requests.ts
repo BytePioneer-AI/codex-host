@@ -117,7 +117,7 @@ import type { CodexAuthCapability } from "./account/codex-auth.js";
 import { normalizeAdapterSelection } from "./stored-model-ref.js";
 import { storedPreferenceModelMigration } from "./stored-harness-preferences.js";
 import { DelegationControlError } from "./delegation-types.js";
-import { handleRoleRequest, isRoleMethod } from "./roles-host.js";
+import { dispatchRoleRequest, isRoleMethod, type handleRoleRequest } from "./roles-host.js";
 import { extensionGitHubStars } from "./extension-github-stars.js";
 import { githubStar } from "./github-star.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
@@ -252,6 +252,7 @@ export interface DesktopControlRequestHost {
   roleCatalog?: RoleCatalogService;
   notifyRolesChanged?: () => void;
   onRolesSummaryRefresh?: () => Promise<void> | void;
+  onSetThreadRole?: Parameters<typeof handleRoleRequest>[5];
   handleGroupRequest(request: JsonRpcRequest, origin?: HostRequestOrigin): Promise<void>;
   handleScheduleRequest(request: JsonRpcRequest): Promise<void>;
   handleUiCardsRequest(request: JsonRpcRequest): Promise<void>;
@@ -380,17 +381,7 @@ export class DesktopControlRequests {
       return true;
     }
     if (isRoleMethod(request.method)) {
-      this.#host.dispatchReply(request, async () => {
-        await this.#host.writeJson(
-          await handleRoleRequest(
-            request,
-            this.#host.roles,
-            this.#host.roleCatalog,
-            this.#host.notifyRolesChanged,
-            this.#host.onRolesSummaryRefresh,
-          ),
-        );
-      });
+      await dispatchRoleRequest(this.#host, request);
       return true;
     }
     const method = request.method;

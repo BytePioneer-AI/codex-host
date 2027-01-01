@@ -31,7 +31,7 @@ import {
   resolveRemoteSessionHostId,
 } from "./service.ts";
 import type { HarnessHandoffControl, ModelSelectInjected, RoleSelectionControl } from "./slots.ts";
-import type { AgentRoleState } from "./roles.ts";
+import { RoleRequestError, setThreadRole, type AgentRoleState } from "./roles.ts";
 import { ModelControls } from "./ModelControls.tsx";
 import { type ModelKey, loaders as localeLoaders } from "./locales.ts";
 import { orderModelProviders } from "./provider-order.ts";
@@ -43,7 +43,7 @@ export type { ModelDirectoryState } from "./directory.ts";
 export { ModelDirectoryResolver } from "./service.ts";
 export type { ModelSelectInjected } from "./slots.ts";
 export type { ModelKey } from "./locales.ts";
-export { AgentRoleStore, RoleRequestError, roleModelSelection } from "./roles.ts";
+export { AgentRoleStore, RoleRequestError, roleModelSelection, setThreadRole } from "./roles.ts";
 export type { AgentRole, AgentRoleState, SaveAgentRoleInput } from "./roles.ts";
 
 declare module "@deepseek-ai/dsh-session-projection/types" {
@@ -251,6 +251,17 @@ function createRemoteRoleControl(
     subscribe: (listener: () => void) => sessions.list.subscribe(listener),
     getDraftRoleSlug: () =>
       sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.draftRoleSlug ?? null,
+    setThreadRole: async (roleSlug) => {
+      const host = remoteHost();
+      if (
+        host?.hostId === undefined ||
+        !host.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX) ||
+        host.state === "disconnected"
+      ) {
+        throw new RoleRequestError("Remote peer is offline.", "remote/offline");
+      }
+      return setThreadRole(sessionId, roleSlug);
+    },
   };
 }
 
@@ -341,6 +352,7 @@ export function apply(ctx: ClientContext): void {
             const isRemote = String(sessionId).startsWith("web-remote:");
             const binding = sessions.binding(sessionId);
             const remoteHostFace = binding?.session.projections.faceOf("remoteHost");
+            const roleSnapshotFace = binding?.session.projections.faceOf("roleSnapshot");
             const iconHost = {
               isRemoteSession: isRemote,
               subscribe: (listener: () => void) => {
@@ -418,10 +430,22 @@ export function apply(ctx: ClientContext): void {
                   ? directory.select(selection, roleSlug)
                   : Promise.resolve(undefined),
               roleSnapshot: {
-                subscribe: iconHost.subscribe,
-                getRoleSnapshot: () =>
-                  sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.roleSnapshot ??
-                  null,
+                subscribe: (listener: () => void) => {
+                  const stopIcon = iconHost.subscribe(listener);
+                  const stopRole = roleSnapshotFace?.subscribe(listener);
+                  return () => {
+                    stopIcon();
+                    stopRole?.();
+                  };
+                },
+                getRoleSnapshot: () => {
+                  const live = roleSnapshotFace?.getSnapshot();
+                  if (live !== undefined) return live;
+                  return (
+                    sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.roleSnapshot ??
+                    null
+                  );
+                },
               },
               ...(available
                 ? {
@@ -438,6 +462,7 @@ export function apply(ctx: ClientContext): void {
                           getDraftRoleSlug: () =>
                             sessions.list.getSnapshot().byId[sessionId]?.projectionValues
                               ?.draftRoleSlug ?? null,
+                          setThreadRole: (roleSlug) => setThreadRole(sessionId, roleSlug),
                         },
                   }
                 : {}),

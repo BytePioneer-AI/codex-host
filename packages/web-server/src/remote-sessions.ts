@@ -20,6 +20,7 @@ import { z } from "zod";
 import { nativePermissionView } from "@codexhost/session-runtime/session-presentation";
 import {
   DROPPED_FOLDER_RESOLVE_METHOD,
+  ROLES_SET_THREAD_METHOD,
   harnessConfigurationStateSchema,
   harnessInspectParamsSchema,
   hostThreadIdSchema,
@@ -47,6 +48,7 @@ import {
   type RemotePeerPromptParams,
   type RemoteSessionOperation,
   type SkillsListResult,
+  type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import { permissionCommand } from "./ch-harness-commands.ts";
 import { ChInteractions, type ChInteractionsQuestionAnsweredEvent } from "./ch-interactions.ts";
@@ -152,6 +154,11 @@ import {
   PROXY_NOT_FOUND_HEADERS,
   REMOTE_SESSION_PREFIX as PREFIX,
   assertLocalRelatedRoute,
+  REMOTE_READ_PROJECTION_KEYS,
+  applyPeerInspectedRole,
+  applyPeerSnapshotRow,
+  applyRemoteThreadRoleSnapshot,
+  remoteRoleProjection,
   hasContentPartType,
   hasNonTextContentPart,
   hostsSchema,
@@ -160,6 +167,7 @@ import {
   remoteSessionId,
   remoteSessionIdentity,
   shouldFetchRemoteUsage,
+  type RemoteUsageRequestState,
 } from "./remote-session-helpers.ts";
 
 export { remoteSessionId, remoteSessionIdentity };
@@ -224,16 +232,10 @@ interface Entry {
   peerInspectRevision?: number;
   peerDetailRevision?: number;
   peerRoleRevision?: number;
+  roleCleared?: boolean;
   peerInteractionsBootstrapped?: boolean;
   historyError?: { code: string; message: string };
-  usageRequest?: {
-    view: ChThreadView;
-    updatedAt: number;
-    lastTurnId: string | undefined;
-    retryAt: number;
-    pending: boolean;
-    dirty?: boolean;
-  };
+  usageRequest?: RemoteUsageRequestState<ChThreadView>;
 }
 
 /** Separate remote ownership facade. Local ChSessions and native shared-backend discovery
@@ -569,6 +571,7 @@ export class RemoteSessions {
           if (entry && (!entry.online || entry.archived)) return;
           if (!entry && this.peerArchivedIds.get(hostId)?.has(threadId)) return;
           const expectedEpoch = entry?.epoch ?? host?.epoch ?? peer?.manifest?.epoch;
+          const startRoleRevision = this.peerDetailRevision;
           let snapshot: ClientThreadSnapshot;
           try {
             snapshot = await currentSource.host.realtime.snapshot(threadId, {
@@ -613,11 +616,12 @@ export class RemoteSessions {
             if (snapshot.cursor.epoch && !latestEntry.epoch) {
               latestEntry.epoch = snapshot.cursor.epoch;
             }
-            latestEntry.row = peerThreadRow(this.snapshotThreadRow(snapshot), latestEntry);
-            latestEntry.peerDetailRevision = ++this.peerDetailRevision;
-            if (latestEntry.row.roleSnapshot) {
-              latestEntry.peerRoleRevision = latestEntry.peerDetailRevision;
-            }
+            applyPeerSnapshotRow(
+              latestEntry,
+              this.snapshotThreadRow(snapshot),
+              ++this.peerDetailRevision,
+              startRoleRevision,
+            );
             if (latestEntry.row.status.type !== "active") {
               delete latestEntry.peerInteractionsBootstrapped;
             }
@@ -2980,7 +2984,7 @@ export class RemoteSessions {
             officePreview: officePreviewSupported,
           },
           ...(harnessIdentity ? { harnessIdentity } : {}),
-          ...(role.success ? { roleSnapshot: role.data } : {}),
+          ...remoteRoleProjection(role.success ? role.data : undefined, entry.roleCleared),
           ...(entry.peerOwnershipAvailable && entry.peerTreeParent !== undefined
             ? { threadTreeParent: entry.peerTreeParent }
             : entry.hadPeerTreeParent
@@ -3336,6 +3340,7 @@ export class RemoteSessions {
       try {
         for (;;) {
           const passConfigurationRevision = current.configurationRevision;
+          const startRoleRevision = this.peerDetailRevision;
           let before = JSON.stringify(this.summary(id, current));
           const MAX_VIEW_REBUILDS = 4;
           let history: ChThreadHistory;
@@ -3446,9 +3451,13 @@ export class RemoteSessions {
           delete current.historyError;
           this.peerHistoryRecovery.cancel(id);
           if (snapshot) {
-            current.row = peerThreadRow({ ...snapshot.thread, turns: [] }, current);
-            current.peerDetailRevision = ++this.peerDetailRevision;
-            if (current.row.roleSnapshot) current.peerRoleRevision = current.peerDetailRevision;
+            applyPeerSnapshotRow(
+              current,
+              { ...snapshot.thread, turns: [] },
+              ++this.peerDetailRevision,
+              startRoleRevision,
+              history,
+            );
             if (current.row.status.type !== "active") delete current.peerInteractionsBootstrapped;
           }
           current.view = history;
@@ -3491,6 +3500,7 @@ export class RemoteSessions {
             snapshotConfigChanged;
 
           if (needsInspect) {
+            const inspectRoleRevision = current.peerRoleRevision ?? 0;
             const configuration = await source.host
               .request("codexhost/thread/inspect", { threadId: current.identity.threadId })
               .catch(() => undefined);
@@ -3530,14 +3540,13 @@ export class RemoteSessions {
               }
               return current.view ?? history;
             }
-            if (
-              !current.row.roleSnapshot &&
-              parsedConfig.success &&
-              parsedConfig.data.roleSnapshot &&
-              (current.peerInspectRevision ?? 0) === startInspectRevision
-            ) {
-              current.row.roleSnapshot = parsedConfig.data.roleSnapshot;
-              current.peerRoleRevision = ++this.peerDetailRevision;
+            if (parsedConfig.success) {
+              applyPeerInspectedRole(
+                current,
+                parsedConfig.data.roleSnapshot,
+                () => ++this.peerDetailRevision,
+                { startInspectRevision, startRoleRevision: inspectRoleRevision, view: history },
+              );
             }
             const plugin = plugins?.find((p) => p.id === harnessId);
             const harness = plugin ? { id: plugin.id, name: plugin.name } : undefined;
@@ -3578,24 +3587,7 @@ export class RemoteSessions {
 
           const summary = this.summary(id, current);
           for (const [key, value] of Object.entries(summary.projections.values)) {
-            if (
-              [
-                "threadReference",
-                "threadTreeParent",
-                "threadTreeDescendantCount",
-                "title",
-                "nativeConnection",
-                "nativeDiscovery",
-                "attachmentInput",
-                "imageLimits",
-                "remoteHost",
-                "harnessIdentity",
-                "roleSnapshot",
-                "remoteHistoryError",
-              ].includes(key)
-            ) {
-              history.log.setProjection(key, value);
-            }
+            if (REMOTE_READ_PROJECTION_KEYS.has(key)) history.log.setProjection(key, value);
           }
           history.log.setProjection("harnessIdentity", remoteHarnessIdentity(current) ?? null);
           if (originAdvancedDuringRead && this.controls.size > 0) {
@@ -4400,6 +4392,7 @@ export class RemoteSessions {
         method === "fileReferences/list" ||
         method === DROPPED_FOLDER_RESOLVE_METHOD ||
         method === WORKSPACE_FILE_WRITE_METHOD ||
+        method === ROLES_SET_THREAD_METHOD ||
         method.startsWith("codexhost/git/")
       )
         return next();
@@ -5248,6 +5241,15 @@ export class RemoteSessions {
     return method === "session/rename"
       ? { title: request.title, seq: view.log.lastSeq }
       : { accepted: true };
+  }
+  applyThreadRoleSnapshot(sessionId: string, snapshot: ThreadRoleSnapshot | null): void {
+    applyRemoteThreadRoleSnapshot(sessionId, snapshot, {
+      entries: this.entries,
+      nextDetailRevision: () => ++this.peerDetailRevision,
+      summary: (id, entry) => this.summary(id, entry),
+      syncProjections: (id, entry, next) => this.syncPeerCatalogProjections(id, entry, next),
+      emitAdded: (next) => this.events.emit("api-session/added", next),
+    });
   }
   close(): void {
     this.closed = true;

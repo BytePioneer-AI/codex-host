@@ -1,3 +1,4 @@
+import * as threadRole from "./ch-thread-role.ts";
 import { registerRealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
 import {
   registerAttachThreadParentRpc,
@@ -67,7 +68,6 @@ import {
   threadOwnershipSchema,
   threadArchiveConfirmResultSchema,
   threadUsageInspectionSchema,
-  threadRoleSnapshotSchema,
   type HarnessDisplayEntries,
   type HarnessInspection,
   type ThreadHandoffMetadata,
@@ -238,8 +238,7 @@ export class ChSessions {
   private controlsGeneration = 0;
   private readonly controlsLoadedGeneration = new WeakMap<ChThreadHistory, number>();
   private readonly handoffs = new Map<string, ThreadHandoffMetadata | null>();
-  /** Role identities confirmed by owner inspection, for reads whose Thread object omits them. */
-  private readonly roleSnapshots = new Map<string, ThreadRoleSnapshot>();
+  private readonly roles = threadRole.sync(() => [this.rows, this.threads, this.events]);
   /** Latest confirmed Thread configuration, so initial views project modelSelection without waiting for Harness discovery. */
   private readonly ownerConfigurations = new Map<string, OwnerConfigurationSnapshot>();
   /** Loaded rows accumulate across partial official pages; drafts are not Host Threads. */
@@ -918,6 +917,7 @@ export class ChSessions {
     cursor: string | undefined,
     { workspaceId, scope }: WorkspaceCatalog,
   ): Promise<CatalogRefresh | undefined> {
+    const roleRevs = this.roles.snap();
     const [{ page }] = await Promise.all([
       readSessionPage(this.host, timing, includeArchived, cursor, async () => [], scope),
       timing.measure("thread_tree", () => this.tree.refresh()),
@@ -971,6 +971,7 @@ export class ChSessions {
       return thread;
     });
     if (this.closed || !this.workspaces.get(workspaceId)) return;
+    this.roles.merge(rows, roleRevs);
     for (const [id, row] of members) {
       if (deletedIds.has(id)) {
         members.delete(id);
@@ -1027,6 +1028,7 @@ export class ChSessions {
     const startEpoch = this.hostEpoch;
     const startCatalogMutationSeq = this.catalogMutationSeq;
     const startWorkspaceRevision = this.workspaceRevision;
+    const roleRevs = this.roles.snap();
     const known = new Set(this.rows.keys());
     let sectionFailure: CatalogRefresh["sectionFailure"];
     let sectionsUnsupported = false;
@@ -1146,6 +1148,7 @@ export class ChSessions {
       const row = rows.get(id);
       if (row) row.projectId = projectId;
     }
+    this.roles.merge(rows, roleRevs);
     const previousRows = this.rows;
     this.threads.replaceHarnesses(ownership);
     this.rows = rows;
@@ -1410,15 +1413,10 @@ export class ChSessions {
       row.canAcceptDirectInput !== false,
       row.codexhostImportSource ?? null,
       this.threads.harnessId(row.id),
-      this.roleSnapshotOf(row),
+      this.roles.of(row),
       threadSidebar.effective(row, this.hiddenGroupVisibilityProvider?.()) ?? null,
     ]);
   }
-  private roleSnapshotOf(row: ChThread): ThreadRoleSnapshot | null {
-    const parsed = threadRoleSnapshotSchema.safeParse(row.roleSnapshot);
-    return parsed.success ? parsed.data : (this.roleSnapshots.get(row.id) ?? null);
-  }
-
   private catalogProjections(row: ChThread, descendantCounts?: ReadonlyMap<string, number>) {
     return {
       title: threadListTitle(row),
@@ -1428,20 +1426,13 @@ export class ChSessions {
         (descendantCounts ?? this.computeDescendantCounts()).get(row.id) ?? 0,
       archiveForkParent: this.archiveForkParent(row),
       codexhostImportSource: row.codexhostImportSource ?? null,
-      roleSnapshot: this.roleSnapshotOf(row),
+      roleSnapshot: this.roles.of(row),
       activeFlags: activeFlagsOf(row.status),
     };
   }
-  private publishDroppedCatalog(
-    row: ChThread,
-    descendantCounts?: ReadonlyMap<string, number>,
-  ): number | undefined {
-    const seq = this.threads.reserveDroppedProjectionSeq(row.id);
-    if (seq === undefined) return;
-    for (const [key, value] of Object.entries(this.catalogProjections(row, descendantCounts)))
-      for (const sink of this.controls)
-        sink.push({ type: "projection", sessionId: row.id, key, value, seq });
-    return seq;
+  private publishDroppedCatalog(row: ChThread, counts?: ReadonlyMap<string, number>) {
+    const p = this.catalogProjections(row, counts);
+    return threadRole.publishDropped(row.id, this.threads, p, this.controls);
   }
   private async publishCatalogChanges(
     timing: SessionListTiming,
@@ -1518,7 +1509,7 @@ export class ChSessions {
       for (const id of before.keys())
         if (!this.rows.has(id)) {
           this.handoffs.delete(id);
-          this.roleSnapshots.delete(id);
+          this.roles.delete(id);
           this.ownerConfigurations.delete(id);
           this.events.emit("api-session/removed", id);
         }
@@ -1543,18 +1534,14 @@ export class ChSessions {
     const resolved = this.id(id);
     if (resolved.startsWith("draft-"))
       throw new RpcError("session/not-found", "Draft Session is no longer available.");
+    const rRev = this.roles.rev(resolved);
     const inspection = threadInspectionSchema.parse(
       await this.host.request("codexhost/thread/inspect", { threadId: resolved }),
     );
     this.handoffs.set(resolved, inspection.handoff ?? null);
     const ownerConfig = extractOwnerConfiguration(inspection);
     if (ownerConfig) this.ownerConfigurations.set(resolved, ownerConfig);
-    if (inspection.roleSnapshot) {
-      this.roleSnapshots.set(resolved, inspection.roleSnapshot);
-      const view = this.threads.view(resolved);
-      if (view && !threadRoleSnapshotSchema.safeParse(view.thread.roleSnapshot).success)
-        view.log.setProjection("roleSnapshot", inspection.roleSnapshot);
-    }
+    this.roles.inspect(resolved, inspection, rRev);
     return {
       ...inspection,
       harnessId: inspection.owner === "codex" ? "codex" : inspection.harnessId,
@@ -1644,6 +1631,7 @@ export class ChSessions {
     },
   ): Promise<ChThreadHistory> {
     const configurationRevision = this.threads.get(id)?.configurationRevision ?? 0;
+    const rRev = this.roles.rev(id);
     let row = this.rows.get(id) ?? this.threads.view(id)?.thread;
     let harnessId = this.threads.harnessId(id);
     if (!row || !harnessId) {
@@ -1761,7 +1749,7 @@ export class ChSessions {
       !view.thread.parentThreadId && view.thread.canAcceptDirectInput !== false,
     );
     await this.updateRecovery.projectResumableTurn(view);
-    view.log.setProjection("roleSnapshot", this.roleSnapshotOf(view.thread));
+    this.roles.view(id, view, rRev);
     if (view.ownerSnapshot) {
       this.handoffs.set(id, view.ownerSnapshot.handoff ?? null);
       view.log.setProjection(WEB_HANDOFF_PROJECTION, view.ownerSnapshot.handoff ?? null);
@@ -2034,7 +2022,7 @@ export class ChSessions {
       title: threadListTitle(row),
       codexhostHandoffTarget: this.tree.continuation(row.id),
       codexhostImportSource: row.codexhostImportSource ?? null,
-      roleSnapshot: this.roleSnapshotOf(row),
+      roleSnapshot: this.roles.of(row),
       activeFlags: activeFlagsOf(row.status),
       harnessIdentity: { id: harnessId, name: await this.catalog.name(harnessId) },
       worktreeInfo: await readSessionWorktreeInfo(row.cwd),
@@ -2914,7 +2902,7 @@ export class ChSessions {
     this.interactions?.clearSession(id);
     if (this.rows.delete(id)) this.workspaceRevision++;
     this.handoffs.delete(id);
-    this.roleSnapshots.delete(id);
+    this.roles.delete(id);
     this.ownerConfigurations.delete(id);
     this.threads.delete(id);
     this.tree.forget(id);
@@ -5207,8 +5195,19 @@ export class ChSessions {
       return result;
     });
   }
-  async importRecent(limit: number): Promise<number> {
-    void limit;
+  resolveSessionId = (id: string): string => this.id(id);
+  applyThreadRoleSnapshot(id: string, snapshot: ThreadRoleSnapshot | null): Promise<void> {
+    const r = this.roles.apply(this.id(id), snapshot);
+    if (r.updated) {
+      this.setRow(r.id, r.updated);
+      if (this.publishedCatalog?.has(r.id))
+        this.publishedCatalog.set(r.id, this.catalogKey(r.updated));
+      if (r.dropped) this.publishDroppedCatalog(r.updated);
+    }
+    const refresh = () => this.refresh();
+    return this.roles.emit(r.target, (t) => this.summary(t), refresh);
+  }
+  async importRecent(_limit: number): Promise<number> {
     throw new RpcError("host/import-explicit", "CH imports must be explicitly selected.");
   }
   private hasActiveClients(): boolean {

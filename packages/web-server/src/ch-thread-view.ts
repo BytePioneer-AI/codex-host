@@ -53,7 +53,6 @@ import {
   type HostItemOutcome,
   type TurnOutcomeShape,
 } from "./projector.ts";
-
 import { displayItems, REALTIME_HANDOFF } from "./ch-thread-display.ts";
 import {
   autoStartDeltaItem,
@@ -63,6 +62,7 @@ import {
   type ChItemDeltaEvent,
 } from "./ch-item-delta.ts";
 import { estimateViewBytes, type ViewBytesCache } from "./view-memory-budget.ts";
+import { syncAssignedThreadRole } from "./ch-thread-role.ts";
 import {
   isFinishedTurnStatus,
   type ChItem,
@@ -1170,7 +1170,7 @@ export class ChThreadView {
       )
         throw new RpcError("host/items-replaced", "CH replaced already projected Items.");
     }
-    Object.assign(this.thread, thread);
+    syncAssignedThreadRole(this.thread, thread, this.log);
     this.log.setProjection(WEB_THREAD_PROGRESS_PROJECTION, this.thread.codexhostProgress ?? null);
     this.log.setProjection("title", threadListTitle(thread));
     this.log.setProjection("codexhostImportSource", thread.codexhostImportSource ?? null);

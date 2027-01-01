@@ -1,8 +1,15 @@
-import type { StoredSectionPlacementV1, StoredThreadSummaryV1 } from "@codexhost/mapping-store";
+import { randomUUID } from "node:crypto";
+import type {
+  CreateProvisionalThreadInput,
+  StoredSectionPlacementV1,
+  StoredThreadSummaryV1,
+} from "@codexhost/mapping-store";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
   THREAD_STEER_CONFIRM_FIELD,
   THREAD_STEER_STRICT_TARGET_FIELD,
+  hostThreadIdSchema,
+  type HostThreadId,
 } from "@codexhost/shared-contracts";
 import { firstUserMessagePreview } from "./external-thread-preview.js";
 
@@ -115,5 +122,55 @@ export function externalThreadValue(input: {
     agentNickname: record.subagent ? record.title || null : null,
     agentRole: record.subagent?.role ?? null,
     extra: null,
+  };
+}
+
+export function createExternalThreadRecordInput(input: {
+  hostThreadId?: HostThreadId;
+  createRequestId?: string;
+  harnessId: CreateProvisionalThreadInput["harnessId"];
+  cwd: string;
+  title?: string;
+  transportModelId: string;
+  ephemeral: boolean;
+  historyMode: "legacy" | "paginated";
+  projectId?: CreateProvisionalThreadInput["projectId"];
+  runtimeWorkspaceRoots?: CreateProvisionalThreadInput["runtimeWorkspaceRoots"];
+  projectlessWorkspace?: CreateProvisionalThreadInput["projectlessWorkspace"];
+  forkSource?: CreateProvisionalThreadInput["forkSource"];
+  attachedToThreadId?: CreateProvisionalThreadInput["attachedToThreadId"];
+  inheritedTurnCount?: CreateProvisionalThreadInput["inheritedTurnCount"];
+  importSourceRef?: CreateProvisionalThreadInput["importSourceRef"];
+  subagent?: CreateProvisionalThreadInput["subagent"];
+  roleSnapshot?: CreateProvisionalThreadInput["roleSnapshot"];
+  scheduleRef?: CreateProvisionalThreadInput["scheduleRef"];
+  showInSidebar?: CreateProvisionalThreadInput["showInSidebar"];
+  pendingInjectedText?: CreateProvisionalThreadInput["pendingInjectedText"];
+}): CreateProvisionalThreadInput {
+  return {
+    hostThreadId: input.hostThreadId ?? hostThreadIdSchema.parse(randomUUID()),
+    createRequestId: input.createRequestId ?? randomUUID(),
+    harnessId: input.harnessId,
+    cwd: input.cwd,
+    ...(input.title ? { title: input.title } : {}),
+    transportModelId: input.transportModelId,
+    ephemeral: input.ephemeral,
+    historyMode: input.historyMode,
+    ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+    ...(input.runtimeWorkspaceRoots?.length
+      ? { runtimeWorkspaceRoots: [...input.runtimeWorkspaceRoots] }
+      : {}),
+    ...(input.projectlessWorkspace ? { projectlessWorkspace: input.projectlessWorkspace } : {}),
+    ...(input.forkSource ? { forkSource: input.forkSource } : {}),
+    ...(input.attachedToThreadId ? { attachedToThreadId: input.attachedToThreadId } : {}),
+    ...(input.inheritedTurnCount !== undefined
+      ? { inheritedTurnCount: input.inheritedTurnCount }
+      : {}),
+    ...(input.importSourceRef ? { importSourceRef: input.importSourceRef } : {}),
+    ...(input.subagent ? { subagent: input.subagent } : {}),
+    ...(input.roleSnapshot ? { roleSnapshot: input.roleSnapshot } : {}),
+    ...(input.scheduleRef ? { scheduleRef: input.scheduleRef } : {}),
+    ...(input.showInSidebar !== undefined ? { showInSidebar: input.showInSidebar } : {}),
+    ...(input.pendingInjectedText ? { pendingInjectedText: input.pendingInjectedText } : {}),
   };
 }

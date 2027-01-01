@@ -194,7 +194,12 @@ export interface ExternalThreadStore extends GroupRoomStore {
   removePendingRoleInstructions?: MappingStore["removePendingRoleInstructions"];
   getOfficialRoleSnapshot?: MappingStore["getOfficialRoleSnapshot"];
   saveOfficialRoleSnapshot?: MappingStore["saveOfficialRoleSnapshot"];
+  replaceOfficialRoleSnapshot?: MappingStore["replaceOfficialRoleSnapshot"];
   removeOfficialRoleSnapshot?: MappingStore["removeOfficialRoleSnapshot"];
+  getOfficialRoleOverride?: MappingStore["getOfficialRoleOverride"];
+  saveOfficialRoleOverride?: MappingStore["saveOfficialRoleOverride"];
+  removeOfficialRoleOverride?: MappingStore["removeOfficialRoleOverride"];
+  setExternalThreadRole?: MappingStore["setExternalThreadRole"];
   listOfficialRoleSnapshots?: MappingStore["listOfficialRoleSnapshots"];
   listThreadHandoffs?(): Promise<StoredThreadHandoffV1[]>;
   getThreadHandoff?(targetThreadId: HostThreadId): Promise<ThreadHandoffMetadata | null>;
@@ -495,8 +500,44 @@ export class ExternalThreadRepository {
     return this.store.saveOfficialRoleSnapshot(threadId, snapshot);
   }
 
+  replaceOfficialRoleSnapshot(
+    threadId: string,
+    snapshot: ThreadRoleSnapshot | null,
+  ): Promise<void> {
+    if (!this.store.replaceOfficialRoleSnapshot)
+      throw new Error("Thread Store cannot update an official Role snapshot");
+    return this.store.replaceOfficialRoleSnapshot(threadId, snapshot);
+  }
+
+  setExternalThreadRole(
+    threadId: HostThreadId,
+    snapshot: ThreadRoleSnapshot | null,
+    pendingRoleText: string | null,
+  ): Promise<StoredThreadRecordV1> {
+    if (!this.store.setExternalThreadRole)
+      throw new Error("Thread Store cannot update an external Role snapshot");
+    return this.store.setExternalThreadRole(threadId, snapshot, pendingRoleText);
+  }
+
   async removeOfficialRoleSnapshot(threadId: string): Promise<void> {
     await this.store.removeOfficialRoleSnapshot?.(threadId);
+  }
+
+  getOfficialRoleOverride(threadId: string) {
+    return this.store.getOfficialRoleOverride?.(threadId);
+  }
+
+  saveOfficialRoleOverride(
+    threadId: string,
+    entry: { readonly envelope: string; readonly fresh: boolean },
+  ): Promise<void> {
+    if (!this.store.saveOfficialRoleOverride)
+      throw new Error("Thread Store cannot persist an official Role override");
+    return this.store.saveOfficialRoleOverride(threadId, entry);
+  }
+
+  async removeOfficialRoleOverride(threadId: string): Promise<void> {
+    await this.store.removeOfficialRoleOverride?.(threadId);
   }
 
   async listOfficialRoleSnapshots(): Promise<Map<string, ThreadRoleSnapshot>> {
@@ -1439,54 +1480,8 @@ export class ExternalThreadRepository {
   }
 }
 
-export function createExternalThreadRecordInput(input: {
-  hostThreadId?: HostThreadId;
-  createRequestId?: string;
-  harnessId: CreateProvisionalThreadInput["harnessId"];
-  cwd: string;
-  title?: string;
-  transportModelId: string;
-  ephemeral: boolean;
-  historyMode: "legacy" | "paginated";
-  projectId?: CreateProvisionalThreadInput["projectId"];
-  runtimeWorkspaceRoots?: CreateProvisionalThreadInput["runtimeWorkspaceRoots"];
-  projectlessWorkspace?: CreateProvisionalThreadInput["projectlessWorkspace"];
-  forkSource?: CreateProvisionalThreadInput["forkSource"];
-  attachedToThreadId?: CreateProvisionalThreadInput["attachedToThreadId"];
-  inheritedTurnCount?: CreateProvisionalThreadInput["inheritedTurnCount"];
-  importSourceRef?: CreateProvisionalThreadInput["importSourceRef"];
-  subagent?: CreateProvisionalThreadInput["subagent"];
-  roleSnapshot?: CreateProvisionalThreadInput["roleSnapshot"];
-  scheduleRef?: CreateProvisionalThreadInput["scheduleRef"];
-  showInSidebar?: CreateProvisionalThreadInput["showInSidebar"];
-  pendingInjectedText?: CreateProvisionalThreadInput["pendingInjectedText"];
-}): CreateProvisionalThreadInput {
-  return {
-    hostThreadId: input.hostThreadId ?? hostThreadIdSchema.parse(randomUUID()),
-    createRequestId: input.createRequestId ?? randomUUID(),
-    harnessId: input.harnessId,
-    cwd: input.cwd,
-    ...(input.title ? { title: input.title } : {}),
-    transportModelId: input.transportModelId,
-    ephemeral: input.ephemeral,
-    historyMode: input.historyMode,
-    ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
-    ...(input.runtimeWorkspaceRoots?.length
-      ? { runtimeWorkspaceRoots: input.runtimeWorkspaceRoots }
-      : {}),
-    ...(input.projectlessWorkspace ? { projectlessWorkspace: input.projectlessWorkspace } : {}),
-    ...(input.forkSource ? { forkSource: input.forkSource } : {}),
-    ...(input.attachedToThreadId ? { attachedToThreadId: input.attachedToThreadId } : {}),
-    ...(input.inheritedTurnCount !== undefined
-      ? { inheritedTurnCount: input.inheritedTurnCount }
-      : {}),
-    ...(input.importSourceRef ? { importSourceRef: input.importSourceRef } : {}),
-    ...(input.subagent ? { subagent: input.subagent } : {}),
-    ...(input.roleSnapshot ? { roleSnapshot: input.roleSnapshot } : {}),
-    ...(input.scheduleRef ? { scheduleRef: input.scheduleRef } : {}),
-    ...(input.showInSidebar !== undefined ? { showInSidebar: input.showInSidebar } : {}),
-    ...(input.pendingInjectedText ? { pendingInjectedText: input.pendingInjectedText } : {}),
-  };
-}
-
-export { externalThreadValue, threadSectionFields } from "./external-thread-value.js";
+export {
+  createExternalThreadRecordInput,
+  externalThreadValue,
+  threadSectionFields,
+} from "./external-thread-value.js";

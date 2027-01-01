@@ -1,5 +1,15 @@
-import type { HostThreadId, HostTurnId } from "@codexhost/shared-contracts";
+import {
+  threadRoleSnapshotSchema,
+  type HostThreadId,
+  type HostTurnId,
+  type ThreadRoleSnapshot,
+} from "@codexhost/shared-contracts";
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { mkdir, open, readdir, readFile, rename, rm, type FileHandle } from "node:fs/promises";
 import path from "node:path";
+
+import { MappingStoreError } from "./errors.js";
 
 import {
   THREAD_METADATA_FIELDS,
@@ -235,6 +245,203 @@ export function nativeSessionKey(ref: { harnessId: string; nativeSessionId: stri
 export function nativeTurnKey(mapping: StoredTurnMappingV1): string {
   const ref = mapping.nativeTurnRef;
   return `${ref.harnessId}\u0000${ref.nativeSessionId}\u0000${ref.nativeTurnKey}`;
+}
+
+/** Update an external Thread's Role snapshot and replace any unsent `<codexhost_role>` envelope. */
+export function applyExternalThreadRoleUpdate(
+  current: StoredThreadRecordV1,
+  snapshot: StoredThreadRecordV1["roleSnapshot"] | null,
+  pendingRoleText: string | null,
+): StoredThreadRecordV1 {
+  const existingPending = current.pendingInjectedText ?? [];
+  const preservedPending = existingPending.filter(
+    (entry) => !entry.trimStart().startsWith("<codexhost_role "),
+  );
+  const removedCount = existingPending.length - preservedPending.length;
+  const nextPending =
+    pendingRoleText !== null ? [...preservedPending, pendingRoleText] : preservedPending;
+  const next: StoredThreadRecordV1 = { ...current };
+  if (removedCount > 0) {
+    next.releasedInjectedTexts = (current.releasedInjectedTexts ?? 0) + removedCount;
+  }
+  if (snapshot !== null && snapshot !== undefined) next.roleSnapshot = snapshot;
+  else delete next.roleSnapshot;
+  if (nextPending.length > 0) next.pendingInjectedText = nextPending;
+  else delete next.pendingInjectedText;
+  return next;
+}
+
+export interface OfficialRoleOverrideEntry {
+  readonly envelope: string;
+  readonly fresh: boolean;
+}
+
+/** Disk-backed store for unsent mid-thread official Role switch/clear envelopes. */
+export class OfficialRoleOverridesStore {
+  readonly #entries = new Map<string, OfficialRoleOverrideEntry>();
+
+  constructor(
+    readonly directory: string,
+    private readonly diagnose?: (message: string) => void,
+  ) {}
+
+  #filePath(threadId: string): string {
+    return path.join(this.directory, `${encodeURIComponent(threadId)}.json`);
+  }
+
+  async load(): Promise<void> {
+    const names = await readdir(this.directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [] as string[];
+      throw error;
+    });
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue;
+      let threadId: string;
+      try {
+        threadId = decodeURIComponent(name.slice(0, -".json".length));
+      } catch {
+        continue;
+      }
+      const file = path.join(this.directory, name);
+      const raw = await readFile(file, "utf8").catch(() => null);
+      if (raw === null) continue;
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (
+          typeof parsed === "object" &&
+          parsed !== null &&
+          typeof (parsed as { envelope?: unknown }).envelope === "string" &&
+          typeof (parsed as { fresh?: unknown }).fresh === "boolean"
+        ) {
+          this.#entries.set(threadId, {
+            envelope: (parsed as { envelope: string }).envelope,
+            fresh: (parsed as { fresh: boolean }).fresh,
+          });
+        }
+      } catch (error) {
+        this.diagnose?.(`${file}: ${String(error)}`);
+      }
+    }
+  }
+
+  get(threadId: string): OfficialRoleOverrideEntry | undefined {
+    const entry = this.#entries.get(threadId);
+    return entry ? { ...entry } : undefined;
+  }
+
+  async save(threadId: string, entry: OfficialRoleOverrideEntry): Promise<void> {
+    const file = this.#filePath(threadId);
+    const temp = `${file}.${randomUUID()}.tmp`;
+    await mkdir(this.directory, { recursive: true });
+    let handle: FileHandle | undefined;
+    try {
+      handle = await open(temp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+      await handle.writeFile(
+        `${JSON.stringify({ envelope: entry.envelope, fresh: entry.fresh })}\n`,
+        "utf8",
+      );
+      await handle.sync();
+      await handle.close();
+      handle = undefined;
+      await rename(temp, file);
+    } catch (error) {
+      await handle?.close().catch(() => undefined);
+      await rm(temp, { force: true }).catch(() => undefined);
+      throw error;
+    }
+    this.#entries.set(threadId, { envelope: entry.envelope, fresh: entry.fresh });
+  }
+
+  async remove(threadId: string): Promise<void> {
+    if (!this.#entries.has(threadId)) return;
+    await rm(this.#filePath(threadId), { force: true });
+    this.#entries.delete(threadId);
+  }
+
+  clear(): void {
+    this.#entries.clear();
+  }
+}
+
+/** Read all pending official Role instruction `.txt` files from a directory into `target`. */
+export async function loadPendingRoleInstructionsDir(
+  directory: string,
+  target: Map<string, string>,
+): Promise<void> {
+  const entries = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [] as string[];
+    throw error;
+  });
+  for (const entry of entries) {
+    if (!entry.endsWith(".txt")) continue;
+    const text = await readFile(path.join(directory, entry), "utf8").catch(() => null);
+    if (text !== null) target.set(entry, text);
+  }
+}
+
+/** Read all official Role snapshot JSON files from a directory into `target`. */
+export async function loadOfficialRoleSnapshotsDir(
+  directory: string,
+  target: Map<string, ThreadRoleSnapshot>,
+  freeze: <T>(value: T) => T,
+  diagnose?: (message: string) => void,
+): Promise<void> {
+  const entries = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [] as string[];
+    throw error;
+  });
+  for (const entry of entries) {
+    if (!entry.endsWith(".json")) continue;
+    const loaded = await readOfficialRoleSnapshotEntry(directory, entry, diagnose);
+    if (loaded) target.set(loaded.threadId, freeze(loaded.snapshot));
+  }
+}
+
+/** Read and validate one official Role snapshot JSON file from disk. */
+export async function readOfficialRoleSnapshotEntry(
+  directory: string,
+  entry: string,
+  diagnose?: (message: string) => void,
+): Promise<{ threadId: string; snapshot: ThreadRoleSnapshot } | null> {
+  let threadId: string;
+  try {
+    threadId = decodeURIComponent(entry.slice(0, -".json".length));
+  } catch {
+    return null;
+  }
+  const file = path.join(directory, entry);
+  const text = await readFile(file, "utf8").catch(() => null);
+  if (text === null) return null;
+  try {
+    return { threadId, snapshot: threadRoleSnapshotSchema.parse(JSON.parse(text)) };
+  } catch (error) {
+    diagnose?.(`${file}: ${String(error)}`);
+    return null;
+  }
+}
+
+/** Atomically create or overwrite an official Thread's Role snapshot file. */
+export async function writeOfficialRoleSnapshotFile(
+  file: string,
+  snapshot: ThreadRoleSnapshot,
+): Promise<void> {
+  await mkdir(path.dirname(file), { recursive: true });
+  const temp = `${file}.tmp-${randomUUID()}`;
+  let handle: FileHandle | null = null;
+  try {
+    handle = await open(temp, "wx", constants.S_IRUSR | constants.S_IWUSR);
+    await handle.writeFile(`${JSON.stringify(snapshot)}\n`, "utf8");
+    await handle.sync();
+    await handle.close();
+    handle = null;
+    await rename(temp, file);
+  } catch (error) {
+    await handle?.close().catch(() => undefined);
+    await rm(temp, { force: true }).catch(() => undefined);
+    throw new MappingStoreError("IO_ERROR", "Official role snapshot replacement failed", {
+      cause: error,
+    });
+  }
 }
 
 export interface ThreadRecordIndexes {

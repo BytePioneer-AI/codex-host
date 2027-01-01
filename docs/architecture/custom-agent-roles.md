@@ -39,6 +39,7 @@
   - `codexhost/roles/get`
   - `codexhost/roles/save`
   - `codexhost/roles/delete`
+  - `codexhost/roles/setThread`（为已有活动会话设置、切换或显式传入 `roleSlug: null` 清除角色绑定；变更从后续回合生效，不修改会话当前的 Harness 或 Model）
   - `codexhost/roles/catalog`（拉取精选角色库，支持 `refresh` 强制刷新）
   - `codexhost/roles/like`（记录单角色点赞，每角色本地上限 5 次）
 - Host 与 Web Server 通过 `ROLES_CHANGED_EVENT = "codexhost/roles/changed"` 保持侧栏画廊、`HarnessSelect`、`@` 提及菜单及 Desktop 选择器同步；编辑抽屉打开期间若磁盘文件被外部更新且表单未修改则自动同步，若有未保存修改则提示重新加载，若被外部删除则提示关闭或另存为新角色。
@@ -63,7 +64,9 @@
 - **首轮指令送达**：
   - **外部 Harness Thread**：通过 `MappingStore` 的 `pendingInjectedText` 在首轮以 `<codexhost_role>` 隐藏前缀送达底层 Session，不在可见用户消息气泡中重复展开长指令。
   - **官方 Codex Thread**：在 `thread/start` 阶段通过官方原生 `developerInstructions` 注入角色指令。
-- **不可变 `roleSnapshot`**：创建 Thread 时将 `{ slug, name, avatar, accentColor }` 持久化到外部 Thread 记录（`StoredThreadRecordV1.roleSnapshot`）或官方快照文件（`official-role-snapshots/<threadId>.json`），并在 `thread/list`、`thread/start`、`codexhost/thread/inspect` 与 `clientSnapshot` 中透传；委派 `/v1/thread/read` 与 `/v1/thread/list` 在有角色时同样以 `roleSlug` / `roleName` 透出（与 `/v1/group/list` 成员项同名，无角色省略）。后续编辑或删除该角色不会破坏已有历史会话的名称与头像显示。
+- **不可变 `roleSnapshot` 与活动会话重新绑定**：创建 Thread 时将 `{ slug, name, avatar, accentColor }` 持久化到外部 Thread 记录（`StoredThreadRecordV1.roleSnapshot`）或官方快照文件（`official-role-snapshots/<threadId>.json`），并在 `thread/list`、`thread/start`、`codexhost/thread/inspect` 与 `clientSnapshot` 中透传（确认无角色时显式返回 `roleSnapshot: null`）；委派 `/v1/thread/read` 与 `/v1/thread/list` 在有角色时同样以 `roleSlug` / `roleName` 透出（与 `/v1/group/list` 成员项同名，无角色省略）。快照本身不会随角色 `.md` 配置后续被编辑或删除而被动漂移，但用户可通过 `codexhost/roles/setThread` 在活动会话中原地重新绑定或显式传入 `null` 清除当前 Thread 的角色：
+  - 变更仅作用于角色快照与后续回合的角色指令（外部 Harness Thread 通过 `pendingInjectedText` 原地替换待注入角色块；官方 Codex Thread 持久化待发送的角色切换/清除覆盖指令，并在下一回合 `turn/start` 发送确认后清理），**不会**新建会话，也**不会**修改当前 Thread 已绑定的 Harness、Model 或 Thinking。
+  - 在线远程 Peer 会话支持经 Web BFF 将 `codexhost/roles/setThread` 转发至目标 Host 执行并同步投影；离线或旧版不支持该 RPC 的远程 Peer 返回错误提示。
 
 ## 跨 Harness 委派与 `@role` 改写
 

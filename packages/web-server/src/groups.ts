@@ -396,6 +396,7 @@ export interface WebGroupsOptions {
   readonly reconcileMemberInteractions?:
     | ((target: { readonly hostId?: string | undefined; readonly threadId: string }) => void)
     | undefined;
+  readonly onVisibilityInvalidated?: (() => void) | undefined;
 }
 
 /** Multi-Harness Group Chat aggregator across the local shared Host and connected remote Peers. */
@@ -406,6 +407,7 @@ export class WebGroups {
   private readonly reconcileMemberInteractions:
     | ((target: { readonly hostId?: string | undefined; readonly threadId: string }) => void)
     | undefined;
+  private readonly onVisibilityInvalidated: (() => void) | undefined;
   private readonly realtimeSeqByRoom = new Map<string, number>();
   private readonly remoteRoomsCache = new Map<string, readonly GroupRoom[]>();
   private realtimeGlobalSeq = 0;
@@ -423,14 +425,17 @@ export class WebGroups {
   ) {
     this.remoteListTimeoutMs = options?.remoteListTimeoutMs ?? REMOTE_GROUPS_LIST_TIMEOUT_MS;
     this.reconcileMemberInteractions = options?.reconcileMemberInteractions;
+    this.onVisibilityInvalidated = options?.onVisibilityInvalidated;
     this.unsubscribe = host.realtime?.subscribe((event) => {
       if (this.closed) return;
       if (event.type === "groups-changed") {
         this.visibility.invalidateLocal();
+        this.onVisibilityInvalidated?.();
         this.recordRealtimeChange(event.roomId);
         this.emitChanged(event.roomId);
       } else if (event.type === "hello") {
         this.visibility.invalidateLocal();
+        this.onVisibilityInvalidated?.();
         this.recordRealtimeChange();
         this.emitChanged();
       }
@@ -470,6 +475,7 @@ export class WebGroups {
       return;
     }
     this.visibility.supersedeReads(roomId);
+    if (!roomId.startsWith(REMOTE_GROUP_PREFIX)) this.onVisibilityInvalidated?.();
     this.emitChanged(roomId);
   }
 

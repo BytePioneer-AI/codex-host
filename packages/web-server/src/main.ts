@@ -984,6 +984,7 @@ const groups = new WebGroups(
         sessions.reconcileSideChatInteractions(threadId);
       }
     },
+    onVisibilityInvalidated: () => notifications.notifyGroupVisibilityChanged(),
   },
 );
 remoteSessions.setPeerQuestionAnsweredHandler(({ hostId, threadId, requestId, turnId, items }) => {
@@ -1004,6 +1005,7 @@ sessions.setHiddenGroupVisibilityProvider(
 remoteSessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility());
 notifications.setGroupMemberLookup(async (sessionId) => {
   const visibility = await groups.ensureSidebarVisibility().catch(() => groups.sidebarVisibility());
+  if (visibility.deferrableMutedMemberIds?.has(sessionId) === true) return "defer";
   return visibility.mutedMemberIds?.has(sessionId) === true;
 });
 const schedules = createWebSchedules(chHost, events, peerManager);

@@ -14,7 +14,11 @@ import { isIP } from "node:net";
 import { PEER_EXTENSION_NOTIFICATION_METHOD } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { AccessTokenStore } from "./access-tokens.ts";
-import { ChPushNotifications, type ChNotificationMeta } from "./ch-push-notifications.ts";
+import {
+  ChPushNotifications,
+  type ChNotificationMeta,
+  type GroupMemberMuteDecision,
+} from "./ch-push-notifications.ts";
 import { ShellNotificationStream } from "./shell-notification-stream.ts";
 import { remoteGroupRoomId } from "./groups.ts";
 import { PushNotifier, type PushMessage } from "./push.ts";
@@ -828,7 +832,10 @@ export interface WebNotificationStack {
   readonly apns: ApnsPushNotifier;
   readonly liveActivity: ApnsLiveActivityTracker | undefined;
   readonly shellStream: ShellNotificationStream;
-  setGroupMemberLookup(lookup: (sessionId: string) => Promise<boolean> | boolean): void;
+  setGroupMemberLookup(
+    lookup: (sessionId: string) => Promise<GroupMemberMuteDecision> | GroupMemberMuteDecision,
+  ): void;
+  notifyGroupVisibilityChanged(): void;
   watchPeer(
     hostId: string,
     realtime: NonNullable<ChHostClient["realtime"]>,
@@ -882,7 +889,8 @@ export function createWebNotificationStack(options: {
   fetchImpl?: typeof fetch | undefined;
   shellStream?: ShellNotificationStream | undefined;
   muteGroupMemberNotifications?: (() => Promise<boolean> | boolean) | undefined;
-  isGroupMemberSession?: ((sessionId: string) => Promise<boolean> | boolean) | undefined;
+  isGroupMemberSession?:
+    ((sessionId: string) => Promise<GroupMemberMuteDecision> | GroupMemberMuteDecision) | undefined;
 }): WebNotificationStack {
   const { data, events, realtime, accessTokens, localCredential, hostId, hostName } = options;
   const push = new PushNotifier(data, undefined, { hostId, hostName });
@@ -918,8 +926,11 @@ export function createWebNotificationStack(options: {
   };
   const hasListeners = (): boolean => events.clientCount > 0 || shellStream.hasDemand;
   let groupMemberLookup = options.isGroupMemberSession;
-  const isGroupMemberSession = (sessionId: string): Promise<boolean> | boolean =>
+  const isGroupMemberSession = (
+    sessionId: string,
+  ): Promise<GroupMemberMuteDecision> | GroupMemberMuteDecision =>
     groupMemberLookup ? groupMemberLookup(sessionId) : false;
+  const watchers = new Set<ChPushNotifications>();
   const liveActivity = realtime ? new ApnsLiveActivityTracker(realtime, apns) : undefined;
   const localNotifications = realtime
     ? new ChPushNotifications(realtime, push, {
@@ -935,6 +946,7 @@ export function createWebNotificationStack(options: {
         hasListeners,
       })
     : undefined;
+  if (localNotifications) watchers.add(localNotifications);
   return {
     push,
     apns,
@@ -943,8 +955,11 @@ export function createWebNotificationStack(options: {
     setGroupMemberLookup: (lookup) => {
       groupMemberLookup = lookup;
     },
-    watchPeer: (peerHostId, peerRealtime, extensionNotificationGrant) =>
-      new ChPushNotifications(peerRealtime, push, {
+    notifyGroupVisibilityChanged: () => {
+      for (const watcher of watchers) watcher.notifyGroupVisibilityChanged();
+    },
+    watchPeer: (peerHostId, peerRealtime, extensionNotificationGrant) => {
+      const watcher = new ChPushNotifications(peerRealtime, push, {
         apns,
         hostId,
         hostName,
@@ -970,12 +985,21 @@ export function createWebNotificationStack(options: {
                 },
               }
             : undefined,
-      }),
+      });
+      watchers.add(watcher);
+      return {
+        close: () => {
+          watchers.delete(watcher);
+          watcher.close();
+        },
+      };
+    },
     register: (rpc) => {
       push.register(rpc);
       apns.register(rpc);
     },
     close: () => {
+      watchers.clear();
       localNotifications?.close();
       liveActivity?.close();
       shellStream.close();

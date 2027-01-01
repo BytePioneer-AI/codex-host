@@ -56,6 +56,19 @@ export function deriveApnsCollapseId(
     .digest("hex");
 }
 
+export type GroupMemberMuteDecision = boolean | "defer";
+
+interface DeferredStandaloneTurn {
+  readonly eventId: string;
+  readonly collapseId: string;
+  readonly message: PushMessage;
+  readonly sessionId: string;
+  readonly rawThreadId: string;
+  readonly childSession: boolean;
+  readonly epoch: string;
+  readonly generation: number;
+}
+
 export interface ChPushNotificationOptions {
   /** Only the watcher for a paired Peer may forward notifications to local extensions. */
   peerExtensions?:
@@ -83,8 +96,10 @@ export interface ChPushNotificationOptions {
   hostName?: () => string;
   /** When true, mute routine group member turn completions across all channels while keeping approvals, questions, failures, and settled group summaries. */
   muteGroupMemberNotifications?: () => Promise<boolean> | boolean;
-  /** Returns true when a client-facing sessionId should be muted as a group member session. */
-  isGroupMemberSession?: (sessionId: string) => Promise<boolean> | boolean;
+  /** Returns true when a client-facing sessionId should be muted as a group member session, or "defer" when a sole-active remote leader turn should wait for room settlement before deciding. */
+  isGroupMemberSession?: (
+    sessionId: string,
+  ) => Promise<GroupMemberMuteDecision> | GroupMemberMuteDecision;
 }
 
 /** Push follows the shared Host, not browser history subscriptions. Only terminal
@@ -104,10 +119,13 @@ export class ChPushNotifications {
   private readonly muteGroupMemberNotificationsProvider:
     (() => Promise<boolean> | boolean) | undefined;
   private readonly isGroupMemberSessionProvider:
-    ((sessionId: string) => Promise<boolean> | boolean) | undefined;
+    ((sessionId: string) => Promise<GroupMemberMuteDecision> | GroupMemberMuteDecision) | undefined;
   private readonly reads = new Map<string, Promise<void>>();
   private readonly delivered = new Set<string>();
   private readonly suppressedUnsettledTurns = new Set<string>();
+  private readonly deferredStandaloneTurns = new Map<string, DeferredStandaloneTurn>();
+  private visibilityVersion = 0;
+  private recheckingDeferred = false;
   private epoch: string | undefined;
   private sequence = 0;
   private generation = 0;
@@ -157,6 +175,7 @@ export class ChPushNotifications {
         this.epoch = event.cursor.epoch;
         this.delivered.clear();
         this.suppressedUnsettledTurns.clear();
+        this.deferredStandaloneTurns.clear();
         this.sequence = 0;
         this.generation++;
       }
@@ -208,29 +227,133 @@ export class ChPushNotifications {
     }
   }
 
-  private async isMutedGroupMemberSession(
+  /** Re-evaluates any deferred standalone remote-leader notifications after local group room state changes. */
+  notifyGroupVisibilityChanged(): void {
+    this.visibilityVersion += 1;
+    if (this.closed || this.deferredStandaloneTurns.size === 0) return;
+    void this.recheckDeferredStandalone();
+  }
+
+  private async resolveGroupMemberMute(
     sessionId: string,
     rawThreadId: string,
     parentThreadId: string | undefined,
     tree: ChThreadTree | undefined,
-  ): Promise<boolean> {
+  ): Promise<GroupMemberMuteDecision> {
     if (this.isGroupMemberSessionProvider === undefined) return false;
-    const check = async (candidateSessionId: string): Promise<boolean> => {
+    const check = async (candidateSessionId: string): Promise<GroupMemberMuteDecision> => {
       try {
-        return (await this.isGroupMemberSessionProvider!(candidateSessionId)) === true;
+        const result = await this.isGroupMemberSessionProvider!(candidateSessionId);
+        return result === "defer" ? "defer" : result === true;
       } catch {
         return false;
       }
     };
-    if (await check(sessionId)) return true;
+    const direct = await check(sessionId);
+    if (direct !== false) return direct;
     const visited = new Set<string>([rawThreadId]);
     let cursor: string | null | undefined = parentThreadId ?? tree?.parent(rawThreadId);
     while (typeof cursor === "string" && cursor.length > 0 && !visited.has(cursor)) {
       visited.add(cursor);
-      if (await check(this.mapSessionId(cursor))) return true;
+      if ((await check(this.mapSessionId(cursor))) !== false) return true;
       cursor = tree?.parent(cursor);
     }
     return false;
+  }
+
+  private async deliverNotification(input: {
+    readonly sessionId: string;
+    readonly targetRoomId: string | undefined;
+    readonly eventId: string;
+    readonly collapseId: string;
+    readonly message: PushMessage;
+    readonly childSession: boolean;
+  }): Promise<void> {
+    const { sessionId, targetRoomId, eventId, collapseId, message, childSession } = input;
+    const hostId = this.hostIdProvider?.().trim() || undefined;
+    const hostName = this.hostNameProvider?.().trim() || undefined;
+    const queryParts: string[] = [];
+    if (hostId !== undefined) queryParts.push(`hostId=${encodeURIComponent(hostId)}`);
+    if (targetRoomId !== undefined) {
+      queryParts.push(`room=${encodeURIComponent(targetRoomId)}`);
+    } else {
+      queryParts.push(`session=${encodeURIComponent(sessionId)}`);
+    }
+    const fullMessage: PushMessage = {
+      ...message,
+      ...(hostId !== undefined ? { hostId } : {}),
+      ...(hostName !== undefined ? { hostName } : {}),
+      tag: sessionId,
+      sessionId,
+      ...(targetRoomId !== undefined ? { roomId: targetRoomId } : {}),
+      url: `./?${queryParts.join("&")}`,
+    };
+    if (this.onNotification !== undefined) {
+      try {
+        this.onNotification(fullMessage, { eventId });
+      } catch (error: unknown) {
+        console.error("[push] Online notification listener failed", sessionId, error);
+      }
+    }
+    if (this.push.subscriptionCount > 0) {
+      await this.push.notify(fullMessage, {
+        childSession: targetRoomId === undefined && childSession,
+      });
+    }
+    if (this.apns?.hasActiveAlertDevices) {
+      await this.apns.notify({ ...fullMessage, collapseId });
+    }
+  }
+
+  private async recheckDeferredStandalone(): Promise<void> {
+    if (this.recheckingDeferred) return;
+    this.recheckingDeferred = true;
+    try {
+      while (!this.closed && this.deferredStandaloneTurns.size > 0) {
+        const startVersion = this.visibilityVersion;
+        for (const [sessionId, pending] of [...this.deferredStandaloneTurns]) {
+          if (this.closed) return;
+          if (pending.epoch !== this.epoch || !this.current(pending.generation)) {
+            if (this.deferredStandaloneTurns.get(sessionId) === pending) {
+              this.deferredStandaloneTurns.delete(sessionId);
+            }
+            continue;
+          }
+          const stillMuted = await this.shouldMuteGroupMemberNotifications();
+          const decision = stillMuted
+            ? await this.resolveGroupMemberMute(
+                sessionId,
+                pending.rawThreadId,
+                undefined,
+                undefined,
+              )
+            : false;
+          if (this.deferredStandaloneTurns.get(sessionId) !== pending) continue;
+          if (decision === "defer") continue;
+          this.deferredStandaloneTurns.delete(sessionId);
+          if (
+            decision === false &&
+            pending.epoch === this.epoch &&
+            this.current(pending.generation) &&
+            this.shouldNotify()
+          ) {
+            await this.deliverNotification({
+              sessionId: pending.sessionId,
+              targetRoomId: undefined,
+              eventId: pending.eventId,
+              collapseId: pending.collapseId,
+              message: pending.message,
+              childSession: pending.childSession,
+            });
+          }
+        }
+        if (this.visibilityVersion === startVersion) break;
+      }
+    } catch (error: unknown) {
+      console.error("[push] Failed to recheck deferred group notification", error);
+    } finally {
+      this.recheckingDeferred = false;
+    }
   }
 
   private current(generation: number): boolean {
@@ -353,12 +476,13 @@ export class ChPushNotifications {
     let childSession =
       Boolean(snapshot.thread.parentThreadId) ||
       snapshot.thread.threadSource === "subAgentThreadSpawn";
-    const directGroupMember =
+    const visibilityVersionBefore = this.visibilityVersion;
+    const directGroupMemberMute: GroupMemberMuteDecision =
       muteGroupMembers &&
       roomId === undefined &&
       hasUndeliveredRoutineTurn &&
       this.isGroupMemberSessionProvider !== undefined
-        ? await this.isMutedGroupMemberSession(sessionId, event.threadId, undefined, undefined)
+        ? await this.resolveGroupMemberMute(sessionId, event.threadId, undefined, undefined)
         : false;
     let threadTree: ChThreadTree | undefined;
     const needThreadTree =
@@ -367,7 +491,7 @@ export class ChPushNotifications {
       ((!childSession && this.push.hasMutedChildSessions) ||
         (muteGroupMembers &&
           hasUndeliveredRoutineTurn &&
-          !directGroupMember &&
+          directGroupMemberMute === false &&
           this.isGroupMemberSessionProvider !== undefined));
     if (needThreadTree) {
       // Delegation parents are separate from native Subagent metadata. The sidebar may be closed.
@@ -381,19 +505,19 @@ export class ChPushNotifications {
         console.error("[push] Could not read thread tree", error);
       }
     }
-    const suppressStandaloneGroupMemberTurn =
-      directGroupMember ||
-      (muteGroupMembers &&
-        roomId === undefined &&
-        hasUndeliveredRoutineTurn &&
-        (await this.isMutedGroupMemberSession(
-          sessionId,
-          event.threadId,
-          typeof snapshot.thread.parentThreadId === "string"
-            ? snapshot.thread.parentThreadId
-            : undefined,
-          threadTree,
-        )));
+    const standaloneGroupMemberMute: GroupMemberMuteDecision =
+      directGroupMemberMute !== false
+        ? directGroupMemberMute
+        : muteGroupMembers && roomId === undefined && hasUndeliveredRoutineTurn
+          ? await this.resolveGroupMemberMute(
+              sessionId,
+              event.threadId,
+              typeof snapshot.thread.parentThreadId === "string"
+                ? snapshot.thread.parentThreadId
+                : undefined,
+              threadTree,
+            )
+          : false;
     if (!this.current(generation)) return;
     for (const { key, eventId, collapseId, message, roomId: targetRoomId } of messages) {
       if (!this.current(generation)) return;
@@ -445,43 +569,43 @@ export class ChPushNotifications {
           }
           continue;
         }
-        if (targetRoomId === undefined && suppressStandaloneGroupMemberTurn) {
+        if (targetRoomId === undefined && standaloneGroupMemberMute !== false) {
+          if (standaloneGroupMemberMute === "defer") {
+            this.deferredStandaloneTurns.delete(sessionId);
+            this.deferredStandaloneTurns.set(sessionId, {
+              eventId,
+              collapseId,
+              message,
+              sessionId,
+              rawThreadId: event.threadId,
+              childSession,
+              epoch: event.cursor.epoch,
+              generation,
+            });
+            if (this.deferredStandaloneTurns.size > 64) {
+              const oldest = this.deferredStandaloneTurns.keys().next().value;
+              if (oldest !== undefined) this.deferredStandaloneTurns.delete(oldest);
+            }
+            if (this.visibilityVersion !== visibilityVersionBefore) {
+              void this.recheckDeferredStandalone();
+            }
+          } else {
+            this.deferredStandaloneTurns.delete(sessionId);
+          }
           continue;
         }
       }
-      const hostId = this.hostIdProvider?.().trim() || undefined;
-      const hostName = this.hostNameProvider?.().trim() || undefined;
-      const queryParts: string[] = [];
-      if (hostId !== undefined) queryParts.push(`hostId=${encodeURIComponent(hostId)}`);
-      if (targetRoomId !== undefined) {
-        queryParts.push(`room=${encodeURIComponent(targetRoomId)}`);
-      } else {
-        queryParts.push(`session=${encodeURIComponent(sessionId)}`);
+      if (targetRoomId === undefined && message.kind === "turn") {
+        this.deferredStandaloneTurns.delete(sessionId);
       }
-      const fullMessage: PushMessage = {
-        ...message,
-        ...(hostId !== undefined ? { hostId } : {}),
-        ...(hostName !== undefined ? { hostName } : {}),
-        tag: sessionId,
+      await this.deliverNotification({
         sessionId,
-        ...(targetRoomId !== undefined ? { roomId: targetRoomId } : {}),
-        url: `./?${queryParts.join("&")}`,
-      };
-      if (this.onNotification !== undefined) {
-        try {
-          this.onNotification(fullMessage, { eventId });
-        } catch (error: unknown) {
-          console.error("[push] Online notification listener failed", sessionId, error);
-        }
-      }
-      if (this.push.subscriptionCount > 0) {
-        await this.push.notify(fullMessage, {
-          childSession: targetRoomId === undefined && childSession,
-        });
-      }
-      if (this.apns?.hasActiveAlertDevices) {
-        await this.apns.notify({ ...fullMessage, collapseId });
-      }
+        targetRoomId,
+        eventId,
+        collapseId,
+        message,
+        childSession,
+      });
     }
   }
 
@@ -491,5 +615,6 @@ export class ChPushNotifications {
     this.reads.clear();
     this.delivered.clear();
     this.suppressedUnsettledTurns.clear();
+    this.deferredStandaloneTurns.clear();
   }
 }

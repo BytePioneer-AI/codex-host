@@ -27,6 +27,15 @@ export { parseQwenCodeModelState } from "./qwen-models.js";
 export type { QwenCodeModelState } from "./qwen-models.js";
 export { qwenCodeTurnKey } from "./qwen-history.js";
 export { combineUsage, usageFromMetadata } from "./qwen-usage.js";
+export {
+  QWEN_CODE_COMMAND_CATALOG,
+  QWEN_CODE_COMPRESS_COMMAND_ID,
+  QWEN_CODE_LIVE_COMMAND_ID_PREFIX,
+  QwenCodeSessionCommandCatalog,
+  parseQwenCodeInitCommands,
+  parseQwenCodeSupportedCommandsResponse,
+} from "./slash-commands.js";
+export type { QwenCodeLiveCommandsSnapshot } from "./slash-commands.js";
 
 export const packageMetadata = {
   name: "@codexhost/adapter-qwen-code",

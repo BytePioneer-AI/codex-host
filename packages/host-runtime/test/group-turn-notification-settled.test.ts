@@ -11,9 +11,11 @@ import {
 import { describe, expect, it } from "vitest";
 import { GroupRoomHost } from "../src/group-room-host.js";
 import {
+  GroupTurnNotificationTracker,
   clearUnsettledPublicTurnIfSettled,
   emitGroupTurnNotification,
   isGroupRoomSettled,
+  type MutableGroupTurnFlightState,
   type UnsettledGroupPublicTurn,
 } from "../src/group-wakes.js";
 
@@ -400,5 +402,53 @@ describe("group room turn notification convergence (#3441)", () => {
     pending.clear();
     expect(clearUnsettledPublicTurnIfSettled(roomId, flights, pending, unsettled)).toBe(true);
     expect(unsettled.has(roomId)).toBe(false);
+  });
+
+  it("does not skip or mark a newly claimed flight on the same thread when an older sticky turn finishes", () => {
+    const roomId = "room-sticky-race";
+    const threadId = "thread-a";
+    const events: Array<{
+      threadId: string;
+      turnId: string;
+      roomId?: string;
+      silent: boolean;
+      failed?: boolean;
+      roomSettled?: boolean;
+    }> = [];
+    const newFlight: MutableGroupTurnFlightState = {
+      wake: { roomId },
+      turnId: undefined,
+      notified: false,
+    };
+    const flights = new Map<string, MutableGroupTurnFlightState>([[threadId, newFlight]]);
+    const pending = new Map<string, Map<string, { roomId: string }>>();
+    const tracker = new GroupTurnNotificationTracker(
+      100,
+      flights,
+      pending,
+      () => (event) => events.push(event),
+    );
+
+    // Delayed sticky turn completes while the same thread has already claimed a brand-new wake flight (turnId still undefined).
+    tracker.emit(threadId, "sticky-turn-1", roomId, false, false);
+    expect(newFlight.notified).toBe(false);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.roomSettled).toBe(false);
+
+    // Same even after the new flight has bound its own distinct turnId.
+    const boundFlight: MutableGroupTurnFlightState = {
+      wake: { roomId },
+      turnId: "wake-turn-2",
+      notified: false,
+    };
+    flights.set(threadId, boundFlight);
+    tracker.emit(threadId, "sticky-turn-2", roomId, false, false);
+    expect(boundFlight.notified).toBe(false);
+    expect(events[1]?.roomSettled).toBe(false);
+
+    // When the bound flight itself completes (passing its flight identity), it IS marked notified and settles the room.
+    tracker.emit(threadId, "wake-turn-2", roomId, false, false, boundFlight);
+    expect(boundFlight.notified).toBe(true);
+    expect(events[2]?.roomSettled).toBe(true);
   });
 });

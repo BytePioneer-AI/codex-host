@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import { requestRemoteSession } from "@codexhost/desktop-control";
 import { PeerHostManager, createCompositeRemoteCall } from "./peer-host-manager.ts";
 import { registerWebArtifactsAndSharing } from "./artifacts/index.ts";
+import { resolveGroupMemberSidebarMuteDecision } from "./group-sidebar-visibility.ts";
 import { createWebSchedules } from "./schedules.ts";
 import { createWebUiCards } from "./ui-cards-rpc.ts";
 import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
@@ -1005,10 +1006,7 @@ sessions.setHiddenGroupVisibilityProvider(
 remoteSessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility());
 notifications.setGroupMemberLookup(async (sessionId) => {
   const visibility = await groups.ensureSidebarVisibility().catch(() => groups.sidebarVisibility());
-  if (visibility.deferrableMutedMemberIds?.has(sessionId) === true) {
-    return visibility.stale ? "defer-stale" : "defer";
-  }
-  return visibility.mutedMemberIds?.has(sessionId) === true;
+  return resolveGroupMemberSidebarMuteDecision(visibility, sessionId);
 });
 const schedules = createWebSchedules(chHost, events, peerManager);
 const uiCards = createWebUiCards(chHost, events, peerManager);

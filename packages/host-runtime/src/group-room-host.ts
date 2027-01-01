@@ -460,7 +460,12 @@ export class GroupRoomHost {
     { readonly hidden: ReadonlySet<string>; readonly visible: ReadonlySet<string> }
   >();
   readonly #hiddenSidebarThreadIds = new Set<string>();
-  readonly #turnNotifications = new GroupTurnNotificationTracker(MAX_SETTLED_TURN_NOTIFICATIONS);
+  readonly #turnNotifications = new GroupTurnNotificationTracker(
+    MAX_SETTLED_TURN_NOTIFICATIONS,
+    this.#flights,
+    this.#pending,
+    () => this.options.onTurnNotification,
+  );
   readonly #pendingNotifyRooms = new Set<string>();
   readonly #threadBindingLock = new ThreadBindingLock();
   #pendingNotifyScheduled = false;
@@ -2074,7 +2079,7 @@ export class GroupRoomHost {
         });
       }
       if (clearedMemberIds.size > 0) {
-        this.#turnNotifications.clearUnsettledIfSettled(roomId, this.#flights, this.#pending);
+        this.#turnNotifications.clearUnsettledIfSettled(roomId);
         this.#pendingNotifyRooms.delete(roomId);
         this.options.changed(roomId);
       }
@@ -4633,17 +4638,9 @@ export class GroupRoomHost {
     roomId: string | undefined,
     silent: boolean,
     failed = false,
+    completingFlight?: Flight,
   ): void {
-    this.#turnNotifications.emit({
-      threadId,
-      turnId,
-      roomId,
-      silent,
-      failed,
-      flights: this.#flights,
-      pending: this.#pending,
-      onTurnNotification: this.options.onTurnNotification,
-    });
+    this.#turnNotifications.emit(threadId, turnId, roomId, silent, failed, completingFlight);
   }
 
   #drainEarlyTurnNotifications(
@@ -4872,6 +4869,7 @@ export class GroupRoomHost {
             flight.wake.roomId,
             silent,
             isFailed && !flight.interrupted,
+            flight,
           );
         }
       })
@@ -5256,7 +5254,7 @@ export class GroupRoomHost {
     const emit = (silent: boolean, failed = false) => {
       if (this.#closed) return;
       markNotified();
-      this.#recordTurnNotification(threadId, turnId, roomId, silent, failed);
+      this.#recordTurnNotification(threadId, turnId, roomId, silent, failed, flight);
     };
     if (details?.status === "failed") {
       if (flight.interrupted || flight.steered) return emit(true);

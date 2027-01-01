@@ -12,6 +12,24 @@ export interface WebGroupsSidebarVisibility {
 }
 
 /**
+ * Classifies a standalone notification for `sessionId` against the latest sidebar visibility.
+ * Stale muted decisions (including formerly hard-muted remote leaders when `groups/list`
+ * transiently fails at room settlement) are deferred for reconfirmation rather than dropped.
+ */
+export function resolveGroupMemberSidebarMuteDecision(
+  visibility: WebGroupsSidebarVisibility,
+  sessionId: string,
+): boolean | "defer" | "defer-stale" {
+  if (visibility.deferrableMutedMemberIds?.has(sessionId) === true) {
+    return visibility.stale ? "defer-stale" : "defer";
+  }
+  if (visibility.mutedMemberIds?.has(sessionId) === true) {
+    return visibility.stale ? "defer-stale" : true;
+  }
+  return false;
+}
+
+/**
  * Sidebar visibility of group members, cached per room. Local rooms are read by overlapping
  * requests, so each read takes a sequence number and an older response never replaces a newer one.
  */

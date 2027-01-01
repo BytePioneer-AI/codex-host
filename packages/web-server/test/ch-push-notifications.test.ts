@@ -12,7 +12,10 @@ import {
   ChPushNotifications,
   type ChPushNotificationOptions,
 } from "../src/ch-push-notifications.ts";
-import { GroupSidebarVisibility } from "../src/group-sidebar-visibility.ts";
+import {
+  GroupSidebarVisibility,
+  resolveGroupMemberSidebarMuteDecision,
+} from "../src/group-sidebar-visibility.ts";
 import { PushNotifier, type PushMessage } from "../src/push.ts";
 import { DataDir } from "../src/store.ts";
 import { RpcRegistry } from "../src/transport.ts";
@@ -1308,4 +1311,123 @@ it("does not let slow delivery block another room's deferred recheck and retries
   stateA = false;
   await delay(40);
   assert.deepEqual(delivered, [leadASession, leadASession]);
+});
+
+it("defers stale hard-muted snapshots on transient visibility failure so a settled remote leader replays while hard-muted workers stay dropped (#3441)", async (t) => {
+  const peerHostId = "remote-peer:gpu-3";
+  const leadRaw = "thr-remote-lead";
+  const workerRaw = "thr-remote-worker";
+  const leadSession = remoteSessionId(peerHostId, leadRaw);
+  const workerSession = remoteSessionId(peerHostId, workerRaw);
+
+  const makeRoom = (steerTargets: Array<{ memberId: string; threadId: string; turnId: string }>) =>
+    ({
+      roomId: "room-stale-mixed",
+      title: "Mixed Stale Room",
+      status: "active",
+      leaderMemberId: "m-lead",
+      createdAt: "2027-01-01T00:00:00.000Z",
+      updatedAt: "2027-01-01T00:00:00.000Z",
+      rosterVersion: 1,
+      lastSeq: 1,
+      members: [
+        {
+          memberId: "m-lead",
+          alias: "Lead",
+          threadId: leadSession,
+          hostId: peerHostId,
+          harnessId: "codex",
+          status: "active",
+          showInSidebar: false,
+          cwd: "/remote",
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          joinedAt: "2027-01-01T00:00:00.000Z",
+        },
+        {
+          memberId: "m-worker",
+          alias: "Worker",
+          threadId: workerSession,
+          hostId: peerHostId,
+          harnessId: "codex",
+          status: "active",
+          showInSidebar: false,
+          cwd: "/remote",
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          joinedAt: "2027-01-01T00:00:00.000Z",
+        },
+      ],
+      steerTargets,
+      pendingWakes: [],
+    }) as never;
+
+  let failReads = false;
+  // Initially BOTH leader and worker are active -> leader is hard-muted (NOT in deferrableMutedMemberIds).
+  let currentRoom = makeRoom([
+    { memberId: "m-lead", threadId: leadSession, turnId: "t-lead-1" },
+    { memberId: "m-worker", threadId: workerSession, turnId: "t-worker-1" },
+  ]);
+  let watcher: ChPushNotifications | undefined;
+  const visibility = new GroupSidebarVisibility(
+    () => true,
+    async () => {
+      if (failReads) throw new Error("transient groups/list failure");
+      return [currentRoom];
+    },
+    () => watcher?.notifyGroupVisibilityChanged(),
+  );
+  // Warm cache with mixed active room (both leader and worker hard-muted).
+  const initialSnap = await visibility.ensure();
+  assert.equal(initialSnap.mutedMemberIds?.has(leadSession), true);
+  assert.equal(initialSnap.deferrableMutedMemberIds?.has(leadSession) ?? false, false);
+  assert.equal(initialSnap.mutedMemberIds?.has(workerSession), true);
+
+  const peerHost = new FakeChChannel();
+  const leadRow = peerHost.add(leadRaw, "/remote", "Remote Lead");
+  const workerRow = peerHost.add(workerRaw, "/remote", "Remote Worker");
+  const delivered: string[] = [];
+  watcher = new ChPushNotifications(
+    peerHost.realtime,
+    {
+      subscriptionCount: 1,
+      hasMutedChildSessions: false,
+      async notify(message: PushMessage) {
+        delivered.push(message.sessionId);
+        return 1;
+      },
+    },
+    {
+      sessionId: (threadId) => remoteSessionId(peerHostId, threadId),
+      roomId: (roomId) => remoteGroupRoomId(peerHostId, roomId),
+      hasListeners: () => false,
+      muteGroupMemberNotifications: () => true,
+      deferredRetryBaseMs: 20,
+      isGroupMemberSession: async (sessionId) => {
+        const snap = await visibility.ensure().catch(() => visibility.snapshot());
+        return resolveGroupMemberSidebarMuteDecision(snap, sessionId);
+      },
+    },
+  );
+  t.after(() => {
+    watcher.close();
+    visibility.close();
+  });
+
+  // Room settles and invalidates cache, while the first groups/list read transiently fails.
+  currentRoom = makeRoom([]);
+  failReads = true;
+  visibility.invalidateLocal();
+
+  leadRow.turns = [{ id: "t-lead-1", status: "completed", items: [] }];
+  workerRow.turns = [{ id: "t-worker-1", status: "completed", items: [] }];
+  peerHost.changed(leadRaw, "turn/completed");
+  peerHost.changed(workerRaw, "turn/completed");
+  await delay(10);
+  assert.deepEqual(delivered, [], "must hold stale muted notifications until visibility recovers");
+
+  // Visibility read recovers -> settled remote leader replays ONCE while hard-muted worker stays dropped!
+  failReads = false;
+  await delay(50);
+  assert.deepEqual(delivered, [leadSession]);
 });

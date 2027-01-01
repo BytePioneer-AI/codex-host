@@ -61,7 +61,7 @@ export const WORKSPACE_SYNC_EXTENSION_BY_KIND: Readonly<Record<ArtifactKind, Reg
   document: /\.(?:md|markdown|pdf|docx|pptx)$/iu,
   diagram: /\.(?:mmd|mermaid|svg|excalidraw)$/iu,
   web: /\.(?:html|htm|jsx|tsx)$/iu,
-  data: /\.(?:csv|tsv|xlsx|xls|json|yaml|yml|toml|xml)$/iu,
+  data: /\.(?:csv|tsv|xlsx|xls|json|jsonc|hujson|yaml|yml|toml|xml)$/iu,
   image: /\.(?:png|jpg|jpeg|webp|gif)$/iu,
 };
 

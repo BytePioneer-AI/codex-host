@@ -63,6 +63,8 @@ describe("Workspace sync allowlist, auto two-way sync, backup protection, and de
     expect(validateWorkspaceSyncRelPath("data/sheet.xlsx", "data")).toBe("data/sheet.xlsx");
     expect(validateWorkspaceSyncRelPath("data/legacy.xls", "data")).toBe("data/legacy.xls");
     expect(validateWorkspaceSyncRelPath("data/schema.json", "data")).toBe("data/schema.json");
+    expect(validateWorkspaceSyncRelPath("data/tsconfig.jsonc", "data")).toBe("data/tsconfig.jsonc");
+    expect(validateWorkspaceSyncRelPath("data/policy.hujson", "data")).toBe("data/policy.hujson");
     expect(validateWorkspaceSyncRelPath("data/config.yaml", "data")).toBe("data/config.yaml");
     expect(validateWorkspaceSyncRelPath("data/config.yml", "data")).toBe("data/config.yml");
     expect(validateWorkspaceSyncRelPath("data/export.toml", "data")).toBe("data/export.toml");
@@ -529,6 +531,8 @@ describe("Workspace sync allowlist, auto two-way sync, backup protection, and de
       ["data/sheet.xlsx", "data", true],
       ["data/legacy.xls", "data", true],
       ["data/schema.json", "data", false],
+      ["data/tsconfig.jsonc", "data", false],
+      ["data/policy.hujson", "data", false],
       ["data/config.yaml", "data", false],
       ["data/config.yml", "data", false],
       ["data/export.toml", "data", false],

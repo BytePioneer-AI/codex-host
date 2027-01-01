@@ -47,7 +47,7 @@ const WORKSPACE_SYNC_EXTENSION_BY_KIND: Readonly<Record<ArtifactKind, RegExp>> =
   document: /\.(?:md|markdown|pdf|docx|pptx)$/iu,
   diagram: /\.(?:mmd|mermaid|svg|excalidraw)$/iu,
   web: /\.(?:html|htm|jsx|tsx)$/iu,
-  data: /\.(?:csv|tsv|xlsx|xls|json|yaml|yml|toml|xml)$/iu,
+  data: /\.(?:csv|tsv|xlsx|xls|json|jsonc|hujson|yaml|yml|toml|xml)$/iu,
   image: /\.(?:png|jpg|jpeg|webp|gif)$/iu,
 };
 
@@ -55,7 +55,7 @@ const WORKSPACE_SYNC_EXTENSIONS_LABEL_BY_KIND: Readonly<Record<ArtifactKind, str
   document: ".md/.markdown/.pdf/.docx/.pptx",
   diagram: ".mmd/.mermaid/.svg/.excalidraw",
   web: ".html/.htm/.jsx/.tsx",
-  data: ".csv/.tsv/.xlsx/.xls/.json/.yaml/.yml/.toml/.xml",
+  data: ".csv/.tsv/.xlsx/.xls/.json/.jsonc/.hujson/.yaml/.yml/.toml/.xml",
   image: ".png/.jpg/.jpeg/.webp/.gif",
 };
 
@@ -78,6 +78,8 @@ const WORKSPACE_SYNC_FORMAT_FAMILY: Readonly<Record<string, string>> = {
   xlsx: "xlsx",
   xls: "xls",
   json: "json",
+  jsonc: "jsonc",
+  hujson: "hujson",
   yaml: "yaml",
   yml: "yaml",
   toml: "toml",

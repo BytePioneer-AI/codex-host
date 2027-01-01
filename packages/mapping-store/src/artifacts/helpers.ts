@@ -48,6 +48,8 @@ const EXTENSION_MEDIA_TYPES: Readonly<Record<string, string>> = {
   ".tsx": "application/typescript",
   ".jsx": "application/javascript",
   ".json": "application/json",
+  ".jsonc": "application/json",
+  ".hujson": "application/json",
   ".yaml": "application/yaml",
   ".yml": "application/yaml",
   ".toml": "application/toml",
@@ -381,7 +383,7 @@ export function defaultEntryPathForKind(kind: ArtifactKind, filePaths: readonly 
   }
   if (kind === "data") {
     const matched = filePaths.find((filePath) =>
-      /\.(?:csv|tsv|xlsx|xls|json|yaml|yml|toml|xml)$/iu.test(filePath),
+      /\.(?:csv|tsv|xlsx|xls|json|jsonc|hujson|yaml|yml|toml|xml)$/iu.test(filePath),
     );
     return matched ?? filePaths[0] ?? "data.json";
   }

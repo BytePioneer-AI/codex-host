@@ -240,13 +240,16 @@
   outline-offset: -2px;
 }
 
+/* Keep preview status and retry controls centered in each visible half. */
 .swipeLayerBase {
+  --dsh-compare-covered-start: var(--compare-pos, 50%);
   position: relative;
   z-index: 1;
   width: 100%;
 }
 
 .swipeLayerTop {
+  --dsh-compare-covered-end: calc(100% - var(--compare-pos, 50%));
   position: absolute;
   inset: 0;
   z-index: 2;

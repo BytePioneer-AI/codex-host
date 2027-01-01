@@ -8,6 +8,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -29,7 +30,6 @@ import {
   Button,
   IconChevronDownOutlineRegular,
   IconCloseOutlineRegular,
-  IconWarningOutlineRegular,
   ImageCompareStage,
   ImageLightbox,
   Menu,
@@ -73,6 +73,8 @@ export interface DecisionCardLabels {
   readonly selectHint: string;
   readonly thenPrefix: string;
   readonly imageLoadFailed: string;
+  readonly imageLoading: string;
+  readonly retry: string;
   readonly zoomDialogTitle: string;
   readonly close: string;
   readonly previousOption: string;
@@ -138,35 +140,72 @@ export function DecisionModeTabs({
 function DecisionImagePreview({
   src,
   alt,
-  failedLabel,
+  labels,
 }: {
   readonly src: string;
   readonly alt: string;
-  readonly failedLabel: string;
+  readonly labels: Pick<DecisionCardLabels, "imageLoadFailed" | "imageLoading" | "retry">;
 }): ReactNode {
-  const [failed, setFailed] = useState(false);
+  const imageRef = useRef<HTMLImageElement>(null);
+  const [retry, setRetry] = useState(0);
+  const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const url = retry ? `${src}${src.includes("?") ? "&" : "?"}load=${retry}` : src;
 
-  useEffect(() => {
-    setFailed(false);
-  }, [src]);
-
-  if (failed) {
-    return (
-      <div className={css.imageFallback} role="img" aria-label={alt}>
-        <IconWarningOutlineRegular size={18} />
-        <span>{failedLabel}</span>
-      </div>
-    );
-  }
+  useLayoutEffect(() => {
+    const image = imageRef.current;
+    if (!image) return;
+    if (image.complete && image.naturalWidth > 0) {
+      setStatus("ready");
+      return;
+    }
+    setStatus("loading");
+    let active = true;
+    const complete = (): void => {
+      if (active) setStatus(image.naturalWidth > 0 ? "ready" : "failed");
+    };
+    const fail = (): void => {
+      if (active) setStatus("failed");
+    };
+    if (typeof image.decode === "function") {
+      void image.decode().then(complete, fail);
+    } else if (image.complete) {
+      complete();
+    } else {
+      image.addEventListener("load", complete);
+      image.addEventListener("error", fail);
+    }
+    return () => {
+      active = false;
+      image.removeEventListener("load", complete);
+      image.removeEventListener("error", fail);
+    };
+  }, [url]);
 
   return (
-    <img
-      src={src}
-      alt={alt}
-      className={css.previewImage}
-      draggable={false}
-      onError={() => setFailed(true)}
-    />
+    <div className={css.imageFrame} data-status={status}>
+      <img ref={imageRef} src={url} alt={alt} className={css.previewImage} draggable={false} />
+      {status === "loading" && (
+        <div className={css.imageFallback} role="status" aria-label={labels.imageLoading}>
+          <StateDot state="ongoing" size={20} inheritColor />
+        </div>
+      )}
+      {status === "failed" && (
+        <div className={css.imageFallback}>
+          <span role="status">{labels.imageLoadFailed}</span>
+          <Button
+            variant="outline"
+            aria-label={`${labels.retry} · ${alt}`}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              setRetry(Date.now());
+            }}
+          >
+            {labels.retry}
+          </Button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -509,9 +548,10 @@ export function DecisionCardBody({
       const content =
         option.preview.kind === "image" ? (
           <DecisionImagePreview
+            key={option.preview.assetId}
             src={buildUiCardAssetUrl(option.preview.assetId, hostId)}
             alt={option.preview.alt || option.label}
-            failedLabel={labels.imageLoadFailed}
+            labels={labels}
           />
         ) : (
           <SandboxedHtmlFrame
@@ -545,10 +585,7 @@ export function DecisionCardBody({
     handleMeasuredHtmlHeight,
     hostId,
     htmlMaxHeight,
-    labels.adoptedTag,
-    labels.currentTag,
-    labels.imageLoadFailed,
-    labels.recommendedTag,
+    labels,
     payload.options,
     syncedHtmlHeight,
   ]);

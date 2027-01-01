@@ -1,5 +1,6 @@
 /** Data loading and mutation handlers for the global Artifacts library gallery. */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   ARTIFACT_DEFAULT_LIST_LIMIT,
   type ArtifactShareRecord,
@@ -34,6 +35,35 @@ export type { LibraryKindTab, LibraryTab };
 
 const SEARCH_DEBOUNCE_MS = 150;
 const SKELETON_DELAY_MS = 120;
+
+/** Read only the missing summaries, without paging the sidebar or opening the conversations. */
+export function useLibraryOriginSummaries(
+  ids: readonly SessionId[],
+  loadSummary: ((id: SessionId) => Promise<void>) | undefined,
+) {
+  const requested = useRef(new Set<SessionId>());
+  const pending = useRef(Promise.resolve());
+  useEffect(() => {
+    if (!loadSummary || !ids.some((id) => !requested.current.has(id))) return;
+    let cancelled = false;
+    // Each successful lookup republishes the session list. Keep one read in flight across updates.
+    pending.current = pending.current.then(async () => {
+      for (const id of ids) {
+        if (cancelled) break;
+        if (requested.current.has(id)) continue;
+        requested.current.add(id);
+        try {
+          await loadSummary(id);
+        } catch {
+          // Unavailable origins remain unlinked. A new library visit can try again.
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [ids, loadSummary]);
+}
 
 export interface UseArtifactsLibraryOptions {
   readonly tab: LibraryTab;

@@ -255,6 +255,39 @@ export const groupRoomRemoteHostSchema = z.object({
   roomAvatar: z.boolean().optional(),
 });
 
+export const groupAssignmentSchema = z.object({
+  sourceSeq: positiveInteger,
+  ownerId: groupMemberIdSchema,
+  ownerThreadId: hostThreadIdSchema,
+  attempt: positiveInteger,
+  version: positiveInteger,
+  afterSeq: nonnegativeInteger,
+  status: z.enum(["assigned", "submitted", "accepted"]),
+  evidenceSeq: positiveInteger.optional(),
+  turnId: nonblankString.optional(),
+});
+export type GroupAssignment = z.infer<typeof groupAssignmentSchema>;
+
+const assignmentTarget = {
+  roomId: groupRoomIdSchema,
+  sourceSeq: positiveInteger,
+  expectedVersion: nonnegativeInteger,
+};
+export const groupTaskCommandSchema = z.union([
+  z.strictObject({
+    ...assignmentTarget,
+    action: z.enum(["assign", "handoff"]),
+    member: groupMemberHandleSchema,
+  }),
+  z.strictObject({
+    ...assignmentTarget,
+    action: z.literal("submit"),
+    evidenceSeq: positiveInteger,
+  }),
+  z.strictObject({ ...assignmentTarget, action: z.literal("accept") }),
+]);
+export type GroupTaskCommand = z.infer<typeof groupTaskCommandSchema>;
+
 const groupRoomObjectSchema = z
   .object({
     roomId: groupRoomIdSchema,
@@ -292,6 +325,7 @@ const groupRoomObjectSchema = z
     createdAt: timestamp,
     updatedAt: timestamp,
     members: z.array(groupMemberSchema),
+    assignments: z.array(groupAssignmentSchema).max(100).optional(),
     pendingWakes: z.array(groupPendingWakeSchema).optional(),
     /** Active member Turns available for steering or interruption. Never persisted. */
     steerTargets: z

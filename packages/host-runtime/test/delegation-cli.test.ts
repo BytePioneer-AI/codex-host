@@ -28,6 +28,57 @@ const runtimeEnvironment = {
   [DELEGATION_RUNTIME_TOKEN_ENV]: "token",
 };
 
+it.each(["ECONNREFUSED", "EACCES", "ETIMEDOUT", "UNKNOWN"])(
+  "host check classifies %s without raw diagnostics",
+  async (code) => {
+    const diagnosticOutput = new PassThrough();
+    const exit = await runDelegationCli({
+      arguments: ["host", "list", "--check"],
+      environment: runtimeEnvironment,
+      diagnosticOutput,
+      output: new PassThrough(),
+      fetchImpl: async () => {
+        throw new Error("private detail", { cause: { code } });
+      },
+    });
+    const error = JSON.parse(outputText(diagnosticOutput)).error;
+    expect(exit).toBe(1);
+    expect(error.code).toBe("RUNTIME_UNREACHABLE");
+    expect(error.details.reason).toBe(
+      (
+        {
+          ECONNREFUSED: "connection_refused",
+          EACCES: "connection_denied",
+          ETIMEDOUT: "runtime_timeout",
+        } as Record<string, string>
+      )[code] ?? "transport_error",
+    );
+    expect(JSON.stringify(error)).not.toContain("private detail");
+  },
+);
+
+it("host check probes the read-only inventory without printing it", async () => {
+  const result = await runCli(["host", "list", "--check"], { hosts: [{ title: "private" }] });
+  expect(result.route).toBe("/v1/host/list");
+  expect(result.code).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({ runtime: "reachable" });
+});
+
+it("omits credential paths from diagnostics", async () => {
+  const diagnosticOutput = new PassThrough();
+  await runDelegationCli({
+    arguments: ["host", "list", "--check"],
+    environment: {
+      CODEXHOST_CLIENT_TOKEN_FILE: path.join(tmpdir(), "missing-private-config-792c"),
+    },
+    output: new PassThrough(),
+    diagnosticOutput,
+  });
+  const text = outputText(diagnosticOutput);
+  expect(text).not.toContain("missing-private-config");
+  expect(JSON.parse(text).error.details.reason).toBe("configuration_unavailable");
+});
+
 /** The minimum a listed Account must report; quotas are required, identity is not. */
 const balance = { amount: 12, currency: "USD" };
 

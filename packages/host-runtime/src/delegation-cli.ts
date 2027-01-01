@@ -166,12 +166,28 @@ function optionalBoolean(parsed: DelegationCliArguments, name: string): boolean 
 }
 
 async function requestRuntime(input: {
+  signal?: AbortSignal;
   environment: NodeJS.ProcessEnv;
   path: string;
   body: Record<string, unknown>;
   fetchImpl?: typeof fetch;
 }): Promise<unknown> {
-  const { endpoint, token, kind } = await resolveRuntimeConnection(input.environment);
+  const { signal } = input;
+  const { endpoint, token, kind } = await resolveRuntimeConnection(input.environment).catch(
+    (error: unknown) => {
+      if (
+        !signal ||
+        (error instanceof DelegationControlError &&
+          error.details?.reason === "missing_runtime_environment")
+      )
+        throw error;
+      throw new DelegationControlError(
+        error instanceof DelegationControlError ? error.code : "RUNTIME_UNREACHABLE",
+        "无法读取 Runtime 连接配置",
+        { reason: "configuration_unavailable" },
+      );
+    },
+  );
   let response: Response;
   try {
     response = await (input.fetchImpl ?? fetch)(new URL(input.path, endpoint), {
@@ -180,6 +196,7 @@ async function requestRuntime(input: {
       body: JSON.stringify(input.body),
       // The Runtime never redirects; following one would resend the request elsewhere.
       redirect: "error",
+      ...(signal ? { signal } : {}),
     });
   } catch (error) {
     throw new DelegationControlError(
@@ -187,7 +204,7 @@ async function requestRuntime(input: {
       kind === "client"
         ? "Host Runtime could not be reached through the external client listener. Check that codexhost is running and the listener port is not turned off."
         : "Host Runtime could not be reached. If this command runs inside native Codex, use a session sandbox that permits local Runtime connections or run the command explicitly outside the sandbox.",
-      { cause: error instanceof Error ? error.message : String(error) },
+      { reason: runtimeFailureReason(error, signal), connection: kind },
     );
   }
   let body: { error?: { code?: unknown; message?: unknown; details?: unknown } };
@@ -197,18 +214,26 @@ async function requestRuntime(input: {
       throw new Error("Runtime response is not a JSON object");
     }
     body = parsed as typeof body;
-  } catch (error) {
+  } catch {
     throw new DelegationControlError(
       "RUNTIME_UNREACHABLE",
       `Host Runtime returned an unreadable response (HTTP ${response.status}). Check that ${DELEGATION_RUNTIME_ENDPOINT_ENV} points to the Host Runtime.`,
       {
-        reason: "invalid_runtime_response",
+        reason: signal?.aborted ? "runtime_timeout" : "invalid_runtime_response",
         status: response.status,
-        cause: error instanceof Error ? error.message : String(error),
       },
     );
   }
   if (!response.ok || body.error) {
+    if (signal)
+      throw new DelegationControlError(
+        response.status === 401 ? "UNAUTHORIZED" : "RUNTIME_UNREACHABLE",
+        "Runtime 检查未通过",
+        {
+          reason: response.status === 401 ? "authentication_failed" : "runtime_rejected",
+          status: response.status,
+        },
+      );
     const code = typeof body.error?.code === "string" ? body.error.code : "INTERNAL_ERROR";
     const message =
       typeof body.error?.message === "string" ? body.error.message : "Runtime request failed";
@@ -219,6 +244,26 @@ async function requestRuntime(input: {
     );
   }
   return body;
+}
+
+function runtimeFailureReason(error: unknown, signal?: AbortSignal) {
+  if (signal?.aborted) return "runtime_timeout";
+  const cause = error instanceof Error && error.cause ? error.cause : error;
+  const code = cause && typeof cause === "object" && "code" in cause ? cause.code : undefined;
+  switch (code) {
+    case "ECONNREFUSED":
+      return "connection_refused";
+    case "ETIMEDOUT":
+    case "UND_ERR_CONNECT_TIMEOUT":
+      return "runtime_timeout";
+    case "EACCES":
+    case "EPERM":
+      return "connection_denied";
+    case "ECONNRESET":
+      return "connection_reset";
+    default:
+      return "transport_error";
+  }
 }
 
 /** Waits are non-consuming, so a long wait repeats bounded Runtime waits until its own deadline. */
@@ -278,6 +323,28 @@ export async function runDelegationCli(input: {
     const help = delegationCliHelp(input.arguments);
     if (help !== undefined) {
       output.write(help);
+      return 0;
+    }
+    if (group === "host" && command === "list" && rest.includes("--check")) {
+      if (rest.length !== 1)
+        throw new DelegationControlError("INVALID_ARGUMENT", "host list --check 不接受其他参数");
+      const result = await requestRuntime({
+        environment,
+        path: "/v1/host/list",
+        body: {},
+        signal: AbortSignal.timeout(10000),
+        ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+      });
+      if (
+        !result ||
+        typeof result !== "object" ||
+        !("hosts" in result) ||
+        !Array.isArray(result.hosts)
+      )
+        throw new DelegationControlError("RUNTIME_UNREACHABLE", "Runtime 返回格式异常", {
+          reason: "invalid_runtime_response",
+        });
+      writeJson(output, { runtime: "reachable" });
       return 0;
     }
     if (group === "role") {

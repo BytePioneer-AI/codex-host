@@ -4,6 +4,8 @@
 
 ## 本机 CLI
 
+`codexhost host list --check` 使用当前身份请求只读的 `/v1/host/list`，HTTP 超时 10 秒。成功仅输出 `{"runtime":"reachable"}`，不代表模型可用。失败时从标准错误读取 `error.details.reason`，区分环境缺失、配置不可读、连接被拒绝、访问受限、连接重置、超时、认证失败及响应异常。无法判定的传输错误标为 `transport_error`，不会重试或输出底层异常原文。
+
 同一系统用户运行的终端脚本或 bot 可直接使用 `codexhost harness`、`delegate`、`thread` 和 `events`，无需 `client add` 或令牌环境变量。Host 必须已运行且外部监听已启用，CLI 不会自动启动 Host。
 
 - Host 成功开启本机监听后，原子写入 `<数据目录>/cli-credentials.json`（默认 `~/.codexhost/cli-credentials.json`），包含端点、短期令牌和进程信息。文件以 0600 创建；CLI 在 POSIX 上检查当前用户所有权和私有权限，并拒绝符号链接、非回环地址及已退出进程的凭据。Windows 依赖用户数据目录的 ACL，不能把数据目录设为其他用户可读写的共享目录。

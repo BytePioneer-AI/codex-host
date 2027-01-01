@@ -238,8 +238,8 @@ export class ChSessions {
   private controlsGeneration = 0;
   private readonly controlsLoadedGeneration = new WeakMap<ChThreadHistory, number>();
   private readonly handoffs = new Map<string, ThreadHandoffMetadata | null>();
-  /** Role identities confirmed by owner inspection, for reads whose Thread object omits them. */
   private readonly roleSnapshots = new Map<string, ThreadRoleSnapshot>();
+  private readonly roles = threadRole.sync(this.roleSnapshots, () => [this.rows, this.threads]);
   /** Latest confirmed Thread configuration, so initial views project modelSelection without waiting for Harness discovery. */
   private readonly ownerConfigurations = new Map<string, OwnerConfigurationSnapshot>();
   /** Loaded rows accumulate across partial official pages; drafts are not Host Threads. */
@@ -1535,13 +1535,14 @@ export class ChSessions {
     const resolved = this.id(id);
     if (resolved.startsWith("draft-"))
       throw new RpcError("session/not-found", "Draft Session is no longer available.");
+    const rRev = this.roles.rev(resolved);
     const inspection = threadInspectionSchema.parse(
       await this.host.request("codexhost/thread/inspect", { threadId: resolved }),
     );
     this.handoffs.set(resolved, inspection.handoff ?? null);
     const ownerConfig = extractOwnerConfiguration(inspection);
     if (ownerConfig) this.ownerConfigurations.set(resolved, ownerConfig);
-    threadRole.syncInspected(resolved, inspection, this.roleSnapshots, this.rows, this.threads);
+    this.roles.inspect(resolved, inspection, rRev);
     return {
       ...inspection,
       harnessId: inspection.owner === "codex" ? "codex" : inspection.harnessId,
@@ -1631,6 +1632,7 @@ export class ChSessions {
     },
   ): Promise<ChThreadHistory> {
     const configurationRevision = this.threads.get(id)?.configurationRevision ?? 0;
+    const rRev = this.roles.rev(id);
     let row = this.rows.get(id) ?? this.threads.view(id)?.thread;
     let harnessId = this.threads.harnessId(id);
     if (!row || !harnessId) {
@@ -1748,7 +1750,7 @@ export class ChSessions {
       !view.thread.parentThreadId && view.thread.canAcceptDirectInput !== false,
     );
     await this.updateRecovery.projectResumableTurn(view);
-    threadRole.syncViewRole(id, view, this.roleSnapshots, this.rows, this.threads);
+    this.roles.view(id, view, rRev);
     if (view.ownerSnapshot) {
       this.handoffs.set(id, view.ownerSnapshot.handoff ?? null);
       view.log.setProjection(WEB_HANDOFF_PROJECTION, view.ownerSnapshot.handoff ?? null);
@@ -5196,7 +5198,7 @@ export class ChSessions {
   }
   resolveSessionId = (id: string): string => this.id(id);
   applyThreadRoleSnapshot(id: string, snapshot: ThreadRoleSnapshot | null): Promise<void> {
-    const r = threadRole.apply(this.id(id), snapshot, this.roleSnapshots, this.rows, this.threads);
+    const r = this.roles.apply(this.id(id), snapshot);
     if (r.updated) {
       this.setRow(r.id, r.updated);
       if (this.publishedCatalog?.has(r.id))

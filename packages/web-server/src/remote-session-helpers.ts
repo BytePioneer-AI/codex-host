@@ -185,20 +185,44 @@ export function applyPeerInspectedRole<
     row: ChThread;
     roleCleared?: boolean;
     peerRoleRevision?: number;
+    peerInspectRevision?: number;
   },
 >(
   entry: TEntry,
   roleSnapshot: ThreadRoleSnapshot | null | undefined,
   nextDetailRevision: () => number,
+  guard?: {
+    readonly startInspectRevision: number;
+    readonly startRoleRevision: number;
+    readonly view?: {
+      readonly thread: ChThread;
+      readonly log: { setProjection(key: string, value: unknown): void };
+    };
+  },
 ): void {
-  if (!entry.row.roleSnapshot && roleSnapshot) {
+  if (
+    guard &&
+    ((entry.peerInspectRevision ?? 0) !== guard.startInspectRevision ||
+      (entry.peerRoleRevision ?? 0) > guard.startRoleRevision)
+  ) {
+    return;
+  }
+  if (roleSnapshot && entry.row.roleSnapshot?.slug !== roleSnapshot.slug) {
     entry.row.roleSnapshot = roleSnapshot;
     delete entry.roleCleared;
     entry.peerRoleRevision = nextDetailRevision();
+    if (guard?.view) {
+      guard.view.thread.roleSnapshot = roleSnapshot;
+      guard.view.log.setProjection("roleSnapshot", roleSnapshot);
+    }
   } else if (roleSnapshot === null && entry.row.roleSnapshot) {
     delete entry.row.roleSnapshot;
     entry.roleCleared = true;
     entry.peerRoleRevision = nextDetailRevision();
+    if (guard?.view) {
+      delete guard.view.thread.roleSnapshot;
+      guard.view.log.setProjection("roleSnapshot", null);
+    }
   }
 }
 

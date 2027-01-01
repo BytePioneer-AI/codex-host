@@ -1480,6 +1480,7 @@ export class AppServerHost {
   >();
   readonly #roleCompactions = new RoleCompactionTracker();
   readonly #officialRoles: ReturnType<typeof createOfficialRoleBridge>;
+  #unsubscribeQueuedRoleReplay: (() => void) | undefined;
   readonly #activeConfigurationSelects = new Map<string, number>();
   readonly #externalQueue: ExternalThreadQueue;
   #updateRecovery: ReturnType<typeof createHostUpdateRecoveryRunner> | undefined;
@@ -1886,6 +1887,11 @@ export class AppServerHost {
     }
     const codexhostHome = codexhostDataDirectory(options.environment ?? process.env);
     owner.roleReplay ??= new OfficialRoleReplay(codexhostHome, (error) => this.#diagnose(error));
+    this.#unsubscribeQueuedRoleReplay = owner.roleReplay.subscribeQueuedReceiptConsumed(
+      (threadId, sha256) => {
+        this.#roleCompactions.confirmQueuedDelivery(threadId, sha256);
+      },
+    );
     ({
       store: this.#roles,
       catalog: this.#roleCatalog,
@@ -2542,6 +2548,7 @@ export class AppServerHost {
       compactions: this.#roleCompactions,
       repository: this.#repository,
       roles: this.#roles,
+      getReplay: () => this.#officialRuntimeScope.owner.roleReplay,
       isThreadLive: (id) =>
         this.#officialRuntimeScope.owner.activeThreadIds.includes(id) ||
         this.#hasLiveActiveOfficialTurn(id),
@@ -3253,6 +3260,8 @@ export class AppServerHost {
       this.#closeDelegatedActivity();
       this.#unsubscribeOfficialState?.();
       this.#unsubscribeOfficialState = undefined;
+      this.#unsubscribeQueuedRoleReplay?.();
+      this.#unsubscribeQueuedRoleReplay = undefined;
       if (this.#options.closeMappingStoreOnExit !== false) {
         await this.#repository.close().catch((closeError) => this.#diagnose(closeError));
       }
@@ -3408,6 +3417,8 @@ export class AppServerHost {
       this.#closeDelegatedActivity();
       this.#unsubscribeOfficialState?.();
       this.#unsubscribeOfficialState = undefined;
+      this.#unsubscribeQueuedRoleReplay?.();
+      this.#unsubscribeQueuedRoleReplay = undefined;
       if (this.#options.closeMappingStoreOnExit !== false) {
         await this.#repository.close().catch((error) => this.#diagnose(error));
       }
@@ -3509,7 +3520,7 @@ export class AppServerHost {
   }
 
   #observeOfficialTurnStartResponse(value: JsonValue): void {
-    this.#roleCompactions.observeDesktopRoleReply(value);
+    this.#officialRoles.observeDesktopReply(value);
     if (!isRecord(value) || !("id" in value)) return;
     const pending = this.#pendingOfficialTurnStarts.get(value.id);
     if (!pending) return;

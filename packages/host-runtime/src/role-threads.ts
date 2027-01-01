@@ -27,6 +27,8 @@ export class RoleCompactionTracker {
     unknown,
     { readonly threadId: string; readonly token: number }
   >();
+  readonly #pendingDesktopQueueReconciles = new Map<unknown, string>();
+  readonly #queuedDeliveries = new Map<string, Map<string, number>>();
   readonly #maxEntries: number;
   #nextToken = 0;
   #onOverrideCleared: ((threadId: string) => void) | undefined;
@@ -76,6 +78,7 @@ export class RoleCompactionTracker {
     if (expectedToken === undefined || this.#tokens.get(threadId) === expectedToken) {
       const hadOverride = this.#overrides.delete(threadId);
       this.#tokens.delete(threadId);
+      this.#queuedDeliveries.delete(threadId);
       if (hadOverride) {
         this.#deliveredOverrides.add(threadId);
         this.#onOverrideCleared?.(threadId);
@@ -87,7 +90,34 @@ export class RoleCompactionTracker {
     const hadOverride = this.#overrides.delete(threadId);
     this.#tokens.delete(threadId);
     this.#deliveredOverrides.delete(threadId);
+    this.#queuedDeliveries.delete(threadId);
     if (hadOverride) this.#onOverrideCleared?.(threadId);
+  }
+
+  noteQueuedDelivery(threadId: string, sha256: string, token: number): void {
+    if (!threadId || !sha256 || token <= 0) return;
+    let map = this.#queuedDeliveries.get(threadId);
+    if (!map) {
+      map = new Map();
+      this.#queuedDeliveries.set(threadId, map);
+    }
+    map.delete(sha256);
+    map.set(sha256, token);
+    while (map.size > 32) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
+
+  confirmQueuedDelivery(threadId: string, sha256: string): boolean {
+    const map = this.#queuedDeliveries.get(threadId);
+    const token = map?.get(sha256);
+    if (token === undefined) return false;
+    map!.delete(sha256);
+    if (map!.size === 0) this.#queuedDeliveries.delete(threadId);
+    this.clear(threadId, token);
+    return true;
   }
 
   trackDesktopRoleOp(requestId: unknown, threadId: string, token: number): void {
@@ -95,24 +125,36 @@ export class RoleCompactionTracker {
     this.#pendingDesktopRoleOps.set(requestId, { threadId, token });
   }
 
+  trackDesktopQueueReconcile(requestId: unknown, threadId: string): void {
+    if (requestId === undefined || !threadId) return;
+    this.#pendingDesktopQueueReconciles.set(requestId, threadId);
+  }
+
   dropDesktopRoleOp(requestId: unknown): void {
     this.#pendingDesktopRoleOps.delete(requestId);
+    this.#pendingDesktopQueueReconciles.delete(requestId);
   }
 
   clearPendingDesktopRoleOps(): void {
     this.#pendingDesktopRoleOps.clear();
+    this.#pendingDesktopQueueReconciles.clear();
   }
 
-  observeDesktopRoleReply(value: unknown): void {
+  observeDesktopRoleReply(value: unknown, onQueueReconcile?: (threadId: string) => void): void {
     if (typeof value !== "object" || value === null || Array.isArray(value) || !("id" in value))
       return;
     const id = (value as { id?: unknown }).id;
-    const pending = this.#pendingDesktopRoleOps.get(id);
-    if (!pending) return;
-    this.#pendingDesktopRoleOps.delete(id);
     const error = (value as { error?: unknown }).error;
-    if (typeof error !== "object" || error === null) {
-      this.clear(pending.threadId, pending.token);
+    const ok = typeof error !== "object" || error === null;
+    const pending = this.#pendingDesktopRoleOps.get(id);
+    if (pending) {
+      this.#pendingDesktopRoleOps.delete(id);
+      if (ok) this.clear(pending.threadId, pending.token);
+    }
+    const reconcileThreadId = this.#pendingDesktopQueueReconciles.get(id);
+    if (reconcileThreadId !== undefined) {
+      this.#pendingDesktopQueueReconciles.delete(id);
+      if (ok) onQueueReconcile?.(reconcileThreadId);
     }
   }
 }
@@ -321,6 +363,11 @@ async function resolvePendingOfficialRoleEnvelope(input: {
   return { token, envelope };
 }
 
+export interface OfficialQueueReplayInspect {
+  queuedSubmissionHash(threadId: string, submissionId: string): string | undefined;
+  hasQueuedEnvelope(threadId: string, submissionId?: string): boolean;
+}
+
 export async function prepareOfficialRoleTurnStart(input: {
   readonly method: string;
   readonly params: JsonObject;
@@ -333,14 +380,30 @@ export async function prepareOfficialRoleTurnStart(input: {
   readonly removeOfficialOverride?: (threadId: string) => Promise<void>;
   readonly repository?: OfficialRoleRepositoryAccess;
   readonly roles?: { get(slug: string): Promise<AgentRole | null> };
+  readonly replay?: OfficialQueueReplayInspect | undefined;
 }): Promise<PreparedOfficialRoleTurnStart | undefined> {
   if (
-    (input.method !== "turn/start" && input.method !== "thread/queue/add") ||
+    (input.method !== "turn/start" &&
+      input.method !== "thread/queue/add" &&
+      input.method !== "thread/queue/update") ||
     typeof input.params.threadId !== "string"
   ) {
     return undefined;
   }
   const { threadId } = input.params;
+  if (input.method === "thread/queue/add" && input.replay?.hasQueuedEnvelope(threadId)) {
+    // An earlier queued submission already carries the pending override; keep subsequent items clean.
+    return undefined;
+  }
+  if (input.method === "thread/queue/update") {
+    const qId =
+      typeof input.params.queuedSubmissionId === "string"
+        ? input.params.queuedSubmissionId
+        : undefined;
+    if (!qId || !input.replay?.hasQueuedEnvelope(threadId, qId)) {
+      return undefined;
+    }
+  }
   const resolved = await resolvePendingOfficialRoleEnvelope({ ...input, threadId });
   if (!resolved) return undefined;
   if (!Array.isArray(input.params.input)) return undefined;
@@ -348,10 +411,45 @@ export async function prepareOfficialRoleTurnStart(input: {
   return { threadId, token: resolved.token, ...injection };
 }
 
+async function listAllOfficialQueuedSubmissions(
+  threadId: string,
+  requestOfficial: (method: string, params: JsonObject) => Promise<JsonObject>,
+): Promise<JsonObject[]> {
+  const entries: JsonObject[] = [];
+  let cursor: string | undefined;
+  const seenCursors = new Set<string>();
+  for (let page = 0; page < 10; page += 1) {
+    const reply = await requestOfficial("thread/queue/list", {
+      threadId,
+      limit: 100,
+      ...(cursor ? { cursor } : {}),
+    });
+    const result =
+      typeof reply.result === "object" && reply.result !== null && !Array.isArray(reply.result)
+        ? (reply.result as JsonObject)
+        : undefined;
+    const data = Array.isArray(result?.data) ? result.data : [];
+    for (const item of data) {
+      if (typeof item === "object" && item !== null && !Array.isArray(item)) {
+        entries.push(item as JsonObject);
+      }
+    }
+    const nextCursor = typeof result?.nextCursor === "string" ? result.nextCursor : undefined;
+    if (!nextCursor || seenCursors.has(nextCursor)) break;
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+  return entries;
+}
+
 /**
- * Applies any pending official Role override/compaction envelope to an already-queued
- * native Codex submission (either the target `queuedSubmissionId` or queue head) via
- * `thread/queue/update`, clearing the pending override only once accepted.
+ * Reconciles ALL queued native Codex submissions on `threadId` against the current pending
+ * official Role override/compaction state:
+ * - Applies the pending override envelope (if any) ONLY to the next-to-run carrier (`queuedSubmissionId`
+ *   if provided, else queue head) and records it as queued-not-yet-delivered (never clearing the
+ *   pending override until execution).
+ * - Strips any stale `<codexhost_role>` envelope from every non-carrier submission (or from ALL
+ *   submissions when no override is pending) via `thread/queue/update`.
  */
 export async function syncQueuedOfficialTurnRole(input: {
   readonly threadId: string;
@@ -364,53 +462,96 @@ export async function syncQueuedOfficialTurnRole(input: {
     params: JsonObject,
     receipt?: RoleInsertion,
   ) => Promise<JsonObject>;
-}): Promise<boolean> {
+  readonly replay?: OfficialQueueReplayInspect | undefined;
+}): Promise<{
+  readonly synced: boolean;
+  readonly carrierToken?: number;
+  readonly carrierSha256?: string;
+}> {
+  const entries = await listAllOfficialQueuedSubmissions(input.threadId, (m, p) =>
+    input.requestOfficial(m, p),
+  );
+  if (entries.length === 0) return { synced: false };
   const resolved = await resolvePendingOfficialRoleEnvelope(input);
-  if (!resolved) return false;
-  const listReply = await input.requestOfficial("thread/queue/list", {
-    threadId: input.threadId,
-    limit: input.queuedSubmissionId ? 100 : 1,
-  });
-  const result =
-    typeof listReply.result === "object" &&
-    listReply.result !== null &&
-    !Array.isArray(listReply.result)
-      ? (listReply.result as JsonObject)
-      : undefined;
-  const entries = Array.isArray(result?.data) ? result.data : [];
-  const target = input.queuedSubmissionId
-    ? entries.find(
-        (entry): entry is JsonObject =>
-          typeof entry === "object" &&
-          entry !== null &&
-          !Array.isArray(entry) &&
-          entry.id === input.queuedSubmissionId,
-      )
-    : entries.find(
-        (entry): entry is JsonObject =>
-          typeof entry === "object" && entry !== null && !Array.isArray(entry),
+  const carrierEntry =
+    resolved === undefined
+      ? undefined
+      : input.queuedSubmissionId
+        ? entries.find((entry) => entry.id === input.queuedSubmissionId)
+        : entries[0];
+  const carrierId =
+    carrierEntry && typeof carrierEntry.id === "string" ? carrierEntry.id : undefined;
+
+  let synced = false;
+  let carrierToken: number | undefined;
+  let carrierSha256: string | undefined;
+
+  for (const entry of entries) {
+    if (typeof entry.id !== "string" || !Array.isArray(entry.input)) continue;
+    const existingHash = input.replay?.queuedSubmissionHash(input.threadId, entry.id);
+    if (resolved !== undefined && entry.id === carrierId) {
+      const injection = prependRoleToTurnStartParams(
+        { threadId: input.threadId, input: entry.input },
+        resolved.envelope,
       );
-  if (!target || typeof target.id !== "string" || !Array.isArray(target.input)) return false;
-  const injection = prependRoleToTurnStartParams(
-    { threadId: input.threadId, input: target.input },
-    resolved.envelope,
-  );
-  if (!injection) return false;
-  const updated = await input.requestOfficial(
-    "thread/queue/update",
-    {
-      threadId: input.threadId,
-      queuedSubmissionId: target.id,
-      input: injection.params.input as JsonObject["input"],
-    },
-    injection.receipt,
-  );
-  if (typeof updated.error === "object" && updated.error !== null) return false;
-  input.compactions.clear(input.threadId, resolved.token);
-  return true;
+      if (!injection) continue;
+      if (existingHash === injection.receipt.sha256) {
+        input.compactions.noteQueuedDelivery(input.threadId, existingHash, resolved.token);
+        carrierToken = resolved.token;
+        carrierSha256 = existingHash;
+        continue;
+      }
+      input.compactions.noteQueuedDelivery(
+        input.threadId,
+        injection.receipt.sha256,
+        resolved.token,
+      );
+      const updated = await input.requestOfficial(
+        "thread/queue/update",
+        {
+          threadId: input.threadId,
+          queuedSubmissionId: entry.id,
+          input: injection.params.input as JsonObject["input"],
+        },
+        injection.receipt,
+      );
+      if (!(typeof updated.error === "object" && updated.error !== null)) {
+        synced = true;
+        carrierToken = resolved.token;
+        carrierSha256 = injection.receipt.sha256;
+      }
+    } else if (existingHash !== undefined) {
+      // Remove stale role envelope from non-carrier queue entry (or when role override was cleared).
+      const cleaned = await input.requestOfficial("thread/queue/update", {
+        threadId: input.threadId,
+        queuedSubmissionId: entry.id,
+        input: entry.input as JsonObject["input"],
+      });
+      if (!(typeof cleaned.error === "object" && cleaned.error !== null)) synced = true;
+    }
+  }
+  return {
+    synced,
+    ...(carrierToken !== undefined ? { carrierToken } : {}),
+    ...(carrierSha256 !== undefined ? { carrierSha256 } : {}),
+  };
 }
 
-/** Runs an official runtime RPC with Role override handling for `turn/start`, `thread/queue/add`, and `thread/queue/start`. */
+function hasPendingOfficialQueueRoleWork(
+  threadId: string,
+  compactions: RoleCompactionTracker,
+  repository: OfficialRoleRepositoryAccess,
+  replay?: OfficialQueueReplayInspect,
+): boolean {
+  return (
+    compactions.token(threadId) > 0 ||
+    (!compactions.wasOverrideDelivered(threadId) &&
+      repository.getOfficialRoleOverride?.(threadId) !== undefined) ||
+    replay?.hasQueuedEnvelope(threadId) === true
+  );
+}
+
+/** Runs an official runtime RPC with Role override handling for `turn/start` and queue RPCs. */
 export async function executeOfficialRoleRequest(input: {
   readonly method: string;
   readonly params: JsonObject;
@@ -418,6 +559,7 @@ export async function executeOfficialRoleRequest(input: {
   readonly compactions: RoleCompactionTracker;
   readonly repository: OfficialRoleRepositoryAccess;
   readonly roles: { get(slug: string): Promise<AgentRole | null> };
+  readonly replay?: OfficialQueueReplayInspect | undefined;
   readonly request: (
     method: string,
     params: JsonObject,
@@ -429,16 +571,20 @@ export async function executeOfficialRoleRequest(input: {
   readonly onRequestId?: ((id: string) => void) | undefined;
 }): Promise<JsonObject> {
   const { method, params, options } = input;
-  if (method === "thread/queue/start" && typeof params.threadId === "string") {
-    await syncQueuedOfficialTurnRole({
-      threadId: params.threadId,
+  const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
+  let queueStartToken: number | undefined;
+  if (method === "thread/queue/start" && threadId) {
+    const syncOutcome = await syncQueuedOfficialTurnRole({
+      threadId,
       queuedSubmissionId:
         typeof params.queuedSubmissionId === "string" ? params.queuedSubmissionId : undefined,
       compactions: input.compactions,
       repository: input.repository,
       roles: input.roles,
+      replay: input.replay,
       requestOfficial: (m, p, receipt) => input.request(m, p, undefined, undefined, receipt),
     }).catch(() => undefined);
+    queueStartToken = syncOutcome?.carrierToken;
   }
   const preparedRole = await prepareOfficialRoleTurnStart({
     method,
@@ -446,7 +592,18 @@ export async function executeOfficialRoleRequest(input: {
     compactions: input.compactions,
     repository: input.repository,
     roles: input.roles,
+    replay: input.replay,
   });
+  if (
+    preparedRole?.receipt &&
+    (method === "thread/queue/add" || method === "thread/queue/update")
+  ) {
+    input.compactions.noteQueuedDelivery(
+      preparedRole.threadId,
+      preparedRole.receipt.sha256,
+      preparedRole.token,
+    );
+  }
   const sentParams = preparedRole?.params ?? params;
   const response = await input.request(
     method,
@@ -455,8 +612,28 @@ export async function executeOfficialRoleRequest(input: {
     input.onRequestId,
     preparedRole?.receipt,
   );
-  if (preparedRole && !(typeof response.error === "object" && response.error !== null)) {
-    input.compactions.clear(preparedRole.threadId, preparedRole.token);
+  const ok = !(typeof response.error === "object" && response.error !== null);
+  if (ok) {
+    if (preparedRole && method === "turn/start") {
+      input.compactions.clear(preparedRole.threadId, preparedRole.token);
+    } else if (method === "thread/queue/start" && threadId && queueStartToken !== undefined) {
+      input.compactions.clear(threadId, queueStartToken);
+    } else if (
+      threadId &&
+      (method === "thread/queue/delete" ||
+        method === "thread/queue/reorder" ||
+        (method === "thread/queue/update" && !preparedRole)) &&
+      hasPendingOfficialQueueRoleWork(threadId, input.compactions, input.repository, input.replay)
+    ) {
+      await syncQueuedOfficialTurnRole({
+        threadId,
+        compactions: input.compactions,
+        repository: input.repository,
+        roles: input.roles,
+        replay: input.replay,
+        requestOfficial: (m, p, receipt) => input.request(m, p, undefined, undefined, receipt),
+      }).catch(() => undefined);
+    }
   }
   return response;
 }
@@ -470,11 +647,15 @@ export async function prepareDesktopOfficialRoleFrame(input: {
   readonly compactions: RoleCompactionTracker;
   readonly repository: OfficialRoleRepositoryAccess;
   readonly roles: { get(slug: string): Promise<AgentRole | null> };
+  readonly replay?: OfficialQueueReplayInspect | undefined;
   readonly pendingTurnStarts: ReadonlyMap<
     unknown,
     { roleCompaction?: { threadId: string; token: number } }
   >;
-  readonly syncQueuedRole: (threadId: string, queuedSubmissionId?: string) => Promise<void>;
+  readonly syncQueuedRole: (
+    threadId: string,
+    queuedSubmissionId?: string,
+  ) => Promise<{ readonly carrierToken?: number } | undefined>;
 }): Promise<{ readonly frame: Buffer; readonly receipt?: RoleInsertion }> {
   const { request, frame } = input;
   const rawParams =
@@ -482,14 +663,32 @@ export async function prepareDesktopOfficialRoleFrame(input: {
       ? (request.params as JsonObject)
       : undefined;
   if (!rawParams || typeof rawParams.threadId !== "string") return { frame };
+  const { threadId } = rawParams;
   if (request.method === "thread/queue/start") {
-    await input.syncQueuedRole(
-      rawParams.threadId,
+    const syncOutcome = await input.syncQueuedRole(
+      threadId,
       typeof rawParams.queuedSubmissionId === "string" ? rawParams.queuedSubmissionId : undefined,
     );
+    if (syncOutcome?.carrierToken !== undefined) {
+      input.compactions.trackDesktopRoleOp(request.id, threadId, syncOutcome.carrierToken);
+    }
     return { frame };
   }
-  if (request.method !== "turn/start" && request.method !== "thread/queue/add") return { frame };
+  if (request.method === "thread/queue/delete" || request.method === "thread/queue/reorder") {
+    if (
+      hasPendingOfficialQueueRoleWork(threadId, input.compactions, input.repository, input.replay)
+    ) {
+      input.compactions.trackDesktopQueueReconcile(request.id, threadId);
+    }
+    return { frame };
+  }
+  if (
+    request.method !== "turn/start" &&
+    request.method !== "thread/queue/add" &&
+    request.method !== "thread/queue/update"
+  ) {
+    return { frame };
+  }
   const currentFrame = input.parseFrame(frame);
   const currentObj =
     typeof currentFrame === "object" && currentFrame !== null && !Array.isArray(currentFrame)
@@ -508,6 +707,7 @@ export async function prepareDesktopOfficialRoleFrame(input: {
     compactions: input.compactions,
     repository: input.repository,
     roles: input.roles,
+    replay: input.replay,
   });
   let nextFrame = frame;
   let receipt: RoleInsertion | undefined;
@@ -516,11 +716,24 @@ export async function prepareDesktopOfficialRoleFrame(input: {
     nextFrame = input.encodeFrame({ ...currentObj, params: preparedRole.params });
   }
   if (preparedRole) {
-    const pending = input.pendingTurnStarts.get(request.id);
-    if (pending)
-      pending.roleCompaction = { threadId: preparedRole.threadId, token: preparedRole.token };
-    else
-      input.compactions.trackDesktopRoleOp(request.id, preparedRole.threadId, preparedRole.token);
+    if (request.method === "turn/start") {
+      const pending = input.pendingTurnStarts.get(request.id);
+      if (pending)
+        pending.roleCompaction = { threadId: preparedRole.threadId, token: preparedRole.token };
+      else
+        input.compactions.trackDesktopRoleOp(request.id, preparedRole.threadId, preparedRole.token);
+    } else if (preparedRole.receipt) {
+      input.compactions.noteQueuedDelivery(
+        preparedRole.threadId,
+        preparedRole.receipt.sha256,
+        preparedRole.token,
+      );
+    }
+  } else if (
+    request.method === "thread/queue/update" &&
+    hasPendingOfficialQueueRoleWork(threadId, input.compactions, input.repository, input.replay)
+  ) {
+    input.compactions.trackDesktopQueueReconcile(request.id, threadId);
   }
   return receipt ? { frame: nextFrame, receipt } : { frame: nextFrame };
 }
@@ -531,6 +744,7 @@ export function createOfficialRoleBridge(deps: {
   readonly compactions: RoleCompactionTracker;
   readonly repository: OfficialRoleRepositoryAccess;
   readonly roles: { get(slug: string): Promise<AgentRole | null> };
+  readonly getReplay: () => OfficialQueueReplayInspect | undefined;
   readonly isThreadLive: (threadId: string) => boolean;
   readonly requestOfficial: (
     method: string,
@@ -550,19 +764,31 @@ export function createOfficialRoleBridge(deps: {
     threadId: string,
     queuedSubmissionId?: string,
     onlyWhenLive = false,
-  ): Promise<void> => {
-    if (deps.externalOnly || (onlyWhenLive && !deps.isThreadLive(threadId))) return;
-    await syncQueuedOfficialTurnRole({
+  ): Promise<{ readonly carrierToken?: number } | undefined> => {
+    if (deps.externalOnly || (onlyWhenLive && !deps.isThreadLive(threadId))) return undefined;
+    return await syncQueuedOfficialTurnRole({
       threadId,
       queuedSubmissionId,
       compactions: deps.compactions,
       repository: deps.repository,
       roles: deps.roles,
+      replay: deps.getReplay(),
       requestOfficial: (m, p, r) => deps.requestOfficial(m, p, undefined, undefined, r),
     }).catch(() => undefined);
   };
   return {
-    syncQueued,
+    syncQueued: async (
+      threadId: string,
+      queuedSubmissionId?: string,
+      onlyWhenLive = false,
+    ): Promise<void> => {
+      await syncQueued(threadId, queuedSubmissionId, onlyWhenLive);
+    },
+    observeDesktopReply: (value: unknown) => {
+      deps.compactions.observeDesktopRoleReply(value, (threadId) => {
+        void syncQueued(threadId, undefined, true);
+      });
+    },
     prepareDesktopFrame: (request: JsonRpcRequest, frame: Buffer) =>
       prepareDesktopOfficialRoleFrame({
         request,
@@ -572,6 +798,7 @@ export function createOfficialRoleBridge(deps: {
         compactions: deps.compactions,
         repository: deps.repository,
         roles: deps.roles,
+        replay: deps.getReplay(),
         pendingTurnStarts: deps.pendingTurnStarts,
         syncQueuedRole: (id, qId) => syncQueued(id, qId, false),
       }),
@@ -589,6 +816,7 @@ export function createOfficialRoleBridge(deps: {
         compactions: deps.compactions,
         repository: deps.repository,
         roles: deps.roles,
+        replay: deps.getReplay(),
         request: deps.requestOfficial,
         beforeSend,
         onRequestId,

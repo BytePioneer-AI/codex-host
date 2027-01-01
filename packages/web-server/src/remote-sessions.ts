@@ -3498,6 +3498,7 @@ export class RemoteSessions {
             snapshotConfigChanged;
 
           if (needsInspect) {
+            const inspectRoleRevision = current.peerRoleRevision ?? 0;
             const configuration = await source.host
               .request("codexhost/thread/inspect", { threadId: current.identity.threadId })
               .catch(() => undefined);
@@ -3537,15 +3538,12 @@ export class RemoteSessions {
               }
               return current.view ?? history;
             }
-            if (
-              parsedConfig.success &&
-              (current.peerInspectRevision ?? 0) === startInspectRevision &&
-              (current.peerRoleRevision ?? 0) <= startRoleRevision
-            ) {
+            if (parsedConfig.success) {
               applyPeerInspectedRole(
                 current,
                 parsedConfig.data.roleSnapshot,
                 () => ++this.peerDetailRevision,
+                { startInspectRevision, startRoleRevision: inspectRoleRevision, view: history },
               );
             }
             const plugin = plugins?.find((p) => p.id === harnessId);

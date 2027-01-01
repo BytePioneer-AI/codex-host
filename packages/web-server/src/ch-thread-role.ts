@@ -11,6 +11,26 @@ interface RoleViewLookup {
   view(id: string): RoleProjectionView | undefined;
 }
 
+const roleRevisionsByMap = new WeakMap<Map<string, ThreadRoleSnapshot>, Map<string, number>>();
+
+function revisionsFor(roleSnapshots: Map<string, ThreadRoleSnapshot>): Map<string, number> {
+  let map = roleRevisionsByMap.get(roleSnapshots);
+  if (!map) {
+    map = new Map();
+    roleRevisionsByMap.set(roleSnapshots, map);
+  }
+  return map;
+}
+
+export function revision(id: string, roleSnapshots: Map<string, ThreadRoleSnapshot>): number {
+  return revisionsFor(roleSnapshots).get(id) ?? 0;
+}
+
+function bumpRevision(id: string, roleSnapshots: Map<string, ThreadRoleSnapshot>): void {
+  const map = revisionsFor(roleSnapshots);
+  map.set(id, (map.get(id) ?? 0) + 1);
+}
+
 export function of(
   row: ChThread,
   roleSnapshots: ReadonlyMap<string, ThreadRoleSnapshot>,
@@ -25,7 +45,18 @@ export function syncInspected(
   roleSnapshots: Map<string, ThreadRoleSnapshot>,
   rows: Map<string, ChThread>,
   threads: RoleViewLookup,
+  expectedRevision?: number,
 ): void {
+  if (expectedRevision !== undefined && revision(resolved, roleSnapshots) !== expectedRevision) {
+    const view = threads.view(resolved);
+    if (view) {
+      const confirmed = roleSnapshots.get(resolved) ?? null;
+      if (confirmed) view.thread.roleSnapshot = confirmed;
+      else delete view.thread.roleSnapshot;
+      view.log.setProjection("roleSnapshot", confirmed);
+    }
+    return;
+  }
   if (inspection.roleSnapshot) {
     roleSnapshots.set(resolved, inspection.roleSnapshot);
     const existing = rows.get(resolved);
@@ -69,6 +100,7 @@ export function apply(
   readonly target?: ChThread;
   readonly dropped: boolean;
 } {
+  bumpRevision(id, roleSnapshots);
   if (snapshot) roleSnapshots.set(id, snapshot);
   else roleSnapshots.delete(id);
   const existing = rows.get(id);
@@ -112,13 +144,24 @@ export function syncViewRole(
     readonly ownerSnapshot?:
       | { readonly thread: { readonly roleSnapshot?: ThreadRoleSnapshot | null | undefined } }
       | undefined;
+    readonly lastReadClearedRole?: boolean | undefined;
   },
   roleSnapshots: Map<string, ThreadRoleSnapshot>,
   rows: Map<string, ChThread>,
   threads: RoleViewLookup,
+  expectedRevision?: number,
 ): void {
+  if (expectedRevision !== undefined && revision(id, roleSnapshots) !== expectedRevision) {
+    const confirmed = roleSnapshots.get(id) ?? null;
+    if (confirmed) view.thread.roleSnapshot = confirmed;
+    else delete view.thread.roleSnapshot;
+    view.log.setProjection("roleSnapshot", confirmed);
+    return;
+  }
   if (view.ownerSnapshot !== undefined) {
     syncInspected(id, view.ownerSnapshot.thread, roleSnapshots, rows, threads);
+  } else if (view.lastReadClearedRole === true) {
+    syncInspected(id, { roleSnapshot: null }, roleSnapshots, rows, threads);
   }
   view.log.setProjection("roleSnapshot", of(view.thread, roleSnapshots));
 }
@@ -133,6 +176,40 @@ export function syncAssignedThreadRole(
     delete target.roleSnapshot;
     log.setProjection("roleSnapshot", null);
   }
+}
+
+export function sync(
+  roleSnapshots: Map<string, ThreadRoleSnapshot>,
+  getState: () => readonly [Map<string, ChThread>, RoleViewLookup],
+) {
+  return {
+    rev: (id: string) => revision(id, roleSnapshots),
+    inspect: (
+      resolved: string,
+      inspection: { readonly roleSnapshot?: ThreadRoleSnapshot | null | undefined },
+      expectedRevision?: number,
+    ) => {
+      const [rows, threads] = getState();
+      syncInspected(resolved, inspection, roleSnapshots, rows, threads, expectedRevision);
+    },
+    view: (
+      id: string,
+      view: RoleProjectionView & {
+        readonly ownerSnapshot?:
+          | { readonly thread: { readonly roleSnapshot?: ThreadRoleSnapshot | null | undefined } }
+          | undefined;
+        readonly lastReadClearedRole?: boolean | undefined;
+      },
+      expectedRevision?: number,
+    ) => {
+      const [rows, threads] = getState();
+      syncViewRole(id, view, roleSnapshots, rows, threads, expectedRevision);
+    },
+    apply: (id: string, snapshot: ThreadRoleSnapshot | null) => {
+      const [rows, threads] = getState();
+      return apply(id, snapshot, roleSnapshots, rows, threads);
+    },
+  };
 }
 
 export function publishDropped(

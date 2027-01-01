@@ -499,17 +499,95 @@ describe("in-place thread role switching (#3445)", () => {
       [ARCHITECT.slug, ARCHITECT],
     ]);
     const compactions = new RoleCompactionTracker();
+    const unsubConsumed = replay.subscribeQueuedReceiptConsumed((id, sha256) => {
+      compactions.confirmQueuedDelivery(id, sha256);
+    });
+    // Native Codex queue mock storing raw (unstripped) items just like Codex.
+    const nativeQueue: Array<{ id: string; input: Array<{ type: string; text: string }> }> = [];
+    const runOfficial = async (
+      method: string,
+      params: Record<string, unknown>,
+      _b?: () => void,
+      _id?: (id: string) => void,
+      receipt?: Parameters<OfficialRoleReplay["response"]>[3],
+    ) => {
+      let resp: Record<string, unknown> = { result: {} };
+      if (method === "thread/queue/add") {
+        const id = `q-${nativeQueue.length + 1}`;
+        const item = {
+          id,
+          input: structuredClone(params.input) as Array<{ type: string; text: string }>,
+        };
+        nativeQueue.push(item);
+        resp = { result: { queuedSubmission: structuredClone(item) } };
+      } else if (method === "thread/queue/list") {
+        resp = { result: { data: structuredClone(nativeQueue) } };
+      } else if (method === "thread/queue/update") {
+        const target = nativeQueue.find((e) => e.id === params.queuedSubmissionId);
+        if (target) {
+          target.input = structuredClone(params.input) as Array<{ type: string; text: string }>;
+          resp = { result: { queuedSubmission: structuredClone(target) } };
+        }
+      } else if (method === "thread/queue/delete") {
+        const idx = nativeQueue.findIndex((e) => e.id === params.queuedSubmissionId);
+        if (idx >= 0) nativeQueue.splice(idx, 1);
+        resp = { result: { deleted: true } };
+      } else if (method === "thread/queue/reorder") {
+        const ids = params.queuedSubmissionIds as string[];
+        const reordered = ids
+          .map((id) => nativeQueue.find((e) => e.id === id))
+          .filter((e): e is (typeof nativeQueue)[number] => e !== undefined);
+        nativeQueue.splice(0, nativeQueue.length, ...reordered);
+        resp = { result: {} };
+      } else if (method === "thread/queue/start") {
+        const idx = params.queuedSubmissionId
+          ? nativeQueue.findIndex((e) => e.id === params.queuedSubmissionId)
+          : 0;
+        const [started] = idx >= 0 ? nativeQueue.splice(idx, 1) : [];
+        resp = {
+          result: {
+            turn: {
+              id: `turn-started-${started?.id ?? "none"}`,
+              items: started
+                ? [{ type: "userMessage", content: structuredClone(started.input) }]
+                : [],
+            },
+          },
+        };
+      } else if (method === "turn/start") {
+        resp = {
+          result: {
+            turn: {
+              id: "turn-direct-1",
+              items: [{ type: "userMessage", content: structuredClone(params.input) }],
+            },
+          },
+        };
+      }
+      await replay.response(method, params as never, resp as never, receipt);
+      return resp as never;
+    };
     const setter = createHostThreadRoleSetter({
       roles: { get: async (slug) => roleMap.get(slug) ?? null },
       repository,
       liveExternal: new Map(),
       compactions,
+      syncOfficialQueue: async (id) => {
+        await syncQueuedOfficialTurnRole({
+          threadId: id,
+          compactions,
+          repository,
+          roles: { get: async (slug) => roleMap.get(slug) ?? null },
+          replay,
+          requestOfficial: (m, p, r) => runOfficial(m, p, undefined, undefined, r),
+        });
+      },
       onUpdated: () => undefined,
     });
 
-    // 1. Switch role BEFORE queueing -> thread/queue/add injects Reviewer envelope and OfficialRoleReplay strips UI/history.
+    // 1. Switch role BEFORE queueing -> thread/queue/add injects Reviewer, strips UI reply,
+    //    AND keeps override pending (not cleared until the model actually executes the turn!).
     await setter({ threadId, roleSlug: REVIEWER.slug });
-    const sent: Array<{ method: string; params: Record<string, unknown> }> = [];
     const addResp = await executeOfficialRoleRequest({
       method: "thread/queue/add",
       params: { threadId, input: [{ type: "text", text: "Queued msg 1" }] },
@@ -517,69 +595,137 @@ describe("in-place thread role switching (#3445)", () => {
       compactions,
       repository,
       roles: { get: async (slug) => roleMap.get(slug) ?? null },
-      request: async (method, params, _b, _id, receipt) => {
-        sent.push({ method, params: structuredClone(params) });
-        const resp = {
-          result: { queuedSubmission: { id: "q-1", input: structuredClone(params.input) } },
-        } as Record<string, unknown>;
-        await replay.response(method, params, resp as never, receipt);
-        return resp as never;
-      },
+      replay,
+      request: runOfficial,
     });
-    const sentAddText = (sent[0]?.params.input as Array<{ text: string }>)[0]?.text ?? "";
-    expect(sentAddText).toContain(roleInstructions(REVIEWER));
-    expect(sentAddText).toContain("Queued msg 1");
+    expect(nativeQueue[0]?.input[0]?.text).toContain(roleInstructions(REVIEWER));
     expect(
       (addResp.result as { queuedSubmission: { input: Array<{ text: string }> } }).queuedSubmission
-        .input[0]?.text ?? "",
+        .input[0]?.text,
     ).toBe("Queued msg 1");
-    expect(compactions.token(threadId)).toBe(0);
+    expect(compactions.token(threadId)).toBeGreaterThan(0);
 
-    // Later auto-advanced turn/started strips the queued envelope and persists turn receipt.
+    // 2. Editing the queued carrier via thread/queue/update preserves Reviewer; deleting it keeps Reviewer for next turn/start!
+    await executeOfficialRoleRequest({
+      method: "thread/queue/update",
+      params: {
+        threadId,
+        queuedSubmissionId: "q-1",
+        input: [{ type: "text", text: "Edited queued msg 1" }],
+      },
+      options: null,
+      compactions,
+      repository,
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      replay,
+      request: runOfficial,
+    });
+    expect(nativeQueue[0]?.input[0]?.text).toContain(roleInstructions(REVIEWER));
+    expect(nativeQueue[0]?.input[0]?.text).toContain("Edited queued msg 1");
+    expect(compactions.token(threadId)).toBeGreaterThan(0);
+
+    await executeOfficialRoleRequest({
+      method: "thread/queue/delete",
+      params: { threadId, queuedSubmissionId: "q-1" },
+      options: null,
+      compactions,
+      repository,
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      replay,
+      request: runOfficial,
+    });
+    expect(nativeQueue).toHaveLength(0);
+    expect(compactions.token(threadId)).toBeGreaterThan(0);
+
+    // Re-add q-1 and auto-advance via turn/started -> ONLY NOW is Reviewer marked delivered and cleared!
+    await executeOfficialRoleRequest({
+      method: "thread/queue/add",
+      params: { threadId, input: [{ type: "text", text: "Auto-advanced msg" }] },
+      options: null,
+      compactions,
+      repository,
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      replay,
+      request: runOfficial,
+    });
+    const rawAutoText = nativeQueue[0]?.input[0]?.text ?? "";
+    expect(rawAutoText).toContain(roleInstructions(REVIEWER));
+    nativeQueue.shift();
     const liveTurnParams = {
       threadId,
       turn: {
         id: "turn-auto-1",
-        items: [{ type: "userMessage", content: [{ type: "text", text: sentAddText }] }],
+        items: [{ type: "userMessage", content: [{ type: "text", text: rawAutoText }] }],
       },
     };
     expect(
       await replay.notification("turn/started", liveTurnParams as never, () => undefined),
     ).toBe(true);
-    expect(liveTurnParams.turn.items[0]?.content[0]?.text).toBe("Queued msg 1");
+    expect(liveTurnParams.turn.items[0]?.content[0]?.text).toBe("Auto-advanced msg");
+    expect(compactions.token(threadId)).toBe(0);
 
-    // 2. Pre-queued message (queued BEFORE role switch) gets updated via thread/queue/update before thread/queue/start!
+    // 3. Reorder + Clear role invalidates stale role envelopes in ALL non-head queue items!
     await setter({ threadId, roleSlug: ARCHITECT.slug });
-    const queuedUpdates: Array<{ method: string; params: Record<string, unknown> }> = [];
-    const synced = await syncQueuedOfficialTurnRole({
-      threadId,
-      queuedSubmissionId: "q-pre",
+    await executeOfficialRoleRequest({
+      method: "thread/queue/add",
+      params: { threadId, input: [{ type: "text", text: "First queued" }] },
+      options: null,
       compactions,
       repository,
       roles: { get: async (slug) => roleMap.get(slug) ?? null },
-      requestOfficial: async (method, params, receipt) => {
-        queuedUpdates.push({ method, params: structuredClone(params) });
-        if (method === "thread/queue/list") {
-          return {
-            result: { data: [{ id: "q-pre", input: [{ type: "text", text: "Pre-queued text" }] }] },
-          } as never;
-        }
-        const resp = {
-          result: { queuedSubmission: { id: "q-pre", input: structuredClone(params.input) } },
-        } as never;
-        await replay.response(method, params, resp, receipt);
-        return resp;
-      },
+      replay,
+      request: runOfficial,
     });
-    expect(synced).toBe(true);
-    expect(queuedUpdates.map((u) => u.method)).toEqual([
-      "thread/queue/list",
-      "thread/queue/update",
-    ]);
-    const updatedText = (queuedUpdates[1]?.params.input as Array<{ text: string }>)[0]?.text ?? "";
-    expect(updatedText).toContain(roleSwitchInstructions(ARCHITECT));
-    expect(updatedText).toContain("Pre-queued text");
+    await executeOfficialRoleRequest({
+      method: "thread/queue/add",
+      params: { threadId, input: [{ type: "text", text: "Second queued" }] },
+      options: null,
+      compactions,
+      repository,
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      replay,
+      request: runOfficial,
+    });
+    // Only head carries Architect; second item is clean.
+    expect(nativeQueue[0]?.input[0]?.text).toContain(roleSwitchInstructions(ARCHITECT));
+    expect(nativeQueue[1]?.input[0]?.text).toBe("Second queued");
+
+    // Reorder [q-2, q-1] moves Architect onto q-2 and strips q-1 in native Codex queue.
+    const [firstId, secondId] = [nativeQueue[0]!.id, nativeQueue[1]!.id];
+    await executeOfficialRoleRequest({
+      method: "thread/queue/reorder",
+      params: { threadId, queuedSubmissionIds: [secondId, firstId] },
+      options: null,
+      compactions,
+      repository,
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      replay,
+      request: runOfficial,
+    });
+    expect(nativeQueue[0]?.id).toBe(secondId);
+    expect(nativeQueue[0]?.input[0]?.text).toContain(roleSwitchInstructions(ARCHITECT));
+    expect(nativeQueue[1]?.input[0]?.text).toBe("First queued");
+
+    // Clearing role replaces head (q-2) with clear envelope and guarantees q-1 stays completely clean!
+    await setter({ threadId, roleSlug: null });
+    expect(nativeQueue[0]?.input[0]?.text).toContain(roleClearInstructions());
+    expect(nativeQueue[1]?.input[0]?.text).toBe("First queued");
+
+    // Starting head q-2 delivers clear and clears pending override; q-1 then executes clean with no role!
+    await executeOfficialRoleRequest({
+      method: "thread/queue/start",
+      params: { threadId, queuedSubmissionId: secondId },
+      options: null,
+      compactions,
+      repository,
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      replay,
+      request: runOfficial,
+    });
     expect(compactions.token(threadId)).toBe(0);
+    expect(nativeQueue).toHaveLength(1);
+    expect(nativeQueue[0]?.input[0]?.text).toBe("First queued");
+    unsubConsumed();
     await store.close();
   });
 

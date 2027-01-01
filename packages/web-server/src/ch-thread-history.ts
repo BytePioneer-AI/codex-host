@@ -85,6 +85,7 @@ export class ChThreadHistory extends ChThreadView {
   private readonly firstHistory: (() => ClientSnapshotOptions["nativeFirstHistory"]) | undefined;
   private readonly workspaceForList: ((thread: ChThread) => ChThread) | undefined;
   ownerSnapshot: ClientThreadSnapshot | undefined;
+  lastReadClearedRole = false;
   private lastHeadReadAt = 0;
   private prefetchState: "idle" | "pending" | "done" = "idle";
   private refreshing: Promise<void> | undefined;
@@ -394,6 +395,7 @@ export class ChThreadHistory extends ChThreadView {
           });
       if (isStale()) return;
       const roleCleared = rawThread.roleSnapshot === null;
+      this.lastReadClearedRole = roleCleared;
       const normalizedRaw: ChThread = roleCleared
         ? (({ roleSnapshot: _cleared, ...rest }) => rest)(rawThread)
         : (rawThread as ChThread);

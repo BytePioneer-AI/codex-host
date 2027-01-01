@@ -24,6 +24,7 @@ import { WebHarnessPreferences } from "../src/harness-preferences.ts";
 import { RemoteSessions } from "../src/remote-sessions.ts";
 import { WebRoles } from "../src/roles.ts";
 import {
+  applyPeerInspectedRole,
   applyPeerSnapshotRow,
   applyRemoteThreadRoleSnapshot,
   peerThreadRow,
@@ -989,4 +990,72 @@ it("bypasses RemoteSessions generic route so codexhost/roles/setThread reaches W
   assert.equal(viewRows.get("thr-local")?.roleSnapshot, undefined);
   assert.equal(threadRole.of(syncedView.thread as never, viewRoleSnapshots), null);
   assert.equal(viewProjected.at(-1)?.value, null);
+
+  // In-flight local readView holding a stale `roleSnapshot: null` must NOT clear a role applied mid-read.
+  const revBeforeRead = threadRole.revision("thr-local", viewRoleSnapshots);
+  const appliedMidRead = threadRole.apply(
+    "thr-local",
+    SNAPSHOT,
+    viewRoleSnapshots,
+    viewRows as never,
+    {
+      view: (id) => (id === "thr-local" ? (syncedView as never) : undefined),
+    },
+  );
+  if (appliedMidRead.updated) viewRows.set("thr-local", appliedMidRead.updated);
+  syncedView.ownerSnapshot = { thread: { roleSnapshot: null } };
+  delete syncedView.thread.roleSnapshot;
+  threadRole.syncViewRole(
+    "thr-local",
+    syncedView as never,
+    viewRoleSnapshots,
+    viewRows as never,
+    { view: (id) => (id === "thr-local" ? (syncedView as never) : undefined) },
+    revBeforeRead,
+  );
+  assert.equal(viewRoleSnapshots.get("thr-local")?.slug, SNAPSHOT.slug);
+  assert.equal(syncedView.thread.roleSnapshot?.slug, SNAPSHOT.slug);
+  assert.equal((viewProjected.at(-1)?.value as ThreadRoleSnapshot | null)?.slug, SNAPSHOT.slug);
+
+  // Remote inspect role revision guard uses the revision captured at inspect launch (after snapshot merge),
+  // so a newer `null` clear returned by inspect is accepted even after the snapshot merge bumped peerRoleRevision.
+  let detailRev = 10;
+  const inspectedPeerEntry: {
+    row: { id: string; roleSnapshot?: ThreadRoleSnapshot };
+    roleCleared?: boolean;
+    peerRoleRevision?: number;
+    peerInspectRevision?: number;
+  } = {
+    row: { id: "remote-inspect-clear" },
+    peerInspectRevision: 1,
+    peerRoleRevision: 0,
+  };
+  const inspectViewProj: Array<{ key: string; value: unknown }> = [];
+  const inspectView = {
+    thread: { id: "remote-inspect-clear", roleSnapshot: SNAPSHOT } as {
+      id: string;
+      roleSnapshot?: ThreadRoleSnapshot;
+    },
+    log: { setProjection: (key: string, value: unknown) => inspectViewProj.push({ key, value }) },
+  };
+  // Snapshot merge bumps peerRoleRevision to 11 (role A).
+  applyPeerSnapshotRow(
+    inspectedPeerEntry as never,
+    { id: "remote-inspect-clear", roleSnapshot: SNAPSHOT } as never,
+    ++detailRev,
+    10,
+    inspectView as never,
+  );
+  const inspectStartRoleRev = inspectedPeerEntry.peerRoleRevision ?? 0;
+  assert.equal(inspectStartRoleRev, 11);
+  // Inspect runs after snapshot merge and observes remote clear (`null`) -> must clear role A!
+  applyPeerInspectedRole(inspectedPeerEntry as never, null, () => ++detailRev, {
+    startInspectRevision: 1,
+    startRoleRevision: inspectStartRoleRev,
+    view: inspectView as never,
+  });
+  assert.equal(inspectedPeerEntry.row.roleSnapshot, undefined);
+  assert.equal(inspectedPeerEntry.roleCleared, true);
+  assert.equal(inspectView.thread.roleSnapshot, undefined);
+  assert.equal(inspectViewProj.at(-1)?.value, null);
 });

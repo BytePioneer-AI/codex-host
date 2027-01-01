@@ -31,11 +31,57 @@ export function roleInsertion(sent: string, original?: string): RoleInsertion {
 /** Native history remains untouched. Keep only small, per-Turn receipts outside the rollout. */
 export class OfficialRoleReplay {
   readonly #queuedReceipts = new Map<string, RoleInsertion>();
+  readonly #queuedSubmissionHashes = new Map<string, Map<string, string>>();
+  readonly #queuedConsumedListeners = new Set<(threadId: string, sha256: string) => void>();
 
   constructor(
     private readonly home: string,
     private readonly diagnose: (error: unknown) => void,
   ) {}
+
+  subscribeQueuedReceiptConsumed(listener: (threadId: string, sha256: string) => void): () => void {
+    this.#queuedConsumedListeners.add(listener);
+    return () => {
+      this.#queuedConsumedListeners.delete(listener);
+    };
+  }
+
+  queuedSubmissionHash(threadId: string, submissionId: string): string | undefined {
+    return this.#queuedSubmissionHashes.get(threadId)?.get(submissionId);
+  }
+
+  hasQueuedEnvelope(threadId: string, submissionId?: string): boolean {
+    const entries = this.#queuedSubmissionHashes.get(threadId);
+    if (!entries || entries.size === 0) return false;
+    return submissionId !== undefined ? entries.has(submissionId) : true;
+  }
+
+  #setSubmissionHash(threadId: string, submissionId: string | undefined, hash?: string): void {
+    if (!submissionId) return;
+    if (hash === undefined) {
+      const entries = this.#queuedSubmissionHashes.get(threadId);
+      if (!entries) return;
+      entries.delete(submissionId);
+      if (entries.size === 0) this.#queuedSubmissionHashes.delete(threadId);
+      return;
+    }
+    let entries = this.#queuedSubmissionHashes.get(threadId);
+    if (!entries) {
+      entries = new Map();
+      this.#queuedSubmissionHashes.set(threadId, entries);
+    }
+    entries.set(submissionId, hash);
+  }
+
+  #notifyQueuedReceiptConsumed(threadId: string, sha256: string): void {
+    for (const listener of this.#queuedConsumedListeners) {
+      try {
+        listener(threadId, sha256);
+      } catch (error) {
+        this.diagnose(error);
+      }
+    }
+  }
 
   #directory(threadId: string) {
     return path.join(this.home, "official-role-replay", digest(threadId));
@@ -50,6 +96,7 @@ export class OfficialRoleReplay {
     for (const key of this.#queuedReceipts.keys()) {
       if (key.startsWith(prefix)) this.#queuedReceipts.delete(key);
     }
+    this.#queuedSubmissionHashes.delete(threadId);
     await rm(this.#directory(threadId), { recursive: true, force: true }).catch(this.diagnose);
   }
 
@@ -132,15 +179,21 @@ export class OfficialRoleReplay {
     receipt?: RoleInsertion,
   ): Promise<boolean> {
     if (!object(submission) || !Array.isArray(submission.input)) return false;
+    const submissionId = typeof submission.id === "string" ? submission.id : undefined;
     const index = submission.input.findIndex((part) => object(part) && part.type === "text");
     const part = submission.input[index];
-    if (!object(part) || typeof part.text !== "string" || !part.text.includes("<codexhost_role "))
+    if (!object(part) || typeof part.text !== "string" || !part.text.includes("<codexhost_role ")) {
+      this.#setSubmissionHash(threadId, submissionId, undefined);
       return false;
+    }
     const hash = digest(part.text);
     const matched = receipt?.sha256 === hash ? receipt : await this.#readQueued(threadId, hash);
-    if (!matched || hash !== matched.sha256 || matched.offset + matched.length > part.text.length)
+    if (!matched || hash !== matched.sha256 || matched.offset + matched.length > part.text.length) {
+      this.#setSubmissionHash(threadId, submissionId, undefined);
       return false;
+    }
     this.#applyReceipt(submission.input, index, part, matched);
+    this.#setSubmissionHash(threadId, submissionId, matched.sha256);
     return true;
   }
 
@@ -170,6 +223,7 @@ export class OfficialRoleReplay {
       if (queued) {
         receipt = queued;
         await this.save(threadId, turnId, queued);
+        this.#notifyQueuedReceiptConsumed(threadId, queued.sha256);
       }
     }
     if (!receipt || hash !== receipt.sha256 || receipt.offset + receipt.length > part.text.length)
@@ -223,13 +277,33 @@ export class OfficialRoleReplay {
       if (receipt) await this.saveQueued(threadId, receipt);
       return this.#stripSubmission(threadId, result.queuedSubmission, receipt);
     }
+    if (method === "thread/queue/delete") {
+      if (typeof params.queuedSubmissionId === "string") {
+        this.#setSubmissionHash(threadId, params.queuedSubmissionId, undefined);
+      }
+      return false;
+    }
     if (method === "thread/queue/start" && object(result.turn)) {
+      if (typeof params.queuedSubmissionId === "string") {
+        this.#setSubmissionHash(threadId, params.queuedSubmissionId, undefined);
+      }
       return this.#turn(threadId, result.turn);
     }
     if (method === "thread/queue/list" && Array.isArray(result.data)) {
       let changed = false;
+      const seenIds = new Set<string>();
       for (const entry of result.data) {
+        if (object(entry) && typeof entry.id === "string") seenIds.add(entry.id);
         if (await this.#stripSubmission(threadId, entry)) changed = true;
+      }
+      if (params.cursor === undefined && !result.nextCursor) {
+        const tracked = this.#queuedSubmissionHashes.get(threadId);
+        if (tracked) {
+          for (const id of [...tracked.keys()]) {
+            if (!seenIds.has(id)) tracked.delete(id);
+          }
+          if (tracked.size === 0) this.#queuedSubmissionHashes.delete(threadId);
+        }
       }
       return changed;
     }

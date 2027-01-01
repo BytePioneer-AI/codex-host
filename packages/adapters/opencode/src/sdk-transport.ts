@@ -1,12 +1,20 @@
 import type { OpencodeClient } from "@opencode-ai/sdk/v2/client";
-import type { PermissionRuleset, QuestionAnswer, SessionStatus } from "@opencode-ai/sdk/v2";
+import type {
+  AssistantMessage,
+  Command,
+  PermissionRuleset,
+  QuestionAnswer,
+  SessionStatus,
+} from "@opencode-ai/sdk/v2";
 
 import type { OpenCodeMessageWithParts } from "./history.js";
 import type { OpenCodeNativeModelRef } from "./model-catalog.js";
 import {
   OpenCodeTransportError,
+  type OpenCodeCommandInput,
   type OpenCodePromptInput,
   type OpenCodeProviderCatalogResponse,
+  type OpenCodeSkillInfo,
   type OpenCodeTransport,
   type OpenCodeTransportListener,
 } from "./protocol.js";
@@ -114,6 +122,22 @@ export class SdkOpenCodeTransport implements OpenCodeTransport {
     return responseData(
       await withTimeout(client.provider.list(), this.#commandTimeoutMs, "OpenCode Provider list"),
       "Provider list",
+    );
+  }
+
+  async commands(): Promise<Command[]> {
+    const client = await this.#getClient();
+    return responseData(
+      await withTimeout(client.command.list(), this.#commandTimeoutMs, "OpenCode Command list"),
+      "Command list",
+    );
+  }
+
+  async skills(): Promise<OpenCodeSkillInfo[]> {
+    const client = await this.#getClient();
+    return responseData(
+      await withTimeout(client.app.skills(), this.#commandTimeoutMs, "OpenCode Skill list"),
+      "Skill list",
     );
   }
 
@@ -285,6 +309,25 @@ export class SdkOpenCodeTransport implements OpenCodeTransport {
         "OpenCode prompt admission",
       ),
       "prompt admission",
+    );
+  }
+
+  async executeCommand(
+    input: OpenCodeCommandInput,
+  ): Promise<OpenCodeMessageWithParts & { info: AssistantMessage }> {
+    const client = await this.#getClient();
+    return responseData(
+      await client.session.command(
+        {
+          sessionID: input.sessionID,
+          command: input.command,
+          arguments: input.arguments,
+          ...(input.model ? { model: `${input.model.providerID}/${input.model.modelID}` } : {}),
+          ...(input.variant ? { variant: input.variant } : {}),
+        },
+        ...(this.#abort ? [{ signal: this.#abort.signal }] : []),
+      ),
+      "command execution",
     );
   }
 

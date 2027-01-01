@@ -1,6 +1,4 @@
 import { randomUUID } from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 
 import type {
   AssistantMessage,
@@ -40,7 +38,6 @@ import {
   type HostReasoningItem,
   type HostThreadSnapshot,
   type HostToolExecutionItem,
-  type HostToolOutput,
   type HostUsage,
   type InteractionRespondAccepted,
   type InteractionRespondCommand,
@@ -61,7 +58,6 @@ import {
 } from "@codexhost/harness-adapter";
 import {
   catalogModelForRef,
-  harnessCommandCatalogSchema,
   harnessIdSchema,
   harnessPermissionModeIdSchema,
   hostInteractionIdSchema,
@@ -69,9 +65,7 @@ import {
   jsonValueSchema,
   nativeCheckpointRefSchema,
   type HarnessModelCatalog,
-  type HarnessPermissionModeId,
   type HarnessId,
-  type HarnessThinkingOptionId,
   type HostInteractionId,
   type HostItemId,
   type NativeCheckpointRef,
@@ -79,7 +73,6 @@ import {
 } from "@codexhost/shared-contracts";
 
 import {
-  openCodeNativeSessionRef,
   parseOpenCodeSessionRef,
   reliableOpenCodeFileChanges,
   type OpenCodeExecutionPolicy,
@@ -88,7 +81,6 @@ import {
 import {
   decodeOpenCodeModelRef,
   encodeOpenCodeModelRef,
-  encodeOpenCodeVariant,
   normalizeOpenCodeModelCatalog,
   normalizeStoredOpenCodeThinkingOptionId,
   resolveOpenCodeVariantSelection,
@@ -125,6 +117,24 @@ import {
   type OpenCodeSnapshotProjection,
 } from "./history-projection.js";
 import { deriveOpenCodeHistory } from "./history-derivation.js";
+import {
+  OPENCODE_COMMAND_DISCOVERY_TIMEOUT_MS,
+  OPENCODE_COMPACT_COMMAND_ID,
+  OPENCODE_STATIC_COMMAND_CATALOG,
+  OpenCodeLiveCommandCatalog,
+  parseLiveCommandArguments,
+} from "./slash-commands.js";
+import {
+  boundedOutput,
+  invalidState,
+  itemOutcomeForTurn,
+  normalizeError,
+  sameCwd,
+  sessionState,
+  unsupported,
+} from "./v1-state.js";
+
+export const openCodeCommandCatalog = OPENCODE_STATIC_COMMAND_CATALOG;
 
 export interface OpenCodeAdapterOptions extends OpenCodeServerOptions {
   toolOutputLimit?: number;
@@ -141,7 +151,7 @@ export interface OpenCodeAdapterDependencies {
 }
 
 type SessionPhase = "open" | "closing" | "closed" | "faulted";
-type ActiveKind = "prompt" | "compact";
+type ActiveKind = "prompt" | "command" | "compact";
 
 interface LiveItem {
   item: HostItem;
@@ -196,122 +206,6 @@ interface ActiveTurn {
 const openCodeHarnessId = harnessIdSchema.parse("opencode");
 const DEFAULT_TOOL_OUTPUT_LIMIT = 64_000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 3_000;
-const COMPACT_COMMAND_ID = "opencode.compact";
-
-function invalidState(message: string): HarnessError {
-  return { code: "invalidState", message, retryable: false };
-}
-
-function unsupported(message: string): HarnessError {
-  return { code: "unsupported", message, retryable: false };
-}
-
-function normalizeError(error: unknown, fallback: HarnessError["code"]): HarnessError {
-  if (error instanceof OpenCodeTransportError) {
-    return {
-      code: error.code,
-      message: error.message,
-      retryable:
-        error.code === "unavailable" ||
-        error.code === "processExited" ||
-        error.code === "authenticationRequired",
-    };
-  }
-  const text = error instanceof Error ? error.message : String(error);
-  const lower = text.toLowerCase();
-  if (lower.includes("sessionbusy") || lower.includes("session busy")) {
-    return { code: "sessionBusy", message: text, retryable: true };
-  }
-  if (lower.includes("not found")) {
-    return { code: "sessionNotFound", message: text, retryable: false };
-  }
-  return {
-    code: fallback,
-    message: text,
-    retryable: fallback === "unavailable" || fallback === "nativeFailure",
-  };
-}
-
-function sameCwd(left: string, right: string): boolean {
-  const canonical = (value: string): string => {
-    try {
-      return fs.realpathSync.native(value);
-    } catch {
-      return path.resolve(value);
-    }
-  };
-  return canonical(left) === canonical(right);
-}
-
-function sessionState(
-  session: Session,
-  { catalog: modelCatalog, index }: OpenCodeModelCatalogSnapshot,
-  model?: OpenCodeNativeModelRef,
-  variant?: string,
-  executionPolicy: OpenCodeExecutionPolicy = "default",
-  permissionModeId: HarnessPermissionModeId = OPENCODE_DEFAULT_PERMISSION_MODE_ID,
-): HarnessSessionState {
-  const effectiveModel = model ? encodeOpenCodeModelRef(model, index) : undefined;
-  const modelEntry = catalogModelForRef(modelCatalog, effectiveModel);
-  const availableThinkingOptions = modelEntry?.supportedThinkingOptionIds
-    ?.map((id) => modelCatalog.thinkingOptions.find((option) => option.id === id))
-    .filter((option): option is (typeof modelCatalog.thinkingOptions)[number] => Boolean(option));
-  let effectiveThinkingOptionId: HarnessThinkingOptionId | undefined;
-  if (availableThinkingOptions?.length) {
-    try {
-      const candidate = encodeOpenCodeVariant(variant);
-      if (availableThinkingOptions.some((option) => option.id === candidate)) {
-        effectiveThinkingOptionId = candidate;
-      }
-    } catch {
-      effectiveThinkingOptionId = undefined;
-    }
-  }
-  return {
-    nativeRef: openCodeNativeSessionRef(session, executionPolicy),
-    ...(effectiveModel ? { effectiveModel } : {}),
-    ...(modelEntry?.resolvedModelLabel
-      ? { resolvedModelLabel: modelEntry.resolvedModelLabel }
-      : {}),
-    ...(availableThinkingOptions?.length
-      ? {
-          availableThinkingOptions,
-          ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),
-        }
-      : {}),
-    effectivePermissionModeId: permissionModeId,
-  };
-}
-
-export const openCodeCommandCatalog = harnessCommandCatalogSchema.parse({
-  commands: [
-    {
-      id: COMPACT_COMMAND_ID,
-      invocation: "/compact",
-      localizations: { "zh-CN": { label: "压缩上下文", description: "压缩当前对话上下文" } },
-      label: "Compact context",
-      description: "Compact the current OpenCode Session context",
-      argumentMode: "none",
-    },
-  ],
-});
-
-function boundedOutput(text: string, limit: number): HostToolOutput | undefined {
-  if (!text) return undefined;
-  const truncated = text.length > limit;
-  return {
-    content: [{ type: "text", text: truncated ? text.slice(0, limit) : text }],
-    ...(truncated ? { truncated: true } : {}),
-  };
-}
-
-function itemOutcomeForTurn(outcome: TurnOutcome): HostItemOutcome {
-  if (outcome.status === "failed") return { status: "failed", error: outcome.error };
-  if (outcome.status === "cancelled") {
-    return { status: "cancelled", ...(outcome.reason ? { reason: outcome.reason } : {}) };
-  }
-  return { status: "succeeded" };
-}
 
 class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListener {
   readonly harnessId: HarnessId = openCodeHarnessId;
@@ -322,6 +216,8 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
   readonly outputs: AsyncIterable<HarnessOutput>;
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
   readonly #closeTimeoutMs: number;
+  readonly #commandCatalog = new OpenCodeLiveCommandCatalog();
+  readonly #commandDiscoveryTimeoutMs: number;
   #modelCatalog: ReturnType<typeof normalizeOpenCodeModelCatalog>;
   readonly #onClosed: () => void;
   #providerCatalog: OpenCodeProviderCatalog;
@@ -351,6 +247,7 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
     modelCatalog: ReturnType<typeof normalizeOpenCodeModelCatalog>;
     toolOutputLimit: number;
     closeTimeoutMs: number;
+    commandDiscoveryTimeoutMs: number;
     randomUUID(): string;
     executionPolicy: OpenCodeExecutionPolicy;
     permissionMode: OpenCodePermissionMode;
@@ -364,6 +261,7 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
     this.#variant = input.projection.variant;
     this.#toolOutputLimit = input.toolOutputLimit;
     this.#closeTimeoutMs = input.closeTimeoutMs;
+    this.#commandDiscoveryTimeoutMs = input.commandDiscoveryTimeoutMs;
     this.#uuid = input.randomUUID;
     this.#onClosed = input.onClosed;
     this.#connection = input.connection;
@@ -393,7 +291,15 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
       history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
     };
     this.commands = {
-      list: async () => ({ ok: true, value: openCodeCommandCatalog }),
+      staticCatalog: openCodeCommandCatalog,
+      list: async () => {
+        if (this.#phase !== "open")
+          return { ok: false, error: invalidState("OpenCode Session is not open") };
+        const catalog = await this.#refreshCommands();
+        return this.#phase !== "open"
+          ? { ok: false, error: invalidState("OpenCode Session is not open") }
+          : { ok: true, value: catalog };
+      },
       execute: (command) => this.#executeHarnessCommand(command),
     };
     this.outputs = this.#channel.outputs;
@@ -542,6 +448,16 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
     queueMicrotask(() => this.#fault(error));
   }
 
+  #refreshCommands() {
+    return this.#commandCatalog.refresh(
+      {
+        listCommands: () => this.#transport.commands(),
+        ...(this.#transport.skills ? { listSkills: () => this.#transport.skills!() } : {}),
+      },
+      this.#commandDiscoveryTimeoutMs,
+    );
+  }
+
   async #executeHarnessCommand(
     command: HarnessCommandInvocation,
   ): Promise<HarnessResult<HarnessCommandAccepted>> {
@@ -558,7 +474,7 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
         },
       };
     }
-    if (command.commandId === COMPACT_COMMAND_ID) {
+    if (command.commandId === OPENCODE_COMPACT_COMMAND_ID) {
       if (command.arguments && Object.keys(command.arguments).length > 0) {
         return {
           ok: false,
@@ -596,10 +512,59 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
       void this.#refreshProjection(command.turnId);
       return { ok: true, value: { turnId: command.turnId } };
     }
-    return {
-      ok: false,
-      error: unsupported(`OpenCode does not expose Harness command '${command.commandId}'`),
-    };
+    if (!this.#commandCatalog.isLive) await this.#refreshCommands();
+    if (this.#phase !== "open")
+      return { ok: false, error: invalidState("OpenCode Session is not open") };
+    if (this.#active || this.#configuring)
+      return {
+        ok: false,
+        error: {
+          code: "sessionBusy",
+          message: "OpenCode Session already has an active operation",
+          retryable: true,
+        },
+      };
+    const resolved = this.#commandCatalog.resolveCommand(command.commandId);
+    if (!resolved)
+      return {
+        ok: false,
+        error: unsupported(`OpenCode does not expose Harness command '${command.commandId}'`),
+      };
+    const parsedArgs = parseLiveCommandArguments(command.arguments);
+    if (!parsedArgs.ok) return parsedArgs;
+    const active = this.#createActive("command", command.turnId, null);
+    this.#active = active;
+    active.admissionCompleted = true;
+    this.#event({ type: "turn.started", turnId: command.turnId });
+    void this.#transport
+      .executeCommand({
+        sessionID: this.#session.id,
+        command: resolved.name,
+        arguments: parsedArgs.value,
+        ...(this.#model ? { model: this.#model } : {}),
+        ...(this.#variant ? { variant: this.#variant } : {}),
+      })
+      .then((result) => {
+        if (this.#active !== active || active.finished) return;
+        this.#bindUserMessage(active, result.info.parentID);
+        active.assistantMessageIds.add(result.info.id);
+        active.terminalAssistant = result.info;
+        for (const part of result.parts) this.#projectPart(active, part, true);
+        active.nativeCompleted = true;
+        void this.#reconcileAndFinish(active);
+      })
+      .catch((error) => {
+        if (this.#active !== active || active.finished) return;
+        if (active.cancellationRequested) {
+          void this.#reconcileAndFinish(active);
+          return;
+        }
+        this.#completeTurn(active, {
+          status: "failed",
+          error: normalizeError(error, "nativeFailure"),
+        });
+      });
+    return { ok: true, value: { turnId: command.turnId } };
   }
 
   async #cancel(command: TurnCancelCommand): Promise<HarnessResult<TurnCancelAccepted>> {
@@ -1192,7 +1157,10 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
       if (this.#active !== active || status.type !== "idle") return;
       this.#resolveUserMessage(active, messages);
       const lifecycleObserved =
-        active.sawBusy || active.reconciledAfterReconnect || active.cancellationRequested;
+        active.sawBusy ||
+        active.reconciledAfterReconnect ||
+        (active.kind === "command" && active.nativeCompleted) ||
+        active.cancellationRequested;
       if (!lifecycleObserved) return;
       const userIndex = messages.findIndex(({ info }) => info.id === active.userMessageID);
       if (userIndex < 0) {
@@ -1576,6 +1544,7 @@ type OpenCodeInspection =
   | Exclude<HarnessInspection, { status: "ready" }>;
 
 export class OpenCodeAdapter implements HarnessAdapter {
+  readonly liveCommandCatalog = true;
   readonly commandCatalog = openCodeCommandCatalog;
   readonly harnessId: HarnessId = openCodeHarnessId;
   readonly normalizeStoredThinkingOptionId: NonNullable<
@@ -1887,6 +1856,8 @@ export class OpenCodeAdapter implements HarnessAdapter {
         modelCatalog,
         toolOutputLimit: this.#toolOutputLimit,
         closeTimeoutMs: this.#closeTimeoutMs,
+        commandDiscoveryTimeoutMs:
+          this.#options.commandTimeoutMs ?? OPENCODE_COMMAND_DISCOVERY_TIMEOUT_MS,
         randomUUID: this.#uuid,
         executionPolicy,
         permissionMode: permissionModeFromSession(projection.session.permission),

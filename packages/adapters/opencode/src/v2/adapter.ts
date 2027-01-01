@@ -41,6 +41,7 @@ import { V2Session, v2Capabilities } from "./session.js";
 
 export class V2Adapter implements HarnessAdapter {
   readonly harnessId = harnessId;
+  readonly liveCommandCatalog = true;
   readonly commandCatalog = openCodeCommandCatalog;
   readonly normalizeStoredThinkingOptionId: NonNullable<
     HarnessAdapter["normalizeStoredThinkingOptionId"]

@@ -327,6 +327,58 @@ describe("OpenCode SDK transport", () => {
     expect(update).toHaveBeenCalledWith({ sessionID: "session-1", permission: allow });
   });
 
+  it("lists commands and skills and executes native commands through the SDK", async () => {
+    const commandList = vi.fn().mockResolvedValue({
+      data: [{ name: "review", description: "Review diff", template: "$ARGUMENTS", hints: [] }],
+      error: undefined,
+    });
+    const skillList = vi.fn().mockResolvedValue({
+      data: [{ name: "my-skill", description: "Skill", location: "/s", content: "..." }],
+      error: undefined,
+    });
+    const sessionCommand = vi.fn().mockResolvedValue({
+      data: {
+        info: { id: "assistant-1", parentID: "user-1", role: "assistant" },
+        parts: [],
+      },
+      error: undefined,
+    });
+    const connection = {
+      stderrTail: "",
+      client: async () =>
+        clientWith({
+          command: { list: commandList },
+          app: { skills: skillList },
+          session: { command: sessionCommand },
+        }),
+      close: async () => undefined,
+    };
+    const transport = new SdkOpenCodeTransport(connection, "/synthetic", { commandTimeoutMs: 100 });
+
+    await expect(transport.commands()).resolves.toEqual([
+      expect.objectContaining({ name: "review" }),
+    ]);
+    await expect(transport.skills()).resolves.toEqual([
+      expect.objectContaining({ name: "my-skill" }),
+    ]);
+    await expect(
+      transport.executeCommand({
+        sessionID: "session-1",
+        command: "review",
+        arguments: "security",
+        model: { providerID: "provider-1", modelID: "model-1" },
+        variant: "high",
+      }),
+    ).resolves.toMatchObject({ info: { id: "assistant-1", parentID: "user-1" } });
+    expect(sessionCommand).toHaveBeenCalledWith({
+      sessionID: "session-1",
+      command: "review",
+      arguments: "security",
+      model: "provider-1/model-1",
+      variant: "high",
+    });
+  });
+
   it("fails closed when a data-bearing SDK response omits data", async () => {
     const connection = {
       stderrTail: "",

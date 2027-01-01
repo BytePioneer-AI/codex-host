@@ -3,11 +3,6 @@ description: Report an issue in Desktop, Web, Mobile, or Remote connections. · 
 title: "[Bug] "
 labels: [bug]
 body:
-  - type: markdown
-    attributes:
-      value: |
-        Thanks for reporting! Please do not include passwords, tokens, cookies, or private credentials.
-        感谢反馈！请勿粘贴账号密码、Token、Cookie 等私密信息。
   - type: textarea
     id: summary
     attributes:

@@ -38,6 +38,7 @@ import type {
 import type { CommandContribution, CommandDecoration, CommandUiContract } from "./contract.ts";
 import type { CommandDescriptor } from "./directory.ts";
 import { CommandDirectory } from "./directory.ts";
+import { readPersistedCommandCatalog, writePersistedCommandCatalog } from "./persistent-cache.ts";
 import { PopupSelectController } from "./popup.ts";
 import { builtinRowFace, sectionRows } from "./presentation.ts";
 import { builtinCommandName, claimToken } from "./resolution.ts";
@@ -77,6 +78,7 @@ interface LiveState {
   readonly contributions: Map<string, CommandContribution>;
   readonly decorations: Map<string, CommandDecoration>;
   readonly popups: WeakMapWithValues<SessionBinding, PopupSelectController<ClientSessionContext>>;
+  readonly candidateListeners: Map<SessionId, Set<() => void>>;
 }
 
 /** Command surface: session-keyed directory + '/' source + contribution registry + per-session popups. */
@@ -88,6 +90,7 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
     contributions: new Map(),
     decorations: new Map(),
     popups: new WeakMapWithValues(),
+    candidateListeners: new Map(),
   };
   /** `command`-namespace translator (composer refusal notices). */
   private readonly t: TranslateNS<"command">;
@@ -101,23 +104,35 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
     const locale = ctx.get("locale");
     if (locale === undefined) throw new Error("ui-commands: locale service unavailable");
     this.t = locale.bind("command");
-    this.directory = new CommandDirectory(async (sessionId) => {
-      const sessions = this.sessions();
-      if (sessions.subagentAddress(sessionId) !== undefined) return [];
-      if (sessions.binding(sessionId) === undefined) {
-        throw new Error(`command catalog requires a retained session "${sessionId}"`);
-      }
-      return sessions.using(sessionId, { source: "commandCatalog" }, async (reference) => {
-        const state = reference.binding.session.getSnapshot();
-        if (state.openState !== "open") {
-          throw state.openError ?? new Error(`session "${sessionId}" is not open`);
+    this.directory = new CommandDirectory(
+      async (sessionId) => {
+        const sessions = this.sessions();
+        if (sessions.subagentAddress(sessionId) !== undefined) return [];
+        if (sessions.binding(sessionId) === undefined) {
+          throw new Error(`command catalog requires a retained session "${sessionId}"`);
         }
-        const result = await ctx.remote.commands.list(sessionId);
-        if (!result.ok)
-          throw new Error(`command.list failed: ${result.error.code}: ${result.error.message}`);
-        return result.value;
-      });
-    });
+        return sessions.using(sessionId, { source: "commandCatalog" }, async (reference) => {
+          let state = reference.binding.session.getSnapshot();
+          if (state.openState !== "open") {
+            await reference.ready;
+            state = reference.binding.session.getSnapshot();
+          }
+          if (state.openState !== "open") {
+            throw state.openError ?? new Error(`session "${sessionId}" is not open`);
+          }
+          const result = await ctx.remote.commands.list(sessionId);
+          if (!result.ok)
+            throw new Error(`command.list failed: ${result.error.code}: ${result.error.message}`);
+          return result.value;
+        });
+      },
+      {
+        cacheKeyOf: (sessionId) => this.persistentCacheKeyOf(sessionId),
+        readPersisted: readPersistedCommandCatalog,
+        writePersisted: writePersistedCommandCatalog,
+        onChange: (sessionId) => this.notifyCandidatesChanged(sessionId),
+      },
+    );
     const inputTriggers = ctx.get("inputTriggers");
     if (inputTriggers === undefined) throw new Error("ui-commands: slash service unavailable");
     ctx.effect(
@@ -126,6 +141,8 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
           trigger: "/",
           name: "command",
           candidates: (session, req) => this.candidates(session, req),
+          subscribeCandidates: (session, listener) =>
+            this.subscribeCandidates(session.sessionId, listener),
           onPick: (pick) => this.dispatch(pick),
           matchSpace: (session, token) => this.matchSpace(session, token),
           matchEnter: (session, line, signal, envelope) =>
@@ -139,7 +156,7 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
     ctx.remote.$on("commands/change", (sessionId) => {
       if (sessionId === undefined) this.directory.invalidateAll();
       else if (this.sessions().binding(sessionId) !== undefined)
-        this.directory.resetSession(sessionId);
+        this.directory.invalidateSession(sessionId);
     });
     // A preset switch changes which commands one session's agent resolves and
     // registers nothing globally. Drop that key's old composition before
@@ -152,14 +169,21 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
     });
   }
 
+  /** Synchronous fixed local contribution names owned by interface commands. */
+  localReservedNames(session: ClientSessionContext): ReadonlySet<string> {
+    return new Set(
+      [...this.live.contributions.values()]
+        .filter((item) => item.available(session))
+        .map((item) => `/${item.name}`),
+    );
+  }
+
   /** Invocation names owned by interface commands; discovery must not override them. */
   async reservedNames(session: ClientSessionContext): Promise<ReadonlySet<string>> {
     const host = await this.directory.ensureReady(session.sessionId, new AbortController().signal);
     return new Set([
       ...host.map((command) => `/${command.name}`),
-      ...[...this.live.contributions.values()]
-        .filter((item) => item.available(session))
-        .map((item) => `/${item.name}`),
+      ...this.localReservedNames(session),
     ]);
   }
 
@@ -265,15 +289,64 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
   }
 
   /**
-   * Menu candidates: host catalog + contribution availability, built-in rows
-   * localized, then position filtering; sections for an empty query, the
-   * shared name-and-label ranking for a typed one.
+   * Menu candidates: local fixed client contributions render immediately without
+   * waiting on remote session history or command-catalog RPCs; cached host
+   * commands serve immediately (SWR) while refreshing silently in the background.
    */
   private async candidates(
     session: ClientSessionContext,
     req: CandidateRequest,
   ): Promise<readonly InputTriggerCandidate[]> {
-    const list = await this.directory.ensureReady(session.sessionId, req.signal);
+    const snap = this.directory.snapshot(session.sessionId);
+    if (snap.status === "cold" || snap.stale) {
+      this.directory.warm(session.sessionId);
+    }
+
+    const contributionRows: InputTriggerCandidate[] = [];
+    for (const contribution of this.live.contributions.values()) {
+      if (!contribution.available(session)) continue;
+      contributionRows.push({
+        name: contribution.name,
+        ...(contribution.label === undefined ? {} : { label: contribution.label() }),
+        ...(contribution.description === undefined
+          ? {}
+          : { description: contribution.description() }),
+        ...(contribution.icon === undefined ? {} : { icon: contribution.icon }),
+      });
+    }
+
+    let list = snap.commands;
+    if (list === undefined) {
+      const visibleContributions = contributionRows.filter(
+        (c) => req.position === "leading" || c.hint === undefined,
+      );
+      const formattedContributions =
+        req.query === ""
+          ? sectionRows(visibleContributions, this.t)
+          : rankByName(visibleContributions, req.query).map((row) => ({
+              ...row,
+              section: this.t("section.interface"),
+            }));
+      if (formattedContributions.length > 0) {
+        if (req.query === "" && this.directory.status(session.sessionId) === "pending") {
+          return [
+            ...formattedContributions,
+            {
+              name: "__commands_loading__",
+              label: this.t("status.loadingCommands"),
+              showAlias: false,
+              disabledReason: this.t("status.loadingCommands"),
+              busy: true,
+              section: this.t("section.interface"),
+            },
+          ];
+        }
+        return formattedContributions;
+      }
+      if (snap.status === "failed") return [];
+      list = await this.directory.ensureReady(session.sessionId, req.signal);
+    }
+
     const rows: InputTriggerCandidate[] = [];
     const seen = new Set<string>();
     for (const c of list) {
@@ -284,21 +357,11 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
         ...(c.input !== undefined ? { hint: c.input.hint } : {}),
       });
     }
-    for (const contribution of this.live.contributions.values()) {
-      if (!contribution.available(session)) continue;
-      if (seen.has(contribution.name)) {
-        throw new Error(
-          `ui-commands: contribution /${contribution.name} collides with a host command`,
-        );
+    for (const row of contributionRows) {
+      if (seen.has(row.name)) {
+        throw new Error(`ui-commands: contribution /${row.name} collides with a host command`);
       }
-      rows.push({
-        name: contribution.name,
-        ...(contribution.label === undefined ? {} : { label: contribution.label() }),
-        ...(contribution.description === undefined
-          ? {}
-          : { description: contribution.description() }),
-        ...(contribution.icon === undefined ? {} : { icon: contribution.icon }),
-      });
+      rows.push(row);
     }
     const visible = rows.filter((c) => req.position === "leading" || c.hint === undefined);
     return req.query === ""
@@ -307,6 +370,47 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
           ...row,
           section: this.t("section.interface"),
         }));
+  }
+
+  private subscribeCandidates(sessionId: SessionId, listener: () => void): () => void {
+    let set = this.live.candidateListeners.get(sessionId);
+    if (set === undefined) {
+      set = new Set();
+      this.live.candidateListeners.set(sessionId, set);
+    }
+    set.add(listener);
+    return () => {
+      const current = this.live.candidateListeners.get(sessionId);
+      if (current === undefined) return;
+      current.delete(listener);
+      if (current.size === 0) this.live.candidateListeners.delete(sessionId);
+    };
+  }
+
+  private notifyCandidatesChanged(sessionId: SessionId): void {
+    const listeners = this.live.candidateListeners.get(sessionId);
+    if (listeners === undefined) return;
+    for (const listener of [...listeners]) listener();
+  }
+
+  private persistentCacheKeyOf(sessionId: SessionId): string | undefined {
+    const sessions = this.ctx.get("sessions") as ISessions | undefined;
+    const row = sessions?.list?.getSnapshot().byId[sessionId];
+    if (row === undefined) return undefined;
+    const proj = row.projectionValues as
+      | {
+          readonly threadReference?: { readonly hostId?: string | undefined } | undefined;
+          readonly harnessIdentity?: { readonly id?: string | undefined } | undefined;
+          readonly modelSelection?:
+            { readonly next?: { readonly provider?: string | undefined } | undefined } | undefined;
+        }
+      | undefined;
+    const hostId = proj?.threadReference?.hostId ?? "local";
+    const agentId =
+      (row.blank ? proj?.modelSelection?.next?.provider : undefined) ??
+      proj?.harnessIdentity?.id ??
+      "default";
+    return `${hostId}\0${agentId}`;
   }
 
   /** Decision table, menu column: contribution/decorated-host → popup or action; host input → claim; host bare → detached execute. */

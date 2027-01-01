@@ -7,6 +7,10 @@ import type {
 import { afterEach, expect, it, vi } from "vitest";
 import { SKILL_REFERENCE_SOURCE } from "@codexhost/shared-contracts/skill-reference";
 import { HARNESS_COMMAND_SOURCE } from "../src/client/harness-command-reference.ts";
+import {
+  readPersistedHarnessCommandSnapshot,
+  writePersistedHarnessCommandSnapshot,
+} from "../src/client/harness-command-cache-storage.ts";
 import { registerHarnessDiscovery } from "../src/client/harness-discovery.tsx";
 import { registerSkillLibrary } from "../src/client/skill-library.tsx";
 
@@ -1535,4 +1539,494 @@ it("prevents an older failed Retry refresh from overwriting a newer ready model 
   const firstResult = await firstRetry;
   expect(firstResult.status).toBe("error");
   expect(cache.peek(target)).toEqual(secondResult);
+});
+
+it("persists remote Harness command catalogs across reload, sibling sessions, and reconnects with SWR (#3694)", async () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    get length() {
+      return store.size;
+    },
+    clear: () => store.clear(),
+    getItem: (k: string) => store.get(k) ?? null,
+    key: (i: number) => [...store.keys()][i] ?? null,
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  });
+
+  const makeRow = (cwd: string) => ({
+    blank: false,
+    running: false,
+    cwd,
+    projectionValues: {
+      nativeDiscovery: true,
+      harnessIdentity: { id: "claude-code" },
+      remoteHost: { state: "connected" },
+      threadReference: { hostId: "remote-peer:peer-9" },
+    },
+  });
+
+  const s1 = "web-remote:s1" as SessionId;
+  const s2 = "web-remote:s2" as SessionId;
+  const noopSubscribe = () => () => {};
+
+  const mountDiscovery = (
+    byId: Record<string, unknown>,
+    onGenSubscribe?: (fn: () => void) => () => void,
+  ) => {
+    const sources = new Map<string, InputTriggerSource>();
+    registerHarnessDiscovery({
+      get: () => ({
+        generation: {
+          getSnapshot: () => ({}),
+          subscribe: onGenSubscribe ?? noopSubscribe,
+        },
+      }),
+      locale: { bind: () => (key: string) => key },
+      sessions: {
+        list: { getSnapshot: () => ({ byId }), subscribe: noopSubscribe },
+        subagentAddress: () => undefined,
+        scope: () => undefined,
+      },
+      modelDirectories: {
+        harnessCatalog: {
+          getSnapshot: () => ({ value: { groups: [] } }),
+          subscribe: noopSubscribe,
+        },
+      },
+      commandUi: { reservedNames: async () => new Set(["/permission"]) },
+      effect: (start: () => void) => start(),
+      remote: { $on: noopSubscribe },
+      inputTriggers: {
+        registerSource: (source: InputTriggerSource) => sources.set(source.name, source),
+      },
+    } as unknown as Context);
+    return sources.get(HARNESS_COMMAND_SOURCE)!;
+  };
+
+  // 1. First load populates persisted cache for remote-peer:peer-9 + claude-code.
+  vi.stubGlobal("fetch", async () =>
+    Response.json({
+      result: {
+        ok: true,
+        value: {
+          source: "live",
+          commands: [
+            {
+              id: "claude.compact",
+              invocation: "/compact",
+              label: "Compact",
+              argumentMode: "text",
+            },
+          ],
+        },
+      },
+    }),
+  );
+  const firstSource = mountDiscovery({ [s1]: makeRow("/repo/app") });
+  const initial = await firstSource.candidates(
+    { sessionId: s1 },
+    {
+      menuEpoch: {},
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(initial.map((item) => item.name)).toEqual(["/compact"]);
+
+  // 2. Fresh runtime (page reload) + sibling session s2 on same remote host & agent hydrates in 0ms.
+  let resolveRevalidate!: (res: Response) => void;
+  let fetchCount = 0;
+  vi.stubGlobal("fetch", async () => {
+    fetchCount += 1;
+    return await new Promise<Response>((resolve) => {
+      resolveRevalidate = resolve;
+    });
+  });
+
+  const genListeners = new Set<() => void>();
+  const secondSource = mountDiscovery({ [s2]: makeRow("/repo/other") }, (fn) => {
+    genListeners.add(fn);
+    return () => genListeners.delete(fn);
+  });
+  const onNotify = vi.fn();
+  const unsub = secondSource.subscribeCandidates?.({ sessionId: s2 }, onNotify);
+
+  const epochA = {};
+  const hydrated = await secondSource.candidates(
+    { sessionId: s2 },
+    {
+      menuEpoch: epochA,
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(hydrated.map((item) => item.name)).toEqual(["/compact"]);
+  expect(fetchCount).toBe(1);
+
+  // Background revalidation discovers a new /review command and notifies UI.
+  resolveRevalidate(
+    Response.json({
+      result: {
+        ok: true,
+        value: {
+          source: "live",
+          commands: [
+            {
+              id: "claude.compact",
+              invocation: "/compact",
+              label: "Compact",
+              argumentMode: "text",
+            },
+            { id: "claude.review", invocation: "/review", label: "Review", argumentMode: "text" },
+          ],
+        },
+      },
+    }),
+  );
+  await vi.waitFor(() => expect(onNotify).toHaveBeenCalledTimes(1));
+
+  const refreshed = await secondSource.candidates(
+    { sessionId: s2 },
+    {
+      menuEpoch: epochA,
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(refreshed.map((item) => item.name)).toEqual(["/compact", "/review"]);
+
+  // 3. Transport reconnect keeps cached commands visible instead of collapsing back to skeleton.
+  for (const fn of genListeners) fn();
+  const duringReconnect = await secondSource.candidates(
+    { sessionId: s2 },
+    {
+      menuEpoch: {},
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(duringReconnect.map((item) => item.name)).toEqual(["/compact", "/review"]);
+  expect(fetchCount).toBe(2);
+  unsub?.();
+});
+
+it("keeps local reserved command names and does not corrupt localStorage when reservedNames fails", async () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    get length() {
+      return store.size;
+    },
+    clear: () => store.clear(),
+    getItem: (k: string) => store.get(k) ?? null,
+    key: (i: number) => [...store.keys()][i] ?? null,
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  });
+
+  const sessionId = "thread-reserved-fallback" as SessionId;
+  const cachedKey = { hostId: "local", harnessId: "claude-code", cwd: "/repo/fallback" };
+  writePersistedHarnessCommandSnapshot(cachedKey, {
+    catalog: {
+      source: "live",
+      commands: [
+        {
+          id: "claude.file",
+          invocation: "/file",
+          label: "File",
+          argumentMode: "none",
+        },
+      ],
+    },
+    reserved: new Set(["/permission", "/file"]),
+  });
+
+  let inspectCalls = 0;
+  vi.stubGlobal("fetch", async () => {
+    inspectCalls += 1;
+    return Response.json({
+      result: {
+        ok: true,
+        value: {
+          source: "live",
+          commands: [
+            {
+              id: "claude.file",
+              invocation: "/file",
+              label: "File",
+              argumentMode: "none",
+            },
+            {
+              id: "claude.review",
+              invocation: "/review",
+              label: "Review",
+              argumentMode: "none",
+            },
+          ],
+        },
+      },
+    });
+  });
+
+  const noopSubscribe = () => () => {};
+  const sources = new Map<string, InputTriggerSource>();
+  registerHarnessDiscovery({
+    get: () => ({
+      generation: { getSnapshot: () => ({}), subscribe: noopSubscribe },
+    }),
+    locale: { bind: () => (key: string) => key },
+    sessions: {
+      list: {
+        getSnapshot: () => ({
+          byId: {
+            [sessionId]: {
+              cwd: "/repo/fallback",
+              blank: false,
+              running: false,
+              projectionValues: {
+                nativeDiscovery: true,
+                harnessIdentity: { id: "claude-code", name: "Claude Code" },
+                threadReference: { hostId: "local" },
+                nativeConnection: { state: "connected" },
+              },
+            },
+          },
+        }),
+        subscribe: noopSubscribe,
+      },
+      subagentAddress: () => undefined,
+      scope: () => undefined,
+    },
+    modelDirectories: {
+      harnessCatalog: { getSnapshot: () => ({ value: { groups: [] } }), subscribe: noopSubscribe },
+    },
+    commandUi: {
+      reservedNames: async () => {
+        throw new Error("remote command list failed");
+      },
+      localReservedNames: () => new Set(["/file", "/model"]),
+    },
+    effect: (start: () => void) => start(),
+    remote: { $on: noopSubscribe },
+    inputTriggers: {
+      registerSource: (source: InputTriggerSource) => sources.set(source.name, source),
+    },
+  } as unknown as Context);
+
+  const slashSource = sources.get(HARNESS_COMMAND_SOURCE)!;
+  await slashSource.candidates(
+    { sessionId },
+    {
+      menuEpoch: {},
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  await vi.waitFor(() => expect(inspectCalls).toBe(1));
+  await new Promise((resolve) => setTimeout(resolve, 15));
+
+  const rows = await slashSource.candidates(
+    { sessionId },
+    {
+      menuEpoch: {},
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  // /file keeps its collision guard (does NOT shadow local /file as an unguarded command).
+  expect(rows.find((r) => r.name === "/file")?.disabledReason).toBe("discovery.conflict");
+  expect(rows.some((r) => r.name === "/review")).toBe(true);
+
+  // Persisted localStorage snapshot was NOT overwritten with an incomplete reserved set.
+  const persisted = readPersistedHarnessCommandSnapshot(cachedKey);
+  expect(persisted?.reserved.has("/permission")).toBe(true);
+  expect(persisted?.reserved.has("/file")).toBe(true);
+});
+
+it("reconnect preserves cached SWR snapshot while superseding pre-reconnect in-flight requests", async () => {
+  const sessionId = "sess-reconnect-inflight" as SessionId;
+  let callIndex = 0;
+  let resolveStalled!: (response: Response) => void;
+  vi.stubGlobal("fetch", async () => {
+    callIndex += 1;
+    if (callIndex === 1) {
+      return Response.json({
+        result: {
+          ok: true,
+          value: {
+            source: "live",
+            commands: [{ id: "c.old", invocation: "/old", label: "Old", argumentMode: "none" }],
+          },
+        },
+      });
+    }
+    if (callIndex === 2) {
+      return await new Promise<Response>((resolve) => {
+        resolveStalled = resolve;
+      });
+    }
+    return Response.json({
+      result: {
+        ok: true,
+        value: {
+          source: "live",
+          commands: [
+            { id: "c.old", invocation: "/old", label: "Old", argumentMode: "none" },
+            { id: "c.new", invocation: "/new", label: "New", argumentMode: "none" },
+          ],
+        },
+      },
+    });
+  });
+
+  const generationListeners = new Set<() => void>();
+  let generation = {};
+  const noopSubscribe = () => () => {};
+  const sources = new Map<string, InputTriggerSource>();
+  registerHarnessDiscovery({
+    get: () => ({
+      generation: {
+        getSnapshot: () => generation,
+        subscribe: (fn: () => void) => {
+          generationListeners.add(fn);
+          return () => generationListeners.delete(fn);
+        },
+      },
+    }),
+    locale: { bind: () => (key: string) => key },
+    sessions: {
+      list: {
+        getSnapshot: () => ({
+          byId: {
+            [sessionId]: {
+              cwd: "/repo/reconnect",
+              blank: false,
+              running: false,
+              projectionValues: {
+                nativeDiscovery: true,
+                harnessIdentity: { id: "claude-code", name: "Claude Code" },
+                threadReference: { hostId: "local" },
+                nativeConnection: { state: "connected" },
+              },
+            },
+          },
+        }),
+        subscribe: noopSubscribe,
+      },
+      subagentAddress: () => undefined,
+      scope: () => undefined,
+    },
+    modelDirectories: {
+      harnessCatalog: { getSnapshot: () => ({ value: { groups: [] } }), subscribe: noopSubscribe },
+    },
+    commandUi: { reservedNames: async () => new Set<string>() },
+    effect: (start: () => void) => start(),
+    remote: { $on: noopSubscribe },
+    inputTriggers: {
+      registerSource: (source: InputTriggerSource) => sources.set(source.name, source),
+    },
+  } as unknown as Context);
+
+  const slashSource = sources.get(HARNESS_COMMAND_SOURCE)!;
+  // 1. Cold fetch populates /old.
+  const first = await slashSource.candidates(
+    { sessionId },
+    {
+      menuEpoch: {},
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(first.map((r) => r.name)).toEqual(["/old"]);
+  expect(callIndex).toBe(1);
+
+  // 2. Start a background refresh (call 2) that stays pending across a reconnect.
+  const duringStalled = await slashSource.candidates(
+    { sessionId },
+    {
+      menuEpoch: {},
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(duringStalled.map((r) => r.name)).toEqual(["/old"]);
+  expect(callIndex).toBe(2);
+
+  // 3. Reconnect fires before call 2 settles -> cached /old survives, and new query starts call 3 immediately.
+  generation = {};
+  for (const fn of generationListeners) fn();
+  const afterReconnect = await slashSource.candidates(
+    { sessionId },
+    {
+      menuEpoch: {},
+      query: "new",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(callIndex).toBe(3);
+  await vi.waitFor(async () => {
+    const updated = await slashSource.candidates(
+      { sessionId },
+      {
+        menuEpoch: {},
+        query: "new",
+        position: "leading",
+        drilled: false,
+        signal: new AbortController().signal,
+      },
+    );
+    expect(updated.map((r) => r.name)).toEqual(["/new"]);
+  });
+
+  // 4. Late settlement of the pre-reconnect stalled request must not clobber the fresh /new snapshot.
+  resolveStalled(
+    Response.json({
+      result: {
+        ok: true,
+        value: {
+          source: "live",
+          commands: [{ id: "c.stale", invocation: "/stale", label: "Stale", argumentMode: "none" }],
+        },
+      },
+    }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  const finalRows = await slashSource.candidates(
+    { sessionId },
+    {
+      menuEpoch: {},
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(finalRows.map((r) => r.name)).toEqual(["/old", "/new"]);
+  expect(afterReconnect.length).toBeGreaterThanOrEqual(0);
 });

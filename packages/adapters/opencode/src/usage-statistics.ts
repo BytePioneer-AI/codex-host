@@ -46,7 +46,8 @@ async function fingerprint(file: string): Promise<string | null> {
   if (!info?.isFile()) return null;
   // Committed pages may sit in the write-ahead log until a checkpoint.
   const wal = await lstat(`${file}-wal`).catch(() => null);
-  return `${info.ino}:${info.size}:${info.mtimeMs}:${wal ? `${wal.size}:${wal.mtimeMs}` : "-"}`;
+  // The prefix rebuilds cached totals that counted the messages copied by a fork again.
+  return `fork-copies-v1:${info.ino}:${info.size}:${info.mtimeMs}:${wal ? `${wal.size}:${wal.mtimeMs}` : "-"}`;
 }
 
 /**
@@ -55,7 +56,8 @@ async function fingerprint(file: string): Promise<string | null> {
  * and records `migration.v1-v2` completed, after which the old table is not written. Until then
  * the 1.x rows not yet copied are read too. A subagent's work is a session of its own, so its
  * messages are here as well. Title and compaction usage is not a message and is not counted,
- * as in the live meter.
+ * as in the live meter. A fork copies its source's messages under new IDs but keeps their times,
+ * Model and tokens, so each such group counts once, for the oldest message still stored.
  */
 export async function readOpenCodeUsage(file: string): Promise<HarnessUsageEntry[]> {
   const { DatabaseSync } = await import("node:sqlite");
@@ -88,7 +90,9 @@ export async function readOpenCodeUsage(file: string): Promise<HarnessUsageEntry
       }
     }
     const entries = new Map<string, HarnessUsageEntry>();
+    const requests = new Set<string>();
     const add = (message: SessionMessageInfo, createdAtMs: unknown, session: unknown): void => {
+      if (message.type !== "assistant") return;
       let request;
       try {
         request = v2UsageRequest(message, true);
@@ -98,6 +102,10 @@ export async function readOpenCodeUsage(file: string): Promise<HarnessUsageEntry
       const at = nativeTimeMs(createdAtMs);
       const entry = request && at !== null && usageEntryFromRequest(request, at);
       if (entry && !entries.has(entry.id)) {
+        const { id: _id, ...content } = entry;
+        const key = JSON.stringify([content, request?.provider, message.time.completed]);
+        if (requests.has(key)) return;
+        requests.add(key);
         const sessionId = typeof session === "string" ? session : undefined;
         entries.set(
           entry.id,
@@ -111,7 +119,9 @@ export async function readOpenCodeUsage(file: string): Promise<HarnessUsageEntry
     };
     if (tables.has("session_message")) {
       for (const row of database
-        .prepare("SELECT id, session_id, data FROM session_message WHERE type = 'assistant'")
+        .prepare(
+          "SELECT id, session_id, data FROM session_message WHERE type = 'assistant' ORDER BY id",
+        )
         .iterate()) {
         const data = parseRowData(row.data);
         if (!isRecord(data)) continue;
@@ -130,7 +140,9 @@ export async function readOpenCodeUsage(file: string): Promise<HarnessUsageEntry
         ),
       );
     if (tables.has("message") && !migrated) {
-      for (const row of database.prepare("SELECT id, session_id, data FROM message").iterate()) {
+      for (const row of database
+        .prepare("SELECT id, session_id, data FROM message ORDER BY id")
+        .iterate()) {
         const data = parseRowData(row.data);
         if (!isRecord(data) || data.role !== "assistant" || typeof data.modelID !== "string") {
           continue;

@@ -7,7 +7,7 @@ import {
   MagnifierZoomOutIcon,
   MaximizeIcon,
 } from "@solar-icons/react/linear";
-import { renderMermaid } from "./mermaid.ts";
+import { getCachedMermaid, renderMermaid } from "./mermaid.ts";
 import type { MermaidImage } from "./mermaid.ts";
 import {
   DiagramViewer,
@@ -20,10 +20,12 @@ import { Tooltip } from "../Tooltip.tsx";
 import css from "./MermaidBlock.module.css";
 
 const MERMAID_LOAD_MARGIN_PX = 600;
+const MERMAID_SCROLL_ROOT_SELECTOR =
+  "[data-conversation-scroll], [data-group-timeline-scroll], [data-textpreview-body], [data-textpreview-split-preview]";
 
 interface SharedMermaidViewportObserver {
   readonly observer: IntersectionObserver;
-  readonly callbacks: Map<Element, () => void>;
+  readonly callbacks: Map<Element, (visible: boolean) => void>;
 }
 
 const mermaidObserversByRoot = new WeakMap<Element, SharedMermaidViewportObserver>();
@@ -54,35 +56,35 @@ function registerPrintActivator(activate: () => void): () => void {
   };
 }
 
-function observeMermaidNearViewport(element: Element, onVisible: () => void): () => void {
+function releaseSharedObserver(root: Element | null, shared: SharedMermaidViewportObserver): void {
+  if (shared.callbacks.size !== 0) return;
+  shared.observer.disconnect();
+  if (root !== null) {
+    if (mermaidObserversByRoot.get(root) === shared) {
+      mermaidObserversByRoot.delete(root);
+    }
+  } else if (viewportMermaidObserver === shared) {
+    viewportMermaidObserver = null;
+  }
+}
+
+function observeMermaidNearViewport(
+  element: Element,
+  onVisibilityChange: (visible: boolean) => void,
+  onForcePrint: () => void,
+): () => void {
   if (typeof IntersectionObserver === "undefined") {
-    onVisible();
+    onVisibilityChange(true);
     return () => {};
   }
-  const root = element.closest("[data-conversation-scroll], [data-group-timeline-scroll]");
+  const root = element.closest(MERMAID_SCROLL_ROOT_SELECTOR);
   let shared = root !== null ? mermaidObserversByRoot.get(root) : viewportMermaidObserver;
   if (shared === undefined || shared === null) {
-    const callbacks = new Map<Element, () => void>();
+    const callbacks = new Map<Element, (visible: boolean) => void>();
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
-          const callback = callbacks.get(entry.target);
-          if (callback !== undefined) {
-            callbacks.delete(entry.target);
-            observer.unobserve(entry.target);
-            callback();
-          }
-        }
-        if (callbacks.size === 0) {
-          observer.disconnect();
-          if (root !== null) {
-            if (mermaidObserversByRoot.get(root)?.observer === observer) {
-              mermaidObserversByRoot.delete(root);
-            }
-          } else if (viewportMermaidObserver?.observer === observer) {
-            viewportMermaidObserver = null;
-          }
+          callbacks.get(entry.target)?.(entry.isIntersecting);
         }
       },
       { root, rootMargin: `${MERMAID_LOAD_MARGIN_PX}px 0px` },
@@ -92,43 +94,20 @@ function observeMermaidNearViewport(element: Element, onVisible: () => void): ()
     else viewportMermaidObserver = shared;
   }
   const activeShared = shared;
-  let triggered = false;
-  const trigger = (): void => {
-    if (triggered) return;
-    triggered = true;
+  const unregPrint = registerPrintActivator(() => {
     activeShared.callbacks.delete(element);
     activeShared.observer.unobserve(element);
     unregPrint();
-    if (activeShared.callbacks.size === 0) {
-      activeShared.observer.disconnect();
-      if (root !== null) {
-        if (mermaidObserversByRoot.get(root) === activeShared) {
-          mermaidObserversByRoot.delete(root);
-        }
-      } else if (viewportMermaidObserver === activeShared) {
-        viewportMermaidObserver = null;
-      }
-    }
-    onVisible();
-  };
-  const unregPrint = registerPrintActivator(trigger);
-  activeShared.callbacks.set(element, trigger);
+    releaseSharedObserver(root, activeShared);
+    onForcePrint();
+  });
+  activeShared.callbacks.set(element, onVisibilityChange);
   activeShared.observer.observe(element);
   return () => {
-    triggered = true;
     unregPrint();
     activeShared.callbacks.delete(element);
     activeShared.observer.unobserve(element);
-    if (activeShared.callbacks.size === 0) {
-      activeShared.observer.disconnect();
-      if (root !== null) {
-        if (mermaidObserversByRoot.get(root) === activeShared) {
-          mermaidObserversByRoot.delete(root);
-        }
-      } else if (viewportMermaidObserver === activeShared) {
-        viewportMermaidObserver = null;
-      }
-    }
+    releaseSharedObserver(root, activeShared);
   };
 }
 
@@ -193,73 +172,97 @@ export function MermaidBlock({
   readonly children: ReactNode;
 }): ReactNode {
   const gateRef = useRef<HTMLDivElement | null>(null);
+  const [dark, setDark] = useState(readDarkTheme);
+  const [result, setResult] = useState<
+    { code: string; dark: boolean; image?: MermaidImage } | undefined
+  >(() => {
+    const cached = getCachedMermaid(code, dark);
+    return cached === undefined ? undefined : { code, dark, image: cached };
+  });
   const [nearViewport, setNearViewport] = useState(
     () => typeof IntersectionObserver === "undefined",
   );
+  const [forcePrint, setForcePrint] = useState(false);
+
+  const cachedForCurrent = getCachedMermaid(code, dark);
+  const current =
+    result?.code === code && result.dark === dark
+      ? result
+      : cachedForCurrent !== undefined
+        ? { code, dark, image: cachedForCurrent }
+        : undefined;
+  const hasImage = current?.image !== undefined;
+  const active = hasImage || nearViewport || forcePrint;
+
   const [expanded, setExpanded] = useState(false);
-  const [dark, setDark] = useState(readDarkTheme);
-  const [result, setResult] = useState<{
-    code: string;
-    dark: boolean;
-    image?: MermaidImage;
-  }>();
 
   useEffect(() => {
-    if (nearViewport) return;
+    if (hasImage || forcePrint) return;
     const element = gateRef.current;
     if (element === null) return;
-    return observeMermaidNearViewport(element, () => {
-      setDark(readDarkTheme());
-      setNearViewport(true);
-    });
-  }, [nearViewport]);
+    return observeMermaidNearViewport(
+      element,
+      (visible) => {
+        if (visible) setDark(readDarkTheme());
+        setNearViewport(visible);
+      },
+      () => {
+        setDark(readDarkTheme());
+        setForcePrint(true);
+      },
+    );
+  }, [hasImage, forcePrint]);
 
   useEffect(() => {
-    if (!nearViewport) return;
+    if (!active) return;
     setDark(readDarkTheme());
     return subscribeDarkTheme(setDark);
-  }, [nearViewport]);
+  }, [active]);
 
   useEffect(() => {
-    if (!nearViewport) return;
-    let active = true;
+    if (!active) return;
     // Match Mermaid's text budget before importing the renderer or building its DOM.
     if (code.length > 50_000) {
       setResult({ code, dark });
       return;
     }
-    void renderMermaid(code, dark).then(
+    const cached = getCachedMermaid(code, dark);
+    if (cached !== undefined) {
+      setResult((prev) =>
+        prev?.code === code && prev.dark === dark && prev.image === cached
+          ? prev
+          : { code, dark, image: cached },
+      );
+      return;
+    }
+    const controller = new AbortController();
+    void renderMermaid(code, dark, { signal: controller.signal }).then(
       (image) => {
-        if (active) setResult({ code, dark, image });
+        if (!controller.signal.aborted) setResult({ code, dark, image });
       },
       () => {
-        if (active) setResult({ code, dark });
+        if (!controller.signal.aborted) setResult({ code, dark });
       },
     );
     return () => {
-      active = false;
+      controller.abort();
     };
-  }, [code, dark, nearViewport]);
+  }, [code, dark, active]);
 
-  if (!nearViewport) {
-    return (
-      <div ref={gateRef} className={css.fallback} data-mermaid-pending="">
-        {children}
-      </div>
-    );
-  }
-
-  const current = result?.code === code && result.dark === dark ? result : undefined;
   if (current?.image === undefined) {
     return (
-      <>
+      <div
+        ref={gateRef}
+        className={css.fallback}
+        data-mermaid-pending={current === undefined ? "" : undefined}
+      >
         {current !== undefined && (
           <div className={css.error} role="status">
             {labels.failed}
           </div>
         )}
         {children}
-      </>
+      </div>
     );
   }
   const { image } = current;

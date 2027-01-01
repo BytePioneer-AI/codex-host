@@ -197,8 +197,11 @@
   }
 
   .choice {
+    /* Keep the corners tappable when a secondary language narrows the first choice. */
+    min-width: 44px;
     min-height: 44px;
     margin-block: -7px;
+    border-radius: 0;
   }
 }
 

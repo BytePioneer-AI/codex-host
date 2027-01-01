@@ -345,8 +345,34 @@
 }
 
 @media (pointer: coarse) {
-  .modeButton,
-  .pillButton,
+  .segmented {
+    margin-block: 7px;
+  }
+
+  .modeButton {
+    position: relative;
+    min-width: 44px;
+    height: 30px;
+  }
+
+  .pillButton {
+    position: relative;
+    min-width: 44px;
+    height: 34px;
+    margin-block: 5px;
+  }
+
+  .modeButton::after,
+  .pillButton::after {
+    content: "";
+    position: absolute;
+    inset: -7px 0;
+  }
+
+  .pillButton::after {
+    inset: -6px -1px;
+  }
+
   .branchItem,
   .secondaryBtn,
   .primaryBtn {

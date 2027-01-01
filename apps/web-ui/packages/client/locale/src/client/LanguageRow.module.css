@@ -30,8 +30,24 @@
 }
 
 @media (pointer: coarse) {
-  .moreTrigger {
+  /* Match the 34px language picker without shrinking the menu anchor. */
+  .controls .moreTrigger {
+    position: relative;
+    isolation: isolate;
     height: 44px;
     min-height: 44px;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .moreTrigger::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 5px 0;
+    border-radius: inherit;
+    background: var(--dsw-alias-settings-control-fill);
+    box-shadow: var(--dsw-elevation-settings-control);
+    pointer-events: none;
   }
 }

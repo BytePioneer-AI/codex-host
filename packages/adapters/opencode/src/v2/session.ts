@@ -30,6 +30,7 @@ import {
   type HostItem,
   type HostTurnSnapshot,
   type HostItemSnapshot,
+  type HostItemOutcome,
   type HarnessExecutionPolicy,
   type HarnessCommandAccepted,
   type HarnessCommandCapability,
@@ -76,7 +77,7 @@ import {
 interface ActiveTurn {
   turnId: HostTurnId;
   admitted: boolean;
-  executionEnded?: boolean;
+  executionOutcome?: HostItemOutcome;
   kind: "prompt" | "compact" | "command";
   baseline: Set<string>;
   live: Map<string, HostItem>;
@@ -466,6 +467,11 @@ export class V2Session implements HarnessSession {
         this.limit,
         this.models.index,
       );
+      if (mode.kind === "command" && before.turns.some((t) => t.outcome.status === "unknown"))
+        throw new V2RequestError(
+          "Cannot run OpenCode command while an earlier native Turn has no durable terminal",
+          "invalidState",
+        );
       active.baseline = new Set(before.turns.map((t) => t.nativeTurnRef.nativeTurnKey));
       attempted = true;
       if (mode.kind === "compact") await this.client.session.compact({ sessionID: this.info.id });
@@ -512,7 +518,7 @@ export class V2Session implements HarnessSession {
     const active = this.#active;
     // A wake can start streaming before reconciliation reads the previous durable idle.
     if (event.type === "session.execution.started") {
-      this.#backgroundRunning = !active || active.executionEnded === true;
+      this.#backgroundRunning = !active || active.executionOutcome !== undefined;
     } else if (
       event.type === "session.execution.succeeded" ||
       event.type === "session.execution.failed" ||
@@ -520,11 +526,29 @@ export class V2Session implements HarnessSession {
     ) {
       this.#backgroundRunning = false;
       if (active) {
-        active.executionEnded = true;
+        if (!active.executionOutcome) {
+          active.executionOutcome =
+            event.type === "session.execution.succeeded"
+              ? { status: "succeeded" }
+              : event.type === "session.execution.failed"
+                ? {
+                    status: "failed",
+                    error: failure(
+                      typeof event.data.error?.message === "string" &&
+                        event.data.error.message.trim()
+                        ? event.data.error.message
+                        : "OpenCode v2 execution failed",
+                    ),
+                  }
+                : {
+                    status: "cancelled",
+                    ...(event.data.reason ? { reason: event.data.reason } : {}),
+                  };
+        }
         void this.#refresh();
       }
     }
-    if (!active || active.executionEnded) {
+    if (!active || active.executionOutcome) {
       return;
     }
     if (
@@ -694,10 +718,10 @@ export class V2Session implements HarnessSession {
       }
     } else if (
       active.kind === "command" &&
-      active.executionEnded &&
+      active.executionOutcome &&
       !(await this.client.session.active())[info.id]
     ) {
-      if (this.#active === active) this.#finishEphemeralCommand(active);
+      if (this.#active === active) this.#finishEphemeralCommand(active, active.executionOutcome);
       return;
     }
     const [permissions, forms] = await Promise.all([
@@ -806,21 +830,21 @@ export class V2Session implements HarnessSession {
     active.resolve();
   }
 
-  #finishEphemeralCommand(active: ActiveTurn) {
+  #finishEphemeralCommand(active: ActiveTurn, outcome: HostItemOutcome) {
     if (this.#active !== active) return;
     for (const id of active.interactions.keys()) this.#closeInteraction(active, id, "cancelled");
     for (const item of active.live.values())
       this.#emit({
         type: "item.completed",
         turnId: active.turnId,
-        snapshot: { item, outcome: { status: "succeeded" } },
+        snapshot: { item, outcome },
       });
     this.#active = undefined;
     this.#emit({
       type: "turn.completed",
       turnId: active.turnId,
       ephemeral: true,
-      outcome: { status: "succeeded" },
+      outcome,
     });
     active.resolve();
   }

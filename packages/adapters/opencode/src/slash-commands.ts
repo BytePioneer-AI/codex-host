@@ -86,7 +86,8 @@ export class OpenCodeLiveCommandCatalog {
       if (entry.source === "skill") continue;
       if (typeof entry.name !== "string") continue;
       const name = normalizeCommandName(entry.name);
-      if (!name || /\s/u.test(name) || skills.has(name)) continue;
+      if (!name || /\s/u.test(name)) continue;
+      if (entry.source === undefined && skills.has(name)) continue;
       filtered.push({
         name,
         ...(typeof entry.description === "string" && entry.description.trim()

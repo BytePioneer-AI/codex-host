@@ -1620,6 +1620,86 @@ describe("OpenCode v2 Session lifecycle", () => {
       event: { turnId: "cmd-turn-2", ephemeral: true, outcome: { status: "succeeded" } },
     });
 
+    // Ephemeral command preserves failed outcome error and completes live items with the same failure.
+    const failedResult = await f.session.commands.execute({
+      commandId: "opencode.slash.review",
+      turnId: hostTurnIdSchema.parse("cmd-turn-failed"),
+    });
+    expect(failedResult).toEqual({ ok: true, value: { turnId: "cmd-turn-failed" } });
+    f.emit("session.step.started", { assistantMessageID: "cmd-fail-assistant" });
+    f.emit("session.text.delta", {
+      assistantMessageID: "cmd-fail-assistant",
+      ordinal: 0,
+      delta: "partial failure",
+    });
+    await vi.waitFor(() => expect(JSON.stringify(f.events)).toContain("partial failure"));
+    f.emit("session.execution.failed", { error: { type: "command", message: "command exploded" } });
+    await vi.waitFor(() => expect(f.completed()).toHaveLength(3));
+    expect(f.completed()[2]).toMatchObject({
+      event: {
+        turnId: "cmd-turn-failed",
+        ephemeral: true,
+        outcome: {
+          status: "failed",
+          error: { code: "nativeFailure", message: "command exploded", retryable: true },
+        },
+      },
+    });
+    expect(f.events).toContainEqual(
+      expect.objectContaining({
+        kind: "event",
+        event: expect.objectContaining({
+          type: "item.completed",
+          turnId: "cmd-turn-failed",
+          snapshot: expect.objectContaining({
+            outcome: {
+              status: "failed",
+              error: { code: "nativeFailure", message: "command exploded", retryable: true },
+            },
+          }),
+        }),
+      }),
+    );
+
+    // Ephemeral command preserves interrupted reason on cancellation.
+    const interruptedResult = await f.session.commands.execute({
+      commandId: "opencode.slash.review",
+      turnId: hostTurnIdSchema.parse("cmd-turn-interrupted"),
+    });
+    expect(interruptedResult).toEqual({ ok: true, value: { turnId: "cmd-turn-interrupted" } });
+    f.emit("session.execution.interrupted", { reason: "user" });
+    await vi.waitFor(() => expect(f.completed()).toHaveLength(4));
+    expect(f.completed()[3]).toMatchObject({
+      event: {
+        turnId: "cmd-turn-interrupted",
+        ephemeral: true,
+        outcome: { status: "cancelled", reason: "user" },
+      },
+    });
+
+    // Reject slash command when history contains an earlier native Turn without a durable terminal.
+    const fUnknown = fixture({ ...info, id: "session-unknown" });
+    fUnknown.commandList.mockResolvedValue({
+      location: { directory: info.location.directory },
+      data: [{ name: "review", description: "Review code" }],
+    });
+    fUnknown.messages.push(user("prior-open", "prior-turn"));
+    await fUnknown.start();
+    const unknownListed = await fUnknown.session.commands.list();
+    expect(unknownListed.ok).toBe(true);
+    const commandCallsBefore = fUnknown.command.mock.calls.length;
+    const interruptCallsBefore = fUnknown.interrupt.mock.calls.length;
+    const rejected = await fUnknown.session.commands.execute({
+      commandId: "opencode.slash.review",
+      turnId: hostTurnIdSchema.parse("cmd-turn-unknown"),
+    });
+    expect(rejected).toMatchObject({
+      ok: false,
+      error: { code: "invalidState", retryable: false },
+    });
+    expect(fUnknown.command).toHaveBeenCalledTimes(commandCallsBefore);
+    expect(fUnknown.interrupt).toHaveBeenCalledTimes(interruptCallsBefore);
+
     // Discovery error degrades smoothly back to static catalog.
     f.commandList.mockRejectedValueOnce(new Error("rpc failure"));
     const afterError = await f.session.commands.list();

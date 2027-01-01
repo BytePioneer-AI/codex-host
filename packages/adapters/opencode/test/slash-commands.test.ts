@@ -48,9 +48,11 @@ describe("OpenCode live slash command catalog", () => {
         { name: "hooks-edit", description: "Hook management" },
         { name: "frontend-design", description: "Skill via source", source: "skill" },
         { name: "code-review", description: "Skill via skill list" },
+        { name: "deploy", description: "Explicit command sharing skill name", source: "command" },
+        { name: "mcp-tool", description: "MCP command sharing skill name", source: "mcp" },
         { name: "has space", description: "Invalid token" },
       ],
-      ["/code-review"],
+      ["/code-review", "deploy", "mcp-tool"],
     );
 
     expect(updated.source).toBe("live");
@@ -60,8 +62,12 @@ describe("OpenCode live slash command catalog", () => {
       [OPENCODE_COMPACT_COMMAND_ID, "/compact", "none"],
       ["opencode.slash.review", "/review", "text"],
       ["opencode.slash.deploy-check", "/deploy-check", "text"],
+      ["opencode.slash.deploy", "/deploy", "text"],
+      ["opencode.slash.mcp-tool", "/mcp-tool", "text"],
     ]);
     expect(catalog.resolveCommand("opencode.slash.review")).toEqual({ name: "review" });
+    expect(catalog.resolveCommand("opencode.slash.deploy")).toEqual({ name: "deploy" });
+    expect(catalog.resolveCommand("opencode.slash.mcp-tool")).toEqual({ name: "mcp-tool" });
     expect(catalog.resolveCommand("opencode.slash.frontend-design")).toBeNull();
     expect(catalog.resolveCommand("opencode.slash.code-review")).toBeNull();
     expect(catalog.resolveCommand("opencode.slash.clear")).toBeNull();

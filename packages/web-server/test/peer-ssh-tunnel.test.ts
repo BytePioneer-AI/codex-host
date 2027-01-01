@@ -1433,13 +1433,27 @@ it("updates SSH peer metadata without reconnecting, edits SSH config preserving 
   const handshakesBeforeRename = handshakeCalls;
   const spawnsBeforeRename = tunnelSpawnCalls;
 
-  // 2. Metadata-only update (name + color) must NOT reconnect SSH.
+  // 2. Metadata-only updates, including local notification grants, must NOT reconnect SSH.
   const renamed = await rpc.dispatch(
     c.REMOTE_PEERS_METHODS.update,
-    { args: { peerId: originalPeerId, name: "GPU A Renamed", color: "purple" } },
-    authCtx,
+    {
+      args: {
+        peerId: originalPeerId,
+        name: "GPU A Renamed",
+        color: "purple",
+        extensionNotifications: true,
+      },
+    },
+    { local: true, credential: "local", release() {} },
+    undefined,
+    false,
+    undefined,
+    undefined,
+    true,
   );
   assert.equal(renamed.ok, true);
+  const originalGrant = manager.extensionNotificationGrant(originalHostId);
+  assert.ok(originalGrant);
   assert.equal(handshakeCalls, handshakesBeforeRename);
   assert.equal(tunnelSpawnCalls, spawnsBeforeRename);
 
@@ -1461,6 +1475,7 @@ it("updates SSH peer metadata without reconnecting, edits SSH config preserving 
   const afterFailRecord = store.load().find((r) => r.peerId === originalPeerId);
   assert.equal(afterFailRecord?.origin, "ssh://alice@host-a.internal:2222");
   assert.equal(afterFailRecord?.sshKeyPath, firstKeyPath);
+  assert.equal(manager.extensionNotificationGrant(originalHostId), originalGrant);
 
   // 4. Duplicate origin conflict rolls back cleanly without deleting original key.
   const conflictEdit = await rpc.dispatch(
@@ -1502,6 +1517,8 @@ it("updates SSH peer metadata without reconnecting, edits SSH config preserving 
   assert.equal(updatedSummary.peerId, originalPeerId);
   assert.equal(updatedSummary.hostId, originalHostId);
   assert.equal(updatedSummary.origin, "ssh://host-b.internal:22");
+  assert.equal(updatedSummary.extensionNotifications, false);
+  assert.equal(manager.extensionNotificationGrant(originalHostId), undefined);
   assert.equal(updatedSummary.ssh?.host, "host-b.internal");
   assert.equal(updatedSummary.ssh?.port, undefined);
   assert.equal(updatedSummary.ssh?.user, undefined);

@@ -126,6 +126,7 @@ export type RemotePeerEditableSsh = z.infer<typeof remotePeerEditableSshSchema>;
 
 export const remotePeerEditableResultSchema = z.object({
   peerId: remotePeerIdSchema,
+  extensionNotifications: z.boolean().optional(),
   transportKind: remotePeerTransportKindSchema,
   connectionUrl: z.string().min(1).max(4096).optional(),
   origin: z.string().min(1).max(2048).optional(),
@@ -261,6 +262,7 @@ export const remotePeerSummarySchema = z.object({
   relayV2: remotePeerRelayV2ConfigSchema.optional(),
   encrypted: z.boolean(),
   enabled: z.boolean(),
+  extensionNotifications: z.boolean().optional(),
   state: remotePeerStateSchema,
   supportsPeerPairing: z.boolean().optional(),
   supportsSshPeerPairing: z.boolean().optional(),
@@ -544,6 +546,7 @@ export type RemotePeerBindAccountResult = z.infer<typeof remotePeerBindAccountRe
 
 export const remotePeerUpdateParamsSchema = z.object({
   peerId: remotePeerIdSchema,
+  extensionNotifications: z.boolean().optional(),
   name: z.string().trim().min(1).max(120).optional(),
   color: remotePeerColorSchema.nullable().optional(),
   connectionUrl: z.string().min(1).max(4096).optional(),

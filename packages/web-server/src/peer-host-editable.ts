@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as c from "@codexhost/shared-contracts";
 import type { PeerHostClient } from "./peer-host-client.ts";
+import { updatePeerNotificationGrant } from "./peer-host-grants.ts";
 import {
   classifyPeerTransport,
   formatSshPeerOrigin,
@@ -56,6 +57,11 @@ export function buildEditablePeerResult(
   record: PeerRecord,
   options: BuildEditablePeerOptions = {},
 ): c.RemotePeerEditableResult {
+  const { peerId, extensionNotifications } = record;
+  const metadata = {
+    peerId,
+    ...(extensionNotifications !== undefined ? { extensionNotifications } : {}),
+  };
   if (isSshPeerRecord(record)) {
     if (!record.ssh) {
       throw new RpcError("remote/ssh-invalid-config", "SSH peer is missing SSH configuration");
@@ -65,7 +71,7 @@ export function buildEditablePeerResult(
       managedIdentityFile !== undefined && record.ssh.identityFile === managedIdentityFile;
     const customIdentityFile = isManagedKeyActive ? undefined : record.ssh.identityFile;
     return c.remotePeerEditableResultSchema.parse({
-      peerId: record.peerId,
+      ...metadata,
       transportKind: "ssh",
       ssh: {
         host: record.ssh.host,
@@ -95,7 +101,7 @@ export function buildEditablePeerResult(
       ...(officialNodeUrls && officialNodeUrls.length > 0 ? { officialNodeUrls } : {}),
     });
     return c.remotePeerEditableResultSchema.parse({
-      peerId: record.peerId,
+      ...metadata,
       transportKind: "relay-v2",
       connectionUrl,
       origin: record.origin,
@@ -108,7 +114,7 @@ export function buildEditablePeerResult(
   const connectionUrl = `${normalizedOrigin}/#token=${encodeURIComponent(record.token)}`;
   const { transportKind } = classifyPeerTransport(record.origin);
   return c.remotePeerEditableResultSchema.parse({
-    peerId: record.peerId,
+    ...metadata,
     transportKind,
     connectionUrl,
     origin: normalizedOrigin,
@@ -295,14 +301,20 @@ export async function executeSshPeerUpdate(
   const nextName = params.name ?? old.name;
 
   if (!resolved.hasConnectionChange) {
-    if (nextEnabled === false) deps.clearUpgrade(peerId);
-    deps.bumpAndCancelReconnect(peerId);
     const record: PeerRecord = {
       ...old,
       enabled: nextEnabled,
       name: nextName,
       updatedAt: new Date().toISOString(),
     };
+    updatePeerNotificationGrant(
+      old,
+      record,
+      deps.peerNodeId(client),
+      params.extensionNotifications,
+    );
+    if (nextEnabled === false) deps.clearUpgrade(peerId);
+    deps.bumpAndCancelReconnect(peerId);
     deps.applyLocalRename?.(record, old.name, params.name, client.manifest);
     if (nextColor !== undefined) {
       record.color = nextColor;
@@ -355,6 +367,7 @@ export async function executeSshPeerUpdate(
     }
     delete record.sshIntroduced;
 
+    updatePeerNotificationGrant(old, record, undefined, params.extensionNotifications);
     deps.assertUniquePeer(record.origin, peerId, record.nodeId);
     deps.saveRecord(peerId, record);
     const next = deps.install(record);
@@ -459,6 +472,12 @@ export async function executeSshPeerUpdate(
     await candidateClient.probe(deps.signal);
     deps.signal?.throwIfAborted();
     record.nodeId = candidateClient.manifest?.nodeId ?? record.nodeId;
+    updatePeerNotificationGrant(
+      old,
+      record,
+      candidateClient.manifest?.nodeId,
+      params.extensionNotifications,
+    );
     deps.applyLocalRename?.(
       record,
       old.name,

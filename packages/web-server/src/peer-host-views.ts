@@ -7,6 +7,33 @@ import type { PeerHostClient } from "./peer-host-client.ts";
 import type { RemoteSchedulePeer } from "./schedules.ts";
 import type { UiCardsPeerChangeEvent } from "./ui-cards-rpc.ts";
 
+const MAX_LINKED_PEER_IDS = 128;
+
+export function buildPeerSummary(
+  client: PeerHostClient,
+  peers: Iterable<PeerHostClient>,
+  upgrade: c.RemotePeerUpgradeState | undefined,
+): c.RemotePeerSummary {
+  const summary = client.summary();
+  if (client.record.extensionNotifications !== undefined) {
+    summary.extensionNotifications = client.record.extensionNotifications;
+  }
+  if (upgrade !== undefined) summary.upgrade = upgrade;
+  const peerNodes = client.manifest?.peerNodes;
+  if (peerNodes === undefined) return summary;
+  const remoteNodeIds = new Set(Object.values(peerNodes));
+  const linkedPeerIds: string[] = [];
+  for (const other of peers) {
+    if (linkedPeerIds.length >= MAX_LINKED_PEER_IDS) break;
+    if (other.record.peerId === client.record.peerId) continue;
+    const otherNodeId = other.manifest?.nodeId ?? other.record.nodeId;
+    if (otherNodeId !== undefined && remoteNodeIds.has(otherNodeId)) {
+      linkedPeerIds.push(other.record.peerId);
+    }
+  }
+  return { ...summary, linkedPeerIds };
+}
+
 export function buildPeerEventStreamQuery(
   cursor?: { readonly epoch: string; readonly sequence: number } | undefined,
 ): URLSearchParams {

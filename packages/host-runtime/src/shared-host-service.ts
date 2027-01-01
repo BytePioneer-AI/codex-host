@@ -380,6 +380,7 @@ export async function runSharedHostService(
               sharedHostDesktop(desktopOptions, streams, request),
             target: {
               clientEvents: host.clientEvents,
+              publishPeerNotification: (event) => host.publishPeerNotification(event),
               handleClientRequest: (method, params, requestOptions) =>
                 host.handleClientRequest(method, params, requestOptions),
               clientSnapshot: (id, snapshotOptions) => host.clientSnapshot(id, snapshotOptions),

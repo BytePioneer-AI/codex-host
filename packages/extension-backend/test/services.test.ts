@@ -286,9 +286,9 @@ it("gates notification subscriptions on manifest permission and isolates failing
     const events = [];
     let stopSecond;
     ctx.handle('state', () => ({ supported: ctx.notifications !== undefined }));
-    ctx.handle('denied', () => {
+    ctx.handle('denied', (options) => {
       try {
-        ctx.notifications.subscribe(() => {});
+        ctx.notifications.subscribe(() => {}, options);
         return 'accepted';
       } catch (error) {
         return error instanceof Error ? error.message : String(error);
@@ -307,10 +307,10 @@ it("gates notification subscriptions on manifest permission and isolates failing
     ctx.handle('subscribe-async', () => {
       ctx.notifications.subscribe(async () => {
         throw new Error('async listener failed');
-      });
+      }, { includeRemote: true });
     });
-    ctx.handle('raw', ({ watchId }) => {
-      process.send(JSON.stringify({ settings: { op: 'watchNotifications', watchId } }));
+    ctx.handle('raw', ({ watchId, includeRemote }) => {
+      process.send(JSON.stringify({ settings: { op: 'watchNotifications', watchId, includeRemote } }));
       return true;
     });
     ctx.handle('events', () => events);
@@ -377,6 +377,24 @@ it("gates notification subscriptions on manifest permission and isolates failing
     // An async listener's rejection recycles only its own subscription; the backend survives.
     await backend.invoke("subscribe-async", null);
     await expect.poll(() => listeners.length).toBe(3);
+    const sourceHostId = "remote-peer:sample";
+    const peerEvent = {
+      sourceHostId,
+      threadId:
+        "web-remote:" + Buffer.from(JSON.stringify([sourceHostId, "thread"])).toString("base64url"),
+      key: "0".repeat(32),
+      kind: "completed",
+      epoch: "fccdc50f-4cdb-4d43-8867-cc0c45cdb8f7",
+      revision: 1,
+      timestamp: 123,
+    };
+    // Even if a source broadcasts all events, IPC must preserve the per-listener opt-in
+    // and reject fields reserved for local notifications.
+    diagnoseRecoverable.mockClear();
+    listeners[1]!.receive(peerEvent);
+    listeners[2]!.receive({ ...peerEvent, turnId: "private" });
+    expect(diagnoseRecoverable).toHaveBeenCalledWith("Notification event rejected");
+    expect(listeners[2]!.released).toBe(false);
     listeners[2]!.receive(event);
     listeners[1]!.receive({ ...event, revision: 3 });
     await expect.poll(() => listeners[2]!.released).toBe(true);
@@ -424,8 +442,12 @@ it("gates notification subscriptions on manifest permission and isolates failing
     expect(await denied.invoke("denied", null)).toBe(
       "Extension permission notifications:subscribe is required",
     );
+    expect(await denied.invoke("denied", { includeRemote: true })).toBe(
+      "Extension permission notifications:subscribe is required",
+    );
     // A raw subscription request that bypasses the SDK is rejected at the Host IPC boundary.
     expect(await denied.invoke("raw", { watchId: 901 })).toBe(true);
+    expect(await denied.invoke("raw", { watchId: 903, includeRemote: true })).toBe(true);
     expect(await denied.invoke("state", null)).toEqual({ supported: true });
     expect(subscribe).not.toHaveBeenCalled();
     await legacy.activate({

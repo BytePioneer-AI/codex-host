@@ -34,6 +34,7 @@ import {
   THREAD_SECTION_CAPABILITY,
   isHostExtensionManagementMethod,
   PEER_DELEGATION_CHANNEL_METHOD,
+  PEER_EXTENSION_NOTIFICATION_METHOD,
   PEER_WATCH_NUDGE_METHOD,
   EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
@@ -406,11 +407,14 @@ export async function serveChClientGateway(
         });
         return;
       }
-      if (input.method === PEER_WATCH_NUDGE_METHOD) {
+      if (
+        input.method === PEER_WATCH_NUDGE_METHOD ||
+        input.method === PEER_EXTENSION_NOTIFICATION_METHOD
+      ) {
         await reply(403, {
           error: {
             code: -32601,
-            message: "Peer watch nudge is internal to the Web server",
+            message: "Peer notification forwarding is internal to the Web server",
           },
         });
         return;

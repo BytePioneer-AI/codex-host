@@ -6,7 +6,10 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import {
   PEER_DELEGATION_CHANNEL_METHOD,
+  PEER_EXTENSION_NOTIFICATION_METHOD,
   PEER_WATCH_NUDGE_METHOD,
+  peerExtensionNotificationSchema,
+  type PeerExtensionNotification,
   clientChannelCursorSchema,
   clientChannelResponseSchema,
   clientSnapshotRequestSchema,
@@ -41,6 +44,7 @@ import { isNewTaskAdmissionMethod } from "./update-recovery-manifest.js";
 
 export interface ClientChannelTarget {
   readonly clientEvents: ClientChannelEvents;
+  publishPeerNotification?(event: PeerExtensionNotification): boolean;
   handleClientRequest(
     method: string,
     params: unknown,
@@ -257,6 +261,12 @@ export async function startClientChannelServer(options: {
             reply(200, {
               result: { threadId, watchSets: await options.watchSets.listWatchSets(threadId) },
             });
+          } else if (input.method === PEER_EXTENSION_NOTIFICATION_METHOD) {
+            const parsed = peerExtensionNotificationSchema.safeParse(input.params);
+            if (!parsed.success)
+              throw new ClientChannelRequestError(-32602, "Invalid Peer extension notification");
+            const accepted = options.target.publishPeerNotification?.(parsed.data) ?? false;
+            reply(200, { result: { accepted } });
           } else if (input.method === PEER_WATCH_NUDGE_METHOD) {
             if (options.peerWatchNudge) {
               reply(200, await options.peerWatchNudge(input.params));

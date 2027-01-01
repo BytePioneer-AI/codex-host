@@ -97,6 +97,7 @@ import {
   sessionsRecycleParamsSchema,
   type ClientInteraction,
   type GroupInteractionQuestionAnswer,
+  type PeerExtensionNotification,
   type RemotePeerHostId,
   THREAD_REFERENCE_SOURCE_HOST_PARAM,
   threadReferenceSourceHost,
@@ -2496,8 +2497,8 @@ export class AppServerHost {
               },
               watchUnread: (threadIds, receive) =>
                 this.#ensureExtensionActivity().watchUnread(threadIds, receive),
-              watchNotifications: (receive) =>
-                this.#ensureExtensionActivity().watchNotifications(receive),
+              watchNotifications: (receive, options) =>
+                this.#ensureExtensionActivity().watchNotifications(receive, options),
               releaseActivity: () => this.#releaseExtensionActivity(),
               describeHarness: async (id) => {
                 if (id === "codex") return { id: harnessIdSchema.parse("codex"), name: "Codex" };
@@ -2780,6 +2781,10 @@ export class AppServerHost {
     const parsed = peerWatchNudgeParamsSchema.safeParse(params);
     if (!parsed.success) return;
     this.#remoteGroupMembers.observeRemotePeerEvent(parsed.data);
+  }
+
+  publishPeerNotification(event: PeerExtensionNotification): boolean {
+    return this.#extensionActivity?.publishPeerNotification(event) ?? false;
   }
 
   /** Primary schedule engine owned (or shared) by this Host. */

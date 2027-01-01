@@ -294,18 +294,21 @@ describe("WorkBuddy release data roots", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32")(
-    "keeps the bundled CN CLI on the migrated auth path across logout",
-    async () => {
-      const root = await realpath(await mkdtemp(path.join(tmpdir(), "wb-cn-auth-")));
+  it.skipIf(process.platform === "win32").each([
+    ["global", "WORKBUDDY_CONFIG_DIR", "workbuddy-desktop-ai.info"],
+    ["cn", "WORKBUDDYCN_CONFIG_DIR", "workbuddy-desktop.info"],
+  ] as const)(
+    "keeps the bundled %s CLI on the migrated auth path across logout",
+    async (distribution, configVariable, authFile) => {
+      const root = await realpath(await mkdtemp(path.join(tmpdir(), "wb-auth-")));
       roots.push(root);
-      const auth = path.join(root, "auth", "workbuddy-desktop.info");
+      const auth = path.join(root, "auth", authFile);
       await mkdir(path.dirname(auth), { mode: 0o700 });
-      const environment = { WORKBUDDYCN_CONFIG_DIR: root };
+      const environment = { [configVariable]: root };
       const child = (overrides: NodeJS.ProcessEnv = {}) =>
         workBuddyInvocation({ ...environment, ...overrides }, true, {
           ...layout("darwin", installs),
-          distribution: "cn",
+          distribution,
         }).environment;
 
       expect(child().CODEBUDDY_AUTH_FILE_PATH).toBeUndefined();

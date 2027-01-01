@@ -27,6 +27,36 @@ export function isGroupDelegatedSession(
   return delegatedSeatOwner(summary, list, seatRoots(rooms)) !== undefined;
 }
 
+/** True when `sessionId` is a non-removed group member seat (current or former) or a delegated descendant of one. */
+export function isGroupMemberSession(
+  sessionId: SessionId,
+  rooms: readonly GroupRoom[],
+  list: SessionListState,
+): boolean {
+  if (rooms.length === 0) return false;
+  const roots = seatRoots(rooms);
+  const summary = list.byId[sessionId];
+  if (summary !== undefined) {
+    const hostId =
+      summary.projectionValues?.threadReference?.hostId ??
+      summary.projectionValues?.remoteHost?.hostId ??
+      "local";
+    if (roots.has(`${hostId}\0${sessionId}`)) return true;
+    if (
+      summary.projectionValues?.threadTreeParent &&
+      delegatedSeatOwner(summary, list, roots) !== undefined
+    ) {
+      return true;
+    }
+  }
+  for (const room of rooms) {
+    for (const seat of resolveSidebarRoom(room).seats) {
+      if (seat.threadId === sessionId || seat.formerThreadIds.includes(sessionId)) return true;
+    }
+  }
+  return false;
+}
+
 function delegatedUnreadIds(
   rooms: readonly GroupRoom[],
   list: SessionListState,

@@ -468,4 +468,81 @@ describe("ShellBadgeTracker", () => {
     await tracker.refreshSettings();
     expect(shell.counts).toEqual([1, 0, 1]);
   });
+
+  it("silences routine group member completions and in-flight room unread badges while preserving approvals, errors, and settled rooms (#3441)", async () => {
+    const base = fixture();
+    const groupMembers = new Set(["member-a", "member-b"]);
+    let muted = true;
+    const source: ShellBadgeSource = {
+      ...base.source,
+      isGroupMemberSession: (id) => groupMembers.has(id),
+      muteGroupMemberNotifications: () => muted,
+    };
+    const tracker = new ShellBadgeTracker(
+      {
+        getState: async () => base.shell.settings,
+        setBadgeCount: async (count, sessions) => {
+          base.shell.counts.push(count);
+          base.shell.lists.push(sessions);
+          return true;
+        },
+      },
+      source,
+    );
+    base.sessions.set("member-a", mainView);
+    base.sessions.set("member-b", background);
+    base.sessions.set("solo", background);
+    const room: {
+      roomId: string;
+      title: string;
+      unread: boolean;
+      updatedAt: number;
+      running: boolean;
+    } = {
+      roomId: "team-room",
+      title: "Team",
+      unread: true,
+      updatedAt: 5,
+      running: true,
+    };
+    base.rooms.push(room);
+    await tracker.refreshSettings();
+
+    // Routine member completion unread and in-flight room unread do not increment badge.
+    base.statuses.set("member-b", unread);
+    tracker.record({ sessionId: "member-a", kind: "turn" });
+    expect(base.shell.counts.at(-1)).toBe(0);
+
+    // Pending approval on a member thread DOES show on badge.
+    base.statuses.set("member-b", pending);
+    tracker.sync();
+    expect(base.shell.lists.at(-1)).toEqual([
+      { sessionId: "member-b", title: "Session", waiting: true },
+    ]);
+
+    // Clearing approval and recording an error on member-a keeps the error alert on badge.
+    base.statuses.set("member-b", unread);
+    tracker.record({ sessionId: "member-a", kind: "error" });
+    expect(base.shell.lists.at(-1)).toEqual([
+      { sessionId: "member-a", title: "Session", waiting: false },
+    ]);
+
+    // Once the room finishes running (`running: false`), the settled room counts as 1 unread badge item.
+    tracker.markRead(["member-a"]);
+    room.running = false;
+    tracker.sync();
+    expect(base.shell.lists.at(-1)).toEqual([
+      { roomId: "team-room", title: "Team", waiting: false },
+    ]);
+
+    // Unrelated solo session still counts normally.
+    base.statuses.set("solo", unread);
+    tracker.sync();
+    expect(base.shell.counts.at(-1)).toBe(2);
+
+    // Turning off mute restores member-b completion unread immediately.
+    muted = false;
+    tracker.sync();
+    expect(base.shell.counts.at(-1)).toBe(3);
+  });
 });

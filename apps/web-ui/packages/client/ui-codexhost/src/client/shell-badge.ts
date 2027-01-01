@@ -10,6 +10,7 @@ export interface BadgeRoomStatus {
   readonly title: string;
   readonly unread: boolean;
   readonly updatedAt: number;
+  readonly running?: boolean;
 }
 
 export interface BadgeSessionStatus {
@@ -21,6 +22,8 @@ export interface ShellBadgeSource {
   readonly rooms?: () => readonly BadgeRoomStatus[];
   readonly isViewingRoom?: (roomId: string) => boolean;
   readonly isGroupDelegate?: (sessionId: string) => boolean;
+  readonly isGroupMemberSession?: (sessionId: string) => boolean;
+  readonly muteGroupMemberNotifications?: () => boolean;
   /** Current Session UI status keyed by Session identity. */
   readonly statuses: () => Iterable<readonly [string, BadgeSessionStatus]>;
   readonly session: (sessionId: string) =>
@@ -70,6 +73,10 @@ function isCompletionNotification(kind: string | undefined): boolean {
   return kind === "turn" || kind === "error";
 }
 
+function isRoutineTurnNotification(kind: string | undefined): boolean {
+  return kind === "turn" || kind === undefined;
+}
+
 /**
  * Lists sessions with an unread completion, a pending interaction, or a notification that
  * arrived while they were out of view. Archived, blank, and currently viewed sessions do not count.
@@ -83,12 +90,19 @@ export function listBadgeSessions(
   const ids = new Set(notified);
   const waiting = new Set<string>();
   const viewing = isViewingMainView(source);
+  const muteGroupMembers = source.muteGroupMemberNotifications?.() === true;
   const visibleSplitPaneSessions = viewing ? source.visibleSplitPaneSessions?.() : undefined;
   for (const [sessionId, status] of source.statuses()) {
-    if (status.completionUnread || status.pendingInteraction !== undefined) {
+    const hasPending = status.pendingInteraction !== undefined;
+    const suppressRoutineCompletion =
+      muteGroupMembers &&
+      !hasPending &&
+      status.completionUnread &&
+      source.isGroupMemberSession?.(sessionId) === true;
+    if ((status.completionUnread && !suppressRoutineCompletion) || hasPending) {
       ids.add(sessionId);
     }
-    if (status.pendingInteraction !== undefined) waiting.add(sessionId);
+    if (hasPending) waiting.add(sessionId);
   }
   const listed: (ShellBadgeSession & { readonly updatedAt: number })[] = [];
   for (const sessionId of ids) {
@@ -102,8 +116,10 @@ export function listBadgeSessions(
       updatedAt: session.updatedAt,
     });
   }
-  for (const { roomId, title, unread, updatedAt } of source.rooms?.() ?? []) {
-    if (!unread && !notifiedRooms.has(roomId)) continue;
+  for (const { roomId, title, unread, updatedAt, running } of source.rooms?.() ?? []) {
+    const roomNotified = notifiedRooms.has(roomId);
+    if (!unread && !roomNotified) continue;
+    if (muteGroupMembers && running === true && !roomNotified) continue;
     if (source.isFocused() && source.isViewingRoom?.(roomId)) continue;
     listed.push({ roomId, title, waiting: false, updatedAt });
   }
@@ -145,9 +161,24 @@ export class ShellBadgeTracker {
       !isViewingMainView(this.#source) &&
       isMainView(this.#source.session(sessionId))
     ) {
+      const muteGroupMembers = this.#source.muteGroupMemberNotifications?.() === true;
+      const isMutedGroupMember =
+        muteGroupMembers && this.#source.isGroupMemberSession?.(sessionId) === true;
+      if (isMutedGroupMember && isRoutineTurnNotification(kind)) {
+        this.sync();
+        return;
+      }
       const completion = isCompletionNotification(kind);
-      if (!completion || this.#source.isGroupDelegate?.(sessionId) !== true) {
-        this.#notified.set(sessionId, (this.#notified.get(sessionId) ?? false) || !completion);
+      const preserveForGroupMember = isMutedGroupMember && !isRoutineTurnNotification(kind);
+      if (
+        preserveForGroupMember ||
+        !completion ||
+        this.#source.isGroupDelegate?.(sessionId) !== true
+      ) {
+        this.#notified.set(
+          sessionId,
+          (this.#notified.get(sessionId) ?? false) || !completion || preserveForGroupMember,
+        );
       }
     }
     this.sync();
@@ -187,6 +218,7 @@ export class ShellBadgeTracker {
   /** Drops targets the user has viewed and pushes the recount when it changed. */
   readonly sync = (): void => {
     const viewing = isViewingMainView(this.#source);
+    const muteGroupMembers = this.#source.muteGroupMemberNotifications?.() === true;
     for (const [sessionId, preserveForDelegate] of this.#notified) {
       const session = this.#source.session(sessionId);
       if (
@@ -194,7 +226,9 @@ export class ShellBadgeTracker {
         (viewing && isMainView(session)) ||
         session.blank === true ||
         this.#source.isArchived(sessionId) ||
-        (!preserveForDelegate && this.#source.isGroupDelegate?.(sessionId) === true)
+        (!preserveForDelegate &&
+          (this.#source.isGroupDelegate?.(sessionId) === true ||
+            (muteGroupMembers && this.#source.isGroupMemberSession?.(sessionId) === true)))
       ) {
         this.#notified.delete(sessionId);
       }

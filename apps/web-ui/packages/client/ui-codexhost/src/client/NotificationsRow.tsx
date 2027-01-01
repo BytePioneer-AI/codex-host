@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
 } from "react";
@@ -32,6 +33,11 @@ import {
   setNotificationSound,
   type NotificationState,
 } from "./notifications.ts";
+import {
+  groupNotificationPreference,
+  refreshGroupNotificationPreference,
+  setGroupMemberNotificationsMuted,
+} from "./group-notification-preference.ts";
 import { refreshShellBadge, refreshShellBadgeSettings } from "./shell-badge.ts";
 import {
   getAndroidNotificationPort,
@@ -76,22 +82,82 @@ function isMediaSoundPreset(
 export function NotificationsRow(props: NotificationsRowProps): ReactNode {
   const mobile = getMobileNotificationsBridge();
   const android = getAndroidNotificationPort();
-  if (!mobile && !android) return <StandardNotificationsRow {...props} />;
+  if (!mobile && !android) {
+    return (
+      <>
+        <StandardNotificationsRow {...props} />
+        <GroupMemberNotificationsRow t={props.t} />
+      </>
+    );
+  }
+  return (
+    <>
+      <SettingsRow
+        title={props.t("notifications.title")}
+        description={props.t("notifications.android.description")}
+        control={
+          <button
+            type="button"
+            className={settingsControlStyles.button}
+            onClick={() => {
+              if (mobile) mobile.openSettings();
+              else android?.postMessage("settings");
+            }}
+          >
+            {props.t("notifications.android.manage")}
+          </button>
+        }
+      />
+      <GroupMemberNotificationsRow t={props.t} />
+    </>
+  );
+}
+
+function GroupMemberNotificationsRow({ t }: Pick<NotificationsRowProps, "t">): ReactNode {
+  const pref = useSyncExternalStore(
+    groupNotificationPreference.subscribe,
+    groupNotificationPreference.getSnapshot,
+    groupNotificationPreference.getSnapshot,
+  );
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void refreshGroupNotificationPreference();
+  }, []);
+
+  if (!pref.available) return null;
+
   return (
     <SettingsRow
-      title={props.t("notifications.title")}
-      description={props.t("notifications.android.description")}
+      title={t("notifications.muteGroupMembers")}
+      description={saveError ?? t("notifications.muteGroupMembersDescription")}
+      descriptionTone={saveError !== null ? "error" : "default"}
+      descriptionRole={saveError !== null ? "alert" : undefined}
       control={
-        <button
-          type="button"
-          className={settingsControlStyles.button}
-          onClick={() => {
-            if (mobile) mobile.openSettings();
-            else android?.postMessage("settings");
+        <Switch
+          label={t("notifications.muteGroupMembers")}
+          checked={pref.muted}
+          disabled={saving}
+          onChange={(next) => {
+            setSaving(true);
+            setSaveError(null);
+            void setGroupMemberNotificationsMuted(next)
+              .then(() => {
+                refreshShellBadge();
+              })
+              .catch((reason: unknown) => {
+                setSaveError(
+                  reason instanceof Error && reason.message
+                    ? reason.message
+                    : t("notifications.muteGroupMembersFailed"),
+                );
+              })
+              .finally(() => {
+                setSaving(false);
+              });
           }}
-        >
-          {props.t("notifications.android.manage")}
-        </button>
+        />
       }
     />
   );

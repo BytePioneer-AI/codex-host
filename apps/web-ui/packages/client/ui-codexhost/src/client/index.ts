@@ -58,7 +58,16 @@ import { registerRoleMentionDiscovery } from "./roles/role-mention-discovery.tsx
 import { loaders as rolesLoaders, type RolesLocaleKey } from "./roles/locales.ts";
 import { groupsApi, hasCustomGroupRpcTransport } from "./groups/api.ts";
 import { GroupStoreCore } from "./groups/store-core.ts";
-import { isGroupDelegatedSession, watchDelegatedUnread } from "./groups/delegated-unread.ts";
+import {
+  isGroupDelegatedSession,
+  isGroupMemberSession,
+  watchDelegatedUnread,
+} from "./groups/delegated-unread.ts";
+import {
+  groupNotificationPreference,
+  refreshGroupNotificationPreference,
+  shouldMuteShellGroupMemberNotification,
+} from "./group-notification-preference.ts";
 import { createNotificationRooms, isWindowFocused } from "./groups/notification-rooms.ts";
 import { startGroupListRecovery } from "./groups/recovery.ts";
 import type { GroupChatPageFace } from "./groups/GroupChatPage.tsx";
@@ -1114,7 +1123,10 @@ export function apply(ctx: ClientContext): void {
       },
     });
     activeGroupStore = groupStore;
-    scope.effect(() => notificationRooms.bind(groupStore), "ui-codexhost: notification rooms");
+    scope.effect(
+      () => notificationRooms.bind(groupStore, scope.sessions.list, scope.uiSession.sessionStatus),
+      "ui-codexhost: notification rooms",
+    );
     scope.effect(
       () =>
         watchDelegatedUnread(
@@ -1220,10 +1232,12 @@ export function apply(ctx: ClientContext): void {
         }),
       "ui-codexhost: groups changed event",
     );
+    void refreshGroupNotificationPreference();
     scope.effect(
       () =>
         scope.remote.$on("codexhost/preferences-changed", () => {
           recovery.syncPreferences();
+          void refreshGroupNotificationPreference();
         }),
       "ui-codexhost: sync group sidebar visibility preference",
     );
@@ -1231,6 +1245,7 @@ export function apply(ctx: ClientContext): void {
       () =>
         scope.on("connection/reset", () => {
           recovery.syncPreferences();
+          void refreshGroupNotificationPreference();
           groupStore.handleReconnect();
         }),
       "ui-codexhost: refresh groups on reconnect",
@@ -2414,6 +2429,12 @@ export function apply(ctx: ClientContext): void {
     if (typeof roomId === "string" && roomId.length > 0) openGroupRoom(roomId);
     else if (typeof sessionId === "string" && sessionId.length > 0) navigateRelated(sessionId);
   };
+  const isActiveGroupMember = (sessionId: string): boolean =>
+    isGroupMemberSession(
+      sessionId as SessionId,
+      activeGroupStore?.store.getSnapshot().rooms ?? [],
+      ctx.sessions.list.getSnapshot(),
+    );
   const shellNotifications = getShellNotificationBridge();
   if (shellNotifications !== undefined) {
     const mainViewSource = {
@@ -2434,6 +2455,8 @@ export function apply(ctx: ClientContext): void {
             activeGroupStore?.store.getSnapshot().rooms ?? [],
             ctx.sessions.list.getSnapshot(),
           ),
+        isGroupMemberSession: isActiveGroupMember,
+        muteGroupMemberNotifications: groupNotificationPreference.isMuted,
         statuses: () => scope.uiSession.sessionStatus.getSnapshot(),
         isArchived: (sessionId) =>
           ctx.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId as SessionId),
@@ -2445,45 +2468,32 @@ export function apply(ctx: ClientContext): void {
           ),
       };
       const sync = startShellBadge(shellNotifications, badgeSource);
-      scope.effect(() => notificationRooms.rooms.subscribe(sync), "ui-codexhost: group badge");
-      scope.effect(
-        () => splitWorkspace?.subscribe(sync) ?? (() => {}),
-        "ui-codexhost: application badge visible split panes",
-      );
-      scope.effect(
-        () => ctx.layout.panelInfo.subscribe(sync),
-        "ui-codexhost: application badge main view coverage",
-      );
-      scope.effect(
-        () => scope.uiSession.sessionStatus.subscribe(sync),
-        "ui-codexhost: application badge session status",
-      );
-      scope.effect(
-        () => ctx.sessions.list.subscribe(sync),
-        "ui-codexhost: application badge session list",
-      );
-      scope.effect(
-        () => ctx.workspaces.list.subscribe(sync),
-        "ui-codexhost: application badge archive state",
-      );
-      scope.effect(
-        () => scope.uiSession.onCompletionsRead(acknowledgeShellBadge),
-        "ui-codexhost: clear badge notifications when marked read",
-      );
       scope.effect(() => {
+        const offs = [
+          notificationRooms.rooms.subscribe(sync),
+          groupNotificationPreference.subscribe(sync),
+          splitWorkspace?.subscribe(sync) ?? (() => {}),
+          ctx.layout.panelInfo.subscribe(sync),
+          scope.uiSession.sessionStatus.subscribe(sync),
+          ctx.sessions.list.subscribe(sync),
+          ctx.workspaces.list.subscribe(sync),
+          scope.uiSession.onCompletionsRead(acknowledgeShellBadge),
+        ];
         window.addEventListener("focus", sync);
         window.addEventListener("blur", sync);
         document.addEventListener("visibilitychange", sync);
         return () => {
+          for (const off of offs) off();
           window.removeEventListener("focus", sync);
           window.removeEventListener("blur", sync);
           document.removeEventListener("visibilitychange", sync);
           stopShellBadge();
         };
-      }, "ui-codexhost: application badge window focus");
+      }, "ui-codexhost: application badge");
     });
     ctx.effect(() => {
       const offDelivery = ctx.remote.$on("codexhost/notification", (message) => {
+        if (shouldMuteShellGroupMemberNotification(message, isActiveGroupMember)) return;
         void deliverShellNotificationMessage({
           bridge: shellNotifications,
           message,
@@ -2563,6 +2573,8 @@ export function apply(ctx: ClientContext): void {
               workspacesList: ctx.workspaces.list,
               panelInfo: scope.layout.panelInfo,
               isMainViewCoveredByPanel,
+              isGroupMemberSession: isActiveGroupMember,
+              muteGroupMemberNotifications: groupNotificationPreference,
               getGroupStore: () => activeGroupStore,
             }),
           }),

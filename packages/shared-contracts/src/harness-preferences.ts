@@ -50,6 +50,7 @@ export const harnessPreferenceValuesSchema = z.object({
   newThread: newThreadDefaultsSchema.optional(),
   delegation: delegationDefaultsSchema.optional(),
   showGroupChatsInSidebar: z.boolean().optional(),
+  muteGroupMemberNotifications: z.boolean().optional(),
   updateBackgroundStaging: z.boolean().optional(),
 });
 export const harnessPreferenceSnapshotSchema = z.strictObject({
@@ -87,6 +88,10 @@ export const harnessPreferenceOperationSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("groupChatsSidebar"),
     visible: z.boolean(),
+  }),
+  z.strictObject({
+    kind: z.literal("groupMemberNotifications"),
+    muted: z.boolean(),
   }),
   z.strictObject({
     kind: z.literal("updateBackgroundStaging"),

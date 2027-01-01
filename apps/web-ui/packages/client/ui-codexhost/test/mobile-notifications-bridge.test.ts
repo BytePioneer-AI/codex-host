@@ -706,3 +706,68 @@ describe("shouldHandleServiceWorkerSessionOpen", () => {
     ).toBe(true);
   });
 });
+
+describe("computeMobileForegroundState group member muting (#3441)", () => {
+  it("excludes routine group member completionUnread and in-flight room unread while keeping pending interactions and settled rooms", () => {
+    const groupMembers = new Set(["member-a", "member-b"]);
+    let muted = true;
+    const room = { roomId: "room-1", unread: true, running: true };
+    const statuses = new Map<string, MobileSessionStatusEntry>([
+      ["member-a", { running: false, pendingInteraction: undefined, completionUnread: true }],
+      ["member-b", { running: true, pendingInteraction: undefined, completionUnread: false }],
+    ]);
+    const sessions: Record<string, MobileSessionSummary> = {
+      "member-a": { id: "member-a", displayTitle: "Worker A", retainedBy: {} },
+      "member-b": { id: "member-b", displayTitle: "Worker B", running: true, retainedBy: {} },
+    };
+    const source: MobileForegroundSource = {
+      rooms: () => [room],
+      statuses: () => statuses,
+      sessions: () => sessions,
+      isArchived: () => false,
+      isGroupMemberSession: (id) => groupMembers.has(id),
+      muteGroupMemberNotifications: () => muted,
+      activeRoomId: () => null,
+      isMainViewCovered: () => false,
+      isVisible: () => true,
+      subscribe: () => () => {},
+    };
+
+    // During an active group run, member-a's routine completionUnread and running room do not add to unreadCount.
+    const duringRun = computeMobileForegroundState(source, false);
+    expect(duringRun.state.runningCount).toBe(1);
+    expect(duringRun.state.unreadCount).toBe(0);
+
+    // An approval/question on a member DOES count toward pendingCount and unreadCount.
+    statuses.set("member-a", {
+      running: false,
+      pendingInteraction: { kind: "approval" },
+      completionUnread: false,
+    });
+    const waiting = computeMobileForegroundState(source, true);
+    expect(waiting.state.pendingCount).toBe(1);
+    expect(waiting.state.unreadCount).toBe(1);
+
+    // Once the room settles (`running: false`), the room counts once while member-a's routine completionUnread stays muted.
+    statuses.set("member-a", {
+      running: false,
+      pendingInteraction: undefined,
+      completionUnread: true,
+    });
+    statuses.set("member-b", {
+      running: false,
+      pendingInteraction: undefined,
+      completionUnread: true,
+    });
+    sessions["member-b"] = { ...sessions["member-b"]!, running: false };
+    room.running = false;
+    const settled = computeMobileForegroundState(source, true);
+    expect(settled.state.runningCount).toBe(0);
+    expect(settled.state.unreadCount).toBe(1);
+
+    // Disabling mute restores full member + room unread count.
+    muted = false;
+    const unmuted = computeMobileForegroundState(source, true);
+    expect(unmuted.state.unreadCount).toBe(3);
+  });
+});

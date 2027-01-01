@@ -863,3 +863,152 @@ it("passes peer-invariant APNs collapseId for identical events without leaking i
   assert.equal(apnsOther.length, 1);
   assert.notEqual(apnsOther[0]?.collapseId, apnsLocal[2]?.collapseId);
 });
+
+it("mutes routine intermediate group member turns across online, Web Push, and APNs while keeping approvals, questions, failures, and settled group summaries (#3441)", async (t) => {
+  const online: PushMessage[] = [];
+  const apnsSent: PushMessage[] = [];
+  let muted = true;
+  const groupMemberIds = new Set(["member/a", "member/b"]);
+  const host = new FakeChChannel();
+  const memberA = host.add("member/a", "/workspace", "Worker A");
+  const memberB = host.add("member/b", "/workspace", "Worker B");
+  const standalone = host.add("solo/1", "/workspace", "Solo Task");
+  const webPushSent: PushMessage[] = [];
+  const push = {
+    subscriptionCount: 1,
+    hasMutedChildSessions: false,
+    async notify(message: PushMessage) {
+      webPushSent.push(message);
+      return 1;
+    },
+  };
+  const notifications = new ChPushNotifications(host.realtime, push, {
+    apns: {
+      hasActiveAlertDevices: true,
+      async notify(message: PushMessage) {
+        apnsSent.push(message);
+        return 1;
+      },
+    },
+    onNotification: (message) => online.push(message),
+    hasListeners: () => true,
+    muteGroupMemberNotifications: () => muted,
+    isGroupMemberSession: (sessionId) => groupMemberIds.has(sessionId),
+  });
+  t.after(() => notifications.close());
+
+  const emit = (event: HostClientUpdate) => {
+    for (const listener of host.listeners) listener(event);
+  };
+
+  // 1. Intermediate group member turn (`roomSettled: false`) is silenced everywhere.
+  memberA.turns = [{ id: "g-turn-1", status: "completed", items: [] }];
+  emit({
+    type: "group-turn-notification",
+    cursor: { epoch: host.epoch, sequence: ++host.sequence },
+    threadId: memberA.id,
+    turnId: "g-turn-1",
+    roomId: "room-team",
+    silent: false,
+    roomSettled: false,
+  });
+  // 2. Standalone routine completion on a group member thread is also silenced.
+  memberB.turns = [{ id: "direct-turn-1", status: "completed", items: [] }];
+  host.changed(memberB.id, "turn/completed");
+  await delay(0);
+
+  assert.equal(online.length, 0);
+  assert.equal(webPushSent.length, 0);
+  assert.equal(apnsSent.length, 0);
+
+  // 3. Approval & question on a group member thread STILL notify across all channels.
+  host.pending = [
+    {
+      threadId: memberA.id,
+      requestId: 501,
+      kind: "approval",
+      interaction: { type: "approval", title: "Approve?", actions: [] },
+      request: { method: "item/commandExecution/requestApproval" },
+    },
+  ];
+  host.changed(memberA.id, "item/commandExecution/requestApproval");
+  await delay(0);
+
+  host.pending = [
+    {
+      threadId: memberB.id,
+      requestId: 502,
+      kind: "question",
+      interaction: { type: "question", title: "Clarify?", questions: [] },
+      request: { method: "item/tool/requestUserInput" },
+    },
+  ];
+  host.changed(memberB.id, "item/tool/requestUserInput");
+  await delay(0);
+  host.pending = [];
+
+  // 4. Failure (`failed: true`) in an intermediate group member turn STILL notifies.
+  memberA.turns.push({ id: "g-turn-fail", status: "failed", items: [] });
+  emit({
+    type: "group-turn-notification",
+    cursor: { epoch: host.epoch, sequence: ++host.sequence },
+    threadId: memberA.id,
+    turnId: "g-turn-fail",
+    roomId: "room-team",
+    silent: false,
+    failed: true,
+    roomSettled: false,
+  });
+  await delay(0);
+
+  // 5. Final settled group summary (`roomSettled: true`) notifies ONCE with roomId.
+  memberB.turns.push({ id: "g-turn-final", status: "completed", items: [] });
+  emit({
+    type: "group-turn-notification",
+    cursor: { epoch: host.epoch, sequence: ++host.sequence },
+    threadId: memberB.id,
+    turnId: "g-turn-final",
+    roomId: "room-team",
+    silent: false,
+    roomSettled: true,
+  });
+  await delay(0);
+
+  // 6. Unrelated normal session still notifies normally.
+  standalone.turns = [{ id: "solo-1", status: "completed", items: [] }];
+  host.changed(standalone.id, "turn/completed");
+  await delay(0);
+
+  const expectedKinds = ["approval", "question", "error", "turn", "turn"];
+  assert.deepEqual(
+    online.map((m) => m.kind),
+    expectedKinds,
+  );
+  assert.deepEqual(
+    webPushSent.map((m) => m.kind),
+    expectedKinds,
+  );
+  assert.deepEqual(
+    apnsSent.map((m) => m.kind),
+    expectedKinds,
+  );
+  assert.equal(online[3]?.roomId, "room-team");
+  assert.equal(online[4]?.sessionId, standalone.id);
+
+  // 7. Turning the mute toggle off restores intermediate group member notifications.
+  muted = false;
+  memberA.turns.push({ id: "g-turn-unmuted", status: "completed", items: [] });
+  emit({
+    type: "group-turn-notification",
+    cursor: { epoch: host.epoch, sequence: ++host.sequence },
+    threadId: memberA.id,
+    turnId: "g-turn-unmuted",
+    roomId: "room-team",
+    silent: false,
+    roomSettled: false,
+  });
+  await delay(0);
+  assert.equal(online.length, 6);
+  assert.equal(webPushSent.length, 6);
+  assert.equal(apnsSent.length, 6);
+});

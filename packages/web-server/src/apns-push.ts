@@ -828,6 +828,7 @@ export interface WebNotificationStack {
   readonly apns: ApnsPushNotifier;
   readonly liveActivity: ApnsLiveActivityTracker | undefined;
   readonly shellStream: ShellNotificationStream;
+  setGroupMemberLookup(lookup: (sessionId: string) => Promise<boolean> | boolean): void;
   watchPeer(
     hostId: string,
     realtime: NonNullable<ChHostClient["realtime"]>,
@@ -880,6 +881,8 @@ export function createWebNotificationStack(options: {
   gatewayAuthOrigin?: string | undefined;
   fetchImpl?: typeof fetch | undefined;
   shellStream?: ShellNotificationStream | undefined;
+  muteGroupMemberNotifications?: (() => Promise<boolean> | boolean) | undefined;
+  isGroupMemberSession?: ((sessionId: string) => Promise<boolean> | boolean) | undefined;
 }): WebNotificationStack {
   const { data, events, realtime, accessTokens, localCredential, hostId, hostName } = options;
   const push = new PushNotifier(data, undefined, { hostId, hostName });
@@ -914,12 +917,19 @@ export function createWebNotificationStack(options: {
     shellStream.publish(meta.eventId, message);
   };
   const hasListeners = (): boolean => events.clientCount > 0 || shellStream.hasDemand;
+  let groupMemberLookup = options.isGroupMemberSession;
+  const isGroupMemberSession = (sessionId: string): Promise<boolean> | boolean =>
+    groupMemberLookup ? groupMemberLookup(sessionId) : false;
   const liveActivity = realtime ? new ApnsLiveActivityTracker(realtime, apns) : undefined;
   const localNotifications = realtime
     ? new ChPushNotifications(realtime, push, {
         apns,
         hostId,
         hostName,
+        ...(options.muteGroupMemberNotifications !== undefined
+          ? { muteGroupMemberNotifications: options.muteGroupMemberNotifications }
+          : {}),
+        isGroupMemberSession,
         onInteractions: (update) => liveActivity?.syncInteractions(update),
         onNotification,
         hasListeners,
@@ -930,11 +940,18 @@ export function createWebNotificationStack(options: {
     apns,
     liveActivity,
     shellStream,
+    setGroupMemberLookup: (lookup) => {
+      groupMemberLookup = lookup;
+    },
     watchPeer: (peerHostId, peerRealtime, extensionNotificationGrant) =>
       new ChPushNotifications(peerRealtime, push, {
         apns,
         hostId,
         hostName,
+        ...(options.muteGroupMemberNotifications !== undefined
+          ? { muteGroupMemberNotifications: options.muteGroupMemberNotifications }
+          : {}),
+        isGroupMemberSession,
         onNotification,
         hasListeners,
         sessionId: (threadId) => remoteSessionId(peerHostId, threadId),

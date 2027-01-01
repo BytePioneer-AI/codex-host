@@ -81,6 +81,10 @@ export interface ChPushNotificationOptions {
   hostId?: () => string;
   /** Friendly computer name attached to Web Push payloads for multi-host disambiguation. */
   hostName?: () => string;
+  /** When true, mute routine group member turn completions across all channels while keeping approvals, questions, failures, and settled group summaries. */
+  muteGroupMemberNotifications?: () => Promise<boolean> | boolean;
+  /** Returns true when a client-facing sessionId should be muted as a group member session. */
+  isGroupMemberSession?: (sessionId: string) => Promise<boolean> | boolean;
 }
 
 /** Push follows the shared Host, not browser history subscriptions. Only terminal
@@ -97,6 +101,10 @@ export class ChPushNotifications {
   private readonly mapRoomId: (roomId: string) => string;
   private readonly hostIdProvider: (() => string) | undefined;
   private readonly hostNameProvider: (() => string) | undefined;
+  private readonly muteGroupMemberNotificationsProvider:
+    (() => Promise<boolean> | boolean) | undefined;
+  private readonly isGroupMemberSessionProvider:
+    ((sessionId: string) => Promise<boolean> | boolean) | undefined;
   private readonly reads = new Map<string, Promise<void>>();
   private readonly delivered = new Set<string>();
   private epoch: string | undefined;
@@ -123,6 +131,8 @@ export class ChPushNotifications {
     this.mapRoomId = options.roomId ?? ((roomId) => roomId);
     this.hostIdProvider = options.hostId;
     this.hostNameProvider = options.hostName;
+    this.muteGroupMemberNotificationsProvider = options.muteGroupMemberNotifications;
+    this.isGroupMemberSessionProvider = options.isGroupMemberSession;
     this.unsubscribe = host.subscribe((event) => this.receive(event));
   }
 
@@ -185,6 +195,40 @@ export class ChPushNotifications {
         if (this.reads.get(event.threadId) === reading) this.reads.delete(event.threadId);
       });
     this.reads.set(event.threadId, reading);
+  }
+
+  private async shouldMuteGroupMemberNotifications(): Promise<boolean> {
+    if (this.muteGroupMemberNotificationsProvider === undefined) return false;
+    try {
+      return (await this.muteGroupMemberNotificationsProvider()) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async isMutedGroupMemberSession(
+    sessionId: string,
+    rawThreadId: string,
+    parentThreadId: string | undefined,
+    tree: ChThreadTree | undefined,
+  ): Promise<boolean> {
+    if (this.isGroupMemberSessionProvider === undefined) return false;
+    const check = async (candidateSessionId: string): Promise<boolean> => {
+      try {
+        return (await this.isGroupMemberSessionProvider!(candidateSessionId)) === true;
+      } catch {
+        return false;
+      }
+    };
+    if (await check(sessionId)) return true;
+    const visited = new Set<string>([rawThreadId]);
+    let cursor: string | null | undefined = parentThreadId ?? tree?.parent(rawThreadId);
+    while (typeof cursor === "string" && cursor.length > 0 && !visited.has(cursor)) {
+      visited.add(cursor);
+      if (await check(this.mapSessionId(cursor))) return true;
+      cursor = tree?.parent(cursor);
+    }
+    return false;
   }
 
   private current(generation: number): boolean {
@@ -290,25 +334,60 @@ export class ChPushNotifications {
           },
         });
     }
+    const hasUndeliveredMessages = messages.some(({ key }) => !this.delivered.has(key));
+    const hasUndeliveredRoutineTurn = messages.some(
+      ({ key, message }) => !this.delivered.has(key) && message.kind === "turn",
+    );
+    const muteGroupMembers =
+      webDelivery && hasUndeliveredRoutineTurn
+        ? await this.shouldMuteGroupMemberNotifications()
+        : false;
+    if (!this.current(generation)) return;
     let childSession =
       Boolean(snapshot.thread.parentThreadId) ||
       snapshot.thread.threadSource === "subAgentThreadSpawn";
-    if (
+    const directGroupMember =
+      muteGroupMembers &&
       roomId === undefined &&
-      !childSession &&
-      this.push.hasMutedChildSessions &&
-      messages.some(({ key }) => !this.delivered.has(key))
-    ) {
+      hasUndeliveredRoutineTurn &&
+      this.isGroupMemberSessionProvider !== undefined
+        ? await this.isMutedGroupMemberSession(sessionId, event.threadId, undefined, undefined)
+        : false;
+    let threadTree: ChThreadTree | undefined;
+    const needThreadTree =
+      roomId === undefined &&
+      hasUndeliveredMessages &&
+      ((!childSession && this.push.hasMutedChildSessions) ||
+        (muteGroupMembers &&
+          hasUndeliveredRoutineTurn &&
+          !directGroupMember &&
+          this.isGroupMemberSessionProvider !== undefined));
+    if (needThreadTree) {
       // Delegation parents are separate from native Subagent metadata. The sidebar may be closed.
       const tree = new ChThreadTree(this.host);
       try {
         await tree.refresh();
-        childSession = tree.parent(event.threadId) !== null;
+        threadTree = tree;
+        if (!childSession) childSession = tree.parent(event.threadId) !== null;
       } catch (error) {
         // Do not lose approvals for unrelated top-level sessions if the tree is unavailable.
         console.error("[push] Could not read thread tree", error);
       }
     }
+    const suppressStandaloneGroupMemberTurn =
+      directGroupMember ||
+      (muteGroupMembers &&
+        roomId === undefined &&
+        hasUndeliveredRoutineTurn &&
+        (await this.isMutedGroupMemberSession(
+          sessionId,
+          event.threadId,
+          typeof snapshot.thread.parentThreadId === "string"
+            ? snapshot.thread.parentThreadId
+            : undefined,
+          threadTree,
+        )));
+    if (!this.current(generation)) return;
     for (const { key, eventId, collapseId, message, roomId: targetRoomId } of messages) {
       if (!this.current(generation)) return;
       if (this.delivered.has(key)) continue;
@@ -337,6 +416,18 @@ export class ChPushNotifications {
         if (notification.success) void peer.notify(notification.data);
       }
       if (!webDelivery) continue;
+      if (muteGroupMembers && message.kind === "turn") {
+        if (
+          event.type === "group-turn-notification" &&
+          targetRoomId !== undefined &&
+          event.roomSettled === false
+        ) {
+          continue;
+        }
+        if (targetRoomId === undefined && suppressStandaloneGroupMemberTurn) {
+          continue;
+        }
+      }
       const hostId = this.hostIdProvider?.().trim() || undefined;
       const hostName = this.hostNameProvider?.().trim() || undefined;
       const queryParts: string[] = [];

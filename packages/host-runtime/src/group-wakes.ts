@@ -405,6 +405,42 @@ export function recordWakeDelivery(
   else delete member.steeredSeqs;
 }
 
+/** True when no other active un-notified flight or queued wake remains for `roomId`. */
+export function isGroupRoomSettled(
+  roomId: string,
+  completingThreadId: string,
+  flights: ReadonlyMap<
+    string,
+    { readonly wake: Pick<Wake, "roomId">; readonly notified?: boolean | undefined }
+  >,
+  pending: ReadonlyMap<string, ReadonlyMap<string, Pick<Wake, "roomId">>>,
+): boolean {
+  for (const [flightThreadId, flight] of flights) {
+    if (flightThreadId === completingThreadId || flight.notified) continue;
+    if (flight.wake.roomId === roomId) return false;
+  }
+  for (const threadWakes of pending.values()) {
+    for (const wake of threadWakes.values()) {
+      if (wake.roomId === roomId) return false;
+    }
+  }
+  return true;
+}
+
+export function recordSettledTurnNotification(
+  settled: Map<string, { readonly roomId: string; readonly silent: boolean }>,
+  key: string,
+  roomId: string,
+  silent: boolean,
+  maxEntries: number,
+): void {
+  settled.delete(key);
+  settled.set(key, { roomId, silent });
+  if (settled.size > maxEntries) {
+    const oldest = settled.keys().next().value;
+    if (oldest !== undefined) settled.delete(oldest);
+  }
+}
 const NON_RETRYABLE_START_ERROR_CODES = new Set([
   "THREAD_NOT_FOUND",
   "INVALID_ARGUMENT",

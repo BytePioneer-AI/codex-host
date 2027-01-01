@@ -194,6 +194,7 @@ export class ClientChannelEvents {
     roomId?: string;
     silent: boolean;
     failed?: boolean;
+    roomSettled?: boolean;
   }): void {
     this.publish({
       type: "group-turn-notification",
@@ -203,6 +204,7 @@ export class ClientChannelEvents {
       ...(input.roomId !== undefined ? { roomId: input.roomId } : {}),
       silent: input.silent,
       ...(input.failed !== undefined ? { failed: input.failed } : {}),
+      ...(input.roomSettled !== undefined ? { roomSettled: input.roomSettled } : {}),
     });
   }
   projectsChanged(): void {

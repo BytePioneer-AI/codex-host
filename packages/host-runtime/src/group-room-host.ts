@@ -160,8 +160,10 @@ import {
   applyConfirmedSteerToFlight,
   deliveryWake,
   isCurrentFailureAlert,
+  isGroupRoomSettled,
   isRetryableStartTurnError,
   recordPublicReplyFailure,
+  recordSettledTurnNotification,
   memberThreadKey,
   mergeWakes,
   nextWake,
@@ -314,6 +316,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads, ThreadSummaryReader {
     readonly roomId?: string;
     readonly silent: boolean;
     readonly failed?: boolean;
+    readonly roomSettled?: boolean;
   }): void;
   now?: () => number;
 }
@@ -332,6 +335,7 @@ interface Flight {
   startedWallMs: number;
   turnId?: string;
   interrupted?: boolean;
+  notified?: boolean;
   /** Direct 1:1 steering detaches a Turn. Confirmed in-room inputs keep its replies in the room. */
   steered?: boolean;
   steering?: GroupSteerReceipts;
@@ -4630,14 +4634,20 @@ export class GroupRoomHost {
     silent: boolean,
     failed = false,
   ): void {
+    const flight = this.#flights.get(threadId);
+    if (flight && (flight.turnId === turnId || flight.turnId === undefined)) flight.notified = true;
+    const roomSettled =
+      roomId !== undefined && !silent && !failed
+        ? isGroupRoomSettled(roomId, threadId, this.#flights, this.#pending)
+        : undefined;
     if (roomId !== undefined) {
-      const key = roomThreadKey(threadId, turnId);
-      this.#settledTurnNotifications.delete(key);
-      this.#settledTurnNotifications.set(key, { roomId, silent });
-      if (this.#settledTurnNotifications.size > MAX_SETTLED_TURN_NOTIFICATIONS) {
-        const oldest = this.#settledTurnNotifications.keys().next().value;
-        if (oldest !== undefined) this.#settledTurnNotifications.delete(oldest);
-      }
+      recordSettledTurnNotification(
+        this.#settledTurnNotifications,
+        roomThreadKey(threadId, turnId),
+        roomId,
+        silent,
+        MAX_SETTLED_TURN_NOTIFICATIONS,
+      );
     }
     this.options.onTurnNotification?.({
       threadId,
@@ -4645,6 +4655,7 @@ export class GroupRoomHost {
       ...(roomId !== undefined ? { roomId } : {}),
       silent,
       failed,
+      ...(roomSettled !== undefined ? { roomSettled } : {}),
     });
   }
 

@@ -530,6 +530,7 @@ const notifications = createWebNotificationStack({
   localCredential: LOCAL_CREDENTIAL,
   hostId: () => (cachedRelayHostId ??= relayIdentity(data).id),
   hostName: () => localComputerNameStore.get().localHostname,
+  muteGroupMemberNotifications: () => preferences.muteGroupMemberNotifications(),
 });
 const downloadTickets = new WorkspaceDownloadTickets();
 if (accessTokens !== undefined) {
@@ -1001,6 +1002,10 @@ sessions.setHiddenGroupVisibilityProvider(
   () => groups.ensureSidebarVisibility(),
 );
 remoteSessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility());
+notifications.setGroupMemberLookup(async (sessionId) => {
+  const visibility = await groups.ensureSidebarVisibility().catch(() => groups.sidebarVisibility());
+  return visibility.mutedMemberIds?.has(sessionId) === true;
+});
 const schedules = createWebSchedules(chHost, events, peerManager);
 const uiCards = createWebUiCards(chHost, events, peerManager);
 for (const r of [groups, schedules, uiCards, displaySettings, settings, notifications])

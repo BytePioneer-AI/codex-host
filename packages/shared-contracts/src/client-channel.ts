@@ -629,6 +629,7 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     roomId: z.string().min(1).optional(),
     silent: z.boolean(),
     failed: z.boolean().optional(),
+    roomSettled: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("preferences-changed"),

@@ -3,6 +3,8 @@ import type { GroupRoom } from "@codexhost/shared-contracts";
 export interface WebGroupsSidebarVisibility {
   readonly hiddenIds: ReadonlySet<string>;
   readonly visibleIds: ReadonlySet<string>;
+  /** Member thread IDs whose routine standalone completion notifications should be muted when enabled. */
+  readonly mutedMemberIds?: ReadonlySet<string>;
   /** Cached memberships are still useful for display, but cannot authorize search or cleanup. */
   readonly stale?: true;
 }
@@ -14,7 +16,11 @@ export interface WebGroupsSidebarVisibility {
 export class GroupSidebarVisibility {
   private readonly rooms = new Map<
     string,
-    { readonly hidden: ReadonlySet<string>; readonly visible: ReadonlySet<string> }
+    {
+      readonly hidden: ReadonlySet<string>;
+      readonly visible: ReadonlySet<string>;
+      readonly mutedStandalone: ReadonlySet<string>;
+    }
   >();
   private seq = 0;
   private watermark = 0;
@@ -70,12 +76,23 @@ export class GroupSidebarVisibility {
   record(room: GroupRoom): void {
     const hidden = new Set<string>();
     const visible = new Set<string>();
+    const mutedStandalone = new Set<string>();
+    const localRoom = this.isLocalRoom(room.roomId);
+    const roomActive = (room.pendingWakes?.length ?? 0) > 0 || (room.steerTargets?.length ?? 0) > 0;
     for (const member of room.members) {
       if (member.status === "removed") continue;
       if (member.showInSidebar === false) hidden.add(member.threadId);
       else visible.add(member.threadId);
+      const isRemoteMemberInLocalRoom = localRoom && member.hostId !== undefined;
+      if (
+        !isRemoteMemberInLocalRoom ||
+        roomActive ||
+        (room.leaderMemberId !== undefined && room.leaderMemberId !== member.memberId)
+      ) {
+        mutedStandalone.add(member.threadId);
+      }
     }
-    this.rooms.set(room.roomId, { hidden, visible });
+    this.rooms.set(room.roomId, { hidden, visible, mutedStandalone });
   }
 
   delete(roomId: string): void {
@@ -98,12 +115,16 @@ export class GroupSidebarVisibility {
   snapshot(): WebGroupsSidebarVisibility {
     const hiddenIds = new Set<string>();
     const visibleIds = new Set<string>();
+    const mutedMemberIds = new Set<string>();
     for (const entry of this.rooms.values()) {
       for (const id of entry.visible) visibleIds.add(id);
       for (const id of entry.hidden) hiddenIds.add(id);
+      for (const id of entry.mutedStandalone) mutedMemberIds.add(id);
     }
     for (const id of visibleIds) hiddenIds.delete(id);
-    return this.hydrated ? { hiddenIds, visibleIds } : { hiddenIds, visibleIds, stale: true };
+    return this.hydrated
+      ? { hiddenIds, visibleIds, mutedMemberIds }
+      : { hiddenIds, visibleIds, mutedMemberIds, stale: true };
   }
 
   async ensure(): Promise<WebGroupsSidebarVisibility> {

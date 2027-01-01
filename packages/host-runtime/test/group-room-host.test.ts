@@ -2688,6 +2688,7 @@ it("allocates a projectless defaultCwd when omitted, marks members projectless, 
     await call(GROUPS_INSPECT_CWD_METHOD, { cwd: created.defaultCwd }),
   );
   expect(nonGitResult).toEqual({
+    exists: true,
     isGitRepo: false,
     hasCommits: false,
     hasHeadCommit: false,
@@ -2701,6 +2702,7 @@ it("allocates a projectless defaultCwd when omitted, marks members projectless, 
       await call(GROUPS_INSPECT_CWD_METHOD, { cwd: gitDir }),
     );
     expect(unbornGitResult).toEqual({
+      exists: true,
       isGitRepo: true,
       hasCommits: false,
       hasHeadCommit: false,
@@ -2726,6 +2728,7 @@ it("allocates a projectless defaultCwd when omitted, marks members projectless, 
       await call(GROUPS_INSPECT_CWD_METHOD, { cwd: gitDir }),
     );
     expect(committedGitResult).toEqual({
+      exists: true,
       isGitRepo: true,
       hasCommits: true,
       hasHeadCommit: true,
@@ -7354,6 +7357,7 @@ it("auto-initializes Git with an empty root commit for non-Git and unborn group 
         await call(GROUPS_INSPECT_CWD_METHOD, { cwd: deferredDir }),
       ),
     ).toEqual({
+      exists: true,
       isGitRepo: false,
       hasCommits: false,
       hasHeadCommit: false,
@@ -7610,6 +7614,7 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
     execFileSync("git", ["-C", innerGitParent, "init", "-q"]);
     const innerGitDir = path.join(innerGitParent, ".git");
     expect(await host.inspectCwd({ cwd: innerGitDir })).toEqual({
+      exists: true,
       isGitRepo: false,
       hasCommits: false,
       hasHeadCommit: false,
@@ -7803,6 +7808,7 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
         roomId: nonWtProjectless.roomId,
       }),
     ).toEqual({
+      exists: true,
       isGitRepo: false,
       hasCommits: false,
       hasHeadCommit: false,
@@ -7840,6 +7846,7 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
     ]);
     execFileSync("git", ["-C", orphanDir, "checkout", "--orphan", "unborn-orphan"]);
     expect(await host.inspectCwd({ cwd: orphanDir })).toEqual({
+      exists: true,
       isGitRepo: true,
       hasCommits: true,
       hasHeadCommit: false,
@@ -7869,6 +7876,7 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
     process.env.GIT_INDEX_FILE = path.join(unrelatedRepo, ".git", "index");
     try {
       expect(await host.inspectCwd({ cwd: targetNonGit })).toEqual({
+        exists: true,
         isGitRepo: false,
         hasCommits: false,
         hasHeadCommit: false,
@@ -7939,6 +7947,7 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
       legacyChildWt,
     ]);
     expect(await host.inspectCwd({ cwd: legacyContainer })).toEqual({
+      exists: true,
       isGitRepo: false,
       hasCommits: false,
       hasHeadCommit: false,

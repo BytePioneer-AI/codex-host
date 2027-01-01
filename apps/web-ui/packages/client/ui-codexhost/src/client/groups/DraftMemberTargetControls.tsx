@@ -35,7 +35,67 @@ export function formatDraftMemberIssue(
         host: issue.hostLabel,
         path: issue.cwd,
       });
+    case "roles-check-failed":
+      return t("editor.draftRolesCheckFailed", {
+        name: memberName,
+        host: issue.hostLabel,
+      });
   }
+}
+
+export interface DraftMemberIssueBannerProps {
+  readonly memberName: string;
+  readonly issue: DraftMemberTargetIssue;
+  readonly reconnectingPeerIds: ReadonlySet<string>;
+  readonly submitting: boolean;
+  readonly onReconnectPeer: (peerId: string) => Promise<void>;
+  readonly onRefreshPeers: () => void;
+  readonly onRetryCwd: () => void;
+  readonly onRetryRoles?: (hostId: string) => void;
+  readonly t: TranslateNS<"codexhostGroups">;
+}
+
+export function DraftMemberIssueBanner({
+  memberName,
+  issue,
+  reconnectingPeerIds,
+  submitting,
+  onReconnectPeer,
+  onRefreshPeers,
+  onRetryCwd,
+  onRetryRoles,
+  t,
+}: DraftMemberIssueBannerProps): ReactNode {
+  const isReconnecting =
+    (issue.kind === "host-offline" || issue.kind === "host-unpaired") &&
+    issue.peerId !== undefined &&
+    reconnectingPeerIds.has(issue.peerId);
+  return (
+    <div className={css.issueBanner} role="alert" data-group-draft-issue={issue.kind}>
+      <span className={css.issueTextWrap}>
+        <IconWarningOutlineRegular size={13} className={css.issueIcon} aria-hidden="true" />
+        <span className={css.issueText}>{formatDraftMemberIssue(issue, memberName, t)}</span>
+      </span>
+      <Button
+        variant="outline"
+        size="sm"
+        className={css.retryBtn}
+        disabled={submitting || isReconnecting}
+        onClick={() => {
+          if (issue.kind === "host-offline" || issue.kind === "host-unpaired") {
+            if (issue.peerId !== undefined) void onReconnectPeer(issue.peerId);
+            else onRefreshPeers();
+          } else if (issue.kind === "roles-check-failed") {
+            onRetryRoles?.(issue.hostId);
+          } else {
+            onRetryCwd();
+          }
+        }}
+      >
+        {isReconnecting ? t("host.reconnecting") : t("editor.draftRetry")}
+      </Button>
+    </div>
+  );
 }
 
 export interface DraftMemberTargetControlsProps {
@@ -52,6 +112,7 @@ export interface DraftMemberTargetControlsProps {
   readonly onReconnectPeer: (peerId: string) => Promise<void>;
   readonly onRefreshPeers: () => void;
   readonly onRetryCwd: () => void;
+  readonly onRetryRoles?: (hostId: string) => void;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -69,6 +130,7 @@ export function DraftMemberTargetControls({
   onReconnectPeer,
   onRefreshPeers,
   onRetryCwd,
+  onRetryRoles,
   t,
 }: DraftMemberTargetControlsProps): ReactNode {
   const memberName = item.displayName.trim() || item.defaultName;
@@ -128,10 +190,6 @@ export function DraftMemberTargetControls({
 
   const hostInvalid = issue?.kind === "host-unpaired" || issue?.kind === "host-offline";
   const cwdInvalid = issue?.kind === "cwd-unavailable" || issue?.kind === "cwd-check-failed";
-  const isReconnecting =
-    (issue?.kind === "host-offline" || issue?.kind === "host-unpaired") &&
-    issue.peerId !== undefined &&
-    reconnectingPeerIds.has(issue.peerId);
 
   return (
     <>
@@ -160,28 +218,17 @@ export function DraftMemberTargetControls({
         />
       </div>
       {issue !== null && (
-        <div className={css.issueBanner} role="alert" data-group-draft-issue={issue.kind}>
-          <span className={css.issueTextWrap}>
-            <IconWarningOutlineRegular size={13} className={css.issueIcon} aria-hidden="true" />
-            <span className={css.issueText}>{formatDraftMemberIssue(issue, memberName, t)}</span>
-          </span>
-          <Button
-            variant="outline"
-            size="sm"
-            className={css.retryBtn}
-            disabled={submitting || isReconnecting}
-            onClick={() => {
-              if (issue.kind === "host-offline" || issue.kind === "host-unpaired") {
-                if (issue.peerId !== undefined) void onReconnectPeer(issue.peerId);
-                else onRefreshPeers();
-              } else {
-                onRetryCwd();
-              }
-            }}
-          >
-            {isReconnecting ? t("host.reconnecting") : t("editor.draftRetry")}
-          </Button>
-        </div>
+        <DraftMemberIssueBanner
+          memberName={memberName}
+          issue={issue}
+          reconnectingPeerIds={reconnectingPeerIds}
+          submitting={submitting}
+          onReconnectPeer={onReconnectPeer}
+          onRefreshPeers={onRefreshPeers}
+          onRetryCwd={onRetryCwd}
+          {...(onRetryRoles !== undefined ? { onRetryRoles } : {})}
+          t={t}
+        />
       )}
     </>
   );

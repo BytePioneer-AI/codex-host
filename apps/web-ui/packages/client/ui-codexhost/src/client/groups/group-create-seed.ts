@@ -50,7 +50,7 @@ function resolveMemberExecutionHost(
   readonly runsOnRoomOwnerHost: boolean;
 } {
   if (room.remote !== undefined) {
-    if (member.hostId === undefined || member.hostId === room.remote.hostId) {
+    if (member.hostId === undefined) {
       return {
         hostId: room.remote.hostId,
         hostDisplayName: room.remote.displayName,
@@ -110,26 +110,22 @@ function resolveMemberSeedCwd(
   runsOnRoomOwnerHost: boolean,
   sessionList?: Pick<SessionListState, "byId"> | undefined,
 ): string | undefined {
+  if (member.projectless === true && member.cwdPinned !== true) {
+    return "";
+  }
   const memberExplicitCwd = normalizeUsableCwd(member.cwd);
   if (memberExplicitCwd) {
-    if (
-      member.projectless === true &&
-      member.cwdPinned !== true &&
-      isGeneratedProjectlessCwd(room, memberExplicitCwd)
-    ) {
-      return "";
-    }
     return memberExplicitCwd;
   }
-  if (member.projectless === true) return "";
   const resolvedThreadId =
     room.remote !== undefined
       ? (groupThreadTarget(room, member.threadId) ?? member.threadId)
       : member.threadId;
   const sessionCwd = normalizeUsableCwd(sessionList?.byId[resolvedThreadId as SessionId]?.cwd);
-  if (sessionCwd && !isGeneratedProjectlessCwd(room, sessionCwd)) {
+  if (sessionCwd && (!runsOnRoomOwnerHost || !isGeneratedProjectlessCwd(room, sessionCwd))) {
     return sessionCwd;
   }
+  if (member.projectless === true) return "";
   if (runsOnRoomOwnerHost) {
     if (room.projectlessWorkspace) return "";
     const roomCwd = normalizeUsableCwd(room.defaultCwd);

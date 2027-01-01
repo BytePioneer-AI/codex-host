@@ -102,6 +102,11 @@ export type DraftMemberTargetIssue =
       readonly kind: "cwd-check-failed";
       readonly cwd: string;
       readonly hostLabel: string;
+    }
+  | {
+      readonly kind: "roles-check-failed";
+      readonly hostId: string;
+      readonly hostLabel: string;
     };
 
 export function resolveDraftMemberTargetIssue(input: {
@@ -126,9 +131,18 @@ export function resolveDraftMemberTargetIssue(input: {
     readonly status: "idle" | "loading" | "ready" | "error";
     readonly exists?: boolean | undefined;
   };
+  readonly remoteRolesStatus?: "idle" | "loading" | "ready" | "error" | undefined;
 }): DraftMemberTargetIssue | null {
-  const { draft, itemHostId, itemCwd, localHostLabel, isRemoteRoom, remotePeersLoaded, peer } =
-    input;
+  const {
+    draft,
+    itemHostId,
+    itemCwd,
+    localHostLabel,
+    isRemoteRoom,
+    remotePeersLoaded,
+    peer,
+    remoteRolesStatus,
+  } = input;
   if (draft.kind === "existing") return null;
 
   if (!isRemoteRoom && itemHostId !== undefined) {
@@ -156,6 +170,16 @@ export function resolveDraftMemberTargetIssue(input: {
     }
   }
 
+  if (
+    draft.copyIndex !== undefined &&
+    draft.kind === "role" &&
+    itemHostId !== undefined &&
+    remoteRolesStatus === "error"
+  ) {
+    const hostLabel = peer?.displayName ?? draft.hostDisplayName ?? itemHostId;
+    return { kind: "roles-check-failed", hostId: itemHostId, hostLabel };
+  }
+
   if (itemCwd.trim().length > 0) {
     const hostLabel =
       itemHostId === undefined
@@ -170,6 +194,37 @@ export function resolveDraftMemberTargetIssue(input: {
   }
 
   return null;
+}
+
+/** True while a draft member's remote host pairing, role list, or non-empty target directory check is still in flight. */
+export function isDraftMemberTargetPending(input: {
+  readonly draft: Pick<DraftMember, "kind" | "hostUnpaired" | "copyIndex">;
+  readonly itemHostId: string | undefined;
+  readonly itemCwd: string;
+  readonly isRemoteRoom: boolean;
+  readonly remotePeersLoaded: boolean;
+  readonly peer?: { readonly online: boolean } | undefined;
+  readonly inspectionStatus: "idle" | "loading" | "ready" | "error";
+  readonly localRolesStatus?: "idle" | "loading" | "ready" | "error" | undefined;
+  readonly remoteRolesStatus?: "idle" | "loading" | "ready" | "error" | undefined;
+}): boolean {
+  const { draft, itemHostId, itemCwd, isRemoteRoom, remotePeersLoaded, peer } = input;
+  if (draft.kind === "existing") return false;
+  if (!isRemoteRoom && itemHostId !== undefined) {
+    if (draft.hostUnpaired === true) return false;
+    if (peer === undefined) return !remotePeersLoaded;
+    if (!peer.online) return false;
+  }
+  if (draft.copyIndex !== undefined && draft.kind === "role") {
+    const roleStatus = itemHostId === undefined ? input.localRolesStatus : input.remoteRolesStatus;
+    if (roleStatus === undefined || roleStatus === "idle" || roleStatus === "loading") {
+      return true;
+    }
+  }
+  if (itemCwd.trim().length > 0) {
+    return input.inspectionStatus === "idle" || input.inspectionStatus === "loading";
+  }
+  return false;
 }
 
 export function cwdInspectionKey(hostId: string | undefined, cwd: string): string {
@@ -306,6 +361,20 @@ export function reconcileCopiedRoleHarnesses(
     };
   });
   return changed ? next : prev;
+}
+
+export function updateDraftHostAndReconcile(
+  prev: DraftMember[],
+  key: string,
+  nextHost: string,
+  peer: { readonly displayName: string; readonly color?: string | undefined } | undefined,
+  localRoles: readonly AgentRole[] | undefined,
+  remoteRolesForHost: (hostId: string) => readonly AgentRole[] | undefined,
+): DraftMember[] {
+  const updated = prev.map((entry) =>
+    entry.key === key ? { ...entry, ...applyDraftHostChange(entry, nextHost, peer) } : entry,
+  );
+  return reconcileCopiedRoleHarnesses(updated, localRoles, remoteRolesForHost);
 }
 
 export function buildGroupCreateMemberInputs(input: {

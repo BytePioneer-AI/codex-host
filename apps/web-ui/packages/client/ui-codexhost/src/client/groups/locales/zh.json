@@ -170,7 +170,7 @@
   "editor.remoteHarnessesFailed": "无法加载远程 Harness。{message}",
   "editor.remoteHarnessesLoading": "正在加载远程 Harness…",
   "editor.remoteOfflineBanner": "远程主机「{host}」已离线，请重新连接后再添加成员。",
-  "editor.remoteRolesFailed": "无法加载远程角色。{message}",
+  "editor.remoteRolesFailed": "无法加载远程角色，请检查连接后重试。",
   "editor.remoteRolesLoading": "正在加载远程角色…",
   "editor.remoteWorkspace": "「{host}」工作区",
   "editor.remoteWorkspaceApply": "应用到这些成员",

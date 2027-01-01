@@ -360,6 +360,11 @@ function GroupEditorModalContent({
   const [reviewedRemoteTargets, setReviewedRemoteTargets] = useState<string | null>(null);
   const rosterRef = useRef<HTMLElement>(null);
   const [error, setError] = useState<string | null>(null);
+  const draftTargetErrorRef = useRef(false);
+  const clearSubmitError = useCallback(() => {
+    draftTargetErrorRef.current = false;
+    setError(null);
+  }, []);
   const [existingVisibleLimit, setExistingVisibleLimit] = useState(60);
   const [loadingMoreExisting, setLoadingMoreExisting] = useState(false);
   const [remoteHits, setRemoteHits] = useState<{
@@ -437,7 +442,7 @@ function GroupEditorModalContent({
     setLightweightModeEnabled(leaderKey !== undefined && createSeed?.lightweightMode === true);
     setSubmitting(false);
     setReviewedRemoteTargets(null);
-    setError(null);
+    clearSubmitError();
     setExistingVisibleLimit(60);
     setLoadingMoreExisting(false);
     setRemoteHits({ query: "", loading: false, items: [] });
@@ -586,6 +591,7 @@ function GroupEditorModalContent({
 
   const retryCwdInspection = useCallback(
     (hostId: string | undefined, cwd: string) => {
+      clearSubmitError();
       if (!cwd.trim()) return;
       const key = cwdInspectionKey(hostId, cwd.trim());
       fetchedCwdKeysRef.current.delete(`${modalResetKey}:${key}`);
@@ -597,7 +603,7 @@ function GroupEditorModalContent({
       });
       setCwdRetrySeq((n) => n + 1);
     },
-    [modalResetKey],
+    [clearSubmitError, modalResetKey],
   );
 
   const inspectionFor = useCallback(
@@ -705,12 +711,10 @@ function GroupEditorModalContent({
     activeRemoteHostId !== undefined &&
     !activeHostOffline &&
     (activeRemoteRolesEntry === undefined || activeRemoteRolesEntry.status === "loading");
-  const remoteRolesError =
+  const remoteRolesFailed =
     activeRemoteHostId !== undefined &&
     !activeHostOffline &&
-    activeRemoteRolesEntry?.status === "error"
-      ? (activeRemoteRolesEntry.error ?? "")
-      : null;
+    activeRemoteRolesEntry?.status === "error";
   const remoteHarnessesLoading =
     activeRemoteHostId !== undefined &&
     !activeHostOffline &&
@@ -1246,14 +1250,72 @@ function GroupEditorModalContent({
   };
   const hasMissingRole = selected.some(copiedRoleMissing);
 
+  const pendingTargetDraft = useMemo(
+    () =>
+      selected.find((item) => {
+        const itemHostId = draftHostIdFor(item);
+        const itemCwd = draftCwdFor(item);
+        return isDraftMemberTargetPending({
+          draft: item,
+          itemHostId,
+          itemCwd,
+          isRemoteRoom,
+          remotePeersLoaded,
+          peer: itemHostId ? remotePeersByHostId.get(itemHostId) : undefined,
+          inspectionStatus: inspectionFor(itemHostId, itemCwd).status,
+          localRolesStatus: roleState.status,
+          remoteRolesStatus: itemHostId ? remoteRolesByHost[itemHostId]?.status : undefined,
+        });
+      }),
+    [
+      selected,
+      draftHostIdFor,
+      draftCwdFor,
+      isRemoteRoom,
+      remotePeersLoaded,
+      remotePeersByHostId,
+      inspectionFor,
+      roleState.status,
+      remoteRolesByHost,
+    ],
+  );
+
+  useEffect(() => {
+    if (draftTargetErrorRef.current && draftIssuesByKey.size === 0 && !pendingTargetDraft) {
+      clearSubmitError();
+    }
+  }, [draftIssuesByKey, pendingTargetDraft, clearSubmitError]);
+
+  const handleRetryRemoteRoles = useCallback(
+    (hostId: string) => {
+      clearSubmitError();
+      retryRemoteRoles(hostId);
+    },
+    [clearSubmitError, retryRemoteRoles],
+  );
+  const handleReconnectPeer = useCallback(
+    async (peerId: string) => {
+      clearSubmitError();
+      await reconnectPeer(peerId);
+    },
+    [clearSubmitError, reconnectPeer],
+  );
+  const handleRefreshPeers = useCallback(() => {
+    clearSubmitError();
+    refreshPeers();
+    retryFailedRemoteRoles();
+  }, [clearSubmitError, refreshPeers, retryFailedRemoteRoles]);
+
   const handleSubmit = async (): Promise<void> => {
     if (submitting || remotePeerOffline || hasMissingRole) return;
     if (selected.length === 0) {
+      draftTargetErrorRef.current = false;
       setError(t("editor.membersRequired"));
       return;
     }
     const blockedDraft = selected.find((item) => draftIssuesByKey.has(item.key));
     if (blockedDraft !== undefined) {
+      draftTargetErrorRef.current = true;
       setError(
         formatDraftMemberIssue(
           draftIssuesByKey.get(blockedDraft.key)!,
@@ -1263,22 +1325,8 @@ function GroupEditorModalContent({
       );
       return;
     }
-    const pendingTargetDraft = selected.find((item) => {
-      const itemHostId = draftHostIdFor(item);
-      const itemCwd = draftCwdFor(item);
-      return isDraftMemberTargetPending({
-        draft: item,
-        itemHostId,
-        itemCwd,
-        isRemoteRoom,
-        remotePeersLoaded,
-        peer: itemHostId ? remotePeersByHostId.get(itemHostId) : undefined,
-        inspectionStatus: inspectionFor(itemHostId, itemCwd).status,
-        localRolesStatus: roleState.status,
-        remoteRolesStatus: itemHostId ? remoteRolesByHost[itemHostId]?.status : undefined,
-      });
-    });
     if (pendingTargetDraft !== undefined) {
+      draftTargetErrorRef.current = true;
       setError(
         t("editor.draftTargetChecking", {
           name: pendingTargetDraft.displayName.trim() || pendingTargetDraft.defaultName,
@@ -1295,6 +1343,7 @@ function GroupEditorModalContent({
         itemCwd,
       );
       if (blockReason === null) continue;
+      draftTargetErrorRef.current = false;
       setError(
         t(
           blockReason === "checking"
@@ -1316,6 +1365,7 @@ function GroupEditorModalContent({
       return !permissionModes.get(permKey)?.some(({ id }) => id === item.permissionModeId);
     });
     if (invalidMember) {
+      draftTargetErrorRef.current = false;
       setError(
         t("editor.permissionInvalid", {
           name: invalidMember.displayName.trim() || invalidMember.defaultName,
@@ -1325,14 +1375,14 @@ function GroupEditorModalContent({
     }
 
     if (remoteTargetReview !== null && !confirmingRemoteTargets) {
-      setError(null);
+      clearSubmitError();
       setReviewedRemoteTargets(remoteTargetReview);
       rosterRef.current?.scrollIntoView({ block: "start" });
       return;
     }
 
     setSubmitting(true);
-    setError(null);
+    clearSubmitError();
     try {
       const memberInputs = buildInputs();
       if (mode === "create" && onCreateRoom) {
@@ -1368,6 +1418,7 @@ function GroupEditorModalContent({
       onClose();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
+      draftTargetErrorRef.current = false;
       setError(t("editor.submitFailed", { message: msg }));
     } finally {
       setSubmitting(false);
@@ -1793,13 +1844,13 @@ function GroupEditorModalContent({
                     t("editor.remoteOfflineBanner", { host: activeHostDisplayName })
                   ) : remoteRolesLoading ? (
                     t("editor.remoteRolesLoading")
-                  ) : remoteRolesError !== null && activeRemoteHostId !== undefined ? (
+                  ) : remoteRolesFailed && activeRemoteHostId !== undefined ? (
                     <div className={css.pickerEmptyStack}>
-                      <span>{t("editor.remoteRolesFailed", { message: remoteRolesError })}</span>
+                      <span>{t("editor.remoteRolesFailed")}</span>
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={() => retryRemoteRoles(activeRemoteHostId)}
+                        onClick={() => handleRetryRemoteRoles(activeRemoteHostId)}
                       >
                         {t("retry")}
                       </Button>
@@ -2568,7 +2619,7 @@ function GroupEditorModalContent({
                         reconnectingPeerIds={reconnectingPeerIds}
                         submitting={submitting}
                         onChangeHost={(nextHost) => {
-                          setError(null);
+                          clearSubmitError();
                           setSelected((prev) =>
                             updateDraftHostAndReconcile(
                               prev,
@@ -2584,19 +2635,16 @@ function GroupEditorModalContent({
                           );
                         }}
                         onChangeCwd={(nextCwd) => {
-                          setError(null);
+                          clearSubmitError();
                           updateDraft(item.key, {
                             cwd: nextCwd,
                             ...(nextCwd === "" ? { worktree: false } : {}),
                           });
                         }}
-                        onReconnectPeer={reconnectPeer}
-                        onRefreshPeers={() => {
-                          refreshPeers();
-                          retryFailedRemoteRoles();
-                        }}
+                        onReconnectPeer={handleReconnectPeer}
+                        onRefreshPeers={handleRefreshPeers}
                         onRetryCwd={() => retryCwdInspection(itemHostId, itemCwd)}
-                        onRetryRoles={retryRemoteRoles}
+                        onRetryRoles={handleRetryRemoteRoles}
                         t={t}
                       />
                     ) : (
@@ -2614,13 +2662,10 @@ function GroupEditorModalContent({
                             issue={itemIssue}
                             reconnectingPeerIds={reconnectingPeerIds}
                             submitting={submitting}
-                            onReconnectPeer={reconnectPeer}
-                            onRefreshPeers={() => {
-                              refreshPeers();
-                              retryFailedRemoteRoles();
-                            }}
+                            onReconnectPeer={handleReconnectPeer}
+                            onRefreshPeers={handleRefreshPeers}
                             onRetryCwd={() => retryCwdInspection(itemHostId, itemCwd)}
-                            onRetryRoles={retryRemoteRoles}
+                            onRetryRoles={handleRetryRemoteRoles}
                             t={t}
                           />
                         )}

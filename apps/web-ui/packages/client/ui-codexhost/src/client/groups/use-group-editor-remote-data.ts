@@ -13,7 +13,6 @@ export interface RemoteCatalogCacheEntry {
 export interface RemoteRolesCacheEntry {
   readonly status: "idle" | "loading" | "ready" | "error";
   readonly roles: readonly AgentRole[];
-  readonly error?: string | null;
 }
 
 export function useGroupEditorRemoteData(input: {
@@ -160,7 +159,6 @@ export function useGroupEditorRemoteData(input: {
               [targetHostId]: {
                 status: "loading",
                 roles: prev[targetHostId]?.roles ?? [],
-                error: null,
               },
             },
       );
@@ -171,13 +169,13 @@ export function useGroupEditorRemoteData(input: {
           if (cancelled) return;
           setRemoteRolesByHost((prev) => ({
             ...prev,
-            [targetHostId]: { status: "ready", roles, error: null },
+            [targetHostId]: { status: "ready", roles },
           }));
           if (targetHostId === activeRemoteHostId && roles.length === 0) {
             onEmptyRolesRef.current();
           }
         })
-        .catch((err: unknown) => {
+        .catch(() => {
           inFlight.delete(fetchKey);
           if (cancelled) return;
           setRemoteRolesByHost((prev) => ({
@@ -185,7 +183,6 @@ export function useGroupEditorRemoteData(input: {
             [targetHostId]: {
               status: "error",
               roles: [],
-              error: err instanceof Error ? err.message : String(err),
             },
           }));
         });

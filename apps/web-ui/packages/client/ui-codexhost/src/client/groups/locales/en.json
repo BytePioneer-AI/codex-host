@@ -170,7 +170,7 @@
   "editor.remoteHarnessesFailed": "Couldn’t load remote Harnesses. {message}",
   "editor.remoteHarnessesLoading": "Loading remote Harnesses…",
   "editor.remoteOfflineBanner": "Remote host {host} is offline. Reconnect to add members.",
-  "editor.remoteRolesFailed": "Couldn’t load remote Roles. {message}",
+  "editor.remoteRolesFailed": "Couldn’t load remote Roles. Check the connection and try again.",
   "editor.remoteRolesLoading": "Loading remote Roles…",
   "editor.remoteWorkspace": "Workspace on {host}",
   "editor.remoteWorkspaceApply": "Apply to these drafts",

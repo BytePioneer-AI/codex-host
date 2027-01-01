@@ -27,8 +27,9 @@
   margin-top: 4px;
   padding: 6px 8px;
   border-radius: var(--dsw-radius-sm);
-  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warning) 35%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-state-warning) 10%, transparent);
+  border: 1px solid
+    color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d97706) 35%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d97706) 10%, transparent);
   color: var(--dsw-alias-label-primary);
   font-size: var(--dsw-font-xxs-12-font-size);
   line-height: 1.4;
@@ -45,7 +46,7 @@
 .issueIcon {
   flex-shrink: 0;
   margin-top: 1px;
-  color: var(--dsw-alias-state-warning);
+  color: var(--dsw-alias-state-warning-primary, #d97706);
 }
 
 .issueText {

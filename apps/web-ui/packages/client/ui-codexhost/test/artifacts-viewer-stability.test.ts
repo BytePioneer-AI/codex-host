@@ -512,6 +512,22 @@ describe("ArtifactViewer load failure reasons and close action (#3679)", () => {
         }),
       );
 
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw new TypeError("Failed to fetch");
+        },
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw new DOMException("The operation was aborted.", "AbortError");
+        },
+      } as unknown as Response);
+
     await expect(
       callArtifactsRpc(ARTIFACTS_GET_METHOD, { artifactId: ARTIFACT_A }),
     ).rejects.toMatchObject({
@@ -525,7 +541,17 @@ describe("ArtifactViewer load failure reasons and close action (#3679)", () => {
       code: "gateway/invalid-response",
     });
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await expect(
+      callArtifactsRpc(ARTIFACTS_GET_METHOD, { artifactId: ARTIFACT_A }),
+    ).rejects.toBeInstanceOf(TypeError);
+
+    await expect(
+      callArtifactsRpc(ARTIFACTS_GET_METHOD, { artifactId: ARTIFACT_A }),
+    ).rejects.toMatchObject({
+      name: "AbortError",
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it("keeps top close/back control visible while loading and shows readable failure detail on error", async () => {

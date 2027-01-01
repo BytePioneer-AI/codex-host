@@ -334,6 +334,10 @@
   flex: none;
 }
 
+.fallbackBackBtn {
+  flex: none;
+}
+
 .loadingWrap {
   display: flex;
   flex-direction: column;
@@ -370,6 +374,11 @@
   .pendingDraftsActions :global(button),
   .stateActions :global(button),
   .fallbackCloseBtn {
+    min-height: 44px;
+  }
+
+  .fallbackBackBtn {
+    min-width: 44px;
     min-height: 44px;
   }
 }

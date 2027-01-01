@@ -143,8 +143,14 @@ export async function callArtifactsRpc<T>(
   };
   try {
     envelope = (await response.json()) as typeof envelope;
-  } catch {
-    throw new ArtifactsApiError("Invalid artifacts RPC JSON response.", "gateway/invalid-response");
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new ArtifactsApiError(
+        "Invalid artifacts RPC JSON response.",
+        "gateway/invalid-response",
+      );
+    }
+    throw error;
   }
 
   if (!envelope.result) {

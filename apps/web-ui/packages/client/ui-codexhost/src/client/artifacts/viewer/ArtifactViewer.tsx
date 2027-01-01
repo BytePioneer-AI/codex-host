@@ -626,7 +626,7 @@ export function ArtifactViewer({
                 <Button
                   variant="ghost"
                   size="sm"
-                  className={clsx(barCss.barButton, barCss.iconButton)}
+                  className={clsx(barCss.barButton, barCss.iconButton, css.fallbackBackBtn)}
                   aria-label={fallbackBackLabel}
                   data-artifact-fallback-close=""
                   icon={<UiIcon icon={AltArrowLeftIcon} size={15} />}

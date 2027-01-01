@@ -188,6 +188,11 @@
     opacity 140ms ease;
 }
 
+/* Backdrop sampling on this fixed control increases GPU memory while scrolling on macOS. */
+:global(html[data-codexhost-shell][data-platform="darwin"]) .dockSurface {
+  --dsh-backdrop-override: none;
+}
+
 /* Horizontal capsule layout ONLY for top/bottom tucked or compact icon rails. */
 .dock[data-orientation="horizontal"] .dockSurface {
   flex-direction: row;

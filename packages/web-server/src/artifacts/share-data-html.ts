@@ -1,6 +1,6 @@
 /**
  * Offline self-contained HTML renderers for structured data artifacts
- * (.csv, .tsv, .xlsx, .xls, .json, .yaml, .yml, .toml, .xml).
+ * (.csv, .tsv, .xlsx, .xls, .json, .jsonc, .hujson, .yaml, .yml, .toml, .xml).
  */
 import {
   BASE_SHELL_CSS,
@@ -966,7 +966,7 @@ export function renderBinaryDataCardHtml(params: {
 
 /**
  * Render an offline self-contained HTML viewer for any `kind === "data"` artifact
- * (.csv, .tsv, .xlsx, .xls, .json, .yaml, .yml, .toml, .xml).
+ * (.csv, .tsv, .xlsx, .xls, .json, .jsonc, .hujson, .yaml, .yml, .toml, .xml).
  */
 export function renderDataArtifactHtml(options: RenderDataArtifactOptions): string {
   const lower = options.entryPath.trim().toLowerCase();
@@ -1031,7 +1031,12 @@ export function renderDataArtifactHtml(options: RenderDataArtifactOptions): stri
 
   const text = options.bytes.toString("utf8");
 
-  if (lower.endsWith(".json") || mime.includes("json")) {
+  if (
+    lower.endsWith(".json") ||
+    lower.endsWith(".jsonc") ||
+    lower.endsWith(".hujson") ||
+    mime.includes("json")
+  ) {
     if (text.length <= MAX_JSON_TREE_CHARS) {
       try {
         const parsed: unknown = JSON.parse(text);

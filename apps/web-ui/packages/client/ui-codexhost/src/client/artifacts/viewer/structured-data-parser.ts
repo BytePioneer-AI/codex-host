@@ -108,6 +108,7 @@ const EXT_FORMAT_MAP: Readonly<Record<string, StructuredDataFormat>> = {
   jsonl: "json",
   ndjson: "json",
   jsonc: "json",
+  hujson: "json",
   yaml: "yaml",
   yml: "yaml",
   toml: "toml",
@@ -568,11 +569,99 @@ function unescapeDoubleQuoted(raw: string, lineNo: number): string {
   return out;
 }
 
+/** Strip `//` line comments, block comments, and trailing commas for JSONC/HuJSON. */
+function stripJsonCommentsAndTrailingCommas(text: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  let i = 0;
+
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "/" && text[i + 1] === "/") {
+      i += 2;
+      while (i < text.length && text[i] !== "\n" && text[i] !== "\r") i += 1;
+      continue;
+    }
+
+    if (ch === "/" && text[i + 1] === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) {
+        if (text[i] === "\n") out += "\n";
+        i += 1;
+      }
+      i += 2;
+      continue;
+    }
+
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < text.length) {
+        const next = text[j]!;
+        if (next === " " || next === "\t" || next === "\r" || next === "\n") {
+          j += 1;
+          continue;
+        }
+        if (next === "/" && text[j + 1] === "/") {
+          j += 2;
+          while (j < text.length && text[j] !== "\n" && text[j] !== "\r") j += 1;
+          continue;
+        }
+        if (next === "/" && text[j + 1] === "*") {
+          j += 2;
+          while (j < text.length && !(text[j] === "*" && text[j + 1] === "/")) j += 1;
+          j += 2;
+          continue;
+        }
+        break;
+      }
+      const nextNonWs = text[j];
+      if (nextNonWs === "}" || nextNonWs === "]") {
+        i += 1;
+        continue;
+      }
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
 function parseJsonTree(text: string): StructuredParseResult {
   const input = stripBom(text);
   try {
     return { ok: true, value: JSON.parse(input) as unknown };
   } catch (error) {
+    const stripped = stripJsonCommentsAndTrailingCommas(input);
+    if (stripped !== input) {
+      try {
+        return { ok: true, value: JSON.parse(stripped) as unknown };
+      } catch {
+        // Fall through to report the original JSON parse error location.
+      }
+    }
     const message = error instanceof Error ? error.message : "Invalid JSON";
     const lc = /line\s+(\d+)\s+column\s+(\d+)/iu.exec(message);
     if (lc !== null)

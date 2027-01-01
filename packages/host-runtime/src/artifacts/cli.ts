@@ -427,7 +427,7 @@ function inferDefaultEntryForCreate(kind: string, fileSpecs: readonly string[]):
     }
 
     if (kind === "data") {
-      if (/\.(?:csv|tsv|xlsx|xls|json|yaml|yml|toml|xml)$/iu.test(candidate)) {
+      if (/\.(?:csv|tsv|xlsx|xls|json|jsonc|hujson|yaml|yml|toml|xml)$/iu.test(candidate)) {
         return explicitRel ?? inferSafeBasename(candidate, "data.json");
       }
       return "data.json";
@@ -477,7 +477,7 @@ function inferDefaultEntryForCreate(kind: string, fileSpecs: readonly string[]):
       if (matched) return matched;
     } else if (kind === "data") {
       const matched = explicitRelPaths.find((rel) =>
-        /\.(?:csv|tsv|xlsx|xls|json|yaml|yml|toml|xml)$/iu.test(rel),
+        /\.(?:csv|tsv|xlsx|xls|json|jsonc|hujson|yaml|yml|toml|xml)$/iu.test(rel),
       );
       if (matched) return matched;
     } else if (kind === "image") {

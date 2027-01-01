@@ -56,7 +56,7 @@ Because artifacts persist in the user's cross-session library, when genuinely in
 | \`document\` | \`.md\`/\`.markdown\`, \`.pdf\`, \`.docx\`, \`.pptx\` | Specs, RFCs, PRDs, audits, runbooks, slide decks, formal reports (>15–20 lines for Markdown) |
 | \`diagram\` | \`.mmd\`/\`.mermaid\`, \`.svg\`, \`.excalidraw\` | Standalone Mermaid, pure-SVG, or editable Excalidraw whiteboards |
 | \`web\` | \`.html\`/\`.htm\`, \`.jsx\`/\`.tsx\` | Offline interactive HTML or React JSX/TSX pages, dashboards, prototypes |
-| \`data\` | \`.csv\`/\`.tsv\`, \`.xlsx\`/\`.xls\`, \`.json\`, \`.yaml\`/\`.yml\`, \`.toml\`, \`.xml\` | Analysis outputs, benchmark spreadsheets, exported datasets, standalone API schemas |
+| \`data\` | \`.csv\`/\`.tsv\`, \`.xlsx\`/\`.xls\`, \`.json\`/\`.jsonc\`/\`.hujson\`, \`.yaml\`/\`.yml\`, \`.toml\`, \`.xml\` | Analysis outputs, benchmark spreadsheets, exported datasets, standalone API schemas |
 | \`image\` | \`.png\`, \`.jpg\`/\`.jpeg\`, \`.webp\`, \`.gif\` | **Explicit user request only** — save, archive, version-compare, annotate, or share an image as an artifact (never auto-register) |
 
 \`--kind\` and \`--entry\` infer automatically from \`--file <path>\`. Only write into the project

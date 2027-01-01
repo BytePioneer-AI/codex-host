@@ -162,6 +162,29 @@ describe("parseStructuredTree", () => {
     expect(bad.ok).toBe(false);
   });
 
+  it("classifies and parses JSONC and HuJSON with comments and trailing commas", () => {
+    expect(classifyDataEntry("tsconfig.jsonc")).toBe("json");
+    expect(classifyDataEntry("tailscale-policy.hujson")).toBe("json");
+
+    const hujson = `{
+      // Tailscale ACL policy
+      "tagOwners": {
+        "tag:server": ["autogroup:admin",], /* trailing comma */
+      },
+      "url": "https://example.com//not-a-comment",
+    }`;
+    const parsed = parseStructuredTree(hujson, "json");
+    expect(parsed).toEqual({
+      ok: true,
+      value: {
+        tagOwners: {
+          "tag:server": ["autogroup:admin"],
+        },
+        url: "https://example.com//not-a-comment",
+      },
+    });
+  });
+
   it("parses YAML with nested objects, sequences, comments, flow collections, and block scalars", () => {
     const yaml = `
 # Service configuration

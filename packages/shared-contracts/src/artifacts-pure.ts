@@ -36,6 +36,8 @@ const ARTIFACT_KIND_BY_EXTENSION: Readonly<Record<string, ArtifactKind>> = {
   ".xlsx": "data",
   ".xls": "data",
   ".json": "data",
+  ".jsonc": "data",
+  ".hujson": "data",
   ".yaml": "data",
   ".yml": "data",
   ".toml": "data",

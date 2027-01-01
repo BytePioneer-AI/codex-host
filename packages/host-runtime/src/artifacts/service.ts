@@ -259,7 +259,7 @@ function resolveDefaultEntryPathForKind(kind: ArtifactKind, filePaths: readonly 
   }
   if (kind === "data") {
     const matched = filePaths.find((filePath) =>
-      /\.(?:csv|tsv|xlsx|xls|json|yaml|yml|toml|xml)$/iu.test(filePath),
+      /\.(?:csv|tsv|xlsx|xls|json|jsonc|hujson|yaml|yml|toml|xml)$/iu.test(filePath),
     );
     return matched ?? filePaths[0] ?? "data.json";
   }

@@ -1,22 +1,22 @@
-name: 使用提问 · Question
-description: 使用方法、配置疑问或排障求助。
+name: Question · 使用提问
+description: Ask how-to, setup, or troubleshooting questions. · 使用方法、配置疑问或排障求助。
 title: "[Question] "
 labels: [question]
 body:
   - type: markdown
     attributes:
       value: |
-        想实时交流可以直接去 [微信交流群与社区](https://chost.dev/community) 或 [Telegram](https://t.me/codexhost_ai)；留在这里我们也会根据文档与代码为你解答。
         For live chat, feel free to join our [Community](https://chost.dev/en/community) or [Telegram](https://t.me/codexhost_ai), or ask right here.
+        想实时交流可以直接去 [微信交流群与社区](https://chost.dev/community) 或 [Telegram](https://t.me/codexhost_ai)；留在这里我们也会根据文档与代码为你解答。
   - type: textarea
     id: summary
     attributes:
-      label: 想问什么 · What's your question?
-      description: 描述你的问题或卡在哪一步（注意隐藏私密信息）。/ Describe your question or where you got stuck (omit sensitive info).
+      label: What's your question? · 想问什么
+      description: Describe your question or where you got stuck (omit sensitive info). / 描述你的问题或卡在哪一步（注意隐藏私密信息）。
     validations:
       required: true
   - type: input
     id: env
     attributes:
-      label: 版本与系统（选填） · Version & System (optional)
-      placeholder: "涉及安装或运行问题时顺手填一下，例如 0.71.0, macOS"
+      label: Version & System (optional) · 版本与系统（选填）
+      placeholder: "e.g. 0.71.0, macOS / 涉及安装或运行问题时顺手填一下"

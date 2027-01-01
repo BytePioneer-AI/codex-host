@@ -246,10 +246,7 @@ export const InputBar = memo(function InputBar({
     [],
   );
   const composing = useCallback(
-    () =>
-      editor === null ||
-      editor.isComposing() ||
-      editor.getRootElement()?.hasAttribute("data-composer-composing") !== false,
+    () => editor === null || editor.getRootElement() === null || editor.isComposing(),
     [editor],
   );
   const attachments = useMemo(

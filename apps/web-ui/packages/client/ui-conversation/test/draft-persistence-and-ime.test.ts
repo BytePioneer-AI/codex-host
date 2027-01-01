@@ -3,6 +3,8 @@ import type { Context } from "@deepseek-ai/cordis";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DRAFT_PERSIST_DEBOUNCE_MS, SessionInputShell } from "../src/client/input/facade.ts";
+import { DraftEditorRuntime } from "../src/client/input/editor/runtime.ts";
+import { hasRichMarkdown } from "../src/client/input/editor/schema.ts";
 import { readConversationDraft, writeConversationDraft } from "../src/client/stores.ts";
 import type { DraftSnapshot } from "../src/client/contract/draft-editor.ts";
 import type {
@@ -144,8 +146,111 @@ describe("SessionInputShell draft persistence debouncing and IME trigger deferra
       expect(track.mock.calls.at(-1)?.[0]).toBe("#委派 @src/file.ts \uFFFC");
       expect(root.querySelector("[data-composer-text-ref]")?.textContent).toBe("@src/file.ts");
       expect(root.querySelector("[data-composer-chip=codexhost-skill]")).not.toBeNull();
+
+      // Opening and closing composition without any edits does not re-track triggers.
+      const callsAfterCommit = track.mock.calls.length;
+      root.dispatchEvent(new Event("compositionstart"));
+      root.dispatchEvent(new Event("compositionend"));
+      expect(track).toHaveBeenCalledTimes(callsAfterCommit);
     } finally {
       shell.dispose();
+    }
+  });
+
+  it("commits pending DOM text in a single transaction on compositionend and forces scan if view.composing lags", () => {
+    const onUpdate = vi.fn();
+    const onCompositionEnd = vi.fn();
+    const runtime = new DraftEditorRuntime({
+      onUpdate,
+      onCompositionEnd,
+      openReference: () => false,
+      activeClaimToken: () => null,
+      lexicon: () => new Map(),
+      resolveLexicon: () => undefined,
+    });
+    const root = document.createElement("div");
+    root.contentEditable = "true";
+    document.body.append(root);
+    runtime.setRootElement(root);
+
+    try {
+      runtime.setDraft("前置 ");
+      const updatesBefore = onUpdate.mock.calls.length;
+
+      root.dispatchEvent(new Event("compositionstart"));
+      expect(runtime.isComposing()).toBe(true);
+      const p = root.querySelector("p")!;
+      p.textContent = "前置 @src/app.ts [$demo](/a/SKILL.md)";
+      root.dispatchEvent(new Event("compositionend"));
+
+      expect(runtime.isComposing()).toBe(false);
+      expect(onUpdate).toHaveBeenCalledTimes(updatesBefore + 1);
+      expect(onCompositionEnd).toHaveBeenCalledTimes(1);
+      expect(root.querySelector("[data-composer-text-ref]")?.textContent).toBe("@src/app.ts");
+      expect(root.querySelector("[data-composer-chip=codexhost-skill]")).not.toBeNull();
+      expect(runtime.projection.rich).toBe(false);
+
+      // Even if view.composing remains true during a deferred finishScan, decorations still materialize.
+      const view = (
+        runtime as unknown as {
+          view: {
+            input: { composing: boolean };
+            state: { doc: Parameters<typeof hasRichMarkdown>[0] };
+          };
+        }
+      ).view;
+      root.dispatchEvent(new Event("compositionstart"));
+      runtime.setDraft("滞后 @src/lag.ts");
+      expect(runtime.projection.rich).toBe(hasRichMarkdown(view.state.doc));
+      view.input.composing = true;
+      (runtime as unknown as { finishScan(): void }).finishScan();
+      expect(root.querySelector("[data-composer-text-ref]")?.textContent).toBe("@src/lag.ts");
+      view.input.composing = false;
+      root.dispatchEvent(new Event("compositionend"));
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it("updates text-ref decorations and skill chips incrementally across multi-paragraph drafts", () => {
+    const runtime = new DraftEditorRuntime({
+      onUpdate: () => {},
+      openReference: () => false,
+      activeClaimToken: () => null,
+      lexicon: () => new Map(),
+      resolveLexicon: () => undefined,
+    });
+    const root = document.createElement("div");
+    root.contentEditable = "true";
+    document.body.append(root);
+    runtime.setRootElement(root);
+
+    try {
+      runtime.setDraft("第一段 @src/keep.ts\n第二段 [$foo] (/a/SKILL.md)");
+      expect(root.querySelector("[data-composer-text-ref]")?.textContent).toBe("@src/keep.ts");
+      expect(root.querySelector("[data-composer-chip=codexhost-skill]")).toBeNull();
+
+      // Deleting the stray space reveals a valid skill reference in paragraph 2 while keeping paragraph 1 intact.
+      const stray = runtime.detectText.indexOf(" (/a/SKILL.md)");
+      expect(runtime.replaceText({ start: stray, end: stray + 1 }, "")).toBe(true);
+      expect(root.querySelector("[data-composer-text-ref]")?.textContent).toBe("@src/keep.ts");
+      expect(root.querySelector("[data-composer-chip=codexhost-skill]")).not.toBeNull();
+
+      // Inserting a chip inside an existing @path decoration re-scans both halves without straddling the chip.
+      const inside = runtime.detectText.indexOf("keep");
+      expect(
+        runtime.insertReference(
+          { start: inside, end: inside },
+          { source: "file", ref: "x", label: "x", appearance: "file", clipboardText: "@x" },
+          "",
+        ),
+      ).toBe(true);
+      expect(
+        [...root.querySelectorAll("[data-composer-text-ref]")].map((el) => el.textContent),
+      ).toEqual(["@src/"]);
+      expect(root.querySelectorAll("[data-composer-chip=file]")).toHaveLength(1);
+    } finally {
+      runtime.dispose();
     }
   });
 

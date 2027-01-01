@@ -19,25 +19,26 @@ import {
 import lockfile from "proper-lockfile";
 import { z } from "zod";
 
+import { isSupportedArchiveUrl } from "./acp-registry-archive.js";
 import { downloadAcpRegistryBytes } from "./acp-registry-http.js";
 import { renameWithWindowsRetry } from "./rename-with-windows-retry.js";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
-export const acpRegistryCacheRecordSchema = z
-  .object({
-    version: z.literal(1),
-    fetchedAt: z.string().min(1).max(64),
-    sourceUrl: acpRegistryHttpsUrlSchema,
-    etag: z.string().min(1).max(512).optional(),
-    document: acpRegistryDocumentSchema,
-  })
-  .strict();
+/** Forward-compatible persisted cache record (`acp-registry-cache.json`). */
+export const acpRegistryCacheRecordSchema = z.object({
+  version: z.literal(1),
+  fetchedAt: z.string().min(1).max(64),
+  sourceUrl: acpRegistryHttpsUrlSchema,
+  etag: z.string().min(1).max(512).optional(),
+  document: acpRegistryDocumentSchema,
+});
 export type AcpRegistryCacheRecord = z.infer<typeof acpRegistryCacheRecordSchema>;
 
 export type AcpRegistryLibc = "glibc" | "musl";
 
-export type AcpRegistryBlockedReason = "missingSha256" | "forbiddenEnv" | "unsupportedPlatform";
+export type AcpRegistryBlockedReason =
+  "missingSha256" | "forbiddenEnv" | "unsupportedPlatform" | "unsupportedArchive";
 
 export interface AcpRegistryResolvedPlan {
   readonly supported: true;
@@ -190,17 +191,23 @@ export function resolvePlatformTarget(
   const candidates = candidatePlatformsFor(platform, arch, options.libc);
 
   const binaryMap = agent.distribution.binary;
+  let unsupportedArchiveFallback: AcpRegistryResolvedPlan | undefined;
   if (binaryMap) {
     for (const candidate of candidates) {
       const target = binaryMap[candidate];
       if (!target) continue;
       const forbiddenEnvKeys = findUnsafeAcpRegistryEnvKeys(target.env);
       const normalizedSha = target.sha256?.toLowerCase();
-      const blockedReason = !normalizedSha
-        ? "missingSha256"
-        : forbiddenEnvKeys.length > 0
-          ? "forbiddenEnv"
-          : undefined;
+      const archiveSupported = isSupportedArchiveUrl(target.archive);
+      const args = [...(target.args ?? [])];
+      const env = target.env && Object.keys(target.env).length > 0 ? { ...target.env } : undefined;
+      const blockedReason = !archiveSupported
+        ? "unsupportedArchive"
+        : !normalizedSha
+          ? "missingSha256"
+          : forbiddenEnvKeys.length > 0
+            ? "forbiddenEnv"
+            : undefined;
       const confirmation = acpRegistryInstallConfirmationSchema.parse({
         sourceUrl,
         agentId: agent.id,
@@ -209,22 +216,29 @@ export function resolvePlatformTarget(
         platform: candidate,
         targetSpec: target.archive,
         command: target.cmd,
+        ...(args.length > 0 ? { args } : {}),
+        ...(env ? { env } : {}),
         ...(normalizedSha ? { sha256: normalizedSha } : {}),
       });
-      return {
+      const plan: AcpRegistryResolvedPlan = {
         supported: true,
         kind: "binary",
         platform: candidate,
         targetSpec: target.archive,
         command: target.cmd,
-        args: [...(target.args ?? [])],
-        ...(target.env ? { env: { ...target.env } } : {}),
+        args,
+        ...(env ? { env } : {}),
         ...(normalizedSha ? { sha256: normalizedSha } : {}),
         canAutoInstall: blockedReason === undefined,
         ...(blockedReason ? { blockedReason } : {}),
         ...(forbiddenEnvKeys.length > 0 ? { forbiddenEnvKeys } : {}),
         confirmation,
       };
+      if (!archiveSupported) {
+        unsupportedArchiveFallback ??= plan;
+        continue;
+      }
+      return plan;
     }
   }
 
@@ -234,6 +248,8 @@ export function resolvePlatformTarget(
     const forbiddenEnvKeys = findUnsafeAcpRegistryEnvKeys(target.env);
     const blockedReason = forbiddenEnvKeys.length > 0 ? "forbiddenEnv" : undefined;
     const command = derivePackageCommandName(kind, target.package);
+    const args = [...(target.args ?? [])];
+    const env = target.env && Object.keys(target.env).length > 0 ? { ...target.env } : undefined;
     const confirmation = acpRegistryInstallConfirmationSchema.parse({
       sourceUrl,
       agentId: agent.id,
@@ -241,19 +257,25 @@ export function resolvePlatformTarget(
       distributionKind: kind,
       targetSpec: target.package,
       command,
+      ...(args.length > 0 ? { args } : {}),
+      ...(env ? { env } : {}),
     });
     return {
       supported: true,
       kind,
       targetSpec: target.package,
       command,
-      args: [...(target.args ?? [])],
-      ...(target.env ? { env: { ...target.env } } : {}),
+      args,
+      ...(env ? { env } : {}),
       canAutoInstall: blockedReason === undefined,
       ...(blockedReason ? { blockedReason } : {}),
       ...(forbiddenEnvKeys.length > 0 ? { forbiddenEnvKeys } : {}),
       confirmation,
     };
+  }
+
+  if (unsupportedArchiveFallback) {
+    return unsupportedArchiveFallback;
   }
 
   return {

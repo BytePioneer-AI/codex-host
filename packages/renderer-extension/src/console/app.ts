@@ -20,6 +20,7 @@ import { hostPage } from "./pages/host-required.js";
 import { createOverviewPage } from "./pages/overview.js";
 import { ConsoleState } from "./state.js";
 import { createConsoleRemoteConnections } from "./remote-connections.js";
+import { createRendererAcpAgentsClient } from "../acp-registry-client.js";
 import { createRendererModelClient } from "../renderer-model-client.js";
 import { createConnectDevicesPage } from "./pages/connect-devices.js";
 import { createExtensionsPage } from "./pages/extensions.js";
@@ -170,6 +171,14 @@ export function startConsoleApp(document: Document): void {
     undefined,
     undefined,
     updateCache,
+    undefined,
+    (hostId) =>
+      (hostId ?? "local") === "local"
+        ? createRendererAcpAgentsClient(
+            (method, params, _targetHostId, signal) => manager.sendRequest(method, params, signal),
+            "local",
+          )
+        : null,
   );
   const navigate = (pageId: string): void => {
     window.location.hash = pageId;

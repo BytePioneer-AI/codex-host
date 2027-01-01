@@ -30,21 +30,51 @@ const HOST_PRIVATE_ENV_PREFIX = /^CODEXHOST_/iu;
 /**
  * Copies standard process environment variables while stripping Host-private
  * `CODEXHOST_*` control and credential variables, then overlays explicit
- * instance environment bindings.
+ * instance environment bindings (case-insensitively on Windows so `PATH`/`Path`
+ * do not duplicate).
  */
 export function sanitizeGenericAcpEnvironment(
   baseEnv: NodeJS.ProcessEnv,
   overrides?: Readonly<Record<string, string | undefined>>,
+  platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
   const sanitized: NodeJS.ProcessEnv = {};
+  const caseInsensitive = platform === "win32";
+  const keyLookup = caseInsensitive ? new Map<string, string>() : undefined;
   for (const [key, value] of Object.entries(baseEnv)) {
     if (value === undefined || HOST_PRIVATE_ENV_PREFIX.test(key)) continue;
+    if (keyLookup) {
+      const lower = key.toLowerCase();
+      const existing = keyLookup.get(lower);
+      if (existing !== undefined && existing !== key) {
+        delete sanitized[existing];
+      }
+      keyLookup.set(lower, key);
+    }
     sanitized[key] = value;
   }
   if (overrides) {
     for (const [key, value] of Object.entries(overrides)) {
-      if (value === undefined) delete sanitized[key];
-      else sanitized[key] = value;
+      if (keyLookup) {
+        const lower = key.toLowerCase();
+        const existing = keyLookup.get(lower);
+        if (value === undefined) {
+          if (existing !== undefined) {
+            delete sanitized[existing];
+            keyLookup.delete(lower);
+          }
+        } else {
+          if (existing !== undefined && existing !== key) {
+            delete sanitized[existing];
+          }
+          keyLookup.set(lower, key);
+          sanitized[key] = value;
+        }
+      } else if (value === undefined) {
+        delete sanitized[key];
+      } else {
+        sanitized[key] = value;
+      }
     }
   }
   return sanitized;

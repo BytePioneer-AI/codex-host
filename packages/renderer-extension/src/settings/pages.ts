@@ -239,8 +239,13 @@ export function createDefaultRendererSettingsPages(
   const resolveAcpAgentsClient: (hostId?: string) => RendererAcpAgentsClient | null =
     getAcpAgentsClient ??
     (requestUsageStatistics !== unavailableHostRequest
-      ? (hostId?: string) =>
-          createRendererAcpAgentsClient(requestUsageStatistics, hostId ?? "local")
+      ? (hostId?: string) => {
+          const targetHost = hostId ?? "local";
+          if (targetHost !== "local" && !usageStatisticsHosts) {
+            return null;
+          }
+          return createRendererAcpAgentsClient(requestUsageStatistics, targetHost);
+        }
       : () => null);
   return Object.freeze([
     createConnectionsSettingsPage(

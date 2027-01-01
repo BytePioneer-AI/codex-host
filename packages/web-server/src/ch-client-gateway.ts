@@ -25,13 +25,16 @@ import {
   HARNESS_ENABLEMENT_GET_METHOD,
   HARNESS_ENABLEMENT_SET_METHOD,
   ACP_REGISTRY_INSTALL_START_METHOD,
+  ACP_REGISTRY_INSTALL_STATUS_METHOD,
   ACP_REGISTRY_LIST_METHOD,
   ACP_REGISTRY_UNINSTALL_METHOD,
   CUSTOM_ACP_AGENTS_LIST_METHOD,
   CUSTOM_ACP_AGENTS_REMOVE_METHOD,
   CUSTOM_ACP_AGENTS_UPSERT_METHOD,
+  acpRegistryInstallTaskSchema,
   acpRegistryListResultSchema,
   customAcpAgentsListResultSchema,
+  type CustomAcpAgentConfig,
   HARNESS_INSTALLATION_METHOD,
   HARNESS_PREFERENCES_PATCH_METHOD,
   CODEX_INSTALLATION_METHOD,
@@ -76,9 +79,27 @@ const READ_ONLY_DEDUPE_METHODS = new Set<string>([
   "codexhost/harness/inspect",
   HARNESS_AUTH_METHOD,
   "codexhost/harness/plugins/list",
+  ACP_REGISTRY_LIST_METHOD,
+  CUSTOM_ACP_AGENTS_LIST_METHOD,
   HARNESS_INSTALLATION_METHOD,
   CODEX_INSTALLATION_METHOD,
 ]);
+
+function redactCustomAcpAgentForReadOnly(agent: CustomAcpAgentConfig): CustomAcpAgentConfig {
+  const { env: _env, mcpServers, ...rest } = agent;
+  if (!mcpServers) return rest;
+  return {
+    ...rest,
+    mcpServers: mcpServers.map((server) => {
+      if ("url" in server) {
+        const { headers: _headers, ...httpRest } = server;
+        return httpRest;
+      }
+      const { env: _serverEnv, ...stdioRest } = server;
+      return stdioRest;
+    }),
+  };
+}
 
 const inFlightChannelRpcs = new WeakMap<object, Map<string, Promise<unknown>>>();
 
@@ -532,6 +553,21 @@ export async function serveChClientGateway(
         return;
       }
       if (
+        input.method === ACP_REGISTRY_LIST_METHOD &&
+        (input.params as Record<string, unknown>).refresh === true &&
+        (!authenticated || safeMode)
+      ) {
+        await reply(403, {
+          error: {
+            code: -32000,
+            message: safeMode
+              ? "ACP Registry refresh is disabled in safe mode."
+              : "Authentication must be enabled to refresh the ACP Registry.",
+          },
+        });
+        return;
+      }
+      if (
         input.method === COMPOSER_SUGGESTION_METHOD &&
         !suggestionsAllowed({ authenticated, localOwner, safeMode })
       ) {
@@ -678,12 +714,33 @@ export async function serveChClientGateway(
         });
         return;
       }
+      if (input.method === ACP_REGISTRY_INSTALL_STATUS_METHOD) {
+        const task = acpRegistryInstallTaskSchema.parse(result);
+        if ((!authenticated || safeMode) && task.status === "succeeded") {
+          await reply(200, {
+            result: {
+              ...task,
+              result: {
+                ...task.result,
+                agent: redactCustomAcpAgentForReadOnly(task.result.agent),
+              },
+            },
+          });
+          return;
+        }
+        await reply(200, { result: task });
+        return;
+      }
       if (input.method === CUSTOM_ACP_AGENTS_LIST_METHOD) {
         const customAgents = customAcpAgentsListResultSchema.parse(result);
+        const allowSecrets = authenticated && !safeMode;
         await reply(200, {
           result: {
             ...customAgents,
-            writable: customAgents.writable && authenticated && !safeMode,
+            writable: customAgents.writable && allowSecrets,
+            agents: allowSecrets
+              ? customAgents.agents
+              : customAgents.agents.map(redactCustomAcpAgentForReadOnly),
           },
         });
         return;

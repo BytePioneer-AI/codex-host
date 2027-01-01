@@ -1410,12 +1410,17 @@ export function createConnectionsSettingsPage(
           .map((entry) => agentByKey.get(entry.agent))
           .filter((item): item is ConnectionListItem => item !== undefined);
 
+        const externalDirectoryPending =
+          !hasExternalAgents &&
+          selectedHost.enablement === undefined &&
+          !selectedHost.directoryError &&
+          !selectedHost.directoryUnsupported;
         let requestedFocus: string | null = null;
         if (pendingFocusAgent !== null) {
           requestedFocus = pendingFocusAgent;
           pendingFocusAgent = null;
           deferredFocusAgent = null;
-        } else if (deferredFocusAgent !== null && hasExternalAgents) {
+        } else if (deferredFocusAgent !== null && !externalDirectoryPending) {
           requestedFocus = deferredFocusAgent;
           deferredFocusAgent = null;
         }
@@ -1426,14 +1431,10 @@ export function createConnectionsSettingsPage(
             if (moreKeys.has(requestedFocus)) {
               moreOpen = true;
             }
+          } else if (externalDirectoryPending) {
+            deferredFocusAgent = requestedFocus;
           } else if (featuredAcp) {
             acpSection.openRegistryInstall(featuredAcp.agentId);
-          } else if (
-            !hasExternalAgents &&
-            !selectedHost.directoryError &&
-            !selectedHost.directoryUnsupported
-          ) {
-            deferredFocusAgent = requestedFocus;
           }
         }
 

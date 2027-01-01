@@ -507,32 +507,44 @@ describe("Generic ACP full native capabilities end-to-end", () => {
         ],
         providers: [
           {
-            id: "openai",
-            name: "OpenAI",
-            apiType: "openai",
-            baseUrl: "https://api.openai.com/v1",
-            configured: true,
+            providerId: "openai",
+            supported: ["openai"],
+            required: false,
+            current: {
+              apiType: "openai",
+              baseUrl: "https://api.openai.com/v1",
+            },
           },
         ],
       }),
       "utf8",
     );
 
+    const liveOnlyDefault = createFullAdapter({
+      id: "acp.native-liveonly",
+      env: { AGENT_STATE_FILE: stateFile },
+      logFile,
+      authMethodId: "token-auth",
+    });
+    expect(liveOnlyDefault.sessionImport).toBeUndefined();
+
     const adapter = createFullAdapter({
       id: "acp.native-ops",
       env: { AGENT_STATE_FILE: stateFile },
       logFile,
       authMethodId: "token-auth",
+      liveOnly: false,
     });
 
     // 1. sessionImport: paginated listCandidates + resolveCandidate.
-    const listed = await adapter.sessionImport.listCandidates();
+    expect(adapter.sessionImport).toBeDefined();
+    const listed = await adapter.sessionImport!.listCandidates();
     expect(listed.ok).toBe(true);
     if (!listed.ok) return;
     expect(listed.value.map((c) => c.nativeSessionId)).toEqual(["sess-1", "sess-2", "sess-3"]);
     expect(listed.value[0]?.title).toBe("First Native Thread");
 
-    const resolved = await adapter.sessionImport.resolveCandidate!("sess-1");
+    const resolved = await adapter.sessionImport!.resolveCandidate!("sess-1");
     expect(resolved.ok).toBe(true);
     if (resolved.ok) {
       expect(resolved.value.nativeRef).toMatchObject({
@@ -581,16 +593,20 @@ describe("Generic ACP full native capabilities end-to-end", () => {
       }),
     ).toMatchObject({ ok: false, error: { code: "unsupported" } });
 
-    // 3. auth: status, logout, and availability cache invalidation on auth change.
+    // 3. auth: status (starts unauthenticated until authenticated), login, logout, and availability cache invalidation.
     const avail1 = await adapter.inspect({ cwd: workspace, purpose: "availability" });
     expect(avail1.status).toBe("ready");
     const initCountBeforeLogout = readFileSync(logFile, "utf8")
       .split("\n")
       .filter((line) => line.includes('"initialize"')).length;
 
-    const authStatus = await adapter.auth.handle({ action: "status" });
-    expect(authStatus.authenticated).toBe(true);
-    expect(authStatus.accounts[0]?.removable).toBe(true);
+    const preAuthStatus = await liveOnlyDefault.auth.handle({ action: "status" });
+    expect(preAuthStatus.authenticated).toBe(false);
+
+    // adapter already authenticated during readSnapshot, so status reflects authenticated=true.
+    const syncedStatus = await adapter.auth.handle({ action: "status" });
+    expect(syncedStatus.authenticated).toBe(true);
+    expect(syncedStatus.accounts[0]?.removable).toBe(true);
 
     const afterLogout = await adapter.auth.handle({ action: "logout" });
     expect(afterLogout.authenticated).toBe(false);
@@ -606,17 +622,17 @@ describe("Generic ACP full native capabilities end-to-end", () => {
     // 4. deleteNativeSession deletes sess-3 and subsequent listCandidates reflects it.
     const deleted = await adapter.deleteNativeSession("sess-3", workspace);
     expect(deleted.ok).toBe(true);
-    const listedAfterDelete = await adapter.sessionImport.listCandidates();
+    const listedAfterDelete = await adapter.sessionImport!.listCandidates();
     expect(listedAfterDelete.ok).toBe(true);
     if (listedAfterDelete.ok) {
       expect(listedAfterDelete.value.map((c) => c.nativeSessionId)).toEqual(["sess-1", "sess-2"]);
     }
 
-    // 5. providers: list -> set -> list -> disable -> list.
+    // 5. providers: list -> set -> list -> disable -> list (SDK ProviderInfo shape).
     const p1 = await adapter.listProviders(workspace);
     expect(p1.ok).toBe(true);
     if (p1.ok) {
-      expect(p1.value.providers.map((p) => p.id)).toEqual(["openai"]);
+      expect(p1.value.providers.map((p) => p.providerId)).toEqual(["openai"]);
     }
 
     const setRes = await adapter.setProvider(
@@ -632,7 +648,7 @@ describe("Generic ACP full native capabilities end-to-end", () => {
     const p2 = await adapter.listProviders(workspace);
     expect(p2.ok).toBe(true);
     if (p2.ok) {
-      expect(p2.value.providers.map((p) => p.id)).toEqual(["openai", "anthropic"]);
+      expect(p2.value.providers.map((p) => p.providerId)).toEqual(["openai", "anthropic"]);
     }
 
     const disableRes = await adapter.disableProvider({ providerId: "anthropic" }, workspace);
@@ -640,8 +656,8 @@ describe("Generic ACP full native capabilities end-to-end", () => {
     const p3 = await adapter.listProviders(workspace);
     expect(p3.ok).toBe(true);
     if (p3.ok) {
-      expect(p3.value.providers.find((p) => p.id === "anthropic")).toMatchObject({
-        configured: false,
+      expect(p3.value.providers.find((p) => p.providerId === "anthropic")).toMatchObject({
+        current: null,
       });
     }
   });

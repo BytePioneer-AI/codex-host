@@ -266,7 +266,6 @@ const harnessHistoryCapabilitiesSchema = z
     rollbackLastTurn: z.boolean(),
     liveOnly: z.boolean().optional(),
   })
-  .strict()
   .refine((history) => history.fork || !history.forkAcrossCwd, {
     path: ["forkAcrossCwd"],
     message: "Cross-cwd Fork requires exact history Fork support",

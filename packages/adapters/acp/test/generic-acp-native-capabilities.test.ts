@@ -167,7 +167,8 @@ describe("Generic ACP native capabilities", () => {
       });
     }
 
-    // Turn 2: mid-turn usage_update must retain Turn 1 cumulative tokens, then Turn 2 adds on top.
+    // Turn 2: mid-turn usage_update retains Turn 1 cumulative tokens, then Turn 2 reports cumulative totals
+    // and emits only the per-turn delta (500/100) as usage.request.
     const countBeforeTurn2 = out.items.length;
     const turn2 = await runTurn(session, out, "u-turn-2", [{ type: "text", text: "usage-turn-2" }]);
     const turn2UsageEvents = out.items
@@ -188,7 +189,7 @@ describe("Generic ACP native capabilities", () => {
       cacheWriteInputTokens: 100,
       reasoningOutputTokens: 50,
     });
-    // End-of-turn merged usage accumulates Turn 1 + Turn 2 tokens and keeps Turn 2 context/cost.
+    // End-of-turn merged usage reflects cumulative totals without double-counting Turn 1.
     const turn2Observed = turn2UsageEvents.find((e) => e.observedForTurnId === turn2);
     expect(turn2Observed?.usage).toMatchObject({
       contextUsedTokens: 2500,
@@ -201,6 +202,46 @@ describe("Generic ACP native capabilities", () => {
       cacheWriteInputTokens: 150,
       reasoningOutputTokens: 70,
     });
+    const req2 = out.items
+      .flatMap((o) =>
+        o.kind === "event" && o.event.type === "usage.request" ? [o.event.request] : [],
+      )
+      .find((r) => r.requestId === turn2);
+    expect(req2).toMatchObject({
+      requestId: turn2,
+      inputTokens: 500,
+      outputTokens: 100,
+      cachedInputTokens: 200,
+      cacheWriteInputTokens: 50,
+      reasoningOutputTokens: 20,
+    });
+
+    // Duplicate cumulative snapshot must not emit another usage.request.
+    const requestsBeforeDup = out.items.filter(
+      (o) => o.kind === "event" && o.event.type === "usage.request",
+    ).length;
+    await runTurn(session, out, "u-turn-dup", [{ type: "text", text: "usage-duplicate" }]);
+    const requestsAfterDup = out.items.filter(
+      (o) => o.kind === "event" && o.event.type === "usage.request",
+    ).length;
+    expect(requestsAfterDup).toBe(requestsBeforeDup);
+
+    // Turn with tool execution must omit startedAtMs/completedAtMs so tool wait time does not skew TPS.
+    const turnTool = await runTurn(session, out, "u-turn-tool", [
+      { type: "text", text: "usage-tool-turn" },
+    ]);
+    const reqTool = out.items
+      .flatMap((o) =>
+        o.kind === "event" && o.event.type === "usage.request" ? [o.event.request] : [],
+      )
+      .find((r) => r.requestId === turnTool);
+    expect(reqTool).toMatchObject({
+      requestId: turnTool,
+      inputTokens: 300,
+      outputTokens: 100,
+    });
+    expect(reqTool?.startedAtMs).toBeUndefined();
+    expect(reqTool?.completedAtMs).toBeUndefined();
 
     // Turn 3: usage_update only (no PromptResponse.usage) retains cumulative tokens.
     const countBeforeTurn3 = out.items.length;
@@ -214,17 +255,22 @@ describe("Generic ACP native capabilities", () => {
         contextUsedTokens: 3100,
         contextWindowTokens: 8000,
         totalCostUsd: 0.06,
-        inputTokens: 1500,
-        outputTokens: 300,
-        totalTokens: 1800,
+        inputTokens: 1800,
+        outputTokens: 400,
+        totalTokens: 2200,
       });
     }
 
-    // Turn 4: non-unified cache/thought tokens are normalized into unified inputTokens/outputTokens.
-    const turn4 = await runTurn(session, out, "u-turn-4", [
+    // Turn 4 (fresh session): non-unified cache/thought tokens are normalized into unified inputTokens/outputTokens.
+    const opened2 = await adapter.open({ kind: "create", cwd: dir });
+    expect(opened2.ok).toBe(true);
+    if (!opened2.ok) return;
+    const session2 = opened2.value;
+    const out2 = collectOutputs(session2);
+    const turn4 = await runTurn(session2, out2, "u-turn-4", [
       { type: "text", text: "usage-non-unified" },
     ]);
-    const req4 = out.items
+    const req4 = out2.items
       .flatMap((o) =>
         o.kind === "event" && o.event.type === "usage.request" ? [o.event.request] : [],
       )

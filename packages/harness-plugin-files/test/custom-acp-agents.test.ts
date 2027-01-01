@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   HARNESS_PLUGIN_LIMIT,
   customAcpAgentConfigSchema,
+  featuredAcpRegistryAgentByHarnessId,
   type CustomAcpAgentConfig,
 } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -168,6 +169,8 @@ describe("discoverHarnessPlugins generic-acp factory expansion", () => {
     expect(authorized.plugins.some((plugin) => plugin.manifest.id === "generic-acp")).toBe(false);
 
     const [gemini, standby] = authorized.plugins;
+    const expectedGeminiIconStyle = featuredAcpRegistryAgentByHarnessId("acp.gemini")?.iconStyle;
+    expect(expectedGeminiIconStyle).toBeDefined();
     expect(gemini).toEqual({
       root: factoryRoot,
       sourceRoot: await realpath(root),
@@ -178,6 +181,7 @@ describe("discoverHarnessPlugins generic-acp factory expansion", () => {
         version: "1.0.0",
         adapterApiVersion: 1,
         entry: "plugin.mjs",
+        iconStyle: expectedGeminiIconStyle,
       },
       enabled: true,
       instanceConfig: {
@@ -354,5 +358,29 @@ describe("discoverHarnessPlugins generic-acp factory expansion", () => {
 
     expect(result.plugins).toEqual([]);
     expect(diagnostics).toEqual(["duplicateCustomAcpId"]);
+  });
+
+  it("applies featured iconStyle for featured agents while preserving custom factory iconStyle for others", async () => {
+    const root = await makeTempDir("codexhost-acp-icon-override-");
+    const customIconStyle = {
+      vector: {
+        viewBox: "0 0 16 16",
+        color: "#112233",
+        paths: [{ d: "M0 0h16v16H0z" }],
+      },
+    };
+    await writePlugin(root, "generic-acp", { ...factoryManifest, iconStyle: customIconStyle });
+    await writeEnabled(root, ["generic-acp"]);
+
+    const result = await discoverHarnessPlugins([root], () => undefined, undefined, {
+      customAcpAgents: [makeAgent("acp.gemini"), makeAgent("acp.custom-cli")],
+    });
+
+    const gemini = result.plugins.find((plugin) => plugin.manifest.id === "acp.gemini");
+    const custom = result.plugins.find((plugin) => plugin.manifest.id === "acp.custom-cli");
+    expect(gemini?.manifest.iconStyle).toEqual(
+      featuredAcpRegistryAgentByHarnessId("acp.gemini")?.iconStyle,
+    );
+    expect(custom?.manifest.iconStyle).toEqual(customIconStyle);
   });
 });

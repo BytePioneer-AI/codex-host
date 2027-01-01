@@ -1,20 +1,9 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import {
-  chmod,
-  lstat,
-  mkdir,
-  readdir,
-  readFile,
-  readlink,
-  realpath,
-  rm,
-  symlink,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { commandInvocation } from "@codexhost/harness-discovery";
 import {
   ACP_REGISTRY_BINARY_MAX_BYTES,
   acpRegistryAgentIdSchema,
@@ -22,7 +11,8 @@ import {
   acpRegistryHttpsUrlSchema,
   acpRegistryInstallConfirmationSchema,
   acpRegistryInstalledRecordSchema,
-  acpRegistryPackageSpecSchema,
+  acpRegistryNpxPackageSpecSchema,
+  acpRegistryUvxPackageSpecSchema,
   customAcpAgentConfigSchema,
   registryHarnessIdFor,
   type AcpRegistryAgent,
@@ -52,8 +42,9 @@ import { renameWithWindowsRetry } from "./rename-with-windows-retry.js";
 
 const DEFAULT_BINARY_DOWNLOAD_TIMEOUT_MS = 120_000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 180_000;
+const COMMAND_KILL_GRACE_MS = 1_500;
+const COMMAND_SETTLE_GRACE_MS = 2_000;
 const MAX_CAPTURED_OUTPUT_BYTES = 64 * 1024;
-const MAX_SHEBANG_REWRITE_BYTES = 512 * 1024;
 
 export class AcpRegistryInstallError extends Error {}
 
@@ -134,24 +125,83 @@ export function buildSanitizedToolEnv(
   return { ...sanitized, ...extra };
 }
 
-function defaultCommandRunner({
-  command,
-  args,
-  cwd,
-  env,
-  signal,
-  timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
-}: AcpRegistryCommandInvocation): Promise<AcpRegistryCommandResult> {
+function killCommandTree(
+  child: ReturnType<typeof spawn>,
+  signal: NodeJS.Signals,
+  detached: boolean,
+  platform: NodeJS.Platform,
+): void {
+  const pid = child.pid;
+  if (!pid) return;
+  if (platform === "win32") {
+    if (signal === "SIGKILL") {
+      const root = process.env.SystemRoot ?? process.env.SYSTEMROOT;
+      const taskkill =
+        root && path.win32.isAbsolute(root)
+          ? path.win32.join(root, "System32", "taskkill.exe")
+          : "taskkill";
+      try {
+        execFile(taskkill, ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            /* Process already exited. */
+          }
+        });
+      } catch {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          /* Process already exited. */
+        }
+      }
+      return;
+    }
+    try {
+      child.kill(signal);
+    } catch {
+      /* Process already exited. */
+    }
+    return;
+  }
+  try {
+    process.kill(detached ? -pid : pid, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
+      try {
+        child.kill(signal);
+      } catch {
+        /* Process already exited. */
+      }
+    }
+  }
+}
+
+function defaultCommandRunner(
+  {
+    command,
+    args,
+    cwd,
+    env,
+    signal,
+    timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
+  }: AcpRegistryCommandInvocation,
+  platform: NodeJS.Platform = process.platform,
+): Promise<AcpRegistryCommandResult> {
   return new Promise<AcpRegistryCommandResult>((resolve, reject) => {
     if (signal?.aborted) {
       reject(new AcpRegistryInstallError("Installation command aborted", { cause: signal.reason }));
       return;
     }
-    const child = spawn(command, [...args], {
+    const wrapped = commandInvocation(command, args, env, platform);
+    const detached = platform !== "win32";
+    const child = spawn(wrapped.command, wrapped.arguments, {
       cwd,
       env,
       stdio: ["ignore", "pipe", "pipe"],
+      detached,
       windowsHide: true,
+      windowsVerbatimArguments: wrapped.windowsVerbatimArguments,
       shell: false,
     });
     const stdoutChunks: Buffer[] = [];
@@ -160,31 +210,56 @@ function defaultCommandRunner({
     let stderrBytes = 0;
     let settled = false;
     let timedOut = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let settleTimer: ReturnType<typeof setTimeout> | undefined;
 
     const cleanup = () => {
       if (timer !== undefined) clearTimeout(timer);
+      if (killTimer !== undefined) clearTimeout(killTimer);
+      if (settleTimer !== undefined) clearTimeout(settleTimer);
       signal?.removeEventListener("abort", onAbort);
     };
 
+    const escalateTermination = (error: AcpRegistryInstallError) => {
+      killCommandTree(child, "SIGTERM", detached, platform);
+      killTimer = setTimeout(() => {
+        killCommandTree(child, "SIGKILL", detached, platform);
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        settleTimer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(error);
+        }, COMMAND_SETTLE_GRACE_MS);
+      }, COMMAND_KILL_GRACE_MS);
+    };
+
     const onAbort = () => {
-      child.kill("SIGTERM");
+      const abortError = new AcpRegistryInstallError("Installation command aborted", {
+        cause: signal?.reason,
+      });
+      escalateTermination(abortError);
       if (!settled) {
         settled = true;
         cleanup();
-        reject(
-          new AcpRegistryInstallError("Installation command aborted", { cause: signal?.reason }),
-        );
+        killCommandTree(child, "SIGKILL", detached, platform);
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        reject(abortError);
       }
     };
 
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGTERM");
+      escalateTermination(
+        new AcpRegistryInstallError(`Installation command "${command}" timed out`),
+      );
     }, timeoutMs);
 
     signal?.addEventListener("abort", onAbort, { once: true });
 
-    child.stdout.on("data", (chunk: Buffer) => {
+    child.stdout?.on("data", (chunk: Buffer) => {
       if (stdoutBytes >= MAX_CAPTURED_OUTPUT_BYTES) return;
       const remaining = MAX_CAPTURED_OUTPUT_BYTES - stdoutBytes;
       const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
@@ -192,7 +267,7 @@ function defaultCommandRunner({
       stdoutBytes += slice.length;
     });
 
-    child.stderr.on("data", (chunk: Buffer) => {
+    child.stderr?.on("data", (chunk: Buffer) => {
       if (stderrBytes >= MAX_CAPTURED_OUTPUT_BYTES) return;
       const remaining = MAX_CAPTURED_OUTPUT_BYTES - stderrBytes;
       const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
@@ -228,6 +303,25 @@ function defaultCommandRunner({
   });
 }
 
+function sameStringArray(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function sameStringRecord(
+  a: Readonly<Record<string, string>> | undefined,
+  b: Readonly<Record<string, string>> | undefined,
+): boolean {
+  const leftEntries = Object.entries(a ?? {});
+  const rightEntries = Object.entries(b ?? {});
+  if (leftEntries.length !== rightEntries.length) return false;
+  return leftEntries.every(([key, value]) => Object.hasOwn(b ?? {}, key) && b?.[key] === value);
+}
+
 function assertConfirmationMatches(
   expected: AcpRegistryInstallConfirmation,
   provided: AcpRegistryInstallConfirmation,
@@ -242,6 +336,8 @@ function assertConfirmationMatches(
     expected.platform !== provided.platform ||
     expected.targetSpec !== provided.targetSpec ||
     expected.command !== provided.command ||
+    !sameStringArray(expected.args, provided.args) ||
+    !sameStringRecord(expected.env, provided.env) ||
     expectedSha !== providedSha
   ) {
     throw new AcpRegistryConfirmationMismatchError(
@@ -357,47 +453,6 @@ async function verifyEntryInsideRoot(rootDir: string, entryPath: string): Promis
   return path.join(entryParentReal, path.basename(entryPath));
 }
 
-async function relocateUvEntryAfterSwap(
-  entryPath: string,
-  stagingPrefixes: readonly string[],
-  finalVersionDir: string,
-): Promise<void> {
-  const uniquePrefixes = [...new Set(stagingPrefixes)].sort((a, b) => b.length - a.length);
-  const finalReal = await realpath(finalVersionDir);
-  const info = await lstat(entryPath);
-  if (info.isSymbolicLink()) {
-    const linkTarget = await readlink(entryPath);
-    for (const prefix of uniquePrefixes) {
-      if (path.isAbsolute(linkTarget) && isPathInside(linkTarget, prefix)) {
-        const rel = path.relative(prefix, linkTarget);
-        const relocatedTarget = path.join(finalReal, rel);
-        await unlink(entryPath);
-        await symlink(relocatedTarget, entryPath);
-        return;
-      }
-    }
-    return;
-  }
-  if (!info.isFile() || info.size > MAX_SHEBANG_REWRITE_BYTES) return;
-  const content = await readFile(entryPath);
-  if (content.length < 3 || content[0] !== 0x23 || content[1] !== 0x21) return; // #!
-  const newlineIndex = content.indexOf(0x0a);
-  const firstLineEnd = newlineIndex === -1 ? content.length : newlineIndex;
-  const firstLine = content.subarray(0, firstLineEnd).toString("utf8");
-  let updatedFirstLine = firstLine;
-  for (const prefix of uniquePrefixes) {
-    if (updatedFirstLine.includes(prefix)) {
-      updatedFirstLine = updatedFirstLine.replaceAll(prefix, finalReal);
-    }
-  }
-  if (updatedFirstLine === firstLine) return;
-  const updated = Buffer.concat([
-    Buffer.from(updatedFirstLine, "utf8"),
-    content.subarray(firstLineEnd),
-  ]);
-  await writeFile(entryPath, updated, { mode: info.mode & 0o777 });
-}
-
 async function atomicSwapDirectory(stagingDir: string, finalDir: string): Promise<void> {
   const parentDir = path.dirname(finalDir);
   const backupDir = path.join(parentDir, `.old.${randomUUID()}`);
@@ -464,8 +519,9 @@ export class AcpRegistryInstaller {
       options.agentsStore ??
       new CustomAcpAgentsStore({ ...this.environment, CODEXHOST_DATA_DIR: this.dataDir });
     this.fetchImpl = options.fetchImpl ?? fetch;
-    this.commandRunner = options.commandRunner ?? defaultCommandRunner;
     this.platform = options.platform ?? process.platform;
+    this.commandRunner =
+      options.commandRunner ?? ((invocation) => defaultCommandRunner(invocation, this.platform));
     this.arch = options.arch ?? process.arch;
     this.libc = options.libc;
     this.now = options.now ?? (() => new Date());
@@ -530,8 +586,12 @@ export class AcpRegistryInstaller {
     const records: AcpRegistryInstalledRecord[] = [];
     for (const entry of entries) {
       if (!acpRegistryAgentIdSchema.safeParse(entry).success) continue;
-      const record = await this.readInstalled(entry);
-      if (record) records.push(record);
+      try {
+        const record = await this.readInstalled(entry);
+        if (record) records.push(record);
+      } catch {
+        // Isolate malformed per-agent installed.json records so healthy installations stay visible.
+      }
     }
     return records;
   }
@@ -565,6 +625,11 @@ export class AcpRegistryInstaller {
     }
     assertConfirmationMatches(resolution.confirmation, confirmation);
     if (!resolution.canAutoInstall) {
+      if (resolution.blockedReason === "unsupportedArchive") {
+        throw new AcpRegistryInstallError(
+          `Refusing to install binary agent "${agent.id}" with an unsupported archive format`,
+        );
+      }
       if (resolution.blockedReason === "missingSha256") {
         throw new AcpRegistryInstallError(
           `Refusing to install binary agent "${agent.id}" without a SHA-256 digest`,
@@ -588,7 +653,23 @@ export class AcpRegistryInstaller {
     confirmation: AcpRegistryInstallConfirmation,
     options: AcpRegistryInstallOptions,
   ): Promise<AcpRegistryInstallResult> {
+    const harnessId = registryHarnessIdFor(agent.id);
     const agentDir = this.agentDirectory(agent.id);
+    const existingStoreBefore = await this.agentsStore.read();
+    const existingAgentEntry = existingStoreBefore.agents.find((entry) => entry.id === harnessId);
+    const existingRecord = await this.readInstalled(agent.id).catch(() => undefined);
+    if (
+      existingAgentEntry &&
+      (!existingRecord ||
+        existingRecord.harnessId !== harnessId ||
+        (existingAgentEntry.command !== existingRecord.command &&
+          !isPathInside(path.resolve(existingAgentEntry.command), agentDir)))
+    ) {
+      throw new AcpRegistryInstallError(
+        `Harness ID "${harnessId}" is already configured as a custom ACP agent; remove or rename it before installing "${agent.id}" from the Registry`,
+      );
+    }
+
     const versionsDir = path.join(agentDir, "versions");
     const finalVersionDir = path.resolve(versionsDir, agent.version);
     if (!isPathInside(finalVersionDir, versionsDir) || finalVersionDir === versionsDir) {
@@ -596,40 +677,67 @@ export class AcpRegistryInstaller {
     }
 
     await mkdir(versionsDir, { recursive: true, mode: 0o700 });
-    const stagingDir = path.join(versionsDir, `.tmp.${randomUUID()}`);
-    await mkdir(stagingDir, { recursive: true, mode: 0o700 });
-    const stagingDirReal = await realpath(stagingDir);
 
-    let stagingCommitted = false;
-    try {
-      let stagedRelativeCommand: string;
-      if (plan.kind === "binary") {
-        stagedRelativeCommand = await this.stageBinary(plan, stagingDir, options);
-      } else if (plan.kind === "npx") {
-        stagedRelativeCommand = await this.stageNpx(plan, stagingDir, options);
-      } else {
-        stagedRelativeCommand = await this.stageUvx(plan, stagingDir, options);
+    let finalCommand: string;
+    let backupDirForUvx: string | undefined;
+    if (plan.kind === "uvx") {
+      // Install uv tools directly into the final version directory so venv shebangs, shell wrappers,
+      // symlinks, and Windows .exe trampolines never embed a temporary staging path.
+      let hadExisting = false;
+      try {
+        await lstat(finalVersionDir);
+        hadExisting = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
+      if (hadExisting) {
+        backupDirForUvx = path.join(versionsDir, `.old.${randomUUID()}`);
+        await renameWithWindowsRetry(finalVersionDir, backupDirForUvx);
+      }
+      await mkdir(finalVersionDir, { recursive: true, mode: 0o700 });
+      try {
+        const relativeCommand = await this.stageUvx(plan, finalVersionDir, options);
+        finalCommand = await verifyEntryInsideRoot(
+          finalVersionDir,
+          path.join(finalVersionDir, relativeCommand),
+        );
+      } catch (error) {
+        await rm(finalVersionDir, { recursive: true, force: true }).catch(() => undefined);
+        if (backupDirForUvx) {
+          await renameWithWindowsRetry(backupDirForUvx, finalVersionDir).catch(() => undefined);
+        }
+        throw error;
+      }
+    } else {
+      const stagingDir = path.join(versionsDir, `.tmp.${randomUUID()}`);
+      await mkdir(stagingDir, { recursive: true, mode: 0o700 });
 
-      await atomicSwapDirectory(stagingDir, finalVersionDir);
-      stagingCommitted = true;
+      let stagingCommitted = false;
+      try {
+        const stagedRelativeCommand =
+          plan.kind === "binary"
+            ? await this.stageBinary(plan, stagingDir, options)
+            : await this.stageNpx(plan, stagingDir, options);
 
-      let finalCommand: string;
-      if (plan.kind === "binary") {
-        finalCommand = await resolveExtractedCommand(finalVersionDir, plan.command);
-      } else {
-        const candidatePath = path.join(finalVersionDir, stagedRelativeCommand);
-        if (plan.kind === "uvx") {
-          await relocateUvEntryAfterSwap(
-            candidatePath,
-            [stagingDir, stagingDirReal],
+        await atomicSwapDirectory(stagingDir, finalVersionDir);
+        stagingCommitted = true;
+
+        if (plan.kind === "binary") {
+          finalCommand = await resolveExtractedCommand(finalVersionDir, plan.command);
+        } else {
+          finalCommand = await verifyEntryInsideRoot(
             finalVersionDir,
+            path.join(finalVersionDir, stagedRelativeCommand),
           );
         }
-        finalCommand = await verifyEntryInsideRoot(finalVersionDir, candidatePath);
+      } finally {
+        if (!stagingCommitted) {
+          await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+        }
       }
+    }
 
-      const harnessId = registryHarnessIdFor(agent.id);
+    try {
       const agentConfig = customAcpAgentConfigSchema.parse({
         id: harnessId,
         name: agent.name,
@@ -662,12 +770,17 @@ export class AcpRegistryInstaller {
       ];
       await this.agentsStore.write({ version: 1, agents: updatedAgents });
       await writeJsonAtomic(path.join(agentDir, "installed.json"), record);
+      if (backupDirForUvx) {
+        await rm(backupDirForUvx, { recursive: true, force: true }).catch(() => undefined);
+      }
 
       return { record, agentConfig };
-    } finally {
-      if (!stagingCommitted) {
-        await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    } catch (error) {
+      if (backupDirForUvx) {
+        await rm(finalVersionDir, { recursive: true, force: true }).catch(() => undefined);
+        await renameWithWindowsRetry(backupDirForUvx, finalVersionDir).catch(() => undefined);
       }
+      throw error;
     }
   }
 
@@ -701,7 +814,7 @@ export class AcpRegistryInstaller {
     stagingDir: string,
     options: AcpRegistryInstallOptions,
   ): Promise<string> {
-    const packageSpec = acpRegistryPackageSpecSchema.parse(plan.targetSpec);
+    const packageSpec = acpRegistryNpxPackageSpecSchema.parse(plan.targetSpec);
     const npmDir = path.join(stagingDir, "npm");
     await mkdir(npmDir, { recursive: true, mode: 0o700 });
 
@@ -714,6 +827,7 @@ export class AcpRegistryInstaller {
         "--no-audit",
         "--no-fund",
         "--ignore-scripts",
+        "--",
         packageSpec,
       ],
       cwd: npmDir,
@@ -752,19 +866,19 @@ export class AcpRegistryInstaller {
 
   private async stageUvx(
     plan: AcpRegistryResolvedPlan,
-    stagingDir: string,
+    installDir: string,
     options: AcpRegistryInstallOptions,
   ): Promise<string> {
-    const packageSpec = acpRegistryPackageSpecSchema.parse(plan.targetSpec);
-    const uvToolDir = path.join(stagingDir, "uv-tools");
-    const uvBinDir = path.join(stagingDir, "uv-bin");
+    const packageSpec = acpRegistryUvxPackageSpecSchema.parse(plan.targetSpec);
+    const uvToolDir = path.join(installDir, "uv-tools");
+    const uvBinDir = path.join(installDir, "uv-bin");
     await mkdir(uvToolDir, { recursive: true, mode: 0o700 });
     await mkdir(uvBinDir, { recursive: true, mode: 0o700 });
 
     const result = await this.commandRunner({
       command: this.uvCommand,
-      args: ["tool", "install", packageSpec],
-      cwd: stagingDir,
+      args: ["tool", "install", "--", packageSpec],
+      cwd: installDir,
       env: buildSanitizedToolEnv(this.environment, {
         UV_TOOL_DIR: uvToolDir,
         UV_TOOL_BIN_DIR: uvBinDir,
@@ -794,8 +908,8 @@ export class AcpRegistryInstaller {
         `Could not locate executable "${plan.command}" in UV_TOOL_BIN_DIR for "${packageSpec}"`,
       );
     }
-    const verifiedPath = await verifyEntryInsideRoot(stagingDir, path.join(uvBinDir, selected));
-    return path.relative(await realpath(stagingDir), verifiedPath);
+    const verifiedPath = await verifyEntryInsideRoot(installDir, path.join(uvBinDir, selected));
+    return path.relative(await realpath(installDir), verifiedPath);
   }
 
   async uninstall(agentId: string): Promise<AcpRegistryUninstallResult> {
@@ -803,14 +917,26 @@ export class AcpRegistryInstaller {
     const harnessId = registryHarnessIdFor(validId);
 
     return this.withRegistryLock(async () => {
+      const agentDir = this.agentDirectory(validId);
+      const installedRecord = await this.readInstalled(validId).catch(() => undefined);
       const current = await this.agentsStore.read();
-      const remaining = current.agents.filter((entry) => entry.id !== harnessId);
-      const removedConfig = remaining.length !== current.agents.length;
-      if (removedConfig) {
+      const existingEntry = current.agents.find((entry) => entry.id === harnessId);
+      const agentDirReal = await realpath(agentDir).catch(() => agentDir);
+      const ownsConfigEntry =
+        existingEntry !== undefined &&
+        installedRecord !== undefined &&
+        installedRecord.harnessId === harnessId &&
+        (existingEntry.command === installedRecord.command ||
+          isPathInside(path.resolve(existingEntry.command), agentDir) ||
+          isPathInside(path.resolve(existingEntry.command), agentDirReal));
+
+      let removedConfig = false;
+      if (ownsConfigEntry) {
+        const remaining = current.agents.filter((entry) => entry.id !== harnessId);
         await this.agentsStore.write({ version: 1, agents: remaining });
+        removedConfig = true;
       }
 
-      const agentDir = this.agentDirectory(validId);
       let removedFiles = false;
       try {
         await lstat(agentDir);

@@ -1,18 +1,27 @@
-import type { AcpRegistryListResult, CustomAcpAgentsListResult } from "@codexhost/shared-contracts";
+import type {
+  AcpRegistryAgentSummary,
+  AcpRegistryInstallConfirmation,
+  AcpRegistryListResult,
+  CustomAcpAgentsListResult,
+} from "@codexhost/shared-contracts";
 import type { RendererAcpAgentsClient } from "../acp-registry-client.js";
 import { acpAgentsMessagesFor, formatAcpMessage } from "./acp-agents-messages.js";
 import { createAcpCustomTab, type AcpCustomTabController } from "./acp-agents-custom-tab.js";
 import { createAcpFeaturedPanel } from "./acp-agents-featured.js";
 import {
   createAcpRegistryTab,
+  type AcpActiveInstallSnapshot,
   type AcpCustomDraftSeed,
+  type AcpInstallTracker,
   type AcpRegistryTabController,
 } from "./acp-agents-registry-tab.js";
 import {
   ACP_BTN_ICON,
   ACP_BTN_TINTED,
   ACP_NOTICE_CLASSES,
+  abortableDelay,
   createAcpButton,
+  extractErrorMessage,
   isAbortError,
   isImeComposing,
   type AcpNoticePayload,
@@ -111,6 +120,101 @@ export function createAcpAgentsSection(
     readonly hostId: string;
     readonly close: () => void;
   } | null = null;
+
+  interface HostInstallTrackerEntry {
+    state: AcpActiveInstallSnapshot | null;
+    controller: AbortController | null;
+    readonly listeners: Set<(state: AcpActiveInstallSnapshot | null) => void>;
+  }
+  const installTrackers = new Map<string, HostInstallTrackerEntry>();
+
+  const getInstallTracker = (
+    hostId: string,
+    client: RendererAcpAgentsClient,
+  ): AcpInstallTracker => {
+    let entry = installTrackers.get(hostId);
+    if (!entry) {
+      entry = { state: null, controller: null, listeners: new Set() };
+      installTrackers.set(hostId, entry);
+    }
+    const emit = (next: AcpActiveInstallSnapshot | null): void => {
+      entry!.state = next;
+      for (const listener of [...entry!.listeners]) {
+        listener(next);
+      }
+    };
+    return {
+      getState: () => entry!.state,
+      clearTerminal() {
+        if (entry!.state && entry!.state.status !== "running") {
+          entry!.state = null;
+        }
+      },
+      subscribe(listener) {
+        entry!.listeners.add(listener);
+        return () => {
+          entry!.listeners.delete(listener);
+        };
+      },
+      async start(
+        agent: AcpRegistryAgentSummary,
+        confirmation: AcpRegistryInstallConfirmation,
+        isUpdate: boolean,
+      ) {
+        if (entry!.state?.status === "running") return;
+        entry!.controller?.abort();
+        const controller = new AbortController();
+        entry!.controller = controller;
+        emit({ agent, confirmation, isUpdate, status: "running" });
+        try {
+          let task = await client.startInstall(
+            { agentId: agent.id, confirmation },
+            controller.signal,
+          );
+          while (task.status === "running") {
+            await abortableDelay(pollIntervalMs, controller.signal);
+            task = await client.getInstallStatus({ taskId: task.taskId }, controller.signal);
+          }
+          if (disposed || controller.signal.aborted) return;
+          if (task.status === "failed") {
+            emit({
+              agent,
+              confirmation,
+              isUpdate,
+              status: "failed",
+              error: task.error.message || msg.installFailedFallback,
+            });
+            return;
+          }
+          emit({
+            agent,
+            confirmation,
+            isUpdate,
+            status: "succeeded",
+            restartRequired: task.result.restartRequired,
+          });
+          if (!disposed && currentHostId === hostId) {
+            onMutated(hostId);
+            const activeClient = getClient(hostId);
+            if (activeClient) refreshSummary(hostId, activeClient);
+          }
+        } catch (error) {
+          if (disposed || isAbortError(error)) return;
+          emit({
+            agent,
+            confirmation,
+            isUpdate,
+            status: "failed",
+            error: extractErrorMessage(error, msg.installFailedFallback),
+          });
+        } finally {
+          if (entry!.controller === controller) {
+            entry!.controller = null;
+          }
+        }
+      },
+    };
+  };
 
   // Header button (mounted alongside Connections Refresh button)
   const headerButton = createAcpButton(document, msg.addAcpButton, ACP_BTN_TINTED, "add");
@@ -362,6 +466,7 @@ export function createAcpAgentsSection(
       messages: msg,
       client,
       pollIntervalMs,
+      installTracker: getInstallTracker(hostId, client),
       onNotice: setNotice,
       onCatalogLoaded: updateSummaryFromCatalog,
       onMutated: () => {
@@ -565,6 +670,12 @@ export function createAcpAgentsSection(
     disposed = true;
     summaryController?.abort();
     summaryController = null;
+    for (const entry of installTrackers.values()) {
+      entry.controller?.abort();
+      entry.controller = null;
+      entry.listeners.clear();
+    }
+    installTrackers.clear();
     close();
   };
 

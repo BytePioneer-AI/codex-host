@@ -65,17 +65,88 @@ function formatCommandPreview(command: string, args: readonly string[]): string 
   return args.length > 0 ? `${command} ${args.join(" ")}` : command;
 }
 
-function parseArgsText(raw: string): string[] {
-  return raw
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+function needsJsonArgsFormat(args: readonly string[]): boolean {
+  if (args.length === 0) return false;
+  if (args[0]!.trimStart().startsWith("[")) return true;
+  return args.some((arg) => arg.length === 0 || arg.trim() !== arg || /[\r\n]/u.test(arg));
+}
+
+function formatArgsText(args: readonly string[] | undefined): string {
+  if (!args || args.length === 0) return "";
+  if (needsJsonArgsFormat(args)) {
+    return JSON.stringify(args, null, 2);
+  }
+  return args.join("\n");
+}
+
+function parseArgsText(
+  raw: string,
+  messages: AcpAgentsMessages,
+): { args: string[]; error?: string } {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return { args: [] };
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (
+        !Array.isArray(parsed) ||
+        !parsed.every((item): item is string => typeof item === "string")
+      ) {
+        return { args: [], error: messages.validationArgsJsonInvalid };
+      }
+      return { args: parsed };
+    } catch {
+      return { args: [], error: messages.validationArgsJsonInvalid };
+    }
+  }
+  return {
+    args: raw
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0),
+  };
 }
 
 function parseEnvText(
   raw: string,
   messages: AcpAgentsMessages,
 ): { env: Record<string, string> | undefined; error?: string } {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return { env: undefined };
+  if (trimmed.startsWith("{")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return { env: undefined, error: messages.validationEnvJsonInvalid };
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return { env: undefined, error: messages.validationEnvJsonInvalid };
+    }
+    const env: Record<string, string> = {};
+    let count = 0;
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value !== "string") {
+        return { env: undefined, error: messages.validationEnvJsonInvalid };
+      }
+      if (!CUSTOM_ACP_ENV_KEY_PATTERN.test(key)) {
+        return {
+          env: undefined,
+          error: formatAcpMessage(messages.validationEnvKeyFormat, { line: 1, key }),
+        };
+      }
+      if (isForbiddenCustomAcpEnvKey(key)) {
+        return {
+          env: undefined,
+          error: formatAcpMessage(messages.validationEnvKeyForbidden, { line: 1, key }),
+        };
+      }
+      env[key] = value;
+      count += 1;
+    }
+    return { env: count > 0 ? env : undefined };
+  }
+
   const lines = raw.split(/\r?\n/u);
   const env: Record<string, string> = {};
   let count = 0;
@@ -120,9 +191,12 @@ function parseEnvText(
 
 function formatEnvText(env: Readonly<Record<string, string>> | undefined): string {
   if (!env) return "";
-  return Object.entries(env)
-    .map(([key, value]) => `${key}=${value}`)
-    .join("\n");
+  const entries = Object.entries(env);
+  if (entries.length === 0) return "";
+  if (entries.some(([, value]) => /[\r\n]/u.test(value))) {
+    return JSON.stringify(env, null, 2);
+  }
+  return entries.map(([key, value]) => `${key}=${value}`).join("\n");
 }
 
 export function createAcpCustomTab(options: AcpCustomTabOptions): AcpCustomTabController {
@@ -150,15 +224,6 @@ export function createAcpCustomTab(options: AcpCustomTabOptions): AcpCustomTabCo
   let saveController: AbortController | null = null;
   let deleteController: AbortController | null = null;
   let disposed = false;
-
-  const abortAll = (): void => {
-    loadController?.abort();
-    loadController = null;
-    saveController?.abort();
-    saveController = null;
-    deleteController?.abort();
-    deleteController = null;
-  };
 
   const listHeader = document.createElement("div");
   listHeader.className = "flex flex-wrap items-center justify-between gap-2";
@@ -588,7 +653,7 @@ export function createAcpCustomTab(options: AcpCustomTabOptions): AcpCustomTabCo
       key: "args",
       label: messages.formArgsLabel,
       placeholder: messages.formArgsPlaceholder,
-      value: existing ? existing.args.join("\n") : "",
+      value: formatArgsText(existing?.args),
       hint: messages.formArgsHint,
       multiline: true,
     }) as HTMLTextAreaElement;
@@ -679,7 +744,7 @@ export function createAcpCustomTab(options: AcpCustomTabOptions): AcpCustomTabCo
       const rawName = nameInput.value.trim();
       const rawId = (mode === "edit" && existing ? existing.id : idInput.value).trim();
       const rawCommand = commandInput.value.trim();
-      const args = parseArgsText(argsInput.value);
+      const parsedArgs = parseArgsText(argsInput.value, messages);
       const parsedEnv = parseEnvText(envInput.value, messages);
 
       let hasFieldError = false;
@@ -690,9 +755,16 @@ export function createAcpCustomTab(options: AcpCustomTabOptions): AcpCustomTabCo
       if (!rawId.startsWith(CUSTOM_ACP_ID_PREFIX)) {
         setFieldError("id", messages.validationIdPrefix);
         hasFieldError = true;
+      } else if (mode === "add" && listResult?.agents.some((entry) => entry.id === rawId)) {
+        setFieldError("id", messages.validationIdDuplicate);
+        hasFieldError = true;
       }
       if (!rawCommand) {
         setFieldError("command", messages.validationCommandRequired);
+        hasFieldError = true;
+      }
+      if (parsedArgs.error) {
+        setFieldError("args", parsedArgs.error);
         hasFieldError = true;
       }
       if (parsedEnv.error) {
@@ -704,7 +776,7 @@ export function createAcpCustomTab(options: AcpCustomTabOptions): AcpCustomTabCo
         id: rawId,
         name: rawName,
         command: rawCommand,
-        args,
+        args: parsedArgs.args,
         enabled: enabledSwitch.checked,
       };
       if (parsedEnv.env) candidate.env = parsedEnv.env;
@@ -760,10 +832,16 @@ export function createAcpCustomTab(options: AcpCustomTabOptions): AcpCustomTabCo
       const controller = new AbortController();
       saveController = controller;
       void client
-        .upsertCustomAgent({ agent: parsed.data }, controller.signal)
+        .upsertCustomAgent(
+          { agent: parsed.data, mode: mode === "add" ? "create" : "update" },
+          controller.signal,
+        )
         .then(async (result) => {
-          if (disposed || controller.signal.aborted) return;
           saving = false;
+          if (disposed || controller.signal.aborted) {
+            options.onMutated();
+            return;
+          }
           formState = null;
           options.onNotice({
             tone: result.restartRequired ? "warning" : "success",
@@ -821,6 +899,9 @@ export function createAcpCustomTab(options: AcpCustomTabOptions): AcpCustomTabCo
       if (disposed || isAbortError(error)) return;
       loading = false;
       loadError = extractErrorMessage(error, messages.loadCustomFailed);
+      if (listResult) {
+        options.onNotice({ tone: "error", text: loadError });
+      }
       renderListRegion();
     }
   };
@@ -833,7 +914,11 @@ export function createAcpCustomTab(options: AcpCustomTabOptions): AcpCustomTabCo
     openAddForm,
     hasSubView: () => formState !== null,
     closeSubView() {
-      if (!formState || saving) return false;
+      if (!formState) return false;
+      if (saving) {
+        // Prevent Esc from dropping the form while a save mutation is in flight.
+        return true;
+      }
       formState = null;
       renderListRegion();
       return true;
@@ -841,7 +926,10 @@ export function createAcpCustomTab(options: AcpCustomTabOptions): AcpCustomTabCo
     isBusy: () => saving || deletingId !== null || togglingIds.size > 0,
     dispose() {
       disposed = true;
-      abortAll();
+      loadController?.abort();
+      loadController = null;
+      deleteController?.abort();
+      deleteController = null;
     },
   };
 }

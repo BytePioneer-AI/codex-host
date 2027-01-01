@@ -11,6 +11,7 @@ import { gunzipSync } from "node:zlib";
 import {
   AGENT_ROLES_CAPABILITY,
   ACP_REGISTRY_INSTALL_START_METHOD,
+  ACP_REGISTRY_INSTALL_STATUS_METHOD,
   ACP_REGISTRY_LIST_METHOD,
   ACP_REGISTRY_UNINSTALL_METHOD,
   ARTIFACTS_OPEN_LOCAL_METHOD,
@@ -1367,4 +1368,122 @@ it("blocks non-local callers and remote peer hostId on codexhost/artifacts/openL
   });
   assert.equal(peerRes.status, 403);
   assert.equal(hostCalls, 0);
+});
+
+it("redacts ACP agent secrets and blocks refresh=true in unauthenticated or safeMode gateway requests", async (t) => {
+  const host = new FakeChChannel();
+  let hostCalls = 0;
+  t.mock.method(host, "request", async (method: string) => {
+    hostCalls += 1;
+    if (method === CUSTOM_ACP_AGENTS_LIST_METHOD) {
+      return {
+        writable: true,
+        agents: [
+          {
+            id: "acp.secret-bot",
+            name: "Secret Bot",
+            command: "/usr/local/bin/secret-bot",
+            args: ["--acp"],
+            env: { API_KEY: "super-secret" },
+            mcpServers: [
+              { name: "stdio-srv", command: "/bin/mcp", env: { MCP_SECRET: "hidden" } },
+              {
+                type: "http",
+                name: "http-srv",
+                url: "https://mcp.example.com",
+                headers: { Authorization: "Bearer secret-token" },
+              },
+            ],
+            enabled: true,
+          },
+        ],
+      };
+    }
+    if (method === ACP_REGISTRY_INSTALL_STATUS_METHOD) {
+      return {
+        taskId: "11111111-1111-4111-8111-111111111111",
+        status: "succeeded",
+        result: {
+          harnessId: "acp.secret-bot",
+          record: {
+            schemaVersion: 1,
+            sourceUrl: "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
+            agentId: "secret-bot",
+            harnessId: "acp.secret-bot",
+            name: "Secret Bot",
+            version: "1.0.0",
+            distributionKind: "npx",
+            targetSpec: "secret-bot@1.0.0",
+            installPath: "/tmp/secret-bot",
+            command: "/tmp/secret-bot/bin",
+            installedAt: "2026-12-30T00:00:00.000Z",
+          },
+          agent: {
+            id: "acp.secret-bot",
+            name: "Secret Bot",
+            command: "/tmp/secret-bot/bin",
+            args: [],
+            env: { API_KEY: "super-secret" },
+            enabled: true,
+          },
+          restartRequired: false,
+        },
+      };
+    }
+    return {
+      writable: true,
+      sourceUrl: "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
+      agents: [],
+    };
+  });
+
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response, {
+      auth: LOCAL_CREDENTIAL,
+      safeMode: true,
+      trust: { trustedProxies: new Set() },
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+
+  const refreshBlocked = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ method: ACP_REGISTRY_LIST_METHOD, params: { refresh: true } }),
+  });
+  assert.equal(refreshBlocked.status, 403);
+  assert.equal(hostCalls, 0);
+
+  const listRes = (await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ method: CUSTOM_ACP_AGENTS_LIST_METHOD, params: {} }),
+  }).then((r) => r.json())) as {
+    result: { writable: boolean; agents: Array<Record<string, unknown>> };
+  };
+  assert.equal(listRes.result.writable, false);
+  const agent = listRes.result.agents[0]!;
+  assert.equal("env" in agent, false);
+  const mcpServers = agent.mcpServers as Array<Record<string, unknown>>;
+  assert.equal("env" in mcpServers[0]!, false);
+  assert.equal("headers" in mcpServers[1]!, false);
+
+  const statusRes = (await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      method: ACP_REGISTRY_INSTALL_STATUS_METHOD,
+      params: { taskId: "11111111-1111-4111-8111-111111111111" },
+    }),
+  }).then((r) => r.json())) as {
+    result: { status: string; result: { agent: Record<string, unknown> } };
+  };
+  assert.equal(statusRes.result.status, "succeeded");
+  assert.equal("env" in statusRes.result.result.agent, false);
 });

@@ -66,6 +66,8 @@ export interface AcpAgentsMessages {
   readonly fieldDistribution: string;
   readonly fieldTargetSpec: string;
   readonly fieldCommand: string;
+  readonly fieldArgs: string;
+  readonly fieldEnv: string;
   readonly fieldSha256: string;
   readonly fieldSourceUrl: string;
   readonly sha256NotApplicable: string;
@@ -123,7 +125,10 @@ export interface AcpAgentsMessages {
   readonly validationNameRequired: string;
   readonly validationIdPrefix: string;
   readonly validationIdFormat: string;
+  readonly validationIdDuplicate: string;
   readonly validationCommandRequired: string;
+  readonly validationArgsJsonInvalid: string;
+  readonly validationEnvJsonInvalid: string;
   readonly validationEnvLineFormat: string;
   readonly validationEnvKeyFormat: string;
   readonly validationEnvKeyForbidden: string;
@@ -189,6 +194,7 @@ export const acpAgentsEnglish: AcpAgentsMessages = Object.freeze({
   blockedReasons: Object.freeze({
     missingSha256: "Missing SHA-256 digest; one-click install blocked",
     unsupportedPlatform: "Not supported on this platform",
+    unsupportedArchive: "Archive format is not supported for automatic installation",
     forbiddenEnv: "Blocked by environment variable policy",
   }),
   blockedFallback: "Automatic install unavailable",
@@ -202,6 +208,8 @@ export const acpAgentsEnglish: AcpAgentsMessages = Object.freeze({
   fieldDistribution: "Distribution",
   fieldTargetSpec: "Target package / archive",
   fieldCommand: "Command",
+  fieldArgs: "Arguments",
+  fieldEnv: "Environment",
   fieldSha256: "SHA-256",
   fieldSourceUrl: "Registry source",
   sha256NotApplicable: "Not applicable (package runner)",
@@ -260,7 +268,10 @@ export const acpAgentsEnglish: AcpAgentsMessages = Object.freeze({
   validationIdPrefix: 'ID must start with "acp.".',
   validationIdFormat:
     "ID must match acp.<slug> using letters, digits, dots, underscores, or hyphens.",
+  validationIdDuplicate: "An ACP agent with this ID already exists. Choose a different ID.",
   validationCommandRequired: "Enter an executable command.",
+  validationArgsJsonInvalid: "Arguments JSON must be an array of strings.",
+  validationEnvJsonInvalid: "Environment JSON must be an object mapping variable names to strings.",
   validationEnvLineFormat: "Line {line}: expected KEY=VALUE.",
   validationEnvKeyFormat: 'Line {line}: "{key}" is not a valid environment variable name.',
   validationEnvKeyForbidden: 'Line {line}: "{key}" is restricted for security reasons.',
@@ -325,6 +336,7 @@ export const acpAgentsChinese: AcpAgentsMessages = Object.freeze({
   blockedReasons: Object.freeze({
     missingSha256: "缺少 SHA-256 摘要，已阻止一键安装",
     unsupportedPlatform: "暂不支持当前平台",
+    unsupportedArchive: "当前归档格式暂不支持一键自动解压安装",
     forbiddenEnv: "环境变量策略受限，无法自动安装",
   }),
   blockedFallback: "暂不支持一键安装",
@@ -338,6 +350,8 @@ export const acpAgentsChinese: AcpAgentsMessages = Object.freeze({
   fieldDistribution: "分发方式",
   fieldTargetSpec: "目标包 / 归档",
   fieldCommand: "启动命令",
+  fieldArgs: "启动参数",
+  fieldEnv: "环境变量",
   fieldSha256: "SHA-256 摘要",
   fieldSourceUrl: "市场来源",
   sha256NotApplicable: "无（包管理器分发）",
@@ -395,7 +409,10 @@ export const acpAgentsChinese: AcpAgentsMessages = Object.freeze({
   validationNameRequired: "请输入显示名称。",
   validationIdPrefix: 'ID 必须以 "acp." 开头。',
   validationIdFormat: "ID 格式应为 acp.<slug>，仅允许字母、数字、点、下划线或短横线。",
+  validationIdDuplicate: "该代理 ID 已存在，请更换名称或 ID。",
   validationCommandRequired: "请输入可执行命令。",
+  validationArgsJsonInvalid: "启动参数 JSON 必须是字符串数组。",
+  validationEnvJsonInvalid: "环境变量 JSON 必须是键值均为字符串的对象。",
   validationEnvLineFormat: "第 {line} 行格式错误：应为 KEY=VALUE。",
   validationEnvKeyFormat: "第 {line} 行：环境变量名“{key}”不合法。",
   validationEnvKeyForbidden: "第 {line} 行：环境变量“{key}”受安全策略限制，禁止设置。",

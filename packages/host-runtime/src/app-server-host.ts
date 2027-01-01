@@ -1,6 +1,6 @@
 import { normalizeAdapterSelection } from "./stored-model-ref.js";
 import {
-  HarnessEnablementStore,
+  type HarnessEnablementStore,
   HarnessLaunchSettingsStore,
   HarnessPreferencesStore,
 } from "@codexhost/harness-plugin-files";
@@ -19,10 +19,11 @@ import {
 } from "./update-recovery-manifest.js";
 import { createHostUpdateRecoveryRunner } from "./update-recovery-runner.js";
 import type { ExternalThreadQueuePersistence } from "./external-thread-queue-store.js";
-import { HarnessEnablement } from "./harness-enablement.js";
+import type { HarnessEnablement } from "./harness-enablement.js";
 import {
   createHarnessManagementServices,
   type AcpRegistryHostInjection,
+  type AcpRegistryHostService,
 } from "./acp-registry-host.js";
 import {
   SHARED_DELEGATION_METHOD,
@@ -1320,6 +1321,7 @@ export class AppServerHost {
   #usageOnlyAdapters: HarnessUsageStatisticsAdapter[] = [];
   #plugins: HarnessPluginRegistry | undefined;
   readonly #enablement: HarnessEnablement;
+  readonly #acpRegistry: AcpRegistryHostService;
   readonly #launchSettings: HarnessLaunchSettingsStore;
   readonly #displaySettings: HarnessDisplaySettingsStore;
   readonly #preferences: HarnessPreferencesStore;
@@ -2533,6 +2535,7 @@ export class AppServerHost {
       },
     );
     this.#enablement = enablement;
+    this.#acpRegistry = acpRegistry;
     this.#desktopControl = new DesktopControlRequests({
       enablement: this.#enablement,
       acpRegistry,
@@ -2886,6 +2889,9 @@ export class AppServerHost {
 
   async #applyHarnessEnablement(id: HarnessId, enabled: boolean): Promise<void> {
     if (enabled) {
+      if (this.#acpRegistry.isPendingRestart(id)) {
+        return;
+      }
       if (!this.#plugins?.adapters.has(id)) await this.#loadInstalledPlugins(() => undefined, id);
       const adapter = this.#plugins?.adapters.get(id);
       if (adapter) this.#externalAdapters.set(id, adapter);

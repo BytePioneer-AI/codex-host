@@ -408,7 +408,7 @@ describe("replayAcpSessionSnapshot", () => {
     expect(replayed.turns.map((t) => t.nativeTurnRef.nativeTurnKey)).toEqual([
       "m:a-1",
       "t:tc-9",
-      "meta:native-turn-3",
+      "native-turn-3",
     ]);
     expect(replayed.turns[0]!.input).toEqual([{ type: "text", text: "Explain ACP" }]);
     expect(replayed.turns[0]!.items[0]?.item).toMatchObject({

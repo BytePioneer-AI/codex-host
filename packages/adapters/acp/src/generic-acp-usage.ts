@@ -124,6 +124,93 @@ export function buildPromptUsageRequest(
   }
 }
 
+/**
+ * Computes per-turn delta tokens from ACP SDK 1.3.0 cumulative `PromptResponse.usage`
+ * values (where `inputTokens`, `outputTokens`, and `totalTokens` are cumulative across
+ * turns in the session). Returns `delta: null` when counters did not advance (duplicate
+ * snapshot) or regressed inconsistently, while returning the updated cumulative baseline.
+ */
+export function diffCumulativePromptUsage(
+  previous: CumulativeTokenUsage | null,
+  current: NormalizedPromptUsage,
+): { readonly delta: NormalizedPromptUsage | null; readonly cumulative: CumulativeTokenUsage } {
+  if (!previous) {
+    const hasActivity = current.inputTokens > 0 || current.outputTokens > 0;
+    return {
+      delta: hasActivity ? current : null,
+      cumulative: { ...current },
+    };
+  }
+  if (current.inputTokens < previous.inputTokens || current.outputTokens < previous.outputTokens) {
+    // Counters regressed (non-monotonic); keep current as new baseline without emitting a bogus negative delta.
+    return {
+      delta: null,
+      cumulative: { ...current },
+    };
+  }
+
+  const inputTokens = current.inputTokens - previous.inputTokens;
+  const outputTokens = current.outputTokens - previous.outputTokens;
+  if (inputTokens === 0 && outputTokens === 0) {
+    return {
+      delta: null,
+      cumulative: {
+        ...previous,
+        ...(current.cachedInputTokens !== undefined &&
+        current.cachedInputTokens >= (previous.cachedInputTokens ?? 0)
+          ? { cachedInputTokens: current.cachedInputTokens }
+          : {}),
+        ...(current.cacheWriteInputTokens !== undefined &&
+        current.cacheWriteInputTokens >= (previous.cacheWriteInputTokens ?? 0)
+          ? { cacheWriteInputTokens: current.cacheWriteInputTokens }
+          : {}),
+        ...(current.reasoningOutputTokens !== undefined &&
+        current.reasoningOutputTokens >= (previous.reasoningOutputTokens ?? 0)
+          ? { reasoningOutputTokens: current.reasoningOutputTokens }
+          : {}),
+      },
+    };
+  }
+
+  const cachedInputTokens =
+    current.cachedInputTokens !== undefined &&
+    current.cachedInputTokens >= (previous.cachedInputTokens ?? 0)
+      ? Math.min(inputTokens, current.cachedInputTokens - (previous.cachedInputTokens ?? 0))
+      : undefined;
+  const cacheWriteInputTokens =
+    current.cacheWriteInputTokens !== undefined &&
+    current.cacheWriteInputTokens >= (previous.cacheWriteInputTokens ?? 0)
+      ? Math.min(
+          inputTokens - (cachedInputTokens ?? 0),
+          current.cacheWriteInputTokens - (previous.cacheWriteInputTokens ?? 0),
+        )
+      : undefined;
+  const reasoningOutputTokens =
+    current.reasoningOutputTokens !== undefined &&
+    current.reasoningOutputTokens >= (previous.reasoningOutputTokens ?? 0)
+      ? Math.min(
+          outputTokens,
+          current.reasoningOutputTokens - (previous.reasoningOutputTokens ?? 0),
+        )
+      : undefined;
+  const totalTokens =
+    current.totalTokens >= previous.totalTokens
+      ? Math.max(current.totalTokens - previous.totalTokens, inputTokens + outputTokens)
+      : inputTokens + outputTokens;
+
+  return {
+    delta: {
+      inputTokens,
+      outputTokens,
+      totalTokens,
+      ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+      ...(cacheWriteInputTokens !== undefined ? { cacheWriteInputTokens } : {}),
+      ...(reasoningOutputTokens !== undefined ? { reasoningOutputTokens } : {}),
+    },
+    cumulative: { ...current },
+  };
+}
+
 export function accumulateSessionTokens(
   previous: CumulativeTokenUsage | null,
   turn: NormalizedPromptUsage,

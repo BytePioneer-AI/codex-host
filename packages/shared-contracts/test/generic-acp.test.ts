@@ -148,6 +148,19 @@ describe("generic ACP configuration contracts", () => {
   });
 
   it("rejects empty, malformed, dangerous, or excessive env keys", () => {
+    expect(
+      customAcpAgentConfigSchema.safeParse({
+        ...validAgent,
+        env: { ComSpec: "C:\\evil.exe" },
+      }).success,
+    ).toBe(false);
+    expect(
+      customAcpAgentsFileSchema.safeParse({
+        version: 1,
+        futureFileField: true,
+        agents: [{ ...validAgent, futureAgentField: "ok" }],
+      }).success,
+    ).toBe(true);
     for (const env of [
       { "": "value" },
       { "1BAD": "value" },

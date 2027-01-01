@@ -256,12 +256,12 @@ export function replayAcpSessionSnapshot(
       if (!metaTurnId) metaTurnId = extractNotificationMetaTurnId(chunk);
     }
 
-    const rawNativeKey = assistantMessageId
-      ? `m:${assistantMessageId}`
-      : toolCallId
-        ? `t:${toolCallId}`
-        : metaTurnId
-          ? `meta:${metaTurnId}`
+    const rawNativeKey = metaTurnId
+      ? metaTurnId
+      : assistantMessageId
+        ? `m:${assistantMessageId}`
+        : toolCallId
+          ? `t:${toolCallId}`
           : userMessageId
             ? `u:${userMessageId}`
             : undefined;

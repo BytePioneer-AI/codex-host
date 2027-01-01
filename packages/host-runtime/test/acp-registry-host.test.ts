@@ -33,6 +33,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { AcpRegistryHostService } from "../src/acp-registry-host.js";
 import {
   createFixture,
   method,
@@ -730,8 +731,22 @@ describe("ACP Registry & custom ACP management Host RPC end-to-end", () => {
         },
       ]);
 
-      // 3. Updating an already-loaded custom agent detaches the old adapter and returns restartRequired=true.
+      // 3. Create mode rejects duplicate IDs instead of silently overwriting.
+      const dupCreate = await sendRpc(fixture, 50, CUSTOM_ACP_AGENTS_UPSERT_METHOD, {
+        mode: "create",
+        agent: {
+          id: "acp.custom-mcp",
+          name: "Duplicate Attempt",
+          command: process.execPath,
+          args: [FIXTURE_ACP_AGENT_PATH, "--mode", "minimal"],
+          enabled: true,
+        },
+      });
+      expect(dupCreate).toMatchObject({ error: { code: -32602 } });
+
+      // 4. Updating an already-loaded custom agent detaches the old adapter and returns restartRequired=true.
       const upsertUpdate = await sendRpc(fixture, 6, CUSTOM_ACP_AGENTS_UPSERT_METHOD, {
+        mode: "update",
         agent: {
           id: "acp.custom-mcp",
           name: "Custom MCP Agent v2",
@@ -745,6 +760,13 @@ describe("ACP Registry & custom ACP management Host RPC end-to-end", () => {
         agent: { id: "acp.custom-mcp", name: "Custom MCP Agent v2" },
       });
 
+      // Pending-restart adapter cannot be re-enabled before Host restart.
+      const reenableBlocked = await sendRpc(fixture, 60, "codexhost/harness/enablement/set", {
+        harnessId: "acp.custom-mcp",
+        enabled: true,
+      });
+      expect(reenableBlocked).toMatchObject({ error: { code: -32602 } });
+
       // Old authorization must not be able to open new sessions before restart.
       const startAfterUpdate = await sendRpc(fixture, 7, "thread/start", {
         model: encodeHarnessPluginRoute({ harnessId: customId }),
@@ -752,7 +774,7 @@ describe("ACP Registry & custom ACP management Host RPC end-to-end", () => {
       });
       expect(startAfterUpdate).toHaveProperty("error");
 
-      // 4. Remove cleans acp-agents.json and reports restartRequired=true for previously loaded ID.
+      // 5. Remove cleans acp-agents.json and reports restartRequired=true for previously loaded ID.
       const removeResp = await sendRpc(fixture, 8, CUSTOM_ACP_AGENTS_REMOVE_METHOD, {
         id: "acp.custom-mcp",
       });
@@ -764,4 +786,66 @@ describe("ACP Registry & custom ACP management Host RPC end-to-end", () => {
       await stopFixture(fixture);
     }
   }, 45_000);
+
+  it("truncates overlong install error messages to <= 2048 chars and guarantees terminal failed state", async () => {
+    const dir = await makeTempDir("codexhost-acp-host-errtrunc-");
+    const env = { ...process.env, CODEXHOST_DATA_DIR: dir };
+    const catalogDoc = {
+      version: "1.0.0",
+      agents: [
+        {
+          id: "noisy-agent",
+          name: "Noisy Agent",
+          version: "1.0.0",
+          distribution: { npx: { package: "noisy-agent@1.0.0" } },
+        },
+      ],
+    };
+    const catalogStore = new AcpRegistryCatalogStore({
+      dataDir: dir,
+      fetchImpl: async () =>
+        new Response(JSON.stringify(catalogDoc), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    const installer = new AcpRegistryInstaller({
+      dataDir: dir,
+      platform: "darwin",
+      arch: "arm64",
+      commandRunner: async () => ({
+        exitCode: 1,
+        stdout: "",
+        stderr: `boom ${"E".repeat(5000)}`,
+      }),
+    });
+    const service = new AcpRegistryHostService({
+      writable: true,
+      environment: env,
+      catalogStore,
+      installer,
+      platform: "darwin",
+      arch: "arm64",
+      roots: [],
+      reservedIds: new Set(),
+      callbacks: {
+        waitForPlugins: async () => undefined,
+        isLoaded: () => false,
+        apply: async () => undefined,
+      },
+    });
+    const list = await service.listRegistry({ refresh: true });
+    const confirmation = list.agents[0]!.resolution.confirmation!;
+    const started = await service.startInstall({ agentId: "noisy-agent", confirmation });
+    let status = started;
+    for (let i = 0; i < 40 && status.status === "running"; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      status = service.installStatus({ taskId: started.taskId });
+    }
+    expect(status.status).toBe("failed");
+    if (status.status === "failed") {
+      expect(status.error.message.length).toBeGreaterThan(0);
+      expect(status.error.message.length).toBeLessThanOrEqual(2048);
+    }
+  });
 });

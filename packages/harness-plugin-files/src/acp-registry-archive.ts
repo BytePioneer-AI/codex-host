@@ -105,6 +105,15 @@ export function assertSha256(bytes: Uint8Array, expectedHex: string): string {
   return actualHex;
 }
 
+export function isSupportedArchiveUrl(archiveUrl: string): boolean {
+  try {
+    detectArchiveFormat(archiveUrl);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function detectArchiveFormat(archiveUrl: string): AcpRegistryArchiveFormat {
   let pathname: string;
   try {
@@ -264,6 +273,7 @@ function indexZipEntries(zip: Buffer, limits: ResolvedArchiveLimits): IndexedZip
   const ranges: { start: number; end: number }[] = [];
   const entries: IndexedZipEntry[] = [];
   let total = 0;
+  let totalCompressed = 0;
   let central = start;
 
   for (let index = 0; index < count; index += 1) {
@@ -332,10 +342,15 @@ function indexZipEntries(zip: Buffer, limits: ResolvedArchiveLimits): IndexedZip
 
     ranges.push({ start: local, end: localEnd });
     total += size;
+    totalCompressed += compressed;
     checkArchive(total <= limits.maxUnpackedBytes, "unpacked data exceeds the safety size limit");
     checkArchive(
       size <= Math.max(limits.expansionFloorBytes, compressed * limits.maxExpansionRatio),
       "entry exceeds the safety compression ratio",
+    );
+    checkArchive(
+      total <= Math.max(limits.expansionFloorBytes, totalCompressed * limits.maxExpansionRatio),
+      "archive exceeds the safety compression ratio",
     );
     checkArchive(!directory || size === 0, "directory contains file data");
 
@@ -394,47 +409,135 @@ async function extractZip(
   return { format: "zip", fileCount: files.length, totalBytes, files };
 }
 
-async function gunzipBounded(bytes: Buffer, maxDecompressedBytes: number): Promise<Buffer> {
+async function* iterateBufferChunks(buffer: Buffer, chunkSize = 64 * 1024): AsyncGenerator<Buffer> {
+  for (let offset = 0; offset < buffer.length; offset += chunkSize) {
+    yield buffer.subarray(offset, Math.min(offset + chunkSize, buffer.length));
+  }
+}
+
+async function* iterateGunzipBounded(
+  bytes: Buffer,
+  maxDecompressedBytes: number,
+): AsyncGenerator<Buffer> {
   checkArchive(bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b, "invalid GZIP header");
-  return new Promise<Buffer>((resolve, reject) => {
-    const gunzip = createGunzip();
-    const chunks: Buffer[] = [];
-    let total = 0;
-    let settled = false;
-
-    const fail = (error: Error) => {
-      if (settled) return;
-      settled = true;
-      gunzip.destroy();
-      reject(error);
-    };
-
-    gunzip.on("data", (chunk: Buffer) => {
+  const gunzip = createGunzip();
+  let total = 0;
+  let endError: unknown;
+  gunzip.on("error", (error) => {
+    endError = new AcpRegistryArchiveError(`Invalid ACP Registry archive: ${error.message}`, {
+      cause: error,
+    });
+  });
+  gunzip.end(bytes);
+  try {
+    for await (const rawChunk of gunzip) {
+      const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk as Uint8Array);
       total += chunk.length;
       if (total > maxDecompressedBytes) {
-        fail(
-          new AcpRegistryArchiveError(
-            "Invalid ACP Registry archive: decompressed GZIP stream exceeds safety limit",
-          ),
+        gunzip.destroy();
+        throw new AcpRegistryArchiveError(
+          "Invalid ACP Registry archive: decompressed GZIP stream exceeds safety limit",
         );
-        return;
       }
-      chunks.push(chunk);
-    });
-    gunzip.on("error", (error) => {
-      fail(
-        new AcpRegistryArchiveError(`Invalid ACP Registry archive: ${error.message}`, {
-          cause: error,
-        }),
-      );
-    });
-    gunzip.on("end", () => {
-      if (settled) return;
-      settled = true;
-      resolve(Buffer.concat(chunks, total));
-    });
-    gunzip.end(bytes);
-  });
+      yield chunk;
+    }
+    if (endError) throw endError;
+  } catch (error) {
+    gunzip.destroy();
+    if (error instanceof AcpRegistryArchiveError) throw error;
+    throw new AcpRegistryArchiveError(
+      `Invalid ACP Registry archive: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+}
+
+class ChunkReader {
+  readonly #iterator: AsyncIterator<Buffer>;
+  #chunks: Buffer[] = [];
+  #headOffset = 0;
+  #bufferedBytes = 0;
+  #eof = false;
+
+  constructor(source: AsyncIterable<Buffer>) {
+    this.#iterator = source[Symbol.asyncIterator]();
+  }
+
+  async #fill(minBytes: number): Promise<void> {
+    while (this.#bufferedBytes < minBytes && !this.#eof) {
+      const next = await this.#iterator.next();
+      if (next.done) {
+        this.#eof = true;
+        break;
+      }
+      if (next.value.length > 0) {
+        this.#chunks.push(next.value);
+        this.#bufferedBytes += next.value.length;
+      }
+    }
+  }
+
+  async readExactOrEof(length: number): Promise<Buffer | null> {
+    await this.#fill(length);
+    if (this.#bufferedBytes < length) return null;
+    return this.#consume(length);
+  }
+
+  async readExact(length: number, errorMessage: string): Promise<Buffer> {
+    const data = await this.readExactOrEof(length);
+    checkArchive(data !== null, errorMessage);
+    return data;
+  }
+
+  async skipExact(length: number, errorMessage: string): Promise<void> {
+    let remaining = length;
+    while (remaining > 0) {
+      await this.#fill(1);
+      checkArchive(this.#bufferedBytes > 0, errorMessage);
+      const first = this.#chunks[0]!;
+      const available = first.length - this.#headOffset;
+      const take = Math.min(remaining, available);
+      this.#headOffset += take;
+      this.#bufferedBytes -= take;
+      remaining -= take;
+      if (this.#headOffset >= first.length) {
+        this.#chunks.shift();
+        this.#headOffset = 0;
+      }
+    }
+  }
+
+  #consume(length: number): Buffer {
+    if (length === 0) return Buffer.alloc(0);
+    const first = this.#chunks[0]!;
+    const available = first.length - this.#headOffset;
+    if (available >= length) {
+      const slice = first.subarray(this.#headOffset, this.#headOffset + length);
+      this.#headOffset += length;
+      this.#bufferedBytes -= length;
+      if (this.#headOffset >= first.length) {
+        this.#chunks.shift();
+        this.#headOffset = 0;
+      }
+      return slice;
+    }
+    const out = Buffer.allocUnsafe(length);
+    let written = 0;
+    while (written < length) {
+      const chunk = this.#chunks[0]!;
+      const avail = chunk.length - this.#headOffset;
+      const copyLen = Math.min(length - written, avail);
+      chunk.copy(out, written, this.#headOffset, this.#headOffset + copyLen);
+      written += copyLen;
+      this.#headOffset += copyLen;
+      this.#bufferedBytes -= copyLen;
+      if (this.#headOffset >= chunk.length) {
+        this.#chunks.shift();
+        this.#headOffset = 0;
+      }
+    }
+    return out;
+  }
 }
 
 function isZeroBlock(block: Buffer): boolean {
@@ -508,34 +611,35 @@ function parsePaxRecords(payload: Buffer): Record<string, string> {
   return result;
 }
 
-async function extractTar(
-  tar: Buffer,
+async function extractTarStream(
+  source: AsyncIterable<Buffer>,
   destReal: string,
   format: "tar" | "tar.gz",
   limits: ResolvedArchiveLimits,
 ): Promise<AcpRegistryExtractResult> {
-  checkArchive(tar.length >= TAR_BLOCK_SIZE, "truncated TAR archive");
+  const reader = new ChunkReader(source);
   const paths: PathRegistry = new Map();
   const files: string[] = [];
   let entryCount = 0;
+  let headerCount = 0;
   let totalBytes = 0;
-  let offset = 0;
+  let readAnyBlock = false;
 
   let globalPax: Record<string, string> = {};
   let nextPax: Record<string, string> | undefined;
   let nextGnuLongName: string | undefined;
 
-  while (offset + TAR_BLOCK_SIZE <= tar.length) {
-    if (entryCount > 0 && entryCount % 32 === 0) await yieldToEventLoop();
-    const header = tar.subarray(offset, offset + TAR_BLOCK_SIZE);
-    offset += TAR_BLOCK_SIZE;
+  while (true) {
+    if (headerCount > 0 && headerCount % 32 === 0) await yieldToEventLoop();
+    const header = await reader.readExactOrEof(TAR_BLOCK_SIZE);
+    if (header === null) break;
+    readAnyBlock = true;
     if (isZeroBlock(header)) {
-      if (offset + TAR_BLOCK_SIZE <= tar.length) {
-        const trailing = tar.subarray(offset, offset + TAR_BLOCK_SIZE);
-        if (isZeroBlock(trailing)) break;
-      }
       break;
     }
+
+    headerCount += 1;
+    checkArchive(headerCount <= limits.maxEntries, `expected at most ${limits.maxEntries} entries`);
 
     verifyTarChecksum(header);
     const typeByte = header[156]!;
@@ -556,12 +660,12 @@ async function extractTar(
     checkArchive(Number.isSafeInteger(size) && size >= 0, "invalid TAR entry size");
 
     const paddedSize = Math.ceil(size / TAR_BLOCK_SIZE) * TAR_BLOCK_SIZE;
-    checkArchive(offset + paddedSize <= tar.length, "truncated TAR entry payload");
-    const payload = tar.subarray(offset, offset + size);
-    offset += paddedSize;
+    const padding = paddedSize - size;
 
     if (typeflag === "x" || typeflag === "g") {
       checkArchive(size <= MAX_PAX_HEADER_BYTES, "PAX extended header exceeds safety limit");
+      const payload = await reader.readExact(size, "truncated TAR entry payload");
+      if (padding > 0) await reader.skipExact(padding, "truncated TAR entry payload");
       const parsedPax = parsePaxRecords(payload);
       if (typeflag === "g") globalPax = { ...globalPax, ...parsedPax };
       else nextPax = { ...(nextPax ?? {}), ...parsedPax };
@@ -569,6 +673,8 @@ async function extractTar(
     }
     if (typeflag === "L") {
       checkArchive(size <= MAX_GNU_LONGNAME_BYTES, "GNU LongName exceeds safety limit");
+      const payload = await reader.readExact(size, "truncated TAR entry payload");
+      if (padding > 0) await reader.skipExact(padding, "truncated TAR entry payload");
       const nulIndex = payload.indexOf(0);
       nextGnuLongName = utf8.decode(nulIndex === -1 ? payload : payload.subarray(0, nulIndex));
       continue;
@@ -595,17 +701,23 @@ async function extractTar(
       );
     }
 
-    const directory = typeflag === "5";
+    // Compatibility with V7 TAR archives that encode directories as regular/NUL typeflag ending with `/`.
+    const directory =
+      typeflag === "5" || ((typeflag === "0" || typeflag === "\0") && combinedName.endsWith("/"));
     checkArchive(!directory || size === 0, "directory entry contains file data");
 
     entryCount += 1;
     checkArchive(entryCount <= limits.maxEntries, `expected at most ${limits.maxEntries} entries`);
 
     const relative = sanitizeArchivePath(combinedName, directory, limits.maxDepth, false);
-    if (relative === null) continue;
+    if (relative === null) {
+      if (paddedSize > 0) await reader.skipExact(paddedSize, "truncated TAR entry payload");
+      continue;
+    }
     registerValidatedPath(paths, relative, directory);
 
     if (directory) {
+      if (paddedSize > 0) await reader.skipExact(paddedSize, "truncated TAR entry payload");
       await ensureSafeDirectory(destReal, relative);
       continue;
     }
@@ -615,10 +727,13 @@ async function extractTar(
       totalBytes <= limits.maxUnpackedBytes,
       "unpacked data exceeds the safety size limit",
     );
+    const payload = await reader.readExact(size, "truncated TAR entry payload");
+    if (padding > 0) await reader.skipExact(padding, "truncated TAR entry payload");
     await writeSafeFile(destReal, relative, payload, (mode & 0o100) !== 0);
     files.push(relative);
   }
 
+  checkArchive(readAnyBlock, "truncated TAR archive");
   checkArchive(entryCount > 0, "archive contains no entries");
   return { format, fileCount: files.length, totalBytes, files };
 }
@@ -646,10 +761,14 @@ export async function extractSafeArchive(
       limits.maxUnpackedBytes + tarOverheadAllowance,
       Math.max(limits.expansionFloorBytes, buffer.length * limits.maxExpansionRatio),
     );
-    const tarBytes = await gunzipBounded(buffer, maxTarStreamBytes);
-    return extractTar(tarBytes, destReal, "tar.gz", limits);
+    return extractTarStream(
+      iterateGunzipBounded(buffer, maxTarStreamBytes),
+      destReal,
+      "tar.gz",
+      limits,
+    );
   }
-  return extractTar(buffer, destReal, "tar", limits);
+  return extractTarStream(iterateBufferChunks(buffer), destReal, "tar", limits);
 }
 
 /**

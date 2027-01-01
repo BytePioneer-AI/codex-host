@@ -28,6 +28,7 @@ export class HarnessEnablement {
       environment?: Readonly<Record<string, string | undefined>>;
       reservedIds: ReadonlySet<string>;
       loaded(id: HarnessId): boolean;
+      pendingRestart?(id: HarnessId): boolean;
       apply(id: HarnessId, enabled: boolean): Promise<void>;
     },
   ) {}
@@ -90,6 +91,12 @@ export class HarnessEnablement {
       const [candidate] = await this.#candidates(id);
       if (!candidate)
         throw new HarnessEnablementError(-32602, "Harness is outside the enablement directory");
+      if (enabled && this.options.pendingRestart?.(candidate.manifest.id)) {
+        throw new HarnessEnablementError(
+          -32602,
+          "Harness configuration changed; restart the Host before re-enabling it",
+        );
+      }
       await this.store.set(id, enabled);
       await this.options.apply(candidate.manifest.id, enabled);
       return { enabled };

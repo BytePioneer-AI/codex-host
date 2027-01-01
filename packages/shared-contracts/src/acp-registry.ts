@@ -108,24 +108,52 @@ export const acpRegistryCmdSchema = z
     return meaningfulSegments > 0;
   }, "Binary command must be a safe relative path without NUL, control characters, or traversal");
 
-export const acpRegistryPackageSpecSchema = z
+const NPX_PACKAGE_SPEC_PATTERN =
+  /^(?:@[a-z0-9][a-z0-9._-]{0,213}\/)?[a-z0-9][a-z0-9._-]{0,213}(?:@[A-Za-z0-9^~][A-Za-z0-9._+^~-]{0,127})?$/u;
+
+const UVX_PACKAGE_SPEC_PATTERN =
+  /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?(?:\[[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?(?:,[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)*\])?(?:(?:===|==|!=|<=|>=|~=|<|>)[A-Za-z0-9._*+-]+(?:,(?:===|==|!=|<=|>=|~=|<|>)[A-Za-z0-9._*+-]+)*)?$/u;
+
+function hasSafePackageSpecBasics(value: string): boolean {
+  if (
+    value.startsWith("-") ||
+    value.startsWith("/") ||
+    value.startsWith("\\") ||
+    value.startsWith(".")
+  ) {
+    return false;
+  }
+  if (/[\s\x00-\x1f\x7f\\:#]/u.test(value)) return false;
+  if (value.includes("..")) return false;
+  return true;
+}
+
+export const acpRegistryNpxPackageSpecSchema = z
   .string()
   .min(1)
   .max(256)
-  .refine((value) => {
-    if (
-      value.startsWith("-") ||
-      value.startsWith("/") ||
-      value.startsWith("\\") ||
-      value.startsWith(".")
-    ) {
-      return false;
-    }
-    if (/[\s\x00-\x1f\x7f\\]/u.test(value)) return false;
-    if (value.includes("..")) return false;
-    if (/^[a-z][a-z0-9+.-]*:/iu.test(value)) return false;
-    return true;
-  }, "Package spec must be non-empty without whitespace, control characters, leading '-', traversal, or URL schemes");
+  .refine(
+    (value) => hasSafePackageSpecBasics(value) && NPX_PACKAGE_SPEC_PATTERN.test(value),
+    "npm package spec must be a registry package name with optional @version (no URLs, git refs, or direct repo specs)",
+  );
+
+export const acpRegistryUvxPackageSpecSchema = z
+  .string()
+  .min(1)
+  .max(256)
+  .refine(
+    (value) =>
+      hasSafePackageSpecBasics(value) &&
+      !value.includes("/") &&
+      !value.includes("@") &&
+      UVX_PACKAGE_SPEC_PATTERN.test(value),
+    "uvx package spec must be a PyPI distribution name with optional extras and version specifiers (no direct URLs or paths)",
+  );
+
+export const acpRegistryPackageSpecSchema = z.union([
+  acpRegistryNpxPackageSpecSchema,
+  acpRegistryUvxPackageSpecSchema,
+]);
 
 const acpRegistryArgSchema = z
   .string()
@@ -179,6 +207,20 @@ export const acpRegistryBinaryTargetSchema = z.object({
 });
 export type AcpRegistryBinaryTarget = z.infer<typeof acpRegistryBinaryTargetSchema>;
 
+export const acpRegistryNpxTargetSchema = z.object({
+  package: acpRegistryNpxPackageSpecSchema,
+  args: acpRegistryArgsSchema,
+  env: acpRegistryRawEnvSchema.optional(),
+});
+export type AcpRegistryNpxTarget = z.infer<typeof acpRegistryNpxTargetSchema>;
+
+export const acpRegistryUvxTargetSchema = z.object({
+  package: acpRegistryUvxPackageSpecSchema,
+  args: acpRegistryArgsSchema,
+  env: acpRegistryRawEnvSchema.optional(),
+});
+export type AcpRegistryUvxTarget = z.infer<typeof acpRegistryUvxTargetSchema>;
+
 export const acpRegistryPackageTargetSchema = z.object({
   package: acpRegistryPackageSpecSchema,
   args: acpRegistryArgsSchema,
@@ -188,8 +230,8 @@ export type AcpRegistryPackageTarget = z.infer<typeof acpRegistryPackageTargetSc
 
 export const acpRegistryDistributionSchema = z.object({
   binary: z.partialRecord(acpRegistryPlatformSchema, acpRegistryBinaryTargetSchema).optional(),
-  npx: acpRegistryPackageTargetSchema.optional(),
-  uvx: acpRegistryPackageTargetSchema.optional(),
+  npx: acpRegistryNpxTargetSchema.optional(),
+  uvx: acpRegistryUvxTargetSchema.optional(),
 });
 export type AcpRegistryDistribution = z.infer<typeof acpRegistryDistributionSchema>;
 
@@ -239,11 +281,13 @@ export const acpRegistryInstallConfirmationSchema = z
     platform: acpRegistryPlatformSchema.optional(),
     targetSpec: z.string().min(1).max(2048),
     command: z.string().min(1).max(1024),
+    args: acpRegistryArgsSchema,
+    env: acpRegistryRawEnvSchema.optional(),
     sha256: acpRegistrySha256Schema.optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
-    rejectExplicitUndefined(["platform", "sha256"])(value, ctx);
+    rejectExplicitUndefined(["platform", "args", "env", "sha256"])(value, ctx);
     if (value.distributionKind === "binary" && value.platform === undefined) {
       ctx.addIssue({
         code: "custom",
@@ -254,6 +298,7 @@ export const acpRegistryInstallConfirmationSchema = z
   });
 export type AcpRegistryInstallConfirmation = z.infer<typeof acpRegistryInstallConfirmationSchema>;
 
+/** Forward-compatible persisted installation record (`installed.json`). */
 export const acpRegistryInstalledRecordSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -270,7 +315,6 @@ export const acpRegistryInstalledRecordSchema = z
     sha256: acpRegistrySha256Schema.optional(),
     installedAt: z.string().min(1).max(64),
   })
-  .strict()
   .superRefine(rejectExplicitUndefined(["platform", "sha256"]));
 export type AcpRegistryInstalledRecord = z.infer<typeof acpRegistryInstalledRecordSchema>;
 
@@ -287,14 +331,41 @@ export function findUnsafeAcpRegistryEnvKeys(
   return unsafe;
 }
 
-/** Map an official ACP Registry agent ID to a validated `acp.<normalizedId>` Harness ID. */
+/** Deterministic browser-safe 64-bit hash (12 hex chars) used only when ID normalization is lossy. */
+function shortStableHash(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x050c5d1f;
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= code ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x01000193) ^ (h1 >>> 13);
+  }
+  const part1 = (h1 >>> 0).toString(16).padStart(8, "0");
+  const part2 = ((h2 >>> 0) & 0xffff).toString(16).padStart(4, "0");
+  return `${part1}${part2}`;
+}
+
+/**
+ * Map an official ACP Registry agent ID to a validated `acp.<normalizedId>` Harness ID.
+ * Simple canonical IDs (e.g. `gemini`, `claude-acp`) map directly without suffixing; IDs that
+ * undergo lossy separator folding or trimming receive a deterministic hash suffix to prevent collisions.
+ */
 export function registryHarnessIdFor(agentId: string): CustomAcpHarnessId {
   const parsedId = acpRegistryAgentIdSchema.parse(agentId);
-  const normalized = parsedId
-    .toLowerCase()
+  const lower = parsedId.toLowerCase();
+  const normalized = lower
     .replace(/[._-]+/gu, (match) => match[0] ?? "-")
     .replace(/^[._-]+|[._-]+$/gu, "");
-  return customAcpHarnessIdSchema.parse(`${CUSTOM_ACP_ID_PREFIX}${normalized}`);
+  const direct = `${CUSTOM_ACP_ID_PREFIX}${normalized}`;
+  if (normalized === lower && customAcpHarnessIdSchema.safeParse(direct).success) {
+    return customAcpHarnessIdSchema.parse(direct);
+  }
+  const suffix = shortStableHash(lower);
+  const maxBaseLength = 128 - CUSTOM_ACP_ID_PREFIX.length - 1 - suffix.length;
+  const base = normalized.slice(0, maxBaseLength).replace(/[._-]+$/gu, "") || "agent";
+  return customAcpHarnessIdSchema.parse(`${CUSTOM_ACP_ID_PREFIX}${base}-${suffix}`);
 }
 
 export const ACP_REGISTRY_LIST_METHOD = "codexhost/acp-registry/list" as const;
@@ -325,6 +396,7 @@ export const acpRegistryBlockedReasonSchema = z.enum([
   "missingSha256",
   "forbiddenEnv",
   "unsupportedPlatform",
+  "unsupportedArchive",
 ]);
 export type AcpRegistryBlockedReasonCode = z.infer<typeof acpRegistryBlockedReasonSchema>;
 
@@ -466,8 +538,10 @@ export type CustomAcpAgentsListResult = z.infer<typeof customAcpAgentsListResult
 export const customAcpAgentsUpsertParamsSchema = z
   .object({
     agent: customAcpAgentConfigSchema,
+    mode: z.enum(["create", "update"]).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine(rejectExplicitUndefined(["mode"]));
 export type CustomAcpAgentsUpsertParams = z.infer<typeof customAcpAgentsUpsertParamsSchema>;
 
 export const customAcpAgentsUpsertResultSchema = z

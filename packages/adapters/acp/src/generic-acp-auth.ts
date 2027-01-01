@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import type { AuthMethod, AuthMethodEnvVar, AuthMethodTerminal } from "@agentclientprotocol/sdk";
 import type { HarnessAuthCapability } from "@codexhost/harness-adapter";
 import {
+  CUSTOM_ACP_ENV_KEY_PATTERN,
   harnessAuthStatusSchema,
   harnessIdSchema,
+  isForbiddenCustomAcpEnvKey,
   type HarnessAuthAccount,
   type HarnessAuthActiveLogin,
   type HarnessAuthField,
@@ -16,8 +18,20 @@ import type { GenericAcpConnection } from "./generic-acp-connection.js";
 import { GenericAcpError, genericAcpError } from "./generic-acp-errors.js";
 
 const DEFAULT_LOGOUT_TIMEOUT_MS = 15_000;
+const DEFAULT_TERMINAL_LOGIN_TIMEOUT_MS = 5 * 60_000;
 const MAX_AUTH_METHODS = 32;
 const MAX_AUTH_FIELDS = 16;
+
+export interface GenericAcpAuthSessionState {
+  readonly activeMethodId?: string;
+  readonly loggedOut: boolean;
+  readonly envOverrides?: Readonly<Record<string, string>>;
+}
+
+export interface GenericAcpAuthController extends HarnessAuthCapability {
+  /** Synchronizes runtime auth state after an adapter-initiated authenticate call succeeds. */
+  recordAuthenticated?(methodId: string): void;
+}
 
 export interface GenericAcpAuthOptions {
   readonly harnessId: HarnessId | string;
@@ -35,8 +49,10 @@ export interface GenericAcpAuthOptions {
   readonly configuredAuthMethodId?: string;
   /** Timeout in milliseconds for `logout` RPC calls (defaults to 15000). */
   readonly timeoutMs?: number;
+  /** Maximum duration a terminal handoff login remains in `waiting` before settling (defaults to 5m). */
+  readonly terminalLoginTimeoutMs?: number;
   /** Optional callback invoked after a successful `authenticate` or `logout`. */
-  readonly onAuthChanged?: () => void;
+  readonly onAuthChanged?: (state: GenericAcpAuthSessionState) => void;
 }
 
 export interface GenericAcpAuthProbe {
@@ -175,6 +191,12 @@ function collectEnvOverrides(
   for (const variable of method.vars) {
     const key = variable.name.trim();
     if (!key) continue;
+    if (!CUSTOM_ACP_ENV_KEY_PATTERN.test(key) || isForbiddenCustomAcpEnvKey(key)) {
+      throw new GenericAcpError(
+        "invalidRequest",
+        `Authentication environment variable "${key}" is restricted or invalid`,
+      );
+    }
     const raw =
       variable.secret === false
         ? (params.options?.[key] ?? params.secrets?.[key])
@@ -215,12 +237,27 @@ export function probeGenericAcpAuth(connection: GenericAcpConnection): GenericAc
  * Creates a standard `HarnessAuthCapability` backed by ACP `initialize` (`authMethods`),
  * `authenticate`, and `logout` (`agentCapabilities.auth?.logout`).
  */
-export function createGenericAcpAuth(options: GenericAcpAuthOptions): HarnessAuthCapability {
+export function createGenericAcpAuth(options: GenericAcpAuthOptions): GenericAcpAuthController {
   const harnessId = harnessIdSchema.parse(options.harnessId);
   const timeoutMs = options.timeoutMs ?? DEFAULT_LOGOUT_TIMEOUT_MS;
+  const terminalLoginTimeoutMs =
+    options.terminalLoginTimeoutMs ?? DEFAULT_TERMINAL_LOGIN_TIMEOUT_MS;
   let activeMethodId: string | undefined = options.configuredAuthMethodId?.trim() || undefined;
+  let confirmedAuthenticated = false;
   let loggedOut = false;
+  let activeEnvOverrides: Record<string, string> | undefined;
   let activeLogin: HarnessAuthActiveLogin | null = null;
+  let activeLoginExpiresAtMs: number | undefined;
+
+  const notifyAuthChanged = (): void => {
+    options.onAuthChanged?.({
+      ...(activeMethodId ? { activeMethodId } : {}),
+      loggedOut,
+      ...(activeEnvOverrides && Object.keys(activeEnvOverrides).length > 0
+        ? { envOverrides: { ...activeEnvOverrides } }
+        : {}),
+    });
+  };
 
   const buildStatus = (
     probe: GenericAcpAuthProbe,
@@ -242,7 +279,7 @@ export function createGenericAcpAuth(options: GenericAcpAuthOptions): HarnessAut
     let activeAccountId: string | undefined;
     const accounts: HarnessAuthAccount[] = [];
 
-    if (!loggedOut && activeMethodId) {
+    if (!loggedOut && confirmedAuthenticated && activeMethodId) {
       authenticated = true;
       activeAccountId = activeMethodId.slice(0, 256);
       accounts.push({
@@ -257,7 +294,7 @@ export function createGenericAcpAuth(options: GenericAcpAuthOptions): HarnessAut
     } else if (!loggedOut && probe.authMethods.length === 0 && !errorMessage) {
       authenticated = true;
       if (probe.supportsLogout) {
-        activeAccountId = "native";
+        activeAccountId = activeMethodId?.slice(0, 256) ?? "native";
         accounts.push({
           id: activeAccountId,
           label: (provider || "ACP Agent").slice(0, 320),
@@ -285,9 +322,41 @@ export function createGenericAcpAuth(options: GenericAcpAuthOptions): HarnessAut
   const inspectStatus = async (login?: HarnessAuthActiveLogin): Promise<HarnessAuthStatus> => {
     let connection: GenericAcpConnection | undefined;
     try {
-      connection = await options.createConnection();
+      connection = await options.createConnection(activeEnvOverrides);
       await connection.initialize();
-      return buildStatus(probeGenericAcpAuth(connection), login);
+      const probe = probeGenericAcpAuth(connection);
+      let effectiveLogin = login;
+      if (
+        effectiveLogin &&
+        effectiveLogin.state === "waiting" &&
+        effectiveLogin.primitive === "external-app-handoff"
+      ) {
+        const stillNeedsMethod = probe.authMethods.some(
+          (method) => method.id === effectiveLogin!.methodId,
+        );
+        if (probe.authMethods.length === 0 || !stillNeedsMethod) {
+          confirmedAuthenticated = true;
+          activeMethodId = effectiveLogin.methodId;
+          loggedOut = false;
+          effectiveLogin = {
+            ...effectiveLogin,
+            state: "succeeded",
+          };
+          activeLogin = effectiveLogin;
+          activeLoginExpiresAtMs = undefined;
+          notifyAuthChanged();
+        } else if (activeLoginExpiresAtMs !== undefined && Date.now() >= activeLoginExpiresAtMs) {
+          effectiveLogin = {
+            ...effectiveLogin,
+            state: "failed",
+            error:
+              "Terminal login timed out; finish signing in from a terminal and refresh status.",
+          };
+          activeLogin = effectiveLogin;
+          activeLoginExpiresAtMs = undefined;
+        }
+      }
+      return buildStatus(probe, effectiveLogin);
     } catch (error) {
       const mapped = genericAcpError(error);
       return buildStatus({ authMethods: [], supportsLogout: false }, login, mapped.message);
@@ -309,7 +378,7 @@ export function createGenericAcpAuth(options: GenericAcpAuthOptions): HarnessAut
     let probeConnection: GenericAcpConnection | undefined;
     let authConnection: GenericAcpConnection | undefined;
     try {
-      probeConnection = await options.createConnection();
+      probeConnection = await options.createConnection(activeEnvOverrides);
       await probeConnection.initialize();
       const probe = probeGenericAcpAuth(probeConnection);
       const targetMethod = probe.authMethods.find((method) => method.id === params.methodId);
@@ -321,21 +390,26 @@ export function createGenericAcpAuth(options: GenericAcpAuthOptions): HarnessAut
       }
 
       if (isTerminalMethod(targetMethod)) {
+        const expiresAtMs = Date.now() + terminalLoginTimeoutMs;
         const guidanceLogin: HarnessAuthActiveLogin = {
           loginId: randomUUID(),
           methodId: targetMethod.id.slice(0, 128),
           primitive: "external-app-handoff",
           state: "waiting",
           instructions: terminalGuidance(targetMethod, options.command),
+          expiresAt: new Date(expiresAtMs).toISOString(),
         };
         activeLogin = guidanceLogin;
+        activeLoginExpiresAtMs = expiresAtMs;
         return buildStatus(probe, guidanceLogin);
       }
 
       let targetConnection = probeConnection;
+      let submittedEnvOverrides: Record<string, string> | undefined;
       if (isEnvVarMethod(targetMethod)) {
         const envOverrides = collectEnvOverrides(targetMethod, params);
         if (Object.keys(envOverrides).length > 0) {
+          submittedEnvOverrides = envOverrides;
           await probeConnection.close().catch(() => undefined);
           probeConnection = undefined;
           authConnection = await options.createConnection(envOverrides);
@@ -346,7 +420,12 @@ export function createGenericAcpAuth(options: GenericAcpAuthOptions): HarnessAut
 
       await targetConnection.authenticate(targetMethod.id);
       activeMethodId = targetMethod.id;
+      confirmedAuthenticated = true;
       loggedOut = false;
+      activeLoginExpiresAtMs = undefined;
+      if (submittedEnvOverrides) {
+        activeEnvOverrides = { ...(activeEnvOverrides ?? {}), ...submittedEnvOverrides };
+      }
       const completedLogin: HarnessAuthActiveLogin = {
         loginId: randomUUID(),
         methodId: targetMethod.id.slice(0, 128),
@@ -358,7 +437,7 @@ export function createGenericAcpAuth(options: GenericAcpAuthOptions): HarnessAut
         ),
       };
       activeLogin = completedLogin;
-      options.onAuthChanged?.();
+      notifyAuthChanged();
       return buildStatus(probeGenericAcpAuth(targetConnection), completedLogin);
     } catch (error) {
       throw sanitizeAuthError(error, secrets);
@@ -375,7 +454,7 @@ export function createGenericAcpAuth(options: GenericAcpAuthOptions): HarnessAut
   ): Promise<HarnessAuthStatus> => {
     let connection: GenericAcpConnection | undefined;
     try {
-      connection = await options.createConnection();
+      connection = await options.createConnection(activeEnvOverrides);
       await connection.initialize();
       const probe = probeGenericAcpAuth(connection);
       if (!probe.supportsLogout) {
@@ -397,9 +476,12 @@ export function createGenericAcpAuth(options: GenericAcpAuthOptions): HarnessAut
       }
       await connection.acp.bounded(connection.acp.connection.logout({}), timeoutMs);
       activeMethodId = undefined;
+      confirmedAuthenticated = false;
       loggedOut = true;
+      activeEnvOverrides = undefined;
       activeLogin = null;
-      options.onAuthChanged?.();
+      activeLoginExpiresAtMs = undefined;
+      notifyAuthChanged();
       return buildStatus(probe);
     } catch (error) {
       throw sanitizeAuthError(error);
@@ -409,6 +491,14 @@ export function createGenericAcpAuth(options: GenericAcpAuthOptions): HarnessAut
   };
 
   return {
+    recordAuthenticated(methodId: string): void {
+      const trimmed = methodId.trim();
+      if (!trimmed) return;
+      activeMethodId = trimmed;
+      confirmedAuthenticated = true;
+      loggedOut = false;
+    },
+
     async handle(params: HarnessAuthParams): Promise<HarnessAuthStatus> {
       switch (params.action) {
         case "status":
@@ -435,6 +525,7 @@ export function createGenericAcpAuth(options: GenericAcpAuthOptions): HarnessAut
         case "loginCancel":
           if (activeLogin?.loginId === params.loginId) {
             activeLogin = null;
+            activeLoginExpiresAtMs = undefined;
           }
           return inspectStatus();
         case "switchAccount":
@@ -449,6 +540,8 @@ export function createGenericAcpAuth(options: GenericAcpAuthOptions): HarnessAut
 
     dispose(): void {
       activeLogin = null;
+      activeLoginExpiresAtMs = undefined;
+      activeEnvOverrides = undefined;
     },
   };
 }

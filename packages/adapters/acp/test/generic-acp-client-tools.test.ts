@@ -668,4 +668,81 @@ describe("URL Elicitation projection and ElicitationCompletionTracker", () => {
     await Promise.resolve();
     expect(openLocalUrl).not.toHaveBeenCalled();
   });
+
+  test("writeTextFile rejects nonexistent/../escape symlink traversal and terminal enforces concurrency, cap, and separate UTF-8 streams", async () => {
+    const workspace = await makeTempDir("codexhost-acp-sec-ws-");
+    const outside = await makeTempDir("codexhost-acp-sec-out-");
+    const outsideFile = path.join(outside, "target.txt");
+    await writeFile(outsideFile, "untouched", "utf8");
+    const fsClient = new GenericAcpClientFs({ roots: [workspace] });
+
+    if (process.platform !== "win32") {
+      await symlink(outsideFile, path.join(workspace, "escape"));
+      await expect(
+        fsClient.writeTextFile({
+          sessionId: "s1",
+          path: path.join(workspace, "nonexistent", "..", "escape"),
+          content: "pwned",
+        }),
+      ).rejects.toThrow();
+      expect(await readFile(outsideFile, "utf8")).toBe("untouched");
+    }
+
+    // Concurrent createTerminal calls cannot bypass maxTerminals=1, and COMSPEC is forbidden.
+    const terminals = new GenericAcpClientTerminals({
+      cwd: workspace,
+      environment: process.env,
+      maxTerminals: 1,
+      maxOutputByteLimit: 128,
+    });
+    try {
+      await expect(
+        terminals.createTerminal({
+          sessionId: "s1",
+          command: process.execPath,
+          args: ["-e", "process.exit(0)"],
+          env: [{ name: "ComSpec", value: "C:\\evil.exe" }],
+        }),
+      ).rejects.toThrow(/forbidden/iu);
+
+      const [r1, r2] = await Promise.allSettled([
+        terminals.createTerminal({
+          sessionId: "s1",
+          command: process.execPath,
+          args: ["-e", "setTimeout(() => {}, 2000)"],
+        }),
+        terminals.createTerminal({
+          sessionId: "s1",
+          command: process.execPath,
+          args: ["-e", "setTimeout(() => {}, 2000)"],
+        }),
+      ]);
+      expect([r1.status, r2.status].filter((s) => s === "fulfilled")).toHaveLength(1);
+      expect([r1.status, r2.status].filter((s) => s === "rejected")).toHaveLength(1);
+
+      // Clean up slot, then verify outputByteLimit is clamped to maxOutputByteLimit (128).
+      const id = (
+        r1.status === "fulfilled"
+          ? r1.value
+          : (r2 as PromiseFulfilledResult<{ terminalId: string }>).value
+      ).terminalId;
+      await terminals.releaseTerminal({ sessionId: "s1", terminalId: id });
+
+      const capped = await terminals.createTerminal({
+        sessionId: "s1",
+        command: process.execPath,
+        args: ["-e", "process.stdout.write('x'.repeat(1000))"],
+        outputByteLimit: 10 * 1024 * 1024,
+      });
+      await terminals.waitForTerminalExit({ sessionId: "s1", terminalId: capped.terminalId });
+      const out = await terminals.terminalOutput({
+        sessionId: "s1",
+        terminalId: capped.terminalId,
+      });
+      expect(out.truncated).toBe(true);
+      expect(Buffer.byteLength(out.output, "utf8")).toBeLessThanOrEqual(128);
+    } finally {
+      await terminals.closeAll();
+    }
+  });
 });

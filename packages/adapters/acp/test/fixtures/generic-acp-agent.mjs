@@ -375,6 +375,10 @@ async function handlePrompt(id, promptText, promptBlocks) {
 
   if (promptText === "usage-turn-1") {
     sessionUpdate({
+      sessionUpdate: "agent_thought_chunk",
+      content: { type: "text", text: "thinking turn 1" },
+    });
+    sessionUpdate({
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "usage turn 1" },
     });
@@ -423,12 +427,69 @@ async function handlePrompt(id, promptText, promptBlocks) {
       result: {
         ...buildTurnResult("end_turn", promptText),
         usage: {
-          inputTokens: 500,
-          outputTokens: 100,
-          totalTokens: 600,
-          thoughtTokens: 20,
-          cachedReadTokens: 200,
-          cachedWriteTokens: 50,
+          inputTokens: 1500,
+          outputTokens: 300,
+          totalTokens: 1800,
+          thoughtTokens: 70,
+          cachedReadTokens: 600,
+          cachedWriteTokens: 150,
+        },
+      },
+    });
+    return;
+  }
+
+  if (promptText === "usage-duplicate") {
+    sessionUpdate({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "usage duplicate" },
+    });
+    send({
+      id,
+      result: {
+        ...buildTurnResult("end_turn", promptText),
+        usage: {
+          inputTokens: 1500,
+          outputTokens: 300,
+          totalTokens: 1800,
+          thoughtTokens: 70,
+          cachedReadTokens: 600,
+          cachedWriteTokens: 150,
+        },
+      },
+    });
+    return;
+  }
+
+  if (promptText === "usage-tool-turn") {
+    sessionUpdate({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "before tool" },
+    });
+    sessionUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-usage-1",
+      title: "Run slow command",
+      kind: "execute",
+      status: "in_progress",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    sessionUpdate({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-usage-1",
+      status: "completed",
+    });
+    send({
+      id,
+      result: {
+        ...buildTurnResult("end_turn", promptText),
+        usage: {
+          inputTokens: 1800,
+          outputTokens: 400,
+          totalTokens: 2200,
+          thoughtTokens: 70,
+          cachedReadTokens: 700,
+          cachedWriteTokens: 150,
         },
       },
     });
@@ -1034,13 +1095,16 @@ lines.on("line", (line) => {
     }
     const state = readState();
     const providers = Array.isArray(state.providers) ? state.providers : [];
-    const idx = providers.findIndex((p) => p.id === params.providerId);
+    const idx = providers.findIndex((p) => p.providerId === params.providerId);
     const updated = {
-      id: params.providerId,
-      name: params.providerId,
-      apiType: params.apiType,
-      baseUrl: params.baseUrl,
-      configured: true,
+      providerId: params.providerId,
+      supported: [params.apiType],
+      required: false,
+      current: {
+        apiType: params.apiType,
+        baseUrl: params.baseUrl,
+        ...(params.headers !== undefined ? { headers: params.headers } : {}),
+      },
     };
     if (idx >= 0) providers[idx] = updated;
     else providers.push(updated);
@@ -1058,7 +1122,7 @@ lines.on("line", (line) => {
     const state = readState();
     const providers = Array.isArray(state.providers) ? state.providers : [];
     state.providers = providers.map((p) =>
-      p.id === params.providerId ? { ...p, configured: false } : p,
+      p.providerId === params.providerId ? { ...p, current: null } : p,
     );
     writeState(state);
     send({ id, result: {} });

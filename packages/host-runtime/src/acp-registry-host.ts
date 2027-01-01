@@ -31,6 +31,7 @@ import {
   acpRegistryListResultSchema,
   acpRegistryUninstallParamsSchema,
   acpRegistryUninstallResultSchema,
+  compareExtensionVersions,
   customAcpAgentsListParamsSchema,
   customAcpAgentsListResultSchema,
   customAcpAgentsRemoveParamsSchema,
@@ -86,12 +87,32 @@ export interface AcpRegistryHostServiceOptions extends AcpRegistryHostInjection 
   readonly roots: readonly string[];
   readonly sharedChunkRoots?: readonly string[] | undefined;
   readonly reservedIds: ReadonlySet<string>;
+  readonly enablementStore?: HarnessEnablementStore | undefined;
   readonly callbacks: AcpRegistryHostCallbacks;
 }
 
 interface InstallTaskRecord {
   state: AcpRegistryInstallTask;
   finishedAt?: number;
+}
+
+function sameStringArray(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function sameStringRecord(
+  a: Readonly<Record<string, string>> | undefined,
+  b: Readonly<Record<string, string>> | undefined,
+): boolean {
+  const leftEntries = Object.entries(a ?? {});
+  const rightEntries = Object.entries(b ?? {});
+  if (leftEntries.length !== rightEntries.length) return false;
+  return leftEntries.every(([key, value]) => Object.hasOwn(b ?? {}, key) && b?.[key] === value);
 }
 
 function confirmationsMatch(
@@ -106,6 +127,8 @@ function confirmationsMatch(
     expected.platform === provided.platform &&
     expected.targetSpec === provided.targetSpec &&
     expected.command === provided.command &&
+    sameStringArray(expected.args, provided.args) &&
+    sameStringRecord(expected.env, provided.env) &&
     expected.sha256?.toLowerCase() === provided.sha256?.toLowerCase()
   );
 }
@@ -130,14 +153,26 @@ function mapResolution(resolution: AcpRegistryTargetResolution): AcpRegistryAgen
   };
 }
 
+const ANSI_ESCAPE_PATTERN = /\u001b\[[0-9;?]*[ -/]*[@-~]/gu;
+const MAX_OPERATION_ERROR_LENGTH = 2048;
+
 function sanitizeOperationErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof AcpRegistryHostError) return error.message;
-  if (error instanceof AcpRegistryConfirmationMismatchError) return error.message;
-  if (error instanceof AcpRegistryInstallError) return error.message;
-  if (error instanceof Error && error.message.trim().length > 0) {
-    return error.message.slice(0, 2048);
-  }
-  return fallback;
+  const raw =
+    error instanceof AcpRegistryHostError ||
+    error instanceof AcpRegistryConfirmationMismatchError ||
+    error instanceof AcpRegistryInstallError ||
+    error instanceof Error
+      ? error.message
+      : "";
+  const cleaned = raw
+    .replace(ANSI_ESCAPE_PATTERN, "")
+    .replace(/[\r\n\u0000-\u001f\u007f]+/gu, " ")
+    .replace(/\s{2,}/gu, " ")
+    .trim();
+  const safeFallback = fallback.trim() || "ACP Registry operation failed";
+  const text = cleaned.length > 0 ? cleaned : safeFallback;
+  if (text.length <= MAX_OPERATION_ERROR_LENGTH) return text;
+  return `${text.slice(0, MAX_OPERATION_ERROR_LENGTH - 3).trimEnd()}...`;
 }
 
 /**
@@ -156,9 +191,11 @@ export class AcpRegistryHostService {
   readonly #roots: readonly string[];
   readonly #sharedChunkRoots: readonly string[] | undefined;
   readonly #reservedIds: ReadonlySet<string>;
+  readonly #enablementStore: HarnessEnablementStore;
   readonly #callbacks: AcpRegistryHostCallbacks;
   readonly #tasks = new Map<string, InstallTaskRecord>();
   readonly #activeInstalls = new Map<string, string>();
+  readonly #pendingRestartIds = new Set<HarnessId>();
   #writeQueue: Promise<unknown> = Promise.resolve();
 
   constructor(options: AcpRegistryHostServiceOptions) {
@@ -184,7 +221,12 @@ export class AcpRegistryHostService {
     this.#roots = options.roots;
     this.#sharedChunkRoots = options.sharedChunkRoots;
     this.#reservedIds = options.reservedIds;
+    this.#enablementStore = options.enablementStore ?? new HarnessEnablementStore(environment);
     this.#callbacks = options.callbacks;
+  }
+
+  isPendingRestart(id: HarnessId): boolean {
+    return this.#pendingRestartIds.has(id);
   }
 
   #assertWritable(): void {
@@ -246,16 +288,18 @@ export class AcpRegistryHostService {
   ): Promise<{ restartRequired: boolean }> {
     const wasLoaded = this.#callbacks.isLoaded(harnessId);
     if (action === "upsert") {
-      if (wasLoaded) {
-        // Never hot-swap an already loaded adapter instance; detach it so stale credentials or
-        // commands cannot open new work before the Host restarts.
+      if (wasLoaded || this.#pendingRestartIds.has(harnessId)) {
+        // Never hot-swap an already loaded adapter instance; detach and pin it pending restart
+        // so stale credentials or commands cannot be re-enabled before the Host restarts.
+        this.#pendingRestartIds.add(harnessId);
         await this.#callbacks.apply(harnessId, false);
         return { restartRequired: true };
       }
       await this.#callbacks.apply(harnessId, enabled);
       return { restartRequired: false };
     }
-    if (wasLoaded) {
+    if (wasLoaded || this.#pendingRestartIds.has(harnessId)) {
+      this.#pendingRestartIds.add(harnessId);
       await this.#callbacks.apply(harnessId, false);
       return { restartRequired: true };
     }
@@ -263,6 +307,10 @@ export class AcpRegistryHostService {
       await this.#callbacks.apply(harnessId, false);
     }
     return { restartRequired: false };
+  }
+
+  async #clearPersistedDisablement(harnessId: HarnessId): Promise<void> {
+    await this.#enablementStore.set(harnessId, true).catch(() => undefined);
   }
 
   async listRegistry(params: unknown): Promise<AcpRegistryListResult> {
@@ -309,7 +357,9 @@ export class AcpRegistryHostService {
           ...(agent.repository !== undefined ? { repository: agent.repository } : {}),
           ...(agent.icon !== undefined ? { icon: agent.icon } : {}),
           ...(installedVersion !== undefined ? { installedVersion } : {}),
-          updateAvailable: installedVersion !== undefined && installedVersion !== agent.version,
+          updateAvailable:
+            installedVersion !== undefined &&
+            compareExtensionVersions(agent.version, installedVersion) > 0,
           resolution: mapResolution(resolution),
         };
       }),
@@ -378,9 +428,11 @@ export class AcpRegistryHostService {
     }
     if (!resolution.canAutoInstall) {
       const detail =
-        resolution.blockedReason === "missingSha256"
-          ? `Refusing to install binary agent "${agentId}" without a SHA-256 digest`
-          : `Refusing to install agent "${agentId}" due to forbidden environment variables`;
+        resolution.blockedReason === "unsupportedArchive"
+          ? `Refusing to install binary agent "${agentId}" with an unsupported archive format`
+          : resolution.blockedReason === "missingSha256"
+            ? `Refusing to install binary agent "${agentId}" without a SHA-256 digest`
+            : `Refusing to install agent "${agentId}" due to forbidden environment variables`;
       throw new AcpRegistryHostError(-32602, detail);
     }
     if (!confirmationsMatch(resolution.confirmation, confirmation)) {
@@ -406,6 +458,28 @@ export class AcpRegistryHostService {
     };
     this.#tasks.set(taskId, task);
     this.#activeInstalls.set(agentId, taskId);
+
+    const setFailedState = (error: unknown): void => {
+      const code =
+        error instanceof AcpRegistryHostError
+          ? error.code
+          : error instanceof AcpRegistryConfirmationMismatchError
+            ? -32602
+            : -32077;
+      const message = sanitizeOperationErrorMessage(error, "ACP Registry installation failed");
+      const parsedFailure = acpRegistryInstallTaskSchema.safeParse({
+        taskId,
+        status: "failed",
+        error: { code, message },
+      });
+      task.state = parsedFailure.success
+        ? parsedFailure.data
+        : {
+            taskId,
+            status: "failed",
+            error: { code: -32077, message: "ACP Registry installation failed" },
+          };
+    };
 
     void this.#enqueueWrite(async () => {
       await this.#callbacks.waitForPlugins();
@@ -435,22 +509,12 @@ export class AcpRegistryHostService {
           });
         },
         (error: unknown) => {
-          const code =
-            error instanceof AcpRegistryHostError
-              ? error.code
-              : error instanceof AcpRegistryConfirmationMismatchError
-                ? -32602
-                : -32077;
-          task.state = acpRegistryInstallTaskSchema.parse({
-            taskId,
-            status: "failed",
-            error: {
-              code,
-              message: sanitizeOperationErrorMessage(error, "ACP Registry installation failed"),
-            },
-          });
+          setFailedState(error);
         },
       )
+      .catch((error: unknown) => {
+        setFailedState(error);
+      })
       .finally(() => {
         task.finishedAt = Date.now();
         if (this.#activeInstalls.get(agentId) === taskId) {
@@ -490,6 +554,9 @@ export class AcpRegistryHostService {
       await this.#callbacks.waitForPlugins();
       await this.#assertNoHarnessConflict(harnessId);
       const result = await this.#installer.uninstall(agentId);
+      if (result.removedConfig) {
+        await this.#clearPersistedDisablement(result.harnessId);
+      }
       const { restartRequired } = await this.#applyDirectoryChange(
         result.harnessId,
         "remove",
@@ -523,13 +590,22 @@ export class AcpRegistryHostService {
     if (!parsed.success) {
       throw new AcpRegistryHostError(-32602, "Invalid custom ACP agent configuration");
     }
-    const { agent } = parsed.data;
+    const { agent, mode } = parsed.data;
 
     return this.#enqueueWrite(async () => {
       await this.#callbacks.waitForPlugins();
       await this.#assertNoHarnessConflict(agent.id);
       const current = await this.#agentsStore.read();
       const index = current.agents.findIndex((entry) => entry.id === agent.id);
+      if (mode === "create" && index >= 0) {
+        throw new AcpRegistryHostError(
+          -32602,
+          `Custom ACP agent ID "${agent.id}" already exists; choose a different ID or edit the existing agent`,
+        );
+      }
+      if (mode === "update" && index < 0) {
+        throw new AcpRegistryHostError(-32602, `Custom ACP agent "${agent.id}" was not found`);
+      }
       const nextAgents =
         index >= 0
           ? current.agents.map((entry, idx) => (idx === index ? agent : entry))
@@ -571,6 +647,7 @@ export class AcpRegistryHostService {
       const removed = remaining.length !== current.agents.length;
       if (removed) {
         await this.#agentsStore.write({ version: 1, agents: remaining });
+        await this.#clearPersistedDisablement(id);
       }
       const { restartRequired } = await this.#applyDirectoryChange(id, "remove", false, removed);
       return customAcpAgentsRemoveResultSchema.parse({
@@ -602,7 +679,15 @@ export function createHarnessManagementServices(
       (hostOptions.externalOnly === true || hostOptions.closeMappingStoreOnExit !== false));
   const roots = hostOptions.pluginRoots ?? [];
   const reservedIds = new Set(hostOptions.externalAdapters?.keys());
-  const enablement = new HarnessEnablement(new HarnessEnablementStore(pluginContext.environment), {
+  const enablementStore = new HarnessEnablementStore(pluginContext.environment);
+  const acpRegistry = createAcpRegistryHostService(
+    hostOptions,
+    pluginContext,
+    writable,
+    callbacks,
+    enablementStore,
+  );
+  const enablement = new HarnessEnablement(enablementStore, {
     writable,
     roots,
     ...(hostOptions.sharedPluginRoots !== undefined
@@ -610,9 +695,9 @@ export function createHarnessManagementServices(
       : {}),
     reservedIds,
     loaded: (id) => callbacks.isPluginLoaded(id),
+    pendingRestart: (id) => acpRegistry.isPendingRestart(id),
     apply: (id, enabled) => callbacks.apply(id, enabled),
   });
-  const acpRegistry = createAcpRegistryHostService(hostOptions, pluginContext, writable, callbacks);
   return { enablement, acpRegistry };
 }
 
@@ -626,6 +711,7 @@ export function createAcpRegistryHostService(
   pluginContext: Pick<HarnessPluginContext, "environment" | "managedRemoteHost" | "platform">,
   enablementWritable: boolean,
   callbacks: AcpRegistryHostCallbacks,
+  enablementStore?: HarnessEnablementStore,
 ): AcpRegistryHostService {
   const injection = hostOptions.acpRegistry;
   return new AcpRegistryHostService({
@@ -637,6 +723,7 @@ export function createAcpRegistryHostService(
       ? { sharedChunkRoots: hostOptions.sharedPluginRoots }
       : {}),
     reservedIds: new Set(hostOptions.externalAdapters?.keys()),
+    ...(enablementStore !== undefined ? { enablementStore } : {}),
     callbacks,
   });
 }

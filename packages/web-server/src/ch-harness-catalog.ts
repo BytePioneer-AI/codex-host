@@ -140,7 +140,7 @@ export class ChHarnessCatalog {
     DEFAULT_MODEL_INSPECT_TIMEOUT_MS
       ? DEFAULT_MODEL_REFRESH_TIMEOUT_MS
       : modelInspectTimeoutMs * 3,
-    private readonly includeFeaturedAcp = false,
+    private includeFeaturedAcp = false,
   ) {
     this.stop = host.realtime?.subscribe((event) => {
       if (event.type === "harness-inspection-changed") {
@@ -199,6 +199,10 @@ export class ChHarnessCatalog {
       }
     });
   }
+  enableFeaturedAcp(enabled = true): void {
+    this.includeFeaturedAcp = enabled;
+  }
+
   close(): void {
     this.closed = true;
     for (const id of this.modelRecoveries.keys()) this.cancelModelRecovery(id);

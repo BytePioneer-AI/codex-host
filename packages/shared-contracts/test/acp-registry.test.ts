@@ -23,6 +23,8 @@ import {
   acpRegistryInstalledRecordSchema,
   acpRegistryListParamsSchema,
   acpRegistryListResultSchema,
+  acpRegistryNpxPackageSpecSchema,
+  acpRegistryUvxPackageSpecSchema,
   acpRegistryPackageTargetSchema,
   acpRegistryUninstallParamsSchema,
   acpRegistryUninstallResultSchema,
@@ -219,8 +221,32 @@ describe("ACP Registry shared contracts", () => {
     "file:./evil",
     "https://evil.example/pkg.tgz",
     "git+https://evil.example/repo.git",
+    "owner/repo#main",
+    "github:owner/repo",
+    "agent@https://evil.example/agent.whl",
+    "pkg:colon",
   ])("rejects unsafe package spec %j", (pkg) => {
     expect(acpRegistryPackageTargetSchema.safeParse({ package: pkg }).success).toBe(false);
+    expect(acpRegistryNpxPackageSpecSchema.safeParse(pkg).success).toBe(false);
+    expect(acpRegistryUvxPackageSpecSchema.safeParse(pkg).success).toBe(false);
+  });
+
+  it("enforces separate strict npx and uvx package spec rules", () => {
+    expect(acpRegistryNpxPackageSpecSchema.safeParse("@google/gemini-cli@0.9.0").success).toBe(
+      true,
+    );
+    expect(acpRegistryNpxPackageSpecSchema.safeParse("my-agent@^1.2.3").success).toBe(true);
+    expect(acpRegistryNpxPackageSpecSchema.safeParse("owner/repo").success).toBe(false);
+    expect(acpRegistryNpxPackageSpecSchema.safeParse("kimi-cli[acp]==0.4.2").success).toBe(false);
+
+    expect(acpRegistryUvxPackageSpecSchema.safeParse("kimi-cli[acp]==0.4.2").success).toBe(true);
+    expect(acpRegistryUvxPackageSpecSchema.safeParse("agent_pkg>=1.0,<2.0").success).toBe(true);
+    expect(acpRegistryUvxPackageSpecSchema.safeParse("@google/gemini-cli@0.9.0").success).toBe(
+      false,
+    );
+    expect(
+      acpRegistryUvxPackageSpecSchema.safeParse("agent@https://evil.example/pkg.whl").success,
+    ).toBe(false);
   });
 
   it.each([
@@ -282,16 +308,24 @@ describe("ACP Registry shared contracts", () => {
       command: "/tmp/acp-agents/goose/versions/1.2.3/goose",
       sha256: VALID_SHA256,
       installedAt: "2026-12-30T00:00:00.000Z",
+      futureMetadataField: "ignored-forward-compatibly",
     });
     expect(record.harnessId).toBe("acp.goose");
   });
 
-  it("maps valid registry agent IDs to custom ACP harness IDs and rejects unsafe IDs", () => {
+  it("maps valid registry agent IDs to custom ACP harness IDs without collisions and rejects unsafe IDs", () => {
     expect(registryHarnessIdFor("gemini")).toBe("acp.gemini");
     expect(registryHarnessIdFor("Claude-ACP")).toBe("acp.claude-acp");
     expect(registryHarnessIdFor("kimi_agent")).toBe("acp.kimi_agent");
     expect(registryHarnessIdFor("agent.v2")).toBe("acp.agent.v2");
-    expect(registryHarnessIdFor("foo--bar")).toBe("acp.foo-bar");
+
+    // Lossy separator folding must never collide with canonical IDs or with each other.
+    const collapsedDash = registryHarnessIdFor("foo--bar");
+    const collapsedMixed = registryHarnessIdFor("foo-_bar");
+    expect(collapsedDash).not.toBe("acp.foo-bar");
+    expect(collapsedMixed).not.toBe("acp.foo-bar");
+    expect(collapsedDash).not.toBe(collapsedMixed);
+    expect(registryHarnessIdFor("foo--bar")).toBe(collapsedDash);
 
     for (const invalid of [
       "",

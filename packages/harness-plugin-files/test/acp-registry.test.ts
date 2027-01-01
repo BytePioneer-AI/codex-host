@@ -32,6 +32,7 @@ import {
   CustomAcpAgentsStore,
   assertSha256,
   computeSha256Hex,
+  downloadAcpRegistryBytes,
   extractSafeArchive,
   resolveExtractedCommand,
   resolvePlatformTarget,
@@ -924,12 +925,14 @@ describe("AcpRegistryInstaller end-to-end", () => {
     expect(invocations).toHaveLength(1);
     const call = invocations[0]!;
     expect(call.command).toBe("uv");
-    expect(call.args).toEqual(["tool", "install", "kimi-cli==0.4.2"]);
+    expect(call.args).toEqual(["tool", "install", "--", "kimi-cli==0.4.2"]);
     expect(call.env.CODEXHOST_INTERNAL_KEY).toBeUndefined();
-    expect(call.env.UV_TOOL_DIR).toContain(".tmp.");
-    expect(call.env.UV_TOOL_BIN_DIR).toContain(".tmp.");
+    expect(call.env.UV_TOOL_DIR).not.toContain(".tmp.");
+    expect(call.env.UV_TOOL_BIN_DIR).not.toContain(".tmp.");
+    expect(call.env.UV_TOOL_DIR).toContain(path.join("versions", "0.4.2", "uv-tools"));
+    expect(call.env.UV_TOOL_BIN_DIR).toContain(path.join("versions", "0.4.2", "uv-bin"));
 
-    // Final command points to installed uv-bin entrypoint, and staged shebang was relocated to final version dir
+    // Final command points to installed uv-bin entrypoint with final version dir baked in directly
     expect(result.agentConfig.command).not.toBe("uvx");
     expect(result.agentConfig.command).toContain(
       path.join("versions", "0.4.2", "uv-bin", "kimi-cli"),
@@ -941,7 +944,7 @@ describe("AcpRegistryInstaller end-to-end", () => {
     );
   });
 
-  it("relocates absolute uv-bin symlinks on atomic directory swap", async () => {
+  it("installs uv-bin symlinks directly in the final version directory without staging paths", async () => {
     if (process.platform === "win32") return;
     const dataDir = await makeTempDir("codexhost-acp-install-uvx-sym-");
     const agent: AcpRegistryAgent = {
@@ -976,5 +979,164 @@ describe("AcpRegistryInstaller end-to-end", () => {
     expect(linkTarget).toContain(
       path.join("versions", "1.0.0", "uv-tools", "uv-sym", "bin", "uv-sym"),
     );
+  });
+
+  it("blocks unsupported archive formats (.tar.bz2 / bare binary) and falls back to supported npx/uvx", () => {
+    const bz2Only: AcpRegistryAgent = {
+      id: "bz2-agent",
+      name: "BZ2 Agent",
+      version: "1.0.0",
+      distribution: {
+        binary: {
+          "darwin-aarch64": {
+            archive: "https://cdn.example.com/agent.tar.bz2?download=1#frag",
+            cmd: "./agent",
+            sha256: "a".repeat(64),
+          },
+        },
+      },
+    };
+    const blocked = resolvePlatformTarget(bz2Only, { platform: "darwin", arch: "arm64" });
+    expect(blocked.supported).toBe(true);
+    if (blocked.supported) {
+      expect(blocked.canAutoInstall).toBe(false);
+      expect(blocked.blockedReason).toBe("unsupportedArchive");
+    }
+
+    const bz2WithNpx: AcpRegistryAgent = {
+      ...bz2Only,
+      id: "bz2-fallback",
+      distribution: {
+        ...bz2Only.distribution,
+        npx: { package: "@org/fallback-agent@1.0.0", args: ["--acp"] },
+      },
+    };
+    const fallback = resolvePlatformTarget(bz2WithNpx, { platform: "darwin", arch: "arm64" });
+    expect(fallback.supported).toBe(true);
+    if (fallback.supported) {
+      expect(fallback.kind).toBe("npx");
+      expect(fallback.canAutoInstall).toBe(true);
+      expect(fallback.confirmation.args).toEqual(["--acp"]);
+    }
+  });
+
+  it("blocks SSRF loopback, private, and link-local URLs and redirects", async () => {
+    const fetchSpy = vi.fn<typeof fetch>();
+    for (const blockedUrl of [
+      "https://localhost/registry.json",
+      "https://127.0.0.1/registry.json",
+      "https://169.254.169.254/latest/meta-data",
+      "https://10.0.0.1/registry.json",
+      "https://192.168.1.1/registry.json",
+      "https://[::1]/registry.json",
+    ]) {
+      await expect(
+        downloadAcpRegistryBytes(blockedUrl, { maxBytes: 1024, fetchImpl: fetchSpy }),
+      ).rejects.toThrow(AcpRegistryDownloadError);
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const redirectFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(null, {
+        status: 302,
+        headers: { location: "https://169.254.169.254/secret" },
+      }),
+    );
+    await expect(
+      downloadAcpRegistryBytes("https://cdn.example.com/agent.tar.gz", {
+        maxBytes: 1024,
+        fetchImpl: redirectFetch,
+      }),
+    ).rejects.toThrow(AcpRegistryDownloadError);
+  });
+
+  it("bounds TAR PAX headers by maxEntries, supports V7 TAR directories, and blocks multi-entry ZIP ratio bypass", async () => {
+    const dest = await makeTempDir("codexhost-acp-archive-sec-");
+
+    // 1. TAR PAX x-header flood exceeds maxEntries.
+    const paxEntry = buildPaxRecord("path", "a.txt");
+    const paxFlood = buildTar([
+      { name: "pax-1", typeflag: "x", content: paxEntry },
+      { name: "pax-2", typeflag: "x", content: paxEntry },
+      { name: "pax-3", typeflag: "x", content: paxEntry },
+      { name: "a.txt", typeflag: "0", content: "ok" },
+    ]);
+    await expect(
+      extractSafeArchive(paxFlood, "https://cdn.example.com/flood.tar", dest, { maxEntries: 2 }),
+    ).rejects.toThrow(AcpRegistryArchiveError);
+
+    // 2. V7 TAR directory entry (typeflag '0' with trailing '/').
+    const v7Dest = await makeTempDir("codexhost-acp-v7-dir-");
+    const v7Tar = buildTar([
+      { name: "bin/", typeflag: "0", content: "" },
+      { name: "bin/run", typeflag: "0", content: "ok" },
+    ]);
+    const extracted = await extractSafeArchive(v7Tar, "https://cdn.example.com/v7.tar", v7Dest);
+    expect(extracted.files).toEqual(["bin/run"]);
+
+    // 3. Multi-entry ZIP where each entry is below expansionFloorBytes but total violates cumulative ratio.
+    const bigZero = Buffer.alloc(64 * 1024, 0x41);
+    const bombZip = buildZip(
+      Array.from({ length: 4 }, (_, i) => ({
+        name: `f${i}.txt`,
+        content: bigZero,
+        compress: true,
+      })),
+    );
+    await expect(
+      extractSafeArchive(bombZip, "https://cdn.example.com/bomb.zip", dest, {
+        expansionFloorBytes: 100 * 1024,
+        maxExpansionRatio: 10,
+      }),
+    ).rejects.toThrow(AcpRegistryArchiveError);
+  });
+
+  it("isolates user-authored custom ACP agents from Registry install overwrite and uninstall deletion, and tolerates corrupt installed.json", async () => {
+    const dataDir = await makeTempDir("codexhost-acp-ownership-");
+    const agentsStore = new CustomAcpAgentsStore({ CODEXHOST_DATA_DIR: dataDir });
+    await agentsStore.write({
+      version: 1,
+      agents: [
+        {
+          id: "acp.my-tool",
+          name: "My Handcrafted Tool",
+          command: "/usr/local/bin/my-handcrafted-tool",
+          args: ["--custom"],
+          enabled: true,
+        },
+      ],
+    });
+
+    const agent: AcpRegistryAgent = {
+      id: "my-tool",
+      name: "Registry Tool",
+      version: "1.0.0",
+      distribution: { npx: { package: "my-tool@1.0.0" } },
+    };
+    const plan = resolvePlatformTarget(agent, { platform: "darwin", arch: "arm64" });
+    if (!plan.supported) throw new Error("Expected supported plan");
+
+    const installer = new AcpRegistryInstaller({
+      dataDir,
+      agentsStore,
+      platform: "darwin",
+      arch: "arm64",
+      commandRunner: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+    });
+
+    // Install must refuse to clobber the user-authored custom agent.
+    await expect(installer.install(agent, plan.confirmation)).rejects.toThrow(
+      AcpRegistryInstallError,
+    );
+    // Uninstall must not delete the user-authored custom agent entry.
+    const uninstalled = await installer.uninstall("my-tool");
+    expect(uninstalled.removedConfig).toBe(false);
+    expect((await agentsStore.read()).agents).toHaveLength(1);
+
+    // Corrupt installed.json for one entry must not break listInstalled().
+    const corruptDir = path.join(dataDir, "acp-agents", "broken-agent");
+    await mkdir(corruptDir, { recursive: true });
+    await writeFile(path.join(corruptDir, "installed.json"), "{not-valid-json", "utf8");
+    expect(await installer.listInstalled()).toEqual([]);
   });
 });

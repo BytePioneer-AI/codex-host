@@ -547,6 +547,7 @@ describe("createAcpAgentsSection", () => {
 
     expect(client.upsertCustomAgent).toHaveBeenLastCalledWith(
       {
+        mode: "create",
         agent: {
           id: "acp.my-local-bot",
           name: "My Local Bot",
@@ -571,6 +572,7 @@ describe("createAcpAgentsSection", () => {
     await flushMicrotasks();
     expect(client.upsertCustomAgent).toHaveBeenLastCalledWith(
       {
+        mode: "update",
         agent: expect.objectContaining({
           id: "acp.my-local-bot",
           name: "My Renamed Bot",
@@ -803,7 +805,14 @@ describe("createAcpAgentsSection", () => {
     const diagnostics: RendererConnectionDiagnostics = {
       snapshot: () => ({
         adapter: { state: "ready", version: "1.0.0", detail: null },
-        hosts: [{ hostId: "local", active: true, agents: [] }],
+        hosts: [
+          {
+            hostId: "local",
+            active: true,
+            agents: [],
+            enablement: { writable: true, harnesses: [] },
+          },
+        ],
       }),
       refresh: vi.fn(async () => undefined),
       subscribe: () => () => {},
@@ -840,6 +849,126 @@ describe("createAcpAgentsSection", () => {
 
     cleanup?.();
     scope.dispose();
+  });
+
+  test("waits for external agents to load before deciding whether requestConnectionsPageFocus('acp.gemini') should open install modal", async () => {
+    const content = document.createElement("div");
+    document.body.append(content);
+    const scope = new RendererSettingsPageScope();
+    const localClient = createMockClient();
+    const listeners = new Set<() => void>();
+    let loaded = false;
+
+    const diagnostics: RendererConnectionDiagnostics = {
+      snapshot: () => ({
+        adapter: { state: "ready", version: "1.0.0", detail: null },
+        hosts: [
+          {
+            hostId: "local",
+            active: true,
+            agents: loaded
+              ? [
+                  {
+                    agent: "acp.gemini" as never,
+                    availability: "ready",
+                    error: null,
+                  },
+                ]
+              : [],
+          },
+        ],
+      }),
+      refresh: vi.fn(async () => undefined),
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+
+    const page = createConnectionsSettingsPage(
+      rendererSettingsMessages("en"),
+      () => diagnostics,
+      undefined,
+      () => null,
+      (hostId) => (hostId === "local" ? localClient : null),
+    );
+    const cleanup = page.mount({
+      content,
+      signal: scope.signal,
+      runLatest: scope.runLatest.bind(scope),
+    });
+    await flushMicrotasks();
+
+    requestConnectionsPageFocus("acp.gemini");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    // External directory is still loading -> must NOT prematurely open install dialog.
+    expect(content.querySelector('[data-acp-agents-dialog="true"]')).toBeNull();
+
+    // Once acp.gemini loads, it is selected rather than prompting install.
+    loaded = true;
+    for (const listener of listeners) listener();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(content.querySelector('[data-acp-agents-dialog="true"]')).toBeNull();
+
+    cleanup?.();
+    scope.dispose();
+  });
+
+  test("preserves lossless empty args and multiline env values when editing a custom ACP agent and shows refresh errors with cached catalog", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const controller = new AbortController();
+    const specialAgent = {
+      id: "acp.multiline",
+      name: "Multiline Bot",
+      command: "/usr/local/bin/multiline-bot",
+      args: ["--prompt", "", "line1\nline2"],
+      env: { MULTI: "a\nb", EMPTY: "" },
+      enabled: true,
+    };
+    const client = createMockClient({
+      customList: { writable: true, agents: [specialAgent] },
+    });
+    client.listRegistry.mockImplementation(async (params?: { refresh?: boolean }) => {
+      if (params?.refresh) throw new Error("Registry network down");
+      return makeRegistryCatalog(makeDefaultAgents(), true);
+    });
+    const section = createAcpAgentsSection({
+      document,
+      container,
+      messages: rendererSettingsMessages("en"),
+      signal: controller.signal,
+      getClient: () => client,
+      onMutated: vi.fn(),
+    });
+    section.setHost("local");
+    section.open("registry");
+    await flushMicrotasks();
+
+    const dialog = container.querySelector<HTMLElement>('[data-acp-agents-dialog="true"]')!;
+    // Trigger refresh failure while catalog is already loaded -> error notice must be shown.
+    dialog.querySelector<HTMLButtonElement>('[data-acp-registry-refresh="true"]')?.click();
+    await flushMicrotasks();
+    expect(dialog.querySelector('[data-acp-dialog-notice="error"]')?.textContent).toContain(
+      "Registry network down",
+    );
+
+    // Switch to custom tab and edit specialAgent -> args & env round-trip losslessly.
+    dialog.querySelector<HTMLButtonElement>('[data-acp-tab="custom"]')?.click();
+    await flushMicrotasks();
+    dialog.querySelector<HTMLButtonElement>('[data-acp-edit-agent="acp.multiline"]')?.click();
+    const editForm = dialog.querySelector<HTMLFormElement>('[data-acp-custom-form="edit"]')!;
+    editForm.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flushMicrotasks();
+    expect(client.upsertCustomAgent).toHaveBeenLastCalledWith(
+      {
+        mode: "update",
+        agent: specialAgent,
+      },
+      expect.any(AbortSignal),
+    );
+
+    controller.abort();
   });
 
   test("renders official vector logos for featured agents, plug fallback icons, and built-in available badge for muse-code in registry tab", async () => {

@@ -249,7 +249,7 @@ export class GenericAcpConnection {
   }
 
   #assertSessionMatches(sessionId: string): void {
-    if (this.router.sessionId !== undefined && sessionId !== this.router.sessionId) {
+    if (this.router.sessionId === undefined || sessionId !== this.router.sessionId) {
       throw RequestError.invalidParams(undefined, `Unknown ACP sessionId: ${sessionId}`);
     }
   }

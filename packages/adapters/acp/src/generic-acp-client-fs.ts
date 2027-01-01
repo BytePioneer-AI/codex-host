@@ -207,20 +207,14 @@ async function resolveJailedPath(
           throw RequestError.resourceNotFound(rawPath);
         }
         const remaining = segments.slice(index);
-        // Any remaining segments after the nearest existing parent must not traverse upward.
+        // Any remaining segments containing `..` must be rebased and recursively re-verified
+        // so existing symlinks, FIFOs, or paths outside the workspace can never bypass checks.
         if (remaining.some((part) => part === "..")) {
           const rebased = path.resolve(current, ...remaining);
           if (!isWithinAnyRoot(rebased, roots)) {
             throw invalidParams(`Path escapes authorized workspace roots: ${rawPath}`);
           }
-          const relativeTail = path.relative(current, rebased);
-          const cleanTail = splitRawSegments(relativeTail);
-          return {
-            canonicalPath: rebased,
-            existingParent: current,
-            missingSegments: cleanTail,
-            exists: false,
-          };
+          return resolveJailedPath(rebased, roots, mode, depth + 1);
         }
         return {
           canonicalPath: path.join(current, ...remaining),
@@ -362,7 +356,9 @@ export class GenericAcpClientFs {
 
     const openFlags =
       process.platform !== "win32" && typeof fsConstants.O_NOFOLLOW === "number"
-        ? fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW
+        ? fsConstants.O_RDONLY |
+          fsConstants.O_NOFOLLOW |
+          (typeof fsConstants.O_NONBLOCK === "number" ? fsConstants.O_NONBLOCK : 0)
         : "r";
     const handle = await open(resolved.canonicalPath, openFlags).catch((error: unknown) => {
       if (isErrnoCode(error, "ENOENT")) throw RequestError.resourceNotFound(request.path);
@@ -447,7 +443,11 @@ export class GenericAcpClientFs {
 
     const openFlags =
       process.platform !== "win32" && typeof fsConstants.O_NOFOLLOW === "number"
-        ? fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW
+        ? fsConstants.O_WRONLY |
+          fsConstants.O_CREAT |
+          fsConstants.O_TRUNC |
+          fsConstants.O_NOFOLLOW |
+          (typeof fsConstants.O_NONBLOCK === "number" ? fsConstants.O_NONBLOCK : 0)
         : "w";
     const handle = await open(resolved.canonicalPath, openFlags, 0o666).catch((error: unknown) => {
       throw invalidParams(

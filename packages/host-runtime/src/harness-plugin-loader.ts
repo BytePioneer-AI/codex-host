@@ -419,17 +419,21 @@ export async function discoverLoadableHarnessPlugins(
   const scope = options.scope ?? "external";
   let customAcpAgents: readonly CustomAcpAgentConfig[] | undefined;
   if (options.environment !== undefined) {
+    let customAgentsReadable = false;
     try {
       customAcpAgents = (await new CustomAcpAgentsStore({ ...options.environment }).read()).agents;
+      customAgentsReadable = true;
     } catch {
       diagnose({ code: "invalidConfiguration" });
       customAcpAgents = [];
     }
-    const autoDetected = detectLocalFeaturedAcpAgents(options.environment, customAcpAgents, {
-      ...(options.onlyIds !== undefined ? { onlyIds: options.onlyIds } : {}),
-    });
-    if (autoDetected.length > 0) {
-      customAcpAgents = [...customAcpAgents, ...autoDetected];
+    if (customAgentsReadable) {
+      const autoDetected = detectLocalFeaturedAcpAgents(options.environment, customAcpAgents, {
+        ...(options.onlyIds !== undefined ? { onlyIds: options.onlyIds } : {}),
+      });
+      if (autoDetected.length > 0) {
+        customAcpAgents = [...customAcpAgents, ...autoDetected];
+      }
     }
   }
   const discoveryOptions: DiscoverHarnessPluginsOptions = {

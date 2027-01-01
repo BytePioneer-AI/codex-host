@@ -85,6 +85,8 @@ export {
   AcpRegistryDownloadError,
   AcpRegistryHttpError,
   downloadAcpRegistryBytes,
+  isBlockedAcpRegistryHost,
+  isBlockedAcpRegistryIp,
   type AcpRegistryDownloadOptions,
   type AcpRegistryDownloadResult,
 } from "./acp-registry-http.js";
@@ -111,6 +113,7 @@ export {
   computeSha256Hex,
   detectArchiveFormat,
   extractSafeArchive,
+  isSupportedArchiveUrl,
   resolveExtractedCommand,
   verifySha256,
   type AcpRegistryArchiveFormat,

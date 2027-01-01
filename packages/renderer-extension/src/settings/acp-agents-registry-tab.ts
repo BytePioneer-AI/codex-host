@@ -50,11 +50,32 @@ export interface AcpRegistryTabController {
   dispose(): void;
 }
 
+export interface AcpActiveInstallSnapshot {
+  readonly agent: AcpRegistryAgentSummary;
+  readonly confirmation: AcpRegistryInstallConfirmation;
+  readonly isUpdate: boolean;
+  readonly status: "running" | "succeeded" | "failed";
+  readonly restartRequired?: boolean;
+  readonly error?: string;
+}
+
+export interface AcpInstallTracker {
+  getState(): AcpActiveInstallSnapshot | null;
+  start(
+    agent: AcpRegistryAgentSummary,
+    confirmation: AcpRegistryInstallConfirmation,
+    isUpdate: boolean,
+  ): Promise<void>;
+  clearTerminal(): void;
+  subscribe(listener: (state: AcpActiveInstallSnapshot | null) => void): () => void;
+}
+
 export interface AcpRegistryTabOptions {
   readonly document: Document;
   readonly messages: AcpAgentsMessages;
   readonly client: RendererAcpAgentsClient;
   readonly pollIntervalMs: number;
+  readonly installTracker?: AcpInstallTracker;
   readonly onNotice: (notice: AcpNoticePayload | null) => void;
   readonly onCatalogLoaded: (catalog: AcpRegistryListResult) => void;
   readonly onMutated: () => void;
@@ -117,15 +138,20 @@ export function createAcpRegistryTab(options: AcpRegistryTabOptions): AcpRegistr
   let loadController: AbortController | null = null;
   let installController: AbortController | null = null;
   let uninstallController: AbortController | null = null;
+  let unsubscribeTracker: (() => void) | null = null;
   let disposed = false;
 
   const abortAll = (): void => {
     loadController?.abort();
     loadController = null;
-    installController?.abort();
-    installController = null;
+    if (!options.installTracker) {
+      installController?.abort();
+      installController = null;
+    }
     uninstallController?.abort();
     uninstallController = null;
+    unsubscribeTracker?.();
+    unsubscribeTracker = null;
   };
 
   // Persistent toolbar controls so typing in search never loses input focus on re-render.
@@ -782,6 +808,19 @@ export function createAcpRegistryTab(options: AcpRegistryTabOptions): AcpRegistr
     );
     addField(messages.fieldTargetSpec, confirmation.targetSpec, true, "targetSpec");
     addField(messages.fieldCommand, confirmation.command, true, "command");
+    if (confirmation.args && confirmation.args.length > 0) {
+      addField(messages.fieldArgs, confirmation.args.join(" "), true, "args");
+    }
+    if (confirmation.env && Object.keys(confirmation.env).length > 0) {
+      addField(
+        messages.fieldEnv,
+        Object.entries(confirmation.env)
+          .map(([k, v]) => `${k}=${v}`)
+          .join(", "),
+        true,
+        "env",
+      );
+    }
     addField(
       messages.fieldSha256,
       confirmation.sha256 ?? messages.sha256NotApplicable,
@@ -945,9 +984,59 @@ export function createAcpRegistryTab(options: AcpRegistryTabOptions): AcpRegistr
     renderTargetInstallState();
   };
 
+  const applyTrackerState = (state: AcpActiveInstallSnapshot | null): void => {
+    if (disposed || !state) return;
+    if (state.status === "running") {
+      installing = true;
+      installError = null;
+      targetInstallState = null;
+      pendingInstall = {
+        agent: state.agent,
+        confirmation: state.confirmation,
+        isUpdate: state.isUpdate,
+      };
+      updateRefreshButton();
+      renderListRegion();
+      renderConfirmView();
+      return;
+    }
+    if (state.status === "failed") {
+      installing = false;
+      installError = state.error || messages.installFailedFallback;
+      targetInstallState = null;
+      pendingInstall = {
+        agent: state.agent,
+        confirmation: state.confirmation,
+        isUpdate: state.isUpdate,
+      };
+      updateRefreshButton();
+      renderListRegion();
+      renderConfirmView();
+      return;
+    }
+    installing = false;
+    pendingInstall = null;
+    installError = null;
+    options.installTracker?.clearTerminal();
+    options.onNotice({
+      tone: state.restartRequired ? "warning" : "success",
+      text: formatAcpMessage(
+        state.restartRequired ? messages.installSucceededRestart : messages.installSucceeded,
+        { name: state.agent.name },
+      ),
+    });
+    updateRefreshButton();
+    renderListRegion();
+    void load(false);
+  };
+
   const runInstall = async (): Promise<void> => {
     if (!pendingInstall || installing) return;
-    const { agent, confirmation } = pendingInstall;
+    const { agent, confirmation, isUpdate } = pendingInstall;
+    if (options.installTracker) {
+      await options.installTracker.start(agent, confirmation, isUpdate);
+      return;
+    }
     installing = true;
     installError = null;
     renderConfirmView();
@@ -1016,6 +1105,9 @@ export function createAcpRegistryTab(options: AcpRegistryTabOptions): AcpRegistr
       if (disposed || isAbortError(error)) return;
       loading = false;
       loadError = extractErrorMessage(error, messages.loadRegistryFailed);
+      if (catalog) {
+        options.onNotice({ tone: "error", text: loadError });
+      }
       updateRefreshButton();
       renderListRegion();
     }
@@ -1024,6 +1116,11 @@ export function createAcpRegistryTab(options: AcpRegistryTabOptions): AcpRegistr
   updateRefreshButton();
   updateFilterBar();
   renderListRegion();
+  if (options.installTracker) {
+    unsubscribeTracker = options.installTracker.subscribe(applyTrackerState);
+    const existing = options.installTracker.getState();
+    if (existing) applyTrackerState(existing);
+  }
 
   return {
     element: root,
@@ -1033,10 +1130,10 @@ export function createAcpRegistryTab(options: AcpRegistryTabOptions): AcpRegistr
     closeSubView() {
       if (!hasSubView()) return false;
       if (installing) {
-        installController?.abort();
-        installController = null;
-        installing = false;
+        // Keep the active install view open on Esc so task tracking is never lost.
+        return true;
       }
+      options.installTracker?.clearTerminal();
       pendingInstall = null;
       targetInstallState = null;
       installError = null;

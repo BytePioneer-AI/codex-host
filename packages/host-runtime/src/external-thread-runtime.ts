@@ -78,11 +78,7 @@ import {
   type LiveFailedTurn,
   type ProjectedTurn,
 } from "./external-turn-projection.js";
-import {
-  isRecoverableCreatingRecord,
-  isRecreateableEmptyRecord,
-  ownTurns,
-} from "./external-thread-side-chat.js";
+import { isRecoverableCreatingRecord, ownTurns } from "./external-thread-side-chat.js";
 import * as liveOnly from "./external-thread-live-only.js";
 import { mergeReadonlySnapshot, nativeTurnKey } from "./external-thread-snapshot-merge.js";
 import { reconcileExternalTurnItemIds } from "./external-turn-item-ids.js";
@@ -1292,11 +1288,13 @@ export class ExternalThreadRuntime {
         if (location.thread) {
           const thread = location.thread;
           const requestedRoots = options?.runtimeWorkspaceRoots;
-          const directoriesChanged = liveWorkspaceDirectoriesChanged(
-            this.#adapters.get(thread.harnessId),
-            thread,
-            requestedRoots,
-          );
+          const directoriesChanged =
+            !liveOnly.isLiveOnlyThread(thread) &&
+            liveWorkspaceDirectoriesChanged(
+              this.#adapters.get(thread.harnessId),
+              thread,
+              requestedRoots,
+            );
           if (
             directoriesChanged &&
             (!this.#idleForRestore(thread) || thread.pendingIdentityTurns.length > 0)
@@ -3053,9 +3051,11 @@ export class ExternalThreadRuntime {
       );
       const createdNewSession = isDeferredCreate || recreatedEmpty;
       if (createdNewSession && session.initialState.nativeRef) {
-        currentRecord = await this.#repository.commitNative(
+        currentRecord = await liveOnly.commitNativeSession(
+          this.#repository,
           currentRecord.hostThreadId,
           session.initialState.nativeRef,
+          session,
         );
       } else if (recreatedEmpty) {
         throw new ExternalThreadOpenError({

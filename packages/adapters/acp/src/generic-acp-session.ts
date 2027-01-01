@@ -65,8 +65,8 @@ import {
   requestUrlElicitation,
 } from "./generic-acp-url-elicitation.js";
 import {
-  accumulateSessionTokens,
   buildPromptUsageRequest,
+  diffCumulativePromptUsage,
   mergeSessionUsage,
   parsePromptUsage,
   type CumulativeTokenUsage,
@@ -81,6 +81,7 @@ interface ActiveTurn {
   promptBlocks: readonly ContentBlock[];
   phase: "beforePrompt" | "prompting" | "afterPrompt";
   cancelled: boolean;
+  sawToolOrApproval: boolean;
   task: Promise<void>;
 }
 
@@ -136,6 +137,7 @@ export class GenericAcpSession implements HarnessSession {
   #fault: HarnessError | undefined;
   #initialUsage: HostUsage | null = null;
   #cumulativeTokens: CumulativeTokenUsage | null = null;
+  readonly #reportedUsageRequestIds = new Set<string>();
   #lastTitle: string | undefined;
 
   readonly commands: HarnessCommandCapability = {
@@ -189,15 +191,18 @@ export class GenericAcpSession implements HarnessSession {
       titleChanged: (title) => this.#onTitleChanged(title),
       permission: (request) => {
         const active = this.#active;
-        return active?.phase === "prompting" && !active.cancelled
-          ? this.#interactions.requestPermission(request, { turnId: active.command.turnId })
-          : Promise.resolve(CANCELLED_PERMISSION);
+        if (active?.phase === "prompting" && !active.cancelled) {
+          active.sawToolOrApproval = true;
+          return this.#interactions.requestPermission(request, { turnId: active.command.turnId });
+        }
+        return Promise.resolve(CANCELLED_PERMISSION);
       },
       elicitation: (request) => {
         const active = this.#active;
         if (active?.phase !== "prompting" || active.cancelled) {
           return Promise.resolve(CANCELLED_ELICITATION);
         }
+        active.sawToolOrApproval = true;
         if (CreateElicitationRequest.isUrl(request)) {
           return requestUrlElicitation(
             request,
@@ -306,20 +311,32 @@ export class GenericAcpSession implements HarnessSession {
     rawUsage: Usage | null | undefined,
     firstOutputAtMs: number | undefined,
     completedAtMs: number,
+    options: { readonly sawToolOrApproval: boolean; readonly sawThoughtChunk: boolean },
   ): void {
     if (this.#closing) return;
     const normalized = parsePromptUsage(rawUsage);
     if (!normalized) return;
-    const request = buildPromptUsageRequest(normalized, {
-      requestId: turnId,
-      model: this.initialState.effectiveModel?.id,
-      firstOutputAtMs,
-      completedAtMs,
-    });
-    if (request) {
-      this.#emit({ type: "usage.request", request });
+    const { delta, cumulative } = diffCumulativePromptUsage(this.#cumulativeTokens, normalized);
+    this.#cumulativeTokens = cumulative;
+    if (delta && !this.#reportedUsageRequestIds.has(turnId)) {
+      // Generation speed must exclude tool execution, approval waits, and unobservable hidden thinking.
+      const hasUnobservedThinking =
+        delta.reasoningOutputTokens !== undefined &&
+        delta.reasoningOutputTokens > 0 &&
+        !options.sawThoughtChunk;
+      const reliableTiming =
+        !options.sawToolOrApproval && !hasUnobservedThinking && firstOutputAtMs !== undefined;
+      const request = buildPromptUsageRequest(delta, {
+        requestId: turnId,
+        model: this.initialState.effectiveModel?.id,
+        firstOutputAtMs: reliableTiming ? firstOutputAtMs : undefined,
+        completedAtMs: reliableTiming ? completedAtMs : undefined,
+      });
+      if (request) {
+        this.#reportedUsageRequestIds.add(turnId);
+        this.#emit({ type: "usage.request", request });
+      }
     }
-    this.#cumulativeTokens = accumulateSessionTokens(this.#cumulativeTokens, normalized);
     const merged = mergeSessionUsage(this.connection.latestUsage, this.#cumulativeTokens);
     if (merged) {
       this.#emit({ type: "session.usage.changed", usage: merged, observedForTurnId: turnId });
@@ -445,6 +462,7 @@ export class GenericAcpSession implements HarnessSession {
       promptBlocks: blocks,
       phase: "beforePrompt",
       cancelled: false,
+      sawToolOrApproval: false,
       task: Promise.resolve(),
     };
     this.#active = active;
@@ -475,12 +493,19 @@ export class GenericAcpSession implements HarnessSession {
         active.phase = "prompting";
         let response;
         let firstOutputAtMs: number | undefined;
+        let sawThoughtChunk = false;
         try {
           response = await this.connection.prompt(active.promptBlocks, (notification) => {
+            const kind = notification.update.sessionUpdate;
+            if (kind === "tool_call" || kind === "tool_call_update") {
+              active.sawToolOrApproval = true;
+            }
+            if (kind === "agent_thought_chunk") {
+              sawThoughtChunk = true;
+            }
             if (
               firstOutputAtMs === undefined &&
-              (notification.update.sessionUpdate === "agent_message_chunk" ||
-                notification.update.sessionUpdate === "agent_thought_chunk")
+              (kind === "agent_message_chunk" || kind === "agent_thought_chunk")
             ) {
               firstOutputAtMs = Date.now();
             }
@@ -490,7 +515,10 @@ export class GenericAcpSession implements HarnessSession {
           active.phase = "afterPrompt";
         }
         const completedAtMs = Date.now();
-        this.#recordPromptUsage(turnId, response.usage, firstOutputAtMs, completedAtMs);
+        this.#recordPromptUsage(turnId, response.usage, firstOutputAtMs, completedAtMs, {
+          sawToolOrApproval: active.sawToolOrApproval,
+          sawThoughtChunk,
+        });
         this.connection.notifyPromptResult(response, {
           turnId,
           response,

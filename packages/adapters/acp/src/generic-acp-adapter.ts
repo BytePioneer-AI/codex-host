@@ -11,7 +11,6 @@ import type {
 import type {
   CreateSessionInput,
   HarnessAdapter,
-  HarnessAuthCapability,
   HarnessInspection,
   HarnessResult,
   HarnessSession,
@@ -32,7 +31,11 @@ import {
   nativeSessionRefSchema,
   type HarnessId,
 } from "@codexhost/shared-contracts";
-import { createGenericAcpAuth } from "./generic-acp-auth.js";
+import {
+  createGenericAcpAuth,
+  type GenericAcpAuthController,
+  type GenericAcpAuthSessionState,
+} from "./generic-acp-auth.js";
 import {
   resolveGenericAcpInvocation,
   sanitizeGenericAcpEnvironment,
@@ -103,8 +106,8 @@ function initialConfigCommands(input: CreateSessionInput): ConfigurationCommand[
 export class GenericAcpAdapter implements HarnessAdapter {
   readonly harnessId: HarnessId;
   readonly liveCommandCatalog = true;
-  readonly sessionImport: HarnessSessionImportCapability;
-  readonly auth: HarnessAuthCapability;
+  readonly sessionImport?: HarnessSessionImportCapability;
+  readonly auth: GenericAcpAuthController;
   readonly #config: GenericAcpConfig;
   readonly #baseEnvironment: NodeJS.ProcessEnv | undefined;
   readonly #platform: NodeJS.Platform | undefined;
@@ -118,6 +121,7 @@ export class GenericAcpAdapter implements HarnessAdapter {
   readonly #spawn: GenericAcpProcessFactory | undefined;
   readonly #sessions = new Set<GenericAcpSession>();
   readonly #connections = new Set<GenericAcpConnection>();
+  #authState: GenericAcpAuthSessionState;
   #availabilityCache: { cwd: string; checkedAt: number; inspection: HarnessInspection } | undefined;
   #closed = false;
   #closing: Promise<void> | undefined;
@@ -135,16 +139,25 @@ export class GenericAcpAdapter implements HarnessAdapter {
     this.#availabilityCacheTtlMs = options.availabilityCacheTtlMs ?? DEFAULT_AVAILABILITY_TTL_MS;
     this.#liveOnly = options.liveOnly ?? true;
     this.#spawn = options.spawn;
-    this.sessionImport = createGenericAcpSessionImport({
-      harnessId: this.harnessId,
-      createConnection: () => {
-        this.#checkOpen();
-        const cwd = existingDirectory(process.cwd());
-        return this.#createConnection(cwd, this.#buildEnvironment());
-      },
-      ...(this.#config.authMethodId ? { authMethodId: this.#config.authMethodId } : {}),
-      ...(this.#timeoutMs !== undefined ? { timeoutMs: this.#timeoutMs } : {}),
-    });
+    this.#authState = {
+      ...(this.#config.authMethodId ? { activeMethodId: this.#config.authMethodId } : {}),
+      loggedOut: false,
+    };
+    if (!this.#liveOnly) {
+      this.sessionImport = createGenericAcpSessionImport({
+        harnessId: this.harnessId,
+        createConnection: () => {
+          this.#checkOpen();
+          const cwd = existingDirectory(process.cwd());
+          return this.#createConnection(cwd, this.#buildEnvironment(), {
+            enableClientFs: false,
+            enableClientTerminal: false,
+          });
+        },
+        ...(this.#config.authMethodId ? { authMethodId: this.#config.authMethodId } : {}),
+        ...(this.#timeoutMs !== undefined ? { timeoutMs: this.#timeoutMs } : {}),
+      });
+    }
     this.auth = createGenericAcpAuth({
       harnessId: this.harnessId,
       createConnection: (environmentOverrides) => {
@@ -152,15 +165,19 @@ export class GenericAcpAdapter implements HarnessAdapter {
         const cwd = existingDirectory(process.cwd());
         const baseEnv = this.#buildEnvironment();
         const env = environmentOverrides
-          ? sanitizeGenericAcpEnvironment({ ...baseEnv, ...environmentOverrides })
+          ? sanitizeGenericAcpEnvironment(baseEnv, environmentOverrides, this.#platform)
           : baseEnv;
-        return this.#createConnection(cwd, env);
+        return this.#createConnection(cwd, env, {
+          enableClientFs: false,
+          enableClientTerminal: false,
+        });
       },
       ...(this.#config.name ? { displayName: this.#config.name } : {}),
       command: this.#config.command,
       ...(this.#config.authMethodId ? { configuredAuthMethodId: this.#config.authMethodId } : {}),
       ...(this.#timeoutMs !== undefined ? { timeoutMs: this.#timeoutMs } : {}),
-      onAuthChanged: () => {
+      onAuthChanged: (state) => {
+        this.#authState = state;
         this.#availabilityCache = undefined;
       },
     });
@@ -168,17 +185,25 @@ export class GenericAcpAdapter implements HarnessAdapter {
 
   #buildEnvironment(sessionOverrides?: Record<string, string | undefined>): NodeJS.ProcessEnv {
     const base = this.#baseEnvironment ?? process.env;
-    const stripped = sanitizeGenericAcpEnvironment(
-      sessionOverrides ? { ...base, ...sessionOverrides } : base,
-    );
-    return sanitizeGenericAcpEnvironment(stripped, this.#config.env);
+    const stripped = sanitizeGenericAcpEnvironment(base, sessionOverrides, this.#platform);
+    const withConfig = sanitizeGenericAcpEnvironment(stripped, this.#config.env, this.#platform);
+    return this.#authState.envOverrides
+      ? sanitizeGenericAcpEnvironment(withConfig, this.#authState.envOverrides, this.#platform)
+      : withConfig;
   }
 
-  #createConnection(cwd: string, environment: NodeJS.ProcessEnv): GenericAcpConnection {
+  #createConnection(
+    cwd: string,
+    environment: NodeJS.ProcessEnv,
+    clientOverrides?: { enableClientFs?: boolean; enableClientTerminal?: boolean },
+  ): GenericAcpConnection {
     const invocation = resolveGenericAcpInvocation(this.#config, {
       environment,
       ...(this.#platform ? { platform: this.#platform } : {}),
     });
+    const enableClientFs = clientOverrides?.enableClientFs ?? this.#config.enableClientFs;
+    const enableClientTerminal =
+      clientOverrides?.enableClientTerminal ?? this.#config.enableClientTerminal;
     const connection = new GenericAcpConnection({
       cwd,
       environment,
@@ -187,12 +212,8 @@ export class GenericAcpAdapter implements HarnessAdapter {
       ...(this.#config.additionalDirectories !== undefined
         ? { additionalDirectories: this.#config.additionalDirectories }
         : {}),
-      ...(this.#config.enableClientFs !== undefined
-        ? { enableClientFs: this.#config.enableClientFs }
-        : {}),
-      ...(this.#config.enableClientTerminal !== undefined
-        ? { enableClientTerminal: this.#config.enableClientTerminal }
-        : {}),
+      ...(enableClientFs !== undefined ? { enableClientFs } : {}),
+      ...(enableClientTerminal !== undefined ? { enableClientTerminal } : {}),
       ...(this.#platform ? { platform: this.#platform } : {}),
       ...(this.#extensions.length > 0 ? { extensions: this.#extensions } : {}),
       ...(this.#timeoutMs !== undefined ? { timeoutMs: this.#timeoutMs } : {}),
@@ -211,8 +232,12 @@ export class GenericAcpAdapter implements HarnessAdapter {
     connection: GenericAcpConnection,
     operation: () => Promise<T>,
   ): Promise<T> {
-    if (this.#config.authMethodId) {
-      await connection.authenticate(this.#config.authMethodId);
+    const preferredMethodId = this.#authState.loggedOut
+      ? undefined
+      : (this.#authState.activeMethodId ?? this.#config.authMethodId);
+    if (preferredMethodId) {
+      await connection.authenticate(preferredMethodId);
+      this.auth.recordAuthenticated?.(preferredMethodId);
       this.#checkOpen();
       return operation();
     }
@@ -225,6 +250,17 @@ export class GenericAcpAdapter implements HarnessAdapter {
       }
       this.#checkOpen();
       await connection.authenticate();
+      const nonTerminal = connection.authMethods.filter(
+        (method) => !("type" in method && method.type === "terminal"),
+      );
+      if (nonTerminal.length === 1) {
+        this.#authState = {
+          ...this.#authState,
+          activeMethodId: nonTerminal[0]!.id,
+          loggedOut: false,
+        };
+        this.auth.recordAuthenticated?.(nonTerminal[0]!.id);
+      }
       this.#checkOpen();
       return operation();
     }
@@ -248,7 +284,10 @@ export class GenericAcpAdapter implements HarnessAdapter {
     }
     let connection: GenericAcpConnection | undefined;
     try {
-      connection = this.#createConnection(resolvedCwd, this.#buildEnvironment(environment));
+      connection = this.#createConnection(resolvedCwd, this.#buildEnvironment(environment), {
+        enableClientFs: false,
+        enableClientTerminal: false,
+      });
       await connection.initialize();
       this.#checkOpen();
       const value = await operation(connection, resolvedCwd);
@@ -288,7 +327,10 @@ export class GenericAcpAdapter implements HarnessAdapter {
         return this.#availabilityCache.inspection;
       }
       const environment = this.#buildEnvironment();
-      connection = this.#createConnection(cwd, environment);
+      connection = this.#createConnection(cwd, environment, {
+        enableClientFs: false,
+        enableClientTerminal: false,
+      });
       await connection.initialize();
       this.#checkOpen();
       const effectiveLiveOnly = resolveGenericAcpLiveOnly(
@@ -369,6 +411,12 @@ export class GenericAcpAdapter implements HarnessAdapter {
         loaded.replayNotifications,
         { replayOverflow: loaded.replayOverflow },
       );
+      if (replayed.replayOverflow) {
+        throw new GenericAcpError(
+          "unsupported",
+          "ACP session/load replay overflowed; refusing truncated snapshot",
+        );
+      }
       const state: HarnessSessionState = {
         nativeRef: nativeSessionRefSchema.parse({
           harnessId: this.harnessId,

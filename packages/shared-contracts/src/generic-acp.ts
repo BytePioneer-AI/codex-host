@@ -23,6 +23,7 @@ const HTTP_HEADER_VALUE_FORBIDDEN_PATTERN = /[\r\n\u0000]/u;
 export const CUSTOM_ACP_ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 
 const FORBIDDEN_CUSTOM_ACP_ENV_KEYS = new Set([
+  "COMSPEC",
   "NODE_OPTIONS",
   "ELECTRON_RUN_AS_NODE",
   "BASH_ENV",
@@ -224,6 +225,20 @@ export const customAcpInstanceConfigSchema = z
   .superRefine(rejectExplicitUndefined(["env", "authMethodId", "mcpServers"]));
 export type CustomAcpInstanceConfig = z.infer<typeof customAcpInstanceConfigSchema>;
 
+const FORBIDDEN_CUSTOM_ACP_ENTRY_KEYS = [
+  "entry",
+  "jsEntry",
+  "factory",
+  "module",
+  "script",
+  "plugin",
+] as const;
+
+function hasForbiddenCustomAcpEntryKey(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  return FORBIDDEN_CUSTOM_ACP_ENTRY_KEYS.some((key) => Object.hasOwn(value, key));
+}
+
 /** Declarative local configuration entry for a generic ACP Harness instance. */
 export const customAcpAgentConfigSchema = z
   .object({
@@ -235,13 +250,28 @@ export const customAcpAgentConfigSchema = z
 export type CustomAcpAgentConfig = z.infer<typeof customAcpAgentConfigSchema>;
 export type CustomAcpAgentConfigInput = z.input<typeof customAcpAgentConfigSchema>;
 
-/** Persisted `${CODEXHOST_DATA_DIR}/acp-agents.json` document. */
+/** Forward-compatible persisted entry schema for reading `${CODEXHOST_DATA_DIR}/acp-agents.json`. */
+const persistedCustomAcpAgentConfigSchema = z
+  .unknown()
+  .refine(
+    (raw) => !hasForbiddenCustomAcpEntryKey(raw),
+    "Plugin execution fields are not allowed in custom ACP agent configuration",
+  )
+  .pipe(
+    z
+      .object({
+        ...customAcpInstanceConfigShape,
+        enabled: z.boolean(),
+      })
+      .superRefine(rejectExplicitUndefined(["env", "authMethodId", "mcpServers"])),
+  );
+
+/** Persisted `${CODEXHOST_DATA_DIR}/acp-agents.json` document (forward-compatible for unknown fields). */
 export const customAcpAgentsFileSchema = z
   .object({
     version: z.literal(1),
-    agents: z.array(customAcpAgentConfigSchema).max(HARNESS_PLUGIN_LIMIT),
+    agents: z.array(persistedCustomAcpAgentConfigSchema).max(HARNESS_PLUGIN_LIMIT),
   })
-  .strict()
   .superRefine((value, ctx) => {
     const seen = new Set<string>();
     for (const [index, agent] of value.agents.entries()) {

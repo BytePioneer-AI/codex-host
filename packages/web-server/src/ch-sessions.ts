@@ -319,27 +319,16 @@ export class ChSessions {
     );
     this.messageSearch = new SessionMessageSearchIndex(messageSearchPath ?? ":memory:");
     this.nativeGoals = new ChNativeGoals(host);
-    this.catalog = new ChHarnessCatalog(
-      host,
-      events,
-      displayEntries,
-      preferences,
-      harnesses,
-      undefined,
-      undefined,
-      undefined,
-      includeFeaturedAcp,
-    );
+    this.catalog = new ChHarnessCatalog(host, events, displayEntries, preferences, harnesses);
+    if (includeFeaturedAcp) this.catalog.enableFeaturedAcp();
+    const codexThread = (id: string) =>
+      this.threads.harnessId(id) === "codex" ? this.threads.view(id)?.thread : undefined;
     this.attachments = images
       ? new ChAttachments(
           images,
           files,
-          (id) =>
-            this.threads.harnessId(id) === "codex" ? this.threads.view(id)?.thread.cwd : undefined,
-          (id) =>
-            this.threads.harnessId(id) === "codex"
-              ? threadRolloutPath(this.threads.view(id)?.thread)
-              : undefined,
+          (id) => codexThread(id)?.cwd,
+          (id) => threadRolloutPath(codexThread(id)),
         )
       : undefined;
     this.fileInputs =

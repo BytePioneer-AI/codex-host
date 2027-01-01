@@ -236,7 +236,7 @@ describe("adapter-generic-acp manifest and config validation", () => {
     );
     adapters.push(adapter);
     expect(adapter.harnessId).toBe("acp.ext-factory");
-    expect(adapter.sessionImport).toBeDefined();
+    expect(adapter.sessionImport).toBeUndefined();
     expect(adapter.auth).toBeDefined();
     expect(openedUrls).toEqual([]);
   });

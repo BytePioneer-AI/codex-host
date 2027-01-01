@@ -1005,7 +1005,9 @@ sessions.setHiddenGroupVisibilityProvider(
 remoteSessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility());
 notifications.setGroupMemberLookup(async (sessionId) => {
   const visibility = await groups.ensureSidebarVisibility().catch(() => groups.sidebarVisibility());
-  if (visibility.deferrableMutedMemberIds?.has(sessionId) === true) return "defer";
+  if (visibility.deferrableMutedMemberIds?.has(sessionId) === true) {
+    return visibility.stale ? "defer-stale" : "defer";
+  }
   return visibility.mutedMemberIds?.has(sessionId) === true;
 });
 const schedules = createWebSchedules(chHost, events, peerManager);

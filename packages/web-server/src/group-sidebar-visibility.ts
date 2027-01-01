@@ -36,6 +36,7 @@ export class GroupSidebarVisibility {
     private readonly isLocalRoom: (roomId: string) => boolean,
     /** Resolves to undefined when the Host does not support groups. */
     private readonly readLocalRooms: () => Promise<readonly GroupRoom[] | undefined>,
+    private readonly onLocalHydrated?: () => void,
   ) {}
 
   /** Call before starting a local read, and pass the result to `applyLocal` or `acceptLocal`. */
@@ -74,6 +75,7 @@ export class GroupSidebarVisibility {
     if (!this.acceptLocal(seq)) return;
     this.replace(rooms, this.isLocalRoom, this.roomWatermarks);
     this.hydrated = true;
+    this.onLocalHydrated?.();
   }
 
   record(room: GroupRoom): void {

@@ -584,6 +584,93 @@ export function emitGroupTurnNotification(input: {
   }
 }
 
+/** Tracks per-room turn notification settlement, leader thread keys, and deferred local fallback turns. */
+export class GroupTurnNotificationTracker {
+  readonly #settled = new Map<string, { readonly roomId: string; readonly silent: boolean }>();
+  readonly #leaders = new Map<string, string>();
+  readonly #unsettled = new Map<string, UnsettledGroupPublicTurn>();
+
+  constructor(private readonly maxSettledEntries: number) {}
+
+  clear(): void {
+    this.#settled.clear();
+    this.#leaders.clear();
+    this.#unsettled.clear();
+  }
+
+  syncRoom(room: Pick<GroupRoom, "roomId" | "leaderMemberId" | "members">): void {
+    const leader =
+      room.leaderMemberId === undefined
+        ? undefined
+        : room.members.find((m) => m.status !== "removed" && m.memberId === room.leaderMemberId);
+    if (leader) this.#leaders.set(room.roomId, memberThreadKey(leader));
+    else this.#leaders.delete(room.roomId);
+  }
+
+  deleteRoom(roomId: string): void {
+    this.#leaders.delete(roomId);
+    this.#unsettled.delete(roomId);
+  }
+
+  getSettled(threadId: string, turnId: string) {
+    return this.#settled.get(roomThreadKey(threadId, turnId));
+  }
+
+  hasSettled(threadId: string, turnId: string): boolean {
+    return this.#settled.has(roomThreadKey(threadId, turnId));
+  }
+
+  clearUnsettledIfSettled(
+    roomId: string,
+    flights: ReadonlyMap<
+      string,
+      { readonly wake: Pick<Wake, "roomId">; readonly notified?: boolean | undefined }
+    >,
+    pending: ReadonlyMap<string, ReadonlyMap<string, Pick<Wake, "roomId">>>,
+  ): boolean {
+    return clearUnsettledPublicTurnIfSettled(roomId, flights, pending, this.#unsettled);
+  }
+
+  emit(input: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly roomId: string | undefined;
+    readonly silent: boolean;
+    readonly failed: boolean;
+    readonly flights: ReadonlyMap<
+      string,
+      {
+        readonly wake: Pick<Wake, "roomId">;
+        readonly turnId?: string | undefined;
+        notified?: boolean | undefined;
+      }
+    >;
+    readonly pending: ReadonlyMap<string, ReadonlyMap<string, Pick<Wake, "roomId">>>;
+    readonly onTurnNotification?:
+      | ((event: {
+          readonly threadId: string;
+          readonly turnId: string;
+          readonly roomId?: string;
+          readonly silent: boolean;
+          readonly failed?: boolean;
+          readonly roomSettled?: boolean;
+        }) => void)
+      | undefined;
+  }): void {
+    const flight = input.flights.get(input.threadId);
+    if (flight && (flight.turnId === input.turnId || flight.turnId === undefined)) {
+      flight.notified = true;
+    }
+    emitGroupTurnNotification({
+      ...input,
+      roomLeaderThreads: this.#leaders,
+      unsettledPublicByRoom: this.#unsettled,
+      settledTurnNotifications: this.#settled,
+      maxSettledEntries: this.maxSettledEntries,
+    });
+  }
+}
+
 export function recordSettledTurnNotification(
   settled: Map<string, { readonly roomId: string; readonly silent: boolean }>,
   key: string,

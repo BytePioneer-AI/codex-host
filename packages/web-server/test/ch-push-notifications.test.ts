@@ -1238,3 +1238,74 @@ it("delivers exactly one remote-leader settlement push in both push-before-monit
   assert.equal(webPushSent.length, 2);
   assert.equal(apnsSent.length, 2);
 });
+
+it("does not let slow delivery block another room's deferred recheck and retries after transient visibility failure (#3441)", async (t) => {
+  const peerHostId = "remote-peer:gpu-2";
+  const leadARaw = "thr-lead-a";
+  const leadBRaw = "thr-lead-b";
+  const leadASession = remoteSessionId(peerHostId, leadARaw);
+  const leadBSession = remoteSessionId(peerHostId, leadBRaw);
+  let releaseRoomADelivery!: () => void;
+  const roomADeliveryBlocker = new Promise<void>((resolve) => {
+    releaseRoomADelivery = resolve;
+  });
+  let stateA: "defer" | "defer-stale" | boolean = "defer";
+  let stateB: "defer" | "defer-stale" | boolean = "defer";
+  const peerHost = new FakeChChannel();
+  const rowA = peerHost.add(leadARaw, "/remote", "Lead A");
+  const rowB = peerHost.add(leadBRaw, "/remote", "Lead B");
+  const delivered: string[] = [];
+  const watcher = new ChPushNotifications(
+    peerHost.realtime,
+    {
+      subscriptionCount: 1,
+      hasMutedChildSessions: false,
+      async notify(message: PushMessage) {
+        if (message.sessionId === leadASession) await roomADeliveryBlocker;
+        delivered.push(message.sessionId);
+        return 1;
+      },
+    },
+    {
+      sessionId: (threadId) => remoteSessionId(peerHostId, threadId),
+      roomId: (roomId) => remoteGroupRoomId(peerHostId, roomId),
+      hasListeners: () => false,
+      muteGroupMemberNotifications: () => true,
+      deferredRetryBaseMs: 15,
+      isGroupMemberSession: (sessionId) => (sessionId === leadASession ? stateA : stateB),
+    },
+  );
+  t.after(() => watcher.close());
+
+  // Both Room A and Room B defer their remote leader completions.
+  rowA.turns = [{ id: "t-a-1", status: "completed", items: [] }];
+  rowB.turns = [{ id: "t-b-1", status: "completed", items: [] }];
+  peerHost.changed(leadARaw, "turn/completed");
+  peerHost.changed(leadBRaw, "turn/completed");
+  await delay(10);
+  assert.deepEqual(delivered, []);
+
+  // Room A settles (starts slow Web Push delivery) while Room B wakes a worker (hard muted -> must drop B immediately!).
+  stateA = false;
+  stateB = true;
+  watcher.notifyGroupVisibilityChanged();
+  await delay(10);
+
+  // Room B then settles BEFORE Room A's slow delivery finishes -> B was already dropped, so B must NOT fire!
+  stateB = false;
+  watcher.notifyGroupVisibilityChanged();
+  await delay(10);
+  releaseRoomADelivery();
+  await delay(10);
+  assert.deepEqual(delivered, [leadASession]);
+
+  // Transient visibility read failure ("defer-stale") schedules bounded retry and delivers once read recovers.
+  stateA = "defer-stale";
+  rowA.turns.push({ id: "t-a-2", status: "completed", items: [] });
+  peerHost.changed(leadARaw, "turn/completed");
+  await delay(5);
+  assert.deepEqual(delivered, [leadASession]);
+  stateA = false;
+  await delay(40);
+  assert.deepEqual(delivered, [leadASession, leadASession]);
+});

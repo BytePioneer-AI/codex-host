@@ -414,6 +414,7 @@ export class WebGroups {
   private readonly visibility = new GroupSidebarVisibility(
     (roomId) => !roomId.startsWith(REMOTE_GROUP_PREFIX),
     () => this.readLocalRooms(),
+    () => this.onVisibilityInvalidated?.(),
   );
   private closed = false;
 

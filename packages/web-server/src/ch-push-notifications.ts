@@ -56,7 +56,10 @@ export function deriveApnsCollapseId(
     .digest("hex");
 }
 
-export type GroupMemberMuteDecision = boolean | "defer";
+export type GroupMemberMuteDecision = boolean | "defer" | "defer-stale";
+
+const MAX_DEFERRED_STALE_RETRIES = 3;
+const DEFAULT_DEFERRED_RETRY_BASE_MS = 1_000;
 
 interface DeferredStandaloneTurn {
   readonly eventId: string;
@@ -96,10 +99,12 @@ export interface ChPushNotificationOptions {
   hostName?: () => string;
   /** When true, mute routine group member turn completions across all channels while keeping approvals, questions, failures, and settled group summaries. */
   muteGroupMemberNotifications?: () => Promise<boolean> | boolean;
-  /** Returns true when a client-facing sessionId should be muted as a group member session, or "defer" when a sole-active remote leader turn should wait for room settlement before deciding. */
+  /** Returns true when a client-facing sessionId should be muted as a group member session, or "defer" / "defer-stale" when a sole-active remote leader turn should wait for room settlement before deciding. */
   isGroupMemberSession?: (
     sessionId: string,
   ) => Promise<GroupMemberMuteDecision> | GroupMemberMuteDecision;
+  /** Base delay in ms for bounded retries when visibility lookup falls back to a stale defer snapshot. */
+  deferredRetryBaseMs?: number;
 }
 
 /** Push follows the shared Host, not browser history subscriptions. Only terminal
@@ -124,6 +129,9 @@ export class ChPushNotifications {
   private readonly delivered = new Set<string>();
   private readonly suppressedUnsettledTurns = new Set<string>();
   private readonly deferredStandaloneTurns = new Map<string, DeferredStandaloneTurn>();
+  private readonly deferredRetryBaseMs: number;
+  private deferredRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  private deferredStaleRetries = 0;
   private visibilityVersion = 0;
   private recheckingDeferred = false;
   private epoch: string | undefined;
@@ -152,6 +160,7 @@ export class ChPushNotifications {
     this.hostNameProvider = options.hostName;
     this.muteGroupMemberNotificationsProvider = options.muteGroupMemberNotifications;
     this.isGroupMemberSessionProvider = options.isGroupMemberSession;
+    this.deferredRetryBaseMs = options.deferredRetryBaseMs ?? DEFAULT_DEFERRED_RETRY_BASE_MS;
     this.unsubscribe = host.subscribe((event) => this.receive(event));
   }
 
@@ -175,7 +184,7 @@ export class ChPushNotifications {
         this.epoch = event.cursor.epoch;
         this.delivered.clear();
         this.suppressedUnsettledTurns.clear();
-        this.deferredStandaloneTurns.clear();
+        this.clearDeferredStandalone();
         this.sequence = 0;
         this.generation++;
       }
@@ -230,8 +239,43 @@ export class ChPushNotifications {
   /** Re-evaluates any deferred standalone remote-leader notifications after local group room state changes. */
   notifyGroupVisibilityChanged(): void {
     this.visibilityVersion += 1;
+    this.clearDeferredRetryTimer();
+    this.deferredStaleRetries = 0;
     if (this.closed || this.deferredStandaloneTurns.size === 0) return;
     void this.recheckDeferredStandalone();
+  }
+
+  private clearDeferredRetryTimer(): void {
+    if (this.deferredRetryTimer !== undefined) {
+      clearTimeout(this.deferredRetryTimer);
+      this.deferredRetryTimer = undefined;
+    }
+  }
+
+  private clearDeferredStandalone(): void {
+    this.clearDeferredRetryTimer();
+    this.deferredStaleRetries = 0;
+    this.deferredStandaloneTurns.clear();
+  }
+
+  private scheduleDeferredStaleRetry(): void {
+    if (
+      this.closed ||
+      this.deferredStandaloneTurns.size === 0 ||
+      this.deferredRetryTimer !== undefined ||
+      this.deferredStaleRetries >= MAX_DEFERRED_STALE_RETRIES
+    ) {
+      return;
+    }
+    const delayMs = this.deferredRetryBaseMs * 2 ** this.deferredStaleRetries;
+    this.deferredStaleRetries += 1;
+    this.deferredRetryTimer = setTimeout(() => {
+      this.deferredRetryTimer = undefined;
+      if (this.closed || this.deferredStandaloneTurns.size === 0) return;
+      this.visibilityVersion += 1;
+      void this.recheckDeferredStandalone();
+    }, delayMs);
+    this.deferredRetryTimer.unref?.();
   }
 
   private async resolveGroupMemberMute(
@@ -244,7 +288,7 @@ export class ChPushNotifications {
     const check = async (candidateSessionId: string): Promise<GroupMemberMuteDecision> => {
       try {
         const result = await this.isGroupMemberSessionProvider!(candidateSessionId);
-        return result === "defer" ? "defer" : result === true;
+        return result === "defer" || result === "defer-stale" ? result : result === true;
       } catch {
         return false;
       }
@@ -308,9 +352,11 @@ export class ChPushNotifications {
   private async recheckDeferredStandalone(): Promise<void> {
     if (this.recheckingDeferred) return;
     this.recheckingDeferred = true;
+    let sawStaleDefer = false;
     try {
       while (!this.closed && this.deferredStandaloneTurns.size > 0) {
         const startVersion = this.visibilityVersion;
+        sawStaleDefer = false;
         for (const [sessionId, pending] of [...this.deferredStandaloneTurns]) {
           if (this.closed) return;
           if (pending.epoch !== this.epoch || !this.current(pending.generation)) {
@@ -330,6 +376,10 @@ export class ChPushNotifications {
             : false;
           if (this.deferredStandaloneTurns.get(sessionId) !== pending) continue;
           if (decision === "defer") continue;
+          if (decision === "defer-stale") {
+            sawStaleDefer = true;
+            continue;
+          }
           this.deferredStandaloneTurns.delete(sessionId);
           if (
             decision === false &&
@@ -337,13 +387,20 @@ export class ChPushNotifications {
             this.current(pending.generation) &&
             this.shouldNotify()
           ) {
-            await this.deliverNotification({
+            // Fire delivery outside the recheck loop so slow network push/APNs calls never block other rooms' visibility transitions.
+            void this.deliverNotification({
               sessionId: pending.sessionId,
               targetRoomId: undefined,
               eventId: pending.eventId,
               collapseId: pending.collapseId,
               message: pending.message,
               childSession: pending.childSession,
+            }).catch((error: unknown) => {
+              console.error(
+                "[push] Failed to deliver deferred group notification",
+                pending.sessionId,
+                error,
+              );
             });
           }
         }
@@ -353,6 +410,12 @@ export class ChPushNotifications {
       console.error("[push] Failed to recheck deferred group notification", error);
     } finally {
       this.recheckingDeferred = false;
+    }
+    if (this.deferredStandaloneTurns.size === 0) {
+      this.clearDeferredRetryTimer();
+      this.deferredStaleRetries = 0;
+    } else if (sawStaleDefer) {
+      this.scheduleDeferredStaleRetry();
     }
   }
 
@@ -570,7 +633,10 @@ export class ChPushNotifications {
           continue;
         }
         if (targetRoomId === undefined && standaloneGroupMemberMute !== false) {
-          if (standaloneGroupMemberMute === "defer") {
+          if (
+            standaloneGroupMemberMute === "defer" ||
+            standaloneGroupMemberMute === "defer-stale"
+          ) {
             this.deferredStandaloneTurns.delete(sessionId);
             this.deferredStandaloneTurns.set(sessionId, {
               eventId,
@@ -588,6 +654,8 @@ export class ChPushNotifications {
             }
             if (this.visibilityVersion !== visibilityVersionBefore) {
               void this.recheckDeferredStandalone();
+            } else if (standaloneGroupMemberMute === "defer-stale") {
+              this.scheduleDeferredStaleRetry();
             }
           } else {
             this.deferredStandaloneTurns.delete(sessionId);
@@ -615,6 +683,6 @@ export class ChPushNotifications {
     this.reads.clear();
     this.delivered.clear();
     this.suppressedUnsettledTurns.clear();
-    this.deferredStandaloneTurns.clear();
+    this.clearDeferredStandalone();
   }
 }

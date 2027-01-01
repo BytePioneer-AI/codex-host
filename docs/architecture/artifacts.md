@@ -24,6 +24,7 @@ Artifacts 为 CodexHost 提供独立于会话生命周期的持久化交付物�
 - **元数据库与内容寻址**：每台 Host 在数据目录下维护独立 `artifacts.sqlite`（`artifacts`、`artifact_versions`、`artifact_files`、`artifact_stream_events`、`artifact_comments`、`artifact_shares`）及按 SHA-256 去重的 CAS 对象目录，临时文件写入后原子重命名。
 - **并发与回滚**：更新操作校验 `baseVersion`，冲突返回带最新版本号的 `VERSION_CONFLICT`；恢复历史版本采用追加式新建版本（`vN+1`），保留完整审计轨迹。
 - **工作区双向同步**：支持绑定项目目录内的本地文件（如 `.md`、`.html`、`.svg`、`.mmd`、`.excalidraw`、`.csv`、`.json`、`.pdf`、Office 及图片等），无冲突时支持自动双向同步，双边并发修改时弹出冲突合并保护（保留/拉取/覆盖/交由智能体合并）。
+- **绑定文件的磁盘占用**。在支持写时复制的 macOS 和 Linux 同卷文件系统上，绑定或同步成功后，入口文件与对应的 CAS 快照可共享数据块。Host 校验克隆内容后才原子替换快照。项目文件的原地编辑或删除不会改变已保存的版本。跨卷、文件系统不支持或校验失败时保留独立快照。仅归入项目的未绑定产物不触碰项目文件。
 - **回收站**：软删除的产物保留 30 天，支持随时恢复或彻底清除；仅移除产物库记录，不删除项目目录内的本地原文件。
 
 ## Agent 接口与用户手动创作

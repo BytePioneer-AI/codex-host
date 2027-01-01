@@ -401,6 +401,24 @@ function selectEntrySha256(db: DatabaseSync, artifact: ArtifactRow): string {
   return row.sha256;
 }
 
+async function recordBinding(
+  ctx: WorkspaceSyncStoreContext,
+  artifact: ArtifactRow,
+  target: ResolvedWorkspaceTarget,
+  syncedSha256: string | null,
+): Promise<ArtifactDetail> {
+  ctx.db
+    .prepare(
+      `UPDATE artifacts
+       SET workspace_sync_path = ?, workspace_sync_sha256 = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .run(target.relPath, syncedSha256, ctx.now().toISOString(), artifact.id);
+  const detail = ctx.getDetail(artifact.id);
+  if (syncedSha256) await ctx.cas.shareWorkspaceSnapshot(syncedSha256, target.absPath);
+  return detail;
+}
+
 export async function runArtifactWorkspaceSync(
   ctx: WorkspaceSyncStoreContext,
   params: ArtifactWorkspaceSyncParams,
@@ -448,16 +466,7 @@ export async function runArtifactWorkspaceSync(
     const diskSha256 = diskBuf ? sha256Hex(diskBuf) : null;
     const lastSyncedSha256 =
       diskSha256 !== null && diskSha256 === artifactSha256 ? artifactSha256 : null;
-    const nowIso = ctx.now().toISOString();
-
-    ctx.db
-      .prepare(
-        `UPDATE artifacts
-         SET workspace_sync_path = ?, workspace_sync_sha256 = ?, updated_at = ?
-         WHERE id = ?`,
-      )
-      .run(target.relPath, lastSyncedSha256, nowIso, artifact.id);
-
+    const detail = await recordBinding(ctx, artifact, target, lastSyncedSha256);
     const state = computeWorkspaceSyncState({
       boundPath: target.relPath,
       diskExists: target.diskExists,
@@ -474,7 +483,7 @@ export async function runArtifactWorkspaceSync(
       diskSha256,
       lastSyncedSha256,
       diskExists: target.diskExists,
-      detail: ctx.getDetail(artifact.id),
+      detail,
     };
   }
 
@@ -605,29 +614,17 @@ export async function runArtifactWorkspaceSync(
         },
       );
     }
-    let detail: ArtifactDetail;
     if (diskSha256 !== artifactSha256) {
-      detail = await ctx.updateArtifact({
+      await ctx.updateArtifact({
         artifactId: artifact.id,
         baseVersion: artifact.head_version,
         files: [{ path: artifact.entry_path, data: diskBuf }],
         authorKind: "sync",
         note: `Pulled from ${target.relPath}`,
       });
-    } else {
-      detail = ctx.getDetail(artifact.id);
     }
 
-    const nowIso = ctx.now().toISOString();
-    ctx.db
-      .prepare(
-        `UPDATE artifacts
-         SET workspace_sync_path = ?, workspace_sync_sha256 = ?, updated_at = ?
-         WHERE id = ?`,
-      )
-      .run(target.relPath, diskSha256, nowIso, artifact.id);
-    detail = ctx.getDetail(artifact.id);
-
+    const detail = await recordBinding(ctx, artifact, target, diskSha256);
     return {
       artifactId: artifact.id,
       boundPath: target.relPath,
@@ -699,17 +696,10 @@ export async function runArtifactWorkspaceSync(
     finalHeadVersion = restoredDetail.artifact.headVersion;
   }
 
-  const artifactBuf = await ctx.cas.readAll(artifactSha256);
-  writeDiskFileAtomic(target, artifactBuf);
-  const nowIso = ctx.now().toISOString();
-  ctx.db
-    .prepare(
-      `UPDATE artifacts
-       SET workspace_sync_path = ?, workspace_sync_sha256 = ?, updated_at = ?
-       WHERE id = ?`,
-    )
-    .run(target.relPath, artifactSha256, nowIso, artifact.id);
-
+  if (diskSha256 !== artifactSha256) {
+    writeDiskFileAtomic(target, await ctx.cas.readAll(artifactSha256));
+  }
+  const detail = await recordBinding(ctx, artifact, target, artifactSha256);
   return {
     artifactId: artifact.id,
     boundPath: target.relPath,
@@ -719,7 +709,7 @@ export async function runArtifactWorkspaceSync(
     diskSha256: artifactSha256,
     lastSyncedSha256: artifactSha256,
     diskExists: true,
-    detail: ctx.getDetail(artifact.id),
+    detail,
   };
 }
 
@@ -766,16 +756,16 @@ export async function syncArtifactWorkspaceIfDiskAhead(
       note: `Synced from ${target.relPath}`,
     });
 
-    const nowIso = ctx.now().toISOString();
     ctx.db
       .prepare(
         `UPDATE artifacts
          SET workspace_sync_sha256 = ?, updated_at = ?
          WHERE id = ?`,
       )
-      .run(diskSha256, nowIso, artifact.id);
-
-    return ctx.getDetail(artifact.id);
+      .run(diskSha256, ctx.now().toISOString(), artifact.id);
+    const detail = ctx.getDetail(artifact.id);
+    await ctx.cas.shareWorkspaceSnapshot(diskSha256, target.absPath);
+    return detail;
   } catch {
     return null;
   }
@@ -827,6 +817,7 @@ export async function syncArtifactWorkspaceIfArtifactAhead(
       )
       .run(artifactSha256, artifact.id);
 
+    await ctx.cas.shareWorkspaceSnapshot(artifactSha256, target.absPath);
     return "pushed";
   } catch {
     return "skipped";

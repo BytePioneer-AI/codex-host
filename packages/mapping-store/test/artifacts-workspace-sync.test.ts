@@ -13,6 +13,7 @@ import {
   type ArtifactKind,
 } from "@codexhost/shared-contracts";
 import {
+  ArtifactCasStore,
   ArtifactsStore,
   extractArtifactExcerpt,
   inferArtifactMediaType,
@@ -36,6 +37,18 @@ afterEach(async () => {
 });
 
 describe("Workspace sync allowlist, auto two-way sync, backup protection, and delete safety", () => {
+  it("keeps the original snapshot when the workspace changes before cloning, even at the same size", async () => {
+    const root = await makeTempDir();
+    const cas = new ArtifactCasStore(root);
+    const original = Buffer.from("stored");
+    const { sha256 } = await cas.put(original);
+    const source = path.join(root, "notes.md");
+    await writeFile(source, "edited");
+    await cas.shareWorkspaceSnapshot(sha256, source);
+    expect(await cas.readAll(sha256)).toEqual(original);
+    expect(await readFile(source, "utf8")).toBe("edited");
+  });
+
   it("enforces per-kind file extension allowlists and path safety in validateWorkspaceSyncRelPath", () => {
     expect(validateWorkspaceSyncRelPath("docs/spec.md")).toBe("docs/spec.md");
     expect(validateWorkspaceSyncRelPath("docs/spec.markdown", "document")).toBe(
@@ -410,8 +423,16 @@ describe("Workspace sync allowlist, auto two-way sync, backup protection, and de
       const localPath = path.join(projectDir, "docs/push.md");
       expect(await readFile(localPath, "utf8")).toBe("# v1\n");
 
-      // Already synced -> skipped
+      // Neither an automatic nor an explicit sync should replace an identical project file.
+      const original = await stat(localPath);
       expect(await store.syncWorkspaceIfArtifactAhead(doc.artifact.id)).toBe("skipped");
+      const unchanged = await store.workspaceSync({
+        artifactId: doc.artifact.id,
+        action: "push",
+        baseVersion: 1,
+      });
+      expect(unchanged.state).toBe("synced");
+      expect((await stat(localPath)).ino).toBe(original.ino);
 
       // Artifact edited -> artifact_ahead -> pushed atomically
       await store.update({
@@ -425,6 +446,9 @@ describe("Workspace sync allowlist, auto two-way sync, backup protection, and de
 
       // Diverged (both artifact and disk changed) -> returns "diverged" and NEVER overwrites disk
       await writeFile(localPath, "# external IDE edit\n", "utf8");
+      expect((await store.readFile({ artifactId: doc.artifact.id, version: 2 })).content).toBe(
+        "# v2 from artifact\n",
+      );
       await store.update({
         artifactId: doc.artifact.id,
         baseVersion: 2,

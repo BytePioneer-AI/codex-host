@@ -1,7 +1,21 @@
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, readdir, rename, rm, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  open,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+} from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 
+const execFileAsync = promisify(execFile);
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/u;
 const DEFAULT_ORPHAN_GRACE_MS = 10 * 60 * 1_000;
 
@@ -80,6 +94,54 @@ export class ArtifactCasStore {
 
   async readAll(sha256: string): Promise<Buffer> {
     return readFile(this.blobPath(sha256));
+  }
+
+  /**
+   * Share extents, never an inode, with a validated workspace file. The workspace
+   * can change at any time: only publish a verified, private copy-on-write snapshot.
+   * Unsupported volumes and failed clones leave the original CAS blob intact.
+   */
+  async shareWorkspaceSnapshot(sha256: string, source: string): Promise<void> {
+    if (process.platform !== "darwin" && process.platform !== "linux") return;
+    const target = this.blobPath(sha256);
+    const temp = `${target}.tmp-${randomUUID()}`;
+    let staged = false;
+    try {
+      const [info, blob] = await Promise.all([lstat(source), stat(target)]);
+      if (!info.isFile() || !info.size || info.size !== blob.size || info.dev !== blob.dev) return;
+      staged = true;
+      if (process.platform === "darwin") {
+        // libuv returns ENOSYS for COPYFILE_FICLONE_FORCE on macOS.
+        await execFileAsync("/bin/cp", ["-cn", source, temp]);
+      } else {
+        await copyFile(source, temp, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE_FORCE);
+      }
+      const file = await open(temp, constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        const snapshot = await file.stat();
+        if (!snapshot.isFile() || snapshot.size !== blob.size) return;
+        if (
+          createHash("sha256")
+            .update(await file.readFile())
+            .digest("hex") !== sha256
+        )
+          return;
+        await file.chmod(0o600);
+        if (process.platform === "darwin") {
+          // clonefile also copies extended attributes. Keep only file content in the CAS.
+          await execFileAsync("/usr/bin/xattr", ["-c", temp]);
+        }
+        await file.sync();
+      } finally {
+        await file.close();
+      }
+      await rename(temp, target);
+      staged = false;
+    } catch {
+      // A failed optimization must not invalidate a successful sync or its original snapshot.
+    } finally {
+      if (staged) await rm(temp, { force: true }).catch(() => undefined);
+    }
   }
 
   async readSlice(

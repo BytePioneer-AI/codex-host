@@ -329,6 +329,7 @@ export class SessionInputShell implements SessionInput {
   private rev = 0;
   private pendingEditorUpdate = false;
   private pendingContent = false;
+  private pendingTriggerTrack = false;
   private noticeSeq = 0;
   private lastPublishedDraft: DraftSnapshot | undefined;
   private draftSnapshotCache: { revision: number; value: DraftSnapshot } | undefined;
@@ -398,6 +399,7 @@ export class SessionInputShell implements SessionInput {
       onUpdate: (prev, native) => this.onEditorUpdate(prev, native),
       onFlush: () => this.flushEditorUpdate(),
       onCompositionEnd: () => {
+        if (!this.pendingEditorUpdate && !this.pendingTriggerTrack) return;
         this.pendingEditorUpdate = true;
         this.flushEditorUpdate();
       },
@@ -449,7 +451,12 @@ export class SessionInputShell implements SessionInput {
       this.pendingContent = false;
       this.dispatchRun({ type: "draft-changed", draft: this.projection.clipboardText });
     }
-    if (!this.draftEditor.isComposing()) this.trackCurrentTriggers();
+    if (this.draftEditor.isComposing()) {
+      this.pendingTriggerTrack = true;
+    } else {
+      this.pendingTriggerTrack = false;
+      this.trackCurrentTriggers();
+    }
   }
 
   private trackCurrentTriggers(): void {

@@ -7,7 +7,6 @@ import type {
   ReferenceInsert,
 } from "../../contract/draft-editor.ts";
 import { codeFenceFor, inlineCodeSpan, serializeDocToMarkdown } from "./markdown-codec.ts";
-import { hasRichMarkdown } from "./schema.ts";
 
 export interface EditorProjection {
   readonly detectText: string;
@@ -15,6 +14,7 @@ export interface EditorProjection {
   readonly occurrences: readonly Occurrence[];
   readonly selection: EditSelection | null;
   readonly caret: number | null;
+  readonly rich: boolean;
 }
 
 export type ChipAttrs = ReferenceInsert & { occurrenceId: number; invalid: boolean };
@@ -204,100 +204,180 @@ export function forEachLeafBlock(
   });
 }
 
-function detectOffsetAtPos(doc: PMNode, targetPos: number, detectLength: number): number {
-  let result: number | null = null;
-  let lastDetectEnd = 0;
-
-  forEachLeafBlock(
-    doc,
-    ({ node, pos, contentStart, contentEnd, detectStart, detectEnd, contentDetectStart }) => {
-      if (node.isTextblock) {
-        if (targetPos < contentStart) {
-          result = targetPos <= pos ? lastDetectEnd : detectStart;
-          return false;
-        }
-        if (targetPos <= contentEnd) {
-          result =
-            node.type.spec.code === true
-              ? contentDetectStart + (targetPos - contentStart)
-              : textblockContentToDetect(node, contentStart, detectStart, targetPos);
-          return false;
-        }
-        lastDetectEnd = detectEnd;
-        return;
-      }
-      if (targetPos <= pos + node.nodeSize) {
-        result = detectStart;
-        return false;
-      }
-      lastDetectEnd = detectEnd;
-    },
-  );
-
-  return result ?? detectLength;
-}
-
 export function projectComposer({ doc, selection }: EditorState): EditorProjection {
+  const fromPos = selection.$from.pos;
+  const toPos = selection.$to.pos;
+  const emptySel = selection.empty;
   let detectText = "";
-  const rich = hasRichMarkdown(doc);
+  let rich = false;
   let plainClipboard = "";
   const plainOccurrences: Occurrence[] = [];
+  let blockIndex = 0;
+  let expectedTopLevelPos = 0;
+  let start: number | null = null;
+  let end: number | null = null;
+  let lastDetectEnd = 0;
 
-  forEachLeafBlock(doc, ({ node, index }) => {
-    if (index > 0) {
-      detectText += "\n";
-      if (!rich) plainClipboard += "\n";
-    }
-    if (!node.isTextblock) return;
-    const codeBlock = node.type.spec.code === true;
-    if (codeBlock) detectText += codeBlockOpening(node);
-    node.forEach((child) => {
-      if (child.type.name === "reference_chip") {
-        const chip = child.attrs as ChipAttrs;
-        if (!rich) {
-          plainOccurrences.push({
-            source: chip.source,
-            ref: chip.ref,
-            label: chip.label,
-            occurrenceId: chip.occurrenceId,
-            offset: plainClipboard.length,
-            length: chip.clipboardText.length,
-            clipboardText: chip.clipboardText,
-            ...(chip.appearance == null ? {} : { appearance: chip.appearance }),
-            ...(chip.invalid ? { invalid: true } : {}),
-          });
-          plainClipboard += chip.clipboardText;
-        }
-        detectText += "\uFFFC";
-      } else {
-        const text = child.text ?? "\n";
-        if (codeBlock) detectText += text;
-        else if (child.type.name === "hard_break") detectText += "\n";
-        else if (isCodeMarked(child)) detectText += inlineCodeSpan(text);
-        else detectText += text;
-        if (!rich) plainClipboard += text;
+  doc.descendants((node, pos) => {
+    if (node.isTextblock) {
+      if (blockIndex > 0) {
+        detectText += "\n";
+        if (!rich) plainClipboard += "\n";
       }
-    });
-    if (codeBlock) {
-      if (node.content.size) detectText += "\n";
-      detectText += codeBlockClosing(node);
+      if (!rich && (node.type.name !== "paragraph" || pos !== expectedTopLevelPos)) {
+        rich = true;
+        plainOccurrences.length = 0;
+        plainClipboard = "";
+      }
+      if (!rich) expectedTopLevelPos += node.nodeSize;
+
+      const detectStart = detectText.length;
+      const contentStart = pos + 1;
+      const contentEnd = contentStart + node.content.size;
+      const needStart = start === null && fromPos <= contentEnd;
+      const needEnd = !emptySel && end === null && toPos <= contentEnd;
+
+      if (needStart && fromPos < contentStart) {
+        start = fromPos <= pos ? lastDetectEnd : detectStart;
+      }
+      if (needEnd && toPos < contentStart) {
+        end = toPos <= pos ? lastDetectEnd : detectStart;
+      }
+
+      const codeBlock = node.type.spec.code === true;
+      const opening = codeBlock ? codeBlockOpening(node) : "";
+      if (codeBlock) detectText += opening;
+      const contentDetectStart = detectStart + opening.length;
+
+      if (codeBlock) {
+        if (needStart && start === null) {
+          start = contentDetectStart + (fromPos - contentStart);
+        }
+        if (needEnd && end === null) {
+          end = contentDetectStart + (toPos - contentStart);
+        }
+        node.forEach((child) => {
+          detectText += child.text ?? "\n";
+        });
+        if (node.content.size) detectText += "\n";
+        detectText += codeBlockClosing(node);
+      } else {
+        let contentOffset = 0;
+        node.forEach((child) => {
+          const childDetectStart = detectText.length;
+          const size = child.nodeSize;
+          if (!rich && child.marks.length > 0) {
+            rich = true;
+            plainOccurrences.length = 0;
+            plainClipboard = "";
+          }
+          let length: number;
+          let codeMarked = false;
+          if (child.type.name === "reference_chip") {
+            const chip = child.attrs as ChipAttrs;
+            if (!rich) {
+              plainOccurrences.push({
+                source: chip.source,
+                ref: chip.ref,
+                label: chip.label,
+                occurrenceId: chip.occurrenceId,
+                offset: plainClipboard.length,
+                length: chip.clipboardText.length,
+                clipboardText: chip.clipboardText,
+                ...(chip.appearance == null ? {} : { appearance: chip.appearance }),
+                ...(chip.invalid ? { invalid: true } : {}),
+              });
+              plainClipboard += chip.clipboardText;
+            }
+            detectText += "\uFFFC";
+            length = 1;
+          } else {
+            const text = child.text ?? "\n";
+            if (child.type.name === "hard_break") {
+              detectText += "\n";
+              length = 1;
+            } else if (isCodeMarked(child)) {
+              const span = inlineCodeSpan(text);
+              detectText += span;
+              length = span.length;
+              codeMarked = true;
+            } else {
+              detectText += text;
+              length = text.length;
+            }
+            if (!rich) plainClipboard += text;
+          }
+
+          if (needStart && start === null) {
+            const target = fromPos - contentStart;
+            if (target <= contentOffset) start = childDetectStart;
+            else if (target < contentOffset + size) {
+              start = codeMarked
+                ? childDetectStart + (length - size) / 2 + (target - contentOffset)
+                : childDetectStart + (target - contentOffset);
+            } else if (target === contentOffset + size) {
+              start = childDetectStart + length;
+            }
+          }
+          if (needEnd && end === null) {
+            const target = toPos - contentStart;
+            if (target <= contentOffset) end = childDetectStart;
+            else if (target < contentOffset + size) {
+              end = codeMarked
+                ? childDetectStart + (length - size) / 2 + (target - contentOffset)
+                : childDetectStart + (target - contentOffset);
+            } else if (target === contentOffset + size) {
+              end = childDetectStart + length;
+            }
+          }
+          contentOffset += size;
+        });
+        if (needStart && start === null) start = detectText.length;
+        if (needEnd && end === null) end = detectText.length;
+      }
+
+      lastDetectEnd = detectText.length;
+      blockIndex += 1;
+      return false;
     }
+    if (node.isBlock && node.isLeaf) {
+      if (blockIndex > 0) {
+        detectText += "\n";
+        if (!rich) plainClipboard += "\n";
+      }
+      if (!rich) {
+        rich = true;
+        plainOccurrences.length = 0;
+        plainClipboard = "";
+      }
+      const detectStart = detectText.length;
+      if (start === null && fromPos <= pos + node.nodeSize) start = detectStart;
+      if (!emptySel && end === null && toPos <= pos + node.nodeSize) end = detectStart;
+      lastDetectEnd = detectStart;
+      blockIndex += 1;
+      return false;
+    }
+    if (!rich && node.isBlock && node.type.name !== "paragraph") {
+      rich = true;
+      plainOccurrences.length = 0;
+      plainClipboard = "";
+    }
+    return true;
   });
 
   const serialized = rich ? serializeDocToMarkdown(doc) : null;
   const clipboardText = serialized ? serialized.text : plainClipboard;
   const occurrences = serialized ? serialized.occurrences : plainOccurrences;
-
-  const { $from, $to } = selection;
-  const start = detectOffsetAtPos(doc, $from.pos, detectText.length);
-  const end = detectOffsetAtPos(doc, $to.pos, detectText.length);
+  const finalStart = start ?? detectText.length;
+  const finalEnd = emptySel ? finalStart : (end ?? detectText.length);
 
   return {
     detectText,
     clipboardText,
     occurrences,
-    selection: { start, end },
-    caret: selection.empty ? start : null,
+    selection: { start: finalStart, end: finalEnd },
+    caret: emptySel ? finalStart : null,
+    rich,
   };
 }
 

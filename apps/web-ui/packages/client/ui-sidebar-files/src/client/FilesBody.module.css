@@ -430,6 +430,15 @@
 }
 
 @media (pointer: coarse) {
+  .header {
+    height: 46px;
+  }
+
+  .headerActions .tool {
+    width: 44px;
+    height: 44px;
+  }
+
   .filterTabs [role="tab"] {
     min-height: 44px;
   }

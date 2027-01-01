@@ -31,7 +31,7 @@ import {
   classifyFileType,
   type SegmentedTab,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { fileAddressFor } from "@deepseek-ai/dsh-util-workspace-path";
+import { fileAddressFor, isAbsoluteWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import type { WorkspaceDirectoryEntry } from "@deepseek-ai/dsh-api-workspace-files/types";
 import { childPath } from "./face.ts";
 import type { FilesInjected } from "./face.ts";
@@ -1361,6 +1361,11 @@ export function FilesBody({
               {state.autoRefresh ? <IconPauseOutlineRegular /> : <IconPlayOutlineRegular />}
             </button>
           </span>
+          {remoteHost == null &&
+            !sessionId.startsWith("web-remote:") &&
+            !sessionId.startsWith("remote-control:") &&
+            isAbsoluteWorkspacePath(state.root) &&
+            renderSlot("sidebar.right.tab.files.actions", { absolutePath: state.root })}
           <Tooltip
             label={t("reload")}
             shortcutKeys={tab.refreshShortcut?.keys}
@@ -1379,10 +1384,6 @@ export function FilesBody({
               <IconRefreshOutlineRegular />
             </button>
           </Tooltip>
-          {remoteHost == null &&
-            renderSlot("sidebar.right.tab.files.actions", {
-              absolutePath: state.root,
-            })}
         </div>
       </div>
 

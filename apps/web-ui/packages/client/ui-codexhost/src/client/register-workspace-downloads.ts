@@ -14,6 +14,7 @@ import {
   type LazyDocumentDownloadActionFace,
   type LazyDocumentOpenWithFace,
 } from "./LazyDocumentActions.tsx";
+import { OpenFolderButton, type OpenFolderFace } from "./OpenFolderButton.tsx";
 import { LazyDownloadTray, type LazyDownloadTrayFace } from "./LazyDownloadTray.tsx";
 import { LazyWorkspaceDownloadManager } from "./workspace-downloads-loader.ts";
 
@@ -78,6 +79,23 @@ export function registerWorkspaceDownloads(
       LazyDownloadTray,
     ),
   );
+  const openPath: LazyDocumentOpenWithFace["openPath"] = async ({ sessionId, ...request }) => {
+    await allowNativeForegroundHandoff();
+    return ctx.remote.session.openWorkspacePath({ sessionId: sessionId as SessionId, ...request });
+  };
+  ctx.slots.inject("sidebar.right.tab.files.actions", () =>
+    ctx.slots.register(
+      {
+        name: "sidebar.right.tab.files.actions",
+        id: "codexhost-open-folder",
+        locale: ns,
+        inject: (sessionId): OpenFolderFace => ({
+          revealFolder: (path) => openPath({ sessionId, path, action: "reveal" }),
+        }),
+      },
+      OpenFolderButton,
+    ),
+  );
   ctx.slots.inject("sidebar.right.tab.document.actions", () =>
     ctx.slots.register(
       {
@@ -88,13 +106,7 @@ export function registerWorkspaceDownloads(
           downloads,
           listApplications: (path, signal) =>
             ctx.remote.session.workspacePathApplications({ path }, signal),
-          openPath: async ({ sessionId, ...request }) => {
-            await allowNativeForegroundHandoff();
-            return ctx.remote.session.openWorkspacePath({
-              sessionId: sessionId as SessionId,
-              ...request,
-            });
-          },
+          openPath,
         }),
       },
       LazyDocumentOpenWith,

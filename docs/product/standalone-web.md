@@ -627,6 +627,7 @@ follow 使用与 control 相同的 `projection { sessionId, key, value, seq }` �
 
 ### 侧栏文件工作台与阅读协作
 
+- 在本地会话的「文件」面板中，点击刷新键左侧的「打开所在文件夹」，可在系统文件管理器里定位到面板顶部显示的目录。多目录项目默认定位到主目录，进入子目录标签后定位到该子目录。与聊天链接右键菜单一样，macOS 和 Windows 打开上一级并选中目录，Linux 仅打开上一级。远程会话不显示此按钮。
 - **Windows 本机项目的 Git 面板**：通过 `\\wsl.localhost\<发行版>\…` 或 `\\wsl$\<发行版>\…` 打开的目录使用该发行版默认用户的 Git、配置和凭据。发行版中需要安装 Git，调用失败时不会改用 Windows Git。普通盘符和其他网络共享仍使用 Windows Git。此行为仅适用于本机工作区，不改变远程会话的支持范围。
 - **多目录项目的 Git 仓库发现**：主目录的 Git 命令执行失败时直接报错。额外目录的 Git 命令执行失败或超时时，`codexhost/git/repos` 继续返回可用仓库，并在可选的 `rootErrors` 中保留失败目录、错误码和消息。直接查询失败目录时仍返回相应错误。
 - **三态筛选与受限搜索**：右侧边栏 `Files` 标签页提供 `All / Changed / This Turn` 切换。`Changed` 调用 `codexhost/git/status` 并保留 `repoRoot` 与会话工作区 `cwd` 对齐（兼容 `cwd` 位于仓库子目录或包含子仓库的场景），`This Turn` 读取 `codexhostTurnChanges` 最近一轮改动；即使通过目录导航切入子目录（`state.root != cwd`），树节点状态徽章、搜索跳转与 `@` 路径计算仍以 `cwd` 为基准。搜索框默认按工作区路径模糊匹配（远端 peer 不支持 `/search` 时回退到已加载目录树），`?` 前缀通过 `codexhost/workspaceFiles/searchContent` 执行有边界的全文检索，结果为空或部分返回时均保留超时与截断提示。

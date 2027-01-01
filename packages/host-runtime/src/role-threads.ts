@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   harnessModelRefSchema,
   harnessThinkingOptionIdSchema,
@@ -18,9 +19,15 @@ import {
 
 import { roleInsertion, type RoleInsertion } from "./codex-runtime/official-role-replay.js";
 
+const envelopeDigest = (envelope: string): string =>
+  createHash("sha256").update(envelope).digest("hex");
+
 export class RoleCompactionTracker {
   readonly #tokens = new Map<string, number>();
-  readonly #overrides = new Map<string, { readonly envelope: string; readonly fresh: boolean }>();
+  readonly #overrides = new Map<
+    string,
+    { readonly envelope: string; readonly fresh: boolean; readonly id: number }
+  >();
   /** Threads whose persisted override was confirmed sent even if disk cleanup is still pending. */
   readonly #deliveredOverrides = new Set<string>();
   readonly #pendingDesktopRoleOps = new Map<
@@ -28,9 +35,13 @@ export class RoleCompactionTracker {
     { readonly threadId: string; readonly token: number }
   >();
   readonly #pendingDesktopQueueReconciles = new Map<unknown, string>();
-  readonly #queuedDeliveries = new Map<string, Map<string, number>>();
+  readonly #queuedDeliveries = new Map<
+    string,
+    Map<string, { readonly token: number; readonly overrideId?: number | undefined }>
+  >();
   readonly #maxEntries: number;
   #nextToken = 0;
+  #nextOverrideId = 0;
   #onOverrideCleared: ((threadId: string) => void) | undefined;
 
   constructor(maxEntries = 1024) {
@@ -46,7 +57,7 @@ export class RoleCompactionTracker {
     this.#tokens.delete(threadId);
     this.#tokens.set(threadId, ++this.#nextToken);
     if (override !== undefined) {
-      this.#overrides.set(threadId, override);
+      this.#overrides.set(threadId, { ...override, id: ++this.#nextOverrideId });
       this.#deliveredOverrides.delete(threadId);
     }
     while (this.#tokens.size > this.#maxEntries) {
@@ -55,6 +66,7 @@ export class RoleCompactionTracker {
       this.#tokens.delete(oldest);
       this.#overrides.delete(oldest);
       this.#deliveredOverrides.delete(oldest);
+      this.#queuedDeliveries.delete(oldest);
     }
   }
 
@@ -62,7 +74,9 @@ export class RoleCompactionTracker {
     return this.#tokens.get(threadId) ?? 0;
   }
 
-  override(threadId: string): { readonly envelope: string; readonly fresh: boolean } | undefined {
+  override(
+    threadId: string,
+  ): { readonly envelope: string; readonly fresh: boolean; readonly id: number } | undefined {
     return this.#overrides.get(threadId);
   }
 
@@ -94,7 +108,7 @@ export class RoleCompactionTracker {
     if (hadOverride) this.#onOverrideCleared?.(threadId);
   }
 
-  noteQueuedDelivery(threadId: string, sha256: string, token: number): void {
+  noteQueuedDelivery(threadId: string, sha256: string, token: number, overrideId?: number): void {
     if (!threadId || !sha256 || token <= 0) return;
     let map = this.#queuedDeliveries.get(threadId);
     if (!map) {
@@ -102,7 +116,7 @@ export class RoleCompactionTracker {
       this.#queuedDeliveries.set(threadId, map);
     }
     map.delete(sha256);
-    map.set(sha256, token);
+    map.set(sha256, { token, ...(overrideId !== undefined ? { overrideId } : {}) });
     while (map.size > 32) {
       const oldest = map.keys().next().value;
       if (oldest === undefined) break;
@@ -110,13 +124,47 @@ export class RoleCompactionTracker {
     }
   }
 
-  confirmQueuedDelivery(threadId: string, sha256: string): boolean {
+  confirmQueuedDelivery(
+    threadId: string,
+    sha256: string,
+    envelopeSha256?: string,
+    repository?: Pick<
+      OfficialRoleRepositoryAccess,
+      "getOfficialRoleOverride" | "removeOfficialRoleOverride"
+    >,
+  ): boolean {
     const map = this.#queuedDeliveries.get(threadId);
-    const token = map?.get(sha256);
-    if (token === undefined) return false;
-    map!.delete(sha256);
-    if (map!.size === 0) this.#queuedDeliveries.delete(threadId);
-    this.clear(threadId, token);
+    const entry = map?.get(sha256);
+    if (entry !== undefined) {
+      map!.delete(sha256);
+      if (map!.size === 0) this.#queuedDeliveries.delete(threadId);
+      if (entry.overrideId !== undefined) {
+        if (this.#overrides.get(threadId)?.id !== entry.overrideId) return false;
+        this.clear(threadId);
+        return true;
+      }
+      if (this.#overrides.has(threadId)) return false;
+      const matched = this.#tokens.get(threadId) === entry.token;
+      this.clear(threadId, entry.token);
+      return matched;
+    }
+    if (!envelopeSha256) return false;
+    if (repository?.removeOfficialRoleOverride) {
+      bindSafeOverrideRemoval(this, (id) => repository.removeOfficialRoleOverride!(id));
+    }
+    const active = this.#overrides.get(threadId);
+    if (active !== undefined) {
+      if (envelopeDigest(active.envelope) !== envelopeSha256) return false;
+      this.clear(threadId);
+      return true;
+    }
+    if (this.#deliveredOverrides.has(threadId)) return false;
+    const persisted = repository?.getOfficialRoleOverride?.(threadId);
+    if (!persisted || envelopeDigest(persisted.envelope) !== envelopeSha256) return false;
+    this.#tokens.delete(threadId);
+    this.#queuedDeliveries.delete(threadId);
+    this.#deliveredOverrides.add(threadId);
+    this.#onOverrideCleared?.(threadId);
     return true;
   }
 
@@ -253,14 +301,17 @@ function prependRoleToTurnStartParams(
   if (textIndex === -1) {
     return {
       params: { ...params, input: [{ type: "text", text: envelope }, ...input] },
-      receipt: roleInsertion(envelope),
+      receipt: roleInsertion(envelope, undefined, envelope),
     };
   }
   const part = input[textIndex] as JsonObject;
   const updatedText = prependRoleToTurnText(part.text as string, envelope);
   if (updatedText === part.text) return null;
   input[textIndex] = { ...part, text: updatedText };
-  return { params: { ...params, input }, receipt: roleInsertion(updatedText, part.text as string) };
+  return {
+    params: { ...params, input },
+    receipt: roleInsertion(updatedText, part.text as string, envelope),
+  };
 }
 
 export async function resolveCompactedRoleEnvelope(
@@ -277,6 +328,7 @@ export interface PreparedOfficialRoleTurnStart {
   readonly receipt?: RoleInsertion;
   readonly threadId: string;
   readonly token: number;
+  readonly overrideId?: number | undefined;
   readonly params?: JsonObject | undefined;
 }
 
@@ -311,7 +363,10 @@ async function resolvePendingOfficialRoleEnvelope(input: {
   readonly removeOfficialOverride?: ((threadId: string) => Promise<void>) | undefined;
   readonly repository?: OfficialRoleRepositoryAccess | undefined;
   readonly roles?: { get(slug: string): Promise<AgentRole | null> } | undefined;
-}): Promise<{ readonly token: number; readonly envelope: string } | undefined> {
+}): Promise<
+  | { readonly token: number; readonly envelope: string; readonly overrideId?: number | undefined }
+  | undefined
+> {
   const { threadId, compactions } = input;
   const removeOverride =
     input.removeOfficialOverride ??
@@ -337,7 +392,7 @@ async function resolvePendingOfficialRoleEnvelope(input: {
       } else {
         compactions.mark(threadId, persisted);
         token = compactions.token(threadId);
-        override = persisted;
+        override = compactions.override(threadId);
       }
     }
   }
@@ -360,7 +415,7 @@ async function resolvePendingOfficialRoleEnvelope(input: {
     compactions.clear(threadId, token);
     return undefined;
   }
-  return { token, envelope };
+  return { token, envelope, ...(override !== undefined ? { overrideId: override.id } : {}) };
 }
 
 export interface OfficialQueueReplayInspect {
@@ -408,7 +463,12 @@ export async function prepareOfficialRoleTurnStart(input: {
   if (!resolved) return undefined;
   if (!Array.isArray(input.params.input)) return undefined;
   const injection = prependRoleToTurnStartParams(input.params, resolved.envelope);
-  return { threadId, token: resolved.token, ...injection };
+  return {
+    threadId,
+    token: resolved.token,
+    ...(resolved.overrideId !== undefined ? { overrideId: resolved.overrideId } : {}),
+    ...injection,
+  };
 }
 
 async function listAllOfficialQueuedSubmissions(
@@ -496,7 +556,12 @@ export async function syncQueuedOfficialTurnRole(input: {
       );
       if (!injection) continue;
       if (existingHash === injection.receipt.sha256) {
-        input.compactions.noteQueuedDelivery(input.threadId, existingHash, resolved.token);
+        input.compactions.noteQueuedDelivery(
+          input.threadId,
+          existingHash,
+          resolved.token,
+          resolved.overrideId,
+        );
         carrierToken = resolved.token;
         carrierSha256 = existingHash;
         continue;
@@ -505,6 +570,7 @@ export async function syncQueuedOfficialTurnRole(input: {
         input.threadId,
         injection.receipt.sha256,
         resolved.token,
+        resolved.overrideId,
       );
       const updated = await input.requestOfficial(
         "thread/queue/update",
@@ -602,6 +668,7 @@ export async function executeOfficialRoleRequest(input: {
       preparedRole.threadId,
       preparedRole.receipt.sha256,
       preparedRole.token,
+      preparedRole.overrideId,
     );
   }
   const sentParams = preparedRole?.params ?? params;
@@ -727,6 +794,7 @@ export async function prepareDesktopOfficialRoleFrame(input: {
         preparedRole.threadId,
         preparedRole.receipt.sha256,
         preparedRole.token,
+        preparedRole.overrideId,
       );
     }
   } else if (

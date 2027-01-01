@@ -571,6 +571,7 @@ export class RemoteSessions {
           if (entry && (!entry.online || entry.archived)) return;
           if (!entry && this.peerArchivedIds.get(hostId)?.has(threadId)) return;
           const expectedEpoch = entry?.epoch ?? host?.epoch ?? peer?.manifest?.epoch;
+          const startRoleRevision = this.peerDetailRevision;
           let snapshot: ClientThreadSnapshot;
           try {
             snapshot = await currentSource.host.realtime.snapshot(threadId, {
@@ -619,6 +620,7 @@ export class RemoteSessions {
               latestEntry,
               this.snapshotThreadRow(snapshot),
               ++this.peerDetailRevision,
+              startRoleRevision,
             );
             if (latestEntry.row.status.type !== "active") {
               delete latestEntry.peerInteractionsBootstrapped;

@@ -1888,8 +1888,8 @@ export class AppServerHost {
     const codexhostHome = codexhostDataDirectory(options.environment ?? process.env);
     owner.roleReplay ??= new OfficialRoleReplay(codexhostHome, (error) => this.#diagnose(error));
     this.#unsubscribeQueuedRoleReplay = owner.roleReplay.subscribeQueuedReceiptConsumed(
-      (threadId, sha256) => {
-        this.#roleCompactions.confirmQueuedDelivery(threadId, sha256);
+      (id, sha, env) => {
+        this.#roleCompactions.confirmQueuedDelivery(id, sha, env, this.#repository);
       },
     );
     ({

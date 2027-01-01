@@ -238,8 +238,7 @@ export class ChSessions {
   private controlsGeneration = 0;
   private readonly controlsLoadedGeneration = new WeakMap<ChThreadHistory, number>();
   private readonly handoffs = new Map<string, ThreadHandoffMetadata | null>();
-  private readonly roleSnapshots = new Map<string, ThreadRoleSnapshot>();
-  private readonly roles = threadRole.sync(this.roleSnapshots, () => [this.rows, this.threads]);
+  private readonly roles = threadRole.sync(() => [this.rows, this.threads, this.events]);
   /** Latest confirmed Thread configuration, so initial views project modelSelection without waiting for Harness discovery. */
   private readonly ownerConfigurations = new Map<string, OwnerConfigurationSnapshot>();
   /** Loaded rows accumulate across partial official pages; drafts are not Host Threads. */
@@ -918,6 +917,7 @@ export class ChSessions {
     cursor: string | undefined,
     { workspaceId, scope }: WorkspaceCatalog,
   ): Promise<CatalogRefresh | undefined> {
+    const roleRevs = this.roles.snap();
     const [{ page }] = await Promise.all([
       readSessionPage(this.host, timing, includeArchived, cursor, async () => [], scope),
       timing.measure("thread_tree", () => this.tree.refresh()),
@@ -971,6 +971,7 @@ export class ChSessions {
       return thread;
     });
     if (this.closed || !this.workspaces.get(workspaceId)) return;
+    this.roles.merge(rows, roleRevs);
     for (const [id, row] of members) {
       if (deletedIds.has(id)) {
         members.delete(id);
@@ -1027,6 +1028,7 @@ export class ChSessions {
     const startEpoch = this.hostEpoch;
     const startCatalogMutationSeq = this.catalogMutationSeq;
     const startWorkspaceRevision = this.workspaceRevision;
+    const roleRevs = this.roles.snap();
     const known = new Set(this.rows.keys());
     let sectionFailure: CatalogRefresh["sectionFailure"];
     let sectionsUnsupported = false;
@@ -1146,6 +1148,7 @@ export class ChSessions {
       const row = rows.get(id);
       if (row) row.projectId = projectId;
     }
+    this.roles.merge(rows, roleRevs);
     const previousRows = this.rows;
     this.threads.replaceHarnesses(ownership);
     this.rows = rows;
@@ -1410,7 +1413,7 @@ export class ChSessions {
       row.canAcceptDirectInput !== false,
       row.codexhostImportSource ?? null,
       this.threads.harnessId(row.id),
-      threadRole.of(row, this.roleSnapshots),
+      this.roles.of(row),
       threadSidebar.effective(row, this.hiddenGroupVisibilityProvider?.()) ?? null,
     ]);
   }
@@ -1423,17 +1426,13 @@ export class ChSessions {
         (descendantCounts ?? this.computeDescendantCounts()).get(row.id) ?? 0,
       archiveForkParent: this.archiveForkParent(row),
       codexhostImportSource: row.codexhostImportSource ?? null,
-      roleSnapshot: threadRole.of(row, this.roleSnapshots),
+      roleSnapshot: this.roles.of(row),
       activeFlags: activeFlagsOf(row.status),
     };
   }
   private publishDroppedCatalog(row: ChThread, counts?: ReadonlyMap<string, number>) {
-    return threadRole.publishDropped(
-      row.id,
-      this.threads.reserveDroppedProjectionSeq(row.id),
-      this.catalogProjections(row, counts),
-      this.controls,
-    );
+    const p = this.catalogProjections(row, counts);
+    return threadRole.publishDropped(row.id, this.threads, p, this.controls);
   }
   private async publishCatalogChanges(
     timing: SessionListTiming,
@@ -1510,7 +1509,7 @@ export class ChSessions {
       for (const id of before.keys())
         if (!this.rows.has(id)) {
           this.handoffs.delete(id);
-          this.roleSnapshots.delete(id);
+          this.roles.delete(id);
           this.ownerConfigurations.delete(id);
           this.events.emit("api-session/removed", id);
         }
@@ -2023,7 +2022,7 @@ export class ChSessions {
       title: threadListTitle(row),
       codexhostHandoffTarget: this.tree.continuation(row.id),
       codexhostImportSource: row.codexhostImportSource ?? null,
-      roleSnapshot: threadRole.of(row, this.roleSnapshots),
+      roleSnapshot: this.roles.of(row),
       activeFlags: activeFlagsOf(row.status),
       harnessIdentity: { id: harnessId, name: await this.catalog.name(harnessId) },
       worktreeInfo: await readSessionWorktreeInfo(row.cwd),
@@ -2903,7 +2902,7 @@ export class ChSessions {
     this.interactions?.clearSession(id);
     if (this.rows.delete(id)) this.workspaceRevision++;
     this.handoffs.delete(id);
-    this.roleSnapshots.delete(id);
+    this.roles.delete(id);
     this.ownerConfigurations.delete(id);
     this.threads.delete(id);
     this.tree.forget(id);
@@ -5205,8 +5204,8 @@ export class ChSessions {
         this.publishedCatalog.set(r.id, this.catalogKey(r.updated));
       if (r.dropped) this.publishDroppedCatalog(r.updated);
     }
-    const onError = () => void this.refresh().catch(() => undefined);
-    return threadRole.emitSummary(r.target, (t) => this.summary(t), this.events, onError);
+    const refresh = () => this.refresh();
+    return this.roles.emit(r.target, (t) => this.summary(t), refresh);
   }
   async importRecent(_limit: number): Promise<number> {
     throw new RpcError("host/import-explicit", "CH imports must be explicitly selected.");

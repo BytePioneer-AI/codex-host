@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MappingStore } from "@codexhost/mapping-store";
 import {
@@ -499,8 +499,8 @@ describe("in-place thread role switching (#3445)", () => {
       [ARCHITECT.slug, ARCHITECT],
     ]);
     const compactions = new RoleCompactionTracker();
-    const unsubConsumed = replay.subscribeQueuedReceiptConsumed((id, sha256) => {
-      compactions.confirmQueuedDelivery(id, sha256);
+    const unsubConsumed = replay.subscribeQueuedReceiptConsumed((id, sha256, envelopeSha256) => {
+      compactions.confirmQueuedDelivery(id, sha256, envelopeSha256, repository);
     });
     // Native Codex queue mock storing raw (unstripped) items just like Codex.
     const nativeQueue: Array<{ id: string; input: Array<{ type: string; text: string }> }> = [];
@@ -795,5 +795,210 @@ describe("in-place thread role switching (#3445)", () => {
     expect(await runSet(null)).toEqual({ ok: true, roleSnapshot: null });
     expect(persistedOverride?.envelope).toBe(roleClearInstructions());
     expect(persistedOverride?.fresh).toBe(false);
+  });
+
+  it("confirms queued role delivery across mid-queue compaction and clears replay tracking for subsequent busy queues", async () => {
+    const dir = await makeTempDir();
+    const store = new MappingStore({ directory: dir });
+    await store.initialize();
+    const repository = new ExternalThreadRepository(store);
+    const replay = new OfficialRoleReplay(dir, () => undefined);
+    const compactions = new RoleCompactionTracker();
+    const threadId = "thr_queue_compact_confirm";
+    const roleMap = new Map<string, AgentRole>([[REVIEWER.slug, REVIEWER]]);
+    const unsub = replay.subscribeQueuedReceiptConsumed((id, sha, env) => {
+      compactions.confirmQueuedDelivery(id, sha, env, repository);
+    });
+    const nativeQueue: Array<{ id: string; input: Array<{ type: string; text: string }> }> = [];
+    const runOfficial = async (
+      method: string,
+      params: Record<string, unknown>,
+      _b?: () => void,
+      _id?: (id: string) => void,
+      receipt?: Parameters<OfficialRoleReplay["response"]>[3],
+    ) => {
+      let resp: Record<string, unknown> = { result: {} };
+      if (method === "thread/queue/add") {
+        const item = {
+          id: `q-${nativeQueue.length + 1}`,
+          input: structuredClone(params.input) as Array<{ type: string; text: string }>,
+        };
+        nativeQueue.push(item);
+        resp = { result: { queuedSubmission: structuredClone(item) } };
+      } else if (method === "thread/queue/list") {
+        resp = { result: { data: structuredClone(nativeQueue) } };
+      } else if (method === "thread/queue/update") {
+        const target = nativeQueue.find((e) => e.id === params.queuedSubmissionId);
+        if (target) {
+          target.input = structuredClone(params.input) as Array<{ type: string; text: string }>;
+          resp = { result: { queuedSubmission: structuredClone(target) } };
+        }
+      }
+      await replay.response(method, params as never, resp as never, receipt);
+      return resp as never;
+    };
+    const setter = createHostThreadRoleSetter({
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      repository,
+      liveExternal: new Map(),
+      compactions,
+      onUpdated: () => undefined,
+    });
+
+    // 1. Set Reviewer (fresh: true), enqueue Q1, then compact BEFORE Q1 executes.
+    await setter({ threadId, roleSlug: REVIEWER.slug });
+    await executeOfficialRoleRequest({
+      method: "thread/queue/add",
+      params: { threadId, input: [{ type: "text", text: "Queued before compaction" }] },
+      options: null,
+      compactions,
+      repository,
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      replay,
+      request: runOfficial,
+    });
+    expect(replay.hasQueuedEnvelope(threadId)).toBe(true);
+    compactions.mark(threadId); // thread/compacted bumps token while keeping the same override
+
+    // 2. Q1 auto-executes: delivery MUST confirm despite compaction bump, AND clear queued tracking.
+    const rawQ1 = nativeQueue.shift()!.input[0]!.text;
+    const turnParams = {
+      threadId,
+      turn: {
+        id: "turn-after-compact",
+        items: [{ type: "userMessage", content: [{ type: "text", text: rawQ1 }] }],
+      },
+    };
+    expect(await replay.notification("turn/started", turnParams as never, () => undefined)).toBe(
+      true,
+    );
+    expect(turnParams.turn.items[0]?.content[0]?.text).toBe("Queued before compaction");
+    expect(compactions.token(threadId)).toBe(0);
+    expect(compactions.override(threadId)).toBeUndefined();
+    expect(replay.hasQueuedEnvelope(threadId)).toBe(false);
+    await vi.waitFor(() => {
+      expect(repository.getOfficialRoleOverride(threadId)).toBeUndefined();
+    });
+
+    // 3. After another compaction on a busy thread, a new queued message MUST receive Reviewer instructions.
+    compactions.mark(threadId);
+    await executeOfficialRoleRequest({
+      method: "thread/queue/add",
+      params: { threadId, input: [{ type: "text", text: "Queued after second compaction" }] },
+      options: null,
+      compactions,
+      repository,
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      replay,
+      request: runOfficial,
+    });
+    expect(nativeQueue[0]?.input[0]?.text).toContain(roleInstructions(REVIEWER));
+
+    // 4. Clearing the role MUST emit a clear envelope because Reviewer was already delivered in step 2.
+    await setter({ threadId, roleSlug: null });
+    expect(repository.getOfficialRoleOverride(threadId)?.envelope).toBe(roleClearInstructions());
+    expect(repository.getOfficialRoleOverride(threadId)?.fresh).toBe(false);
+
+    unsub();
+    await store.close();
+  });
+
+  it("confirms queued delivery after host reconstruction via persisted receipt envelope hash without clearing a newer override", async () => {
+    const dir = await makeTempDir();
+    const store1 = new MappingStore({ directory: dir });
+    await store1.initialize();
+    const repo1 = new ExternalThreadRepository(store1);
+    const replay1 = new OfficialRoleReplay(dir, () => undefined);
+    const compactions1 = new RoleCompactionTracker();
+    const threadId = "thr_queue_rebuild";
+    const roleMap = new Map<string, AgentRole>([
+      [REVIEWER.slug, REVIEWER],
+      [ARCHITECT.slug, ARCHITECT],
+    ]);
+    let rawQueuedText = "";
+    const setter1 = createHostThreadRoleSetter({
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      repository: repo1,
+      liveExternal: new Map(),
+      compactions: compactions1,
+      onUpdated: () => undefined,
+    });
+    await setter1({ threadId, roleSlug: REVIEWER.slug });
+    await executeOfficialRoleRequest({
+      method: "thread/queue/add",
+      params: { threadId, input: [{ type: "text", text: "Surviving queued msg" }] },
+      options: null,
+      compactions: compactions1,
+      repository: repo1,
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      replay: replay1,
+      request: async (method, params, _b, _id, receipt) => {
+        rawQueuedText = ((params.input as Array<{ text: string }>)[0]?.text ?? "") as string;
+        const resp = {
+          result: { queuedSubmission: { id: "q-1", input: structuredClone(params.input) } },
+        };
+        await replay1.response(method, params, resp as never, receipt);
+        return resp as never;
+      },
+    });
+    await store1.close();
+
+    // Simulate Host reconstruction with fresh in-memory tracker & replay reading persisted disk state.
+    const store2 = new MappingStore({ directory: dir });
+    await store2.initialize();
+    const repo2 = new ExternalThreadRepository(store2);
+    const replay2 = new OfficialRoleReplay(dir, () => undefined);
+    const compactions2 = new RoleCompactionTracker();
+    let confirmedCount = 0;
+    const unsub = replay2.subscribeQueuedReceiptConsumed((id, sha, env) => {
+      if (compactions2.confirmQueuedDelivery(id, sha, env, repo2)) confirmedCount += 1;
+    });
+
+    const autoTurn = {
+      threadId,
+      turn: {
+        id: "turn-after-rebuild",
+        items: [{ type: "userMessage", content: [{ type: "text", text: rawQueuedText }] }],
+      },
+    };
+    expect(await replay2.notification("turn/started", autoTurn as never, () => undefined)).toBe(
+      true,
+    );
+    expect(autoTurn.turn.items[0]?.content[0]?.text).toBe("Surviving queued msg");
+    expect(confirmedCount).toBe(1);
+    await vi.waitFor(() => {
+      expect(repo2.getOfficialRoleOverride(threadId)).toBeUndefined();
+    });
+
+    // Subsequent role clear MUST generate a clear envelope (Reviewer was delivered!).
+    const setter2 = createHostThreadRoleSetter({
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      repository: repo2,
+      liveExternal: new Map(),
+      compactions: compactions2,
+      onUpdated: () => undefined,
+    });
+    await setter2({ threadId, roleSlug: null });
+    expect(repo2.getOfficialRoleOverride(threadId)?.envelope).toBe(roleClearInstructions());
+
+    // Negative check: a stale receipt from Reviewer MUST NOT clear a newer Architect override.
+    await setter2({ threadId, roleSlug: ARCHITECT.slug });
+    const staleTurn = {
+      threadId,
+      turn: {
+        id: "turn-stale-reviewer",
+        items: [{ type: "userMessage", content: [{ type: "text", text: rawQueuedText }] }],
+      },
+    };
+    expect(await replay2.notification("turn/started", staleTurn as never, () => undefined)).toBe(
+      true,
+    );
+    expect(confirmedCount).toBe(1);
+    expect(repo2.getOfficialRoleOverride(threadId)?.envelope).toBe(
+      roleSwitchInstructions(ARCHITECT),
+    );
+
+    unsub();
+    await store2.close();
   });
 });

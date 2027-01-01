@@ -1058,4 +1058,62 @@ it("bypasses RemoteSessions generic route so codexhost/roles/setThread reaches W
   assert.equal(inspectedPeerEntry.roleCleared, true);
   assert.equal(inspectView.thread.roleSnapshot, undefined);
   assert.equal(inspectViewProj.at(-1)?.value, null);
+
+  // Local inspection confirming a DIFFERENT role (A -> B) updates active view & projection immediately,
+  // while an omitted field (`undefined`) still preserves the active view's role.
+  const ROLE_B: ThreadRoleSnapshot = { ...SNAPSHOT, slug: "architect", name: "Architect" };
+  const switchMap = new Map<string, ThreadRoleSnapshot>([["thr-switch", SNAPSHOT]]);
+  const switchRows = new Map<string, { id: string; roleSnapshot?: ThreadRoleSnapshot }>([
+    ["thr-switch", { id: "thr-switch", roleSnapshot: SNAPSHOT }],
+  ]);
+  const switchProj: Array<{ key: string; value: unknown }> = [];
+  const switchView = {
+    thread: { id: "thr-switch", roleSnapshot: SNAPSHOT } as {
+      id: string;
+      roleSnapshot?: ThreadRoleSnapshot;
+    },
+    log: { setProjection: (key: string, value: unknown) => switchProj.push({ key, value }) },
+  };
+  const revBeforeInspect = threadRole.revision("thr-switch", switchMap);
+  threadRole.syncInspected(
+    "thr-switch",
+    { roleSnapshot: ROLE_B },
+    switchMap,
+    switchRows as never,
+    { view: (id) => (id === "thr-switch" ? (switchView as never) : undefined) },
+    revBeforeInspect,
+  );
+  assert.equal(switchMap.get("thr-switch")?.slug, ROLE_B.slug);
+  assert.equal(switchRows.get("thr-switch")?.roleSnapshot?.slug, ROLE_B.slug);
+  assert.equal(switchView.thread.roleSnapshot?.slug, ROLE_B.slug);
+  assert.equal((switchProj.at(-1)?.value as ThreadRoleSnapshot | null)?.slug, ROLE_B.slug);
+  threadRole.syncInspected(
+    "thr-switch",
+    { roleSnapshot: undefined },
+    switchMap,
+    switchRows as never,
+    { view: (id) => (id === "thr-switch" ? (switchView as never) : undefined) },
+    revBeforeInspect,
+  );
+  assert.equal(switchView.thread.roleSnapshot?.slug, ROLE_B.slug);
+
+  // Catalog refresh merge preserves confirmed role clear/switch made while the catalog read was in flight.
+  const catRows = new Map<string, { id: string; roleSnapshot?: ThreadRoleSnapshot }>([
+    ["thr-clear", { id: "thr-clear", roleSnapshot: SNAPSHOT }],
+    ["thr-move", { id: "thr-move", roleSnapshot: SNAPSHOT }],
+  ]);
+  const catRoleSync = threadRole.sync(() => [catRows as never, { view: () => undefined }]);
+  const startRevs = catRoleSync.snap();
+  // User confirms clear on thr-clear and switch to ROLE_B on thr-move while catalog refresh is in flight.
+  catRoleSync.apply("thr-clear", null);
+  catRoleSync.apply("thr-move", ROLE_B);
+  // Stale catalog rows arrive with SNAPSHOT on both threads -> merge must restore clear and ROLE_B.
+  const freshStaleRows = new Map<string, { id: string; roleSnapshot?: ThreadRoleSnapshot }>([
+    ["thr-clear", { id: "thr-clear", roleSnapshot: SNAPSHOT }],
+    ["thr-move", { id: "thr-move", roleSnapshot: SNAPSHOT }],
+  ]);
+  catRoleSync.merge(freshStaleRows as never, startRevs);
+  assert.equal(freshStaleRows.get("thr-clear")?.roleSnapshot, undefined);
+  assert.equal(catRoleSync.of(freshStaleRows.get("thr-clear") as never), null);
+  assert.equal(freshStaleRows.get("thr-move")?.roleSnapshot?.slug, ROLE_B.slug);
 });

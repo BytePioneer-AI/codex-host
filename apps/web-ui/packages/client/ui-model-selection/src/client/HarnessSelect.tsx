@@ -191,30 +191,40 @@ export function HarnessSelect({
     ],
   );
 
+  const showRoleGroup = roleRows.length > 0 || (canSwitchSessionRole && roleSnapshot !== null);
+  const hasSecondaryContent =
+    layout.showSameHarnessHandoff || layout.main.length > 0 || layout.more.length > 0;
+  const hasHarnessColumnContent =
+    layout.main.length > 0 ||
+    layout.more.length > 0 ||
+    (boundHandoffEnabled && (layout.boundEntry !== undefined || layout.showSameHarnessHandoff));
+  const twoColumn = showRoleGroup && hasHarnessColumnContent;
+
+  const boundHint: Extract<MenuEntry, { type: "label" }> | null =
+    boundHarnessId === null
+      ? null
+      : boundHandoffEnabled
+        ? {
+            type: "label",
+            id:
+              handoffStatus === "ready"
+                ? "bound-handoff"
+                : handoffStatus === "pending"
+                  ? "bound-pending"
+                  : "bound-unavailable",
+            text:
+              handoffStatus === "ready"
+                ? t("harness.handoffHint")
+                : handoffStatus === "pending"
+                  ? t("harness.handoffWaitTurn")
+                  : t("harness.handoffNoContext"),
+          }
+        : iconHost?.isRemoteSession === true
+          ? { type: "label", id: "bound-remote", text: t("harness.boundRemote") }
+          : { type: "label", id: "bound", text: t("harness.bound") };
+
   const footer: MenuEntry[] = [];
-  if (boundHarnessId !== null) {
-    if (boundHandoffEnabled) {
-      footer.push({
-        type: "label",
-        id:
-          handoffStatus === "ready"
-            ? "bound-handoff"
-            : handoffStatus === "pending"
-              ? "bound-pending"
-              : "bound-unavailable",
-        text:
-          handoffStatus === "ready"
-            ? t("harness.handoffHint")
-            : handoffStatus === "pending"
-              ? t("harness.handoffWaitTurn")
-              : t("harness.handoffNoContext"),
-      });
-    } else if (iconHost?.isRemoteSession === true) {
-      footer.push({ type: "label", id: "bound-remote", text: t("harness.boundRemote") });
-    } else {
-      footer.push({ type: "label", id: "bound", text: t("harness.bound") });
-    }
-  }
+  if (boundHint !== null && !twoColumn) footer.push(boundHint);
   if (state.status === "loading")
     footer.push({ type: "label", id: "loading", text: t("trigger.loading") });
   if (state.error !== null) footer.push({ type: "label", id: "error", text: state.error });
@@ -488,14 +498,6 @@ export function HarnessSelect({
     );
 
   const rowMode: "draft" | "handoff" = boundHandoffEnabled ? "handoff" : "draft";
-  const showRoleGroup = roleRows.length > 0 || (canSwitchSessionRole && roleSnapshot !== null);
-  const hasSecondaryContent =
-    layout.showSameHarnessHandoff || layout.main.length > 0 || layout.more.length > 0;
-  const hasHarnessColumnContent =
-    layout.main.length > 0 ||
-    layout.more.length > 0 ||
-    (boundHandoffEnabled && (layout.boundEntry !== undefined || layout.showSameHarnessHandoff));
-  const twoColumn = showRoleGroup && hasHarnessColumnContent;
   const hasHandoffTarget =
     layout.showSameHarnessHandoff ||
     layout.main.some((entry) => entry.kind === "ready" && entry.hasModels) ||
@@ -639,17 +641,10 @@ export function HarnessSelect({
   };
 
   const roleListContent = (
-    <>
-      <div className={css.group}>
-        {canSwitchSessionRole && renderClearRoleRow()}
-        {roleRows.map(renderRoleRow)}
-      </div>
-      {canSwitchSessionRole && (
-        <div className={css.sectionLabel} role="presentation">
-          {t("roles.inSessionHint")}
-        </div>
-      )}
-    </>
+    <div className={css.group}>
+      {canSwitchSessionRole && renderClearRoleRow()}
+      {roleRows.map(renderRoleRow)}
+    </div>
   );
 
   const boundHarnessBody = (
@@ -769,6 +764,15 @@ export function HarnessSelect({
                   {roleListContent}
                 </SlidingListHighlight>
               </div>
+              {canSwitchSessionRole && (
+                <div
+                  className={`${css.sectionLabel} ${css.columnFooter}`}
+                  role="presentation"
+                  data-role-hint=""
+                >
+                  {t("roles.inSessionHint")}
+                </div>
+              )}
             </div>
             <div className={`${css.column} ${css.harnessColumn}`}>
               <div
@@ -792,6 +796,15 @@ export function HarnessSelect({
                   {boundHandoffEnabled ? boundHarnessBody : harnessListContent}
                 </SlidingListHighlight>
               </div>
+              {boundHint !== null && (
+                <div
+                  className={`${css.sectionLabel} ${css.columnFooter}`}
+                  role="presentation"
+                  data-harness-hint={boundHint.id}
+                >
+                  {boundHint.text}
+                </div>
+              )}
             </div>
           </div>
         ) : (
@@ -802,6 +815,11 @@ export function HarnessSelect({
                   {t("roles.section")}
                 </div>
                 {roleListContent}
+                {canSwitchSessionRole && (
+                  <div className={css.sectionLabel} role="presentation">
+                    {t("roles.inSessionHint")}
+                  </div>
+                )}
                 {(hasHarnessColumnContent || openConnections !== undefined) && (
                   <div className={css.separator} role="separator" />
                 )}

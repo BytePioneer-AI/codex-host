@@ -12,11 +12,12 @@ export interface RoleInsertion {
   length: number;
   sha256: string;
   standalone: boolean;
+  envelopeSha256?: string | undefined;
 }
 
 // Only the Host that changed the outgoing input can create this receipt. Hash the
 // entire affected text block so a different message quoting the same Role survives.
-export function roleInsertion(sent: string, original?: string): RoleInsertion {
+export function roleInsertion(sent: string, original?: string, envelope?: string): RoleInsertion {
   const before = original ?? "";
   let offset = 0;
   while (offset < before.length && sent[offset] === before[offset]) offset++;
@@ -25,6 +26,7 @@ export function roleInsertion(sent: string, original?: string): RoleInsertion {
     length: sent.length - before.length,
     sha256: digest(sent),
     standalone: original === undefined,
+    ...(envelope !== undefined ? { envelopeSha256: digest(envelope) } : {}),
   };
 }
 
@@ -32,14 +34,18 @@ export function roleInsertion(sent: string, original?: string): RoleInsertion {
 export class OfficialRoleReplay {
   readonly #queuedReceipts = new Map<string, RoleInsertion>();
   readonly #queuedSubmissionHashes = new Map<string, Map<string, string>>();
-  readonly #queuedConsumedListeners = new Set<(threadId: string, sha256: string) => void>();
+  readonly #queuedConsumedListeners = new Set<
+    (threadId: string, sha256: string, envelopeSha256?: string) => void
+  >();
 
   constructor(
     private readonly home: string,
     private readonly diagnose: (error: unknown) => void,
   ) {}
 
-  subscribeQueuedReceiptConsumed(listener: (threadId: string, sha256: string) => void): () => void {
+  subscribeQueuedReceiptConsumed(
+    listener: (threadId: string, sha256: string, envelopeSha256?: string) => void,
+  ): () => void {
     this.#queuedConsumedListeners.add(listener);
     return () => {
       this.#queuedConsumedListeners.delete(listener);
@@ -73,10 +79,22 @@ export class OfficialRoleReplay {
     entries.set(submissionId, hash);
   }
 
-  #notifyQueuedReceiptConsumed(threadId: string, sha256: string): void {
+  #clearQueuedSubmissionHash(threadId: string, sha256: string): void {
+    const entries = this.#queuedSubmissionHashes.get(threadId);
+    if (!entries) return;
+    for (const [submissionId, hash] of entries) {
+      if (hash === sha256) {
+        entries.delete(submissionId);
+        break;
+      }
+    }
+    if (entries.size === 0) this.#queuedSubmissionHashes.delete(threadId);
+  }
+
+  #notifyQueuedReceiptConsumed(threadId: string, sha256: string, envelopeSha256?: string): void {
     for (const listener of this.#queuedConsumedListeners) {
       try {
-        listener(threadId, sha256);
+        listener(threadId, sha256, envelopeSha256);
       } catch (error) {
         this.diagnose(error);
       }
@@ -143,7 +161,8 @@ export class OfficialRoleReplay {
         Number.isSafeInteger(data.length) &&
         data.length > 0 &&
         typeof data.sha256 === "string" &&
-        typeof data.standalone === "boolean"
+        typeof data.standalone === "boolean" &&
+        (data.envelopeSha256 === undefined || typeof data.envelopeSha256 === "string")
       )
         return data;
     } catch (error) {
@@ -223,7 +242,8 @@ export class OfficialRoleReplay {
       if (queued) {
         receipt = queued;
         await this.save(threadId, turnId, queued);
-        this.#notifyQueuedReceiptConsumed(threadId, queued.sha256);
+        this.#clearQueuedSubmissionHash(threadId, queued.sha256);
+        this.#notifyQueuedReceiptConsumed(threadId, queued.sha256, queued.envelopeSha256);
       }
     }
     if (!receipt || hash !== receipt.sha256 || receipt.offset + receipt.length > part.text.length)

@@ -64,7 +64,7 @@ export function syncInspected(
       rows.set(resolved, { ...existing, roleSnapshot: inspection.roleSnapshot });
     }
     const view = threads.view(resolved);
-    if (view && !threadRoleSnapshotSchema.safeParse(view.thread.roleSnapshot).success) {
+    if (view) {
       view.thread.roleSnapshot = inspection.roleSnapshot;
       view.log.setProjection("roleSnapshot", inspection.roleSnapshot);
     }
@@ -178,12 +178,40 @@ export function syncAssignedThreadRole(
   }
 }
 
-export function sync(
+export function mergeCatalogRoles(
+  rows: ReadonlyMap<string, ChThread>,
   roleSnapshots: Map<string, ThreadRoleSnapshot>,
-  getState: () => readonly [Map<string, ChThread>, RoleViewLookup],
+  startRevisions: ReadonlyMap<string, number>,
+): void {
+  for (const [id, currentRev] of revisionsFor(roleSnapshots)) {
+    if ((startRevisions.get(id) ?? 0) === currentRev) continue;
+    const row = rows.get(id);
+    if (!row) continue;
+    const confirmed = roleSnapshots.get(id);
+    if (confirmed) row.roleSnapshot = confirmed;
+    else delete row.roleSnapshot;
+  }
+}
+
+export function sync(
+  getState: () => readonly [
+    Map<string, ChThread>,
+    RoleViewLookup,
+    { emit(event: "api-session/added", payload: unknown): void }?,
+  ],
 ) {
+  const roleSnapshots = new Map<string, ThreadRoleSnapshot>();
   return {
+    of: (row: ChThread) => of(row, roleSnapshots),
+    delete: (id: string) => {
+      roleSnapshots.delete(id);
+      revisionsFor(roleSnapshots).delete(id);
+    },
     rev: (id: string) => revision(id, roleSnapshots),
+    snap: () => new Map(revisionsFor(roleSnapshots)),
+    merge: (rows: ReadonlyMap<string, ChThread>, startRevs: ReadonlyMap<string, number>) => {
+      mergeCatalogRoles(rows, roleSnapshots, startRevs);
+    },
     inspect: (
       resolved: string,
       inspection: { readonly roleSnapshot?: ThreadRoleSnapshot | null | undefined },
@@ -209,15 +237,26 @@ export function sync(
       const [rows, threads] = getState();
       return apply(id, snapshot, roleSnapshots, rows, threads);
     },
+    emit: (
+      target: ChThread | undefined,
+      summary: (target: ChThread) => Promise<unknown>,
+      refresh: () => Promise<unknown>,
+    ) => {
+      const [, , events] = getState();
+      return events
+        ? emitSummary(target, summary, events, () => void refresh().catch(() => undefined))
+        : Promise.resolve();
+    },
   };
 }
 
 export function publishDropped(
   sessionId: string,
-  seq: number | undefined,
+  threads: { reserveDroppedProjectionSeq(id: string): number | undefined },
   projections: Record<string, unknown>,
   controls: ReadonlySet<{ push(frame: Record<string, unknown>): void }>,
 ): number | undefined {
+  const seq = threads.reserveDroppedProjectionSeq(sessionId);
   if (seq === undefined) return undefined;
   for (const [key, value] of Object.entries(projections)) {
     for (const sink of controls) sink.push({ type: "projection", sessionId, key, value, seq });

@@ -1,6 +1,6 @@
 import { LOCAL_CREDENTIAL } from "./auth.ts";
 import type { PeerHostClient } from "./peer-host-client.ts";
-import type { PeerRecord } from "./peer-host-store.ts";
+import { isSshPeerRecord, type PeerRecord } from "./peer-host-store.ts";
 import { RpcError, type RpcContext } from "./transport.ts";
 
 export function requireLocalPeerAdmin(ctx: RpcContext): void {
@@ -58,7 +58,13 @@ export function syncPeerNotificationGrants(clients: readonly PeerHostClient[]): 
   for (const client of clients) {
     const { record, manifest } = client;
     if (record.extensionNotifications && manifest && manifest.nodeId !== record.nodeId) {
-      client.record = { ...record, extensionNotifications: false };
+      // A subsequent, separate opt-in should target the verified HTTP peer.
+      // SSH identity is pinned by the handshake, never by the manifest.
+      client.record = {
+        ...record,
+        ...(!isSshPeerRecord(record) && manifest.nodeId ? { nodeId: manifest.nodeId } : {}),
+        extensionNotifications: false,
+      };
       changed = true;
     }
     if (!client.record.extensionNotifications) grants.delete(client);

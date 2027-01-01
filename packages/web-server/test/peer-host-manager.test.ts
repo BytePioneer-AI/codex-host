@@ -3424,6 +3424,16 @@ it("restricts extension notifications to a local grant for one verified peer ide
   assert.equal(hub.store.load()[0]?.extensionNotifications, false);
   assert.ok((await update(enable)).ok);
   assert.ok(grant());
+
+  // The same HTTP endpoint can come back as a new device between edits.
+  t.mock.method(second.manager, "selfNodeId", () => "replacement");
+  assert.ok((await hub.rpc.dispatch(methods.reconnect, { args: { peerId } }, pairingAuth)).ok);
+  await hub.manager.waitForInitialConnection(hostId);
+  assert.equal(grant(), undefined);
+  assert.equal(hub.store.load()[0]?.extensionNotifications, false);
+  assert.equal(hub.store.load()[0]?.nodeId, "replacement");
+  assert.ok((await update(enable)).ok);
+  assert.ok(grant());
   assert.ok(hub.manager.remove(peerId));
   assert.equal(grant(), undefined);
   assert.equal(hub.store.load().length, 0);

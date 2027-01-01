@@ -8,8 +8,8 @@
  * computed for an attached Session — and merges under **higher seq wins**
  * against other sequenced rows. A `cached` row (`{ value }`) comes from the
  * session list's view of the persisted checkpoint, carries no comparable
- * seq, and yields to every sequenced write. No client-side domain folding
- * exists: a domain ships projection support with zero client code. Per-key
+ * seq, and yields to every sequenced write. List and history can each
+ * supply newer Turn boundaries independently of their watermarks. Per-key
  * bare observable faces feed `useProjection` (ui-renderer binds them).
  */
 import type { SessionProjectionMap } from "@deepseek-ai/dsh-session-projection/types";
@@ -77,6 +77,28 @@ type Row =
  */
 const SAME_SEQ_BASELINE_KEYS: ReadonlySet<string> = new Set(["remoteHistoryError"]);
 
+function turnTime(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/** Preserve each known Turn boundary without promoting other fields from a stale source. */
+function withLatestTurnTimes(base: unknown, other: unknown): unknown {
+  if (typeof base !== "object" || base === null) return base;
+  const previous = other as Record<string, unknown> | undefined;
+  const current = base as Record<string, unknown>;
+  let result = current;
+  for (const key of ["lastStartedAt", "lastCompletedAt"] as const) {
+    const known = turnTime(previous?.[key]);
+    const incoming = turnTime(current[key]);
+    const latest = incoming === undefined ? known : Math.max(incoming, known ?? 0);
+    if (current[key] === latest) continue;
+    if (result === current) result = { ...current };
+    if (latest === undefined) delete result[key];
+    else result[key] = latest;
+  }
+  return result;
+}
+
 /** Per-key notification channel: the bare face plus its batching notifier. */
 interface Channel {
   face: ObservableSnapshot<unknown>;
@@ -84,14 +106,9 @@ interface Channel {
 }
 
 /**
- * One session's projection values. Framework semantics, uniform across every
- * key. Sequenced writes (a baseline seeds rows at its cut, a push frame
- * updates one row) compare seqs among themselves: a lower-or-equal seq within
- * the Host generation loses, so a replayed frame cannot regress a value and a
- * stale baseline cannot overwrite a newer frame. Cached writes (the session
- * list's zero-I/O block) only fill keys no sequenced row holds, and a baseline
- * discards every cached row before it seeds, regardless of seq: the connected
- * Session is the truth and a cached value never outranks it. A key the store
+ * Sequenced writes compare watermarks within the current Host generation.
+ * Cached values yield to sequenced ones except for independently observed
+ * Turn times, which can advance through either source. A key the store
  * has never seen reads `undefined` (capability absent). Faces are identity-stable
  * per key (create-on-demand, cached) so the React side binds each exactly
  * once; the store-level channel (`subscribeAny`) serves coarse consumers (the
@@ -203,6 +220,7 @@ export class ProjectionValueStore {
     // higher seq wins among sequenced rows; replays and stale frames drop. A
     // cached row has no comparable seq and always yields.
     if (row?.kind === "sequenced" && seq <= row.seq) return false;
+    if (key === "sessionListMetadata") value = withLatestTurnTimes(value, row?.value);
     if (row !== undefined && sameProjectionValue(row.value, value)) {
       this.rows.set(key, { kind: "sequenced", value: row.value, seq });
       this.writeRevision += 1;
@@ -224,6 +242,7 @@ export class ProjectionValueStore {
   applyLive(key: string, value: unknown, seq: SessionSeqCursor): boolean {
     const row = this.rows.get(key);
     if (row?.kind === "sequenced" && seq < row.seq) return false;
+    if (key === "sessionListMetadata") value = withLatestTurnTimes(value, row?.value);
     if (row !== undefined && sameProjectionValue(row.value, value)) {
       this.rows.set(key, { kind: "sequenced", value: row.value, seq });
       this.writeRevision += 1;
@@ -235,31 +254,35 @@ export class ProjectionValueStore {
   }
 
   /**
-   * Fill keys from a session-list block the Host labeled `cached`: a zero-I/O
-   * view of the persisted checkpoint. A cached value lands only where no
-   * sequenced row exists: a connected Session has already answered for such
-   * a key, and the list's view of the persisted checkpoint cannot be newer
-   * than it.
+   * Fill missing keys and advance Turn times from a cached session list.
    * @param values - whole values by key viewed from the persisted checkpoint.
    */
   applyCached(values: Readonly<Record<string, unknown>>): void {
     for (const key of Object.keys(values)) {
       const row = this.rows.get(key);
-      if (row?.kind === "sequenced") continue;
-      if (row !== undefined && sameProjectionValue(row.value, values[key])) {
+      if (row?.kind === "sequenced" && key !== "sessionListMetadata") continue;
+      // A background Turn can finish after the last history snapshot. Keep the
+      // history watermark and all its other fields when only the times advance.
+      let value = values[key];
+      if (key === "sessionListMetadata") {
+        value =
+          row?.kind === "sequenced"
+            ? withLatestTurnTimes(row.value, value)
+            : withLatestTurnTimes(value, row?.value);
+      }
+      if (row !== undefined && sameProjectionValue(row.value, value)) {
+        if (row.kind === "sequenced") continue;
         this.writeRevision += 1;
         continue;
       }
-      this.rows.set(key, { kind: "cached", value: values[key] });
+      this.rows.set(key, row?.kind === "sequenced" ? { ...row, value } : { kind: "cached", value });
       this.changed(key);
     }
   }
 
   /**
-   * Seed from a history tail page's projections block. Every cached row is
-   * discarded first, regardless of seq: the block comes from the connected
-   * Session, and a value viewed from the persisted checkpoint never outranks
-   * it. Then every carried key lands under the same seq rule as frames, and a
+   * Seed from the history tail, discarding cached keys absent from the block.
+   * Every carried key lands under the same seq rule as frames, and a
    * key the block omits is capability-absent as of the cut — its row clears
    * unless a newer frame already superseded the cut (a stale baseline can
    * neither overwrite nor clear newer sequenced values).

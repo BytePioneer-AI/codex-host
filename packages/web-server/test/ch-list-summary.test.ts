@@ -124,6 +124,122 @@ it("keeps list, detail and catalog updates on conversation recency rather than m
   });
 });
 
+it("publishes Turn boundary changes without opening history or following external metadata writes", async (t) => {
+  const f = fixture(t);
+  const row = f.host.threads.get("source")!;
+  Object.assign(row, { updatedAt: 69_000, recencyAt: 68_000, codexhostLastStartedAt: 63_896 });
+  const [initial] = await f.list();
+  assert.equal(initial?.updatedAt, 63_896_000);
+  Object.assign(row, { codexhostLastCompletedAt: 65_016 });
+  await f.list();
+  assert.equal(f.upserts.at(-1)?.updatedAt, 65_016_000);
+  assert.partialDeepStrictEqual(f.upserts.at(-1)?.projections.values.sessionListMetadata, {
+    lastPromptAt: 65_016_000,
+    lastStartedAt: 63_896_000,
+    lastCompletedAt: 65_016_000,
+  });
+  Object.assign(row, { recencyAt: 70_000, codexhostLastStartedAt: 66_000 });
+  await f.list();
+  Object.assign(row, { codexhostLastStartedAt: 8.64e12 + 1, codexhostLastCompletedAt: -1 });
+  await f.list();
+  Object.assign(row, { codexhostLastCompletedAt: 65_017 });
+  await f.list();
+  assert.deepEqual(
+    f.upserts.map(({ updatedAt }) => updatedAt),
+    [65_016_000, 66_000_000, 66_000_000],
+  );
+  assert.partialDeepStrictEqual(f.upserts.at(-1)?.projections.values.sessionListMetadata, {
+    lastStartedAt: 66_000_000,
+    lastCompletedAt: 65_017_000,
+  });
+  assert.ok(
+    f.host.requests.every(({ method }) => !["thread/read", "thread/turns/list"].includes(method)),
+  );
+});
+
+it("publishes a background completion after a running row leaves the head, not for direct-only rows", async (t) => {
+  const f = fixture(t);
+  f.host.threadOwnership = (threadId) => ({ threadId, owner: "codex" });
+  const running = (id: string) =>
+    Object.assign(f.host.add(id, f.root), {
+      modelProvider: "openai",
+      status: { type: "active" },
+      codexhostLastStartedAt: 63_896,
+    });
+  const task = running("published");
+  assert.ok((await f.list()).some((item) => item.sessionId === task.id && item.running));
+  const direct = running("direct");
+  await f.call("session/list", { sessionId: direct.id });
+  const request = f.host.request.bind(f.host);
+  f.host.request = async <T>(method: string, params: Record<string, unknown>) => {
+    const reply = await request<T>(method, params);
+    if (method !== "codexhost/thread/catalog/read") return reply;
+    const catalog = reply as { threads: { id: string }[]; ownership: { threadId: string }[] };
+    catalog.threads = catalog.threads.filter((row) => row.id === "source");
+    catalog.ownership = catalog.ownership.filter((owner) => owner.threadId === "source");
+    return reply;
+  };
+  const head = async () => (await f.list()).map((item) => item.sessionId);
+  assert.deepEqual(await head(), ["source"]);
+  assert.deepEqual(f.upserts, []);
+  for (const row of [task, direct]) {
+    Object.assign(row, { status: { type: "idle" }, codexhostLastCompletedAt: 65_016 });
+    await f.sessions["reconcileBackgroundStatus"](row.id);
+  }
+  assert.deepEqual(await head(), ["source"]);
+  assert.deepEqual(
+    f.upserts.map(({ sessionId, updatedAt }) => [sessionId, updatedAt]),
+    [[task.id, 65_016_000]],
+  );
+});
+
+it("retains loaded Turn boundaries across empty catalog and background status reads", async (t) => {
+  const f = fixture(t);
+  const row = f.host.threads.get("source")!;
+  row.recencyAt = 70_000;
+  row.turns = [
+    { id: "stopped", status: "interrupted", startedAt: 63_896, completedAt: 65_016, items: [] },
+    { id: "missing", status: "completed", items: [] },
+    { id: "missing-2", status: "completed", items: [] },
+    { id: "invalid", status: "completed", startedAt: 69_000, completedAt: 65_300, items: [] },
+    {
+      id: "unknown",
+      status: "completed",
+      startedAt: 68_000,
+      completedAt: 68_500,
+      items: [],
+      codexhostTurnOutcome: { status: "unknown" },
+    },
+    { id: "live", status: "inProgress", startedAt: 66_000, completedAt: 69_000, items: [] },
+  ];
+  await f.list();
+  const detail = await f.call<{ values: Record<string, unknown> }>("session/projections", {
+    sessionId: row.id,
+  });
+  const expected = {
+    lastPromptAt: 66_000_000,
+    lastStartedAt: 66_000_000,
+    lastCompletedAt: 65_016_000,
+  };
+  assert.partialDeepStrictEqual(detail.values.sessionListMetadata, { lastStartedAt: 66_000_000 });
+  assert.equal(
+    Object.hasOwn(detail.values.sessionListMetadata as object, "lastCompletedAt"),
+    false,
+  );
+  const view = f.sessions["threads"].view(row.id)!;
+  await view.loadOlder();
+  assert.partialDeepStrictEqual(view.log.projections.sessionListMetadata, expected);
+  const control = await f.openStream("session/control");
+  const [refreshed] = await f.list();
+  assert.equal(refreshed?.updatedAt, expected.lastStartedAt);
+  assert.partialDeepStrictEqual(refreshed?.projections.values.sessionListMetadata, expected);
+  row.status = { type: "active" };
+  await f.sessions["reconcileBackgroundStatus"](row.id);
+  assert.equal(f.upserts.at(-1)?.running, true);
+  assert.partialDeepStrictEqual(f.upserts.at(-1)?.projections.values.sessionListMetadata, expected);
+  assert.ok(!control.some((frame) => frame.key === "sessionListMetadata"));
+});
+
 it("keeps child and connection hints but excludes unrelated loaded projections from lists and upserts", async (t) => {
   const f = fixture(t);
   const child = f.host.add("child", f.root);

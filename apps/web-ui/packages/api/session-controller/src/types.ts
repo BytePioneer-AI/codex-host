@@ -55,8 +55,11 @@ declare module "@deepseek-ai/dsh-session/types" {
 export interface SessionListMetadata {
   /** Whether the folded prefix contains no turn. */
   readonly blank: boolean;
-  /** Latest human-authored prompt time in the folded prefix. */
+  /** Latest folded prompt time. CodexHost supplies the list activity time for legacy clients. */
   readonly lastPromptAt: number | null;
+  /** Latest known Turn boundaries (epoch ms). A new start may follow the previous end. */
+  readonly lastStartedAt?: number | undefined;
+  readonly lastCompletedAt?: number | undefined;
   /** When false, hide this Session from regular sidebar lists unless pinned or opened directly. */
   readonly showInSidebar?: boolean | undefined;
   /** A working directory allocated for this Session is not a project. */

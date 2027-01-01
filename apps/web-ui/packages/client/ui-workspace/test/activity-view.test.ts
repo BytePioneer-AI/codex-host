@@ -20,9 +20,11 @@ import {
 } from "../src/client/rows/host-scope-filter.ts";
 import {
   deriveThreadForest,
+  orderByRecency,
   type SessionRowState,
   type SessionStatuses,
 } from "../src/client/tree.ts";
+import { threadTreeOrderSource } from "../src/client/thread-tree-order.ts";
 
 function makeSession(
   key: string,
@@ -175,6 +177,38 @@ const defaultRowState: SessionRowState = {
 };
 
 describe("deriveActivityView", () => {
+  it("ranks a folded thread by its child without assigning the child's turn times to the parent", () => {
+    const parent = makeSession("parent", { updatedAt: 100 });
+    const other = makeSession("other", { updatedAt: 200 });
+    const child = makeSession("child", { updatedAt: 300, parent: parent.id });
+    const list = makeList([parent, other, child]);
+    const statuses = makeStatuses({});
+    const first = deriveThreadForest(list, defaultRowState, statuses);
+    const order = threadTreeOrderSource(list, defaultRowState, first);
+    expect(orderByRecency([other.id, parent.id], order.summaries)).toEqual([parent.id, other.id]);
+    const timedChild = {
+      ...child,
+      projectionValues: {
+        ...child.projectionValues,
+        sessionListMetadata: {
+          blank: false,
+          lastPromptAt: 150,
+          lastStartedAt: 150,
+          lastCompletedAt: 300,
+        },
+      },
+    };
+    const [root] = deriveThreadForest(
+      makeList([parent, other, timedChild]),
+      defaultRowState,
+      statuses,
+    );
+    expect(root?.tree?.updatedAt).toBe(300);
+    expect(root?.updatedAt).toBe(100);
+    expect(root?.lastCompletedAt).toBeUndefined();
+    expect(root?.tree?.children[0]).toMatchObject({ lastStartedAt: 150, lastCompletedAt: 300 });
+  });
+
   it("filters to pending, running (including subagents), and unread sessions while excluding idle, blank, subagent, and archived rows", () => {
     const list = makeList(
       [

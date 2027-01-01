@@ -31,7 +31,7 @@ import { SessionLog, type ProjectionListener, type WireEvent } from "./session-l
 import { syncTurnViewsWithUiCards } from "./ch-ui-cards.ts";
 import { isThreadOverlayWireEvent } from "./artifacts/ch-artifacts.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
-import { isRecord, threadListMeta } from "./ch-thread-time.ts";
+import { isRecord, threadListMeta, threadSidebar } from "./ch-thread-time.ts";
 import { summarizeTurnDiffs, type SummarizableFileDiff } from "./ch-turn-changes.ts";
 import { RpcError } from "./transport.ts";
 import { localImagePath, nativeUserInput, type NativeUserPart } from "./native-user-input.ts";
@@ -925,10 +925,9 @@ export class ChThreadView {
       this.turns.set(id, view);
     }
     this.turnStart = start;
-    const storedTurns = this.compactToolOutputs
-      ? turns.map((turn) => compactTurnToolOutputs(turn))
-      : turns;
+    const storedTurns = this.compactToolOutputs ? turns.map(compactTurnToolOutputs) : turns;
     this.thread.turns = [...storedTurns, ...this.thread.turns];
+    threadSidebar.syncActivity(this.thread, page.thread, this);
     if (this.compactToolOutputs) compactLogToolOutputs(this.log);
     this.estimatedBytesCache = undefined;
     this.publishMessageTimes();
@@ -1170,7 +1169,7 @@ export class ChThreadView {
       )
         throw new RpcError("host/items-replaced", "CH replaced already projected Items.");
     }
-    Object.assign(this.thread, thread);
+    Object.assign(this.thread, threadSidebar.retainActivity(thread, this.thread, thread.turns));
     this.log.setProjection(WEB_THREAD_PROGRESS_PROJECTION, this.thread.codexhostProgress ?? null);
     this.log.setProjection("title", threadListTitle(thread));
     this.log.setProjection("codexhostImportSource", thread.codexhostImportSource ?? null);

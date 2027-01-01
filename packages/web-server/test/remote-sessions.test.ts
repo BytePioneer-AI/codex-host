@@ -104,6 +104,30 @@ it("uses remote conversation recency for list and opened-session timestamps", as
     lastPromptAt: 1_000_000,
   });
   assert.equal(view.thread.updatedAt, 2000, "history keeps the native update timestamp");
+  row.turns.push({
+    id: "past",
+    status: "completed",
+    startedAt: 1000,
+    completedAt: 1200,
+    items: [],
+  });
+  await remote.read(sessionId, true);
+  await remote.refresh();
+  const refreshed = await rpc.dispatch("session/list", { args: {} });
+  assert.ok(refreshed.ok);
+  assert.partialDeepStrictEqual(refreshed.value, {
+    items: [
+      {
+        sessionId,
+        updatedAt: 1_200_000,
+        projections: {
+          values: {
+            sessionListMetadata: { lastStartedAt: 1_000_000, lastCompletedAt: 1_200_000 },
+          },
+        },
+      },
+    ],
+  });
 });
 
 it("projects matching remote usage and makes repeat reads within the refresh period inexpensive", async (t) => {
@@ -5764,6 +5788,48 @@ function createPeerIdleFixture(options: {
     },
   };
 }
+
+it("merges Peer catalog times with older history and preserves a newer native start", async (t) => {
+  const hostId = "remote-peer:times";
+  const row: ChThread = {
+    id: "shared",
+    cwd: "/fixture",
+    modelProvider: "openai",
+    createdAt: 100,
+    updatedAt: 80_000,
+    recencyAt: 63_896,
+    status: { type: "idle" },
+    turns: [{ id: "turn-1", status: "failed", startedAt: 63_896, completedAt: 65_016, items: [] }],
+  };
+  const f = createPeerIdleFixture({ hostId, threads: [row] });
+  t.after(() => f.close());
+  const summaries: unknown[] = [];
+  f.events.emit = (event, ...args) => {
+    if (event === "api-session/added") summaries.push(args[0]);
+  };
+  await f.remote.refresh(hostId);
+  assert.partialDeepStrictEqual(summaries.at(-1), { updatedAt: 63_896_000 });
+  assert.equal(f.snapshotCalls, 0);
+  const view = await f.remote.read(remoteSessionId(hostId, row.id));
+  assert.partialDeepStrictEqual(view.log.projections.sessionListMetadata, {
+    lastStartedAt: 63_896_000,
+    lastCompletedAt: 65_016_000,
+  });
+  row.name = "Updated title";
+  await f.remote.refresh(hostId);
+  assert.partialDeepStrictEqual(summaries.at(-1), { updatedAt: 65_016_000 });
+  row.recencyAt = 66_000;
+  await f.remote.refresh(hostId);
+  assert.partialDeepStrictEqual(summaries.at(-1), { updatedAt: 66_000_000 });
+  assert.partialDeepStrictEqual(view.log.projections.sessionListMetadata, {
+    lastStartedAt: 66_000_000,
+    lastCompletedAt: 65_016_000,
+  });
+  Object.assign(row, { codexhostLastStartedAt: 66_000, codexhostLastCompletedAt: 67_000 });
+  await f.remote.refresh(hostId);
+  assert.partialDeepStrictEqual(summaries.at(-1), { updatedAt: 67_000_000 });
+  assert.equal(f.snapshotCalls, 1, "time-only changes must not fetch Peer history");
+});
 
 it("keeps newer Peer detail status and Role when a stale catalog page and final list arrive", async (t) => {
   const hostId = "remote-peer:catalog-race";

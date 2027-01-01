@@ -599,7 +599,7 @@ export class ChSessions {
     if (!this.isVisibleIndexableThread(read.thread)) {
       throw new RpcError("session/not-found", "Session is not available.");
     }
-    this.rows.set(read.thread.id, read.thread);
+    this.setRow(read.thread.id, read.thread);
     this.threads.setHarness(read.thread.id, read.harnessId);
     return read.thread;
   }
@@ -901,7 +901,7 @@ export class ChSessions {
       previous.workspaceKind !== row.workspaceKind
     )
       this.workspaceRevision++;
-    this.rows.set(id, row);
+    this.rows.set(id, threadSidebar.syncActivity(row, previous, this.threads.view(id)));
   }
 
   private refreshPins(): Promise<string[]> {
@@ -1148,11 +1148,12 @@ export class ChSessions {
       if (row) row.projectId = projectId;
     }
     const previousRows = this.rows;
+    for (const [id, row] of rows)
+      threadSidebar.syncActivity(row, previousRows.get(id), this.threads.view(id));
     this.threads.replaceHarnesses(ownership);
     this.rows = rows;
-    if (this.host.realtime && this.hostOnline && !this.closed) {
+    if (this.host.realtime && this.hostOnline && !this.closed)
       this.syncBackgroundRunningInteractions();
-    }
     timing.count("visibleRows", rows.size);
     await this.syncWorkspace(timing, projects);
     if (this.closed) return;
@@ -1401,7 +1402,7 @@ export class ChSessions {
       row.cwd,
       workspace.workspaceKind === "projectless" && !workspace.projectId,
       workspace.projectPath === undefined ? false : workspace.projectPath,
-      threadRecencyMs(row),
+      threadSidebar.times(row),
       row.status.type,
       activeFlagsOf(row.status),
       row.parentThreadId ?? null,
@@ -1460,12 +1461,11 @@ export class ChSessions {
     for (const row of this.rows.values()) {
       const priorKey = before?.get(row.id);
       const sectionMember = sectionIds.has(row.id);
-      if (!sectionMember) {
-        if (headIds === null) {
-          if (priorKey === undefined) continue;
-        } else if (!headIds.has(row.id)) {
-          continue;
-        }
+      if (!sectionMember && headIds === null && priorKey === undefined) continue;
+      if (!sectionMember && headIds && !headIds.has(row.id)) {
+        // Keep background completion updates eligible without adding this row to the page.
+        if (priorKey !== undefined && row.status.type === "active") next.set(row.id, priorKey);
+        continue;
       }
       const key = this.catalogKey(row, descendantCounts);
       next.set(row.id, key);
@@ -1753,10 +1753,9 @@ export class ChSessions {
         );
       }
     }
-    view.log.setProjection(
-      "archiveForkParent",
-      this.archiveForkParent(this.rows.get(id) ?? view.thread),
-    );
+    const catalogRow = this.rows.get(id);
+    if (catalogRow) threadSidebar.syncActivity(catalogRow, undefined, view);
+    view.log.setProjection("archiveForkParent", this.archiveForkParent(catalogRow ?? view.thread));
     view.log.setProjection(
       "nativeDiscovery",
       !view.thread.parentThreadId && view.thread.canAcceptDirectInput !== false,

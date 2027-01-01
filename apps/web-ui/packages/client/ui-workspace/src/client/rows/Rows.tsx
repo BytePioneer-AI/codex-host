@@ -140,15 +140,20 @@ function hoverTimeLabel(updatedAt: number, now: number, t: RowTranslate): string
 }
 
 /**
- * Absolute creation time through the dictionary's date template (the message
+ * Absolute time through the dictionary's date template (the message
  * clock pattern): `toLocaleString` would follow the browser language, not the
  * app locale, and produce mixed-language text after a switch.
  */
-function createdLabel(createdAt: number, t: RowTranslate): string {
-  const d = new Date(createdAt);
+function detailTime(at: number, t: RowTranslate, now?: number): string {
+  const d = new Date(at);
   const pad2 = (v: number): string => String(v).padStart(2, "0");
+  const hm = pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  const time = now === undefined ? hm : hm + ":" + pad2(d.getSeconds());
+  if (now !== undefined && d.toDateString() === new Date(now).toDateString()) {
+    return t("hover.today", { time, relative: hoverTimeLabel(at, now, t) });
+  }
   const date = t("date.ymd", { y: d.getFullYear(), m: d.getMonth() + 1, d: d.getDate() });
-  return t("hover.created", { time: `${date} ${pad2(d.getHours())}:${pad2(d.getMinutes())}` });
+  return date + " " + time;
 }
 
 /** Leaf component so 30s relative-time ticks only update rows whose displayed label actually changes. */
@@ -160,17 +165,16 @@ function RelativeTimeLabel({
 }: {
   updatedAt: number;
   now?: number | undefined;
-  variant: "compact" | "hover";
+  variant:
+    "compact" | "hover" | "hover.lastStarted" | "hover.lastCompleted" | "hover.childActivity";
   t: RowTranslate;
 }) {
-  const label = useRelativeTimeText(
-    (currentNow) =>
-      variant === "hover"
-        ? hoverTimeLabel(updatedAt, currentNow, t)
-        : timeLabel(updatedAt, currentNow, t),
-    now,
-  );
-  return <>{label}</>;
+  const label = useRelativeTimeText((currentNow) => {
+    if (variant === "compact") return timeLabel(updatedAt, currentNow, t);
+    if (variant === "hover") return hoverTimeLabel(updatedAt, currentNow, t);
+    return t(variant, { time: detailTime(updatedAt, t, currentNow) });
+  }, now);
+  return variant === "compact" || variant === "hover" ? <>{label}</> : <div>{label}</div>;
 }
 
 /** Hover-card body: workspace title, optional directory path(s), optional creation time. */
@@ -202,7 +206,11 @@ function WorkspaceHoverContent({
           ))}
         </div>
       )}
-      {createdAt !== undefined && <div className={css.hoverTime}>{createdLabel(createdAt, t)}</div>}
+      {createdAt !== undefined && (
+        <div className={css.hoverTime}>
+          {t("hover.created", { time: detailTime(createdAt, t) })}
+        </div>
+      )}
     </div>
   );
 }
@@ -671,11 +679,13 @@ export function ProjectRowItem({
  */
 function SessionHoverContent({
   node,
+  displayedAt,
   now,
   renderSlot,
   t,
 }: {
   node: SessionNode;
+  displayedAt: number;
   now?: number | undefined;
   renderSlot: RowRenderSlots;
   t: RowTranslate;
@@ -714,7 +724,32 @@ function SessionHoverContent({
           before the first prompt. */}
       {!node.blank && (
         <div className={css.hoverTime}>
-          <RelativeTimeLabel updatedAt={node.updatedAt} now={now} variant="hover" t={t} />
+          {displayedAt > node.updatedAt ? (
+            <RelativeTimeLabel
+              updatedAt={displayedAt}
+              now={now}
+              variant="hover.childActivity"
+              t={t}
+            />
+          ) : node.lastStartedAt === undefined && node.lastCompletedAt === undefined ? (
+            <RelativeTimeLabel updatedAt={displayedAt} now={now} variant="hover" t={t} />
+          ) : null}
+          {node.lastStartedAt !== undefined && (
+            <RelativeTimeLabel
+              updatedAt={node.lastStartedAt}
+              now={now}
+              variant="hover.lastStarted"
+              t={t}
+            />
+          )}
+          {node.lastCompletedAt !== undefined && (
+            <RelativeTimeLabel
+              updatedAt={node.lastCompletedAt}
+              now={now}
+              variant="hover.lastCompleted"
+              t={t}
+            />
+          )}
         </div>
       )}
       {renderSlot("sidebar.session.row.hover", { sessionId: node.id })}
@@ -913,6 +948,16 @@ export const SessionNodeItem = memo(
           }
         : undefined;
     const expanded = expansion[node.id] === true;
+    const displayedAt = !expanded && tree !== undefined ? tree.updatedAt : row.updatedAt;
+    const details = (
+      <SessionHoverContent
+        node={node}
+        displayedAt={displayedAt}
+        now={now}
+        renderSlot={renderSlot}
+        t={t}
+      />
+    );
     const drag = depth === 0 ? suppliedDrag : undefined;
     const movingInFlight = useMovingSectionSessions((ids) => ids.has(node.id));
     const sectionMoving = isSectionRowMoving({
@@ -1321,12 +1366,7 @@ export const SessionNodeItem = memo(
                   ) : sectionMoving ? (
                     <StateDot state="ongoing" size={14} className={css.sectionMovingSpinner} />
                   ) : !row.blank ? (
-                    <RelativeTimeLabel
-                      updatedAt={!expanded && tree !== undefined ? tree.updatedAt : row.updatedAt}
-                      now={now}
-                      variant="compact"
-                      t={t}
-                    />
+                    <RelativeTimeLabel updatedAt={displayedAt} now={now} variant="compact" t={t} />
                   ) : disabled && showHost && row.remote !== undefined ? (
                     <HostBadge host={row.remote} variant="session" t={t} />
                   ) : null}
@@ -1353,11 +1393,7 @@ export const SessionNodeItem = memo(
                     autoFocus
                     phoneSidebarTitle={title}
                     phoneSidebarFooterBackLabel={t("session.backToList")}
-                    phoneSidebarDetails={
-                      <div className={css.phoneDetails}>
-                        <SessionHoverContent node={node} now={now} renderSlot={renderSlot} t={t} />
-                      </div>
-                    }
+                    phoneSidebarDetails={<div className={css.phoneDetails}>{details}</div>}
                     getAnchorRect={contextPoint === null ? undefined : () => contextPoint}
                     anchor={
                       <button
@@ -1412,7 +1448,7 @@ export const SessionNodeItem = memo(
       <>
         <HoverCard
           anchor={ownRow}
-          content={<SessionHoverContent node={node} now={now} renderSlot={renderSlot} t={t} />}
+          content={details}
           openDelayMs={800}
           disabled={menuOpen || drag?.active === true}
           copyText={row.blank || row.title === "" ? undefined : row.title}

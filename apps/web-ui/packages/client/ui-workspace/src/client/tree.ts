@@ -97,6 +97,8 @@ export interface SessionNode {
   /** In the registry-global archive set: shown grayed in place and not openable. */
   archived: boolean;
   updatedAt: number;
+  lastStartedAt?: number | undefined;
+  lastCompletedAt?: number | undefined;
 }
 
 /** Session order selected by the Workspace browser. */
@@ -633,6 +635,8 @@ function sessionNode(
     pinned: !isArchived && pinned.has(s.id),
     archived: isArchived,
     updatedAt: s.updatedAt,
+    lastStartedAt: s.projectionValues?.sessionListMetadata?.lastStartedAt,
+    lastCompletedAt: s.projectionValues?.sessionListMetadata?.lastCompletedAt,
     ...(serverDescendantCount === undefined ? {} : { serverDescendantCount }),
   };
 }
@@ -718,6 +722,8 @@ function sameSessionNodeOwnFields(a: SessionNode, b: SessionNode): boolean {
     a.pinned === b.pinned &&
     a.archived === b.archived &&
     a.updatedAt === b.updatedAt &&
+    a.lastStartedAt === b.lastStartedAt &&
+    a.lastCompletedAt === b.lastCompletedAt &&
     a.serverDescendantCount === b.serverDescendantCount &&
     sameRemote(a.remote, b.remote) &&
     sameThreadReference(a.reference, b.reference)

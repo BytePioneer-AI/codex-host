@@ -54,6 +54,65 @@ it("routes the public catalog through existing client and Desktop/CDP entry poin
   expect(request).toHaveBeenCalledTimes(2);
 });
 
+it("keeps real native Turn times per Thread until deletion", async () => {
+  const fixture = createFixture();
+  cleanup.push(() => stopFixture(fixture));
+  await fixture.ready;
+  const row = { id: "native", createdAt: 1, updatedAt: 90_000, turns: [] };
+  vi.spyOn(OfficialRuntimeClient.prototype, "request").mockResolvedValue({
+    result: { data: [row], nextCursor: null },
+  });
+  const read = async () => {
+    const reply = await fixture.host.handleClientRequest(THREAD_CATALOG_READ_METHOD, {});
+    if (!("result" in reply)) throw new Error("Expected catalog");
+    return threadCatalogReadResultSchema.parse(reply.result).threads;
+  };
+  const notify = async (method: string, turn?: JsonObject, threadId = row.id) => {
+    const params = { threadId, ...(turn ? { turn } : {}) };
+    writeRequest(fixture.official.stdout, { method, params });
+    await fixture.collector.waitFor(
+      (message) =>
+        message.method === method && JSON.stringify(message.params) === JSON.stringify(params),
+    );
+  };
+  const start = { id: "first", status: "inProgress", startedAt: 63_896 };
+  await notify("turn/started", start);
+  await notify("item/agentMessage/delta");
+  await notify("thread/name/updated");
+  await notify("turn/completed", { ...start, status: "completed", completedAt: 72_000 }, "other");
+  expect(await read()).toEqual([{ ...row, codexhostLastStartedAt: 63_896 }]);
+  await notify("turn/completed", { ...start, status: "completed", completedAt: 65_016 });
+  expect(await read()).toEqual([
+    { ...row, codexhostLastStartedAt: 63_896, codexhostLastCompletedAt: 65_016 },
+  ]);
+  await notify("turn/started", { ...start, id: "second", startedAt: 66_000 });
+  await notify("turn/completed", { id: "older", status: "failed", startedAt: 2, completedAt: 3 });
+  await notify("turn/completed", { ...start, completedAt: 80_000 });
+  await notify("turn/completed", {
+    id: "invalid",
+    status: "completed",
+    startedAt: 81_000,
+    completedAt: 80_000,
+  });
+  expect(await read()).toEqual([
+    { ...row, codexhostLastStartedAt: 66_000, codexhostLastCompletedAt: 65_016 },
+  ]);
+  await notify("turn/completed", { id: "second", status: "interrupted", completedAt: 67_000 });
+  expect(await read()).toEqual([
+    { ...row, codexhostLastStartedAt: 66_000, codexhostLastCompletedAt: 67_000 },
+  ]);
+  await notify("thread/deleted");
+  await notify("turn/started", { ...start, id: "empty", startedAt: -1 });
+  await notify("turn/completed", { id: "bad", status: "completed", completedAt: "80" });
+  await notify("turn/completed", {
+    id: "unknown",
+    status: "completed",
+    codexhostTurnOutcome: { status: "unknown", reason: "No terminal evidence" },
+    completedAt: 82_000,
+  });
+  expect(await read()).toEqual([row]);
+});
+
 it("returns external-only metadata when lazy admission is explicitly unavailable", async () => {
   const fixture = createFixture({ externalOnly: true });
   cleanup.push(() => stopFixture(fixture));
@@ -149,8 +208,25 @@ it.each([false, true])(
     const session = fixture.adapter.sessions[0];
     if (!session) throw new Error("Expected Session");
     session.failTurn({ code: "nativeFailure", message: "Native startup failed", retryable: true });
-    await fixture.collector.waitFor((message) => message.method === "turn/completed");
-    expect((await catalog()).threads).toMatchObject([{ id: threadId, status: { type: "idle" } }]);
+    const completed = await fixture.collector.waitFor(
+      (message) => message.method === "turn/completed",
+    );
+    const turn = (completed.params as JsonObject).turn as JsonObject;
+    const times = {
+      codexhostLastStartedAt: turn.startedAt,
+      codexhostLastCompletedAt: turn.completedAt,
+    };
+    expect((await catalog()).threads).toMatchObject([
+      { id: threadId, status: { type: "idle" }, ...times },
+    ]);
+    const params = { threadId, includeTurns: false };
+    expect(await fixture.host.handleClientRequest("thread/read", params)).toMatchObject({
+      result: { thread: { id: threadId, ...times } },
+    });
+    writeRequest(fixture.desktopInput, { id: 911, method: "thread/read", params });
+    const desktop = await fixture.collector.waitFor((message) => message.id === 911);
+    expect(desktop).toHaveProperty("result.thread.id", threadId);
+    expect(desktop).not.toHaveProperty("result.thread.codexhostLastCompletedAt");
 
     expect(await fixture.host.handleClientRequest("thread/archive", { threadId })).toHaveProperty(
       "result",
@@ -247,6 +323,48 @@ it("lazily initializes the existing managed scope on a cold external Host and re
       modelProviders: [],
     },
   ]);
+});
+
+it("includes native Turn times in a client metadata read outside the catalog page", async () => {
+  const fixture = createFixture({ externalOnly: true });
+  cleanup.push(() => stopFixture(fixture));
+  const threadId = "outside-page";
+  const thread = { id: threadId, updatedAt: 10, turns: [] };
+  fixture.official.stdin.on("data", (chunk: Buffer) => {
+    for (const line of chunk.toString().trim().split("\n")) {
+      const request = JSON.parse(line) as JsonObject;
+      if (request.id !== undefined)
+        writeRequest(fixture.official.stdout, {
+          id: request.id,
+          result: request.method === "thread/read" ? { thread } : {},
+        });
+    }
+  });
+  await vi.waitFor(async () => expect(await fixture.mappingStore.listThreads()).toEqual([]));
+  const read = () =>
+    fixture.host.handleClientRequest("thread/read", { threadId, includeTurns: false });
+  expect(await read()).toEqual({ result: { thread } });
+  let completed = false;
+  const unsubscribe = fixture.host.clientEvents.subscribe((event) => {
+    if (
+      event.type === "changed" &&
+      event.threadId === threadId &&
+      event.method === "turn/completed"
+    )
+      completed = true;
+  });
+  writeRequest(fixture.official.stdout, {
+    method: "turn/completed",
+    params: { threadId, turn: { id: "t", status: "completed", startedAt: 20, completedAt: 50 } },
+  });
+  await vi.waitFor(() => expect(completed).toBe(true));
+  unsubscribe();
+  expect(await read()).toEqual({
+    result: { thread: { ...thread, codexhostLastStartedAt: 20, codexhostLastCompletedAt: 50 } },
+  });
+  expect(
+    await fixture.host.handleClientRequest("thread/read", { threadId, includeTurns: true }),
+  ).toEqual({ result: { thread } });
 });
 
 it("preserves official RPC errors and fails unavailable, invalid, and thrown official requests instead of returning an empty catalog", async () => {

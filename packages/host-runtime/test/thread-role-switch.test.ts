@@ -20,6 +20,7 @@ import {
 import {
   RoleCompactionTracker,
   createHostThreadRoleSetter,
+  createOfficialRoleBridge,
   executeOfficialRoleRequest,
   prepareOfficialRoleTurnStart,
   roleClearInstructions,
@@ -1000,5 +1001,205 @@ describe("in-place thread role switching (#3445)", () => {
 
     unsub();
     await store2.close();
+  });
+
+  it("reconciles queued official role envelopes on shared-host paths where officialRuntimeScope is mounted and skips when no official runtime exists", async () => {
+    const dir = await makeTempDir();
+    const store = new MappingStore({ directory: dir });
+    await store.initialize();
+    const repository = new ExternalThreadRepository(store);
+    const replay = new OfficialRoleReplay(dir, () => undefined);
+    const compactions = new RoleCompactionTracker();
+    const threadId = "thr_shared_host_queue";
+    const roleMap = new Map<string, AgentRole>([[REVIEWER.slug, REVIEWER]]);
+    const nativeQueue: Array<{ id: string; input: Array<{ type: string; text: string }> }> = [];
+    const seenMethods: string[] = [];
+    let prepareCalls = 0;
+
+    const requestOfficial = async (
+      method: string,
+      params: Record<string, unknown>,
+      _b?: () => void,
+      _id?: (id: string) => void,
+      receipt?: Parameters<OfficialRoleReplay["response"]>[3],
+    ) => {
+      seenMethods.push(method);
+      let resp: Record<string, unknown> = { result: {} };
+      if (method === "thread/queue/add") {
+        const item = {
+          id: `q-${nativeQueue.length + 1}`,
+          input: structuredClone(params.input) as Array<{ type: string; text: string }>,
+        };
+        nativeQueue.push(item);
+        resp = { result: { queuedSubmission: structuredClone(item) } };
+      } else if (method === "thread/queue/list") {
+        resp = { result: { data: structuredClone(nativeQueue) } };
+      } else if (method === "thread/queue/update") {
+        const target = nativeQueue.find((e) => e.id === params.queuedSubmissionId);
+        if (target) {
+          target.input = structuredClone(params.input) as Array<{ type: string; text: string }>;
+          resp = { result: { queuedSubmission: structuredClone(target) } };
+        }
+      }
+      await replay.response(method, params as never, resp as never, receipt);
+      return resp as never;
+    };
+
+    // Simulates shared-host-service.ts: externalOnly: true + officialRuntimeScope mounted => hasOfficialRuntime: true.
+    const sharedBridge = createOfficialRoleBridge({
+      hasOfficialRuntime: true,
+      prepareOfficial: async () => {
+        prepareCalls += 1;
+      },
+      compactions,
+      repository,
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      getReplay: () => replay,
+      isThreadLive: () => false, // Even if activeThreadIds lags, hasQueuedEnvelope triggers sync.
+      requestOfficial,
+      parseFrame: (buf) => JSON.parse(buf.toString("utf8")),
+      encodeFrame: (obj) => Buffer.from(JSON.stringify(obj), "utf8"),
+      pendingTurnStarts: new Map(),
+    });
+    const setter = createHostThreadRoleSetter({
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      repository,
+      liveExternal: new Map(),
+      compactions,
+      syncOfficialQueue: (id) => sharedBridge.syncQueued(id, undefined, true),
+      onUpdated: () => undefined,
+    });
+
+    await setter({ threadId, roleSlug: REVIEWER.slug });
+    await sharedBridge.executeRequest(
+      "thread/queue/add",
+      { threadId, input: [{ type: "text", text: "Web queued prompt" }] },
+      null,
+    );
+    expect(nativeQueue[0]?.input[0]?.text).toContain(roleInstructions(REVIEWER));
+
+    // Clearing the undelivered role in Web/SharedHost MUST strip the stale Reviewer envelope from q-1!
+    await setter({ threadId, roleSlug: null });
+    expect(prepareCalls).toBeGreaterThanOrEqual(1);
+    expect(seenMethods).toContain("thread/queue/list");
+    expect(seenMethods).toContain("thread/queue/update");
+    expect(nativeQueue[0]?.input[0]?.text).toBe("Web queued prompt");
+
+    // When no official runtime is mounted (hasOfficialRuntime: false), syncQueued is a no-op.
+    const callsBefore = seenMethods.length;
+    const noOfficialBridge = createOfficialRoleBridge({
+      hasOfficialRuntime: false,
+      compactions,
+      repository,
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      getReplay: () => replay,
+      isThreadLive: () => true,
+      requestOfficial,
+      parseFrame: (buf) => JSON.parse(buf.toString("utf8")),
+      encodeFrame: (obj) => Buffer.from(JSON.stringify(obj), "utf8"),
+      pendingTurnStarts: new Map(),
+    });
+    await noOfficialBridge.syncQueued(threadId, undefined, true);
+    expect(seenMethods.length).toBe(callsBefore);
+
+    await store.close();
+  });
+
+  it("preserves prior-role delivery semantics when a superseded queued role executes early and ignores non-live history replay", async () => {
+    const dir = await makeTempDir();
+    const store = new MappingStore({ directory: dir });
+    await store.initialize();
+    const repository = new ExternalThreadRepository(store);
+    const replay = new OfficialRoleReplay(dir, () => undefined);
+    const compactions = new RoleCompactionTracker();
+    const threadId = "thr_superseded_early_exec";
+    const roleMap = new Map<string, AgentRole>([
+      [REVIEWER.slug, REVIEWER],
+      [ARCHITECT.slug, ARCHITECT],
+    ]);
+    let consumedEvents = 0;
+    const unsub = replay.subscribeQueuedReceiptConsumed((id, sha, env) => {
+      consumedEvents += 1;
+      compactions.confirmQueuedDelivery(id, sha, env, repository);
+    });
+
+    const setter = createHostThreadRoleSetter({
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      repository,
+      liveExternal: new Map(),
+      compactions,
+      onUpdated: () => undefined,
+    });
+
+    // 1. Set Reviewer (fresh: true) and queue Q1 carrying Reviewer.
+    await setter({ threadId, roleSlug: REVIEWER.slug });
+    let rawQueuedA = "";
+    await executeOfficialRoleRequest({
+      method: "thread/queue/add",
+      params: { threadId, input: [{ type: "text", text: "Early queued A" }] },
+      options: null,
+      compactions,
+      repository,
+      roles: { get: async (slug) => roleMap.get(slug) ?? null },
+      replay,
+      request: async (method, params, _b, _id, receipt) => {
+        rawQueuedA = ((params.input as Array<{ text: string }>)[0]?.text ?? "") as string;
+        const resp = {
+          result: { queuedSubmission: { id: "q-1", input: structuredClone(params.input) } },
+        };
+        await replay.response(method, params, resp as never, receipt);
+        return resp as never;
+      },
+    });
+
+    // 2. Non-live history replay (thread/read) strips the text for display WITHOUT triggering delivery confirmation!
+    const historyResp = {
+      result: {
+        thread: {
+          id: threadId,
+          turns: [
+            {
+              id: "turn-history-read",
+              items: [{ type: "userMessage", content: [{ type: "text", text: rawQueuedA }] }],
+            },
+          ],
+        },
+      },
+    };
+    expect(await replay.response("thread/read", { threadId } as never, historyResp as never)).toBe(
+      true,
+    );
+    expect(historyResp.result.thread.turns[0]?.items[0]?.content[0]?.text).toBe("Early queued A");
+    expect(consumedEvents).toBe(0);
+    expect(compactions.override(threadId)?.fresh).toBe(true);
+
+    // 3. Switch to Architect (fresh: true) while Q1 (carrying Reviewer) races and auto-executes BEFORE queue sync strips it.
+    await setter({ threadId, roleSlug: ARCHITECT.slug });
+    expect(compactions.override(threadId)?.fresh).toBe(true);
+    const earlyAutoTurn = {
+      threadId,
+      turn: {
+        id: "turn-early-a",
+        items: [{ type: "userMessage", content: [{ type: "text", text: rawQueuedA }] }],
+      },
+    };
+    expect(await replay.notification("turn/started", earlyAutoTurn as never, () => undefined)).toBe(
+      true,
+    );
+    expect(consumedEvents).toBe(1);
+    // Architect override MUST stay pending (not cleared by A's receipt), AND flip fresh -> false!
+    expect(compactions.override(threadId)?.envelope).toBe(roleInstructions(ARCHITECT));
+    expect(compactions.override(threadId)?.fresh).toBe(false);
+    await vi.waitFor(() => {
+      expect(repository.getOfficialRoleOverride(threadId)?.fresh).toBe(false);
+    });
+
+    // 4. Clearing Architect MUST now generate a clear envelope because Reviewer WAS delivered to the model!
+    await setter({ threadId, roleSlug: null });
+    expect(repository.getOfficialRoleOverride(threadId)?.envelope).toBe(roleClearInstructions());
+    expect(repository.getOfficialRoleOverride(threadId)?.fresh).toBe(false);
+
+    unsub();
+    await store.close();
   });
 });

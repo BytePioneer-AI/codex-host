@@ -223,6 +223,7 @@ export class OfficialRoleReplay {
     turnId: unknown,
     item: unknown,
     pending?: (hash: string) => RoleInsertion | undefined,
+    live = false,
   ): Promise<boolean> {
     if (
       typeof turnId !== "string" ||
@@ -242,8 +243,10 @@ export class OfficialRoleReplay {
       if (queued) {
         receipt = queued;
         await this.save(threadId, turnId, queued);
-        this.#clearQueuedSubmissionHash(threadId, queued.sha256);
-        this.#notifyQueuedReceiptConsumed(threadId, queued.sha256, queued.envelopeSha256);
+        if (live) {
+          this.#clearQueuedSubmissionHash(threadId, queued.sha256);
+          this.#notifyQueuedReceiptConsumed(threadId, queued.sha256, queued.envelopeSha256);
+        }
       }
     }
     if (!receipt || hash !== receipt.sha256 || receipt.offset + receipt.length > part.text.length)
@@ -256,10 +259,11 @@ export class OfficialRoleReplay {
     threadId: string,
     turn: unknown,
     pending?: (hash: string) => RoleInsertion | undefined,
+    live = false,
   ) {
     if (!object(turn) || !Array.isArray(turn.items)) return false;
     const first = turn.items.find((item) => object(item) && item.type === "userMessage");
-    return this.#item(threadId, turn.id, first, pending);
+    return this.#item(threadId, turn.id, first, pending, live);
   }
 
   async notification(
@@ -269,9 +273,9 @@ export class OfficialRoleReplay {
   ) {
     if (typeof params.threadId !== "string") return false;
     if (method === "item/started" || method === "item/completed")
-      return this.#item(params.threadId, params.turnId, params.item, pending);
+      return this.#item(params.threadId, params.turnId, params.item, pending, true);
     if (method === "turn/started" || method === "turn/completed")
-      return this.#turn(params.threadId, params.turn, pending);
+      return this.#turn(params.threadId, params.turn, pending, true);
     return false;
   }
 

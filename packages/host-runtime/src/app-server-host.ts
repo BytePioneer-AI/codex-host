@@ -2544,7 +2544,11 @@ export class AppServerHost {
       },
     );
     this.#officialRoles = createOfficialRoleBridge({
-      externalOnly: Boolean(this.#options.externalOnly),
+      hasOfficialRuntime:
+        !this.#options.externalOnly || Boolean(this.#options.officialRuntimeScope),
+      prepareOfficial: this.#options.externalOnly
+        ? () => this.#initializeSharedOfficial(false)
+        : undefined,
       compactions: this.#roleCompactions,
       repository: this.#repository,
       roles: this.#roles,

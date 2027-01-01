@@ -30,6 +30,8 @@ export class RoleCompactionTracker {
   >();
   /** Threads whose persisted override was confirmed sent even if disk cleanup is still pending. */
   readonly #deliveredOverrides = new Set<string>();
+  /** Threads where an earlier queued role executed after being superseded by a newer override. */
+  readonly #priorDeliveredRoles = new Set<string>();
   readonly #pendingDesktopRoleOps = new Map<
     unknown,
     { readonly threadId: string; readonly token: number }
@@ -59,6 +61,7 @@ export class RoleCompactionTracker {
     if (override !== undefined) {
       this.#overrides.set(threadId, { ...override, id: ++this.#nextOverrideId });
       this.#deliveredOverrides.delete(threadId);
+      if (!override.fresh) this.#priorDeliveredRoles.delete(threadId);
     }
     while (this.#tokens.size > this.#maxEntries) {
       const oldest = this.#tokens.keys().next().value;
@@ -66,6 +69,7 @@ export class RoleCompactionTracker {
       this.#tokens.delete(oldest);
       this.#overrides.delete(oldest);
       this.#deliveredOverrides.delete(oldest);
+      this.#priorDeliveredRoles.delete(oldest);
       this.#queuedDeliveries.delete(oldest);
     }
   }
@@ -84,6 +88,10 @@ export class RoleCompactionTracker {
     return this.#deliveredOverrides.has(threadId);
   }
 
+  hadPriorDeliveredRole(threadId: string): boolean {
+    return this.#priorDeliveredRoles.has(threadId);
+  }
+
   confirmOverrideRemoved(threadId: string): void {
     this.#deliveredOverrides.delete(threadId);
   }
@@ -93,6 +101,7 @@ export class RoleCompactionTracker {
       const hadOverride = this.#overrides.delete(threadId);
       this.#tokens.delete(threadId);
       this.#queuedDeliveries.delete(threadId);
+      this.#priorDeliveredRoles.delete(threadId);
       if (hadOverride) {
         this.#deliveredOverrides.add(threadId);
         this.#onOverrideCleared?.(threadId);
@@ -104,6 +113,7 @@ export class RoleCompactionTracker {
     const hadOverride = this.#overrides.delete(threadId);
     this.#tokens.delete(threadId);
     this.#deliveredOverrides.delete(threadId);
+    this.#priorDeliveredRoles.delete(threadId);
     this.#queuedDeliveries.delete(threadId);
     if (hadOverride) this.#onOverrideCleared?.(threadId);
   }
@@ -124,13 +134,28 @@ export class RoleCompactionTracker {
     }
   }
 
+  #recordSupersededDelivery(
+    threadId: string,
+    repository?: Pick<OfficialRoleRepositoryAccess, "saveOfficialRoleOverride">,
+  ): void {
+    this.#priorDeliveredRoles.add(threadId);
+    const active = this.#overrides.get(threadId);
+    if (active?.fresh) {
+      const updated = { ...active, fresh: false };
+      this.#overrides.set(threadId, updated);
+      void repository
+        ?.saveOfficialRoleOverride?.(threadId, { envelope: updated.envelope, fresh: false })
+        .catch(() => undefined);
+    }
+  }
+
   confirmQueuedDelivery(
     threadId: string,
     sha256: string,
     envelopeSha256?: string,
     repository?: Pick<
       OfficialRoleRepositoryAccess,
-      "getOfficialRoleOverride" | "removeOfficialRoleOverride"
+      "getOfficialRoleOverride" | "saveOfficialRoleOverride" | "removeOfficialRoleOverride"
     >,
   ): boolean {
     const map = this.#queuedDeliveries.get(threadId);
@@ -139,11 +164,17 @@ export class RoleCompactionTracker {
       map!.delete(sha256);
       if (map!.size === 0) this.#queuedDeliveries.delete(threadId);
       if (entry.overrideId !== undefined) {
-        if (this.#overrides.get(threadId)?.id !== entry.overrideId) return false;
+        if (this.#overrides.get(threadId)?.id !== entry.overrideId) {
+          this.#recordSupersededDelivery(threadId, repository);
+          return false;
+        }
         this.clear(threadId);
         return true;
       }
-      if (this.#overrides.has(threadId)) return false;
+      if (this.#overrides.has(threadId)) {
+        this.#recordSupersededDelivery(threadId, repository);
+        return false;
+      }
       const matched = this.#tokens.get(threadId) === entry.token;
       this.clear(threadId, entry.token);
       return matched;
@@ -154,7 +185,10 @@ export class RoleCompactionTracker {
     }
     const active = this.#overrides.get(threadId);
     if (active !== undefined) {
-      if (envelopeDigest(active.envelope) !== envelopeSha256) return false;
+      if (envelopeDigest(active.envelope) !== envelopeSha256) {
+        this.#recordSupersededDelivery(threadId, repository);
+        return false;
+      }
       this.clear(threadId);
       return true;
     }
@@ -163,6 +197,7 @@ export class RoleCompactionTracker {
     if (!persisted || envelopeDigest(persisted.envelope) !== envelopeSha256) return false;
     this.#tokens.delete(threadId);
     this.#queuedDeliveries.delete(threadId);
+    this.#priorDeliveredRoles.delete(threadId);
     this.#deliveredOverrides.add(threadId);
     this.#onOverrideCleared?.(threadId);
     return true;
@@ -337,6 +372,10 @@ export interface OfficialRoleRepositoryAccess {
   getOfficialRoleOverride?(
     threadId: string,
   ): { readonly envelope: string; readonly fresh: boolean } | undefined;
+  saveOfficialRoleOverride?(
+    threadId: string,
+    entry: { readonly envelope: string; readonly fresh: boolean },
+  ): Promise<void>;
   removeOfficialRoleOverride?(threadId: string): Promise<void>;
 }
 
@@ -808,7 +847,8 @@ export async function prepareDesktopOfficialRoleFrame(input: {
 
 /** Bundles official Role turn/queue helpers for `AppServerHost`. */
 export function createOfficialRoleBridge(deps: {
-  readonly externalOnly: boolean;
+  readonly hasOfficialRuntime: boolean;
+  readonly prepareOfficial?: (() => Promise<void>) | undefined;
   readonly compactions: RoleCompactionTracker;
   readonly repository: OfficialRoleRepositoryAccess;
   readonly roles: { get(slug: string): Promise<AgentRole | null> };
@@ -833,7 +873,13 @@ export function createOfficialRoleBridge(deps: {
     queuedSubmissionId?: string,
     onlyWhenLive = false,
   ): Promise<{ readonly carrierToken?: number } | undefined> => {
-    if (deps.externalOnly || (onlyWhenLive && !deps.isThreadLive(threadId))) return undefined;
+    const hasQueued = deps.getReplay()?.hasQueuedEnvelope(threadId) === true;
+    if (!deps.hasOfficialRuntime || (onlyWhenLive && !deps.isThreadLive(threadId) && !hasQueued)) {
+      return undefined;
+    }
+    if (deps.prepareOfficial) {
+      await deps.prepareOfficial().catch(() => undefined);
+    }
     return await syncQueuedOfficialTurnRole({
       threadId,
       queuedSubmissionId,
@@ -1190,7 +1236,8 @@ export async function setThreadRoleInPlace(input: {
     : input.getOfficialOverride?.(input.threadId);
   const existingOverride = input.compactions.override(input.threadId) ?? persistedOverride;
   const hadDeliveredRole =
-    existingOverride !== undefined ? !existingOverride.fresh : previous !== null;
+    input.compactions.hadPriorDeliveredRole(input.threadId) ||
+    (existingOverride !== undefined ? !existingOverride.fresh : previous !== null);
   const envelope = resolvePendingRoleEnvelope(role, hadDeliveredRole);
   const nextOverride = envelope !== null ? { envelope, fresh: !hadDeliveredRole } : null;
   // Persist/remove the override BEFORE committing the snapshot so a failed override write

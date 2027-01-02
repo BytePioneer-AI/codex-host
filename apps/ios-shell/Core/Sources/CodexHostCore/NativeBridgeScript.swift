@@ -12,6 +12,7 @@ public enum NativeBridgeScript {
     /// - `window.__codexhostMobileVoiceRecorder` (v1)
     /// - `window.__codexhostNativeHeaderChrome` (v1)
     /// - `window.__codexhostNativeSelectionMenu` (v1)
+    /// - Optional `window.__codexhostNativeKeyboard` (v1, phones only)
     /// - Optional `window.__codexhostMobileSettings` (v1, phones only)
     /// - `window.__codexhostMobileNotifications` (v1)
     /// - `window.__codexhostMobileDownloads` (v1)
@@ -26,7 +27,8 @@ public enum NativeBridgeScript {
         enableNativeRelayTransport: Bool = false,
         initialNotificationRegistrationJSON: String? = nil,
         stagedAttemptId: String? = nil,
-        enableNativeSettings: Bool = false
+        enableNativeSettings: Bool = false,
+        enableKeyboardFollow: Bool = false
     ) -> String {
         let encodedHostName = jsonStringLiteral(initialHostName)
         let encodedStagedAttemptId = jsonStringLiteral(
@@ -56,6 +58,7 @@ public enum NativeBridgeScript {
         )
         let headerChromeSnippet = makeNativeHeaderChromeSnippet()
         let selectionMenuSnippet = makeNativeSelectionMenuSnippet()
+        let keyboardSnippet = enableKeyboardFollow ? makeNativeKeyboardSnippet() : ""
         let voiceRecorderSnippet = makeMobileVoiceRecorderSnippet()
         let settingsSnippet = enableNativeSettings ? makeMobileSettingsSnippet() : ""
 
@@ -179,6 +182,8 @@ public enum NativeBridgeScript {
         \(headerChromeSnippet)
 
         \(selectionMenuSnippet)
+
+        \(keyboardSnippet)
 
         \(voiceRecorderSnippet)
 

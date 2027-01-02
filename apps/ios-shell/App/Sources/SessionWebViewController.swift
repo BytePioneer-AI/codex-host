@@ -127,6 +127,7 @@ final class SessionWebViewController: UIViewController {
     // MARK: - Native Chrome & Cover Subviews
 
     let webContainer = UIView()
+    private var keyboardFollow: KeyboardFollowController?
     private let headerChromeModel = NativeHeaderChromeModel()
     /// Native settings sheet borrowing the web view (SessionWebViewController+SettingsDock.swift).
     weak var settingsDockHost: UIView?
@@ -197,6 +198,7 @@ final class SessionWebViewController: UIViewController {
         with coordinator: UIViewControllerTransitionCoordinator
     ) {
         super.viewWillTransition(to: size, with: coordinator)
+        keyboardFollow?.finishImmediately()
         beginHeaderChromeTransitionSuspension()
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in
             self?.endHeaderChromeTransitionSuspension()
@@ -371,14 +373,15 @@ final class SessionWebViewController: UIViewController {
         // Extend the WebView edge-to-edge into both top and bottom safe areas so
         // the web app's viewport-fit=cover CSS owns safe-area clearance cleanly
         // without leaving a dead band below the composer when the keyboard is closed.
-        view.keyboardLayoutGuide.usesBottomSafeArea = false
-
         NSLayoutConstraint.activate([
             webContainer.topAnchor.constraint(equalTo: view.topAnchor),
             webContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             webContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            webContainer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
         ])
+        // Owns the bottom edge.
+        keyboardFollow = KeyboardFollowController(view: view, container: webContainer) { [weak self] in
+            self?.webView
+        }
 
         setupHeaderChromeOverlay()
         setupFallbackPill()
@@ -596,6 +599,7 @@ final class SessionWebViewController: UIViewController {
 
     @objc private func handleDidEnterBackground() {
         enteredBackground = true
+        keyboardFollow?.finishImmediately()
         if let seconds = voiceRecorder.finishForBackground() {
             dispatchVoiceRecorderEvent(["type": "captureFinished", "seconds": seconds])
         }
@@ -853,7 +857,8 @@ final class SessionWebViewController: UIViewController {
             initialNotificationRegistrationJSON: initialNotificationRegistrationJSON,
             stagedAttemptId: stagedAttemptId,
             // The sheet borrows the web view; on iPad that would resize the whole app layout.
-            enableNativeSettings: UIDevice.current.userInterfaceIdiom == .phone
+            enableNativeSettings: UIDevice.current.userInterfaceIdiom == .phone,
+            enableKeyboardFollow: UIDevice.current.userInterfaceIdiom == .phone
         )
         let userScript = WKUserScript(
             source: bridgeSource,
@@ -937,6 +942,7 @@ final class SessionWebViewController: UIViewController {
         resetSettingsDock()
         guard let existing = webView else { return }
         (existing as? SelectionMenuWebView)?.selectionMenuItems = []
+        keyboardFollow?.resetPage()
         existing.stopLoading()
         existing.navigationDelegate = nil
         existing.uiDelegate = nil
@@ -1681,6 +1687,13 @@ extension SessionWebViewController: WKScriptMessageHandler {
             handleHapticsMessage(body)
         case "updateSelectionMenu":
             (webView as? SelectionMenuWebView)?.selectionMenuItems = NativeSelectionMenuParser.parse(body)
+        case "configureKeyboard":
+            keyboardFollow?.configure(
+                follow: body["follow"] as? Bool ?? false,
+                dismissRegion: body["dismissRegion"] as? [String: Double]
+            )
+        case "keyboardSettled":
+            keyboardFollow?.pageSettled()
         case "updateHeaderChrome":
             guard !failed, !revoked else {
                 hideHeaderChromeImmediately()
@@ -1958,6 +1971,7 @@ extension SessionWebViewController: WKNavigationDelegate {
             clearPendingRelayEvents()
             // A new document starts with no selection; the old page cannot withdraw its items.
             (webView as? SelectionMenuWebView)?.selectionMenuItems = []
+            keyboardFollow?.resetPage()
         }
         guard webView === self.webView, !failed, let selectedOrigin else { return }
         if let url = webView.url?.absoluteString, Origin.parse(url) != selectedOrigin {

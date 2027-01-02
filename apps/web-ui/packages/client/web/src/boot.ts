@@ -31,6 +31,7 @@ import { BootPage } from "./boot-page.ts";
 import { PwaInstall } from "./pwa-install.ts";
 import { preventIosFocusZoom } from "./ios-focus-zoom.ts";
 import { guardIosComposerPageScroll } from "./ios-composer-scroll.ts";
+import { followNativeKeyboard } from "./native-keyboard/index.ts";
 import { mountClient } from "./mount.ts";
 import { loadStaticModules } from "./seed.ts";
 import { installWindowDragRecall } from "./window-drag/recall.ts";
@@ -78,6 +79,7 @@ export class AppWebEntry {
   private readonly pwaInstall: PwaInstall | undefined;
   private ctx: Context | undefined;
   private stopDragRecall: (() => void) | undefined;
+  private stopKeyboardFollow: (() => void) | undefined;
   private stopWindowVisibilityGate: (() => void) | undefined;
   private stopSustainedHiddenCleanup: (() => void) | undefined;
   private stopPostMountRecovery: (() => void) | undefined;
@@ -106,6 +108,7 @@ export class AppWebEntry {
     }
     preventIosFocusZoom();
     guardIosComposerPageScroll();
+    this.stopKeyboardFollow = followNativeKeyboard(browser);
     this.stopWindowVisibilityGate = installWindowVisibilityGate({
       document: container.ownerDocument,
       window: browser ?? undefined,
@@ -447,6 +450,8 @@ export class AppWebEntry {
     this.stopDragRecall = undefined;
     this.stopSustainedHiddenCleanup?.();
     this.stopSustainedHiddenCleanup = undefined;
+    this.stopKeyboardFollow?.();
+    this.stopKeyboardFollow = undefined;
     this.stopWindowVisibilityGate?.();
     this.stopWindowVisibilityGate = undefined;
     const ctx = this.ctx;

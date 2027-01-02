@@ -1744,6 +1744,16 @@ describe("Antigravity Session usage", () => {
     expect(compactedReplay.usage?.contextWindowTokens).toBeUndefined();
     expect(compactedReplay.usage?.contextUsagePercent).toBeUndefined();
 
+    // Late resume-time usage.context delivered after readSnapshot() replay must remain ignored until a new turn starts.
+    expect(compactedTracker.recordContextWindow(346_954, 512_000)).toBeNull();
+    expect(compactedTracker.currentUsage()?.contextUsedTokens).toBeUndefined();
+    compactedTracker.beginTurn();
+    expect(compactedTracker.recordContextWindow(20_000, 512_000)).toMatchObject({
+      contextUsedTokens: 20_000,
+      contextWindowTokens: 512_000,
+    });
+    compactedTracker.endTurn();
+
     // A later DONE planner step restores context reporting on cold resume.
     const followedId = "session-compacted-followed";
     const followedFile = path.join(

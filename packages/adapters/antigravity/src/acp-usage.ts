@@ -197,6 +197,7 @@ export class AntigravitySessionUsageTracker {
   #turnBase: HostUsage = requestUsage([]);
   #pending: PendingUsage | undefined;
   #acpContext: { used: number; size: number } | undefined;
+  #contextInvalidatedByCompaction = false;
   #activeModel: string | undefined;
   #latestObservedModel: { step: number; model: string } | undefined;
   readonly #nativeContextWindows = new Map<string, { step: number; tokens: number }>();
@@ -311,6 +312,9 @@ export class AntigravitySessionUsageTracker {
   }
 
   recordContextWindow(used: number, size: number): HostUsage | null {
+    if (!this.#turnActive && this.#contextInvalidatedByCompaction) {
+      return null;
+    }
     if (count(used) && count(size) && size > 0) {
       this.#acpContext = { used, size };
     }
@@ -329,6 +333,7 @@ export class AntigravitySessionUsageTracker {
       ? addUsage(this.#pending.base, this.#pending.usage)
       : requestUsage([...this.#requests.values()]);
     this.#turnCollectionSteps.clear();
+    this.#contextInvalidatedByCompaction = false;
     this.#turnActive = true;
   }
 
@@ -382,13 +387,15 @@ export class AntigravitySessionUsageTracker {
   }> {
     const transcript = await this.#read(signal);
     const { requests } = this.#consume(transcript, true);
-    if (
-      !this.#turnActive &&
+    const hasUnfollowedCompaction =
       transcript.latestCompactionStep !== undefined &&
       (transcript.latestPlannerStep === undefined ||
-        transcript.latestPlannerStep < transcript.latestCompactionStep)
-    ) {
+        transcript.latestPlannerStep < transcript.latestCompactionStep);
+    if (!this.#turnActive && hasUnfollowedCompaction) {
       this.#acpContext = undefined;
+      this.#contextInvalidatedByCompaction = true;
+    } else if (!hasUnfollowedCompaction) {
+      this.#contextInvalidatedByCompaction = false;
     }
     this.#reconcile();
     return { requests, complete: this.#historyComplete(), usage: this.currentUsage() };
@@ -409,6 +416,14 @@ export class AntigravitySessionUsageTracker {
     usage: HostUsage | null;
   }> {
     const transcript = await this.#read(input.signal);
+    if (
+      this.#contextInvalidatedByCompaction &&
+      transcript.latestPlannerStep !== undefined &&
+      (transcript.latestCompactionStep === undefined ||
+        transcript.latestPlannerStep > transcript.latestCompactionStep)
+    ) {
+      this.#contextInvalidatedByCompaction = false;
+    }
     for (const step of transcript.steps.keys()) {
       if (!this.#consumed.has(step)) {
         this.#turnCollectionSteps.add(step);

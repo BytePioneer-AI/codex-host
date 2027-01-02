@@ -36,5 +36,8 @@ describe("AppFrame macOS top clearance", () => {
     expect(appFrameCss).toMatch(
       /\.frame\[data-phone\]\s*\{\s*--dsh-frame-leading-clearance:\s*calc\(\s*var\(--dsh-mac-lights-end,\s*0px\)\s*\+\s*env\(safe-area-inset-left,\s*0px\)\s*\+\s*58px\s*\);/u,
     );
+    expect(appFrameCss).toMatch(
+      /--dsh-phone-page-top:\s*calc\(env\(safe-area-inset-top,\s*0px\)\s*\+\s*52px\);/u,
+    );
   });
 });

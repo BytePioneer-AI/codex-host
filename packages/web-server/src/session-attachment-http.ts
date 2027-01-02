@@ -238,6 +238,21 @@ function httpErrorFromUnknown(error: unknown): {
         : {};
     let status = 500;
     switch (error.code) {
+      case "auth/unauthorized":
+        status = 401;
+        break;
+      case "auth/forbidden":
+        status = 403;
+        break;
+      case "remote/auth-error":
+        status = details.httpStatus === 403 ? 403 : 401;
+        break;
+      case "remote/request-failed":
+        // A Peer 403 with a structured body can arrive under the generic error code.
+        if (details.httpStatus === 401 || details.httpStatus === 403) {
+          status = details.httpStatus;
+        }
+        break;
       case "session/attachment-not-found":
       case "session/not-found":
       case "remote/not-found":

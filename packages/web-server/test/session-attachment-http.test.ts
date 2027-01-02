@@ -157,6 +157,7 @@ it("shared reader and HTTP handler stream remote peer /api/peer/v1/file bytes di
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   let peerFileRequests = 0;
+  let peerDenial: { readonly status: number; readonly body?: string } | undefined;
   const remoteFilePath = `/remote/workspace/${NON_ASCII_FILENAME}`;
   const peerServer = createServer((req, res) => {
     const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -164,6 +165,12 @@ it("shared reader and HTTP handler stream remote peer /api/peer/v1/file bytes di
       peerFileRequests += 1;
       assert.equal(parsed.searchParams.get("threadId"), "remote-thread-1");
       assert.equal(parsed.searchParams.get("path"), remoteFilePath);
+      if (peerDenial) {
+        res
+          .writeHead(peerDenial.status, { "content-type": "application/json" })
+          .end(peerDenial.body);
+        return;
+      }
       res.writeHead(200, {
         "content-type": "image/png",
         "content-length": String(PNG_BYTES.byteLength),
@@ -298,6 +305,35 @@ it("shared reader and HTTP handler stream remote peer /api/peer/v1/file bytes di
   assert.equal(decodedMeta.name, NON_ASCII_FILENAME);
   assert.equal(decodedMeta.bytes, PNG_BYTES.byteLength);
   assert.deepEqual(Buffer.from(await okRes.arrayBuffer()), PNG_BYTES);
+
+  // A current user's remote credentials can be revoked even with a previously valid ETag.
+  const previousEtag = okRes.headers.get("etag");
+  assert.ok(previousEtag);
+  for (const failure of [
+    { status: 401, code: "remote/auth-error" },
+    { status: 403, code: "remote/auth-error" },
+    {
+      status: 403,
+      body: JSON.stringify({ error: { message: "Access denied" } }),
+      code: "remote/request-failed",
+    },
+  ]) {
+    peerDenial = failure;
+    const response = await fetch(okUrl, {
+      headers: { origin: baseUrl, "if-none-match": previousEtag },
+    });
+    assert.equal(response.status, failure.status);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.equal(response.headers.get("etag"), null);
+    assert.deepEqual(await response.json(), {
+      error: {
+        code: failure.code,
+        message: failure.body ? "Access denied" : "Remote peer rejected the access token",
+        details: { httpStatus: failure.status },
+      },
+    });
+  }
+  peerDenial = undefined;
 
   // Unauthorized attachment ID must never return 304 even with If-None-Match: *.
   const deniedUrl = new URL(SESSION_ATTACHMENT_HTTP_PATH, baseUrl);

@@ -158,6 +158,8 @@ export function isBehindModal(anchor: HTMLElement | null): boolean {
 const focusable =
   'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]';
 
+const textEntry = 'input, textarea, [contenteditable]:not([contenteditable="false"])';
+
 function deepActiveElement(document: Document): Element | null {
   let active: Element | null = document.activeElement;
   while (active?.shadowRoot?.activeElement) {
@@ -165,6 +167,9 @@ function deepActiveElement(document: Document): Element | null {
   }
   return active;
 }
+
+/** Runs a focus move now, or holds it until the layer has stopped moving. */
+export type ModalFocusGate = (move: () => void) => void;
 
 /**
  * Give only the top modal Escape and Tab ownership, then restore its previous focus.
@@ -176,16 +181,21 @@ function deepActiveElement(document: Document): Element | null {
  * @param open - whether this layer is active.
  * @param onClose - top-layer Escape or application close action.
  * @param backDismiss - whether mobile back treats this layer as an overlay.
+ * @param focusGate - holds entry and return focus while the layer animates: `focus()` flushes
+ *   styles and would stall the first frames. Tab still enters the layer meanwhile.
  */
 export function useModalLayer(
   dialog: RefObject<HTMLElement | null>,
   open: boolean,
   onClose: () => void,
   backDismiss = true,
+  focusGate?: ModalFocusGate,
 ): void {
   useBackDismiss(dialog, open && backDismiss, onClose);
   const close = useRef(onClose);
   close.current = onClose;
+  const gate = useRef(focusGate);
+  gate.current = focusGate;
   useLayoutEffect(() => {
     const element = dialog.current;
     if (!open || element === null) return;
@@ -201,11 +211,20 @@ export function useModalLayer(
       },
     };
     stack.push(layer);
-    const initial =
-      element.querySelector<HTMLElement>("[data-modal-autofocus]") ??
-      element.querySelector<HTMLElement>(focusable) ??
-      element;
-    if (!element.contains(deepActiveElement(document))) focusWithoutRing(initial);
+    const enter = () => {
+      if (stack.at(-1) !== layer || element.contains(deepActiveElement(document))) return;
+      focusWithoutRing(
+        element.querySelector<HTMLElement>("[data-modal-autofocus]") ??
+          element.querySelector<HTMLElement>(focusable) ??
+          element,
+      );
+    };
+    if (gate.current === undefined) enter();
+    else {
+      // The on-screen keyboard belongs to the field behind and leaves with its focus.
+      if (previous instanceof HTMLElement && previous.matches(textEntry)) previous.blur();
+      gate.current(enter);
+    }
     const keydown = (event: KeyboardEvent): void => {
       const composing = composition.guards(event);
       if (
@@ -257,7 +276,13 @@ export function useModalLayer(
           previous instanceof HTMLElement && previous.isConnected
             ? previous
             : stack.at(-1)?.element;
-        if (target !== undefined) focusWithoutRing(target);
+        if (target === undefined) return;
+        if (gate.current === undefined) return focusWithoutRing(target);
+        gate.current(() => {
+          const active = deepActiveElement(document);
+          const unclaimed = active === document.body || element.contains(active);
+          if (unclaimed && target.isConnected) focusWithoutRing(target);
+        });
       }
     };
   }, [dialog, open]);

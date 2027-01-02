@@ -1,7 +1,26 @@
 const EDGE_PROTECTED_SELECTOR =
   'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], [data-phone-drawer], canvas, iframe, video, [data-sidebar-terminal], [data-dockkit-host="float"], [data-dockkit-divider]';
 const PROTECTED_SELECTOR = `${EDGE_PROTECTED_SELECTOR}, a, [data-dockkit-strip-tabs]`;
+const DRAWER_PROTECTED_SELECTOR =
+  'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], [role="menu"], [data-phone-sidebar-view], canvas, iframe, video';
 const BUTTON_GUARD_SELECTOR = "button, [data-sidebar-right-session]";
+
+/** Rows and buttons inside the open drawer may start a closing swipe; sideways content keeps its own. */
+export function isPhoneDrawerCloseTarget(drawer: HTMLElement, target: Element): boolean {
+  if (target.closest(DRAWER_PROTECTED_SELECTOR)) return false;
+  for (
+    let node: Element | null = target;
+    node !== null && node !== drawer;
+    node = node.parentElement
+  ) {
+    if (
+      node.scrollWidth > node.clientWidth + 1 &&
+      /^(auto|scroll)$/.test(getComputedStyle(node).overflowX)
+    )
+      return false;
+  }
+  return true;
+}
 
 /** Shared start-target guard; right-panel return gestures also allow buttons, and screen-edge swipes pass through resting controls. */
 export function isPhoneSidebarGestureTarget(

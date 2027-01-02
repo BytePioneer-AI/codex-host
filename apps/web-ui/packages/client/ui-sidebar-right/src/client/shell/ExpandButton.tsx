@@ -13,6 +13,7 @@ import {
   IconPanelLeftOutlineRegular,
   isMobileDevice,
   Tooltip,
+  triggerMobileHapticPress,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime, PropsStore } from "@deepseek-ai/dsh-client-ui-slots";
 import type { createSidebarRightStore } from "../stores.ts";
@@ -87,6 +88,7 @@ export function ExpandButton({
         data-sidebar-right-active={isActiveSplitRightbar ? "true" : undefined}
         onClick={(event) => {
           event.stopPropagation();
+          triggerMobileHapticPress(event);
           if (isSplit) {
             toggleSplitPaneRightbar(sessionId);
           } else {

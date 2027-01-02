@@ -710,7 +710,11 @@
   corner-shape: round;
   overflow: hidden;
   will-change: transform;
-  box-shadow: -6px 0 18px rgb(15 17 21 / 0.11);
+  /* Fills the strip on the right when a drag pulls the card past its resting place. */
+  --dsh-phone-stage-overdrag: 160px 0 0 var(--dsw-alias-bg-base);
+  box-shadow:
+    var(--dsh-phone-stage-overdrag),
+    -6px 0 18px rgb(15 17 21 / 0.11);
 }
 
 .frame[data-phone] .phoneStage[data-phone-stage-active="right"] {
@@ -720,7 +724,9 @@
 }
 
 :global(body[data-ds-dark-theme]) .frame[data-phone] .phoneStage[data-phone-stage-active="left"] {
-  box-shadow: -8px 0 24px rgb(0 0 0 / 0.36);
+  box-shadow:
+    var(--dsh-phone-stage-overdrag),
+    -8px 0 24px rgb(0 0 0 / 0.36);
 }
 
 /* Keep vertical conversation scrolling and pinch-zoom on the compositor while
@@ -772,7 +778,11 @@
   z-index: 25;
   overflow: hidden;
   contain: layout style paint;
-  background: var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-base));
+  --dsh-phone-drawer-fill: var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-base));
+  background: var(--dsh-phone-drawer-fill);
+  /* ui-style-allow: solid extension of the drawer, not an elevation; it backs the card's rounded
+     corners and the strip that opens when a drag pulls the card past the drawer. */
+  box-shadow: 160px 0 0 var(--dsh-phone-drawer-fill);
   transform-origin: left center;
   transform: translate3d(-110%, 0, 0);
   opacity: 0;
@@ -792,18 +802,18 @@
 }
 
 :global(body[data-codexhost-wallpaper]) .phoneDrawer {
-  background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 22%, transparent);
+  --dsh-phone-drawer-fill: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 22%, transparent);
 }
 
 :global(body[data-ds-dark-theme][data-codexhost-wallpaper]) .phoneDrawer {
-  background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 26%, transparent);
+  --dsh-phone-drawer-fill: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 26%, transparent);
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   .phoneDrawer,
   :global(body[data-codexhost-wallpaper]) .phoneDrawer,
   :global(body[data-ds-dark-theme][data-codexhost-wallpaper]) .phoneDrawer {
-    background: var(--dsw-specific-sidebar-fill);
+    --dsh-phone-drawer-fill: var(--dsw-specific-sidebar-fill);
   }
 }
 
@@ -860,6 +870,13 @@
   width: 12px;
   touch-action: pan-y;
   user-select: none;
+}
+
+/* Covers the rows while the drawer slides shut: taps land here, and a finger can catch it. */
+.phoneDrawerEdge[data-phone-drawer-shield] {
+  z-index: 1;
+  width: auto;
+  inset: 0;
 }
 
 /* The edge owns no row hit targets; its gutter leaves inline operations alone. */

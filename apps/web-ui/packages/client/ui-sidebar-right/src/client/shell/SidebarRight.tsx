@@ -34,6 +34,7 @@ import type { SplitWorkspaceSummary } from "@deepseek-ai/dsh-client-ui-conversat
 import {
   IconPanelLeftOutlineRegular,
   Tooltip,
+  triggerMobileHapticPress,
   useBackDismiss,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
@@ -465,7 +466,8 @@ function PanelChrome({
           aria-label={t("chrome.collapseAria")}
           aria-keyshortcuts={toggle?.aria}
           data-sidebar-right-toggle
-          onClick={() => {
+          onClick={(event) => {
+            triggerMobileHapticPress(event);
             actions.toggleExpanded(sessionId);
           }}
         >
@@ -811,9 +813,10 @@ export function RightbarSeat({
     let disposed = false;
     const reportWhenCovered = (): void => {
       if (disposed) return;
-      // A shown panel renders unconditionally and attaches its ref before this effect.
+      // A shown panel renders unconditionally and attaches its ref before this effect. Phone
+      // panels have no transition to wait for, and the lookup would flush styles mid-slide.
       const entering =
-        shown && fullscreen
+        shown && fullscreen && phone !== true
           ? (panelRef.current as HTMLDivElement)
               .getAnimations({ subtree: true })
               .filter(
@@ -837,7 +840,7 @@ export function RightbarSeat({
     return () => {
       disposed = true;
     };
-  }, [sessionId, shown, track, fullscreen, syncPresentation, active]);
+  }, [sessionId, shown, track, fullscreen, phone, syncPresentation, active]);
   // Leaving is part of that report: a seat that unmounts with its session must
   // hand the track back rather than leave one sized for a surface nobody draws.
   useLayoutEffect(

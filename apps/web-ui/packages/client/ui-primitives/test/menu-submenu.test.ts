@@ -293,6 +293,7 @@ describe("MenuSubmenu", () => {
             backLabel: "Back",
             open: true,
             close: onClose,
+            closeThen: onClose,
             enterView: () => () => {},
           },
           createElement(
@@ -356,6 +357,7 @@ describe("MenuSubmenu", () => {
             backLabel: "Back",
             open: true,
             close: onClose,
+            closeThen: onClose,
             enterView: () => () => {},
           },
           createElement(

@@ -6,20 +6,26 @@ import { createPhoneStageCoordinator } from "../src/client/phone-stage-coordinat
 
 interface FakeAnimation {
   keyframes: Keyframe[];
-  options: KeyframeAnimationOptions | undefined;
+  duration: number;
+  currentTime: number;
   onfinish: (() => void) | null;
-  oncancel: (() => void) | null;
   cancel: ReturnType<typeof vi.fn>;
+}
+
+/** Park a slide at one of its keyframes, as if it had played that far. */
+function playTo(animation: FakeAnimation, index: number): Keyframe {
+  animation.currentTime = (animation.duration * index) / (animation.keyframes.length - 1);
+  return animation.keyframes[index]!;
 }
 
 function createAnimationSpy() {
   const created: FakeAnimation[] = [];
-  const fn = vi.fn((keyframes: Keyframe[], options?: KeyframeAnimationOptions) => {
+  const fn = vi.fn((keyframes: Keyframe[], duration: number) => {
     const anim: FakeAnimation = {
       keyframes,
-      options,
+      duration,
+      currentTime: 0,
       onfinish: null,
-      oncancel: null,
       cancel: vi.fn(),
     };
     created.push(anim);
@@ -31,14 +37,6 @@ function createAnimationSpy() {
 class MockResizeObserver {
   observe() {}
   disconnect() {}
-}
-
-class FakeDOMMatrixReadOnly {
-  m41: number;
-  constructor(transform: string) {
-    const match = /matrix\([^,]+,[^,]+,[^,]+,[^,]+,\s*([-\d.]+)/.exec(transform);
-    this.m41 = match ? Number(match[1]) : 0;
-  }
 }
 
 function makePointerEvent(
@@ -127,7 +125,6 @@ describe("bindPhoneRightbarMotion (fullscreen iOS Navigation Push)", () => {
   beforeEach(() => {
     reducedMotion = false;
     (globalThis as Record<string, unknown>).ResizeObserver = MockResizeObserver;
-    (globalThis as Record<string, unknown>).DOMMatrixReadOnly = FakeDOMMatrixReadOnly;
     Object.defineProperty(window, "matchMedia", {
       configurable: true,
       writable: true,
@@ -272,10 +269,12 @@ describe("bindPhoneRightbarMotion (fullscreen iOS Navigation Push)", () => {
     expect(f.headerAnimate.created).toHaveLength(1);
     expect(f.dockAnimate.created).toHaveLength(1);
     // Header and dock body slide 1:1 identically without per-element scale (zero seam).
-    expect(f.headerAnimate.created[0]!.keyframes).toEqual([
-      { transform: "translate3d(390px, 0, 0)" },
-      { transform: "translate3d(0px, 0, 0)" },
-    ]);
+    expect(f.headerAnimate.created[0]!.keyframes.at(0)).toEqual({
+      transform: "translate3d(390px, 0, 0)",
+    });
+    expect(f.headerAnimate.created[0]!.keyframes.at(-1)).toEqual({
+      transform: "translate3d(0px, 0, 0)",
+    });
     expect(f.dockAnimate.created[0]!.keyframes).toEqual(f.headerAnimate.created[0]!.keyframes);
 
     f.stageAnimate.created[0]!.onfinish?.();
@@ -402,19 +401,16 @@ describe("bindPhoneRightbarMotion (fullscreen iOS Navigation Push)", () => {
         f.chat.dispatchEvent(makePointerEvent("pointercancel", 200, 320, 116));
         expect(f.stageAnimate.created[0]!.cancel).not.toHaveBeenCalled();
 
-        // Re-grab mid-flight horizontally from chat when panel is visually halfway closed (195px).
-        const origGetComputedStyle = window.getComputedStyle;
-        vi.spyOn(window, "getComputedStyle").mockImplementation((el: Element) => {
-          if (el === f.header) {
-            return { transform: "matrix(1, 0, 0, 1, 195, 0)" } as CSSStyleDeclaration;
-          }
-          return origGetComputedStyle(el);
-        });
+        // Re-grab mid-flight horizontally from chat while the panel is still on its way out.
+        playTo(f.stageAnimate.created[0]!, 5);
+        const onScreen = f.headerAnimate.created[0]!.keyframes[5]!.transform;
 
         f.chat.dispatchEvent(makePointerEvent("pointerdown", 260, 300, 200));
         f.chat.dispatchEvent(makePointerEvent("pointermove", 248, 301, 215));
         expect(f.stageAnimate.created[0]!.cancel).toHaveBeenCalledTimes(1);
-        expect(f.paintCalls.at(-1)).toEqual({ offset: 195, visible: true });
+        expect(`translate3d(${Math.round(f.paintCalls.at(-1)!.offset! * 100) / 100}px, 0, 0)`).toBe(
+          onScreen,
+        );
 
         // Reverse direction back right past halfway and release -> stays closed.
         f.chat.dispatchEvent(makePointerEvent("pointermove", 320, 301, 250));
@@ -506,16 +502,18 @@ describe("bindPhoneRightbarMotion (fullscreen iOS Navigation Push)", () => {
     });
   });
 
-  it("respects prefers-reduced-motion without launching WAAPI animations", () => {
+  it("fades instead of sliding under prefers-reduced-motion", () => {
     reducedMotion = true;
     const f = createFixture(false);
 
     f.binding.setExpanded(true);
     expect(f.stageAnimate.created).toHaveLength(0);
+    expect(f.headerAnimate.created[0]!.keyframes.map((frame) => frame.opacity)).toEqual([0, 1]);
     expect(f.stage.getAttribute("data-phone-stage-active")).toBe("right");
     expect(f.stage.style.transform).toBe("translate3d(-93.6px, 0, 0)");
 
     f.binding.setExpanded(false);
+    f.headerAnimate.created.at(-1)!.onfinish?.();
     expect(f.stage.style.transform).toBe("");
     expect(f.stage.hasAttribute("data-phone-stage-active")).toBe(false);
     f.binding.dispose();

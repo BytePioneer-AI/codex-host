@@ -4,6 +4,12 @@
  * `window.__codexhostNativeHeaderChrome` (v1, platform "ios") is injected.
  */
 
+import {
+  followPhoneStage,
+  restingRectReader,
+  type NativeHeaderStageMotion,
+  type RestingRect,
+} from "./native-header-stage.ts";
 import { isMainViewCoveredByPanel } from "./shell-badge.ts";
 
 export interface NativeHeaderChromeRect {
@@ -41,6 +47,10 @@ export interface NativeHeaderChromeState {
   readonly visible: boolean;
   readonly leading: NativeHeaderChromeLeadingState | null;
   readonly trailing: NativeHeaderChromeTrailingState | null;
+  /** False while a drawer is open; taps then belong to the page's tap-to-close veil. */
+  readonly interactive?: boolean;
+  /** Fade in or out instead of cutting; the page shows its own button underneath meanwhile. */
+  readonly animated?: boolean;
 }
 
 export type NativeHeaderChromeActionId = "toggleLeftSidebar" | "newSession" | "rightSidebar";
@@ -51,6 +61,11 @@ export interface NativeHeaderChromeBridge {
   /** Advertised by iOS shell builds that cleanly unmount/hide Liquid Glass layers on `visible: false`. */
   readonly hideSafe?: boolean;
   update(state: NativeHeaderChromeState): void;
+  /**
+   * Present in shells that can move their buttons with the chat card. Rects are then always sent
+   * for the card at rest; without it the buttons leave the screen before the card moves.
+   */
+  moveStage?: (motion: NativeHeaderStageMotion) => void;
   onAction(listener: (action: { readonly id: NativeHeaderChromeActionId }) => void): () => void;
   /** Optional transition suspension signal from iOS shell around fold/rotation animations. */
   onTransitionState?: (listener: (state: { readonly suspended: boolean }) => void) => () => void;
@@ -93,6 +108,7 @@ const OBSERVED_ATTRIBUTES = [
   "data-open",
   "data-phone-stage-active",
   "data-dragging",
+  "data-sidebar-collapsed",
   "data-rightbar-collapsed",
   "data-rightbar-fullscreen",
   "data-sidebar-right-open",
@@ -169,6 +185,15 @@ const SCOPED_ATTRIBUTES = new Set([
   "open",
 ]);
 
+const HEADER_SELECTOR = "[data-shell-leading], [data-conversation-header]";
+
+/** Gone as soon as a close starts, so a tap during the slide back can open the drawer again. */
+const OPEN_DRAWER_SELECTOR =
+  "[data-phone]:not([data-sidebar-collapsed]), [data-sidebar-right-panel][data-sidebar-right-open]";
+
+/** Surfaces that lie under the moved card or are clipped away from it by the native shell. */
+const DRAWER_SELECTOR = "[data-phone-drawer], [data-sidebar-right-panel]";
+
 /** Inserted or removed nodes that matter: the chrome itself and the layers that can cover it. */
 const RELEVANT_NODE_SELECTOR = [STYLE_TARGET_SELECTOR, STYLE_SUBTREE_SELECTOR].join(", ");
 
@@ -215,12 +240,10 @@ function roundHalf(value: number): number {
   return Math.round(value * 2) / 2;
 }
 
-function toRect(rect: DOMRectReadOnly): NativeHeaderChromeRect {
-  const rawX = Number.isFinite(rect.x) ? rect.x : rect.left;
-  const rawY = Number.isFinite(rect.y) ? rect.y : rect.top;
+function toRect(rect: RestingRect): NativeHeaderChromeRect {
   return {
-    x: roundHalf(rawX),
-    y: roundHalf(rawY),
+    x: roundHalf(rect.x),
+    y: roundHalf(rect.y),
     width: roundHalf(rect.width),
     height: roundHalf(rect.height),
   };
@@ -471,8 +494,10 @@ function hasBlockingLayer(
   phone: HTMLElement,
   leading: NativeHeaderChromeLeadingState | null,
   trailing: NativeHeaderChromeTrailingState | null,
+  displaced: boolean,
 ): boolean {
   for (const layer of doc.querySelectorAll<HTMLElement>(BLOCKING_LAYER_SELECTOR)) {
+    if (displaced && layer.closest(DRAWER_SELECTOR) !== null) continue;
     if (isBlockingElementVisible(layer, win)) return true;
   }
   const paddedRects: NativeHeaderChromeRect[] = [];
@@ -485,7 +510,7 @@ function hasBlockingLayer(
   if (doc.body !== null && hasBlockingOverlaySubtree(doc.body, win, paddedRects, phone)) {
     return true;
   }
-  return isPointOccludedByPaintOrder(doc, win, phone, leading, trailing);
+  return !displaced && isPointOccludedByPaintOrder(doc, win, phone, leading, trailing);
 }
 
 function findLeadingButton(doc: Document, win: Window): HTMLButtonElement | null {
@@ -520,10 +545,16 @@ function isGroupChatVisible(doc: Document, win: Window): boolean {
   return false;
 }
 
-function readLeadingState(doc: Document, win: Window): NativeHeaderChromeLeadingState | null {
+type RectReader = (rect: DOMRectReadOnly) => RestingRect;
+
+function readLeadingState(
+  doc: Document,
+  win: Window,
+  atRest: RectReader,
+): NativeHeaderChromeLeadingState | null {
   const button = findLeadingButton(doc, win);
   if (button === null) return null;
-  const rect = toRect(button.getBoundingClientRect());
+  const rect = toRect(atRest(button.getBoundingClientRect()));
   const indicatorValue = button.querySelector("[data-indicator]")?.getAttribute("data-indicator");
   const indicator: NativeHeaderChromeIndicator | null =
     indicatorValue === "warning" || indicatorValue === "done" ? indicatorValue : null;
@@ -535,7 +566,12 @@ function readLeadingState(doc: Document, win: Window): NativeHeaderChromeLeading
   };
 }
 
-function readTrailingState(doc: Document, win: Window): NativeHeaderChromeTrailingState | null {
+function readTrailingState(
+  doc: Document,
+  win: Window,
+  atRest: RectReader,
+  behindRightPanel: boolean,
+): NativeHeaderChromeTrailingState | null {
   const corner = findHeaderCorner(doc, win);
   if (corner === null) return null;
   const cornerRect = corner.getBoundingClientRect();
@@ -555,10 +591,11 @@ function readTrailingState(doc: Document, win: Window): NativeHeaderChromeTraili
   }
 
   const rightSidebarBtn = corner.querySelector<HTMLButtonElement>("[data-sidebar-right-expand]");
+  // The open panel turns this button off and keeps its seat. It is covered either way, and has to
+  // be there when the panel slides off it again.
   if (
     rightSidebarBtn !== null &&
-    !rightSidebarBtn.disabled &&
-    isBoxRendered(rightSidebarBtn, win)
+    (behindRightPanel || (!rightSidebarBtn.disabled && isBoxRendered(rightSidebarBtn, win)))
   ) {
     if (rightSidebarBtn.getBoundingClientRect().width > 0) {
       buttons.push({
@@ -574,7 +611,7 @@ function readTrailingState(doc: Document, win: Window): NativeHeaderChromeTraili
 
   return {
     visible: true,
-    rect: toRect(cornerRect),
+    rect: toRect(atRest(cornerRect)),
     buttons,
   };
 }
@@ -643,6 +680,30 @@ function isRelevantMutation(record: MutationRecord, win: Window): boolean {
   );
 }
 
+function touchesHeader(record: MutationRecord, win: Window): boolean {
+  if (record.target instanceof win.Element && record.target.closest(HEADER_SELECTOR) !== null) {
+    return true;
+  }
+  return [...record.addedNodes, ...record.removedNodes].some(
+    (node) =>
+      node instanceof win.Element &&
+      (node.matches(HEADER_SELECTOR) || node.querySelector(HEADER_SELECTOR) !== null),
+  );
+}
+
+function isStageDisplaced(doc: Document, phone: HTMLElement, stage: HTMLElement | null): boolean {
+  if (phone.hasAttribute("data-dragging")) return true;
+  if (doc.querySelector("[data-phone-drawer][data-open]") !== null) return true;
+  if (stage !== null) {
+    const stageActive = stage.getAttribute("data-phone-stage-active");
+    if (stageActive === "left" || stageActive === "right" || hasActiveStageTransform(stage)) {
+      return true;
+    }
+  }
+  const drawer = doc.querySelector<HTMLElement>("[data-phone-drawer]");
+  return drawer !== null && drawer.style.visibility === "visible";
+}
+
 /**
  * Starts syncing phone header chrome geometry/state with the injected iOS native shell
  * and routes native button presses back to the underlying Web UI controls.
@@ -665,12 +726,21 @@ export function startNativeHeaderChromeBridge(
   let nativeSuspended = false;
   let forceNextEmit = false;
   const observedResizeTargets = new Set<Element>();
+  let shown = false;
+  /** Last header measurement; a moving card carries the header along without changing it. */
+  let measured: Pick<NativeHeaderChromeState, "leading" | "trailing"> | null = null;
+  const moveStage = bridge.moveStage?.bind(bridge);
+  const follower =
+    moveStage === undefined ? null : followPhoneStage(win, moveStage, () => shown && !disposed);
 
   const emitState = (state: NativeHeaderChromeState, force = false): void => {
     const serialized = JSON.stringify(state);
     if (!force && serialized === lastSerialized) return;
+    const appearing = state.visible && (!shown || force);
     lastSerialized = serialized;
-    bridge.update(state);
+    shown = state.visible;
+    if (appearing) follower?.resend();
+    bridge.update(follower === null ? state : { ...state, animated: true });
   };
 
   const syncHtmlActiveAttribute = (active: boolean): void => {
@@ -691,34 +761,37 @@ export function startNativeHeaderChromeBridge(
 
     if (phone === null || covered) return HIDDEN_STATE;
 
-    if (phone.hasAttribute("data-dragging")) return HIDDEN_STATE;
-    if (doc.querySelector("[data-phone-drawer][data-open]") !== null) return HIDDEN_STATE;
-
     const stage = doc.querySelector<HTMLElement>("[data-phone-stage]");
-    if (stage !== null) {
-      const stageActive = stage.getAttribute("data-phone-stage-active");
-      if (stageActive === "left" || stageActive === "right" || hasActiveStageTransform(stage)) {
-        return HIDDEN_STATE;
-      }
-    }
-
-    const drawer = doc.querySelector<HTMLElement>("[data-phone-drawer]");
-    if (drawer !== null && drawer.style.visibility === "visible") return HIDDEN_STATE;
+    const displaced = isStageDisplaced(doc, phone, stage);
+    if (displaced && follower === null) return HIDDEN_STATE;
+    if (!displaced) follower?.rest();
 
     if (isGroupChatVisible(doc, win)) return HIDDEN_STATE;
 
-    if (isRightbarVisibleOnPhone(phone, doc, win)) return HIDDEN_STATE;
+    const behindRightPanel =
+      follower !== null && stage?.getAttribute("data-phone-stage-active") === "right";
+    if (!behindRightPanel && isRightbarVisibleOnPhone(phone, doc, win)) return HIDDEN_STATE;
 
-    const leading = readLeadingState(doc, win);
-    const trailing = readTrailingState(doc, win);
+    if (!displaced || measured === null) {
+      const { read, originY } = restingRectReader(phone, displaced ? stage : null);
+      follower?.setOriginY(originY);
+      measured = {
+        leading: readLeadingState(doc, win, read),
+        trailing: readTrailingState(doc, win, read, behindRightPanel),
+      };
+    }
+    const { leading, trailing } = measured;
     if (leading === null && trailing === null) return HIDDEN_STATE;
 
-    if (hasBlockingLayer(doc, win, phone, leading, trailing)) return HIDDEN_STATE;
+    if (hasBlockingLayer(doc, win, phone, leading, trailing, displaced)) return HIDDEN_STATE;
 
     return {
       visible: true,
       leading,
       trailing,
+      ...(follower === null
+        ? {}
+        : { interactive: doc.querySelector(OPEN_DRAWER_SELECTOR) === null }),
     };
   };
 
@@ -776,7 +849,7 @@ export function startNativeHeaderChromeBridge(
     forceNextEmit = false;
     const phone = doc.querySelector<HTMLElement>("[data-phone]");
     const next = computeState(phone);
-    refreshResizeTargets(phone, next.visible);
+    refreshResizeTargets(phone, next.visible && next.interactive !== false);
     if (nativeSuspended) {
       syncHtmlActiveAttribute(false);
       return;
@@ -798,6 +871,7 @@ export function startNativeHeaderChromeBridge(
   };
 
   const scheduleForceResync = (): void => {
+    measured = null;
     lastSerialized = undefined;
     forceNextEmit = true;
     scheduleSync();
@@ -808,10 +882,11 @@ export function startNativeHeaderChromeBridge(
       ? new win.MutationObserver((records) => {
           if (disposed) return;
           for (const record of records) {
-            if (isRelevantMutation(record, win)) {
-              scheduleSync();
-              return;
-            }
+            if (!isRelevantMutation(record, win)) continue;
+            scheduleSync();
+            if (measured === null || !touchesHeader(record, win)) continue;
+            measured = null;
+            return;
           }
         })
       : null;
@@ -832,6 +907,7 @@ export function startNativeHeaderChromeBridge(
       scheduleForceResync();
       return;
     }
+    measured = null;
     scheduleSync();
   };
   const onForceResync = (): void => {
@@ -868,6 +944,7 @@ export function startNativeHeaderChromeBridge(
       emitState(current);
       return;
     }
+    if (current.interactive === false) return;
     if (id === "toggleLeftSidebar") {
       if (current.leading === null) return;
       const btn =
@@ -902,6 +979,7 @@ export function startNativeHeaderChromeBridge(
     }
     mutationObserver?.disconnect();
     resizeObserver?.disconnect();
+    follower?.dispose();
     observedResizeTargets.clear();
     win.removeEventListener("resize", onResize);
     win.removeEventListener("orientationchange", onForceResync);

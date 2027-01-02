@@ -531,6 +531,7 @@ export { hasCoarsePrimaryPointer, pointerModality } from "./input-modality.ts";
 export {
   triggerMobileHapticImpact,
   triggerMobileHapticNotification,
+  triggerMobileHapticPress,
   triggerMobileHapticSelection,
 } from "./mobile-haptics.ts";
 export type {
@@ -618,3 +619,10 @@ export {
   layoutMotionFor,
   replaceMotionLease,
 } from "./layout-motion-gate.ts";
+export { projectMomentum, rubberBand, rubberBandClamp } from "./gesture-physics.ts";
+export {
+  observePhoneStageMotion,
+  publishPhoneStageMotion,
+  type PhoneStageFrame,
+  type PhoneStageMotion,
+} from "./phone-stage-motion.ts";

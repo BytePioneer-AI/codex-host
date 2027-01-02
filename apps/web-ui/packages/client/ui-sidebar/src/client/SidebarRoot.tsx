@@ -33,6 +33,7 @@ import {
   isDarwinDesktop,
   ShortcutKeys,
   Tooltip,
+  triggerMobileHapticPress,
   UiIcon,
   usePhoneSidebar,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -112,8 +113,8 @@ function PanelNavigationRow({
         aria-label={label}
         aria-current={active ? "page" : undefined}
         onClick={() => {
-          phoneSidebar?.close();
-          onClick();
+          if (phoneSidebar === null) onClick();
+          else phoneSidebar.closeThen(onClick);
         }}
       >
         <span className={css.panelGlyph} aria-hidden="true">
@@ -426,7 +427,8 @@ export function SidebarRoot({
         className={clsx(css.iconButton, css.toggle)}
         aria-label={toggleLabel}
         aria-keyshortcuts={shortcut?.aria}
-        onClick={() => {
+        onClick={(event) => {
+          triggerMobileHapticPress(event);
           toggleSidebar();
         }}
       >
@@ -578,8 +580,8 @@ export function SidebarRoot({
                 aria-label={t("session.new.label")}
                 aria-keyshortcuts={newShortcut?.aria}
                 onClick={() => {
-                  phoneSidebar?.close();
-                  startSession();
+                  if (phoneSidebar === null) startSession();
+                  else phoneSidebar.closeThen(() => startSession());
                 }}
               >
                 {identity}
@@ -611,8 +613,8 @@ export function SidebarRoot({
             aria-label={t("session.new.label")}
             aria-keyshortcuts={newShortcut?.aria}
             onClick={() => {
-              phoneSidebar?.close();
-              startSession();
+              if (phoneSidebar === null) startSession();
+              else phoneSidebar.closeThen(() => startSession());
             }}
           >
             <span className={css.newSessionLabelMask}>

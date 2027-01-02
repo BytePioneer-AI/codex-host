@@ -603,6 +603,10 @@ public enum NativeBridgeScript {
                   state: state && typeof state === "object" ? state : { visible: false }
                 });
               },
+              moveStage: function (motion) {
+                if (!motion || typeof motion !== "object") return;
+                postToNative({ action: "moveHeaderChromeStage", motion: motion });
+              },
               onAction: function (listener) {
                 if (typeof listener !== "function") {
                   return function () {};

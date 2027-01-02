@@ -1,12 +1,23 @@
 /** Local phone drawer spring and direct manipulation. No Thread state. */
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { isPhoneSidebarGestureTarget } from "./phone-sidebar-swipe.ts";
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import {
-  computePhoneDrawerSpring,
+  publishPhoneStageMotion,
+  rubberBandClamp,
+  triggerMobileHapticImpact,
+  type PhoneStageFrame,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  canAnimatePhoneDrawer,
+  fadePhoneDrawer,
+  slidePhoneDrawer,
+  type PhoneDrawerSlide,
+} from "./phone-drawer-slide.ts";
+import { rubberBandTravel } from "./phone-drawer-spring.ts";
+import { isPhoneDrawerCloseTarget, isPhoneSidebarGestureTarget } from "./phone-sidebar-swipe.ts";
+import {
   PHONE_DRAWER_CLOSED_OPACITY,
   PHONE_DRAWER_PARALLAX,
   PHONE_STAGE_OPEN_SCALE,
-  triggerPhoneDrawerHaptic,
   type PhoneStageCoordinator,
 } from "./phone-stage-coordinator.ts";
 
@@ -15,6 +26,8 @@ const EDGE_DRAG_THRESHOLD_PX = 5;
 const MID_DRAG_THRESHOLD_PX = 8;
 const EDGE_SLOPE_RATIO = 0.85;
 const MID_SLOPE_RATIO = 1.15;
+/** Rows scroll vertically and take taps, so a closing swipe over them has to be flatter. */
+const LIST_SLOPE_RATIO = 1.5;
 
 export function usePhoneDrawerMotion(
   frame: RefObject<HTMLDivElement | null>,
@@ -27,7 +40,18 @@ export function usePhoneDrawerMotion(
   coordinator?: PhoneStageCoordinator,
 ) {
   const [present, setPresent] = useState(open && enabled);
-  const controls = useRef<{ target: (open: boolean) => void } | null>(null);
+  const controls = useRef<{ target: (open: boolean) => void; moving: () => boolean } | null>(null);
+  const waiting = useRef<(() => void)[]>([]);
+  /**
+   * Runs once the drawer is at rest. Checked after the current commit, because an effect cleanup
+   * asks before the same commit has started the slide.
+   */
+  const whenSettled = useCallback((run: () => void) => {
+    queueMicrotask(() => {
+      if (controls.current?.moving() === true) waiting.current.push(run);
+      else run();
+    });
+  }, []);
   const change = useRef(onOpenChange);
   change.current = onOpenChange;
   const requested = useRef(open);
@@ -50,6 +74,8 @@ export function usePhoneDrawerMotion(
         coordinator?.release("left");
       }
       setPresent(false);
+      // A close can queue focus return, then phone layout turns off before `rest`.
+      for (const run of waiting.current.splice(0)) run();
       return;
     }
     const edge = element.querySelector<HTMLElement>("[data-phone-drawer-edge]");
@@ -58,14 +84,9 @@ export function usePhoneDrawerMotion(
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
     let width = element.offsetWidth;
     let x = requested.current ? 0 : -width;
-    let velocity = 0;
     let target = x;
     let dragRaf: number | null = null;
-    let drawerAnim: Animation | null = null;
-    let stageAnim: Animation | null = null;
-    let maskAnim: Animation | null = null;
-    let settleTimer: ReturnType<typeof setTimeout> | null = null;
-    let animGen = 0;
+    let slide: PhoneDrawerSlide | null = null;
     let suppressClick = false;
     let touchSequenceActive = false;
     let gesture: {
@@ -78,6 +99,7 @@ export function usePhoneDrawerMotion(
       open: boolean;
       opening: boolean;
       fromEdge: boolean;
+      fromList: boolean;
       claimed: boolean;
       samples: { x: number; time: number }[];
     } | null = null;
@@ -92,7 +114,9 @@ export function usePhoneDrawerMotion(
     let lastStageActive: boolean | null = null;
     let lastDrawerVisible: boolean | null = null;
     let lastMaskVisible: boolean | null = null;
-    let lastInert: boolean | null = null;
+    let lastInert = !requested.current;
+    element.inert = lastInert;
+    let lastShield = false;
     let lastMaskPointerEvents: string | null = null;
     let lastOpacity = "";
     const otherOwnsStage = (): boolean =>
@@ -100,76 +124,48 @@ export function usePhoneDrawerMotion(
       (coordinator !== undefined && coordinator.owner() === "right");
     const progressFor = (pos: number): number =>
       width > 0 ? Math.max(0, Math.min(1, 1 + pos / width)) : 0;
-    const drawerTransformFor = (p: number): string => {
-      const dx = Math.round((p - 1) * width * PHONE_DRAWER_PARALLAX * 2) / 2;
-      return `translate3d(${dx}px, 0, 0)`;
-    };
+    const round = (value: number, steps: number): number => Math.round(value * steps) / steps;
+    const drawerTransformFor = (p: number): string =>
+      `translate3d(${round((p - 1) * width * PHONE_DRAWER_PARALLAX, 100)}px, 0, 0)`;
     const drawerOpacityFor = (p: number): number =>
-      Math.round((PHONE_DRAWER_CLOSED_OPACITY + (1 - PHONE_DRAWER_CLOSED_OPACITY) * p) * 1000) /
-      1000;
-    const stageTransformFor = (p: number): string => {
-      const sx = Math.round(p * width * 2) / 2;
-      const scale = Math.round((1 - (1 - PHONE_STAGE_OPEN_SCALE) * p) * 10000) / 10000;
-      return `translate3d(${sx}px, 0, 0) scale(${scale})`;
-    };
-    const readVisualX = (): number => {
-      if (stageAnim === null || width <= 0 || typeof getComputedStyle !== "function") return x;
-      try {
-        const transform = getComputedStyle(stageEl).transform;
-        if (transform && transform !== "none" && typeof DOMMatrixReadOnly !== "undefined") {
-          const m = new DOMMatrixReadOnly(transform);
-          if (Number.isFinite(m.m41)) {
-            const p = Math.max(0, Math.min(1, m.m41 / width));
-            return (p - 1) * width;
-          }
-        }
-      } catch {
-        // Fallback to tracked x when computed transform is unavailable.
-      }
-      return x;
-    };
-    const clearSettleTimer = () => {
-      if (settleTimer !== null) {
-        clearTimeout(settleTimer);
-        settleTimer = null;
-      }
+      round(PHONE_DRAWER_CLOSED_OPACITY + (1 - PHONE_DRAWER_CLOSED_OPACITY) * p, 1000);
+    // Past either end only the card gives way; the drawer underneath has nowhere further to go.
+    const stageFrameFor = (pos: number): PhoneStageFrame => ({
+      x: round(pos + width, 100),
+      scale: round(1 - (1 - PHONE_STAGE_OPEN_SCALE) * progressFor(pos), 10000),
+      coveredFrom: null,
+    });
+    const stageTransformFor = (pos: number): string => {
+      const { x: offset, scale } = stageFrameFor(pos);
+      return `translate3d(${offset}px, 0, 0) scale(${scale})`;
     };
     const stopMotion = (captureVisual = false) => {
-      if (captureVisual && (stageAnim !== null || drawerAnim !== null)) {
-        x = readVisualX();
-      }
-      animGen += 1;
-      clearSettleTimer();
-      if (drawerAnim !== null) {
-        drawerAnim.onfinish = null;
-        drawerAnim.oncancel = null;
-        drawerAnim.cancel();
-        drawerAnim = null;
-      }
-      if (stageAnim !== null) {
-        stageAnim.onfinish = null;
-        stageAnim.oncancel = null;
-        stageAnim.cancel();
-        stageAnim = null;
-      }
-      if (maskAnim !== null) {
-        maskAnim.onfinish = null;
-        maskAnim.oncancel = null;
-        maskAnim.cancel();
-        maskAnim = null;
+      if (slide !== null) {
+        if (captureVisual) x = slide.motion().x;
+        slide.cancel();
+        slide = null;
       }
       if (dragRaf !== null) {
         cancelAnimationFrame(dragRaf);
         dragRaf = null;
       }
     };
+    const rest = (nextOpen: boolean) => {
+      setPresent(nextOpen);
+      for (const run of waiting.current.splice(0)) run();
+    };
     let releaseGesture: () => void = () => {};
+    const setShield = (next: boolean) => {
+      if (lastShield === next) return;
+      lastShield = next;
+      edge.toggleAttribute("data-phone-drawer-shield", next);
+    };
     const yieldStage = () => {
       releaseGesture();
-      stopMotion(false);
+      stopMotion();
       x = -width;
       target = -width;
-      velocity = 0;
+      setShield(false);
       const closedTransform = "translate3d(-110%, 0, 0)";
       const closedOpacity = "0";
       lastDrawerTransform = closedTransform;
@@ -185,12 +181,11 @@ export function usePhoneDrawerMotion(
       lastMaskVisible = null;
       lastMaskPointerEvents = null;
       lastOpacity = "";
-      setPresent(false);
+      rest(false);
     };
-    const paint = (animatingClosing = false) => {
+    const paint = (closing = false) => {
       const p = progressFor(x);
-      const visible =
-        animatingClosing || x > -width + 0.5 || target === 0 || gesture?.claimed === true;
+      const visible = closing || x > -width + 0.5 || target === 0 || gesture?.claimed === true;
       const nextDrawerTransform = visible ? drawerTransformFor(p) : "translate3d(-110%, 0, 0)";
       if (lastDrawerTransform !== nextDrawerTransform) {
         lastDrawerTransform = nextDrawerTransform;
@@ -205,12 +200,13 @@ export function usePhoneDrawerMotion(
         lastDrawerVisible = visible;
         element.style.visibility = visible ? "visible" : "hidden";
       }
-      // Make a closing drawer immediately non-interactive so touches pass straight to the chat.
-      const nextInert = !visible || (animatingClosing && target < 0);
-      if (lastInert !== nextInert) {
-        lastInert = nextInert;
-        element.inert = nextInert;
+      // `inert` restyles every row, which would hold back the first frame of a close. The shield
+      // takes the taps until the drawer is off screen, and lets a finger catch it on the way.
+      if (lastInert === visible) {
+        lastInert = !visible;
+        element.inert = !visible;
       }
+      setShield(closing);
       if (visible) {
         coordinator?.claim("left", yieldStage);
         if (
@@ -220,16 +216,17 @@ export function usePhoneDrawerMotion(
           lastStageActive = true;
           stageEl.setAttribute("data-phone-stage-active", "left");
         }
-        const nextStageTransform = stageTransformFor(p);
+        const nextStageTransform = stageTransformFor(x);
         if (lastStageTransform !== nextStageTransform) {
           lastStageTransform = nextStageTransform;
           stageEl.style.transform = nextStageTransform;
+          publishPhoneStageMotion({ frames: [stageFrameFor(x)], duration: 0 });
         }
         if (lastMaskVisible !== true) {
           lastMaskVisible = true;
           mask.style.visibility = "visible";
         }
-        const nextMaskPe = nextInert ? "none" : "";
+        const nextMaskPe = closing ? "none" : "";
         if (lastMaskPointerEvents !== nextMaskPe) {
           lastMaskPointerEvents = nextMaskPe;
           mask.style.pointerEvents = nextMaskPe;
@@ -254,6 +251,7 @@ export function usePhoneDrawerMotion(
         if (lastStageTransform !== "") {
           lastStageTransform = "";
           stageEl.style.transform = "";
+          publishPhoneStageMotion({ frames: [stageFrameFor(-width)], duration: 0 });
         }
         if (lastMaskVisible !== false) {
           lastMaskVisible = false;
@@ -281,73 +279,69 @@ export function usePhoneDrawerMotion(
         paint();
       });
     };
-    const animate = (nextOpen: boolean) => {
+    const animate = (nextOpen: boolean, releaseVelocity = 0) => {
       if (gesture !== null) return;
       if (width === 0) width = element.offsetWidth;
       if (!nextOpen && otherOwnsStage()) {
         yieldStage();
         return;
       }
-      const startX = stageAnim !== null || drawerAnim !== null ? readVisualX() : x;
-      const startP = progressFor(startX);
-      stopMotion(false);
-      target = nextOpen ? 0 : -width;
-      const endP = nextOpen ? 1 : 0;
+      const nextTarget = nextOpen ? 0 : -width;
+      // The owner echoes every release back as state; restarting would drop the finger's speed.
+      if (slide?.target === nextTarget) return;
+      const from = slide?.motion() ?? { x, velocity: releaseVelocity };
+      stopMotion();
+      target = nextTarget;
       // A closed-state preview stays inert and outside the modal/focus lifetime.
       if (nextOpen) setPresent(true);
-      const distance = Math.abs(target - startX);
-      const canWaapi =
-        !reduced.matches &&
-        distance >= 0.5 &&
-        typeof element.animate === "function" &&
-        typeof stageEl.animate === "function" &&
-        typeof mask.animate === "function";
-      if (!canWaapi) {
-        x = target;
-        velocity = 0;
-        setPresent(nextOpen);
+      // Inline styles hold the resting state from the start, so the animation needs no fill and
+      // finishes without a flash.
+      x = target;
+      if (Math.abs(target - from.x) < 0.5 || !canAnimatePhoneDrawer(stageEl, element, mask)) {
         paint();
+        rest(nextOpen);
         return;
       }
-      const { duration, easing } = computePhoneDrawerSpring(width, startX, target, velocity);
-      velocity = 0;
-      const gen = ++animGen;
-      // Write final resting inline styles immediately so finishing WAAPI (fill: "none")
-      // hands off cleanly with zero memory retention or layout flash.
-      x = target;
       paint(!nextOpen);
-      const finish = () => {
-        if (gen !== animGen) return;
-        clearSettleTimer();
-        drawerAnim = null;
-        stageAnim = null;
-        maskAnim = null;
-        x = target;
-        paint(false);
-        setPresent(nextOpen);
+      const settled = () => {
+        slide = null;
+        paint();
+        rest(nextOpen);
       };
-      try {
-        drawerAnim = element.animate(
+      if (reduced.matches) {
+        const appear = [{ opacity: 0 }, { opacity: 1 }];
+        const shown = { transform: drawerTransformFor(1), opacity: 1 };
+        slide = fadePhoneDrawer(
+          target,
           [
-            { transform: drawerTransformFor(startP), opacity: drawerOpacityFor(startP) },
-            { transform: drawerTransformFor(endP), opacity: drawerOpacityFor(endP) },
+            { element: stageEl, keyframes: appear },
+            { element, keyframes: nextOpen ? appear : [shown, shown] },
           ],
-          { duration, easing },
+          settled,
         );
-        stageAnim = stageEl.animate(
-          [{ transform: stageTransformFor(startP) }, { transform: stageTransformFor(endP) }],
-          { duration, easing },
-        );
-        maskAnim = mask.animate([{ opacity: startP }, { opacity: endP }], {
-          duration,
-          easing,
-        });
-        stageAnim.onfinish = finish;
-        // Safety fallback in case a backgrounded or throttled tab defers onfinish.
-        settleTimer = setTimeout(finish, duration + 90);
-      } catch {
-        finish();
+        return;
       }
+      const started = slidePhoneDrawer(
+        from,
+        target,
+        [
+          { element: stageEl, frame: (pos) => ({ transform: stageTransformFor(pos) }) },
+          {
+            element,
+            frame: (pos) => {
+              const p = progressFor(pos);
+              return { transform: drawerTransformFor(p), opacity: drawerOpacityFor(p) };
+            },
+          },
+          { element: mask, frame: (pos) => ({ opacity: progressFor(pos) }) },
+        ],
+        settled,
+      );
+      slide = started;
+      publishPhoneStageMotion({
+        frames: started.positions.map(stageFrameFor),
+        duration: started.duration,
+      });
     };
     const LAYER_SELECTOR = '[aria-modal="true"], [role="menu"], dialog[open]';
     const hasBlockingLayer = () =>
@@ -478,14 +472,8 @@ export function usePhoneDrawerMotion(
       // If a touch yielded without claiming a drag (vertical scroll or opposite-edge swipe),
       // avoid disturbing an already-running slide or forcing an unnecessary resting repaint.
       if (!wasClaimed) {
-        if ((stageAnim !== null || drawerAnim !== null) && target === settledX) {
-          return;
-        }
-        if (stageAnim === null && drawerAnim === null && Math.abs(x - settledX) < 0.5) {
-          return;
-        }
+        if (slide !== null ? slide.target === settledX : Math.abs(x - settledX) < 0.5) return;
       }
-      velocity = 0;
       animate(requested.current);
     };
     let attachMove = () => {};
@@ -503,26 +491,29 @@ export function usePhoneDrawerMotion(
         });
       }
     };
+    /** Unresisted finger position for what is on screen, so a grab past an end stays put. */
+    const travelAt = (pos: number): number => {
+      const end = Math.max(-width, Math.min(0, pos));
+      return end + rubberBandTravel(pos - end, width);
+    };
     const begin = (
       id: number,
       pointerType: string,
       clientX: number,
       clientY: number,
       time: number,
-      opening: boolean,
-      fromEdge = false,
+      start: { opening: boolean; fromEdge: boolean; fromList: boolean },
       source: "touch" | "pointer" = "pointer",
     ) => {
-      // Only pause an in-flight slide immediately when grabbing the drawer/backdrop directly.
-      // Touches on the chat while a close slide is finishing stay unblocked for vertical scroll
-      // and only capture mid-flight motion once an opening horizontal drag is actually claimed.
-      if (!opening || (stageAnim === null && drawerAnim === null)) {
-        const hadAnim = stageAnim !== null || drawerAnim !== null;
+      // Only pause an in-flight slide immediately when grabbing its edge or backdrop directly.
+      // Touches on the chat or the rows keep scrolling and tapping while it finishes, and
+      // capture mid-flight motion once a horizontal drag is actually claimed.
+      if (!start.opening && !start.fromList) {
+        const moving = slide !== null;
         stopMotion(true);
-        if (hadAnim) paint();
+        if (moving) paint();
       }
       if (width === 0) width = element.offsetWidth;
-      velocity = 0;
       layersDirty = false;
       gesture = {
         id,
@@ -530,10 +521,9 @@ export function usePhoneDrawerMotion(
         pointerType,
         x: clientX,
         y: clientY,
-        base: x,
+        base: travelAt(x),
         open: requested.current,
-        opening,
-        fromEdge,
+        ...start,
         claimed: false,
         samples: [{ x, time }],
       };
@@ -548,7 +538,7 @@ export function usePhoneDrawerMotion(
     const dragTo = (clientX: number, time: number, immediate = false) => {
       const active = gesture;
       if (active === null) return;
-      x = Math.max(-width, Math.min(0, active.base + clientX - active.x));
+      x = rubberBandClamp(active.base + clientX - active.x, -width, 0, width);
       active.samples.push({ x, time });
       active.samples = active.samples.filter((sample) => time - sample.time <= 90);
       if (immediate) {
@@ -572,16 +562,22 @@ export function usePhoneDrawerMotion(
       const dx = clientX - active.x;
       const dy = Math.abs(clientY - active.y);
       const threshold = active.fromEdge ? EDGE_DRAG_THRESHOLD_PX : MID_DRAG_THRESHOLD_PX;
-      const slopeRatio = active.fromEdge ? EDGE_SLOPE_RATIO : MID_SLOPE_RATIO;
+      const slopeRatio = active.fromEdge
+        ? EDGE_SLOPE_RATIO
+        : active.fromList
+          ? LIST_SLOPE_RATIO
+          : MID_SLOPE_RATIO;
       if (!active.claimed) {
+        const directionalDx = active.opening ? dx : active.fromList ? -dx : Math.abs(dx);
         if (
+          // A row being dragged to a new place already consumes its moves.
+          (active.fromList && event.defaultPrevented) ||
           (dy > threshold && dy >= Math.abs(dx) / slopeRatio) ||
-          (active.opening && dx < -threshold)
+          directionalDx < -threshold
         ) {
           cancel();
           return;
         }
-        const directionalDx = active.opening ? dx : Math.abs(dx);
         if (directionalDx < threshold || Math.abs(dx) < dy * slopeRatio) {
           // On iOS WKWebView, preempt UIScrollView vertical scrolling once early
           // horizontal intent is clear before the full claim threshold is reached.
@@ -595,9 +591,9 @@ export function usePhoneDrawerMotion(
           }
           return;
         }
-        if (stageAnim !== null || drawerAnim !== null) {
+        if (slide !== null) {
           stopMotion(true);
-          active.base = x;
+          active.base = travelAt(x);
           active.x = clientX;
           active.samples = [{ x, time: timeStamp }];
         } else {
@@ -655,16 +651,16 @@ export function usePhoneDrawerMotion(
       if (active.pointerType !== "touch" && event.cancelable) event.preventDefault();
       dragTo(clientX, timeStamp, true);
       const first = active.samples[0];
-      velocity =
+      const velocity =
         first && timeStamp > first.time ? ((x - first.x) / (timeStamp - first.time)) * 1000 : 0;
       const nextOpen = x + velocity * 0.15 > -width * 0.5;
       const stateChanged = nextOpen !== active.open;
       release();
       if (stateChanged) {
-        triggerPhoneDrawerHaptic(document.defaultView);
+        triggerMobileHapticImpact("light");
       }
+      animate(nextOpen, velocity);
       change.current(nextOpen);
-      animate(nextOpen);
     };
     const finish = (event: PointerEvent) => {
       if (gesture === null || gesture.source !== "pointer") return;
@@ -676,16 +672,21 @@ export function usePhoneDrawerMotion(
         event,
       );
     };
-    const canStartOpeningFrom = (
+    /** Which drag a touch at `origin` may become, or null when it belongs to the content. */
+    const resolveStart = (
       origin: Element,
       clientX: number,
-    ): { allowed: boolean; closing: boolean; fromEdge: boolean } => {
+    ): { opening: boolean; fromEdge: boolean; fromList: boolean } | null => {
       const maskOwnedByLeft =
         (origin === mask || mask.contains(origin)) &&
         stageEl.getAttribute("data-phone-stage-active") === "left";
-      const closing = edge.contains(origin) || maskOwnedByLeft;
-      if (closing) {
-        return { allowed: true, closing: true, fromEdge: false };
+      if (edge.contains(origin) || maskOwnedByLeft) {
+        return { opening: false, fromEdge: false, fromList: false };
+      }
+      if (element.contains(origin)) {
+        return requested.current && isPhoneDrawerCloseTarget(element, origin)
+          ? { opening: false, fromEdge: false, fromList: true }
+          : null;
       }
       if (
         origin === mask ||
@@ -693,7 +694,7 @@ export function usePhoneDrawerMotion(
         otherOwnsStage() ||
         !root.hasAttribute("data-sidebar-collapsed")
       ) {
-        return { allowed: false, closing: false, fromEdge: false };
+        return null;
       }
       const rootRect = root.getBoundingClientRect();
       // Leave the right screen edge exclusively to the rightbar swipe gesture.
@@ -701,19 +702,17 @@ export function usePhoneDrawerMotion(
         rootRect.width > EDGE_SWIPE_ZONE_PX * 2 &&
         clientX >= rootRect.right - EDGE_SWIPE_ZONE_PX
       ) {
-        return { allowed: false, closing: false, fromEdge: false };
+        return null;
       }
       const fromEdge = clientX <= rootRect.left + EDGE_SWIPE_ZONE_PX;
       if (!isPhoneSidebarGestureTarget(root, origin, false, undefined, fromEdge ? "left" : false)) {
-        return { allowed: false, closing: false, fromEdge };
+        return null;
       }
       if (!fromEdge && origin.closest('[role="button"], label, [data-sidebar-right-panel]')) {
-        return { allowed: false, closing: false, fromEdge };
+        return null;
       }
-      if (fromEdge && origin.closest("[data-sidebar-right-panel]")) {
-        return { allowed: false, closing: false, fromEdge };
-      }
-      return { allowed: true, closing: false, fromEdge };
+      if (fromEdge && origin.closest("[data-sidebar-right-panel]")) return null;
+      return { opening: true, fromEdge, fromList: false };
     };
     onTouchMove = (event: TouchEvent) => {
       const active = gesture;
@@ -772,16 +771,15 @@ export function usePhoneDrawerMotion(
       if (touch === null) return;
       const origin = event.target;
       if (!(origin instanceof Element) || !root.contains(origin)) return;
-      const start = canStartOpeningFrom(origin, touch.clientX);
-      if (!start.allowed) return;
+      const start = resolveStart(origin, touch.clientX);
+      if (start === null) return;
       begin(
         touch.identifier,
         "touch",
         touch.clientX,
         touch.clientY,
         event.timeStamp,
-        !start.closing,
-        start.fromEdge,
+        start,
         "touch",
       );
     };
@@ -802,18 +800,9 @@ export function usePhoneDrawerMotion(
         if (gesture !== null || !available()) return;
         const origin = event.target;
         if (!(origin instanceof Element) || !root.contains(origin)) return;
-        const start = canStartOpeningFrom(origin, event.clientX);
-        if (!start.allowed) return;
-        begin(
-          event.pointerId,
-          "touch",
-          event.clientX,
-          event.clientY,
-          event.timeStamp,
-          !start.closing,
-          start.fromEdge,
-          "pointer",
-        );
+        const start = resolveStart(origin, event.clientX);
+        if (start === null) return;
+        begin(event.pointerId, "touch", event.clientX, event.clientY, event.timeStamp, start);
         return;
       }
       touchSequenceActive = false;
@@ -829,16 +818,11 @@ export function usePhoneDrawerMotion(
         !available()
       )
         return;
-      begin(
-        event.pointerId,
-        event.pointerType,
-        event.clientX,
-        event.clientY,
-        event.timeStamp,
-        false,
-        false,
-        "pointer",
-      );
+      begin(event.pointerId, event.pointerType, event.clientX, event.clientY, event.timeStamp, {
+        opening: false,
+        fromEdge: false,
+        fromList: false,
+      });
       capturePointer(edge, event.pointerId);
     };
     const pointerMove = (event: PointerEvent) => {
@@ -894,12 +878,11 @@ export function usePhoneDrawerMotion(
         cancel();
         return;
       }
-      stopMotion(false);
-      velocity = 0;
+      stopMotion();
       target = requested.current ? 0 : -width;
       x = target;
-      setPresent(requested.current);
-      paint(false);
+      paint();
+      rest(requested.current);
     });
     resize.observe(element);
     controls.current = {
@@ -907,6 +890,7 @@ export function usePhoneDrawerMotion(
         if (gesture !== null && gesture.open !== nextOpen) cancel();
         animate(nextOpen);
       },
+      moving: () => slide !== null || gesture?.claimed === true,
     };
     paint();
     setPresent(requested.current);
@@ -928,7 +912,7 @@ export function usePhoneDrawerMotion(
       touchSequenceActive = false;
       activeTouchPointers.clear();
       release();
-      stopMotion(false);
+      stopMotion();
       if (stageEl.getAttribute("data-phone-stage-active") === "left") {
         stageEl.style.transform = "";
         stageEl.removeAttribute("data-phone-stage-active");
@@ -941,6 +925,7 @@ export function usePhoneDrawerMotion(
       element.style.opacity = "";
       element.style.visibility = "";
       element.inert = false;
+      setShield(false);
       resize.disconnect();
       reduced.removeEventListener("change", preference);
       document.removeEventListener("touchstart", onTouchStart, true);
@@ -958,5 +943,5 @@ export function usePhoneDrawerMotion(
   useLayoutEffect(() => {
     controls.current?.target(open);
   }, [open, enabled]);
-  return enabled && present;
+  return { present: enabled && present, whenSettled };
 }

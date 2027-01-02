@@ -205,6 +205,45 @@ struct NativeHeaderChromeTests {
         #expect(rects[0] == CGRect(x: 8, y: 59, width: 44, height: 44))
         #expect(rects[1] == CGRect(x: 307, y: 59, width: 74, height: 44))
         #expect(NativeHeaderChromeState.hidden.hitRects().isEmpty)
+        let behindDrawer = NativeHeaderChromeState(
+            visible: true,
+            leading: state.leading,
+            interactive: false
+        )
+        #expect(behindDrawer.visible)
+        #expect(behindDrawer.hitRects().isEmpty)
+    }
+
+    @Test func parsesCardMotionAndRejectsMalformedFrames() {
+        let frames: [[Any]] = [[0, 1, NSNull()], [316, 0.955, NSNull()]]
+        let motion: [String: Any] = [
+            "frames": frames, "duration": 400, "startedAt": 1_700_000_000_500, "originY": 426,
+        ]
+        let parsed = NativeHeaderChromeParser.parseStageMotion(["motion": motion])
+        #expect(parsed == NativeHeaderChromeStageMotion(
+            frames: [
+                NativeHeaderChromeStageFrame(x: 0, scale: 1),
+                NativeHeaderChromeStageFrame(x: 316, scale: 0.955),
+            ],
+            duration: 0.4,
+            startedAt: Date(timeIntervalSince1970: 1_700_000_000.5),
+            originY: 426
+        ))
+
+        let malformed: [[[Any]]] = [[], [[0, 1]], [[0, 0, NSNull()]], [[0, 1, -4]], [[0, "1", 0]]]
+        for frames in malformed {
+            let body = ["motion": motion.merging(["frames": frames]) { $1 }]
+            #expect(NativeHeaderChromeParser.parseStageMotion(body) == nil)
+        }
+    }
+
+    @Test func cardTransformScalesAroundTheMiddleOfItsLeftEdge() {
+        let size = CGSize(width: 400, height: 800)
+        let transform = NativeHeaderChromeStageFrame(x: 316, scale: 0.9).transform(in: size, originY: 300)
+        // A point 20pt in from the left edge and 240pt above the card's middle, as the layer sees it.
+        let moved = CGPoint(x: 20 - 200, y: 60 - 400).applying(transform)
+        #expect(abs(moved.x + 200 - (316 + 20 * 0.9)) < 0.001)
+        #expect(abs(moved.y + 400 - (300 - 240 * 0.9)) < 0.001)
     }
 
     @Test func bridgeScriptInjectsHeaderChromeAndFormatsDispatchScript() {
@@ -219,6 +258,7 @@ struct NativeHeaderChromeTests {
         #expect(script.contains("platform: \"ios\""))
         #expect(script.contains("hideSafe: true"))
         #expect(script.contains("action: \"updateHeaderChrome\""))
+        #expect(script.contains("action: \"moveHeaderChromeStage\""))
         #expect(script.contains("__codexhostDispatchHeaderChromeAction"))
         #expect(script.contains("__codexhostDispatchHeaderChromeTransition"))
         #expect(script.contains("onTransitionState"))

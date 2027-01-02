@@ -728,3 +728,37 @@
     animation: none;
   }
 }
+
+/* Phone: same title start and close button position as the Plugin Center; keep
+   the actions (and the close button) on the title row instead of below it. */
+:global([data-phone]) .header {
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: calc(max(52px, env(safe-area-inset-top, 0px) + 48px) + 17px);
+}
+
+:global([data-phone]) .headerActions {
+  /* Center the 44px close button on the 26px title line. */
+  margin-top: -9px;
+}
+
+/* Phone: hide content that scrolls up under the status bar / Dynamic Island. */
+:global([data-phone]) .page::before {
+  content: "";
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: block;
+  height: env(safe-area-inset-top, 0px);
+  margin-bottom: calc(-1 * env(safe-area-inset-top, 0px));
+  background: var(--dsw-alias-bg-base);
+  pointer-events: none;
+}
+
+/* Phone: draw the empty-state illustration at full width so its 9-10px card
+   labels render large enough to read. */
+:global([data-phone]) .emptyIllustration {
+  width: 100%;
+}

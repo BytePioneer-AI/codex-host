@@ -808,3 +808,37 @@
     transform: none;
   }
 }
+
+/* Phone: the title starts below the status bar and the floating menu button,
+   level with the Plugin Center title; the close button moves up to the title
+   row, and the search / create / trash controls keep the row below. */
+:global([data-phone]) .header {
+  position: relative;
+  padding-top: calc(max(52px, env(safe-area-inset-top, 0px) + 48px) + 8px);
+  padding-left: 0;
+  padding-right: 52px;
+}
+
+:global([data-phone]) .headerTitle {
+  /* Center the 28px title line on the 44px close button. */
+  margin-top: 8px;
+}
+
+:global([data-phone]) .headerActions > [data-panel-close] {
+  position: absolute;
+  top: calc(max(52px, env(safe-area-inset-top, 0px) + 48px) + 8px);
+  right: -6px;
+}
+
+/* Phone: hide content that scrolls up under the status bar / Dynamic Island. */
+:global([data-phone]) .scroller::before {
+  content: "";
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: block;
+  height: env(safe-area-inset-top, 0px);
+  margin-bottom: calc(-1 * env(safe-area-inset-top, 0px));
+  background: var(--dsw-alias-bg-base);
+  pointer-events: none;
+}

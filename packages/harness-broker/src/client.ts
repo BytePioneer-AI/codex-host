@@ -835,6 +835,15 @@ class BrokeredHarnessSession implements HarnessSession {
   }
 
   async #recover(): Promise<HarnessResult<void>> {
+    if (this.#metadata.capabilities.history.liveOnly) {
+      return {
+        ok: false,
+        error: unavailable(
+          "Live-only Harness Session cannot be recovered after exit or disconnect",
+          false,
+        ),
+      };
+    }
     const previous = this.#connection;
     const connection = previous.closed ? await this.reconnect() : previous;
     const nativeRef = this.#state.nativeRef;

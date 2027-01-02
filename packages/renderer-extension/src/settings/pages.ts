@@ -50,6 +50,10 @@ import {
   type RendererConnectionDiagnostics,
 } from "./connections-page.js";
 import {
+  createRendererAcpAgentsClient,
+  type RendererAcpAgentsClient,
+} from "../acp-registry-client.js";
+import {
   createSessionImportSettingsPage,
   type RendererSessionImportClient,
   type RendererImportedThreadOpener,
@@ -207,6 +211,9 @@ function updatesPage(
   );
 }
 
+const unavailableHostRequest: RendererUsageStatisticsRequest = () =>
+  Promise.reject(new Error("Local Host connection is unavailable"));
+
 export function createDefaultRendererSettingsPages(
   messages: RendererSettingsMessages = DEFAULT_RENDERER_SETTINGS_MESSAGES,
   getUpdateClient: () => RendererUpdateClient | null = () => null,
@@ -217,8 +224,7 @@ export function createDefaultRendererSettingsPages(
     Promise.reject(new Error("Imported Thread navigation is unavailable")),
   getLoadedSessionsClient: () => LoadedSessionsClient | null = () => null,
   getRemoteConnections: () => RemoteConnectionsControl | null = () => null,
-  requestUsageStatistics: RendererUsageStatisticsRequest = () =>
-    Promise.reject(new Error("Local Host connection is unavailable")),
+  requestUsageStatistics: RendererUsageStatisticsRequest = unavailableHostRequest,
   usageStatisticsHosts?: RendererUsageStatisticsHostsProvider,
   harnessSchedules?: HarnessSchedulesPageOptions,
   getDesktopExtensionsClient: () => RendererDesktopExtensionsClient | null = () => null,
@@ -228,9 +234,27 @@ export function createDefaultRendererSettingsPages(
   accountsOptions?: AccountsSettingsPageOptions,
   updateCache?: RendererUpdatePageCache,
   annualReportShareTransport?: AnnualReportShareTransport,
+  getAcpAgentsClient?: (hostId?: string) => RendererAcpAgentsClient | null,
 ): readonly RendererSettingsPageDefinition[] {
+  const resolveAcpAgentsClient: (hostId?: string) => RendererAcpAgentsClient | null =
+    getAcpAgentsClient ??
+    (requestUsageStatistics !== unavailableHostRequest
+      ? (hostId?: string) => {
+          const targetHost = hostId ?? "local";
+          if (targetHost !== "local" && !usageStatisticsHosts) {
+            return null;
+          }
+          return createRendererAcpAgentsClient(requestUsageStatistics, targetHost);
+        }
+      : () => null);
   return Object.freeze([
-    createConnectionsSettingsPage(messages, getDiagnostics, undefined, getRemoteConnections),
+    createConnectionsSettingsPage(
+      messages,
+      getDiagnostics,
+      undefined,
+      getRemoteConnections,
+      resolveAcpAgentsClient,
+    ),
     createDesktopExtensionsSettingsPage(messages, getDesktopExtensionsClient, pluginPages),
     createMobileWebPage(messages, getMobileWebClient),
     createRemoteConnectionsPage(messages, getRemoteConnections),
@@ -292,5 +316,6 @@ export function createDefaultRendererSettingsRegistry(
 }
 
 export type { AccountsSettingsPageOptions, RendererCodexAccountClient } from "./accounts-page.js";
+export type { RendererAcpAgentsClient } from "../acp-registry-client.js";
 export type { RendererDelegationClient } from "./delegation-page.js";
 export type { RendererDesktopExtensionsClient } from "./desktop-extensions-page.js";

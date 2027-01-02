@@ -43,6 +43,7 @@
     { "path": "./packages/adapters/muse/tsconfig.json" },
     { "path": "./packages/adapters/muse-app/tsconfig.json" },
     { "path": "./packages/adapters/codex-usage/tsconfig.json" },
+    { "path": "./packages/adapters/generic-acp/tsconfig.json" },
     { "path": "./packages/host-runtime/tsconfig.json" },
     { "path": "./packages/web-server/tsconfig.json" },
     { "path": "./packages/renderer-extension/tsconfig.json" }

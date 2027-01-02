@@ -22,6 +22,7 @@ import {
   USAGE_STATISTICS_METHOD,
   WORKTREE_CREATE_METHOD,
   WORKTREE_INSPECT_METHOD,
+  isAcpRegistryRpcMethod,
   isHostExtensionManagementMethod,
   isNetworkProxyMethod,
   isStorageRpcMethod,
@@ -77,6 +78,7 @@ export function isExternalOnlyDesktopMethod(method: string): boolean {
     isUiCardsMethod(method) ||
     isArtifactsMethod(method) ||
     isHostExtensionManagementMethod(method) ||
+    isAcpRegistryRpcMethod(method) ||
     isStorageRpcMethod(method) ||
     isNetworkProxyMethod(method)
   );

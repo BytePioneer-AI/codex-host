@@ -48,12 +48,14 @@ const unavailable: HarnessInspection = {
   error: { code: "notInstalled", message: "synthetic", retryable: false },
 };
 
+const isolatedDataDir = path.join(os.tmpdir(), "codexhost-installed-plugins-missing-data");
+
 function load(environment: NodeJS.ProcessEnv = {}) {
   return loadHarnessPlugins({
     roots: [pluginRoot],
     sharedChunkRoots: [pluginRoot],
     context: {
-      environment: { PATH: "", ...environment },
+      environment: { PATH: "", CODEXHOST_DATA_DIR: isolatedDataDir, ...environment },
       platform: process.platform,
       managedRemoteHost: false,
     },
@@ -137,7 +139,11 @@ describe("installed Harness composition", () => {
       roots: [pluginRoot],
       sharedChunkRoots: [pluginRoot],
       context: {
-        environment: { PATH: "", CODEXHOST_CLAUDE_COMMAND: "/must/not/spawn/in/background" },
+        environment: {
+          PATH: "",
+          CODEXHOST_DATA_DIR: isolatedDataDir,
+          CODEXHOST_CLAUDE_COMMAND: "/must/not/spawn/in/background",
+        },
         platform: "darwin",
         managedRemoteHost: true,
         brokerDescriptorPath: path.resolve(".missing-fixture", "broker.json"),
@@ -168,6 +174,7 @@ describe("installed Harness composition", () => {
       for (const [id, adapter] of first.adapters) expect(adapter).not.toBe(second.adapters.get(id));
       await first.close();
       expect(second.list()).toHaveLength(Object.keys(classes).length + 1);
+      expect(second.list().some(({ id }) => id === "generic-acp")).toBe(false);
       for (const [id, adapter] of first.usageAdapters) {
         expect(adapter).not.toBe(second.usageAdapters.get(id));
       }

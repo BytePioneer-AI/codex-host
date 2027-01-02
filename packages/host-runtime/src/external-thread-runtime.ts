@@ -78,11 +78,9 @@ import {
   type LiveFailedTurn,
   type ProjectedTurn,
 } from "./external-turn-projection.js";
-import {
-  isRecoverableCreatingRecord,
-  isRecreateableEmptyRecord,
-  ownTurns,
-} from "./external-thread-side-chat.js";
+import { isRecoverableCreatingRecord, ownTurns } from "./external-thread-side-chat.js";
+import * as liveOnly from "./external-thread-live-only.js";
+import { mergeReadonlySnapshot, nativeTurnKey } from "./external-thread-snapshot-merge.js";
 import { reconcileExternalTurnItemIds } from "./external-turn-item-ids.js";
 import {
   ExternalSessionReleaseError,
@@ -228,51 +226,6 @@ export type ExternalThreadColdRead =
       };
     }
   | { kind: "unsupported" };
-
-function nativeTurnKey(turn: { nativeTurnRef: HostTurnSnapshot["nativeTurnRef"] }): string {
-  const ref = turn.nativeTurnRef;
-  return `${ref.harnessId}\u0000${ref.nativeSessionId}\u0000${ref.nativeTurnKey}\u0000${ref.formatVersion}`;
-}
-
-function mergeReadonlySnapshot(
-  previous: HostThreadSnapshot,
-  next: HostThreadSnapshot,
-): HostThreadSnapshot {
-  const nextByTurn = new Map(next.turns.map((turn) => [nativeTurnKey(turn), turn] as const));
-  const retainedKeys = new Set<string>();
-  const turns = previous.turns.map((turn) => {
-    const key = nativeTurnKey(turn);
-    retainedKeys.add(key);
-    const update = nextByTurn.get(key);
-    if (!update) return turn;
-    const itemsById = new Map(update.items.map((item) => [item.item.itemId, item] as const));
-    const retainedItemIds = new Set<string>();
-    const items = turn.items.map((item) => {
-      retainedItemIds.add(item.item.itemId);
-      return itemsById.get(item.item.itemId) ?? item;
-    });
-    for (const item of update.items) {
-      if (!retainedItemIds.has(item.item.itemId)) items.push(item);
-    }
-    return {
-      ...turn,
-      ...update,
-      input: update.input.length > 0 ? update.input : turn.input,
-      items,
-      ...((update.checkpoint ?? turn.checkpoint)
-        ? { checkpoint: update.checkpoint ?? turn.checkpoint }
-        : {}),
-      ...((update.model ?? turn.model) ? { model: update.model ?? turn.model } : {}),
-    };
-  });
-  for (const turn of next.turns) {
-    if (!retainedKeys.has(nativeTurnKey(turn))) turns.push(turn);
-  }
-  return {
-    turns,
-    ...((next.state ?? previous.state) ? { state: next.state ?? previous.state } : {}),
-  };
-}
 
 class ReadonlySnapshotSession implements HarnessSession {
   readonly capabilities = {
@@ -556,6 +509,7 @@ export class ExternalThreadRuntime {
   readonly #usageSnapshotFlushTimers = new Map<string, NodeJS.Timeout>();
   readonly #usageSnapshotWrites = new DesktopRequestQueue();
   readonly #retiredUsageThreads = new WeakSet<ExternalThread>();
+  readonly #releasedLiveOnlySessions = new WeakSet<HarnessSession>();
   readonly #usageSnapshotClearEpochs = new WeakMap<ExternalThread, number>();
   readonly #pendingUsageSnapshotClears = new Map<string, NativeSessionRef>();
   #closed = false;
@@ -905,7 +859,7 @@ export class ExternalThreadRuntime {
     return !this.#hasRunningDescendants(thread.id) && !hasOpenDetachedCommands(thread);
   }
 
-  async #dropIdleSession(thread: ExternalThread, draftRoots?: readonly string[]) {
+  async #dropIdleSession(thread: ExternalThread, draftRoots?: readonly string[], detach = true) {
     if (this.#threads.get(thread.id) !== thread) return;
     thread.sessionUnavailable = true;
     await this.#lifecycle.release(thread.id, thread.session, thread.outputTask);
@@ -917,7 +871,7 @@ export class ExternalThreadRuntime {
     }
     await this.persistUsageTelemetry(thread);
     await this.#retireSubagents(thread);
-    if (this.#threads.get(thread.id) === thread) this.#detach(thread.id);
+    if (detach && this.#threads.get(thread.id) === thread) this.#detach(thread.id);
   }
 
   /** Called without awaiting from the output consumer: release itself drains that consumer. */
@@ -935,6 +889,12 @@ export class ExternalThreadRuntime {
           thread.pendingIdentityTurns.length > 0
         )
           return;
+        if (liveOnly.isLiveOnlyThread(thread)) {
+          if (this.#releasedLiveOnlySessions.has(session)) return;
+          this.#releasedLiveOnlySessions.add(session);
+          await this.#dropIdleSession(thread, undefined, false);
+          return;
+        }
         await this.#dropIdleSession(thread);
       });
     } catch (error) {
@@ -1080,7 +1040,12 @@ export class ExternalThreadRuntime {
     if (!thread.unsubmittedPrewarm) return false;
     const nativeRef = thread.stateObserver.state.nativeRef;
     if (nativeRef) {
-      thread.record = await this.#repository.commitNative(thread.id, nativeRef);
+      thread.record = await this.#repository.commitNative(
+        thread.id,
+        nativeRef,
+        [],
+        liveOnly.liveOnlyCommitOptions(thread.session),
+      );
     }
     // Deferred identity is committed by a later Session event; it need not block Turn output.
     // Keep the draft hidden on persistence failure, without executing user work.
@@ -1323,17 +1288,24 @@ export class ExternalThreadRuntime {
         if (location.thread) {
           const thread = location.thread;
           const requestedRoots = options?.runtimeWorkspaceRoots;
-          const directoriesChanged = liveWorkspaceDirectoriesChanged(
-            this.#adapters.get(thread.harnessId),
-            thread,
-            requestedRoots,
-          );
+          const directoriesChanged =
+            !liveOnly.isLiveOnlyThread(thread) &&
+            liveWorkspaceDirectoriesChanged(
+              this.#adapters.get(thread.harnessId),
+              thread,
+              requestedRoots,
+            );
           if (
             directoriesChanged &&
             (!this.#idleForRestore(thread) || thread.pendingIdentityTurns.length > 0)
           )
             return workspaceRootRetry;
-          if (directoriesChanged || (thread.sessionUnavailable && this.#idleForRestore(thread))) {
+          if (
+            directoriesChanged ||
+            (thread.sessionUnavailable &&
+              !liveOnly.isLiveOnlyThread(thread) &&
+              this.#idleForRestore(thread))
+          ) {
             if (await this.#dropIdleSession(thread, requestedRoots ?? []))
               return workspaceRootRetry;
             const replacement = this.#threads.get(threadId);
@@ -1345,7 +1317,8 @@ export class ExternalThreadRuntime {
               requestedRoots,
               this.#repository,
             );
-            if (options?.touch !== false) this.idleRelease.touch(thread);
+            if (options?.touch !== false && !thread.sessionUnavailable)
+              this.idleRelease.touch(thread);
             return { kind: "external", thread, historyFresh: false };
           }
         }
@@ -1354,6 +1327,19 @@ export class ExternalThreadRuntime {
     } catch (error) {
       return { kind: "error", error: recoveryError(error) };
     }
+  }
+
+  #resolveColdEntry(
+    threadId: string,
+    location: Extract<ExternalThreadLocation, { kind: "external" }>,
+  ) {
+    return liveOnly.resolveColdReadEntry(threadId, location, {
+      idleForRestore: (thread) => this.#idleForRestore(thread),
+      dropIdleSession: async (thread) => {
+        await this.#dropIdleSession(thread);
+      },
+      getThread: (id) => this.#threads.get(id),
+    });
   }
 
   /**
@@ -1388,6 +1374,7 @@ export class ExternalThreadRuntime {
             if (this.#lifecycle.isReleasing(threadId)) return { kind: "unsupported" };
             const loaded = this.#threads.get(threadId);
             if (loaded) {
+              if (liveOnly.isLiveOnlyThread(loaded)) return { kind: "loaded", thread: loaded };
               if (loaded.sessionUnavailable || this.idleRelease.failure(loaded))
                 return { kind: "unsupported" };
               if (loaded.hasLoadedHistory) return { kind: "loaded", thread: loaded };
@@ -1401,16 +1388,9 @@ export class ExternalThreadRuntime {
           }
           location ??= await this.#locate(threadId);
           if (location.kind !== "external") return location;
-          if (location.thread) {
-            if (location.thread.sessionUnavailable && this.#idleForRestore(location.thread)) {
-              await this.#dropIdleSession(location.thread);
-              const current = this.#threads.get(threadId);
-              if (current) return { kind: "loaded", thread: current };
-            } else {
-              return { kind: "loaded", thread: location.thread };
-            }
-          }
-          const record = location.record;
+          const entry = await this.#resolveColdEntry(threadId, location);
+          if (entry.kind !== "cold") return entry;
+          const record = entry.record;
           if (!record.nativeSessionRef) return { kind: "unsupported" };
           const harnessId = record.harnessId as ExternalHarnessId;
           const adapter = this.#adapters.get(harnessId);
@@ -1643,16 +1623,9 @@ export class ExternalThreadRuntime {
           }
           const location = await this.#locate(threadId);
           if (location.kind !== "external") return location;
-          if (location.thread) {
-            if (location.thread.sessionUnavailable && this.#idleForRestore(location.thread)) {
-              await this.#dropIdleSession(location.thread);
-              const current = this.#threads.get(threadId);
-              if (current) return { kind: "loaded", thread: current };
-            } else {
-              return { kind: "loaded", thread: location.thread };
-            }
-          }
-          const record = location.record;
+          const entry = await this.#resolveColdEntry(threadId, location);
+          if (entry.kind !== "cold") return entry;
+          const record = entry.record;
           if (!record.nativeSessionRef || record.subagent) return { kind: "unsupported" };
           const harnessId = record.harnessId as ExternalHarnessId;
           const adapter = this.#adapters.get(harnessId);
@@ -1825,6 +1798,7 @@ export class ExternalThreadRuntime {
         message: "External Session changed during recovery; retry the request",
       };
     }
+    if (liveOnly.isLiveOnlyThread(thread)) return liveOnly.markLiveOnlyHydrated(thread);
     if (thread.sessionUnavailable && this.#idleForRestore(thread)) {
       const revived = await this.#reviveIdleSession(thread, options);
       if (revived) return revived;
@@ -2404,7 +2378,8 @@ export class ExternalThreadRuntime {
   async captureCompletedPreview(thread: ExternalThread, turn: JsonObject): Promise<void> {
     if (
       thread.record.preview !== undefined ||
-      (thread.record.turnMappings.at(-1)?.hostTurnId !== turn.id &&
+      (!liveOnly.isLiveOnlyThread(thread) &&
+        thread.record.turnMappings.at(-1)?.hostTurnId !== turn.id &&
         !thread.pendingIdentityTurns.some((entry) => entry.hostTurnId === turn.id))
     )
       return;
@@ -2785,6 +2760,8 @@ export class ExternalThreadRuntime {
     const nativeTurnRef = event.nativeTurnRef;
     if (!nativeTurnRef) {
       await this.persistUsageTelemetry(thread);
+      if (liveOnly.isLiveOnlyThread(thread))
+        return liveOnly.settleLiveOnlyTerminal(thread, event.outcome.status);
       if (event.identityPending && event.outcome.status === "succeeded") {
         if (!thread.pendingIdentityTurns.some((entry) => entry.hostTurnId === event.turnId)) {
           const mappedOrPendingIds = new Set<string>([
@@ -2954,6 +2931,8 @@ export class ExternalThreadRuntime {
     preparedSession?: HarnessSession,
     options?: ExternalThreadRestoreOptions,
   ): Promise<Extract<ExternalThreadResolution, { kind: "external" }>> {
+    if (!preparedSession && liveOnly.isLiveOnlyRecord(record))
+      throw new ExternalThreadOpenError(liveOnly.LIVE_ONLY_SESSION_UNRECOVERABLE_ERROR);
     const harnessId = record.harnessId as ExternalHarnessId;
     const adapter = this.#adapters.get(harnessId);
     const isDeferredCreate = isRecoverableCreatingRecord(record);
@@ -3050,7 +3029,7 @@ export class ExternalThreadRuntime {
       !isDeferredCreate &&
       options?.recreateEmptySessionOnNotFound === true &&
       opened.error.code === -32079 &&
-      isRecreateableEmptyRecord(record)
+      liveOnly.isRecreateableEmptyRecord(record)
     ) {
       opened = await openSession("create");
       if (opened.ok) recreatedEmpty = true;
@@ -3072,9 +3051,11 @@ export class ExternalThreadRuntime {
       );
       const createdNewSession = isDeferredCreate || recreatedEmpty;
       if (createdNewSession && session.initialState.nativeRef) {
-        currentRecord = await this.#repository.commitNative(
+        currentRecord = await liveOnly.commitNativeSession(
+          this.#repository,
           currentRecord.hostThreadId,
           session.initialState.nativeRef,
+          session,
         );
       } else if (recreatedEmpty) {
         throw new ExternalThreadOpenError({

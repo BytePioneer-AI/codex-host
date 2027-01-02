@@ -25,6 +25,7 @@ import {
 } from "./external-thread-repository.js";
 import { threadDelegationEnvironment } from "./bearer-token.js";
 import type { ExternalThread, ExternalThreadRuntime } from "./external-thread-runtime.js";
+import { isLiveOnlyThread } from "./external-thread-live-only.js";
 import { ownTurns } from "./external-thread-side-chat.js";
 
 export type ExternalThreadForkResult =
@@ -116,7 +117,7 @@ export async function executeExternalThreadFork(input: {
       error: { code: -32602, message: "attachToSource requires a persistent parent" },
     };
   }
-  if (!source.session.capabilities.history.fork) {
+  if (isLiveOnlyThread(source) || !source.session.capabilities.history.fork) {
     return {
       ok: false,
       error: { code: -32076, message: "External Harness does not support fork" },

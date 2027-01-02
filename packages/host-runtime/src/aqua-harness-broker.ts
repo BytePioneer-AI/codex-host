@@ -33,10 +33,13 @@ export async function runClaudeAquaHarnessBroker(
     diagnose: (diagnostic) =>
       process.stderr.write(`Harness plugin: ${JSON.stringify(diagnostic)}\n`),
   });
-  const adapter = [...plugins.adapters.values()][0];
+  const adapter = plugins.adapters.get(harnessId);
   if (!adapter) {
     await plugins.close();
     throw new Error("The installed Harness plugin required by the Aqua broker is unavailable");
+  }
+  for (const [id, extra] of plugins.adapters) {
+    if (id !== harnessId) await extra.close().catch(() => undefined);
   }
   let requestExit = (): void => undefined;
   const exitRequested = new Promise<void>((resolve) => {

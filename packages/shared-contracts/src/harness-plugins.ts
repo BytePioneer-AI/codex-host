@@ -137,6 +137,7 @@ export const harnessPluginManifestSchema = z
     adapterApiVersion: z.number().int().positive(),
     entry: pluginRelativeResourceSchema,
     icon: pluginRelativeResourceSchema.optional(),
+    factory: z.literal("generic-acp").optional(),
   })
   .strict();
 export type HarnessPluginManifest = z.infer<typeof harnessPluginManifestSchema>;

@@ -785,7 +785,12 @@ async function createExternalHandoffTarget(input: {
   return runtime.idleRelease.runOperation(record.hostThreadId, async () => {
     try {
       if (session.initialState.nativeRef) {
-        record = await repository.commitNative(record.hostThreadId, session.initialState.nativeRef);
+        record = await repository.commitNative(
+          record.hostThreadId,
+          session.initialState.nativeRef,
+          [],
+          session.capabilities.history.liveOnly ? { historyLiveOnly: true } : undefined,
+        );
       }
       const pendingTexts = input.role
         ? [roleInstructions(input.role), input.contextText]

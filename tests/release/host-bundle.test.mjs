@@ -65,15 +65,20 @@ async function runPackagedHost(host, directory, requests, extraEnv = {}) {
     });
   `,
   );
+  const pricingCache = path.join(directory, "data", "pricing", "models-dev.json");
+  await mkdir(path.dirname(pricingCache), { recursive: true });
+  await writeFile(pricingCache, JSON.stringify({ fetchedAtMs: Date.now(), providers: {} }));
   const environment = { ...process.env };
   for (const key of Object.keys(environment))
     if (key.startsWith("CODEXHOST_") || key === "NODE_PATH") delete environment[key];
   Object.assign(environment, {
     HOME: directory,
     USERPROFILE: directory,
+    PATH: "",
     CODEX_HOME: path.join(directory, ".codex"),
     CODEXHOST_DATA_DIR: path.join(directory, "data"),
     CODEXHOST_DISABLE_DEFAULT_EXTENSIONS: "1",
+    CODEXHOST_EXTERNAL_CLIENT_PORT: "off",
     CODEXHOST_PLUGIN_DIRECTORY: path.join(directory, "user-plugins"),
     CODEXHOST_STOCK_CODEX_PATH: process.execPath,
     CODEXHOST_CLAUDE_COMMAND: path.join(directory, "missing-claude"),
@@ -249,9 +254,11 @@ describe("release Host and independent plugin Bundles", () => {
       expect(sharedChunks.every((name) => /^[A-Za-z0-9._-]+\.mjs$/u.test(name))).toBe(true);
       const preinstalled = preinstalledHarnessPlugins();
       const expectedIds = preinstalled.configuration.enabled;
-      // Desktop hides Web-only Harnesses; the client channel would still list them.
+      // Desktop hides Web-only Harnesses and factory plugins; only concrete instances are visible.
       const desktopIds = preinstalled.plugins
-        .filter(({ manifest }) => manifest.surfaces?.includes("desktop") ?? true)
+        .filter(
+          ({ manifest }) => !manifest.factory && (manifest.surfaces?.includes("desktop") ?? true),
+        )
         .map(({ manifest }) => manifest.id);
       expect(pluginAudits.map(({ id }) => id)).toEqual(expectedIds);
       for (const [id, packages] of Object.entries({

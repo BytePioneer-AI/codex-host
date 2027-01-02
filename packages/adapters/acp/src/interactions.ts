@@ -307,6 +307,15 @@ export class AcpInteractions {
     return { ok: true, value: { accepted: true } };
   }
 
+  close(interactionId: string, reason: ClosedReason = "cancelled"): boolean {
+    const pending = this.#pending.get(interactionId);
+    if (!pending) return false;
+    this.#pending.delete(interactionId);
+    pending.cancel();
+    this.#closed(pending.interaction, reason);
+    return true;
+  }
+
   cancelAll(reason: Exclude<ClosedReason, "responded"> = "cancelled"): void {
     const pending = [...this.#pending.values()];
     this.#pending.clear();

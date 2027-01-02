@@ -2,6 +2,7 @@ import {
   HARNESS_ENABLEMENT_GET_METHOD,
   HARNESS_ENABLEMENT_SET_METHOD,
 } from "./harness-enablement.js";
+import { ACP_REGISTRY_RPC_METHODS } from "./acp-registry.js";
 import { NETWORK_PROXY_RPC_METHODS } from "./network-proxy.js";
 import { STORAGE_RPC_METHODS } from "./worktree-storage.js";
 import { SCHEDULES_RPC_METHODS } from "./schedules-pure.js";
@@ -356,6 +357,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/harness/plugins/list",
   HARNESS_ENABLEMENT_GET_METHOD,
   HARNESS_ENABLEMENT_SET_METHOD,
+  ...ACP_REGISTRY_RPC_METHODS,
   "codexhost/harness/inspect",
   "codexhost/thread/inspect",
   "codexhost/thread/usage/inspect",

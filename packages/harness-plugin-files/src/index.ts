@@ -80,6 +80,60 @@ export {
   readPluginIcon,
 } from "./plugin-files.js";
 
+export { CustomAcpAgentsStore } from "./custom-acp-agents.js";
+export {
+  AcpRegistryDownloadError,
+  AcpRegistryHttpError,
+  downloadAcpRegistryBytes,
+  isBlockedAcpRegistryHost,
+  isBlockedAcpRegistryIp,
+  type AcpRegistryDownloadOptions,
+  type AcpRegistryDownloadResult,
+} from "./acp-registry-http.js";
+export {
+  AcpRegistryCatalogStore,
+  acpRegistryCacheRecordSchema,
+  derivePackageCommandName,
+  resolveAcpRegistryDataDir,
+  resolvePlatformTarget,
+  type AcpRegistryBlockedReason,
+  type AcpRegistryCacheRecord,
+  type AcpRegistryCatalogFetchOptions,
+  type AcpRegistryCatalogGetOptions,
+  type AcpRegistryCatalogStoreOptions,
+  type AcpRegistryLibc,
+  type AcpRegistryResolvedPlan,
+  type AcpRegistryTargetResolution,
+  type AcpRegistryUnsupportedPlan,
+  type ResolvePlatformTargetOptions,
+} from "./acp-registry-catalog.js";
+export {
+  AcpRegistryArchiveError,
+  assertSha256,
+  computeSha256Hex,
+  detectArchiveFormat,
+  extractSafeArchive,
+  isSupportedArchiveUrl,
+  resolveExtractedCommand,
+  verifySha256,
+  type AcpRegistryArchiveFormat,
+  type AcpRegistryArchiveLimits,
+  type AcpRegistryExtractResult,
+} from "./acp-registry-archive.js";
+export {
+  AcpRegistryConfirmationMismatchError,
+  AcpRegistryInstallError,
+  AcpRegistryInstaller,
+  buildSanitizedToolEnv,
+  normalizeUvxToolInstallSpec,
+  type AcpRegistryCommandInvocation,
+  type AcpRegistryCommandResult,
+  type AcpRegistryCommandRunner,
+  type AcpRegistryInstallOptions,
+  type AcpRegistryInstallResult,
+  type AcpRegistryInstallerOptions,
+  type AcpRegistryUninstallResult,
+} from "./acp-registry-installer.js";
 export { HarnessEnablementStore } from "./harness-enablement.js";
 export {
   raceVersionedCatalog,

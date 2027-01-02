@@ -770,6 +770,8 @@ export class HarnessDelegationCoordinator {
               record = await this.#repository.commitNative(
                 record.hostThreadId,
                 session.initialState.nativeRef,
+                [],
+                session.capabilities.history.liveOnly ? { historyLiveOnly: true } : undefined,
               );
             }
             if (savedThinking) {

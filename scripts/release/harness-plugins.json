@@ -26,7 +26,8 @@
     "packages/adapters/copilot",
     "packages/adapters/muse",
     "packages/adapters/muse-app",
-    "packages/adapters/codex-usage"
+    "packages/adapters/codex-usage",
+    "packages/adapters/generic-acp"
   ],
   "runtimePackages": [
     "@agentclientprotocol/sdk",

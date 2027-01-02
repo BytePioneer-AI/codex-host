@@ -1,9 +1,14 @@
 /** Native plugin/model metadata from the same Host as the shared Threads, never local Adapter instances. */
 import {
+  CUSTOM_ACP_ID_PREFIX,
+  FEATURED_ACP_REGISTRY_AGENTS,
+  GENERIC_ACP_FACTORY_ID,
+  featuredAcpRegistryAgentByHarnessId,
   harnessInspectionSchema,
   harnessModelRefKey,
   harnessIdSchema,
   harnessPluginListResultSchema,
+  renderFeaturedAcpSvg,
   type HarnessPluginDescriptor,
   type HarnessInspection,
   type HarnessModelCatalog,
@@ -135,6 +140,7 @@ export class ChHarnessCatalog {
     DEFAULT_MODEL_INSPECT_TIMEOUT_MS
       ? DEFAULT_MODEL_REFRESH_TIMEOUT_MS
       : modelInspectTimeoutMs * 3,
+    private includeFeaturedAcp = false,
   ) {
     this.stop = host.realtime?.subscribe((event) => {
       if (event.type === "harness-inspection-changed") {
@@ -193,6 +199,10 @@ export class ChHarnessCatalog {
       }
     });
   }
+  enableFeaturedAcp(enabled = true): void {
+    this.includeFeaturedAcp = enabled;
+  }
+
   close(): void {
     this.closed = true;
     for (const id of this.modelRecoveries.keys()) this.cancelModelRecovery(id);
@@ -219,7 +229,10 @@ export class ChHarnessCatalog {
           .plugins.filter(
             (plugin) =>
               plugin.kind !== "usage" &&
-              (this.restrictTo === undefined || this.restrictTo.has(plugin.id)),
+              (this.restrictTo === undefined ||
+                this.restrictTo.has(plugin.id) ||
+                (this.restrictTo.has(GENERIC_ACP_FACTORY_ID) &&
+                  plugin.id.startsWith(CUSTOM_ACP_ID_PREFIX))),
           );
         if (generation === this.pluginsGeneration) {
           this.lastPlugins = filtered;
@@ -803,6 +816,25 @@ export class ChHarnessCatalog {
       const installUrl = links?.installation ?? links?.documentation ?? links?.website;
       return [{ id, name, ...(installUrl ? { installUrl } : {}) }];
     });
+    if (
+      this.includeFeaturedAcp &&
+      (this.restrictTo === undefined || this.restrictTo.has(GENERIC_ACP_FACTORY_ID))
+    ) {
+      const seenIds = new Set<string>([
+        ...groups.map((item) => item.id),
+        ...failures.map((item) => item.id),
+        ...notInstalled.map((item) => item.id),
+      ]);
+      for (const featured of FEATURED_ACP_REGISTRY_AGENTS) {
+        if (seenIds.has(featured.harnessId)) continue;
+        // Omit installUrl so clicking "+" in the Harness picker routes through
+        // openConnections(featured.harnessId) into the in-app ACP install confirmation.
+        notInstalled.push({
+          id: featured.harnessId,
+          name: featured.name,
+        });
+      }
+    }
     let selection: ModelSelection | undefined;
     if (first?.inspection.status === "ready") {
       const { defaultModel, models } = first.inspection.catalog;
@@ -838,12 +870,19 @@ export class ChHarnessCatalog {
   }
   async icon(id: string): Promise<{ body: Buffer; contentType: string } | undefined> {
     const value = (await this.list()).find((plugin) => plugin.id === id)?.icon;
-    return parsePluginIconDataUrl(value);
+    return parsePluginIconDataUrl(value) ?? featuredAcpIcon(id);
   }
   cachedIcon(id: string): { body: Buffer; contentType: string } | undefined {
     const value = this.lastPlugins?.find((plugin) => plugin.id === id)?.icon;
-    return parsePluginIconDataUrl(value);
+    return parsePluginIconDataUrl(value) ?? featuredAcpIcon(id);
   }
+}
+
+function featuredAcpIcon(id: string): { body: Buffer; contentType: string } | undefined {
+  const featured = featuredAcpRegistryAgentByHarnessId(id);
+  if (!featured) return undefined;
+  const svg = renderFeaturedAcpSvg(featured);
+  return svg ? { body: Buffer.from(svg, "utf8"), contentType: "image/svg+xml" } : undefined;
 }
 
 function parsePluginIconDataUrl(

@@ -1,3 +1,5 @@
+import type { HarnessId, JsonObject } from "@codexhost/shared-contracts";
+
 import type { HarnessAdapter } from "./text-session.js";
 import type { HarnessSessionUsageCapability } from "./session-usage.js";
 export type {
@@ -40,6 +42,10 @@ export interface HarnessPluginContext {
   readonly openLocalUrl?: (url: string) => Promise<void>;
   /** Opens a background page in the local Desktop browser; owner must close it. */
   readonly openLocalPage?: (url: string) => Promise<HarnessLocalPage>;
+  /** Resolved Harness identity when a multi-instance factory plugin is instantiated for a target. */
+  readonly harnessId?: HarnessId;
+  /** Validated, frozen per-instance configuration supplied by the loader for factory plugins. */
+  readonly instanceConfig?: JsonObject;
 }
 
 /** A loaded module supplies a factory, not a global registration side effect. */

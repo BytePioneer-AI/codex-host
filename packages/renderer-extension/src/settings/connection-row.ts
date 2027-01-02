@@ -67,6 +67,39 @@ export interface ConnectionRowView {
   setSelected(selected: boolean): void;
 }
 
+export function setCopyButtonLabel(button: HTMLButtonElement, label: string): void {
+  button.replaceChildren(createRendererSettingsIcon("copy", 16), label);
+}
+
+function showCopyButtonFeedback(
+  button: HTMLButtonElement,
+  label: string,
+  restoreLabel: string,
+): void {
+  setCopyButtonLabel(button, label);
+  button.ownerDocument.defaultView?.setTimeout(() => {
+    setCopyButtonLabel(button, restoreLabel);
+  }, 2_000);
+}
+
+export function copyDiagnosticsToClipboard(
+  document: Document,
+  button: HTMLButtonElement,
+  report: string,
+  messages: RendererSettingsMessages,
+  restoreLabel: string,
+): void {
+  const clipboard = document.defaultView?.navigator.clipboard;
+  if (!clipboard) {
+    showCopyButtonFeedback(button, messages.connectionCopyFailed, restoreLabel);
+    return;
+  }
+  void clipboard.writeText(report).then(
+    () => showCopyButtonFeedback(button, messages.connectionCopied, restoreLabel),
+    () => showCopyButtonFeedback(button, messages.connectionCopyFailed, restoreLabel),
+  );
+}
+
 export function connectionDiagnosticText(
   hostId: string,
   item: Pick<ConnectionListItem, "name" | "availability" | "error">,

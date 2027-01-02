@@ -863,6 +863,7 @@ export class MappingStore {
       state: "ready",
       nativeSessionRef: input.nativeSessionRef,
       turnMappings: this.#mergeMappings(current.turnMappings, input.turnMappings ?? []),
+      ...(input.historyLiveOnly ? { historyLiveOnly: true as const } : {}),
     }));
   }
 

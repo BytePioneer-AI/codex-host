@@ -295,8 +295,16 @@ export class ExternalThreadIdleRelease {
     if (!state?.closeConfirmed) await thread.session.close();
   }
 
+  #isLiveOnly(thread: ExternalThread): boolean {
+    return (
+      thread.session.capabilities.history.liveOnly === true ||
+      thread.record.historyLiveOnly === true
+    );
+  }
+
   #hasPersistedIdentity(thread: ExternalThread, state: Activity): boolean {
     return (
+      !this.#isLiveOnly(thread) &&
       !state.outputFailed &&
       !thread.persistenceError &&
       thread.record.state === "ready" &&
@@ -388,6 +396,14 @@ export class ExternalThreadIdleRelease {
           reason = "persistence";
           break;
         case "identity":
+          // A faulted live-only Thread stays in memory only as a read-only transcript view;
+          // its native process has already exited.
+          if (
+            this.#isLiveOnly(thread) &&
+            thread.sessionUnavailable &&
+            !this.#operations.has(thread.id)
+          )
+            return [];
           // Keep the Host Thread for failed-Turn history and retries after the native process exits.
           if (
             thread.session.failedStartupReleased &&
@@ -555,7 +571,8 @@ export class ExternalThreadIdleRelease {
     if (thread.persistenceError || activity?.outputFailed) return "persistence";
     if (
       !this.#isReclaimableDraftEligible(thread, activity, now) &&
-      (thread.record.subagent ||
+      (this.#isLiveOnly(thread) ||
+        thread.record.subagent ||
         thread.record.state !== "ready" ||
         !thread.record.nativeSessionRef ||
         (thread.pendingIdentityTurns?.length ?? 0) > 0)

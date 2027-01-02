@@ -264,12 +264,21 @@ const harnessHistoryCapabilitiesSchema = z
     fork: z.boolean(),
     forkAcrossCwd: z.boolean(),
     rollbackLastTurn: z.boolean(),
+    liveOnly: z.boolean().optional(),
   })
-  .strict()
   .refine((history) => history.fork || !history.forkAcrossCwd, {
     path: ["forkAcrossCwd"],
     message: "Cross-cwd Fork requires exact history Fork support",
-  });
+  })
+  .refine(
+    (history) =>
+      history.liveOnly !== true ||
+      (!history.fork && !history.forkAcrossCwd && !history.rollbackLastTurn),
+    {
+      path: ["liveOnly"],
+      message: "Live-only history cannot support Fork or Rollback",
+    },
+  );
 
 export const harnessPermissionModeScopeSchema = z.enum(["live", "atCreate"]);
 
@@ -322,6 +331,19 @@ export const harnessSessionCapabilitiesSchema = z
   .strict();
 
 export type HarnessSessionCapabilities = z.infer<typeof harnessSessionCapabilitiesSchema>;
+
+/**
+ * Strips the Host-internal `liveOnly` flag from `history` capabilities before sending JSON-RPC
+ * wire responses so v0.71.0 clients enforcing `.strict()` on `harnessHistoryCapabilitiesSchema`
+ * continue to parse them without throwing.
+ */
+export function wireHistoryCapabilities(
+  history: HarnessSessionCapabilities["history"],
+): HarnessSessionCapabilities["history"] {
+  if (history.liveOnly === undefined) return history;
+  const { liveOnly: _omitted, ...wire } = history;
+  return wire;
+}
 
 export const harnessConfigurationStateSchema = z
   .object({
@@ -394,6 +416,20 @@ export const harnessInspectionSchema = z.union([
 ]);
 
 export type HarnessInspection = z.infer<typeof harnessInspectionSchema>;
+
+/** Projects a `HarnessInspection` to its v0.71.0-compatible JSON-RPC wire representation. */
+export function wireHarnessInspection(inspection: HarnessInspection): HarnessInspection {
+  if (inspection.status !== "ready" || inspection.capabilities.history.liveOnly === undefined) {
+    return inspection;
+  }
+  return {
+    ...inspection,
+    capabilities: {
+      ...inspection.capabilities,
+      history: wireHistoryCapabilities(inspection.capabilities.history),
+    },
+  };
+}
 
 export const harnessInspectParamsSchema = z
   .object({
@@ -484,6 +520,7 @@ const externalThreadInspectionSchema = z.object({
   /** Live Session catalog when it, not the Adapter inspection, contains `effectiveModel`. */
   catalog: harnessModelCatalogSchema.optional(),
   history: harnessHistoryCapabilitiesSchema,
+  historyLiveOnly: z.literal(true).optional(),
   nativeAutoTitle: z.literal(true).optional(),
   usage: threadUsageSnapshotSchema.optional(),
   handoff: threadHandoffMetadataSchema.optional(),

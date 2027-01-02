@@ -14,7 +14,13 @@
  * A source publishing crumbs gets a breadcrumb
  * header pinned above the scrolling list.
  */
-import { MenuGroup, MenuSurface, useStickyMenuGroups } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  announceMenuOpen,
+  MenuGroup,
+  MenuSurface,
+  subscribeMenuOpen,
+  useStickyMenuGroups,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   Fragment,
   useCallback,
@@ -86,6 +92,7 @@ export function MenuView({
     () => headers.getSnapshot(),
   );
   const listboxId = useId();
+  const menuTokenRef = useRef<object>({});
   const listRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const pillRef = useRef<HTMLDivElement>(null);
@@ -191,19 +198,33 @@ export function MenuView({
       .getElementById(optionId(highlight.source, highlight.index))
       ?.scrollIntoView({ block: "nearest" });
   }, [highlight]);
-  // Dismiss on pointer outside the menu AND outside the composer card
-  // (clicking the textarea or bottom bar must not close the menu).
+  // Dismiss on pointer outside the menu AND outside the composer editor
+  // (clicking the textarea keeps combobox editing alive, while tapping another
+  // toolbar control such as permissions/harness dismisses the trigger menu).
   useEffect(() => {
     if (!state.open) return;
+    const token = menuTokenRef.current;
+    announceMenuOpen(token, listRef.current);
+    const unsubMenuOpen = subscribeMenuOpen(token, () => {
+      onDismiss();
+    });
     const onPointerDown = (ev: PointerEvent): void => {
       if (!(ev.target instanceof Node)) return;
       if (listRef.current?.contains(ev.target)) return;
       const composerCard = listRef.current?.closest("[data-composer-card]");
-      if (composerCard?.contains(ev.target)) return;
+      if (composerCard?.contains(ev.target)) {
+        const targetEl = ev.target instanceof Element ? ev.target : ev.target.parentElement;
+        const inToolbar = targetEl?.closest("[data-composer-toolbar]") !== null;
+        if (!inToolbar) return;
+        // Keep the launcher button itself out of outside-dismissal so its click
+        // handler cleanly toggles closed instead of closing and reopening.
+        if (targetEl?.closest("[data-command-menu-trigger]") !== null) return;
+      }
       onDismiss();
     };
     document.addEventListener("pointerdown", onPointerDown, true);
     return () => {
+      unsubMenuOpen();
       document.removeEventListener("pointerdown", onPointerDown, true);
     };
   }, [state.open, onDismiss]);

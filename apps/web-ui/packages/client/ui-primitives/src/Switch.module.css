@@ -97,6 +97,10 @@
     position: absolute;
     inset: -12px -4px;
   }
+
+  .switch:active:not(:disabled) .thumb {
+    transition-duration: 0ms;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -727,6 +727,26 @@
   .panelBody :global([data-dockkit-split-control]:has(> [data-dockkit-split-blocked])) {
     visibility: hidden;
   }
+
+  /* Transparent border expands the 28px circular chrome buttons to 44x44 without
+     changing their painted circle or overlapping neighboring controls. */
+  .iconButton {
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    border: 8px solid transparent;
+    background-clip: padding-box;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .iconButton:active {
+    transform: scale(var(--dsw-press-scale-sm));
+    background: var(--dsw-alias-interactive-bg-active);
+    transition-duration: 0ms;
+  }
 }
 
 .unavailable {

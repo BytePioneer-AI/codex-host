@@ -140,6 +140,44 @@
   cursor: pointer;
 }
 
+@media (pointer: coarse) {
+  /* Split the 6px inter-row gap via transparent padding + negative margin so visual
+     24px density and text ellipsis stay intact without overlapping adjacent tool rows. */
+  .fileLink {
+    padding-block: 3px;
+    margin-block: -3px;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .fileLink:active {
+    color: var(--dsw-alias-label-primary);
+    background: var(--dsw-alias-interactive-bg-active);
+    border-radius: var(--dsw-radius-xs);
+    transition-duration: 0ms;
+  }
+
+  .inspectButton {
+    position: relative;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .inspectButton::after {
+    content: "";
+    position: absolute;
+    inset: -11px -4px;
+  }
+
+  .inspectButton:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale));
+    transition-duration: 0ms;
+  }
+}
+
 /* Error row's collapsed summary: the failure's first line in the error color. */
 .errorSummary {
   color: var(--dsw-alias-state-error-primary);

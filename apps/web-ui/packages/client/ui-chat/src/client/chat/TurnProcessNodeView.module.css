@@ -1,4 +1,5 @@
 .root {
+  position: relative;
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -56,6 +57,28 @@
 .durationNumber {
   font-family: var(--ds-font-family-code);
   font-variant-numeric: tabular-nums;
+}
+
+@media (pointer: coarse) {
+  .root {
+    border-radius: var(--dsw-radius-sm);
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  /* Expand the 33px completed-turn toggle vertically to 45px without changing row height. */
+  .root:not(:disabled)::after {
+    content: "";
+    position: absolute;
+    inset: -6px 0;
+  }
+
+  .root:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    transition-duration: 0ms;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

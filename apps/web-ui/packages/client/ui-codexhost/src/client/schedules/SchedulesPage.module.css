@@ -715,6 +715,65 @@
   }
 }
 
+@media (pointer: coarse) {
+  .searchClear {
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    border: 12px solid transparent;
+    border-radius: calc(var(--dsw-radius-xs) + 12px);
+    background-clip: padding-box;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .searchClear:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
+  }
+
+  .iconBtn {
+    width: 44px;
+    height: 44px;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .iconBtn:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
+  }
+
+  .rowPrimary,
+  .targetLink {
+    transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .rowPrimary:active:not(:has(button:active, a:active)),
+  .targetLink:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    transition-duration: 0ms;
+  }
+
+  .templateCard {
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .templateCard:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale));
+    transition-duration: 0ms;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .row,
   .rowPrimary,

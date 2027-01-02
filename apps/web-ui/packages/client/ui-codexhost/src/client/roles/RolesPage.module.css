@@ -1043,6 +1043,43 @@
   opacity: 0.72;
 }
 
+@media (pointer: coarse) {
+  .toolbarPill,
+  .previewLikeButton {
+    min-height: 44px;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .toolbarPill:active:not(:disabled),
+  .previewLikeButton:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale));
+    transition-duration: 0ms;
+  }
+
+  .noticeDismiss {
+    position: relative;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .noticeDismiss::after {
+    content: "";
+    position: absolute;
+    inset: -10px;
+  }
+
+  .noticeDismiss:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .newButton,
   .newButton::after,

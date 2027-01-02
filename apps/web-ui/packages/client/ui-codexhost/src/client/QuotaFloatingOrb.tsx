@@ -69,6 +69,12 @@ import {
   reorderQuotaOrbAccountKeys,
   shouldAvoidRightSidebarEdge,
 } from "./quota-orb-visibility.ts";
+import {
+  computeMobileOrbAvoidanceState,
+  isChatPanelId,
+  isInwardRevealGesture,
+  useMobileOrbEnvironment,
+} from "./quota-orb-mobile-avoidance.ts";
 import { QuotaOrbPopover } from "./QuotaOrbPopover.tsx";
 import { settingsOpenStore } from "./settings-open-store.ts";
 import { QuotaOrbButton } from "./QuotaOrbButton.tsx";
@@ -81,10 +87,17 @@ export interface QuotaFloatingOrbFace {
   subscribeHarnessAccountsChanged: (listener: () => void) => () => void;
   /** Reactive expansion state of the right Sidebar, used for right-edge avoidance. */
   rightSidebarExpanded?: ObservableSnapshot<boolean>;
+  /** Reactive active main panel info, used on mobile to yield on non-chat pages. */
+  panelInfo?: ObservableSnapshot<{ readonly activePanelId: string | null }>;
 }
 
 const NOOP_SIDEBAR_EXPANDED: ObservableSnapshot<boolean> = {
   getSnapshot: () => false,
+  subscribe: () => () => undefined,
+};
+
+const NOOP_PANEL_INFO: ObservableSnapshot<{ readonly activePanelId: string | null }> = {
+  getSnapshot: () => ({ activePanelId: null }),
   subscribe: () => () => undefined,
 };
 
@@ -351,6 +364,7 @@ export function QuotaFloatingOrb({
   openSection,
   subscribeHarnessAccountsChanged,
   rightSidebarExpanded,
+  panelInfo,
   t,
 }: QuotaFloatingOrbProps) {
   const connected =
@@ -360,6 +374,12 @@ export function QuotaFloatingOrb({
     sidebarExpandedSource.subscribe,
     sidebarExpandedSource.getSnapshot,
     sidebarExpandedSource.getSnapshot,
+  );
+  const panelInfoSource = panelInfo ?? NOOP_PANEL_INFO;
+  const activePanelId = useSyncExternalStore(
+    panelInfoSource.subscribe,
+    () => panelInfoSource.getSnapshot().activePanelId,
+    () => panelInfoSource.getSnapshot().activePanelId,
   );
   const settingsOpen = useSyncExternalStore(
     settingsOpenStore.subscribe,
@@ -442,6 +462,8 @@ export function QuotaFloatingOrb({
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const suppressNextClickRef = useRef(false);
+  const mobileEnv = useMobileOrbEnvironment(isMobile && connected && !prefs.quotaOrbHidden);
+  const mobileTouch = isMobile && mobileEnv.touchOnly;
   /** A read put off until the running one settles or the page can show it again. */
   const deferredReadRef = useRef<{ readonly allowCredentialRefresh: boolean } | null>(null);
   const subscribeHarnessAccountsChangedRef = useRef(subscribeHarnessAccountsChanged);
@@ -880,6 +902,15 @@ export function QuotaFloatingOrb({
     edge: anchor.edge,
     dockMode,
   });
+  const mobileAvoidance = computeMobileOrbAvoidanceState({
+    mobileTouch,
+    edge: anchor.edge,
+    dockMode,
+    nonChatPage: !isChatPanelId(activePanelId),
+    keyboardOpen: mobileEnv.keyboardOpen,
+    popoverOpen,
+    dragging,
+  });
   // Keep data readouts (floating & expanded) strictly vertical; only top/bottom tucked or
   // compact icon rails lay horizontally along the top/bottom edge.
   const isHorizontal =
@@ -911,6 +942,10 @@ export function QuotaFloatingOrb({
     const pointerId = event.pointerId;
     const startX = event.clientX;
     const startY = event.clientY;
+    const startedRecessed = mobileAvoidance.mobileRecessed;
+    const startEdge = anchor.edge;
+    let lastClientX = startX;
+    let lastClientY = startY;
     let currentX = anchor.cx;
     let currentY = anchor.cy;
     let moved = false;
@@ -939,6 +974,19 @@ export function QuotaFloatingOrb({
         suppressNextClickRef.current = false;
       }, 60);
       if (commit) {
+        if (
+          startedRecessed &&
+          isInwardRevealGesture({
+            edge: startEdge,
+            deltaX: lastClientX - startX,
+            deltaY: lastClientY - startY,
+          })
+        ) {
+          setDragging(false);
+          setDragCenter(null);
+          setRevealed(true);
+          return;
+        }
         const { width, height } = viewportRef.current;
         const mobileViewport = width <= MOBILE_BREAKPOINT_PX;
         const activeTopClearance = mobileViewport ? mobileTopClearanceRef.current : 0;
@@ -960,6 +1008,8 @@ export function QuotaFloatingOrb({
 
     const onWindowPointerMove = (moveEvent: PointerEvent): void => {
       if (moveEvent.pointerId !== pointerId) return;
+      lastClientX = moveEvent.clientX;
+      lastClientY = moveEvent.clientY;
       const deltaX = moveEvent.clientX - startX;
       const deltaY = moveEvent.clientY - startY;
       if (!moved && Math.hypot(deltaX, deltaY) < DRAG_THRESHOLD_PX) return;
@@ -1223,8 +1273,9 @@ export function QuotaFloatingOrb({
         ref={viewportAnchorRef}
         className={css.viewportAnchor}
         data-quota-orb-hidden={settingsOpen || undefined}
+        data-mobile-yield={mobileAvoidance.yieldReason ?? undefined}
         data-dragging={dragging || undefined}
-        aria-hidden={settingsOpen || undefined}
+        aria-hidden={settingsOpen || mobileAvoidance.yieldReason !== null || undefined}
         style={anchorStyle}
       >
         <div
@@ -1240,6 +1291,7 @@ export function QuotaFloatingOrb({
           data-mode={dockMode}
           data-edge={anchor.edge ?? "none"}
           data-sidebar-avoid={avoidRightSidebar ? "true" : undefined}
+          data-mobile-recessed={mobileAvoidance.mobileRecessed ? "true" : undefined}
           data-align-x={anchor.alignX}
           data-orientation={isHorizontal ? "horizontal" : "vertical"}
           data-count={allHidden ? 1 : displayedOrbs.length}
@@ -1256,7 +1308,19 @@ export function QuotaFloatingOrb({
           }}
           onPointerDown={handlePointerDown}
         >
-          <div className={css.dockSurface}>
+          <div
+            className={css.dockSurface}
+            onClick={(event) => {
+              if (!mobileAvoidance.mobileRecessed || settingsOpen) return;
+              if (suppressNextClickRef.current) {
+                event.preventDefault();
+                return;
+              }
+              event.stopPropagation();
+              cancelRetreat();
+              setRevealed(true);
+            }}
+          >
             <div className={css.orbList}>
               {displayedOrbs.map((account) => (
                 <QuotaOrbButton

@@ -1112,6 +1112,125 @@
   pointer-events: none;
 }
 
+.viewportAnchor[data-mobile-yield] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity var(--dsw-duration-fast) var(--dsw-ease-in),
+    visibility 0s linear var(--dsw-duration-fast);
+}
+
+.viewportAnchor[data-mobile-yield] :is(.dock, .dockSurface, .dock *) {
+  pointer-events: none;
+}
+
+/* Mobile touch default: recess any edge-docked orb into a slim translucent tab flush
+   against the screen edge so message edit buttons and page controls stay unobstructed.
+   Tapping or pulling inward expands the full capsule cleanly. */
+.dock[data-mobile-recessed="true"][data-edge] {
+  padding: 0;
+}
+
+.dock[data-mobile-recessed="true"] .dockSurface {
+  position: relative;
+  opacity: 1;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 26%, transparent);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+  cursor: pointer;
+  transition:
+    transform var(--dsw-duration-normal) var(--dsw-ease-out),
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.dock[data-mobile-recessed="true"] .dockSurface:focus-within {
+  background: var(--orb-glass-bg);
+  box-shadow: var(--orb-glass-shadow);
+}
+
+.dock[data-mobile-recessed="true"] .dockSurface:focus-within :is(.orbList, .overflowRow) {
+  opacity: 1;
+}
+
+.dock[data-mobile-recessed="true"][data-tone="warn"] .dockSurface {
+  background: color-mix(in srgb, var(--orb-tone-warn) 56%, transparent);
+}
+
+.dock[data-mobile-recessed="true"][data-tone="critical"] .dockSurface {
+  background: color-mix(in srgb, var(--orb-tone-critical) 66%, transparent);
+}
+
+.dock[data-mobile-recessed="true"][data-edge="right"] .dockSurface {
+  transform: translateX(calc(100% - 6px));
+}
+
+/* Same (0, 5, 0) as the desktop sidebar tuck, later in the file. Mobile recessed
+   padding is 0, so the desktop 100% + 8px shift would leave the screen. */
+.dock[data-mobile-recessed="true"][data-edge="right"][data-sidebar-avoid="true"] .dockSurface {
+  transform: translateX(calc(100% - 6px));
+}
+
+.dock[data-mobile-recessed="true"][data-edge="left"] .dockSurface {
+  transform: translateX(calc(-100% + 6px));
+}
+
+.dock[data-mobile-recessed="true"][data-edge="top"] .dockSurface {
+  transform: translateY(calc(-100% + 6px));
+}
+
+.dock[data-mobile-recessed="true"][data-edge="bottom"] .dockSurface {
+  transform: translateY(calc(100% - 6px));
+}
+
+.dock[data-mobile-recessed="true"][data-edge] .dockSurface:focus-within {
+  transform: translate(0, 0);
+}
+
+.dock[data-mobile-recessed="true"] :is(.orbList, .overflowRow) {
+  opacity: 0;
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+/* Keep the recessed grab zone tight to the outer screen edge so it never steals taps
+   from message edit controls or card actions sitting inside page gutters. */
+.dock[data-mobile-recessed="true"] .orbRow::before,
+.dock[data-mobile-recessed="true"] .overflowRow::before {
+  display: none;
+}
+
+.dock[data-mobile-recessed="true"][data-edge="right"] .dockSurface::after {
+  content: "";
+  position: absolute;
+  inset: -8px 0 -8px -38px;
+}
+
+.dock[data-mobile-recessed="true"][data-edge="left"] .dockSurface::after {
+  content: "";
+  position: absolute;
+  inset: -8px -38px -8px 0;
+}
+
+.dock[data-mobile-recessed="true"][data-edge="top"] .dockSurface::after {
+  content: "";
+  position: absolute;
+  inset: 0 -8px -38px -8px;
+}
+
+.dock[data-mobile-recessed="true"][data-edge="bottom"] .dockSurface::after {
+  content: "";
+  position: absolute;
+  inset: -38px -8px 0 -8px;
+}
+
+@media (pointer: coarse) {
+  .hiddenSection {
+    --dsh-disclosure-hit-expand-y: 10px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .edgeSnapGuide,
   .viewportAnchor,
@@ -1127,7 +1246,9 @@
   .linkAction,
   .muteAction,
   .accountBlock,
-  .accountDragHandle {
+  .accountDragHandle,
+  .dock[data-mobile-recessed="true"] .dockSurface,
+  .dock[data-mobile-recessed="true"] :is(.orbList, .overflowRow) {
     transition: none;
     animation: none;
   }

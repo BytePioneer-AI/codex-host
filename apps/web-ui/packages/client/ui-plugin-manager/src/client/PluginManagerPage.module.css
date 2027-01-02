@@ -1091,6 +1091,46 @@ label.registryOption {
   color: var(--dsw-alias-label-secondary);
 }
 
+@media (pointer: coarse) {
+  .infoButton {
+    position: relative;
+  }
+
+  .infoButton::after {
+    content: "";
+    position: absolute;
+    inset: -12px;
+  }
+
+  .detailsToggle,
+  .crumb,
+  .footAction,
+  .rowOpen {
+    min-height: 44px;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .detailsToggle:active,
+  .crumb:active,
+  .rowOpen:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    border-radius: var(--dsw-radius-sm);
+    transition-duration: 0ms;
+  }
+
+  .cardLink {
+    transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .cardLink:active:not(:has(button:not(.cardOpen):active, a:active, [role="switch"]:active)) {
+    background: var(--dsw-alias-interactive-bg-active);
+    transition-duration: 0ms;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .detailsChevron {
     transition: none;

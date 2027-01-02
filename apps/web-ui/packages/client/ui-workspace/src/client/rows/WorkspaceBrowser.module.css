@@ -867,6 +867,86 @@
   max-width: 120px;
 }
 
+@media (pointer: coarse) {
+  .root:not(.rail) .sectionHeader,
+  :global([data-phone-drawer]) .root:not(.rail) .sectionHeader {
+    height: 44px;
+    gap: 0;
+  }
+
+  .root:not(.rail) .iconButton,
+  .root:not(.rail) .searchButton,
+  :global([data-phone-drawer]) .root:not(.rail) .iconButton,
+  :global([data-phone-drawer]) .root:not(.rail) .searchButton {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    transition:
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .root:not(.rail) .iconButton::before,
+  .root:not(.rail) .searchButton::before {
+    transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .root:not(.rail) .iconButton:active,
+  .root:not(.rail) .searchButton:active {
+    color: var(--dsw-alias-label-primary);
+    opacity: 1;
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
+  }
+
+  .root:not(.rail) .iconButton:active::before,
+  .root:not(.rail) .searchButton:active::before {
+    background: var(--dsw-alias-interactive-bg-active);
+    transition-duration: 0ms;
+  }
+
+  .root:not(.rail) .activitySlot:not(.activitySlotHidden),
+  :global([data-phone-drawer]) .root:not(.rail) .activitySlot:not(.activitySlotHidden) {
+    max-width: 44px;
+  }
+
+  .root:not(.rail) .searchSlot,
+  :global([data-phone-drawer]) .root:not(.rail) .searchSlot {
+    max-width: 44px;
+    min-width: 44px;
+  }
+
+  .root:not(.rail) .searchSlotExpanded,
+  :global([data-phone-drawer]) .root:not(.rail) .searchSlotExpanded {
+    max-width: 100%;
+  }
+
+  .root:not(.rail) .search,
+  :global([data-phone-drawer]) .root:not(.rail) .search {
+    height: 44px;
+  }
+
+  .root:not(.rail) .headerActions:not(.headerActionsHidden),
+  :global([data-phone-drawer]) .root:not(.rail) .headerActions:not(.headerActionsHidden) {
+    max-width: 140px;
+    gap: 0;
+  }
+
+  .sessionOverflowButton {
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .sessionOverflowButton:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    transition-duration: 0ms;
+  }
+}
+
 .empty {
   padding: 16px 12px;
   color: var(--dsw-alias-label-tertiary);

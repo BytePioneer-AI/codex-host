@@ -170,6 +170,46 @@ button.leading {
   transform: translateY(-3px);
 }
 
+@media (pointer: coarse) {
+  /* Preserve 24px chat transcript density: lift clipping only on interactive rows so
+     hit targets expand into the inter-row gap without stretching stacked tool rows.
+     isolation: isolate scopes ::before z-index: -1 below nested links/buttons. */
+  .row:is([data-expandable], :has(button, a)) {
+    overflow: visible;
+    isolation: isolate;
+    border-radius: var(--dsw-radius-sm);
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .row:is([data-expandable], :has(button, a)) .content {
+    overflow-x: clip;
+    overflow-y: visible;
+  }
+
+  /* Stacked chat process rows sit 6px apart; split that gap evenly (3px each side).
+     Callers for isolated non-chat disclosures can override --dsh-disclosure-hit-expand-y. */
+  .row[data-expandable]::before {
+    content: "";
+    position: absolute;
+    inset: calc(var(--dsh-disclosure-hit-expand-y, 3px) * -1) 0;
+    z-index: -1;
+  }
+
+  button.leading::after {
+    content: "";
+    position: absolute;
+    inset: calc(var(--dsh-disclosure-hit-expand-y, 3px) * -1 - 4px) -6px;
+  }
+
+  .row[data-expandable]:active:not(:has(button:active, a:active)) {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    transition-duration: 0ms;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .row,
   .iconIdle,

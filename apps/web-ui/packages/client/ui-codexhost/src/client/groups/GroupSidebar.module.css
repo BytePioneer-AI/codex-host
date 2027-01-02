@@ -590,15 +590,51 @@
 @media (hover: none), (pointer: coarse) {
   .heading {
     min-height: 44px;
+    transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .heading:active:not(:has(button:active)) {
+    background: var(--dsw-alias-interactive-bg-active);
+    transition-duration: 0ms;
   }
 
   .addButton {
     width: 44px;
     height: 44px;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .addButton:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
+  }
+
+  .emptyAction {
+    min-height: 44px;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .emptyAction:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    transition-duration: 0ms;
   }
 
   .row {
     min-height: 44px;
+    transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .row:active:not(:has(button:active)) {
+    background: var(--dsw-alias-interactive-bg-active);
+    transition-duration: 0ms;
   }
 
   .trailing {
@@ -624,6 +660,18 @@
     display: grid;
     width: 44px;
     height: 44px;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .expandTrigger:active,
+  .menuTrigger:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
   }
 
   .metaCluster {
@@ -646,6 +694,10 @@
 
 :global([data-phone-drawer]) .hideButton {
   display: none;
+}
+
+:global([data-phone-drawer]) .emptyAction {
+  min-height: 44px;
 }
 
 :global([data-phone-drawer]) .row {

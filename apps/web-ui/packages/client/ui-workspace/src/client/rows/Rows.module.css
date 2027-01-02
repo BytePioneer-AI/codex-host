@@ -1256,11 +1256,17 @@
    Hover alone stays clear; menu/press feedback is weaker than selection. */
 :global([data-phone-drawer]) :is(.projectRow, .sessionRow) {
   --dsh-row-surface: transparent;
+  transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 :global([data-phone-drawer])
-  :is(.projectRow, .sessionRow):is(:active, :focus-visible, :has(:focus-visible), .menuOpen) {
-  --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent);
+  :is(.projectRow, .sessionRow):is(:focus-visible, :has(:focus-visible), .menuOpen) {
+  --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
+}
+
+:global([data-phone-drawer]) :is(.projectRow, .sessionRow):active:not(:has(button:active)) {
+  --dsh-row-surface: var(--dsw-alias-interactive-bg-active);
+  transition-duration: 0ms;
 }
 
 :global([data-phone-drawer])

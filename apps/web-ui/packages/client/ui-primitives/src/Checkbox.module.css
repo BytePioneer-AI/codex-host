@@ -146,6 +146,10 @@
     position: absolute;
     inset: -14px;
   }
+
+  .checkbox:active:not(:has(.input:disabled)) .box {
+    transition-duration: 0ms;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

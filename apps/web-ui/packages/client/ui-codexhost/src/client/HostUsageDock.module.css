@@ -45,6 +45,7 @@
 }
 
 .pill {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -595,6 +596,31 @@
 }
 
 @media (pointer: coarse) {
+  .indicatorGroup {
+    overflow-x: clip;
+    overflow-y: visible;
+  }
+
+  .pill {
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  /* Expand the 22px status pill vertically to 44px without shifting composer chrome
+     or overlapping neighboring indicator pills horizontally. */
+  .pill::after {
+    content: "";
+    position: absolute;
+    inset: -11px 0;
+  }
+
+  .pill:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    transition-duration: 0ms;
+  }
+
   .resetCreditsUseButton,
   .resetCreditsCancelButton,
   .resetCreditsConfirmButton {

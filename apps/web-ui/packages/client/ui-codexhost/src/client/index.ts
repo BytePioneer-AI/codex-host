@@ -1909,6 +1909,7 @@ export function apply(ctx: ClientContext): void {
               (id) => scope.settingsNavigation.openSection(id),
               (listener) => scope.remote.$on(HARNESS_ACCOUNTS_CHANGED_METHOD, listener),
               quotaOrbRightSidebar,
+              scope.layout.panelInfo,
             ),
         },
         quotaOrb.LazyQuotaFloatingOrb,

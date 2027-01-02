@@ -17,6 +17,7 @@ import { SlidingListHighlight } from "./SlidingListHighlight.tsx";
 import { usePresenceExit } from "./usePresenceExit.ts";
 import { MenuContext, MenuSubmenuItemContext } from "./menu-context.ts";
 import type { MenuContextValue } from "./menu-context.ts";
+import { announceMenuOpen, subscribeMenuOpen } from "./menu-exclusivity.ts";
 import css from "./Menu.module.css";
 
 const MENU_EXIT_MS = 140;
@@ -399,6 +400,7 @@ export function Menu({
   const phoneSidebar = usePhoneSidebar();
   const phoneView = phoneSidebar !== null && phoneSidebarTitle !== undefined;
   const anchoredPortal = portal && !phoneView;
+  const menuTokenRef = useRef<object>({});
   const rootRef = useRef<HTMLSpanElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -536,22 +538,33 @@ export function Menu({
       if (r === null) return false;
       const MARGIN = 12;
       const vw = window.innerWidth;
-      const vh = window.innerHeight;
+      const vv = window.visualViewport;
+      const vh = vv ? Math.min(window.innerHeight, vv.offsetTop + vv.height) : window.innerHeight;
       const listEl = listRef.current;
       const lw = listEl?.offsetWidth ?? 0;
       const lh = listEl?.offsetHeight ?? 0;
+      let safeTop = 0;
+      let safeBottom = 0;
+      if (listEl !== null) {
+        const computed = getComputedStyle(listEl);
+        const parsedTop = Number.parseFloat(computed.scrollMarginTop);
+        const parsedBottom = Number.parseFloat(computed.scrollMarginBottom);
+        if (Number.isFinite(parsedTop) && parsedTop > 0) safeTop = Math.ceil(parsedTop);
+        if (Number.isFinite(parsedBottom) && parsedBottom > 0) safeBottom = Math.ceil(parsedBottom);
+      }
 
       let x: number;
       let y: number;
       let resolvedSide: "bottom" | "top" | "right" = side;
-      const topMargin = overlayTopMargin(MARGIN);
+      const topMargin = Math.max(overlayTopMargin(MARGIN), safeTop + MARGIN);
+      const bottomMargin = Math.max(MARGIN, safeBottom + MARGIN);
       if (side === "right") {
         x = r.right + 4;
         y = r.top;
       } else {
         x = align === "start" ? r.left : r.right - lw;
         if (side === "bottom") {
-          const fitsBelow = lh <= 0 || r.bottom + 4 + lh <= vh - MARGIN;
+          const fitsBelow = lh <= 0 || r.bottom + 4 + lh <= vh - bottomMargin;
           const fitsAbove = lh > 0 && r.top - 4 - lh >= topMargin;
           if (!fitsBelow && fitsAbove) {
             resolvedSide = "top";
@@ -561,7 +574,7 @@ export function Menu({
           }
         } else {
           const fitsAbove = lh <= 0 || r.top - 4 - lh >= topMargin;
-          const fitsBelow = lh > 0 && r.bottom + 4 + lh <= vh - MARGIN;
+          const fitsBelow = lh > 0 && r.bottom + 4 + lh <= vh - bottomMargin;
           if (!fitsAbove && fitsBelow) {
             resolvedSide = "bottom";
             y = r.bottom + 4;
@@ -572,7 +585,7 @@ export function Menu({
       }
 
       if (lw > 0) x = Math.min(Math.max(x, MARGIN), vw - lw - MARGIN);
-      if (lh > 0) y = Math.min(Math.max(y, topMargin), vh - lh - MARGIN);
+      if (lh > 0) y = Math.max(topMargin, Math.min(y, vh - lh - bottomMargin));
       if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
 
       setFixedPlacement((current) =>
@@ -905,6 +918,18 @@ export function Menu({
       window.removeEventListener("blur", onWindowBlur);
     };
   }, [open, autoFocus, hasSearch, hasSearchClear, phoneView, focusReturnTarget]);
+
+  // Opening a floating menu dismisses any other open floating menu, while
+  // preserving a parent menu when a nested trigger opens from inside its card.
+  useEffect(() => {
+    if (!open || phoneView) return;
+    const token = menuTokenRef.current;
+    announceMenuOpen(token, rootRef.current ?? focusReturnTarget ?? null);
+    return subscribeMenuOpen(token, (otherTrigger) => {
+      if (otherTrigger !== null && listRef.current?.contains(otherTrigger) === true) return;
+      onCloseRef.current();
+    });
+  }, [open, phoneView, focusReturnTarget]);
 
   // A close from selection/Escape/outside click outruns a pending grace close;
   // left armed it would shut a list reopened inside the grace window. Its own

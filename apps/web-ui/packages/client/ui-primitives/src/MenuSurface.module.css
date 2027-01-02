@@ -146,6 +146,15 @@
   backdrop-filter: none;
 }
 
+/* On coarse-pointer touch screens, keep floating menus opaque so dense chat
+   transcripts underneath never bleed through menu labels. */
+@media (pointer: coarse) {
+  .surface {
+    --dsw-menu-surface-fill: var(--dsw-alias-bg-layer-2);
+    --dsw-menu-backdrop-filter: none;
+  }
+}
+
 .backing {
   display: none;
 }

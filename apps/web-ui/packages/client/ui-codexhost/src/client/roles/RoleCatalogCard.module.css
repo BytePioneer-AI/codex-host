@@ -585,6 +585,44 @@
   transform: translateX(2px);
 }
 
+@media (pointer: coarse) {
+  .footerActions {
+    gap: 10px;
+  }
+
+  .bodyTrigger {
+    transition: transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .bodyTrigger:active {
+    transform: scale(var(--dsw-press-scale));
+    transition-duration: 0ms;
+  }
+
+  .likeButton,
+  .actionButton {
+    position: relative;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .likeButton::after,
+  .actionButton::after {
+    content: "";
+    position: absolute;
+    inset: -9px -4px;
+  }
+
+  .likeButton:active:not(:disabled),
+  .actionButton:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale));
+    transition-duration: 0ms;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .card,
   .portraitStage,

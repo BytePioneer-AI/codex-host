@@ -133,6 +133,39 @@
   justify-content: center;
 }
 
+@media (pointer: coarse) {
+  /* Zero-specificity :where() so caller rules like position: absolute (TerminalGuide .main)
+     or custom ::after pseudo-elements (RolesPage .newButton, infoButton, trigger) always win. */
+  :where(.button) {
+    position: relative;
+  }
+
+  .button {
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
+      opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .button:active:not(:disabled) {
+    transition-duration: 0ms;
+  }
+
+  :where(.md)::after {
+    content: "";
+    position: absolute;
+    inset: -4px 0;
+  }
+
+  :where(.sm)::after {
+    content: "";
+    position: absolute;
+    inset: -8px 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .button {
     transition: none;

@@ -466,12 +466,28 @@
 @media (pointer: coarse) {
   .row {
     min-height: 64px;
+    transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .row:not(.rowTrashed):has(.rowInteractive:active) {
+    border-radius: var(--dsw-radius-md);
+    background: var(--dsw-alias-interactive-bg-active);
+    transition-duration: 0ms;
   }
 
   .moreButton {
     opacity: 1;
     width: 44px;
     height: 44px;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .moreButton:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
   }
 
   .selectButton {

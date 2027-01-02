@@ -409,6 +409,26 @@ describe("ArtifactsStore.handleChangedEvent dedupe window", () => {
     });
     expect(new Set(requestedIds)).toEqual(new Set([ARTIFACT_A, ARTIFACT_B]));
     expect(store.getCachedSummary(ARTIFACT_C)?.summary?.headVersion).toBe(4);
+    expect(store.getCachedSummary(ARTIFACT_D)?.summary?.headVersion).toBe(2);
+
+    // Remounting an unmounted card (C or D) calls non-forced ensureSummary, which revalidates stale cold cache on demand.
+    requestedIds.length = 0;
+    store.ensureSummary(ARTIFACT_D);
+    await vi.waitFor(() => {
+      expect(store.getCachedSummary(ARTIFACT_D)?.summary?.headVersion).toBe(5);
+    });
+    expect(requestedIds).toEqual([ARTIFACT_D]);
+
+    // Once revalidated, a subsequent non-forced ensureSummary hits cache without another RPC.
+    requestedIds.length = 0;
+    store.ensureSummary(ARTIFACT_D);
+    expect(requestedIds).toEqual([]);
+
+    // Fresh server list via recordSummaries also clears stale status for unchanged items.
+    store.recordSummaries([{ ...summaryC, headVersion: 4 }]);
+    requestedIds.length = 0;
+    store.ensureSummary(ARTIFACT_C);
+    expect(requestedIds).toEqual([]);
   });
 });
 

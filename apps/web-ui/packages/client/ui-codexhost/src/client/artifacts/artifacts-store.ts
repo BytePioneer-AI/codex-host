@@ -138,6 +138,7 @@ export class ArtifactsStore {
     string,
     { readonly artifactId: string; readonly hostId?: string; count: number }
   >();
+  private staleSummaryKeys = new Set<string>();
   private presenter: ArtifactOpenPresenter | undefined;
   private openLibraryHandler: ((artifactId?: string) => void) | undefined;
   private openSettingsHandler: ((sectionId: string) => void) | undefined;
@@ -340,6 +341,7 @@ export class ArtifactsStore {
     let nextSummaries: Record<string, CachedArtifactSummary> | null = null;
     for (const summary of summaries) {
       const key = cacheKeyOf(summary.id, hostId);
+      this.staleSummaryKeys.delete(key);
       const existing = (nextSummaries ?? this.snapshot.summaries)[key];
       if (
         existing?.status === "ready" &&
@@ -368,6 +370,7 @@ export class ArtifactsStore {
 
   markPurged(artifactId: string, hostId?: string): void {
     const key = cacheKeyOf(artifactId, hostId);
+    this.staleSummaryKeys.delete(key);
     const nextActive =
       this.snapshot.active?.artifactId === artifactId ? null : this.snapshot.active;
     const nextLibrary =
@@ -401,11 +404,31 @@ export class ArtifactsStore {
     return undefined;
   }
 
+  private isActivelyTracked(artifactId: string, hostId?: string): boolean {
+    const key = cacheKeyOf(artifactId, hostId);
+    if (this.retainedSummaries.has(key)) return true;
+    if (
+      this.snapshot.active !== null &&
+      cacheKeyOf(this.snapshot.active.artifactId, this.snapshot.active.hostId) === key
+    ) {
+      return true;
+    }
+    return (
+      this.snapshot.librarySelectedId !== null &&
+      cacheKeyOf(this.snapshot.librarySelectedId) === key
+    );
+  }
+
   ensureSummary(artifactId: string, hostId?: string, force = false): void {
     const key = cacheKeyOf(artifactId, hostId);
     const existing = this.snapshot.summaries[key];
-    if (!force && (existing?.status === "ready" || existing?.status === "not_found")) return;
+    const isStale = this.staleSummaryKeys.has(key);
+    if (!force && !isStale && (existing?.status === "ready" || existing?.status === "not_found")) {
+      return;
+    }
     if (this.inFlightSummaries.has(key)) return;
+
+    const requestReconnectRevision = this.snapshot.reconnectRevision;
 
     if (existing === undefined) {
       this.emit({
@@ -419,6 +442,9 @@ export class ArtifactsStore {
 
     const promise = getArtifact(artifactId, { hostId })
       .then((detail) => {
+        if (this.snapshot.reconnectRevision === requestReconnectRevision) {
+          this.staleSummaryKeys.delete(key);
+        }
         this.emit({
           ...this.snapshot,
           summaries: {
@@ -433,6 +459,9 @@ export class ArtifactsStore {
       })
       .catch((error: unknown) => {
         if (error instanceof ArtifactsApiError && error.code === "ARTIFACT_NOT_FOUND") {
+          if (this.snapshot.reconnectRevision === requestReconnectRevision) {
+            this.staleSummaryKeys.delete(key);
+          }
           this.emit({
             ...this.snapshot,
             summaries: {
@@ -455,6 +484,13 @@ export class ArtifactsStore {
       })
       .finally(() => {
         this.inFlightSummaries.delete(key);
+        if (
+          this.staleSummaryKeys.has(key) &&
+          this.snapshot.reconnectRevision !== requestReconnectRevision &&
+          this.isActivelyTracked(artifactId, hostId)
+        ) {
+          this.ensureSummary(artifactId, hostId, true);
+        }
       });
 
     this.inFlightSummaries.set(key, promise);
@@ -575,6 +611,11 @@ export class ArtifactsStore {
   }
 
   handleReconnect(): void {
+    for (const [key, entry] of Object.entries(this.snapshot.summaries)) {
+      if (entry.status === "ready" || entry.status === "error" || entry.status === "not_found") {
+        this.staleSummaryKeys.add(key);
+      }
+    }
     this.emit({
       ...this.snapshot,
       revision: this.snapshot.revision + 1,
@@ -601,6 +642,7 @@ export class ArtifactsStore {
   reset(): void {
     this.inFlightSummaries.clear();
     this.retainedSummaries.clear();
+    this.staleSummaryKeys.clear();
     for (const entry of this.recentChangedEvents.values()) {
       if (entry.timer !== undefined) clearTimeout(entry.timer);
     }

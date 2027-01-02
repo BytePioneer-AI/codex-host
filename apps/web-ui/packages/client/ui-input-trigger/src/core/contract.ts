@@ -69,8 +69,17 @@ export type MenuEvent =
   | { readonly type: "hover"; readonly source: string; readonly index: number }
   | { readonly type: "close" };
 
-/** Pure menu reducer; launcher search can stay open with no matches. */
-export type MenuReduce = (state: MenuState, ev: MenuEvent, keepEmptyOpen?: boolean) => MenuState;
+/**
+ * Pure menu reducer; launcher search can stay open with no matches
+ * (`keepEmptyOpen`) and active drills can stay visible while pending
+ * (`keepPendingOpen`).
+ */
+export type MenuReduce = (
+  state: MenuState,
+  ev: MenuEvent,
+  keepEmptyOpen?: boolean,
+  keepPendingOpen?: boolean,
+) => MenuState;
 
 /**
  * Exact-name lookup in one source's ready group; null when absent or the

@@ -14,7 +14,7 @@
  * the groups.
  */
 import type { InputTriggerCandidate, InputTriggerSource } from "../types.ts";
-import type { ExactMatch, MenuReduce, MenuState } from "./contract.ts";
+import type { ExactMatch, MenuReduce, MenuState, TriggerHit } from "./contract.ts";
 
 /** Closed rest state with generation 0; store initializer and test seed. */
 export const MENU_CLOSED: MenuState = {
@@ -96,10 +96,27 @@ function positions(groups: MenuState["groups"]): { source: string; index: number
 const allReadyEmpty = (groups: MenuState["groups"]): boolean =>
   groups.every((g) => g.status === "ready" && g.items.length === 0);
 
+/** True when at least one group currently holds renderable items. */
+const hasItems = (groups: MenuState["groups"]): boolean => groups.some((g) => g.items.length > 0);
+
+/**
+ * Whether an active generation should be visible on screen. Bare trigger hits
+ * (`query === ""`), explicit launchers (`keepEmptyOpen`), and active drill
+ * descents (`keepPendingOpen`) show immediately (with loading skeletons if
+ * needed); non-empty typed queries stay hidden while every group is empty so
+ * typing past `#`/`@`/`/` never flashes an empty skeleton box.
+ */
+const isVisible = (
+  hit: TriggerHit,
+  groups: MenuState["groups"],
+  keepEmptyOpen: boolean,
+  keepPendingOpen: boolean,
+): boolean => keepEmptyOpen || keepPendingOpen || hit.query === "" || hasItems(groups);
+
 /**
  * Pure menu reducer. `hit` opens a new generation over the seeded roster
  * (null hit closes); `source-settled` outside the current generation, the
- * open menu, or the roster is dropped; a settlement or failure leaving every
+ * active hit, or the roster is dropped; a settlement or failure leaving every
  * group ready-and-empty (or no groups) auto-closes; `source-failed` silently
  * removes the group (the shell logs); `move` cycles the highlight across
  * ready items; `hover` parks it on one ready item (pointer and keyboard
@@ -107,27 +124,36 @@ const allReadyEmpty = (groups: MenuState["groups"]): boolean =>
  *
  * @param state - Current menu state.
  * @param ev - Menu event.
+ * @param keepEmptyOpen - Keep the menu open even when all ready groups are empty (launcher).
+ * @param keepPendingOpen - Keep the menu visible while groups are pending with no items (drill).
  * @returns Next state; the same reference when stale or a no-op.
  */
-export const menuReduce: MenuReduce = (state, ev, keepEmptyOpen = false) => {
+export const menuReduce: MenuReduce = (
+  state,
+  ev,
+  keepEmptyOpen = false,
+  keepPendingOpen = false,
+) => {
   switch (ev.type) {
     case "hit": {
       if (ev.hit === null) return closed(state);
+      // Items and highlight survive the refinement (stale-while-revalidate):
+      // the previous query's candidates stay rendered with the highlight
+      // parked where it was while the new fetch runs, and the settled
+      // generation replaces the items and revalidates the highlight
+      // wholesale. Pending status still fences picks off the stale rows.
+      const groups = state.groups.map((g) => ({ ...g, status: "pending" as const }));
+      const open = isVisible(ev.hit, groups, keepEmptyOpen, keepPendingOpen);
       return {
-        open: true,
+        open,
         hit: ev.hit,
         generation: state.generation + 1,
-        // Items and highlight survive the refinement (stale-while-revalidate):
-        // the previous query's candidates stay rendered with the highlight
-        // parked where it was while the new fetch runs, and the settled
-        // generation replaces the items and revalidates the highlight
-        // wholesale. Pending status still fences picks off the stale rows.
-        groups: state.groups.map((g) => ({ ...g, status: "pending" })),
-        highlight: state.highlight,
+        groups,
+        highlight: open ? state.highlight : null,
       };
     }
     case "source-settled": {
-      if (!state.open || ev.generation !== state.generation) return state;
+      if (state.hit === null || ev.generation !== state.generation) return state;
       const idx = state.groups.findIndex((g) => g.source === ev.source);
       if (idx < 0) return state;
       const items: readonly InputTriggerCandidate[] = ev.items ?? [];
@@ -135,16 +161,22 @@ export const menuReduce: MenuReduce = (state, ev, keepEmptyOpen = false) => {
         i === idx ? { ...g, status: "ready" as const, items } : g,
       );
       if (allReadyEmpty(groups) && !keepEmptyOpen) return closed(state);
-      const highlight = validHighlight(state.highlight, groups) ?? firstHighlight(groups);
-      return { ...state, groups, highlight };
+      const open = isVisible(state.hit, groups, keepEmptyOpen, keepPendingOpen);
+      const highlight = open
+        ? (validHighlight(state.highlight, groups) ?? firstHighlight(groups))
+        : null;
+      return { ...state, open, groups, highlight };
     }
     case "source-failed": {
-      if (!state.open || ev.generation !== state.generation) return state;
+      if (state.hit === null || ev.generation !== state.generation) return state;
       if (!state.groups.some((g) => g.source === ev.source)) return state;
       const groups = state.groups.filter((g) => g.source !== ev.source);
       if ((groups.length === 0 || allReadyEmpty(groups)) && !keepEmptyOpen) return closed(state);
-      const highlight = validHighlight(state.highlight, groups) ?? firstHighlight(groups);
-      return { ...state, groups, highlight };
+      const open = isVisible(state.hit, groups, keepEmptyOpen, keepPendingOpen);
+      const highlight = open
+        ? (validHighlight(state.highlight, groups) ?? firstHighlight(groups))
+        : null;
+      return { ...state, open, groups, highlight };
     }
     case "move": {
       if (!state.open) return state;

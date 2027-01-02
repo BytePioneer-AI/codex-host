@@ -31,8 +31,16 @@ import type {
   TriggerGuard,
 } from "../types.ts";
 
-/** Token identity a dismissal sticks to: the same trigger, query, and span bounds. */
+/**
+ * Token identity a dismissal sticks to.
+ * - `token`: explicit user dismissal (Escape / Shift+Tab / outside click) keeps
+ *   the same typed trigger token (`trigger` + `start`) closed while typing.
+ * - `exact`: empty/failed discovery or a settling pick keeps only the exact
+ *   `(trigger, query, quoted, start, end)` closed so bare re-tracks do not
+ *   restart lookups while editing the query (e.g. backspacing) can still search.
+ */
 interface DismissedHit {
+  readonly scope: "token" | "exact";
   readonly trigger: string;
   readonly query: string;
   readonly quoted: boolean;
@@ -40,13 +48,13 @@ interface DismissedHit {
   readonly end: number;
 }
 
-/** Whether a tracked hit is the one whose menu was closed (same token, same query). */
+/** Whether a tracked hit is suppressed by the active dismissal. */
 function dismissedHit(dismissed: DismissedHit, hit: TriggerHit): boolean {
+  if (dismissed.trigger !== hit.trigger || dismissed.start !== hit.span.start) return false;
+  if (dismissed.scope === "token") return true;
   return (
-    dismissed.trigger === hit.trigger &&
     dismissed.query === hit.query &&
     dismissed.quoted === hit.quoted &&
-    dismissed.start === hit.span.start &&
     dismissed.end === hit.span.end
   );
 }
@@ -121,9 +129,19 @@ export class InputTriggerController {
   /** The authoritative hit: single truth for span CAS material (menu snapshot never carries it alone). */
   private hit: TriggerHit | null = null;
   /**
-   * Identity of a dismissed or exhausted hit. The same token with the same
-   * query keeps its menu closed, so editor commits cannot restart an empty
-   * lookup or undo a dismissal. Typing a new query or moving away clears it.
+   * Internal reducer state, including hidden background probes (`open: false`,
+   * `hit !== null`) for non-empty typed queries. Only visible states (or
+   * `MENU_CLOSED`) are published to {@link InputTriggerController.menu}.
+   */
+  private menuState: MenuState = MENU_CLOSED;
+  /** Whether the current active generation was ever visible (gates source `onClose`). */
+  private menuOpened = false;
+  /** Active typed token owning the current `menuEpoch` across empty closes. */
+  private activeToken: { readonly trigger: string; readonly start: number } | null = null;
+  /**
+   * Identity of a dismissed or exhausted hit. Explicit dismissals stick to the
+   * whole token (`trigger` + `start`); empty/failed discovery and settling
+   * picks stick to the exact query so editing can still re-query.
    */
   private dismissed: DismissedHit | null = null;
   /** Whether the open menu was reached by a drill pick; cleared with the menu. */
@@ -181,7 +199,10 @@ export class InputTriggerController {
       // A frozen-tier track is the submit gesture's own bookkeeping, not a new
       // intent from the user: a command submitted after a dismissal must not
       // re-arm the menu the dismissal closed.
-      if (guard.tier !== "frozen") this.dismissed = null;
+      if (guard.tier !== "frozen") {
+        this.dismissed = null;
+        this.activeToken = null;
+      }
       this.stopFetch();
       this.reduce({ type: "close" });
       return;
@@ -197,10 +218,9 @@ export class InputTriggerController {
         return;
       }
     }
-    const prev = this.menu.getSnapshot();
+    const prev = this.menuState;
     const same =
       !launched &&
-      prev.open &&
       prev.hit !== null &&
       prev.hit.trigger === hit.trigger &&
       prev.hit.query === hit.query &&
@@ -215,9 +235,17 @@ export class InputTriggerController {
       this.reduce({ type: "close" });
       return;
     }
-    if (launched || !prev.open || prev.hit === null || prev.hit.trigger !== hit.trigger) {
+    const sameToken =
+      !launched &&
+      this.activeToken !== null &&
+      this.activeToken.trigger === hit.trigger &&
+      this.activeToken.start === hit.span.start;
+    if (!sameToken) {
       this.menuEpoch = {};
-      this.menu.set(seedGroups(this.menu.getSnapshot(), roster));
+      this.activeToken = { trigger: hit.trigger, start: hit.span.start };
+    }
+    if (launched || prev.hit === null || prev.hit.trigger !== hit.trigger) {
+      this.menuState = seedGroups(this.menuState, roster);
     }
     this.reduce({ type: "hit", hit });
     this.refreshHeaders(hit, roster);
@@ -244,11 +272,13 @@ export class InputTriggerController {
       return;
     }
     this.stopFetch();
+    this.dismissed = null;
+    this.activeToken = null;
     this.hit = hit;
     this.launcher.set(source);
     const roster = this.menuSources(hit);
     this.menuEpoch = {};
-    this.menu.set(seedGroups(this.menu.getSnapshot(), roster));
+    this.menuState = seedGroups(this.menuState, roster);
     this.reduce({ type: "hit", hit });
     this.refreshHeaders(hit, roster);
     this.fetchCandidates(hit, roster);
@@ -348,7 +378,7 @@ export class InputTriggerController {
       case "tabBack": {
         // Escape leaves, and Shift+Tab leaves with it: the exit gesture never
         // settles a candidate, so it cannot consume or rewrite the draft.
-        this.rememberDismissed();
+        this.rememberDismissed(this.launcher.getSnapshot() === null ? "token" : "exact");
         this.stopFetch();
         this.reduce({ type: "close" });
         return "consumed";
@@ -483,9 +513,8 @@ export class InputTriggerController {
    * @param source - the source whose registration was disposed.
    */
   sourceRemoved(source: InputTriggerSource): void {
-    const state = this.menu.getSnapshot();
+    const state = this.menuState;
     if (
-      state.open &&
       state.hit !== null &&
       (sourceMatchesTrigger(source, state.hit.trigger) ||
         source.launcher === this.launcher.getSnapshot())
@@ -517,7 +546,9 @@ export class InputTriggerController {
   /** External dismiss (e.g. pointer outside the composer area). */
   dismiss(): void {
     if (this.disposed) return;
-    this.rememberDismissed();
+    this.rememberDismissed(
+      this.launcher.getSnapshot() === null && this.menuState.open ? "token" : "exact",
+    );
     this.stopFetch();
     this.reduce({ type: "close" });
   }
@@ -571,6 +602,8 @@ export class InputTriggerController {
     this.stopFetch();
     this.reduce({ type: "close" });
     this.hit = null;
+    this.dismissed = null;
+    this.activeToken = null;
     for (const off of this.lexiconOffs.values()) off();
     this.lexiconOffs.clear();
   }
@@ -636,11 +669,7 @@ export class InputTriggerController {
       subscribe(projection, () => {
         if (source.lexicon !== undefined) this.refreshLexicon();
         const hit = this.hit;
-        if (
-          hit === null ||
-          !this.menu.getSnapshot().open ||
-          !this.menuSources(hit).includes(source)
-        )
+        if (hit === null || this.menuState.hit === null || !this.menuSources(hit).includes(source))
           return;
         // Coalesce same-turn invalidations into a single microtask and refetch
         // only the sources that actually invalidated.
@@ -659,7 +688,7 @@ export class InputTriggerController {
             this.disposed ||
             current === null ||
             this.menuEpoch !== epoch ||
-            !this.menu.getSnapshot().open ||
+            this.menuState.hit === null ||
             dirty.length === 0
           )
             return;
@@ -680,7 +709,7 @@ export class InputTriggerController {
 
   /** Fetch candidates for the given sources, aborting only prior requests for those same sources. */
   private fetchSourceCandidates(hit: TriggerHit, sources: readonly InputTriggerSource[]): void {
-    const generation = this.menu.getSnapshot().generation;
+    const generation = this.menuState.generation;
     const projection = this.project();
     for (const source of sources) {
       this.sourceFetches.get(source.name)?.abort();
@@ -776,8 +805,13 @@ export class InputTriggerController {
       }
       if (action === "drill" || this.scopedSource !== prevScoped) {
         const roster = this.menuSources(activeHit);
-        this.menu.set(seedGroups(this.menu.getSnapshot(), roster));
+        this.menuState = seedGroups(this.menuState, roster);
         this.reduce({ type: "hit", hit: activeHit });
+        if (roster.length > 0) {
+          this.refreshHeaders(activeHit, roster);
+          this.fetchCandidates(activeHit, roster);
+        }
+        return;
       }
       this.refreshOpenMenu();
       return;
@@ -787,7 +821,7 @@ export class InputTriggerController {
     // closed for it until the text changes, so a settled command that opens a
     // surface of its own does not bring the menu back when that surface closes
     // and the caret returns.
-    if (action === "pick") this.rememberDismissed();
+    if (action === "pick") this.rememberDismissed("exact");
     const nextScoped =
       action === "drill" && src.drillExclusive === true
         ? (() => {
@@ -853,13 +887,14 @@ export class InputTriggerController {
     this.headers.set(next);
   }
 
-  /** Remember a closed menu's hit so a bare re-track cannot revive it. */
-  private rememberDismissed(): void {
+  /** Remember a closed menu's hit so re-tracks cannot revive it. */
+  private rememberDismissed(scope: DismissedHit["scope"]): void {
     const hit = this.hit;
     this.dismissed =
       hit === null
         ? null
         : {
+            scope,
             trigger: hit.trigger,
             query: hit.query,
             quoted: hit.quoted,
@@ -872,20 +907,34 @@ export class InputTriggerController {
     if (this.launcher.getSnapshot() !== null) this.launcher.set(null);
   }
 
+  private publishMenu(next: MenuState): void {
+    const published = next.open ? next : MENU_CLOSED;
+    const prevPublished = this.menu.getSnapshot();
+    if (published === prevPublished) return;
+    if (!published.open && !prevPublished.open) return;
+    this.menu.set(published);
+  }
+
   private reduce(ev: MenuEvent): void {
-    const cur = this.menu.getSnapshot();
-    const next = menuReduce(cur, ev, this.launcher.getSnapshot() !== null);
+    const cur = this.menuState;
+    const next = menuReduce(cur, ev, this.launcher.getSnapshot() !== null, this.drilled);
+    const wasActive = cur.hit !== null;
+    const isActive = next.hit !== null;
     // Empty or failed discovery must stay closed for this token. Otherwise
     // selection-only editor commits restart loading and flash the skeleton.
-    if (cur.open && !next.open && (ev.type === "source-settled" || ev.type === "source-failed"))
-      this.rememberDismissed();
-    if (next !== cur) this.menu.set(next);
-    if (next.open) return;
+    if (wasActive && !isActive && (ev.type === "source-settled" || ev.type === "source-failed"))
+      this.rememberDismissed("exact");
+    this.menuState = next;
+    if (next.open) this.menuOpened = true;
+    this.publishMenu(next);
+    if (isActive) return;
+    const wasOpened = this.menuOpened;
+    this.menuOpened = false;
     this.clearLauncher();
     this.drilled = false;
     this.scopedSource = null;
     this.setHeaders(new Map());
-    if (cur.open && !this.drilling) {
+    if (wasOpened && !this.drilling) {
       const projection = this.project();
       for (const src of this.deps.roster.all()) src.onClose?.(projection);
     }

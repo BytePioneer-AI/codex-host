@@ -271,4 +271,251 @@ describe("InputTriggerController lexicon notifications", () => {
       controller.dispose();
     }
   });
+
+  it("does not flash an empty pending menu when continuing to type after # with no matches, and reopens on match", async () => {
+    let slowResolvers: Array<{
+      query: string;
+      resolve: (items: Array<{ name: string; label: string }>) => void;
+    }> = [];
+    const seenEpochs: Array<object | undefined> = [];
+
+    const fastSource: InputTriggerSource = {
+      trigger: "#",
+      name: "agents",
+      candidates: async (_session, req) => {
+        seenEpochs.push(req.menuEpoch);
+        const q = req.query.toLowerCase();
+        return [{ name: "claude", label: "Claude" }].filter(
+          (item) => q === "" || item.name.includes(q),
+        );
+      },
+      onPick: () => "handled",
+    };
+
+    const slowSource: InputTriggerSource = {
+      trigger: "#",
+      name: "files",
+      candidates: (_session, req) =>
+        new Promise((resolve) => {
+          slowResolvers.push({ query: req.query, resolve });
+        }),
+      onPick: () => "handled",
+    };
+
+    const flush = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    const { controller } = createController([fastSource, slowSource]);
+    try {
+      // Typing bare `#` opens immediately with fast items while slow source is still pending.
+      controller.track("#", 1, { tier: "plain" }, 1);
+      expect(controller.menu.getSnapshot().open).toBe(true);
+      await flush();
+      expect(controller.menu.getSnapshot().open).toBe(true);
+      const tokenEpoch = seenEpochs.at(-1);
+      expect(tokenEpoch).toBeDefined();
+
+      // Typing a non-matching char before slow source settles drops the empty menu immediately
+      // instead of leaving an empty skeleton box visible while slow source is pending.
+      controller.track("#测", 2, { tier: "plain" }, 2);
+      await flush();
+      expect(controller.menu.getSnapshot().open).toBe(false);
+      slowResolvers.at(-1)?.resolve([]);
+      await flush();
+      expect(controller.menu.getSnapshot().open).toBe(false);
+
+      // Continuing to type on the same `#` token must never flash `open: true` while pending
+      // and must keep the same menuEpoch (no redundant per-keystroke catalog revalidation).
+      let opens = 0;
+      const off = controller.menu.subscribe(() => {
+        if (controller.menu.getSnapshot().open) opens += 1;
+      });
+      try {
+        controller.track("#测试", 3, { tier: "plain" }, 3);
+        expect(controller.menu.getSnapshot().open).toBe(false);
+        await flush();
+        expect(controller.menu.getSnapshot().open).toBe(false);
+        slowResolvers.at(-1)?.resolve([]);
+        await flush();
+        expect(seenEpochs.at(-1)).toBe(tokenEpoch);
+
+        controller.track("#测试一", 4, { tier: "plain" }, 4);
+        expect(controller.menu.getSnapshot().open).toBe(false);
+        await flush();
+        slowResolvers.at(-1)?.resolve([]);
+        await flush();
+        expect(opens).toBe(0);
+        expect(seenEpochs.at(-1)).toBe(tokenEpoch);
+
+        // Typing a query matched only by the slow source stays hidden until candidates arrive.
+        controller.track("#read", 5, { tier: "plain" }, 5);
+        expect(controller.menu.getSnapshot().open).toBe(false);
+        await flush();
+        expect(controller.menu.getSnapshot().open).toBe(false);
+        slowResolvers.at(-1)?.resolve([{ name: "README.md", label: "README.md" }]);
+        await flush();
+        expect(controller.menu.getSnapshot().open).toBe(true);
+        expect(controller.menu.getSnapshot().highlight).toEqual({ source: "files", index: 0 });
+        expect(opens).toBe(1);
+
+        // Backspacing from a non-matching query back to `#c` reopens with fast matches.
+        controller.track("#cx", 3, { tier: "plain" }, 6);
+        await flush();
+        slowResolvers.at(-1)?.resolve([]);
+        await flush();
+        expect(controller.menu.getSnapshot().open).toBe(false);
+
+        controller.track("#c", 2, { tier: "plain" }, 7);
+        await flush();
+        expect(controller.menu.getSnapshot().open).toBe(true);
+        expect(controller.menu.getSnapshot().highlight).toEqual({ source: "agents", index: 0 });
+
+        // Leaving via whitespace resets menuEpoch for the next `#` token.
+        controller.track("#c ", 3, { tier: "plain" }, 8);
+        controller.track("#c #", 4, { tier: "plain" }, 9);
+        await flush();
+        expect(controller.menu.getSnapshot().open).toBe(true);
+        expect(seenEpochs.at(-1)).not.toBe(tokenEpoch);
+      } finally {
+        off();
+      }
+    } finally {
+      slowResolvers = [];
+      controller.dispose();
+    }
+  });
+
+  it("keeps explicitly dismissed trigger token closed while typing, without blocking launcher or new triggers", async () => {
+    const source: InputTriggerSource = {
+      trigger: "#",
+      aliases: ["/"],
+      name: "agents",
+      candidates: async (_session, req) => {
+        const q = req.query.toLowerCase();
+        return [{ name: "claude", label: "Claude" }].filter(
+          (item) => q === "" || item.name.includes(q),
+        );
+      },
+      onPick: () => "handled",
+    };
+
+    const flush = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    const { controller } = createController([source]);
+    try {
+      // Esc dismissal suppresses the whole `#` token even when subsequent chars would match.
+      controller.track("#", 1, { tier: "plain" }, 1);
+      await flush();
+      expect(controller.menu.getSnapshot().open).toBe(true);
+      expect(controller.arbitrate("escape", false)).toBe("consumed");
+      expect(controller.menu.getSnapshot().open).toBe(false);
+
+      controller.track("#c", 2, { tier: "plain" }, 2);
+      controller.track("#claude", 7, { tier: "plain" }, 3);
+      await flush();
+      expect(controller.menu.getSnapshot().open).toBe(false);
+
+      // Typing a space and starting a new `#` token opens normally.
+      controller.track("#claude ", 8, { tier: "plain" }, 4);
+      controller.track("#claude #", 9, { tier: "plain" }, 5);
+      await flush();
+      expect(controller.menu.getSnapshot().open).toBe(true);
+
+      // Outside-click dismiss() also keeps the token closed while typing.
+      controller.dismiss();
+      controller.track("#claude #c", 10, { tier: "plain" }, 6);
+      await flush();
+      expect(controller.menu.getSnapshot().open).toBe(false);
+
+      // Closing a launcher opened at offset 0 on an empty draft must not block typing `/` at 0.
+      controller.track("", 0, { tier: "plain" }, 7);
+      controller.toggleSource("agents", {
+        trigger: "/",
+        query: "",
+        quoted: false,
+        position: "leading",
+        span: { start: 0, end: 0, draftRev: 7 },
+      });
+      await flush();
+      expect(controller.menu.getSnapshot().open).toBe(true);
+      expect(controller.arbitrate("escape", false)).toBe("consumed");
+      expect(controller.menu.getSnapshot().open).toBe(false);
+
+      controller.track("/", 1, { tier: "plain" }, 8);
+      await flush();
+      expect(controller.menu.getSnapshot().open).toBe(true);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("keeps text-insert drill menu open while loading the descended directory", async () => {
+    let pendingDir: ((items: Array<{ name: string; label: string }>) => void) | undefined;
+    const filesSource: InputTriggerSource = {
+      trigger: "@",
+      aliases: ["#"],
+      name: "workspace-file",
+      candidates: (_session, req) => {
+        if (req.query === "") {
+          return Promise.resolve([{ name: "src", label: "src/", value: "@src/", drill: true }]);
+        }
+        return new Promise((resolve) => {
+          pendingDir = resolve;
+        });
+      },
+      onPick: ({ candidate, action, trigger }) => {
+        if (action === "drill" && candidate.value) {
+          return {
+            text: `${trigger === "#" ? "#" : "@"}${candidate.value.slice(1)}`,
+            continue: true,
+          };
+        }
+        return "handled";
+      },
+    };
+
+    let controller!: InputTriggerController;
+    const actx = {
+      bail: (_target: unknown, event: string, payload: { text: string }) => {
+        if (event !== "slash/input-insert-text") return false;
+        controller.track(payload.text, payload.text.length, { tier: "plain" }, 2);
+        return true;
+      },
+    } as unknown as Context;
+    controller = new InputTriggerController({
+      actx,
+      sessionId: "session-1" as SessionId,
+      roster: {
+        sources: (trigger) => (sourceMatchesTrigger(filesSource, trigger) ? [filesSource] : []),
+        all: () => [filesSource],
+      },
+    });
+    try {
+      controller.track("#", 1, { tier: "plain" }, 1);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(controller.menu.getSnapshot().open).toBe(true);
+
+      controller.pick("workspace-file", 0, "drill");
+      // Text-insert drill re-entered track("#src/") synchronously: menu stays open while loading.
+      expect(controller.menu.getSnapshot().open).toBe(true);
+      expect(controller.menu.getSnapshot().hit?.query).toBe("src/");
+
+      pendingDir?.([{ name: "src/index.ts", label: "src/index.ts" }]);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(controller.menu.getSnapshot().open).toBe(true);
+      expect(controller.menu.getSnapshot().highlight).toEqual({
+        source: "workspace-file",
+        index: 0,
+      });
+    } finally {
+      controller.dispose();
+    }
+  });
 });

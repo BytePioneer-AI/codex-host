@@ -68,9 +68,7 @@ export function useTouchSessionReorder(context: StableRowDragContext) {
       };
       touch.handlers.onPointerDown(event);
     },
-    onLostPointerCapture(event) {
-      if (event.target === event.currentTarget) touch.handlers.onLostPointerCapture(event);
-    },
+    onLostPointerCapture: touch.handlers.onLostPointerCapture,
     onClickCapture(event) {
       if (
         sessionRowAt(event.target, event.currentTarget) !== null &&

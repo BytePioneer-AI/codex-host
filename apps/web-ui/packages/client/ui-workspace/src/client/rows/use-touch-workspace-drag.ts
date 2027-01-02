@@ -383,6 +383,8 @@ export function useTouchWorkspaceDrag({
   };
 
   const onLostPointerCapture = (event: ReactPointerEvent<HTMLElement>): void => {
+    // The pressed child loses its implicit capture when the drag takes the pointer over.
+    if (event.target !== event.currentTarget) return;
     if (activeRef.current?.pointerId === event.pointerId) cancelActive();
   };
 

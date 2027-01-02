@@ -132,9 +132,7 @@ export function usePinnedDrag(rows: readonly SessionNode[], reorder: Reorder | u
           section.current = event.currentTarget;
           touch.handlers.onPointerDown(event);
         },
-        onLostPointerCapture(event) {
-          if (event.target === event.currentTarget) touch.handlers.onLostPointerCapture(event);
-        },
+        onLostPointerCapture: touch.handlers.onLostPointerCapture,
         onClickCapture(event) {
           if (rowAt(event.target) && touch.consumeSuppressedClick()) {
             event.preventDefault();

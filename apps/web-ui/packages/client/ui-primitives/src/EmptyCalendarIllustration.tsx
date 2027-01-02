@@ -43,6 +43,7 @@ function CalendarCard({ shadow, title, badge, actionLabel }: CalendarCardProps):
       </text>
       <g className={css.badgeGroup} transform="translate(216 34)">
         <rect className={css.badgeBg} width="48" height="18" rx="5" />
+        <rect className={css.badgeBgPhone} width="68" height="22" rx="6" />
         <text
           className={css.badgeText}
           x="24"

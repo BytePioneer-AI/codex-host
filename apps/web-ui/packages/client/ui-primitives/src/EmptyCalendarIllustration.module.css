@@ -30,8 +30,13 @@
   fill: var(--dsw-alias-label-secondary);
 }
 
-.badgeBg {
+.badgeBg,
+.badgeBgPhone {
   fill: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent);
+}
+
+.badgeBgPhone {
+  display: none;
 }
 
 .badgeText {
@@ -141,8 +146,11 @@
 }
 
 :global([data-phone]) .badgeBg {
-  width: 68px;
-  height: 22px;
+  display: none;
+}
+
+:global([data-phone]) .badgeBgPhone {
+  display: block;
 }
 
 :global([data-phone]) .badgeText {

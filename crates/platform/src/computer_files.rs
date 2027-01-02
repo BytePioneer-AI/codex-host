@@ -209,7 +209,19 @@ fn regular(path: &Path) -> Result<fs::File> {
     }
     Ok(file)
 }
-fn dacl(file: &fs::File) -> Result<(bool, Vec<Vec<u8>>)> {
+type Permissions = (bool, Vec<Vec<u8>>);
+
+struct FileDacl {
+    _descriptor: Descriptor,
+    acl: *mut ACL,
+    permissions: Permissions,
+}
+
+fn dacl(file: &fs::File) -> Result<Permissions> {
+    Ok(read_dacl(file)?.permissions)
+}
+
+fn read_dacl(file: &fs::File) -> Result<FileDacl> {
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
     let mut acl = null_mut();
     // SAFETY: all ACEs borrow the returned descriptor and are copied before it is freed.
@@ -239,9 +251,72 @@ fn dacl(file: &fs::File) -> Result<(bool, Vec<Vec<u8>>)> {
             let size = (*entry.cast::<ACE_HEADER>()).AceSize;
             entries.push(std::slice::from_raw_parts(entry.cast::<u8>(), size.into()).to_vec());
         }
-        Ok((control & SE_DACL_PROTECTED.0 != 0, entries))
+        Ok(FileDacl {
+            _descriptor: descriptor,
+            acl,
+            permissions: (control & SE_DACL_PROTECTED.0 != 0, entries),
+        })
     }
 }
+
+// Some Windows versions prepend explicit copies of the inherited ACEs during
+// ReplaceFileW. Leaving those copies in place would defeat later parent edits.
+fn duplicated_inheritance(before: &Permissions, after: &Permissions) -> bool {
+    let count = before.1.len();
+    if before.0 || after.0 || count == 0 || after.1.len() != 2 * count {
+        return false;
+    }
+    let (explicit, inherited) = after.1.split_at(count);
+    if inherited != before.1.as_slice() {
+        return false;
+    }
+    let flag = INHERITED_ACE.0 as u8;
+    inherited.iter().zip(explicit).all(|(old, new)| {
+        old.len() >= 2
+            && old.len() == new.len()
+            && old[1] & flag != 0
+            && new[1] == old[1] & !flag
+            && new[0] == old[0]
+            && new[2..] == old[2..]
+    })
+}
+
+fn verify_replacement_dacl(dest: &Path, actual: &fs::File, original: &FileDacl) -> Result<()> {
+    let current = dacl(actual)?;
+    if current == original.permissions {
+        return Ok(());
+    }
+    if !duplicated_inheritance(&original.permissions, &current) {
+        return Err("Unexpected replacement DACL, retaining recovery files".into());
+    }
+
+    // Request WRITE_DAC only for repair. Recheck the target on that same handle.
+    let file = OpenOptions::new()
+        .access_mode((READ_CONTROL | FILE_READ_ATTRIBUTES | WRITE_DAC).0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(dest)?;
+    if file_id(&file)? != file_id(actual)? || dacl(&file)? != current {
+        return Err("Replacement changed during DACL repair".into());
+    }
+    // SAFETY: original owns the descriptor backing its non-null ACL for the call.
+    unsafe {
+        SetSecurityInfo(
+            HANDLE(file.as_raw_handle()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(original.acl),
+            None,
+        )
+        .ok()?;
+    }
+    if dacl(&file)? != original.permissions {
+        return Err("DACL restoration failed, retaining recovery files".into());
+    }
+    Ok(())
+}
+
 fn replace(
     dest: &Path,
     source: &Path,
@@ -256,7 +331,7 @@ fn replace(
         }
         let original = regular(dest)?;
         let original_id = file_id(&original)?;
-        let permissions = dacl(&original)?;
+        let permissions = read_dacl(&original)?;
         let staged = regular(source)?;
         let staged_id = file_id(&staged)?;
         let mut data = Vec::new();
@@ -308,12 +383,12 @@ fn replace(
     if file_id(&actual)? != staged_id
         || actual.metadata()?.len() != data.len() as u64
         || committed != data
-        || dacl(&actual)? != permissions
         || !matches_original(backup)
         || source.try_exists()?
     {
         return Err("Replacement not verified, retaining recovery files".into());
     }
+    verify_replacement_dacl(dest, &actual, &permissions)?;
     fs::remove_file(backup)?;
     Ok(())
 }
@@ -363,6 +438,21 @@ pub fn windows_command(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_exact_explicit_copies_are_repairable() {
+        let inherited = vec![0, INHERITED_ACE.0 as u8, 4, 0];
+        let before = (false, vec![inherited.clone()]);
+        let mut after = (false, vec![vec![0, 0, 4, 0], inherited]);
+        assert!(duplicated_inheritance(&before, &after));
+        after.0 = true;
+        assert!(!duplicated_inheritance(&before, &after));
+        after.0 = false;
+        after.1[0][2] ^= 1;
+        assert!(!duplicated_inheritance(&before, &after));
+        after.1.remove(0);
+        assert!(!duplicated_inheritance(&before, &after));
+    }
 
     #[test]
     fn private_storage_and_replacement() -> Result<()> {

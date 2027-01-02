@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { computerIdentity, signComputer, verifyComputer } from "../src/peer-computer-identity.ts";
 import assert from "node:assert/strict";
@@ -13,7 +14,7 @@ import {
 } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { test } from "node:test";
 import {
   peerComputerSettingsSchema,
@@ -32,13 +33,35 @@ import {
   servePeerComputer,
 } from "../src/peer-computer-http.ts";
 
+function windowsLauncher() {
+  const configured = process.env.CODEXHOST_LAUNCHER_EXECUTABLE;
+  if (configured && isAbsolute(configured)) return configured;
+
+  // Cargo reports the actual executable even with a custom target directory or triple.
+  const cwd = resolve(import.meta.dirname, "../../..");
+  const output = execFileSync(
+    "cargo",
+    ["build", "--locked", "-p", "codexhost-launcher", "--bin=codexhost", "--message-format=json"],
+    { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
+  );
+  for (const line of output.trim().split("\n")) {
+    const artifact = JSON.parse(line) as { target?: { name: string }; executable?: string };
+    if (artifact.target?.name === "codexhost" && artifact.executable) {
+      return artifact.executable;
+    }
+  }
+  throw new Error("Cargo did not produce the Windows codexhost launcher");
+}
+
+const launcher = process.platform === "win32" ? windowsLauncher() : undefined;
+
 async function withService(
   settings: Record<string, unknown> | undefined,
   run: (post: (body: unknown, method?: string) => Promise<[number, unknown]>) => Promise<void>,
   resolvePeerNodeId: (hostId: string) => string | undefined = () => undefined,
 ): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "codexhost-peer-computer-"));
-  const identity = await computerIdentity(dir);
+  const identity = await computerIdentity(dir, launcher);
   const id = (settings?.allowedPeerIds as string[] | undefined)?.[0];
   const nodeId = id ? (resolvePeerNodeId("remote-peer:" + id) ?? id) : "unknown";
   const config = id
@@ -65,6 +88,7 @@ async function withService(
     undefined,
     () => "target",
     () => ({ nodeId, computerPublicKey: identity.publicKey }),
+    launcher,
   );
   const server = createServer((req, res) => void servePeerComputer(req, res, service));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -156,10 +180,11 @@ test("exec and files require their separate capability and stay inside allowed r
           operation: "exec",
           hopCount: 1,
           sourceId: "peer-a",
-          command: "printf hello",
+          command: "echo hello",
           cwd: root,
         });
-        assert.equal((exec[1] as { value: { stdout: string } }).value.stdout, "hello");
+        const stdout = (exec[1] as { value: { stdout: string } }).value.stdout;
+        assert.equal(stdout.replace("\r\n", "\n"), "hello\n");
         const write = await post({
           operation: "files",
           hopCount: 1,
@@ -228,15 +253,16 @@ test("authorizes the controlling node through the remote-peer host id and suppor
           operation: "exec",
           hopCount: 1,
           sourceId: "controller-node-id",
-          command: "printf node-ok",
+          command: "echo node-ok",
           cwd: root,
         });
-        assert.equal((authorized[1] as { value: { stdout: string } }).value.stdout, "node-ok");
+        const stdout = (authorized[1] as { value: { stdout: string } }).value.stdout;
+        assert.equal(stdout.replace("\r\n", "\n"), "node-ok\n");
         const unauthorized = await post({
           operation: "exec",
           hopCount: 1,
           sourceId: "other-node-id",
-          command: "printf nope",
+          command: "echo nope",
           cwd: root,
         });
         assert.equal(
@@ -256,7 +282,13 @@ test("files reject a symlink that resolves outside an authorized root", async ()
   const outside = await mkdtemp(join(tmpdir(), "peer-computer-outside-"));
   try {
     await writeFile(join(outside, "secret.txt"), "secret");
-    await symlink(join(outside, "secret.txt"), join(root, "link.txt"));
+    const link = join(root, "link.txt");
+    if (process.platform === "win32") {
+      // Junctions exercise the same root boundary without requiring Developer Mode.
+      await symlink(outside, link, "junction");
+    } else {
+      await symlink(join(outside, "secret.txt"), link);
+    }
     await withService(
       {
         version: 1,
@@ -271,7 +303,7 @@ test("files reject a symlink that resolves outside an authorized root", async ()
           hopCount: 1,
           sourceId: "peer-a",
           fileAction: "read",
-          path: join(root, "link.txt"),
+          path: process.platform === "win32" ? join(link, "secret.txt") : link,
         });
         assert.equal((response[1] as { error: { code: string } }).error.code, "policyDenied");
       },
@@ -411,7 +443,7 @@ test("uses the bundled Windows driver before legacy installs", async () => {
 
 test("finds the official CuaDriver.app before legacy macOS CLI paths", () => {
   const candidates = defaultDriverCandidates("darwin", "/package-root");
-  assert.equal(candidates[0], "/Applications/CuaDriver.app/Contents/MacOS/cua-driver");
+  assert.equal(candidates[0], join("/Applications/CuaDriver.app", "Contents/MacOS/cua-driver"));
 });
 
 test("preserves an invalid existing app and rejects corrupt downloads", async (t) => {
@@ -436,12 +468,13 @@ test("preserves an invalid existing app and rejects corrupt downloads", async (t
 
 test("queued calls recheck cancellation and owner settings before starting the driver", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "peer-queue-"));
-  const { key, publicKey } = await computerIdentity(dir);
+  const { key, publicKey } = await computerIdentity(dir, launcher);
   const service = new PeerComputerService(
     dir,
     undefined,
     () => "target",
     () => ({ nodeId: "peer-a", computerPublicKey: publicKey }),
+    launcher,
   );
   t.after(async () => {
     await service.close();
@@ -540,8 +573,8 @@ test("Windows prefers working pwsh, honors explicit choice, falls back to cmd an
 test("signed device identity persists, binds the target and body and consumes each nonce once", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "identity-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const { key, publicKey } = await computerIdentity(dir);
-  assert.equal((await computerIdentity(dir)).publicKey, publicKey);
+  const { key, publicKey } = await computerIdentity(dir, launcher);
+  assert.equal((await computerIdentity(dir, launcher)).publicKey, publicKey);
   const body = JSON.stringify({ operation: "status", sourceId: "a" });
   const headers = signComputer(key, "target", body);
   assert.equal(verifyComputer(dir, publicKey, "target", body, {}), false);
@@ -649,6 +682,7 @@ test(
         const id = host.slice("remote-peer:".length);
         return { nodeId: id, computerPublicKey: devices.get(id)?.publicKey };
       },
+      launcher,
     );
     t.after(async () => {
       await service.close();
@@ -658,7 +692,7 @@ test(
     for (const id of ["one", "two"]) {
       const folder = join(dir, id);
       await mkdir(folder);
-      const identity = await computerIdentity(folder);
+      const identity = await computerIdentity(folder, launcher);
       devices.set(id, identity);
       peers[id] = {
         label: id,
@@ -736,8 +770,8 @@ test("bridge signs against the receiving node and expires the pin after key chan
   const root = await mkdtemp(join(tmpdir(), "computer-bridge-"));
   const source = join(root, "source");
   await mkdir(source);
-  const a = await computerIdentity(source),
-    b = await computerIdentity(root);
+  const a = await computerIdentity(source, launcher),
+    b = await computerIdentity(root, launcher);
   let live = a.publicKey;
   const service = new PeerComputerService(
     root,
@@ -745,6 +779,7 @@ test("bridge signs against the receiving node and expires the pin after key chan
     () => "node-b",
     (id) =>
       id === "remote-peer:record-a" ? { nodeId: "node-a", computerPublicKey: live } : undefined,
+    launcher,
   );
   const config = {
     version: 2,
@@ -903,7 +938,7 @@ test(
 
 test("client distinguishes unavailable, old, malformed and structured computer replies", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "peer-errors-"));
-  const device = await computerIdentity(root);
+  const device = await computerIdentity(root, launcher);
   let status = 404,
     body = "missing";
   const server = createServer((req, res) => {
@@ -965,6 +1000,7 @@ test(
       undefined,
       () => "target",
       () => undefined,
+      launcher,
     );
     t.after(async () => {
       await service.close();
@@ -975,7 +1011,7 @@ test(
     for (const id of ["one", "two"]) {
       const folder = join(dir, id);
       await mkdir(folder);
-      const identity = await computerIdentity(folder);
+      const identity = await computerIdentity(folder, launcher);
       devices.set(id, identity);
       peers[id] = {
         nodeId: id,

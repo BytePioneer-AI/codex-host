@@ -72,6 +72,7 @@ export const chromeBrowserCatalog: readonly ChromeBrowser[] = [
       registryVendorPath: "Microsoft\\Edge",
     },
   },
+  { id: "ego-lite", displayName: "Ego Lite" },
   { id: "opera", displayName: "Opera" },
   {
     id: "vivaldi",

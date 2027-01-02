@@ -258,6 +258,23 @@ test(
   },
 );
 
+test("the native Ego Lite identity corrects only the extension's Chrome fallback", async (t) => {
+  const { server, connect } = await fixture(t);
+  for (const [hostBrowserId, browserId, browserName, expected] of [
+    ["ego-lite", "chrome", "Google Chrome", ["ego-lite", "Ego Lite"]],
+    ["chrome", "chrome", "Google Chrome", ["chrome", "Google Chrome"]],
+    ["ego-lite", "edge", "Microsoft Edge", ["edge", "Microsoft Edge"]],
+  ] as const) {
+    const client = connect();
+    client.write({ method: "host.identify", params: { hostBrowserId } });
+    const msg = register(hostBrowserId + browserId);
+    client.write({ ...msg, params: { ...msg.params, browserId, browserName } });
+    await client.read();
+    const session = server.getConnection(msg.params.instanceId)!;
+    assert.deepEqual([session.browserId, session.browserName], expected);
+  }
+});
+
 test(
   "authentication, handshake deadline, version negotiation and physical session replacement",
   { timeout: 4000 },

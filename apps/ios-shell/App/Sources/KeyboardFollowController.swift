@@ -32,6 +32,13 @@ final class KeyboardFollowController: NSObject {
     private var settledGeneration: UInt64?
     private weak var touchObserverWebView: WKWebView?
     private weak var dismissScrollView: UIScrollView?
+    /// Pan that dismisses the keyboard when no transcript scroller can.
+    private var fallbackDismissPan: UIPanGestureRecognizer?
+    private var fallbackDismissConsumed = false
+    /// Bounce flags to restore when a non-overflowing dismiss scroller is released.
+    private weak var dismissBounceScrollView: UIScrollView?
+    private var dismissBounceWasEnabled = false
+    private var dismissBounceWasVertical = false
 
     init(view: UIView, container: UIView, currentWebView: @escaping () -> WKWebView?) {
         self.view = view
@@ -67,6 +74,7 @@ final class KeyboardFollowController: NSObject {
             let observer = UIGestureRecognizer()
             observer.delegate = self
             webView.addGestureRecognizer(observer)
+            installFallbackDismissPan(on: webView)
         }
         applyPageConfiguration()
     }
@@ -319,17 +327,74 @@ final class KeyboardFollowController: NSObject {
         guard dismissScrollView !== scrollView else { return }
         dismissScrollView?.keyboardDismissMode = .none
         dismissScrollView?.panGestureRecognizer.removeTarget(self, action: #selector(dismissPanChanged(_:)))
+        if let bounced = dismissBounceScrollView, bounced === dismissScrollView {
+            bounced.bounces = dismissBounceWasEnabled
+            bounced.alwaysBounceVertical = dismissBounceWasVertical
+        }
+        dismissBounceScrollView = nil
         dismissScrollView = scrollView
         scrollView?.panGestureRecognizer.addTarget(self, action: #selector(dismissPanChanged(_:)))
         scrollView?.keyboardDismissMode = .interactive
+        // A short transcript cannot scroll. Interactive dismiss needs a bounce, then the previous
+        // values go back so the scroller does not keep rubber-banding.
+        guard let scrollView, !scrollView.overflowsVertically else { return }
+        dismissBounceWasEnabled = scrollView.bounces
+        dismissBounceWasVertical = scrollView.alwaysBounceVertical
+        dismissBounceScrollView = scrollView
+        scrollView.bounces = true
+        scrollView.alwaysBounceVertical = true
+    }
+
+    /// One pan per web view, including after the page replaces it. The passive observer stays separate.
+    private func installFallbackDismissPan(on webView: WKWebView) {
+        if let pan = fallbackDismissPan {
+            pan.view?.removeGestureRecognizer(pan)
+        }
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(fallbackDismissPanned(_:)))
+        pan.delegate = self
+        pan.cancelsTouchesInView = false
+        pan.delaysTouchesBegan = false
+        pan.delaysTouchesEnded = false
+        webView.addGestureRecognizer(pan)
+        fallbackDismissPan = pan
+        fallbackDismissConsumed = false
+    }
+
+    @objc private func fallbackDismissPanned(_ pan: UIPanGestureRecognizer) {
+        switch pan.state {
+        case .began:
+            fallbackDismissConsumed = false
+        case .changed:
+            dismissFallbackIfDraggedDown(pan)
+        case .ended:
+            dismissFallbackIfDraggedDown(pan)
+            fallbackDismissConsumed = false
+        case .cancelled, .failed:
+            fallbackDismissConsumed = false
+        default:
+            break
+        }
+    }
+
+    /// One downward drag per gesture. The keyboard then hides on its own.
+    private func dismissFallbackIfDraggedDown(_ pan: UIPanGestureRecognizer) {
+        guard !fallbackDismissConsumed else { return }
+        let translation = pan.translation(in: pan.view)
+        guard translation.y > abs(translation.x) else { return }
+        fallbackDismissConsumed = true
+        currentWebView()?.endEditing(true)
     }
 }
 
 // MARK: - UIGestureRecognizerDelegate
 
 extension KeyboardFollowController: UIGestureRecognizerDelegate {
-    /// Sees every touch before the web view's scroll views do, and never takes one.
+    /// The passive observer sees every touch before the web view's scroll views do, and never takes
+    /// one. The fallback pan takes only a drag that has no transcript scroller to dismiss with.
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer !== fallbackDismissPan else {
+            return fallbackDismissShouldReceive(touch, on: gestureRecognizer)
+        }
         guard isFollowing, state.phase == .resting, state.target > 0,
               let region = dismissRegion, let webView = gestureRecognizer.view as? WKWebView,
               webView === currentWebView(), webView.scrollView.zoomScale == 1 else { return false }
@@ -338,6 +403,25 @@ extension KeyboardFollowController: UIGestureRecognizerDelegate {
             : nil
         setDismissScrollView(scroller)
         return false
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        gestureRecognizer === fallbackDismissPan
+    }
+
+    /// A touch in the transcript while following, at rest, keyboard open, and not zoomed, and only
+    /// when no descendant scroller covers that region. The composer sits outside the region.
+    private func fallbackDismissShouldReceive(_ touch: UITouch, on recognizer: UIGestureRecognizer) -> Bool {
+        guard isFollowing, state.phase == .resting, state.target > 0,
+              let region = dismissRegion, let webView = recognizer.view as? WKWebView,
+              webView === currentWebView(), webView.scrollView.zoomScale == 1,
+              region.contains(touch.location(in: webView)) else {
+            return false
+        }
+        return webView.scrollView.verticalScroller(covering: region, in: webView) == nil
     }
 }
 
@@ -386,13 +470,28 @@ private final class KeyboardTrackerView: UIView {
 }
 
 private extension UIScrollView {
-    /// The scroll view must cover the transcript, including when the touch starts over a code block.
+    /// Content taller than the viewport, with 1pt of slack for rounding.
+    var overflowsVertically: Bool {
+        contentSize.height > bounds.height + 1
+    }
+
+    /// The descendant scroll view covering the transcript, including a touch over a code block.
+    ///
+    /// An overflowing scroller wins, so a wrapper that does not overflow cannot hide it. A short
+    /// transcript that does not overflow still qualifies when it covers the whole region; small
+    /// inner scrollers do not. The root web view scroll view never qualifies: its bounce stays off
+    /// and its delegate pins `contentOffset` to zero, so a drag there cannot dismiss the keyboard.
     func verticalScroller(covering region: CGRect, in source: UIView) -> UIScrollView? {
+        scroller(covering: region, in: source, overflowing: true)
+            ?? scroller(covering: region, in: source, overflowing: false)
+    }
+
+    private func scroller(covering region: CGRect, in source: UIView, overflowing: Bool) -> UIScrollView? {
         var queue = subviews
         while !queue.isEmpty {
             let candidate = queue.removeFirst()
             if let scroller = candidate as? UIScrollView,
-               scroller.contentSize.height > scroller.bounds.height + 1,
+               scroller.overflowsVertically == overflowing,
                scroller.bounds.insetBy(dx: -1, dy: -1).contains(scroller.convert(region, from: source)) {
                 return scroller
             }

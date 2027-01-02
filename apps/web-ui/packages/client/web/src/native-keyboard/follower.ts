@@ -114,6 +114,9 @@ export class NativeKeyboardFollower {
   /** Last reported position of a dragged keyboard. */
   private dragged = { inset: 0, at: 0 };
   private configured = "";
+  private layoutObserver: ResizeObserver | null = null;
+  /** `documentElement`, plus the current surface's composer and transcript. */
+  private layoutTargets: readonly HTMLElement[] = [];
 
   constructor(
     private readonly bridge: NativeKeyboardBridge,
@@ -139,15 +142,19 @@ export class NativeKeyboardFollower {
     win.document.addEventListener("focusin", onFocusIn);
     win.addEventListener("blur", onBlur);
     win.addEventListener("resize", onResize);
-    // WebKit paints the new layout a frame ahead of the resize event.
+    // WebKit paints the new layout a frame ahead of the resize event. A wrapping draft grows the
+    // composer and shrinks the transcript without changing the page's outer size.
     const observer = new ResizeObserver(onResize);
-    observer.observe(win.document.documentElement);
+    this.layoutObserver = observer;
+    this.observeLayout();
     return () => {
       unsubscribe();
       win.document.removeEventListener("focusin", onFocusIn);
       win.removeEventListener("blur", onBlur);
       win.removeEventListener("resize", onResize);
       observer.disconnect();
+      this.layoutObserver = null;
+      this.layoutTargets = [];
       this.finish();
     };
   }
@@ -158,7 +165,32 @@ export class NativeKeyboardFollower {
     if (surface?.composer !== this.surface?.composer) this.finish();
     this.field = field;
     this.surface = surface;
+    this.observeLayout();
     this.configureSurface();
+  }
+
+  /** Watch the page, and the composer and transcript that decide the dismiss region. */
+  private observeLayout(): void {
+    const observer = this.layoutObserver;
+    if (observer === null) return;
+    const targets: HTMLElement[] = [];
+    for (const element of [
+      this.win.document.documentElement,
+      this.surface?.composer,
+      this.surface?.transcript,
+    ]) {
+      if (element != null && !targets.includes(element)) targets.push(element);
+    }
+    const previous = this.layoutTargets;
+    if (
+      targets.length === previous.length &&
+      targets.every((element, index) => element === previous[index])
+    ) {
+      return;
+    }
+    for (const element of previous) observer.unobserve(element);
+    for (const element of targets) observer.observe(element);
+    this.layoutTargets = targets;
   }
 
   private configureSurface(): void {
@@ -236,6 +268,7 @@ export class NativeKeyboardFollower {
     // The first message turns a centered composer into a docked one.
     if (this.surface?.kind === "hero" || this.surface?.composer?.isConnected === false) {
       this.surface = resolveKeyboardSurface(this.field, this.win.innerHeight);
+      this.observeLayout();
     }
     const { surface } = this;
     if (surface === null) return;
@@ -266,13 +299,16 @@ export class NativeKeyboardFollower {
       const distance = from - layout;
       const travel = anchor - before.anchor;
       const scrolled = -(surface.transcript?.scrollTop ?? 0) - before.content;
-      if (from === this.restInset) this.learnSlack(surface, distance, travel);
+      // Safe-area slack is only the gap between a hidden keyboard and a shown one.
+      if (from === this.restInset && layout === 0 && from > 0) {
+        this.learnSlack(surface, distance, travel);
+      }
       composer = travel / distance;
       // A transcript pinned to the bottom re-pins itself above the composer: keep them together.
       if (scrolled >= 1 && !motion.dragging) transcript = Math.min(scrolled / distance, composer);
     } else if (to > layout) {
       const distance = to - layout;
-      const travel = this.expectedTravel(surface, distance);
+      const travel = this.expectedTravel(surface, distance, layout);
       composer = travel / distance;
       if (before.atBottom) transcript = this.pushedBy(surface, distance, travel) / distance;
     }
@@ -340,9 +376,12 @@ export class NativeKeyboardFollower {
       surface.transcript.scrollTop -= offsetAt(travels.transcript, to);
     }
     const anchor = this.anchorBottom(surface);
-    this.learnSlack(surface, to - layout, travels.anchor - anchor);
+    // A resize while the keyboard stays open is not a new safe-area measurement.
+    if (layout === 0 && to > 0) this.learnSlack(surface, to - layout, travels.anchor - anchor);
     const correction = travels.anchor + offsetAt(travels.composer, to) - anchor;
     if (Math.abs(correction) < 1) return true;
+    // The keyboard path stays in step with UIKit. This correction is only a settle polish.
+    if (this.win.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return true;
     for (const element of docked) {
       const frames = { translate: [translateY(correction), translateY(0)] };
       this.animations.push(
@@ -352,10 +391,15 @@ export class NativeKeyboardFollower {
     return true;
   }
 
-  /** Distance the composer covers when the keyboard takes `distance` more px. */
-  private expectedTravel(surface: KeyboardSurface, distance: number): number {
+  /**
+   * Distance the composer covers when the keyboard moves `distance` px past `layout`.
+   * Slack is shed only on the span that starts at the hidden layout. `offsetAt` is linear
+   * across that whole span, so a later growth keeps the previously learned slack.
+   */
+  private expectedTravel(surface: KeyboardSurface, distance: number, layout: number): number {
     const share = surface.kind === "hero" ? distance / 2 : distance;
-    return Math.max(0, share - (this.slack.get(surface.kind) ?? 0));
+    const slack = layout === 0 ? (this.slack.get(surface.kind) ?? 0) : 0;
+    return Math.max(0, share - slack);
   }
 
   private learnSlack(surface: KeyboardSurface, distance: number, travel: number): void {

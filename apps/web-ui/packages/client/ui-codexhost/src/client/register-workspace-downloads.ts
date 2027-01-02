@@ -5,8 +5,12 @@ import {
 } from "@codexhost/shared-contracts/sidebar-browser";
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import { allowNativeForegroundHandoff } from "@deepseek-ai/dsh-client-store";
-import { registerUnifiedBlobDownloadHandler } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  registerUnifiedBlobDownloadHandler,
+  type SaveExportedBlobOutcome,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import type { DownloadItem } from "./workspace-download-model.ts";
 import { setActiveWorkspaceDownloads } from "./download-dispatch.ts";
 import {
   LazyDocumentDownloadAction,
@@ -17,6 +21,23 @@ import {
 import { OpenFolderButton, type OpenFolderFace } from "./OpenFolderButton.tsx";
 import { LazyDownloadTray, type LazyDownloadTrayFace } from "./LazyDownloadTray.tsx";
 import { LazyWorkspaceDownloadManager } from "./workspace-downloads-loader.ts";
+
+/** Translate a settled `WorkspaceDownloadManager.saveBlob` item into a Blob save outcome. */
+export function resolveWorkspaceBlobSaveOutcome(
+  item: Pick<DownloadItem, "phase" | "errorDetail" | "transport" | "destination"> | undefined,
+): SaveExportedBlobOutcome {
+  if (item?.phase === "cancelled") return "cancelled";
+  if (item?.phase === "ready_action") return "pending_user_action";
+  if (item?.phase === "failed") {
+    throw new Error(item.errorDetail || "Download failed");
+  }
+  // Native iOS shell `finish()` returns immediately after presenting the share sheet without awaiting
+  // user save/dismissal, whereas browser Web Share awaits `navigator.share()` before completing.
+  if (item?.transport === "mobile-shell" && item.destination === "share_sheet") {
+    return "pending_user_action";
+  }
+  return "saved";
+}
 
 export function registerWorkspaceDownloads(
   ctx: ClientContext,
@@ -30,14 +51,20 @@ export function registerWorkspaceDownloads(
   );
   ctx.effect(
     () =>
-      registerUnifiedBlobDownloadHandler(async ({ blob, fileName, mimeType }) => {
+      registerUnifiedBlobDownloadHandler(async ({ blob, fileName, mimeType, signal }) => {
+        if (signal?.aborted) return "cancelled";
         const manager = await downloads.load();
+        if (signal?.aborted) return "cancelled";
         if (manager === null) throw new Error("Download manager unavailable");
-        await manager.saveBlob({
+        const id = await manager.saveBlob({
           blob,
           fileName,
           ...(mimeType !== undefined ? { mimeType } : {}),
+          ...(signal !== undefined ? { signal } : {}),
         });
+        return resolveWorkspaceBlobSaveOutcome(
+          manager.getSnapshot().items.find((entry) => entry.id === id),
+        );
       }),
     "ui-codexhost: unified blob downloads",
   );

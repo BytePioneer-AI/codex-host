@@ -1,27 +1,108 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { usePortalContainer } from "./PortalContainer.tsx";
 import { focusWithoutRing } from "./focus.ts";
 import {
+  IconCheckOutlineRegular,
   IconChevronLeftOutlineRegular,
   IconChevronRightOutlineRegular,
   IconCloseOutlineRegular,
+  IconCopyOutlineRegular,
+  IconDownloadOutlineRegular,
   IconEditOutlineRegular,
 } from "./icons/index.tsx";
+import { StateDot } from "./StateDot.tsx";
 import { ImageAnnotatorOverlay } from "./ImageAnnotatorOverlay.tsx";
 import {
   DEFAULT_IMAGE_ANNOTATOR_LABELS,
   type ImageAnnotatorLabels,
   type ImageLightboxAnnotateProps,
 } from "./image-annotator-core.ts";
+import {
+  LightboxActionCancelledError,
+  LightboxImageActionError,
+  allocateLightboxContextOwnerId,
+  clearLightboxContextMenu,
+  copyOriginalImageToClipboard,
+  downloadOriginalImage,
+  invalidateLightboxContextMenu,
+  isCrossOriginHttpUrl,
+  recordLightboxContextMenu,
+  registerLightboxContextOwner,
+  sameContextImageUrl,
+} from "./lightbox-image-actions.ts";
 import { computeWheelZoom, normalizeWheelDelta } from "./image-viewport-math.ts";
 import { useBackDismiss } from "./useModalLayer.ts";
 import { useLightboxImage } from "./useLightboxImage.ts";
 import { usePresenceExit } from "./usePresenceExit.ts";
 import css from "./ImageLightbox.module.css";
+import actionsCss from "./ImageLightboxActions.module.css";
 
 const LIGHTBOX_EXIT_MS = 160;
+const COPIED_ICON_FLASH_MS = 1600;
+const SUCCESS_TOAST_MS = 2200;
+const ERROR_TOAST_MS = 4500;
+
+function isActiveLightboxImageTarget(
+  target: EventTarget | null,
+  frame: HTMLDivElement | null,
+): target is HTMLImageElement {
+  return (
+    target instanceof HTMLImageElement &&
+    !target.hidden &&
+    target.hasAttribute("data-lightbox-image") &&
+    frame !== null &&
+    frame.contains(target)
+  );
+}
+
+function readLightboxImageContextSrc(img: HTMLImageElement): string {
+  return img.currentSrc || img.src || img.getAttribute("src") || "";
+}
+
+function supportsImageClipboardWrite(): boolean {
+  return (
+    typeof navigator !== "undefined" &&
+    typeof navigator.clipboard?.write === "function" &&
+    typeof ClipboardItem === "function"
+  );
+}
+
+function isOriginalElementDecoded(
+  img: HTMLImageElement | null,
+  hookReady: boolean,
+): img is HTMLImageElement {
+  return (
+    img !== null &&
+    !img.hidden &&
+    img.isConnected &&
+    img.complete &&
+    (img.naturalWidth > 0 || hookReady)
+  );
+}
+
+function hasOpenMoreToolsSheet(root: HTMLElement | null): boolean {
+  return (
+    root !== null &&
+    (root.querySelector("[data-image-annotator-more]") !== null ||
+      root.querySelector('[data-more-trigger][aria-expanded="true"]') !== null)
+  );
+}
+
+const DEFAULT_LIGHTBOX_ACTION_LABELS = {
+  download: "Download original",
+  copy: "Copy image",
+  preparingOriginal: "Preparing original image…",
+  downloaded: "Original image saved",
+  copied: "Image copied to clipboard",
+  downloadFailed: "Failed to save original image",
+  copyFailed: "Failed to copy image",
+  copyUnsupported: "Image copy is not supported or permission was denied",
+  corsError: "This cross-origin image cannot be downloaded or copied due to CORS",
+  originalLoadFailed: "Failed to load original image; try again",
+  retry: "Retry",
+} as const;
 
 /** Lightbox strings the owner resolves from its own locale namespace. */
 export interface ImageLightboxLabels {
@@ -29,8 +110,42 @@ export interface ImageLightboxLabels {
   dialog: string;
   /** Accessible label of the close control. */
   close: string;
+  /** Accessible label and tooltip of the direct download button. */
+  download?: string | undefined;
+  /** Accessible label and tooltip of the direct copy button. */
+  copy?: string | undefined;
+  /** Status message shown while waiting for the full-resolution original before download or copy. */
+  preparingOriginal?: string | undefined;
+  /** Feedback shown after saving the original image. */
+  downloaded?: string | undefined;
+  /** Feedback shown after copying the image to the clipboard. */
+  copied?: string | undefined;
+  /** Feedback shown when downloading the original image fails. */
+  downloadFailed?: string | undefined;
+  /** Feedback shown when copying the image fails. */
+  copyFailed?: string | undefined;
+  /** Feedback shown when image clipboard copy is unsupported or denied by the browser/OS. */
+  copyUnsupported?: string | undefined;
+  /** Feedback shown when CORS prevents reading a cross-origin image. */
+  corsError?: string | undefined;
+  /** Feedback shown when loading the full-resolution original fails. */
+  originalLoadFailed?: string | undefined;
+  /** Label for the retry action shown on recoverable download/copy failures. */
+  retry?: string | undefined;
   /** Optional localized strings for the inline image annotator toolbar. */
   annotator?: Partial<ImageAnnotatorLabels> | undefined;
+}
+
+/** Original-image readiness contract for first-layer download and copy actions. */
+export interface ImageLightboxOriginalProps {
+  /** Suggested filename (with extension when known) for downloading the original image. */
+  readonly fileName?: string | undefined;
+  /** True while an asynchronous full-resolution original load is still in flight. */
+  readonly pending?: boolean | undefined;
+  /** True when the last attempt to load the full-resolution original failed. */
+  readonly failed?: boolean | undefined;
+  /** Wait for (or retry after failure) the full-resolution original image URL. */
+  readonly ensureOriginalReady?: (() => Promise<string | null>) | undefined;
 }
 
 /** Optional multi-image gallery navigation controls rendered inside the lightbox. */
@@ -378,6 +493,7 @@ export function ImageLightbox({
   labels,
   onClose,
   annotate,
+  original: originalConfig,
   navigation,
   fallback,
   returnFocusTarget,
@@ -390,6 +506,7 @@ export function ImageLightbox({
   labels: ImageLightboxLabels;
   onClose: () => void;
   annotate?: ImageLightboxAnnotateProps | undefined;
+  original?: ImageLightboxOriginalProps | undefined;
   navigation?: ImageLightboxNavigation | undefined;
   fallback?: ReactNode | undefined;
   returnFocusTarget?: HTMLElement | null | undefined;
@@ -419,6 +536,23 @@ export function ImageLightbox({
   const [annotatorCommitting, setAnnotatorCommitting] = useState(false);
   const annotatorCommittingRef = useRef(false);
   const overlayKeyRef = useRef<string | number | null>(null);
+  const [pendingActions, setPendingActions] = useState<{
+    readonly download: boolean;
+    readonly copy: boolean;
+  }>({ download: false, copy: false });
+  const [copiedFlash, setCopiedFlash] = useState(false);
+  const [actionStatus, setActionStatus] = useState<{
+    readonly text: string;
+    readonly retryAction?: "download" | "copy" | undefined;
+  } | null>(null);
+  const inFlightActionsRef = useRef<{
+    download: AbortController | null;
+    copy: AbortController | null;
+  }>({ download: null, copy: null });
+  const actionGenRef = useRef(0);
+  const statusTimerRef = useRef<number | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+  const [contextOwnerId] = useState(allocateLightboxContextOwnerId);
   const handleAnnotatorCommittingChange = (ownerKey: string | number, next: boolean): void => {
     if (!activeOpenRef.current || overlayKeyRef.current !== ownerKey) return;
     annotatorCommittingRef.current = next;
@@ -432,13 +566,23 @@ export function ImageLightbox({
     readonly alt: string;
     readonly labels: ImageLightboxLabels;
     readonly annotate: ImageLightboxAnnotateProps | undefined;
+    readonly original: ImageLightboxOriginalProps | undefined;
     readonly navigation: ImageLightboxNavigation | undefined;
     readonly fallback: ReactNode | undefined;
   }
 
   const lastSnapshotRef = useRef<LightboxSnapshot | null>(null);
   const snapshot = activeOpen
-    ? { src, thumbnailSrc, alt, labels, annotate, navigation, fallback }
+    ? {
+        src,
+        thumbnailSrc,
+        alt,
+        labels,
+        annotate,
+        original: originalConfig,
+        navigation,
+        fallback,
+      }
     : lastSnapshotRef.current;
   const original = useLightboxImage(
     mounted ? (snapshot?.src ?? "") : "",
@@ -458,30 +602,297 @@ export function ImageLightbox({
       : nav !== undefined
         ? `${sessionId}:${nav.itemKey ?? snapshot.src}`
         : sessionId;
+  const leavingRef = useRef(leaving);
+  const showOriginalRef = useRef(showOriginal);
+  const originalReadyRef = useRef(original.ready);
+  const hasImageRef = useRef(hasImage);
+  const annotatorMountedRef = useRef(annotatorMounted);
+  const snapshotRef = useRef<LightboxSnapshot | null>(snapshot);
+  const contextMenuTargetRef = useRef<{
+    readonly img: HTMLImageElement;
+    readonly overlayKey: string | number | null;
+    readonly srcUrl: string;
+    readonly originalReadyAtMenuOpen: boolean;
+  } | null>(null);
+
+  const cancelAllPreviewActions = useCallback(() => {
+    actionGenRef.current += 1;
+    inFlightActionsRef.current.download?.abort();
+    inFlightActionsRef.current.download = null;
+    inFlightActionsRef.current.copy?.abort();
+    inFlightActionsRef.current.copy = null;
+    if (statusTimerRef.current !== null) {
+      window.clearTimeout(statusTimerRef.current);
+      statusTimerRef.current = null;
+    }
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+    contextMenuTargetRef.current = null;
+    invalidateLightboxContextMenu(contextOwnerId);
+    setPendingActions((prev) =>
+      prev.download || prev.copy ? { download: false, copy: false } : prev,
+    );
+    setCopiedFlash(false);
+    setActionStatus(null);
+  }, [contextOwnerId]);
+
+  const showActionToast = useCallback(
+    (
+      text: string,
+      options?: {
+        readonly holdMs?: number | undefined;
+        readonly retryAction?: "download" | "copy" | undefined;
+        readonly persist?: boolean | undefined;
+      },
+    ) => {
+      if (statusTimerRef.current !== null) {
+        window.clearTimeout(statusTimerRef.current);
+        statusTimerRef.current = null;
+      }
+      setActionStatus({ text, retryAction: options?.retryAction });
+      if (options?.persist !== true) {
+        statusTimerRef.current = window.setTimeout(() => {
+          statusTimerRef.current = null;
+          setActionStatus(null);
+        }, options?.holdMs ?? SUCCESS_TOAST_MS);
+      }
+    },
+    [],
+  );
+
+  const runPreviewAction = useCallback(
+    async (kind: "download" | "copy") => {
+      if (!activeOpenRef.current || leavingRef.current) return;
+      if (inFlightActionsRef.current[kind] !== null) return;
+      const snap = snapshotRef.current;
+      if (snap === null) return;
+
+      const controller = new AbortController();
+      inFlightActionsRef.current[kind] = controller;
+      const gen = actionGenRef.current;
+      setPendingActions((prev) => ({ ...prev, [kind]: true }));
+
+      const ensureOriginalReady =
+        snap.original?.ensureOriginalReady ?? snap.annotate?.ensureOriginalReady;
+      const originalPending = snap.original?.pending === true;
+      const originalFailed = snap.original?.failed === true;
+      const originalReady = showOriginalRef.current && !originalPending && !originalFailed;
+      const needsOriginalWait = !originalReady || snap.src === "";
+      const fileName = snap.original?.fileName ?? snap.annotate?.fileName;
+      const actionLabels = snap.labels;
+
+      if (needsOriginalWait) {
+        showActionToast(
+          actionLabels.preparingOriginal ?? DEFAULT_LIGHTBOX_ACTION_LABELS.preparingOriginal,
+          { persist: true },
+        );
+      }
+
+      try {
+        if (kind === "download") {
+          const result = await downloadOriginalImage({
+            currentSrc: snap.src,
+            originalReady,
+            originalPending,
+            originalFailed,
+            originalImg: original.props.ref.current,
+            ensureOriginalReady,
+            fileName,
+            alt: snap.alt,
+            signal: controller.signal,
+            doc: viewRef.current?.ownerDocument ?? document,
+          });
+          if (controller.signal.aborted || gen !== actionGenRef.current) return;
+          if (result.outcome === "saved") {
+            showActionToast(actionLabels.downloaded ?? DEFAULT_LIGHTBOX_ACTION_LABELS.downloaded, {
+              holdMs: SUCCESS_TOAST_MS,
+            });
+          } else {
+            if (statusTimerRef.current !== null) {
+              window.clearTimeout(statusTimerRef.current);
+              statusTimerRef.current = null;
+            }
+            setActionStatus(null);
+          }
+        } else {
+          await copyOriginalImageToClipboard({
+            currentSrc: snap.src,
+            originalReady,
+            originalPending,
+            originalFailed,
+            originalImg: original.props.ref.current,
+            ensureOriginalReady,
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted || gen !== actionGenRef.current) return;
+          setCopiedFlash(true);
+          if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+          copiedTimerRef.current = window.setTimeout(() => {
+            copiedTimerRef.current = null;
+            setCopiedFlash(false);
+          }, COPIED_ICON_FLASH_MS);
+          showActionToast(actionLabels.copied ?? DEFAULT_LIGHTBOX_ACTION_LABELS.copied, {
+            holdMs: SUCCESS_TOAST_MS,
+          });
+        }
+      } catch (error) {
+        if (
+          controller.signal.aborted ||
+          gen !== actionGenRef.current ||
+          error instanceof LightboxActionCancelledError
+        ) {
+          return;
+        }
+        if (error instanceof LightboxImageActionError) {
+          if (error.kind === "cors") {
+            showActionToast(
+              actionLabels.corsError ??
+                actionLabels.annotator?.toastCorsError ??
+                DEFAULT_LIGHTBOX_ACTION_LABELS.corsError,
+              { holdMs: ERROR_TOAST_MS },
+            );
+          } else if (error.kind === "original-load-failed") {
+            showActionToast(
+              actionLabels.originalLoadFailed ?? DEFAULT_LIGHTBOX_ACTION_LABELS.originalLoadFailed,
+              { holdMs: ERROR_TOAST_MS, retryAction: kind },
+            );
+          } else if (error.kind === "clipboard-unsupported" || error.kind === "clipboard-denied") {
+            showActionToast(
+              actionLabels.copyUnsupported ?? DEFAULT_LIGHTBOX_ACTION_LABELS.copyUnsupported,
+              { holdMs: ERROR_TOAST_MS },
+            );
+          } else {
+            showActionToast(
+              kind === "download"
+                ? (actionLabels.downloadFailed ?? DEFAULT_LIGHTBOX_ACTION_LABELS.downloadFailed)
+                : (actionLabels.copyFailed ?? DEFAULT_LIGHTBOX_ACTION_LABELS.copyFailed),
+              { holdMs: ERROR_TOAST_MS, retryAction: kind },
+            );
+          }
+        } else {
+          showActionToast(
+            kind === "download"
+              ? (actionLabels.downloadFailed ?? DEFAULT_LIGHTBOX_ACTION_LABELS.downloadFailed)
+              : (actionLabels.copyFailed ?? DEFAULT_LIGHTBOX_ACTION_LABELS.copyFailed),
+            { holdMs: ERROR_TOAST_MS, retryAction: kind },
+          );
+        }
+      } finally {
+        if (inFlightActionsRef.current[kind] === controller) {
+          inFlightActionsRef.current[kind] = null;
+        }
+        if (gen === actionGenRef.current) {
+          setPendingActions((prev) => (prev[kind] ? { ...prev, [kind]: false } : prev));
+        }
+      }
+    },
+    [original.props.ref, showActionToast],
+  );
+
+  const runPreviewActionRef = useRef(runPreviewAction);
+
   useLayoutEffect(() => {
     returnFocusTargetRef.current = returnFocusTarget ?? null;
     navigationRef.current = navigation;
     onCloseRef.current = onClose;
     activeOpenRef.current = activeOpen;
     sessionIdRef.current = sessionId;
+    leavingRef.current = leaving;
+    showOriginalRef.current = showOriginal;
+    originalReadyRef.current = original.ready;
+    hasImageRef.current = hasImage;
+    annotatorMountedRef.current = annotatorMounted;
+    snapshotRef.current = snapshot;
+    runPreviewActionRef.current = runPreviewAction;
     if (overlayKeyRef.current !== overlayKey || !activeOpen) {
       annotatorCommittingRef.current = false;
     }
     overlayKeyRef.current = overlayKey;
     if (activeOpen) {
-      lastSnapshotRef.current = { src, thumbnailSrc, alt, labels, annotate, navigation, fallback };
+      lastSnapshotRef.current = {
+        src,
+        thumbnailSrc,
+        alt,
+        labels,
+        annotate,
+        original: originalConfig,
+        navigation,
+        fallback,
+      };
     }
   });
   useEffect(() => {
     annotatorCommittingRef.current = false;
     setAnnotatorCommitting(false);
-  }, [activeOpen, overlayKey]);
+    cancelAllPreviewActions();
+    return () => {
+      cancelAllPreviewActions();
+    };
+  }, [activeOpen, overlayKey, cancelAllPreviewActions]);
   useEffect(() => {
     if (!mounted) {
       lastSnapshotRef.current = null;
       setAnnotatorActive(false);
     }
   }, [mounted]);
+
+  useEffect(() => {
+    contextMenuTargetRef.current = null;
+    invalidateLightboxContextMenu(contextOwnerId);
+  }, [annotatorMounted, contextOwnerId]);
+
+  useEffect(() => {
+    if (!activeOpen) return;
+    return registerLightboxContextOwner(contextOwnerId, (detail, recorded) => {
+      const menuTarget = contextMenuTargetRef.current;
+      contextMenuTargetRef.current = null;
+      if (leavingRef.current || !hasImageRef.current) return "cancel";
+      if (recorded.overlayKey !== overlayKeyRef.current) return "cancel";
+      const snap = snapshotRef.current;
+      if (snap === null) return "cancel";
+      if (detail.action === "copy") {
+        const originalImg = original.props.ref.current;
+        const originalReadyNow =
+          showOriginalRef.current &&
+          snap.src !== "" &&
+          snap.original?.pending !== true &&
+          snap.original?.failed !== true &&
+          isOriginalElementDecoded(originalImg, originalReadyRef.current);
+        const currentOriginalSrc =
+          originalImg !== null ? readLightboxImageContextSrc(originalImg) : "";
+        const nativeTargetMatchesCurrentOriginal =
+          originalReadyNow &&
+          menuTarget !== null &&
+          menuTarget.originalReadyAtMenuOpen &&
+          menuTarget.img === originalImg &&
+          menuTarget.overlayKey === overlayKeyRef.current &&
+          sameContextImageUrl(menuTarget.srcUrl, snap.src) &&
+          sameContextImageUrl(recorded.srcUrl, snap.src) &&
+          sameContextImageUrl(currentOriginalSrc, snap.src) &&
+          (detail.srcUrl === undefined || sameContextImageUrl(detail.srcUrl, snap.src));
+        const canWriteClipboard = supportsImageClipboardWrite();
+        if (
+          nativeTargetMatchesCurrentOriginal &&
+          (isCrossOriginHttpUrl(snap.src) || !canWriteClipboard)
+        ) {
+          // Let the desktop shell fall back to native copyImageAt when the right-click target is
+          // the current ready original and browser clipboard copy cannot run (CORS or HTTP LAN).
+          return "fallback";
+        }
+        if (!canWriteClipboard) {
+          // Without Clipboard API, cancel instead of copying a thumbnail or triggering a doomed
+          // browser copy that would leave an error toast behind.
+          return "cancel";
+        }
+        void runPreviewActionRef.current("copy");
+        return "handled";
+      }
+      void runPreviewActionRef.current("download");
+      return "handled";
+    });
+  }, [activeOpen, contextOwnerId, original.props.ref]);
 
   useBackDismiss(closeRef, activeOpen, onClose);
 
@@ -498,9 +909,17 @@ export function ImageLightbox({
     const active = deepActiveElement(document);
     restoreRef.current = active instanceof HTMLElement ? active : null;
     if (closeRef.current !== null) focusWithoutRing(closeRef.current);
+    let yieldedMoreEscEvent: globalThis.KeyboardEvent | null = null;
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.defaultPrevented || event.isComposing) return;
       if (event.key === "Escape") {
+        contextMenuTargetRef.current = null;
+        invalidateLightboxContextMenu(contextOwnerId);
+        if (event === yieldedMoreEscEvent) return;
+        if (hasOpenMoreToolsSheet(viewRef.current)) {
+          yieldedMoreEscEvent = event;
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         onCloseRef.current();
@@ -517,6 +936,26 @@ export function ImageLightbox({
         if (event.key === "ArrowLeft") navigationRef.current.onPrevious();
         else navigationRef.current.onNext();
         return;
+      }
+      if (
+        !annotatorMountedRef.current &&
+        hasImageRef.current &&
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        event.key.toLowerCase() === "c" &&
+        !window.getSelection()?.toString()
+      ) {
+        const focused = deepActiveElement(document);
+        const isEditable =
+          focused instanceof HTMLInputElement ||
+          focused instanceof HTMLTextAreaElement ||
+          (focused instanceof HTMLElement && focused.isContentEditable);
+        if (!isEditable) {
+          event.preventDefault();
+          event.stopPropagation();
+          void runPreviewActionRef.current("copy");
+          return;
+        }
       }
       if (event.key === "Tab") {
         const root = viewRef.current;
@@ -575,7 +1014,7 @@ export function ImageLightbox({
         focusWithoutRing(target, { preventScroll: true });
       }
     };
-  }, [activeOpen]);
+  }, [activeOpen, contextOwnerId]);
 
   const portalContainer = usePortalContainer();
   if (!mounted || snapshot === null) return null;
@@ -583,6 +1022,10 @@ export function ImageLightbox({
   const activeOverlayKey = overlayKey ?? sessionId;
   const annotateLabel =
     snapshot.labels.annotator?.annotate ?? DEFAULT_IMAGE_ANNOTATOR_LABELS.annotate!;
+  const downloadLabel = snapshot.labels.download ?? DEFAULT_LIGHTBOX_ACTION_LABELS.download;
+  const copyLabel = snapshot.labels.copy ?? DEFAULT_LIGHTBOX_ACTION_LABELS.copy;
+  const retryLabel = snapshot.labels.retry ?? DEFAULT_LIGHTBOX_ACTION_LABELS.retry;
+  const canShowPreviewActions = hasImage && !annotatorMounted;
 
   return createPortal(
     <div
@@ -594,12 +1037,18 @@ export function ImageLightbox({
       data-leaving={leaving ? "true" : undefined}
       inert={leaving || undefined}
       data-image-annotator-native={annotatorMounted ? "" : undefined}
+      onContextMenuCapture={(event) => {
+        if (!isActiveLightboxImageTarget(event.target, frameRef.current)) {
+          contextMenuTargetRef.current = null;
+          clearLightboxContextMenu();
+        }
+      }}
     >
       <div
         className={css.mask}
         aria-hidden="true"
-        onMouseDown={() => {
-          if (leaving) return;
+        onMouseDown={(event) => {
+          if (leaving || annotatorMounted || event.button !== 0) return;
           const active = deepActiveElement(document);
           if (active?.matches("[data-image-annotator-text-editor]")) {
             (active as HTMLElement).blur();
@@ -618,6 +1067,22 @@ export function ImageLightbox({
             hidden={!showOriginal}
             alt={snapshot.alt}
             draggable={false}
+            data-lightbox-image=""
+            onContextMenu={(event) => {
+              const targetSrc = readLightboxImageContextSrc(event.currentTarget);
+              contextMenuTargetRef.current = {
+                img: event.currentTarget,
+                overlayKey: activeOverlayKey,
+                srcUrl: targetSrc,
+                originalReadyAtMenuOpen:
+                  showOriginal &&
+                  snapshot.src !== "" &&
+                  snapshot.original?.pending !== true &&
+                  snapshot.original?.failed !== true &&
+                  isOriginalElementDecoded(event.currentTarget, original.ready),
+              };
+              recordLightboxContextMenu(contextOwnerId, activeOverlayKey, targetSrc);
+            }}
           />
         )}
         {!showOriginal && preview.props.src !== "" && (
@@ -629,6 +1094,15 @@ export function ImageLightbox({
             hidden={!preview.ready}
             alt={snapshot.alt}
             draggable={false}
+            data-lightbox-image=""
+            onContextMenu={(event) => {
+              contextMenuTargetRef.current = null;
+              recordLightboxContextMenu(
+                contextOwnerId,
+                activeOverlayKey,
+                readLightboxImageContextSrc(event.currentTarget),
+              );
+            }}
           />
         )}
       </div>
@@ -643,7 +1117,15 @@ export function ImageLightbox({
           hasNavigation={nav !== undefined}
           onInsert={snapshot.annotate.onInsert}
           onReplace={snapshot.annotate.onReplace}
-          ensureOriginalReady={snapshot.annotate.ensureOriginalReady}
+          ensureOriginalReady={
+            snapshot.annotate.ensureOriginalReady ?? snapshot.original?.ensureOriginalReady
+          }
+          onActiveToolChange={(nextTool) => {
+            if (nextTool !== "view") {
+              contextMenuTargetRef.current = null;
+              invalidateLightboxContextMenu(contextOwnerId);
+            }
+          }}
           onCommittingChange={(next) => handleAnnotatorCommittingChange(activeOverlayKey, next)}
           onLoadError={() => {
             if (activeOpenRef.current && sessionIdRef.current === sessionId) {
@@ -660,19 +1142,88 @@ export function ImageLightbox({
       {!hasImage && snapshot.fallback !== undefined && (
         <div className={css.fallback}>{snapshot.fallback}</div>
       )}
-      {annotatable && !annotatorActive && (
-        <button
-          type="button"
-          className={css.annotateButton}
-          data-image-annotator-trigger=""
-          aria-label={annotateLabel}
-          title={annotateLabel}
-          onClick={leaving ? undefined : () => setAnnotatorActive(true)}
+      {canShowPreviewActions && (
+        <div
+          className={actionsCss.actionsBar}
+          data-lightbox-actions=""
+          data-leaving={leaving ? "true" : undefined}
         >
-          <IconEditOutlineRegular size={15} aria-hidden="true" />
-          <span>{annotateLabel}</span>
-        </button>
+          <button
+            type="button"
+            className={actionsCss.actionButton}
+            data-lightbox-action="download"
+            aria-label={downloadLabel}
+            title={downloadLabel}
+            aria-busy={pendingActions.download || undefined}
+            data-busy={pendingActions.download ? "true" : undefined}
+            onClick={leaving ? undefined : () => void runPreviewAction("download")}
+          >
+            {pendingActions.download ? (
+              <StateDot state="ongoing" size={14} inheritColor />
+            ) : (
+              <IconDownloadOutlineRegular size={16} aria-hidden="true" />
+            )}
+          </button>
+          <button
+            type="button"
+            className={actionsCss.actionButton}
+            data-lightbox-action="copy"
+            aria-label={copyLabel}
+            title={copyLabel}
+            aria-busy={pendingActions.copy || undefined}
+            data-busy={pendingActions.copy ? "true" : undefined}
+            onClick={leaving ? undefined : () => void runPreviewAction("copy")}
+          >
+            {pendingActions.copy ? (
+              <StateDot state="ongoing" size={14} inheritColor />
+            ) : copiedFlash ? (
+              <IconCheckOutlineRegular size={16} aria-hidden="true" />
+            ) : (
+              <IconCopyOutlineRegular size={16} aria-hidden="true" />
+            )}
+          </button>
+          {annotatable && !annotatorActive && (
+            <button
+              type="button"
+              className={clsx(css.annotateButton, actionsCss.annotateInline)}
+              data-image-annotator-trigger=""
+              aria-label={annotateLabel}
+              title={annotateLabel}
+              onClick={leaving ? undefined : () => setAnnotatorActive(true)}
+            >
+              <IconEditOutlineRegular size={15} aria-hidden="true" />
+              <span>{annotateLabel}</span>
+            </button>
+          )}
+        </div>
       )}
+      <div
+        className={actionsCss.statusRegion}
+        aria-live="polite"
+        aria-atomic="true"
+        data-leaving={leaving ? "true" : undefined}
+      >
+        {actionStatus !== null && (
+          <div className={actionsCss.statusToast} role="status" data-lightbox-status="">
+            <span>{actionStatus.text}</span>
+            {actionStatus.retryAction !== undefined && (
+              <button
+                type="button"
+                className={actionsCss.statusRetryBtn}
+                data-lightbox-status-retry=""
+                onMouseDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  const retryKind = actionStatus.retryAction;
+                  if (retryKind !== undefined) void runPreviewAction(retryKind);
+                }}
+              >
+                {retryLabel}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
       <button
         ref={closeRef}
         type="button"

@@ -138,6 +138,7 @@ export interface SaveBlobParams {
   readonly blob: Blob;
   readonly fileName: string;
   readonly mimeType?: string;
+  readonly signal?: AbortSignal | undefined;
 }
 
 export interface WorkspaceDownloadManagerOptions {

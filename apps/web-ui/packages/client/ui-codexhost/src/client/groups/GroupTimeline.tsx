@@ -89,6 +89,7 @@ import type { GroupLiveMemberEntry, GroupLiveObserver } from "./live-observer.ts
 import {
   groupAnnotationLabels,
   groupImageAnnotatorLabels,
+  groupImageLightboxActionLabels,
   groupMarkdownLabels,
   groupSelectionLabels,
 } from "./locales.ts";
@@ -368,6 +369,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     [groupStore, room.roomId],
   );
   const annotatorLabels = useMemo(() => groupImageAnnotatorLabels(t), [t]);
+  const lightboxActionLabels = useMemo(() => groupImageLightboxActionLabels(t), [t]);
   const imageLabels = useMemo(
     () => ({
       open: t("markdown.image.open"),
@@ -375,9 +377,10 @@ export const GroupTimeline = memo(function GroupTimeline({
       failed: t("markdown.image.failed"),
       dialog: t("markdown.image.dialog"),
       close: t("markdown.image.close"),
+      ...lightboxActionLabels,
       annotator: annotatorLabels,
     }),
-    [annotatorLabels, t],
+    [annotatorLabels, lightboxActionLabels, t],
   );
   const canInsertAnnotatedImage = canUploadGroupAttachments(room);
   const insertAnnotatedImage = useCallback(
@@ -454,6 +457,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     () => ({
       dialog: t("markdown.image.dialog"),
       close: t("close"),
+      ...lightboxActionLabels,
       previous: t("markdown.image.previous"),
       next: t("markdown.image.next"),
       loading: t("markdown.image.loading"),
@@ -461,7 +465,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       retry: t("retry"),
       annotator: annotatorLabels,
     }),
-    [annotatorLabels, t],
+    [annotatorLabels, lightboxActionLabels, t],
   );
   const collectGalleryItems = useCallback(
     () =>

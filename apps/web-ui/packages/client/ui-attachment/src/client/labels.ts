@@ -28,6 +28,7 @@ export function imageAnnotatorLabels(t: TranslateNS<"conversation">): ImageAnnot
     text: t("image.annotator.text"),
     number: t("image.annotator.number"),
     mosaic: t("image.annotator.mosaic"),
+    more: t("image.annotator.more"),
     style: t("image.annotator.style"),
     undo: t("image.annotator.undo"),
     redo: t("image.annotator.redo"),
@@ -74,6 +75,17 @@ export function lightboxLabels(t: TranslateNS<"conversation">): ImageLightboxLab
   return {
     dialog: t("image.preview"),
     close: t("image.closePreview"),
+    download: t("image.lightbox.download"),
+    copy: t("image.lightbox.copy"),
+    preparingOriginal: t("image.lightbox.preparingOriginal"),
+    downloaded: t("image.lightbox.downloaded"),
+    copied: t("image.lightbox.copied"),
+    downloadFailed: t("image.lightbox.downloadFailed"),
+    copyFailed: t("image.lightbox.copyFailed"),
+    copyUnsupported: t("image.lightbox.copyUnsupported"),
+    corsError: t("image.lightbox.corsError"),
+    originalLoadFailed: t("image.lightbox.originalLoadFailed"),
+    retry: t("image.retry"),
     annotator: imageAnnotatorLabels(t),
   };
 }

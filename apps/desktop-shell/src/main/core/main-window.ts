@@ -8,7 +8,7 @@ import {
   type NativeOcclusionBridge,
   type WindowVisibilityPayload,
 } from "../../shared/contracts.js";
-import { attachNativeContextMenu } from "./context-menu.js";
+import { attachNativeContextMenu, isPermittedWebImageSaveUrl } from "./context-menu.js";
 import {
   isAbortedLoadError,
   normalizeRenderProcessGoneDetails,
@@ -508,6 +508,11 @@ export class MainWindowController {
     this.disposeContextMenu?.();
     this.disposeContextMenu = attachNativeContextMenu(wc, {
       getLocale: () => this.cb.getLocale?.() ?? app.getLocale() ?? "en",
+      allowSaveImage: true,
+      canSaveImageUrl: (srcUrl) =>
+        this.cb.getPage().kind === "web" &&
+        isPermittedWebImageSaveUrl(this.cb.getActiveOrigin() ?? this.cb.getHomeLogin(), srcUrl),
+      delegateLightboxImageActions: true,
     });
 
     wc.on("will-navigate", (event, navUrl) => {

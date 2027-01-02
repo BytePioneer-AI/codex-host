@@ -181,9 +181,12 @@ export function MessageImage({
   const [natural, setNatural] = useState<{ width: number; height: number }>();
   const [open, setOpen] = useState(false);
   const [originalSrc, setOriginalSrc] = useState<string | null>(null);
-  const originalReadyPromiseRef = useRef<Promise<string | null> | null>(null);
+  const [originalStatus, setOriginalStatus] = useState<"idle" | "loading" | "ready" | "failed">(
+    "idle",
+  );
+  const ensureOriginalRef = useRef<(() => Promise<string | null>) | null>(null);
   const ensureOriginalReady = useCallback(
-    () => originalReadyPromiseRef.current ?? Promise.resolve(null),
+    () => ensureOriginalRef.current?.() ?? Promise.resolve(null),
     [],
   );
   // Retry re-arms the one load effect below, so every attempt — first load or
@@ -397,33 +400,53 @@ export function MessageImage({
   useEffect(() => {
     if (!open || attachment === undefined || typeof load.loadOriginal !== "function") {
       setOriginalSrc(null);
-      originalReadyPromiseRef.current = null;
+      setOriginalStatus("idle");
+      ensureOriginalRef.current = null;
       return;
     }
     let active = true;
     let lease: OriginalImageLease | null = null;
+    let inFlight: Promise<string | null> | null = null;
     setOriginalSrc(null);
-    const pendingOriginal = load
-      .loadOriginal(attachment)
-      .then((resolved) => {
-        if (!active) {
-          resolved.release();
+    const startOriginalLoad = (): Promise<string | null> => {
+      if (lease !== null && lease.url !== "") return Promise.resolve(lease.url);
+      if (inFlight !== null) return inFlight;
+      setOriginalStatus("loading");
+      const pending = load.loadOriginal!(attachment)
+        .then((resolved) => {
+          if (!active) {
+            resolved.release();
+            return null;
+          }
+          inFlight = null;
+          if (resolved.url === "") {
+            resolved.release();
+            setOriginalStatus("failed");
+            return null;
+          }
+          lease?.release();
+          lease = resolved;
+          setOriginalSrc(resolved.url);
+          setOriginalStatus("ready");
+          return resolved.url;
+        })
+        .catch(() => {
+          inFlight = null;
+          if (!active) return null;
+          // Retain the loaded thumbnail inside the lightbox if original fetch fails.
+          setOriginalStatus("failed");
           return null;
-        }
-        lease = resolved;
-        setOriginalSrc(resolved.url);
-        return resolved.url;
-      })
-      .catch(() => {
-        // Retain the loaded thumbnail inside the lightbox if original fetch fails.
-        return null;
-      });
-    originalReadyPromiseRef.current = pendingOriginal;
-    void pendingOriginal;
+        });
+      inFlight = pending;
+      return pending;
+    };
+    ensureOriginalRef.current = startOriginalLoad;
+    void startOriginalLoad();
     return () => {
       active = false;
-      originalReadyPromiseRef.current = null;
+      ensureOriginalRef.current = null;
       setOriginalSrc(null);
+      setOriginalStatus("idle");
       if (lease !== null) {
         lease.release();
         lease = null;
@@ -567,6 +590,12 @@ export function MessageImage({
           alt={label}
           labels={labels.lightbox}
           onClose={close}
+          original={{
+            fileName: label,
+            pending: hasOriginal && originalStatus === "loading",
+            failed: hasOriginal && originalStatus === "failed",
+            ensureOriginalReady: hasOriginal ? ensureOriginalReady : undefined,
+          }}
           annotate={{
             fileName: label,
             onInsert: (file) => routeAnnotatedFileToComposer(file, frameRef.current),

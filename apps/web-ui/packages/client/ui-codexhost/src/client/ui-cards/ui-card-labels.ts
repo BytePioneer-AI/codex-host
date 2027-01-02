@@ -1,7 +1,7 @@
 /** Locale translator bridge and structured label builders for UI Cards (backed by `codexhostImport`). */
 import { useSyncExternalStore } from "react";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import type { ImportLocaleKey } from "../locales.ts";
+import { importImageLightboxActionLabels, type ImportLocaleKey } from "../locales.ts";
 import type { DecisionCardLabels } from "./DecisionCardBody.tsx";
 import type { HtmlCardLabels } from "./HtmlCardBody.tsx";
 import type { SpecCardLabels } from "./SpecCardBody.tsx";
@@ -92,6 +92,7 @@ export function buildDecisionLabels(t: UiCardsTranslate): DecisionCardLabels {
     imageLoadFailed: t("uiCards.decide.imageFailed"),
     zoomDialogTitle: t("uiCards.compare.zoomTitle"),
     close: t("close"),
+    lightbox: importImageLightboxActionLabels(t, "uiCards.action.retry"),
     previousOption: t("uiCards.compare.previousOption"),
     nextOption: t("uiCards.compare.nextOption"),
     stage: {

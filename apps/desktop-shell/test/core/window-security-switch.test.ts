@@ -1,4 +1,5 @@
 import type { EventEmitter } from "node:events";
+import { runInNewContext } from "node:vm";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -45,6 +46,7 @@ interface FakeWebContents extends EventEmitter {
   selectAll: ReturnType<typeof vi.fn>;
   copyImageAt: ReturnType<typeof vi.fn>;
   downloadURL: ReturnType<typeof vi.fn>;
+  executeJavaScript: ReturnType<typeof vi.fn>;
 }
 
 interface FakeBrowserWindow extends EventEmitter {
@@ -149,6 +151,7 @@ const electronMockState = vi.hoisted(() => {
         selectAll: vi.fn(),
         copyImageAt: vi.fn(),
         downloadURL: vi.fn(),
+        executeJavaScript: vi.fn(async () => false),
       });
       this.webContents = wc;
       windows.push(this);
@@ -251,6 +254,7 @@ vi.mock("electron", () => ({
 import {
   attachNativeContextMenu,
   buildNativeContextMenuTemplate,
+  isPermittedWebImageSaveUrl,
 } from "../../src/main/core/context-menu.js";
 import { HibernateTimer, emptyHibernateBlockers } from "../../src/main/core/hibernate.js";
 import {
@@ -1249,6 +1253,255 @@ describe("clipboard/fullscreen permissions, native context menu, preview window 
     );
     expect(electronMockState.menuPopup).toHaveBeenCalledTimes(1);
     dispose();
+  });
+
+  it("enables Save Image As on main and session windows for permitted origins and delegates active lightbox actions before native fallback", async () => {
+    expect(
+      isPermittedWebImageSaveUrl(
+        "http://127.0.0.1:4400/?token=abc",
+        "http://127.0.0.1:4400/api/file?path=/tmp/a.png",
+      ),
+    ).toBe(true);
+    expect(
+      isPermittedWebImageSaveUrl(
+        "http://127.0.0.1:4400/",
+        "blob:http://127.0.0.1:4400/550e8400-e29b-41d4-a716-446655440000",
+      ),
+    ).toBe(true);
+    expect(
+      isPermittedWebImageSaveUrl("http://127.0.0.1:4400/", "data:image/png;base64,iVBORw0KGgo="),
+    ).toBe(true);
+    expect(
+      isPermittedWebImageSaveUrl("http://127.0.0.1:4400/", "https://cdn.example.com/pic.png"),
+    ).toBe(false);
+    expect(
+      isPermittedWebImageSaveUrl("http://127.0.0.1:4400/", "blob:https://evil.example.com/abc"),
+    ).toBe(false);
+    expect(isPermittedWebImageSaveUrl("http://127.0.0.1:4400/", "file:///etc/passwd")).toBe(false);
+    expect(isPermittedWebImageSaveUrl(null, "data:image/png;base64,AAAA")).toBe(false);
+
+    const h = createHarness();
+    const getLastTemplate = () =>
+      electronMockState.buildFromTemplate.mock.calls.at(-1)?.[0] as Array<{
+        id?: string;
+        click?: () => void;
+      }>;
+
+    // 1. Main window on live web page includes Copy Image + Save Image As for same-origin blob URLs.
+    const flushAsyncMenuWork = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    // 1. When active lightbox handles the action ("handled"), native copyImageAt / downloadURL are skipped.
+    h.win.webContents.executeJavaScript.mockResolvedValueOnce("handled");
+    h.win.webContents.executeJavaScript.mockResolvedValueOnce("handled");
+    h.win.webContents.emit(
+      "context-menu",
+      {},
+      {
+        isEditable: false,
+        selectionText: "",
+        linkURL: "",
+        mediaType: "image",
+        srcURL: "blob:http://127.0.0.1:4400/thumb-1",
+        x: 120,
+        y: 240,
+      },
+    );
+    const blobMenu = getLastTemplate();
+    expect(blobMenu.map((item) => item.id)).toEqual(["copy-image", "save-image"]);
+
+    blobMenu[0]!.click!();
+    blobMenu[1]!.click!();
+    await vi.waitFor(() => {
+      expect(h.win.webContents.executeJavaScript).toHaveBeenCalledTimes(2);
+    });
+    // Drain async menu continuations before checking negative native assertions or superseding the menu.
+    await flushAsyncMenuWork();
+    const copyScript = h.win.webContents.executeJavaScript.mock.calls[0]![0] as string;
+    const saveScript = h.win.webContents.executeJavaScript.mock.calls[1]![0] as string;
+    expect(h.win.webContents.copyImageAt).not.toHaveBeenCalled();
+    expect(h.win.webContents.downloadURL).not.toHaveBeenCalled();
+
+    // Execute the exact dispatched renderer script in an isolated VM context (avoiding `new Function`)
+    // and assert all three outcomes plus legacy `preventDefault()` compatibility.
+    const runDispatchedScript = (
+      script: string,
+      onEvent: (ev: {
+        type: string;
+        detail: Record<string, unknown>;
+        preventDefault: () => void;
+      }) => void,
+    ): unknown => {
+      class FakeCustomEvent {
+        readonly type: string;
+        readonly detail: Record<string, unknown>;
+        defaultPrevented = false;
+        constructor(type: string, init: { detail: Record<string, unknown> }) {
+          this.type = type;
+          this.detail = init.detail;
+        }
+        preventDefault(): void {
+          this.defaultPrevented = true;
+        }
+      }
+      const fakeWindow = {
+        dispatchEvent(ev: FakeCustomEvent): boolean {
+          onEvent(ev);
+          return !ev.defaultPrevented;
+        },
+      };
+      return runInNewContext(script, { window: fakeWindow, CustomEvent: FakeCustomEvent });
+    };
+    expect(
+      runDispatchedScript(saveScript, (ev) => {
+        expect(ev.type).toBe("codexhost:lightbox-image-context-action");
+        expect(ev.detail).toEqual({
+          action: "save",
+          srcUrl: "blob:http://127.0.0.1:4400/thumb-1",
+          x: 120,
+          y: 240,
+        });
+        ev.detail.outcome = "cancel";
+      }),
+    ).toBe("cancel");
+    expect(
+      runDispatchedScript(copyScript, (ev) => {
+        expect(ev.type).toBe("codexhost:lightbox-image-context-action");
+        expect(ev.detail).toEqual({
+          action: "copy",
+          srcUrl: "blob:http://127.0.0.1:4400/thumb-1",
+          x: 120,
+          y: 240,
+        });
+        ev.detail.outcome = "handled";
+        ev.preventDefault();
+      }),
+    ).toBe("handled");
+    expect(
+      runDispatchedScript(copyScript, (ev) => {
+        ev.preventDefault();
+      }),
+    ).toBe("handled");
+    expect(runDispatchedScript(copyScript, () => {})).toBe("fallback");
+
+    // 2. When lightbox rejects an expired action ("cancel"), native copyImageAt / downloadURL must NOT run with old coords or old URL.
+    h.win.webContents.executeJavaScript.mockResolvedValueOnce("cancel");
+    h.win.webContents.executeJavaScript.mockResolvedValueOnce("cancel");
+    h.win.webContents.emit(
+      "context-menu",
+      {},
+      {
+        isEditable: false,
+        selectionText: "",
+        linkURL: "",
+        mediaType: "image",
+        srcURL: "http://127.0.0.1:4400/api/file?path=/tmp/expired-lightbox.png",
+        x: 210,
+        y: 310,
+      },
+    );
+    const expiredMenu = getLastTemplate();
+    expiredMenu[0]!.click!();
+    expiredMenu[2]!.click!();
+    await vi.waitFor(() => {
+      expect(h.win.webContents.executeJavaScript).toHaveBeenCalledTimes(4);
+    });
+    // Drain async menu continuations before checking negative assertions or creating the next menu.
+    await flushAsyncMenuWork();
+    expect(h.win.webContents.copyImageAt).not.toHaveBeenCalled();
+    expect(h.win.webContents.downloadURL).not.toHaveBeenCalled();
+
+    // 3. A newer ordinary-image context menu supersedes older menus; clicking the stale menu does nothing, while the new menu falls back natively.
+    h.win.webContents.executeJavaScript.mockResolvedValueOnce("fallback");
+    h.win.webContents.executeJavaScript.mockResolvedValueOnce("fallback");
+    h.win.webContents.emit(
+      "context-menu",
+      {},
+      {
+        isEditable: false,
+        selectionText: "",
+        linkURL: "",
+        mediaType: "image",
+        srcURL: "http://127.0.0.1:4400/api/file?path=/tmp/inline.png",
+        x: 16,
+        y: 32,
+      },
+    );
+    const httpMenu = getLastTemplate();
+    expect(httpMenu.map((item) => item.id)).toEqual([
+      "copy-image",
+      "copy-image-address",
+      "save-image",
+    ]);
+
+    // Triggering callbacks from the superseded expiredMenu must NOT invoke executeJavaScript, old coords, or old URL.
+    expiredMenu[0]!.click!();
+    expiredMenu[2]!.click!();
+    await flushAsyncMenuWork();
+    expect(h.win.webContents.executeJavaScript).toHaveBeenCalledTimes(4);
+    expect(h.win.webContents.copyImageAt).not.toHaveBeenCalled();
+    expect(h.win.webContents.downloadURL).not.toHaveBeenCalled();
+
+    httpMenu[0]!.click!();
+    httpMenu[2]!.click!();
+    await vi.waitFor(() => {
+      expect(h.win.webContents.copyImageAt).toHaveBeenCalledWith(16, 32);
+      expect(h.win.webContents.downloadURL).toHaveBeenCalledWith(
+        "http://127.0.0.1:4400/api/file?path=/tmp/inline.png",
+      );
+    });
+    expect(h.win.webContents.copyImageAt).toHaveBeenCalledTimes(1);
+    expect(h.win.webContents.downloadURL).toHaveBeenCalledTimes(1);
+
+    // 3. Cross-origin image or embedded onboarding page omits save-image while keeping copy-image.
+    h.win.webContents.emit(
+      "context-menu",
+      {},
+      {
+        isEditable: false,
+        selectionText: "",
+        linkURL: "",
+        mediaType: "image",
+        srcURL: "https://external.example.com/banner.png",
+        x: 10,
+        y: 10,
+      },
+    );
+    expect(getLastTemplate().map((item) => item.id)).toEqual(["copy-image", "copy-image-address"]);
+
+    h.setPage({ kind: "onboarding" });
+    h.win.webContents.emit(
+      "context-menu",
+      {},
+      {
+        isEditable: false,
+        selectionText: "",
+        linkURL: "",
+        mediaType: "image",
+        srcURL: "data:image/png;base64,iVBORw0KGgo=",
+        x: 10,
+        y: 10,
+      },
+    );
+    expect(getLastTemplate().map((item) => item.id)).toEqual(["copy-image"]);
+
+    // 4. Session window also enables save-image for its own origin.
+    h.setPage({ kind: "web" });
+    h.sessionWindows.open(HOME_LOGIN, "/?session=img-ctx", "Image Session");
+    const sessionWin = electronMockState.windows.at(-1)!;
+    sessionWin.webContents.emit(
+      "context-menu",
+      {},
+      {
+        isEditable: false,
+        selectionText: "",
+        linkURL: "",
+        mediaType: "image",
+        srcURL: "blob:http://127.0.0.1:4400/session-img",
+        x: 50,
+        y: 60,
+      },
+    );
+    expect(getLastTemplate().map((item) => item.id)).toEqual(["copy-image", "save-image"]);
   });
 
   it("hardens PreviewWindowManager with center, will-redirect blocking, and zoom shortcuts", () => {

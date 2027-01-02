@@ -1353,6 +1353,7 @@ export function installMainWorldBridge(
       return;
     const selection = win.getSelection?.();
     if (selection && !selection.isCollapsed && selection.toString().trim() !== "") return;
+    if (target?.closest("img")) return;
     event.preventDefault();
     if (
       isMacos &&

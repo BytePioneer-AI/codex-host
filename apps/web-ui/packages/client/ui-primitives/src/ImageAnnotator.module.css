@@ -92,16 +92,25 @@
 }
 
 @media (max-width: 640px) {
+  /* Counter and close share the first row; the HUD takes its own full-width row underneath them. */
   .zoomHud {
+    top: calc(
+      var(--dsh-windows-titlebar-height, 0px) + max(16px, env(safe-area-inset-top, 16px)) + 48px
+    );
     left: 12px;
-    right: 68px;
-    transform: none;
-    max-inline-size: calc(100vw - 80px);
+    right: 12px;
+    margin-inline: auto;
     width: fit-content;
+    max-inline-size: calc(100vw - 24px);
+    transform: none;
     flex-wrap: wrap;
     justify-content: center;
-    border-radius: var(--dsw-radius-lg);
+    border-radius: var(--dsw-radius-pill);
     animation: none;
+  }
+
+  .zoomHud .zoomReadout {
+    min-inline-size: 44px;
   }
 
   .zoomDim,
@@ -166,40 +175,16 @@
   color: var(--dsw-alias-label-primary);
 }
 
-@media (max-width: 760px) {
-  .toolbar {
-    flex-wrap: wrap;
-    justify-content: center;
-    border-radius: var(--dsw-radius-lg);
-    padding: 6px 8px;
-  }
-
-  .group {
-    flex-wrap: wrap;
-    justify-content: center;
-  }
-
-  .popover {
-    flex-wrap: wrap;
-    justify-content: center;
-    border-radius: var(--dsw-radius-lg);
-  }
-
-  .colors {
-    flex-wrap: wrap;
-    justify-content: center;
-  }
-
-  .separator {
-    display: none;
-  }
-}
-
 .group {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   max-inline-size: 100%;
+}
+
+/* Desktop keeps the style/history/export controls as direct toolbar items; narrow screens group them into one row. */
+.actionRow {
+  display: contents;
 }
 
 .separator {
@@ -539,6 +524,15 @@
   display: none;
 }
 
+@media (max-width: 640px) {
+  /* Status toasts sit below the second HUD row instead of on top of it. */
+  .statusRegion {
+    top: calc(
+      var(--dsh-windows-titlebar-height, 0px) + max(16px, env(safe-area-inset-top, 16px)) + 108px
+    );
+  }
+}
+
 .statusToast {
   display: inline-flex;
   align-items: center;
@@ -588,10 +582,47 @@
   }
 }
 
+/* "More" sheet holding low-frequency tools on narrow screens; only rendered below the dock breakpoint. */
+.moreSheet {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  box-sizing: border-box;
+  inline-size: 100%;
+  padding: 6px;
+  border-radius: var(--dsw-radius-lg);
+  border: var(--dsw-hairline-width) solid
+    color-mix(
+      in srgb,
+      var(--dsw-alias-border-l2-darkmode-thin, var(--dsw-alias-border-l2)) 65%,
+      transparent
+    );
+  background: color-mix(in srgb, var(--dsw-specific-input-major) 95%, transparent);
+  box-shadow: var(--dsw-elevation-panel);
+  backdrop-filter: blur(20px) saturate(160%);
+  color: var(--dsw-alias-label-primary);
+  animation: annotator-pop-in var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+@media (min-resolution: 2dppx) {
+  .moreSheet {
+    border-color: var(--dsw-alias-border-l2-darkmode-thin, var(--dsw-alias-border-l2));
+  }
+}
+
+.moreTrigger[data-more-active="true"] {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 11%, transparent);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .zoomHud,
   .dockWrap,
   .popover,
+  .moreSheet,
   .statusToast {
     animation: none;
   }
@@ -601,15 +632,114 @@
   .zoomHud,
   .toolbar,
   .popover,
+  .moreSheet,
   .statusToast {
     border: 1px solid CanvasText;
   }
 
   .btn[aria-pressed="true"],
   .btn[aria-expanded="true"],
+  .moreTrigger[data-more-active="true"],
   .primaryBtn {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+}
+
+/* Narrow screens: two fixed dock rows with 44×44px hit areas; low-frequency tools live in the "more" sheet. */
+@media (max-width: 760px) {
+  .dockWrap {
+    left: 8px;
+    right: 8px;
+    bottom: max(12px, calc(env(safe-area-inset-bottom, 0px) + 8px));
+    width: auto;
+    max-width: none;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .toolbar {
+    order: 1;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 4px;
+    width: 100%;
+    padding: 6px;
+    border-radius: var(--dsw-radius-lg);
+  }
+
+  .toolbar > .group,
+  .actionRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    max-inline-size: none;
+    min-inline-size: 0;
+  }
+
+  .toolbar .btn {
+    flex: 0 0 auto;
+    inline-size: 44px;
+    min-inline-size: 44px;
+    block-size: 44px;
+    min-block-size: 44px;
+    padding: 0;
+  }
+
+  .toolbar .styleTrigger,
+  .toolbar .primaryBtn {
+    inline-size: 44px;
+    padding: 0;
+  }
+
+  /* Icon-only primary action on narrow screens; aria-label and title keep it announced. */
+  .primaryLabel {
+    display: none;
+  }
+
+  .moreSheet .btn {
+    flex: 0 0 auto;
+    inline-size: 44px;
+    min-inline-size: 44px;
+    block-size: 44px;
+    min-block-size: 44px;
+    padding: 0;
+  }
+
+  .popover {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 6px;
+    width: 100%;
+    box-sizing: border-box;
+    border-radius: var(--dsw-radius-lg);
+  }
+
+  .colors {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 2px;
+  }
+
+  .sizes {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2px;
+  }
+
+  .popover .colorSwatch,
+  .popover .sizeBtn {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+    inline-size: 100%;
+  }
+
+  .separator {
+    display: none;
   }
 }

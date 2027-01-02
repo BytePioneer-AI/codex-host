@@ -1,5 +1,5 @@
 /** Floating toolbar dock, style popover, and live status toast for ImageAnnotator. */
-import type { ReactNode, RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import clsx from "clsx";
 import {
   ANNOTATION_COLORS,
@@ -10,6 +10,7 @@ import {
   type ImageAnnotatorLabels,
 } from "./image-annotator-core.ts";
 import { ActionGlyph, ToolGlyph } from "./ImageAnnotatorIcons.tsx";
+import { IconEllipsisOutlineRegular } from "./icons/index.tsx";
 import css from "./ImageAnnotator.module.css";
 
 export const TOOL_ORDER: readonly AnnotationTool[] = [
@@ -23,6 +24,36 @@ export const TOOL_ORDER: readonly AnnotationTool[] = [
   "number",
   "mosaic",
 ];
+
+/**
+ * Tools that stay on the narrow dock row; the rest move into the "more" sheet so every remaining
+ * control keeps a 44×44px hit area down to 320px viewports.
+ */
+const NARROW_PRIMARY_TOOLS: readonly AnnotationTool[] = ["view", "rect", "arrow", "pen", "text"];
+
+const NARROW_DOCK_QUERY = "(max-width: 760px)";
+
+/** Tracks the narrow dock breakpoint so only one toolbar variant exists in the DOM. */
+function useNarrowDock(): boolean {
+  const [narrow, setNarrow] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(NARROW_DOCK_QUERY).matches
+      : false,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia(NARROW_DOCK_QUERY);
+    const sync = (): void => setNarrow(query.matches);
+    sync();
+    if (typeof query.addEventListener === "function") {
+      query.addEventListener("change", sync);
+      return () => query.removeEventListener("change", sync);
+    }
+    query.addListener?.(sync);
+    return () => query.removeListener?.(sync);
+  }, []);
+  return narrow;
+}
 
 export interface ImageAnnotatorToolbarProps {
   readonly dockWrapRef: RefObject<HTMLDivElement | null>;
@@ -92,6 +123,214 @@ export function ImageAnnotatorToolbar({
   const sizeLabelOf = (key: AnnotationSizeKey): string =>
     key === "s" ? labels.sizeSmall : key === "m" ? labels.sizeMedium : labels.sizeLarge;
 
+  const narrow = useNarrowDock();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const moreSheetRef = useRef<HTMLDivElement | null>(null);
+  const moreId = `${popoverId}-more`;
+  // `more` is an optional caller label; core labels are owned outside this file.
+  const moreLabel =
+    (labels as ImageAnnotatorLabels & { readonly more?: string }).more ?? "More tools";
+  const secondaryTools = TOOL_ORDER.filter((entry) => !NARROW_PRIMARY_TOOLS.includes(entry));
+  const moreHasActiveTool = secondaryTools.includes(tool);
+
+  useEffect(() => {
+    if (!narrow) {
+      if (moreOpen) setMoreOpen(false);
+      return;
+    }
+    if (!moreOpen) return;
+    const firstEnabled = moreSheetRef.current?.querySelector<HTMLButtonElement>(
+      'button:not([aria-disabled="true"])',
+    );
+    firstEnabled?.focus();
+  }, [narrow, moreOpen]);
+
+  useEffect(() => {
+    if (!narrow || !moreOpen) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      // Consume at window capture so neither annotator shortcuts nor lightbox close handlers run.
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setMoreOpen(false);
+      moreTriggerRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [narrow, moreOpen]);
+
+  const renderToolButton = (entry: AnnotationTool, fromMore = false): ReactNode => {
+    const mosaicDisabled = entry === "mosaic" && !mosaicAvailable;
+    const tip = mosaicDisabled ? labels.toastCorsError : labels[entry];
+    return (
+      <button
+        key={entry}
+        type="button"
+        className={css.btn}
+        data-tool-btn={entry}
+        data-tip={tip}
+        title={tip}
+        aria-label={tip}
+        aria-pressed={tool === entry}
+        aria-disabled={committing || mosaicDisabled || undefined}
+        onClick={() => {
+          if (fromMore) {
+            setMoreOpen(false);
+            moreTriggerRef.current?.focus();
+          } else {
+            setMoreOpen(false);
+          }
+          onSelectTool(entry);
+        }}
+      >
+        <ToolGlyph tool={entry} />
+      </button>
+    );
+  };
+
+  const styleTrigger = (
+    <button
+      ref={styleTriggerRef}
+      type="button"
+      className={clsx(css.btn, css.styleTrigger)}
+      data-style-trigger=""
+      data-tip={labels.style}
+      title={labels.style}
+      aria-label={labels.style}
+      aria-expanded={styleOpen}
+      aria-controls={popoverId}
+      onClick={onToggleStyle}
+    >
+      <span className={css.swatchRing} style={{ backgroundColor: color }} aria-hidden="true" />
+      <span
+        className={css.sizeBar}
+        style={{ height: `${activeSizePreset.bar}px` }}
+        aria-hidden="true"
+      />
+    </button>
+  );
+
+  const undoButton = (
+    <button
+      type="button"
+      className={css.btn}
+      data-tip={labels.undo}
+      title={labels.undo}
+      aria-label={labels.undo}
+      aria-disabled={!canUndo}
+      onClick={() => {
+        if (canUndo) onUndo();
+      }}
+    >
+      <ActionGlyph kind="undo" />
+    </button>
+  );
+
+  const redoButton = (
+    <button
+      type="button"
+      className={css.btn}
+      data-tip={labels.redo}
+      title={labels.redo}
+      aria-label={labels.redo}
+      aria-disabled={!canRedo}
+      onClick={() => {
+        if (canRedo) onRedo();
+      }}
+    >
+      <ActionGlyph kind="redo" />
+    </button>
+  );
+
+  const clearButton = (
+    <button
+      type="button"
+      className={css.btn}
+      data-tip={labels.clear}
+      title={labels.clear}
+      aria-label={labels.clear}
+      aria-disabled={!canUndo}
+      onClick={() => {
+        setMoreOpen(false);
+        moreTriggerRef.current?.focus();
+        if (canUndo) onClear();
+      }}
+    >
+      <ActionGlyph kind="clear" />
+    </button>
+  );
+
+  const copyButton = (
+    <button
+      type="button"
+      className={css.btn}
+      data-tip={labels.copy}
+      title={labels.copy}
+      aria-label={labels.copy}
+      aria-disabled={committing || undefined}
+      onClick={() => {
+        if (!committing) onCopyPng();
+      }}
+    >
+      <ActionGlyph kind="copy" />
+    </button>
+  );
+
+  const saveButton = (
+    <button
+      type="button"
+      className={css.btn}
+      data-tip={labels.save}
+      title={labels.save}
+      aria-label={labels.save}
+      aria-disabled={committing || undefined}
+      onClick={() => {
+        if (!committing) onSavePng();
+      }}
+    >
+      <ActionGlyph kind="save" />
+    </button>
+  );
+
+  const addAsNewButton = (
+    <button
+      type="button"
+      className={css.btn}
+      data-tip={labels.addAsNewTip}
+      title={labels.addAsNewTip}
+      aria-label={labels.addAsNewTip}
+      aria-disabled={committing || undefined}
+      onClick={() => {
+        setMoreOpen(false);
+        moreTriggerRef.current?.focus();
+        if (!committing) onCommitToComposer("insert");
+      }}
+    >
+      <ActionGlyph kind="plus" />
+    </button>
+  );
+
+  const primaryButton = hasComposerAction ? (
+    <button
+      type="button"
+      className={clsx(css.btn, css.primaryBtn)}
+      data-tip={primaryMode === "replace" ? labels.replaceTip : labels.insertTip}
+      title={primaryMode === "replace" ? labels.replaceTip : labels.insertTip}
+      aria-label={primaryMode === "replace" ? labels.replace : labels.insert}
+      aria-disabled={committing || undefined}
+      aria-busy={committing || undefined}
+      onClick={() => {
+        if (!committing) onCommitToComposer(primaryMode);
+      }}
+    >
+      <ActionGlyph kind="check" />
+      <span className={css.primaryLabel}>
+        {primaryMode === "replace" ? labels.replace : labels.insert}
+      </span>
+    </button>
+  ) : null;
+
   return (
     <>
       <div
@@ -160,161 +399,82 @@ export function ImageAnnotatorToolbar({
           aria-label={labels.toolbarAria}
           {...({ focusgroup: "toolbar wrap" } as Record<string, string>)}
         >
-          <div className={css.group} role="group" aria-label={labels.toolsGroupAria}>
-            {TOOL_ORDER.map((entry) => {
-              const mosaicDisabled = entry === "mosaic" && !mosaicAvailable;
-              const tip = mosaicDisabled ? labels.toastCorsError : labels[entry];
-              return (
+          {narrow ? (
+            <>
+              <div className={css.group} role="group" aria-label={labels.toolsGroupAria}>
+                {NARROW_PRIMARY_TOOLS.map((entry) => renderToolButton(entry))}
                 <button
-                  key={entry}
+                  ref={moreTriggerRef}
                   type="button"
-                  className={css.btn}
-                  data-tool-btn={entry}
-                  data-tip={tip}
-                  title={tip}
-                  aria-label={tip}
-                  aria-pressed={tool === entry}
-                  aria-disabled={committing || mosaicDisabled || undefined}
-                  onClick={() => onSelectTool(entry)}
+                  className={clsx(css.btn, css.moreTrigger)}
+                  data-more-trigger=""
+                  data-more-active={moreHasActiveTool ? "true" : undefined}
+                  aria-label={moreLabel}
+                  title={moreLabel}
+                  aria-expanded={moreOpen}
+                  aria-controls={moreId}
+                  onClick={() => setMoreOpen((open) => !open)}
                 >
-                  <ToolGlyph tool={entry} />
+                  <IconEllipsisOutlineRegular size={16} aria-hidden="true" />
                 </button>
-              );
-            })}
-          </div>
+              </div>
+              <div className={css.actionRow}>
+                {styleTrigger}
+                {undoButton}
+                {redoButton}
+                {copyButton}
+                {saveButton}
+                {primaryButton}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className={css.group} role="group" aria-label={labels.toolsGroupAria}>
+                {TOOL_ORDER.map((entry) => renderToolButton(entry))}
+              </div>
 
-          <span className={css.separator} role="separator" aria-orientation="vertical" />
+              <span className={css.separator} role="separator" aria-orientation="vertical" />
 
-          <button
-            ref={styleTriggerRef}
-            type="button"
-            className={clsx(css.btn, css.styleTrigger)}
-            data-style-trigger=""
-            data-tip={labels.style}
-            title={labels.style}
-            aria-label={labels.style}
-            aria-expanded={styleOpen}
-            aria-controls={popoverId}
-            onClick={onToggleStyle}
-          >
-            <span
-              className={css.swatchRing}
-              style={{ backgroundColor: color }}
-              aria-hidden="true"
-            />
-            <span
-              className={css.sizeBar}
-              style={{ height: `${activeSizePreset.bar}px` }}
-              aria-hidden="true"
-            />
-          </button>
+              {/* Desktop keeps this row transparent to layout; narrow screens turn it into its own dock row. */}
+              <div className={css.actionRow}>
+                {styleTrigger}
 
-          <span className={css.separator} role="separator" aria-orientation="vertical" />
+                <span className={css.separator} role="separator" aria-orientation="vertical" />
 
-          <div className={css.group} role="group" aria-label={labels.historyGroupAria}>
-            <button
-              type="button"
-              className={css.btn}
-              data-tip={labels.undo}
-              title={labels.undo}
-              aria-label={labels.undo}
-              aria-disabled={!canUndo}
-              onClick={() => {
-                if (canUndo) onUndo();
-              }}
-            >
-              <ActionGlyph kind="undo" />
-            </button>
-            <button
-              type="button"
-              className={css.btn}
-              data-tip={labels.redo}
-              title={labels.redo}
-              aria-label={labels.redo}
-              aria-disabled={!canRedo}
-              onClick={() => {
-                if (canRedo) onRedo();
-              }}
-            >
-              <ActionGlyph kind="redo" />
-            </button>
-            <button
-              type="button"
-              className={css.btn}
-              data-tip={labels.clear}
-              title={labels.clear}
-              aria-label={labels.clear}
-              aria-disabled={!canUndo}
-              onClick={() => {
-                if (canUndo) onClear();
-              }}
-            >
-              <ActionGlyph kind="clear" />
-            </button>
-          </div>
+                <div className={css.group} role="group" aria-label={labels.historyGroupAria}>
+                  {undoButton}
+                  {redoButton}
+                  {clearButton}
+                </div>
 
-          <span className={css.separator} role="separator" aria-orientation="vertical" />
+                <span className={css.separator} role="separator" aria-orientation="vertical" />
 
-          <div className={css.group} role="group" aria-label={labels.exportGroupAria}>
-            <button
-              type="button"
-              className={css.btn}
-              data-tip={labels.copy}
-              title={labels.copy}
-              aria-label={labels.copy}
-              aria-disabled={committing || undefined}
-              onClick={() => {
-                if (!committing) onCopyPng();
-              }}
-            >
-              <ActionGlyph kind="copy" />
-            </button>
-            <button
-              type="button"
-              className={css.btn}
-              data-tip={labels.save}
-              title={labels.save}
-              aria-label={labels.save}
-              aria-disabled={committing || undefined}
-              onClick={() => {
-                if (!committing) onSavePng();
-              }}
-            >
-              <ActionGlyph kind="save" />
-            </button>
-            {hasDualComposerActions && (
-              <button
-                type="button"
-                className={css.btn}
-                data-tip={labels.addAsNewTip}
-                title={labels.addAsNewTip}
-                aria-label={labels.addAsNewTip}
-                aria-disabled={committing || undefined}
-                onClick={() => {
-                  if (!committing) onCommitToComposer("insert");
-                }}
-              >
-                <ActionGlyph kind="plus" />
-              </button>
-            )}
-            {hasComposerAction && (
-              <button
-                type="button"
-                className={clsx(css.btn, css.primaryBtn)}
-                data-tip={primaryMode === "replace" ? labels.replaceTip : labels.insertTip}
-                title={primaryMode === "replace" ? labels.replaceTip : labels.insertTip}
-                aria-disabled={committing || undefined}
-                aria-busy={committing || undefined}
-                onClick={() => {
-                  if (!committing) onCommitToComposer(primaryMode);
-                }}
-              >
-                <ActionGlyph kind="check" />
-                <span>{primaryMode === "replace" ? labels.replace : labels.insert}</span>
-              </button>
-            )}
-          </div>
+                <div className={css.group} role="group" aria-label={labels.exportGroupAria}>
+                  {copyButton}
+                  {saveButton}
+                  {hasDualComposerActions && addAsNewButton}
+                  {primaryButton}
+                </div>
+              </div>
+            </>
+          )}
         </div>
+
+        {/* Kept after the toolbar in DOM order for keyboard traversal; flex `order` keeps it above visually. */}
+        {narrow && moreOpen && (
+          <div
+            ref={moreSheetRef}
+            id={moreId}
+            className={css.moreSheet}
+            role="group"
+            aria-label={moreLabel}
+            data-image-annotator-more=""
+          >
+            {secondaryTools.map((entry) => renderToolButton(entry, true))}
+            {clearButton}
+            {hasDualComposerActions && addAsNewButton}
+          </div>
+        )}
       </div>
 
       {/* Live status region stays mounted outside the toolbar so screen readers announce copy/save outcomes. */}

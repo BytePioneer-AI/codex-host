@@ -66,6 +66,8 @@ interface PinchState {
 
 export interface UseImageAnnotatorPointerOptions {
   readonly canvasRef: RefObject<HTMLCanvasElement | null>;
+  readonly dialogRef?: RefObject<HTMLElement | null> | undefined;
+  readonly imageRef?: RefObject<HTMLImageElement | null> | undefined;
   readonly naturalSizeRef: RefObject<{ width: number; height: number }>;
   readonly viewportRef: MutableRefObject<ViewportState>;
   readonly viewportReadyRef: RefObject<boolean>;
@@ -102,6 +104,8 @@ export interface UseImageAnnotatorPointerOptions {
 
 export function useImageAnnotatorPointer({
   canvasRef,
+  dialogRef,
+  imageRef,
   naturalSizeRef,
   viewportRef,
   viewportReadyRef,
@@ -153,16 +157,47 @@ export function useImageAnnotatorPointer({
   const activeTouchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStateRef = useRef<PinchState | null>(null);
 
+  const isBrowseStageTarget = useCallback(
+    (target: EventTarget | null): boolean => {
+      const dialog = dialogRef?.current;
+      if (dialog === null || dialog === undefined) return false;
+      if (target === canvasRef.current) return false;
+      if (!(target instanceof Node) || !dialog.contains(target)) return false;
+      if (!(target instanceof Element)) return target === dialog;
+      return (
+        target.closest(
+          "[data-image-annotator-ui], [data-image-annotator-text-editor], button, a, input, textarea, select, [role='button'], [role='toolbar']",
+        ) === null
+      );
+    },
+    [canvasRef, dialogRef],
+  );
+
+  const syncImageStageCursor = useCallback(
+    (cursor: string | null) => {
+      const img = imageRef?.current;
+      if (img === null || img === undefined) return;
+      if (toolRef.current === "view" && cursor !== null) {
+        img.style.cursor = cursor;
+      } else {
+        img.style.removeProperty("cursor");
+      }
+    },
+    [imageRef, toolRef],
+  );
+
   const updateCanvasCursor = useCallback(
     (clientX?: number, clientY?: number) => {
       const canvas = canvasRef.current;
       if (canvas === null) return;
       if (panningRef.current) {
         canvas.dataset.cursor = "grabbing";
+        syncImageStageCursor("grabbing");
         return;
       }
       if (spacePressedRef.current) {
         canvas.dataset.cursor = "grab";
+        syncImageStageCursor("grab");
         return;
       }
       const pt =
@@ -173,23 +208,28 @@ export function useImageAnnotatorPointer({
       if (pt === null) {
         canvas.dataset.cursor =
           activeTool === "view" ? "grab" : activeTool === "text" ? "text" : "crosshair";
+        syncImageStageCursor(activeTool === "view" ? "grab" : null);
         return;
       }
       const rect = getCurrentImageRect();
       const inside = isPointInRect(pt.x, pt.y, rect, activeTool === "view" ? 0 : 14);
       if (!inside) {
         canvas.dataset.cursor = "default";
+        syncImageStageCursor(activeTool === "view" ? "grab" : null);
         return;
       }
       if (activeTool === "view") {
         canvas.dataset.cursor = "grab";
+        syncImageStageCursor("grab");
       } else if (activeTool === "text") {
         canvas.dataset.cursor = "text";
+        syncImageStageCursor(null);
       } else {
         canvas.dataset.cursor = "crosshair";
+        syncImageStageCursor(null);
       }
     },
-    [canvasRef, getCurrentImageRect, spacePressedRef, toolRef],
+    [canvasRef, getCurrentImageRect, spacePressedRef, syncImageStageCursor, toolRef],
   );
 
   const toNaturalPoint = useCallback(
@@ -236,8 +276,13 @@ export function useImageAnnotatorPointer({
   // over a toolbar/HUD button, outside the viewport, or when the window loses focus.
   useEffect(() => {
     const onWindowPointerEnd = (event: PointerEvent) => {
-      // Let canvas's own finishCanvasStroke handle pointer completions targeting the canvas.
-      if (event.target === canvasRef.current) return;
+      // Let canvas's own finishCanvasStroke (or browse-mode dialog handler) handle stage completions.
+      if (
+        event.target === canvasRef.current ||
+        (toolRef.current === "view" && isBrowseStageTarget(event.target))
+      ) {
+        return;
+      }
       if (event.pointerType === "touch" && activeTouchPointersRef.current.has(event.pointerId)) {
         activeTouchPointersRef.current.delete(event.pointerId);
         if (activeTouchPointersRef.current.size === 2) {
@@ -293,9 +338,11 @@ export function useImageAnnotatorPointer({
     canvasRef,
     dragStartRef,
     drawingPointerIdRef,
+    isBrowseStageTarget,
     redrawCanvas,
     spacePressedRef,
     startPinchIfReady,
+    toolRef,
     updateCanvasCursor,
   ]);
 
@@ -841,6 +888,66 @@ export function useImageAnnotatorPointer({
       viewportRef,
     ],
   );
+
+  // In browse ("view") mode the transparent canvas sets pointer-events: none so desktop
+  // right-click lands directly on the <img>. Route primary/middle/touch pan, pinch, double-click
+  // zoom, and backdrop dismissal from the enclosing dialog while leaving right-click untouched.
+  useEffect(() => {
+    const dialog = dialogRef?.current;
+    if (dialog === null || dialog === undefined) return;
+    const onMouseDown = (event: MouseEvent) => {
+      if (toolRef.current !== "view" || !isBrowseStageTarget(event.target)) return;
+      if (event.button === 1) event.preventDefault();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (toolRef.current !== "view" || !isBrowseStageTarget(event.target)) return;
+      handleCanvasPointerDown(event as unknown as ReactPointerEvent<HTMLCanvasElement>);
+    };
+    const onPointerMove = (event: PointerEvent) => {
+      if (toolRef.current !== "view") return;
+      const activeGesture =
+        panningRef.current ||
+        backdropPressRef.current !== null ||
+        activeTouchPointersRef.current.has(event.pointerId);
+      if (!activeGesture && !isBrowseStageTarget(event.target)) return;
+      handleCanvasPointerMove(event as unknown as ReactPointerEvent<HTMLCanvasElement>);
+    };
+    const onPointerEnd = (event: PointerEvent) => {
+      if (toolRef.current !== "view") return;
+      const activeGesture =
+        panningRef.current ||
+        backdropPressRef.current !== null ||
+        activeTouchPointersRef.current.has(event.pointerId);
+      if (!activeGesture && !isBrowseStageTarget(event.target)) return;
+      finishCanvasStroke(event as unknown as ReactPointerEvent<HTMLCanvasElement>);
+    };
+    const onDoubleClick = (event: MouseEvent) => {
+      if (toolRef.current !== "view" || !isBrowseStageTarget(event.target)) return;
+      handleCanvasDoubleClick(event as unknown as ReactMouseEvent<HTMLCanvasElement>);
+    };
+    dialog.addEventListener("mousedown", onMouseDown);
+    dialog.addEventListener("pointerdown", onPointerDown);
+    dialog.addEventListener("pointermove", onPointerMove);
+    dialog.addEventListener("pointerup", onPointerEnd);
+    dialog.addEventListener("pointercancel", onPointerEnd);
+    dialog.addEventListener("dblclick", onDoubleClick);
+    return () => {
+      dialog.removeEventListener("mousedown", onMouseDown);
+      dialog.removeEventListener("pointerdown", onPointerDown);
+      dialog.removeEventListener("pointermove", onPointerMove);
+      dialog.removeEventListener("pointerup", onPointerEnd);
+      dialog.removeEventListener("pointercancel", onPointerEnd);
+      dialog.removeEventListener("dblclick", onDoubleClick);
+    };
+  }, [
+    dialogRef,
+    finishCanvasStroke,
+    handleCanvasDoubleClick,
+    handleCanvasPointerDown,
+    handleCanvasPointerMove,
+    isBrowseStageTarget,
+    toolRef,
+  ]);
 
   return {
     handleCanvasPointerDown,

@@ -13,6 +13,7 @@ import {
   interpolateMosaicPoints,
   nextAnnotationNumber,
   resolveImageAnnotatorLabels,
+  registerUnifiedBlobDownloadHandler,
   routeAnnotatedFileToComposer,
   scaleAnnotationItem,
   scaleStrokeWidth,
@@ -21,6 +22,7 @@ import {
 import { layoutTextAnnotation } from "../src/image-annotator-core.ts";
 import {
   ExportCancelledError,
+  downloadPngBlob,
   exportCompositePng,
   isPreOptimizedImageFile,
   markPreOptimizedImageFile,
@@ -344,11 +346,31 @@ describe("image-annotator core helpers", () => {
     expect(buildAnnotatedFilename("   ", fixed)).toBe("annotated-20260412080910.png");
   });
 
+  it("propagates saveExportedBlob outcomes through downloadPngBlob", async () => {
+    const pngBlob = new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" });
+    for (const expected of ["saved", "cancelled", "pending_user_action"] as const) {
+      const unreg = registerUnifiedBlobDownloadHandler(async () => expected);
+      try {
+        await expect(downloadPngBlob(pngBlob, "annotated.png", document)).resolves.toBe(expected);
+      } finally {
+        unreg();
+      }
+    }
+    const unregVoid = registerUnifiedBlobDownloadHandler(async () => {});
+    try {
+      await expect(downloadPngBlob(pngBlob, "annotated.png", document)).resolves.toBe("saved");
+    } finally {
+      unregVoid();
+    }
+  });
+
   it("merges partial annotator labels onto English defaults", () => {
     const resolved = resolveImageAnnotatorLabels({ insert: "插入输入框", replace: "替换原图" });
     expect(resolved.insert).toBe("插入输入框");
     expect(resolved.replace).toBe("替换原图");
     expect(resolved.rect).toBe(DEFAULT_IMAGE_ANNOTATOR_LABELS.rect);
+    expect(resolved.more).toBe("More tools");
+    expect(resolveImageAnnotatorLabels({ more: "更多工具" }).more).toBe("更多工具");
   });
 
   it("densifies mosaic stroke segments without leaving unpixelated gaps and keeps single-click stamps", () => {
@@ -728,8 +750,9 @@ describe("ImageLightbox inline annotation integration", () => {
       const dialog = shadowRoot.querySelector<HTMLElement>('[role="dialog"]');
       expect(dialog).not.toBeNull();
       const buttons = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button"));
-      expect(buttons.length).toBe(3);
-      // Focus the middle button inside Shadow DOM: Tab must NOT wrap back to first button.
+      // Download, Copy, Close, Previous, Next
+      expect(buttons.length).toBe(5);
+      // Focus a middle button inside Shadow DOM: Tab must NOT wrap back to first button.
       buttons[1]!.focus();
       expect(shadowRoot.activeElement).toBe(buttons[1]);
       const tabEvent = new KeyboardEvent("keydown", {
@@ -753,7 +776,7 @@ describe("ImageLightbox inline annotation integration", () => {
         document.dispatchEvent(shiftTabEvent);
       });
       expect(shiftTabEvent.defaultPrevented).toBe(true);
-      expect(shadowRoot.activeElement).toBe(buttons[2]);
+      expect(shadowRoot.activeElement).toBe(buttons[4]);
 
       // Focusing a text annotator editor inside Shadow DOM prevents mask mousedown from closing.
       const editor = document.createElement("textarea");

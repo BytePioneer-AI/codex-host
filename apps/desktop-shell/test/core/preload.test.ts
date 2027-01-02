@@ -946,4 +946,46 @@ describe("preload main-world bridge contract", () => {
       matchesAny(noDragSelectors, doc.querySelector("header[data-window-drag][tabindex='-1']")),
     ).toBe(false);
   });
+
+  it("allows native contextmenu events on images while keeping macOS blank-area page menu suppression", () => {
+    const dom = new JSDOM(
+      '<!doctype html><html><body><div id="blank"></div><img id="preview" src="blob:http://127.0.0.1:4400/img" /></body></html>',
+      { url: "http://127.0.0.1:4400/?session=s1" },
+    );
+    const win = dom.window as unknown as MainWorldWindow;
+    const fake = createFakeTransport();
+
+    installMainWorldBridge(
+      win,
+      dom.window.document,
+      fake.transport,
+      createConfig({ isMacos: true, isWindows: false }),
+    );
+
+    const { MouseEvent } = dom.window as Window & typeof globalThis;
+    const img = dom.window.document.getElementById("preview")!;
+    const imgEvent = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 40,
+      clientY: 60,
+    });
+    img.dispatchEvent(imgEvent);
+    expect(imgEvent.defaultPrevented).toBe(false);
+    expect(fake.invokeCalls.some((call) => call.command === "show_page_menu")).toBe(false);
+
+    const blank = dom.window.document.getElementById("blank")!;
+    const blankEvent = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 80,
+      clientY: 90,
+    });
+    blank.dispatchEvent(blankEvent);
+    expect(blankEvent.defaultPrevented).toBe(true);
+    expect(fake.invokeCalls).toContainEqual({
+      command: "show_page_menu",
+      args: { x: 80, y: 90 },
+    });
+  });
 });

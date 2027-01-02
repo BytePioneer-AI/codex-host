@@ -44,6 +44,7 @@ import {
   type ImageCompareItem,
   type ImageCompareMode,
   type ImageCompareStageLabels,
+  type ImageLightboxLabels,
   type MenuItem,
   type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -75,6 +76,7 @@ export interface DecisionCardLabels {
   readonly imageLoadFailed: string;
   readonly zoomDialogTitle: string;
   readonly close: string;
+  readonly lightbox?: Omit<ImageLightboxLabels, "dialog" | "close" | "annotator"> | undefined;
   readonly previousOption: string;
   readonly nextOption: string;
   readonly stage: ImageCompareStageLabels;
@@ -896,7 +898,11 @@ export function DecisionCardBody({
           open
           src={buildUiCardAssetUrl(zoomedOption.preview.assetId, hostId)}
           alt={zoomedOption.preview.alt || zoomedOption.label}
-          labels={{ dialog: labels.zoomDialogTitle, close: labels.close }}
+          labels={{
+            ...labels.lightbox,
+            dialog: labels.zoomDialogTitle,
+            close: labels.close,
+          }}
           navigation={lightboxNav}
           onClose={() => setZoomedItemId(null)}
         />

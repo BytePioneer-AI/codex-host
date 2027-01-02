@@ -2,20 +2,51 @@ import type { ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { parseContentLength } from "./http-content-length.ts";
+import { IMAGE_PREVIEW_HEADER, IMAGE_PREVIEW_THUMBNAIL_VALUE } from "./image-preview-thumbnail.ts";
 import { RpcError } from "./transport.ts";
 import { inspectImageHeader, WEB_IMAGE_LIMITS } from "./web-images.ts";
+
+export type PeerImagePreviewKind = typeof IMAGE_PREVIEW_THUMBNAIL_VALUE;
+
+export const PEER_IMAGE_ORIGINAL_DIMENSIONS_HEADER = "X-CodexHost-Image-Original-Dimensions";
+
+/** Accept only bounded original dimensions that could contain the decoded preview. */
+export function peerImageOriginalDimensions(
+  value: string | null,
+  preview: { width: number; height: number },
+): { width: number; height: number } | undefined {
+  const match = /^([1-9]\d{0,7})x([1-9]\d{0,7})$/u.exec(value ?? "");
+  if (!match) return undefined;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  if (
+    width < preview.width ||
+    height < preview.height ||
+    width * height > WEB_IMAGE_LIMITS.maxImagePixels
+  ) {
+    return undefined;
+  }
+  return { width, height };
+}
 
 export const PEER_IMAGE_SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "Content-Security-Policy": "sandbox; default-src 'none'",
 } as const;
 
-export function peerImageCacheHeaders(etag?: string) {
+export function peerImagePreviewHeader(value: string | null): PeerImagePreviewKind | undefined {
+  return value?.trim().toLowerCase() === IMAGE_PREVIEW_THUMBNAIL_VALUE
+    ? IMAGE_PREVIEW_THUMBNAIL_VALUE
+    : undefined;
+}
+
+export function peerImageCacheHeaders(etag?: string, preview?: PeerImagePreviewKind) {
   return {
     ...PEER_IMAGE_SECURITY_HEADERS,
     "Cache-Control": "private, max-age=300, must-revalidate",
     Vary: "Authorization, Cookie",
     ...(etag === undefined ? {} : { ETag: etag }),
+    ...(preview === undefined ? {} : { [IMAGE_PREVIEW_HEADER]: preview }),
   };
 }
 
@@ -76,6 +107,7 @@ export async function servePeerImageBody(
   response: ServerResponse,
   etag: string | undefined,
   length: number | undefined,
+  preview?: PeerImagePreviewKind,
 ): Promise<void> {
   // Keep the bounded full read for older/chunked Peers, encoded bodies and formats with long headers.
   const encoding = upstream.headers.get("content-encoding")?.toLowerCase();
@@ -106,7 +138,7 @@ export async function servePeerImageBody(
       }
       if (response.destroyed) return;
       response.writeHead(200, {
-        ...peerImageCacheHeaders(etag),
+        ...peerImageCacheHeaders(etag, preview),
         "Content-Type": mediaType,
         "Content-Length": String(length),
       });
@@ -122,7 +154,7 @@ export async function servePeerImageBody(
     const { mediaType } = inspectImageHeader(bytes);
     if (response.destroyed) return;
     response.writeHead(200, {
-      ...peerImageCacheHeaders(etag),
+      ...peerImageCacheHeaders(etag, preview),
       "Content-Type": mediaType,
       "Content-Length": String(bytes.length),
     });

@@ -334,6 +334,17 @@ export async function packReleaseWebShared(options: {
     external: ["node-pty"],
     logLevel: "warning",
   });
+  await build({
+    entryPoints: [join(root, "packages/web-server/src/image-thumbnail-worker.ts")],
+    outfile: join(modules, "image-thumbnail-worker.mjs"),
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    target: "node22",
+    minify: true,
+    banner: { js: RELEASE_ESM_BANNER },
+    logLevel: "warning",
+  });
 
   const pty = join(root, "node_modules/node-pty");
   for (const file of ["package.json", "LICENSE", "lib"]) {
@@ -355,6 +366,8 @@ export async function packReleaseWebShared(options: {
     ["apps/web-ui/LICENSE", "DSH-MIT.txt"],
     ["apps/web-ui/THIRD_PARTY_NOTICES.md", "DSH-THIRD_PARTY_NOTICES.md"],
     ["node_modules/image-size/LICENSE", "image-size-MIT.txt"],
+    ["node_modules/jpeg-js/LICENSE", "jpeg-js-BSD-3-Clause.txt"],
+    ["node_modules/pngjs/LICENSE", "pngjs-MIT.txt"],
     ["node_modules/js-yaml/LICENSE", "js-yaml-MIT.txt"],
     ["node_modules/import-meta-resolve/license", "import-meta-resolve-MIT.txt"],
     ["node_modules/sucrase/LICENSE", "sucrase-MIT.txt"],

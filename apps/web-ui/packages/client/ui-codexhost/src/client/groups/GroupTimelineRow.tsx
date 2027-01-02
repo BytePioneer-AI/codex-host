@@ -516,7 +516,9 @@ const HttpGroupAttachmentImage = memo(function HttpGroupAttachmentImage({
     enabled: controlledEligible,
     scopeKey: roomId,
     displayWidthPx: 220,
-    maxLongEdgePx: 480,
+    maxLongEdgePx: 768,
+    knownWidth: item.width,
+    knownHeight: item.height,
   });
   const useThumbnail =
     controlledEligible && preview.url !== undefined && thumbnailFailedSrc !== preview.url;
@@ -555,7 +557,8 @@ const HttpGroupAttachmentImage = memo(function HttpGroupAttachmentImage({
         onLoad={onImageLoad}
         onError={() => {
           if (useThumbnail && preview.url !== undefined) {
-            setThumbnailFailedSrc(preview.url);
+            const retried = preview.retry();
+            setThumbnailFailedSrc(retried ? null : preview.url);
           }
         }}
       />

@@ -24,6 +24,12 @@ import type {
   SessionRequestId,
 } from "../../types.ts";
 import type { PendingSubmissionAttachment, SessionSnapshot } from "./snapshot.ts";
+import type {
+  ReadSessionAttachmentOptions,
+  ReadSessionAttachmentValue,
+} from "../sessions/attachment-http.ts";
+
+export type { ReadSessionAttachmentOptions, ReadSessionAttachmentValue };
 
 /**
  * Why a local submission echo left the snapshot: `observed` when its durable
@@ -122,11 +128,13 @@ export interface ISession {
   /**
    * Resolve one durable image referenced by this session.
    * @param attachmentId - opaque id found in the folded session log.
+   * @param options - optional AbortSignal, preview thumbnail request, or conditional ETag.
    * @returns the authenticated reference and decoded bytes.
    */
   readAttachment(
     attachmentId: AttachmentIdType,
-  ): Promise<RemoteResult<{ attachment: ImageAttachmentRef; data: Uint8Array }>>;
+    options?: ReadSessionAttachmentOptions,
+  ): Promise<RemoteResult<ReadSessionAttachmentValue>>;
   /**
    * Apply one edit, remove, or Steer action to a still-pending queue occurrence.
    * @param itemId - agent-owned inbox occurrence identity.

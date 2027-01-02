@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
+import { Button } from "./Button.tsx";
 import { usePortalContainer } from "./PortalContainer.tsx";
 import { focusWithoutRing } from "./focus.ts";
 import {
@@ -16,6 +17,13 @@ import {
   type ImageLightboxAnnotateProps,
 } from "./image-annotator-core.ts";
 import { computeWheelZoom, normalizeWheelDelta } from "./image-viewport-math.ts";
+import {
+  acquireControlledOriginalImage,
+  createAbortError,
+  isAbortError,
+  isControlledSameOriginImageUrl,
+  type ControlledOriginalImageLease,
+} from "./image-downsample/index.ts";
 import { useBackDismiss } from "./useModalLayer.ts";
 import { useLightboxImage } from "./useLightboxImage.ts";
 import { usePresenceExit } from "./usePresenceExit.ts";
@@ -29,8 +37,28 @@ export interface ImageLightboxLabels {
   dialog: string;
   /** Accessible label of the close control. */
   close: string;
+  /** Error and retry labels shared with the gallery. */
+  failed?: string | undefined;
+  retry?: string | undefined;
   /** Optional localized strings for the inline image annotator toolbar. */
   annotator?: Partial<ImageAnnotatorLabels> | undefined;
+}
+
+export function ImageLightboxRetry({
+  labels,
+  onRetry,
+}: {
+  labels: ImageLightboxLabels;
+  onRetry: () => void;
+}) {
+  return (
+    <div className={css.fallbackCard}>
+      <span role="status">{labels.failed ?? "Image preview unavailable"}</span>
+      <Button variant="outline" onClick={onRetry}>
+        {labels.retry ?? "Retry"}
+      </Button>
+    </div>
+  );
 }
 
 /** Optional multi-image gallery navigation controls rendered inside the lightbox. */
@@ -440,13 +468,79 @@ export function ImageLightbox({
   const snapshot = activeOpen
     ? { src, thumbnailSrc, alt, labels, annotate, navigation, fallback }
     : lastSnapshotRef.current;
+  const rawOriginalSrc = mounted ? (snapshot?.src ?? "") : "";
+  const controlledOriginalEligible =
+    rawOriginalSrc !== "" &&
+    typeof fetch === "function" &&
+    typeof URL.createObjectURL === "function" &&
+    isControlledSameOriginImageUrl(rawOriginalSrc);
+  const [attempt, setAttempt] = useState(0);
+  const [controlledOriginal, setControlledOriginal] = useState<{
+    readonly forSrc: string;
+    readonly url: string | null;
+  } | null>(null);
+  const controlledLease = useRef<ControlledOriginalImageLease | null>(null);
+  const onImageErrorRef = useRef(onImageError);
+  onImageErrorRef.current = onImageError;
+
+  // Keep a completed original through the exit animation. A slide switch or
+  // the end of the animation changes rawOriginalSrc and releases the lease.
+  useEffect(() => {
+    setControlledOriginal(null);
+    return () => {
+      controlledLease.current?.release();
+      controlledLease.current = null;
+    };
+  }, [rawOriginalSrc]);
+
+  useEffect(() => {
+    if (!activeOpen || !controlledOriginalEligible || controlledLease.current !== null) return;
+    const controller = new AbortController();
+    const onVisibilityChange = () => {
+      if (!document.hidden || controller.signal.aborted) return;
+      controller.abort(createAbortError());
+      setControlledOriginal({ forSrc: rawOriginalSrc, url: null });
+    };
+    if (document.hidden) {
+      onVisibilityChange();
+      return;
+    }
+    setControlledOriginal(null);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    void acquireControlledOriginalImage(rawOriginalSrc, { signal: controller.signal }).then(
+      (lease) => {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+        if (controller.signal.aborted) {
+          lease.release();
+          return;
+        }
+        controlledLease.current = lease;
+        setControlledOriginal({ forSrc: rawOriginalSrc, url: lease.url });
+      },
+      (error: unknown) => {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+        if (controller.signal.aborted || isAbortError(error)) return;
+        if (onImageErrorRef.current) onImageErrorRef.current();
+        else setControlledOriginal({ forSrc: rawOriginalSrc, url: null });
+      },
+    );
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      controller.abort(createAbortError());
+    };
+  }, [activeOpen, controlledOriginalEligible, rawOriginalSrc, attempt]);
+
+  const controlledUrl =
+    controlledOriginal?.forSrc === rawOriginalSrc ? controlledOriginal.url : undefined;
+  const effectiveOriginalSrc = controlledOriginalEligible ? (controlledUrl ?? "") : rawOriginalSrc;
   const original = useLightboxImage(
-    mounted ? (snapshot?.src ?? "") : "",
+    effectiveOriginalSrc,
     false,
     leaving ? undefined : onImageError,
   );
-  const progressive = snapshot?.fallback !== undefined || !!snapshot?.thumbnailSrc;
-  const showOriginal = !!snapshot?.src && (!progressive || original.ready);
+  const progressive =
+    snapshot?.fallback !== undefined || !!snapshot?.thumbnailSrc || controlledOriginalEligible;
+  const showOriginal = !!effectiveOriginalSrc && (!progressive || original.ready);
   const preview = useLightboxImage(mounted ? (snapshot?.thumbnailSrc ?? "") : "", true);
   const hasImage = showOriginal || (!!preview.props.src && preview.ready);
   const annotatable = snapshot?.annotate !== undefined && showOriginal;
@@ -609,9 +703,9 @@ export function ImageLightbox({
         }}
       />
       <div className={css.frame} ref={frameRef} hidden={!hasImage}>
-        {snapshot.src !== "" && (
+        {effectiveOriginalSrc !== "" && (
           <img
-            key={snapshot.src}
+            key={effectiveOriginalSrc}
             {...original.props}
             style={preview.fitStyle}
             className={css.image}
@@ -637,7 +731,7 @@ export function ImageLightbox({
           key={activeOverlayKey}
           imageRef={original.props.ref}
           dialogRef={viewRef}
-          src={snapshot.src}
+          src={effectiveOriginalSrc}
           fileName={snapshot.annotate.fileName ?? snapshot.alt}
           labels={snapshot.labels.annotator}
           hasNavigation={nav !== undefined}
@@ -657,8 +751,14 @@ export function ImageLightbox({
           }}
         />
       )}
-      {!hasImage && snapshot.fallback !== undefined && (
-        <div className={css.fallback}>{snapshot.fallback}</div>
+      {!hasImage && (controlledUrl === null || snapshot.fallback !== undefined) && (
+        <div className={css.fallback}>
+          {controlledUrl === null ? (
+            <ImageLightboxRetry labels={snapshot.labels} onRetry={() => setAttempt((n) => n + 1)} />
+          ) : (
+            snapshot.fallback
+          )}
+        </div>
       )}
       {annotatable && !annotatorActive && (
         <button

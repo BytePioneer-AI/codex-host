@@ -46,6 +46,7 @@ import { GroupTimelineRow } from "../src/client/groups/GroupTimelineRow.tsx";
 import {
   clearControlledImageThumbnailCache,
   resetControlledImageViewportObservers,
+  sharedPersistentThumbnailStore,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { AgentMessageMarkdown } from "../src/client/groups/GroupMessageMarkdown.tsx";
 import { resolveHarnessDefaultModelLabel } from "../src/client/groups/GroupEditorModal.tsx";
@@ -2085,6 +2086,27 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       } else {
         delete (document as { baseURI?: unknown }).baseURI;
       }
+    }
+  });
+
+  it("clears group attachment previews and persisted thumbnail bytes on codexhost:sign-out", async () => {
+    const origCreate = URL.createObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:signout-preview");
+    const clearStore = vi
+      .spyOn(sharedPersistentThumbnailStore, "clear")
+      .mockResolvedValue(undefined);
+    setGroupRpcTransport((() =>
+      Promise.resolve({ mediaType: "image/png", dataBase64: "iVBORw==", bytes: 4 })) as never);
+    try {
+      const source = { roomId: "room-signout", attachmentId: "web-image:signout.png" } as const;
+      await loadGroupAttachmentImage(source);
+      expect(getGroupAttachmentImageCacheStats().entries).toBe(1);
+
+      window.dispatchEvent(new Event("codexhost:sign-out"));
+      expect(getGroupAttachmentImageCacheStats().entries).toBe(0);
+      expect(clearStore).toHaveBeenCalledTimes(1);
+    } finally {
+      URL.createObjectURL = origCreate;
     }
   });
 });

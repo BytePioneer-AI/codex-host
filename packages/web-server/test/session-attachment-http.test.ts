@@ -34,6 +34,7 @@ import { startServer } from "./support/server.ts";
 
 const PNG_BYTES = Buffer.from(PNG, "base64");
 const NON_ASCII_FILENAME = '屏幕截图 🚀 "quote".png';
+const NON_ASCII_DISK_FILENAME = NON_ASCII_FILENAME.replaceAll('"', "");
 
 function createLocalView(attachments: ChAttachments, id: string, input: unknown[]) {
   const host = new FakeChHost();
@@ -58,7 +59,7 @@ it("shared reader returns raw local bytes matching legacy RPC base64 for history
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const attachments = new ChAttachments(new WebImages(new DataDir(join(root, "web"))));
 
-  const userPath = join(root, NON_ASCII_FILENAME);
+  const userPath = join(root, NON_ASCII_DISK_FILENAME);
   const viewPath = join(root, "viewed.png");
   const queuedPath = join(root, "queued.png");
   writeFileSync(userPath, PNG_BYTES);
@@ -156,6 +157,7 @@ it("shared reader and HTTP handler stream remote peer /api/peer/v1/file bytes di
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   let peerFileRequests = 0;
+  let peerDenial: { readonly status: number; readonly body?: string } | undefined;
   const remoteFilePath = `/remote/workspace/${NON_ASCII_FILENAME}`;
   const peerServer = createServer((req, res) => {
     const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -163,6 +165,12 @@ it("shared reader and HTTP handler stream remote peer /api/peer/v1/file bytes di
       peerFileRequests += 1;
       assert.equal(parsed.searchParams.get("threadId"), "remote-thread-1");
       assert.equal(parsed.searchParams.get("path"), remoteFilePath);
+      if (peerDenial) {
+        res
+          .writeHead(peerDenial.status, { "content-type": "application/json" })
+          .end(peerDenial.body);
+        return;
+      }
       res.writeHead(200, {
         "content-type": "image/png",
         "content-length": String(PNG_BYTES.byteLength),
@@ -298,6 +306,35 @@ it("shared reader and HTTP handler stream remote peer /api/peer/v1/file bytes di
   assert.equal(decodedMeta.bytes, PNG_BYTES.byteLength);
   assert.deepEqual(Buffer.from(await okRes.arrayBuffer()), PNG_BYTES);
 
+  // A current user's remote credentials can be revoked even with a previously valid ETag.
+  const previousEtag = okRes.headers.get("etag");
+  assert.ok(previousEtag);
+  for (const failure of [
+    { status: 401, code: "remote/auth-error" },
+    { status: 403, code: "remote/auth-error" },
+    {
+      status: 403,
+      body: JSON.stringify({ error: { message: "Access denied" } }),
+      code: "remote/request-failed",
+    },
+  ]) {
+    peerDenial = failure;
+    const response = await fetch(okUrl, {
+      headers: { origin: baseUrl, "if-none-match": previousEtag },
+    });
+    assert.equal(response.status, failure.status);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.equal(response.headers.get("etag"), null);
+    assert.deepEqual(await response.json(), {
+      error: {
+        code: failure.code,
+        message: failure.body ? "Access denied" : "Remote peer rejected the access token",
+        details: { httpStatus: failure.status },
+      },
+    });
+  }
+  peerDenial = undefined;
+
   // Unauthorized attachment ID must never return 304 even with If-None-Match: *.
   const deniedUrl = new URL(SESSION_ATTACHMENT_HTTP_PATH, baseUrl);
   deniedUrl.searchParams.set("sessionId", "web-remote:peer-1:remote-thread-1");
@@ -318,7 +355,7 @@ it("/api/session-attachment enforces auth, same-origin, param whitelist, 304 ord
   const root = mkdtempSync(join(tmpdir(), "session-attachment-http-e2e-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
-  const imageFilePath = join(root, NON_ASCII_FILENAME);
+  const imageFilePath = join(root, NON_ASCII_DISK_FILENAME);
   writeFileSync(imageFilePath, PNG_BYTES);
   const content = nativeImageInput(imageFilePath, "Non-ASCII screenshot", NON_ASCII_FILENAME);
   const desktopThread = host.add("desktop", "/project");

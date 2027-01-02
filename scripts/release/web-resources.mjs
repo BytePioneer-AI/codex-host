@@ -9,6 +9,7 @@ export function expectedWebPaths(target) {
     "app/web/client-runtime-versions.json",
     "app/web-modules/server.mjs",
     "app/web-modules/subprocess-runner.mjs",
+    "app/web-modules/image-thumbnail-worker.mjs",
     "app/web-modules/office-engines.json",
     "app/web-modules/node_modules/@deepseek-ai/libreoffice-kit/package.json",
     "app/web-modules/node_modules/koffi/package.json",

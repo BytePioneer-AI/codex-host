@@ -4,9 +4,12 @@ import type {
   MessageImageLoader,
   OriginalImageLease,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import { IconRefreshOutlineRegular, StateDot } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
+  IconRefreshOutlineRegular,
   ImageLightbox,
+  StateDot,
+  createAbortError,
+  isAbortError,
   routeAnnotatedFileToComposer,
   useImageLightboxGallery,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -181,14 +184,29 @@ export function MessageImage({
   const [natural, setNatural] = useState<{ width: number; height: number }>();
   const [open, setOpen] = useState(false);
   const [originalSrc, setOriginalSrc] = useState<string | null>(null);
+  const [documentHidden, setDocumentHidden] = useState<boolean>(
+    () => typeof document !== "undefined" && document.hidden === true,
+  );
   const originalReadyPromiseRef = useRef<Promise<string | null> | null>(null);
   const ensureOriginalReady = useCallback(
     () => originalReadyPromiseRef.current ?? Promise.resolve(null),
     [],
   );
+
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+    const onVisibilityChange = () => {
+      // Keep a displayed lease across tab switches, including no-store images.
+      if (!document.hidden || !previewLeaseRef.current) setDocumentHidden(document.hidden);
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, []);
+
   // Retry re-arms the one load effect below, so every attempt — first load or
   // retry — runs under the same liveness guard and the same reset.
   const [attempt, setAttempt] = useState(0);
+  const autoRetriedForRef = useRef<string | null>(null);
   const [retry, setRetry] = useState<{
     id: ImageAttachmentRef["attachmentId"];
     cached: string | undefined;
@@ -326,6 +344,11 @@ export function MessageImage({
       }
     }
 
+    if (documentHidden || (typeof document !== "undefined" && document.hidden)) {
+      setDocumentHidden(true);
+      return;
+    }
+
     if (!nearViewport && attempt === 0) {
       setError(null);
       setNatural(undefined);
@@ -338,19 +361,21 @@ export function MessageImage({
     setLoaded(null);
 
     if (typeof thumbnailLoad.acquireLease === "function") {
+      const controller = new AbortController();
       void thumbnailLoad
-        .acquireLease(attachment)
+        .acquireLease(attachment, { signal: controller.signal })
         .then((lease) => {
-          if (!live) {
+          if (!live || controller.signal.aborted) {
             lease.release();
             return;
           }
           attachLease(lease);
         })
         .catch((error: unknown) => {
-          if (!live) return;
-          if (retryLoad && error instanceof Error && error.name === "AbortError") {
-            setRetry((current) => (current?.once === retryLoad ? undefined : current));
+          if (!live || controller.signal.aborted || isAbortError(error)) {
+            if (retryLoad && isAbortError(error)) {
+              setRetry((current) => (current?.once === retryLoad ? undefined : current));
+            }
             return;
           }
           const reason =
@@ -365,18 +390,21 @@ export function MessageImage({
         });
       return () => {
         live = false;
+        controller.abort(createAbortError());
         releaseHeldLease();
       };
     }
 
-    void thumbnailLoad(attachment)
+    const controller = new AbortController();
+    void thumbnailLoad(attachment, { signal: controller.signal })
       .then((url) => {
-        if (live) setLoaded(url);
+        if (live && !controller.signal.aborted) setLoaded(url);
       })
       .catch((error: unknown) => {
-        if (!live) return;
-        if (retryLoad && error instanceof Error && error.name === "AbortError") {
-          setRetry((current) => (current?.once === retryLoad ? undefined : current));
+        if (!live || controller.signal.aborted || isAbortError(error)) {
+          if (retryLoad && isAbortError(error)) {
+            setRetry((current) => (current?.once === retryLoad ? undefined : current));
+          }
           return;
         }
         const reason =
@@ -391,22 +419,26 @@ export function MessageImage({
       });
     return () => {
       live = false;
+      controller.abort(createAbortError());
     };
-  }, [attachment, thumbnailLoad, attempt, nearViewport, retryLoad]);
+  }, [attachment, thumbnailLoad, attempt, nearViewport, retryLoad, documentHidden]);
 
   useEffect(() => {
-    if (!open || attachment === undefined || typeof load.loadOriginal !== "function") {
-      setOriginalSrc(null);
-      originalReadyPromiseRef.current = null;
-      return;
-    }
-    let active = true;
-    let lease: OriginalImageLease | null = null;
     setOriginalSrc(null);
-    const pendingOriginal = load
-      .loadOriginal(attachment)
+    if (!open || !attachment || !load.loadOriginal || document.hidden) return;
+    const controller = new AbortController();
+    let lease: OriginalImageLease | undefined;
+    const onVisibilityChange = () => {
+      if (document.hidden && !lease) {
+        controller.abort(createAbortError());
+        originalReadyPromiseRef.current = null;
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    originalReadyPromiseRef.current = load
+      .loadOriginal(attachment, { signal: controller.signal })
       .then((resolved) => {
-        if (!active) {
+        if (controller.signal.aborted) {
           resolved.release();
           return null;
         }
@@ -414,20 +446,12 @@ export function MessageImage({
         setOriginalSrc(resolved.url);
         return resolved.url;
       })
-      .catch(() => {
-        // Retain the loaded thumbnail inside the lightbox if original fetch fails.
-        return null;
-      });
-    originalReadyPromiseRef.current = pendingOriginal;
-    void pendingOriginal;
+      .catch(() => null); // Keep the displayed thumbnail.
     return () => {
-      active = false;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      controller.abort(createAbortError());
       originalReadyPromiseRef.current = null;
-      setOriginalSrc(null);
-      if (lease !== null) {
-        lease.release();
-        lease = null;
-      }
+      lease?.release();
     };
   }, [open, attachment, load]);
 
@@ -514,7 +538,7 @@ export function MessageImage({
                   fileName: label,
                   loadOriginal:
                     attachment !== undefined && typeof load.loadOriginal === "function"
-                      ? () => load.loadOriginal!(attachment)
+                      ? (options) => load.loadOriginal!(attachment, options)
                       : undefined,
                   returnFocusTarget: frameRef.current,
                 },
@@ -553,6 +577,15 @@ export function MessageImage({
             }}
             onError={(event) => {
               if (imgRef.current !== event.currentTarget) return;
+              if (attachment && load.invalidate) {
+                load.invalidate(attachment);
+                // Even a validated Blob can fail to decode. Retry only this attachment once.
+                if (autoRetriedForRef.current !== attachment.attachmentId) {
+                  autoRetriedForRef.current = attachment.attachmentId;
+                  request();
+                  return;
+                }
+              }
               setError("unavailable");
             }}
             style={fit === undefined ? undefined : { objectPosition: fit.objectPosition }}

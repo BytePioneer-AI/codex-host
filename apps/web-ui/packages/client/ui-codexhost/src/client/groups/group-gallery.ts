@@ -58,8 +58,9 @@ export interface CollectGroupGalleryOptions {
 /** Lease a full-resolution RPC-backed Group Chat original image for lightbox viewing. */
 export function leaseGroupAttachmentImage(
   source: GroupAttachmentImageSource,
+  options?: { readonly signal?: AbortSignal | undefined },
 ): Promise<LightboxOriginalLease> {
-  return loadGroupAttachmentOriginalImage(source);
+  return loadGroupAttachmentOriginalImage(source, options);
 }
 
 function resolveAttachmentRpcSource(
@@ -105,7 +106,7 @@ function entryForGroupAttachment(
       alt: item.name,
       fileName: item.name,
       ...(isSafeGroupFilePath(item.path) ? { filePath: item.path } : {}),
-      loadOriginal: () => leaseGroupAttachmentImage(source),
+      loadOriginal: (options) => leaseGroupAttachmentImage(source, options),
     };
   }
   const url = isRemoteRoom
@@ -256,7 +257,7 @@ export function resolveGroupGalleryFileEntry(options: {
       alt: name,
       fileName: name,
       filePath: resolvedPath,
-      loadOriginal: () => leaseGroupAttachmentImage(rpcSource),
+      loadOriginal: (options) => leaseGroupAttachmentImage(rpcSource, options),
     };
   }
 

@@ -65,7 +65,11 @@ import {
   userCommandRequestId,
   type SubmissionReceipt,
 } from "./submission-events.ts";
-import { readSessionAttachment } from "./attachment-http.ts";
+import {
+  readSessionAttachment,
+  type ReadSessionAttachmentOptions,
+  type ReadSessionAttachmentValue,
+} from "./attachment-http.ts";
 
 /** Normalize non-RemoteFailure open/stream exceptions into RemoteError so UI enters openState = "error". */
 function toRemoteOpenFailure(error: unknown, fallbackMessage: string): RemoteFailure {
@@ -601,8 +605,9 @@ export class Session implements SessionFace {
    */
   async readAttachment(
     attachmentId: AttachmentIdType,
-  ): Promise<RemoteResult<{ attachment: ImageAttachmentRef; data: Uint8Array }>> {
-    return readSessionAttachment(this.remote, this.sessionId, attachmentId);
+    options?: ReadSessionAttachmentOptions,
+  ): Promise<RemoteResult<ReadSessionAttachmentValue>> {
+    return readSessionAttachment(this.remote, this.sessionId, attachmentId, options);
   }
 
   /** Load exactly the projected tool fragment referenced by this Session. */

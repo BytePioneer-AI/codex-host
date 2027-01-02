@@ -12,8 +12,10 @@ const MOBILE_MAX_CONCURRENT_DOWNLOADS = 2;
 const DEFAULT_MAX_CONCURRENT_DECODE_PIXELS = 12_000_000;
 const DEFAULT_MAX_QUEUED_RAW_BYTES = 16 * 1024 * 1024;
 const DEFAULT_RAW_BYTE_ESTIMATE = 256 * 1024;
-const MAX_THUMBNAIL_DPR = 2;
+const MAX_THUMBNAIL_DPR = 3;
 const MAX_INLINE_LONG_EDGE_PX = 1280;
+const THUMBNAIL_WEBP_QUALITY = 0.9;
+const THUMBNAIL_JPEG_QUALITY = 0.9;
 const DECODED_BYTES_PER_PIXEL = 4;
 const UNKNOWN_DIMENSION_DECODED_MULTIPLIER = 8;
 const ANIMATION_HEADER_SCAN_BYTES = 65_536;
@@ -30,7 +32,7 @@ export interface RawByteBudgetLease {
 }
 
 export interface ImageDownsampleOptions {
-  /** Logical CSS display width (px); multiplied by DPR (capped at 2x) unless `targetMaxEdgePx` is set. */
+  /** Logical CSS display width (px); multiplied by DPR (capped at 3x) unless `targetMaxEdgePx` is set. */
   readonly displayWidthPx?: number | undefined;
   /** Explicit physical pixel ceiling for the thumbnail's long edge. */
   readonly targetMaxEdgePx?: number | undefined;
@@ -155,7 +157,7 @@ export function currentDevicePixelRatio(): number {
     : 1;
 }
 
-/** Compute the physical target long edge from logical display width and DPR (capped at 2x). */
+/** Compute the physical target long edge from logical display width and DPR (capped at 3x). */
 export function computeThumbnailTargetMaxEdge(
   displayWidthPx: number,
   maxLongEdgePx = MAX_INLINE_LONG_EDGE_PX,
@@ -412,7 +414,7 @@ async function decodeBitmapForThumbnail(
   try {
     return await globalThis.createImageBitmap(originalBlob, {
       resizeWidth,
-      resizeQuality: "medium",
+      resizeQuality: "high",
     });
   } catch {
     return globalThis.createImageBitmap(originalBlob);
@@ -423,11 +425,25 @@ function mayHaveAlphaChannel(mediaType: string): boolean {
   return mediaType === "image/png" || mediaType === "image/webp" || mediaType === "image/avif";
 }
 
+function configureHighQualitySmoothing(
+  ctx2d: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
+): void {
+  if ("imageSmoothingEnabled" in ctx2d) {
+    ctx2d.imageSmoothingEnabled = true;
+  }
+  if ("imageSmoothingQuality" in ctx2d) {
+    ctx2d.imageSmoothingQuality = "high";
+  }
+}
+
 async function encodeOffscreenCanvas(canvas: OffscreenCanvas, mediaType: string): Promise<Blob> {
   const opaqueSource = mediaType === "image/jpeg";
   const alphaCapable = mayHaveAlphaChannel(mediaType);
   try {
-    const webp = await canvas.convertToBlob({ type: "image/webp" });
+    const webp = await canvas.convertToBlob({
+      type: "image/webp",
+      quality: THUMBNAIL_WEBP_QUALITY,
+    });
     if (webp.size > 0 && (webp.type === "image/webp" || webp.type === "")) {
       return webp;
     }
@@ -452,17 +468,24 @@ async function encodeOffscreenCanvas(canvas: OffscreenCanvas, mediaType: string)
   if (alphaCapable) {
     throw new Error("Alpha-capable thumbnail encoding failed; preserving original Blob");
   }
-  const jpeg = await canvas.convertToBlob({ type: "image/jpeg" });
+  const jpeg = await canvas.convertToBlob({
+    type: "image/jpeg",
+    quality: THUMBNAIL_JPEG_QUALITY,
+  });
   if (jpeg.size > 0 && (jpeg.type === "image/jpeg" || jpeg.type === "")) {
     return jpeg;
   }
   throw new Error("Thumbnail canvas conversion produced an unsupported Blob");
 }
 
-function htmlCanvasToBlob(canvas: HTMLCanvasElement, type: string): Promise<Blob | null> {
+function htmlCanvasToBlob(
+  canvas: HTMLCanvasElement,
+  type: string,
+  quality?: number,
+): Promise<Blob | null> {
   return new Promise<Blob | null>((resolve) => {
     try {
-      canvas.toBlob((blob) => resolve(blob), type);
+      canvas.toBlob((blob) => resolve(blob), type, quality);
     } catch {
       resolve(null);
     }
@@ -472,7 +495,7 @@ function htmlCanvasToBlob(canvas: HTMLCanvasElement, type: string): Promise<Blob
 async function encodeHtmlCanvas(canvas: HTMLCanvasElement, mediaType: string): Promise<Blob> {
   const opaqueSource = mediaType === "image/jpeg";
   const alphaCapable = mayHaveAlphaChannel(mediaType);
-  const webp = await htmlCanvasToBlob(canvas, "image/webp");
+  const webp = await htmlCanvasToBlob(canvas, "image/webp", THUMBNAIL_WEBP_QUALITY);
   if (webp !== null && webp.size > 0 && (webp.type === "image/webp" || webp.type === "")) {
     return webp;
   }
@@ -488,7 +511,7 @@ async function encodeHtmlCanvas(canvas: HTMLCanvasElement, mediaType: string): P
   if (alphaCapable) {
     throw new Error("Alpha-capable HTMLCanvasElement encoding failed; preserving original Blob");
   }
-  const jpeg = await htmlCanvasToBlob(canvas, "image/jpeg");
+  const jpeg = await htmlCanvasToBlob(canvas, "image/jpeg", THUMBNAIL_JPEG_QUALITY);
   if (jpeg !== null && jpeg.size > 0 && (jpeg.type === "image/jpeg" || jpeg.type === "")) {
     return jpeg;
   }
@@ -507,6 +530,7 @@ async function drawAndEncodeThumbnail(
     try {
       const ctx2d = canvas.getContext("2d");
       if (ctx2d === null) throw new Error("OffscreenCanvas 2d context unavailable");
+      configureHighQualitySmoothing(ctx2d);
       ctx2d.drawImage(bitmap, 0, 0, outWidth, outHeight);
       closeBitmap();
       return await encodeOffscreenCanvas(canvas, mediaType);
@@ -522,6 +546,7 @@ async function drawAndEncodeThumbnail(
     try {
       const ctx2d = canvas.getContext("2d");
       if (ctx2d === null) throw new Error("HTMLCanvasElement 2d context unavailable");
+      configureHighQualitySmoothing(ctx2d);
       ctx2d.drawImage(bitmap, 0, 0, outWidth, outHeight);
       closeBitmap();
       return await encodeHtmlCanvas(canvas, mediaType);

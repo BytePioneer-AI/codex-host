@@ -192,16 +192,33 @@ export interface HistoricalImageLease {
 }
 
 /** Durable image loader with optional synchronous cache reads, preview leases, and on-demand original lease. */
-export type MessageImageLoader = ((attachment: ImageAttachmentRef) => Promise<string>) & {
+export type MessageImageLoader = ((
+  attachment: ImageAttachmentRef,
+  options?: {
+    readonly signal?: AbortSignal | undefined;
+    readonly abortPolicy?: "grace" | "immediate" | undefined;
+  },
+) => Promise<string>) & {
   peek?: (attachment: ImageAttachmentRef) => string | undefined;
   peekLease?: (attachment: ImageAttachmentRef) => HistoricalImageLease | undefined;
-  acquireLease?: (attachment: ImageAttachmentRef) => Promise<HistoricalImageLease>;
+  acquireLease?: (
+    attachment: ImageAttachmentRef,
+    options?: {
+      readonly signal?: AbortSignal | undefined;
+      readonly abortPolicy?: "grace" | "immediate" | undefined;
+    },
+  ) => Promise<HistoricalImageLease>;
   /** Revalidate the image reference after the user explicitly retries a failed thumbnail. */
   reload?: (attachment: ImageAttachmentRef) => Promise<string>;
+  /** Purge a broken cached preview entry from memory and persistent storage. */
+  invalidate?: (attachment: ImageAttachmentRef) => void;
   dimensions?: (
     attachment: ImageAttachmentRef,
   ) => { readonly width: number; readonly height: number } | undefined;
-  loadOriginal?: (attachment: ImageAttachmentRef) => Promise<OriginalImageLease>;
+  loadOriginal?: (
+    attachment: ImageAttachmentRef,
+    options?: { readonly signal?: AbortSignal | undefined },
+  ) => Promise<OriginalImageLease>;
 };
 
 /** Message image group handed to the optional attachment presentation plugin. */

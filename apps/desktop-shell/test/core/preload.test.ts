@@ -962,8 +962,9 @@ describe("preload main-world bridge contract", () => {
       createConfig({ isMacos: true, isWindows: false }),
     );
 
+    const { MouseEvent } = dom.window as Window & typeof globalThis;
     const img = dom.window.document.getElementById("preview")!;
-    const imgEvent = new dom.window.MouseEvent("contextmenu", {
+    const imgEvent = new MouseEvent("contextmenu", {
       bubbles: true,
       cancelable: true,
       clientX: 40,
@@ -974,7 +975,7 @@ describe("preload main-world bridge contract", () => {
     expect(fake.invokeCalls.some((call) => call.command === "show_page_menu")).toBe(false);
 
     const blank = dom.window.document.getElementById("blank")!;
-    const blankEvent = new dom.window.MouseEvent("contextmenu", {
+    const blankEvent = new MouseEvent("contextmenu", {
       bubbles: true,
       cancelable: true,
       clientX: 80,

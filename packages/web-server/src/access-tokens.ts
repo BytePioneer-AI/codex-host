@@ -261,6 +261,11 @@ export class AccessTokenStore {
     }
   }
 
+  existingHostSecret(): string | undefined {
+    this.sync();
+    return this.token?.secret;
+  }
+
   relaySecrets(): string[] {
     return [
       this.current().secret,

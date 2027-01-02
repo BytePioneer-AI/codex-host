@@ -390,6 +390,12 @@ export function RemotePeersPanel({
         const result = await fetchRemotePeers(peersApi, force, refreshLatest);
         if (seq !== loadSeqRef.current) return;
         setView({ kind: "ready", ...result });
+        setEditingPeer((snapshot) => {
+          if (snapshot?.transportKind !== "relay-v2") return snapshot;
+          const current = result.peers.find((item) => item.peerId === snapshot.peerId);
+          if (!current) return null;
+          return current.nodeId === snapshot.nodeId ? snapshot : current;
+        });
       } catch (cause) {
         if (seq !== loadSeqRef.current) return;
         if (adapter.isWebNotRunningError(cause)) {
@@ -408,24 +414,7 @@ export function RemotePeersPanel({
 
   useEffect(() => {
     if (cachedList !== undefined) {
-      setView({
-        kind: "ready",
-        peers: cachedList.peers,
-        ...(cachedList.localHostname !== undefined
-          ? { localHostname: cachedList.localHostname }
-          : {}),
-        ...(cachedList.localDefaultHostname !== undefined
-          ? { localDefaultHostname: cachedList.localDefaultHostname }
-          : {}),
-        ...(cachedList.localCustomName !== undefined
-          ? { localCustomName: cachedList.localCustomName }
-          : {}),
-        ...(cachedList.localPlatform ? { localPlatform: cachedList.localPlatform } : {}),
-        ...(cachedList.localVersion ? { localVersion: cachedList.localVersion } : {}),
-        ...(cachedList.latestVersion !== undefined
-          ? { latestVersion: cachedList.latestVersion }
-          : {}),
-      });
+      setView({ kind: "ready", ...cachedList });
       void loadPeers("silent");
     } else {
       void loadPeers("initial");
@@ -752,12 +741,11 @@ export function RemotePeersPanel({
     }
   };
 
-  const enabledPeers = view.kind === "ready" ? view.peers.filter((peer) => peer.enabled) : [];
-  const hasEnabledPeers = enabledPeers.length > 0;
+  const peers = view.kind === "ready" ? view.peers : [];
+  const enabledPeers = peers.filter((peer) => peer.enabled);
   const hasMutualTopology = enabledPeers.some(
     (peer) => peer.pairedBack === true || (peer.linkedPeerIds?.length ?? 0) > 0,
   );
-  const showTopologyDirectly = enabledPeers.length >= 2 || hasMutualTopology;
 
   return (
     <div className={css.panel} data-remote-peers-panel>
@@ -784,7 +772,7 @@ export function RemotePeersPanel({
               )}
             </button>
           </Tooltip>
-          {hasEnabledPeers && (
+          {enabledPeers.length > 0 && (
             <Button
               variant="outline"
               className={css.inlineAction}
@@ -1368,8 +1356,8 @@ export function RemotePeersPanel({
       )}
 
       {view.kind === "ready" &&
-        hasEnabledPeers &&
-        (showTopologyDirectly ? (
+        enabledPeers.length > 0 &&
+        (enabledPeers.length >= 2 || hasMutualTopology ? (
           <RemotePeersTopology
             peers={view.peers}
             {...(view.localPlatform ? { localPlatform: view.localPlatform } : {})}
@@ -1494,7 +1482,9 @@ export function RemotePeersPanel({
       )}
       {editingPeer !== null && (
         <EditPeerModal
+          key={editingPeer.nodeId ?? editingPeer.peerId}
           peer={editingPeer}
+          liveRoute={peers.find((p) => p.peerId === editingPeer.peerId)?.route}
           localWeb={localWeb}
           eventSource={selfEventSource}
           t={t}

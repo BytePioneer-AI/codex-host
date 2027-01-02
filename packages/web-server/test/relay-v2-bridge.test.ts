@@ -26,6 +26,9 @@ import {
 } from "../src/remote-relay/settings.ts";
 import { PeerHostManager } from "../src/peer-host-manager.ts";
 import { PeerHostStore, parseConnectionLink } from "../src/peer-host-store.ts";
+import { LAN_PATH, PeerLanListener } from "../src/peer-lan-listener.ts";
+import { lanNetwork, LAN_MANIFEST, PeerLanRoute } from "../src/peer-lan.ts";
+import { peerEndpoint } from "../src/peer-manifest.ts";
 import { PeerRelayV2Tunnel } from "../src/peer-relay-v2-tunnel.ts";
 import {
   isLocalConnection,
@@ -963,23 +966,90 @@ it("connects cross-computer Peer over Relay v2 via managedLoopbackPort end-to-en
   const remoteNodeId = "remote-v2-node-01";
   const remoteEpoch = randomUUID();
 
+  const paths: string[] = [];
+  let writes = 0;
+  let uploaded = Buffer.alloc(0);
+  const wsPaths: string[] = [];
+  t.mock.method(lanNetwork, "retryDelay", () => 250);
+  let holdHandshake = false;
+  const held: Array<() => void> = [];
+  let dropReply = false;
+  let allowLan = true;
+  let handshakeNode = remoteNodeId;
+  let identityData = remoteData;
+  const workspaces = new Workspaces(remoteData, remoteData.root);
+  const lan = new PeerLanListener({
+    get data() {
+      return identityData;
+    },
+    tokens: remoteTokens,
+    get nodeId() {
+      return handshakeNode;
+    },
+    version: "0.99.0",
+    port: () => remotePort,
+    enabled: () => allowLan,
+    trust: remoteTrust,
+  });
+  t.after(() => lan.disconnect());
+  const localAddress = "192.168.10.11";
+  const remoteAddress = "192.168.10.12";
+  let onSubnet = true;
+  const advertised = [remoteAddress];
+  let heartbeat: () => void;
+  const sockets: WebSocket[] = [];
+  // Only virtualize IP addressing. Both transports use real TCP, WebSocket, authentication and mux.
+  t.mock.method(lanNetwork, "interfaces", () => ({
+    en0: [
+      {
+        address: onSubnet ? localAddress : "192.168.11.11",
+        family: "IPv4",
+        netmask: "255.255.255.0",
+        internal: false,
+      },
+    ],
+  }));
+  const connect = lanNetwork.connect;
+  t.mock.method(lanNetwork, "connect", (url: URL) => {
+    assert.equal(url.hostname, remoteAddress);
+    url.hostname = "127.0.0.1";
+    const socket = connect(url);
+    sockets.push(socket);
+    return socket;
+  });
   const remoteServer = createServer((req, res) => {
     const pathname = (req.url ?? "/").split("?")[0] ?? "/";
     void (async () => {
       const admission = await remoteAuth.gate(req, res, pathname);
       if (admission.handled) return;
       if (pathname === "/api/peer/v1/manifest" && req.method === "GET") {
-        res.writeHead(200, { "content-type": "application/json" }).end(
-          JSON.stringify({
-            version: "0.99.0",
-            nodeId: remoteNodeId,
+        assert.equal(admission.auth?.local, false);
+        assert.equal(isLocalConnection(req), false);
+        paths.push(remoteTrust.isRelay(req) ? "relay" : "lan");
+        if (dropReply && !remoteTrust.isRelay(req)) {
+          lan.disconnect();
+          return;
+        }
+        const result = await peerEndpoint(
+          "GET",
+          new URL(pathname, "http://localhost"),
+          undefined,
+          workspaces,
+          new RpcRegistry(),
+          remoteEpoch,
+          "0.99.0",
+          {
             hostname: "peer-v2-mac",
-            platform: process.platform,
-            homeDir: "/Users/peer",
-            epoch: remoteEpoch,
-            projects: [{ id: "proj-1", name: "demo", path: "/Users/peer/demo", threadIds: [] }],
-          }),
+            nodeId: remoteNodeId,
+            lanDirect: lan.enabled,
+            getShareOrigins: async () =>
+              advertised.map((address) => ({
+                kind: "lan" as const,
+                origin: "http://" + address + ":" + String(remotePort),
+              })),
+          },
         );
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
         return;
       }
       if (pathname === "/api/ch/v1/events" && req.method === "GET") {
@@ -987,20 +1057,45 @@ it("connects cross-computer Peer over Relay v2 via managedLoopbackPort end-to-en
         res.write(
           `${JSON.stringify({ type: "hello", version: 1, cursor: { epoch: remoteEpoch, sequence: 1 }, reset: false })}\n`,
         );
-        const keepAlive = setInterval(() => {
-          if (!res.destroyed && !res.writableEnded) res.write("\n");
-        }, 500);
-        keepAlive.unref();
-        req.once("close", () => clearInterval(keepAlive));
+        // Trigger the normal background manifest refresh deterministically.
+        heartbeat = () => {
+          res.write("\n");
+        };
+        return;
+      }
+      if (pathname === "/api/peer/v1/uploads") {
+        assert.equal(admission.auth?.local, false);
+        assert.equal(remoteTrust.isRelay(req), false);
+        assert.equal(req.headers["content-type"], "application/octet-stream");
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        uploaded = Buffer.concat(chunks);
+        writes++;
+        if (dropReply) {
+          lan.disconnect();
+          return;
+        }
+        res.end("ok");
+        return;
+      }
+      if (pathname === "/api/peer/v1/file") {
+        res.end(uploaded);
+        return;
+      }
+      if (pathname === "/api/peer/v1/account/quota") {
+        res.end(remoteTrust.isRelay(req) ? "relay" : "lan");
         return;
       }
       if (pathname === "/api/ch/v1/rpc" && req.method === "POST") {
+        assert.equal(remoteTrust.isRelay(req), false);
         const chunks: Buffer[] = [];
         for await (const chunk of req) chunks.push(chunk as Buffer);
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { method?: string };
-        res
-          .writeHead(200, { "content-type": "application/json" })
-          .end(JSON.stringify({ result: { echoedMethod: body.method, overRelayV2: true } }));
+        res.writeHead(200, { "content-type": "application/json" }).end(
+          JSON.stringify({
+            result: { echoedMethod: body.method, overRelayV2: remoteTrust.isRelay(req) },
+          }),
+        );
         return;
       }
       res.writeHead(404).end("not found");
@@ -1008,6 +1103,24 @@ it("connects cross-computer Peer over Relay v2 via managedLoopbackPort end-to-en
   });
   const remoteWss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
   remoteServer.on("upgrade", (req, socket, head) => {
+    if (req.url === LAN_PATH) {
+      assert.equal(req.headers.authorization, undefined);
+      assert.equal(req.headers.cookie, undefined);
+      req.headers.host = remoteAddress + ":" + String(remotePort);
+      Object.defineProperties(req.socket, {
+        localAddress: { value: remoteAddress },
+        remoteAddress: { value: localAddress },
+      });
+      if (holdHandshake) {
+        held.push(() => lan.upgrade(req, socket, head));
+        return;
+      }
+      return lan.upgrade(req, socket, head);
+    }
+    if (req.url?.startsWith("/api/peer/v1/")) {
+      assert.equal(isLocalConnection(req), false);
+      wsPaths.push(remoteTrust.isRelay(req) ? "relay" : "lan");
+    }
     const cred = remoteAuth.admitUpgrade(req, socket);
     if (!cred) return;
     remoteWss.handleUpgrade(req, socket, head, (ws) => {
@@ -1061,6 +1174,7 @@ it("connects cross-computer Peer over Relay v2 via managedLoopbackPort end-to-en
   const manager = new PeerHostManager(store, async () => [], events, {
     allowLoopback: true,
     localNodeId: "local-hub-node",
+    manifestRefreshIntervalMs: 0,
   });
   t.after(() => manager.close());
 
@@ -1096,11 +1210,176 @@ it("connects cross-computer Peer over Relay v2 via managedLoopbackPort end-to-en
   assert.equal(loopbackPorts.length, 1);
   assert.equal(peerClient.httpOrigin(), `http://127.0.0.1:${String(loopbackPorts[0])}`);
 
+  const update = (preferLan: boolean, loopback = true) =>
+    rpc.dispatch(
+      REMOTE_PEERS_METHODS.update,
+      { args: { peerId: added.peer.peerId, preferLan } },
+      localAuth,
+      undefined,
+      false,
+      undefined,
+      undefined,
+      loopback,
+    );
+  const get = async (expected: string) => {
+    const before = paths.length;
+    const response = await fetch(peerClient.httpOrigin() + LAN_MANIFEST);
+    assert.equal(response.status, 200);
+    await response.json();
+    assert.deepEqual(paths.slice(before), [expected]);
+  };
+  assert.deepEqual([...new Set(paths)], ["relay"]);
+  assert.equal((await update(true, false)).ok, false);
+  await get("relay");
+  assert.equal(sockets.length, 0);
+  const enable = async () => {
+    const result = await update(true);
+    assert.equal(result.ok, true);
+    assert.equal(store.load()[0]?.preferLan, true);
+  };
+  const disable = async () => {
+    assert.equal((await update(false)).ok, true);
+    assert.equal(store.load()[0]?.preferLan, undefined);
+  };
+  for (const failure of ["disabled", "wrong key", "wrong node"]) {
+    allowLan = failure !== "disabled";
+    identityData = failure === "wrong key" ? localData : remoteData;
+    handshakeNode = failure === "wrong node" ? randomUUID() : remoteNodeId;
+    const before = sockets.length;
+    await enable();
+    await until(() => sockets.length > before && sockets.at(-1)?.readyState === WebSocket.CLOSED);
+    await get("relay");
+    await disable();
+  }
+  handshakeNode = remoteNodeId;
+  const tunnel = (
+    manager as unknown as { relayV2Tunnels: Map<string, PeerRelayV2Tunnel> }
+  ).relayV2Tunnels.get(added.peer.peerId)!;
+  const waitLan = () => until(() => tunnel.diagnostics.current === "lan");
+  const origin = peerClient.httpOrigin();
+  const openWs = async (path: string) => {
+    const ws = new WebSocket(origin.replace("http:", "ws:") + path);
+    t.after(() => ws.terminate());
+    await once(ws, "open");
+    return ws;
+  };
+  const echo = async (ws: WebSocket) => {
+    ws.send("test");
+    const [msg] = await once(ws, "message");
+    assert.equal(String(msg), "ws-ok:test");
+  };
+  const oldWs = await openWs("/api/peer/v1/terminals/mux");
+  await echo(oldWs);
+  holdHandshake = true;
+  await enable();
+  await until(() => held.length === 1);
+  await disable();
+  held.shift()!();
+  await until(() => sockets.at(-1)?.readyState === WebSocket.CLOSED);
+  await enable();
+  await until(() => held.length === 1);
+  allowLan = false;
+  held.shift()!();
+  holdHandshake = false;
+  await until(() => sockets.at(-1)?.readyState === WebSocket.CLOSED);
+  await disable();
+  allowLan = true;
+  await until(() => sockets.at(-1)?.readyState === WebSocket.CLOSED);
+  await get("relay");
+  await t.test("rediscovers LAN after joining the subnet with an unchanged manifest", async () => {
+    onSubnet = false;
+    const attempts = sockets.length;
+    await enable();
+    await get("relay");
+    assert.equal(sockets.length, attempts);
+    onSubnet = true;
+    heartbeat();
+    await waitLan();
+    assert.equal(sockets.length, attempts + 1);
+  });
+  await get("lan");
+  assert.equal(tunnel.diagnostics.oldRelayStreams, true);
+  await echo(oldWs);
+  for (const path of ["/api/peer/v1/terminals/mux", "/api/peer/v1/port-forward?port=8080"]) {
+    const clientWs = await openWs(path);
+    await echo(clientWs);
+    if (path.endsWith("/mux")) {
+      await t.test(
+        "keeps a live LAN terminal when the remote advertises another interface",
+        async () => {
+          const session = tunnel.lan.active;
+          assert.ok(session);
+          advertised.push("192.168.10.13");
+          heartbeat();
+          await until(() => peerClient.manifest?.shareOrigins?.length === 2);
+          assert.equal(tunnel.lan.active, session);
+          await echo(clientWs);
+          advertised.pop();
+          heartbeat();
+          await until(() => peerClient.manifest?.shareOrigins?.length === 1);
+          assert.equal(tunnel.lan.active, session);
+        },
+      );
+    }
+    clientWs.close();
+  }
+  assert.deepEqual(wsPaths, ["relay", "lan", "lan"]);
+  assert.equal(await (await fetch(origin + "/api/peer/v1/account/quota")).text(), "relay");
+  const payload = randomBytes(1024 * 1024 + 731);
+  const upload = () =>
+    fetch(origin + "/api/peer/v1/uploads", {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: payload,
+    });
+  const start = tunnel.diagnostics;
+  assert.equal(await (await upload()).text(), "ok");
+  await Promise.all(
+    [1, 2, 3].map(async () => {
+      const bytes = await (await fetch(origin + "/api/peer/v1/file")).arrayBuffer();
+      assert.ok(payload.equals(Buffer.from(bytes)));
+    }),
+  );
+  assert.ok(tunnel.diagnostics.lanBytes - start.lanBytes >= 4 * payload.length);
+  assert.ok(tunnel.diagnostics.relayBytes - start.relayBytes < 8192);
+  const listed = await rpc.dispatch(REMOTE_PEERS_METHODS.list, { args: {} }, localAuth);
+  assert.ok(listed.ok);
+  const summary = (
+    listed.value as { peers: Array<{ route?: typeof tunnel.diagnostics; preferLan?: boolean }> }
+  ).peers[0]!;
+  assert.equal(summary.preferLan, true);
+  assert.equal(summary.route?.current, "lan");
+  assert.ok(summary.route!.lanBytes >= 4 * payload.length);
+  assert.equal("route" in store.load()[0]!, false);
+  dropReply = true;
+  const failed = await upload();
+  assert.equal(failed.status, 502);
+  await failed.text();
+  dropReply = false;
+  await get("relay");
+  await waitLan();
+  assert.equal(writes, 2);
+  // A lost response must fail the submitted stream without a second delivery.
+  const beforeDrop = paths.length;
+  dropReply = true;
+  const lost = await fetch(peerClient.httpOrigin() + LAN_MANIFEST);
+  assert.equal(lost.status, 502);
+  await lost.text();
+  dropReply = false;
+  assert.deepEqual(paths.slice(beforeDrop), ["lan"]);
+  await get("relay");
+  // Automatic re-probe, without editing the saved preference.
+  await waitLan();
+  await get("lan");
+  await disable();
+  await get("relay");
+  await enable();
+  await waitLan();
   // Send a /api/ch/v1/rpc POST through the Peer v2 E2EE loopback tunnel.
   const rpcReply = await peerClient.post<{ echoedMethod: string; overRelayV2: boolean }>("rpc", {
     method: "demo/ping",
   });
-  assert.deepEqual(rpcReply, { echoedMethod: "demo/ping", overRelayV2: true });
+  assert.deepEqual(rpcReply, { echoedMethod: "demo/ping", overRelayV2: false });
 
   // Verify WebSocket forwarding through the same managed loopback port works end-to-end.
   const ws = new WebSocket(`ws://127.0.0.1:${String(loopbackPorts[0])}/api/remote.mux`, {
@@ -1112,6 +1391,52 @@ it("connects cross-computer Peer over Relay v2 via managedLoopbackPort end-to-en
   const [wsMsg] = await once(ws, "message");
   assert.equal(rawToBuffer(wsMsg as RawData).toString("utf8"), "ws-ok:hello-peer-ws");
   ws.close();
+  oldWs.close();
+  relayServer.pauseConnect();
+  relayServer.dropActivePairs();
+  await until(() => !(tunnel as unknown as { transportReady: boolean }).transportReady);
+  assert.equal(tunnel.connected, true);
+  await get("lan");
+  lan.disconnect();
+  await until(() => tunnel.diagnostics.current === "offline");
+  assert.equal(tunnel.connected, false);
+  relayServer.resumeConnect();
+  await waitLan();
+  await get("lan");
+  holdHandshake = true;
+  lan.disconnect();
+  await until(() => held.length === 1);
+  const pendingRemoval = sockets.at(-1)!;
+  const snapshot = { record: peerClient.record, manifest: peerClient.manifest, state: "connected" };
+  const removed = await rpc.dispatch(
+    REMOTE_PEERS_METHODS.remove,
+    { args: { peerId: added.peer.peerId } },
+    localAuth,
+  );
+  assert.ok(removed.ok);
+  held.shift()!();
+  await until(() => pendingRemoval.readyState === WebSocket.CLOSED);
+  assert.equal(tunnel.connected, false);
+  assert.equal(manager.client(added.peer.hostId), undefined);
+  // A separate pending dial must not authenticate with the previous secret after rotation.
+  let attached = false;
+  const pending = new PeerLanRoute(
+    { hostId: parsed.relayV2!.hostId, token: remoteSecret },
+    () => {},
+    () => {
+      attached = true;
+      return { connected: true, close() {} };
+    },
+  );
+  t.after(() => pending.close());
+  pending.sync(snapshot);
+  await until(() => held.length === 1);
+  const pendingRotation = sockets.at(-1)!;
+  remoteTokens.regenerate();
+  held.shift()!();
+  await until(() => pendingRotation.readyState === WebSocket.CLOSED);
+  assert.equal(attached, false);
+  pending.close();
 });
 
 it("defaults self-hosted Relay v2 web entry to the self-hosted relay URL instead of the official entry", () => {

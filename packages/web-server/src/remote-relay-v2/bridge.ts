@@ -96,6 +96,10 @@ const STRIPPED_REQUEST_HEADERS = new Set([
   RELAY_V2_BRIDGE_HEADER,
 ]);
 
+export function stripPeerRequestHeader(key: string): boolean {
+  return STRIPPED_REQUEST_HEADERS.has(key) || key.startsWith("x-forwarded-");
+}
+
 function rawDataToBuffer(data: RawData): Buffer {
   if (Buffer.isBuffer(data)) return data;
   if (Array.isArray(data)) return Buffer.concat(data);
@@ -129,21 +133,50 @@ function connectionHeaderTokens(
   return tokens;
 }
 
+const LAN_PEER_HTTP = new Set([
+  "manifest",
+  "dirs",
+  "workspaces",
+  "uploads",
+  "prompt",
+  "file",
+  "delegation",
+  "terminals/rpc",
+  "git/rpc",
+  "workspace-files/rpc",
+  "workspace-files/download",
+  "workspace-files/search",
+  "group-attachments/upload",
+  "group-attachments/image",
+  "group-attachments/download",
+]);
+const LAN_PEER_WS = new Set(["terminals/mux", "port-forward", "sidebar-browser"]);
+
+/** Both ends apply the same route policy. Pairing, account and host management stay on Relay. */
+export function isLanPeerPath(path: string, websocket = false): boolean {
+  if (!isSafeRelativeBridgePath(path)) return false;
+  const pathname = path.split("?", 1)[0]!;
+  if (new URL(path, "http://127.0.0.1").pathname !== pathname) return false;
+  if (!websocket && pathname.startsWith("/api/ch/v1/")) return true;
+  const prefix = "/api/peer/v1/";
+  return (
+    pathname.startsWith(prefix) &&
+    (websocket ? LAN_PEER_WS : LAN_PEER_HTTP).has(pathname.slice(prefix.length))
+  );
+}
+
 function sanitizeRequestHeaders(
   incoming: MuxHeaders,
   authToken: string,
   hasBody: boolean,
+  lanPeer = false,
 ): Record<string, string | string[]> {
   const extraHopByHop = connectionHeaderTokens(incoming);
   const out: Record<string, string | string[]> = {};
   for (const [rawKey, value] of Object.entries(incoming)) {
     const key = rawKey.toLowerCase();
     if (!isValidHttpToken(key)) continue;
-    if (
-      STRIPPED_REQUEST_HEADERS.has(key) ||
-      extraHopByHop.has(key) ||
-      key.startsWith("x-forwarded-")
-    ) {
+    if (stripPeerRequestHeader(key) || extraHopByHop.has(key)) {
       continue;
     }
     if (key === "content-length") {
@@ -159,7 +192,7 @@ function sanitizeRequestHeaders(
   }
   out.authorization = `Bearer ${authToken}`;
   out["x-forwarded-proto"] = "https";
-  out[RELAY_V2_BRIDGE_HEADER] = relayV2BridgeHeaderValue();
+  if (!lanPeer) out[RELAY_V2_BRIDGE_HEADER] = relayV2BridgeHeaderValue();
   return out;
 }
 
@@ -205,6 +238,7 @@ interface ActiveWsStream {
 }
 
 export interface RelayV2BridgeOptions {
+  lanPeer?: boolean;
   ws: WebSocket;
   cipher: RelayV2Cipher;
   localPort: () => number | undefined;
@@ -543,7 +577,9 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
       return;
     }
 
-    const headers = sanitizeRequestHeaders(head.headers, authToken, head.hasBody);
+    if (options.lanPeer && !isLanPeerPath(head.path))
+      return sendStreamRst(streamId, "Unsupported LAN request");
+    const headers = sanitizeRequestHeaders(head.headers, authToken, head.hasBody, options.lanPeer);
     let req: ClientRequest;
     try {
       req = httpRequest({
@@ -683,11 +719,7 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
     let localWs: WebSocket;
     try {
       localWs = new WebSocket(`ws://127.0.0.1:${String(port)}${open.path}`, protocols, {
-        headers: {
-          authorization: `Bearer ${authToken}`,
-          "x-forwarded-proto": "https",
-          [RELAY_V2_BRIDGE_HEADER]: relayV2BridgeHeaderValue(),
-        },
+        headers: sanitizeRequestHeaders({}, authToken, false, options.lanPeer),
         followRedirects: false,
         perMessageDeflate: false,
       });
@@ -808,6 +840,8 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
         return;
       }
       case MUX_WS_OPEN:
+        if (options.lanPeer && !isLanPeerPath(frame.open.path, true))
+          return sendStreamRst(frame.streamId, "Unsupported LAN stream");
         handleWsOpen(frame.streamId, frame.open);
         return;
       case MUX_WS_TEXT_PART:

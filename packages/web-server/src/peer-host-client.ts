@@ -624,6 +624,7 @@ export class PeerHostClient {
       createdAt,
       updatedAt,
       hostId: this.hostId,
+      ...(this.record.preferLan ? { preferLan: true } : {}),
       ...(nodeId !== undefined ? { nodeId } : {}),
       state: this.state,
       ...(this.manifest
@@ -932,7 +933,7 @@ export class PeerHostClient {
       this.manifestVerified = true;
       this.latencyMs = latencyMs;
       delete this.lastError;
-      if (before !== JSON.stringify(manifest)) this.changed(this.hostId);
+      if (this.record.preferLan || before !== JSON.stringify(manifest)) this.changed(this.hostId);
     } catch (e) {
       if (signal.aborted) return;
       if (
@@ -1396,8 +1397,7 @@ export class PeerHostClient {
       await (await this.fetch("/api/peer/v1/workspaces", method, params)).json(),
     );
     // Workspace mutation manifests do not advertise network access.
-    const shareOrigins = this.manifest?.shareOrigins;
-    this.manifest = { ...result.manifest, shareOrigins };
+    this.manifest = { ...result.manifest, shareOrigins: this.manifest?.shareOrigins };
     this.changed(this.hostId);
     return result;
   }

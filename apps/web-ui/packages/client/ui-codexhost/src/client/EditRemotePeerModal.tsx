@@ -105,6 +105,7 @@ function formatStandardLink(origin: string, token: string): string | null {
 
 export function EditPeerModal({
   peer,
+  liveRoute,
   localWeb,
   onClose,
   onSaved,
@@ -112,6 +113,7 @@ export function EditPeerModal({
   t,
 }: {
   peer: RemotePeerSummaryWithSsh;
+  liveRoute: RemotePeerSummaryWithSsh["route"];
   localWeb: boolean;
   onClose: () => void;
   onSaved: (updated: RemotePeerSummaryWithSsh) => void;
@@ -129,6 +131,10 @@ export function EditPeerModal({
   );
   const [colorTouched, setColorTouched] = useState(false);
   const [enabled, setEnabled] = useState(peer.enabled);
+  const [lanOverride, setLanOverride] = useState<boolean>();
+  const preferLan = lanOverride ?? peer.preferLan ?? false;
+  const route = liveRoute?.current;
+
   const [savedExtensionNotifications, setSavedExtensionNotifications] = useState(
     peer.extensionNotifications ?? false,
   );
@@ -407,6 +413,9 @@ export function EditPeerModal({
     name: trimmedName,
     enabled,
     ...(colorTouched ? { color } : {}),
+    ...(localWeb && initialIsRelayV2 && lanOverride !== undefined
+      ? { preferLan: lanOverride }
+      : {}),
     ...(canEditExtensionNotifications && extensionNotifications !== savedExtensionNotifications
       ? { extensionNotifications }
       : {}),
@@ -1017,6 +1026,31 @@ export function EditPeerModal({
               onChange={setEnabled}
             />
           </div>
+          {initialIsRelayV2 && (
+            <div className={css.switchRow}>
+              <div className={css.switchText}>
+                <span className={css.switchTitle}>{t("remotePeers.field.preferLan")}</span>
+                <span className={css.hint}>{t("remotePeers.field.preferLanHint")}</span>
+                {route && (
+                  <span className={css.hint} role="status">
+                    {route === "lan"
+                      ? liveRoute?.oldRelayStreams
+                        ? t("remotePeers.field.routeMixed")
+                        : t("remotePeers.field.routeLan")
+                      : route === "relay"
+                        ? t("remotePeers.field.routeRelay")
+                        : t("remotePeers.field.routeOffline")}
+                  </span>
+                )}
+              </div>
+              <Switch
+                checked={preferLan}
+                disabled={!localWeb || modalBusy || loadingEditable}
+                label={t("remotePeers.field.preferLan")}
+                onChange={setLanOverride}
+              />
+            </div>
+          )}
           {canEditExtensionNotifications && (
             <div className={css.switchRow}>
               <div className={css.switchText}>

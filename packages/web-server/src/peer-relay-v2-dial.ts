@@ -1,6 +1,7 @@
+import { stripPeerRequestHeader } from "./remote-relay-v2/bridge.ts";
 import { randomBytes } from "node:crypto";
 import type { ServerResponse } from "node:http";
-import type { WebSocket, RawData } from "ws";
+import type { ClientOptions, WebSocket, RawData } from "ws";
 import {
   encodePingAckPayload,
   isValidHttpToken,
@@ -13,8 +14,32 @@ import {
   type MuxHeaders,
 } from "./remote-relay-v2/crypto.ts";
 import { isEnvProxyActiveForUrl, type RelayV2TransportMode } from "./remote-relay-v2/links.ts";
-import { PeerHostPolicyError } from "./peer-host-store.ts";
+import { type PeerDnsLookup, PeerHostPolicyError } from "./peer-host-store.ts";
 import { RpcError } from "./transport.ts";
+
+export interface PeerRelayV2TunnelOptions {
+  readonly relayUrl: string;
+  readonly hostId: string;
+  readonly token: string;
+  readonly pin?: string | undefined;
+  readonly allowLoopback?: boolean | undefined;
+  readonly dnsLookup?: PeerDnsLookup | undefined;
+  readonly handshakeTimeoutMs?: number | undefined;
+  readonly failoverBudgetMs?: number | undefined;
+  readonly resolveFallbackRelayUrls?:
+    ((failedRelayUrl: string) => Promise<readonly string[]>) | undefined;
+  readonly onRelayUrlChanged?: ((nextRelayUrl: string) => void) | undefined;
+  readonly onConnectionStateChanged?: ((connected: boolean) => void) | undefined;
+  readonly resumeGraceMs?: number | undefined;
+  readonly replayRingMaxBytes?: number | undefined;
+  readonly keepaliveIntervalMs?: number | undefined;
+  readonly keepaliveTimeoutMs?: number | undefined;
+  readonly transport?: RelayV2TransportMode | undefined;
+  readonly localHttpConnectTimeoutMs?: number | undefined;
+  readonly primaryRetryDelayMs?: number | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly wsFactory?: ((url: string, options: ClientOptions) => WebSocket) | undefined;
+}
 
 export const DEFAULT_LOCAL_HTTP_CONNECT_TIMEOUT_MS = 5_000;
 export const DEFAULT_PRIMARY_TRANSIENT_RETRY_DELAY_MS = 300;
@@ -147,6 +172,7 @@ export function isSendableWsCloseCode(code: number): boolean {
 export function sanitizeLocalHeaders(
   incoming: Record<string, string | string[] | undefined>,
   stripHost: boolean,
+  lanPeer = false,
 ): MuxHeaders {
   const out: MuxHeaders = {};
   for (const [rawKey, value] of Object.entries(incoming)) {
@@ -155,6 +181,7 @@ export function sanitizeLocalHeaders(
     if (!isValidHttpToken(key)) continue;
     if (HOP_BY_HOP_HEADERS.has(key)) continue;
     if (stripHost && key === "host") continue;
+    if (lanPeer && stripPeerRequestHeader(key)) continue;
     const sanitized = sanitizeHttpHeaderValue(value);
     if (sanitized === undefined) continue;
     out[key] = sanitized;

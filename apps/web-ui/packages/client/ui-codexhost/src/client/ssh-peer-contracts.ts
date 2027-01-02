@@ -559,6 +559,24 @@ export function parseRemotePeerSummaryWithSsh(value: unknown): RemotePeerSummary
   copyOptional(result, raw, "nodeId", isRemotePeerId, fail);
   copyOptional(result, raw, "color", isRemotePeerColor, fail);
   copyOptional(result, raw, "extensionNotifications", isBoolean, fail);
+  copyOptional(result, raw, "preferLan", isBoolean, fail);
+  if (raw.route !== undefined) {
+    const route = raw.route;
+    if (
+      !isRecord(route) ||
+      (route.current !== "lan" && route.current !== "relay" && route.current !== "offline") ||
+      !isBoolean(route.oldRelayStreams) ||
+      !isNonNegativeInt(route.lanBytes) ||
+      !isNonNegativeInt(route.relayBytes)
+    )
+      return fail();
+    result.route = {
+      current: route.current,
+      oldRelayStreams: route.oldRelayStreams,
+      lanBytes: route.lanBytes,
+      relayBytes: route.relayBytes,
+    };
+  }
   if (raw.shareOrigins !== undefined) {
     if (!Array.isArray(raw.shareOrigins) || raw.shareOrigins.length > 16) fail();
     const shareOrigins: RemotePeerShareOrigin[] = [];

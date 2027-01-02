@@ -22,6 +22,7 @@ import { peerPairingEnabled } from "./peer-pairing-http.ts";
 import { resolvePeerSelfOrigin, type ResolvePeerSelfShare } from "./peer-pairing.ts";
 import { createPeerUpdateController } from "./peer-update-http.ts";
 import { PeerLatestReleaseCache } from "./peer-latest-release.ts";
+import { PeerLanListener, LAN_PATH } from "./peer-lan-listener.ts";
 import { servePeerV1Request } from "./peer-v1-http.ts";
 import { startPeerDelegationBridge } from "./peer-delegation-bridge.ts";
 import { peerBrowserProxyPorts } from "./peer-browser-context.ts";
@@ -741,6 +742,15 @@ async function resolvePeerEpoch(): Promise<string | undefined> {
 }
 const peerAttachments = new RemotePeerAttachments();
 const localPeerNodeId = loadOrCreatePeerNodeId(data);
+const lanPeer = new PeerLanListener({
+  data,
+  tokens: accessTokens,
+  nodeId: localPeerNodeId,
+  version: SERVER_VERSION,
+  port: () => listeningPort,
+  enabled: () => isWildcardHost(listenHost),
+  trust,
+});
 const allowLoopbackPeers = process.env.CODEXHOST_ALLOW_LOOPBACK_PEERS === "1";
 const peerUpdateController = createPeerUpdateController({
   chHost,
@@ -1197,6 +1207,7 @@ const server = createWebServer((request, response) => {
         accountTarget: trust.isRelay(request) ? undefined : peerAccountTarget,
         peerQuotaTarget,
         peerUpdateController,
+        lanDirect: lanPeer.enabled,
         peerPairingEnabled: peerPairingEnabled(),
         peerDelegationSupported: chHost.realtime?.peerDelegationSupported?.() === true,
         chHost,
@@ -1580,6 +1591,7 @@ server.on("upgrade", (request, socket, head) => {
   const path = (request.url ?? "").split("?")[0];
   if (!trust.admitsPeer(request)) return rejectUpgrade(socket, 403, "Forbidden");
   if (!trust.sameOrigin(request)) return rejectUpgrade(socket, 401, "Unauthorized");
+  if (path === LAN_PATH) return lanPeer.upgrade(request, socket, head);
   if (remoteSidebarBrowser.tryUpgrade(path, request, socket, head, trust, auth)) return;
   if (path === PEER_BROWSER_PATH) return peerBrowser.upgrade(request, socket, head, auth);
   if (path === PEER_PORT_FORWARD_PATH)
@@ -1628,6 +1640,7 @@ const switchLanHost = async (targetHost: string): Promise<LanHostSwitchOutcome> 
   const result = await listener.switchHost(targetHost);
   if (result.status === "switched" || result.status === "unchanged") {
     listenHost = result.host;
+    if (!lanPeer.enabled) lanPeer.disconnect();
     values.host = result.host;
     syncTailscaleAddressRefresh(listenHost);
     const revokeRemoteSockets =
@@ -1706,6 +1719,7 @@ function shutdown(exitCode = 0): Promise<void> {
       await accountServices.accountClient.close();
       relay.close();
       shellReload?.close();
+      lanPeer.disconnect();
       accessTokens?.close();
       listener.close();
       desktopScreenshots.close();

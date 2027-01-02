@@ -7,10 +7,24 @@
   transition: transform var(--dsw-duration-slow) var(--dsw-ease-out) var(--dsw-duration-fast);
 }
 
-/* The lifted source floats above the list and settles back when released. */
-.rows :global(:is([data-touch-dragging], [data-sidebar-order-dragging] [data-row-key])) {
-  /* ui-style-allow: one-off lift size with no shared token */
-  transform: scale(1.02);
+/* The held item covers what it passes, so it needs its own opaque surface. */
+.rows :global([data-touch-lifted]) {
+  position: relative;
+  z-index: 3;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-specific-sidebar-fill);
+  transition: box-shadow var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.rows :global([data-touch-lifted="held"]) {
+  box-shadow: var(--dsw-elevation-prominent);
+}
+
+/* The held item tracks the finger; everything else glides, also when it turns back midway. */
+.rows :global(:is([data-touch-makes-way], [data-touch-lifted="settling"])) {
+  transition:
+    transform var(--dsw-duration-normal) var(--dsw-ease-snappy),
+    box-shadow var(--dsw-duration-normal) var(--dsw-ease-out);
 }
 
 @media (hover: none) and (pointer: coarse) {
@@ -24,6 +38,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .rows :global(:is([data-touch-makes-way], [data-touch-lifted][data-touch-lifted])) {
+    transition: none;
+  }
+
   .rows :global([data-row-key][data-row-key]) {
     transform: none;
     transition: none;

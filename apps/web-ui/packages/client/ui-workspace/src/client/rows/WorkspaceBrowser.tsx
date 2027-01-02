@@ -144,11 +144,8 @@ import { useFinePointer, useSectionDrag } from "./use-section-drag.ts";
 import { ThreadNestDragContext } from "./ThreadNestDragContext.tsx";
 import { useThreadNestDragController } from "./use-thread-nest-drag.ts";
 import { useStableRowDragRegistry } from "./use-stable-row-drag.ts";
-import {
-  sameTouchDropSlot,
-  type TouchDropSlot,
-  touchWorkspaceDropTarget,
-} from "./use-touch-workspace-drag.ts";
+import { touchWorkspaceItems } from "./touch-reorder-items.ts";
+import type { TouchDropSlot } from "./touch-reorder-lift.ts";
 import { projectMoveTargets } from "../session-actions/project-move.ts";
 import {
   APPLY_HOST_SCOPE_WORKSPACE_SELECTION_EVENT,
@@ -919,47 +916,9 @@ function SessionTree({
       console.warn("workspace reorder rejected:", reason);
     });
   };
-  const resolveTouchWorkspaceTarget = (
-    workspaceId: WorkspaceId,
-    clientX: number,
-    clientY: number,
-  ): { id: WorkspaceId; half: "before" | "after" } | null => {
-    const target = touchWorkspaceDropTarget({
-      tree: treeBody.current,
-      clientX,
-      clientY,
-    });
-    return target !== null &&
-      canReorderWorkspaces(allWorkspaces, workspaceId, target.id, { sectionOf })
-      ? target
-      : null;
-  };
   const beginWorkspaceDrag = (workspaceId: WorkspaceId): void => {
     workspaceDropCommitted.current = false;
     setWorkspaceDrag({ workspaceId, over: null });
-  };
-  const moveTouchWorkspaceDrag = (
-    workspaceId: WorkspaceId,
-    clientX: number,
-    clientY: number,
-  ): TouchDropSlot | null => {
-    if (workspaceDropCommitted.current) return null;
-    const over = resolveTouchWorkspaceTarget(workspaceId, clientX, clientY);
-    setWorkspaceDrag((old) => (sameTouchDropSlot(old?.over, over) ? old : { workspaceId, over }));
-    return over;
-  };
-  const finishTouchWorkspaceDrag = (
-    workspaceId: WorkspaceId,
-    clientX: number,
-    clientY: number,
-  ): void => {
-    const over = resolveTouchWorkspaceTarget(workspaceId, clientX, clientY);
-    if (over === null) {
-      workspaceDropCommitted.current = true;
-      setWorkspaceDrag(null);
-      return;
-    }
-    commitWorkspaceDrag({ workspaceId, over: null }, over);
   };
   const cancelTouchWorkspaceDrag = (): void => {
     workspaceDropCommitted.current = true;
@@ -1264,13 +1223,18 @@ function SessionTree({
               ? {}
               : {
                   touch: {
+                    items: (pressed: HTMLElement) =>
+                      touchWorkspaceItems(pressed, (id) =>
+                        canReorderWorkspaces(allWorkspaces, workspaceId, id, { sectionOf }),
+                      ),
                     start: () => {
                       beginWorkspaceDrag(workspaceId);
                     },
-                    move: (clientX: number, clientY: number) =>
-                      moveTouchWorkspaceDrag(workspaceId, clientX, clientY),
-                    finish: (clientX: number, clientY: number) => {
-                      finishTouchWorkspaceDrag(workspaceId, clientX, clientY);
+                    drop: ({ id, half }: TouchDropSlot) => {
+                      commitWorkspaceDrag(
+                        { workspaceId, over: null },
+                        { id: id as WorkspaceId, half },
+                      );
                     },
                     cancel: cancelTouchWorkspaceDrag,
                   },

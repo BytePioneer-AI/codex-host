@@ -23,6 +23,7 @@ describe("Menu effect stability", () => {
     });
     host.remove();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("does not re-register listeners when inline onClose or getAnchorRect change while open or closed", async () => {
@@ -200,8 +201,6 @@ describe("Menu effect stability", () => {
   });
 
   it("does not poll requestAnimationFrame while open and idle, and coalesces external scroll/resize updates", async () => {
-    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(144);
-    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(44);
     const rafCallbacks: FrameRequestCallback[] = [];
     const rafSpy = vi
       .spyOn(window, "requestAnimationFrame")
@@ -268,37 +267,40 @@ describe("Menu effect stability", () => {
     expect(cancelSpy).not.toHaveBeenCalled();
   });
 
-  it("keeps an unmeasured anchored menu hidden until it can open above the row", async () => {
+  it("moves an anchored menu in the same frame its rows fill in", async () => {
     vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(160);
-    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(0);
-    let nextFrame: FrameRequestCallback | undefined;
-    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
-      nextFrame = callback;
-      return 1;
-    });
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(10);
+    vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+    let resized = (): void => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resized = callback;
+        }
+        observe(): void {}
+        disconnect(): void {}
+      },
+    );
 
     await act(async () => {
       root.render(
         createElement(Menu, {
           open: true,
           portal: true,
+          side: "top",
           onClose: vi.fn(),
-          getAnchorRect: () => new DOMRect(20, window.innerHeight - 76, 250, 32),
+          getAnchorRect: () => new DOMRect(20, 400, 250, 32),
           items: [{ id: "one", label: "One" }],
           anchor: createElement("button", { type: "button" }, "Open"),
         }),
       );
     });
-
     const menu = document.body.querySelector<HTMLElement>('[role="menu"]');
-    expect(menu?.style.visibility).toBe("hidden");
-    expect(menu?.hasAttribute("data-placed")).toBe(false);
+    expect(menu?.style.top).toBe("386px");
 
     height.mockReturnValue(240);
-    await act(async () => nextFrame?.(16));
-
-    expect(menu?.style.visibility).toBe("");
-    expect(menu?.getAttribute("data-side")).toBe("top");
-    expect(menu?.style.top).toBe(`${window.innerHeight - 320}px`);
+    await act(async () => resized());
+    expect(menu?.style.top).toBe("156px");
   });
 });

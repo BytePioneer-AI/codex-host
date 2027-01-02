@@ -22,6 +22,7 @@ import {
   navigateSidebar,
   scheduleSidebarTabStop,
 } from "./sidebar-keyboard.ts";
+import { touchReorderLiftIn } from "./touch-reorder-lift.ts";
 
 const ROW_ENTER_MS = 190;
 const ROW_EXIT_MS = 135;
@@ -162,6 +163,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
 
   override getSnapshotBeforeUpdate(previous: AnimatedRowsProps): RowSnapshot | null {
     const list = this.list.current;
+    if (!sameRows(previous, this.props)) touchReorderLiftIn(list)?.beforeRowsCommit();
     if (
       sameRows(previous, this.props) ||
       previous.resetKey !== this.props.resetKey ||
@@ -240,6 +242,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     const resetChanged = previous.resetKey !== this.props.resetKey;
     const rowsChanged = !sameRows(previous, this.props);
     const listChanged = rowsChanged || resetChanged;
+    if (rowsChanged) touchReorderLiftIn(this.list.current)?.afterRowsCommit();
     if (snapshot === null) {
       if (rowsChanged || resetChanged || previous.ready !== this.props.ready) this.clear();
       if (listChanged) this.reconcileGlideAfterCommit(this.movements, resetChanged);

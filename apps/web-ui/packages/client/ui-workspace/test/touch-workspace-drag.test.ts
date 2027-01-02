@@ -5,10 +5,13 @@ import {
   ROW_LONG_PRESS_MOVE_TOLERANCE_PX,
 } from "../src/client/rows/row-long-press.ts";
 import {
-  crossedTouchDropSlot,
+  touchReorderIndex,
+  touchReorderOffset,
+  touchReorderOffsets,
+} from "../src/client/rows/touch-reorder-lift.ts";
+import {
   shouldSuppressTouchDragClick,
   startsNewTouchGesture,
-  touchWorkspaceDropHalf,
 } from "../src/client/rows/use-touch-workspace-drag.ts";
 
 it("lets keyboard or assistive activation through while suppressing the swipe click once", () => {
@@ -72,19 +75,34 @@ it("keeps presses within the touch tolerance pending and yields larger movement 
   );
 });
 
-it("maps the Workspace row midpoint to before and after insertion halves", () => {
-  const rect = { top: 100, height: 44 };
-  assert.equal(touchWorkspaceDropHalf(rect, 121.9), "before");
-  assert.equal(touchWorkspaceDropHalf(rect, 122), "after");
+const rows = [0, 46, 92, 138].map((top) => ({ top, height: 44 }));
+
+it("trades places once the held row's leading edge passes a neighbor's middle", () => {
+  assert.equal(touchReorderIndex(rows, 1, 27, 1), 1);
+  assert.equal(touchReorderIndex(rows, 1, 29, 1), 2);
+  assert.equal(touchReorderIndex(rows, 1, 90, 2), 3);
+  assert.equal(touchReorderIndex(rows, 1, -29, 1), 0);
+  // A finger resting on the line keeps the place it already took.
+  assert.equal(touchReorderIndex(rows, 1, 23, 2), 2);
+  assert.equal(touchReorderIndex(rows, 1, 19, 2), 1);
+  assert.equal(touchReorderIndex(rows, 1, -23, 0), 0);
 });
 
-it("ticks a touch drag once per drop position", () => {
-  const before = { id: "a", half: "before" } as const;
-  const after = { id: "a", half: "after" } as const;
-  assert.equal(crossedTouchDropSlot(null, before), true);
-  assert.equal(crossedTouchDropSlot(before, before), false);
-  assert.equal(crossedTouchDropSlot(before, after), true);
-  // Below "a" and above "b" are the same gap between two rows.
-  assert.equal(crossedTouchDropSlot(after, { id: "b", half: "before" }), false);
-  assert.equal(crossedTouchDropSlot(after, { id: "b", half: "after" }), true);
+it("moves only the rows between the old and new place, by the held row's space", () => {
+  assert.deepEqual(touchReorderOffsets(rows, 1, 3), [0, 92, -46, -46]);
+  assert.deepEqual(touchReorderOffsets(rows, 2, 0), [46, 46, -92, 0]);
+  // A project with its threads unfolded is taller than the one it passes.
+  const uneven = [
+    { top: 0, height: 180 },
+    { top: 181, height: 44 },
+  ];
+  assert.deepEqual(touchReorderOffsets(uneven, 0, 1), [45, -181]);
+  assert.deepEqual(touchReorderOffsets(uneven, 1, 0), [45, -181]);
+});
+
+it("holds the row back progressively past either end of the list", () => {
+  assert.equal(touchReorderOffset(rows, 1, 60), 60);
+  const past = touchReorderOffset(rows, 1, 192);
+  assert.ok(past > 92 && past < 92 + 32);
+  assert.ok(touchReorderOffset(rows, 1, -2000) > -46 - 32);
 });

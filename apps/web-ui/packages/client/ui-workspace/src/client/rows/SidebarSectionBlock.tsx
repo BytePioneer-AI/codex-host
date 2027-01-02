@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, type DragEvent, type ReactNode } from "react";
 import clsx from "clsx";
 import type { SidebarSectionOrderController } from "./use-sidebar-section-order.ts";
+import { touchSectionItems } from "./touch-reorder-items.ts";
 import { shouldSuppressTouchDragClick, useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
 import {
   ORDER_HANDLE_SELECTOR,
@@ -38,9 +39,9 @@ export function SidebarSectionBlock({
     canStart: (event) =>
       event.target instanceof Element && event.target.closest(ORDER_HANDLE_SELECTOR) !== null,
     callbacks: {
+      items: touchSectionItems,
       start: () => controller.beginTouchDrag(blockKey),
-      move: (clientX, clientY) => controller.moveTouchDrag(blockKey, clientX, clientY),
-      finish: (clientX, clientY) => controller.finishTouchDrag(blockKey, clientX, clientY),
+      drop: ({ id, half }) => controller.drop(id, half),
       cancel: () => cancelDrag(blockKey),
     },
   });

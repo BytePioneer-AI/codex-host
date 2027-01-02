@@ -1,11 +1,8 @@
 import { useRef, type HTMLAttributes } from "react";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { touchThreadItems } from "./touch-reorder-items.ts";
 import type { StableRowDragContext, StableRowDragState } from "./use-stable-row-drag.ts";
-import {
-  shouldSuppressTouchDragClick,
-  touchWorkspaceDropHalf,
-  useTouchWorkspaceDrag,
-} from "./use-touch-workspace-drag.ts";
+import { shouldSuppressTouchDragClick, useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
 
 const SESSION_ROW =
   '[data-thread-sortable="true"][data-thread-depth="0"][data-row-key^="session:"]';
@@ -23,50 +20,30 @@ function sessionIdOf(row: HTMLElement): SessionId {
 export function useTouchSessionReorder(context: StableRowDragContext) {
   const pressed = useRef<{ group: HTMLElement; source: StableRowDragState } | null>(null);
 
-  function targetAt(x: number, y: number): StableRowDragState["over"] {
-    const current = pressed.current;
-    if (current === null) return null;
-    const row = sessionRowAt(document.elementFromPoint(x, y), current.group);
-    if (row === null || (row.dataset.threadPinned === "true") !== current.source.pinned)
-      return null;
-    const id = sessionIdOf(row);
-    return id === current.source.sessionId
-      ? null
-      : { id, half: touchWorkspaceDropHalf(row.getBoundingClientRect(), y) };
-  }
-
   const touch = useTouchWorkspaceDrag({
     enabled: true,
     callbacks: {
+      items() {
+        if (pressed.current === null) return null;
+        const { group, source } = pressed.current;
+        return touchThreadItems(
+          source.sessionId,
+          Array.from(group.querySelectorAll<HTMLElement>(SESSION_ROW)).filter(
+            (row) => (row.dataset.threadPinned === "true") === source.pinned,
+          ),
+        );
+      },
       start() {
         if (pressed.current === null) return;
         context.dropCommitted.current = false;
         context.sectionDrag.end();
         context.setDrag(pressed.current.source);
       },
-      move(x, y) {
-        const over = targetAt(x, y);
+      drop({ id, half }) {
         const source = pressed.current?.source;
-        context.setDrag((current) => {
-          if (
-            current === null ||
-            source === undefined ||
-            current.sessionId !== source.sessionId ||
-            current.accountKey !== source.accountKey ||
-            (current.over?.id === over?.id && current.over?.half === over?.half)
-          ) {
-            return current;
-          }
-          return { ...current, over };
-        });
-        return over;
-      },
-      finish(x, y) {
-        const over = targetAt(x, y);
-        const current = pressed.current;
         pressed.current = null;
-        if (current !== null && over !== null) context.commitDrag(current.source, over);
-        else context.setDrag(null);
+        if (source === undefined) context.setDrag(null);
+        else context.commitDrag(source, { id: id as SessionId, half });
       },
       cancel() {
         pressed.current = null;

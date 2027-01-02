@@ -74,7 +74,8 @@ import { rowDropZone } from "./thread-nest-drop.ts";
 import { useThreadNestDrag, useThreadNestDropUnder } from "./ThreadNestDragContext.tsx";
 import { rowMenuAnchor } from "./row-long-press.ts";
 import longPressCss from "./row-long-press.module.css";
-import { type TouchDropSlot, useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
+import type { TouchDropSlot, TouchReorderItems } from "./touch-reorder-lift.ts";
+import { useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
 import { parseOpenRootMenuIndex, resolveOpenLocalFolderLabelKey } from "./workspace-open-folder.ts";
 
 /**
@@ -236,9 +237,9 @@ interface WorkspaceRowDragProps {
   start: () => void;
   end: () => void;
   touch?: {
+    items: (pressed: HTMLElement) => TouchReorderItems | null;
     start: () => void;
-    move: (clientX: number, clientY: number) => TouchDropSlot | null;
-    finish: (clientX: number, clientY: number) => void;
+    drop: (slot: TouchDropSlot) => void;
     cancel: () => void;
   };
 }
@@ -451,12 +452,12 @@ export function ProjectRowItem({
   const touchDrag = useTouchWorkspaceDrag({
     enabled: drag?.touch !== undefined,
     callbacks: {
+      items: (pressed) => drag?.touch?.items(pressed) ?? null,
       start: () => {
         setMenuOpen(false);
         drag?.touch?.start();
       },
-      move: (clientX, clientY) => drag?.touch?.move(clientX, clientY) ?? null,
-      finish: (clientX, clientY) => drag?.touch?.finish(clientX, clientY),
+      drop: (slot) => drag?.touch?.drop(slot),
       cancel: () => drag?.touch?.cancel(),
     },
   });

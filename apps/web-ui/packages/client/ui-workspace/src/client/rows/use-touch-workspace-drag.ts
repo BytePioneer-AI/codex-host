@@ -3,7 +3,6 @@ import {
   triggerMobileHapticImpact,
   triggerMobileHapticSelection,
 } from "@deepseek-ai/dsh-client-ui-primitives/src/mobile-haptics.ts";
-import type { WorkspaceId } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import {
   claimRowPress,
   exceededRowPressTolerance,
@@ -13,57 +12,14 @@ import {
   rowOfPress,
   showRowPress,
 } from "./row-long-press.ts";
+import {
+  type TouchDropSlot,
+  type TouchReorderItems,
+  TouchReorderLift,
+} from "./touch-reorder-lift.ts";
 
 const TOUCH_WORKSPACE_AUTO_SCROLL_EDGE_PX = 44;
 const TOUCH_WORKSPACE_AUTO_SCROLL_MAX_STEP_PX = 14;
-
-/** Insert position under a touch drag, or null where a drop would do nothing. */
-export interface TouchDropSlot {
-  readonly id: string;
-  readonly half: "before" | "after";
-}
-
-export function sameTouchDropSlot(
-  a: TouchDropSlot | null | undefined,
-  b: TouchDropSlot | null,
-): boolean {
-  return a?.id === b?.id && a?.half === b?.half;
-}
-
-/**
- * Whether the drop slot moved to another position. The lower half of one row and
- * the upper half of the next are the same gap, so crossing that edge is not a move.
- */
-export function crossedTouchDropSlot(previous: TouchDropSlot | null, next: TouchDropSlot): boolean {
-  if (previous === null) return true;
-  return (previous.id === next.id) !== (previous.half === next.half);
-}
-
-export function touchWorkspaceDropHalf(
-  rect: Pick<DOMRect, "top" | "height">,
-  clientY: number,
-): "before" | "after" {
-  return clientY < rect.top + rect.height / 2 ? "before" : "after";
-}
-
-/** Resolve the Workspace row under a touch drag pointer, including its session area. */
-export function touchWorkspaceDropTarget(input: {
-  readonly tree: HTMLElement | null;
-  readonly clientX: number;
-  readonly clientY: number;
-}): { id: WorkspaceId; half: "before" | "after" } | null {
-  const tree = input.tree;
-  const hit = document.elementFromPoint(input.clientX, input.clientY);
-  const group = hit instanceof Element ? hit.closest<HTMLElement>("[data-sidebar-group]") : null;
-  if (tree === null || group === null || !tree.contains(group)) return null;
-  const id = group.dataset.sidebarGroup as WorkspaceId | undefined;
-  const row = group.querySelector<HTMLElement>("[data-workspace-drag-row]");
-  if (id === undefined || row === null) return null;
-  return {
-    id,
-    half: touchWorkspaceDropHalf(row.getBoundingClientRect(), input.clientY),
-  };
-}
 
 /** Keyboard and assistive activations leave a pending pointer-click guard intact. */
 export function shouldSuppressTouchDragClick(
@@ -74,10 +30,11 @@ export function shouldSuppressTouchDragClick(
 }
 
 interface TouchWorkspaceDragCallbacks {
+  /** What `pressed` can trade places with; read again if the list changes under the finger. */
+  readonly items: (pressed: HTMLElement) => TouchReorderItems | null;
   readonly start: () => void;
-  /** Reports the slot under the finger so the drag can tick when it changes. */
-  readonly move: (clientX: number, clientY: number) => TouchDropSlot | null;
-  readonly finish: (clientX: number, clientY: number) => void;
+  readonly drop: (slot: TouchDropSlot) => void;
+  /** Released over its own place, or interrupted. */
   readonly cancel: () => void;
 }
 
@@ -114,7 +71,8 @@ function scrollContainerFor(element: HTMLElement): HTMLElement | null {
  * Adds long-press pointer dragging to a Workspace row without taking over touch
  * scrolling. The press stays native until it is held still; only an activated
  * drag consumes moving pointers. A row that has a menu opens it at the hold and
- * waits there: moving on closes the menu (the owner's `start`) and lifts the row.
+ * waits there: moving on closes the menu (the owner's `start`) and lifts the row,
+ * which then follows the finger (see `TouchReorderLift`).
  */
 export function useTouchWorkspaceDrag({
   enabled,
@@ -134,7 +92,7 @@ export function useTouchWorkspaceDrag({
   /** The press that opened its row's menu and may still turn into a drag. */
   const heldRef = useRef<PendingPress | null>(null);
   const activeRef = useRef<PendingPress | null>(null);
-  const slotRef = useRef<TouchDropSlot | null>(null);
+  const liftRef = useRef<TouchReorderLift | null>(null);
   const endPressFeedbackRef = useRef<() => void>(() => {});
   const timerRef = useRef<number | undefined>(undefined);
   const removeSessionListenersRef = useRef<() => void>(() => {});
@@ -185,31 +143,33 @@ export function useTouchWorkspaceDrag({
     stopAutoScroll();
     removeSessionListeners();
     setDragging(false);
+    liftRef.current?.cancel();
+    liftRef.current = null;
     callbacksRef.current.cancel();
   };
 
-  const moveDrag = (clientX: number, clientY: number): void => {
-    const slot = callbacksRef.current.move(clientX, clientY);
-    if (slot !== null && crossedTouchDropSlot(slotRef.current, slot))
-      triggerMobileHapticSelection();
-    slotRef.current = slot;
+  const moveDrag = (clientY: number): void => {
+    if (liftRef.current?.move(clientY)) triggerMobileHapticSelection();
   };
 
   const beginDrag = (press: PendingPress, clientX: number, clientY: number): void => {
     if (!enabledRef.current || activeRef.current !== null) return;
     activeRef.current = press;
-    slotRef.current = null;
     suppressClickRef.current = true;
     setDragging(true);
     scrollContainerRef.current = scrollContainerFor(press.target);
     pointerPointRef.current = { x: clientX, y: clientY };
     callbacksRef.current.start();
+    liftRef.current = new TouchReorderLift(
+      () => callbacksRef.current.items(press.target),
+      scrollContainerRef.current,
+      clientY,
+    );
     try {
       press.target.setPointerCapture(press.pointerId);
     } catch {
       // Pointer capture is an enhancement; window listeners still track the drag.
     }
-    moveDrag(clientX, clientY);
     const autoScroll = (): void => {
       if (activeRef.current === null) return;
       const container = scrollContainerRef.current;
@@ -236,7 +196,7 @@ export function useTouchWorkspaceDrag({
           const next = Math.min(Math.max(container.scrollTop + direction * speed, 0), max);
           if (next !== container.scrollTop) {
             container.scrollTop = next;
-            moveDrag(point.x, point.y);
+            moveDrag(point.y);
           }
         }
       }
@@ -254,6 +214,8 @@ export function useTouchWorkspaceDrag({
       stopAutoScroll();
       if (activeRef.current === null) return;
       activeRef.current = null;
+      liftRef.current?.clear();
+      liftRef.current = null;
       callbacksRef.current.cancel();
     },
     [],
@@ -272,7 +234,7 @@ export function useTouchWorkspaceDrag({
       if (active !== null && active.pointerId === event.pointerId) {
         event.preventDefault();
         pointerPointRef.current = { x: event.clientX, y: event.clientY };
-        moveDrag(event.clientX, event.clientY);
+        moveDrag(event.clientY);
         return;
       }
       const pressed = heldRef.current ?? pressRef.current;
@@ -302,7 +264,16 @@ export function useTouchWorkspaceDrag({
         stopAutoScroll();
         removeSessionListeners();
         setDragging(false);
-        callbacksRef.current.finish(event.clientX, event.clientY);
+        const lift = liftRef.current;
+        liftRef.current = null;
+        const slot = lift?.slot() ?? null;
+        if (slot === null) {
+          lift?.cancel();
+          callbacksRef.current.cancel();
+        } else {
+          lift?.drop();
+          callbacksRef.current.drop(slot);
+        }
         return;
       }
       if (heldRef.current?.pointerId === event.pointerId) {

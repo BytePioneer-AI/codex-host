@@ -405,7 +405,9 @@ export function HoverCard({
           : undefined
       }
       onPointerEnter={(event) => {
-        if (disabled || (inline && event.pointerType === "touch")) return;
+        // A finger does not hover: WebKit can still report it entering, without
+        // leaving, whatever row ends up under it on release.
+        if (disabled || event.pointerType === "touch") return;
         if (event.buttons !== 0) {
           deferredEnterRef.current = true;
           return;
@@ -419,7 +421,7 @@ export function HoverCard({
           !deferredEnterRef.current ||
           disabled ||
           event.buttons !== 0 ||
-          (inline && event.pointerType === "touch")
+          event.pointerType === "touch"
         ) {
           return;
         }

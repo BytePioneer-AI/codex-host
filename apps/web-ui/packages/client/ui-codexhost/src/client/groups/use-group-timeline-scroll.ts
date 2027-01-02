@@ -48,13 +48,13 @@ import {
   SessionRowSizeCache,
   shouldAdjustVirtualizerItemSizeChange,
   shouldSuppressVirtualizerAnchorWrite,
+  TailBounce,
   useRetainedKeySequence,
   VIRTUAL_WINDOW_OVERSCAN,
   type FollowMetrics,
   type FollowPolicyAction,
   type FollowPolicyState,
   type ScrollCause,
-  type ScrollDirection,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { resolveSavedRestoreTarget } from "./group-timeline-restore.ts";
 import type { GroupStore } from "./store.ts";
@@ -959,6 +959,13 @@ export function useGroupTimelineScroll(
     let touchStartY: number | null = null;
     let touchLastY: number | null = null;
     let scrollbarHeld = false;
+    const bounce = new TailBounce(
+      () => dispatchPolicy({ type: "input-hold-start" }),
+      () => {
+        dispatchPolicy({ type: "input-hold-end" });
+        notifyTailGrowth();
+      },
+    );
 
     const releaseScrollbarHold = (): void => {
       if (!scrollbarHeld) return;
@@ -987,7 +994,7 @@ export function useGroupTimelineScroll(
       touchLastY = y;
       cancelPendingNavigation();
       cancelWidthResizeRecovery();
-      dispatchPolicy({ type: "input-hold-start" });
+      bounce.touchStart();
     };
 
     const onTouchMove = (event: TouchEvent): void => {
@@ -996,6 +1003,7 @@ export function useGroupTimelineScroll(
       const deltaFromStart = y - touchStartY;
       const deltaStep = touchLastY === null ? 0 : y - touchLastY;
       touchLastY = y;
+      if (bounce.isPastFloor) return;
       if (
         deltaFromStart > TOUCH_UPWARD_RELEASE_DELTA_PX ||
         deltaStep > TOUCH_UPWARD_RELEASE_DELTA_PX
@@ -1010,8 +1018,7 @@ export function useGroupTimelineScroll(
       if (touchStartY === null) return;
       touchStartY = null;
       touchLastY = null;
-      dispatchPolicy({ type: "input-hold-end" });
-      notifyTailGrowth();
+      bounce.touchEnd();
     };
 
     const onPointerDown = (event: PointerEvent): void => {
@@ -1050,11 +1057,7 @@ export function useGroupTimelineScroll(
 
       const matched = marksRef.current.consume(metrics.top, metrics.floor);
       const cause: ScrollCause = matched ?? "reader";
-      let direction: ScrollDirection = "none";
-      if (prevTop !== null) {
-        if (metrics.top < prevTop - 0.5) direction = "up";
-        else if (metrics.top > prevTop + 0.5) direction = "down";
-      }
+      const direction = bounce.readScroll(metrics, prevTop);
 
       const nextPolicy = dispatchPolicy({ type: "scroll", cause, metrics, direction });
       if (cause === "reader") {
@@ -1103,6 +1106,7 @@ export function useGroupTimelineScroll(
     el.addEventListener("scroll", onScroll, { passive: true });
 
     return () => {
+      bounce.dispose();
       releaseScrollbarHold();
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("touchstart", onTouchStart);

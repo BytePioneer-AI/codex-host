@@ -3,6 +3,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { usePortalContainer } from "./PortalContainer.tsx";
 import { IconCheckCircleOutlineRegular } from "./icons/index.tsx";
+import { triggerMobileHapticNotification } from "./mobile-haptics.ts";
 import css from "./Toast.module.css";
 
 /** Full-opacity hold before the fade starts, when the owner names none. */
@@ -61,6 +62,12 @@ export function Toast({
   actions?: readonly { label: string; prefix?: string; onClick: () => void }[];
   onDone: () => void;
 }) {
+  // The two glyph seats are the result banners: green check or warning. Plain
+  // text is information and stays silent.
+  const result = tone ?? (icon === undefined ? undefined : "error");
+  useEffect(() => {
+    if (result !== undefined) triggerMobileHapticNotification(result);
+  }, [result]);
   const latestOnDone = useRef(onDone);
   useLayoutEffect(() => {
     latestOnDone.current = onDone;

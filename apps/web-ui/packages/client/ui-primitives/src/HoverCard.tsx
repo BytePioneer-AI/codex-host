@@ -19,6 +19,16 @@ function prefersReducedMotion(): boolean {
     window.matchMedia("(prefers-reduced-motion: reduce)").matches
   );
 }
+
+/**
+ * Whether this pointer can rest on an anchor. A finger cannot, and a phone reports a
+ * mouse too: after a long press, WebKit keeps one at the pressed point and enters
+ * whatever moves under it.
+ */
+function canHover(event: { readonly pointerType: string }): boolean {
+  return event.pointerType !== "touch" && !window.matchMedia?.("(any-hover: none)").matches;
+}
+
 const PREVIEW_MAX_HEIGHT = 420;
 const PREVIEW_INSET = 24;
 const INLINE_PREVIEW_WIDTH = 300;
@@ -405,7 +415,7 @@ export function HoverCard({
           : undefined
       }
       onPointerEnter={(event) => {
-        if (disabled || (inline && event.pointerType === "touch")) return;
+        if (disabled || !canHover(event)) return;
         if (event.buttons !== 0) {
           deferredEnterRef.current = true;
           return;
@@ -415,12 +425,7 @@ export function HoverCard({
       }}
       onPointerUpCapture={(event) => {
         if (cardRef.current?.contains(event.target as Node)) return;
-        if (
-          !deferredEnterRef.current ||
-          disabled ||
-          event.buttons !== 0 ||
-          (inline && event.pointerType === "touch")
-        ) {
+        if (!deferredEnterRef.current || disabled || event.buttons !== 0 || !canHover(event)) {
           return;
         }
         deferredEnterRef.current = false;

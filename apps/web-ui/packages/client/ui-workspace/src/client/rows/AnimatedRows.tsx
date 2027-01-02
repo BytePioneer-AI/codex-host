@@ -8,7 +8,10 @@ import {
   type RefObject,
   type UIEventHandler,
 } from "react";
+import clsx from "clsx";
 import css from "./AnimatedRows.module.css";
+import { installRowLongPress } from "./row-long-press.ts";
+import longPressCss from "./row-long-press.module.css";
 import {
   isPointerInHoverGraceZone,
   resolveHoveredRowAtPoint,
@@ -19,6 +22,7 @@ import {
   navigateSidebar,
   scheduleSidebarTabStop,
 } from "./sidebar-keyboard.ts";
+import { touchReorderLiftIn } from "./touch-reorder-lift.ts";
 
 const ROW_ENTER_MS = 190;
 const ROW_EXIT_MS = 135;
@@ -143,6 +147,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   private scrollHoverTimer: ReturnType<typeof setTimeout> | null = null;
   private graceHideTimer: ReturnType<typeof setTimeout> | null = null;
   private compensatedScrollTop: number | null = null;
+  private uninstallLongPress: (() => void) | null = null;
 
   private get list(): RefObject<HTMLDivElement | null> {
     return this.props.scrollRef ?? this.localList;
@@ -150,14 +155,23 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
 
   override componentDidMount(): void {
     scheduleSidebarTabStop(this.list.current);
+    if (this.list.current !== null)
+      this.uninstallLongPress = installRowLongPress(this.list.current);
     window.addEventListener("blur", this.clearPointerAndHideGlide);
     document.addEventListener("visibilitychange", this.handleVisibilityChange);
   }
 
   override getSnapshotBeforeUpdate(previous: AnimatedRowsProps): RowSnapshot | null {
     const list = this.list.current;
+    if (sameRows(previous, this.props)) return null;
+    const lift = touchReorderLiftIn(list);
+    if (lift !== undefined) {
+      // It has the rows out of their places and brings them back itself; positions
+      // read here would pass for scroll drift and movement of the list's own.
+      lift.beforeRowsCommit();
+      return null;
+    }
     if (
-      sameRows(previous, this.props) ||
       previous.resetKey !== this.props.resetKey ||
       !previous.ready ||
       !this.props.ready ||
@@ -234,6 +248,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     const resetChanged = previous.resetKey !== this.props.resetKey;
     const rowsChanged = !sameRows(previous, this.props);
     const listChanged = rowsChanged || resetChanged;
+    if (rowsChanged) touchReorderLiftIn(this.list.current)?.afterRowsCommit();
     if (snapshot === null) {
       if (rowsChanged || resetChanged || previous.ready !== this.props.ready) this.clear();
       if (listChanged) this.reconcileGlideAfterCommit(this.movements, resetChanged);
@@ -352,6 +367,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   }
 
   override componentWillUnmount(): void {
+    this.uninstallLongPress?.();
     window.removeEventListener("blur", this.clearPointerAndHideGlide);
     document.removeEventListener("visibilitychange", this.handleVisibilityChange);
     this.clearPointerAndHideGlide();
@@ -911,7 +927,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       <>
         <div
           ref={this.list}
-          className={this.props.className}
+          className={clsx(this.props.className, longPressCss.rows)}
           role="tree"
           aria-label={this.props.label}
           onScroll={this.handleScroll}

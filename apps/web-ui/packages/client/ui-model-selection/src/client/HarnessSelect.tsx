@@ -13,6 +13,7 @@ import {
   SlidingListHighlight,
   StateDot,
   Toast,
+  triggerMobileHapticSelection,
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
@@ -228,6 +229,7 @@ export function HarnessSelect({
     roleSlug?: string | null,
   ): Promise<void> => {
     close();
+    triggerMobileHapticSelection();
     try {
       const result = await select(selection, roleSlug);
       if (result !== undefined && !result.ok)

@@ -1,0 +1,16 @@
+/* A phone closes the drawer onto this page at once, so an empty page reads as a
+   tap that did nothing. Wider layouts keep the page blank for the short load. */
+.fallback {
+  display: none;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .fallback {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    color: var(--dsw-alias-label-secondary);
+  }
+}

@@ -38,6 +38,7 @@ import {
   measureVirtualRowHeight,
   createVerticalViewportObserver,
   readResizeObserverBoxSize,
+  TailBounce,
   useRetainedKeySequence,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { SessionSeq } from "@deepseek-ai/dsh-session/types";
@@ -58,7 +59,6 @@ import {
   type FollowPolicyAction,
   type FollowPolicyState,
   type ScrollCause,
-  type ScrollDirection,
 } from "./follow-policy.ts";
 import { locateResponseAnnotation } from "./response-selection.ts";
 import {
@@ -1107,6 +1107,10 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     let touchLastY: number | null = null;
     let touchReleased = false;
     let scrollbarHeld = false;
+    const bounce = new TailBounce(
+      () => dispatchPolicy({ type: "input-hold-start" }),
+      () => dispatchPolicy({ type: "input-hold-end" }),
+    );
 
     const releaseScrollbarHold = (): void => {
       if (!scrollbarHeld) return;
@@ -1145,7 +1149,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       touchLastY = y;
       cancelPendingNavigation();
       cancelWidthResizeRecovery();
-      dispatchPolicy({ type: "input-hold-start" });
+      bounce.touchStart();
     };
 
     const onTouchMove = (event: TouchEvent): void => {
@@ -1154,6 +1158,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       const deltaFromStart = y - touchStartY;
       const deltaStep = touchLastY === null ? 0 : y - touchLastY;
       touchLastY = y;
+      if (bounce.isPastFloor) return;
       // Once the outer list owns this drag, scroll events drive subsequent paging.
       if (touchReleased && policyRef.current.mode === "released") return;
       // Finger dragging downward scrolls the viewport upward toward older history.
@@ -1172,7 +1177,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       if (touchStartY === null) return;
       touchStartY = null;
       touchLastY = null;
-      dispatchPolicy({ type: "input-hold-end" });
+      bounce.touchEnd();
     };
 
     const onPointerDown = (event: PointerEvent): void => {
@@ -1210,11 +1215,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       const cause: ScrollCause =
         marksRef.current.consume(metrics.top, metrics.floor, policyRef.current.generation) ??
         "reader";
-      let direction: ScrollDirection = "none";
-      if (prevTop !== null) {
-        if (metrics.top < prevTop - 0.5) direction = "up";
-        else if (metrics.top > prevTop + 0.5) direction = "down";
-      }
+      const direction = bounce.readScroll(metrics, prevTop);
 
       const nextPolicy = dispatchPolicy({ type: "scroll", cause, metrics, direction });
       if (cause === "reader") {
@@ -1254,6 +1255,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     el.addEventListener("scroll", onScroll, { passive: true });
 
     return () => {
+      bounce.dispose();
       releaseScrollbarHold();
       stopCommandListener();
       el.removeEventListener("wheel", onWheel);

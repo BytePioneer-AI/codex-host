@@ -22,6 +22,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import { createLayoutTask, layoutMotionFor } from "./layout-motion-gate.ts";
+import { triggerMobileHapticSelection } from "./mobile-haptics.ts";
 import css from "./SlidingTabs.module.css";
 
 export type SlidingTabsSize = "sm" | "md" | "lg";
@@ -156,6 +157,7 @@ export function SlidingTabs<T extends string = string>({
     const option = options.find((entry) => entry.value === nextValue);
     if (!option || option.disabled || disabled || nextValue === latest.current) return;
     latest.current = nextValue;
+    triggerMobileHapticSelection();
     if (value === undefined) setInner(nextValue);
     onChange?.(nextValue);
   };

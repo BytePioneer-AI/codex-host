@@ -1,5 +1,6 @@
 import type { KeyboardEvent, ReactNode } from "react";
 import clsx from "clsx";
+import { triggerMobileHapticSelection } from "./mobile-haptics.ts";
 import { Pill } from "./Pill.tsx";
 import css from "./SegmentedTabs.module.css";
 
@@ -89,6 +90,7 @@ export function SegmentedTabs<Value extends string>({
           aria-controls={item.panelId}
           tabIndex={value === item.value ? 0 : -1}
           onClick={() => {
+            if (value !== item.value) triggerMobileHapticSelection();
             onChange(item.value);
           }}
           onKeyDown={(event) => {

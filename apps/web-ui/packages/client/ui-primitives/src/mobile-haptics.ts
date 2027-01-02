@@ -46,9 +46,16 @@ export function triggerMobileHapticSelection(): void {
   }
 }
 
+/** A copy control and the toast it raises report one result; feel it once. */
+const SAME_RESULT_MS = 500;
+let lastResult: { readonly type: MobileHapticNotificationType; readonly at: number } | undefined;
+
 export function triggerMobileHapticNotification(type: MobileHapticNotificationType): void {
   const bridge = getMobileHapticsBridge();
   if (typeof bridge?.notification !== "function") return;
+  const at = performance.now();
+  if (lastResult?.type === type && at - lastResult.at < SAME_RESULT_MS) return;
+  lastResult = { type, at };
   try {
     bridge.notification(type);
   } catch {

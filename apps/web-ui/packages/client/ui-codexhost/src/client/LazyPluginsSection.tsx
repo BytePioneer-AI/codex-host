@@ -1,5 +1,6 @@
 /** Load the Extensions / Plugins center only when the Plugins main panel is opened. */
 import { lazy, Suspense, type ReactNode } from "react";
+import { PanelPageFallback } from "./PanelPageFallback.tsx";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { PluginsSectionFace } from "./PluginsSection.tsx";
 
@@ -15,7 +16,7 @@ export type LazyPluginsSectionProps = PropsLocale<"codexhostImport"> & PluginsSe
  */
 export function LazyPluginsSection(props: LazyPluginsSectionProps): ReactNode {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<PanelPageFallback label={props.t("settings.extensions")} />}>
       <LoadedPluginsSection {...props} />
     </Suspense>
   );

@@ -478,15 +478,6 @@
 
 .sessionRow[data-touch-dragging],
 .projectRow[data-touch-dragging] {
-  --dsh-row-surface: color-mix(
-    in srgb,
-    var(--dsw-alias-state-business-primary) 10%,
-    var(--dsw-specific-sidebar-fill)
-  );
-  z-index: 2;
-  outline: 1px solid var(--dsw-alias-state-business-primary);
-  outline-offset: -1px;
-  box-shadow: var(--dsw-elevation-prominent);
   touch-action: none;
   cursor: grabbing;
 }

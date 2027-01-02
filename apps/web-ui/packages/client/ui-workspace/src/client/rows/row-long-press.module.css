@@ -1,0 +1,53 @@
+/* Touch feedback for held sidebar rows. The states are set by touch gestures
+   only, so pointer devices never see them. */
+
+.rows :global([data-touch-pressing]) {
+  transform: scale(var(--dsw-press-scale));
+  /* A tap or the start of a scroll ends within the delay, so only a hold shrinks. */
+  transition: transform var(--dsw-duration-slow) var(--dsw-ease-out) var(--dsw-duration-fast);
+}
+
+/* The held item covers what it passes, so it needs its own opaque surface. */
+.rows :global([data-touch-lifted]) {
+  position: relative;
+  z-index: 3;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-specific-sidebar-fill);
+  transition:
+    background-color var(--dsw-duration-normal) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.rows :global([data-touch-lifted="held"]) {
+  background: var(--dsw-alias-button-elevated-fill);
+  box-shadow: var(--dsw-elevation-prominent);
+}
+
+/* The held item tracks the finger; everything else glides, also when it turns back midway. */
+.rows :global(:is([data-touch-makes-way], [data-touch-lifted="settling"])) {
+  transition:
+    transform var(--dsw-duration-normal) var(--dsw-ease-snappy),
+    background-color var(--dsw-duration-normal) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .rows :global([data-row-key]:not([data-touch-pressing])) {
+    transition: transform var(--dsw-duration-slow) var(--dsw-ease-snappy);
+  }
+
+  .menu.menu :global([role^="menuitem"]) {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rows :global(:is([data-touch-makes-way], [data-touch-lifted][data-touch-lifted])) {
+    transition: none;
+  }
+
+  .rows :global([data-row-key][data-row-key]) {
+    transform: none;
+    transition: none;
+  }
+}

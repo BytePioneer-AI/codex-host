@@ -144,7 +144,8 @@ import { useFinePointer, useSectionDrag } from "./use-section-drag.ts";
 import { ThreadNestDragContext } from "./ThreadNestDragContext.tsx";
 import { useThreadNestDragController } from "./use-thread-nest-drag.ts";
 import { useStableRowDragRegistry } from "./use-stable-row-drag.ts";
-import { touchWorkspaceDropTarget } from "./use-touch-workspace-drag.ts";
+import { touchWorkspaceItems } from "./touch-reorder-items.ts";
+import type { TouchDropSlot } from "./touch-reorder-lift.ts";
 import { projectMoveTargets } from "../session-actions/project-move.ts";
 import {
   APPLY_HOST_SCOPE_WORKSPACE_SELECTION_EVENT,
@@ -872,17 +873,18 @@ function SessionTree({
     );
     if (nextOrder !== undefined) setSessionOrder(activeDrag.accountKey, nextOrder);
   };
-  const resolveSessionDragProps = useStableRowDragRegistry(
-    {
-      drag,
-      sectionDrag,
-      dropCommitted: sessionDropCommitted,
-      setDrag,
-      setProjectDrag,
-      commitDrag: commitSessionDrag,
-    },
-    list.byId,
-  );
+  const { resolve: resolveSessionDragProps, touchHandlers: sessionTouchHandlers } =
+    useStableRowDragRegistry(
+      {
+        drag,
+        sectionDrag,
+        dropCommitted: sessionDropCommitted,
+        setDrag,
+        setProjectDrag,
+        commitDrag: commitSessionDrag,
+      },
+      list.byId,
+    );
   const commitWorkspaceDrag = (
     activeDrag: WorkspaceDragState,
     over: NonNullable<WorkspaceDragState["over"]>,
@@ -914,48 +916,9 @@ function SessionTree({
       console.warn("workspace reorder rejected:", reason);
     });
   };
-  const resolveTouchWorkspaceTarget = (
-    workspaceId: WorkspaceId,
-    clientX: number,
-    clientY: number,
-  ): { id: WorkspaceId; half: "before" | "after" } | null => {
-    const target = touchWorkspaceDropTarget({
-      tree: treeBody.current,
-      clientX,
-      clientY,
-    });
-    return target !== null &&
-      canReorderWorkspaces(allWorkspaces, workspaceId, target.id, { sectionOf })
-      ? target
-      : null;
-  };
   const beginWorkspaceDrag = (workspaceId: WorkspaceId): void => {
     workspaceDropCommitted.current = false;
     setWorkspaceDrag({ workspaceId, over: null });
-  };
-  const moveTouchWorkspaceDrag = (
-    workspaceId: WorkspaceId,
-    clientX: number,
-    clientY: number,
-  ): void => {
-    if (workspaceDropCommitted.current) return;
-    setWorkspaceDrag({
-      workspaceId,
-      over: resolveTouchWorkspaceTarget(workspaceId, clientX, clientY),
-    });
-  };
-  const finishTouchWorkspaceDrag = (
-    workspaceId: WorkspaceId,
-    clientX: number,
-    clientY: number,
-  ): void => {
-    const over = resolveTouchWorkspaceTarget(workspaceId, clientX, clientY);
-    if (over === null) {
-      workspaceDropCommitted.current = true;
-      setWorkspaceDrag(null);
-      return;
-    }
-    commitWorkspaceDrag({ workspaceId, over: null }, over);
   };
   const cancelTouchWorkspaceDrag = (): void => {
     workspaceDropCommitted.current = true;
@@ -1260,14 +1223,18 @@ function SessionTree({
               ? {}
               : {
                   touch: {
+                    items: (pressed: HTMLElement) =>
+                      touchWorkspaceItems(pressed, (id) =>
+                        canReorderWorkspaces(allWorkspaces, workspaceId, id, { sectionOf }),
+                      ),
                     start: () => {
                       beginWorkspaceDrag(workspaceId);
                     },
-                    move: (clientX: number, clientY: number) => {
-                      moveTouchWorkspaceDrag(workspaceId, clientX, clientY);
-                    },
-                    finish: (clientX: number, clientY: number) => {
-                      finishTouchWorkspaceDrag(workspaceId, clientX, clientY);
+                    drop: ({ id, half }: TouchDropSlot) => {
+                      commitWorkspaceDrag(
+                        { workspaceId, over: null },
+                        { id: id as WorkspaceId, half },
+                      );
                     },
                     cancel: cancelTouchWorkspaceDrag,
                   },
@@ -1344,10 +1311,9 @@ function SessionTree({
       );
     };
     return (
-      // Group section: header and own Session rows. The inter-group breathing
-      // room is the section's own margin (WorkspaceBrowser.module.css).
       <div
         key={group.key}
+        {...(workspaceId !== undefined && !group.remote ? sessionTouchHandlers(group.key) : {})}
         data-sidebar-group={group.key}
         data-workspace-drop={workspaceMarker ?? undefined}
         style={{ "--dsh-workspace-indent": "0px" } as CSSProperties}
@@ -2697,6 +2663,11 @@ function WorkspaceBrowserContent({
     workspaceReady,
   ]);
   const saveSessionOrder = (accountKey: string, order: readonly string[]): void => {
+    // The first manual order also leaves "updated", which shows another list position.
+    // The list the row was dropped in has to stay where it is.
+    const top = scrollRef.current?.scrollTop;
+    if (orderBy !== "manual" && top !== undefined)
+      (scrollPositions.current ??= new Map()).set(treeScrollKey("manual"), top);
     actions.setSessionOrder(accountKey, order, activeSessionOrders, orderSource);
   };
   // The query outlives the tree and the input (both wide-only) so collapsing
@@ -2999,11 +2970,16 @@ function WorkspaceBrowserContent({
     () => (hostScopeFiltered ? JSON.stringify(effectiveHostScopeFilter) : "all"),
     [hostScopeFiltered, effectiveHostScopeFilter],
   );
-  const animationResetKey = `${orderBy}/${projectOrderBy}/${archivedFilter}/${hostScopeResetKey}`;
+  const viewKey = (order: typeof orderBy): string =>
+    `${order}/${projectOrderBy}/${archivedFilter}/${hostScopeResetKey}`;
+  const treeScrollKey = (order: typeof orderBy): string => `tree/${viewKey(order)}`;
+  const animationResetKey = viewKey(orderBy);
   const scrollKey =
     normalizedQuery !== ""
       ? `search/${animationResetKey}/${normalizedQuery}`
-      : `${activityViewOpen ? "activity" : "tree"}/${animationResetKey}`;
+      : activityViewOpen
+        ? `activity/${animationResetKey}`
+        : treeScrollKey(orderBy);
   const scrollReady =
     list.phase === "ready" &&
     workspaceReady &&

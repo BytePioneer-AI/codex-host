@@ -7,7 +7,8 @@
   margin-top: 12px;
 }
 
-.block[data-sidebar-order-dragging] {
+/* A touch drag carries the block itself, which has to cover what it passes. */
+.block[data-sidebar-order-dragging]:not([data-touch-lifted]) {
   opacity: 0.55;
 }
 

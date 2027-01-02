@@ -31,6 +31,7 @@ describe("HoverCard drag dismissal", () => {
     document.body.innerHTML = "";
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   function mountHoverCard(openDelayMs = 500) {
@@ -61,6 +62,17 @@ describe("HoverCard drag dismissal", () => {
       vi.advanceTimersByTime(500);
     });
 
+    expect(document.body.querySelector('[data-testid="card-body"]')).toBeNull();
+  });
+
+  it("stays closed for the mouse a phone reports after a long press", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(any-hover: none)" }));
+    const anchor = mountHoverCard(500);
+
+    act(() => {
+      dispatchPointerEnter(anchor);
+      vi.advanceTimersByTime(600);
+    });
     expect(document.body.querySelector('[data-testid="card-body"]')).toBeNull();
   });
 

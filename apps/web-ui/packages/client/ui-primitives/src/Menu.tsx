@@ -1,6 +1,6 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode, SyntheticEvent } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { usePortalContainer } from "./PortalContainer.tsx";
 import clsx from "clsx";
 import { IconCheckOutlineRegular, IconChevronRightOutlineRegular } from "./icons/index.tsx";
@@ -16,6 +16,7 @@ import { PhoneSidebarView, usePhoneSidebar } from "./PhoneSidebarView.tsx";
 import { SlidingListHighlight } from "./SlidingListHighlight.tsx";
 import { usePresenceExit } from "./usePresenceExit.ts";
 import { MenuContext, MenuSubmenuItemContext } from "./menu-context.ts";
+import { triggerMobileHapticSelection } from "./mobile-haptics.ts";
 import type { MenuContextValue } from "./menu-context.ts";
 import css from "./Menu.module.css";
 
@@ -156,6 +157,19 @@ export function MenuItemButton({
   );
 }
 
+/** Picking a value ticks; rows that only run a command stay silent. */
+function tickSelection(
+  entry: MenuItem,
+  selectedId: string | undefined,
+  selectedIds: readonly string[] | undefined,
+): void {
+  const toggles = entry.role === "menuitemcheckbox";
+  const selected = entry.id === selectedId || selectedIds?.includes(entry.id) === true;
+  const picks =
+    entry.role === "menuitemradio" || selectedId !== undefined || selectedIds !== undefined;
+  if (toggles || (picks && !selected)) triggerMobileHapticSelection();
+}
+
 function isSeparator(entry: MenuEntry): entry is MenuSeparator {
   return "type" in entry && entry.type === "separator";
 }
@@ -260,6 +274,7 @@ function DataMenuSubmenu({
               aria-keyshortcuts={sub.shortcut?.aria}
               onClick={() => {
                 if (leaving) return;
+                tickSelection(sub, selectedId, selectedIds);
                 onSelect?.(sub.id);
                 onAfterSelect();
               }}
@@ -369,7 +384,7 @@ export function Menu({
 }: {
   open: boolean;
   /** Opt sidebar menus into the phone drawer's internal view, preserving their rows. */
-  phoneSidebarTitle?: string;
+  phoneSidebarTitle?: string | undefined;
   phoneSidebarDetails?: ReactNode;
   /** Explicit session-list return, rendered only in the phone sidebar view. */
   phoneSidebarFooterBackLabel?: string;
@@ -611,7 +626,12 @@ export function Menu({
 
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
-      observer = new ResizeObserver(schedulePlace);
+      // Rows can add themselves in their own effects, after the placement above
+      // measured the list without them. This runs between layout and paint, so
+      // placing here, not a frame later, keeps the wrong place off the screen.
+      observer = new ResizeObserver(() => {
+        flushSync(place);
+      });
       if (listRef.current !== null) observer.observe(listRef.current);
       if (!hasAnchorRect && rootRef.current !== null) observer.observe(rootRef.current);
     }
@@ -993,6 +1013,7 @@ export function Menu({
               setOpenSubmenuId((current) => (phoneView && current === entry.id ? null : entry.id));
               return;
             }
+            tickSelection(entry, selectedId, selectedIds);
             onSelect?.(entry.id);
           }}
         >

@@ -10,6 +10,7 @@
  */
 
 import clsx from "clsx";
+import { triggerMobileHapticImpact } from "./mobile-haptics.ts";
 import css from "./Switch.module.css";
 
 /**
@@ -50,6 +51,7 @@ export function Switch({
       disabled={disabled}
       className={clsx(css.switch, className)}
       onClick={() => {
+        triggerMobileHapticImpact("light");
         onChange(!checked);
       }}
     >

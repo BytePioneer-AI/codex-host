@@ -62,6 +62,7 @@ import {
   shouldAutoFocusTextInput,
   StateDot,
   Toast,
+  triggerMobileHapticSelection,
   useBackDismiss,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
@@ -638,6 +639,7 @@ export function ModelSelect({
       closeAfterSelection();
       return;
     }
+    triggerMobileHapticSelection();
     submit(target);
   };
 
@@ -652,6 +654,7 @@ export function ModelSelect({
       model: state.current.model,
       ...(effort === undefined ? {} : { reasoningEffort: effort }),
     };
+    triggerMobileHapticSelection();
     submit(selection);
   };
 

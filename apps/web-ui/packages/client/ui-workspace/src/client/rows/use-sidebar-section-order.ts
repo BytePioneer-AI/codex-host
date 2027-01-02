@@ -4,7 +4,6 @@ import {
   mergeSidebarSectionOrder,
   moveSidebarSection,
   pruneSidebarSectionOrder,
-  sidebarSectionDropHalf,
   type SidebarSectionDrop,
 } from "./section-order.ts";
 
@@ -25,26 +24,6 @@ export interface SidebarSectionOrderController {
   readonly drop: (key: string, half: "before" | "after") => void;
   readonly cancelDrag: (key: string) => void;
   readonly beginTouchDrag: (key: string) => void;
-  readonly moveTouchDrag: (key: string, clientX: number, clientY: number) => void;
-  readonly finishTouchDrag: (key: string, clientX: number, clientY: number) => void;
-}
-
-function resolveTouchTarget(
-  sourceKey: string,
-  clientX: number,
-  clientY: number,
-): SidebarSectionDrop | null {
-  if (typeof document === "undefined" || typeof document.elementsFromPoint !== "function")
-    return null;
-  for (const element of document.elementsFromPoint(clientX, clientY)) {
-    const block = element.closest<HTMLElement>("[data-sidebar-order-block]");
-    const key = block?.dataset.sidebarOrderBlock;
-    if (block === null || key === undefined || key === sourceKey) continue;
-    const rect = block.getBoundingClientRect();
-    if (rect.height <= 0) continue;
-    return { key, half: sidebarSectionDropHalf(rect, clientY) };
-  }
-  return null;
 }
 
 /**
@@ -152,21 +131,6 @@ export function useSidebarSectionOrder({
     [update],
   );
 
-  const moveTouchDrag = useCallback(
-    (key: string, clientX: number, clientY: number): void => {
-      const current = stateRef.current;
-      if (current === null || current.source !== key) return;
-      const target = resolveTouchTarget(key, clientX, clientY);
-      if (target === null) {
-        if (current.over !== null) update({ source: key, over: null });
-        return;
-      }
-      if (current.over?.key === target.key && current.over.half === target.half) return;
-      update({ source: key, over: target });
-    },
-    [update],
-  );
-
   return useMemo(
     () => ({
       enabled,
@@ -179,29 +143,7 @@ export function useSidebarSectionOrder({
       drop,
       cancelDrag,
       beginTouchDrag: begin,
-      moveTouchDrag,
-      finishTouchDrag: (key, clientX, clientY) => {
-        if (stateRef.current?.source !== key) return;
-        const target = resolveTouchTarget(key, clientX, clientY);
-        if (target === null) {
-          update(null);
-          return;
-        }
-        commit(key, target.key, target.half);
-      },
     }),
-    [
-      active,
-      begin,
-      cancelDrag,
-      clearHover,
-      commit,
-      drop,
-      enabled,
-      hover,
-      moveTouchDrag,
-      order,
-      update,
-    ],
+    [active, begin, cancelDrag, clearHover, drop, enabled, hover, order],
   );
 }

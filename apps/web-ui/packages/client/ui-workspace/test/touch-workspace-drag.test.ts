@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import {
-  exceededTouchWorkspaceMoveTolerance,
+  exceededRowPressTolerance,
+  ROW_LONG_PRESS_MOVE_TOLERANCE_PX,
+} from "../src/client/rows/row-long-press.ts";
+import {
+  touchReorderIndex,
+  touchReorderOffset,
+  touchReorderOffsets,
+} from "../src/client/rows/touch-reorder-lift.ts";
+import {
   shouldSuppressTouchDragClick,
   startsNewTouchGesture,
-  TOUCH_WORKSPACE_MOVE_TOLERANCE_PX,
-  touchWorkspaceDropHalf,
 } from "../src/client/rows/use-touch-workspace-drag.ts";
 
 it("lets keyboard or assistive activation through while suppressing the swipe click once", () => {
@@ -50,27 +56,57 @@ it("drops a stale click guard only on a fresh primary press", () => {
 
 it("keeps presses within the touch tolerance pending and yields larger movement to scrolling", () => {
   assert.equal(
-    exceededTouchWorkspaceMoveTolerance({
+    exceededRowPressTolerance({
       startX: 10,
       startY: 10,
-      clientX: 10 + TOUCH_WORKSPACE_MOVE_TOLERANCE_PX,
+      clientX: 10 + ROW_LONG_PRESS_MOVE_TOLERANCE_PX,
       clientY: 10,
     }),
     false,
   );
   assert.equal(
-    exceededTouchWorkspaceMoveTolerance({
+    exceededRowPressTolerance({
       startX: 10,
       startY: 10,
-      clientX: 16,
+      clientX: 18,
       clientY: 18,
     }),
     true,
   );
 });
 
-it("maps the Workspace row midpoint to before and after insertion halves", () => {
-  const rect = { top: 100, height: 44 };
-  assert.equal(touchWorkspaceDropHalf(rect, 121.9), "before");
-  assert.equal(touchWorkspaceDropHalf(rect, 122), "after");
+const rows = [0, 46, 92, 138].map((top) => ({ top, height: 44 }));
+
+it("trades places once the held row's leading edge passes a neighbor's middle", () => {
+  assert.equal(touchReorderIndex(rows, 1, 27, 1), 1);
+  assert.equal(touchReorderIndex(rows, 1, 29, 1), 2);
+  assert.equal(touchReorderIndex(rows, 1, 90, 2), 3);
+  assert.equal(touchReorderIndex(rows, 1, -29, 1), 0);
+  // A finger resting on the line keeps the place it already took.
+  assert.equal(touchReorderIndex(rows, 1, 23, 2), 2);
+  assert.equal(touchReorderIndex(rows, 1, 19, 2), 1);
+  assert.equal(touchReorderIndex(rows, 1, -23, 0), 0);
+});
+
+it("moves only the rows between the old and new place, by the held row's space", () => {
+  assert.deepEqual(touchReorderOffsets(rows, 1, 3), [0, 92, -46, -46]);
+  assert.deepEqual(touchReorderOffsets(rows, 2, 0), [46, 46, -92, 0]);
+  // A project with its threads unfolded is taller than the one it passes.
+  const uneven = [
+    { top: 0, height: 180 },
+    { top: 181, height: 44 },
+  ];
+  assert.deepEqual(touchReorderOffsets(uneven, 0, 1), [45, -181]);
+  assert.deepEqual(touchReorderOffsets(uneven, 1, 0), [45, -181]);
+  // A row that cannot trade places sits between the first two and is not covered.
+  const interrupted = [0, 92, 138].map((top) => ({ top, height: 44 }));
+  assert.deepEqual(touchReorderOffsets(interrupted, 0, 2), [138, -92, -46]);
+  assert.deepEqual(touchReorderOffsets(interrupted, 2, 0), [92, 46, -138]);
+});
+
+it("holds the row back progressively past either end of the list", () => {
+  assert.equal(touchReorderOffset(rows, 1, 60), 60);
+  const past = touchReorderOffset(rows, 1, 192);
+  assert.ok(past > 92 && past < 92 + 32);
+  assert.ok(touchReorderOffset(rows, 1, -2000) > -46 - 32);
 });

@@ -5,7 +5,11 @@ import type { WorkspaceReorderPinnedSessionRequest as Move } from "@deepseek-ai/
 import type { SessionNode } from "../tree.ts";
 import type { RowDragProps } from "./Rows.tsx";
 import { useThreadNestDrag } from "./ThreadNestDragContext.tsx";
-import { touchWorkspaceDropHalf, useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
+import { touchThreadItems } from "./touch-reorder-items.ts";
+import { useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
+
+const PINNED_ROW =
+  '[data-thread-sortable="true"][data-thread-pinned="true"][data-row-key^="session:"]';
 
 type Source = Pick<Move, "sessionId" | "expectedSessionIds">;
 type Target = Pick<Move, "targetSessionId" | "position">;
@@ -91,29 +95,30 @@ export function usePinnedDrag(rows: readonly SessionNode[], reorder: Reorder | u
   }
 
   function rowAt(element: EventTarget | null) {
-    return element instanceof Element
-      ? element.closest<HTMLElement>(
-          '[data-thread-sortable="true"][data-thread-pinned="true"][data-row-key^="session:"]',
-        )
-      : null;
-  }
-  function touchTarget(x: number, y: number): Target | null {
-    const row = rowAt(document.elementFromPoint(x, y));
-    if (!row || !section.current?.contains(row)) return null;
-    const id = row.dataset.rowKey?.slice("session:".length) as SessionId;
-    return validTarget(id)
-      ? { targetSessionId: id, position: touchWorkspaceDropHalf(row.getBoundingClientRect(), y) }
-      : null;
+    return element instanceof Element ? element.closest<HTMLElement>(PINNED_ROW) : null;
   }
   // One gesture recognizer for the entire block, including long lists.
   const touch = useTouchWorkspaceDrag({
     enabled: !!reorder && !pending,
+    // A lone pin has nowhere to go; its long press only opens the menu.
+    canStart: () => press.current !== null && (groups.get(press.current)?.length ?? 0) > 1,
     callbacks: {
+      items: () => {
+        const id = press.current;
+        if (id === null || section.current === null) return null;
+        const group = groups.get(id);
+        return touchThreadItems(
+          id,
+          Array.from(section.current.querySelectorAll<HTMLElement>(PINNED_ROW)).filter(
+            (row) =>
+              groups.get(row.dataset.rowKey!.slice("session:".length) as SessionId) === group,
+          ),
+        );
+      },
       start: () => {
         if (press.current) start(press.current);
       },
-      move: (x, y) => hover(touchTarget(x, y)),
-      finish: (x, y) => drop(touchTarget(x, y)),
+      drop: ({ id, half }) => drop({ targetSessionId: id as SessionId, position: half }),
       cancel: end,
     },
   });
@@ -127,9 +132,7 @@ export function usePinnedDrag(rows: readonly SessionNode[], reorder: Reorder | u
           section.current = event.currentTarget;
           touch.handlers.onPointerDown(event);
         },
-        onLostPointerCapture(event) {
-          if (event.target === event.currentTarget) touch.handlers.onLostPointerCapture(event);
-        },
+        onLostPointerCapture: touch.handlers.onLostPointerCapture,
         onClickCapture(event) {
           if (rowAt(event.target) && touch.consumeSuppressedClick()) {
             event.preventDefault();

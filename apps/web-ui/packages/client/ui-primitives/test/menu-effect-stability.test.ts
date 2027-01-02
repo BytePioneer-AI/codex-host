@@ -23,6 +23,7 @@ describe("Menu effect stability", () => {
     });
     host.remove();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("does not re-register listeners when inline onClose or getAnchorRect change while open or closed", async () => {
@@ -264,5 +265,42 @@ describe("Menu effect stability", () => {
       );
     });
     expect(cancelSpy).not.toHaveBeenCalled();
+  });
+
+  it("moves an anchored menu in the same frame its rows fill in", async () => {
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(160);
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(10);
+    vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+    let resized = (): void => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resized = callback;
+        }
+        observe(): void {}
+        disconnect(): void {}
+      },
+    );
+
+    await act(async () => {
+      root.render(
+        createElement(Menu, {
+          open: true,
+          portal: true,
+          side: "top",
+          onClose: vi.fn(),
+          getAnchorRect: () => new DOMRect(20, 400, 250, 32),
+          items: [{ id: "one", label: "One" }],
+          anchor: createElement("button", { type: "button" }, "Open"),
+        }),
+      );
+    });
+    const menu = document.body.querySelector<HTMLElement>('[role="menu"]');
+    expect(menu?.style.top).toBe("386px");
+
+    height.mockReturnValue(240);
+    await act(async () => resized());
+    expect(menu?.style.top).toBe("156px");
   });
 });

@@ -125,7 +125,11 @@ struct KeyboardFollowTests {
     }
 
     @Test func documentStartScriptInstallsTheBridge() {
-        let script = NativeBridgeScript.makeDocumentStartScript(initialHostName: "Mac", allowedOrigins: [])
+        let defaultScript = NativeBridgeScript.makeDocumentStartScript(initialHostName: "Mac", allowedOrigins: [])
+        #expect(!defaultScript.contains("__codexhostNativeKeyboard"))
+        let script = NativeBridgeScript.makeDocumentStartScript(
+            initialHostName: "Mac", allowedOrigins: [], enableKeyboardFollow: true
+        )
         #expect(script.contains("__codexhostNativeKeyboard"))
         #expect(script.contains("configureKeyboard"))
         #expect(script.contains("dismissRegion"))

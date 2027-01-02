@@ -857,7 +857,8 @@ final class SessionWebViewController: UIViewController {
             initialNotificationRegistrationJSON: initialNotificationRegistrationJSON,
             stagedAttemptId: stagedAttemptId,
             // The sheet borrows the web view; on iPad that would resize the whole app layout.
-            enableNativeSettings: UIDevice.current.userInterfaceIdiom == .phone
+            enableNativeSettings: UIDevice.current.userInterfaceIdiom == .phone,
+            enableKeyboardFollow: UIDevice.current.userInterfaceIdiom == .phone
         )
         let userScript = WKUserScript(
             source: bridgeSource,

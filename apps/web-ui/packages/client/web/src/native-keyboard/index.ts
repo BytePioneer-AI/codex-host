@@ -19,5 +19,23 @@ export function followNativeKeyboard(win: Window | null | undefined): (() => voi
   ) {
     return undefined;
   }
-  return new NativeKeyboardFollower(bridge as NativeKeyboardBridge, win).install();
+  // UIKit resizes the web view at rest. Keep WebKit from also reflowing the page
+  // as soon as the keyboard announces its final frame.
+  const viewport = win.document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+  const originalViewport = viewport?.content ?? "";
+  const keyboardViewport = originalViewport.replace(
+    "interactive-widget=resizes-content",
+    "interactive-widget=resizes-visual",
+  );
+  if (viewport !== null && keyboardViewport !== originalViewport) {
+    viewport.content = keyboardViewport;
+  }
+
+  const stop = new NativeKeyboardFollower(bridge as NativeKeyboardBridge, win).install();
+  return () => {
+    stop();
+    if (viewport?.content === keyboardViewport && keyboardViewport !== originalViewport) {
+      viewport.content = originalViewport;
+    }
+  };
 }

@@ -494,6 +494,91 @@
   transform: rotate(90deg);
 }
 
+@media (pointer: coarse) {
+  .list {
+    scroll-margin-top: env(safe-area-inset-top, 0px);
+    scroll-margin-bottom: env(safe-area-inset-bottom, 0px);
+    max-width: calc(100vw - 24px);
+  }
+
+  .scrollable {
+    max-height: calc(
+      100dvh - max(12px, env(safe-area-inset-top, 0px), var(--dsh-frame-overlay-top, 12px)) -
+        max(12px, env(safe-area-inset-bottom, 0px))
+    );
+  }
+
+  .scrollable .viewport {
+    overscroll-behavior-y: contain;
+  }
+
+  .search,
+  .denseList .search,
+  .compactList .search {
+    --dsh-search-field-height: 44px;
+  }
+
+  .searchStatus {
+    min-block-size: 44px;
+    padding: 10px 12px;
+    font-size: var(--dsw-font-s-14-font-size);
+    line-height: var(--dsw-font-s-14-line-height);
+  }
+
+  .item,
+  .denseList .item,
+  .compactList .item {
+    min-height: 44px;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: var(--dsw-radius-md);
+    font-size: var(--dsw-font-base-16-font-size);
+    line-height: var(--dsw-font-base-16-line-height);
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .item:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: none;
+    transition-duration: 0ms;
+  }
+
+  .danger:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover-danger);
+  }
+
+  .itemIcon,
+  .compactList .itemIcon {
+    min-width: 18px;
+    min-height: 18px;
+    width: auto;
+    height: auto;
+  }
+
+  .itemIcon svg,
+  .check,
+  .compactList .itemIcon svg,
+  .compactList .check {
+    width: 16px;
+    height: 16px;
+  }
+
+  .itemValue {
+    font-size: var(--dsw-font-s-14-font-size);
+    line-height: var(--dsw-font-s-14-line-height);
+  }
+
+  .label,
+  .denseList .label,
+  .compactList .label {
+    padding: 8px 12px 4px;
+    font-size: var(--dsw-font-xxs-12-font-size);
+    line-height: var(--dsw-font-xxs-12-line-height);
+  }
+}
+
 @keyframes menu-enter {
   from {
     transform: translate(var(--dsh-menu-enter-x, 0px), var(--dsh-menu-enter-y, -4px))

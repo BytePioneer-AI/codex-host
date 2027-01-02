@@ -1343,6 +1343,7 @@ export const InputBar = memo(function InputBar({
                     <button
                       type="button"
                       className={css.add}
+                      data-command-menu-trigger=""
                       aria-label={commandMenuLabel}
                       aria-haspopup="listbox"
                       aria-expanded={commandMenuOpen}

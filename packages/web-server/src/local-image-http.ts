@@ -1,7 +1,13 @@
 /** Serve a local raster image from a conversation. */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ChSessions } from "./ch-sessions.ts";
-import { matchesImageETag } from "./peer-image-http.ts";
+import {
+  IMAGE_PREVIEW_HEADER,
+  IMAGE_PREVIEW_THUMBNAIL_VALUE,
+  isThumbnailAbortError,
+  parseImagePreviewRequest,
+  resolveHttpImagePreview,
+} from "./image-preview-thumbnail.ts";
 import type { ProjectAccess } from "./project-access.ts";
 import {
   inspectImage,
@@ -35,27 +41,55 @@ export async function serveLocalImage(
     }
     path = target;
   }
+  const preview = parseImagePreviewRequest(params);
+  let abort: AbortController | undefined;
+  let onClose: (() => void) | undefined;
   try {
     const image = inspectImage(readImageFile(path));
-    const etag = `"${image.leaf}"`;
+    if (preview) {
+      if (response.destroyed || response.writableEnded) return;
+      abort = new AbortController();
+      onClose = () => {
+        if (!response.writableEnded) abort?.abort();
+      };
+      response.once("close", onClose);
+      if (response.destroyed) abort.abort();
+    }
+    const resolved = await resolveHttpImagePreview(
+      {
+        bytes: image.bytes,
+        leaf: image.leaf,
+        mediaType: image.ref.mediaType,
+        width: image.ref.width,
+        height: image.ref.height,
+      },
+      preview,
+      request.headers["if-none-match"],
+      abort ? { signal: abort.signal } : undefined,
+    );
+    if (response.destroyed || response.writableEnded || response.headersSent) return;
     const cacheHeaders = {
       "Cache-Control": "private, no-cache",
-      ETag: etag,
+      ETag: resolved.etag,
       Vary: "Authorization, Cookie",
+      ...(resolved.isThumbnail ? { [IMAGE_PREVIEW_HEADER]: IMAGE_PREVIEW_THUMBNAIL_VALUE } : {}),
     };
-    if (matchesImageETag(request.headers["if-none-match"], etag)) {
+    if (resolved.notModified) {
       response.writeHead(304, cacheHeaders).end();
       return;
     }
     response.writeHead(200, {
       ...cacheHeaders,
-      "Content-Type": image.ref.mediaType,
-      "Content-Length": image.bytes.length,
+      "Content-Type": resolved.mediaType,
+      "Content-Length": resolved.bytes.length,
     });
-    response.end(request.method === "HEAD" ? undefined : image.bytes);
-  } catch {
+    response.end(request.method === "HEAD" ? undefined : resolved.bytes);
+  } catch (error) {
+    if (isThumbnailAbortError(error) || response.destroyed || response.writableEnded) return;
     response
       .writeHead(404, { "Cache-Control": "private, no-store" })
       .end(request.method === "HEAD" ? undefined : "image unavailable");
+  } finally {
+    if (onClose) response.off("close", onClose);
   }
 }

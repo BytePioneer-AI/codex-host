@@ -18,6 +18,23 @@ export const SESSION_ATTACHMENT_HTTP_PATH = "/api/session-attachment";
 export const SESSION_ATTACHMENT_ENDPOINT_HEADER = "x-codexhost-endpoint";
 export const SESSION_ATTACHMENT_ENDPOINT_VALUE = "session-attachment";
 export const SESSION_ATTACHMENT_META_HEADER = "x-codexhost-attachment-meta";
+export const SESSION_ATTACHMENT_PREVIEW_HEADER = "x-codexhost-image-preview";
+export const SESSION_ATTACHMENT_PREVIEW_THUMBNAIL = "thumbnail";
+
+export interface ReadSessionAttachmentOptions {
+  readonly signal?: AbortSignal | undefined;
+  readonly imagePreview?: "thumbnail" | undefined;
+  readonly previewWidth?: number | undefined;
+  readonly ifNoneMatch?: string | undefined;
+}
+
+export interface ReadSessionAttachmentValue {
+  readonly attachment: ImageAttachmentRef;
+  readonly data: Uint8Array;
+  readonly etag?: string | undefined;
+  readonly isPreviewThumbnail?: boolean | undefined;
+  readonly notModified?: boolean | undefined;
+}
 
 const VALID_IMAGE_MEDIA_TYPES = new Set<string>([
   "image/png",
@@ -37,6 +54,29 @@ const BASE64URL_LOOKUP = (() => {
 
 /** Connections known to talk to a legacy gateway without `/api/session-attachment`. */
 const binaryUnsupportedRemotes = new WeakSet<SessionRemotes>();
+/** Connections whose `/api/session-attachment` rejects preview query parameters (older Host). */
+const previewUnsupportedRemotes = new WeakSet<SessionRemotes>();
+
+function makeAbortError(signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error) return signal.reason;
+  if (typeof DOMException === "function") {
+    return new DOMException("The operation was aborted.", "AbortError");
+  }
+  const error = new Error("The operation was aborted.");
+  error.name = "AbortError";
+  return error;
+}
+
+function isAbortFailure(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (error instanceof Error && error.name === "AbortError") return true;
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    (error as { readonly name?: unknown }).name === "AbortError"
+  );
+}
 
 function decodeBase64UrlBytes(input: string): Uint8Array | undefined {
   if (input.length === 0 || input.length % 4 === 1) return undefined;
@@ -132,11 +172,13 @@ export function decodeAttachmentMetaHeader(
 interface ResolvedSameOriginRequest {
   readonly url: string;
   readonly origin: string;
+  readonly requestedPreview: boolean;
 }
 
 function resolveSameOriginRequest(
   sessionId: SessionId,
   attachmentId: AttachmentIdType,
+  preview?: { readonly imagePreview: "thumbnail"; readonly previewWidth?: number | undefined },
 ): ResolvedSameOriginRequest | undefined {
   if (typeof globalThis.fetch !== "function") return undefined;
   const globals = globalThis as {
@@ -189,7 +231,19 @@ function resolveSameOriginRequest(
   }
   target.searchParams.set("sessionId", sessionId);
   target.searchParams.set("attachmentId", attachmentId);
-  return { url: target.href, origin: loc.origin };
+  let requestedPreview = false;
+  if (preview?.imagePreview === SESSION_ATTACHMENT_PREVIEW_THUMBNAIL) {
+    target.searchParams.set("imagePreview", SESSION_ATTACHMENT_PREVIEW_THUMBNAIL);
+    if (
+      typeof preview.previewWidth === "number" &&
+      Number.isFinite(preview.previewWidth) &&
+      preview.previewWidth > 0
+    ) {
+      target.searchParams.set("previewWidth", String(Math.round(preview.previewWidth)));
+    }
+    requestedPreview = true;
+  }
+  return { url: target.href, origin: loc.origin, requestedPreview };
 }
 
 function makeRemoteError(
@@ -314,8 +368,11 @@ async function readAttachmentViaRpc(
   remote: SessionRemotes,
   sessionId: SessionId,
   attachmentId: AttachmentIdType,
-): Promise<RemoteResult<{ attachment: ImageAttachmentRef; data: Uint8Array }>> {
+  signal?: AbortSignal,
+): Promise<RemoteResult<ReadSessionAttachmentValue>> {
+  if (signal?.aborted) throw makeAbortError(signal);
   const result = await remote.session.attachment({ sessionId, attachmentId });
+  if (signal?.aborted) throw makeAbortError(signal);
   if (!result.ok) return result;
   const binary = atob(result.value.data);
   const data = Uint8Array.from(binary, (char) => char.charCodeAt(0));
@@ -328,32 +385,76 @@ function isLegacyHtmlFallbackResponse(response: Response): boolean {
   return mime === "text/html" || mime === "application/xhtml+xml";
 }
 
+function isLegacyPreviewParamRejection(
+  status: number,
+  structured: StructuredWireError | undefined,
+  text: string,
+): boolean {
+  if (status !== 400) return false;
+  const message = `${structured?.message ?? ""} ${text}`.toLowerCase();
+  if (
+    message.includes("imagepreview") ||
+    message.includes("previewwidth") ||
+    message.includes("unsupported query parameter")
+  ) {
+    return true;
+  }
+  return (
+    structured?.code === "session/attachment-invalid" &&
+    structured.details?.reason === "INVALID_PARAMETERS"
+  );
+}
+
 /**
  * Read one session attachment via same-origin binary HTTP when supported by the
  * connected gateway, falling back to JSON-RPC `session/attachment` only when
  * the gateway does not expose `/api/session-attachment`.
+ *
+ * When `options.imagePreview === "thumbnail"` is requested, automatically falls
+ * back without preview parameters on legacy Hosts that reject unknown query keys.
  */
 export async function readSessionAttachment(
   remote: SessionRemotes,
   sessionId: SessionId,
   attachmentId: AttachmentIdType,
-): Promise<RemoteResult<{ attachment: ImageAttachmentRef; data: Uint8Array }>> {
+  options?: ReadSessionAttachmentOptions,
+): Promise<RemoteResult<ReadSessionAttachmentValue>> {
+  const signal = options?.signal;
+  if (signal?.aborted) throw makeAbortError(signal);
   if (binaryUnsupportedRemotes.has(remote)) {
-    return readAttachmentViaRpc(remote, sessionId, attachmentId);
+    return readAttachmentViaRpc(remote, sessionId, attachmentId, signal);
   }
-  const request = resolveSameOriginRequest(sessionId, attachmentId);
+  const wantPreview =
+    options?.imagePreview === SESSION_ATTACHMENT_PREVIEW_THUMBNAIL &&
+    !previewUnsupportedRemotes.has(remote);
+  const request = resolveSameOriginRequest(
+    sessionId,
+    attachmentId,
+    wantPreview
+      ? { imagePreview: SESSION_ATTACHMENT_PREVIEW_THUMBNAIL, previewWidth: options?.previewWidth }
+      : undefined,
+  );
   if (request === undefined) {
-    return readAttachmentViaRpc(remote, sessionId, attachmentId);
+    return readAttachmentViaRpc(remote, sessionId, attachmentId, signal);
   }
 
   let response: Response;
   try {
+    const headers: Record<string, string> = {};
+    if (options?.ifNoneMatch) {
+      headers["If-None-Match"] = options.ifNoneMatch;
+    }
     response = await globalThis.fetch(request.url, {
       method: "GET",
       credentials: "same-origin",
       redirect: "error",
+      ...(signal !== undefined ? { signal } : {}),
+      ...(options?.ifNoneMatch ? { cache: "no-cache" as const, headers } : {}),
     });
   } catch (error) {
+    if (isAbortFailure(error, signal)) {
+      throw makeAbortError(signal);
+    }
     const message =
       error instanceof Error && error.message.trim().length > 0
         ? error.message
@@ -406,13 +507,38 @@ export async function readSessionAttachment(
 
   const isEndpoint =
     response.headers.get(SESSION_ATTACHMENT_ENDPOINT_HEADER) === SESSION_ATTACHMENT_ENDPOINT_VALUE;
+  const rawEtag = response.headers.get("etag")?.trim();
+  const etag = rawEtag ? rawEtag : undefined;
+  const isPreviewThumbnail =
+    response.headers.get(SESSION_ATTACHMENT_PREVIEW_HEADER)?.trim().toLowerCase() ===
+    SESSION_ATTACHMENT_PREVIEW_THUMBNAIL;
+
+  if (response.status === 304 && isEndpoint && options?.ifNoneMatch) {
+    const placeholderAttachment: ImageAttachmentRef = {
+      attachmentId,
+      mediaType: "image/png",
+      bytes: 0,
+      width: 1,
+      height: 1,
+    };
+    return {
+      ok: true,
+      value: {
+        attachment: placeholderAttachment,
+        data: new Uint8Array(0),
+        etag: etag ?? options.ifNoneMatch,
+        ...(isPreviewThumbnail ? { isPreviewThumbnail: true } : {}),
+        notModified: true,
+      },
+    };
+  }
 
   if (response.status === 200) {
     if (!isEndpoint) {
       if (isLegacyHtmlFallbackResponse(response)) {
         // Legacy gateway served an SPA HTML fallback instead of the binary endpoint.
         binaryUnsupportedRemotes.add(remote);
-        return readAttachmentViaRpc(remote, sessionId, attachmentId);
+        return readAttachmentViaRpc(remote, sessionId, attachmentId, signal);
       }
       return {
         ok: false,
@@ -427,6 +553,9 @@ export async function readSessionAttachment(
     try {
       buffer = await response.arrayBuffer();
     } catch (error) {
+      if (isAbortFailure(error, signal)) {
+        throw makeAbortError(signal);
+      }
       const message =
         error instanceof Error && error.message.trim().length > 0
           ? error.message
@@ -436,6 +565,7 @@ export async function readSessionAttachment(
         error: makeRemoteError("gateway/internal", message, { carrierFailure: true }, error),
       };
     }
+    if (signal?.aborted) throw makeAbortError(signal);
     const data = new Uint8Array(buffer);
     let attachment: ImageAttachmentRef | undefined;
     try {
@@ -465,10 +595,28 @@ export async function readSessionAttachment(
         ),
       };
     }
-    return { ok: true, value: { attachment, data } };
+    return {
+      ok: true,
+      value: {
+        attachment,
+        data,
+        ...(etag !== undefined ? { etag } : {}),
+        ...(isPreviewThumbnail ? { isPreviewThumbnail: true } : {}),
+      },
+    };
   }
 
   const { structured, text, readFailed, readError } = await readStructuredOrTextError(response);
+  if (
+    request.requestedPreview &&
+    isLegacyPreviewParamRejection(response.status, structured, text)
+  ) {
+    previewUnsupportedRemotes.add(remote);
+    return readSessionAttachment(remote, sessionId, attachmentId, {
+      signal,
+      ifNoneMatch: options?.ifNoneMatch,
+    });
+  }
   if (
     readFailed &&
     !isEndpoint &&
@@ -494,7 +642,7 @@ export async function readSessionAttachment(
     (response.status === 404 || response.status === 405 || response.status === 501);
   if (isLegacyMissingEndpoint) {
     binaryUnsupportedRemotes.add(remote);
-    return readAttachmentViaRpc(remote, sessionId, attachmentId);
+    return readAttachmentViaRpc(remote, sessionId, attachmentId, signal);
   }
 
   return {

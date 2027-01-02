@@ -16,6 +16,13 @@ import {
   type ImageLightboxAnnotateProps,
 } from "./image-annotator-core.ts";
 import { computeWheelZoom, normalizeWheelDelta } from "./image-viewport-math.ts";
+import {
+  acquireControlledOriginalImage,
+  createAbortError,
+  isAbortError,
+  isControlledSameOriginImageUrl,
+  type ControlledOriginalImageLease,
+} from "./image-downsample/index.ts";
 import { useBackDismiss } from "./useModalLayer.ts";
 import { useLightboxImage } from "./useLightboxImage.ts";
 import { usePresenceExit } from "./usePresenceExit.ts";
@@ -440,13 +447,127 @@ export function ImageLightbox({
   const snapshot = activeOpen
     ? { src, thumbnailSrc, alt, labels, annotate, navigation, fallback }
     : lastSnapshotRef.current;
+  const rawOriginalSrc = mounted ? (snapshot?.src ?? "") : "";
+  const controlledOriginalEligible =
+    rawOriginalSrc !== "" &&
+    typeof fetch === "function" &&
+    typeof URL.createObjectURL === "function" &&
+    isControlledSameOriginImageUrl(rawOriginalSrc);
+  const [controlledOriginalState, setControlledOriginalState] = useState<{
+    readonly forSrc: string;
+    readonly url: string;
+  } | null>(null);
+  const controlledOriginalLeaseRef = useRef<{
+    readonly forSrc: string;
+    readonly lease: ControlledOriginalImageLease;
+  } | null>(null);
+  const controlledOriginalInFlightRef = useRef<AbortController | null>(null);
+  const onImageErrorRef = useRef(onImageError);
+  onImageErrorRef.current = onImageError;
+
+  // Abort pending full-resolution original fetches when backgrounded without auto-re-fetching on foreground return.
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+    const onVisibilityChange = (): void => {
+      if (document.hidden && controlledOriginalInFlightRef.current !== null) {
+        controlledOriginalInFlightRef.current.abort(createAbortError());
+        controlledOriginalInFlightRef.current = null;
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
+
+  // Release any previous controlled original lease when switching slides or finishing exit.
+  useEffect(() => {
+    const held = controlledOriginalLeaseRef.current;
+    if (
+      held !== null &&
+      (!mounted || !controlledOriginalEligible || held.forSrc !== rawOriginalSrc)
+    ) {
+      held.lease.release();
+      controlledOriginalLeaseRef.current = null;
+      setControlledOriginalState(null);
+    }
+  }, [mounted, controlledOriginalEligible, rawOriginalSrc]);
+
+  useEffect(() => {
+    return () => {
+      controlledOriginalInFlightRef.current?.abort(createAbortError());
+      controlledOriginalInFlightRef.current = null;
+      if (controlledOriginalLeaseRef.current !== null) {
+        controlledOriginalLeaseRef.current.lease.release();
+        controlledOriginalLeaseRef.current = null;
+      }
+    };
+  }, []);
+
+  // Fetch controlled same-origin originals via AbortSignal so closing, switching slides,
+  // leaving the session/room, or backgrounding cancels in-flight full-resolution reads immediately.
+  useEffect(() => {
+    if (!activeOpen || !controlledOriginalEligible) {
+      controlledOriginalInFlightRef.current?.abort(createAbortError());
+      controlledOriginalInFlightRef.current = null;
+      return;
+    }
+    if (controlledOriginalLeaseRef.current?.forSrc === rawOriginalSrc) {
+      return;
+    }
+    if (typeof document !== "undefined" && document.hidden === true) {
+      return;
+    }
+    let alive = true;
+    const controller = new AbortController();
+    controlledOriginalInFlightRef.current = controller;
+    void acquireControlledOriginalImage(rawOriginalSrc, { signal: controller.signal }).then(
+      (lease) => {
+        if (controlledOriginalInFlightRef.current === controller) {
+          controlledOriginalInFlightRef.current = null;
+        }
+        if (!alive || controller.signal.aborted) {
+          lease.release();
+          return;
+        }
+        if (controlledOriginalLeaseRef.current !== null) {
+          controlledOriginalLeaseRef.current.lease.release();
+        }
+        controlledOriginalLeaseRef.current = { forSrc: rawOriginalSrc, lease };
+        setControlledOriginalState({ forSrc: rawOriginalSrc, url: lease.url });
+      },
+      (error: unknown) => {
+        if (controlledOriginalInFlightRef.current === controller) {
+          controlledOriginalInFlightRef.current = null;
+        }
+        if (!alive || controller.signal.aborted || isAbortError(error)) {
+          return;
+        }
+        onImageErrorRef.current?.();
+      },
+    );
+    return () => {
+      alive = false;
+      if (controlledOriginalInFlightRef.current === controller) {
+        controlledOriginalInFlightRef.current = null;
+      }
+      controller.abort(createAbortError());
+    };
+  }, [activeOpen, controlledOriginalEligible, rawOriginalSrc]);
+
+  const effectiveOriginalSrc = controlledOriginalEligible
+    ? controlledOriginalState?.forSrc === rawOriginalSrc
+      ? controlledOriginalState.url
+      : ""
+    : rawOriginalSrc;
   const original = useLightboxImage(
-    mounted ? (snapshot?.src ?? "") : "",
+    effectiveOriginalSrc,
     false,
     leaving ? undefined : onImageError,
   );
-  const progressive = snapshot?.fallback !== undefined || !!snapshot?.thumbnailSrc;
-  const showOriginal = !!snapshot?.src && (!progressive || original.ready);
+  const progressive =
+    snapshot?.fallback !== undefined || !!snapshot?.thumbnailSrc || controlledOriginalEligible;
+  const showOriginal = !!effectiveOriginalSrc && (!progressive || original.ready);
   const preview = useLightboxImage(mounted ? (snapshot?.thumbnailSrc ?? "") : "", true);
   const hasImage = showOriginal || (!!preview.props.src && preview.ready);
   const annotatable = snapshot?.annotate !== undefined && showOriginal;
@@ -609,9 +730,9 @@ export function ImageLightbox({
         }}
       />
       <div className={css.frame} ref={frameRef} hidden={!hasImage}>
-        {snapshot.src !== "" && (
+        {effectiveOriginalSrc !== "" && (
           <img
-            key={snapshot.src}
+            key={effectiveOriginalSrc}
             {...original.props}
             style={preview.fitStyle}
             className={css.image}
@@ -637,7 +758,7 @@ export function ImageLightbox({
           key={activeOverlayKey}
           imageRef={original.props.ref}
           dialogRef={viewRef}
-          src={snapshot.src}
+          src={effectiveOriginalSrc}
           fileName={snapshot.annotate.fileName ?? snapshot.alt}
           labels={snapshot.labels.annotator}
           hasNavigation={nav !== undefined}

@@ -4,9 +4,12 @@ import type {
   MessageImageLoader,
   OriginalImageLease,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import { IconRefreshOutlineRegular, StateDot } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
+  IconRefreshOutlineRegular,
   ImageLightbox,
+  StateDot,
+  createAbortError,
+  isAbortError,
   routeAnnotatedFileToComposer,
   useImageLightboxGallery,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -181,11 +184,64 @@ export function MessageImage({
   const [natural, setNatural] = useState<{ width: number; height: number }>();
   const [open, setOpen] = useState(false);
   const [originalSrc, setOriginalSrc] = useState<string | null>(null);
-  const originalReadyPromiseRef = useRef<Promise<string | null> | null>(null);
-  const ensureOriginalReady = useCallback(
-    () => originalReadyPromiseRef.current ?? Promise.resolve(null),
-    [],
+  const [documentHidden, setDocumentHidden] = useState<boolean>(
+    () => typeof document !== "undefined" && document.hidden === true,
   );
+  const originalReadyPromiseRef = useRef<Promise<string | null> | null>(null);
+  const originalLeaseRef = useRef<OriginalImageLease | null>(null);
+  const originalInFlightRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const ensureOriginalReady = useCallback(() => {
+    if (originalLeaseRef.current !== null) {
+      return Promise.resolve(originalLeaseRef.current.url);
+    }
+    if (originalReadyPromiseRef.current !== null) {
+      return originalReadyPromiseRef.current;
+    }
+    if (attachment === undefined || typeof load.loadOriginal !== "function") {
+      return Promise.resolve(null);
+    }
+    const explicitPromise = load
+      .loadOriginal(attachment)
+      .then((resolved) => {
+        if (!mountedRef.current) {
+          resolved.release();
+          return resolved.url;
+        }
+        originalLeaseRef.current?.release();
+        originalLeaseRef.current = resolved;
+        setOriginalSrc(resolved.url);
+        return resolved.url;
+      })
+      .catch(() => null);
+    originalReadyPromiseRef.current = explicitPromise;
+    return explicitPromise;
+  }, [attachment, load]);
+
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+    const onVisibilityChange = (): void => {
+      const hidden = document.hidden === true;
+      setDocumentHidden(hidden);
+      if (hidden && originalInFlightRef.current !== null) {
+        originalInFlightRef.current.abort(createAbortError());
+        originalInFlightRef.current = null;
+        if (originalLeaseRef.current === null) {
+          originalReadyPromiseRef.current = null;
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
   // Retry re-arms the one load effect below, so every attempt — first load or
   // retry — runs under the same liveness guard and the same reset.
   const [attempt, setAttempt] = useState(0);
@@ -326,6 +382,10 @@ export function MessageImage({
       }
     }
 
+    if (documentHidden) {
+      return;
+    }
+
     if (!nearViewport && attempt === 0) {
       setError(null);
       setNatural(undefined);
@@ -338,19 +398,21 @@ export function MessageImage({
     setLoaded(null);
 
     if (typeof thumbnailLoad.acquireLease === "function") {
+      const controller = new AbortController();
       void thumbnailLoad
-        .acquireLease(attachment)
+        .acquireLease(attachment, { signal: controller.signal })
         .then((lease) => {
-          if (!live) {
+          if (!live || controller.signal.aborted) {
             lease.release();
             return;
           }
           attachLease(lease);
         })
         .catch((error: unknown) => {
-          if (!live) return;
-          if (retryLoad && error instanceof Error && error.name === "AbortError") {
-            setRetry((current) => (current?.once === retryLoad ? undefined : current));
+          if (!live || controller.signal.aborted || isAbortError(error)) {
+            if (retryLoad && isAbortError(error)) {
+              setRetry((current) => (current?.once === retryLoad ? undefined : current));
+            }
             return;
           }
           const reason =
@@ -365,18 +427,21 @@ export function MessageImage({
         });
       return () => {
         live = false;
+        controller.abort(createAbortError());
         releaseHeldLease();
       };
     }
 
-    void thumbnailLoad(attachment)
+    const controller = new AbortController();
+    void thumbnailLoad(attachment, { signal: controller.signal })
       .then((url) => {
-        if (live) setLoaded(url);
+        if (live && !controller.signal.aborted) setLoaded(url);
       })
       .catch((error: unknown) => {
-        if (!live) return;
-        if (retryLoad && error instanceof Error && error.name === "AbortError") {
-          setRetry((current) => (current?.once === retryLoad ? undefined : current));
+        if (!live || controller.signal.aborted || isAbortError(error)) {
+          if (retryLoad && isAbortError(error)) {
+            setRetry((current) => (current?.once === retryLoad ? undefined : current));
+          }
           return;
         }
         const reason =
@@ -391,45 +456,75 @@ export function MessageImage({
       });
     return () => {
       live = false;
+      controller.abort(createAbortError());
     };
-  }, [attachment, thumbnailLoad, attempt, nearViewport, retryLoad]);
+  }, [attachment, thumbnailLoad, attempt, nearViewport, retryLoad, documentHidden]);
 
   useEffect(() => {
     if (!open || attachment === undefined || typeof load.loadOriginal !== "function") {
+      originalInFlightRef.current?.abort(createAbortError());
+      originalInFlightRef.current = null;
+      if (originalLeaseRef.current !== null) {
+        originalLeaseRef.current.release();
+        originalLeaseRef.current = null;
+      }
       setOriginalSrc(null);
       originalReadyPromiseRef.current = null;
       return;
     }
+    if (originalLeaseRef.current !== null) {
+      return;
+    }
+    if (typeof document !== "undefined" && document.hidden === true) {
+      return;
+    }
     let active = true;
-    let lease: OriginalImageLease | null = null;
+    const controller = new AbortController();
+    originalInFlightRef.current = controller;
     setOriginalSrc(null);
     const pendingOriginal = load
-      .loadOriginal(attachment)
+      .loadOriginal(attachment, { signal: controller.signal })
       .then((resolved) => {
-        if (!active) {
+        if (originalInFlightRef.current === controller) {
+          originalInFlightRef.current = null;
+        }
+        if (!active || controller.signal.aborted) {
           resolved.release();
           return null;
         }
-        lease = resolved;
+        originalLeaseRef.current = resolved;
         setOriginalSrc(resolved.url);
         return resolved.url;
       })
       .catch(() => {
-        // Retain the loaded thumbnail inside the lightbox if original fetch fails.
+        if (originalInFlightRef.current === controller) {
+          originalInFlightRef.current = null;
+        }
+        // Retain the loaded thumbnail inside the lightbox if original fetch fails or is paused.
         return null;
       });
     originalReadyPromiseRef.current = pendingOriginal;
     void pendingOriginal;
     return () => {
       active = false;
-      originalReadyPromiseRef.current = null;
-      setOriginalSrc(null);
-      if (lease !== null) {
-        lease.release();
-        lease = null;
+      if (originalInFlightRef.current === controller) {
+        originalInFlightRef.current = null;
       }
+      controller.abort(createAbortError());
+      originalReadyPromiseRef.current = null;
     };
   }, [open, attachment, load]);
+
+  useEffect(() => {
+    return () => {
+      originalInFlightRef.current?.abort(createAbortError());
+      originalInFlightRef.current = null;
+      if (originalLeaseRef.current !== null) {
+        originalLeaseRef.current.release();
+        originalLeaseRef.current = null;
+      }
+    };
+  }, [attachment, load]);
 
   const src = preview?.url ?? loaded;
   const hasOriginal = attachment !== undefined && typeof load.loadOriginal === "function";
@@ -514,7 +609,7 @@ export function MessageImage({
                   fileName: label,
                   loadOriginal:
                     attachment !== undefined && typeof load.loadOriginal === "function"
-                      ? () => load.loadOriginal!(attachment)
+                      ? (options) => load.loadOriginal!(attachment, options)
                       : undefined,
                   returnFocusTarget: frameRef.current,
                 },
@@ -553,6 +648,9 @@ export function MessageImage({
             }}
             onError={(event) => {
               if (imgRef.current !== event.currentTarget) return;
+              if (attachment !== undefined) {
+                load.invalidate?.(attachment);
+              }
               setError("unavailable");
             }}
             style={fit === undefined ? undefined : { objectPosition: fit.objectPosition }}

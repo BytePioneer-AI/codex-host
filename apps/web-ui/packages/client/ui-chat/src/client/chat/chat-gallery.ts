@@ -47,8 +47,11 @@ function entryFromAttachment(
     src: peeked,
     alt: label,
     fileName: label,
-    loadUrl: peeked !== "" || hasLoadOriginal ? undefined : () => loadImage(attachment),
-    loadOriginal: hasLoadOriginal ? () => loadImage.loadOriginal!(attachment) : undefined,
+    loadUrl:
+      peeked !== "" || hasLoadOriginal ? undefined : (options) => loadImage(attachment, options),
+    loadOriginal: hasLoadOriginal
+      ? (options) => loadImage.loadOriginal!(attachment, options)
+      : undefined,
   };
 }
 

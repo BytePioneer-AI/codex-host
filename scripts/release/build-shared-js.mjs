@@ -158,6 +158,7 @@ export async function validateSharedJsBundle({ outputRoot, targets, root = defau
     "app/web/client-runtime-versions.json",
     "app/web-modules/server.mjs",
     "app/web-modules/subprocess-runner.mjs",
+    "app/web-modules/image-thumbnail-worker.mjs",
     "app/web-modules/office-engines.json",
     "desktop-shell/main.cjs",
     "desktop-shell/shell-version.json",

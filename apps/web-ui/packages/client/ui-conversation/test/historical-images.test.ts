@@ -11,6 +11,10 @@ import type { SessionRequestId } from "@deepseek-ai/dsh-api-session-controller/t
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { ComposerBlocks } from "../src/client/contract/composer-blocks.ts";
 import type { SessionInputResolver } from "../src/client/contract/input.ts";
+import {
+  PERSISTENT_THUMBNAIL_STORE_NAME,
+  PersistentThumbnailStore,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import { HistoricalImageCache } from "../src/client/conversation/historical-images.ts";
 import { ConversationController } from "../src/client/service.ts";
 
@@ -971,7 +975,7 @@ describe("HistoricalImageCache", () => {
     });
     const thumbUrl1 = await harness.cache.resolve("sess-thumb" as SessionId, ref1);
     expect(thumbUrl1).toBe("blob:test-1");
-    expect(bitmapOptionsLog[0]).toEqual({ resizeWidth: 480, resizeQuality: "medium" });
+    expect(bitmapOptionsLog[0]).toEqual({ resizeWidth: 480, resizeQuality: "high" });
     expect(bitmapCloses).toEqual([1]);
     expect(createdBlobs[0]?.type).toBe("image/webp");
     expect(createdBlobs[0]?.size).toBe(120);
@@ -1205,7 +1209,7 @@ describe("HistoricalImageCache", () => {
     await harness.cache.resolve("sess-pano" as SessionId, panoRef);
 
     // 4000x400 (10:1) keeps height >= targetMax / 4 (120px) -> 1200x120 instead of blurry 480x48.
-    expect(bitmapOptionsLog[0]).toEqual({ resizeWidth: 1200, resizeQuality: "medium" });
+    expect(bitmapOptionsLog[0]).toEqual({ resizeWidth: 1200, resizeQuality: "high" });
     expect(drawnSizes).toEqual([{ width: 1200, height: 120 }]);
     expect(harness.cache.peekDimensions("sess-pano" as SessionId, panoRef)).toEqual({
       width: 4000,
@@ -1584,5 +1588,324 @@ describe("HistoricalImageCache", () => {
     expect(harness.cache.peek("sess-hidden" as SessionId, unleasedRef)).toBeUndefined();
 
     lease?.release();
+  });
+
+  it("requests DPR-3 server thumbnails, skips client re-encoding on server thumbnail responses, persists across refresh, and cancels resolveOriginal safely", async () => {
+    const createFakeIdb = () => {
+      const databases = new Map<string, Map<string, Map<string, unknown>>>();
+      const makeRequest = <T>(exec: () => T): IDBRequest<T> => {
+        const req = {
+          result: undefined as unknown as T,
+          error: null as DOMException | null,
+          onsuccess: null as ((this: IDBRequest<T>, ev: Event) => unknown) | null,
+          onerror: null as ((this: IDBRequest<T>, ev: Event) => unknown) | null,
+        } as unknown as IDBRequest<T>;
+        queueMicrotask(() => {
+          (req as { result: T }).result = exec();
+          req.onsuccess?.call(req, new Event("success"));
+        });
+        return req;
+      };
+      return {
+        open(name: string): IDBOpenDBRequest {
+          let stores = databases.get(name);
+          const isNew = stores === undefined;
+          if (stores === undefined) {
+            stores = new Map();
+            databases.set(name, stores);
+          }
+          const dbStores = stores;
+          const db = {
+            name,
+            version: 1,
+            objectStoreNames: { contains: (s: string) => dbStores.has(s) } as DOMStringList,
+            createObjectStore: (s: string) => {
+              if (!dbStores.has(s)) dbStores.set(s, new Map());
+              return {} as IDBObjectStore;
+            },
+            close: () => {},
+            onversionchange: null,
+            transaction(storeName: string): IDBTransaction {
+              const map = dbStores.get(storeName)!;
+              const tx = {
+                error: null,
+                oncomplete: null as ((this: IDBTransaction, ev: Event) => unknown) | null,
+                onerror: null,
+                onabort: null,
+                objectStore: () =>
+                  ({
+                    get: (key: string) => makeRequest(() => map.get(key)),
+                    getAll: () => makeRequest(() => [...map.values()]),
+                    put: (value: { key: string }) => {
+                      map.set(value.key, value);
+                      return makeRequest(() => value.key);
+                    },
+                    delete: (key: string) => {
+                      map.delete(key);
+                      return makeRequest(() => undefined);
+                    },
+                    clear: () => {
+                      map.clear();
+                      return makeRequest(() => undefined);
+                    },
+                  }) as unknown as IDBObjectStore,
+              } as unknown as IDBTransaction;
+              queueMicrotask(() => {
+                tx.oncomplete?.call(tx, new Event("complete"));
+              });
+              return tx;
+            },
+          } as unknown as IDBDatabase;
+          const openReq = {
+            result: db,
+            error: null,
+            onupgradeneeded: null as
+              ((this: IDBOpenDBRequest, ev: IDBVersionChangeEvent) => unknown) | null,
+            onsuccess: null as ((this: IDBOpenDBRequest, ev: Event) => unknown) | null,
+            onerror: null,
+            onblocked: null,
+          } as unknown as IDBOpenDBRequest;
+          queueMicrotask(() => {
+            if (isNew) {
+              openReq.onupgradeneeded?.call(
+                openReq,
+                new Event("upgradeneeded") as IDBVersionChangeEvent,
+              );
+            }
+            openReq.onsuccess?.call(openReq, new Event("success"));
+          });
+          return openReq;
+        },
+      } as unknown as IDBFactory;
+    };
+
+    vi.stubGlobal("devicePixelRatio", 3);
+    const createImageBitmapMock = vi.fn();
+    vi.stubGlobal("createImageBitmap", createImageBitmapMock);
+    const fakeIdb = createFakeIdb();
+
+    const makeCache = () => {
+      const store = new PersistentThumbnailStore({
+        indexedDB: fakeIdb,
+        maxEntries: 16,
+        maxBytes: 1_000_000,
+      });
+      const disposers: Array<() => void> = [];
+      const ctx = {
+        effect(fn: () => (() => void) | void) {
+          const cleanup = fn();
+          if (typeof cleanup === "function") disposers.push(cleanup);
+          return () => cleanup?.();
+        },
+      } as unknown as Context;
+      const bindings = new Map<string, SessionBinding>();
+      const sessions = { binding: (id: SessionId) => bindings.get(id) } as unknown as ISessions;
+      const cache = new HistoricalImageCache(ctx, sessions, {
+        persistentStore: store,
+        detachGraceMs: 0,
+      });
+      return {
+        cache,
+        store,
+        mount(sessionId: string, readAttachment: ReturnType<typeof vi.fn>) {
+          bindings.set(sessionId, {
+            sessionId: sessionId as SessionId,
+            session: { readAttachment },
+          } as unknown as SessionBinding);
+        },
+        dispose() {
+          while (disposers.length > 0) disposers.pop()?.();
+          store.close();
+        },
+      };
+    };
+
+    let seq = 0;
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => `blob:hist-idb-${String(++seq)}`);
+    URL.revokeObjectURL = vi.fn();
+
+    const h1 = makeCache();
+    const h2 = makeCache();
+    cleanups.push(() => {
+      h1.dispose();
+      h2.dispose();
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+      vi.unstubAllGlobals();
+    });
+
+    const receivedOptions: unknown[] = [];
+    const deferredOriginal = Promise.withResolvers<{
+      ok: true;
+      value: { attachment: ImageAttachmentRef; data: Uint8Array };
+    }>();
+    let originalSignal: AbortSignal | undefined;
+    const readAttachment = vi.fn(
+      async (
+        attachmentId: AttachmentId,
+        options?: { signal?: AbortSignal; imagePreview?: string; previewWidth?: number },
+      ) => {
+        receivedOptions.push(options);
+        if (options?.imagePreview === "thumbnail") {
+          return {
+            ok: true as const,
+            value: {
+              attachment: {
+                ...makeRef(attachmentId, { bytes: 256, width: 333, height: 720 }),
+                originalDimensions: { width: 1170, height: 2532 },
+              } as ImageAttachmentRef,
+              data: new Uint8Array(256),
+              etag: '"thumb-att-1"',
+              isPreviewThumbnail: true,
+            },
+          };
+        }
+        originalSignal = options?.signal;
+        return deferredOriginal.promise;
+      },
+    );
+
+    const sid = "sess-single-dpr3" as SessionId;
+    const ref = makeRef("web-image:tall-single.png", {
+      bytes: 2_000_000,
+      width: 1170,
+      height: 2532,
+    });
+    h1.mount(sid, readAttachment);
+
+    // 1. Inline preview requests imagePreview=thumbnail & previewWidth=768 (240*3=720 -> 768) and skips canvas re-encode.
+    const previewLease = await h1.cache.acquireLease(sid, ref);
+    await h1.cache.flushPersistence();
+    expect(h1.store.stats()).toEqual({ entries: 1, totalBytes: 256, available: true });
+    expect(receivedOptions[0]).toMatchObject({
+      imagePreview: "thumbnail",
+      previewWidth: 768,
+    });
+    expect(createImageBitmapMock).not.toHaveBeenCalled();
+    expect(h1.cache.peekDimensions(sid, ref)).toEqual({ width: 1170, height: 2532 });
+    previewLease.release();
+
+    // 2. Refresh: brand-new HistoricalImageCache hits IndexedDB for immutable web-image with 0 readAttachment calls!
+    const readAfterRefresh = vi.fn(
+      (
+        attachmentId: AttachmentId,
+        options?: { signal?: AbortSignal; imagePreview?: string; previewWidth?: number },
+      ) => readAttachment(attachmentId, options),
+    );
+    h2.mount(sid, readAfterRefresh);
+    const hydratedLease = await h2.cache.acquireLease(sid, ref);
+    expect(readAfterRefresh).not.toHaveBeenCalled();
+    expect(hydratedLease.url).toBe("blob:hist-idb-2");
+    hydratedLease.release();
+
+    // 2b. Invalidating a broken cached thumbnail purges both memory and IndexedDB so retries recover cleanly.
+    h2.cache.invalidate(sid, ref);
+    await h2.cache.flushPersistence();
+    const recoveredLease = await h2.cache.acquireLease(sid, ref);
+    expect(readAfterRefresh).toHaveBeenCalledTimes(1);
+    recoveredLease.release();
+
+    // 3. Opening Lightbox (resolveOriginal) fetches full original (WITHOUT imagePreview) because server thumbnail is NOT original!
+    //    Aborting browsing Lightbox does NOT abort shared explicit consumer.
+    const browsingCtrl = new AbortController();
+    const browsingOrig = h1.cache.resolveOriginal(sid, ref, { signal: browsingCtrl.signal });
+    const explicitOrig = h1.cache.resolveOriginal(sid, ref);
+    await vi.waitFor(() => expect(readAttachment).toHaveBeenCalledTimes(3));
+    expect(
+      (receivedOptions[2] as { imagePreview?: unknown } | undefined)?.imagePreview,
+    ).toBeUndefined();
+
+    browsingCtrl.abort();
+    await expect(browsingOrig).rejects.toMatchObject({ name: "AbortError" });
+    expect(originalSignal?.aborted).toBe(false);
+
+    deferredOriginal.resolve({
+      ok: true,
+      value: { attachment: ref, data: new Uint8Array(2048) },
+    });
+    const explicitLease = await explicitOrig;
+    expect(explicitLease.url).toBe("blob:hist-idb-4");
+    explicitLease.release();
+    expect(PERSISTENT_THUMBNAIL_STORE_NAME).toBe("thumbnails");
+  });
+
+  it("retains in-flight inline attachment preview during the 2s grace window and aborts on timeout or abortIdleInFlight", async () => {
+    vi.useFakeTimers();
+    const disposers: Array<() => void> = [];
+    const ctx = {
+      effect(fn: () => (() => void) | void) {
+        const cleanup = fn();
+        if (typeof cleanup === "function") disposers.push(cleanup);
+        return () => cleanup?.();
+      },
+    } as unknown as Context;
+    const bindings = new Map<string, SessionBinding>();
+    const sessions = { binding: (id: SessionId) => bindings.get(id) } as unknown as ISessions;
+    const cache = new HistoricalImageCache(ctx, sessions, {
+      persistentStore: null,
+      detachGraceMs: 2_000,
+    });
+    cleanups.push(() => {
+      while (disposers.length > 0) disposers.pop()?.();
+      vi.useRealTimers();
+    });
+
+    const signals: AbortSignal[] = [];
+    const readAttachment = vi.fn(
+      (_id: AttachmentId, options?: { signal?: AbortSignal }) =>
+        new Promise<{ ok: true; value: { attachment: ImageAttachmentRef; data: Uint8Array } }>(
+          (_resolve, reject) => {
+            if (options?.signal) {
+              signals.push(options.signal);
+              options.signal.addEventListener(
+                "abort",
+                () => {
+                  const err = new Error("Aborted");
+                  err.name = "AbortError";
+                  reject(err);
+                },
+                { once: true },
+              );
+            }
+          },
+        ),
+    );
+    const sid = "sess-grace" as SessionId;
+    const ref = makeRef("web-image:grace.png", { bytes: 500_000 });
+    bindings.set(sid, {
+      sessionId: sid,
+      session: { readAttachment },
+    } as unknown as SessionBinding);
+
+    // Detach briefly (< 2s) and reattach -> reuses same read without aborting.
+    const c1 = new AbortController();
+    const p1 = cache.acquireLease(sid, ref, { signal: c1.signal });
+    expect(readAttachment).toHaveBeenCalledTimes(1);
+    c1.abort();
+    await expect(p1).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(signals[0]?.aborted).toBe(false);
+
+    const c2 = new AbortController();
+    const p2 = cache.acquireLease(sid, ref, { signal: c2.signal });
+    expect(readAttachment).toHaveBeenCalledTimes(1);
+
+    // Detach for full 2s -> underlying read aborts.
+    c2.abort();
+    await expect(p2).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(signals[0]?.aborted).toBe(true);
+
+    // Backgrounding (`abortIdleInFlight`) aborts immediately without waiting 2s.
+    const c3 = new AbortController();
+    const p3 = cache.acquireLease(sid, ref, { signal: c3.signal });
+    expect(readAttachment).toHaveBeenCalledTimes(2);
+    c3.abort();
+    await expect(p3).rejects.toMatchObject({ name: "AbortError" });
+    expect(signals[1]?.aborted).toBe(false);
+    expect(cache.abortIdleInFlight()).toBe(1);
+    expect(signals[1]?.aborted).toBe(true);
   });
 });

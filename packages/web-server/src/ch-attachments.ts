@@ -37,12 +37,17 @@ export interface AuthorizedImageRef extends WebImageRef {
   name: string;
   /** Captured at projection time, never supplied by the browser during a read. */
   fingerprint?: string;
+  /** Original intrinsic dimensions when serving a resized thumbnail representation. */
+  originalDimensions?: { readonly width: number; readonly height: number };
 }
 
 export interface AuthorizedBinaryAttachment<Ref extends WebImageRef = AuthorizedImageRef> {
   readonly attachment: Ref;
   readonly bytes: Buffer;
   readonly etag?: string;
+  readonly previewKind?: "thumbnail";
+  readonly fromRemotePeer?: boolean;
+  readonly notModified?: boolean;
 }
 
 type ImageRef = AuthorizedImageRef;

@@ -9,6 +9,11 @@ import { z } from "zod";
 import * as c from "@codexhost/shared-contracts";
 import { imageViewProjectionKey, type ChThreadView } from "./ch-thread-view.ts";
 import { parseContentLength } from "./http-content-length.ts";
+import {
+  appendImagePreviewQuery,
+  parseImagePreviewRequest,
+  type ImagePreviewRequest,
+} from "./image-preview-thumbnail.ts";
 import { GENERATED_IMAGE_PREFIX, readGeneratedImageBytes } from "./generated-images.ts";
 import type { AuthorizedBinaryAttachment } from "./ch-attachments.ts";
 import {
@@ -24,6 +29,7 @@ import {
   peerImageCacheHeaders,
   peerImageETag,
   peerImageLength,
+  peerImagePreviewHeader,
   readPeerImageBytes,
   servePeerImageBody,
 } from "./peer-image-http.ts";
@@ -50,6 +56,12 @@ export interface PeerAttachmentProjector {
 export interface RemotePeerAttachmentsOptions {
   requestTimeoutMs?: number;
   uploadTimeoutMs?: number;
+}
+
+export interface RemoteAttachmentReadOptions {
+  readonly preview?: ImagePreviewRequest;
+  readonly ifNoneMatch?: string;
+  readonly signal?: AbortSignal;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
@@ -398,6 +410,7 @@ export class RemotePeerAttachments {
     view: ChThreadView,
     threadId: string,
     attachmentId: string,
+    options?: RemoteAttachmentReadOptions,
   ): Promise<AuthorizedBinaryAttachment<PeerImageAttachmentRef>> {
     const activePeer = this.requireSupported(peer);
     if (attachmentId.startsWith(GENERATED_IMAGE_PREFIX))
@@ -424,10 +437,14 @@ export class RemotePeerAttachments {
     }
 
     const query = new URLSearchParams({ threadId, path: nativePath });
+    appendImagePreviewQuery(query, options?.preview);
+    const condition = options?.ifNoneMatch;
     let response: Response;
     try {
       response = await peerFetch(activePeer.record, `/api/peer/v1/file?${query.toString()}`, {
         method: "GET",
+        ...(condition === undefined ? {} : { headers: { "if-none-match": condition } }),
+        ...(options?.signal === undefined ? {} : { signal: options.signal }),
         timeoutMs: this.requestTimeoutMs,
         ...activePeer.outboundFetchOptions?.(),
       });
@@ -448,6 +465,26 @@ export class RemotePeerAttachments {
       }
       throw error;
     }
+    const upstreamEtag = peerImageETag(response.headers.get("etag"));
+    const upstreamPreview = options?.preview
+      ? peerImagePreviewHeader(response.headers.get("x-codexhost-image-preview"))
+      : undefined;
+    if (
+      response.status === 304 &&
+      upstreamEtag !== undefined &&
+      condition !== undefined &&
+      matchesImageETag(condition, upstreamEtag)
+    ) {
+      await response.body?.cancel().catch(() => undefined);
+      return {
+        attachment: { ...expected, attachmentId },
+        bytes: Buffer.alloc(0),
+        etag: upstreamEtag,
+        notModified: true,
+        fromRemotePeer: true,
+        ...(upstreamPreview !== undefined ? { previewKind: upstreamPreview } : {}),
+      };
+    }
     const bytes = await readPeerImageBytes(response);
     let image;
     try {
@@ -466,7 +503,9 @@ export class RemotePeerAttachments {
     return {
       attachment: { ...expected, ...image.ref, attachmentId },
       bytes: image.bytes,
-      etag: `"${image.leaf}"`,
+      etag: upstreamEtag ?? `"${image.leaf}"`,
+      fromRemotePeer: true,
+      ...(upstreamPreview !== undefined ? { previewKind: upstreamPreview } : {}),
     };
   }
 
@@ -544,7 +583,11 @@ export class RemotePeerAttachments {
       if (!response.writableEnded) abort.abort();
     };
     response.once("close", onClose);
+    const preview = parseImagePreviewRequest(
+      new URL(request.url ?? "/", "http://localhost").searchParams,
+    );
     const query = new URLSearchParams({ threadId, path });
+    appendImagePreviewQuery(query, preview);
     const condition = request.headers["if-none-match"];
     try {
       const upstream = await peerFetch(peer.record, `/api/peer/v1/file?${query.toString()}`, {
@@ -558,8 +601,11 @@ export class RemotePeerAttachments {
         ...peer.outboundFetchOptions?.(),
       });
       const etag = peerImageETag(upstream.headers.get("etag"));
+      const upstreamPreview = preview
+        ? peerImagePreviewHeader(upstream.headers.get("x-codexhost-image-preview"))
+        : undefined;
       if (upstream.status === 304 && etag && matchesImageETag(condition, etag)) {
-        response.writeHead(304, peerImageCacheHeaders(etag)).end();
+        response.writeHead(304, peerImageCacheHeaders(etag, upstreamPreview)).end();
         return;
       }
       const remoteType =
@@ -573,14 +619,14 @@ export class RemotePeerAttachments {
       if (isHead) {
         response
           .writeHead(200, {
-            ...peerImageCacheHeaders(etag),
+            ...peerImageCacheHeaders(etag, upstreamPreview),
             "Content-Type": remoteType,
             ...(length === undefined ? {} : { "Content-Length": String(length) }),
           })
           .end();
         return;
       }
-      await servePeerImageBody(upstream, response, etag, length);
+      await servePeerImageBody(upstream, response, etag, length, upstreamPreview);
     } catch (error) {
       if (response.writableEnded || response.destroyed) return;
       if (error instanceof RpcError) {
@@ -690,7 +736,11 @@ export class RemotePeerAttachments {
       if (!response.writableEnded) abort.abort();
     };
     response.once("close", onClose);
+    const preview = parseImagePreviewRequest(
+      new URL(request.url ?? "/", "http://localhost").searchParams,
+    );
     const query = new URLSearchParams({ id: attachmentId });
+    appendImagePreviewQuery(query, preview);
     const condition = request.headers["if-none-match"];
     try {
       const upstream = await peerFetch(
@@ -708,8 +758,11 @@ export class RemotePeerAttachments {
         },
       );
       const etag = peerImageETag(upstream.headers.get("etag"));
+      const upstreamPreview = preview
+        ? peerImagePreviewHeader(upstream.headers.get("x-codexhost-image-preview"))
+        : undefined;
       if (upstream.status === 304 && etag && matchesImageETag(condition, etag)) {
-        response.writeHead(304, peerImageCacheHeaders(etag)).end();
+        response.writeHead(304, peerImageCacheHeaders(etag, upstreamPreview)).end();
         return;
       }
       const remoteType =
@@ -723,14 +776,14 @@ export class RemotePeerAttachments {
       if (isHead) {
         response
           .writeHead(200, {
-            ...peerImageCacheHeaders(etag),
+            ...peerImageCacheHeaders(etag, upstreamPreview),
             "Content-Type": remoteType,
             ...(length === undefined ? {} : { "Content-Length": String(length) }),
           })
           .end();
         return;
       }
-      await servePeerImageBody(upstream, response, etag, length);
+      await servePeerImageBody(upstream, response, etag, length, upstreamPreview);
     } catch (error) {
       if (response.writableEnded || response.destroyed) return;
       if (error instanceof RpcError) {

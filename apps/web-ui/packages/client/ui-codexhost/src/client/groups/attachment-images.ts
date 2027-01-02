@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES } from "@codexhost/shared-contracts/group-chat";
 import {
-  clearControlledImageThumbnailCache,
+  clearImageThumbnailCachesForSignOut,
   createAbortError,
   estimateDecodedImageBytes,
   isAbortError,
@@ -46,8 +46,8 @@ const DEFAULT_MAX_ENTRIES = 24;
 const DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_DECODED_BYTES = 48 * 1024 * 1024;
 const DEFAULT_RPC_IMAGE_ESTIMATE_BYTES = 512 * 1024;
-const ATTACHMENT_PREVIEW_DISPLAY_WIDTH_PX = 240;
-const ATTACHMENT_PREVIEW_MAX_LONG_EDGE_PX = 480;
+const ATTACHMENT_PREVIEW_DISPLAY_WIDTH_PX = 220;
+const ATTACHMENT_PREVIEW_MAX_LONG_EDGE_PX = 768;
 const MARKDOWN_PREVIEW_DISPLAY_WIDTH_PX = 640;
 const MARKDOWN_PREVIEW_MAX_LONG_EDGE_PX = 1280;
 const FAILURE_COOLDOWN_MS = 30_000;
@@ -373,6 +373,12 @@ export function evictUnleasedGroupAttachmentImages(): number {
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener(SUSTAINED_WINDOW_HIDDEN_EVENT, () => {
     evictUnleasedGroupAttachmentImages();
+  });
+  // A same-origin account switch must not inherit any persisted thumbnail bytes
+  // written under the previous credentials.
+  window.addEventListener("codexhost:sign-out", () => {
+    clearGroupAttachmentImageCache();
+    void clearImageThumbnailCachesForSignOut();
   });
 }
 
@@ -910,37 +916,76 @@ export function useGroupAttachmentOriginalImage(
       ? { url: undefined, status: "idle" }
       : { url: undefined, status: "loading" },
   );
+  const leaseRef = useRef<LightboxOriginalLease | null>(null);
+  const inFlightRef = useRef<AbortController | null>(null);
+
+  // Abort pending original RPC fetches when backgrounded without auto-re-fetching on foreground return.
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+    const onVisibilityChange = (): void => {
+      if (document.hidden && inFlightRef.current !== null) {
+        inFlightRef.current.abort(createAbortError());
+        inFlightRef.current = null;
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      inFlightRef.current?.abort(createAbortError());
+      inFlightRef.current = null;
+      if (leaseRef.current !== null) {
+        leaseRef.current.release();
+        leaseRef.current = null;
+      }
+    };
+  }, [roomId, attachmentId, path]);
 
   useEffect(() => {
     if (normalizedSource === null) {
       setState({ url: undefined, status: "idle" });
       return;
     }
+    if (leaseRef.current !== null) {
+      return;
+    }
+    if (typeof document !== "undefined" && document.hidden === true) {
+      return;
+    }
     let active = true;
-    let lease: LightboxOriginalLease | null = null;
     const controller = new AbortController();
+    inFlightRef.current = controller;
     setState({ url: undefined, status: "loading" });
     void loadGroupAttachmentOriginalImage(normalizedSource, { signal: controller.signal }).then(
       (resolved) => {
-        if (!active) {
+        if (inFlightRef.current === controller) {
+          inFlightRef.current = null;
+        }
+        if (!active || controller.signal.aborted) {
           resolved.release();
           return;
         }
-        lease = resolved;
+        leaseRef.current = resolved;
         setState({ url: resolved.url, status: "ready" });
       },
       (error: unknown) => {
-        if (!active || isAbortError(error)) return;
+        if (inFlightRef.current === controller) {
+          inFlightRef.current = null;
+        }
+        if (!active || controller.signal.aborted || isAbortError(error)) return;
         setState({ url: undefined, status: "error" });
       },
     );
     return () => {
       active = false;
-      controller.abort(createAbortError());
-      if (lease !== null) {
-        lease.release();
-        lease = null;
+      if (inFlightRef.current === controller) {
+        inFlightRef.current = null;
       }
+      controller.abort(createAbortError());
     };
   }, [roomId, attachmentId, path]);
 

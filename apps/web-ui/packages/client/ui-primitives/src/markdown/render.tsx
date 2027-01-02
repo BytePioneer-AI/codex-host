@@ -1225,7 +1225,8 @@ function LoadedMarkdownImage({
       onError={(event) => {
         if (imgRef.current !== event.currentTarget) return;
         if (useThumbnailUrl && controlledPreview.url !== undefined) {
-          setThumbnailFailedSrc(controlledPreview.url);
+          const retried = controlledPreview.retry();
+          setThumbnailFailedSrc(retried ? null : controlledPreview.url);
           return;
         }
         if (cacheBustable && retryLoad === undefined) {

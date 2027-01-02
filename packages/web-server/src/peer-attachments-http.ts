@@ -13,10 +13,12 @@ import {
   storeLocalGroupAttachment,
 } from "./group-attachments-http.ts";
 import {
-  matchesImageETag,
-  PEER_IMAGE_SECURITY_HEADERS,
-  peerImageCacheHeaders,
-} from "./peer-image-http.ts";
+  IMAGE_PREVIEW_THUMBNAIL_VALUE,
+  isThumbnailAbortError,
+  parseImagePreviewRequest,
+  resolveHttpImagePreview,
+} from "./image-preview-thumbnail.ts";
+import { PEER_IMAGE_SECURITY_HEADERS, peerImageCacheHeaders } from "./peer-image-http.ts";
 import { RpcError, type RpcRegistry } from "./transport.ts";
 import { PEER_PROMPT_INCLUDE_TURN_ID } from "./ch-sessions.ts";
 import type { WebFiles } from "./web-files.ts";
@@ -390,18 +392,52 @@ async function handleFile(
     sendPlain(response, 404, "image unavailable", isHead);
     return;
   }
-  const etag = `"${image.leaf}"`;
-  const headers = peerImageCacheHeaders(etag);
-  if (matchesImageETag(request.headers["if-none-match"], etag)) {
-    response.writeHead(304, headers).end();
-    return;
+  const preview = parseImagePreviewRequest(url.searchParams);
+  let abort: AbortController | undefined;
+  let onClose: (() => void) | undefined;
+  try {
+    if (preview) {
+      if (response.destroyed || response.writableEnded) return;
+      abort = new AbortController();
+      onClose = () => {
+        if (!response.writableEnded) abort?.abort();
+      };
+      response.once("close", onClose);
+      if (response.destroyed) abort.abort();
+    }
+    const resolved = await resolveHttpImagePreview(
+      {
+        bytes: image.bytes,
+        leaf: image.leaf,
+        mediaType: image.ref.mediaType,
+        width: image.ref.width,
+        height: image.ref.height,
+      },
+      preview,
+      request.headers["if-none-match"],
+      abort ? { signal: abort.signal } : undefined,
+    );
+    if (response.destroyed || response.writableEnded || response.headersSent) return;
+    const headers = peerImageCacheHeaders(
+      resolved.etag,
+      resolved.isThumbnail ? IMAGE_PREVIEW_THUMBNAIL_VALUE : undefined,
+    );
+    if (resolved.notModified) {
+      response.writeHead(304, headers).end();
+      return;
+    }
+    response.writeHead(200, {
+      ...headers,
+      "Content-Type": resolved.mediaType,
+      "Content-Length": String(resolved.bytes.length),
+    });
+    response.end(isHead ? undefined : resolved.bytes);
+  } catch (error) {
+    if (isThumbnailAbortError(error) || response.destroyed || response.writableEnded) return;
+    sendPlain(response, 404, "image unavailable", isHead);
+  } finally {
+    if (onClose) response.off("close", onClose);
   }
-  response.writeHead(200, {
-    ...headers,
-    "Content-Type": image.ref.mediaType,
-    "Content-Length": String(image.bytes.length),
-  });
-  response.end(isHead ? undefined : image.bytes);
 }
 
 async function handleGroupUpload(
@@ -474,7 +510,7 @@ async function handleGroupImage(
   }
   const url = new URL(request.url ?? "", "http://localhost");
   const id = url.searchParams.get("id") ?? "";
-  serveLocalGroupAttachmentImage(
+  await serveLocalGroupAttachmentImage(
     { readBytes: deps.images.readBytes.bind(deps.images) },
     id,
     request,

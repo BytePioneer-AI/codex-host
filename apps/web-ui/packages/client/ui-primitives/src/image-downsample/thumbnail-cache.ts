@@ -3,26 +3,36 @@
  * preview hook for controlled same-origin image routes.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
 import { getRelayV2HostId } from "@deepseek-ai/dsh-client-store";
 import {
   BoundedImageDecodeQueue,
-  computeThumbnailTargetMaxEdge,
   createAbortError,
   estimateDecodedImageBytes,
-  isAbortError,
   normalizeImageMediaType,
   normalizePositiveBytes,
+  normalizePositiveDimension,
   sharedImageDecodeQueue,
+  type PreparedImageBlob,
 } from "./decode-queue.ts";
+import {
+  isNoStoreCacheControl,
+  PersistentThumbnailStore,
+  sharedPersistentThumbnailStore,
+  type PersistentThumbnailRecord,
+} from "./persistent-thumbnail-store.ts";
+import {
+  buildImagePreviewThumbnailUrl,
+  isServerImageThumbnailResponse,
+  stripImagePreviewParams,
+} from "./preview-protocol.ts";
 
 const DEFAULT_MAX_ENTRIES = 48;
 const DEFAULT_MAX_BYTES = 24 * 1024 * 1024;
 const DEFAULT_MAX_DECODED_BYTES = 64 * 1024 * 1024;
 const DEFAULT_FETCH_ESTIMATE_BYTES = 512 * 1024;
 const DEFAULT_MAX_LONG_EDGE_PX = 1280;
+export const DEFAULT_THUMBNAIL_DETACH_GRACE_MS = 2_000;
 const WIDTH_BUCKET_PX = 64;
-const VIEWPORT_ROOT_MARGIN = "400px 0px";
 
 const CONTROLLED_IMAGE_ROUTE_SUFFIXES = [
   "api/file",
@@ -46,15 +56,23 @@ export interface ControlledImageCacheOptions {
   readonly maxBytes?: number | undefined;
   readonly maxDecodedBytes?: number | undefined;
   readonly decodeQueue?: BoundedImageDecodeQueue | undefined;
+  /** Optional bounded IndexedDB store (`null` disables persistent caching). */
+  readonly persistentStore?: PersistentThumbnailStore | null | undefined;
+  /** Grace period (ms) before aborting an in-flight inline preview fetch after the last subscriber detaches (default 2000ms). */
+  readonly detachGraceMs?: number | undefined;
 }
 
 export interface AcquireControlledImageOptions {
   readonly scopeKey?: string | undefined;
   readonly targetMaxEdgePx?: number | undefined;
   readonly maxLongEdgePx?: number | undefined;
+  readonly knownWidth?: number | undefined;
+  readonly knownHeight?: number | undefined;
   readonly version?: string | undefined;
   readonly baseUri?: string | undefined;
   readonly signal?: AbortSignal | undefined;
+  /** `"grace"` retains the fetch for `detachGraceMs` on last-subscriber abort; `"immediate"` aborts synchronously. */
+  readonly abortPolicy?: "grace" | "immediate" | undefined;
 }
 
 export interface ControlledImageCacheStats {
@@ -71,9 +89,12 @@ interface CachedThumbnailRecord {
   readonly bytes: number;
   readonly decodedBytes: number;
   readonly isOriginal: boolean;
+  readonly serverThumbnail: boolean;
   readonly naturalWidth: number | undefined;
   readonly naturalHeight: number | undefined;
   readonly etag: string | undefined;
+  /** `no-store` responses are leased only by their original consumers, never reused from LRU/IDB. */
+  noStore: boolean;
   activeLeases: number;
   pendingRevoke: boolean;
   revoked: boolean;
@@ -82,7 +103,17 @@ interface CachedThumbnailRecord {
 interface InFlightLoad {
   readonly controller: AbortController;
   subscribers: number;
+  graceTimer: ReturnType<typeof setTimeout> | null;
   readonly promise: Promise<CachedThumbnailRecord>;
+}
+
+/** HTTP statuses proving the current credentials may no longer read a cached image. */
+function isTerminalImageAccessStatus(status: unknown): boolean {
+  return status === 401 || status === 403 || status === 404 || status === 410;
+}
+
+function isDocumentHidden(): boolean {
+  return typeof document !== "undefined" && document.hidden === true;
 }
 
 function defaultBaseUri(): string | undefined {
@@ -179,11 +210,11 @@ export function isMutableControlledImageUrl(
 /** Resolve a controlled URL against `baseUri` for consistent cache keying and fetching. */
 export function resolveControlledImageUrl(rawUrl: string, baseUri?: string): string {
   const resolvedBase = baseUri ?? defaultBaseUri();
-  if (!resolvedBase) return rawUrl;
+  if (!resolvedBase) return stripImagePreviewParams(rawUrl);
   try {
-    return new URL(rawUrl, resolvedBase).href;
+    return stripImagePreviewParams(new URL(rawUrl, resolvedBase).href);
   } catch {
-    return rawUrl;
+    return stripImagePreviewParams(rawUrl);
   }
 }
 
@@ -246,10 +277,13 @@ export class ControlledImageThumbnailCache {
   private maxEntries: number;
   private maxBytes: number;
   private maxDecodedBytes: number;
+  private detachGraceMs: number;
   private readonly decodeQueue: BoundedImageDecodeQueue;
+  private readonly persistentStore: PersistentThumbnailStore | null;
   private readonly entries = new Map<string, CachedThumbnailRecord>();
   private readonly pendingRevokeRecords = new Set<CachedThumbnailRecord>();
   private readonly inFlight = new Map<string, InFlightLoad>();
+  private readonly pendingPersistence = new Set<Promise<unknown>>();
   private totalBytes = 0;
   private totalDecodedBytes = 0;
   private generation = 0;
@@ -262,13 +296,22 @@ export class ControlledImageThumbnailCache {
       1,
       Math.floor(options.maxDecodedBytes ?? DEFAULT_MAX_DECODED_BYTES),
     );
+    this.detachGraceMs = Math.max(
+      0,
+      Math.floor(options.detachGraceMs ?? DEFAULT_THUMBNAIL_DETACH_GRACE_MS),
+    );
     this.decodeQueue = options.decodeQueue ?? sharedImageDecodeQueue;
+    this.persistentStore =
+      options.persistentStore === undefined
+        ? sharedPersistentThumbnailStore
+        : options.persistentStore;
   }
 
   configureLimits(limits?: {
     readonly maxEntries?: number | undefined;
     readonly maxBytes?: number | undefined;
     readonly maxDecodedBytes?: number | undefined;
+    readonly detachGraceMs?: number | undefined;
   }): void {
     this.maxEntries = Math.max(1, Math.floor(limits?.maxEntries ?? DEFAULT_MAX_ENTRIES));
     this.maxBytes = Math.max(1, Math.floor(limits?.maxBytes ?? DEFAULT_MAX_BYTES));
@@ -276,7 +319,37 @@ export class ControlledImageThumbnailCache {
       1,
       Math.floor(limits?.maxDecodedBytes ?? DEFAULT_MAX_DECODED_BYTES),
     );
+    if (limits === undefined || limits.detachGraceMs !== undefined) {
+      this.detachGraceMs = Math.max(
+        0,
+        Math.floor(limits?.detachGraceMs ?? DEFAULT_THUMBNAIL_DETACH_GRACE_MS),
+      );
+    }
     this.evictOverflow();
+  }
+
+  /** Wait for any queued background IndexedDB writes or deletes to finish. */
+  async flushPersistence(): Promise<void> {
+    if (this.pendingPersistence.size === 0) return;
+    await Promise.allSettled([...this.pendingPersistence]);
+  }
+
+  /** Immediately abort any in-flight inline preview loads that currently have zero active subscribers. */
+  abortIdleInFlight(): number {
+    let aborted = 0;
+    for (const [key, load] of [...this.inFlight.entries()]) {
+      if (load.subscribers > 0) continue;
+      if (load.graceTimer !== null) {
+        clearTimeout(load.graceTimer);
+        load.graceTimer = null;
+      }
+      if (this.inFlight.get(key) === load) {
+        this.inFlight.delete(key);
+      }
+      load.controller.abort(createAbortError());
+      aborted += 1;
+    }
+    return aborted;
   }
 
   stats(): ControlledImageCacheStats {
@@ -305,12 +378,51 @@ export class ControlledImageThumbnailCache {
     return evicted;
   }
 
+  /**
+   * Invalidate one entry from both in-memory LRU and persistent IndexedDB storage
+   * (e.g. when a cached thumbnail fails to decode or becomes stale).
+   */
+  invalidate(
+    rawUrl: string,
+    options: Pick<
+      AcquireControlledImageOptions,
+      "scopeKey" | "targetMaxEdgePx" | "maxLongEdgePx" | "version" | "baseUri"
+    > = {},
+  ): void {
+    const hostIdentity = this.syncHostIdentity(options.baseUri);
+    const maxLongEdgePx = options.maxLongEdgePx ?? DEFAULT_MAX_LONG_EDGE_PX;
+    const targetWidthSpec = quantizeTargetWidthSpec(
+      options.targetMaxEdgePx ?? maxLongEdgePx,
+      maxLongEdgePx,
+    );
+    const resourceUrl = resolveControlledImageUrl(rawUrl, options.baseUri);
+    const key = buildThumbnailCacheKey({
+      hostIdentity,
+      scopeKey: options.scopeKey ?? "",
+      resourceUrl,
+      version: options.version ?? "",
+      targetWidthSpec,
+    });
+    const existing = this.entries.get(key);
+    if (existing !== undefined) {
+      this.removeFromLru(existing);
+      this.retireRecord(existing);
+    }
+    if (this.persistentStore !== null) {
+      this.trackPersistence(this.persistentStore.delete(key));
+    }
+  }
+
   /** Clear cached entries and cancel in-flight loads; actively leased URLs wait for final release. */
   clear(): void {
     this.generation += 1;
     const loads = [...this.inFlight.values()];
     this.inFlight.clear();
     for (const load of loads) {
+      if (load.graceTimer !== null) {
+        clearTimeout(load.graceTimer);
+        load.graceTimer = null;
+      }
       load.controller.abort(createAbortError());
     }
     for (const record of this.entries.values()) {
@@ -344,7 +456,7 @@ export class ControlledImageThumbnailCache {
       targetWidthSpec,
     });
     const existing = this.entries.get(key);
-    if (existing === undefined || existing.revoked) return undefined;
+    if (existing === undefined || existing.revoked || existing.noStore) return undefined;
     this.touch(existing);
     return this.createLease(existing);
   }
@@ -388,13 +500,17 @@ export class ControlledImageThumbnailCache {
 
     const existing = this.entries.get(key);
     const mutable = isMutableControlledImageUrl(resourceUrl, options.version, options.baseUri);
-    if (existing !== undefined && !existing.revoked && !mutable) {
+    if (existing !== undefined && !existing.revoked && !existing.noStore && !mutable) {
       this.touch(existing);
       return Promise.resolve(this.createLease(existing));
     }
 
     let load = this.inFlight.get(key);
     if (load !== undefined && load.controller.signal.aborted) {
+      if (load.graceTimer !== null) {
+        clearTimeout(load.graceTimer);
+        load.graceTimer = null;
+      }
       if (this.inFlight.get(key) === load) {
         this.inFlight.delete(key);
       }
@@ -404,37 +520,73 @@ export class ControlledImageThumbnailCache {
       const controller = new AbortController();
       const generation = this.generation;
       const revalidateExisting =
-        mutable && existing !== undefined && !existing.revoked ? existing : undefined;
+        mutable && existing !== undefined && !existing.revoked && !existing.noStore
+          ? existing
+          : undefined;
+      let createdLoad: InFlightLoad | undefined;
       const promise = this.fetchAndCacheRecord({
         key,
         resourceUrl,
         targetWidthSpec,
         maxLongEdgePx,
+        knownWidth: options.knownWidth,
+        knownHeight: options.knownHeight,
         generation,
         mutable,
         revalidateExisting,
         signal: controller.signal,
       }).finally(() => {
+        if (createdLoad !== undefined && createdLoad.graceTimer !== null) {
+          clearTimeout(createdLoad.graceTimer);
+          createdLoad.graceTimer = null;
+        }
         if (this.inFlight.get(key)?.promise === promise) {
           this.inFlight.delete(key);
         }
       });
-      load = { controller, subscribers: 0, promise };
+      createdLoad = {
+        controller,
+        subscribers: 0,
+        graceTimer: null,
+        promise,
+      };
+      load = createdLoad;
       this.inFlight.set(key, load);
     }
 
     const activeLoad = load;
+    if (activeLoad.graceTimer !== null) {
+      clearTimeout(activeLoad.graceTimer);
+      activeLoad.graceTimer = null;
+    }
     activeLoad.subscribers += 1;
+
+    const abortPolicy = options.abortPolicy ?? "grace";
     let detached = false;
+
     const detachSubscriber = (abortIfEmpty: boolean): void => {
       if (detached) return;
       detached = true;
       activeLoad.subscribers = Math.max(0, activeLoad.subscribers - 1);
       if (abortIfEmpty && activeLoad.subscribers === 0) {
-        if (this.inFlight.get(key) === activeLoad) {
-          this.inFlight.delete(key);
+        if (abortPolicy === "immediate" || this.detachGraceMs <= 0 || isDocumentHidden()) {
+          if (activeLoad.graceTimer !== null) {
+            clearTimeout(activeLoad.graceTimer);
+            activeLoad.graceTimer = null;
+          }
+          if (this.inFlight.get(key) === activeLoad) {
+            this.inFlight.delete(key);
+          }
+          activeLoad.controller.abort(createAbortError(signal));
+        } else if (activeLoad.graceTimer === null) {
+          activeLoad.graceTimer = setTimeout(() => {
+            activeLoad.graceTimer = null;
+            if (activeLoad.subscribers === 0 && this.inFlight.get(key) === activeLoad) {
+              this.inFlight.delete(key);
+              activeLoad.controller.abort(createAbortError());
+            }
+          }, this.detachGraceMs);
         }
-        activeLoad.controller.abort(createAbortError(signal));
       }
     };
 
@@ -480,6 +632,8 @@ export class ControlledImageThumbnailCache {
     readonly resourceUrl: string;
     readonly targetWidthSpec: number;
     readonly maxLongEdgePx: number;
+    readonly knownWidth: number | undefined;
+    readonly knownHeight: number | undefined;
     readonly generation: number;
     readonly mutable: boolean;
     readonly revalidateExisting: CachedThumbnailRecord | undefined;
@@ -490,35 +644,100 @@ export class ControlledImageThumbnailCache {
       resourceUrl,
       targetWidthSpec,
       maxLongEdgePx,
+      knownWidth,
+      knownHeight,
       generation,
       mutable,
       revalidateExisting,
       signal,
     } = params;
 
-    const outcome = await this.decodeQueue.runWithRawByteBudget(
+    // A persisted record was written under whatever credentials this browser held earlier.
+    // It is never painted until the server confirms current access with 304 (or replaces it
+    // with a fresh 200), so a sign-in switch or revoked grant cannot reuse the old bytes.
+    let persistedCandidate: PersistentThumbnailRecord | undefined;
+    if (revalidateExisting === undefined && this.persistentStore?.isAvailable === true) {
+      const persisted = await this.persistentStore.get(key, targetWidthSpec);
+      if (signal.aborted || generation !== this.generation) {
+        throw createAbortError(signal);
+      }
+      if (persisted !== undefined) {
+        if (persisted.etag !== undefined) {
+          persistedCandidate = persisted;
+        } else {
+          // Without a validator the record can never be confirmed; drop it.
+          this.trackPersistence(this.persistentStore.delete(key));
+        }
+      }
+    }
+
+    const previewFetchUrl = buildImagePreviewThumbnailUrl(resourceUrl, targetWidthSpec);
+    let outcome:
+      | {
+          readonly kind: "not-modified";
+          readonly record: CachedThumbnailRecord;
+          readonly noStore: boolean;
+        }
+      | {
+          readonly kind: "fresh";
+          readonly prepared: PreparedImageBlob;
+          readonly rawBlobSize: number;
+          readonly etag: string | undefined;
+          readonly serverThumbnail: boolean;
+          readonly noStore: boolean;
+          readonly mediaType: string;
+        };
+
+    outcome = await this.decodeQueue.runWithRawByteBudget(
       DEFAULT_FETCH_ESTIMATE_BYTES,
       signal,
       async (budgetLease) => {
         if (signal.aborted) throw createAbortError(signal);
-        const conditionalEtag = revalidateExisting?.etag;
+        const conditionalEtag = revalidateExisting?.etag ?? persistedCandidate?.etag;
         const init: RequestInit = {
           credentials: "same-origin",
           signal,
-          ...(mutable ? { cache: "no-cache" as const } : {}),
+          ...(mutable || conditionalEtag !== undefined ? { cache: "no-cache" as const } : {}),
           ...(conditionalEtag !== undefined
             ? { headers: { "If-None-Match": conditionalEtag } }
             : {}),
         };
-        const response = await fetch(resourceUrl, init);
-        if (response.status === 304 && revalidateExisting !== undefined) {
+        const response = await fetch(previewFetchUrl, init);
+        const noStore = isNoStoreCacheControl(response.headers?.get?.("cache-control"));
+        if (
+          response.status === 304 &&
+          (revalidateExisting !== undefined || persistedCandidate !== undefined)
+        ) {
           if (signal.aborted || generation !== this.generation) {
             throw createAbortError(signal);
           }
-          return { kind: "not-modified" as const, record: revalidateExisting };
+          if (noStore && this.persistentStore !== null) {
+            this.trackPersistence(this.persistentStore.delete(key));
+          }
+          const confirmed =
+            revalidateExisting ?? this.insertHydratedRecord(key, persistedCandidate!);
+          if (noStore) {
+            confirmed.noStore = true;
+            this.removeFromLru(confirmed);
+          }
+          return { kind: "not-modified" as const, record: confirmed, noStore };
         }
         if (!response.ok) {
-          throw new Error(`Controlled image fetch failed with HTTP ${String(response.status)}`);
+          if (isTerminalImageAccessStatus(response.status)) {
+            if (this.persistentStore !== null) {
+              this.trackPersistence(this.persistentStore.delete(key));
+            }
+            const cached = this.entries.get(key);
+            if (cached !== undefined) {
+              this.removeFromLru(cached);
+              this.retireRecord(cached);
+            }
+          }
+          const err = new Error(
+            `Controlled image fetch failed with HTTP ${String(response.status)}`,
+          );
+          (err as { status?: number }).status = response.status;
+          throw err;
         }
         const rawContentLength = response.headers?.get?.("content-length");
         if (rawContentLength !== null && rawContentLength !== undefined) {
@@ -532,6 +751,7 @@ export class ControlledImageThumbnailCache {
         );
         const rawEtag = response.headers?.get?.("etag")?.trim();
         const etag = rawEtag ? rawEtag : undefined;
+        const serverThumbnail = isServerImageThumbnailResponse(response.headers);
         let rawBlob: Blob | undefined = await response.blob();
         if (rawBlob.size > 0) {
           budgetLease.adjust(rawBlob.size);
@@ -542,15 +762,34 @@ export class ControlledImageThumbnailCache {
         }
         const effectiveMediaType = contentType || normalizeImageMediaType(rawBlob.type);
         const rawBlobSize = rawBlob.size;
-        const prepared = await this.decodeQueue.downsample(rawBlob, {
-          targetMaxEdgePx: targetWidthSpec,
-          maxLongEdgePx,
-          mediaType: effectiveMediaType,
-          signal,
-          rawBytesBudgeted: true,
-        });
+        const prepared: PreparedImageBlob = serverThumbnail
+          ? {
+              blob: rawBlob,
+              isOriginal: false,
+              naturalWidth: normalizePositiveDimension(knownWidth),
+              naturalHeight: normalizePositiveDimension(knownHeight),
+              decodedWidth: undefined,
+              decodedHeight: undefined,
+            }
+          : await this.decodeQueue.downsample(rawBlob, {
+              targetMaxEdgePx: targetWidthSpec,
+              maxLongEdgePx,
+              knownWidth,
+              knownHeight,
+              mediaType: effectiveMediaType,
+              signal,
+              rawBytesBudgeted: true,
+            });
         rawBlob = undefined;
-        return { kind: "fresh" as const, prepared, rawBlobSize, etag };
+        return {
+          kind: "fresh" as const,
+          prepared,
+          rawBlobSize,
+          etag,
+          serverThumbnail,
+          noStore,
+          mediaType: prepared.blob.type || effectiveMediaType,
+        };
       },
     );
 
@@ -560,6 +799,17 @@ export class ControlledImageThumbnailCache {
 
     if (outcome.kind === "not-modified") {
       const existing = outcome.record;
+      if (outcome.noStore) {
+        // The server confirmed access but forbids reuse: keep this ObjectURL alive only
+        // for leases handed out by this load; the last release revokes it.
+        if (this.persistentStore !== null) {
+          this.trackPersistence(this.persistentStore.delete(key));
+        }
+        return existing;
+      }
+      if (this.persistentStore !== null) {
+        this.trackPersistence(this.persistentStore.touch(key));
+      }
       if (!existing.revoked) {
         if (this.entries.get(key) === existing) {
           this.touch(existing);
@@ -584,6 +834,8 @@ export class ControlledImageThumbnailCache {
         resourceUrl,
         targetWidthSpec,
         maxLongEdgePx,
+        knownWidth,
+        knownHeight,
         generation,
         mutable,
         revalidateExisting: undefined,
@@ -591,9 +843,9 @@ export class ControlledImageThumbnailCache {
       });
     }
 
-    const { prepared, rawBlobSize, etag } = outcome;
+    const { prepared, rawBlobSize, etag, serverThumbnail, noStore, mediaType } = outcome;
     const alreadyCached = this.entries.get(key);
-    if (!mutable && alreadyCached !== undefined && !alreadyCached.revoked) {
+    if (!noStore && !mutable && alreadyCached !== undefined && !alreadyCached.revoked) {
       this.touch(alreadyCached);
       return alreadyCached;
     }
@@ -611,13 +863,23 @@ export class ControlledImageThumbnailCache {
       bytes,
       decodedBytes,
       isOriginal: prepared.isOriginal,
+      serverThumbnail,
       naturalWidth: prepared.naturalWidth,
       naturalHeight: prepared.naturalHeight,
       etag,
+      noStore,
       activeLeases: 0,
       pendingRevoke: false,
       revoked: false,
     };
+    if (noStore) {
+      // `no-store` bytes belong only to the active consumers of this fetch: never enter
+      // the reusable LRU or IndexedDB; the ObjectURL dies when the last lease releases.
+      if (this.persistentStore !== null) {
+        this.trackPersistence(this.persistentStore.delete(key));
+      }
+      return record;
+    }
     if (alreadyCached !== undefined && alreadyCached !== record) {
       this.removeFromLru(alreadyCached);
       this.retireRecord(alreadyCached);
@@ -626,7 +888,80 @@ export class ControlledImageThumbnailCache {
     this.totalBytes += bytes;
     this.totalDecodedBytes += decodedBytes;
     this.evictOverflow(record);
+
+    if (this.persistentStore !== null && etag === undefined) {
+      // `no-store` forbids persisting; a record without a validator could never be re-confirmed.
+      this.trackPersistence(this.persistentStore.delete(key));
+    } else if (this.persistentStore !== null) {
+      this.trackPersistence(
+        this.persistentStore.put({
+          key,
+          blob: prepared.blob,
+          bytes,
+          mediaType,
+          isOriginal: prepared.isOriginal,
+          serverThumbnail,
+          naturalWidth: prepared.naturalWidth,
+          naturalHeight: prepared.naturalHeight,
+          decodedWidth: prepared.decodedWidth,
+          decodedHeight: prepared.decodedHeight,
+          etag,
+          targetWidthSpec,
+        }),
+      );
+    }
     return record;
+  }
+
+  private insertHydratedRecord(
+    key: string,
+    persisted: PersistentThumbnailRecord,
+  ): CachedThumbnailRecord {
+    const existing = this.entries.get(key);
+    if (existing !== undefined && !existing.revoked) {
+      this.touch(existing);
+      return existing;
+    }
+    const url = URL.createObjectURL(persisted.blob);
+    const bytes = normalizePositiveBytes(persisted.blob.size || persisted.bytes);
+    const decodedBytes = estimateDecodedImageBytes(
+      bytes,
+      persisted.decodedWidth,
+      persisted.decodedHeight,
+    );
+    const record: CachedThumbnailRecord = {
+      key,
+      url,
+      bytes,
+      decodedBytes,
+      isOriginal: persisted.isOriginal,
+      serverThumbnail: persisted.serverThumbnail,
+      naturalWidth: persisted.naturalWidth,
+      naturalHeight: persisted.naturalHeight,
+      etag: persisted.etag,
+      noStore: false,
+      activeLeases: 0,
+      pendingRevoke: false,
+      revoked: false,
+    };
+    if (existing !== undefined) {
+      this.removeFromLru(existing);
+      this.retireRecord(existing);
+    }
+    this.entries.set(key, record);
+    this.totalBytes += bytes;
+    this.totalDecodedBytes += decodedBytes;
+    this.evictOverflow(record);
+    return record;
+  }
+
+  private trackPersistence(task: Promise<unknown>): void {
+    this.pendingPersistence.add(task);
+    void task
+      .catch(() => undefined)
+      .finally(() => {
+        this.pendingPersistence.delete(task);
+      });
   }
 
   private syncHostIdentity(baseUri?: string): string {
@@ -648,12 +983,13 @@ export class ControlledImageThumbnailCache {
       etag: record.etag,
       release: createOnceRelease(() => {
         record.activeLeases = Math.max(0, record.activeLeases - 1);
-        if (record.activeLeases === 0 && record.pendingRevoke) {
-          this.pendingRevokeRecords.delete(record);
-          this.finalizeRevoke(record);
-          return;
-        }
         if (record.activeLeases === 0) {
+          if (record.noStore || record.pendingRevoke) {
+            this.removeFromLru(record);
+            this.pendingRevokeRecords.delete(record);
+            this.finalizeRevoke(record);
+            return;
+          }
           this.evictOverflow();
         }
       }),
@@ -721,321 +1057,31 @@ export class ControlledImageThumbnailCache {
 
 export const sharedControlledImageThumbnailCache = new ControlledImageThumbnailCache();
 
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      sharedControlledImageThumbnailCache.abortIdleInFlight();
+    }
+  });
+}
+
 /** Clear the shared controlled thumbnail cache (e.g. on host switch, logout, or test teardown). */
 export function clearControlledImageThumbnailCache(): void {
   sharedControlledImageThumbnailCache.clear();
 }
 
+/**
+ * Drop every in-memory and persisted image thumbnail for the active host scope.
+ * Call on sign-out so the next identity on this browser starts without cached bytes.
+ */
+export async function clearImageThumbnailCachesForSignOut(
+  store: PersistentThumbnailStore = sharedPersistentThumbnailStore,
+): Promise<void> {
+  sharedControlledImageThumbnailCache.clear();
+  await store.clear().catch(() => undefined);
+}
+
 /** Evict only unleased (off-screen) entries from the shared controlled thumbnail cache. */
 export function evictUnleasedControlledImageThumbnails(): number {
   return sharedControlledImageThumbnailCache.evictUnleased();
-}
-
-/* ==================== Shared Viewport IntersectionObserver ==================== */
-
-type ViewportVisibilityCallback = (isIntersecting: boolean) => void;
-
-interface SharedViewportObserver {
-  readonly observer: IntersectionObserver;
-  readonly callbacks: Map<Element, ViewportVisibilityCallback>;
-}
-
-const scrollRootObservers = new WeakMap<Element, SharedViewportObserver>();
-let documentViewportObserver: SharedViewportObserver | null = null;
-
-function getSharedViewportObserver(root: Element | null): SharedViewportObserver {
-  if (root !== null) {
-    const existing = scrollRootObservers.get(root);
-    if (existing !== undefined) return existing;
-  } else if (documentViewportObserver !== null) {
-    return documentViewportObserver;
-  }
-  const callbacks = new Map<Element, ViewportVisibilityCallback>();
-  const observer = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        const callback = callbacks.get(entry.target);
-        if (callback !== undefined) {
-          callback(entry.isIntersecting);
-        }
-      }
-    },
-    { root, rootMargin: VIEWPORT_ROOT_MARGIN },
-  );
-  const created: SharedViewportObserver = { observer, callbacks };
-  if (root !== null) {
-    scrollRootObservers.set(root, created);
-  } else {
-    documentViewportObserver = created;
-  }
-  return created;
-}
-
-/** Observe one DOM element with a shared `IntersectionObserver` (`rootMargin: "400px 0px"`). */
-export function observeControlledImageViewport(
-  element: Element,
-  onVisibilityChange: ViewportVisibilityCallback,
-): () => void {
-  if (typeof IntersectionObserver === "undefined") {
-    onVisibilityChange(true);
-    return () => {};
-  }
-  const root = element.closest("[data-conversation-scroll], [data-group-timeline-scroll]");
-  const shared = getSharedViewportObserver(root);
-  shared.callbacks.set(element, onVisibilityChange);
-  shared.observer.observe(element);
-  return () => {
-    shared.callbacks.delete(element);
-    shared.observer.unobserve(element);
-  };
-}
-
-/** Reset cached document viewport observer references (for tests replacing global IntersectionObserver). */
-export function resetControlledImageViewportObservers(): void {
-  documentViewportObserver?.observer.disconnect();
-  documentViewportObserver = null;
-}
-
-function measureDisplayWidthPx(element: Element | null, fallbackDisplayWidthPx: number): number {
-  if (element === null) return fallbackDisplayWidthPx;
-  const candidate =
-    element.closest("[data-chat-bubble], article, p") ?? element.parentElement ?? element;
-  const rectWidth =
-    typeof candidate.getBoundingClientRect === "function"
-      ? candidate.getBoundingClientRect().width
-      : 0;
-  const clientWidth = candidate instanceof HTMLElement ? candidate.clientWidth : 0;
-  const measured = rectWidth > 0 ? rectWidth : clientWidth;
-  if (!Number.isFinite(measured) || measured <= 0) return fallbackDisplayWidthPx;
-  return Math.max(120, Math.min(fallbackDisplayWidthPx, Math.round(measured)));
-}
-
-export interface UseControlledImagePreviewOptions {
-  /** Original controlled resource URL (e.g. `/api/file?...`, `/api/codexhost/groups/image?...`). */
-  readonly originalUrl: string;
-  /** Whether controlled viewport fetch + downsample is active for this image. */
-  readonly enabled: boolean;
-  /** Optional session or room scope key to isolate cache entries. */
-  readonly scopeKey?: string | undefined;
-  /** Optional explicit immutable version token; when omitted, workspace paths revalidate via ETag. */
-  readonly version?: string | undefined;
-  /** Default logical CSS display width before container measurement (default 640px). */
-  readonly displayWidthPx?: number | undefined;
-  /** Physical long edge ceiling in px (default 1280px). */
-  readonly maxLongEdgePx?: number | undefined;
-  /** Optional cache override (defaults to `sharedControlledImageThumbnailCache`). */
-  readonly cache?: ControlledImageThumbnailCache | undefined;
-}
-
-export interface ControlledImagePreviewState {
-  /** Downsampled thumbnail ObjectURL when ready. */
-  readonly url: string | undefined;
-  /** True when fetch/downsample is unavailable or failed and caller should fall back to raw `<img>`. */
-  readonly fallbackToDirect: boolean;
-  /** Ref callback to attach to the image's container element for shared IntersectionObserver gating. */
-  readonly observeRef: (node: Element | null) => void;
-}
-
-/**
- * Viewport-gated hook that loads a controlled same-origin image through the
- * bounded decode queue and active-lease thumbnail cache. Never fires on off-screen
- * images, cancels in-flight work if the element leaves the viewport or unmounts,
- * and falls back cleanly to direct `<img>` loading on any failure.
- */
-export function useControlledImagePreview({
-  originalUrl,
-  enabled,
-  scopeKey,
-  version,
-  displayWidthPx = 640,
-  maxLongEdgePx = DEFAULT_MAX_LONG_EDGE_PX,
-  cache = sharedControlledImageThumbnailCache,
-}: UseControlledImagePreviewOptions): ControlledImagePreviewState {
-  const [observedElement, setObservedElement] = useState<Element | null>(null);
-  const [inViewport, setInViewport] = useState<boolean>(
-    () => typeof IntersectionObserver === "undefined",
-  );
-  const [leaseState, setLeaseState] = useState<{
-    readonly forKey: string;
-    readonly url: string | undefined;
-    readonly fallbackToDirect: boolean;
-  }>({ forKey: "", url: undefined, fallbackToDirect: false });
-
-  const activeLeaseRef = useRef<ControlledImageLease | null>(null);
-  const retiringLeaseRef = useRef<ControlledImageLease | null>(null);
-  const inFlightControllerRef = useRef<AbortController | null>(null);
-  const loadedForKeyRef = useRef<string>("");
-
-  const requestKey = enabled
-    ? `${originalUrl}\0${scopeKey ?? ""}\0${version ?? ""}\0${String(displayWidthPx)}\0${String(maxLongEdgePx)}`
-    : "";
-
-  const observeRef = useCallback((node: Element | null) => {
-    setObservedElement((prev) => (prev === node ? prev : node));
-  }, []);
-
-  // Observe viewport intersection using the shared IntersectionObserver.
-  useEffect(() => {
-    if (!enabled) {
-      setInViewport(false);
-      return;
-    }
-    if (typeof IntersectionObserver === "undefined") {
-      setInViewport(true);
-      return;
-    }
-    if (observedElement === null) {
-      setInViewport(false);
-      return;
-    }
-    return observeControlledImageViewport(observedElement, (visible) => {
-      setInViewport(visible);
-    });
-  }, [enabled, observedElement]);
-
-  // Release any previous lease and abort in-flight work when the target URL/scope changes or unmounts.
-  useEffect(() => {
-    loadedForKeyRef.current = "";
-    return () => {
-      inFlightControllerRef.current?.abort(createAbortError());
-      inFlightControllerRef.current = null;
-      if (retiringLeaseRef.current !== null) {
-        retiringLeaseRef.current.release();
-        retiringLeaseRef.current = null;
-      }
-      if (activeLeaseRef.current !== null) {
-        activeLeaseRef.current.release();
-        activeLeaseRef.current = null;
-      }
-      loadedForKeyRef.current = "";
-    };
-  }, [requestKey, cache]);
-
-  // Release a retired previous thumbnail lease once React has committed the replacement URL.
-  useEffect(() => {
-    const retiring = retiringLeaseRef.current;
-    if (retiring !== null && retiring.url !== leaseState.url) {
-      retiringLeaseRef.current = null;
-      retiring.release();
-    }
-  }, [leaseState.url]);
-
-  // Trigger bounded fetch + downsample only while intersecting; abort if scrolled out before settle.
-  useEffect(() => {
-    if (!enabled || requestKey === "") return;
-    const mutable = isMutableControlledImageUrl(originalUrl, version);
-
-    if (!inViewport) {
-      if (inFlightControllerRef.current !== null) {
-        inFlightControllerRef.current.abort(createAbortError());
-        inFlightControllerRef.current = null;
-      }
-      if (mutable) {
-        loadedForKeyRef.current = "";
-      }
-      return;
-    }
-    if (loadedForKeyRef.current === requestKey) return;
-
-    if (typeof fetch !== "function" || typeof URL.createObjectURL !== "function") {
-      loadedForKeyRef.current = requestKey;
-      setLeaseState({ forKey: requestKey, url: undefined, fallbackToDirect: true });
-      return;
-    }
-
-    const measuredWidth = measureDisplayWidthPx(observedElement, displayWidthPx);
-    const targetMaxEdgePx = computeThumbnailTargetMaxEdge(measuredWidth, maxLongEdgePx);
-
-    const peeked = cache.peekLease(originalUrl, {
-      scopeKey,
-      version,
-      targetMaxEdgePx,
-      maxLongEdgePx,
-    });
-    if (peeked !== undefined) {
-      const previous = activeLeaseRef.current;
-      activeLeaseRef.current = peeked;
-      setLeaseState({ forKey: requestKey, url: peeked.url, fallbackToDirect: false });
-      previous?.release();
-      if (!mutable) {
-        loadedForKeyRef.current = requestKey;
-        return;
-      }
-    }
-
-    const controller = new AbortController();
-    inFlightControllerRef.current = controller;
-    let live = true;
-
-    void cache
-      .acquire(originalUrl, {
-        scopeKey,
-        version,
-        targetMaxEdgePx,
-        maxLongEdgePx,
-        signal: controller.signal,
-      })
-      .then(
-        (lease) => {
-          if (!live || controller.signal.aborted) {
-            lease.release();
-            return;
-          }
-          if (inFlightControllerRef.current === controller) {
-            inFlightControllerRef.current = null;
-          }
-          const previous = activeLeaseRef.current;
-          activeLeaseRef.current = lease;
-          loadedForKeyRef.current = requestKey;
-          if (previous !== null && previous.url !== lease.url) {
-            retiringLeaseRef.current?.release();
-            retiringLeaseRef.current = previous;
-          } else {
-            previous?.release();
-          }
-          setLeaseState({ forKey: requestKey, url: lease.url, fallbackToDirect: false });
-        },
-        (error: unknown) => {
-          if (inFlightControllerRef.current === controller) {
-            inFlightControllerRef.current = null;
-          }
-          if (!live || controller.signal.aborted || isAbortError(error)) {
-            return;
-          }
-          loadedForKeyRef.current = requestKey;
-          setLeaseState({ forKey: requestKey, url: undefined, fallbackToDirect: true });
-        },
-      );
-
-    return () => {
-      live = false;
-      if (inFlightControllerRef.current === controller) {
-        controller.abort(createAbortError());
-        inFlightControllerRef.current = null;
-      }
-    };
-  }, [
-    enabled,
-    requestKey,
-    inViewport,
-    observedElement,
-    originalUrl,
-    scopeKey,
-    version,
-    displayWidthPx,
-    maxLongEdgePx,
-    cache,
-  ]);
-
-  if (!enabled) {
-    return { url: undefined, fallbackToDirect: false, observeRef };
-  }
-  if (leaseState.forKey !== requestKey) {
-    return { url: undefined, fallbackToDirect: false, observeRef };
-  }
-  return {
-    url: leaseState.url,
-    fallbackToDirect: leaseState.fallbackToDirect,
-    observeRef,
-  };
 }

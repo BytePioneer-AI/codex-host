@@ -2,7 +2,18 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AuthorizedBinaryAttachment, AuthorizedImageRef } from "./ch-attachments.ts";
+import {
+  IMAGE_PREVIEW_HEADER,
+  IMAGE_PREVIEW_QUERY_PARAM,
+  IMAGE_PREVIEW_THUMBNAIL_VALUE,
+  IMAGE_PREVIEW_WIDTH_QUERY_PARAM,
+  isThumbnailAbortError,
+  parseStrictImagePreviewRequest,
+  resolveHttpImagePreview,
+  type ImagePreviewRequest,
+} from "./image-preview-thumbnail.ts";
 import { matchesImageETag, PEER_IMAGE_SECURITY_HEADERS } from "./peer-image-http.ts";
+import type { RemoteAttachmentReadOptions } from "./remote-peer-attachments.ts";
 import type { RequestTrust } from "./request-trust.ts";
 import { RpcError } from "./transport.ts";
 
@@ -23,6 +34,7 @@ export interface SessionAttachmentMetadata {
   readonly height: number;
   readonly name?: string;
   readonly fingerprint?: string;
+  readonly originalDimensions?: { readonly width: number; readonly height: number };
 }
 
 export interface LocalSessionAttachmentTarget {
@@ -36,6 +48,7 @@ export interface RemoteSessionAttachmentTarget {
   readAttachmentBytes(
     sessionId: string,
     attachmentId: string,
+    options?: RemoteAttachmentReadOptions,
   ): Promise<AuthorizedBinaryAttachment<AuthorizedImageRef>>;
 }
 
@@ -58,6 +71,7 @@ export async function readAuthorizedSessionAttachment(
   targets: SessionAttachmentTargets,
   sessionId: string,
   attachmentId: string,
+  options?: RemoteAttachmentReadOptions,
 ): Promise<AuthorizedBinaryAttachment<AuthorizedImageRef>> {
   if (!sessionId || !attachmentId) {
     throw new RpcError("session/attachment-not-found", "The referenced image is unavailable.");
@@ -66,7 +80,7 @@ export async function readAuthorizedSessionAttachment(
     if (!targets.remoteSessions) {
       throw new RpcError("remote/unsupported", "This operation is unavailable for remote Threads");
     }
-    return targets.remoteSessions.readAttachmentBytes(sessionId, attachmentId);
+    return targets.remoteSessions.readAttachmentBytes(sessionId, attachmentId, options);
   }
   if (!targets.sessions) {
     throw new RpcError("session/attachment-not-found", "Image previews are unavailable.");
@@ -94,6 +108,9 @@ export function encodeSessionAttachmentMeta(attachment: SessionAttachmentMetadat
     ...(name !== undefined ? { name } : {}),
     ...(typeof attachment.fingerprint === "string" && attachment.fingerprint.length > 0
       ? { fingerprint: attachment.fingerprint }
+      : {}),
+    ...(attachment.originalDimensions !== undefined
+      ? { originalDimensions: attachment.originalDimensions }
       : {}),
   };
   return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
@@ -127,6 +144,23 @@ export function decodeSessionAttachmentMeta(
     if (record.name !== undefined && typeof record.name !== "string") return undefined;
     if (record.fingerprint !== undefined && typeof record.fingerprint !== "string")
       return undefined;
+    let originalDimensions: { readonly width: number; readonly height: number } | undefined;
+    if (record.originalDimensions !== undefined) {
+      const dims = record.originalDimensions as Record<string, unknown>;
+      if (
+        !dims ||
+        typeof dims !== "object" ||
+        typeof dims.width !== "number" ||
+        !Number.isSafeInteger(dims.width) ||
+        dims.width <= 0 ||
+        typeof dims.height !== "number" ||
+        !Number.isSafeInteger(dims.height) ||
+        dims.height <= 0
+      ) {
+        return undefined;
+      }
+      originalDimensions = { width: dims.width, height: dims.height };
+    }
     return {
       attachmentId: record.attachmentId,
       mediaType: record.mediaType,
@@ -135,16 +169,20 @@ export function decodeSessionAttachmentMeta(
       height: record.height,
       ...(record.name !== undefined ? { name: record.name } : {}),
       ...(record.fingerprint !== undefined ? { fingerprint: record.fingerprint } : {}),
+      ...(originalDimensions !== undefined ? { originalDimensions } : {}),
     };
   } catch {
     return undefined;
   }
 }
 
-function parseStrictAttachmentParams(
-  rawUrl: string | undefined,
-):
-  | { readonly ok: true; readonly sessionId: string; readonly attachmentId: string }
+function parseStrictAttachmentParams(rawUrl: string | undefined):
+  | {
+      readonly ok: true;
+      readonly sessionId: string;
+      readonly attachmentId: string;
+      readonly preview?: ImagePreviewRequest;
+    }
   | { readonly ok: false; readonly message: string } {
   let parsedUrl: URL;
   try {
@@ -153,7 +191,12 @@ function parseStrictAttachmentParams(
     return { ok: false, message: "Invalid request URL." };
   }
   for (const [key] of parsedUrl.searchParams.entries()) {
-    if (key !== "sessionId" && key !== "attachmentId") {
+    if (
+      key !== "sessionId" &&
+      key !== "attachmentId" &&
+      key !== IMAGE_PREVIEW_QUERY_PARAM &&
+      key !== IMAGE_PREVIEW_WIDTH_QUERY_PARAM
+    ) {
       return { ok: false, message: `Unsupported query parameter: ${key}` };
     }
   }
@@ -172,7 +215,14 @@ function parseStrictAttachmentParams(
   ) {
     return { ok: false, message: "Invalid sessionId or attachmentId." };
   }
-  return { ok: true, sessionId, attachmentId };
+  const parsedPreview = parseStrictImagePreviewRequest(parsedUrl.searchParams);
+  if (!parsedPreview.ok) return parsedPreview;
+  return {
+    ok: true,
+    sessionId,
+    attachmentId,
+    ...(parsedPreview.preview !== undefined ? { preview: parsedPreview.preview } : {}),
+  };
 }
 
 function httpErrorFromUnknown(error: unknown): {
@@ -291,11 +341,29 @@ export async function serveSessionAttachment(
     });
     return;
   }
+  const abort = new AbortController();
+  const onClose = () => {
+    if (!response.writableEnded) abort.abort();
+  };
+  response.once("close", onClose);
+  if (response.destroyed) abort.abort();
+  const condition = request.headers["if-none-match"];
   let result: AuthorizedBinaryAttachment<AuthorizedImageRef>;
   try {
-    result = await readAuthorizedSessionAttachment(targets, params.sessionId, params.attachmentId);
+    result = await readAuthorizedSessionAttachment(targets, params.sessionId, params.attachmentId, {
+      ...(params.preview !== undefined ? { preview: params.preview } : {}),
+      ...(condition !== undefined ? { ifNoneMatch: condition } : {}),
+      signal: abort.signal,
+    });
   } catch (error) {
-    if (response.destroyed || response.writableEnded || response.headersSent) return;
+    response.off("close", onClose);
+    if (
+      isThumbnailAbortError(error) ||
+      response.destroyed ||
+      response.writableEnded ||
+      response.headersSent
+    )
+      return;
     const mapped = httpErrorFromUnknown(error);
     sendAttachmentError(
       response,
@@ -307,31 +375,128 @@ export async function serveSessionAttachment(
     );
     return;
   }
-  if (response.destroyed || response.writableEnded || response.headersSent) return;
-
-  const etag = result.etag ?? `"${createHash("sha256").update(result.bytes).digest("hex")}"`;
-  const normalizedMeta: SessionAttachmentMetadata = {
-    ...result.attachment,
-    bytes: result.bytes.byteLength,
-  };
-  const cacheHeaders = {
-    ...PEER_IMAGE_SECURITY_HEADERS,
-    "Cache-Control": "private, no-cache",
-    Vary: "Authorization, Cookie",
-    ETag: etag,
-    [SESSION_ATTACHMENT_ENDPOINT_HEADER]: SESSION_ATTACHMENT_ENDPOINT_VALUE,
-    [SESSION_ATTACHMENT_META_HEADER]: encodeSessionAttachmentMeta(normalizedMeta),
-  };
-  // Evaluate If-None-Match only after peer admission, HTTP auth, same-origin,
-  // and full attachment authorization have all passed.
-  if (matchesImageETag(request.headers["if-none-match"], etag)) {
-    response.writeHead(304, cacheHeaders).end();
+  if (response.destroyed || response.writableEnded || response.headersSent) {
+    response.off("close", onClose);
     return;
   }
-  response.writeHead(200, {
-    ...cacheHeaders,
-    "Content-Type": normalizedMeta.mediaType,
-    "Content-Length": String(result.bytes.byteLength),
-  });
-  response.end(isHead ? undefined : result.bytes);
+
+  try {
+    if (result.notModified && result.etag) {
+      const isThumbnail = params.preview !== undefined && result.previewKind === "thumbnail";
+      response
+        .writeHead(304, {
+          ...PEER_IMAGE_SECURITY_HEADERS,
+          "Cache-Control": "private, no-cache",
+          Vary: "Authorization, Cookie",
+          ETag: result.etag,
+          [SESSION_ATTACHMENT_ENDPOINT_HEADER]: SESSION_ATTACHMENT_ENDPOINT_VALUE,
+          ...(isThumbnail ? { [IMAGE_PREVIEW_HEADER]: IMAGE_PREVIEW_THUMBNAIL_VALUE } : {}),
+        })
+        .end();
+      return;
+    }
+
+    if (params.preview !== undefined && !result.fromRemotePeer) {
+      const sourceLeaf =
+        result.etag?.replace(/^W\//u, "").replace(/^"|"$/gu, "") ||
+        createHash("sha256").update(result.bytes).digest("hex");
+      const resolved = await resolveHttpImagePreview(
+        {
+          bytes: result.bytes,
+          leaf: sourceLeaf,
+          mediaType: result.attachment.mediaType,
+          width: result.attachment.width,
+          height: result.attachment.height,
+        },
+        params.preview,
+        condition,
+        { signal: abort.signal },
+      );
+      if (response.destroyed || response.writableEnded || response.headersSent) return;
+      const normalizedMeta: SessionAttachmentMetadata = {
+        ...result.attachment,
+        mediaType: resolved.mediaType,
+        bytes: resolved.bytes.byteLength,
+        width: resolved.width,
+        height: resolved.height,
+        ...(resolved.isThumbnail
+          ? {
+              originalDimensions: {
+                width: resolved.originalWidth,
+                height: resolved.originalHeight,
+              },
+            }
+          : {}),
+      };
+      const cacheHeaders = {
+        ...PEER_IMAGE_SECURITY_HEADERS,
+        "Cache-Control": "private, no-cache",
+        Vary: "Authorization, Cookie",
+        ETag: resolved.etag,
+        [SESSION_ATTACHMENT_ENDPOINT_HEADER]: SESSION_ATTACHMENT_ENDPOINT_VALUE,
+        ...(resolved.isThumbnail ? { [IMAGE_PREVIEW_HEADER]: IMAGE_PREVIEW_THUMBNAIL_VALUE } : {}),
+        ...(resolved.notModified && resolved.bytes.byteLength === 0
+          ? {}
+          : { [SESSION_ATTACHMENT_META_HEADER]: encodeSessionAttachmentMeta(normalizedMeta) }),
+      };
+      if (resolved.notModified) {
+        response.writeHead(304, cacheHeaders).end();
+        return;
+      }
+      response.writeHead(200, {
+        ...cacheHeaders,
+        "Content-Type": normalizedMeta.mediaType,
+        "Content-Length": String(resolved.bytes.byteLength),
+      });
+      response.end(isHead ? undefined : resolved.bytes);
+      return;
+    }
+
+    const isThumbnail = params.preview !== undefined && result.previewKind === "thumbnail";
+    const etag = result.etag ?? `"${createHash("sha256").update(result.bytes).digest("hex")}"`;
+    const normalizedMeta: SessionAttachmentMetadata = {
+      ...result.attachment,
+      bytes: result.bytes.byteLength,
+    };
+    const cacheHeaders = {
+      ...PEER_IMAGE_SECURITY_HEADERS,
+      "Cache-Control": "private, no-cache",
+      Vary: "Authorization, Cookie",
+      ETag: etag,
+      [SESSION_ATTACHMENT_ENDPOINT_HEADER]: SESSION_ATTACHMENT_ENDPOINT_VALUE,
+      [SESSION_ATTACHMENT_META_HEADER]: encodeSessionAttachmentMeta(normalizedMeta),
+      ...(isThumbnail ? { [IMAGE_PREVIEW_HEADER]: IMAGE_PREVIEW_THUMBNAIL_VALUE } : {}),
+    };
+    // Evaluate If-None-Match only after peer admission, HTTP auth, same-origin,
+    // and full attachment authorization have all passed.
+    if (matchesImageETag(condition, etag)) {
+      response.writeHead(304, cacheHeaders).end();
+      return;
+    }
+    response.writeHead(200, {
+      ...cacheHeaders,
+      "Content-Type": normalizedMeta.mediaType,
+      "Content-Length": String(result.bytes.byteLength),
+    });
+    response.end(isHead ? undefined : result.bytes);
+  } catch (error) {
+    if (
+      isThumbnailAbortError(error) ||
+      response.destroyed ||
+      response.writableEnded ||
+      response.headersSent
+    )
+      return;
+    const mapped = httpErrorFromUnknown(error);
+    sendAttachmentError(
+      response,
+      isHead,
+      mapped.status,
+      mapped.code,
+      mapped.message,
+      mapped.details,
+    );
+  } finally {
+    response.off("close", onClose);
+  }
 }

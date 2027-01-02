@@ -48,6 +48,8 @@ export type {
   PendingSubmissionRetirement,
   ProjectionsFace,
   PromptOptions,
+  ReadSessionAttachmentOptions,
+  ReadSessionAttachmentValue,
   SessionFace,
   SubmissionHandle,
 } from "./contract/session.ts";

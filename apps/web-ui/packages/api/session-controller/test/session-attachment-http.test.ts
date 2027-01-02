@@ -5,6 +5,8 @@ import {
   SESSION_ATTACHMENT_ENDPOINT_HEADER,
   SESSION_ATTACHMENT_ENDPOINT_VALUE,
   SESSION_ATTACHMENT_META_HEADER,
+  SESSION_ATTACHMENT_PREVIEW_HEADER,
+  SESSION_ATTACHMENT_PREVIEW_THUMBNAIL,
 } from "../src/client/sessions/attachment-http.ts";
 import type { SessionRemotes } from "../src/client/sessions/remotes.ts";
 import { Session } from "../src/client/sessions/session.ts";
@@ -582,5 +584,137 @@ describe("Session.readAttachment binary HTTP transport and fallback", () => {
     expect(recovered.ok).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(rpcMock).not.toHaveBeenCalled();
+  });
+
+  it("requests imagePreview=thumbnail&previewWidth on modern hosts, parses X-CodexHost-Image-Preview/ETag/304, and falls back seamlessly on legacy 400 strict-param hosts", async () => {
+    setBrowserLocation({
+      protocol: "https:",
+      origin: "https://codexhost.local",
+      href: "https://codexhost.local/",
+    });
+
+    const modernFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString());
+      expect(url.searchParams.get("imagePreview")).toBe("thumbnail");
+      expect(url.searchParams.get("previewWidth")).toBe("768");
+      const inm = new Headers(init?.headers).get("if-none-match");
+      if (inm === '"thumb-etag-1"') {
+        return new Response(null, {
+          status: 304,
+          headers: {
+            etag: '"thumb-etag-1"',
+            [SESSION_ATTACHMENT_ENDPOINT_HEADER]: SESSION_ATTACHMENT_ENDPOINT_VALUE,
+            [SESSION_ATTACHMENT_PREVIEW_HEADER]: SESSION_ATTACHMENT_PREVIEW_THUMBNAIL,
+          },
+        });
+      }
+      return new Response(PNG_BYTES, {
+        status: 200,
+        headers: {
+          "content-type": "image/webp",
+          etag: '"thumb-etag-1"',
+          [SESSION_ATTACHMENT_ENDPOINT_HEADER]: SESSION_ATTACHMENT_ENDPOINT_VALUE,
+          [SESSION_ATTACHMENT_PREVIEW_HEADER]: SESSION_ATTACHMENT_PREVIEW_THUMBNAIL,
+          [SESSION_ATTACHMENT_META_HEADER]: encodeMetaHeader({
+            attachmentId: ATTACHMENT_ID,
+            mediaType: "image/webp",
+            bytes: PNG_BYTES.byteLength,
+            width: 333,
+            height: 720,
+            originalDimensions: { width: 1170, height: 2532 },
+          }),
+        },
+      });
+    });
+    globalThis.fetch = modernFetch as unknown as typeof fetch;
+
+    const { remotes } = createRemotes();
+    const session = new Session(SESSION_ID, remotes);
+    const thumb = await session.readAttachment(ATTACHMENT_ID, {
+      imagePreview: "thumbnail",
+      previewWidth: 768,
+    });
+    expect(thumb.ok).toBe(true);
+    if (thumb.ok) {
+      expect(thumb.value.isPreviewThumbnail).toBe(true);
+      expect(thumb.value.etag).toBe('"thumb-etag-1"');
+      expect(thumb.value.attachment.width).toBe(333);
+    }
+
+    const notModified = await session.readAttachment(ATTACHMENT_ID, {
+      imagePreview: "thumbnail",
+      previewWidth: 768,
+      ifNoneMatch: '"thumb-etag-1"',
+    });
+    expect(notModified.ok).toBe(true);
+    if (notModified.ok) {
+      expect(notModified.value.notModified).toBe(true);
+      expect(notModified.value.etag).toBe('"thumb-etag-1"');
+    }
+
+    // Legacy host rejects unknown query param `imagePreview` with HTTP 400 -> automatic fallback without preview params!
+    const legacyUrls: string[] = [];
+    const legacyFetch = vi.fn(async (input: string | URL | Request) => {
+      const href = typeof input === "string" ? input : input.toString();
+      legacyUrls.push(href);
+      const url = new URL(href);
+      if (url.searchParams.has("imagePreview")) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: "session/attachment-invalid",
+              message: "Unsupported query parameter: imagePreview",
+              details: { reason: "INVALID_PARAMETERS" },
+            },
+          }),
+          {
+            status: 400,
+            headers: {
+              "content-type": "application/json",
+              [SESSION_ATTACHMENT_ENDPOINT_HEADER]: SESSION_ATTACHMENT_ENDPOINT_VALUE,
+            },
+          },
+        );
+      }
+      return new Response(PNG_BYTES, {
+        status: 200,
+        headers: {
+          "content-type": "image/png",
+          [SESSION_ATTACHMENT_ENDPOINT_HEADER]: SESSION_ATTACHMENT_ENDPOINT_VALUE,
+          [SESSION_ATTACHMENT_META_HEADER]: encodeMetaHeader({
+            attachmentId: ATTACHMENT_ID,
+            mediaType: "image/png",
+            bytes: PNG_BYTES.byteLength,
+            width: 320,
+            height: 240,
+          }),
+        },
+      });
+    });
+    globalThis.fetch = legacyFetch as unknown as typeof fetch;
+
+    const { remotes: legacyRemotes, attachment: legacyRpc } = createRemotes();
+    const legacySession = new Session(SESSION_ID, legacyRemotes);
+    const fallback1 = await legacySession.readAttachment(ATTACHMENT_ID, {
+      imagePreview: "thumbnail",
+      previewWidth: 768,
+    });
+    expect(fallback1.ok).toBe(true);
+    if (fallback1.ok) {
+      expect(fallback1.value.isPreviewThumbnail).toBeUndefined();
+    }
+    expect(legacyRpc).not.toHaveBeenCalled();
+    expect(legacyUrls).toHaveLength(2);
+    expect(new URL(legacyUrls[0]!).searchParams.get("imagePreview")).toBe("thumbnail");
+    expect(new URL(legacyUrls[1]!).searchParams.has("imagePreview")).toBe(false);
+
+    // Subsequent thumbnail request on the same legacy connection skips preview params immediately!
+    const fallback2 = await legacySession.readAttachment(ATTACHMENT_ID, {
+      imagePreview: "thumbnail",
+      previewWidth: 768,
+    });
+    expect(fallback2.ok).toBe(true);
+    expect(legacyUrls).toHaveLength(3);
+    expect(new URL(legacyUrls[2]!).searchParams.has("imagePreview")).toBe(false);
   });
 });

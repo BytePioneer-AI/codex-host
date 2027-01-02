@@ -5,14 +5,31 @@ import type { ISessions } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { bytesToBase64 } from "@deepseek-ai/dsh-util-crypto";
 import {
+  DEFAULT_THUMBNAIL_DETACH_GRACE_MS,
   computeThumbnailTargetMaxEdge,
+  createAbortError,
   estimateDecodedImageBytes,
   normalizePositiveBytes,
   normalizePositiveDimension,
+  quantizeTargetWidthSpec,
   sharedImageDecodeQueue,
+  sharedPersistentThumbnailStore,
   shouldAttemptImageDownsample,
   type BoundedImageDecodeQueue,
+  type PersistentThumbnailRecord,
+  type PersistentThumbnailStore,
+  type PreparedImageBlob,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  HistoricalOriginalImageLoader,
+  buildPersistentAttachmentKey,
+  isDocumentHidden,
+  isImmutableAttachmentRef,
+  originalDimsOf,
+  type HistoricalOriginalImageOptions,
+} from "./historical-image-original.ts";
+
+export type { HistoricalOriginalImageOptions };
 
 const DEFAULT_MAX_ENTRIES = 20;
 const DEFAULT_MAX_BYTES = 24 * 1024 * 1024;
@@ -29,6 +46,15 @@ export interface HistoricalImageCacheOptions {
   readonly maxDecodedBytes?: number;
   readonly galleryDisplayWidth?: number;
   readonly decodeQueue?: BoundedImageDecodeQueue;
+  /** Optional bounded IndexedDB persistent thumbnail store (`null` disables persistence). */
+  readonly persistentStore?: PersistentThumbnailStore | null;
+  /** Grace period (ms) before aborting an inline attachment preview fetch after last subscriber detaches. */
+  readonly detachGraceMs?: number;
+}
+
+export interface HistoricalImageResolveOptions {
+  readonly signal?: AbortSignal | undefined;
+  readonly abortPolicy?: "grace" | "immediate" | undefined;
 }
 
 /** Locally uploaded image bytes indexed for immediate post-send transcript reuse. */
@@ -63,9 +89,19 @@ interface ActivePreviewLease {
   readonly handleUrlSwap: (nextUrl: string) => void;
 }
 
+interface PendingImageWaiter {
+  readonly signal: AbortSignal | undefined;
+  readonly abortPolicy: "grace" | "immediate";
+  readonly onRecord: (record: CacheRecord) => void;
+  readonly deliver: () => void;
+  readonly reject: (reason?: unknown) => void;
+  readonly cleanup: () => void;
+}
+
 interface PendingImageLoad {
-  readonly ready: Promise<void>;
-  readonly readers: Array<(record: CacheRecord) => void>;
+  readonly controller: AbortController;
+  readonly waiters: Set<PendingImageWaiter>;
+  graceTimer: ReturnType<typeof setTimeout> | null;
 }
 
 interface CacheRecord {
@@ -75,6 +111,7 @@ interface CacheRecord {
   naturalWidth: number | undefined;
   naturalHeight: number | undefined;
   isOriginal: boolean;
+  etag: string | undefined;
   exposedWithoutLease: boolean;
   readonly retiredExposedUrls: Map<
     string,
@@ -100,15 +137,20 @@ export class HistoricalImageCache {
   private readonly maxBytes: number;
   private readonly maxDecodedBytes: number;
   private readonly galleryDisplayWidth: number;
+  private readonly detachGraceMs: number;
   private readonly decodeQueue: BoundedImageDecodeQueue;
+  private readonly persistentStore: PersistentThumbnailStore | null;
   private readonly lru = new Set<CacheRecord>();
   private readonly byKey = new Map<string, CacheRecord>();
   private readonly byLeaf = new Map<string, CacheRecord>();
   private readonly byNameBytes = new Map<string, Set<CacheRecord>>();
   private readonly byPendingName = new Map<string, Set<CacheRecord>>();
   private readonly inflight = new Map<string, PendingImageLoad>();
+  private readonly originalLoader: HistoricalOriginalImageLoader;
+  private readonly pendingPersistence = new Set<Promise<unknown>>();
   private readonly urlRefs = new Map<string, number>();
   private readonly disposeController = new AbortController();
+  private detachVisibilityListener: (() => void) | null = null;
   private totalBytes = 0;
   private totalDecodedBytes = 0;
   private disposed = false;
@@ -133,7 +175,23 @@ export class HistoricalImageCache {
       1,
       Math.floor(options.galleryDisplayWidth ?? DEFAULT_GALLERY_DISPLAY_WIDTH_PX),
     );
+    this.detachGraceMs = Math.max(
+      0,
+      Math.floor(options.detachGraceMs ?? DEFAULT_THUMBNAIL_DETACH_GRACE_MS),
+    );
     this.decodeQueue = options.decodeQueue ?? sharedImageDecodeQueue;
+    this.persistentStore =
+      options.persistentStore === undefined
+        ? sharedPersistentThumbnailStore
+        : options.persistentStore;
+    this.originalLoader = new HistoricalOriginalImageLoader(
+      this.sessions,
+      this.decodeQueue,
+      this.disposeController.signal,
+      (url) => this.retainUrl(url),
+      (url) => this.releaseUrl(url),
+      () => this.disposed,
+    );
     const onSustainedHidden = (): void => {
       this.evictUnleased();
     };
@@ -149,6 +207,85 @@ export class HistoricalImageCache {
       },
       "ui-conversation historical image cache",
     );
+  }
+
+  private clearGraceTimer(pending: PendingImageLoad): void {
+    if (pending.graceTimer !== null) {
+      clearTimeout(pending.graceTimer);
+      pending.graceTimer = null;
+      this.syncVisibilityListener();
+    }
+  }
+
+  private syncVisibilityListener(): void {
+    let hasGrace = false;
+    if (!this.disposed) {
+      for (const pending of this.inflight.values()) {
+        if (pending.graceTimer !== null) {
+          hasGrace = true;
+          break;
+        }
+      }
+    }
+    if (hasGrace && this.detachVisibilityListener === null) {
+      const browserDocument =
+        typeof document !== "undefined" && typeof document.addEventListener === "function"
+          ? document
+          : undefined;
+      if (browserDocument !== undefined) {
+        const onVisibilityChange = (): void => {
+          if (isDocumentHidden()) {
+            this.abortIdleInFlight();
+          }
+        };
+        browserDocument.addEventListener("visibilitychange", onVisibilityChange);
+        this.detachVisibilityListener = () => {
+          browserDocument.removeEventListener("visibilitychange", onVisibilityChange);
+        };
+      }
+    } else if (!hasGrace && this.detachVisibilityListener !== null) {
+      this.detachVisibilityListener();
+      this.detachVisibilityListener = null;
+    }
+  }
+
+  /** Wait for any queued background IndexedDB writes or deletes to finish. */
+  async flushPersistence(): Promise<void> {
+    if (this.pendingPersistence.size === 0) return;
+    await Promise.allSettled([...this.pendingPersistence]);
+  }
+
+  /** Abort all in-flight inline attachment preview loads that have zero active waiters. */
+  abortIdleInFlight(): number {
+    let aborted = 0;
+    for (const [key, pending] of [...this.inflight.entries()]) {
+      if (pending.waiters.size > 0) continue;
+      this.clearGraceTimer(pending);
+      if (this.inflight.get(key) === pending) {
+        this.inflight.delete(key);
+      }
+      pending.controller.abort(createAbortError());
+      aborted += 1;
+    }
+    this.syncVisibilityListener();
+    return aborted;
+  }
+
+  /** Purge a single entry from both memory LRU and persistent IndexedDB storage. */
+  invalidate(sessionId: SessionId, attachment: ImageAttachmentRef): void {
+    if (this.disposed) return;
+    const key = cacheKey(sessionId, attachment.attachmentId);
+    const existing = this.byKey.get(key);
+    if (existing !== undefined) {
+      this.deleteRecord(existing);
+    }
+    if (this.persistentStore !== null) {
+      const targetWidthSpec = quantizeTargetWidthSpec(
+        computeThumbnailTargetMaxEdge(this.galleryDisplayWidth),
+      );
+      const persistentKey = buildPersistentAttachmentKey(sessionId, attachment, targetWidthSpec);
+      this.trackPersistence(this.persistentStore.delete(persistentKey));
+    }
   }
 
   /**
@@ -173,11 +310,20 @@ export class HistoricalImageCache {
    * @param attachment - Durable image reference.
    * @returns browser URL valid while retained in the bounded LRU cache.
    */
-  resolve(sessionId: SessionId, attachment: ImageAttachmentRef): Promise<string> {
-    return this.resolveRecord(sessionId, attachment, (record) => {
-      this.markExposedWithoutLease(record);
-      return record.url;
-    });
+  resolve(
+    sessionId: SessionId,
+    attachment: ImageAttachmentRef,
+    options?: HistoricalImageResolveOptions,
+  ): Promise<string> {
+    return this.resolveRecord(
+      sessionId,
+      attachment,
+      (record) => {
+        this.markExposedWithoutLease(record);
+        return record.url;
+      },
+      options,
+    );
   }
 
   /**
@@ -188,8 +334,14 @@ export class HistoricalImageCache {
   acquireLease(
     sessionId: SessionId,
     attachment: ImageAttachmentRef,
+    options?: HistoricalImageResolveOptions,
   ): Promise<HistoricalImageLease> {
-    return this.resolveRecord(sessionId, attachment, (record) => this.createPreviewLease(record));
+    return this.resolveRecord(
+      sessionId,
+      attachment,
+      (record) => this.createPreviewLease(record),
+      options,
+    );
   }
 
   /**
@@ -210,7 +362,10 @@ export class HistoricalImageCache {
     sessionId: SessionId,
     attachment: ImageAttachmentRef,
     read: (record: CacheRecord) => T,
+    options?: HistoricalImageResolveOptions,
   ): Promise<T> {
+    const signal = options?.signal;
+    if (signal?.aborted) return Promise.reject(createAbortError(signal));
     if (this.disposed) return Promise.reject(new Error("ui-conversation image cache is disposed"));
     const binding = this.sessions.binding(sessionId);
     if (binding === undefined) {
@@ -222,106 +377,341 @@ export class HistoricalImageCache {
     }
 
     const key = cacheKey(sessionId, attachment.attachmentId);
-    const pending = this.inflight.get(key);
-    const readers = pending?.readers ?? [];
-    let value: T;
-    readers.push((record) => {
-      value = read(record);
+    let pending = this.inflight.get(key);
+    if (pending !== undefined && pending.controller.signal.aborted) {
+      this.clearGraceTimer(pending);
+      if (this.inflight.get(key) === pending) {
+        this.inflight.delete(key);
+      }
+      pending = undefined;
+    }
+
+    if (pending === undefined) {
+      const controller = new AbortController();
+      const onDispose = (): void => {
+        controller.abort(createAbortError());
+      };
+      this.disposeController.signal.addEventListener("abort", onDispose, { once: true });
+      const waiters = new Set<PendingImageWaiter>();
+      const created: PendingImageLoad = { controller, waiters, graceTimer: null };
+      this.inflight.set(key, created);
+
+      const estimatedBytes =
+        normalizePositiveBytes(attachment.bytes) || DEFAULT_ATTACHMENT_FETCH_ESTIMATE_BYTES;
+      const targetMax = computeThumbnailTargetMaxEdge(this.galleryDisplayWidth);
+      const previewWidth = quantizeTargetWidthSpec(targetMax);
+      const persistentKey = buildPersistentAttachmentKey(sessionId, attachment, previewWidth);
+      const immutable = isImmutableAttachmentRef(attachment);
+
+      let publishedWaiters: PendingImageWaiter[] | null = null;
+      const publishRecord = (record: CacheRecord): CacheRecord => {
+        if (publishedWaiters !== null) return record;
+        this.clearGraceTimer(created);
+        if (this.inflight.get(key) === created) {
+          this.inflight.delete(key);
+        }
+        // Synchronously acquire every waiting lease's URL ref BEFORE the raw-byte
+        // budget lease releases and admits another decode that could evict this record.
+        // Callers still resume after `runWithRawByteBudget`'s `finally` releases the budget.
+        const snapshot = [...created.waiters];
+        created.waiters.clear();
+        publishedWaiters = [];
+        for (const waiter of snapshot) {
+          waiter.cleanup();
+          if (waiter.signal?.aborted) {
+            waiter.reject(createAbortError(waiter.signal));
+          } else {
+            waiter.onRecord(record);
+            publishedWaiters.push(waiter);
+          }
+        }
+        return record;
+      };
+
+      const runLoad = async (): Promise<CacheRecord> => {
+        let persistedRecord: PersistentThumbnailRecord | undefined;
+        if (
+          this.persistentStore?.isAvailable === true &&
+          typeof URL.createObjectURL === "function"
+        ) {
+          persistedRecord = await this.persistentStore.get(persistentKey, previewWidth);
+          if (controller.signal.aborted || this.disposed) {
+            throw createAbortError(controller.signal);
+          }
+          if (persistedRecord !== undefined && immutable) {
+            return publishRecord(this.insertPersistedRecord(key, persistedRecord));
+          }
+        }
+
+        return this.decodeQueue.runWithRawByteBudget(
+          estimatedBytes,
+          controller.signal,
+          async (budgetLease) => {
+            const readOptions = {
+              signal: controller.signal,
+              imagePreview: "thumbnail" as const,
+              previewWidth,
+              ...(persistedRecord?.etag !== undefined ? { ifNoneMatch: persistedRecord.etag } : {}),
+            };
+            const result = await binding.session.readAttachment(
+              attachment.attachmentId,
+              readOptions,
+            );
+            if (!result.ok) {
+              if (
+                persistedRecord !== undefined &&
+                result.error.code !== "session/attachment-not-found" &&
+                result.error.code !== "auth/forbidden" &&
+                result.error.code !== "auth/unauthorized"
+              ) {
+                return publishRecord(this.insertPersistedRecord(key, persistedRecord));
+              }
+              if (
+                this.persistentStore !== null &&
+                (result.error.code === "session/attachment-not-found" ||
+                  result.error.code === "auth/forbidden")
+              ) {
+                this.trackPersistence(this.persistentStore.delete(persistentKey));
+              }
+              throw Object.assign(new Error(result.error.message), result.error);
+            }
+            if (controller.signal.aborted || this.disposed) {
+              throw createAbortError(controller.signal);
+            }
+
+            if (result.value.notModified === true && persistedRecord !== undefined) {
+              if (this.persistentStore !== null) {
+                this.trackPersistence(this.persistentStore.touch(persistentKey));
+              }
+              return publishRecord(this.insertPersistedRecord(key, persistedRecord));
+            }
+
+            budgetLease.adjust(result.value.data.byteLength);
+
+            const alreadyCachedBeforeDecode = this.byKey.get(key);
+            if (alreadyCachedBeforeDecode !== undefined) {
+              this.touch(alreadyCachedBeforeDecode);
+              return publishRecord(alreadyCachedBeforeDecode);
+            }
+            const origDims = originalDimsOf(result.value.attachment);
+            const knownWidth = origDims.width ?? result.value.attachment.width ?? attachment.width;
+            const knownHeight =
+              origDims.height ?? result.value.attachment.height ?? attachment.height;
+            const etag = result.value.etag;
+
+            if (typeof URL.createObjectURL !== "function") {
+              const url = `data:${result.value.attachment.mediaType};base64,${bytesToBase64(result.value.data)}`;
+              const size = normalizePositiveBytes(result.value.data.byteLength);
+              const naturalWidth = normalizePositiveDimension(knownWidth);
+              const naturalHeight = normalizePositiveDimension(knownHeight);
+              const decodedBytes = estimateDecodedImageBytes(size, naturalWidth, naturalHeight);
+              return publishRecord(
+                this.insertRecord(
+                  key,
+                  url,
+                  size,
+                  decodedBytes,
+                  naturalWidth,
+                  naturalHeight,
+                  result.value.isPreviewThumbnail !== true,
+                  etag,
+                ),
+              );
+            }
+
+            let originalBlob: Blob | undefined = new Blob([toBlobPart(result.value.data)], {
+              type: result.value.attachment.mediaType,
+            });
+            const serverThumbnail = result.value.isPreviewThumbnail === true;
+            const prepared: PreparedImageBlob = serverThumbnail
+              ? {
+                  blob: originalBlob,
+                  isOriginal: false,
+                  naturalWidth: normalizePositiveDimension(knownWidth),
+                  naturalHeight: normalizePositiveDimension(knownHeight),
+                  decodedWidth: normalizePositiveDimension(result.value.attachment.width),
+                  decodedHeight: normalizePositiveDimension(result.value.attachment.height),
+                }
+              : await this.decodeQueue.downsample(originalBlob, {
+                  displayWidthPx: this.galleryDisplayWidth,
+                  knownWidth,
+                  knownHeight,
+                  mediaType: result.value.attachment.mediaType,
+                  signal: controller.signal,
+                  rawBytesBudgeted: true,
+                });
+            originalBlob = undefined;
+            if (controller.signal.aborted || this.disposed) {
+              throw createAbortError(controller.signal);
+            }
+            const alreadyCached = this.byKey.get(key);
+            if (alreadyCached !== undefined) {
+              this.touch(alreadyCached);
+              return publishRecord(alreadyCached);
+            }
+            const url = URL.createObjectURL(prepared.blob);
+            const size = normalizePositiveBytes(prepared.blob.size || result.value.data.byteLength);
+            const decodedBytes = estimateDecodedImageBytes(
+              size,
+              prepared.decodedWidth,
+              prepared.decodedHeight,
+            );
+            const record = this.insertRecord(
+              key,
+              url,
+              size,
+              decodedBytes,
+              prepared.naturalWidth,
+              prepared.naturalHeight,
+              prepared.isOriginal,
+              etag,
+            );
+            if (this.persistentStore !== null) {
+              this.trackPersistence(
+                this.persistentStore.put({
+                  key: persistentKey,
+                  blob: prepared.blob,
+                  bytes: size,
+                  mediaType: prepared.blob.type || result.value.attachment.mediaType,
+                  isOriginal: prepared.isOriginal,
+                  serverThumbnail,
+                  naturalWidth: prepared.naturalWidth,
+                  naturalHeight: prepared.naturalHeight,
+                  decodedWidth: prepared.decodedWidth,
+                  decodedHeight: prepared.decodedHeight,
+                  etag,
+                  targetWidthSpec: previewWidth,
+                }),
+              );
+            }
+            return publishRecord(record);
+          },
+        );
+      };
+
+      void runLoad()
+        .then(
+          (record) => {
+            if (publishedWaiters === null) {
+              publishRecord(record);
+            }
+            for (const waiter of publishedWaiters ?? []) {
+              waiter.deliver();
+            }
+          },
+          (error: unknown) => {
+            this.clearGraceTimer(created);
+            if (this.inflight.get(key) === created) {
+              this.inflight.delete(key);
+            }
+            const snapshot = [...created.waiters];
+            created.waiters.clear();
+            for (const waiter of snapshot) {
+              waiter.cleanup();
+              waiter.reject(error);
+            }
+          },
+        )
+        .finally(() => {
+          this.disposeController.signal.removeEventListener("abort", onDispose);
+        });
+
+      pending = created;
+    }
+
+    const activeLoad = pending;
+    this.clearGraceTimer(activeLoad);
+    const abortPolicy = options?.abortPolicy ?? "grace";
+
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      const onAbort = (): void => {
+        if (settled) return;
+        settled = true;
+        activeLoad.waiters.delete(waiter);
+        if (activeLoad.waiters.size === 0) {
+          if (abortPolicy === "immediate" || this.detachGraceMs <= 0 || isDocumentHidden()) {
+            this.clearGraceTimer(activeLoad);
+            if (this.inflight.get(key) === activeLoad) {
+              this.inflight.delete(key);
+            }
+            activeLoad.controller.abort(createAbortError(signal));
+          } else if (activeLoad.graceTimer === null) {
+            activeLoad.graceTimer = setTimeout(() => {
+              activeLoad.graceTimer = null;
+              this.syncVisibilityListener();
+              if (activeLoad.waiters.size === 0 && this.inflight.get(key) === activeLoad) {
+                this.inflight.delete(key);
+                activeLoad.controller.abort(createAbortError());
+              }
+            }, this.detachGraceMs);
+            this.syncVisibilityListener();
+          }
+        }
+        reject(createAbortError(signal));
+      };
+      let materialized = false;
+      let materializedValue!: T;
+      let materializeError: unknown;
+      let hasMaterializeError = false;
+      const waiter: PendingImageWaiter = {
+        signal,
+        abortPolicy,
+        onRecord: (record) => {
+          if (settled || materialized) return;
+          materialized = true;
+          try {
+            materializedValue = read(record);
+          } catch (error) {
+            hasMaterializeError = true;
+            materializeError = error;
+          }
+        },
+        deliver: () => {
+          if (settled) return;
+          settled = true;
+          if (hasMaterializeError) {
+            reject(materializeError);
+          } else {
+            resolve(materializedValue);
+          }
+        },
+        reject: (reason) => {
+          if (settled) return;
+          settled = true;
+          reject(reason);
+        },
+        cleanup: () => {
+          if (signal !== undefined) {
+            signal.removeEventListener("abort", onAbort);
+          }
+        },
+      };
+      if (signal !== undefined) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      activeLoad.waiters.add(waiter);
     });
-    if (pending !== undefined) return pending.ready.then(() => value);
-
-    // Give every waiting lease its own URL ref before another decode can evict
-    // this record. The callers still wait for the raw byte budget to be released.
-    const publish = (record: CacheRecord): void => {
-      this.inflight.delete(key);
-      for (const reader of readers) reader(record);
-    };
-
-    const estimatedBytes =
-      normalizePositiveBytes(attachment.bytes) || DEFAULT_ATTACHMENT_FETCH_ESTIMATE_BYTES;
-
-    const load = this.decodeQueue
-      .runWithRawByteBudget(estimatedBytes, this.disposeController.signal, async (budgetLease) => {
-        const result = await binding.session.readAttachment(attachment.attachmentId);
-        if (!result.ok) throw Object.assign(new Error(result.error.message), result.error);
-        if (this.disposed) {
-          throw new Error("ui-conversation image cache was disposed before loading completed");
-        }
-        budgetLease.adjust(result.value.data.byteLength);
-
-        const alreadyCachedBeforeDecode = this.byKey.get(key);
-        if (alreadyCachedBeforeDecode !== undefined) {
-          this.touch(alreadyCachedBeforeDecode);
-          return publish(alreadyCachedBeforeDecode);
-        }
-        const knownWidth = result.value.attachment.width ?? attachment.width;
-        const knownHeight = result.value.attachment.height ?? attachment.height;
-        if (typeof URL.createObjectURL !== "function") {
-          const url = `data:${result.value.attachment.mediaType};base64,${bytesToBase64(result.value.data)}`;
-          const size = normalizePositiveBytes(result.value.data.byteLength);
-          const naturalWidth = normalizePositiveDimension(knownWidth);
-          const naturalHeight = normalizePositiveDimension(knownHeight);
-          const decodedBytes = estimateDecodedImageBytes(size, naturalWidth, naturalHeight);
-          return publish(
-            this.insertRecord(key, url, size, decodedBytes, naturalWidth, naturalHeight, true),
-          );
-        }
-        let originalBlob: Blob | undefined = new Blob([toBlobPart(result.value.data)], {
-          type: result.value.attachment.mediaType,
-        });
-        const prepared = await this.decodeQueue.downsample(originalBlob, {
-          displayWidthPx: this.galleryDisplayWidth,
-          knownWidth,
-          knownHeight,
-          mediaType: result.value.attachment.mediaType,
-          signal: this.disposeController.signal,
-          rawBytesBudgeted: true,
-        });
-        originalBlob = undefined;
-        if (this.disposed) {
-          throw new Error("ui-conversation image cache was disposed before loading completed");
-        }
-        const alreadyCached = this.byKey.get(key);
-        if (alreadyCached !== undefined) {
-          this.touch(alreadyCached);
-          return publish(alreadyCached);
-        }
-        const url = URL.createObjectURL(prepared.blob);
-        const size = normalizePositiveBytes(prepared.blob.size || result.value.data.byteLength);
-        const decodedBytes = estimateDecodedImageBytes(
-          size,
-          prepared.decodedWidth,
-          prepared.decodedHeight,
-        );
-        const record = this.insertRecord(
-          key,
-          url,
-          size,
-          decodedBytes,
-          prepared.naturalWidth,
-          prepared.naturalHeight,
-          prepared.isOriginal,
-        );
-        return publish(record);
-      })
-      .finally(() => {
-        if (this.inflight.get(key)?.ready === load) this.inflight.delete(key);
-      });
-
-    this.inflight.set(key, { ready: load, readers });
-    return load.then(() => value);
   }
 
   /**
    * Resolve a full-resolution original image URL on demand (for lightbox preview
    * or queue draft restoration). Reuses an already-cached original record via
    * reference counting; otherwise reads the original bytes under the shared raw-byte
-   * budget and revokes the temporary ObjectURL when `release()` is called.
+   * budget with ref-counted in-flight deduplication so cancelling one browsing
+   * consumer never aborts another active consumer or explicit export/restore.
    */
   resolveOriginal(
     sessionId: SessionId,
     attachment: ImageAttachmentRef,
+    options?: HistoricalOriginalImageOptions,
   ): Promise<OriginalImageLease> {
+    const signal = options?.signal;
+    if (signal?.aborted) return Promise.reject(createAbortError(signal));
     if (this.disposed) return Promise.reject(new Error("ui-conversation image cache is disposed"));
     const binding = this.sessions.binding(sessionId);
     if (binding === undefined) {
@@ -338,36 +728,8 @@ export class HistoricalImageCache {
         }),
       });
     }
-    const estimatedBytes =
-      normalizePositiveBytes(attachment.bytes) || DEFAULT_ATTACHMENT_FETCH_ESTIMATE_BYTES;
-    return this.decodeQueue.runWithRawByteBudget(
-      estimatedBytes,
-      this.disposeController.signal,
-      async (budgetLease) => {
-        const result = await binding.session.readAttachment(attachment.attachmentId);
-        if (!result.ok) throw Object.assign(new Error(result.error.message), result.error);
-        if (this.disposed) {
-          throw new Error("ui-conversation image cache was disposed before loading completed");
-        }
-        budgetLease.adjust(result.value.data.byteLength);
-        if (typeof URL.createObjectURL !== "function") {
-          return {
-            url: `data:${result.value.attachment.mediaType};base64,${bytesToBase64(result.value.data)}`,
-            release: () => {},
-          };
-        }
-        const originalUrl = URL.createObjectURL(
-          new Blob([toBlobPart(result.value.data)], { type: result.value.attachment.mediaType }),
-        );
-        this.retainUrl(originalUrl);
-        return {
-          url: originalUrl,
-          release: createOnceRelease(() => {
-            this.releaseUrl(originalUrl);
-          }),
-        };
-      },
-    );
+
+    return this.originalLoader.load(sessionId, attachment, options);
   }
 
   /**
@@ -750,6 +1112,40 @@ export class HistoricalImageCache {
     }
   }
 
+  private insertPersistedRecord(key: string, persisted: PersistentThumbnailRecord): CacheRecord {
+    const existing = this.byKey.get(key);
+    if (existing !== undefined) {
+      this.touch(existing);
+      return existing;
+    }
+    const url = URL.createObjectURL(persisted.blob);
+    const size = normalizePositiveBytes(persisted.blob.size || persisted.bytes);
+    const decodedBytes = estimateDecodedImageBytes(
+      size,
+      persisted.decodedWidth,
+      persisted.decodedHeight,
+    );
+    return this.insertRecord(
+      key,
+      url,
+      size,
+      decodedBytes,
+      persisted.naturalWidth,
+      persisted.naturalHeight,
+      persisted.isOriginal,
+      persisted.etag,
+    );
+  }
+
+  private trackPersistence(task: Promise<unknown>): void {
+    this.pendingPersistence.add(task);
+    void task
+      .catch(() => undefined)
+      .finally(() => {
+        this.pendingPersistence.delete(task);
+      });
+  }
+
   private insertRecord(
     key: string,
     url: string,
@@ -758,6 +1154,7 @@ export class HistoricalImageCache {
     naturalWidth: number | undefined,
     naturalHeight: number | undefined,
     isOriginal: boolean,
+    etag?: string | undefined,
   ): CacheRecord {
     const record: CacheRecord = {
       url,
@@ -766,6 +1163,7 @@ export class HistoricalImageCache {
       naturalWidth,
       naturalHeight,
       isOriginal,
+      etag,
       exposedWithoutLease: false,
       retiredExposedUrls: new Map(),
       activeLeases: new Set(),
@@ -883,7 +1281,16 @@ export class HistoricalImageCache {
     if (this.disposed) return;
     this.disposed = true;
     this.disposeController.abort();
+    for (const pending of this.inflight.values()) {
+      if (pending.graceTimer !== null) {
+        clearTimeout(pending.graceTimer);
+        pending.graceTimer = null;
+      }
+      pending.controller.abort(createAbortError());
+    }
     this.inflight.clear();
+    this.syncVisibilityListener();
+    this.originalLoader.abortAll();
     for (const url of this.urlRefs.keys()) revokeUrl(url);
     this.urlRefs.clear();
     this.lru.clear();

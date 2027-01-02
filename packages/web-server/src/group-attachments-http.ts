@@ -9,7 +9,14 @@ import {
 } from "@codexhost/shared-contracts";
 import { remoteGroupRoomIdentity } from "./groups.ts";
 import { parseContentLength } from "./http-content-length.ts";
-import { matchesImageETag, PEER_IMAGE_SECURITY_HEADERS } from "./peer-image-http.ts";
+import {
+  IMAGE_PREVIEW_HEADER,
+  IMAGE_PREVIEW_THUMBNAIL_VALUE,
+  isThumbnailAbortError,
+  parseImagePreviewRequest,
+  resolveHttpImagePreview,
+} from "./image-preview-thumbnail.ts";
+import { PEER_IMAGE_SECURITY_HEADERS } from "./peer-image-http.ts";
 import type { PeerAttachmentEndpoint } from "./remote-peer-attachments.ts";
 import { RpcError } from "./transport.ts";
 import { WEB_FILE_ATTACHMENT_PREFIX, type WebFiles } from "./web-files.ts";
@@ -89,12 +96,12 @@ export async function storeLocalGroupAttachment(
       };
 }
 
-export function serveLocalGroupAttachmentImage(
+export async function serveLocalGroupAttachmentImage(
   images: Pick<WebImages, "readBytes">,
   attachmentId: string,
   request: IncomingMessage,
   response: ServerResponse,
-): void {
+): Promise<void> {
   const isHead = request.method === "HEAD";
   if (request.method !== "GET" && !isHead) {
     response
@@ -108,30 +115,60 @@ export function serveLocalGroupAttachmentImage(
       .end();
     return;
   }
+  const preview = parseImagePreviewRequest(
+    new URL(request.url ?? "/", "http://localhost").searchParams,
+  );
+  let abort: AbortController | undefined;
+  let onClose: (() => void) | undefined;
   try {
     const image = images.readBytes(attachmentId);
-    const etag = `"${image.leaf}"`;
+    if (preview) {
+      if (response.destroyed || response.writableEnded) return;
+      abort = new AbortController();
+      onClose = () => {
+        if (!response.writableEnded) abort?.abort();
+      };
+      response.once("close", onClose);
+      if (response.destroyed) abort.abort();
+    }
+    const resolved = await resolveHttpImagePreview(
+      {
+        bytes: image.bytes,
+        leaf: image.leaf,
+        mediaType: image.ref.mediaType,
+        width: image.ref.width,
+        height: image.ref.height,
+      },
+      preview,
+      request.headers["if-none-match"],
+      abort ? { signal: abort.signal } : undefined,
+    );
+    if (response.destroyed || response.writableEnded || response.headersSent) return;
     const cacheHeaders = {
       "cache-control": "private, max-age=31536000, immutable",
-      etag,
+      etag: resolved.etag,
       vary: "Authorization, Cookie",
+      ...(resolved.isThumbnail ? { [IMAGE_PREVIEW_HEADER]: IMAGE_PREVIEW_THUMBNAIL_VALUE } : {}),
       ...GROUP_ATTACHMENT_SECURITY_HEADERS,
     };
-    if (matchesImageETag(request.headers["if-none-match"], etag)) {
+    if (resolved.notModified) {
       response.writeHead(304, cacheHeaders).end();
       return;
     }
     response
       .writeHead(200, {
         ...cacheHeaders,
-        "content-type": image.ref.mediaType,
-        "content-length": String(image.bytes.byteLength),
+        "content-type": resolved.mediaType,
+        "content-length": String(resolved.bytes.byteLength),
       })
-      .end(isHead ? undefined : image.bytes);
-  } catch {
+      .end(isHead ? undefined : resolved.bytes);
+  } catch (error) {
+    if (isThumbnailAbortError(error) || response.destroyed || response.writableEnded) return;
     response
       .writeHead(404, { "cache-control": "no-store", ...GROUP_ATTACHMENT_SECURITY_HEADERS })
       .end();
+  } finally {
+    if (onClose) response.off("close", onClose);
   }
 }
 
@@ -335,7 +372,7 @@ export async function serveGroupAttachmentImage(
       return;
     }
   }
-  serveLocalGroupAttachmentImage(images, id, request, response);
+  await serveLocalGroupAttachmentImage(images, id, request, response);
 }
 
 export async function serveGroupAttachmentDownload(

@@ -237,7 +237,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
         return {
           key: `group-path:${normalizeGalleryFilePath(resolved)}`,
           filePath: resolved,
-          loadOriginal: () => loadGroupAttachmentOriginalImage(rpcSource),
+          loadOriginal: (options) => loadGroupAttachmentOriginalImage(rpcSource, options),
         };
       },
       labels: imageLabels,

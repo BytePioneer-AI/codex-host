@@ -62,7 +62,7 @@ const LocalImagePreviewTile = memo(function LocalImagePreviewTile({
     enabled: controlledPreviewEligible,
     scopeKey: fileImages.scopeKey,
     displayWidthPx: single ? 420 : 220,
-    maxLongEdgePx: single ? 1280 : 640,
+    maxLongEdgePx: single ? 1280 : 768,
   });
 
   const useThumbnailUrl =
@@ -188,7 +188,8 @@ const LocalImagePreviewTile = memo(function LocalImagePreviewTile({
           onError={(event) => {
             if (imgRef.current !== event.currentTarget) return;
             if (useThumbnailUrl && controlledPreview.url !== undefined) {
-              setThumbnailFailedSrc(controlledPreview.url);
+              const retried = controlledPreview.retry();
+              setThumbnailFailedSrc(retried ? null : controlledPreview.url);
               return;
             }
             if (retryLoad === undefined) {

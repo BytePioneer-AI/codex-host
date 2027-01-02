@@ -541,7 +541,9 @@ export const GroupTimeline = memo(function GroupTimeline({
         fileName: image.name,
         filePath: image.filePath,
         loadOriginal:
-          rpcSource !== undefined ? () => leaseGroupAttachmentImage(rpcSource) : undefined,
+          rpcSource !== undefined
+            ? (options) => leaseGroupAttachmentImage(rpcSource, options)
+            : undefined,
         returnFocusTarget: image.returnFocusTarget,
       },
     });

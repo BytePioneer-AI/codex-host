@@ -66,6 +66,7 @@ import {
 } from "./peer-history-recovery.ts";
 import { translateContentTextParts, translateThreadLinksForPeer } from "./peer-thread-links.ts";
 import { RemotePeerAttachments, type PeerAttachmentEndpoint } from "./remote-peer-attachments.ts";
+import type { RemoteAttachmentReadOptions as PeerReadOpts } from "./remote-peer-attachments.ts";
 import { toBase64AttachmentResponse } from "./session-attachment-http.ts";
 import { isDesktopSshHost, type DesktopSshFiles } from "./desktop-ssh-files.ts";
 import { DesktopSshUploads } from "./desktop-ssh-uploads.ts";
@@ -883,7 +884,7 @@ export class RemoteSessions {
         if (!keys || keys.includes(key))
           sink.push({ type: "projection", sessionId: draft.id, key, value, seq: 0 });
   }
-  async readAttachmentBytes(id: string, attachmentId: string) {
+  async readAttachmentBytes(id: string, attachmentId: string, options?: PeerReadOpts) {
     if (this.closed) throw new RpcError("remote/offline", "Remote session gateway is closed");
     const draft = this.drafts.get(id);
     if (draft) {
@@ -892,9 +893,9 @@ export class RemoteSessions {
         throw new RpcError("remote/unsupported", "This operation needs a submitted remote Thread.");
       id = draft.canonicalId;
     }
-    return this.readCanonicalAttachmentBytes(id, attachmentId);
+    return this.readCanonicalAttachmentBytes(id, attachmentId, options);
   }
-  private async readCanonicalAttachmentBytes(id: string, attachmentId: string) {
+  private async readCanonicalAttachmentBytes(id: string, aid: string, options?: PeerReadOpts) {
     const identity = remoteSessionIdentity(id);
     if (!identity) throw new RpcError("remote/identity-invalid", "Remote identity required");
     if (
@@ -903,7 +904,7 @@ export class RemoteSessions {
     ) {
       throw new RpcError("remote/unsupported", "This operation is unavailable for remote Threads");
     }
-    if (!attachmentId) {
+    if (!aid) {
       throw new RpcError("session/attachment-not-found", "The referenced image is unavailable.");
     }
     const peer = await this.fileEndpoint(identity.hostId, identity.threadId);
@@ -915,7 +916,7 @@ export class RemoteSessions {
     }
     const view = this.entries.get(id)?.view ?? (await this.read(id));
     return this.trackPageRead(id, view, () =>
-      this.attachments.readAttachmentBytes(peer, view, identity.threadId, attachmentId),
+      this.attachments.readAttachmentBytes(peer, view, identity.threadId, aid, options),
     );
   }
   async uploadFile(

@@ -226,6 +226,16 @@ await build({
   external: ["node-pty"],
   logLevel: "warning",
 });
+await build({
+  entryPoints: [join(serverRoot, "src/image-thumbnail-worker.ts")],
+  outfile: join(out, "app/image-thumbnail-worker.mjs"),
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  target: "node22",
+  banner: { js: banner },
+  logLevel: "warning",
+});
 
 await build({
   entryPoints: [join(serverRoot, "scripts/preview.ts")],
@@ -309,6 +319,8 @@ cpSync(
   join(out, "licenses/werift-libwebrtc-NOTICES.txt"),
 );
 for (const [name, file, license] of [
+  ["jpeg-js", "LICENSE", "BSD-3-Clause"],
+  ["pngjs", "LICENSE", "MIT"],
   ["js-yaml", "LICENSE", "MIT"],
   ["import-meta-resolve", "license", "MIT"],
   ["entities", "LICENSE", "BSD-2-Clause"],

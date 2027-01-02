@@ -298,18 +298,33 @@ export function apply(ctx: Context): void {
 
   const sessionImages = (sessionId: SessionId) =>
     Object.assign(
-      (attachment: ImageAttachmentRef) => ctx.uiConversation.imageUrl(sessionId, attachment),
+      (
+        attachment: ImageAttachmentRef,
+        options?: {
+          readonly signal?: AbortSignal | undefined;
+          readonly abortPolicy?: "grace" | "immediate" | undefined;
+        },
+      ) => ctx.uiConversation.imageUrl(sessionId, attachment, options),
       {
         peek: (attachment: ImageAttachmentRef) =>
           ctx.uiConversation.peekImageUrl(sessionId, attachment),
         peekLease: (attachment: ImageAttachmentRef) =>
           ctx.uiConversation.peekImageLease(sessionId, attachment),
-        acquireLease: (attachment: ImageAttachmentRef) =>
-          ctx.uiConversation.acquireImageLease(sessionId, attachment),
+        acquireLease: (
+          attachment: ImageAttachmentRef,
+          options?: {
+            readonly signal?: AbortSignal | undefined;
+            readonly abortPolicy?: "grace" | "immediate" | undefined;
+          },
+        ) => ctx.uiConversation.acquireImageLease(sessionId, attachment, options),
+        invalidate: (attachment: ImageAttachmentRef) =>
+          ctx.uiConversation.invalidateImageUrl(sessionId, attachment),
         dimensions: (attachment: ImageAttachmentRef) =>
           ctx.uiConversation.peekImageDimensions(sessionId, attachment),
-        loadOriginal: (attachment: ImageAttachmentRef) =>
-          ctx.uiConversation.originalImageUrl(sessionId, attachment),
+        loadOriginal: (
+          attachment: ImageAttachmentRef,
+          options?: { readonly signal?: AbortSignal | undefined },
+        ) => ctx.uiConversation.originalImageUrl(sessionId, attachment, options),
       },
     );
 

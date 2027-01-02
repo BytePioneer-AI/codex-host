@@ -423,8 +423,15 @@ export class UiConversation extends Service {
    * @param attachment - Durable image reference from a session event.
    * @returns browser URL valid until the Session binding is released.
    */
-  imageUrl(sessionId: SessionId, attachment: ImageAttachmentRef): Promise<string> {
-    return this.images.resolve(sessionId, attachment);
+  imageUrl(
+    sessionId: SessionId,
+    attachment: ImageAttachmentRef,
+    options?: {
+      readonly signal?: AbortSignal | undefined;
+      readonly abortPolicy?: "grace" | "immediate" | undefined;
+    },
+  ): Promise<string> {
+    return this.images.resolve(sessionId, attachment, options);
   }
 
   /**
@@ -453,8 +460,19 @@ export class UiConversation extends Service {
   acquireImageLease(
     sessionId: SessionId,
     attachment: ImageAttachmentRef,
+    options?: {
+      readonly signal?: AbortSignal | undefined;
+      readonly abortPolicy?: "grace" | "immediate" | undefined;
+    },
   ): Promise<HistoricalImageLease> {
-    return this.images.acquireLease(sessionId, attachment);
+    return this.images.acquireLease(sessionId, attachment, options);
+  }
+
+  /**
+   * Purge a broken or stale cached preview from memory and persistent storage so retries recover.
+   */
+  invalidateImageUrl(sessionId: SessionId, attachment: ImageAttachmentRef): void {
+    this.images.invalidate(sessionId, attachment);
   }
 
   /**
@@ -475,8 +493,9 @@ export class UiConversation extends Service {
   originalImageUrl(
     sessionId: SessionId,
     attachment: ImageAttachmentRef,
+    options?: { readonly signal?: AbortSignal | undefined },
   ): Promise<OriginalImageLease> {
-    return this.images.resolveOriginal(sessionId, attachment);
+    return this.images.resolveOriginal(sessionId, attachment, options);
   }
 
   /**

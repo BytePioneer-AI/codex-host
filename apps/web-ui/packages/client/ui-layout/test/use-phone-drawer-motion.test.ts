@@ -3,25 +3,30 @@
 import { act, createElement, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { computePhoneDrawerSpring } from "../src/client/phone-stage-coordinator.ts";
 import { usePhoneDrawerMotion } from "../src/client/use-phone-drawer-motion.ts";
 
 interface FakeAnimation {
   keyframes: Keyframe[];
-  options: KeyframeAnimationOptions | undefined;
+  duration: number;
+  currentTime: number;
   onfinish: (() => void) | null;
-  oncancel: (() => void) | null;
   cancel: ReturnType<typeof vi.fn>;
+}
+
+/** Park a slide at one of its keyframes, as if it had played that far. */
+function playTo(animation: FakeAnimation, index: number): Keyframe {
+  animation.currentTime = (animation.duration * index) / (animation.keyframes.length - 1);
+  return animation.keyframes[index]!;
 }
 
 function createAnimationSpy() {
   const created: FakeAnimation[] = [];
-  const fn = vi.fn((keyframes: Keyframe[], options?: KeyframeAnimationOptions) => {
+  const fn = vi.fn((keyframes: Keyframe[], duration: number) => {
     const anim: FakeAnimation = {
       keyframes,
-      options,
+      duration,
+      currentTime: 0,
       onfinish: null,
-      oncancel: null,
       cancel: vi.fn(),
     };
     created.push(anim);
@@ -30,17 +35,12 @@ function createAnimationSpy() {
   return { fn, created };
 }
 
+const translateX = (transform: unknown): number =>
+  Number(/^translate3d\((-?[\d.]+)px/.exec(String(transform))?.[1]);
+
 class MockResizeObserver {
   observe() {}
   disconnect() {}
-}
-
-class FakeDOMMatrixReadOnly {
-  m41: number;
-  constructor(transform: string) {
-    const match = /matrix\([^,]+,[^,]+,[^,]+,[^,]+,\s*([-\d.]+)/.exec(transform);
-    this.m41 = match ? Number(match[1]) : 0;
-  }
 }
 
 function makePointerEvent(
@@ -131,7 +131,6 @@ describe("usePhoneDrawerMotion (push / reveal)", () => {
     reducedMotion = false;
     (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
     (globalThis as Record<string, unknown>).ResizeObserver = MockResizeObserver;
-    (globalThis as Record<string, unknown>).DOMMatrixReadOnly = FakeDOMMatrixReadOnly;
     Object.defineProperty(window, "matchMedia", {
       configurable: true,
       writable: true,
@@ -176,7 +175,7 @@ describe("usePhoneDrawerMotion (push / reveal)", () => {
       const stageRef = useRef<HTMLDivElement | null>(null);
       const backdropRef = useRef<HTMLButtonElement | null>(null);
 
-      latestPresent = usePhoneDrawerMotion(
+      ({ present: latestPresent } = usePhoneDrawerMotion(
         frameRef,
         drawerRef,
         stageRef,
@@ -184,7 +183,7 @@ describe("usePhoneDrawerMotion (push / reveal)", () => {
         isEnabled,
         open,
         onOpenChange,
-      );
+      ));
 
       return createElement(
         "div",
@@ -351,9 +350,10 @@ describe("usePhoneDrawerMotion (push / reveal)", () => {
       h.stageAnimate.created[0]!.onfinish?.();
     });
 
-    // Closing immediately makes drawer inert and backdrop non-interactive while keeping stage chrome during slide.
+    // A closing drawer stays catchable but covers its rows; the chat behind takes touches at once.
     h.rerender(false);
-    expect(h.drawer.inert).toBe(true);
+    expect(h.drawer.inert).toBe(false);
+    expect(h.edge.hasAttribute("data-phone-drawer-shield")).toBe(true);
     expect(h.backdrop.style.pointerEvents).toBe("none");
     expect(h.stage.hasAttribute("data-phone-stage-active")).toBe(true);
     expect(h.stageAnimate.created).toHaveLength(2);
@@ -363,6 +363,8 @@ describe("usePhoneDrawerMotion (push / reveal)", () => {
       h.stageAnimate.created[1]!.onfinish?.();
     });
     expect(h.present).toBe(false);
+    expect(h.drawer.inert).toBe(true);
+    expect(h.edge.hasAttribute("data-phone-drawer-shield")).toBe(false);
     expect(h.stage.style.transform).toBe("");
     expect(h.stage.hasAttribute("data-phone-stage-active")).toBe(false);
     expect(h.drawer.style.visibility).toBe("hidden");
@@ -371,17 +373,19 @@ describe("usePhoneDrawerMotion (push / reveal)", () => {
     expect(h.backdrop.style.visibility).toBe("hidden");
   });
 
-  it("respects prefers-reduced-motion without launching WAAPI animations", () => {
+  it("fades instead of sliding under prefers-reduced-motion", () => {
     reducedMotion = true;
     const h = renderHarness(false);
 
     h.rerender(true);
-    expect(h.stageAnimate.created).toHaveLength(0);
-    expect(h.drawerAnimate.created).toHaveLength(0);
+    expect(h.stageAnimate.created[0]!.keyframes).toEqual([{ opacity: 0 }, { opacity: 1 }]);
     expect(h.stage.style.transform).toBe("translate3d(316px, 0, 0) scale(0.955)");
     expect(h.stage.hasAttribute("data-phone-stage-active")).toBe(true);
 
     h.rerender(false);
+    act(() => {
+      h.stageAnimate.created.at(-1)!.onfinish?.();
+    });
     expect(h.stage.style.transform).toBe("");
     expect(h.stage.hasAttribute("data-phone-stage-active")).toBe(false);
   });
@@ -469,27 +473,21 @@ describe("usePhoneDrawerMotion (push / reveal)", () => {
       });
       expect(h.stageAnimate.created[0]!.cancel).not.toHaveBeenCalled();
 
-      // Re-grab horizontally while close animation is visually halfway open (158px).
-      const origGetComputedStyle = window.getComputedStyle;
-      vi.spyOn(window, "getComputedStyle").mockImplementation((el: Element) => {
-        if (el === h.stage) {
-          return { transform: "matrix(1, 0, 0, 1, 158, 0)" } as CSSStyleDeclaration;
-        }
-        return origGetComputedStyle(el);
-      });
+      // Re-grab horizontally while the card is still on its way.
+      const onScreen = playTo(h.stageAnimate.created[0]!, 5);
 
       act(() => {
         h.chat.dispatchEvent(makePointerEvent("pointerdown", 100, 300, 200));
         h.chat.dispatchEvent(makePointerEvent("pointermove", 112, 301, 215));
       });
       expect(h.stageAnimate.created[0]!.cancel).toHaveBeenCalledTimes(1);
-      // Captured halfway position (~158px) with zero jump back to closed.
-      expect(h.stage.style.transform).toContain("translate3d(158px, 0, 0)");
+      // Captured where it was on screen, with zero jump back to closed.
+      expect(h.stage.style.transform).toBe(onScreen.transform);
 
       // Reverse direction back left past halfway and release -> settles closed.
       act(() => {
         h.chat.dispatchEvent(makePointerEvent("pointermove", 42, 301, 250));
-        h.chat.dispatchEvent(makePointerEvent("pointerup", 22, 301, 280));
+        h.chat.dispatchEvent(makePointerEvent("pointerup", 12, 301, 280));
       });
       expect(h.onOpenChange).toHaveBeenCalledWith(false);
       expect(h.activeNonPassiveTouchMoves.size).toBe(0);
@@ -678,7 +676,7 @@ describe("usePhoneDrawerMotion (push / reveal)", () => {
     });
   });
 
-  it("allows left-edge swipes to start over buttons and produces linear() spring curves when supported", () => {
+  it("allows left-edge swipes to start over buttons and paints touch moves synchronously", () => {
     withSyncRaf(() => {
       const h = renderHarness(false);
       const btn = document.createElement("button");
@@ -722,27 +720,89 @@ describe("usePhoneDrawerMotion (push / reveal)", () => {
     } finally {
       globalThis.requestAnimationFrame = origRaf;
     }
+  });
 
-    const origCss = globalThis.CSS;
-    Object.defineProperty(globalThis, "CSS", {
-      configurable: true,
-      value: {
-        supports: (prop: string, val: string) =>
-          prop === "animation-timing-function" && val.startsWith("linear("),
-      },
+  it("keeps the speed of the finger, and of an interrupted slide, in the next one", () => {
+    withSyncRaf(() => {
+      const h = renderHarness(false);
+      const leadPx = ({ keyframes }: FakeAnimation) =>
+        translateX(keyframes[1]!.transform) - translateX(keyframes[0]!.transform);
+
+      act(() => {
+        h.chat.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 120, clientY: 300 }], 0));
+        h.chat.dispatchEvent(makeTouchEvent("touchmove", [{ clientX: 138, clientY: 300 }], 16));
+        h.chat.dispatchEvent(makeTouchEvent("touchmove", [{ clientX: 158, clientY: 300 }], 32));
+        h.chat.dispatchEvent(makeTouchEvent("touchend", [], 48, [{ clientX: 178, clientY: 300 }]));
+      });
+      const release = h.stageAnimate.created[0]!;
+      expect(leadPx(release)).toBeGreaterThan(18);
+
+      // The owner repeats the released state back; that must not restart the slide from rest.
+      h.rerender(true);
+      expect(h.stageAnimate.created).toHaveLength(1);
+
+      // Reversing on the way keeps going for a moment before it turns around.
+      playTo(release, 3);
+      h.rerender(false);
+      const reversed = h.stageAnimate.created[1]!;
+      expect(reversed.keyframes[0]!.transform).toBe(release.keyframes[3]!.transform);
+      expect(leadPx(reversed)).toBeGreaterThan(0);
     });
-    try {
-      const fast = computePhoneDrawerSpring(316, -240, 0, 1200);
-      const slow = computePhoneDrawerSpring(316, -240, 0, 0);
-      expect(fast.duration).toBeGreaterThanOrEqual(200);
-      expect(fast.duration).toBeLessThanOrEqual(380);
-      expect(slow.duration).toBeGreaterThanOrEqual(200);
-      expect(fast.easing.startsWith("linear(0, ") || fast.easing.startsWith("cubic-bezier(")).toBe(
-        true,
+  });
+
+  it("closes from a flat left swipe on a row and resists past the open end", () => {
+    const h = renderHarness(true);
+    const row = document.createElement("button");
+    h.drawer.prepend(row);
+    const swipe = (moves: [number, number][], prevent = false) => {
+      act(() => {
+        row.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 200, clientY: 300 }], 0));
+        for (const [index, [clientX, clientY]] of moves.entries()) {
+          const move = makeTouchEvent("touchmove", [{ clientX, clientY }], 16 * (index + 1));
+          if (prevent) move.preventDefault();
+          row.dispatchEvent(move);
+        }
+      });
+    };
+    const lift = (clientX: number) =>
+      act(() => {
+        row.dispatchEvent(makeTouchEvent("touchend", [], 400, [{ clientX, clientY: 300 }]));
+      });
+    const atRest = "translate3d(316px, 0, 0) scale(0.955)";
+
+    // Steep moves scroll, rightward moves stay with the row, a dragged row keeps its finger.
+    swipe([[180, 320]]);
+    expect(h.stage.style.transform).toBe(atRest);
+    lift(180);
+    swipe([[230, 300]]);
+    expect(h.stage.style.transform).toBe(atRest);
+    lift(230);
+    swipe([[120, 300]], true);
+    expect(h.stage.style.transform).toBe(atRest);
+    lift(120);
+
+    swipe([
+      [180, 302],
+      [92, 302],
+    ]);
+    expect(h.stage.style.transform).toContain("translate3d(216px, 0, 0)");
+    lift(20);
+    expect(h.onOpenChange).toHaveBeenCalledWith(false);
+
+    // Dragging the card outwards moves it less than the finger, and it comes back on release.
+    const pushed = renderHarness(true);
+    act(() => {
+      pushed.backdrop.dispatchEvent(
+        makeTouchEvent("touchstart", [{ clientX: 330, clientY: 300 }], 500),
       );
-    } finally {
-      Object.defineProperty(globalThis, "CSS", { configurable: true, value: origCss });
-    }
+      pushed.backdrop.dispatchEvent(
+        makeTouchEvent("touchmove", [{ clientX: 388, clientY: 300 }], 516),
+      );
+    });
+    const offset = translateX(pushed.stage.style.transform) - 316;
+    expect(offset).toBeGreaterThan(15);
+    expect(offset).toBeLessThan(50);
+    expect(pushed.drawer.style.transform).toBe("translate3d(0px, 0, 0)");
   });
 
   it("keeps a closed drawer hidden without ghost closing animation when phone drawer width grows (360 -> 466)", () => {

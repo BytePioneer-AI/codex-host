@@ -567,14 +567,20 @@
 
 :global([data-phone]) .panel :global([data-dockkit-pane-frame]),
 :global([data-phone]) .panel :global([data-dockkit-empty]) {
+  /* Fills the strip on the right when a drag pulls the panel past its open end. */
+  --dsh-phone-panel-overdrag: 160px 0 0 var(--dsw-alias-bg-base);
   /* ui-style-allow: directional left-edge push shadow; no horizontal --dsw-elevation-* token exists */
-  box-shadow: -6px 0 18px rgb(15 17 21 / 0.12);
+  box-shadow:
+    var(--dsh-phone-panel-overdrag),
+    -6px 0 18px rgb(15 17 21 / 0.12);
 }
 
 :global(body[data-ds-dark-theme]) :global([data-phone]) .panel :global([data-dockkit-pane-frame]),
 :global(body[data-ds-dark-theme]) :global([data-phone]) .panel :global([data-dockkit-empty]) {
   /* ui-style-allow: directional left-edge push shadow; no horizontal --dsw-elevation-* token exists */
-  box-shadow: -8px 0 24px rgb(0 0 0 / 0.36);
+  box-shadow:
+    var(--dsh-phone-panel-overdrag),
+    -8px 0 24px rgb(0 0 0 / 0.36);
 }
 
 :global([data-phone]) .panel :global([data-dockkit-pane-frame])::after,

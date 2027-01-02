@@ -871,6 +871,36 @@ describe("macOS bridge loader", () => {
       expect(winCmds[0]?.env?.CODEXHOST_SOUND_FILE).toBe("C:\\tmp\\a's.wav");
       expect(winCmds[0]?.env?.CODEXHOST_SOUND_VOLUME).toBe("0.650");
       expect(winCmds[0]?.args.join(" ")).not.toContain("a's.wav");
+      expect(
+        buildSoundPlaybackCommands(
+          "win32",
+          "\\\\?\\C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1218.6710.0_x64__2p2nqsd0c76g0\\app\\resources\\codex-notification.wav",
+          70,
+        )[0]?.env?.CODEXHOST_SOUND_FILE,
+      ).toBe(
+        "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1218.6710.0_x64__2p2nqsd0c76g0\\app\\resources\\codex-notification.wav",
+      );
+      expect(
+        buildSoundPlaybackCommands(
+          "win32",
+          "\\\\?\\unc\\fileserver\\share\\codex-classic.wav",
+          70,
+        )[0]?.env?.CODEXHOST_SOUND_FILE,
+      ).toBe("\\\\fileserver\\share\\codex-classic.wav");
+      expect(
+        buildSoundPlaybackCommands(
+          "win32",
+          "\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}\\ding.wav",
+          70,
+        )[0]?.env?.CODEXHOST_SOUND_FILE,
+      ).toBe("\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}\\ding.wav");
+      expect(
+        buildSoundPlaybackCommands("win32", "\\\\?\\C:relative.wav", 70)[0]?.env
+          ?.CODEXHOST_SOUND_FILE,
+      ).toBe("\\\\?\\C:relative.wav");
+      expect(
+        buildSoundPlaybackCommands("win32", "\\\\?\\UNC\\server", 70)[0]?.env?.CODEXHOST_SOUND_FILE,
+      ).toBe("\\\\?\\UNC\\server");
       expect(buildSoundPlaybackCommands("linux", "/tmp/a.wav", 50).map((c) => c.file)).toEqual([
         "paplay",
         "pw-play",

@@ -38,6 +38,8 @@ const MAX_PLAYBACK_MS = 10_000;
 export const CODEX_SOUND_DIR_RETRY_MS = 60_000;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+const WINDOWS_VERBATIM_DRIVE_PATTERN = /^\\\\\?\\([a-zA-Z]:[\\/].*)$/;
+const WINDOWS_VERBATIM_UNC_PATTERN = /^\\\\\?\\UNC\\([^\\/]+\\[^\\/]+(?:[\\/].*)?)$/i;
 
 const PRESET_SET = new Set<string>(NOTIFICATION_SOUND_PRESETS);
 const BUILTIN_SET = new Set<string>(BUILTIN_NOTIFICATION_SOUNDS);
@@ -201,6 +203,15 @@ export interface SoundPlaybackCommand {
   readonly requiresScaledWav?: boolean;
 }
 
+/** Strips `\\?\` / `\\?\UNC\` extended-length prefixes that .NET `[Uri]::new(...)` rejects. */
+function stripWindowsVerbatimPrefix(filePath: string): string {
+  const uncMatch = WINDOWS_VERBATIM_UNC_PATTERN.exec(filePath);
+  if (uncMatch?.[1]) return `\\\\${uncMatch[1]}`;
+  const driveMatch = WINDOWS_VERBATIM_DRIVE_PATTERN.exec(filePath);
+  if (driveMatch?.[1]) return driveMatch[1];
+  return filePath;
+}
+
 export function buildSoundPlaybackCommands(
   platform: NodeJS.Platform,
   filePath: string,
@@ -230,7 +241,7 @@ export function buildSoundPlaybackCommands(
         ],
         env: {
           ...process.env,
-          CODEXHOST_SOUND_FILE: filePath,
+          CODEXHOST_SOUND_FILE: stripWindowsVerbatimPrefix(filePath),
           CODEXHOST_SOUND_VOLUME: linearGain.toFixed(3),
         },
       },

@@ -1167,6 +1167,12 @@
   transform: translateX(calc(100% - 6px));
 }
 
+/* Same (0, 5, 0) as the desktop sidebar tuck, later in the file. Mobile recessed
+   padding is 0, so the desktop 100% + 8px shift would leave the screen. */
+.dock[data-mobile-recessed="true"][data-edge="right"][data-sidebar-avoid="true"] .dockSurface {
+  transform: translateX(calc(100% - 6px));
+}
+
 .dock[data-mobile-recessed="true"][data-edge="left"] .dockSurface {
   transform: translateX(calc(-100% + 6px));
 }

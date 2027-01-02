@@ -1,15 +1,41 @@
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { KeyboardEventHandler, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { usePortalContainer } from "./PortalContainer.tsx";
 import clsx from "clsx";
 import { IconCloseOutlineRegular } from "./icons/index.tsx";
+import { SHEET_EXIT_MS, SHEET_REDUCED_FADE_MS } from "./sheet-gesture.ts";
 import { useModalLayer } from "./useModalLayer.ts";
 import { usePresenceExit } from "./usePresenceExit.ts";
+import { useSheetMotion } from "./useSheetMotion.ts";
 import { PhoneSidebarView, usePhoneSidebar } from "./PhoneSidebarView.tsx";
 import css from "./Modal.module.css";
 
 const MODAL_EXIT_MS = 140;
+const MOBILE_SHEET_MEDIA_QUERY = "(max-width: 640px)";
+
+function readMobileSheetMatch(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return window.matchMedia(MOBILE_SHEET_MEDIA_QUERY).matches;
+}
+
+function useIsMobileSheet(enabled: boolean): boolean {
+  const [matches, setMatches] = useState(() => (enabled ? readMobileSheetMatch() : false));
+
+  useEffect(() => {
+    if (!enabled || typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      setMatches(false);
+      return;
+    }
+    const mql = window.matchMedia(MOBILE_SHEET_MEDIA_QUERY);
+    const sync = (): void => setMatches(mql.matches);
+    sync();
+    mql.addEventListener("change", sync);
+    return () => mql.removeEventListener("change", sync);
+  }, [enabled]);
+
+  return enabled && matches;
+}
 
 interface ModalBaseProps {
   /** Sidebar-owned flow: replace the current phone drawer view; desktop stays modal. */
@@ -27,13 +53,24 @@ interface ModalBaseProps {
   shortcutModal?: string;
   onKeyDownCapture?: KeyboardEventHandler<HTMLDivElement>;
   backdropBlur?: boolean;
+  /**
+   * Whether mask tap and mobile pull-down gesture may dismiss this modal (default `true`).
+   * When `false`, pulling down on mobile applies rubber-band damping and snaps back.
+   */
+  dismissible?: boolean;
+  /**
+   * Enable mobile bottom-sheet slide/drag choreography on `<= 640px` viewports (default `true`).
+   * Set `false` for full-viewport overlays (such as pan/zoom viewers) that do not present as a card.
+   */
+  mobileSheet?: boolean;
 }
 
-type ModalProps = ModalBaseProps &
+export type ModalProps = ModalBaseProps &
   ({ headless: true; closeLabel?: never } | { headless?: false; closeLabel: string });
 
 /**
- * Render a centered, body-portaled modal over a blurred page mask.
+ * Render a centered, body-portaled modal over a page mask on desktop, and a
+ * draggable bottom card sheet on narrow mobile viewports (`<= 640px`).
  * @param props.open - whether the dialog is showing.
  * @param props.onClose - application close command, Escape, or mask click; while a menu is open inside the
  * dialog, Escape belongs to that menu first.
@@ -50,6 +87,8 @@ type ModalProps = ModalBaseProps &
  * @param props.headless - render children directly in the card (no default
  * header/close/body chrome); mask, card, Escape, and aria-label remain.
  * @param props.onKeyDownCapture - handle a nested dialog's keys before the document Escape listeners.
+ * @param props.dismissible - allow mask click and mobile pull-down dismissal (defaults to true).
+ * @param props.mobileSheet - enable mobile sheet slide/drag on `<= 640px` (defaults to true).
  * @returns null when closed; otherwise the overlay tree.
  */
 export function Modal({
@@ -68,6 +107,8 @@ export function Modal({
   shortcutModal,
   phoneSidebar = false,
   phoneSidebarOrigin = false,
+  dismissible = true,
+  mobileSheet = true,
 }: ModalProps) {
   const sidebar = usePhoneSidebar();
   const portalContainer = usePortalContainer();
@@ -77,11 +118,44 @@ export function Modal({
     phoneOrigin.current = phoneSidebar && (sidebar?.open === true || phoneSidebarOrigin);
   wasOpen.current = open;
   const internal = phoneOrigin.current && sidebar !== null;
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const maskRef = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
+  const dragDismissedRef = useRef(false);
+  const everDismissibleRef = useRef(false);
+
   const desktopOpen = open && !internal;
-  const { mounted, leaving } = usePresenceExit(desktopOpen, MODAL_EXIT_MS);
+  const isSheet = useIsMobileSheet(mobileSheet && !internal);
+
+  if (desktopOpen) {
+    if (dragDismissedRef.current) dragDismissedRef.current = false;
+    if (dismissible) everDismissibleRef.current = true;
+  }
+
+  const exitMs = isSheet ? (dragDismissedRef.current ? 0 : SHEET_EXIT_MS) : MODAL_EXIT_MS;
+  const presenceOptions = isSheet
+    ? { reducedMotionExitMs: dragDismissedRef.current ? 0 : SHEET_REDUCED_FADE_MS }
+    : undefined;
+
+  const { mounted, leaving } = usePresenceExit(desktopOpen, exitMs, presenceOptions);
+  if (!mounted) {
+    everDismissibleRef.current = false;
+  }
   // Release Escape, focus return, and modal-layer lock immediately when `open` flips false.
   useModalLayer(dialog, desktopOpen, onClose);
+  useSheetMotion({
+    enabled: isSheet,
+    mounted,
+    open: desktopOpen,
+    leaving,
+    dismissible,
+    rootRef,
+    sheetRef: dialog,
+    scrimRef: maskRef,
+    dragDismissedRef,
+    onDismiss: onClose,
+  });
 
   if (internal) {
     if (!open) return null;
@@ -107,19 +181,24 @@ export function Modal({
 
   if (!mounted) return null;
 
+  const showMobileHandle = isSheet && everDismissibleRef.current;
+
   return createPortal(
     <div
+      ref={rootRef}
       className={css.root}
+      data-sheet-motion={isSheet ? "true" : undefined}
       data-leaving={leaving ? "true" : undefined}
       inert={leaving || undefined}
       role="presentation"
       onKeyDownCapture={leaving ? undefined : onKeyDownCapture}
     >
       <div
+        ref={maskRef}
         className={css.mask}
         style={backdropBlur ? undefined : { backdropFilter: "none" }}
         aria-hidden="true"
-        onClick={leaving ? undefined : onClose}
+        onClick={leaving || !dismissible ? undefined : onClose}
       />
       <div
         ref={dialog}
@@ -130,8 +209,22 @@ export function Modal({
         aria-modal="true"
         aria-label={title}
       >
+        {showMobileHandle && (
+          <div
+            className={css.handleZone}
+            data-sheet-drag-handle=""
+            data-dismissible={dismissible ? undefined : "false"}
+            aria-hidden="true"
+          >
+            <div className={css.handleBar} />
+          </div>
+        )}
         {headless ? (
-          children
+          showMobileHandle ? (
+            <div className={css.headlessBody}>{children}</div>
+          ) : (
+            children
+          )
         ) : (
           <>
             <div className={css.header}>

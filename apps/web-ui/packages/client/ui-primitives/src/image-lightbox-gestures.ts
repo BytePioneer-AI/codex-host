@@ -2,9 +2,11 @@
  * Touch, pointer, wheel, and WAAPI spring gesture controller for `ImageLightbox`.
  *
  * Touch hot paths (`touchmove`) avoid layout reads and React state updates, using
- * bounds cached at gesture start and compositor-only `transform`/`opacity` updates.
+ * resting image center & viewport bounds cached at gesture start and compositor-only
+ * `transform`/`opacity` updates.
  */
 
+import { rubberBand } from "./gesture-physics.ts";
 import { computeSpringCurve, prefersReducedMotion } from "./gesture-spring.ts";
 import {
   LIGHTBOX_MAX_ZOOM,
@@ -16,11 +18,13 @@ import {
   computeDoubleTapZoomTarget,
   computePanLimits,
   computePinchSettleTarget,
+  projectVelocityTowardTarget,
   resolveGallerySwipeDirection,
   rubberBandPanOffset,
   rubberBandZoom,
   shouldCommitVerticalDismiss,
   type LightboxTransform,
+  type PanBounds,
 } from "./image-lightbox-physics.ts";
 import { computeWheelZoom, normalizeWheelDelta } from "./image-viewport-math.ts";
 
@@ -28,7 +32,8 @@ export interface LightboxGestureOptions {
   readonly view: HTMLElement;
   readonly frame: HTMLElement;
   readonly mask: HTMLElement | null;
-  readonly hasNavigation: boolean;
+  readonly canNavigatePrevious: boolean;
+  readonly canNavigateNext: boolean;
   readonly enterDirection?: -1 | 0 | 1 | undefined;
   readonly onNavigate?: ((direction: -1 | 1) => void) | undefined;
   readonly onSwipeDismiss?: (() => void) | undefined;
@@ -75,12 +80,15 @@ export function bindLightboxGestures({
   view,
   frame,
   mask,
-  hasNavigation,
+  canNavigatePrevious,
+  canNavigateNext,
   enterDirection = 0,
   onNavigate,
   onSwipeDismiss,
   onSuppressMaskMouse,
 }: LightboxGestureOptions): () => void {
+  const hasHorizontalNav = canNavigatePrevious || canNavigateNext;
+
   let scale = 1;
   let x = 0;
   let y = 0;
@@ -88,13 +96,15 @@ export function bindLightboxGestures({
   let panning = false;
   let dismissing = false;
 
-  // Cached layout measurements updated on gesture start & ResizeObserver (never in touchmove).
-  let viewLeft = 0;
-  let viewTop = 0;
+  // Cached resting geometry updated on gesture start & ResizeObserver (never in touchmove).
   let viewWidth = 0;
   let viewHeight = 0;
   let imgWidth = 0;
   let imgHeight = 0;
+  let restCenterX = 0;
+  let restCenterY = 0;
+  let imgCenterClientX = 0;
+  let imgCenterClientY = 0;
 
   let frameAnim: Animation | null = null;
   let maskAnim: Animation | null = null;
@@ -128,8 +138,7 @@ export function bindLightboxGestures({
     startY: number;
     originX: number;
     originY: number;
-    limitX: number;
-    limitY: number;
+    bounds: PanBounds;
   } | null = null;
 
   const isInteractiveControl = (target: EventTarget | null): boolean =>
@@ -139,14 +148,37 @@ export function bindLightboxGestures({
     ) !== null;
 
   const measureBounds = (): void => {
-    const rect = view.getBoundingClientRect();
-    viewLeft = rect.left;
-    viewTop = rect.top;
-    viewWidth = rect.width;
-    viewHeight = rect.height;
+    const viewRect = view.getBoundingClientRect();
+    viewWidth = viewRect.width;
+    viewHeight = viewRect.height;
     imgWidth = frame.offsetWidth;
     imgHeight = frame.offsetHeight;
+    // Use the untransformed resting center of `frame` (offsetLeft/offsetTop ignore CSS transforms)
+    // so asymmetric backdrop padding (safe-area, titlebar, annotator clearance) never skews zoom anchors.
+    if (frame.offsetParent === view && imgWidth > 0 && imgHeight > 0) {
+      restCenterX = frame.offsetLeft + imgWidth / 2;
+      restCenterY = frame.offsetTop + imgHeight / 2;
+      imgCenterClientX = viewRect.left + restCenterX;
+      imgCenterClientY = viewRect.top + restCenterY;
+    } else {
+      const imgRect = frame.getBoundingClientRect();
+      imgCenterClientX = imgRect.left + imgRect.width / 2 - x;
+      imgCenterClientY = imgRect.top + imgRect.height / 2 - y;
+      restCenterX = imgCenterClientX - viewRect.left;
+      restCenterY = imgCenterClientY - viewRect.top;
+    }
   };
+
+  const panBoundsFor = (nextScale: number): PanBounds =>
+    computePanLimits(
+      viewWidth,
+      viewHeight,
+      imgWidth,
+      imgHeight,
+      nextScale,
+      restCenterX,
+      restCenterY,
+    );
 
   const setZoomed = (next: boolean): void => {
     if (zoomed === next) return;
@@ -243,12 +275,11 @@ export function bindLightboxGestures({
   };
 
   const clampAndDraw = (): void => {
-    const limits = computePanLimits(viewWidth, viewHeight, imgWidth, imgHeight, scale);
     if (scale <= LIGHTBOX_ZOOM_SNAP) {
       applyImmediate(1, 0, 0);
       return;
     }
-    const clamped = clampPanOffset(x, y, limits);
+    const clamped = clampPanOffset(x, y, panBoundsFor(scale));
     applyImmediate(scale, clamped.x, clamped.y);
   };
 
@@ -266,9 +297,11 @@ export function bindLightboxGestures({
   ): void => {
     const fromTransform = formatTransform(scale, x, y);
     const toTransform = formatTransform(target.scale, target.x, target.y);
+    const dx = target.x - x;
+    const dy = target.y - y;
     const dist = Math.hypot(
-      target.x - x,
-      target.y - y,
+      dx,
+      dy,
       (target.scale - scale) * Math.max(160, Math.min(viewWidth, viewHeight) * 0.4),
     );
     stopAnimations(false);
@@ -284,8 +317,9 @@ export function bindLightboxGestures({
       return;
     }
 
-    const vMag = Math.hypot(options?.vx ?? 0, options?.vy ?? 0) * 1000;
-    const { duration, easing } = computeSpringCurve(dist, vMag, {
+    // Signed projection onto (current -> target) preserves outward velocity for smooth turnaround.
+    const signedVelocity = projectVelocityTowardTarget(dx, dy, options?.vx ?? 0, options?.vy ?? 0);
+    const { duration, easing } = computeSpringCurve(dist, signedVelocity, {
       omegaN: options?.omegaN ?? 21,
       zeta: options?.zeta ?? 0.96,
       minSec: 0.2,
@@ -331,12 +365,12 @@ export function bindLightboxGestures({
   };
 
   const animateInertialPan = (vx: number, vy: number): void => {
-    const limits = computePanLimits(viewWidth, viewHeight, imgWidth, imgHeight, scale);
+    const bounds = panBoundsFor(scale);
     const outOfBounds =
-      x < -limits.limitX - 0.5 ||
-      x > limits.limitX + 0.5 ||
-      y < -limits.limitY - 0.5 ||
-      y > limits.limitY + 0.5;
+      x < bounds.minX - 0.5 ||
+      x > bounds.maxX + 0.5 ||
+      y < bounds.minY - 0.5 ||
+      y > bounds.maxY + 0.5;
     const speed = Math.hypot(vx, vy);
     if (!outOfBounds && speed < 0.06) {
       clampAndDraw();
@@ -349,7 +383,7 @@ export function bindLightboxGestures({
       return;
     }
 
-    const trajectory = buildInertialPanTrajectory(x, y, vx, vy, limits, viewWidth, viewHeight);
+    const trajectory = buildInertialPanTrajectory(x, y, vx, vy, bounds, viewWidth, viewHeight);
     if (trajectory.samples.length < 2) {
       clampAndDraw();
       return;
@@ -489,8 +523,8 @@ export function bindLightboxGestures({
   const runDoubleTapAt = (clientX: number, clientY: number): void => {
     measureBounds();
     if (imgWidth <= 0 || imgHeight <= 0) return;
-    const anchorX = clientX - (viewLeft + viewWidth / 2);
-    const anchorY = clientY - (viewTop + viewHeight / 2);
+    const anchorX = clientX - imgCenterClientX;
+    const anchorY = clientY - imgCenterClientY;
     const target = computeDoubleTapZoomTarget(
       { scale, x, y },
       anchorX,
@@ -499,6 +533,9 @@ export function bindLightboxGestures({
       viewHeight,
       imgWidth,
       imgHeight,
+      undefined,
+      restCenterX,
+      restCenterY,
     );
     animateToTransform(target, { omegaN: 22, zeta: 0.98 });
   };
@@ -512,8 +549,8 @@ export function bindLightboxGestures({
 
   const beginPinch = (a: Touch, b: Touch): void => {
     measureBounds();
-    const midX = (a.clientX + b.clientX) / 2 - (viewLeft + viewWidth / 2);
-    const midY = (a.clientY + b.clientY) / 2 - (viewTop + viewHeight / 2);
+    const midX = (a.clientX + b.clientX) / 2 - imgCenterClientX;
+    const midY = (a.clientY + b.clientY) / 2 - imgCenterClientY;
     const dist = Math.max(1, Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY));
     setDismissing(false);
     if (mask !== null) mask.style.removeProperty("opacity");
@@ -576,8 +613,8 @@ export function bindLightboxGestures({
         beginPinch(a, b);
         return;
       }
-      const midX = (a.clientX + b.clientX) / 2 - (viewLeft + viewWidth / 2);
-      const midY = (a.clientY + b.clientY) / 2 - (viewTop + viewHeight / 2);
+      const midX = (a.clientX + b.clientX) / 2 - imgCenterClientX;
+      const midY = (a.clientY + b.clientY) / 2 - imgCenterClientY;
       const dist = Math.max(1, Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY));
       const rawScale = (pinchState.baseScale * dist) / pinchState.startDist;
       const nextScale = rubberBandZoom(rawScale);
@@ -587,8 +624,7 @@ export function bindLightboxGestures({
       pinchState.lastAnchorX = midX;
       pinchState.lastAnchorY = midY;
 
-      const limits = computePanLimits(viewWidth, viewHeight, imgWidth, imgHeight, nextScale);
-      const pan = rubberBandPanOffset(rawX, rawY, limits, viewWidth, viewHeight);
+      const pan = rubberBandPanOffset(rawX, rawY, panBoundsFor(nextScale), viewWidth, viewHeight);
       applyImmediate(nextScale, pan.x, pan.y, true);
       return;
     }
@@ -611,7 +647,7 @@ export function bindLightboxGestures({
         touchOriginX = x;
         touchOriginY = y;
         touchSamples = [{ x, y, time: event.timeStamp }];
-      } else if (hasNavigation && Math.abs(dx) > Math.abs(dy) * 1.15) {
+      } else if (hasHorizontalNav && Math.abs(dx) > Math.abs(dy) * 1.15) {
         touchMode = "swipe-nav";
         touchStartX = t.clientX - Math.sign(dx) * 2;
         touchSamples = [{ x: 0, y: 0, time: event.timeStamp }];
@@ -629,8 +665,7 @@ export function bindLightboxGestures({
     if (touchMode === "zoom-pan") {
       const rawX = touchOriginX + (t.clientX - touchStartX);
       const rawY = touchOriginY + (t.clientY - touchStartY);
-      const limits = computePanLimits(viewWidth, viewHeight, imgWidth, imgHeight, scale);
-      const pan = rubberBandPanOffset(rawX, rawY, limits, viewWidth, viewHeight);
+      const pan = rubberBandPanOffset(rawX, rawY, panBoundsFor(scale), viewWidth, viewHeight);
       recordSample(pan.x, pan.y, event.timeStamp);
       applyImmediate(scale, pan.x, pan.y, true);
       return;
@@ -647,7 +682,9 @@ export function bindLightboxGestures({
     }
 
     if (touchMode === "swipe-nav") {
-      const moveX = t.clientX - touchStartX;
+      const rawX = t.clientX - touchStartX;
+      const blocked = (rawX > 0 && !canNavigatePrevious) || (rawX < 0 && !canNavigateNext);
+      const moveX = blocked ? rubberBand(rawX, Math.max(160, viewWidth)) : rawX;
       recordSample(moveX, 0, event.timeStamp);
       applyImmediate(1, moveX, 0, true);
     }
@@ -688,6 +725,8 @@ export function bindLightboxGestures({
         viewHeight,
         imgWidth,
         imgHeight,
+        restCenterX,
+        restCenterY,
       );
       animateToTransform(target, { omegaN: 20, zeta: 0.92 });
       return;
@@ -696,8 +735,7 @@ export function bindLightboxGestures({
     if (endedMode === "zoom-pan") {
       onSuppressMaskMouse?.(performance.now() + 450);
       if (event.type === "touchcancel") {
-        const limits = computePanLimits(viewWidth, viewHeight, imgWidth, imgHeight, scale);
-        const clamped = clampPanOffset(x, y, limits);
+        const clamped = clampPanOffset(x, y, panBoundsFor(scale));
         animateToTransform({ scale, x: clamped.x, y: clamped.y });
       } else {
         const { vx, vy } = computeVelocity(touchSamples, event.timeStamp);
@@ -708,14 +746,14 @@ export function bindLightboxGestures({
 
     if (endedMode === "dismiss") {
       onSuppressMaskMouse?.(performance.now() + 450);
-      const { vy } = computeVelocity(touchSamples, event.timeStamp);
+      const { vx, vy } = computeVelocity(touchSamples, event.timeStamp);
       const maskOp = mask !== null ? Number.parseFloat(mask.style.opacity || "1") : 1;
       if (event.type !== "touchcancel" && shouldCommitVerticalDismiss(y, vy, viewHeight)) {
         commitVerticalDismiss(y, vy);
       } else {
         animateToTransform(
           { scale: 1, x: 0, y: 0 },
-          { vy, omegaN: 20, zeta: 0.9, maskFromOpacity: maskOp, maskToOpacity: 1 },
+          { vx, vy, omegaN: 20, zeta: 0.9, maskFromOpacity: maskOp, maskToOpacity: 1 },
         );
       }
       return;
@@ -724,7 +762,10 @@ export function bindLightboxGestures({
     if (endedMode === "swipe-nav") {
       onSuppressMaskMouse?.(performance.now() + 450);
       const { vx } = computeVelocity(touchSamples, event.timeStamp);
-      const dir = event.type === "touchcancel" ? 0 : resolveGallerySwipeDirection(x, vx, viewWidth);
+      const dir =
+        event.type === "touchcancel"
+          ? 0
+          : resolveGallerySwipeDirection(x, vx, viewWidth, canNavigatePrevious, canNavigateNext);
       if (dir !== 0) {
         commitGallerySwipe(dir, vx);
       } else {
@@ -794,8 +835,8 @@ export function bindLightboxGestures({
       applyImmediate(1, 0, 0);
       return;
     }
-    const anchorX = event.clientX - (viewLeft + viewWidth / 2);
-    const anchorY = event.clientY - (viewTop + viewHeight / 2);
+    const anchorX = event.clientX - imgCenterClientX;
+    const anchorY = event.clientY - imgCenterClientY;
     const ratio = next / scale;
     x = anchorX + (x - anchorX) * ratio;
     y = anchorY + (y - anchorY) * ratio;
@@ -822,15 +863,13 @@ export function bindLightboxGestures({
     event.preventDefault();
     event.stopPropagation();
     measureBounds();
-    const { limitX, limitY } = computePanLimits(viewWidth, viewHeight, imgWidth, imgHeight, scale);
     mouseDrag = {
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
       originX: x,
       originY: y,
-      limitX,
-      limitY,
+      bounds: panBoundsFor(scale),
     };
     try {
       frame.setPointerCapture?.(event.pointerId);
@@ -843,15 +882,12 @@ export function bindLightboxGestures({
   const onPointerMove = (event: PointerEvent): void => {
     if (mouseDrag === null || event.pointerId !== mouseDrag.pointerId) return;
     event.preventDefault();
-    const nextX = Math.max(
-      -mouseDrag.limitX,
-      Math.min(mouseDrag.limitX, mouseDrag.originX + (event.clientX - mouseDrag.startX)),
+    const clamped = clampPanOffset(
+      mouseDrag.originX + (event.clientX - mouseDrag.startX),
+      mouseDrag.originY + (event.clientY - mouseDrag.startY),
+      mouseDrag.bounds,
     );
-    const nextY = Math.max(
-      -mouseDrag.limitY,
-      Math.min(mouseDrag.limitY, mouseDrag.originY + (event.clientY - mouseDrag.startY)),
-    );
-    applyImmediate(scale, nextX, nextY);
+    applyImmediate(scale, clamped.x, clamped.y);
   };
 
   const onPointerUp = (event: PointerEvent): void => {

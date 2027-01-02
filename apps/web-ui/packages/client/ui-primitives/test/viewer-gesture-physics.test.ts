@@ -8,6 +8,7 @@ import {
   computeDoubleTapZoomTarget,
   computePanLimits,
   computePinchSettleTarget,
+  projectVelocityTowardTarget,
   resolveGallerySwipeDirection,
   rubberBandZoom,
   shouldCommitVerticalDismiss,
@@ -26,6 +27,28 @@ describe("viewer gesture physics", () => {
     const curve = computeSpringCurve(240, 300);
     expect(curve.duration).toBeGreaterThanOrEqual(120);
     expect(curve.easing.length).toBeGreaterThan(0);
+  });
+
+  it("computes asymmetric pan bounds when the resting image center is offset by safe-area padding", () => {
+    // Viewport 390x844, image 360x480 scaled 2x -> 720x960, resting center shifted down +20px (y=442).
+    const bounds = computePanLimits(390, 844, 360, 480, 2, 195, 442);
+    // Horizontal is symmetric: (720 - 390) / 2 = 165
+    expect(bounds.minX).toBe(-165);
+    expect(bounds.maxX).toBe(165);
+    // Top edge at rest: 442 - 480 = -38 -> maxY = +38 brings top flush with 0.
+    // Bottom edge at rest: 442 + 480 = 922 -> minY = 844 - 922 = -78 brings bottom flush with 844.
+    expect(bounds.maxY).toBe(38);
+    expect(bounds.minY).toBe(-78);
+    expect(bounds.maxY - bounds.minY).toBe(960 - 844);
+  });
+
+  it("projects velocity with sign along the current-to-target vector", () => {
+    // Dragged to +80 (target 0 -> dx = -80), still moving outward (+0.5 px/ms) => negative velocity.
+    expect(projectVelocityTowardTarget(-80, 0, 0.5, 0)).toBeCloseTo(-500, 3);
+    // Flicked back inward (-0.5 px/ms) => positive velocity toward target.
+    expect(projectVelocityTowardTarget(-80, 0, -0.5, 0)).toBeCloseTo(500, 3);
+    // Perpendicular motion contributes zero component along travel axis.
+    expect(projectVelocityTowardTarget(-80, 0, 0, 0.8)).toBeCloseTo(0, 3);
   });
 
   it("rubber-bands pinch scale past min/max bounds and settles back inside [1, 8]", () => {
@@ -59,10 +82,10 @@ describe("viewer gesture physics", () => {
       360,
       480,
     );
-    const maxLimits = computePanLimits(390, 844, 360, 480, LIGHTBOX_MAX_ZOOM);
+    const maxBounds = computePanLimits(390, 844, 360, 480, LIGHTBOX_MAX_ZOOM);
     expect(settledOver.scale).toBe(LIGHTBOX_MAX_ZOOM);
-    expect(settledOver.x).toBe(maxLimits.limitX);
-    expect(settledOver.y).toBe(-maxLimits.limitY);
+    expect(settledOver.x).toBe(maxBounds.maxX);
+    expect(settledOver.y).toBe(maxBounds.minY);
   });
 
   it("anchors double-tap zoom at tap coordinates and resets when already zoomed", () => {
@@ -77,7 +100,6 @@ describe("viewer gesture physics", () => {
       2.5,
     );
     expect(zoomed.scale).toBe(2.5);
-    // Zooming on a point right/above center shifts the image left/down to keep the point stationary.
     expect(zoomed.x).toBeLessThan(0);
     expect(zoomed.y).toBeGreaterThan(0);
 
@@ -86,22 +108,22 @@ describe("viewer gesture physics", () => {
   });
 
   it("projects inertial zoomed pan with soft boundary bounce-back", () => {
-    const limits = computePanLimits(390, 844, 360, 480, 3);
+    const bounds = computePanLimits(390, 844, 360, 480, 3, 195, 442);
     const traj = buildInertialPanTrajectory(
-      limits.limitX - 10,
+      bounds.maxX - 10,
       0,
       1.8, // fast flick past right edge
       0.1,
-      limits,
+      bounds,
       390,
       844,
     );
     expect(traj.samples.length).toBeGreaterThan(3);
-    // Overshoots softly past the boundary before settling cleanly back at limitX.
     const maxObservedX = Math.max(...traj.samples.map((s) => s.x));
-    expect(maxObservedX).toBeGreaterThan(limits.limitX);
-    expect(traj.finalX).toBeCloseTo(limits.limitX, 1);
-    expect(Math.abs(traj.finalY)).toBeLessThanOrEqual(limits.limitY + 0.01);
+    expect(maxObservedX).toBeGreaterThan(bounds.maxX);
+    expect(traj.finalX).toBeCloseTo(bounds.maxX, 1);
+    expect(traj.finalY).toBeGreaterThanOrEqual(bounds.minY - 0.01);
+    expect(traj.finalY).toBeLessThanOrEqual(bounds.maxY + 0.01);
   });
 
   it("shrinks and dims on vertical dismiss drag and respects velocity/reversal", () => {
@@ -112,15 +134,17 @@ describe("viewer gesture physics", () => {
     expect(shouldCommitVerticalDismiss(140, 0.2, 844)).toBe(true);
     expect(shouldCommitVerticalDismiss(36, 0.9, 844)).toBe(true);
     expect(shouldCommitVerticalDismiss(40, 0, 844)).toBe(false);
-    // Reversing upward cancels a small downward drag.
     expect(shouldCommitVerticalDismiss(80, -0.6, 844)).toBe(false);
   });
 
-  it("resolves horizontal gallery swipe direction from distance and velocity", () => {
+  it("resolves horizontal gallery swipe direction and respects blocked ends", () => {
     expect(resolveGallerySwipeDirection(-150, -0.1, 390)).toBe(1);
     expect(resolveGallerySwipeDirection(150, 0.1, 390)).toBe(-1);
     expect(resolveGallerySwipeDirection(-24, -0.8, 390)).toBe(1);
     expect(resolveGallerySwipeDirection(-20, 0, 390)).toBe(0);
+    // Blocked directions never commit navigation.
+    expect(resolveGallerySwipeDirection(150, 0.5, 390, false, true)).toBe(0);
+    expect(resolveGallerySwipeDirection(-150, -0.5, 390, true, false)).toBe(0);
   });
 
   it("computes sidebar subview swipe-back commit and underlay parallax", () => {

@@ -43,6 +43,10 @@ export interface ImageLightboxNavigation {
   nextLabel: string;
   /** Optional index counter text (e.g. "1 / 3"). */
   counter?: string | undefined;
+  /** Whether navigating to the previous item is available (defaults to true). */
+  canPrevious?: boolean | undefined;
+  /** Whether navigating to the next item is available (defaults to true). */
+  canNext?: boolean | undefined;
   onPrevious: () => void;
   onNext: () => void;
 }
@@ -200,7 +204,9 @@ export function ImageLightbox({
 
   useBackDismiss(closeRef, activeOpen, onClose);
 
-  const hasNavigation = nav !== undefined;
+  const canNavigatePrevious =
+    nav !== undefined && nav.canPrevious !== false && !annotatorCommitting;
+  const canNavigateNext = nav !== undefined && nav.canNext !== false && !annotatorCommitting;
   useEffect(() => {
     if (!mounted || !hasImage || annotatorMounted) return;
     // Bind to the slide, not either resolution of the image.
@@ -211,7 +217,8 @@ export function ImageLightbox({
         view: viewRef.current,
         frame: frameRef.current,
         mask: maskRef.current,
-        hasNavigation,
+        canNavigatePrevious,
+        canNavigateNext,
         enterDirection,
         onNavigate: (direction) => {
           pendingSwipeEnterDirRef.current = direction;
@@ -226,7 +233,7 @@ export function ImageLightbox({
         },
       });
     }
-  }, [annotatorMounted, mounted, hasImage, hasNavigation, overlayKey]);
+  }, [annotatorMounted, mounted, hasImage, canNavigatePrevious, canNavigateNext, overlayKey]);
 
   useEffect(() => {
     if (!activeOpen) return;
@@ -248,10 +255,13 @@ export function ImageLightbox({
         !annotatorCommittingRef.current &&
         !deepActiveElement(document)?.matches("[data-image-annotator-text-editor]")
       ) {
+        const currentNav = navigationRef.current;
+        if (event.key === "ArrowLeft" && currentNav.canPrevious === false) return;
+        if (event.key === "ArrowRight" && currentNav.canNext === false) return;
         event.preventDefault();
         event.stopPropagation();
-        if (event.key === "ArrowLeft") navigationRef.current.onPrevious();
-        else navigationRef.current.onNext();
+        if (event.key === "ArrowLeft") currentNav.onPrevious();
+        else currentNav.onNext();
         return;
       }
       if (event.key === "Tab") {
@@ -427,8 +437,12 @@ export function ImageLightbox({
             className={clsx(css.navButton, css.navPrev)}
             aria-label={nav.previousLabel}
             title={nav.previousLabel}
-            disabled={annotatorCommitting}
-            onClick={leaving || annotatorCommitting ? undefined : nav.onPrevious}
+            disabled={annotatorCommitting || nav.canPrevious === false}
+            onClick={
+              leaving || annotatorCommitting || nav.canPrevious === false
+                ? undefined
+                : nav.onPrevious
+            }
           >
             <IconChevronLeftOutlineRegular size={18} />
           </button>
@@ -437,8 +451,10 @@ export function ImageLightbox({
             className={clsx(css.navButton, css.navNext)}
             aria-label={nav.nextLabel}
             title={nav.nextLabel}
-            disabled={annotatorCommitting}
-            onClick={leaving || annotatorCommitting ? undefined : nav.onNext}
+            disabled={annotatorCommitting || nav.canNext === false}
+            onClick={
+              leaving || annotatorCommitting || nav.canNext === false ? undefined : nav.onNext
+            }
           >
             <IconChevronRightOutlineRegular size={18} />
           </button>

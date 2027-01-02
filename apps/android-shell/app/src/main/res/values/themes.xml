@@ -75,4 +75,8 @@
         <item name="hintTextColor">@color/text_input_hint</item>
         <item name="boxBackgroundColor">@color/surface_card</item>
     </style>
+
+    <style name="Theme.Codexhost.LauncherWhite" parent="@android:style/Theme.NoDisplay" />
+    <style name="Theme.Codexhost.LauncherWave" parent="@android:style/Theme.NoDisplay" />
+    <style name="Theme.Codexhost.LauncherMidnight" parent="@android:style/Theme.NoDisplay" />
 </resources>

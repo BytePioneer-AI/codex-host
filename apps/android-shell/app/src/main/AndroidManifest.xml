@@ -52,6 +52,25 @@
             android:excludeFromRecents="true"
             android:taskAffinity=""
             android:theme="@android:style/Theme.NoDisplay" />
+        <!-- Aliases inherit the target's theme. Some launchers draw this window before onStart. -->
+        <activity
+            android:name=".WhiteLauncherActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Codexhost.LauncherWhite" />
+        <activity
+            android:name=".WaveLauncherActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Codexhost.LauncherWave" />
+        <activity
+            android:name=".MidnightLauncherActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Codexhost.LauncherMidnight" />
         <!-- Keep the old launcher component so existing home screen shortcuts survive an upgrade. -->
         <activity-alias
             android:name=".HostListActivity"
@@ -67,7 +86,7 @@
         </activity-alias>
         <activity-alias
             android:name=".LauncherOtterWhite"
-            android:targetActivity=".LauncherActivity"
+            android:targetActivity=".WhiteLauncherActivity"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_otter_white"
@@ -79,7 +98,7 @@
         </activity-alias>
         <activity-alias
             android:name=".LauncherOtterWave"
-            android:targetActivity=".LauncherActivity"
+            android:targetActivity=".WaveLauncherActivity"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_otter_wave"
@@ -91,7 +110,7 @@
         </activity-alias>
         <activity-alias
             android:name=".LauncherOtterMidnight"
-            android:targetActivity=".LauncherActivity"
+            android:targetActivity=".MidnightLauncherActivity"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_otter_midnight"

@@ -4,7 +4,7 @@ import android.app.Activity
 import android.content.Intent
 
 /** Keep the app task rooted at a stable component, even when the launcher alias changes. */
-internal class LauncherActivity : Activity() {
+internal open class LauncherActivity : Activity() {
     // Android 12 registers this activity for splash theme updates after onCreate returns.
     override fun onStart() {
         super.onStart()
@@ -15,3 +15,7 @@ internal class LauncherActivity : Activity() {
         finish()
     }
 }
+
+internal class WhiteLauncherActivity : LauncherActivity()
+internal class WaveLauncherActivity : LauncherActivity()
+internal class MidnightLauncherActivity : LauncherActivity()

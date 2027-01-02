@@ -1206,19 +1206,20 @@ export function Menu({
       }
     >
       {anchor}
-      {phoneView
-        ? open && (
-            <PhoneSidebarView
-              title={phoneSidebarTitle!}
-              onBack={onClose}
-              footerBackLabel={phoneSidebarFooterBackLabel}
-            >
-              {list}
-            </PhoneSidebarView>
-          )
-        : portal
-          ? list !== false && createPortal(list, portalContainer)
-          : list}
+      {phoneView ? (
+        <PhoneSidebarView
+          open={open}
+          title={phoneSidebarTitle!}
+          onBack={onClose}
+          footerBackLabel={phoneSidebarFooterBackLabel}
+        >
+          {list}
+        </PhoneSidebarView>
+      ) : portal ? (
+        list !== false && createPortal(list, portalContainer)
+      ) : (
+        list
+      )}
     </span>
   );
 }

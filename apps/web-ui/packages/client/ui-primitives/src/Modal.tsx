@@ -84,9 +84,9 @@ export function Modal({
   useModalLayer(dialog, desktopOpen, onClose);
 
   if (internal) {
-    if (!open) return null;
     return (
       <PhoneSidebarView
+        open={open}
         title={title}
         onBack={onClose}
         className={className}

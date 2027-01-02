@@ -129,6 +129,23 @@
   padding: 0 20px;
 }
 
+.imageFrame {
+  position: relative;
+  height: 100%;
+}
+
+.imageFrame:not([data-status="ready"]) .previewImage {
+  position: absolute;
+  visibility: hidden;
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .previewImage {
+    transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+}
+
 .previewImage {
   display: block;
   width: 100%;
@@ -139,20 +156,34 @@
   user-select: none;
 }
 
+/* The absolute top layer cannot reserve space for its fallback over a short image. */
+.stageWrap [role="slider"]:has(.imageFallback),
+.imageFallback {
+  min-height: 180px;
+}
+
 .imageFallback {
   display: flex;
+  box-sizing: border-box;
+  padding-inline-start: var(--dsh-compare-covered-start, 0%);
+  padding-inline-end: var(--dsh-compare-covered-end, 0%);
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 6px;
   width: 100%;
   height: 100%;
-  min-height: 140px;
-  padding: 16px;
-  background: var(--dsw-alias-bg-module-platform);
+  padding-block: 36px;
+  background: var(--dsw-alias-bg-skeleton);
   color: var(--dsw-alias-label-secondary);
   font: var(--dsw-font-xxs-12);
   text-align: center;
+}
+
+@media (pointer: coarse) {
+  .imageFallback button {
+    min-height: 44px;
+  }
 }
 
 /* ==================== Option List (Swipe / Flip / Mobile) ==================== */

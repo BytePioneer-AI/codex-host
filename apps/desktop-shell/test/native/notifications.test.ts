@@ -871,6 +871,18 @@ describe("macOS bridge loader", () => {
       expect(winCmds[0]?.env?.CODEXHOST_SOUND_FILE).toBe("C:\\tmp\\a's.wav");
       expect(winCmds[0]?.env?.CODEXHOST_SOUND_VOLUME).toBe("0.650");
       expect(winCmds[0]?.args.join(" ")).not.toContain("a's.wav");
+
+      const mediaPath = (file: string) =>
+        buildSoundPlaybackCommands("win32", file, 70)[0]?.env?.CODEXHOST_SOUND_FILE;
+      const builtin =
+        "D:\\Program Files\\WindowsApps\\Codex\\app\\resources\\codex-notification.wav";
+      expect(mediaPath("\\\\?\\" + builtin)).toBe(builtin);
+      expect(mediaPath("\\\\?\\UNC\\server\\share\\codex-classic.wav")).toBe(
+        "\\\\server\\share\\codex-classic.wav",
+      );
+      const verbatimOnly = "\\\\?\\D:\\sounds.\\ping.wav";
+      expect(mediaPath(verbatimOnly)).toBe(verbatimOnly);
+
       expect(buildSoundPlaybackCommands("linux", "/tmp/a.wav", 50).map((c) => c.file)).toEqual([
         "paplay",
         "pw-play",

@@ -7,6 +7,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ClaudeCodeAdapter } from "../src/claude-code-adapter.js";
 import { mapClaudeSnapshot } from "../src/claude-history.js";
 import {
   normalizeClaudeNativeTitle,
@@ -62,6 +63,64 @@ async function transcriptFixture(contents: string) {
 }
 
 describe("Claude transcript reader", () => {
+  it.each([false, true])(
+    "reads a streamed snapshot from an isolated CLI (failed=%s)",
+    async (failed) => {
+      const { input } = await transcriptFixture("");
+      const prompt = message("user", "prompt", "中文😀" + "a".repeat(128 * 1024));
+      const reply = message("assistant", "reply", [{ type: "text", text: "updated response" }]);
+      const bytes = Buffer.from(
+        [
+          JSON.stringify(prompt),
+          JSON.stringify({ ...reply, message: { content: "stale" } }),
+          "malformed",
+          JSON.stringify(reply),
+        ].join("\n"),
+      );
+      const openTranscript = async ({ cwd, sessionId }: { cwd: string; sessionId: string }) => {
+        expect({ cwd, sessionId }).toEqual({ cwd: input.cwd, sessionId: input.sessionId });
+        return Readable.from(
+          (async function* () {
+            for (let offset = 0; offset < bytes.length; offset += 127) {
+              yield bytes.subarray(offset, offset + 127);
+            }
+            if (failed) throw new Error("External transcript transport exited");
+          })(),
+        );
+      };
+      const adapter = new ClaudeCodeAdapter({ environment: input.environment, openTranscript });
+      try {
+        const snapshot = await adapter.readSnapshot({
+          cwd: input.cwd,
+          nativeRef: {
+            harnessId: "claude-code",
+            nativeSessionId: input.sessionId,
+            formatVersion: 1,
+          },
+        });
+        if (failed) {
+          expect(snapshot).toMatchObject({ ok: false, error: { code: "nativeFailure" } });
+        } else {
+          if (!snapshot.ok) throw new Error(snapshot.error.message);
+          expect(snapshot).toMatchObject({
+            ok: true,
+            value: {
+              turns: [
+                {
+                  nativeTurnRef: { nativeTurnKey: "prompt" },
+                  input: [{ type: "text", text: prompt.message.content }],
+                  items: [{ item: { type: "agentMessage", text: "updated response" } }],
+                },
+              ],
+            },
+          });
+        }
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
+
   it("streams long records without reading the whole transcript into a string", async () => {
     const first = message("user", "user-1", "a".repeat(128 * 1024));
     const reply = message("assistant", "assistant-1", "response");

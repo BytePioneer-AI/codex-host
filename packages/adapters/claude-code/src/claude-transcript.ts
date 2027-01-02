@@ -1,6 +1,7 @@
 import { createReadStream } from "node:fs";
 import path from "node:path";
 import { readdir, stat } from "node:fs/promises";
+import type { Readable } from "node:stream";
 
 import { sessionImportTitle } from "@codexhost/harness-adapter/session-import";
 
@@ -8,6 +9,12 @@ import { resolveClaudeConfigRoot } from "./claude-sdk.js";
 
 const CLAUDE_NATIVE_TITLE_MAX_LENGTH = 120;
 const CLAUDE_TITLE_RECORD = /"(?:ai-title|custom-title|summary)"/u;
+
+/** Open the main-session UTF-8 JSONL stream, or return null if the Session is absent. */
+export type ClaudeTranscriptSource = (input: {
+  cwd: string;
+  sessionId: string;
+}) => Promise<Readable | null>;
 
 function projectDirectoryName(cwd: string): string {
   return cwd.replace(/[^A-Za-z0-9]/gu, "-");
@@ -54,8 +61,8 @@ export function findClaudeTranscript(input: {
   return findProjectFile(input, `${input.sessionId}.jsonl`);
 }
 
-async function* transcriptLines(transcript: string): AsyncGenerator<string> {
-  const stream = createReadStream(transcript, { encoding: "utf8" });
+async function* transcriptLines(stream: Readable): AsyncGenerator<string> {
+  stream.setEncoding("utf8");
   let pending = "";
   try {
     for await (const chunk of stream) {
@@ -95,9 +102,13 @@ export async function readClaudeTranscript(input: {
   cwd: string;
   environment: NodeJS.ProcessEnv;
   sessionId: string;
+  openTranscript?: ClaudeTranscriptSource;
 }): Promise<unknown[] | null> {
-  const transcript = await findClaudeTranscript(input);
-  return transcript ? readTranscriptRecords(transcript, input.sessionId) : null;
+  const file = input.openTranscript ? null : await findClaudeTranscript(input);
+  const stream = file
+    ? createReadStream(file)
+    : await input.openTranscript?.({ cwd: input.cwd, sessionId: input.sessionId });
+  return stream ? readTranscriptRecords(stream, input.sessionId) : null;
 }
 
 /**
@@ -113,12 +124,12 @@ export async function readClaudeSubagentTranscript(input: {
   if (/[/\\]/u.test(input.nativeSubagentId)) return null;
   const name = path.join(input.sessionId, "subagents", `agent-${input.nativeSubagentId}.jsonl`);
   const transcript = await findProjectFile(input, name);
-  return transcript ? readTranscriptRecords(transcript, input.sessionId) : null;
+  return transcript ? readTranscriptRecords(createReadStream(transcript), input.sessionId) : null;
 }
 
-async function readTranscriptRecords(transcript: string, sessionId: string): Promise<unknown[]> {
+async function readTranscriptRecords(stream: Readable, sessionId: string): Promise<unknown[]> {
   const messages = new Map<string, Record<string, unknown>>();
-  for await (const line of transcriptLines(transcript)) {
+  for await (const line of transcriptLines(stream)) {
     if (line.trim().length === 0) continue;
     let entry: unknown;
     try {
@@ -166,7 +177,7 @@ export async function readClaudeNativeTitle(input: {
   let customTitle: string | null = null;
   let generatedTitle: string | null = null;
   try {
-    for await (const line of transcriptLines(transcript)) {
+    for await (const line of transcriptLines(createReadStream(transcript))) {
       if (!CLAUDE_TITLE_RECORD.test(line)) continue;
       let entry: unknown;
       try {

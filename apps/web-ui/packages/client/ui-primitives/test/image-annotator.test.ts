@@ -13,6 +13,7 @@ import {
   interpolateMosaicPoints,
   nextAnnotationNumber,
   resolveImageAnnotatorLabels,
+  registerUnifiedBlobDownloadHandler,
   routeAnnotatedFileToComposer,
   scaleAnnotationItem,
   scaleStrokeWidth,
@@ -21,6 +22,7 @@ import {
 import { layoutTextAnnotation } from "../src/image-annotator-core.ts";
 import {
   ExportCancelledError,
+  downloadPngBlob,
   exportCompositePng,
   isPreOptimizedImageFile,
   markPreOptimizedImageFile,
@@ -342,6 +344,24 @@ describe("image-annotator core helpers", () => {
     );
     expect(buildAnnotatedFilename("", fixed)).toBe("annotated-20260412080910.png");
     expect(buildAnnotatedFilename("   ", fixed)).toBe("annotated-20260412080910.png");
+  });
+
+  it("propagates saveExportedBlob outcomes through downloadPngBlob", async () => {
+    const pngBlob = new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" });
+    for (const expected of ["saved", "cancelled", "pending_user_action"] as const) {
+      const unreg = registerUnifiedBlobDownloadHandler(async () => expected);
+      try {
+        await expect(downloadPngBlob(pngBlob, "annotated.png", document)).resolves.toBe(expected);
+      } finally {
+        unreg();
+      }
+    }
+    const unregVoid = registerUnifiedBlobDownloadHandler(async () => {});
+    try {
+      await expect(downloadPngBlob(pngBlob, "annotated.png", document)).resolves.toBe("saved");
+    } finally {
+      unregVoid();
+    }
   });
 
   it("merges partial annotator labels onto English defaults", () => {

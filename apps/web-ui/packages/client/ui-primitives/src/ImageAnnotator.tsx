@@ -1063,8 +1063,8 @@ export default function ImageAnnotator({
       const { blob } = await renderCompositeBlob();
       if (!mountedRef.current) return;
       const outputName = buildAnnotatedFilename(fileName);
-      await downloadPngBlob(blob, outputName, document);
-      if (mountedRef.current) announceStatus(labels.toastSaved);
+      const outcome = await downloadPngBlob(blob, outputName, document);
+      if (mountedRef.current && outcome === "saved") announceStatus(labels.toastSaved);
     } catch (error) {
       if (mountedRef.current) handleExportError(error);
     }

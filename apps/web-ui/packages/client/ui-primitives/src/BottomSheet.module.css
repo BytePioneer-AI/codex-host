@@ -14,6 +14,7 @@
   flex-direction: column;
   justify-content: flex-end;
   align-items: center;
+  overflow: hidden;
   /* Clip the skirt without creating a scroll container that focus can move. */
   overflow: clip;
 }

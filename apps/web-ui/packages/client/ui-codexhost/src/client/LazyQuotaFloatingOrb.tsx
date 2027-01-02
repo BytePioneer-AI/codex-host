@@ -12,12 +12,14 @@ export function createQuotaOrbFace(
   openSection: QuotaFloatingOrbFace["openSection"],
   subscribeHarnessAccountsChanged: QuotaFloatingOrbFace["subscribeHarnessAccountsChanged"],
   rightSidebar: RightSidebarMirror,
+  panelInfo?: QuotaFloatingOrbFace["panelInfo"],
 ): QuotaFloatingOrbFace {
   return {
     connection,
     openSection,
     subscribeHarnessAccountsChanged,
     rightSidebarExpanded: rightSidebar.expanded,
+    ...(panelInfo ? { panelInfo } : {}),
   };
 }
 

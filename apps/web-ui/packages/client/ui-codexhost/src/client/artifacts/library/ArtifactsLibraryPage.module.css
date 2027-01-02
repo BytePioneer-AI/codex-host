@@ -72,8 +72,9 @@
 .header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px 8px;
+  gap: 12px 16px;
   min-width: 0;
   padding-top: calc(24px + var(--dsh-frame-top-clearance, 0px));
 }
@@ -83,8 +84,14 @@
   align-items: baseline;
   gap: 8px;
   min-width: 0;
-  margin-right: auto;
-  padding-right: 8px;
+}
+
+.headerTrail {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 .closeSlot {
@@ -721,9 +728,13 @@
     padding-left: 40px;
   }
 
-  .headerActions {
+  .headerTrail {
     width: 100%;
     flex: 1 1 100%;
+  }
+
+  .headerActions {
+    flex: 1 1 auto;
   }
 
   .headerActions .searchField {
@@ -765,7 +776,10 @@
   order: 1;
   align-items: center;
   min-height: 44px;
-  padding-right: 0;
+}
+
+:global([data-phone]) .headerTrail {
+  display: contents;
 }
 
 :global([data-phone]) .title {

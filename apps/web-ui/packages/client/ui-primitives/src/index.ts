@@ -620,3 +620,9 @@ export {
   replaceMotionLease,
 } from "./layout-motion-gate.ts";
 export { projectMomentum, rubberBand, rubberBandClamp } from "./gesture-physics.ts";
+export {
+  observePhoneStageMotion,
+  publishPhoneStageMotion,
+  type PhoneStageFrame,
+  type PhoneStageMotion,
+} from "./phone-stage-motion.ts";

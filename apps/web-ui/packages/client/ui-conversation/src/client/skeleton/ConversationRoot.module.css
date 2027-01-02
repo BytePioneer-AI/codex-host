@@ -711,6 +711,8 @@ button.crumb:hover {
 :global(html[data-native-header-chrome="active"] [data-phone]) .headerCorner:has(button) {
   opacity: 0;
   pointer-events: none;
+  /* Stays until the native buttons have faded in on top, and is back at once when they leave. */
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out) var(--dsw-duration-fast);
 }
 
 /* figma Tab_Group 34:11441: 35px strip, gap 36, pad-left 8, tabs bottom-aligned. */

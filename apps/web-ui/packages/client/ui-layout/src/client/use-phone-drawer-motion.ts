@@ -1,6 +1,11 @@
 /** Local phone drawer spring and direct manipulation. No Thread state. */
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { rubberBandClamp, triggerMobileHapticImpact } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  publishPhoneStageMotion,
+  rubberBandClamp,
+  triggerMobileHapticImpact,
+  type PhoneStageFrame,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   canAnimatePhoneDrawer,
   fadePhoneDrawer,
@@ -123,9 +128,14 @@ export function usePhoneDrawerMotion(
     const drawerOpacityFor = (p: number): number =>
       round(PHONE_DRAWER_CLOSED_OPACITY + (1 - PHONE_DRAWER_CLOSED_OPACITY) * p, 1000);
     // Past either end only the card gives way; the drawer underneath has nowhere further to go.
+    const stageFrameFor = (pos: number): PhoneStageFrame => ({
+      x: round(pos + width, 100),
+      scale: round(1 - (1 - PHONE_STAGE_OPEN_SCALE) * progressFor(pos), 10000),
+      coveredFrom: null,
+    });
     const stageTransformFor = (pos: number): string => {
-      const scale = 1 - (1 - PHONE_STAGE_OPEN_SCALE) * progressFor(pos);
-      return `translate3d(${round(pos + width, 100)}px, 0, 0) scale(${round(scale, 10000)})`;
+      const { x: offset, scale } = stageFrameFor(pos);
+      return `translate3d(${offset}px, 0, 0) scale(${scale})`;
     };
     const stopMotion = (captureVisual = false) => {
       if (slide !== null) {
@@ -208,6 +218,7 @@ export function usePhoneDrawerMotion(
         if (lastStageTransform !== nextStageTransform) {
           lastStageTransform = nextStageTransform;
           stageEl.style.transform = nextStageTransform;
+          publishPhoneStageMotion({ frames: [stageFrameFor(x)], duration: 0 });
         }
         if (lastMaskVisible !== true) {
           lastMaskVisible = true;
@@ -238,6 +249,7 @@ export function usePhoneDrawerMotion(
         if (lastStageTransform !== "") {
           lastStageTransform = "";
           stageEl.style.transform = "";
+          publishPhoneStageMotion({ frames: [stageFrameFor(-width)], duration: 0 });
         }
         if (lastMaskVisible !== false) {
           lastMaskVisible = false;
@@ -307,7 +319,7 @@ export function usePhoneDrawerMotion(
         );
         return;
       }
-      slide = slidePhoneDrawer(
+      const started = slidePhoneDrawer(
         from,
         target,
         [
@@ -323,6 +335,11 @@ export function usePhoneDrawerMotion(
         ],
         settled,
       );
+      slide = started;
+      publishPhoneStageMotion({
+        frames: started.positions.map(stageFrameFor),
+        duration: started.duration,
+      });
     };
     const LAYER_SELECTOR = '[aria-modal="true"], [role="menu"], dialog[open]';
     const hasBlockingLayer = () =>

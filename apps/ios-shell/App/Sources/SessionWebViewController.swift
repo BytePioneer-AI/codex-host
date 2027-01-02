@@ -387,7 +387,6 @@ final class SessionWebViewController: UIViewController {
 
     private func setupHeaderChromeOverlay() {
         headerChromeOverlayContainer.translatesAutoresizingMaskIntoConstraints = false
-        headerChromeOverlayContainer.isHidden = true
         view.addSubview(headerChromeOverlayContainer)
 
         NSLayoutConstraint.activate([
@@ -406,18 +405,11 @@ final class SessionWebViewController: UIViewController {
             )
         )
         hostingController.safeAreaRegions = []
-        hostingController.view.translatesAutoresizingMaskIntoConstraints = false
         hostingController.view.backgroundColor = .clear
         hostingController.view.isOpaque = false
 
         addChild(hostingController)
-        headerChromeOverlayContainer.addSubview(hostingController.view)
-        NSLayoutConstraint.activate([
-            hostingController.view.topAnchor.constraint(equalTo: headerChromeOverlayContainer.topAnchor),
-            hostingController.view.leadingAnchor.constraint(equalTo: headerChromeOverlayContainer.leadingAnchor),
-            hostingController.view.trailingAnchor.constraint(equalTo: headerChromeOverlayContainer.trailingAnchor),
-            hostingController.view.bottomAnchor.constraint(equalTo: headerChromeOverlayContainer.bottomAnchor),
-        ])
+        headerChromeOverlayContainer.embed(hostingController.view)
         hostingController.didMove(toParent: self)
         headerChromeHostingController = hostingController
     }
@@ -1133,8 +1125,23 @@ final class SessionWebViewController: UIViewController {
 
     private func renderHeaderChromeState(_ state: NativeHeaderChromeState) {
         headerChromeOverlayContainer.hitRects = state.hitRects()
-        headerChromeOverlayContainer.isHidden = !state.visible
-        headerChromeModel.update(state)
+        headerChromeOverlayContainer.accessibilityElementsHidden = !state.interactive
+        if state.visible {
+            headerChromeModel.update(state)
+            headerChromeOverlayContainer.show(animated: state.animated)
+        } else {
+            headerChromeOverlayContainer.hide(animated: state.animated) { [weak self] in
+                self?.headerChromeModel.hideImmediately()
+            }
+        }
+    }
+
+    /// Cuts the glass without a fade and puts it back where the card rests.
+    private func dropHeaderChrome() {
+        headerChromeOverlayContainer.hitRects = []
+        headerChromeOverlayContainer.hide(animated: false) {}
+        headerChromeOverlayContainer.move(.atRest)
+        headerChromeModel.hideImmediately()
     }
 
     private func hideHeaderChromeImmediately() {
@@ -1143,9 +1150,7 @@ final class SessionWebViewController: UIViewController {
         headerChromeSafeAreaResyncTask?.cancel()
         headerChromeSafeAreaResyncTask = nil
         lastHeaderChromeState = .hidden
-        headerChromeOverlayContainer.hitRects = []
-        headerChromeOverlayContainer.isHidden = true
-        headerChromeModel.hideImmediately()
+        dropHeaderChrome()
     }
 
     private func beginHeaderChromeTransitionSuspension() {
@@ -1155,9 +1160,7 @@ final class SessionWebViewController: UIViewController {
         headerChromeSafeAreaResyncTask = nil
         let enteringSuspension = headerChromeTransitionCount == 0
         headerChromeTransitionCount += 1
-        headerChromeOverlayContainer.hitRects = []
-        headerChromeOverlayContainer.isHidden = true
-        headerChromeModel.hideImmediately()
+        dropHeaderChrome()
         if enteringSuspension, opened, !failed, !revoked, let webView {
             webView.evaluateJavaScript(
                 NativeBridgeScript.makeHeaderChromeTransitionStateScript(suspended: true),
@@ -1693,6 +1696,10 @@ extension SessionWebViewController: WKScriptMessageHandler {
                     applyHeaderChromeState(state)
                 }
             }
+        case "moveHeaderChromeStage":
+            guard !failed, !revoked, headerChromeTransitionCount == 0, settingsSnapshotView == nil,
+                  let motion = NativeHeaderChromeParser.parseStageMotion(body) else { return }
+            headerChromeOverlayContainer.move(motion)
         case "presentSettings":
             guard !failed, !revoked, !coverActive else { return }
             if let request = NativeSettingsIndexParser.parseRequest(body) {

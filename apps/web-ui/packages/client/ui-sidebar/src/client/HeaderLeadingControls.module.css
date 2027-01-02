@@ -270,4 +270,6 @@
   .sidebarButton {
   opacity: 0;
   pointer-events: none;
+  /* Stays until the native button has faded in on top, and is back at once when it leaves. */
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out) var(--dsw-duration-fast);
 }

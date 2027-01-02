@@ -1,7 +1,12 @@
 /** Phone-only right-panel iOS Navigation Push motion. The panel owner paints only its docked surface. */
 import type { RightbarOwnerProps } from "./index.ts";
 import { SIDEBAR_AUTO_COLLAPSE } from "./columns.ts";
-import { rubberBandClamp, triggerMobileHapticImpact } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  publishPhoneStageMotion,
+  rubberBandClamp,
+  triggerMobileHapticImpact,
+  type PhoneStageFrame,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   canAnimatePhoneDrawer,
   fadePhoneDrawer,
@@ -71,10 +76,14 @@ export function bindPhoneRightbarMotion(
   const progressFor = (pos: number, openFallback = expanded): number =>
     width > 0 ? Math.max(0, Math.min(1, 1 - pos / width)) : openFallback ? 1 : 0;
 
-  const stageTransformFor = (p: number): string => {
-    const sx = Math.round(-p * width * PHONE_DRAWER_PARALLAX * 100) / 100;
-    return `translate3d(${sx}px, 0, 0)`;
-  };
+  const stageOffsetFor = (p: number): number =>
+    Math.round(-p * width * PHONE_DRAWER_PARALLAX * 100) / 100;
+  const stageTransformFor = (p: number): string => `translate3d(${stageOffsetFor(p)}px, 0, 0)`;
+  const stageFrameFor = (pos: number): PhoneStageFrame => ({
+    x: stageOffsetFor(progressFor(pos)),
+    scale: 1,
+    coveredFrom: Math.max(0, Math.round(pos * 100) / 100),
+  });
 
   const rightbarTransformFor = (pos: number): string =>
     `translate3d(${Math.round(pos * 100) / 100}px, 0, 0)`;
@@ -127,6 +136,7 @@ export function bindPhoneRightbarMotion(
           lastStageTransform = nextStageTransform;
           stage.style.transform = nextStageTransform;
         }
+        publishPhoneStageMotion({ frames: [stageFrameFor(x)], duration: 0 });
       }
       if (backdrop !== null) {
         if (lastMaskVisible !== true) {
@@ -158,6 +168,10 @@ export function bindPhoneRightbarMotion(
         if (lastStageTransform !== "") {
           lastStageTransform = "";
           stage.style.transform = "";
+          publishPhoneStageMotion({
+            frames: [{ x: 0, scale: 1, coveredFrom: null }],
+            duration: 0,
+          });
         }
       }
       if (backdrop !== null) {
@@ -221,7 +235,7 @@ export function bindPhoneRightbarMotion(
       );
       return;
     }
-    slide = slidePhoneDrawer(
+    const started = slidePhoneDrawer(
       from,
       target,
       [
@@ -244,6 +258,11 @@ export function bindPhoneRightbarMotion(
       ],
       settled,
     );
+    slide = started;
+    publishPhoneStageMotion({
+      frames: started.positions.map(stageFrameFor),
+      duration: started.duration,
+    });
   };
 
   const LAYER_SELECTOR = '[aria-modal="true"], [role="menu"], dialog[open]';

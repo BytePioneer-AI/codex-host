@@ -128,14 +128,22 @@ public struct NativeHeaderChromeState: Equatable, Sendable {
     public let visible: Bool
     public let leading: NativeHeaderChromeLeading?
     public let trailing: NativeHeaderChromeTrailing?
+    /// False while a drawer is open: taps belong to the page's tap-to-close veil.
+    public let interactive: Bool
+    /// Fade instead of cutting. Only pages that keep their own button underneath ask for it.
+    public let animated: Bool
 
     public static let hidden = NativeHeaderChromeState(visible: false, leading: nil, trailing: nil)
 
     public init(
         visible: Bool,
         leading: NativeHeaderChromeLeading? = nil,
-        trailing: NativeHeaderChromeTrailing? = nil
+        trailing: NativeHeaderChromeTrailing? = nil,
+        interactive: Bool = true,
+        animated: Bool = false
     ) {
+        self.interactive = interactive
+        self.animated = animated
         if !visible || (leading == nil && trailing == nil) {
             self.visible = false
             self.leading = nil
@@ -148,7 +156,7 @@ public struct NativeHeaderChromeState: Equatable, Sendable {
     }
 
     public func hitRects(minTargetSize: CGFloat = 44) -> [CGRect] {
-        guard visible else { return [] }
+        guard visible, interactive else { return [] }
         var rects: [CGRect] = []
         if let leading {
             rects.append(leading.rect.expandedHitRect(minTargetSize: minTargetSize))
@@ -160,6 +168,59 @@ public struct NativeHeaderChromeState: Equatable, Sendable {
     }
 }
 
+/// Where a drawer holds the chat card: offset and scale around the middle of its left edge.
+public struct NativeHeaderChromeStageFrame: Equatable, Sendable {
+    public let x: Double
+    public let scale: Double
+    /// Viewport x from which the right panel covers the card.
+    public let coveredFrom: Double?
+
+    public init(x: Double, scale: Double, coveredFrom: Double? = nil) {
+        self.x = x
+        self.scale = scale
+        self.coveredFrom = coveredFrom
+    }
+
+    /// Moves a layer of `size`, laid out for the card at rest, along with the card. Layers
+    /// transform around their own centre, hence the correction.
+    public func transform(in size: CGSize, originY: Double) -> CGAffineTransform {
+        let shrink = 1 - scale
+        return CGAffineTransform(
+            a: scale,
+            b: 0,
+            c: 0,
+            d: scale,
+            tx: x - Double(size.width) / 2 * shrink,
+            ty: (originY - Double(size.height) / 2) * shrink
+        )
+    }
+}
+
+/// One card motion: frames evenly spaced over `duration`, or a single frame to sit at.
+public struct NativeHeaderChromeStageMotion: Equatable, Sendable {
+    public let frames: [NativeHeaderChromeStageFrame]
+    public let duration: TimeInterval
+    /// When the page started it. Counting from arrival would trail the card by the delivery time.
+    public let startedAt: Date
+    public let originY: Double
+
+    public static let atRest = NativeHeaderChromeStageMotion(
+        frames: [NativeHeaderChromeStageFrame(x: 0, scale: 1)]
+    )
+
+    public init(
+        frames: [NativeHeaderChromeStageFrame],
+        duration: TimeInterval = 0,
+        startedAt: Date = .distantPast,
+        originY: Double = 0
+    ) {
+        self.frames = frames
+        self.duration = duration
+        self.startedAt = startedAt
+        self.originY = originY
+    }
+}
+
 public enum NativeHeaderChromeParser {
     private static let minDimension: Double = 16.0
     private static let maxWidth: Double = 512.0
@@ -167,6 +228,8 @@ public enum NativeHeaderChromeParser {
     private static let minCoordinate: Double = -64.0
     private static let maxCoordinate: Double = 4096.0
     private static let maxTrailingButtons = 2
+    private static let maxStageFrames = 128
+    private static let maxStageDurationMs: Double = 2000.0
 
     public static func parse(_ body: [String: Any]) -> NativeHeaderChromeState? {
         let stateDict: [String: Any]
@@ -185,13 +248,56 @@ public enum NativeHeaderChromeParser {
         guard let visible = parseBool(stateDict["visible"]) else {
             return nil
         }
+        let animated = parseBool(stateDict["animated"]) ?? false
         if !visible {
-            return .hidden
+            return NativeHeaderChromeState(visible: false, animated: animated)
         }
 
-        let leading = parseLeading(stateDict["leading"])
-        let trailing = parseTrailing(stateDict["trailing"])
-        return NativeHeaderChromeState(visible: true, leading: leading, trailing: trailing)
+        return NativeHeaderChromeState(
+            visible: true,
+            leading: parseLeading(stateDict["leading"]),
+            trailing: parseTrailing(stateDict["trailing"]),
+            interactive: parseBool(stateDict["interactive"]) ?? true,
+            animated: animated
+        )
+    }
+
+    public static func parseStageMotion(_ body: [String: Any]) -> NativeHeaderChromeStageMotion? {
+        guard let dict = body["motion"] as? [String: Any],
+              let rawFrames = dict["frames"] as? [[Any]],
+              (1...maxStageFrames).contains(rawFrames.count),
+              let duration = parseDouble(dict["duration"]),
+              (0...maxStageDurationMs).contains(duration),
+              let startedAt = parseDouble(dict["startedAt"]),
+              let originY = parseDouble(dict["originY"]),
+              abs(originY) <= maxCoordinate else {
+            return nil
+        }
+        let frames = rawFrames.compactMap(parseStageFrame)
+        guard frames.count == rawFrames.count else { return nil }
+        return NativeHeaderChromeStageMotion(
+            frames: frames,
+            duration: duration / 1000,
+            startedAt: Date(timeIntervalSince1970: startedAt / 1000),
+            originY: originY
+        )
+    }
+
+    private static func parseStageFrame(_ raw: [Any]) -> NativeHeaderChromeStageFrame? {
+        guard raw.count == 3,
+              let x = parseDouble(raw[0]),
+              abs(x) <= maxCoordinate,
+              let scale = parseDouble(raw[1]),
+              (0.5...1.5).contains(scale) else {
+            return nil
+        }
+        if raw[2] is NSNull {
+            return NativeHeaderChromeStageFrame(x: x, scale: scale)
+        }
+        guard let coveredFrom = parseDouble(raw[2]), (0...maxCoordinate).contains(coveredFrom) else {
+            return nil
+        }
+        return NativeHeaderChromeStageFrame(x: x, scale: scale, coveredFrom: coveredFrom)
     }
 
     private static func parseLeading(_ raw: Any?) -> NativeHeaderChromeLeading? {

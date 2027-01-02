@@ -18,19 +18,12 @@ final class NativeHeaderChromeModel: ObservableObject {
             renderedTrailing = nextState.trailing
             isVisible = true
         } else {
-            // Tear down native glass views immediately instead of keeping them
-            // mounted across a fade-out (iOS 26 Liquid Glass inside a
-            // GlassEffectContainer can keep compositing over opening sheets/drawers).
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                isVisible = false
-                renderedLeading = nil
-                renderedTrailing = nil
-            }
+            hideImmediately()
         }
     }
 
+    /// Tears the glass views down without a SwiftUI transition: iOS 26 Liquid Glass inside a
+    /// GlassEffectContainer can keep compositing over opening sheets and drawers.
     func hideImmediately() {
         state = .hidden
         var transaction = Transaction()
@@ -43,13 +36,27 @@ final class NativeHeaderChromeModel: ObservableObject {
     }
 }
 
+/// Holds the glass buttons above the page: lets other taps through, and carries the buttons along
+/// when a drawer moves the chat card.
 final class PassThroughHeaderChromeContainerView: UIView {
+    private static let fadeDuration: TimeInterval = 0.14
+    private static let transformKey = "stageTransform"
+    private static let clipKey = "stageClip"
+
     var hitRects: [CGRect] = []
+    /// Its width ends where the right panel starts, so the buttons go under the panel.
+    private let clipView = UIView()
+    private weak var contentView: UIView?
+    private var motion = NativeHeaderChromeStageMotion.atRest
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         isOpaque = false
+        isHidden = true
+        clipView.clipsToBounds = true
+        clipView.layer.anchorPoint = .zero
+        addSubview(clipView)
     }
 
     @available(*, unavailable)
@@ -57,11 +64,133 @@ final class PassThroughHeaderChromeContainerView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        guard !isHidden, isUserInteractionEnabled, alpha > 0.01, !hitRects.isEmpty else {
-            return false
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, isUserInteractionEnabled, alpha > 0.01, !hitRects.isEmpty,
+              let contentView else { return nil }
+        let clip = clipView.layer.presentation() ?? clipView.layer
+        guard clip.bounds.contains(point) else { return nil }
+
+        // Core Animation has already moved the model to the destination. Hit test the
+        // visible button so a tap can reverse a drawer while it is still closing.
+        let live = contentView.layer.presentation() ?? contentView.layer
+        let relative = CGPoint(x: point.x - live.position.x, y: point.y - live.position.y)
+        let untransformed = relative.applying(live.affineTransform().inverted())
+        let local = CGPoint(
+            x: untransformed.x + contentView.bounds.midX,
+            y: untransformed.y + contentView.bounds.midY
+        )
+        guard hitRects.contains(where: { $0.contains(local) }) else { return nil }
+        return contentView.hitTest(local, with: event)
+    }
+
+    func embed(_ content: UIView) {
+        contentView = content
+        clipView.addSubview(content)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let contentView, contentView.bounds.size != bounds.size || clipView.bounds.height != bounds.height else {
+            return
         }
-        return hitRects.contains { $0.contains(point) }
+        contentView.bounds.size = bounds.size
+        contentView.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        place()
+    }
+
+    func move(_ motion: NativeHeaderChromeStageMotion) {
+        self.motion = motion
+        place()
+        let elapsed = max(0, -motion.startedAt.timeIntervalSinceNow)
+        guard let contentView, elapsed < motion.duration else { return }
+        let start = CACurrentMediaTime() - elapsed
+        let frames = motion.frames
+        play(
+            "transform",
+            frames.map { transform(at: $0) },
+            on: contentView.layer,
+            from: start,
+            as: Self.transformKey
+        )
+        if frames.contains(where: { $0.coveredFrom != nil }) {
+            play(
+                "bounds.size.width",
+                frames.map { visibleWidth(at: $0) },
+                on: clipView.layer,
+                from: start,
+                as: Self.clipKey
+            )
+        }
+    }
+
+    func show(animated: Bool) {
+        guard isHidden || alpha < 1 else { return }
+        if isHidden {
+            alpha = 0
+            isHidden = false
+        }
+        fade(to: 1, animated: animated) {}
+    }
+
+    /// `completion` tears down the glass, which would otherwise keep compositing over a sheet.
+    func hide(animated: Bool, completion: @escaping () -> Void) {
+        fade(to: 0, animated: animated && !isHidden) { [weak self] in
+            self?.isHidden = true
+            completion()
+        }
+    }
+
+    private func fade(to alpha: CGFloat, animated: Bool, completion: @escaping () -> Void) {
+        guard animated else {
+            layer.removeAllAnimations()
+            self.alpha = alpha
+            completion()
+            return
+        }
+        UIView.animate(
+            withDuration: Self.fadeDuration,
+            delay: 0,
+            options: [.beginFromCurrentState, .allowUserInteraction]
+        ) {
+            self.alpha = alpha
+        } completion: { _ in
+            // A newer fade has moved the target on; backgrounding the app only cuts this one short.
+            if self.alpha == alpha { completion() }
+        }
+    }
+
+    /// Rests the layers on the last frame, so a finished animation leaves nothing to restore.
+    private func place() {
+        guard let contentView, let last = motion.frames.last else { return }
+        contentView.layer.removeAnimation(forKey: Self.transformKey)
+        clipView.layer.removeAnimation(forKey: Self.clipKey)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        contentView.layer.transform = transform(at: last)
+        clipView.layer.bounds.size = CGSize(width: visibleWidth(at: last), height: bounds.height)
+        CATransaction.commit()
+    }
+
+    private func play(
+        _ keyPath: String,
+        _ values: [Any],
+        on layer: CALayer,
+        from start: CFTimeInterval,
+        as key: String
+    ) {
+        let animation = CAKeyframeAnimation(keyPath: keyPath)
+        animation.values = values
+        animation.duration = motion.duration
+        animation.beginTime = layer.convertTime(start, from: nil)
+        layer.add(animation, forKey: key)
+    }
+
+    private func transform(at frame: NativeHeaderChromeStageFrame) -> CATransform3D {
+        CATransform3DMakeAffineTransform(frame.transform(in: bounds.size, originY: motion.originY))
+    }
+
+    private func visibleWidth(at frame: NativeHeaderChromeStageFrame) -> CGFloat {
+        min(frame.coveredFrom ?? bounds.width, bounds.width)
     }
 }
 
@@ -74,7 +203,8 @@ struct NativeHeaderChromeOverlayView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let minHitTargetSize: CGFloat = 44
-    private static let iconPointSize: CGFloat = 15.5
+    /// Distance between the two icons of the page's own capsule.
+    private static let capsuleIconPitch: CGFloat = 36
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -128,7 +258,7 @@ struct NativeHeaderChromeOverlayView: View {
         } label: {
             ZStack {
                 circleVisualSurface(
-                    symbolName: "sidebar.left",
+                    icon: HeaderChromeIcon(name: "HeaderSidebar", size: 18),
                     width: visualWidth,
                     height: visualHeight,
                     active: false,
@@ -196,7 +326,7 @@ struct NativeHeaderChromeOverlayView: View {
         } label: {
             ZStack {
                 circleVisualSurface(
-                    symbolName: symbolName(for: buttonModel.id),
+                    icon: icon(for: buttonModel.id),
                     width: visualWidth,
                     height: visualHeight,
                     active: buttonModel.active,
@@ -291,14 +421,15 @@ struct NativeHeaderChromeOverlayView: View {
         useLiquidGlass: Bool
     ) -> some View {
         let segmentWidth = visualWidth / CGFloat(max(buttons.count, 1))
+        let inset = (segmentWidth - Self.capsuleIconPitch) / 2
         let row = HStack(spacing: 0) {
             ForEach(buttons) { buttonModel in
                 Button {
                     onAction(buttonModel.id.action)
                 } label: {
-                    Image(systemName: symbolName(for: buttonModel.id))
-                        .font(.system(size: Self.iconPointSize, weight: .medium))
+                    icon(for: buttonModel.id)
                         .foregroundStyle(iconForegroundStyle(active: buttonModel.active))
+                        .offset(x: buttonModel.id == buttons.first?.id ? inset : -inset)
                         .frame(width: segmentWidth, height: visualHeight)
                         .frame(height: hitHeight)
                         .contentShape(Rectangle())
@@ -334,14 +465,13 @@ struct NativeHeaderChromeOverlayView: View {
 
     @ViewBuilder
     private func circleVisualSurface(
-        symbolName: String,
+        icon: HeaderChromeIcon,
         width: CGFloat,
         height: CGFloat,
         active: Bool,
         useLiquidGlass: Bool
     ) -> some View {
-        let icon = Image(systemName: symbolName)
-            .font(.system(size: Self.iconPointSize, weight: .medium))
+        let icon = icon
             .foregroundStyle(iconForegroundStyle(active: active))
             .frame(width: width, height: height)
 
@@ -448,13 +578,27 @@ struct NativeHeaderChromeOverlayView: View {
         }
     }
 
-    private func symbolName(for id: NativeHeaderChromeTrailingButtonID) -> String {
+    private func icon(for id: NativeHeaderChromeTrailingButtonID) -> HeaderChromeIcon {
         switch id {
         case .newSession:
-            return "square.and.pencil"
+            return HeaderChromeIcon(name: "HeaderNewSession", size: 17)
         case .rightSidebar:
-            return "sidebar.right"
+            return HeaderChromeIcon(name: "HeaderSidebar", size: 18, mirrored: true)
         }
+    }
+}
+
+/// The page's own header icon at the page's size, so a fade between the two shows no change.
+private struct HeaderChromeIcon: View {
+    let name: String
+    let size: CGFloat
+    var mirrored = false
+
+    var body: some View {
+        Image(name)
+            .resizable()
+            .frame(width: size, height: size)
+            .scaleEffect(x: mirrored ? -1 : 1)
     }
 }
 

@@ -678,12 +678,13 @@ export async function downloadOriginalImage(options: DownloadOriginalImageOption
   const rawOutcome = await abortable(
     Promise.resolve(
       save(
-        { blob, fileName: resolvedName, mimeType: effectiveMime },
+        { blob, fileName: resolvedName, mimeType: effectiveMime, signal: options.signal },
         { doc, targetWindow: doc?.defaultView ?? undefined },
       ),
     ),
     options.signal,
   );
+  if (options.signal.aborted) throw new LightboxActionCancelledError();
   return { fileName: resolvedName, mimeType: effectiveMime, outcome: rawOutcome ?? "saved" };
 }
 

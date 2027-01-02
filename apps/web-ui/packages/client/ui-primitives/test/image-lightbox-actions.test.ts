@@ -2,6 +2,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import {
+  LightboxActionCancelledError,
   LightboxImageActionError,
   copyOriginalImageToClipboard,
   decodeDataUrlToBlob,
@@ -9,6 +10,7 @@ import {
   registerUnifiedBlobDownloadHandler,
   resolveOriginalImageFileName,
   saveExportedBlob,
+  type MobileDownloadBridge,
 } from "../src/index.ts";
 
 class FakeClipboardItem {
@@ -181,6 +183,8 @@ describe("lightbox-image-actions helpers", () => {
     const originalUserAgent = navigator.userAgent;
     const originalCanShare = navigator.canShare;
     const originalShare = navigator.share;
+    const createObjectUrlSpy = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:fallback-1");
+    const revokeObjectUrlSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     Object.defineProperty(navigator, "userAgent", {
       configurable: true,
@@ -193,6 +197,7 @@ describe("lightbox-image-actions helpers", () => {
     const shareMock = vi
       .fn<NonNullable<Navigator["share"]>>()
       .mockRejectedValueOnce(new DOMException("User cancelled share", "AbortError"))
+      .mockRejectedValueOnce(new DOMException("User activation expired", "NotAllowedError"))
       .mockResolvedValueOnce(undefined);
     Object.defineProperty(navigator, "share", {
       configurable: true,
@@ -209,15 +214,29 @@ describe("lightbox-image-actions helpers", () => {
       expect(cancelledRes.outcome).toBe("cancelled");
       expect(clickSpy).not.toHaveBeenCalled();
 
+      // Standalone iOS Safari NotAllowedError keeps browser anchor fallback running,
+      // but reports "pending_user_action" so lightbox does not falsely announce "saved".
+      const notAllowedRes = await downloadOriginalImage({
+        currentSrc: "data:image/png;base64,iVBORw0KGgo=",
+        originalReady: true,
+        fileName: "ios-fallback.png",
+        signal,
+      });
+      expect(notAllowedRes.outcome).toBe("pending_user_action");
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+
       const sharedRes = await saveExportedBlob({
         blob: new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
         fileName: "ios-shot.png",
         mimeType: "image/png",
       });
       expect(sharedRes).toBe("saved");
-      expect(clickSpy).not.toHaveBeenCalled();
+      expect(clickSpy).toHaveBeenCalledTimes(1);
     } finally {
       clickSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
       Object.defineProperty(navigator, "userAgent", {
         configurable: true,
         value: originalUserAgent,
@@ -230,6 +249,100 @@ describe("lightbox-image-actions helpers", () => {
         configurable: true,
         value: originalShare,
       });
+    }
+
+    // 4. Standalone native mobile bridge maps iOS share_sheet to "pending_user_action",
+    // keeps Android downloads as "saved", and forwards AbortSignal to abort in-flight streaming.
+    const makeBridge = (
+      platform: "ios" | "android",
+      finishResult: { destination?: "downloads" | "share_sheet"; savedPath?: string },
+      writeChunkImpl?: () => Promise<void>,
+    ): MobileDownloadBridge & { readonly abort: ReturnType<typeof vi.fn> } => ({
+      version: 1,
+      platform,
+      begin: vi.fn(async () => undefined),
+      writeChunk: vi.fn(writeChunkImpl ?? (async () => undefined)),
+      finish: vi.fn(async () => finishResult),
+      open: vi.fn(async () => undefined),
+      abort: vi.fn(async () => undefined),
+    });
+
+    const iosBridge = makeBridge("ios", { destination: "share_sheet" });
+    const iosWin = { __codexhostMobileDownloads: iosBridge } as unknown as Window;
+    const iosDirectOutcome = await saveExportedBlob(
+      {
+        blob: new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+        fileName: "native-ios.png",
+        mimeType: "image/png",
+      },
+      { targetWindow: iosWin },
+    );
+    expect(iosDirectOutcome).toBe("pending_user_action");
+
+    const androidBridge = makeBridge("android", {
+      destination: "downloads",
+      savedPath: "/storage/emulated/0/Download/native-android.png",
+    });
+    const androidWin = { __codexhostMobileDownloads: androidBridge } as unknown as Window;
+    const androidDirectOutcome = await saveExportedBlob(
+      {
+        blob: new Blob([new Uint8Array([4, 5, 6])], { type: "image/png" }),
+        fileName: "native-android.png",
+        mimeType: "image/png",
+      },
+      { targetWindow: androidWin },
+    );
+    expect(androidDirectOutcome).toBe("saved");
+
+    // Aborting mid-stream on standalone mobile bridge forwards AbortSignal into streamBlobToMobileBridge.
+    const bridgeAbortController = new AbortController();
+    const abortingBridge = makeBridge("ios", { destination: "share_sheet" }, async () => {
+      bridgeAbortController.abort();
+    });
+    const abortingWin = { __codexhostMobileDownloads: abortingBridge } as unknown as Window;
+    const abortedBridgeOutcome = await saveExportedBlob(
+      {
+        blob: new Blob([new Uint8Array([7, 8, 9])], { type: "image/png" }),
+        fileName: "aborted-ios.png",
+        mimeType: "image/png",
+        signal: bridgeAbortController.signal,
+      },
+      { targetWindow: abortingWin },
+    );
+    expect(abortedBridgeOutcome).toBe("cancelled");
+    expect(abortingBridge.abort).toHaveBeenCalledTimes(1);
+    expect(abortingBridge.finish).not.toHaveBeenCalled();
+
+    // 5. Aborting during an async unified save propagates AbortSignal so a cancelled download never runs post-load save.
+    const controller = new AbortController();
+    let releaseHandler!: () => void;
+    let receivedSignal: AbortSignal | undefined;
+    let savedAfterLoad = false;
+    const unregAbortable = registerUnifiedBlobDownloadHandler(async ({ signal: reqSignal }) => {
+      receivedSignal = reqSignal;
+      await new Promise<void>((resolve) => {
+        releaseHandler = resolve;
+      });
+      if (reqSignal?.aborted) return "cancelled";
+      savedAfterLoad = true;
+      return "saved";
+    });
+    try {
+      const pendingDownload = downloadOriginalImage({
+        currentSrc: "data:image/png;base64,iVBORw0KGgo=",
+        originalReady: true,
+        fileName: "cancelled-slide.png",
+        signal: controller.signal,
+      });
+      await Promise.resolve();
+      expect(receivedSignal).toBe(controller.signal);
+      controller.abort();
+      await expect(pendingDownload).rejects.toBeInstanceOf(LightboxActionCancelledError);
+      releaseHandler();
+      await Promise.resolve();
+      expect(savedAfterLoad).toBe(false);
+    } finally {
+      unregAbortable();
     }
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
+import { saveExportedBlob, type MobileDownloadBridge } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import type { OpenFolderFace } from "../src/client/OpenFolderButton.tsx";
 import { importImageLightboxActionLabels } from "../src/client/locales.ts";
@@ -105,6 +106,120 @@ describe("registerWorkspaceDownloads", () => {
       ).toBe("saved");
     } finally {
       mgr.dispose();
+    }
+  });
+
+  test("maps native iOS mobile-shell share_sheet to pending_user_action while keeping Android downloads saved", async () => {
+    const createMobileBridge = (
+      platform: "ios" | "android",
+      finishResult: { destination?: "downloads" | "share_sheet"; savedPath?: string },
+    ): MobileDownloadBridge => ({
+      version: 1,
+      platform,
+      begin: vi.fn(async () => undefined),
+      writeChunk: vi.fn(async () => undefined),
+      finish: vi.fn(async () => finishResult),
+      open: vi.fn(async () => undefined),
+      abort: vi.fn(async () => undefined),
+    });
+
+    const iosMgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      mobileBridge: createMobileBridge("ios", { destination: "share_sheet" }),
+    });
+    const androidMgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      mobileBridge: createMobileBridge("android", {
+        destination: "downloads",
+        savedPath: "/storage/emulated/0/Download/photo.png",
+      }),
+    });
+
+    try {
+      const blob = new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" });
+      const iosId = await iosMgr.saveBlob({ blob, fileName: "ios.png", mimeType: "image/png" });
+      const iosItem = iosMgr.getSnapshot().items.find((i) => i.id === iosId);
+      expect(iosItem?.transport).toBe("mobile-shell");
+      expect(iosItem?.destination).toBe("share_sheet");
+      expect(resolveWorkspaceBlobSaveOutcome(iosItem)).toBe("pending_user_action");
+
+      const androidId = await androidMgr.saveBlob({
+        blob,
+        fileName: "android.png",
+        mimeType: "image/png",
+      });
+      const androidItem = androidMgr.getSnapshot().items.find((i) => i.id === androidId);
+      expect(androidItem?.transport).toBe("mobile-shell");
+      expect(androidItem?.destination).toBe("downloads");
+      expect(resolveWorkspaceBlobSaveOutcome(androidItem)).toBe("saved");
+    } finally {
+      iosMgr.dispose();
+      androidMgr.dispose();
+    }
+  });
+
+  test("skips manager.saveBlob when AbortSignal fires while LazyWorkspaceDownloadManager is still loading", async () => {
+    const cleanups: Array<() => void> = [];
+    const fakeWin = {} as Window;
+    vi.stubGlobal("window", fakeWin);
+
+    const ctx = {
+      effect: vi.fn((fn: () => void | (() => void)) => {
+        const cleanup = fn();
+        if (typeof cleanup === "function") cleanups.push(cleanup);
+      }),
+      slots: {
+        inject: vi.fn(),
+        register: vi.fn(() => () => {}),
+      },
+      remote: {
+        session: {
+          workspacePathApplications: vi.fn(),
+          openWorkspacePath: vi.fn(),
+        },
+      },
+    } as unknown as ClientContext;
+
+    try {
+      const downloads = registerWorkspaceDownloads(ctx, "codexhostImport");
+      const saveBlobSpy = vi.fn(async () => "dl-1");
+      const fakeManager = {
+        saveBlob: saveBlobSpy,
+        getSnapshot: () => ({ items: [{ id: "dl-1", phase: "completed" as const }] }),
+      } as unknown as WorkspaceDownloadManager;
+
+      let resolveLoad!: (mgr: WorkspaceDownloadManager | null) => void;
+      vi.spyOn(downloads, "load").mockImplementation(
+        () =>
+          new Promise<WorkspaceDownloadManager | null>((resolve) => {
+            resolveLoad = resolve;
+          }),
+      );
+
+      // 1. Abort while downloads.load() is pending: once load resolves, manager.saveBlob must NOT run.
+      const abortController = new AbortController();
+      const blob = new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" });
+      const abortedSave = saveExportedBlob(
+        { blob, fileName: "stale.png", mimeType: "image/png", signal: abortController.signal },
+        { targetWindow: fakeWin },
+      );
+      abortController.abort();
+      resolveLoad(fakeManager);
+      await expect(abortedSave).resolves.toBe("cancelled");
+      expect(saveBlobSpy).not.toHaveBeenCalled();
+
+      // 2. Non-aborted save proceeds normally after downloads.load() resolves.
+      const okController = new AbortController();
+      const okSave = saveExportedBlob(
+        { blob, fileName: "fresh.png", mimeType: "image/png", signal: okController.signal },
+        { targetWindow: fakeWin },
+      );
+      resolveLoad(fakeManager);
+      await expect(okSave).resolves.toBe("saved");
+      expect(saveBlobSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      for (const cleanup of cleanups) cleanup();
+      vi.unstubAllGlobals();
     }
   });
 

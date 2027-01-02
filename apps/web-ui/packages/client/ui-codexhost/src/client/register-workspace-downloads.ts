@@ -22,14 +22,19 @@ import { OpenFolderButton, type OpenFolderFace } from "./OpenFolderButton.tsx";
 import { LazyDownloadTray, type LazyDownloadTrayFace } from "./LazyDownloadTray.tsx";
 import { LazyWorkspaceDownloadManager } from "./workspace-downloads-loader.ts";
 
-/** Translate a settled `WorkspaceDownloadManager.saveBlob` item phase into a Blob save outcome. */
+/** Translate a settled `WorkspaceDownloadManager.saveBlob` item into a Blob save outcome. */
 export function resolveWorkspaceBlobSaveOutcome(
-  item: Pick<DownloadItem, "phase" | "errorDetail"> | undefined,
+  item: Pick<DownloadItem, "phase" | "errorDetail" | "transport" | "destination"> | undefined,
 ): SaveExportedBlobOutcome {
   if (item?.phase === "cancelled") return "cancelled";
   if (item?.phase === "ready_action") return "pending_user_action";
   if (item?.phase === "failed") {
     throw new Error(item.errorDetail || "Download failed");
+  }
+  // Native iOS shell `finish()` returns immediately after presenting the share sheet without awaiting
+  // user save/dismissal, whereas browser Web Share awaits `navigator.share()` before completing.
+  if (item?.transport === "mobile-shell" && item.destination === "share_sheet") {
+    return "pending_user_action";
   }
   return "saved";
 }
@@ -46,8 +51,10 @@ export function registerWorkspaceDownloads(
   );
   ctx.effect(
     () =>
-      registerUnifiedBlobDownloadHandler(async ({ blob, fileName, mimeType }) => {
+      registerUnifiedBlobDownloadHandler(async ({ blob, fileName, mimeType, signal }) => {
+        if (signal?.aborted) return "cancelled";
         const manager = await downloads.load();
+        if (signal?.aborted) return "cancelled";
         if (manager === null) throw new Error("Download manager unavailable");
         const id = await manager.saveBlob({
           blob,

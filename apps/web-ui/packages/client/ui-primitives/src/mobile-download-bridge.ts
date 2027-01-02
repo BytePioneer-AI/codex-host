@@ -40,6 +40,7 @@ export interface SaveBlobDownloadRequest {
   readonly blob: Blob;
   readonly fileName: string;
   readonly mimeType?: string;
+  readonly signal?: AbortSignal | undefined;
 }
 
 /** Outcome reported by a Blob save channel so callers avoid false "saved" toasts on cancel or deferred iOS actions. */
@@ -186,24 +187,42 @@ export async function saveExportedBlob(
   request: SaveBlobDownloadRequest,
   options?: { readonly targetWindow?: Window; readonly doc?: Document },
 ): Promise<SaveExportedBlobOutcome> {
+  if (request.signal?.aborted) return "cancelled";
+
   const win = (options?.targetWindow ?? (typeof window === "undefined" ? undefined : window)) as
     MobileDownloadWindow | undefined;
   const handler = win?.[UNIFIED_BLOB_DOWNLOAD_HANDLER_KEY];
   if (handler !== undefined) {
     const outcome = await handler(request);
-    return outcome ?? "saved";
+    return request.signal?.aborted ? "cancelled" : (outcome ?? "saved");
   }
 
   const mobileBridge = getMobileDownloadBridge(win);
   if (mobileBridge !== undefined) {
     const id = `blob-${Date.now()}-${standaloneBlobIdSeq++}`;
-    await streamBlobToMobileBridge(mobileBridge, id, request.blob, {
-      fileName: request.fileName,
-      ...(request.mimeType !== undefined ? { mimeType: request.mimeType } : {}),
-    });
-    return "saved";
+    try {
+      const result = await streamBlobToMobileBridge(mobileBridge, id, request.blob, {
+        fileName: request.fileName,
+        ...(request.mimeType !== undefined ? { mimeType: request.mimeType } : {}),
+        ...(request.signal !== undefined ? { signal: request.signal } : {}),
+      });
+      if (request.signal?.aborted) return "cancelled";
+      // Native iOS `finish()` returns immediately after presenting the share sheet without awaiting save/dismissal.
+      const destination =
+        result?.destination ?? (mobileBridge.platform === "ios" ? "share_sheet" : "downloads");
+      return destination === "share_sheet" ? "pending_user_action" : "saved";
+    } catch (error) {
+      if (
+        request.signal?.aborted ||
+        (error instanceof DOMException && error.name === "AbortError")
+      ) {
+        return "cancelled";
+      }
+      throw error;
+    }
   }
 
+  let iosShareNotAllowed = false;
   const mimeType = request.mimeType ?? (request.blob.type || "application/octet-stream");
   if (
     isIosUserAgent() &&
@@ -221,9 +240,13 @@ export async function saveExportedBlob(
       if (cause instanceof DOMException && cause.name === "AbortError") {
         return "cancelled";
       }
+      if (cause instanceof DOMException && cause.name === "NotAllowedError") {
+        iosShareNotAllowed = true;
+      }
     }
   }
 
+  if (request.signal?.aborted) return "cancelled";
   const doc = options?.doc ?? (typeof document === "undefined" ? undefined : document);
   if (doc === undefined || typeof URL === "undefined") return "cancelled";
   const objectUrl = URL.createObjectURL(request.blob);
@@ -236,5 +259,5 @@ export async function saveExportedBlob(
   anchor.click();
   anchor.remove();
   setTimeout(() => URL.revokeObjectURL(objectUrl), FALLBACK_OBJECT_URL_REVOKE_DELAY_MS);
-  return "saved";
+  return iosShareNotAllowed ? "pending_user_action" : "saved";
 }

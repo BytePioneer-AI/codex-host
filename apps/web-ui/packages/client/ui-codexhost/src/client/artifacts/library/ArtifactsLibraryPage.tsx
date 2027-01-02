@@ -127,6 +127,59 @@ const STAGE_ENTER_DURATION_MS = 260;
 const STAGE_EXIT_DURATION_MS = 185;
 const MAX_BLANK_TITLE_CHARS = 60;
 
+type SessionEntry = SessionListState["byId"][SessionId];
+
+function areSessionOriginFieldsEqual(
+  a: SessionEntry | undefined,
+  b: SessionEntry | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  const metaA = a.projectionValues?.sessionListMetadata;
+  const metaB = b.projectionValues?.sessionListMetadata;
+  return (
+    a.id === b.id &&
+    a.title === b.title &&
+    a.displayTitle === b.displayTitle &&
+    a.cwd === b.cwd &&
+    metaA?.projectPath === metaB?.projectPath &&
+    metaA?.projectless === metaB?.projectless
+  );
+}
+
+function extractRelevantOriginSessions(
+  items: readonly ArtifactSummary[],
+  sessionsById: SessionListState["byId"],
+): SessionListState["byId"] {
+  const next: Record<SessionId, SessionEntry> = {};
+  const checkedOriginIds = new Set<string>();
+  for (const item of items) {
+    const originId = item.originThreadId?.trim();
+    if (!originId || checkedOriginIds.has(originId)) continue;
+    checkedOriginIds.add(originId);
+    const resolved = resolveOriginSession(originId, sessionsById);
+    if (resolved.status !== "alive") continue;
+    const session = sessionsById[resolved.sessionId as SessionId];
+    if (session !== undefined) {
+      next[session.id] = session;
+    }
+  }
+  return next;
+}
+
+function areRelevantSessionMapsEqual(
+  prev: SessionListState["byId"],
+  next: SessionListState["byId"],
+): boolean {
+  const prevKeys = Object.keys(prev) as SessionId[];
+  const nextKeys = Object.keys(next) as SessionId[];
+  if (prevKeys.length !== nextKeys.length) return false;
+  for (const key of nextKeys) {
+    if (!areSessionOriginFieldsEqual(prev[key], next[key])) return false;
+  }
+  return true;
+}
+
 export function buildBlankArtifactDraft(params: {
   readonly kind: "document" | "diagram";
   readonly customTitle?: string | undefined;
@@ -170,9 +223,12 @@ export function ArtifactsLibraryPage({
   const stageOriginRef = useRef<MotionRectLike | null>(null);
   const stageAnimRef = useRef<Animation | null>(null);
   const lastStageIdRef = useRef<string | null>(null);
+  const lastNarrowViewerIdRef = useRef<string | null>(null);
   const flatGridRef = useRef<HTMLDivElement | null>(null);
   const toastSeqRef = useRef(1);
-  const [pageWidth, setPageWidth] = useState(1120);
+  const [pageWidth, setPageWidth] = useState(() =>
+    typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1120,
+  );
   const [tab, setTab] = useState<LibraryTab>("all");
   const [viewMode, setViewMode] = useState<LibraryViewMode>("flat");
   const [lastGridMode, setLastGridMode] = useState<LibraryGroupBy>("flat");
@@ -308,9 +364,19 @@ export function ArtifactsLibraryPage({
     [lib.activeShares],
   );
 
+  const relevantSessionsRef = useRef<SessionListState["byId"]>(EMPTY_SESSIONS_STATE.byId);
+  const relevantSessionsById = useMemo(() => {
+    const next = extractRelevantOriginSessions(lib.items, sessionsState.byId);
+    if (areRelevantSessionMapsEqual(relevantSessionsRef.current, next)) {
+      return relevantSessionsRef.current;
+    }
+    relevantSessionsRef.current = next;
+    return next;
+  }, [lib.items, sessionsState.byId]);
+
   const { items: libraryItems, missingOriginIds } = useMemo(
-    () => resolveLibraryProjects(lib.items, sessionsState.byId),
-    [lib.items, sessionsState.byId],
+    () => resolveLibraryProjects(lib.items, relevantSessionsById),
+    [lib.items, relevantSessionsById],
   );
   useLibraryOriginSummaries(
     missingOriginIds,
@@ -355,7 +421,7 @@ export function ArtifactsLibraryPage({
       isTrash || viewMode === "flat" || viewMode === "book"
         ? []
         : groupArtifactsForLibrary(filteredItems, viewMode, {
-            sessionsById: sessionsState.byId,
+            sessionsById: relevantSessionsById,
             labels: {
               deletedSession: t("library.deletedSession"),
               unlinkedSession: t("library.unlinkedSession"),
@@ -363,7 +429,7 @@ export function ArtifactsLibraryPage({
               untitledSession: t("library.untitledSession"),
             },
           }),
-    [filteredItems, isTrash, sessionsState.byId, t, viewMode],
+    [filteredItems, isTrash, relevantSessionsById, t, viewMode],
   );
 
   const handleViewModeChange = useCallback(
@@ -539,6 +605,34 @@ export function ArtifactsLibraryPage({
     artifactsStore.openOriginThread(item.originThreadId);
   }, []);
 
+  const handleOpenCardOrigin = useCallback(
+    (item: ArtifactSummary) => {
+      const resolved = resolveOriginSession(item.originThreadId, relevantSessionsRef.current);
+      if (resolved.status === "alive" && onOpenSession !== undefined) {
+        onOpenSession(resolved.sessionId);
+        return;
+      }
+      if (item.originThreadId !== null && item.originThreadId.trim().length > 0) {
+        handleOpenOriginSession(item);
+      }
+    },
+    [handleOpenOriginSession, onOpenSession],
+  );
+
+  const { handleRenameCard, handleRestore } = lib;
+
+  const handleRestoreCard = useCallback(
+    (candidate: ArtifactSummary) => {
+      void handleRestore(candidate);
+    },
+    [handleRestore],
+  );
+
+  const handleRequestPurge = useCallback((candidate: ArtifactSummary) => {
+    setPurgeAck(false);
+    setPurgeTarget(candidate);
+  }, []);
+
   const handleToggleSelectCard = useCallback(
     (item: ArtifactSummary) => {
       if (!multiSelectMode) setMultiSelectMode(true);
@@ -611,16 +705,8 @@ export function ArtifactsLibraryPage({
 
   const renderItem = useCallback(
     (item: ArtifactSummary): ReactNode => {
-      const resolvedOrigin = !isTrash
-        ? resolveOriginSession(item.originThreadId, sessionsState.byId)
-        : null;
-
-      const cardOpenOrigin =
-        resolvedOrigin !== null && resolvedOrigin.status === "alive" && onOpenSession !== undefined
-          ? () => onOpenSession(resolvedOrigin.sessionId)
-          : item.originThreadId !== null && item.originThreadId.trim().length > 0
-            ? () => handleOpenOriginSession(item)
-            : undefined;
+      const hasOrigin =
+        !isTrash && item.originThreadId !== null && item.originThreadId.trim().length > 0;
 
       const commonProps = {
         item,
@@ -631,38 +717,42 @@ export function ArtifactsLibraryPage({
         selected: selectedIds.has(item.id),
         onToggleSelect: handleToggleSelectCard,
         onOpenInBook: !isTrash ? handleOpenCardInBook : undefined,
-        onOpenOriginSession: cardOpenOrigin,
+        onOpenOriginSession: hasOrigin ? handleOpenCardOrigin : undefined,
         onOpen: handleOpenCard,
-        onRename: lib.handleRenameCard,
+        onRename: handleRenameCard,
         onDelete: handleRequestDeleteCard,
-        onRestore: (candidate: ArtifactSummary) => void lib.handleRestore(candidate),
-        onRequestPurge: (candidate: ArtifactSummary) => {
-          setPurgeAck(false);
-          setPurgeTarget(candidate);
-        },
+        onRestore: handleRestoreCard,
+        onRequestPurge: handleRequestPurge,
         t,
       };
 
       return layout === "list" ? (
         <ArtifactListRow key={item.id} {...commonProps} />
       ) : (
-        <ArtifactLibraryCard key={item.id} {...commonProps} />
+        <ArtifactLibraryCard
+          key={item.id}
+          {...commonProps}
+          lightweightWebPreview={isCompactViewport || undefined}
+        />
       );
     },
     [
       changedIds,
       handleOpenCard,
       handleOpenCardInBook,
-      handleOpenOriginSession,
+      handleOpenCardOrigin,
+      handleRenameCard,
       handleRequestDeleteCard,
+      handleRequestPurge,
+      handleRestoreCard,
       handleToggleSelectCard,
+      isCompactViewport,
       isTrash,
       layout,
-      lib,
+      lib.batchDeleting,
+      lib.busyId,
       multiSelectMode,
-      onOpenSession,
       selectedIds,
-      sessionsState.byId,
       t,
     ],
   );
@@ -675,6 +765,10 @@ export function ArtifactsLibraryPage({
   );
   const renderedStageId = activeStageId ?? lastStageIdRef.current;
   const isStageOpen = activeStageId !== null;
+  if (narrowViewerId !== null) lastNarrowViewerIdRef.current = narrowViewerId;
+  const renderedNarrowViewerId = narrowViewerId ?? lastNarrowViewerIdRef.current;
+  const isNarrowSheetOpen = isCompactViewport && narrowViewerId !== null;
+  const isScrollerBlocked = isStageOpen || isNarrowSheetOpen;
 
   useLayoutEffect(() => {
     const stageEl = stageRef.current;
@@ -799,7 +893,7 @@ export function ArtifactsLibraryPage({
           projectKey={bookProjectKey}
           activeArtifactId={bookActiveId}
           changedIds={changedIds}
-          sessionsById={sessionsState.byId}
+          sessionsById={relevantSessionsById}
           onProjectKeyChange={handleBookProjectKeyChange}
           onSelectArtifact={handleSelectBookArtifact}
           onOpenOriginSession={onOpenSession}
@@ -811,9 +905,13 @@ export function ArtifactsLibraryPage({
         />
       ) : (
         <div
-          className={clsx(css.scroller, isStageOpen && css.scrollerReceded)}
-          aria-hidden={isStageOpen || undefined}
-          inert={isStageOpen || undefined}
+          className={clsx(
+            css.scroller,
+            isStageOpen && css.scrollerReceded,
+            !isStageOpen && isNarrowSheetOpen && css.scrollerSheetBacked,
+          )}
+          aria-hidden={isScrollerBlocked || undefined}
+          inert={isScrollerBlocked || undefined}
         >
           <div className={css.container}>
             <ArtifactLibraryHeader
@@ -1102,9 +1200,9 @@ export function ArtifactsLibraryPage({
           bodyClassName={css.sheetBody}
           dataSheet="artifact-library-viewer"
         >
-          {narrowViewerId !== null && (
+          {renderedNarrowViewerId !== null && (
             <ArtifactViewer
-              artifactId={narrowViewerId}
+              artifactId={renderedNarrowViewerId}
               initialMode={stageInitialMode}
               surface="sheet"
               sessionsById={sessionsState.byId}

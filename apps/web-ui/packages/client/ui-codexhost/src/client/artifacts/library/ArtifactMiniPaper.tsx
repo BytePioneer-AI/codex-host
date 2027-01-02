@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
 } from "react";
@@ -17,12 +18,17 @@ import {
 } from "@solar-icons/react/linear";
 import type { ArtifactKind } from "@codexhost/shared-contracts/artifacts";
 import {
+  BrowserWindowIcon,
   PdfFileIcon,
   MarkdownText,
   UiIcon,
   type MarkdownLabels,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { buildArtifactMarkdownLabels, formatArtifactBytes } from "../artifact-format.ts";
+import {
+  artifactFormatExtensionBadge,
+  buildArtifactMarkdownLabels,
+  formatArtifactBytes,
+} from "../artifact-format.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { classifyDocumentEntry } from "../viewer/artifact-binary-reader.ts";
 import { readIsDarkTheme, subscribeIsDarkTheme } from "../viewer/diagram-utils.ts";
@@ -37,6 +43,73 @@ import css from "./ArtifactMiniPaper.module.css";
 const WEB_VIEWPORT_WIDTH = 1280;
 const WEB_VIEWPORT_HEIGHT = 800;
 const DOC_VIEWPORT_WIDTH = 660;
+const COMPACT_WEB_THUMBNAIL_MAX_PX = 640;
+const COARSE_POINTER_MEDIA = "(pointer: coarse)";
+const COMPACT_VIEWPORT_MEDIA = `(max-width: ${String(COMPACT_WEB_THUMBNAIL_MAX_PX - 1)}px)`;
+
+export function shouldUseLightweightWebThumbnail(explicit?: boolean): boolean {
+  if (explicit !== undefined) return explicit;
+  if (typeof window === "undefined") return false;
+  if (window.innerWidth > 0 && window.innerWidth < COMPACT_WEB_THUMBNAIL_MAX_PX) {
+    return true;
+  }
+  return (
+    typeof window.matchMedia === "function" &&
+    (window.matchMedia(COARSE_POINTER_MEDIA).matches ||
+      window.matchMedia(COMPACT_VIEWPORT_MEDIA).matches)
+  );
+}
+
+const lightweightWebListeners = new Set<() => void>();
+let detachLightweightWebMedia: (() => void) | null = null;
+
+function notifyLightweightWebListeners(): void {
+  for (const listener of [...lightweightWebListeners]) {
+    listener();
+  }
+}
+
+function attachLightweightWebMedia(): () => void {
+  if (typeof window === "undefined") return () => {};
+  const cleanups: Array<() => void> = [];
+  window.addEventListener("resize", notifyLightweightWebListeners);
+  cleanups.push(() => window.removeEventListener("resize", notifyLightweightWebListeners));
+
+  if (typeof window.matchMedia === "function") {
+    for (const query of [COARSE_POINTER_MEDIA, COMPACT_VIEWPORT_MEDIA]) {
+      const mql = window.matchMedia(query);
+      if (typeof mql?.addEventListener === "function") {
+        mql.addEventListener("change", notifyLightweightWebListeners);
+        cleanups.push(() => mql.removeEventListener("change", notifyLightweightWebListeners));
+      } else if (typeof mql?.addListener === "function") {
+        mql.addListener(notifyLightweightWebListeners);
+        cleanups.push(() => mql.removeListener(notifyLightweightWebListeners));
+      }
+    }
+  }
+  return () => {
+    for (const cleanup of cleanups) cleanup();
+  };
+}
+
+/** Shared viewport/pointer subscription so auto lightweight web mode tracks window resizes. */
+export function subscribeLightweightWebThumbnail(listener: () => void): () => void {
+  lightweightWebListeners.add(listener);
+  if (detachLightweightWebMedia === null) {
+    detachLightweightWebMedia = attachLightweightWebMedia();
+  }
+  return () => {
+    lightweightWebListeners.delete(listener);
+    if (lightweightWebListeners.size === 0 && detachLightweightWebMedia !== null) {
+      detachLightweightWebMedia();
+      detachLightweightWebMedia = null;
+    }
+  };
+}
+
+const noopSubscribe = (): (() => void) => () => {};
+const getAutoLightweightWebSnapshot = (): boolean => shouldUseLightweightWebThumbnail();
+const getServerLightweightWebSnapshot = (): boolean => false;
 
 const FALLBACK_MARKDOWN_LABELS: MarkdownLabels = {
   code: { copyLabel: "", copiedLabel: "" },
@@ -51,6 +124,7 @@ export interface ArtifactMiniPaperProps {
   readonly title: string;
   readonly excerpt: string;
   readonly totalBytes?: number | undefined;
+  readonly lightweightWebPreview?: boolean | undefined;
   readonly t?: ArtifactsTranslate | undefined;
 }
 
@@ -140,6 +214,7 @@ export const ArtifactMiniPaper = memo(function ArtifactMiniPaper({
   title,
   excerpt,
   totalBytes,
+  lightweightWebPreview,
   t,
 }: ArtifactMiniPaperProps): ReactNode {
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -148,12 +223,22 @@ export const ArtifactMiniPaper = memo(function ArtifactMiniPaper({
   const [hasEnteredView, setHasEnteredView] = useState(false);
   const [boxWidth, setBoxWidth] = useState(320);
 
+  const autoLightweightWeb = useSyncExternalStore(
+    kind === "web" && lightweightWebPreview === undefined
+      ? subscribeLightweightWebThumbnail
+      : noopSubscribe,
+    getAutoLightweightWebSnapshot,
+    getServerLightweightWebSnapshot,
+  );
+  const useLightweightWeb = kind === "web" && (lightweightWebPreview ?? autoLightweightWeb);
+
   const immediatePayload = useMemo(
     () => resolveImmediatePayload(kind, entryPath),
     [entryPath, kind],
   );
 
   const canLoadLive =
+    !useLightweightWeb &&
     immediatePayload === null &&
     artifactId !== undefined &&
     artifactId.length > 0 &&
@@ -183,8 +268,9 @@ export const ArtifactMiniPaper = memo(function ArtifactMiniPaper({
   useEffect(() => subscribeIsDarkTheme(setDark), []);
 
   useEffect(() => {
+    if (!canLoadLive) return undefined;
     const el = rootRef.current;
-    if (el === null) return;
+    if (el === null) return undefined;
     if (typeof ResizeObserver !== "undefined") {
       const measure = () => {
         if (el.clientWidth > 0) setBoxWidth(el.clientWidth);
@@ -195,9 +281,10 @@ export const ArtifactMiniPaper = memo(function ArtifactMiniPaper({
       return () => ro.disconnect();
     }
     return undefined;
-  }, []);
+  }, [canLoadLive]);
 
   useEffect(() => {
+    if (!canLoadLive) return undefined;
     const el = rootRef.current;
     if (el === null || typeof IntersectionObserver === "undefined") {
       setInView(true);
@@ -215,17 +302,24 @@ export const ArtifactMiniPaper = memo(function ArtifactMiniPaper({
     );
     io.observe(el);
     return () => io.disconnect();
-  }, []);
+  }, [canLoadLive]);
 
   useEffect(() => {
     if (!canLoadLive || !hasEnteredView || payload !== null) return;
-    let active = true;
-    void loadArtifactThumbnail({ artifactId, version, kind, entryPath, dark }).then((next) => {
-      if (!active || next === null) return;
+    const controller = new AbortController();
+    void loadArtifactThumbnail({
+      artifactId,
+      version,
+      kind,
+      entryPath,
+      dark,
+      signal: controller.signal,
+    }).then((next) => {
+      if (controller.signal.aborted || next === null) return;
       setLoaded({ key: currentKey, payload: next });
     });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [
     artifactId,
@@ -252,6 +346,11 @@ export const ArtifactMiniPaper = memo(function ArtifactMiniPaper({
 
   const formattedSize =
     totalBytes !== undefined && totalBytes > 0 ? formatArtifactBytes(totalBytes) : null;
+  const entryFileName = useMemo(() => extractFileName(entryPath) || "index.html", [entryPath]);
+  const webFormatLabel = useMemo(
+    () => (entryPath ? artifactFormatExtensionBadge(entryPath) : null) ?? "HTML",
+    [entryPath],
+  );
 
   const docScale = Math.min(1, Math.max(0.2, boxWidth / DOC_VIEWPORT_WIDTH));
   const webScale = Math.min(1, Math.max(0.15, boxWidth / WEB_VIEWPORT_WIDTH));
@@ -275,7 +374,31 @@ export const ArtifactMiniPaper = memo(function ArtifactMiniPaper({
       )}
       aria-hidden="true"
     >
-      {payload?.kind === "document" ? (
+      {useLightweightWeb ? (
+        <div className={css.webLightViewport} data-lightweight-web-preview="">
+          <div className={css.webLightWindow}>
+            <div className={css.webLightChrome}>
+              <span className={css.webLightDots}>
+                <span className={css.webLightDot} />
+                <span className={css.webLightDot} />
+                <span className={css.webLightDot} />
+              </span>
+              <span className={css.webLightAddress}>{entryFileName}</span>
+            </div>
+            <div className={css.webLightBody}>
+              <div className={css.webLightMeta}>
+                <span className={clsx(css.formatPill, css.formatPillWeb)}>
+                  <UiIcon icon={BrowserWindowIcon} size={11} />
+                  <span>{webFormatLabel}</span>
+                </span>
+                {formattedSize !== null && <span className={css.metaSize}>{formattedSize}</span>}
+              </div>
+              <div className={css.webLightTitle}>{title}</div>
+              {fallbackLead.length > 0 && <p className={css.webLightExcerpt}>{fallbackLead}</p>}
+            </div>
+          </div>
+        </div>
+      ) : payload?.kind === "document" ? (
         <div className={css.docViewport}>
           <div className={css.docCanvas} style={docCanvasStyle}>
             <MarkdownText text={payload.markdown} streaming={false} labels={markdownLabels} />

@@ -27,6 +27,7 @@ import {
   normalizeLibraryQuery,
   resolveLibraryView,
   upsertLibraryCachePage,
+  type LibraryCacheState,
   type LibraryKindTab,
   type LibraryTab,
 } from "./library-cache.ts";
@@ -35,6 +36,16 @@ export type { LibraryKindTab, LibraryTab };
 
 const SEARCH_DEBOUNCE_MS = 150;
 const SKELETON_DELAY_MS = 120;
+
+let persistedLibraryCacheState: LibraryCacheState = createEmptyLibraryCacheState();
+let persistedActiveShares: readonly ArtifactShareRecord[] = [];
+
+export function clearPersistedArtifactsLibraryCache(): void {
+  persistedLibraryCacheState = createEmptyLibraryCacheState();
+  persistedActiveShares = [];
+}
+
+artifactsStore.onReset(clearPersistedArtifactsLibraryCache);
 
 /** Read only the missing summaries, without paging the sidebar or opening the conversations. */
 export function useLibraryOriginSummaries(
@@ -73,14 +84,53 @@ export interface UseArtifactsLibraryOptions {
 }
 
 export function useArtifactsLibrary({ tab, query, onNotify, t }: UseArtifactsLibraryOptions) {
-  const [cacheState, setCacheState] = useState(createEmptyLibraryCacheState);
+  const [cacheState, setCacheStateRaw] = useState<LibraryCacheState>(
+    () => persistedLibraryCacheState,
+  );
   const [failedRequestKey, setFailedRequestKey] = useState<string | null>(null);
   const [skeletonRequestKey, setSkeletonRequestKey] = useState<string | null>(null);
-  const [activeShares, setActiveShares] = useState<readonly ArtifactShareRecord[]>([]);
+  const [activeShares, setActiveSharesRaw] = useState<readonly ArtifactShareRecord[]>(
+    () => persistedActiveShares,
+  );
   const [loadingMore, setLoadingMore] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [batchDeleting, setBatchDeleting] = useState(false);
   const loadMoreControllerRef = useRef<AbortController | null>(null);
+
+  const setCacheState = useCallback(
+    (updater: LibraryCacheState | ((prev: LibraryCacheState) => LibraryCacheState)) => {
+      setCacheStateRaw((prev) => {
+        const next = typeof updater === "function" ? updater(prev) : updater;
+        persistedLibraryCacheState = next;
+        return next;
+      });
+    },
+    [],
+  );
+
+  const setActiveShares = useCallback(
+    (
+      updater:
+        | readonly ArtifactShareRecord[]
+        | ((prev: readonly ArtifactShareRecord[]) => readonly ArtifactShareRecord[]),
+    ) => {
+      setActiveSharesRaw((prev) => {
+        const next = typeof updater === "function" ? updater(prev) : updater;
+        persistedActiveShares = next;
+        return next;
+      });
+    },
+    [],
+  );
+
+  useEffect(
+    () =>
+      artifactsStore.onReset(() => {
+        setCacheStateRaw(persistedLibraryCacheState);
+        setActiveSharesRaw(persistedActiveShares);
+      }),
+    [],
+  );
 
   const storeSnap = useSyncExternalStore(
     artifactsStore.subscribe,
@@ -364,23 +414,44 @@ export function useArtifactsLibrary({ tab, query, onNotify, t }: UseArtifactsLib
     [onNotify, t],
   );
 
-  return {
-    items: resolved.items,
-    activeShares,
-    nextCursor: resolved.nextCursor,
-    loading,
-    showSkeleton,
-    refreshing,
-    loadingMore,
-    busyId,
-    batchDeleting,
-    selectedId: storeSnap.librarySelectedId,
-    handleLoadMore,
-    handleRenameCard,
-    handleDeleteCard,
-    handleBatchDelete,
-    handleRestore,
-    handlePurge,
-    handleRevokeShare,
-  };
+  return useMemo(
+    () => ({
+      items: resolved.items,
+      activeShares,
+      nextCursor: resolved.nextCursor,
+      loading,
+      showSkeleton,
+      refreshing,
+      loadingMore,
+      busyId,
+      batchDeleting,
+      selectedId: storeSnap.librarySelectedId,
+      handleLoadMore,
+      handleRenameCard,
+      handleDeleteCard,
+      handleBatchDelete,
+      handleRestore,
+      handlePurge,
+      handleRevokeShare,
+    }),
+    [
+      activeShares,
+      batchDeleting,
+      busyId,
+      handleBatchDelete,
+      handleDeleteCard,
+      handleLoadMore,
+      handlePurge,
+      handleRenameCard,
+      handleRestore,
+      handleRevokeShare,
+      loading,
+      loadingMore,
+      refreshing,
+      resolved.items,
+      resolved.nextCursor,
+      showSkeleton,
+      storeSnap.librarySelectedId,
+    ],
+  );
 }

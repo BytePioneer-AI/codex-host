@@ -23,7 +23,7 @@ import {
   DEFAULT_BLANK_EXCALIDRAW_CONTENT,
   DEFAULT_BLANK_MARKDOWN_CONTENT,
 } from "../src/client/artifacts/artifacts-api-extra.ts";
-import { ArtifactsStore } from "../src/client/artifacts/artifacts-store.ts";
+import { ArtifactsStore, artifactsStore } from "../src/client/artifacts/artifacts-store.ts";
 import type { ArtifactsLocaleKey, ArtifactsTranslate } from "../src/client/artifacts/locales.ts";
 import zhLocale from "../src/client/artifacts/locales/zh.json";
 import {
@@ -32,9 +32,16 @@ import {
 } from "../src/client/artifacts/library/ArtifactCreatePopover.tsx";
 import { buildBlankArtifactDraft } from "../src/client/artifacts/library/ArtifactsLibraryPage.tsx";
 import {
+  shouldUseLightweightWebThumbnail,
+  subscribeLightweightWebThumbnail,
+} from "../src/client/artifacts/library/ArtifactMiniPaper.tsx";
+import {
   clearArtifactThumbnailCache,
+  DOCUMENT_THUMBNAIL_MAX_BYTES,
+  getCachedArtifactImageBytes,
   getCachedArtifactThumbnail,
   loadArtifactThumbnail,
+  setCachedArtifactImageBytes,
 } from "../src/client/artifacts/library/artifact-thumbnail-cache.ts";
 import {
   appendLibraryCachePage,
@@ -975,6 +982,375 @@ describe("artifact-thumbnail-cache", () => {
     if (excalidrawPayload?.kind === "diagram") {
       expect(excalidrawPayload.image.src).toContain("data:image/svg+xml");
     }
+  });
+
+  it("selects lightweight web thumbnail on compact/coarse viewports and notifies subscribers on viewport or media changes", () => {
+    expect(shouldUseLightweightWebThumbnail(true)).toBe(true);
+    expect(shouldUseLightweightWebThumbnail(false)).toBe(false);
+
+    const origInnerWidth = window.innerWidth;
+    const origMatchMedia = window.matchMedia;
+    const mediaListeners = new Map<string, Set<() => void>>();
+    let coarseMatches = false;
+    let compactMatches = false;
+    try {
+      window.matchMedia = vi.fn((query: string) => {
+        let set = mediaListeners.get(query);
+        if (set === undefined) {
+          set = new Set<() => void>();
+          mediaListeners.set(query, set);
+        }
+        return {
+          get matches() {
+            if (query.includes("pointer: coarse")) return coarseMatches;
+            if (query.includes("max-width")) return compactMatches;
+            return false;
+          },
+          addEventListener: (_event: string, fn: () => void) => set.add(fn),
+          removeEventListener: (_event: string, fn: () => void) => set.delete(fn),
+        } as unknown as MediaQueryList;
+      });
+
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
+      expect(shouldUseLightweightWebThumbnail()).toBe(false);
+
+      const onChange = vi.fn();
+      const unsubscribe = subscribeLightweightWebThumbnail(onChange);
+
+      // Narrowing viewport switches default mode to lightweight and notifies subscriber on resize.
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+      window.dispatchEvent(new Event("resize"));
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(shouldUseLightweightWebThumbnail()).toBe(true);
+
+      // Widening back above 640px restores live preview mode.
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+      window.dispatchEvent(new Event("resize"));
+      expect(onChange).toHaveBeenCalledTimes(2);
+      expect(shouldUseLightweightWebThumbnail()).toBe(false);
+
+      // Switching pointer media query to coarse notifies subscribers even on wide viewports.
+      coarseMatches = true;
+      for (const [query, set] of mediaListeners) {
+        if (query.includes("pointer: coarse")) {
+          for (const fn of set) fn();
+        }
+      }
+      expect(onChange).toHaveBeenCalledTimes(3);
+      expect(shouldUseLightweightWebThumbnail()).toBe(true);
+
+      // Unsubscribing last listener detaches window and matchMedia listeners cleanly.
+      unsubscribe();
+      coarseMatches = false;
+      window.dispatchEvent(new Event("resize"));
+      expect(onChange).toHaveBeenCalledTimes(3);
+      for (const set of mediaListeners.values()) {
+        expect(set.size).toBe(0);
+      }
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: origInnerWidth });
+      window.matchMedia = origMatchMedia;
+    }
+  });
+
+  it("shares complete raw image bytes in LRU cache, downsamples large/GIF thumbnails, and clears on reset", async () => {
+    const rawPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+    const rawGif = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 2]);
+    const rawGifBase64 = btoa(String.fromCharCode(...rawGif));
+
+    // Truncated bytes must never enter the shared cache.
+    setCachedArtifactImageBytes({
+      artifactId: VALID_ID,
+      version: 1,
+      path: "partial.png",
+      bytes: rawPng,
+      mediaType: "image/png",
+      truncated: true,
+    });
+    expect(
+      getCachedArtifactImageBytes({ artifactId: VALID_ID, version: 1, path: "partial.png" }),
+    ).toBeNull();
+
+    // Complete bytes are stored and retrieved until clearArtifactThumbnailCache().
+    setCachedArtifactImageBytes({
+      artifactId: VALID_ID,
+      version: 1,
+      path: "full.png",
+      bytes: rawPng,
+      mediaType: "image/png",
+    });
+    expect(
+      getCachedArtifactImageBytes({ artifactId: VALID_ID, version: 1, path: "full.png" })?.bytes,
+    ).toEqual(rawPng);
+
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => {
+      const next = `blob:thumb-${String(createdUrls.length + 1)}`;
+      createdUrls.push(next);
+      return next;
+    });
+    URL.revokeObjectURL = vi.fn((url: string) => {
+      revokedUrls.push(url);
+    });
+
+    const drawnSizes: Array<{ width: number; height: number }> = [];
+    const origCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation(((tagName: string) => {
+      if (tagName.toLowerCase() === "canvas") {
+        return {
+          width: 0,
+          height: 0,
+          getContext: (kind: string) =>
+            kind === "2d"
+              ? {
+                  drawImage: (_src: unknown, _x: number, _y: number, w: number, h: number) => {
+                    drawnSizes.push({ width: w, height: h });
+                  },
+                }
+              : null,
+          toBlob: (cb: (blob: Blob | null) => void, type?: string) => {
+            cb(new Blob([new Uint8Array([9, 9, 9])], { type: type ?? "image/webp" }));
+          },
+        } as unknown as HTMLCanvasElement;
+      }
+      return origCreateElement(tagName);
+    }) as typeof document.createElement);
+
+    const bitmapClosed = vi.fn();
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({
+        width: 1280,
+        height: 640,
+        close: bitmapClosed,
+      })),
+    );
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          result: {
+            ok: true,
+            value: {
+              artifactId: VALID_ID,
+              version: 4,
+              path: "anim.gif",
+              sha256: "0".repeat(64),
+              mediaType: "image/gif",
+              byteLength: rawGif.byteLength,
+              encoding: "base64",
+              content: rawGifBase64,
+              truncated: false,
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    try {
+      const thumb = await loadArtifactThumbnail({
+        artifactId: VALID_ID,
+        version: 4,
+        kind: "image",
+        entryPath: "anim.gif",
+        dark: false,
+      });
+
+      expect(thumb?.kind).toBe("image");
+      if (thumb?.kind === "image") {
+        expect(thumb.mediaType).toBe("image/webp");
+        expect(thumb.objectUrl).toBe("blob:thumb-1");
+      }
+      expect(drawnSizes).toEqual([{ width: 640, height: 320 }]);
+      expect(bitmapClosed).toHaveBeenCalledTimes(1);
+
+      // Original animated GIF bytes remain intact in shared byte cache for full-resolution Viewer playback.
+      const cachedGif = getCachedArtifactImageBytes({
+        artifactId: VALID_ID,
+        version: 4,
+        path: "anim.gif",
+      });
+      expect(cachedGif?.mediaType).toBe("image/gif");
+      expect(cachedGif?.bytes).toEqual(rawGif);
+
+      // Resetting artifactsStore automatically clears both thumbnail URLs and shared raw image bytes.
+      artifactsStore.reset();
+      expect(
+        getCachedArtifactImageBytes({ artifactId: VALID_ID, version: 4, path: "anim.gif" }),
+      ).toBeNull();
+      expect(
+        getCachedArtifactImageBytes({ artifactId: VALID_ID, version: 1, path: "full.png" }),
+      ).toBeNull();
+      expect(revokedUrls).toEqual(["blob:thumb-1"]);
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  it("passes DOCUMENT_THUMBNAIL_MAX_BYTES limit when fetching Markdown thumbnails", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          result: {
+            ok: true,
+            value: {
+              path: "spec.md",
+              mediaType: "text/markdown",
+              encoding: "utf8",
+              content: "# Spec\n\nSummary body",
+              byteLength: 20,
+              truncated: false,
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    const payload = await loadArtifactThumbnail({
+      artifactId: VALID_ID,
+      version: 1,
+      kind: "document",
+      entryPath: "spec.md",
+      dark: false,
+    });
+
+    expect(payload).toEqual({ kind: "document", markdown: "# Spec\n\nSummary body" });
+    const body = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body)) as {
+      payload: { args: Record<string, unknown> };
+    };
+    expect(body.payload.args.limit).toBe(DOCUMENT_THUMBNAIL_MAX_BYTES);
+  });
+
+  it("supports AbortSignal cancellation for queued, shared multi-subscriber, and sole in-flight thumbnail loads", async () => {
+    const pendingFetches = new Map<
+      string,
+      {
+        readonly resolve: (res: Response) => void;
+        readonly signal: AbortSignal | null | undefined;
+      }
+    >();
+
+    const makeDocResponse = (path: string) =>
+      new Response(
+        JSON.stringify({
+          result: {
+            ok: true,
+            value: {
+              path,
+              mediaType: "text/markdown",
+              encoding: "utf8",
+              content: `# ${path}`,
+              byteLength: path.length + 2,
+              truncated: false,
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { payload: { args: { path: string } } };
+      const filePath = body.payload.args.path;
+      return new Promise<Response>((resolve, reject) => {
+        pendingFetches.set(filePath, { resolve, signal: init?.signal });
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            const err = new Error("Aborted");
+            err.name = "AbortError";
+            reject(err);
+          },
+          { once: true },
+        );
+      });
+    });
+
+    // Occupy all 3 concurrency slots.
+    const c1 = new AbortController();
+    const p1 = loadArtifactThumbnail({
+      artifactId: VALID_ID,
+      version: 1,
+      kind: "document",
+      entryPath: "doc1.md",
+      dark: false,
+      signal: c1.signal,
+    });
+    const p2 = loadArtifactThumbnail({
+      artifactId: VALID_ID,
+      version: 1,
+      kind: "document",
+      entryPath: "doc2.md",
+      dark: false,
+    });
+    const p3 = loadArtifactThumbnail({
+      artifactId: VALID_ID,
+      version: 1,
+      kind: "document",
+      entryPath: "doc3.md",
+      dark: false,
+    });
+
+    // 4th request sits in waitQueue -> aborting it removes it from waitQueue without consuming a slot.
+    const queuedAbort = new AbortController();
+    const pQueued = loadArtifactThumbnail({
+      artifactId: VALID_ID,
+      version: 1,
+      kind: "document",
+      entryPath: "queued.md",
+      dark: false,
+      signal: queuedAbort.signal,
+    });
+    // 5th request waits behind 4th and should run immediately once slot 1 frees.
+    const pFifth = loadArtifactThumbnail({
+      artifactId: VALID_ID,
+      version: 1,
+      kind: "document",
+      entryPath: "fifth.md",
+      dark: false,
+    });
+
+    await vi.waitFor(() => expect(pendingFetches.size).toBe(3));
+    queuedAbort.abort();
+    await expect(pQueued).resolves.toBeNull();
+
+    // Sole subscriber on doc1 aborts -> underlying fetch signal aborts and frees slot for fifth.md.
+    const doc1Signal = pendingFetches.get("doc1.md")?.signal;
+    expect(doc1Signal?.aborted).toBe(false);
+    c1.abort();
+    await expect(p1).resolves.toBeNull();
+    expect(doc1Signal?.aborted).toBe(true);
+
+    await vi.waitFor(() => expect(pendingFetches.has("fifth.md")).toBe(true));
+    expect(pendingFetches.has("queued.md")).toBe(false);
+
+    // Multi-subscriber on doc2: aborting subscriber A does NOT abort doc2 for subscriber B.
+    const sharedAbortA = new AbortController();
+    const sharedA = loadArtifactThumbnail({
+      artifactId: VALID_ID,
+      version: 1,
+      kind: "document",
+      entryPath: "doc2.md",
+      dark: false,
+      signal: sharedAbortA.signal,
+    });
+    sharedAbortA.abort();
+    await expect(sharedA).resolves.toBeNull();
+    expect(pendingFetches.get("doc2.md")?.signal?.aborted).toBe(false);
+
+    pendingFetches.get("doc2.md")?.resolve(makeDocResponse("doc2.md"));
+    pendingFetches.get("doc3.md")?.resolve(makeDocResponse("doc3.md"));
+    pendingFetches.get("fifth.md")?.resolve(makeDocResponse("fifth.md"));
+
+    await expect(p2).resolves.toEqual({ kind: "document", markdown: "# doc2.md" });
+    await expect(p3).resolves.toEqual({ kind: "document", markdown: "# doc3.md" });
+    await expect(pFifth).resolves.toEqual({ kind: "document", markdown: "# fifth.md" });
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
   });
 });
 

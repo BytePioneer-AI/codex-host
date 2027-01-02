@@ -538,4 +538,96 @@ describe("native-header-chrome", () => {
     dispose();
     expect(fake.transitionListenerCount()).toBe(0);
   });
+
+  it("disconnects MutationObserver and ResizeObserver while covered by a panel and resumes immediately when uncovered", async () => {
+    let pending: FrameRequestCallback | undefined;
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      pending = cb;
+      return 1;
+    });
+    const settle = async () => {
+      await Promise.resolve();
+      const cb = pending;
+      pending = undefined;
+      cb?.(0);
+    };
+
+    const resizeObservers: Array<{ targets: Set<Element> }> = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class MockResizeObserver {
+        private readonly record = { targets: new Set<Element>() };
+        constructor() {
+          resizeObservers.push(this.record);
+        }
+        observe(target: Element) {
+          this.record.targets.add(target);
+        }
+        unobserve(target: Element) {
+          this.record.targets.delete(target);
+        }
+        disconnect() {
+          this.record.targets.clear();
+        }
+      },
+    );
+
+    const observeSpy = vi.spyOn(MutationObserver.prototype, "observe");
+    const disconnectSpy = vi.spyOn(MutationObserver.prototype, "disconnect");
+
+    try {
+      const { leadingBtn } = mountPhoneHeader();
+      const measureSpy = vi.spyOn(leadingBtn, "getBoundingClientRect");
+      const panelInfo = createPanelInfo(null);
+      const fake = createFakeBridge();
+
+      const dispose = startNativeHeaderChromeBridge({
+        panelInfo,
+        targetWindow: window,
+        bridge: fake.bridge,
+      });
+
+      expect(observeSpy).toHaveBeenCalledTimes(1);
+      expect(resizeObservers[0]?.targets.size).toBeGreaterThan(0);
+      expect(fake.states.at(-1)?.visible).toBe(true);
+
+      // Opening artifacts panel immediately disconnects MutationObserver and clears ResizeObserver targets.
+      disconnectSpy.mockClear();
+      measureSpy.mockClear();
+      const stateCountBeforeCover = fake.states.length;
+
+      panelInfo.set("codexhost-artifacts");
+      expect(disconnectSpy).toHaveBeenCalledTimes(1);
+      expect(resizeObservers[0]?.targets.size).toBe(0);
+
+      await settle();
+      expect(fake.states).toHaveLength(stateCountBeforeCover + 1);
+      expect(fake.states.at(-1)?.visible).toBe(false);
+      expect(measureSpy).not.toHaveBeenCalled();
+
+      // DOM mutations while covered must not schedule sync or invoke bridge.update.
+      const card = document.createElement("div");
+      card.setAttribute("role", "dialog");
+      document.body.appendChild(card);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(pending).toBeUndefined();
+      expect(fake.states).toHaveLength(stateCountBeforeCover + 1);
+      expect(measureSpy).not.toHaveBeenCalled();
+      card.remove();
+
+      // Closing the panel immediately re-attaches MutationObserver and restores native chrome on next frame.
+      observeSpy.mockClear();
+      panelInfo.set(null);
+      expect(observeSpy).toHaveBeenCalledTimes(1);
+      await settle();
+      expect(document.documentElement.getAttribute("data-native-header-chrome")).toBe("active");
+      expect(fake.states.at(-1)?.visible).toBe(true);
+      expect(resizeObservers[0]?.targets.size).toBeGreaterThan(0);
+
+      dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

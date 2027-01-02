@@ -212,6 +212,7 @@ export async function readArtifactFile(
   options?: {
     readonly version?: number | undefined;
     readonly path?: string | undefined;
+    readonly limit?: number | undefined;
     readonly hostId?: string | undefined;
     readonly signal?: AbortSignal | undefined;
   },
@@ -223,6 +224,7 @@ export async function readArtifactFile(
       artifactId,
       ...(options?.version !== undefined ? { version: options.version } : {}),
       ...(options?.path !== undefined ? { path: options.path } : {}),
+      ...(options?.limit !== undefined ? { limit: options.limit } : {}),
       ...(hostId !== undefined ? { hostId } : {}),
     },
     options?.signal,

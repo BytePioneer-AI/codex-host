@@ -133,6 +133,12 @@ function changedEventDedupeKey(payload: ArtifactsChangedEventPayload): string {
 export class ArtifactsStore {
   private snapshot: ArtifactsStoreSnapshot = INITIAL_SNAPSHOT;
   private listeners = new Set<() => void>();
+  private resetListeners = new Set<() => void>();
+  private retainedSummaries = new Map<
+    string,
+    { readonly artifactId: string; readonly hostId?: string; count: number }
+  >();
+  private staleSummaryKeys = new Set<string>();
   private presenter: ArtifactOpenPresenter | undefined;
   private openLibraryHandler: ((artifactId?: string) => void) | undefined;
   private openSettingsHandler: ((sectionId: string) => void) | undefined;
@@ -157,6 +163,13 @@ export class ArtifactsStore {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
+    };
+  };
+
+  readonly onReset = (listener: () => void): (() => void) => {
+    this.resetListeners.add(listener);
+    return () => {
+      this.resetListeners.delete(listener);
     };
   };
 
@@ -328,6 +341,7 @@ export class ArtifactsStore {
     let nextSummaries: Record<string, CachedArtifactSummary> | null = null;
     for (const summary of summaries) {
       const key = cacheKeyOf(summary.id, hostId);
+      this.staleSummaryKeys.delete(key);
       const existing = (nextSummaries ?? this.snapshot.summaries)[key];
       if (
         existing?.status === "ready" &&
@@ -356,6 +370,7 @@ export class ArtifactsStore {
 
   markPurged(artifactId: string, hostId?: string): void {
     const key = cacheKeyOf(artifactId, hostId);
+    this.staleSummaryKeys.delete(key);
     const nextActive =
       this.snapshot.active?.artifactId === artifactId ? null : this.snapshot.active;
     const nextLibrary =
@@ -389,11 +404,31 @@ export class ArtifactsStore {
     return undefined;
   }
 
+  private isActivelyTracked(artifactId: string, hostId?: string): boolean {
+    const key = cacheKeyOf(artifactId, hostId);
+    if (this.retainedSummaries.has(key)) return true;
+    if (
+      this.snapshot.active !== null &&
+      cacheKeyOf(this.snapshot.active.artifactId, this.snapshot.active.hostId) === key
+    ) {
+      return true;
+    }
+    return (
+      this.snapshot.librarySelectedId !== null &&
+      cacheKeyOf(this.snapshot.librarySelectedId) === key
+    );
+  }
+
   ensureSummary(artifactId: string, hostId?: string, force = false): void {
     const key = cacheKeyOf(artifactId, hostId);
     const existing = this.snapshot.summaries[key];
-    if (!force && (existing?.status === "ready" || existing?.status === "not_found")) return;
+    const isStale = this.staleSummaryKeys.has(key);
+    if (!force && !isStale && (existing?.status === "ready" || existing?.status === "not_found")) {
+      return;
+    }
     if (this.inFlightSummaries.has(key)) return;
+
+    const requestReconnectRevision = this.snapshot.reconnectRevision;
 
     if (existing === undefined) {
       this.emit({
@@ -407,6 +442,9 @@ export class ArtifactsStore {
 
     const promise = getArtifact(artifactId, { hostId })
       .then((detail) => {
+        if (this.snapshot.reconnectRevision === requestReconnectRevision) {
+          this.staleSummaryKeys.delete(key);
+        }
         this.emit({
           ...this.snapshot,
           summaries: {
@@ -421,6 +459,9 @@ export class ArtifactsStore {
       })
       .catch((error: unknown) => {
         if (error instanceof ArtifactsApiError && error.code === "ARTIFACT_NOT_FOUND") {
+          if (this.snapshot.reconnectRevision === requestReconnectRevision) {
+            this.staleSummaryKeys.delete(key);
+          }
           this.emit({
             ...this.snapshot,
             summaries: {
@@ -443,6 +484,13 @@ export class ArtifactsStore {
       })
       .finally(() => {
         this.inFlightSummaries.delete(key);
+        if (
+          this.staleSummaryKeys.has(key) &&
+          this.snapshot.reconnectRevision !== requestReconnectRevision &&
+          this.isActivelyTracked(artifactId, hostId)
+        ) {
+          this.ensureSummary(artifactId, hostId, true);
+        }
       });
 
     this.inFlightSummaries.set(key, promise);
@@ -536,28 +584,77 @@ export class ArtifactsStore {
     }
   }
 
+  /** Mark a summary as actively displayed (e.g. a mounted chat card) so reconnect refreshes it. */
+  retainSummary(artifactId: string, hostId?: string): () => void {
+    const key = cacheKeyOf(artifactId, hostId);
+    const existing = this.retainedSummaries.get(key);
+    if (existing !== undefined) {
+      existing.count += 1;
+    } else {
+      this.retainedSummaries.set(key, {
+        artifactId,
+        ...(hostId !== undefined ? { hostId } : {}),
+        count: 1,
+      });
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const current = this.retainedSummaries.get(key);
+      if (current === undefined) return;
+      current.count -= 1;
+      if (current.count <= 0) {
+        this.retainedSummaries.delete(key);
+      }
+    };
+  }
+
   handleReconnect(): void {
+    for (const [key, entry] of Object.entries(this.snapshot.summaries)) {
+      if (entry.status === "ready" || entry.status === "error" || entry.status === "not_found") {
+        this.staleSummaryKeys.add(key);
+      }
+    }
     this.emit({
       ...this.snapshot,
       revision: this.snapshot.revision + 1,
       reconnectRevision: this.snapshot.reconnectRevision + 1,
     });
-    for (const [key, entry] of Object.entries(this.snapshot.summaries)) {
-      if (entry.status !== "ready" && entry.status !== "error") continue;
-      const sepIndex = key.indexOf(":");
-      const hostId = sepIndex === -1 ? undefined : key.slice(0, sepIndex);
-      const artifactId = sepIndex === -1 ? key : key.slice(sepIndex + 1);
+    const refreshedKeys = new Set<string>();
+    const refreshTarget = (artifactId: string, hostId?: string): void => {
+      const key = cacheKeyOf(artifactId, hostId);
+      if (refreshedKeys.has(key)) return;
+      refreshedKeys.add(key);
       this.ensureSummary(artifactId, hostId, true);
+    };
+    if (this.snapshot.active !== null) {
+      refreshTarget(this.snapshot.active.artifactId, this.snapshot.active.hostId);
+    }
+    if (this.snapshot.librarySelectedId !== null) {
+      refreshTarget(this.snapshot.librarySelectedId);
+    }
+    for (const retained of this.retainedSummaries.values()) {
+      refreshTarget(retained.artifactId, retained.hostId);
     }
   }
 
   reset(): void {
     this.inFlightSummaries.clear();
+    this.retainedSummaries.clear();
+    this.staleSummaryKeys.clear();
     for (const entry of this.recentChangedEvents.values()) {
       if (entry.timer !== undefined) clearTimeout(entry.timer);
     }
     this.recentChangedEvents.clear();
     this.nextRequestSeq = 1;
+    for (const listener of [...this.resetListeners]) {
+      try {
+        listener();
+      } catch {
+        // Isolate reset subscriber errors.
+      }
+    }
     this.emit(INITIAL_SNAPSHOT);
   }
 }

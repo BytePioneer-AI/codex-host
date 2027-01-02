@@ -8,7 +8,6 @@
 import {
   useEffect,
   useRef,
-  useState,
   type KeyboardEventHandler,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -94,7 +93,6 @@ export function BottomSheet({
   const portalContainer = usePortalContainer();
   const sheetRef = useRef<HTMLDivElement>(null);
   const { mounted, leaving } = usePresenceExit(open, SHEET_EXIT_MS);
-  const [dragOffsetY, setDragOffsetY] = useState(0);
   const dragStateRef = useRef<{ pointerId: number; startY: number } | null>(null);
 
   useModalLayer(sheetRef, open, onClose);
@@ -102,7 +100,9 @@ export function BottomSheet({
   useEffect(() => {
     if (!open) {
       dragStateRef.current = null;
-      setDragOffsetY(0);
+      if (sheetRef.current !== null) {
+        sheetRef.current.style.transform = "";
+      }
       return;
     }
     const doc = portalContainer.ownerDocument ?? document;
@@ -125,7 +125,10 @@ export function BottomSheet({
     const active = dragStateRef.current;
     if (active === null || active.pointerId !== event.pointerId) return;
     const dy = Math.max(0, event.clientY - active.startY);
-    setDragOffsetY(dy);
+    const sheet = sheetRef.current;
+    if (sheet !== null) {
+      sheet.style.transform = dy > 0 ? `translateY(${Math.round(dy)}px)` : "";
+    }
   };
 
   const finishDrag = (event: ReactPointerEvent<HTMLDivElement>, cancelled: boolean): void => {
@@ -140,7 +143,9 @@ export function BottomSheet({
       /* ignore */
     }
     const dy = cancelled ? 0 : Math.max(0, event.clientY - active.startY);
-    setDragOffsetY(0);
+    if (sheetRef.current !== null) {
+      sheetRef.current.style.transform = "";
+    }
     if (!cancelled && dy >= DRAG_DISMISS_THRESHOLD_PX) {
       onClose();
     }
@@ -170,9 +175,6 @@ export function BottomSheet({
         data-shortcut-modal={shortcutModal}
         data-bottom-sheet={dataSheet ?? ""}
         className={clsx(css.sheet, className)}
-        style={
-          dragOffsetY > 0 ? { transform: `translateY(${Math.round(dragOffsetY)}px)` } : undefined
-        }
       >
         {showHandle && (
           <div

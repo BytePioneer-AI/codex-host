@@ -320,6 +320,116 @@ describe("ArtifactsStore.handleChangedEvent dedupe window", () => {
     store.notifyMutation();
     expect(store.getSnapshot().reconnectRevision).toBe(2);
   });
+
+  it("refreshes open and retained mounted summaries on handleReconnect while skipping cold cached summaries", async () => {
+    const store = new ArtifactsStore();
+    const ARTIFACT_C = "art_01JXYZ1234567890ABCDEFGHJC";
+    const ARTIFACT_D = "art_01JXYZ1234567890ABCDEFGHJD";
+    const summaryB: ArtifactSummary = {
+      ...SAMPLE_SUMMARY,
+      id: ARTIFACT_B,
+      title: "Open Sidebar Summary B",
+    };
+    const summaryC: ArtifactSummary = {
+      ...SAMPLE_SUMMARY,
+      id: ARTIFACT_C,
+      title: "Mounted Chat Card Summary C",
+    };
+    const summaryD: ArtifactSummary = {
+      ...SAMPLE_SUMMARY,
+      id: ARTIFACT_D,
+      title: "Cold Summary D",
+    };
+    store.recordSummaries([SAMPLE_SUMMARY, summaryB, summaryC, summaryD]);
+
+    const requestedIds: string[] = [];
+    let servedVersion = 3;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { payload: { args: { artifactId: string } } };
+      requestedIds.push(body.payload.args.artifactId);
+      const nextVersion = servedVersion;
+      return okRpcResponse({
+        artifact: { ...SAMPLE_SUMMARY, id: body.payload.args.artifactId, headVersion: nextVersion },
+        version: {
+          version: nextVersion,
+          authorKind: "agent",
+          authorId: null,
+          note: null,
+          restoredFromVersion: null,
+          fileCount: 1,
+          totalBytes: 512,
+          createdAt: "2026-12-28T02:00:00.000Z",
+        },
+        files: [],
+      });
+    });
+
+    // With no active/open/retained artifact, handleReconnect bumps revisions without issuing any getArtifact RPCs.
+    store.handleReconnect();
+    expect(store.getSnapshot().revision).toBe(1);
+    expect(store.getSnapshot().reconnectRevision).toBe(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Open library artifact A, open sidebar artifact B, and retain mounted chat card C; cold D must stay skipped.
+    store.selectLibraryArtifact(ARTIFACT_A);
+    store.openArtifact({ artifactId: ARTIFACT_B });
+    const releaseC1 = store.retainSummary(ARTIFACT_C);
+    const releaseC2 = store.retainSummary(ARTIFACT_C);
+    store.handleReconnect();
+
+    expect(store.getSnapshot().revision).toBe(2);
+    expect(store.getSnapshot().reconnectRevision).toBe(2);
+    await vi.waitFor(() => {
+      expect(store.getCachedSummary(ARTIFACT_A)?.summary?.headVersion).toBe(3);
+      expect(store.getCachedSummary(ARTIFACT_B)?.summary?.headVersion).toBe(3);
+      expect(store.getCachedSummary(ARTIFACT_C)?.summary?.headVersion).toBe(3);
+    });
+    expect(new Set(requestedIds)).toEqual(new Set([ARTIFACT_A, ARTIFACT_B, ARTIFACT_C]));
+    expect(store.getCachedSummary(ARTIFACT_D)?.summary?.headVersion).toBe(2);
+
+    // Releasing only one of two mounted cards keeps C retained; releasing both stops refreshing C.
+    requestedIds.length = 0;
+    servedVersion = 4;
+    releaseC1();
+    store.handleReconnect();
+    await vi.waitFor(() => {
+      expect(store.getCachedSummary(ARTIFACT_A)?.summary?.headVersion).toBe(4);
+      expect(store.getCachedSummary(ARTIFACT_B)?.summary?.headVersion).toBe(4);
+      expect(store.getCachedSummary(ARTIFACT_C)?.summary?.headVersion).toBe(4);
+    });
+    expect(new Set(requestedIds)).toEqual(new Set([ARTIFACT_A, ARTIFACT_B, ARTIFACT_C]));
+
+    requestedIds.length = 0;
+    servedVersion = 5;
+    releaseC2();
+    store.handleReconnect();
+    await vi.waitFor(() => {
+      expect(store.getCachedSummary(ARTIFACT_A)?.summary?.headVersion).toBe(5);
+      expect(store.getCachedSummary(ARTIFACT_B)?.summary?.headVersion).toBe(5);
+    });
+    expect(new Set(requestedIds)).toEqual(new Set([ARTIFACT_A, ARTIFACT_B]));
+    expect(store.getCachedSummary(ARTIFACT_C)?.summary?.headVersion).toBe(4);
+    expect(store.getCachedSummary(ARTIFACT_D)?.summary?.headVersion).toBe(2);
+
+    // Remounting an unmounted card (C or D) calls non-forced ensureSummary, which revalidates stale cold cache on demand.
+    requestedIds.length = 0;
+    store.ensureSummary(ARTIFACT_D);
+    await vi.waitFor(() => {
+      expect(store.getCachedSummary(ARTIFACT_D)?.summary?.headVersion).toBe(5);
+    });
+    expect(requestedIds).toEqual([ARTIFACT_D]);
+
+    // Once revalidated, a subsequent non-forced ensureSummary hits cache without another RPC.
+    requestedIds.length = 0;
+    store.ensureSummary(ARTIFACT_D);
+    expect(requestedIds).toEqual([]);
+
+    // Fresh server list via recordSummaries also clears stale status for unchanged items.
+    store.recordSummaries([{ ...summaryC, headVersion: 4 }]);
+    requestedIds.length = 0;
+    store.ensureSummary(ARTIFACT_C);
+    expect(requestedIds).toEqual([]);
+  });
 });
 
 describe("Latest version following vs explicit historical selection", () => {

@@ -664,6 +664,7 @@ export function startNativeHeaderChromeBridge(
   let lastSerialized: string | undefined;
   let nativeSuspended = false;
   let forceNextEmit = false;
+  let mutationObserving = false;
   const observedResizeTargets = new Set<Element>();
 
   const emitState = (state: NativeHeaderChromeState, force = false): void => {
@@ -770,10 +771,49 @@ export function startNativeHeaderChromeBridge(
     }
   };
 
+  const mutationObserver =
+    typeof win.MutationObserver === "function"
+      ? new win.MutationObserver((records) => {
+          if (disposed) return;
+          for (const record of records) {
+            if (isRelevantMutation(record, win)) {
+              scheduleSync();
+              return;
+            }
+          }
+        })
+      : null;
+
+  const startMutationObserver = (): void => {
+    if (disposed || mutationObserving || mutationObserver === null || doc.body === null) return;
+    mutationObserver.observe(doc.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: OBSERVED_ATTRIBUTES,
+    });
+    mutationObserving = true;
+  };
+
+  const stopMutationObserver = (): void => {
+    if (!mutationObserving || mutationObserver === null) return;
+    mutationObserver.disconnect();
+    mutationObserving = false;
+  };
+
   const sync = (): void => {
     if (disposed) return;
     const force = forceNextEmit;
     forceNextEmit = false;
+    const covered = isCovered(options.panelInfo.getSnapshot().activePanelId);
+    if (covered) {
+      stopMutationObserver();
+      unobserveAllResizeTargets();
+      syncHtmlActiveAttribute(false);
+      if (!nativeSuspended) emitState(HIDDEN_STATE, force);
+      return;
+    }
+    startMutationObserver();
     const phone = doc.querySelector<HTMLElement>("[data-phone]");
     const next = computeState(phone);
     refreshResizeTargets(phone, next.visible);
@@ -803,28 +843,6 @@ export function startNativeHeaderChromeBridge(
     scheduleSync();
   };
 
-  const mutationObserver =
-    typeof win.MutationObserver === "function"
-      ? new win.MutationObserver((records) => {
-          if (disposed) return;
-          for (const record of records) {
-            if (isRelevantMutation(record, win)) {
-              scheduleSync();
-              return;
-            }
-          }
-        })
-      : null;
-
-  if (mutationObserver !== null && doc.body !== null) {
-    mutationObserver.observe(doc.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: OBSERVED_ATTRIBUTES,
-    });
-  }
-
   const onResize = (event?: Event): void => {
     // Synthetic resize events dispatched by iOS shell after fold/rotation transitions
     // must bypass payload deduplication so native chrome never stays stuck hidden.
@@ -844,7 +862,19 @@ export function startNativeHeaderChromeBridge(
   win.visualViewport?.addEventListener("resize", onResize);
   win.visualViewport?.addEventListener("scroll", onResize);
 
-  const unsubscribePanel = options.panelInfo.subscribe(scheduleSync);
+  const onPanelChange = (): void => {
+    if (disposed) return;
+    const covered = isCovered(options.panelInfo.getSnapshot().activePanelId);
+    if (covered) {
+      stopMutationObserver();
+      unobserveAllResizeTargets();
+    } else {
+      startMutationObserver();
+    }
+    scheduleSync();
+  };
+
+  const unsubscribePanel = options.panelInfo.subscribe(onPanelChange);
   const unsubscribeTransition =
     typeof bridge.onTransitionState === "function"
       ? bridge.onTransitionState(({ suspended }) => {
@@ -900,7 +930,7 @@ export function startNativeHeaderChromeBridge(
       win.cancelAnimationFrame(rafId);
       rafId = null;
     }
-    mutationObserver?.disconnect();
+    stopMutationObserver();
     resizeObserver?.disconnect();
     observedResizeTargets.clear();
     win.removeEventListener("resize", onResize);

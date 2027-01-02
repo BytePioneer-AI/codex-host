@@ -45,7 +45,7 @@ declare module "@deepseek-ai/dsh-client-ui-sidebar-right/client" {
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface SlotMap {
-    /** Workspace directory actions after the file tree's reload control. */
+    /** Workspace directory actions before the file tree's reload control. */
     "sidebar.right.tab.files.actions": {
       kind: "list";
       scope: "session";

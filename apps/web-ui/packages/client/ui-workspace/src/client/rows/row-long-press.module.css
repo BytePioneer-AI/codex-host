@@ -13,10 +13,13 @@
   z-index: 3;
   border-radius: var(--dsw-radius-md);
   background: var(--dsw-specific-sidebar-fill);
-  transition: box-shadow var(--dsw-duration-normal) var(--dsw-ease-out);
+  transition:
+    background-color var(--dsw-duration-normal) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-normal) var(--dsw-ease-out);
 }
 
 .rows :global([data-touch-lifted="held"]) {
+  background: var(--dsw-alias-button-elevated-fill);
   box-shadow: var(--dsw-elevation-prominent);
 }
 
@@ -24,6 +27,7 @@
 .rows :global(:is([data-touch-makes-way], [data-touch-lifted="settling"])) {
   transition:
     transform var(--dsw-duration-normal) var(--dsw-ease-snappy),
+    background-color var(--dsw-duration-normal) var(--dsw-ease-out),
     box-shadow var(--dsw-duration-normal) var(--dsw-ease-out);
 }
 

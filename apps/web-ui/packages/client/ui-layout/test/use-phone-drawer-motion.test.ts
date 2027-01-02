@@ -157,6 +157,7 @@ describe("usePhoneDrawerMotion (push / reveal)", () => {
   function renderHarness(initialOpen: boolean, enabled = true) {
     const onOpenChange = vi.fn();
     let latestPresent = false;
+    let settle: (run: () => void) => void = () => {};
     let frameEl: HTMLDivElement | null = null;
     let drawerEl: HTMLDivElement | null = null;
     let edgeEl: HTMLDivElement | null = null;
@@ -175,7 +176,7 @@ describe("usePhoneDrawerMotion (push / reveal)", () => {
       const stageRef = useRef<HTMLDivElement | null>(null);
       const backdropRef = useRef<HTMLButtonElement | null>(null);
 
-      ({ present: latestPresent } = usePhoneDrawerMotion(
+      ({ present: latestPresent, whenSettled: settle } = usePhoneDrawerMotion(
         frameRef,
         drawerRef,
         stageRef,
@@ -292,6 +293,9 @@ describe("usePhoneDrawerMotion (push / reveal)", () => {
       get present() {
         return latestPresent;
       },
+      whenSettled(run: () => void) {
+        settle(run);
+      },
       get frame() {
         return frameEl!;
       },
@@ -398,6 +402,23 @@ describe("usePhoneDrawerMotion (push / reveal)", () => {
     expect(h.present).toBe(false);
     expect(h.stage.style.transform).toBe("");
     expect(h.stage.hasAttribute("data-phone-stage-active")).toBe(false);
+  });
+
+  it("runs a settle callback queued during a slide when phone motion turns off", async () => {
+    const h = renderHarness(false);
+    h.rerender(true);
+    const settled = vi.fn();
+    await act(async () => {
+      h.whenSettled(settled);
+      await Promise.resolve();
+    });
+    expect(settled).not.toHaveBeenCalled();
+
+    h.rerender(true, false);
+    expect(settled).toHaveBeenCalledTimes(1);
+
+    h.rerender(false, false);
+    expect(settled).toHaveBeenCalledTimes(1);
   });
 
   it("never clears stage or backdrop while rightbar owns the stage", () => {

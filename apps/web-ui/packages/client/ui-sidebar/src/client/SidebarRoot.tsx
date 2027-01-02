@@ -580,8 +580,8 @@ export function SidebarRoot({
                 aria-label={t("session.new.label")}
                 aria-keyshortcuts={newShortcut?.aria}
                 onClick={() => {
-                  phoneSidebar?.close();
-                  startSession();
+                  if (phoneSidebar === null) startSession();
+                  else phoneSidebar.closeThen(() => startSession());
                 }}
               >
                 {identity}
@@ -613,8 +613,8 @@ export function SidebarRoot({
             aria-label={t("session.new.label")}
             aria-keyshortcuts={newShortcut?.aria}
             onClick={() => {
-              phoneSidebar?.close();
-              startSession();
+              if (phoneSidebar === null) startSession();
+              else phoneSidebar.closeThen(() => startSession());
             }}
           >
             <span className={css.newSessionLabelMask}>

@@ -74,6 +74,8 @@ export function usePhoneDrawerMotion(
         coordinator?.release("left");
       }
       setPresent(false);
+      // A close can queue focus return, then phone layout turns off before `rest`.
+      for (const run of waiting.current.splice(0)) run();
       return;
     }
     const edge = element.querySelector<HTMLElement>("[data-phone-drawer-edge]");

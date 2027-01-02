@@ -715,6 +715,13 @@ button.crumb:hover {
   transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out) var(--dsw-duration-fast);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  :global(html[data-native-header-chrome="active"] [data-phone]) .headerCorner:has(button) {
+    /* Duration 0 skips the fade. The delay still covers the native fade-in. */
+    transition: opacity 0s linear var(--dsw-duration-fast);
+  }
+}
+
 /* figma Tab_Group 34:11441: 35px strip, gap 36, pad-left 8, tabs bottom-aligned. */
 .tabs {
   grid-column: 1 / -1;

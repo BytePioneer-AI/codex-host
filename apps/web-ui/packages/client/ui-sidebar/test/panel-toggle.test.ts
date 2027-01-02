@@ -103,6 +103,9 @@ describe("SidebarRoot PanelRow toggle", () => {
     const pluginsActionId = "codexhost-plugins";
     const callOrder: string[] = [];
     let activePanelId: MainPanelId | null = null;
+    const startSession = vi.fn(() => {
+      callOrder.push("startSession");
+    });
     const closePhoneSidebar = vi.fn(() => {
       callOrder.push("phoneSidebar.close");
     });
@@ -132,6 +135,7 @@ describe("SidebarRoot PanelRow toggle", () => {
           open: true,
           close: closePhoneSidebar,
           closeThen: (work: () => void) => {
+            callOrder.push("phoneSidebar.closeThen");
             closePhoneSidebar();
             work();
           },
@@ -140,7 +144,7 @@ describe("SidebarRoot PanelRow toggle", () => {
         createElement(SidebarRoot, {
           collapsed: false,
           width: 260,
-          startSession: vi.fn(),
+          startSession,
           toggleSidebar: vi.fn(),
           selectPanel,
           toggleHiddenEntry: vi.fn(),
@@ -201,9 +205,11 @@ describe("SidebarRoot PanelRow toggle", () => {
       entry(importPanelId)?.click();
     });
     expect(closePhoneSidebar).toHaveBeenCalledTimes(2);
-    expect(callOrder.slice(0, 4)).toEqual([
+    expect(callOrder.slice(0, 6)).toEqual([
+      "phoneSidebar.closeThen",
       "phoneSidebar.close",
       `selectPanel:${importPanelId}`,
+      "phoneSidebar.closeThen",
       "phoneSidebar.close",
       "selectPanel:null",
     ]);
@@ -222,11 +228,31 @@ describe("SidebarRoot PanelRow toggle", () => {
       entry(pluginsActionId)?.click();
     });
     expect(closePhoneSidebar).toHaveBeenCalledTimes(4);
-    expect(callOrder.slice(4)).toEqual([
+    expect(callOrder.slice(6, 12)).toEqual([
+      "phoneSidebar.closeThen",
       "phoneSidebar.close",
       "primaryAction.click",
+      "phoneSidebar.closeThen",
       "phoneSidebar.close",
       "primaryAction.click",
     ]);
+
+    const newSessionButtons = [
+      ...host.querySelectorAll<HTMLButtonElement>('button[aria-label="session.new.label"]'),
+    ];
+    expect(newSessionButtons).toHaveLength(2);
+    act(() => {
+      for (const button of newSessionButtons) button.click();
+    });
+    expect(callOrder.slice(12)).toEqual([
+      "phoneSidebar.closeThen",
+      "phoneSidebar.close",
+      "startSession",
+      "phoneSidebar.closeThen",
+      "phoneSidebar.close",
+      "startSession",
+    ]);
+    expect(startSession).toHaveBeenCalledTimes(2);
+    expect(closePhoneSidebar).toHaveBeenCalledTimes(6);
   });
 });
